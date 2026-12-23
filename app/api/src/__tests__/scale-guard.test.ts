@@ -1023,6 +1023,14 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/admin/r1/settings': ONE_RECORD,
   '/api/admin/r1/usage': ONE_RECORD,
   '/api/appeals': ONE_CANDIDATE,
+  // 0238 (M057 Bot knowledge): ONE SQL function per read, bounded in SQL (items at most 500, the table cap; a
+  // history page at most 100; question groups over the last 30 days with at most 20 refs each); no id-list read.
+  '/api/bot-knowledge/history': 'one SQL function; bounded in SQL (a page of at most 100 revisions by a keyset cursor); no id-list read',
+  '/api/bot-knowledge/items': 'one SQL function; bounded in SQL (at most 500 items, the table cap); no id-list read',
+  '/api/bot-knowledge/items/:id/history': 'one SQL function; bounded in SQL (one item, a page of at most 100 revisions); no id-list read',
+  '/api/bot-knowledge/overview': 'one SQL function; bounded in SQL (one settings row, counts, the job mappings and pools); no id-list read',
+  '/api/bot-knowledge/questions': 'one SQL function; bounded in SQL (last 30 days, groups by topic, at most 20 refs a group); no id-list read',
+  '/api/bot-knowledge/questions/:id/words': 'one SQL function; bounded in SQL (one question by key, its words cut to 1,000 characters); no id-list read',
   // 0225 (candidate buckets): ONE SQL function per read, the limit inside it (a person's buckets 200, a bucket's
   // rows 500 and shares 50, a thread 300 messages, the bell 30 items); the candidate id and the login are keys;
   // no id-list read.

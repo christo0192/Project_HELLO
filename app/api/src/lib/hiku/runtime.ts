@@ -152,6 +152,8 @@ export interface HikuRuntimeHandle {
    * request's session). Never throws; every failure is an outcome.
    */
   prepareDigest(input: { conversationId: string; userId: string; session: HikuTurnSession }): Promise<HikuDigestOutcome>;
+  /** The continuous engine's stored session for a chat goes (a chat that was hidden); a no-op on the step engine. */
+  dropSession(conversationId: string, ownerId: string): Promise<void>;
   /** M047 reads (R69): the database and Ashby readers behind /api/hiku/reads and the daily budget count. */
   readonly reads: HikuReadsDeps;
   /** M047 slice M: the attention list, the hiring memory and "My Hiku agents" (mine/runtime-part.ts). */
@@ -559,6 +561,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     reports,
     documents,
     prepareDigest: (input) => prepareDigest({ config, routes, reports, store, events, clock }, input),
+    dropSession: (conversationId, ownerId) => (config.engine === 'continuous' ? sessions.drop(conversationId, ownerId) : Promise.resolve()),
     reads: readsDeps,
     mine,
     changeLog,

@@ -54,6 +54,11 @@ export class ApiError extends Error {
    * identifier-like only), or null. The WhatsApp page turns it into a sentence; never printed as is.
    */
   refusal: string | null = null;
+  /**
+   * M057: the parsed JSON body of the refusal, or null. Only for a page that needs a refusal's
+   * structured fields (Bot knowledge reads `reasons`, `version`, `items`); never printed as is.
+   */
+  body: unknown = null;
   constructor(message: string, status: number, code: string | null = null, field: string | null = null, keys: string[] | null = null) {
     super(message);
     this.name = 'ApiError';
@@ -154,6 +159,7 @@ async function parseError(res: Response): Promise<never> {
   const error = new ApiError(message, res.status, code, field, keys);
   error.reason = errorReasonFromBody(parsedBody);
   error.refusal = errorRefusalFromBody(parsedBody);
+  error.body = parsedBody;
   const retryAfter = Number(res.headers?.get?.('Retry-After') ?? NaN);
   if (Number.isFinite(retryAfter) && retryAfter >= 0) error.retryAfterMs = Math.round(retryAfter * 1000);
   throw error;

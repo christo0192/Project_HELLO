@@ -61,7 +61,6 @@ describe('uploadableFile', () => {
     expect(HIKU_UPLOAD_TEXT.unsupported).toBe('I can read PDF, Word (.docx) or plain text files up to 10 MB.');
     expect(HIKU_UPLOAD_TEXT.tooLarge).toBe('That file is over 10 MB. I can read PDF, Word (.docx) or plain text files up to 10 MB.');
     expect(HIKU_UPLOAD_TEXT.tooMany).toBe('This chat already has 3 files. Start a new chat for another job description.');
-    expect(HIKU_UPLOAD_TEXT.archived).toBe('This chat is archived. Start a new chat to upload a file.');
   });
 });
 

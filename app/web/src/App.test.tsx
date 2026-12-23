@@ -19,6 +19,7 @@ import { render, screen } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ReactNode } from 'react';
 import App from './App';
+import { resetBotKnowledgeArmedCache } from './lib/bot-knowledge';
 
 // ── Mocks ──────────────────────────────────────────────────────────────
 
@@ -33,6 +34,8 @@ type MockAuth = {
 };
 
 let mockAuth: MockAuth;
+// M057: the Bot knowledge overview (admin shell, route gate). `{armed: false}` unless a test says otherwise.
+const getBotKnowledgeOverview = vi.hoisted(() => vi.fn());
 
 vi.mock('./lib/auth', () => ({
   useAuth: () => mockAuth,
@@ -47,6 +50,7 @@ vi.mock('./lib/auth', () => ({
 
 vi.mock('./api', () => ({
   api: {
+    getBotKnowledgeOverview: (...args: unknown[]) => getBotKnowledgeOverview(...args),
     status: () =>
       Promise.resolve({ status: 'ok', maintenance: null, updated_at: '2026-01-01T00:00:00.000Z' }),
     // 0232: the shell's LiveKit usage read for admins; below the 70% line, so no line.
@@ -104,6 +108,9 @@ vi.mock('./pages/WhatsAppPage', () => ({
 }));
 vi.mock('./pages/BusinessImpactPage', () => ({
   BusinessImpactPage: () => <div data-testid="page-impact">Business impact</div>,
+}));
+vi.mock('./pages/BotKnowledgePage', () => ({
+  BotKnowledgePage: () => <div data-testid="page-bot-knowledge">Bot knowledge</div>,
 }));
 vi.mock('./pages/R1MeetBookingsPage', () => ({
   R1MeetBookingsPage: () => <div data-testid="page-meet-bookings">Meet bookings</div>,
@@ -173,6 +180,55 @@ function unauthenticated() {
 
 beforeEach(() => {
   authedAdmin();
+  resetBotKnowledgeArmedCache();
+  getBotKnowledgeOverview.mockReset();
+  getBotKnowledgeOverview.mockResolvedValue({ armed: false });
+});
+
+describe('App route wiring: Bot knowledge (M057)', () => {
+  it('/bot-knowledge is the catch-all while the arm is off', async () => {
+    renderApp('/bot-knowledge');
+    expect(await screen.findByTestId('page-dashboard', {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByTestId('page-bot-knowledge')).not.toBeInTheDocument();
+  });
+
+  it('renders the page for an admin when armed', async () => {
+    getBotKnowledgeOverview.mockResolvedValue({ armed: true, deployed: true, role: 'admin' });
+    renderApp('/bot-knowledge');
+    expect(await screen.findByTestId('page-bot-knowledge', {}, { timeout: 5000 })).toBeInTheDocument();
+    // Inside the shell, with the sidebar entry.
+    expect(await screen.findByRole('link', { name: 'Bot knowledge' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('an interviewer gets the page only when the overview answers (ta_access on) and the catch-all on 403', async () => {
+    authedInterviewer();
+    getBotKnowledgeOverview.mockResolvedValue({ armed: true, deployed: true, role: 'interviewer' });
+    const first = renderApp('/bot-knowledge');
+    expect(await screen.findByTestId('page-bot-knowledge', {}, { timeout: 5000 })).toBeInTheDocument();
+    // No sidebar entry for an interviewer, even with access.
+    expect(screen.queryByRole('link', { name: 'Bot knowledge' })).not.toBeInTheDocument();
+    first.unmount();
+
+    resetBotKnowledgeArmedCache();
+    getBotKnowledgeOverview.mockRejectedValue(Object.assign(new Error('admin_only'), { status: 403 }));
+    renderApp('/bot-knowledge');
+    expect(await screen.findByTestId('page-dashboard', {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByTestId('page-bot-knowledge')).not.toBeInTheDocument();
+  });
+
+  it('an overview failure that is not a refusal lets the admin in, where the page says so', async () => {
+    getBotKnowledgeOverview.mockRejectedValue(Object.assign(new Error('busy'), { status: 503 }));
+    renderApp('/bot-knowledge');
+    expect(await screen.findByTestId('page-bot-knowledge', {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByTestId('page-dashboard')).not.toBeInTheDocument();
+  });
+
+  it('a viewer gets the catch-all with no request', async () => {
+    authedViewer();
+    renderApp('/bot-knowledge');
+    expect(await screen.findByTestId('page-dashboard', {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(getBotKnowledgeOverview).not.toHaveBeenCalled();
+  });
 });
 
 describe('App route wiring', () => {
@@ -423,6 +479,7 @@ describe('App route wiring: the shared viewer (M039)', () => {
     '/mission-control',
     '/admin',
     '/admin/r1',
+    '/bot-knowledge',
     '/does-not-exist',
     '/login',
     '/candidates/c-123',

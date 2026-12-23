@@ -19,8 +19,9 @@
 import { proposeLexyReply, type LexyChatDeps, type LexyChatInput, type LexyChatMessage, type LexyChatResult } from './lexy-chat.js';
 import { renderReply, templateKeyOf } from './render.js';
 import type { ClaimedLexyChat, LexyStore } from './store.js';
-import { candidateAsked } from './chat.js';
-import { chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
+import { candidateAsked, repeatsKnowledgeAnswer } from './chat.js';
+import { asSaidText, chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
+import { knowledgeUnreadCode, knowledgeUnreadLogDue, type TurnKnowledge } from './knowledge.js';
 
 export const LEXY_CHAT_CLAIM_LIMIT = 5;
 const MEDIA_WORDS = '(sent a voice note, picture or file)';
@@ -61,7 +62,7 @@ export function lexyHistoryForModel(item: ClaimedLexyChat): LexyChatMessage[] {
   return out;
 }
 
-export function lexyChatInput(item: ClaimedLexyChat): LexyChatInput {
+export function lexyChatInput(item: ClaimedLexyChat, knowledge?: TurnKnowledge): LexyChatInput {
   const answers = Array.isArray(item.approved_answers) ? item.approved_answers : [];
   return {
     job: { title: item.job_title ?? '', description: item.job_description ?? '' },
@@ -70,6 +71,8 @@ export function lexyChatInput(item: ClaimedLexyChat): LexyChatInput {
       .filter((a) => a !== null && typeof a === 'object' && typeof a.question === 'string' && typeof a.answer === 'string')
       .map((a) => ({ question: a.question, answer: a.answer })),
     chat: lexyHistoryForModel(item),
+    // M057: only when knowledge applies; absent, the input is exactly as before.
+    ...(knowledge === undefined ? {} : { knowledge }),
   };
 }
 
@@ -130,11 +133,16 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput): LexySettle
   const same = (t: string) => last !== null && t.trim() === last.trim();
   switch (p.kind) {
     case 'reply':
-      if (same(p.text)) return noDetail('other', last, latest, true);
+      // M057: a code-written pay or website line asked for again is answered again, never swapped.
+      if (same(p.text) && p.pay !== true && p.website !== true) {
+        // M057 quality round: with knowledge, one item answering two questions goes again after a short lead.
+        if (repeatsKnowledgeAnswer(p.text, input?.knowledge, trailingCandidate(input))) return { kind: 'reply', text: `${asSaidText(chatLanguageOf(latest))} ${p.text}`.slice(0, 1000), action: null, topic: null };
+        return noDetail('other', last, latest, true);
+      }
       return { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };
     case 'send_link':
       return {
-        kind: 'send_link', text: p.text === null || same(p.text) ? null : p.text.slice(0, 1000), action: null, topic: null,
+        kind: 'send_link', text: p.text === null || (same(p.text) && p.pay !== true && p.website !== true) ? null : p.text.slice(0, 1000), action: null, topic: null,
         newLink: latest !== null && LINK_BROKEN.test(latest),
       };
     case 'unknown': {
@@ -165,6 +173,11 @@ export async function runLexyChatTick(deps: {
   dailyTurns: number;
   chatDeps?: LexyChatDeps;
   propose?: typeof proposeLexyReply;
+  /**
+   * M057 Bot knowledge: one read per claimed invite. Absent (env arm "false"): no read. Undefined or a failed
+   * read: the turn is exactly today's.
+   */
+  knowledgeFor?: (inviteId: string) => Promise<TurnKnowledge | undefined>;
   clock?: () => Date;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
 }): Promise<LexyChatTickResult> {
@@ -178,7 +191,18 @@ export async function runLexyChatTick(deps: {
   }
   result.claimed = claim.items.length;
   for (const item of claim.items) {
-    const input = lexyChatInput(item);
+    let knowledge: TurnKnowledge | undefined;
+    if (typeof deps.knowledgeFor === 'function') {
+      try {
+        knowledge = await deps.knowledgeFor(item.invite_id);
+      } catch (err) {
+        knowledge = undefined;
+        // Fix round (review minor 9): `not_deployed` (before 0238 is applied) at most once a minute.
+        const code = knowledgeUnreadCode(err);
+        if (knowledgeUnreadLogDue('whatsapp_lexy_chat_knowledge_unread', code, clock().getTime())) deps.log?.('whatsapp_lexy_chat_knowledge_unread', { code });
+      }
+    }
+    const input = lexyChatInput(item, knowledge);
     let proposal: LexyChatResult;
     try {
       proposal = await propose(input, deps.chatDeps ?? {});

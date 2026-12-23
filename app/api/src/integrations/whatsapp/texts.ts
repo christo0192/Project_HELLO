@@ -927,3 +927,59 @@ export const ALL_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
   REPLY_TAP_JUST_WORDS_HINGLISH,
   REPLY_TAP_JUST_WORDS_HINDI,
 ]);
+
+// ---------------------------------------------------------------------------------------------
+// M057 Bot knowledge: the official website line. Code writes it after the model's checked words (the
+// model never types an address); the address is the one an admin set in the Bot knowledge settings.
+// Not in ALL_CANDIDATE_TEXTS: it carries a web address by design.
+// ---------------------------------------------------------------------------------------------
+
+/** not yet confirmed (M057): the official website line, in the candidate's language. */
+export function websiteLine(language: ChatLanguage, url: string): string {
+  if (language === 'hinglish') return `Hamari official website hai: ${url}`;
+  if (language === 'hi') return `हमारी आधिकारिक वेबसाइट: ${url}`;
+  return `Our official website is ${url}`;
+}
+
+/**
+ * not yet confirmed (M057 fix round, review B2): pay asked again right after the pay line went and the model
+ * gave no words of its own: a short pointer instead of the line a second time.
+ */
+export function payPointerText(language: ChatLanguage): string {
+  // Quality round: the line may have gone a few messages back (the pointer goes for any later pay question).
+  if (language === 'hinglish') return 'Pay ki jo details mere paas hain, woh upar wale message mein hain.';
+  if (language === 'hi') return '\u0935\u0947\u0924\u0928 \u0915\u0940 \u091c\u094b \u091c\u093e\u0928\u0915\u093e\u0930\u0940 \u092e\u0947\u0930\u0947 \u092a\u093e\u0938 \u0939\u0948, \u0935\u0939 \u090a\u092a\u0930 \u0935\u093e\u0932\u0947 \u0938\u0902\u0926\u0947\u0936 \u092e\u0947\u0902 \u0939\u0948\u0964';
+  return 'The pay details I have are in my message above.';
+}
+
+/**
+ * not yet confirmed (M057 quality round, simulation problem 1): on a turn with Bot knowledge, the model's answer is
+ * word for word her previous message (one item answers two questions: "How long is the call?", then "What will
+ * you ask on it?"). It goes again after this lead, never swapped for a "no answer" line.
+ */
+export function asSaidText(language: ChatLanguage): string {
+  if (language === 'hinglish') return 'Jaisa maine bataya:';
+  if (language === 'hi') return '\u091c\u0948\u0938\u093e \u092e\u0948\u0902\u0928\u0947 \u092c\u0924\u093e\u092f\u093e:';
+  return 'As I mentioned:';
+}
+
+/**
+ * not yet confirmed (M057 quality round, simulation problem 4): sent by code with the website line when a Lexy
+ * candidate asks whether the link or the company is genuine. The booking page is on HIKU's address, not the
+ * company website's, and a careful candidate notices.
+ */
+export function bookingDomainLine(language: ChatLanguage): string {
+  if (language === 'hinglish') return 'Booking page HIKU par chalta hai, jo Interview Kickstart ka hiring platform hai, isliye uska address company website se alag hai.';
+  if (language === 'hi') return '\u092c\u0941\u0915\u093f\u0902\u0917 \u092a\u0947\u091c HIKU \u092a\u0930 \u091a\u0932\u0924\u093e \u0939\u0948, \u091c\u094b Interview Kickstart \u0915\u093e \u0939\u093e\u092f\u0930\u093f\u0902\u0917 \u092a\u094d\u0932\u0947\u091f\u092b\u093c\u0949\u0930\u094d\u092e \u0939\u0948, \u0907\u0938\u0932\u093f\u090f \u0909\u0938\u0915\u093e \u092a\u0924\u093e \u0915\u0902\u092a\u0928\u0940 \u0915\u0940 \u0935\u0947\u092c\u0938\u093e\u0907\u091f \u0938\u0947 \u0905\u0932\u0917 \u0939\u0948\u0964';
+  return 'The booking page runs on HIKU, the hiring platform Interview Kickstart uses, so its address is different from the company website.';
+}
+
+/**
+ * not yet confirmed (M057 quality round, simulation problem 4): the website line went in answer to a message
+ * that also asked for a phone number; the model's sentence refusing both is replaced by this one.
+ */
+export function noNumberLine(language: ChatLanguage): string {
+  if (language === 'hinglish') return 'Phone number main yahan share nahi kar sakti.';
+  if (language === 'hi') return '\u092e\u0948\u0902 \u092f\u0939\u093e\u0901 \u092b\u093c\u094b\u0928 \u0928\u0902\u092c\u0930 \u0936\u0947\u092f\u0930 \u0928\u0939\u0940\u0902 \u0915\u0930 \u0938\u0915\u0924\u0940\u0964';
+  return "I can't share phone numbers here.";
+}

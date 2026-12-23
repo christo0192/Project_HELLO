@@ -91,8 +91,10 @@ export interface HikuFixtureState {
   digestPosts: boolean;
   /** Report exports the page asked for. */
   exports: Array<{ reportId: string; format: string }>;
-  /** Chats archived by the page, in order. */
-  archived: string[];
+  /** Chats deleted (hidden) by the page, in order. */
+  deleted: string[];
+  /** Renames the page made, in order (what the API was sent). */
+  renamed: Array<{ conversationId: string; title: string }>;
   /** JD upload (setup slice): the name the fake server reports (the harness cannot read multipart). */
   uploadName: string;
   /** Answer the next upload with this refusal instead of 201. */
@@ -262,7 +264,8 @@ export function defaultHikuState(starCandidateId: string): HikuFixtureState {
     decided: [],
     actionStates: { [HIKU_ACTION_ID]: { id: HIKU_ACTION_ID, state: 'pending', expires_at: HIKU_CONFIRM_CARD.expires_at } },
     afterDecision: [],
-    archived: [],
+    deleted: [],
+    renamed: [],
     uploadName: 'jd.txt',
     uploadRefusal: null,
     uploads: [],
@@ -352,6 +355,22 @@ function decide(db: Dataset, actionId: string, decision: 'confirm' | 'decline', 
   });
 }
 
+/** The API's automatic chat name (lib/hiku/chat-title.ts): one line, a leading mention dropped, about 60 characters cut at a word with an ellipsis. */
+function autoTitle(raw: string): string {
+  const hidden = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u00AD\u061C\u3164\u2800\u115F\u1160\uFFA0\u180E]/g;
+  const collapsed = raw.replace(hidden, '').replace(/\s+/g, ' ').trim();
+  const stripped = collapsed.replace(/^(?:@\S{1,40}\s+)+/, '').trim();
+  const text = stripped === '' ? collapsed : stripped;
+  if (text === '') return 'New chat';
+  const chars = Array.from(text);
+  if (chars.length <= 60) return text;
+  let cut = chars.slice(0, 60);
+  const space = cut.lastIndexOf(' ');
+  if (space >= 20) cut = cut.slice(0, space);
+  const head = cut.join('').replace(/[\s,;:.\-\u2013\u2014]+$/, '');
+  return head === '' ? 'New chat' : `${head}\u2026`;
+}
+
 /** Rows for the router (api-router.ts), one per endpoint of design 8.4. */
 export function hikuRoutes(): Array<[string, string, Handler]> {
   return [
@@ -371,8 +390,9 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
         return { status: 201, json: { conversation } };
       },
     ],
-    ['GET', '/api/hiku/conversations/:id', ({ params }, db) => (db.hiku.details[params.id] ? ok(db.hiku.details[params.id]) : missing)],
-    ['GET', '/api/hiku/conversations/:id/progress', ({ params }, db) => (db.hiku.progress[params.id] ? ok(db.hiku.progress[params.id]) : missing)],
+    // A deleted (hidden) chat is not found by any route, as on the API.
+    ['GET', '/api/hiku/conversations/:id', ({ params }, db) => (db.hiku.details[params.id] && !db.hiku.deleted.includes(params.id) ? ok(db.hiku.details[params.id]) : missing)],
+    ['GET', '/api/hiku/conversations/:id/progress', ({ params }, db) => (db.hiku.progress[params.id] && !db.hiku.deleted.includes(params.id) ? ok(db.hiku.progress[params.id]) : missing)],
     [
       'GET',
       '/api/hiku/conversations/:id/events',
@@ -407,7 +427,7 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
       '/api/hiku/conversations/:id/messages',
       ({ params, body }, db) => {
         const detail = db.hiku.details[params.id];
-        if (!detail) return missing;
+        if (!detail || db.hiku.deleted.includes(params.id)) return missing;
         const clientId = String(body?.client_message_id ?? '');
         // Calibration slice 1: an answer to the chat's choices, written in plain words as the API writes it.
         const answer = choicesAnswer(detail, body?.choices_answer);
@@ -445,23 +465,49 @@ export function hikuRoutes(): Array<[string, string, Handler]> {
           if (a) Object.assign(a, { state: 'declined', decided_by: 'new_message' });
           detail.pending_action = null;
         }
+        // The first message names a chat that still has the default title (the API does this on the server).
+        if (detail.conversation.title === 'New chat' && autoTitle(text) !== 'New chat') {
+          const title = autoTitle(text);
+          detail.conversation = { ...detail.conversation, title };
+          const row = db.hiku.conversations.find((c) => c.id === params.id);
+          if (row) row.title = title;
+        }
         db.hiku.events.push(...db.hiku.afterSend.splice(0));
         detail.turn = { id: 'turn-sent', state: 'queued', created_at: stored.created_at, started_at: null, status: null };
         return { status: 202, json: { status: 'queued', duplicate: false, turn_id: 'turn-sent', message: answer ? { id: stored.id, seq, body: text, card: answer.card } : { id: stored.id, seq } } };
       },
     ],
     [
-      'POST',
-      '/api/hiku/conversations/:id/archive',
+      'DELETE',
+      '/api/hiku/conversations/:id',
       ({ params }, db) => {
         const detail = db.hiku.details[params.id];
-        if (!detail) return missing;
+        if (!detail || db.hiku.deleted.includes(params.id)) return missing;
         if (detail.turn && (detail.turn.state === 'queued' || detail.turn.state === 'running')) {
           return { status: 409, json: { error: { code: 'busy_conversation', message: "I'm still working on your last message in this chat. Give me a moment." } } };
         }
-        db.hiku.archived.push(params.id);
+        if (detail.pending_action && db.hiku.actionStates[detail.pending_action.id]?.state === 'pending') {
+          return { status: 409, json: { error: { code: 'card_waiting', message: 'A confirmation card in this chat is still waiting for your answer. Confirm it or choose Not yet, then delete the chat.' } } };
+        }
+        // Hidden, not removed: the row and its messages stay (the audit trail); nothing reads them any more.
+        db.hiku.deleted.push(params.id);
         db.hiku.conversations = db.hiku.conversations.filter((c) => c.id !== params.id);
-        detail.conversation = { ...detail.conversation, status: 'archived' };
+        return { status: 204 };
+      },
+    ],
+    [
+      'PATCH',
+      '/api/hiku/conversations/:id',
+      ({ params, body }, db) => {
+        const detail = db.hiku.details[params.id];
+        if (!detail || db.hiku.deleted.includes(params.id)) return missing;
+        const title = typeof body?.title === 'string' ? body.title.replace(/\s+/g, ' ').trim() : '';
+        if (title === '' || Array.from(title).length > 80) return { status: 400, json: { error: { code: 'invalid_request' } } };
+        if (title === 'New chat') return { status: 400, json: { error: { code: 'invalid_request', message: 'That is the name every new chat starts with. Pick a different name.' } } };
+        db.hiku.renamed.push({ conversationId: params.id, title });
+        detail.conversation = { ...detail.conversation, title };
+        const row = db.hiku.conversations.find((c) => c.id === params.id);
+        if (row) row.title = title;
         return ok({ conversation: detail.conversation });
       },
     ],

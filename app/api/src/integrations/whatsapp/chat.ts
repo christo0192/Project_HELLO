@@ -47,8 +47,27 @@ import {
   REPLY_TOMORROW,
   callSoonText,
   chatLanguageOf,
+  noDetailIndex,
+  noNumberLine,
+  payPointerText,
   saysNoDetail,
+  websiteLine,
+  type ChatLanguage,
 } from './texts.js';
+import {
+  KNOWLEDGE_PAY_NOTE,
+  KNOWLEDGE_PAY_SENT_NOTE,
+  KNOWLEDGE_RULE_CHRISTY,
+  WEBSITE_RULE,
+  knowledgeFactsFor,
+  knowledgeForModel,
+  knowledgeTextOf,
+  sanitizeTurnKnowledge,
+  type KnowledgeHeading,
+  type KnowledgeItemForModel,
+  type KnowledgeTrace,
+  type TurnKnowledge,
+} from './knowledge.js';
 
 // ---------------------------------------------------------------------------------------------
 // Interface (rulings, "Split" section)
@@ -96,6 +115,12 @@ export interface ChatInput {
    */
   tap?: boolean;
   /**
+   * M057 Bot knowledge: the live items for this bot and job (knowledge.ts `turnKnowledgeFrom`). Absent, or
+   * nothing in it applies (no item, no website, a pay text but no pay question): the system prompt, the
+   * user message and the filter are byte for byte as before. Pay items never reach the model.
+   */
+  knowledge?: TurnKnowledge;
+  /**
    * Simulation 2026-12-22 (problem 6): Call me now is switched on but this thread cannot be offered a call now
    * (the call is on its way, a call is booked, the thread closed). Absent or false: as before. True: a `yes`
    * where a call is planned goes to the tap settle as an offer (`offer_now`), which answers `calling` (send
@@ -110,7 +135,11 @@ export interface ApprovedAnswer {
 }
 
 export type ChatResult =
-  | { kind: 'reply'; text: string }
+  /**
+   * M057: `pay` when code added the approved Pay item's text, `website` when code added the official website
+   * line; the worker then never swaps a repeat of it for the no-detail line.
+   */
+  | { kind: 'reply'; text: string; pay?: true; website?: true }
   | { kind: 'confirm'; action: ChatConfirmAction }
   /**
    * M053 (rulings R-1): the model proposed `now` (tap on). The caller sends the fixed offer text in the
@@ -132,6 +161,8 @@ export interface ChatDeps {
   model?: string;
   /** Defaults to 8 seconds; at most 15 seconds. */
   timeoutMs?: number;
+  /** M057 Try it: called once per proposal with what the turn had and what the filter dropped. */
+  trace?: (t: KnowledgeTrace) => void;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -270,9 +301,12 @@ export function teamLineForModel(text: string): string {
     .replace(/^(\s*(?:hi|hello|hey|dear)\s+)[^,!.\n]{1,40}?([,!.])/i, `$1${NAME_PLACEHOLDER}$2`);
 }
 
-/** The prompt version recorded with a turn: `wa-chat-7`, or `wa-chat-7-tap3` when TAP_RULE was sent. */
-export function chatPromptVersionFor(tap: boolean): string {
-  return tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION;
+/**
+ * The prompt version recorded with a turn: `wa-chat-8`, `-tap3` when TAP_RULE was sent, `-k1` when knowledge
+ * was sent (M057: the `knowledge` key, the `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json).
+ */
+export function chatPromptVersionFor(tap: boolean, knowledge = false): string {
+  return `${tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION}${knowledge === true ? '-k1' : ''}`;
 }
 
 /** The system prompt for one chat: the base prompt, plus the approved-answers rule when answers are sent. */
@@ -387,8 +421,20 @@ interface PreparedInput {
   answers: ApprovedAnswer[] | null;
   /** M053: a call can be offered now (input.tap === true). */
   tap: boolean;
+  /** M057: undefined when absent or nothing applies (then every byte is as before). */
+  knowledge: TurnKnowledge | undefined;
+  /** M057: a pay question with a Pay item to send (code sends it; the model is told not to state pay). */
+  payTurn: boolean;
+  /** M057 fix round (review B2): which pay note goes with a live Pay item; null: today's notes, byte for byte. */
+  payMode: KnowledgePayMode;
+  /** M057 fix round (review M4): the candidate asked for the website or whether we are genuine, and it did not just go. */
+  websiteTurn: boolean;
   /** Problem 6: Call me now is on but this thread is not offerable now. */
   tapSwitch: boolean;
+  /** M057 quality round: the knowledge items that stay under "knowledge" (none: no key). */
+  kItems: TurnKnowledge['items'];
+  /** M057 quality round: the knowledge items about the call and after it, sent as approved answers. */
+  kAnswers: ApprovedAnswer[];
 }
 
 /** At most 40 answers and 8,000 characters, each flattened and cut (the same limits as Lexy). */
@@ -436,14 +482,23 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
     if (text === '') continue;
     chat.push({ from: m.from, text });
   }
+  // Known limit (review fix round m1): the Pay line goes "once" per this window of the last 10 messages.
   const recent = chat.slice(-MAX_CHAT_MESSAGES);
   const last = recent[recent.length - 1];
   if (!last || last.from !== 'candidate') return { code: 'no_candidate_text' };
+  const knowledge = sanitizeTurnKnowledge(input.knowledge);
+  const own = recent.filter((m) => m.from === 'christy');
+  const turn = knowledgeTurnOf(knowledge, own.length > 0 ? own[own.length - 1]!.text : null, last.text, own.map((m) => m.text));
+  const split = christyKnowledgeSplit(knowledge);
   return {
     title, description, lane, state, allowed, hours: { open, close }, chat: recent, latest: last.text,
     answers: prepareAnswers(input.approvedAnswers),
     tap: input.tap === true,
+    knowledge,
+    ...turn,
     tapSwitch: input.tapSwitch === true && input.tap !== true,
+    kItems: split.items,
+    kAnswers: split.answers,
   };
 }
 
@@ -465,33 +520,188 @@ export function asksAboutTime(text: string): boolean {
 const PAY_ASK = /\b(?:salary|salaries|pay|package|ctc|lpa|in[- ]?hand|incentives?|stipend|fixed|variable|kitna milega|kitni milegi|kitna aayega)\b|\u0938\u0948\u0932\u0930\u0940|\u0935\u0947\u0924\u0928|\u092a\u0948\u0915\u0947\u091c|\u0924\u0928\u0916\u094d\u0935\u093e\u0939/i;
 const SCAM_ASK = /\b(?:scam|fake|fraud|genuine|legit|legitimate|real company|who are you|who is this|kaun ho|kaun hai|asli|farzi)\b|\u092b\u094d\u0930\u0949\u0921|\u0927\u094b\u0916\u093e|\u0915\u094c\u0928/i;
 export const PAY_NOTE = 'Pay question: in their language, kindly say it matters, you do not have the pay details here, and what you can help with; word it differently from your earlier messages. Never a figure, range or hint, and never that someone will share it.';
+/** M057: the candidate asks about pay (code then sends a live Pay item, when one applies and pay is allowed). */
+export function asksAboutPay(text: string): boolean {
+  return typeof text === 'string' && PAY_ASK.test(text);
+}
+
+// M057 fix round (review B2): the pay LINE goes only on a real pay question or request, never because
+// "fixed", "variable", "package" or "incentives" is in a question about something else, a thank-you or a
+// statement. PAY_ASK (above) stays as it is for today's pay note.
+/** Words that name pay on their own. "fixed", "variable", "package", "incentives" alone do not. */
+const PAY_TOPIC = /\b(?:salary|salaries|ctc|lpa|stipend|compensation|remuneration|tankhwah|tankhah|tankhwa|pagar|pagaar|kamai|kamaai)\b|\b(?:the|your|my|monthly|base|starting|joining|basic|net|gross|total|fixed|variable)\s+pay\b|\bpay\s*(?:scale|structure|slab|band|range|details?|package|breakup|break-up|kitna|kitni|kya|hai|kaisa|kaisi|\?)|^\s*pay\s*[?.!]*\s*$|\bin[- ]?hand\b(?=\s*(?:salary|amount|pay|kitna|kitni|kya|\?|$))|\btake[- ]?home\b|\u0938\u0948\u0932\u0930\u0940|\u0935\u0947\u0924\u0928|\u092a\u0948\u0915\u0947\u091c|\u0924\u0928\u0916\u094d\u0935\u093e\u0939|\u0924\u0928\u0959\u094d\u0935\u093e\u0939|\u092a\u0917\u093e\u0930/im;
+/** A pay question in any words: "how much will I get", "kitna milega", "what is the package", "incentives how much". */
+const PAY_EXPLICIT = /\bhow\s+much\s+(?:money\s+)?(?:will|would|do|can|could|shall)\s+(?:i|we)\s+(?:get|earn|make|be\s+paid|take\s+home)\b|\bhow\s+much\s+(?:do|will|does|would)\s+(?:you|they|the\s+company|ik|interview\s+kickstart)\s+pay\b|\bhow\s+much\s+money\b|\b(?:what(?:'s|\s+is|\s+will\s+be)?|how\s+much(?:\s+is)?|salary|ctc|pay|kya|kitna)\s+(?:the\s+|your\s+|my\s+)?package\b|\bpackage\s*(?:\?|kitna|kitni|kya|hai\s*\?|details)|\bincentives?\b[^.?!\n]{0,20}\b(?:how\s+much|kitna|kitni|kitne|amount)\b|\b(?:how\s+much|kitna|kitni|kitne|what\s+(?:is|are)\s+the)\b[^.?!\n]{0,20}\bincentives?\b|\b(?:kitna|kitni|kitne)\s+(?:(?:paisa|paise|rupaye|rupees)\s+)?(?:milega|milegi|milenge|aayega|aayegi|denge|doge)\b|\u0915\u093f\u0924\u0928\u093e\s*(?:\u092a\u0948\u0938\u093e\s*)?\u092e\u093f\u0932\u0947\u0917\u093e|\u0915\u093f\u0924\u0928\u0947\s*\u092a\u0948\u0938\u0947\s*\u092e\u093f\u0932\u0947\u0902\u0917\u0947/i;
+/**
+ * Review fix round (quality B1): "lakh" alone is no pay word ("1 lakh security deposit", "2 lakh education loan").
+ * A salary ask with lakh needs a narrow shape in one sentence: a salary, pay, CTC or package word with a number and
+ * lakh or LPA, or an ask ("is it", "will it be", "kya") right before a number and lakh or LPA, or a number and lakh
+ * or LPA closing a question.
+ */
+const LAKH_AMOUNT = String.raw`\d+(?:\.\d+)?\s*(?:(?:-|to|and|or|se)\s*\d+(?:\.\d+)?\s*)?(?:lakhs?|lacs?|lpa|l\.p\.a\.?|\u0932\u093e\u0916)`;
+const PAY_LAKH = new RegExp([
+  String.raw`\b(?:salary|salaries|pay|ctc|package)\b[^.?!\n\u0964]{0,30}?(?<![\d.])${LAKH_AMOUNT}`,
+  String.raw`(?<![\d.])${LAKH_AMOUNT}(?![\p{L}\p{M}])[^.?!\n\u0964]{0,20}?\b(?:salary|pay|ctc|package)\b`,
+  String.raw`\b(?:is\s+it|will\s+it\s+be|would\s+it\s+be|is\s+the\s+offer|kya)\s+(?:around\s+|about\s+|between\s+|approx\w*\s+)?${LAKH_AMOUNT}`,
+  String.raw`(?<![\d.])${LAKH_AMOUNT}(?:\s+(?:per\s+annum|p\.?a\.?|a\s+year|yearly|milega|milegi|hai|hoga|hogi))?\s*\?`,
+  String.raw`(?:\u0938\u0948\u0932\u0930\u0940|\u0935\u0947\u0924\u0928|\u092a\u0948\u0915\u0947\u091c)[^\u0964?!\n]{0,30}?\d+\s*\u0932\u093e\u0916`,
+].join('|'), 'iu');
+/**
+ * Review fix round (quality B1): money the candidate would pay (a deposit, a fee, a loan, "have to pay", "dena padega",
+ * "bharna"): never a pay question, whatever pay word it has. The model's own words answer it.
+ */
+const FEE_ASK = new RegExp([
+  String.raw`\b(?:deposits?|security|fees?|charges?|charged|registration|loans?|refunds?|refundable|emi)\b`,
+  String.raw`\bpay\s+(?:for|to|any|anything|money|upfront|first)\b|\b(?:have|has|need|needs|had)\s+to\s+pay\b|\bpay(?:ing)?\s+(?:you|them|the\s+company)\b`,
+  String.raw`\bden[ae]\s+pad\w*|\bbhar(?:na|ni|ne|naa|unga|ungi|enge)\b|\bpais[ea]\s+(?:dene|dena|deni|bharne|bharna)\b|\bjama\s+kar\w*`,
+  String.raw`\u091c\u092e\u093e|\u0936\u0941\u0932\u094d\u0915|\u092b\u0940\u0938|\u0932\u094b\u0928|\u090b\u0923|\u0930\u091c\u093f\u0938\u094d\u091f\u094d\u0930\u0947\u0936\u0928|\u092d\u0930\u0928\u093e|\u0926\u0947\u0928\u093e\s*\u092a\u0921\u093c?|\u0926\u0947\u0928\u0947\s*\u092a\u0921\u093c?`,
+].join('|'), 'iu');
+/** The candidate asks about money they would pay, or whether this is a scam (B1): no pay line on such a message. */
+export function asksAboutFeeOrScam(text: string): boolean {
+  return typeof text === 'string' && (FEE_ASK.test(text) || SCAM_ASK.test(text));
+}
+/** An ask: a question word, a request word, or a question mark. */
+const PAY_STRONG_CUE = /\?|\b(?:what|what's|whats|how|kitna|kitni|kitne|kya|kyaa|batao|bataiye|bataye|bata\s+do|bata\s+dijiye|tell\s+me|tell\s+us|share|can\s+you|could\s+you|please|pls|plz|any\s+idea|let\s+me\s+know)\b|\u0915\u093f\u0924\u0928\u093e|\u0915\u093f\u0924\u0928\u0940|\u0915\u093f\u0924\u0928\u0947|\u0915\u094d\u092f\u093e|\u092c\u0924\u093e|\u092c\u0924\u093e\u090f\u0902|\u092c\u0924\u093e\u0907\u090f/i;
+const PAY_SOFT_CUE = /\b(?:details?|range|structure|breakup|break-up|expected|offered|info|information)\b/i;
+const THANKS = /\b(?:thanks|thank\s+you|thanku|thankyou|thx|ty|shukriya|dhanyavad|dhanyawad|got\s+it|noted|ok\s+got)\b|\u0927\u0928\u094d\u092f\u0935\u093e\u0926|\u0936\u0941\u0915\u094d\u0930\u093f\u092f\u093e/i;
+
+/**
+ * M057 fix round (review B2): the candidate asks about pay or asks for it (English, Hinglish, Hindi): code
+ * then sends the live Pay item. Not a thank-you, not a statement ("My salary is fine"), and not a question
+ * about something else that happens to say fixed, variable, package or incentives.
+ */
+export function asksForPay(text: string): boolean {
+  if (typeof text !== 'string') return false;
+  const t = text.slice(0, MAX_MESSAGE_CHARS).replace(CURLY_QUOTES, "'").trim();
+  if (t === '' || isAiQuestion(t)) return false;
+  // Review fix round (quality B1): a deposit, fee or loan question, or a scam check, is never a pay question.
+  if (asksAboutFeeOrScam(t)) return false;
+  if (PAY_EXPLICIT.test(t) || PAY_LAKH.test(t)) return true;
+  if (!PAY_TOPIC.test(t)) return false;
+  const strong = PAY_STRONG_CUE.test(t);
+  if (THANKS.test(t) && !strong) return false;
+  // "Salary", "Salary details", "CTC?": the topic alone, in a few words, is a request.
+  return strong || PAY_SOFT_CUE.test(t) || t.split(/\s+/).length <= 3;
+}
+
+/** The candidate asks for the website, or whether the company, the message or a link is genuine (review M4). */
+const WEBSITE_ASK = /\b(?:web\s*site|websites|url|web\s*page|official\s+(?:page|site|link)|(?:your|company|company's|the\s+company)\s+site)\b|\b(?:scam|fake|fraud|genuine|legit|legitimate|real\s+company|asli|farzi)\b|\b(?:is|are)\s+(?:this|it|that|you|you\s+guys|the\s+company|this\s+company|your\s+company|the\s+job|this\s+job)\s+(?:a\s+|really\s+)?real\b|\u0935\u0947\u092c\u0938\u093e\u0907\u091f|\u092b\u094d\u0930\u0949\u0921|\u0927\u094b\u0916\u093e|\u0905\u0938\u0932\u0940|\u092b\u0930\u094d\u091c\u0940/i;
+export function asksForWebsite(text: string): boolean {
+  return typeof text === 'string' && WEBSITE_ASK.test(text.slice(0, MAX_MESSAGE_CHARS));
+}
+
+/**
+ * M057 fix round: the pay note with a live Pay item. `ask`: a pay question, code sends the line
+ * (KNOWLEDGE_PAY_NOTE). `sent`: pay again right after the line went (KNOWLEDGE_PAY_SENT_NOTE, no line).
+ * `none`: a pay word but no pay question ("Is the shift fixed?"): no pay note at all. null: no Pay item, or
+ * no pay word at all: today's notes byte for byte.
+ */
+export type KnowledgePayMode = 'ask' | 'sent' | 'none' | null;
+
+/** M057, both bots: what a turn's knowledge does with pay and the website, from the latest message. */
+export function knowledgeTurnOf(k: TurnKnowledge | undefined, previousBot: string | null, latest: string, earlierBot: readonly string[] = []): {
+  payMode: KnowledgePayMode; payTurn: boolean; websiteTurn: boolean;
+} {
+  let payMode: KnowledgePayMode = null;
+  if (k !== undefined && k.payText !== null && !isAiQuestion(latest)) {
+    // Quality round (simulation problem 2): the line went in ANY of her messages the model sees, not only the last.
+    // Known limit (review fix round m1): "once" is per that window, the last MAX_CHAT_MESSAGES (10) messages of the chat.
+    const payText = k.payText;
+    const sent = (previousBot !== null && previousBot.includes(payText)) || earlierBot.some((t) => t.includes(payText));
+    // Review fix round (quality B1): a deposit, fee or loan question, or a scam check, says nothing about the pay line.
+    if (asksAboutFeeOrScam(latest)) payMode = PAY_ASK.test(latest) || PAY_TOPIC.test(latest) ? 'none' : null;
+    else if (asksForPay(latest)) payMode = sent ? 'sent' : 'ask';
+    else if (PAY_ASK.test(latest) || PAY_TOPIC.test(latest)) payMode = sent ? 'sent' : 'none';
+  }
+  const websiteTurn = k !== undefined && k.website !== null && asksForWebsite(latest)
+    && !(previousBot !== null && previousBot.includes(k.website));
+  return { payMode, payTurn: payMode === 'ask', websiteTurn };
+}
 export const SCAM_NOTE = 'Identity question: say who you are, name the role at Interview Kickstart, and that they can check with Interview Kickstart directly; the city and office in "job" may be given. No web address or contact details.';
 
 /**
  * The notes for the candidate's newest message (both bots), or undefined. When staff approved an answer
  * about pay, the pay note ("you do not have the pay details") is left out, so that answer is used.
+ * M057 `payByCode`: code sends a live Pay item after the model's words, so a pay question gets
+ * KNOWLEDGE_PAY_NOTE ("do not state pay yourself") instead. False: exactly as before.
  */
-export function notesFor(latest: string, answers: readonly ApprovedAnswer[] | null = null): string[] | undefined {
+export function notesFor(latest: string, answers: readonly ApprovedAnswer[] | null = null, payByCode: KnowledgePayMode | boolean = false): string[] | undefined {
   const payAnswered = (answers ?? []).some((a) => PAY_ASK.test(`${a.question} ${a.answer}`));
-  const notes = [...(PAY_ASK.test(latest) && !payAnswered ? [PAY_NOTE] : []), ...(SCAM_ASK.test(latest) ? [SCAM_NOTE] : [])];
+  const pay = payByCode === true || payByCode === 'ask' ? [KNOWLEDGE_PAY_NOTE]
+    : payByCode === 'sent' ? [KNOWLEDGE_PAY_SENT_NOTE]
+      : payByCode === 'none' ? []
+        : (PAY_ASK.test(latest) && !payAnswered ? [PAY_NOTE] : []);
+  const notes = [...pay, ...(SCAM_ASK.test(latest) ? [SCAM_NOTE] : [])];
   return notes.length > 0 ? notes : undefined;
 }
 
+/**
+ * M057 quality round (simulation problem 1): Christy's system prompt (rules 5 and 9) says she knows nothing about
+ * the call's length, questions or what follows, and the knowledge rule in the user message lost to it about half
+ * the time. Items under these headings travel as entries of "approved_answers" instead, whose rule (system prompt,
+ * APPROVED_ANSWERS_RULE, unchanged) already wins over rules 4, 5, 7 and 9 and which the model follows word for
+ * word. They are never a money source: the filters' money source stays the real approved answers only, and Pay
+ * items never reach the model.
+ */
+export const CHRISTY_KNOWLEDGE_ANSWER_HEADINGS: readonly KnowledgeHeading[] = Object.freeze(['the_call', 'after'] as KnowledgeHeading[]);
+/** The question of an item sent as an approved answer when it has none (a note). */
+export const CHRISTY_KNOWLEDGE_NOTE_QUESTIONS: Readonly<Partial<Record<KnowledgeHeading, string>>> = Object.freeze({
+  the_call: 'About the phone call: how long is it, what will you ask on it, what is it like?',
+  after: 'What happens after the call?',
+});
+export function christyKnowledgeSplit(k: TurnKnowledge | undefined): { items: TurnKnowledge['items']; answers: ApprovedAnswer[] } {
+  if (k === undefined) return { items: [], answers: [] };
+  const items: KnowledgeItemForModel[] = [];
+  const answers: ApprovedAnswer[] = [];
+  for (const i of k.items) {
+    const question = i.question ?? CHRISTY_KNOWLEDGE_NOTE_QUESTIONS[i.heading];
+    if (CHRISTY_KNOWLEDGE_ANSWER_HEADINGS.includes(i.heading) && typeof question === 'string') answers.push({ question, answer: i.text });
+    else items.push(i);
+  }
+  return { items, answers };
+}
+
+/** The approved answers the model reads: staff's (M052), then knowledge's (quality round). */
+function answersForModel(p: PreparedInput): ApprovedAnswer[] {
+  return [...(p.answers ?? []), ...p.kAnswers];
+}
+
+/** M057: the turn's knowledge items for the model (none: no `knowledge` key at all). */
+function knowledgeItemsOf(k: TurnKnowledge | undefined): TurnKnowledge['items'] {
+  return k === undefined ? [] : k.items;
+}
+
+/** M057: the official website is configured for this turn (the `website` action and its rule). */
+function websiteOf(k: TurnKnowledge | undefined): string | null {
+  return k === undefined ? null : k.website;
+}
+
+/** M057: knowledge reached the model this turn (`-k1`). */
+function knowledgeSent(p: PreparedInput): boolean {
+  return knowledgeItemsOf(p.knowledge).length > 0 || websiteOf(p.knowledge) !== null || p.payMode !== null;
+}
+
 function userPrompt(p: PreparedInput, withoutYes = false): string {
-  const notes = notesFor(p.latest, p.answers);
+  const notes = notesFor(p.latest, p.answers, p.payMode ?? false);
+  const items = p.kItems;
+  const answers = answersForModel(p);
+  const website = websiteOf(p.knowledge);
   return JSON.stringify({
     task: 'Write Christy\'s next WhatsApp message. Answer with one json object.',
     // Wave 2 (4): the company is a plain fact for Christy as for Lexy.
     job: { title: p.title || 'this role', company: 'Interview Kickstart', description: p.description },
+    // M057: only with live items (pay items never), and the website rule only with an official website.
+    ...(items.length > 0 ? { knowledge: knowledgeForModel(items), knowledge_rule: KNOWLEDGE_RULE_CHRISTY } : {}),
+    ...(website !== null ? { website_rule: WEBSITE_RULE } : {}),
     ...(notes ? { notes } : {}),
     lane: p.lane,
     call_status: callStatusFor(p.lane, p.state, p.tap),
     buttons: buttonLabelsFor(p.lane, p.state, p.tap),
     // M053: `now` (and its rule) only with tap, and not in the re-ask that wants an answer to a question.
-    actions: ['reply', 'unknown', ...p.allowed.filter((a) => !(withoutYes && a === 'yes')), ...(p.tap && !withoutYes ? ['now'] : [])],
+    actions: ['reply', 'unknown', ...p.allowed.filter((a) => !(withoutYes && a === 'yes')), ...(p.tap && !withoutYes ? ['now'] : []), ...(website !== null ? ['website'] : [])],
     ...(p.tap && !withoutYes ? { call_now: TAP_RULE } : {}),
     ...(asksAboutTime(p.latest) ? { hours: `${formatHour(p.hours.open)} to ${formatHour(p.hours.close)} IST` } : {}),
-    ...(p.answers !== null && p.answers.length > 0 ? { approved_answers: p.answers } : {}),
+    ...(answers.length > 0 ? { approved_answers: answers } : {}),
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
     chat: p.chat,
@@ -736,6 +946,25 @@ const TELL_ME = /\b(?:message|msg|text|ping|tell|inform|write|type|let me know|b
  * "the hiring team can help with that", "will take it from here". Not checked when a teammate wrote in this
  * chat (M054 F7: TEAM_NOTE then tells her to say the team will follow up).
  */
+/**
+ * M057 quality round (simulation problems 2 and 3): the details "on the call" or "call par bata dungi" (pay turns),
+ * a reply "by email", and a review or result timeline ("reviews ... and replies within 5 working days"). Both
+ * bots' reply filters and the Bot knowledge save check refuse them.
+ */
+const REPLY_LATER_PROMISE: readonly RegExp[] = [
+  /\b(?:call|phone|interview)\s+(?:par|pe|mein|me|main)\s+(?:\w+\s+){0,2}?(?:bata|share|discuss|samjha|explain|clear)\w*/i,
+  /\b(?:details?|baaki|baki|bakki|baaqi)\b[^.?!\n]{0,30}\b(?:ke\s+liye|keliye)\b[^.?!\n]{0,40}\b(?:call|phone|interview)\b/i,
+  /\b(?:pay|salary|ctc|package|compensation|rest\s+of\s+the\s+details|remaining\s+details|other\s+details|more\s+details)\b[^.?!\n]{0,50}\b(?:on|during|over|in|at)\s+(?:the|our|my|a|your)\s+(?:call|phone\s+call|interview|screening)\b/i,
+  /(?:\u0915\u0949\u0932|\u092b\u093c\u094b\u0928|\u092b\u094b\u0928|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942)\s*(?:\u092a\u0930|\u092a\u0947|\u092e\u0947\u0902)\s*(?:\S+\s*){0,2}?(?:\u092c\u0924\u093e|\u0936\u0947\u092f\u0930|\u091a\u0930\u094d\u091a\u093e|\u0938\u092e\u091d\u093e)/,
+  /\b(?:repl(?:y|ies)|respond(?:s)?|reverts?|writes?\s+back|gets?\s+back)\b[^.?!\n]{0,30}\b(?:by|via|over|through)\s+(?:e-?mail|mail|phone|whatsapp|sms)\b/i,
+  /\b(?:review|reviews|decid\w*|decision|results?|feedback|repl(?:y|ies)|respon\w*|revert\w*|hear\s+back|updates?|next\s+steps?)\b[^.?!\n]{0,60}\b(?:within|in)\s+(?:about\s+|around\s+)?(?:\d+|one|two|three|four|five|six|seven|ten|a\s+few|few|a\s+couple\s+of)\s+(?:working\s+|business\s+)?(?:days?|hours?|hrs?|weeks?)\b/i,
+  // Review fix round (quality m3): "You will hear from us within 2 days", "We usually respond within a week".
+  /\bhear(?:\s+back)?\s+from\s+(?:us|the\s+team|our\s+team|the\s+hiring\s+team|them|hr)\b[^.?!\n]{0,30}\b(?:within|in)\s+(?:about\s+|around\s+)?(?:\d+|an?|one|two|three|four|five|six|seven|ten|a\s+few|few|a\s+couple\s+of)\s+(?:working\s+|business\s+)?(?:days?|hours?|hrs?|weeks?)\b/i,
+  /\b(?:respond|responds|reply|replies|get\s+back|gets\s+back|revert|reverts)\b[^.?!\n]{0,30}\b(?:within|in)\s+(?:about\s+|around\s+)?(?:\d+|an?|one|two|three|four|five|six|seven|ten|a\s+few|few|a\s+couple\s+of)\s+(?:working\s+|business\s+)?(?:days?|weeks?)\b/i,
+  // "Salary ki details call pe milegi", "details call par mil jayegi".
+  /\bdetails?\b[^.?!\n]{0,30}\b(?:call|phone|interview)\s+(?:par|pe|mein|me|main)\s+(?:hi\s+)?mil(?:egi|ega|enge|engi|\s+ja(?:yegi|egi|yega|ega|aegi|aega|enge|yenge))\b/i,
+];
+
 const CONTACT_PROMISE_CHRISTY: readonly RegExp[] = [
   /\b(?:team|hiring team|recruiters?|hr|someone|somebody|a colleague|they|we)(?:'ll|\s+will|\s+would|\s+shall|\s+is going to|\s+are going to)\s+(?:also\s+|soon\s+|then\s+)?(?:get back|contact|reach out|update|inform|let you know|follow up|be in touch|message you|email you|send you|share|take (?:it|this|that|things) (?:from here|forward)|take over|help|answer|explain|clarify|guide|look into)\b/i,
   /\b(?:hiring team|the team|our team|recruiters?|hr team|someone)\s+(?:can|could|may|might)\s+(?:help|assist|answer|explain|clarify|guide|share|tell|confirm)\b/i,
@@ -754,6 +983,18 @@ const CONTACT_PROMISE_CHRISTY: readonly RegExp[] = [
   /\binform\s+(?:kar\s*(?:dungi|dunga|denge|deti|rahi|lungi)|karungi|karunga|karenge)\b|\b(?:update|jawab|reply|response|information)\s+(?:mil|aa)\s*(?:jayega|jaayega|jaega|jayegi|jaegi|egi|ega|enge|jaenge|jayenge)\b|\bdhyan\s+(?:mein|me|main|mai)\s+rakh(?:ungi|unga|enge|ti|ta|lungi|lunga|lenge)\b/i,
   /\u0927\u094d\u092f\u093e\u0928\s*\u092e\u0947\u0902\s*\u0930\u0916|\u0905\u092a\u0921\u0947\u091f\s*\u092e\u093f\u0932\s*\u091c\u093e\u090f\u0917\u093e/,
 ];
+
+/**
+ * M057 quality round: REPLY_LATER_PROMISE in a reply, checked only on a turn with knowledge (without it the filter
+ * is byte for byte as before), and never against words a staff-approved answer itself states.
+ */
+export function promisesLater(text: string, approvedText: string | null): boolean {
+  const approved = (approvedText ?? '').toLowerCase();
+  return REPLY_LATER_PROMISE.some((re) => {
+    const m = re.exec(text);
+    return m !== null && !(approved !== '' && approved.includes(m[0].toLowerCase()));
+  });
+}
 /** Simulation 2026-12-22 (problem 11): a sentence about the call itself; a shift time from the job is not a call time. */
 const ABOUT_THE_CALL = /\b(?:call|ring|phone)(?:ing)?\s+(?:you|aapko|apko)\b|\b(?:the|my|your|our)\s+call\b|\bcall\s+(?:at|after|before|around|by|between)\b|\u0915\u0949\u0932/i;
 /**
@@ -868,6 +1109,11 @@ const RELATIVE_TIME = /\b(in|within|after)\s+(about\s+|around\s+|the next\s+)?(\
  * is kept when its sentence says nothing about a call, a message or a tap.
  */
 const TAP_ANY_DURATION = /\b(?:\d+\s*|(?:a few|few|a couple of|couple of|an?|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|forty-five|sixty|ek|do|teen|char|chaar|paanch)\s+)(?:minutes?|mins?|hours?|hrs?|ghante|ghanta|ghanton)\b|(?:\d+|\u090f\u0915|\u0926\u094b|\u0924\u0940\u0928|\u091a\u093e\u0930|\u092a\u093e\u0901\u091a|\u092a\u093e\u0902\u091a)\s*(?:\u0918\u0902\u091f\u0947|\u0918\u0902\u091f\u093e|\u0918\u0902\u091f\u094b\u0902|\u092e\u093f\u0928\u091f)/gi;
+const TAP_WAIT_WORD = /\b(?:message|messaged|tap|taps|tapped|wait|waiting|baad|button|after|within|later|ring|rings)\b|\u092c\u093e\u0926/i;
+/** Review fix round (quality M2): the sentence speaks of the call's length (English and the Hinglish forms). */
+const CALL_LENGTH_WORD = /\b(?:takes?|taking|took|lasts?|lasting|long|duration|length)\b|\b(?:ka|ki|ke)\s+(?:hoga|hogi|hote|hota|hoti|rahega|rahegi)\b|\blag(?:ega|egi|enge|ta|ti|te)\b/i;
+/** When the call comes, not how long it is: "from now", "in 10 minutes", "calling you", "your call comes". */
+const CALL_WHEN = /\bfrom\s+now\b|\b(?:in|within|after)\s+(?:about\s+|around\s+)?(?:\d+|an?|one|two|five|ten|fifteen|twenty|thirty)\s*(?:minutes?|mins?|hours?|hrs?)\b|\b(?:call|ring|phone)(?:ing)?\s+(?:you|aapko|apko)\b|\b(?:my|your|the)\s+call\s+(?:comes|will\s+(?:come|reach|ring|arrive|be\s+(?:in|after|within))|is\s+coming|arrives)\b|\b(?:get|receive)\s+(?:my|our|the|a)\s+call\b|\b(?:minutes?|mins?|hours?|hrs?)\s+(?:after|from)\s+(?:this|now|my|your)\b/i;
 const TAP_CALL_WORD = /\b(?:call|calls|calling|called|ring|phone|message|messaged|tap|taps|tapped|wait|baad|button)\b|\u0915\u0949\u0932|\u092b\u093c?\u094b\u0928|\u092c\u093e\u0926/i;
 
 const CALL_ANOTHER_DAY = /\b((call|ring|phone) you|give you a (call|ring)|calling you)\b[^.!?\n]{0,60}\b(tomorrow|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|kal)\b|\bkal\b[^.!?\n]{0,60}\bcall\b|कल[^.!?\n]{0,60}कॉल/i;
@@ -893,6 +1139,13 @@ export function filterReply(
    * approved answer too.
    */
   approvedText?: string,
+  /**
+   * M057: the live knowledge items' text for this turn (knowledgeTextOf), else undefined (the filter is
+   * exactly as before). An allowed source for call lengths, shift times (outside call sentences), the job's
+   * own non-money numbers and the call's language; NEVER a money source (money stays `approvedText` only),
+   * and never for promises, contact or links.
+   */
+  knowledgeText?: string,
 ): string | null {
   if (typeof text !== 'string') return 'filter_empty';
   // Final round: Devanagari digits are digits for money, phone numbers and times.
@@ -912,7 +1165,10 @@ export function filterReply(
     }
     if (re.test(t)) return code;
   }
-  // Bare amounts with no currency or unit (final round): money only as written in an approved answer.
+  // M057: knowledge as a source for Christy's call facts; a sentence only about the interview (Lexy's) is left out.
+  const knowledge = typeof knowledgeText === 'string' ? asciiDigits(knowledgeFactsFor(knowledgeText.slice(0, MAX_ANSWERS_CHARS * 2), 'christy')) : null;
+  // Bare amounts with no currency or unit (final round): money only as written in an approved answer. M057
+  // fix round (review B1): knowledge is never a money source, so this reads the job description only, as before.
   for (const n of bareAmounts(t, jobDescription)) {
     if (moneySource === null || !new RegExp(`(?<![\\d,])${n.replace(/[.,]/g, '\\$&')}(?![\\d,])`).test(moneySource)) return 'filter_money';
   }
@@ -928,25 +1184,46 @@ export function filterReply(
   }
   // Problem 12: no follow-up from a team nobody staffs.
   if (call?.team !== true && CONTACT_PROMISE_CHRISTY.some((re) => re.test(t))) return 'filter_promise';
-  if (CALL_LANGUAGE.some((re) => re.test(t))) return 'filter_call_fact';
+  // M057 quality round: with knowledge, no "details on the call", reply "by email" or review timeline.
+  if (knowledge !== null && call?.team !== true && promisesLater(t, approved)) return 'filter_promise';
+  if (knowledge === null) {
+    if (CALL_LANGUAGE.some((re) => re.test(t))) return 'filter_call_fact';
+  } else if (CALL_LANGUAGE.some((re) => re.test(t)) && !callLanguageInKnowledge(t, knowledge)) {
+    return 'filter_call_fact';
+  }
   // A question to the candidate about their background is a screening question.
   for (const sentence of sentencesOf(t)) {
     if (sentence.includes('?') && SCREENING_QUESTION.test(sentence)) return 'filter_screening';
   }
   if (RELATIVE_TIME.test(t)) return 'filter_time';
   // A length for the call is not a fact Christy has; a length the job description states is.
-  const jd = (typeof jobDescription === 'string' ? jobDescription.slice(0, MAX_DESCRIPTION_CHARS).toLowerCase() : '')
+  const ownSource = (typeof jobDescription === 'string' ? jobDescription.slice(0, MAX_DESCRIPTION_CHARS).toLowerCase() : '')
     + (approved !== null ? `\n${approved.toLowerCase()}` : '');
+  const jd = ownSource + (knowledge !== null ? `\n${knowledge.toLowerCase()}` : '');
   // FX-14: on a tap turn no number of minutes or hours about the call, however it is worded.
   if (call?.tap === true) {
     for (const sentence of sentencesOf(t)) {
       for (const m of sentence.matchAll(TAP_ANY_DURATION)) {
-        if (TAP_CALL_WORD.test(sentence) || !jd.includes(m[0].toLowerCase())) return 'filter_time';
+        const v = m[0].toLowerCase();
+        if (!jd.includes(v)) return 'filter_time';
+        // M057 quality round: the call's own length a knowledge item states ("The call takes about 10 minutes")
+        // is not a wait; a sentence about waiting, a message or a tap still is.
+        // Review fix round (quality M2): only a sentence with a length word that does not say when the call comes.
+        const callLength = knowledge !== null && knowledge.toLowerCase().includes(v) && !TAP_WAIT_WORD.test(sentence)
+          && CALL_LENGTH_WORD.test(sentence) && !CALL_WHEN.test(sentence);
+        if (TAP_CALL_WORD.test(sentence) && !callLength) return 'filter_time';
       }
     }
   }
   for (const m of t.matchAll(CALL_DURATION)) {
     if (!jd.includes(m[0].toLowerCase())) return 'filter_call_fact';
+  }
+  // Review fix round (quality M2): with knowledge, a length only a knowledge item states is never when the call comes.
+  if (knowledge !== null) {
+    for (const sentence of sentencesOf(t)) {
+      if (!CALL_WHEN.test(sentence)) continue;
+      for (const m of sentence.matchAll(CALL_DURATION)) if (!ownSource.includes(m[0].toLowerCase())) return 'filter_time';
+    }
   }
   // Times the code decided (the calling hours) and times in an approved answer are fine anywhere; times in
   // the job description (a shift) only in a sentence that is not about the call (simulation 2026-12-22,
@@ -963,6 +1240,8 @@ export function filterReply(
   if (approved !== null && approved.trim() !== '') addTimes(approved, allowed);
   const jdTimes = typeof jobDescription === 'string' ? jobDescription.slice(0, MAX_DESCRIPTION_CHARS) : '';
   if (jdTimes.trim() !== '') addTimes(jdTimes, jdAllowed);
+  // M057: a time knowledge states (a shift, office hours) is allowed as the job description's are.
+  if (knowledge !== null && knowledge.trim() !== '') addTimes(knowledge, jdAllowed);
   const aboutTheCall = (x: string) => ABOUT_THE_CALL.test(x) || PROMISE_TO_CALL.some((re) => re.test(x));
   for (const sentence of sentencesOf(t)) {
     const aboutCall = aboutTheCall(sentence);
@@ -990,6 +1269,28 @@ export function filterReply(
     }
   }
   return null;
+}
+
+const LANGUAGE_WORD = /\b(english|hindi|hinglish)\b/gi;
+// Not "interview" (fix round, review minor 3): the interview is Lexy's, a fact about it never grounds the call.
+const CALL_WORD = /\b(?:call|screening|conversation|chat)\b|\u0915\u0949\u0932/i;
+
+/**
+ * M057: every language the reply gives for the call is stated for the call in knowledge: some knowledge
+ * sentence names the same language AND speaks of the call (so "the office speaks Hindi" is no source).
+ */
+function callLanguageInKnowledge(text: string, knowledge: string): boolean {
+  const callSentences = sentencesOf(knowledge.replace(/\n+/g, '. ')).filter((s) => CALL_WORD.test(s)).map((s) => s.toLowerCase());
+  for (const re of CALL_LANGUAGE) {
+    for (const m of text.matchAll(new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`))) {
+      const languages = [...m[0].matchAll(LANGUAGE_WORD)].map((x) => x[1].toLowerCase());
+      if (languages.length === 0) return false;
+      for (const language of languages) {
+        if (!callSentences.some((s) => new RegExp(`\\b${language}\\b`).test(s))) return false;
+      }
+    }
+  }
+  return true;
 }
 
 /** Clock times in a text, in minutes after midnight; "9 baje", "9 \u092c\u091c\u0947" or "9:00" with no am/pm is ambiguous. */
@@ -1108,6 +1409,35 @@ export function candidateAsked(text: string | null | undefined): boolean {
   return typeof text === 'string' && (QUESTION.test(text) || REQUEST.test(text));
 }
 
+/**
+ * M057 quality round (simulation problem 1): a reply word for word as her previous message, on a turn with Bot
+ * knowledge items, to a new question, that is not a "no detail" line: one item answering two questions. Without
+ * knowledge this is never true (the turn is as before).
+ */
+export function repeatsKnowledgeAnswer(text: string, knowledge: TurnKnowledge | undefined, trailing: readonly string[]): boolean {
+  return knowledge !== undefined && knowledge.items.length > 0 && !saysNoDetail(text) && trailing.some((t) => candidateAsked(t))
+    && quotesKnowledge(text, knowledge);
+}
+
+/** Lower case, plain quotes, one space, no closing mark: for comparing a reply's sentence with an item's text. */
+function plainWords(text: string): string {
+  return text.replace(CURLY_QUOTES, "'").toLowerCase().replace(/\s+/g, ' ').replace(/[\s.?!\u0964;,:]+$/, '').trim();
+}
+/**
+ * Review fix round (quality M3): a sentence of the reply (three words or more) stands in this turn's knowledge text
+ * (every item given to the model, the call items moved to approved answers included). Any other repeat is swapped
+ * for the no-detail line and listed for staff, as before the quality round.
+ */
+export function quotesKnowledge(text: string, knowledge: TurnKnowledge | undefined): boolean {
+  if (knowledge === undefined || typeof text !== 'string') return false;
+  const source = plainWords(knowledge.items.map((i) => i.text).join('\n'));
+  if (source === '') return false;
+  return sentencesOf(text.trim()).some((s) => {
+    const w = plainWords(s);
+    return w.split(' ').length >= 3 && source.includes(w);
+  });
+}
+
 /** Christy's last message before the candidate's newest ones. */
 function lastChristyText(p: PreparedInput): string | null {
   for (let i = p.chat.length - 1; i >= 0; i -= 1) if (p.chat[i].from === 'christy') return p.chat[i].text;
@@ -1139,14 +1469,208 @@ export function boldButtons(text: string, labels: readonly string[]): string {
   return out;
 }
 
+/** M057: what one proposal learned on the way, for the knowledge finish and Try it's trace. */
+interface ChatTurn {
+  p?: PreparedInput;
+  /** The model chose the `website` action (only possible with an official website). */
+  website: boolean;
+  dropped: Array<{ text: string; code: string }>;
+}
+
 /**
  * Ask the model for Christy's next message. Never throws, never writes, never changes state.
+ * M057: with knowledge, code adds the Pay item's text on a pay question and the website line after a
+ * `website` action (finishKnowledgeTurn); without it the result is exactly the core's.
  */
 export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): Promise<ChatResult> {
+  const turn: ChatTurn = { website: false, dropped: [] };
+  const core = await proposeChatReplyCore(input, deps, turn);
+  let result: ChatResult = core;
+  try {
+    if (turn.p !== undefined && turn.p.knowledge !== undefined) result = finishKnowledgeTurn(core, turn.p, turn.website);
+  } catch {
+    result = core;
+  }
+  if (typeof deps.trace === 'function' && turn.p !== undefined) {
+    try {
+      const p = turn.p;
+      deps.trace({
+        promptVersion: chatPromptVersionFor(p.tap, knowledgeSent(p)),
+        itemIds: knowledgeItemsOf(p.knowledge).map((i) => i.id),
+        payItemId: result.kind === 'reply' && result.pay === true ? (p.knowledge?.payItemId ?? null) : null,
+        website: result.kind === 'reply' && result.website === true,
+        dropped: turn.dropped,
+      });
+    } catch {
+      /* a trace never changes a reply */
+    }
+  }
+  return result;
+}
+
+/** Most characters a settled chat message may have (0216 settle). */
+const SETTLE_MAX_CHARS = 1_000;
+
+/**
+ * M057, both bots: the model's checked words with the code-written lines after them. On a pay turn the
+ * sentences that speak of pay or say "no detail" are left out of the words (code answers pay; the model was
+ * told not to state it). Over 1,000 characters: the words go first, never the pay or website line.
+ */
+export function joinKnowledgeLines(words: string | null, payText: string | null, websiteText: string | null, dropNoDetail: boolean): string {
+  let w = words === null ? '' : words.trim();
+  // Fix round (review B2): only sentences that state or discuss money go ("Yes, the shift is fixed: 10 AM to
+  // 7 PM." stays), and a canned or own "no detail" sentence when code answers what was asked.
+  if ((payText !== null || websiteText !== null) && w !== '') {
+    w = sentencesOf(w)
+      // Quality round: with the pay line, a sentence saying she cannot answer would contradict it.
+      .filter((s) => !(payText !== null && talksMoney(s)) && noDetailIndex(s.trim()) < 0 && !(dropNoDetail && saysNoDetail(s))
+        && !(payText !== null && payText !== '' && (saysNoDetail(s) || CANNOT_ANSWER.test(s))))
+      .join(' ')
+      .trim();
+  }
+  const join = (head: string): string => {
+    const lines = payText !== null ? [[head, payText].filter((x) => x !== '').join(' ')] : head !== '' ? [head] : [];
+    if (websiteText !== null) lines.push(websiteText);
+    return lines.join('\n');
+  };
+  const full = join(w);
+  return Array.from(full).length <= SETTLE_MAX_CHARS ? full : join('');
+}
+
+/** "I can't answer this", "jawab nahi de sakti", Hindi "jawab nahin" (quality round). */
+const CANNOT_ANSWER = /\b(?:can'?t|cannot|can\s+not|unable\s+to)\s+(?:answer|help\s+with|reply)\b|\b(?:jawab|answer|bata|share)\w*\s+(?:abhi\s+)?nahi\s+(?:de|kar|bata)\s*(?:sakti|sakta|sakte|paungi|paaungi)\b|\bnahi\s+(?:de|bata)\s+sakti\b|जवाब\s*नहीं/i;
+
+/** Words that speak of pay or money (fix round, review B2): such a sentence is dropped when code sends the pay line. */
+const MONEY_TALK = /\b(?:salary|salaries|pay|paid|payment|package|ctc|lpa|stipend|compensation|incentives?|bonus(?:es)?|in[- ]?hand|take[- ]?home|money|amount|earn|earns|earning|figures?|tankhwah|pagar|kamai)\b|\u0938\u0948\u0932\u0930\u0940|\u0935\u0947\u0924\u0928|\u092a\u0948\u0915\u0947\u091c|\u0924\u0928\u0916\u094d\u0935\u093e\u0939|\u092a\u0948\u0938\u0947|\u0930\u0941\u092a\u090f|\u0930\u0941\u092a\u092f\u0947/i;
+function talksMoney(sentence: string): boolean {
+  return MONEY_TALK.test(sentence) || statesMoney(sentence) || bareAmounts(sentence).length > 0;
+}
+
+const PAY_PART_BREAK = /(?<=[?.!\n।;])\s*|,\s*|\s+(?:and|also|aur|or|plus|tatha)\s+|\s+और\s+/i;
+
+/**
+ * M057 quality round (simulation problem 2): the candidate's message asks about pay and nothing else ("What's the
+ * salary?", "CTC kitna hai? in-hand?"). Then the pay line goes alone, with no filler before it. A part that is
+ * not about pay and has three or more words ("What are the timings") makes it a mixed message: her words stay.
+ */
+export function asksOnlyForPay(text: string): boolean {
+  if (typeof text !== 'string' || !asksForPay(text)) return false;
+  const t = text.slice(0, MAX_MESSAGE_CHARS).replace(CURLY_QUOTES, "'");
+  return t.split(PAY_PART_BREAK).map((x) => x.trim()).filter((x) => x !== '')
+    // A part that asks nothing ("Hi Lexy", "Before I pick a time") is no other question.
+    .every((x) => PAY_TOPIC.test(x) || PAY_ASK.test(x) || PAY_EXPLICIT.test(x) || PAY_LAKH.test(x) || PAY_FILLER.test(x.replace(/[?.!।;]+$/, '')) || !candidateAsked(x));
+}
+/**
+ * Review fix round (quality M1): the turn is about pay alone only when every candidate message since the bot's last
+ * message is (a message that asks nothing, such as "Hi", counts as none). Otherwise the turn is mixed: the model's
+ * words go with the pay line.
+ */
+export function payOnlyTurn(chat: readonly { from: string; text: string }[]): boolean {
+  const trailing: string[] = [];
+  for (let i = chat.length - 1; i >= 0 && chat[i]!.from === 'candidate'; i -= 1) trailing.push(chat[i]!.text);
+  if (trailing.length === 0 || !asksOnlyForPay(trailing[0]!)) return false;
+  return trailing.slice(1).every((t) => asksOnlyForPay(t) || !candidateAsked(t));
+}
+/** A part with nothing to answer: "ok", "sir", "please", "just tell me". */
+const PAY_FILLER = /^(?:(?:hi|hello|hey|ok|okay|sir|madam|mam|maam|ma'am|please|pls|plz|bhai|ji|haan|han|yes|so|also|just|thanks|thank|you|accha|achha|acha|hmm|bas|roughly|exactly|tell|me|batao|bataiye|bata|do|dijiye|kya|hai|na|then)\s*)+$/i;
+
+/** "I can't share a link / website here" (English, Hinglish, Hindi). */
+const LINK_REFUSAL = /\b(?:can'?t|cannot|can\s+not|unable\s+to|not\s+able\s+to|won'?t|don'?t|do\s+not)\b[^.?!\n]{0,40}\b(?:links?|websites?|web\s*address(?:es)?|urls?|site)\b|\b(?:links?|websites?|url)\b[^.?!\n]{0,30}\b(?:nahi|nahin)\b|(?:\u0932\u093f\u0902\u0915|\u0935\u0947\u092c\u0938\u093e\u0907\u091f)[^\u0964?!\n]{0,30}\u0928\u0939\u0940\u0902/i;
+const NUMBER_ASK_WORD = /\b(?:numbers?|phone|mobile|contact)\b|\u0928\u0902\u092c\u0930|\u092b\u093c?\u094b\u0928/i;
+
+/**
+ * M057 quality round (simulation problem 4, C16): when code sends the website line, her sentence saying she cannot
+ * share a link would contradict it and goes; when that sentence also refused a phone number, one fixed line
+ * keeps that refusal.
+ */
+export function withoutLinkRefusal(words: string | null, language: ChatLanguage): string | null {
+  if (words === null) return null;
+  let number = false;
+  const kept = sentencesOf(words.trim()).filter((sentence) => {
+    if (!LINK_REFUSAL.test(sentence)) return true;
+    if (NUMBER_ASK_WORD.test(sentence)) number = true;
+    return false;
+  });
+  if (number) kept.push(noNumberLine(language));
+  const out = kept.join(' ').trim();
+  return out === '' ? null : out;
+}
+
+/** M057: Christy's result with the code-written pay and website lines. */
+function finishKnowledgeTurn(core: ChatResult, p: PreparedInput, askedWebsite = false): ChatResult {
+  const k = p.knowledge;
+  if (k === undefined) return core;
+  const pay = p.payTurn && k.payText !== null;
+  // Fix round (review M4): the line goes only when the candidate asked for it (code decides from their words).
+  const site = p.websiteTurn && k.website !== null;
+  // A confirmation or a Call me now offer is a decision about the call: it is never replaced.
+  if (core.kind === 'confirm' || core.kind === 'offer_now') return core;
+  if (!pay && !site) {
+    const again = askedWebsite && core.kind === 'reply' && k.website !== null ? websiteAgain(core.text, chatLanguageOf(p.latest), k.website) : null;
+    return again !== null ? again : pointerTurn(core, p);
+  }
+  const raw = core.kind === 'reply' ? core.text : core.kind === 'handoff' ? (core.text ?? null) : null;
+  const language = chatLanguageOf(p.latest);
+  // Quality round: a message about pay alone gets the pay line alone; with the website line, no "I can't share a link".
+  // Review fix round (quality M1): every candidate message since her last one is about pay alone.
+  const words = pay && payOnlyTurn(p.chat) ? null : site ? withoutLinkRefusal(raw, language) : raw;
+  const text = joinKnowledgeLines(
+    words,
+    pay ? k.payText : null,
+    site ? websiteLine(language, k.website as string) : null,
+    core.kind === 'handoff',
+  );
+  if (text === '') return core;
+  return { kind: 'reply', text, ...(pay ? { pay: true as const } : {}), ...(site ? { website: true as const } : {}) };
+}
+
+/** "The system will send you the official address after this message", "link neeche bhej rahi hoon" (review fix round m2). */
+const SITE_LATER = /\bsystem\b[^.?!\n]{0,40}\b(?:send|share|add)\w*\b|\b(?:address|website|link|url)\b[^.?!\n]{0,30}\b(?:after|below|next|follows?|following)\b|\b(?:address|website|link|url)\b[^.?!\n]{0,30}\b(?:neeche|niche|baad\s+mein|bhej\s*(?:rahi|raha|rahe|dungi|dunga|denge|di|diya)|bhejungi|bhejunga|bhejenge)\b/i;
+/**
+ * Review fix round (quality m2): the model asked for the website but the line already went, so code adds nothing.
+ * A sentence saying the address follows would point at nothing and goes; with nothing left, the code-written website
+ * line goes again. null: nothing to change.
+ */
+export function websiteAgain(text: string, language: ChatLanguage, website: string): { kind: 'reply'; text: string; website?: true } | null {
+  const sentences = sentencesOf(text.trim());
+  const kept = sentences.filter((x) => !SITE_LATER.test(x));
+  if (kept.length === sentences.length) return null;
+  const out = kept.join(' ').trim();
+  return out !== '' ? { kind: 'reply', text: out } : { kind: 'reply', text: websiteLine(language, website), website: true };
+}
+
+/**
+ * Fix round (review B2): pay asked again right after the pay line went. The line does not go twice: her own
+ * words (money and "no detail" sentences left out), or a short pointer to the message above.
+ */
+function pointerTurn(core: ChatResult, p: PreparedInput): ChatResult {
+  if (p.payMode !== 'sent' || !asksForPay(p.latest) || (core.kind !== 'handoff' && core.kind !== 'reply')) return core;
+  return { kind: 'reply', text: withPayPointer(core.text ?? null, chatLanguageOf(p.latest)) };
+}
+
+/** "above", "earlier", "upar", "pehle", "ऊपर", "पिछले": her words already point to the pay line. */
+const POINTS_BACK = /\b(?:above|earlier|previous|before|already|upar|pehle|pichhle|pichle)\b|ऊपर|पिछले|पहले/i;
+/**
+ * M057 quality round (simulation problem 2): pay asked again after the line went. Her words without money and
+ * "no detail" sentences; the pointer leads unless her words already point back to the line.
+ */
+export function withPayPointer(words: string | null, language: ChatLanguage): string {
+  // Her words already point back to the line: they go, without any sentence that states an amount.
+  if (words !== null && POINTS_BACK.test(words)) {
+    const kept = sentencesOf(words.trim()).filter((x) => !statesMoney(x) && bareAmounts(x).length === 0).join(' ').trim();
+    if (kept !== '' && POINTS_BACK.test(kept)) return kept;
+  }
+  const own = joinKnowledgeLines(words, '', null, true).trim();
+  const pointer = payPointerText(language);
+  return own === '' ? pointer : `${pointer} ${own}`;
+}
+
+async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: ChatTurn): Promise<ChatResult> {
   let aiQuestion = false;
   try {
     const p = prepare(input);
     if ('code' in p) return { kind: 'fallback', code: p.code };
+    turn.p = p;
     aiQuestion = isAiQuestion(p.latest);
 
     const runner = deps.runner ?? getWhatsappChatRunner();
@@ -1155,7 +1679,7 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
     try {
       raw = await runner.runDeepseek(userPrompt(p), {
         model,
-        system: chatSystemPromptFor(p.answers !== null && p.answers.length > 0),
+        system: chatSystemPromptFor(answersForModel(p).length > 0),
         timeoutMs: clampTimeout(deps.timeoutMs),
         reasoningEffort: 'none',
         responseFormat: 'json_object',
@@ -1167,6 +1691,12 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
 
     let answer = typeof raw === 'string' ? noDetailAction(parseModelAnswer(raw)) : null;
     if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' }, aiQuestion);
+    // M057: `website` exists only with an official website; its words are a reply, code adds the line.
+    const websiteOk = websiteOf(p.knowledge) !== null;
+    if (websiteOk && answer.action === 'website') {
+      turn.website = true;
+      answer = { ...answer, action: 'reply' };
+    }
     // M053: `now` is an action only with tap; without it the set (and so the answer) is as before.
     const actions = p.tap ? TAP_ACTIONS : ACTIONS;
     if (!actions.has(answer.action)) return honest({ kind: 'fallback', code: 'model_bad_action' }, aiQuestion);
@@ -1177,13 +1707,17 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
       try {
         const raw2 = await runner.runDeepseek(userPrompt(p, true), {
           model,
-          system: chatSystemPromptFor(p.answers !== null && p.answers.length > 0),
+          system: chatSystemPromptFor(answersForModel(p).length > 0),
           timeoutMs: clampTimeout(deps.timeoutMs),
           reasoningEffort: 'none',
           responseFormat: 'json_object',
           maxTokens: WHATSAPP_CHAT_MAX_TOKENS,
         });
         again = typeof raw2 === 'string' ? noDetailAction(parseModelAnswer(raw2)) : null;
+        if (again !== null && websiteOk && again.action === 'website') {
+          turn.website = true;
+          again = { ...again, action: 'reply' };
+        }
       } catch {
         again = null;
       }
@@ -1202,7 +1736,17 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
     const tapNote = p.tap === true;
     const team = p.chat.some((m) => m.from === 'team');
     const callCtx: FilterCallContext = { lane: p.lane, state: p.state, ...(tapNote ? { tap: true } : {}), ...(team ? { team: true } : {}) };
-    const check = (t: string) => filterReply(t, p.hours, p.description, callCtx, approvedTextOf(p.answers));
+    const kText = knowledgeTextOf(p.knowledge);
+    const baseCheck = (t: string) => filterReply(t, p.hours, p.description, callCtx, approvedTextOf(p.answers), kText);
+    // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
+    const check = typeof deps.trace !== 'function' ? baseCheck : (t: string) => {
+      const code = baseCheck(t);
+      // Quality round (minor 7): an empty "reply" (as the pay note allows) is no dropped sentence.
+      if (code !== null && code !== 'filter_empty' && t.trim() !== '' && sentencesOf(t.trim()).length === 1 && !turn.dropped.some((d) => d.text === t.trim() && d.code === code)) {
+        turn.dropped.push({ text: t.trim(), code });
+      }
+      return code;
+    };
     if (answer.action === 'now') {
       if (canAskForYes(p)) return { kind: 'confirm', action: 'yes' };
       // FX-2: her own checked words travel with the proposal; the worker sends them as plain chat when the
@@ -1276,6 +1820,11 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
 
 export {
   AI_ADMISSION,
+  // M057: the save-time check of Bot knowledge refuses the same promises the reply filter does.
+  CALLER_FILTERS,
+  CONTACT_PROMISE_CHRISTY,
+  REPLY_LATER_PROMISE as DETAILS_LATER_PROMISE,
+  PROMISE_TO_CALL,
   CURLY_QUOTES,
   FILTERS as CHAT_REPLY_FILTERS,
   RELATIVE_TIME,
