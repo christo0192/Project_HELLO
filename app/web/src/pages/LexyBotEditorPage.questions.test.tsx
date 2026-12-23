@@ -61,6 +61,10 @@ import {
   type ScriptFx,
 } from '../test/lexy-bots-harness';
 
+// The editor tests type and wait for real debounced saves; on a loaded machine one case can pass
+// 5 s, so each case here may take up to 20 s (a timeout is never what a case proves).
+vi.setConfig({ testTimeout: 20000 });
+
 vi.mock('../lib/auth', async (importOriginal) =>
   (await import('../test/lexy-bots-harness')).authModuleForLexy(await importOriginal()),
 );

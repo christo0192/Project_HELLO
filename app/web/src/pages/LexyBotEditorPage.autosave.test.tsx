@@ -23,9 +23,12 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // ── Assumed module (design 7.1): the editor page, a named export ──
 import { LexyBotEditorPage } from './LexyBotEditorPage';
+// ── The app's own clock, to print the expected time as the page does ──
+import { formatDateTime } from '../lib/datetime';
 // ── Test harness ──
 import {
   BOT_ID,
+  PUBLISHED_AT,
   INTERVIEWER_ME,
   baseScript,
   control,
@@ -48,6 +51,10 @@ import {
   type Reply,
   type ScriptFx,
 } from '../test/lexy-bots-harness';
+
+// The editor tests type and wait for real debounced saves; on a loaded machine one case can pass
+// 5 s, so each case here may take up to 20 s (a timeout is never what a case proves).
+vi.setConfig({ testTimeout: 20000 });
 
 vi.mock('../lib/auth', async (importOriginal) =>
   (await import('../test/lexy-bots-harness')).authModuleForLexy(await importOriginal()),
@@ -379,7 +386,12 @@ describe('go live and publish changes', () => {
     renderEditor();
     await loaded();
     expect(await screen.findByText(/You have changes that candidates do not get yet\./)).toBeInTheDocument();
-    expect(screen.getByText(/Candidates get the version published at[^.]*10:42/)).toBeInTheDocument();
+    // The time the live version was published, in the viewer's own zone and the app's one clock
+    // (lib/datetime `formatDateTime`, as the banner prints it): 10:42 in India, 05:12 in UTC.
+    const publishedAt = formatDateTime(PUBLISHED_AT, { hour: '2-digit', minute: '2-digit' });
+    expect(publishedAt).toMatch(/^\d{2}:\d{2}$/);
+    const said = new RegExp(`Candidates get the version published at[^.]*${publishedAt.replace(':', '\\:')}`);
+    expect(screen.getByText(said)).toBeInTheDocument();
     expect(queryControl(/^Go live/)).toBeNull();
     await userEvent.click(control(/^Publish changes/));
     await waitFor(() => expect(api.callsTo('POST', /\/publish$/)).toHaveLength(1));
