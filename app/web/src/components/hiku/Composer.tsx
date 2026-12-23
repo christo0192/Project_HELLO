@@ -10,17 +10,34 @@
  *     cannot be changed.
  *   - `disabledReason` (a limit, a sign-in problem, the switch off) disables the box and says why.
  *   - Under it, always: "Hiku drafts freely. Anything that goes live waits for your confirmation."
+ *   - Pictures (M047, `pictures`): paste one (Ctrl or Cmd+V with a picture on the clipboard), drop files on the box,
+ *     or use "+ Add a picture". Up to 4, shown as removable thumbnails; a message may be pictures only. Everything
+ *     about them is in lib/hiku/picture-drafts.ts; the composer only passes the files up and draws the strip.
  */
-import { useId, type KeyboardEvent, type Ref } from 'react';
+import { useCallback, useId, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type Ref } from 'react';
 import { cx } from '../design/cx';
-import { HIKU_COPY } from '../../lib/hiku/copy';
+import { HIKU_COPY, HIKU_PICTURE_TEXT } from '../../lib/hiku/copy';
+import type { DraftPicture } from '../../lib/hiku/picture-drafts';
+import { PICTURE_ACCEPT, PICTURE_MAX_COUNT } from '../../lib/hiku/pictures';
 import { AttachControl, type AttachProps } from './AttachControl';
+import { PictureStrip } from './PictureStrip';
 // M047 slice M mount point: the "@" menu of the user's own agents.
 import type { ComposerMention } from './mine/AgentMention';
 
 export const COMPOSER_MAX_CHARS = 8_000;
 
 export type ComposerKind = 'setup_christy' | 'setup_lexy' | null;
+
+/** The composer's pictures (M047): the drafts and what to do with files and removals. */
+export interface ComposerPictures {
+  items: readonly DraftPicture[];
+  onAdd: (files: File[]) => void;
+  onRemove: (key: string) => void;
+  /** The last refusal, shown under the thumbnails. */
+  error: string | null;
+  /** What a screen reader hears after an add or a remove. */
+  announcement: string;
+}
 
 export interface ComposerProps {
   value: string;
@@ -45,6 +62,8 @@ export interface ComposerProps {
   attach?: AttachProps;
   /** M047 slice M: the "@" menu of the user's own agents (absent while that switch is off). */
   mention?: ComposerMention;
+  /** M047 pasted pictures: absent, and the composer takes text only, as before. */
+  pictures?: ComposerPictures;
 }
 
 function SendIcon() {
@@ -74,11 +93,51 @@ export function Composer({
   footer = true,
   attach,
   mention,
+  pictures,
 }: ComposerProps) {
   const reasonId = useId();
   const noteId = useId();
+  const hintId = useId();
+  const pictureInput = useRef<HTMLInputElement | null>(null);
+  const boxRef = useRef<HTMLTextAreaElement | null>(null);
+  const [dragging, setDragging] = useState(false);
   const disabled = Boolean(disabledReason);
-  const canSend = !disabled && !sending && value.trim() !== '';
+  const readyPictures = pictures ? pictures.items.filter((p) => p.status === 'ready').length : 0;
+  const preparing = pictures ? pictures.items.some((p) => p.status === 'preparing') : false;
+  // A message may be pictures only; one waits while a picture is still being made ready.
+  const canSend = !disabled && !sending && !preparing && (value.trim() !== '' || readyPictures > 0);
+  const setBox = useCallback(
+    (el: HTMLTextAreaElement | null) => {
+      boxRef.current = el;
+      if (typeof textareaRef === 'function') textareaRef(el);
+      else if (textareaRef) (textareaRef as { current: HTMLTextAreaElement | null }).current = el;
+    },
+    [textareaRef],
+  );
+
+  const imageFiles = (list: FileList | null | undefined): File[] => Array.from(list ?? []).filter((f) => f.type.startsWith('image/'));
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!pictures || disabled) return;
+    // A clipboard that holds text (cells copied from a spreadsheet, a Word table) pastes that text and no picture: those
+    // arrive with an image of the cells next to the text. Only a clipboard with no text at all takes the picture.
+    if (event.clipboardData?.getData('text/plain')) return;
+    const files = imageFiles(event.clipboardData?.files);
+    if (files.length === 0) return;
+    pictures.onAdd(files);
+    event.preventDefault();
+  };
+  const hasFiles = (event: DragEvent<HTMLElement>) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
+  const onDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!pictures || disabled || !hasFiles(event)) return;
+    event.preventDefault();
+    setDragging(true);
+  };
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (!pictures || disabled || !hasFiles(event)) return;
+    event.preventDefault();
+    setDragging(false);
+    pictures.onAdd(Array.from(event.dataTransfer.files));
+  };
 
   const submit = () => {
     if (!canSend) return;
@@ -128,18 +187,38 @@ export function Composer({
         </p>
       )}
       <div
+        onDragOver={pictures ? onDragOver : undefined}
+        onDragLeave={pictures ? () => setDragging(false) : undefined}
+        onDrop={pictures ? onDrop : undefined}
         className={cx(
           'relative rounded-card border border-line-strong bg-surface px-3.5 pb-3 pt-3 transition-colors focus-within:border-ink',
           disabled && 'bg-surface-secondary',
+          dragging && 'border-ink bg-surface-secondary',
         )}
       >
         {mention?.popup}
+        {pictures && (
+          <>
+            {/* Mounted from the start, so a live region is read when its text changes. */}
+            <span role="status" className="sr-only" data-hiku-picture-status="">
+              {pictures.announcement}
+            </span>
+            <PictureStrip items={pictures.items} onRemove={pictures.onRemove} onFocusBox={() => boxRef.current?.focus()} />
+            {pictures.error && (
+              <p role="alert" className="mb-2 text-label text-error-text" data-hiku-picture-error="">
+                {pictures.error}
+              </p>
+            )}
+            {dragging && <p className="mb-2 text-label text-ink-secondary">{HIKU_PICTURE_TEXT.dropHere}</p>}
+          </>
+        )}
         <textarea
           {...mention?.inputProps}
-          ref={textareaRef}
+          ref={setBox}
           value={value}
           onChange={(e) => onChange(e.target.value.slice(0, COMPOSER_MAX_CHARS))}
           onKeyDown={onKeyDown}
+          onPaste={onPaste}
           placeholder={placeholder}
           aria-label={HIKU_COPY.composerLabel}
           aria-describedby={describedBy}
@@ -151,6 +230,44 @@ export function Composer({
         <div className="mt-2 flex items-center gap-1.5">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
             <AttachControl attach={attach} />
+            {pictures && (
+              <>
+                <button
+                  type="button"
+                  aria-disabled={disabled || pictures.items.length >= PICTURE_MAX_COUNT || undefined}
+                  aria-describedby={hintId}
+                  title={HIKU_PICTURE_TEXT.attachHint}
+                  onClick={() => {
+                    if (!disabled && pictures.items.length < PICTURE_MAX_COUNT) pictureInput.current?.click();
+                  }}
+                  className={cx(
+                    chipClass,
+                    disabled || pictures.items.length >= PICTURE_MAX_COUNT
+                      ? 'cursor-not-allowed border-line-strong bg-surface text-ink-tertiary'
+                      : 'border-line-strong bg-surface text-ink-secondary hover:text-ink',
+                  )}
+                >
+                  {HIKU_COPY.addPicture}
+                </button>
+                <span id={hintId} className="sr-only">
+                  {HIKU_PICTURE_TEXT.attachHint}
+                </span>
+                <input
+                  ref={pictureInput}
+                  type="file"
+                  hidden
+                  multiple
+                  accept={PICTURE_ACCEPT}
+                  data-hiku-picture-input=""
+                  onChange={(event) => {
+                    const files = Array.from(event.target.files ?? []);
+                    // Clear it, so picking the same file again fires again.
+                    event.target.value = '';
+                    if (files.length > 0) pictures.onAdd(files);
+                  }}
+                />
+              </>
+            )}
             {chip('setup_christy', HIKU_COPY.chipChristy)}
             {chip('setup_lexy', HIKU_COPY.chipLexy)}
           </div>

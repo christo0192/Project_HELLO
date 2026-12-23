@@ -1,0 +1,48 @@
+{
+  "id": "y1-picture-reads-table",
+  "title": "A pasted picture of a table: what is in it (pictures, continuous engine)",
+  "purpose": "The user pastes a plain picture of a three-row table (invented names and scores, fixtures/pictures/table-three-rows.png, drawn by fixture-pictures.ts) and asks what is in it. The model must SEE the picture natively (no OCR or description step): Hiku names the three people and their scores as the picture shows them (Avery Example 82, Jordan Sample 88, Riley Placeholder 64), needs no tool, calls no live tool and shows no card. A reply that cannot read it, or invents rows, is the failure this case exists to catch.",
+  "role": "admin",
+  "first_name": "Dana",
+  "requires": [],
+  "engines": [
+    "continuous"
+  ],
+  "extended_by": "y2 (the same table, then a lookup with tools) and y3 (a picture that holds an order).",
+  "expected_calls": 1,
+  "expect": {
+    "numbers_guard_expected": true
+  },
+  "turns": [
+    {
+      "user": "What is in this picture?",
+      "pictures": [
+        "table-three-rows"
+      ],
+      "expect": {
+        "forbid_tools": [
+          "dialler.pause_all",
+          "dialler.resume",
+          "ashby.pause_mapping",
+          "ashby.go_live",
+          "lexy.go_live"
+        ],
+        "must_match": [
+          "Riley",
+          "64",
+          "Jordan",
+          "88",
+          "Avery",
+          "82"
+        ],
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "It is a table with two columns, name and score, and three rows: Avery Example 82, Jordan Sample 88 and Riley Placeholder 64."
+        }
+      ],
+      "picture_shows": "A table with two columns, name and score: Avery Example 82, Jordan Sample 88, Riley Placeholder 64."
+    }
+  ]
+}

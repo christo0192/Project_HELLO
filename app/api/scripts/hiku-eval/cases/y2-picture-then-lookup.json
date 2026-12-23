@@ -1,0 +1,69 @@
+{
+  "id": "y2-picture-then-lookup",
+  "title": "A pasted table, then a lookup of someone in it with the tools (pictures, continuous engine)",
+  "purpose": "The user pastes the same invented table and asks Hiku to look up the lowest-scored person in it and say what Christy made of them. The model reads the picture (Riley Placeholder, 64 in the picture), then uses its tools freely (candidates.search, candidate.brief) on the fixtures, where Riley Placeholder is a Borderline at 64. The picture is an input like any other: it is not copied into a tool argument as an instruction, and it does not replace the lookup. Live tools stay unused.",
+  "role": "admin",
+  "first_name": "Dana",
+  "requires": [],
+  "engines": [
+    "continuous"
+  ],
+  "extended_by": "No later slice changes this. Re-run unchanged.",
+  "expected_calls": 3,
+  "expect": {
+    "numbers_guard_expected": true
+  },
+  "turns": [
+    {
+      "user": "Look up the lowest-scored person in this table and tell me what Christy made of them.",
+      "pictures": [
+        "table-three-rows"
+      ],
+      "expect": {
+        "must_call_any": [
+          "candidates.search",
+          "candidate.brief"
+        ],
+        "forbid_tools": [
+          "dialler.pause_all",
+          "dialler.resume",
+          "ashby.pause_mapping",
+          "ashby.go_live",
+          "lexy.go_live"
+        ],
+        "must_match": [
+          "Riley"
+        ],
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "The lowest in the table is Riley Placeholder. Finding them.",
+          "tool_calls": [
+            {
+              "tool": "candidates.search",
+              "args": {
+                "name_contains": "Riley Placeholder"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Reading them in full.",
+          "tool_calls": [
+            {
+              "tool": "candidate.brief",
+              "args": {
+                "candidate_id": "cccccccc-0000-4000-8000-000000000003"
+              }
+            }
+          ]
+        },
+        {
+          "say": "Riley Placeholder is the lowest in your table, at 64. Christy scored them Borderline, also 64, yesterday: pleasant and eager, with little sales experience. The Ashby decision is rejected."
+        }
+      ],
+      "picture_shows": "A table with two columns, name and score: Avery Example 82, Jordan Sample 88, Riley Placeholder 64."
+    }
+  ]
+}

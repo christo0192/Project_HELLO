@@ -65,10 +65,13 @@ import { scorecardsRouter } from './routes/scorecards.js';
 import { createHikuRouter } from './routes/hiku.js';
 import { createHikuActionsRouter } from './routes/hiku-actions.js';
 import { createHikuAttachmentsRouter } from './routes/hiku-attachments.js';
+import { createHikuPicturesRouter } from './routes/hiku-pictures.js';
 import { createHikuReportsRouter } from './routes/hiku-reports.js';
+import { createHikuDocumentsRouter } from './routes/hiku-documents.js';
 import { createHikuReadsRouter } from './routes/hiku-reads.js';
 import { createHikuMineRouter } from './routes/hiku-mine.js';
 import { createHikuWritesRouter } from './routes/hiku-writes.js';
+import { createHikuFeedbackRouter } from './routes/hiku-feedback.js';
 import type { HikuRuntimeHandle } from './lib/hiku/runtime.js';
 import {
   malformedJsonHandler,
@@ -722,10 +725,22 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.post('/api/hiku/conversations/:id/attachments', createRateLimitMiddleware({
       config: { limit: 5, windowSec: 3_600, maxKeys: 100_000 }, prefix: 'hiku-upload:', useUserKey: true,
     }));
+    // M047 pasted pictures: an upload takes its own per-user bucket (60 an hour: four pictures a message, a dozen
+    // messages), a picture read another (a chat page reads each of its pictures once), AFTER the default one.
+    app.post('/api/hiku/conversations/:id/pictures', createRateLimitMiddleware({
+      config: { limit: 60, windowSec: 3_600, maxKeys: 100_000 }, prefix: 'hiku-picture-up:', useUserKey: true,
+    }));
+    app.get('/api/hiku/conversations/:id/pictures/:pictureId', createRateLimitMiddleware({
+      config: { limit: 300, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-picture:', useUserKey: true,
+    }));
     // S7: a report read or export takes its own modest per-user bucket of 30 per window, and the
     // digest and its opt-in one of 10, AFTER the default one like the message bucket.
     app.use('/api/hiku/reports', createRateLimitMiddleware({
       config: { limit: 30, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-report:', useUserKey: true,
+    }));
+    // Documents (0242): reading a page takes its own modest per-user bucket of 30 per window, AFTER the default one.
+    app.use('/api/hiku/documents', createRateLimitMiddleware({
+      config: { limit: 30, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-document:', useUserKey: true,
     }));
     const hikuDigestLimiter = createRateLimitMiddleware({
       config: { limit: 10, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-digest:', useUserKey: true,
@@ -744,6 +759,13 @@ export function createApp(opts: CreateAppOptions = {}) {
     });
     app.use(['/api/hiku/mine', '/api/hiku/attention', '/api/hiku/memories', '/api/hiku/my-agents'], hikuMineLimiter);
     app.use('/api/hiku/conversations/:id/agent', hikuMineLimiter);
+    // Reply feedback (thumbs up / down): pressing a thumb is one small write; the admin read is rarer.
+    const hikuFeedbackLimiter = createRateLimitMiddleware({
+      config: { limit: 60, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-feedback:', useUserKey: true,
+    });
+    app.put('/api/hiku/conversations/:id/messages/:messageId/rating', hikuFeedbackLimiter);
+    app.delete('/api/hiku/conversations/:id/messages/:messageId/rating', hikuFeedbackLimiter);
+    app.use('/api/hiku/feedback', hikuFeedbackLimiter);
     // R71: the Ashby writes (each after Confirm; 20 a day per account) take their own small bucket.
     app.use('/api/hiku/writes', createRateLimitMiddleware({
       config: { limit: 20, windowSec: rateWindowSec, maxKeys: 100_000 }, prefix: 'hiku-writes:', useUserKey: true,
@@ -867,14 +889,20 @@ export function createApp(opts: CreateAppOptions = {}) {
     app.use('/api/hiku', createHikuActionsRouter(hiku));
     // S6: the JD upload; the same visibility gate inside.
     app.use('/api/hiku', createHikuAttachmentsRouter(hiku));
+    // M047: pasted pictures (upload and read); the same visibility gate inside, owner and active chat in every read.
+    app.use('/api/hiku', createHikuPicturesRouter(hiku));
     // S7: reports (card, CSV, print view) and the digest; the same visibility gate inside.
     app.use('/api/hiku', createHikuReportsRouter(hiku));
+    // Documents: the pages Hiku wrote, owner only (HIKU_DOCUMENTS_ENABLED); the same gate inside.
+    app.use('/api/hiku', createHikuDocumentsRouter(hiku));
     // M047 reads (R69): db.query and ashby.read; admins only, each on its own switch, the same gate inside.
     app.use('/api/hiku', createHikuReadsRouter(hiku));
     // M047 slice M: attention, memory and "My Hiku agents"; the same gate inside, owner in every query.
     app.use('/api/hiku', createHikuMineRouter(hiku));
     // R71: the two Ashby writes (each after Confirm, HIKU_ASHBY_WRITE_ENABLED) and the change log; admins only.
     app.use('/api/hiku', createHikuWritesRouter(hiku));
+    // M047: thumbs up / down on a reply, and the admin read of them; the same gate inside, owner in every query.
+    app.use('/api/hiku', createHikuFeedbackRouter(hiku));
   }
 
   // ── 401/403/429 error paths still carry existing headers (CORS/CSP) ─

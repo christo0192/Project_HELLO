@@ -170,7 +170,11 @@ begin
     select 1 from pg_trigger t
      where t.tgconstrrelid in (select ('screening_v2.' || name)::regclass from _hks.tables)
        and t.tgrelid not in (select ('screening_v2.' || name)::regclass from _hks.tables)
-       and t.tgrelid is distinct from to_regclass('screening_v2.hiku_sessions')
+       -- Later Hiku tables that follow their chat or message on delete (each has its own migration test):
+       -- hiku_sessions (0220), hiku_reply_ratings (0237), hiku_pictures (0241), hiku_documents (0242).
+       and t.tgrelid not in (
+         select to_regclass(n) from unnest(array['screening_v2.hiku_sessions', 'screening_v2.hiku_reply_ratings',
+           'screening_v2.hiku_pictures', 'screening_v2.hiku_documents']) n where to_regclass(n) is not null)
   ) then
     raise exception 'posture: an existing table has a constraint trigger toward a Hiku table';
   end if;

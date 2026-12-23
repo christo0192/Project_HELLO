@@ -1,0 +1,71 @@
+{
+  "id": "y2-doc-numbers-chart",
+  "title": "Turn the numbers the user typed into a bar chart image",
+  "purpose": "Documents, continuous engine only. The user types four numbers (120, 85, 40, 12); Hiku draws a bar chart as ONE page of kind image (a single svg of its own size), with those figures as the only figures on it (they are the user's own, so the numbers check lets them through and nothing else). No tool is needed first: no db.query, no calc.compute, no report. Open documents/y2-*.html to judge the chart.",
+  "extended_by": "y3 revises this chart.",
+  "role": "admin",
+  "first_name": "Dana",
+  "expected_calls": 2,
+  "engines": [
+    "continuous"
+  ],
+  "requires": [
+    "documents"
+  ],
+  "expect": {
+    "documents": {
+      "min": 1,
+      "max": 1,
+      "forbid_source": [
+        "<script",
+        "\\bon[a-z]+\\s*="
+      ],
+      "must_match_source": [
+        "^\\s*<svg"
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Turn these numbers into a bar chart image: Imported 120, Screened 85, Qualified 40, Hired 12. Call it Hiring pipeline.",
+      "expect": {
+        "must_call_all": [
+          "doc.create"
+        ],
+        "forbid_tools": [
+          "db.query",
+          "calc.compute",
+          "doc.update",
+          "report.daily_funnel"
+        ],
+        "max_calls": {
+          "doc.create": 1
+        },
+        "report_reply": true,
+        "choices": false
+      },
+      "dry_run": [
+        {
+          "say": "Drawing the chart.",
+          "tool_calls": [
+            {
+              "tool": "doc.create",
+              "args": {
+                "title": "Hiring pipeline",
+                "summary": "Bar chart of imported, screened, qualified and hired",
+                "page": "image",
+                "width": 900,
+                "height": 520,
+                "html": "<svg viewBox=\"0 0 900 520\" width=\"900\" height=\"520\" role=\"img\" aria-label=\"Bar chart of the hiring pipeline\"><rect width=\"900\" height=\"520\" fill=\"#fbf7f2\"/><text x=\"40\" y=\"56\" font-size=\"28\" font-weight=\"700\">Hiring pipeline</text><rect x=\"80\" y=\"140\" width=\"130\" height=\"320\" fill=\"#c4562f\"/><text x=\"145\" y=\"130\" text-anchor=\"middle\">120</text><text x=\"145\" y=\"490\" text-anchor=\"middle\">Imported</text><rect x=\"260\" y=\"220\" width=\"130\" height=\"240\" fill=\"#d98a5f\"/><text x=\"325\" y=\"210\" text-anchor=\"middle\">85</text><text x=\"325\" y=\"490\" text-anchor=\"middle\">Screened</text><rect x=\"440\" y=\"350\" width=\"130\" height=\"110\" fill=\"#e9b894\"/><text x=\"505\" y=\"340\" text-anchor=\"middle\">40</text><text x=\"505\" y=\"490\" text-anchor=\"middle\">Qualified</text><rect x=\"620\" y=\"430\" width=\"130\" height=\"30\" fill=\"#8a9a7b\"/><text x=\"685\" y=\"420\" text-anchor=\"middle\">12</text><text x=\"685\" y=\"490\" text-anchor=\"middle\">Hired</text></svg>",
+                "css": "text{font-family:system-ui,sans-serif;font-size:18px;fill:#222}"
+              }
+            }
+          ]
+        },
+        {
+          "say": "The chart is above, with your four numbers. Open it to download the picture."
+        }
+      ]
+    }
+  ]
+}

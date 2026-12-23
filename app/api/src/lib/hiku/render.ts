@@ -39,6 +39,9 @@ import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { sha256Hex } from './canonical.js';
 import { parseChoicesCard } from './choices.js';
+import { documentTranscript, isDocumentCard } from './documents/card.js';
+import { picturesOfCard } from './pictures.js';
+import { HIKU_PICTURE_TRANSCRIPT } from './picture-messages.js';
 import { isTableReportCard, tableReportTranscript } from './ready-reports/card.js';
 import type { HikuMessage } from './store.js';
 import type { HikuStaffRole, HikuToolCallRow, HikuToolRegistry } from './tools/registry.js';
@@ -94,11 +97,14 @@ const LOOKALIKE_LT = /[＜‹〈﹤]/g;
 const LOOKALIKE_GT = /[＞›〉﹥]/g;
 // NUL and C0 controls except tab and newline; DEL.
 const RENDER_CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/g;
+// U+2028 and U+2029 are line terminators to some receivers: they become an ordinary newline, so no text can start a second "line".
+const LINE_SEPARATORS = /[\u2028\u2029]/g;
 
 /** `&`, `<`, `>` (and their look-alikes) escaped, controls removed: no text we did not write can form a tag. */
 export function escapeText(text: string): string {
   return text
     .replace(RENDER_CONTROL, '')
+    .replace(LINE_SEPARATORS, '\n')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -193,6 +199,13 @@ export interface HikuRenderInput {
   olderToolCalls: readonly HikuToolCallRow[];
   /** This turn's tool results (verbatim). */
   currentResults: readonly HikuRenderedToolResult[];
+  /**
+   * Pasted pictures (M047): which pictures of the history this run hands to the model as image blocks (by id), or
+   * null when it cannot hand over any (the step engine, a brain without picture support). Absent: the same as null.
+   * A picture of a user message that is not in the set reads as "attached earlier, not shown again" when the run
+   * shows others, else as "not shown to you".
+   */
+  pictures?: { shown: ReadonlySet<string> | null };
   /** One-line reason the previous reply could not be used (the repair step). */
   repairHint?: string | null;
   /** Slice 1 review: the one last step after a per-turn limit (fixed server text). */
@@ -231,6 +244,8 @@ function cardSummary(card: Record<string, unknown> | null): string {
   if (type === 'asks') return '';
   // Ready-made reports: the numbers once, compactly, so a later turn can answer from them (the app drew the tables).
   if (isTableReportCard(card)) return tableReportTranscript(card);
+  // Documents: one compact line (title, summary, page kind, version, id), never the page's source.
+  if (isDocumentCard(card)) return documentTranscript(card);
   return `${type} card${label ? `: ${label}` : ''}`;
 }
 
@@ -255,13 +270,30 @@ function choicesLine(card: Record<string, unknown> | null): string {
   return `\n[choices you offered, as buttons: ${qs.join(' ')}]`;
 }
 
-function messagePart(m: HikuMessage): Part {
+/**
+ * What the model reads about the pictures of one user message (fixed server text, never the user's words): the ones
+ * handed over as image blocks this run are named once with their count (they sit above the transcript, in order); the
+ * others are marked as attached earlier; when the run hands over none, they are said not to be shown.
+ */
+function pictureLines(m: HikuMessage, pictures: HikuRenderInput['pictures']): string {
+  const refs = picturesOfCard(m.card);
+  if (refs.length === 0) return '';
+  const shown = pictures?.shown ?? null;
+  if (shown === null) return `\n${HIKU_PICTURE_TRANSCRIPT.unavailable(refs.length)}`;
+  const here = refs.filter((r) => shown.has(r.id)).length;
+  const lines: string[] = [];
+  if (here > 0) lines.push(HIKU_PICTURE_TRANSCRIPT.shown(here));
+  for (let i = here; i < refs.length; i += 1) lines.push(HIKU_PICTURE_TRANSCRIPT.earlier);
+  return `\n${lines.join('\n')}`;
+}
+
+function messagePart(m: HikuMessage, pictures?: HikuRenderInput['pictures']): Part {
   const body = m.body ?? '';
   const wrap = (open: string, close: string, content: string): Part => ({ text: `${open}${content}${close}`, cut: `${open}${CUT_MARKER}${close}` });
   if (m.author === 'user') {
     // Calibration slice 1: an answer to choices says which message it answers.
     const answers = m.card?.type === 'choices_answer' && typeof m.card.seq === 'number' && Number.isSafeInteger(m.card.seq) ? ` answers_choices_of=${m.card.seq}` : '';
-    return wrap(`<user seq=${m.seq}${answers}>`, '</user>', escapeText(body));
+    return wrap(`<user seq=${m.seq}${answers}>`, '</user>', `${escapeText(body)}${pictureLines(m, pictures)}`);
   }
   if (m.kind === 'card') {
     const type = typeof m.card?.type === 'string' ? m.card.type : 'card';
@@ -350,7 +382,7 @@ export function renderStepInput(input: HikuRenderInput): HikuRendered {
         logged.add(m.turnId);
         parts.push(toolLogPart(m.turnId, olderByTurn.get(m.turnId) as HikuToolCallRow[]));
       }
-      parts.push(messagePart(m));
+      parts.push(messagePart(m, input.pictures));
     }
     flushResults(Number.MAX_SAFE_INTEGER);
     return parts;

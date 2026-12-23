@@ -25,6 +25,8 @@ import type { HikuToolContext, HikuToolDefinition } from './registry.js';
 import { createPipelineTools, HIKU_PIPELINE_ROUTES } from './pipeline-tools.js';
 import type { HikuPipelineReader } from '../pipeline-store.js';
 import { createBucketTools, HIKU_BUCKET_ROUTE_LIST } from './bucket-tools.js';
+import { createDocumentTools } from './document-tools.js';
+import type { HikuDocumentStore } from '../documents/store.js';
 import { createReadyReportTools, type HikuReadyReportToolDeps } from './ready-report-tools.js';
 import { createReportTools, HIKU_REPORT_ROUTES } from './report-tools.js';
 import { createReviewTools, type HikuReviewToolDeps } from './review-tools.js';
@@ -87,6 +89,12 @@ export interface HikuToolSetDeps {
    * exist (the step engine's catalogue and prompt never mention them). Their route is candidate.transcript's own.
    */
   reviews?: Omit<HikuReviewToolDeps, 'routes'>;
+  /**
+   * Documents (tools/document-tools.ts): doc.create, doc.update and doc.get. Passed ONLY for the continuous engine: without
+   * it the tools do not exist (the step engine's envelope caps one call's arguments far below a page, and it is the
+   * rollback path). On `documents` (HIKU_DOCUMENTS_ENABLED, off).
+   */
+  documents?: { store: HikuDocumentStore };
   /** Calibration slice 2: db.query / ashby.read calls per question (the continuous engine lifts the cap). */
   readsPerTurn?: number;
   /** TEST SEAM ONLY: extra tool definitions appended last (production passes none). */
@@ -125,6 +133,8 @@ export function createHikuToolSet(deps: HikuToolSetDeps): HikuToolDefinition[] {
     // Candidate buckets (HIKU_BUCKETS_ENABLED, off; bucket.list is a read): both engines.
     ...createBucketTools({ routes }),
     ...(deps.reviews ? createReviewTools({ routes, ...deps.reviews }) : []),
+    // Documents (HIKU_DOCUMENTS_ENABLED, off; continuous engine only): a page Hiku designs, drawn by the app.
+    ...(deps.documents ? createDocumentTools({ store: deps.documents.store, clock, turnMemo, postCard: deps.reports.postCard }) : []),
     ...(deps.extraTools ?? []),
   ];
 }

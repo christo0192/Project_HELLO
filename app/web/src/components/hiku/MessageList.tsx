@@ -17,14 +17,17 @@ import { useMemo, useRef, type ReactNode } from 'react';
 import { InlineNotice } from '../design';
 import type { NoticeTone } from '../design';
 import { cx } from '../design/cx';
-import { HIKU_COPY, HIKU_UPLOAD_TEXT } from '../../lib/hiku/copy';
+import { HIKU_COPY, HIKU_PICTURES_ONLY_BODY, HIKU_UPLOAD_TEXT } from '../../lib/hiku/copy';
 import type { HikuAttachmentCard } from '../../lib/hiku/types';
 import { actionFor, messageKey } from '../../lib/hiku/cache';
 import type { HikuCachedDetail, HikuCachedMessage } from '../../lib/hiku/cache';
 import { confirmCardAnchor, parseCard, type ConfirmCardData } from '../../lib/hiku/cards';
 import type { ActionOutcome } from '../../lib/hiku/queries';
 import { HikuMark, type HikuMarkMood } from './Avatars';
+import { MessagePictures } from './MessagePictures';
+import { parsePicturesCard } from '../../lib/hiku/pictures';
 import { HikuText } from './HikuText';
+import { ReplyFeedback } from './ReplyFeedback';
 import { AgentDraftCard } from './cards/AgentDraftCard';
 import { ConfirmCard } from './cards/ConfirmCard';
 import { DigestCard } from './cards/DigestCard';
@@ -38,6 +41,8 @@ import { MineCardView } from './mine/MineCards';
 import { parseMineCard } from '../../lib/hiku/mine';
 import { parseTableReportCard } from '../../lib/hiku/table-report';
 import { TableReportCard } from './cards/TableReportCard';
+import { isDocumentCard } from '../../lib/hiku/document';
+import { DocumentCardView } from './cards/DocumentCard';
 
 const VERIFY_TONE: Record<string, NoticeTone> = {
   verified: 'success',
@@ -176,6 +181,7 @@ function CardView({ message, props }: { message: HikuCachedMessage; props: Messa
   const tableReport = useMemo(() => parseTableReportCard(message.card), [message.card]);
   if (mine) return <MineCardView card={mine} />;
   if (tableReport) return <TableReportCard card={tableReport} />;
+  if (isDocumentCard(message.card)) return <DocumentCardView card={message.card} body={message.body} />;
   if (!parsed) return <Neutral body={message.body} />;
   switch (parsed.kind) {
     case 'confirm':
@@ -331,7 +337,9 @@ export function MessageList(props: MessageListProps) {
             const reason = message.local?.error && message.local.error !== props.blockText ? message.local.error : null;
             return (
               <article key={messageKey(message)} aria-label="You said" className="flex flex-col items-end gap-1.5">
-                <UserBubble text={message.body} failed={failed} />
+                {/* M047 pasted pictures: a message of pictures only has no bubble; its pictures show under it. */}
+                {!(parsePicturesCard(message.card).length > 0 && message.body === HIKU_PICTURES_ONLY_BODY) && <UserBubble text={message.body} failed={failed} />}
+                <MessagePictures conversationId={detail.conversation.id} card={message.card} />
                 {failed && (
                   <p className="flex flex-wrap items-center justify-end gap-2 text-label text-error-text">
                     <span>
@@ -361,6 +369,7 @@ export function MessageList(props: MessageListProps) {
               </span>
               <div className={cx('min-w-0 flex-1 pt-0.5', arrived(message) && 'hiku-reply-in')}>
                 <HikuBody message={message} props={props} isLast={isLast} />
+                <ReplyFeedback detail={detail} message={message} />
               </div>
             </article>
           );
