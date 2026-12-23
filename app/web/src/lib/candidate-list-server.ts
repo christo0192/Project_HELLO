@@ -43,6 +43,7 @@ import {
   type CandidateFilters,
   type CandidateListView,
   type TaCounts,
+  isTaPriority,
 } from '../components/talent/candidateFilters';
 import { isReviewId } from './review-queue';
 import { formatRubricParam, type RubricSelection } from '../components/talent/rubricFilter';
@@ -300,6 +301,9 @@ export const LIST_FILTER_KEYS = [
   // 0227: one candidate bucket. An API or database that predates it answers 422 naming `bucket`: the page
   // then stops offering it (`markBucketFilterRefused`) and drops it from the address.
   'bucket',
+  // 0244 (M058): the review priority (comma list of high, medium, low). A server with it switched off, a
+  // database before 0244 or an older API answers 422 naming `priority`, and that query is the legacy list's.
+  'priority',
 ] as const;
 /** The list's view keys. */
 export const LIST_VIEW_KEYS = ['page', 'size', 'sort', 'dir'] as const;
@@ -574,6 +578,8 @@ function rowOf(raw: Json): Candidate {
     phone_e164: textOrNull(raw.phone_e164),
     created_at: typeof raw.created_at === 'string' ? raw.created_at : '',
     skills: Array.isArray(raw.skills) ? raw.skills.filter((skill): skill is string => typeof skill === 'string') : [],
+    // 0244: on every row or on none; any value but a band is no band.
+    ...('ta_priority' in raw ? { ta_priority: isTaPriority(raw.ta_priority) ? raw.ta_priority : null } : {}),
   };
 }
 

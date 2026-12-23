@@ -453,3 +453,28 @@ describe('a bucket as a filter (0227)', () => {
     expect(renderHook(() => fresh.useBucketFilterRefused()).result.current).toBe(false);
   });
 });
+
+describe('the review priority (0244)', () => {
+  const ID = 'b0c4e700-0000-4000-8000-000000000100';
+  it('is a key the server is sent, right after the bucket, and the walk keeps it', () => {
+    const at = LIST_FILTER_KEYS.indexOf('priority');
+    expect(at).toBe(LIST_FILTER_KEYS.indexOf('bucket') + 1);
+    expect(
+      serverListParams({ ...EMPTY_CANDIDATE_FILTERS, taDecisions: ['pending'], taPriorities: ['low', 'high'], bucket: ID }, DEFAULT_CANDIDATE_VIEW).toString(),
+    ).toBe(`ta=pending&bucket=${ID}&priority=high%2Clow`);
+    expect(sanitizeListQuery('?ta=pending&priority=high&page=2')).toBe('ta=pending&priority=high&page=2');
+  });
+  it('is not sent when nothing is ticked, so every existing query is unchanged', () => {
+    expect(serverListParams({ ...EMPTY_CANDIDATE_FILTERS, taDecisions: ['pending'], taPriorities: [] }, DEFAULT_CANDIDATE_VIEW).toString())
+      .toBe('ta=pending');
+  });
+  it('rows keep a band, turn any other value into null, and stay without the field when the server sends none', () => {
+    const row = { id: C1, status: 'screened', created_at: '2026-12-01T00:00:00Z' };
+    const answer = readPageAnswer({
+      ...PAGE,
+      rows: [{ ...row, ta_priority: 'high' }, { ...row, id: C2, ta_priority: 'urgent' }, { ...row, ta_priority: null }],
+    });
+    expect(answer.rows.map((r) => r.ta_priority)).toEqual(['high', null, null]);
+    expect(readPageAnswer({ ...PAGE, rows: [row] }).rows[0]).not.toHaveProperty('ta_priority');
+  });
+});

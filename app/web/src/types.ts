@@ -436,6 +436,9 @@ export type TaDecision = 'accepted' | 'rejected' | 'pending';
 /** Lead lane (0218): see `Candidate.lead_lane`. */
 export type LeadLane = 'warm' | 'cold';
 
+/** Review priority for a TA-pending candidate (0244, M058): see `Candidate.ta_priority`. */
+export type TaPriority = 'high' | 'medium' | 'low';
+
 export interface Candidate {
   id: string;
   /**
@@ -532,6 +535,14 @@ export interface Candidate {
    * row takes its job from; null for none. ABSENT when the API could not read it: the lane is then hidden.
    */
   lead_lane?: LeadLane | null;
+  /**
+   * The review priority (0244, M058; list only): high | medium | low, ranked from the scorecard against how
+   * TAs decided on past candidates of the same job. Null unless the TA decision is pending and the job is on
+   * the priority allowlist. It only orders manual review; nothing reads it to decide. On every row or on
+   * none: ABSENT when the server has it switched off or could not read it (the Review priority filter is
+   * then not offered, and a `priority` in the address is kept but not applied).
+   */
+  ta_priority?: TaPriority | null;
   /**
    * Phone-screen progress (list and detail endpoints). Optional: payloads
    * that predate the fields, and the Ashby scoped review, omit them.

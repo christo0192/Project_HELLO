@@ -47,6 +47,9 @@ import {
 import { isTaDecision, isTaDecisionEnabled, TA_DECISIONS } from './candidate-ta-decision.js';
 import { CANDIDATE_GROUP_ORDER, isCandidateGroup, type CandidateGroup } from './candidate-facts/candidate-group.js';
 import { isLeadLane } from './candidate-lead-lane.js';
+import { isTaPriorityServed } from './candidate-list-query.js';
+import { isBand } from './ta-priority/banding.js';
+import { taPriorityDbReady } from './ta-priority/rpc.js';
 
 const logger = createLogger('candidates');
 
@@ -56,6 +59,7 @@ export const LIST_ROW_KEYS = [
   'created_at', 'latest_recommendation', 'latest_score', 'resume_review', 'intake_type', 'ashby_job_status',
   'ashby_job_id', 'dial_count', 'phone_state', 'phone_state_reason', 'last_dialed_at', 'review_state',
   'reviewed_at', 'reviewed_by', 'rubric', 'ta_decision', 'group', 'group_sub', 'scorecard_at', 'lead_lane',
+  'ta_priority',
 ] as const;
 
 export type ListRow = Record<(typeof LIST_ROW_KEYS)[number], unknown>;
@@ -112,13 +116,23 @@ const INVALID_CODES = new Set(['22023', '22P02']);
  * the eight, the viewer's for a viewer), its Disconnected sub-status (null otherwise) and the scorecard date.
  * A group outside the eight (a row the refresher has not rebuilt cannot be served: readiness waits for every
  * row) is sent as null, never as a made-up group.
+ *
+ * `ta_priority` (0244, M058) is on-or-none like `ta_decision`: on every row while TA_PRIORITY_ENABLED is on and
+ * CANDIDATE_TA_DECISION is not off (high / medium / low only beside a TA-pending decision, else null), and off
+ * every row otherwise. The SQL already nulls it unless the decision is pending and no decision-use block applies;
+ * the pending check is repeated here. A database before 0244 answers no such field: null on every row.
  */
 export function shapeListRow(raw: Json, role: CandidateListPrincipal['appRole']): ListRow {
   const taOn = isTaDecisionEnabled();
+  const priorityOn = isTaPriorityServed();
   const ordered: Json = {};
   for (const key of LIST_ROW_KEYS) {
     if (key === 'ta_decision') {
       if (taOn) ordered[key] = isTaDecision(raw[key]) ? raw[key] : null;
+      continue;
+    }
+    if (key === 'ta_priority') {
+      if (priorityOn) ordered[key] = isBand(raw[key]) && raw.ta_decision === 'pending' ? raw[key] : null;
       continue;
     }
     if (key === 'group') {
@@ -430,6 +444,14 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
   const map = <T>(r: ReadResult<Json>, f: (body: Json) => T): ReadResult<T> =>
     (r.kind === 'ok' ? { kind: 'ok', body: f(r.body) } : r);
   /**
+   * 0244: a review priority filter on a database without migration 0244 would be ignored by its SQL (a wider
+   * list). Asked before any read (taPriorityDbReady, cached a minute): not ready is 422 naming `priority`.
+   */
+  const priorityGate = async (filters: CandidateListFilters): Promise<ReadResult<never> | null> =>
+    (filters.taPriorities && filters.taPriorities.length > 0 && !(await taPriorityDbReady(deps.client))
+      ? { kind: 'unsupported', keys: ['priority'] }
+      : null);
+  /**
    * A filter a database before its migration would ignore: a lane before 0218 (its answer lacks `lead_ready`) or a bucket
    * before 0227 (no `bucket_ready`). Never a wider list: the route answers 422 naming the key, and the web goes legacy.
    */
@@ -463,6 +485,8 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
           },
         };
       }
+      const blocked = await priorityGate(filters);
+      if (blocked) return blocked;
       const r = laneGate(filters, await read('candidate_list_page', {
         p_query: buildCandidateListQuery(principal, filters, view),
         p_limit: view.size,
@@ -491,6 +515,8 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
       view: CandidateListView,
       opts: { rubricGroup?: boolean } = {},
     ): Promise<ReadResult<Json>> {
+      const blocked = await priorityGate(filters);
+      if (blocked) return blocked;
       const r = laneGate(filters, await read('candidate_list_facets', {
         p_query: { ...buildCandidateListQuery(principal, filters, view), rubric_group: opts.rubricGroup ?? true },
       }, ownerOf(principal)));
@@ -533,6 +559,8 @@ export function createCandidateListReader(deps: CandidateListReaderDeps) {
       view: CandidateListView,
       current: string,
     ): Promise<ReadResult<ReviewNextAnswer>> {
+      const blocked = await priorityGate(filters);
+      if (blocked) return blocked;
       const r = laneGate(filters, await read('candidate_list_review_next', {
         p_query: buildCandidateListQuery(principal, filters, view),
         p_current: current,

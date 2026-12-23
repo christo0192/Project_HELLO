@@ -44,11 +44,16 @@
  * base as those counts, "M not tracked in Ashby" when M > 0. The "Of N with a recommendation." line
  * stays as it was. Not drawn while the rows carry no TA decision.
  *
+ * REVIEW PRIORITY (0244, M058). Directly below "TA pending" inside the TA sub-group, indented one step
+ * more: a small "Review priority" group with High, Medium and Low (offered without a number), and one line
+ * saying what it is. Drawn while the rows carry the priority, or while one is ticked (so a tick can always be
+ * taken off); a tick that cannot be applied right now says so on its own line. No new row on the page.
+ *
  * LEAD TYPE (0218). At the top of the right column: All leads, Warm · Hello Christy and Cold · New Lead,
  * radio buttons (one at a time) with their counts: the same choice as the control above the colour bar.
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { cx } from '../design/cx';
 import { markVar, type MarkTone } from '../design/tones';
@@ -56,6 +61,7 @@ import { useModal } from '../design/useModal';
 import { drawnScale } from '../../lib/drawn-scale';
 import { PipelineBar } from './PipelineBar';
 import { RUBRIC_LEVELS, RUBRIC_NOTES, type RubricLevel, type RubricNote } from './rubricFilter';
+import { TA_PRIORITY_FILTER_HINT, TA_PRIORITY_UNAVAILABLE_NOTE } from './candidateFilters';
 
 export interface FilterOption {
   key: string;
@@ -117,6 +123,11 @@ export interface CandidateFiltersPanelProps {
    * recommendation are not tracked in Ashby. Null or absent: not drawn.
    */
   ta?: { group: FilterGroup; untracked: number } | null;
+  /**
+   * "Review priority" (0244), nested under "TA pending" in the TA sub-group. `unavailable`: a tick in the
+   * address that cannot be applied right now. Null or absent: not drawn.
+   */
+  taPriority?: { group: FilterGroup; unavailable: boolean } | null;
   /** "Lead type" (0218): All leads, warm or cold, one at a time; null or absent: not drawn. */
   lead?: FilterGroup | null;
   /** "Intake" and "Resume", when the loaded rows carry them. */
@@ -203,6 +214,7 @@ function FiltersPanel({
   recommendation,
   assessedTotal,
   ta,
+  taPriority,
   lead,
   intake,
   resume,
@@ -348,7 +360,10 @@ function FiltersPanel({
               <Options group={recommendation} sheet={sheet} syncToken={syncToken} />
               {ta && (
                 <div className="ml-6" data-ta-group="">
-                  <OptionGroup group={ta.group} sub sheet={sheet} syncToken={syncToken} />
+                  <OptionGroup group={ta.group} sub sheet={sheet} syncToken={syncToken}>
+                    {/* 0244: inside the TA group, directly below "TA pending", its last option. */}
+                    {taPriority && <TaPriorityGroup priority={taPriority} sheet={sheet} syncToken={syncToken} />}
+                  </OptionGroup>
                   {/* Same base as the three TA counts above (the ticked recommendations), on its own line. */}
                   {ta.untracked > 0 && (
                     <p data-ta-untracked="" className="mt-1 text-xs text-ink-secondary">
@@ -357,6 +372,8 @@ function FiltersPanel({
                   )}
                 </div>
               )}
+              {/* A tick kept in the address while the TA group cannot be drawn: still reachable, to take it off. */}
+              {!ta && taPriority && <TaPriorityGroup priority={taPriority} sheet={sheet} syncToken={syncToken} />}
               {assessedTotal > 0 && (
                 <p className="mt-1 text-xs text-ink-secondary">
                   Of {assessedTotal.toLocaleString()} with a recommendation.
@@ -410,12 +427,51 @@ function FiltersPanel({
   );
 }
 
-function OptionGroup({ group, sub = false, sheet, syncToken }: { group: FilterGroup; sub?: boolean; sheet: boolean; syncToken?: unknown }) {
+function OptionGroup({
+  group,
+  sub = false,
+  sheet,
+  syncToken,
+  children,
+}: {
+  group: FilterGroup;
+  sub?: boolean;
+  sheet: boolean;
+  syncToken?: unknown;
+  /** Drawn inside the group, after its options (0244: the Review priority group under "TA pending"). */
+  children?: ReactNode;
+}) {
   return (
     <fieldset className={cx('min-w-0', sub ? 'mt-2' : undefined)}>
       <legend className={sub ? 'text-xs font-medium text-ink-secondary' : 'text-label font-semibold text-ink'}>{group.label}</legend>
       <Options group={group} sheet={sheet} syncToken={syncToken} />
+      {children}
     </fieldset>
+  );
+}
+
+/** The Review priority group (0244): its options, the one-line hint, and the not-applied line when it applies. */
+function TaPriorityGroup({
+  priority,
+  sheet,
+  syncToken,
+}: {
+  priority: { group: FilterGroup; unavailable: boolean };
+  sheet: boolean;
+  syncToken?: unknown;
+}) {
+  return (
+    <div className="ml-6" data-ta-priority-group="">
+      <OptionGroup group={priority.group} sub sheet={sheet} syncToken={syncToken} />
+      <p data-ta-priority-hint="" className="mt-1 text-xs text-ink-secondary">
+        {TA_PRIORITY_FILTER_HINT}
+      </p>
+      {priority.unavailable && (
+        <p data-ta-priority-unavailable="" className="mt-1 text-xs text-ink-secondary">
+          {TA_PRIORITY_UNAVAILABLE_NOTE}
+        </p>
+      )}
+    </div>
   );
 }
 
