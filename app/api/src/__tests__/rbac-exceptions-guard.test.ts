@@ -12,7 +12,8 @@
  *
  * Ask Hiku's code (lib/hiku, routes/hiku*) is read like the rest. Its tools' `roles` lists are not comparisons:
  * lib/hiku/tools/registry.ts gives an interviewer every tool an admin has.
- * A comparison that names both roles together ("is staff") is not a limit, so it is left out.
+ * A plain "is staff" check (`role === 'admin' || role === 'interviewer'`, or `!==` with `&&`) is not a limit, so
+ * it is left out. Naming both roles is not enough: `role === 'admin' || (role === 'interviewer' && owns)` is one.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -37,6 +38,7 @@ vi.hoisted(() => {
   Object.assign(process.env, {
     WEB_ORIGIN: 'https://app.test', WORKER_CONTEXT_SECRET: 'made-up-'.repeat(5), AUTH_CACHE_TTL_MS: '0',
     PHONE_SCREENING_ENABLED: 'true', PHONE_DIAL_MODE: 'live', PHONE_DIAL_SCOPE: 'all', PHONE_AGENT_NAME: 'phone-agent', PHONE_SIP_TRUNK_ID: 'ST_trunk',
+    R1_STRUCTURED_BUILDER: 'on', R1_STRUCTURED_INTERVIEWS: 'on',
   });
 });
 
@@ -52,7 +54,7 @@ const OWN_RECORDS_ONLY: Record<string, { sites: number; why: string }> = {
   'routes/notes.ts': { sites: 1, why: `POST /api/notes/:candidateId/status: ${UNCALLED}` },
   'routes/livekit.ts': { sites: 1, why: `POST /api/livekit/:sessionId/recording, sent with a staff sign-in: ${UNCALLED}` },
   'lib/rbac.ts': { sites: 1, why: `requireOwnership, which no route uses: ${UNCALLED}` },
-  'routes/r1-bots.ts': { sites: 1, why: `every /api/r1-bots route on a bot, its list and its past interviews: ${BOTS_PENDING}` },
+  'routes/r1-bots.ts': { sites: 2, why: `every /api/r1-bots route on a bot, its list and its past interviews: ${BOTS_PENDING}` },
 };
 
 /** The same comparison where it gives an interviewer more, not less: Ask Hiku's one-use ticket. */
@@ -66,6 +68,7 @@ const ADMIN_ONLY: Record<string, { sites: number; why: string }> = {
   'routes/dsar.ts': { sites: 3, why: 'the same data requests: an admin passes the ownership check, and only an admin gets the phone number in an answer' },
   'routes/livekit.ts': { sites: 1, why: 'the same recording upload: an admin and a viewer pass, as before' },
   'lib/rbac.ts': { sites: 1, why: 'requireOwnership again: an admin passes' },
+  'routes/r1-bots.ts': { sites: 1, why: `an admin edits every bot: ${BOTS_PENDING}` },
   'lib/r1/structured/suggest.ts': { sites: 1, why: `GET /api/r1-bots/suggest, for a candidate who is somebody else's: ${BOTS_PENDING}` },
   'lib/maintenance.ts': { sites: 1, why: 'maintenance mode lets an admin through to end it; not a page an interviewer was given' },
   'routes/hiku-feedback.ts': { sites: 1, why: 'GET /api/hiku/feedback/ratings, everybody\'s ratings of the replies in their private chats, with the words of both: no tool calls it, so it is not one of the admin tools an interviewer was given' },
@@ -94,22 +97,64 @@ const READS_ALL_SOURCE = 120_000;
 const COMPARES = new Set([
   ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken,
 ]);
-/** How often `code` compares something with this role and not, in the same condition, with the other one. */
+const stripParens = (node: ts.Node): ts.Node => (ts.isParenthesizedExpression(node) ? stripParens(node.expression) : node);
+
+/** Names this file gives a role's own text (`const LIMITED = 'interviewer'`), so a comparison with the name is read too. */
+function namedTexts(file: ts.SourceFile): Map<string, string> {
+  const names = new Map<string, string>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const value = stripParens(ts.isAsExpression(node.initializer) ? node.initializer.expression : node.initializer);
+      if (ts.isStringLiteralLike(value)) names.set(node.name.text, value.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return names;
+}
+
+/** `x === 'role'` in any order: what is compared, with which role, and whether it asks "is" or "is not". */
+function roleComparison(node: ts.Node, names: Map<string, string>): { subject: string; role: string; is: boolean } | null {
+  if (!ts.isBinaryExpression(node) || !COMPARES.has(node.operatorToken.kind)) return null;
+  const textOf = (side: ts.Node): string | undefined => {
+    const s = stripParens(side);
+    return ts.isStringLiteralLike(s) ? s.text : ts.isIdentifier(s) ? names.get(s.text) : undefined;
+  };
+  const isRole = (t: string | undefined): t is string => t === 'admin' || t === 'interviewer';
+  const [left, right] = [textOf(node.left), textOf(node.right)];
+  const role = isRole(right) ? right : left;
+  if (!isRole(role)) return null;
+  const subject = (isRole(right) ? node.left : node.right).getText().replace(/[\s!?()]/g, '');
+  // `ai_voice` says who the bot was speaking as in a role-play; it is not a person's role.
+  if (/\bai_voice$/.test(subject)) return null;
+  const is = node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken;
+  return { subject, role, is };
+}
+
+/**
+ * How often `code` compares something with this role alone. Left out is only the staff check: the same thing compared
+ * with the other role too, side by side in one `||` chain ("is") or one `&&` chain ("is not"), so both roles get the
+ * same answer. The other role named anywhere else in the condition changes nothing.
+ */
 function comparisons(code: string, role: 'interviewer' | 'admin'): number {
-  const other = role === 'admin' ? 'interviewer' : 'admin';
   const file = ts.createSourceFile('x.ts', code, ts.ScriptTarget.Latest, true);
+  const names = namedTexts(file);
   let found = 0;
   const visit = (node: ts.Node): void => {
-    if (ts.isBinaryExpression(node) && COMPARES.has(node.operatorToken.kind)) {
-      const sides = [node.left, node.right];
-      const literal = sides.find((s) => ts.isStringLiteralLike(s) && s.text === role);
-      const against = sides.find((s) => s !== literal)?.getText(file) ?? '';
-      // `ai_voice` says who the bot was speaking as in a role-play; it is not a person's role.
-      if (literal && !/\bai_voice$/.test(against)) {
-        let whole: ts.Node = node;
-        while (ts.isBinaryExpression(whole.parent) || ts.isParenthesizedExpression(whole.parent)) whole = whole.parent;
-        if (!new RegExp(`['"\`]${other}['"\`]`).test(whole.getText(file))) found += 1;
-      }
+    const here = roleComparison(node, names);
+    if (here?.role === role) {
+      const joins = here.is ? ts.SyntaxKind.BarBarToken : ts.SyntaxKind.AmpersandAmpersandToken;
+      let chain: ts.Node = node;
+      while (ts.isParenthesizedExpression(chain.parent) || (ts.isBinaryExpression(chain.parent) && chain.parent.operatorToken.kind === joins)) chain = chain.parent;
+      const operands = (n: ts.Node): ts.Node[] => {
+        const e = stripParens(n);
+        return ts.isBinaryExpression(e) && e.operatorToken.kind === joins ? [...operands(e.left), ...operands(e.right)] : [e];
+      };
+      const staffCheck = operands(chain).some((o) => {
+        const match = roleComparison(o, names);
+        return match !== null && match.role !== role && match.is === here.is && match.subject === here.subject;
+      });
+      if (!staffCheck) found += 1;
     }
     ts.forEachChild(node, visit);
   };
@@ -128,6 +173,36 @@ describe('where a role is compared by hand', () => {
     expect(comparisons("if (role !== 'admin') q = q.eq('owner_id', id);", 'admin')).toBe(1);
     expect(comparisons("const staff = role === 'admin' || role === 'interviewer';", 'admin')).toBe(0);
     expect(comparisons("// role === 'interviewer'\nconst s = \"role === 'interviewer'\"; const v = row.ai_voice === 'interviewer';", 'interviewer')).toBe(0);
+  });
+
+  it.each([
+    ['the shape this change removed', "return role === 'admin' || (role === 'interviewer' && row.owner_id === user.id);"],
+    ['on user.appRole', "return user.appRole === 'admin' || (user.appRole === 'interviewer' && row.owner_id === user.id);"],
+    ['without brackets', "const may = role === 'admin' || role === 'interviewer' && row.owner_id === user.id;"],
+    ['halves swapped', "return (row.owner_id === user.id && role === 'interviewer') || role === 'admin';"],
+    ['the role on the left', "return 'admin' === role || ('interviewer' === role && row.owner_id === user.id);"],
+    ['refusing, with !==', "if (role !== 'admin' && (role !== 'interviewer' || row.owner_id !== user.id)) return forbid();"],
+    ['refusing, halves swapped and the role on the left', "if ((row.owner_id !== user.id || 'interviewer' !== role) && 'admin' !== role) return forbid();"],
+    ['with == and !=', "if (role != 'admin' && !(role == 'interviewer' && row.owner_id == user.id)) return forbid();"],
+    ['the role in a local one line above', "const r = req.authUser?.appRole;\nreturn r === 'admin' || (r === 'interviewer' && row.owner_id === user.id);"],
+    ['the answers in locals above', "const isAdmin = role === 'admin';\nconst isInterviewer = role === 'interviewer';\nreturn isAdmin || (isInterviewer && row.owner_id === user.id);"],
+    ['the role names in locals above', "const FULL = 'admin' as const;\nconst LIMITED = 'interviewer';\nreturn role === FULL || (role === LIMITED && row.owner_id === user.id);"],
+    ['two different people compared', "return owner.appRole === 'admin' || user.appRole === 'interviewer';"],
+  ])('an own-records rule that also names the admin counts once for each role: %s', (_how, code) => {
+    expect(comparisons(code, 'interviewer')).toBe(1);
+    expect(comparisons(code, 'admin')).toBe(1);
+  });
+
+  it.each([
+    ['is staff', "const staff = role === 'admin' || role === 'interviewer';"],
+    ['is not staff', "if (role !== 'admin' && role !== 'interviewer') return forbid();"],
+    ['is staff, among other conditions', "return !!user && user.shared !== true && (user.appRole === 'admin' || user.appRole === 'interviewer');"],
+    ['is not staff, among other conditions', "if (!user || (user.appRole !== 'admin' && user.appRole !== 'interviewer')) return null;"],
+    ['none of the three roles', "if (role !== 'admin' && role !== 'interviewer' && role !== 'viewer') return null;"],
+    ['is staff, brackets and the role on the left', "const staff = ('interviewer' === user!.appRole) || (user.appRole === 'admin');"],
+  ])('a plain staff check counts for neither role: %s', (_how, code) => {
+    expect(comparisons(code, 'interviewer')).toBe(0);
+    expect(comparisons(code, 'admin')).toBe(0);
   });
 
   it('an interviewer is limited to their own records only in the named places', () => {
@@ -177,8 +252,12 @@ async function asInterviewer(key: string, owner: Owner, body?: Record<string, un
   Object.assign(matrixDb, { files: FILES, defaults: DEFAULTS, whoIs: getUser });
   matrixDb.begin(tables, { ...RPC, ...spec.rpc });
   setRateLimitStore(new MemoryRateLimitStore(10_000));
-  const url = template.replace(/:(\w+)/g, (_a, name: string) => id((spec.params?.[name] ?? paramKind(template, name)) as Kind));
+  const url = template.replace(/:(\w+)/g, (_a, name: string) => {
+    const kind = spec.params?.[name] ?? paramKind(template, name);
+    return kind.startsWith('=') ? kind.slice(1) : id(kind as Kind);
+  });
   let r = (request(app) as any)[method.toLowerCase()](url).set('Authorization', `Bearer ${TOKEN}`);
+  if (spec.query) r = r.query(typeof spec.query === 'function' ? spec.query(id) : spec.query);
   if (spec.file) r = r.attach(spec.file.field, Buffer.from(spec.file.content), { filename: spec.file.name, contentType: spec.file.type });
   else if (method !== 'GET') r = r.send(body ?? (typeof spec.body === 'function' ? spec.body(id) : spec.body) ?? {});
   const res = await r;
@@ -194,7 +273,17 @@ const OWNED_ROUTES = [
   'GET /api/export/:candidateId/csv', 'POST /api/appeals/:appealId/review', 'POST /api/notes/:candidateId/status', 'POST /api/livekit/:sessionId/recording',
 ];
 /** Kept for an admin alone. */
-const ADMIN_ROUTES = ['POST /api/phone/appointments', 'POST /api/candidates/:id/phone-test-gate', 'POST /api/dsar/legal-holds', 'POST /api/dsar/legal-holds/:holdId/release'];
+const ADMIN_ROUTES = [
+  'POST /api/phone/appointments', 'POST /api/candidates/:id/phone-test-gate', 'POST /api/dsar/legal-holds', 'POST /api/dsar/legal-holds/:holdId/release',
+  // Which jobs a Lexy bot runs on: #689's rule, pending the owner's answer (BOTS_PENDING).
+  'GET /api/r1-bots/job-options', 'GET /api/r1-bots/jobs/:externalJobId/booked', 'POST /api/r1-bots/:id/jobs', 'DELETE /api/r1-bots/:id/jobs/:externalJobId',
+];
+/** #689's rule on a Lexy bot, pending the owner's answer (BOTS_PENDING): somebody else's bot does not exist for an interviewer. */
+const BOT_ROUTES = [
+  'GET /api/r1-bots/:id', 'PUT /api/r1-bots/:id/draft', 'POST /api/r1-bots/:id/publish', 'POST /api/r1-bots/:id/discard', 'POST /api/r1-bots/:id/status',
+  'POST /api/r1-bots/:id/archive', 'POST /api/r1-bots/:id/duplicate', 'GET /api/r1-bots/:id/jobs', 'GET /api/r1-bots/:id/history',
+  'GET /api/r1-bots/:id/calibration', 'POST /api/r1-bots/:id/calibration/preview',
+];
 
 describe('the routes that kept their rule, as an interviewer', () => {
   it.each(OWNED_ROUTES)('%s: refused on a candidate somebody else owns and on one nobody owns, nothing written; allowed on their own', async (key) => {
@@ -212,6 +301,17 @@ describe('the routes that kept their rule, as an interviewer', () => {
       expect(refused.status, owner).toBe(403);
       expect(refused.changed, owner).toEqual([]);
     }
+  });
+
+  it.each(BOT_ROUTES)('%s: not found for somebody else\'s bot, nothing written; allowed on their own', async (key) => {
+    const refused = await asInterviewer(key, 'other');
+    expect(refused).toEqual({ status: 404, body: { error: 'not_found' }, changed: [] });
+    expect((await asInterviewer(key, 'mine')).status).toBeLessThan(300);
+  });
+
+  it('the bot suggested for a candidate: refused for somebody else\'s candidate, answered for their own and for nobody\'s', async () => {
+    expect((await asInterviewer('GET /api/r1-bots/suggest', 'other')).status).toBe(403);
+    for (const owner of ['mine', 'nobody'] as const) expect((await asInterviewer('GET /api/r1-bots/suggest', owner)).status, owner).toBe(200);
   });
 
   it('a data request on their own candidate still answers without the phone number', async () => {
