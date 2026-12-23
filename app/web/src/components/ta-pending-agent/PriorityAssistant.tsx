@@ -262,8 +262,11 @@ export function PriorityAssistant({ onOpenBucket }: PriorityAssistantProps) {
 
   return (
     <>
-      {/* Room under the page's last line, so the fixed launcher never sits on the list's pagination. */}
-      <div aria-hidden="true" className="h-14" />
+      {/* Room under the page's last line, drawn only while the launcher is: the document is what scrolls (the
+          sheet grows with the page), so at the bottom the list's last row and its pagination scroll clear of the
+          launcher. 4rem = its 2.25rem height, its 1rem offset and a 0.75rem gap; the page's own bottom padding
+          adds to it, and covers the glow and the 2px lift. */}
+      <div aria-hidden="true" data-assistant-room="" className="h-16 shrink-0" />
       {/* One lasting polite region: the outcome of a sort is announced when its progress line goes away. */}
       <p aria-live="polite" className="sr-only">
         {announcement}

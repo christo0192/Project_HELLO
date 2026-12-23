@@ -118,6 +118,22 @@ describe('PriorityAssistant launcher', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('leaves room under the page for the launcher only while it is drawn', async () => {
+    m.getTaPendingAgent.mockResolvedValue({ enabled: false, pending: 0, running_run_id: null });
+    const off = render(<PriorityAssistant onOpenBucket={vi.fn()} />);
+    await waitFor(() => expect(m.getTaPendingAgent).toHaveBeenCalled());
+    await act(async () => {});
+    expect(off.container.querySelector('[data-assistant-room]')).toBeNull();
+    off.unmount();
+    m.getTaPendingAgent.mockResolvedValue(status());
+    const on = render(<PriorityAssistant onOpenBucket={vi.fn()} />);
+    await screen.findByRole('button', { name: 'Priority assistant: sort TA-pending candidates' });
+    const room = on.container.querySelector('[data-assistant-room]');
+    expect(room).not.toBeNull();
+    expect(room).toHaveAttribute('aria-hidden', 'true');
+    expect(room).toHaveClass('h-16');
+  });
+
   it('draws nothing for a shared viewer (403) or an API without the call', async () => {
     m.getTaPendingAgent.mockRejectedValue(apiError(403, 'forbidden'));
     const first = render(<PriorityAssistant onOpenBucket={vi.fn()} />);

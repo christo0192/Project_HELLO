@@ -41,6 +41,15 @@ function ratio(a: string, b: string): number {
   return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 
+type Box = { x: number; y: number; width: number; height: number };
+const overlaps = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+/** The document is what scrolls (Layout's sheet grows with the page), so scroll it to its end. */
+async function scrollToBottom(page: Page): Promise<void> {
+  await page.evaluate(() => window.scrollTo(0, document.scrollingElement?.scrollHeight ?? 0));
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+}
+
 async function sendOne(page: Page): Promise<Locator> {
   const dialog = page.getByRole('dialog', { name: 'Priority assistant' });
   await dialog.getByRole('textbox', { name: 'Your request' }).fill(REQUEST);
@@ -55,6 +64,8 @@ test.describe('the Priority assistant launcher', () => {
     await expect(page.getByRole('heading', { name: /^All candidates/ })).toBeVisible();
     await expect(page.getByRole('button', LAUNCHER)).toHaveCount(0);
     await expect(page.locator('.assistant-launcher')).toHaveCount(0);
+    // Nor its room under the page: the layout is today's.
+    await expect(page.locator('[data-assistant-room]')).toHaveCount(0);
     app.expectHealthy();
   });
 
@@ -122,6 +133,21 @@ test.describe('the Priority assistant launcher', () => {
     app.expectHealthy();
   });
 
+  test('scrolled to the bottom, the pagination and the last row are clear of the launcher', async ({ app, page }) => {
+    const launcher = await openCandidates(app);
+    await scrollToBottom(page);
+    const next = page.getByRole('button', { name: 'Next page' });
+    await expect(next).toBeVisible();
+    const pill = await launcher.boundingBox();
+    const arrow = await next.boundingBox();
+    expect(pill && arrow, 'both are drawn').toBeTruthy();
+    expect(overlaps(pill!, arrow!), `Next page ${JSON.stringify(arrow)} under the launcher ${JSON.stringify(pill)}`).toBe(false);
+    // Nothing of the list (its pagination is its last line) reaches down to the launcher's top edge.
+    const nav = await page.getByRole('navigation', { name: /pagination$/ }).boundingBox();
+    expect((nav?.y ?? 0) + (nav?.height ?? 0)).toBeLessThanOrEqual(pill!.y);
+    app.expectHealthy();
+  });
+
   test('breathes and lifts when motion is allowed, on opacity and transform only', async ({ app, page }) => {
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     const launcher = await openCandidates(app);
@@ -179,6 +205,10 @@ test.describe('pictures of the launcher @shots', () => {
       else await poll.toBeGreaterThan(0.95);
     };
     await page.mouse.move(5, 5);
+    await at('low');
+    await shoot(page, project, 'a-rest-page-top');
+    // Scrolled to the end: the pagination sits clear above the launcher.
+    await scrollToBottom(page);
     await at('low');
     await shoot(page, project, 'a-rest-page');
     await shoot(page, project, 'a-rest-closeup-breath-low', launcher);
