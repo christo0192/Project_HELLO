@@ -364,12 +364,9 @@ export function createHikuMineRouter(rt: HikuRuntimeHandle): Router {
   const ownChat = async (req: Request, res: Response): Promise<string | null> => {
     const id = idParam(req);
     const chat = id ? await rt.chats.getConversation(id) : null;
-    if (!chat || chat.ownerId !== me(req)) {
+    // A deleted (hidden) chat is not found.
+    if (!chat || chat.ownerId !== me(req) || chat.status !== 'active') {
       notFound(res);
-      return null;
-    }
-    if (chat.status !== 'active') {
-      fail(res, 409, 'conversation_archived');
       return null;
     }
     return chat.id;

@@ -5,7 +5,7 @@
  *     behaves as before the chat existed (the catch-all: signed in, the dashboard; signed out, the 404
  *     page), and no Hiku endpoint is asked.
  *   - On (`enableHiku`): both catalogued routes, every card, the running-turn status lines, the limit,
- *     halted and sign-in states, an error reply, an empty list, the phone slide-overs, archiving a chat,
+ *     halted and sign-in states, an error reply, an empty list, the phone slide-overs, deleting and renaming a chat,
  *     and one flow: send, draft card, confirmation card, confirm, the confirmation turn's message.
  *   - The reports slice, against server-shaped data (src/test/hikuServerFixtures.ts): the report card's
  *     table, its CSV download and its print view (and a print view's 404); the digest card; the morning
@@ -368,19 +368,57 @@ test.describe('Ask Hiku states (axe strict)', () => {
     app.expectHealthy();
   });
 
-  test('archive: the header menu, a plain confirm step, and the chat leaves the list', async ({ app, page }, testInfo) => {
+  test('delete: the header menu, a plain confirm step, and the chat leaves the list (hidden, never removed)', async ({ app, page }, testInfo) => {
     await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
     await page.getByRole('button', { name: /^More actions for Why did connect rate drop\?/ }).click();
-    await page.getByRole('menuitem', { name: 'Archive chat' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Archive this chat?' });
-    await expect(dialog.getByText('It leaves your chat list. Nothing Hiku set up is changed.')).toBeVisible();
-    await strictAxe(app, testInfo, 'ask-hiku-archive-confirm');
-    await shot(page, testInfo, 'ask-hiku-archive-confirm');
-    await dialog.getByRole('button', { name: 'Archive chat' }).click();
+    await page.getByRole('menuitem', { name: 'Delete chat' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Delete this chat?' });
+    await expect(dialog.getByText(/It leaves your chat list and cannot be opened again/)).toBeVisible();
+    await strictAxe(app, testInfo, 'ask-hiku-delete-confirm');
+    await shot(page, testInfo, 'ask-hiku-delete-confirm');
+    await dialog.getByRole('button', { name: 'Delete chat' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'What do you need?' })).toBeVisible();
-    expect(app.db.hiku.archived).toEqual([HIKU_SECOND_ID]);
+    expect(app.db.hiku.deleted).toEqual([HIKU_SECOND_ID]);
     await expect(page.getByRole('link', { name: /Why did connect rate drop\?/ })).toHaveCount(0);
-    await shot(page, testInfo, 'ask-hiku-archived');
+    // The page asked for nothing of the deleted chat on its way out: no 404 in the console.
+    await app.settle();
+    expect(app.consoleErrors).toEqual([]);
+    // Its address now shows the not-found state, with a way on. The one read of it that says so is a 404 the
+    // browser logs itself; that (and only that) is expected here.
+    await app.goto(`/ask-hiku/${HIKU_SECOND_ID}`);
+    await expect(page.getByRole('heading', { level: 1, name: 'This chat is not available' })).toBeVisible();
+    const logged = app.consoleErrors.splice(0, app.consoleErrors.length);
+    expect(logged).toHaveLength(1);
+    expect(logged[0]).toMatch(/status of 404/);
+    await shot(page, testInfo, 'ask-hiku-deleted');
+    app.expectHealthy();
+  });
+
+  test('rename: from the title, Enter saves, the list and the header show the new name', async ({ app, page }, testInfo) => {
+    await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
+    await page.getByRole('button', { name: 'Rename chat' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Rename this chat' });
+    const box = dialog.getByRole('textbox', { name: 'Chat name' });
+    await expect(box).toBeFocused();
+    await strictAxe(app, testInfo, 'ask-hiku-rename');
+    await box.fill('Connect rate, week 36');
+    await box.press('Enter');
+    await expect(page.getByRole('heading', { level: 1, name: 'Connect rate, week 36' })).toBeVisible();
+    // On a phone the list is a slide-over; its row is checked on the wide layout.
+    if (testInfo.project.name !== 'mobile') await expect(page.getByRole('link', { name: /Connect rate, week 36/ })).toBeVisible();
+    expect(app.db.hiku.renamed).toEqual([{ conversationId: HIKU_SECOND_ID, title: 'Connect rate, week 36' }]);
+    app.expectHealthy();
+  });
+
+  test('the right panel is for agent set-up only: none in a question chat, there in the set-up chat', async ({ app, page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'the inline panel is the wide layout');
+    await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
+    await expect(page.getByRole('navigation', { name: 'Setup progress' })).toHaveCount(0);
+    await expect(page.getByText('What Hiku has done')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Setup progress' })).toHaveCount(0);
+    await openChat(app);
+    await expect(page.getByRole('navigation', { name: 'Setup progress' })).toBeVisible();
+    await expect(page.getByText('What Hiku has done')).toBeVisible();
     app.expectHealthy();
   });
 
@@ -551,7 +589,7 @@ test.describe('Ask Hiku states (axe strict)', () => {
     app.db.hiku.health.digest_available = false;
     await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
     await page.getByRole('button', { name: /^More actions for Why did connect rate drop\?/ }).click();
-    await expect(page.getByRole('menuitem', { name: 'Archive chat' })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'Delete chat' })).toBeVisible();
     await expect(page.getByRole('menuitemcheckbox')).toHaveCount(0);
     expect(app.calls.filter((c) => c.url.includes('/digest'))).toEqual([]);
     app.expectHealthy();

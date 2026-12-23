@@ -14,6 +14,8 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { MemoryHikuStore } from './memory-store.js';
+import { chunkIds } from '../id-batches.js';
+import { HIKU_DEFAULT_TITLE } from './chat-title.js';
 import { HikuStoreError, MESSAGE_COLUMNS, toMessage, toTurn, TURN_COLUMNS, type HikuMessage, type HikuTurn } from './store.js';
 
 export const HIKU_CONVERSATION_KINDS = ['setup_christy', 'setup_lexy', 'question', 'report', 'other'] as const;
@@ -41,8 +43,21 @@ export interface HikuChatStore {
   getConversation(id: string): Promise<HikuConversationRecord | null>;
   /** How many active (not archived) chats the owner has. */
   countActiveConversations(ownerId: string): Promise<number>;
-  /** Archive the owner's active chat; null when it is not theirs or not active. Never deletes. */
+  /**
+   * Hide the owner's active chat (status `archived`); null when it is not theirs or not active. Never
+   * deletes a row: the messages, turns and tool calls stay as the audit trail. This is what "Delete chat"
+   * does, and a hidden chat is not found by any route.
+   */
   archiveConversation(id: string, ownerId: string): Promise<HikuConversationRecord | null>;
+  /** A title the owner typed, on their active chat; null when it is not theirs or not active. */
+  renameConversation(id: string, ownerId: string, title: string): Promise<HikuConversationRecord | null>;
+  /** The automatic name: written only while the chat still has the default title. True when it was written. */
+  setAutoTitle(id: string, ownerId: string, title: string): Promise<boolean>;
+  /**
+   * The text of each chat's first user message (looked for among its first few messages), keyed by chat id.
+   * Chats with none are left out.
+   */
+  firstUserTexts(conversationIds: readonly string[]): Promise<Map<string, string>>;
   /** Messages with seq > afterSeq, oldest first, at most `limit`. */
   listMessagesAfter(conversationId: string, afterSeq: number, limit: number): Promise<HikuMessage[]>;
   /** The message a user posted with this client id, if any (the idempotency check before anything else). */
@@ -54,6 +69,9 @@ export interface HikuChatStore {
 const CONVERSATION_COLUMNS = 'id, owner_id, title, kind, status, role_id, mapping_id, digest_opt_in, last_seq, created_at, last_message_at';
 
 type Row = Record<string, unknown>;
+
+/** A chat's first user message is looked for among its first few messages (it is normally the first). */
+const FIRST_MESSAGES_WINDOW = 4;
 
 function toConversation(row: Row): HikuConversationRecord {
   const str = (key: string): string => {
@@ -131,6 +149,54 @@ export function createSupabaseHikuChatStore(client: SupabaseClient): HikuChatSto
       if (error) throw new HikuStoreError('hiku_store_conversation_archive');
       const row = Array.isArray(data) ? (data[0] as Row | undefined) : undefined;
       return row ? toConversation(row) : null;
+    },
+
+    async renameConversation(id, ownerId, title) {
+      const { data, error } = await client
+        .from('hiku_conversations')
+        .update({ title })
+        .eq('id', id)
+        .eq('owner_id', ownerId)
+        .eq('status', 'active')
+        .select(CONVERSATION_COLUMNS);
+      if (error) throw new HikuStoreError('hiku_store_conversation_rename');
+      const row = Array.isArray(data) ? (data[0] as Row | undefined) : undefined;
+      return row ? toConversation(row) : null;
+    },
+
+    async setAutoTitle(id, ownerId, title) {
+      const { data, error } = await client
+        .from('hiku_conversations')
+        .update({ title })
+        .eq('id', id)
+        .eq('owner_id', ownerId)
+        .eq('status', 'active')
+        .eq('title', HIKU_DEFAULT_TITLE)
+        .select('id');
+      if (error) throw new HikuStoreError('hiku_store_conversation_rename');
+      return Array.isArray(data) && data.length > 0;
+    },
+
+    async firstUserTexts(conversationIds) {
+      const out = new Map<string, string>();
+      if (conversationIds.length === 0) return out;
+      for (const chunk of chunkIds(conversationIds)) {
+        const { data, error } = await client
+          .from('hiku_messages')
+          .select('conversation_id, seq, body')
+          .in('conversation_id', chunk)
+          .eq('author', 'user')
+          .eq('kind', 'text')
+          .lte('seq', FIRST_MESSAGES_WINDOW)
+          .order('seq', { ascending: true })
+          .limit(chunk.length * FIRST_MESSAGES_WINDOW);
+        if (error) throw new HikuStoreError('hiku_store_messages_read');
+        for (const row of (data ?? []) as Row[]) {
+          const id = row.conversation_id;
+          if (typeof id === 'string' && typeof row.body === 'string' && row.body.trim() !== '' && !out.has(id)) out.set(id, row.body);
+        }
+      }
+      return out;
     },
 
     async listMessagesAfter(conversationId, afterSeq, limit) {
@@ -226,6 +292,29 @@ export class MemoryHikuChatStore implements HikuChatStore {
     if (!c || c.ownerId !== ownerId || c.status !== 'active') return null;
     c.status = 'archived';
     return this.record(id);
+  }
+
+  async renameConversation(id: string, ownerId: string, title: string): Promise<HikuConversationRecord | null> {
+    const c = this.mem.conversations.get(id);
+    if (!c || c.ownerId !== ownerId || c.status !== 'active') return null;
+    c.title = title;
+    return this.record(id);
+  }
+
+  async setAutoTitle(id: string, ownerId: string, title: string): Promise<boolean> {
+    const c = this.mem.conversations.get(id);
+    if (!c || c.ownerId !== ownerId || c.status !== 'active' || c.title !== HIKU_DEFAULT_TITLE) return false;
+    c.title = title;
+    return true;
+  }
+
+  async firstUserTexts(conversationIds: readonly string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    for (const id of conversationIds) {
+      const first = this.mem.messagesOf(id).find((m) => m.author === 'user' && m.kind === 'text' && m.seq <= FIRST_MESSAGES_WINDOW && (m.body ?? '').trim() !== '');
+      if (first?.body) out.set(id, first.body);
+    }
+    return out;
   }
 
   async listMessagesAfter(conversationId: string, afterSeq: number, limit: number): Promise<HikuMessage[]> {

@@ -148,6 +148,7 @@ import { readIntegrityFrame, readIntegrityReviewSaved, readR1Integrity } from '.
 import type { IntegrityDecision } from './lib/r1-integrity';
 import type {
   HikuArchiveResponse,
+  HikuRenameResponse,
   HikuCancelResponse,
   HikuConfirmInput,
   HikuConversationDetailResponse,
@@ -1273,7 +1274,16 @@ export const api = {
       signal,
     });
   },
-  /** Archive a chat (409 `busy_conversation` while a turn is active). */
+  /** Rename my chat (400 `invalid_request` for an empty or over-long title; 404 for a chat that is not mine or is gone). */
+  hikuRenameConversation: (conversationId: string, title: string) =>
+    request<HikuRenameResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    }),
+  /** Delete my chat: it is hidden, never removed (409 `busy_conversation` while Hiku answers, 409 `card_waiting` while a card waits). 204. */
+  hikuDeleteConversation: (conversationId: string) =>
+    request<void>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}`, { method: 'DELETE' }),
+  /** Archive a chat (409 `busy_conversation` while a turn is active). Older pages only: the page now deletes. */
   hikuArchiveConversation: (conversationId: string) =>
     request<HikuArchiveResponse>(`/api/hiku/conversations/${encodeURIComponent(conversationId)}/archive`, { method: 'POST' }),
   /** Single use; 409 already decided or hash mismatch, 410 expired, 503 audit unavailable (design 4). */

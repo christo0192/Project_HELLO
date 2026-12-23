@@ -636,16 +636,16 @@ test.describe('Ask Hiku working row against the real routes', () => {
     await live.finish();
   });
 
-  test('archive while waiting is refused with the server words; the row carries on', async ({ live }) => {
+  test('delete while waiting is refused with the server words; the row carries on', async ({ live }) => {
     const { page } = live;
     await live.script({ delayMs: 8_000, say: 'Done anyway.' });
     await firstMessage(live, 'Hello');
     await expect(row(page)).toBeVisible();
     await page.getByRole('button', { name: /More actions/ }).click();
-    await page.getByRole('menuitem', { name: 'Archive chat' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Archive this chat?' });
+    await page.getByRole('menuitem', { name: 'Delete chat' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Delete this chat?' });
     live.allowConsole(/status of 409/);
-    await dialog.getByRole('button', { name: 'Archive chat' }).click();
+    await dialog.getByRole('button', { name: 'Delete chat' }).click();
     await expect(dialog.getByRole('alert')).toBeVisible({ timeout: 10_000 });
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(row(page)).toBeVisible();
