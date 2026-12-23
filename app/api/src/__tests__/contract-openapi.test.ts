@@ -862,7 +862,11 @@ describe('OpenAPI document integrity', () => {
     //   staff-reply/switch. Inline bodies, no new schema. 283 + 5 = 288.
     // The LiveKit Cloud usage warning (0232) adds ONE admin read: GET /api/admin/livekit-usage
     //   (inline body, no new schema). 288 + 1 = 289.
-    expect(Object.keys(paths).length).toBe(289);
+    // M057 Bot knowledge (0238, on by default, admin only until ta_access) adds FOURTEEN under
+    //   /api/bot-knowledge: overview, items (list and add), items/{id}, .../live, .../archive, .../restore,
+    //   .../history, history, check, questions, questions/{id}/words, .../dismiss, settings and try. Inline
+    //   bodies, no new schema. 289 + 14 = 303.
+    expect(Object.keys(paths).length).toBe(303);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1696,6 +1700,28 @@ describe('live handler shapes match documented schemas', () => {
     expect(validateNamed(withoutJob, 'CandidateListItem', spec)).toEqual([]);
     expect(validateNamed({ ...res.body[0], ashby_job_status: 'paused', ashby_job_id: UUID_1 }, 'CandidateListItem', spec)).toEqual([]);
     expect(validateNamed({ ...res.body[0], ashby_job_id: 7 }, 'CandidateListItem', spec)).not.toEqual([]);
+  });
+
+  it('GET /api/bot-knowledge/overview → armed false when WHATSAPP_KNOWLEDGE_ENABLED is "false" (M057)', async () => {
+    const before = process.env.WHATSAPP_KNOWLEDGE_ENABLED;
+    process.env.WHATSAPP_KNOWLEDGE_ENABLED = 'false';
+    try {
+      const app = createContractApp();
+      const res = await request(app).get('/api/bot-knowledge/overview').set('Authorization', AUTH_HEADER);
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ armed: false });
+      const op = ((spec.paths as YMap)['/api/bot-knowledge/overview'] as YMap).get as YMap;
+      const schema = ((((op.responses as YMap)['200'] as YMap).content as YMap)['application/json'] as YMap).schema as YMap;
+      expect(validateSchema(res.body, schema, spec)).toEqual([]);
+      // additionalProperties:false: anything else in the answer is a contract break.
+      expect(validateSchema({ armed: false, items: [] }, schema, spec)).not.toEqual([]);
+      // Every other route of the area is closed while the arm is off.
+      const closed = await request(app).get('/api/bot-knowledge/items').set('Authorization', AUTH_HEADER);
+      expect([closed.status, closed.body]).toEqual([503, { error: 'not_armed' }]);
+    } finally {
+      if (before === undefined) delete process.env.WHATSAPP_KNOWLEDGE_ENABLED;
+      else process.env.WHATSAPP_KNOWLEDGE_ENABLED = before;
+    }
   });
 
   it('GET /api/candidates/ashby-jobs → CandidateAshbyJobList (four fields, nothing else)', async () => {

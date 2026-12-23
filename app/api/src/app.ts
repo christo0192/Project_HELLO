@@ -37,6 +37,7 @@ import { recallWebhookRouter } from './routes/recall-webhook.js';
 import { whatsappWebhookRouter } from './routes/whatsapp-webhook.js';
 import { whatsappStaffRouter } from './routes/whatsapp-staff.js';
 import { whatsappStaffReplyRouter } from './routes/whatsapp-staff-reply.js';
+import { whatsappKnowledgeRouter } from './routes/whatsapp-knowledge.js';
 import { ashbyPartnerRouter } from './integrations/ashby-partner/routes.js';
 import { ashbyMissionControlRouter } from './routes/ashby-mission-control.js';
 import { ashbyReviewRouter } from './routes/ashby-review.js';
@@ -555,6 +556,25 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.post('/api/roles/jd/shorten', createRateLimitMiddleware({
     config: strictRateLimit, prefix: 'role-jd-shorten:', useUserKey: true,
   }));
+  // M057 Bot knowledge: the default bucket for the area; Try it calls the model, so the strict bucket on its
+  // POST only (20 per window per user), under its own prefix. The editor's live check (POST /check, a regex
+  // run, no database) fires on pauses while typing: its own roomier bucket, and it does not spend the area's,
+  // so typing never blocks saving (review web minor 15).
+  const botKnowledgeArea = createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'bot-knowledge:', useUserKey: true });
+  app.use('/api/bot-knowledge', (req, res, next) => {
+    if (req.method === 'POST' && req.path === '/check') {
+      next();
+      return;
+    }
+    botKnowledgeArea(req, res, next);
+  });
+  app.post('/api/bot-knowledge/check', createRateLimitMiddleware({
+    config: { ...defaultRateLimit, limit: Math.max(defaultRateLimit.limit, 300) },
+    prefix: 'bot-knowledge-check:', useUserKey: true,
+  }));
+  app.post('/api/bot-knowledge/try', createRateLimitMiddleware({
+    config: strictRateLimit, prefix: 'bot-knowledge-try:', useUserKey: true,
+  }));
   app.use('/api/candidates', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'candidates:', useUserKey: true }));
   app.use('/api/interview-rounds', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'r1-rounds:', useUserKey: true }));
   // R1 candidate routes (link-token authenticated): their own per-IP bucket for
@@ -829,6 +849,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.use('/api/whatsapp', whatsappStaffRouter);
   // M054 TA replies to WhatsApp chats (dark: staff_reply_on is false; F9 404 / off before 0231 applies).
   app.use('/api/whatsapp', whatsappStaffReplyRouter);
+  // M057 Bot knowledge (on by default; admin only until ta_access; WHATSAPP_KNOWLEDGE_ENABLED=false answers armed false / 503 not_armed).
+  app.use('/api/bot-knowledge', whatsappKnowledgeRouter);
   // Ask Hiku (M047, dark): mounted only with the runtime; the router checks role, pilot list and
   // chat ownership itself. `/api/me` reads app.locals.hikuVisibleFor for its hiku flag.
   if (hiku) {

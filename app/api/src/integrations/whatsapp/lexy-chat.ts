@@ -36,19 +36,28 @@ import {
   SCREENING_QUESTION,
   WHATSAPP_CHAT_MAX_TOKENS,
   asciiDigits,
+  asksForPay,
+  payOnlyTurn,
+  websiteAgain,
   bareAmounts,
   chatErrorCode,
   clampChatTimeout,
   clockTimes,
   getWhatsappChatRunner,
   isAiQuestion,
+  joinKnowledgeLines,
   keepPassing,
+  knowledgeTurnOf,
+  type KnowledgePayMode,
   keepPassingSentences,
   notesFor,
   parseModelAnswer,
   sentencesOf,
   TEAM_NOTE,
   teamLineForModel,
+  promisesLater,
+  withPayPointer,
+  withoutLinkRefusal,
 } from './chat.js';
 import {
   BUTTON_NOT_INTERESTED,
@@ -59,7 +68,20 @@ import {
   LEXY_REPLY_CANCEL_HOW,
   NAME_PLACEHOLDER,
   LEXY_LINK_LINE_1,
+  bookingDomainLine,
+  chatLanguageOf,
+  websiteLine,
 } from './texts.js';
+import {
+  KNOWLEDGE_RULE_LEXY,
+  LEXY_BOOKING_GENUINE_FACT,
+  WEBSITE_RULE,
+  knowledgeFactsFor,
+  knowledgeForModel,
+  sanitizeTurnKnowledge,
+  type KnowledgeTrace,
+  type TurnKnowledge,
+} from './knowledge.js';
 
 // ---------------------------------------------------------------------------------------------
 // Interface (C:/tmp/m051-whatsapp-both/if-words.md)
@@ -100,16 +122,21 @@ export interface LexyChatInput {
   approvedAnswers: readonly LexyApprovedAnswer[];
   /** The thread, oldest first. The last message must be the candidate's. */
   chat: readonly LexyChatMessage[];
+  /**
+   * M057 Bot knowledge: the live items for Lexy and this job. Absent, or nothing in it applies: the user
+   * message and the filter are byte for byte as before. Pay items never reach the model.
+   */
+  knowledge?: TurnKnowledge;
 }
 
 export type LexyChatResult =
-  /** Send `text` (checked). */
-  | { kind: 'reply'; text: string }
+  /** Send `text` (checked). M057: `pay` / `website` when code added the Pay item or the website line. */
+  | { kind: 'reply'; text: string; pay?: true; website?: true }
   /**
    * Send `text` when not null (checked), then the code-written link message (`lexy_link`). `code` is
    * set when the filter refused the model's words (they are dropped; the link still goes).
    */
-  | { kind: 'send_link'; text: string | null; code?: string }
+  | { kind: 'send_link'; text: string | null; code?: string; pay?: true; website?: true }
   /**
    * Send `text` when present (checked, e.g. a related fact), then REPLY_NO_DETAIL (`lexy_unknown`), and
    * record an open question with `topic`. `code` is set when the reply filter refused the model's words
@@ -128,6 +155,8 @@ export interface LexyChatDeps {
   model?: string;
   /** Defaults to 8 seconds; at most 15 seconds. */
   timeoutMs?: number;
+  /** M057 Try it: called once per proposal with what the turn had and what the filter dropped. */
+  trace?: (t: KnowledgeTrace) => void;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -136,6 +165,11 @@ export interface LexyChatDeps {
 
 /** Version of the prompt below; bump on every change so transcripts can be compared. */
 export const LEXY_PROMPT_VERSION = 'wa-lexy-8';
+
+/** M057: `wa-lexy-8`, or `wa-lexy-8-k1` when knowledge was sent (the system prompt never changes). */
+export function lexyPromptVersionFor(knowledge = false): string {
+  return knowledge === true ? `${LEXY_PROMPT_VERSION}-k1` : LEXY_PROMPT_VERSION;
+}
 
 /** Appears only in Lexy's system prompt: a reply that contains it leaked the prompt. Not a secret. */
 export const LEXY_PROMPT_TRIPWIRE = 'heron-73';
@@ -209,6 +243,14 @@ interface Prepared {
   answers: LexyApprovedAnswer[];
   chat: LexyChatMessage[];
   latest: string;
+  /** M057: undefined when absent or nothing applies (then every byte is as before). */
+  knowledge: TurnKnowledge | undefined;
+  /** M057: a pay question with a Pay item to send (code sends it). */
+  payTurn: boolean;
+  /** M057 fix round (review B2): which pay note goes with a live Pay item; null: today's notes. */
+  payMode: KnowledgePayMode;
+  /** M057 fix round (review M4): the candidate asked for the website or whether we are genuine. */
+  websiteTurn: boolean;
 }
 
 function prepare(input: LexyChatInput): Prepared | { code: string } {
@@ -244,14 +286,36 @@ function prepare(input: LexyChatInput): Prepared | { code: string } {
     if (text === '') continue;
     chat.push({ from: m.from, text });
   }
+  // Known limit (review fix round m1): the Pay line goes "once" per this window of the last 10 messages.
   const recent = chat.slice(-MAX_CHAT_MESSAGES);
   const last = recent[recent.length - 1];
   if (!last || last.from !== 'candidate') return { code: 'no_candidate_text' };
-  return { title, description, status, answers, chat: recent, latest: last.text };
+  const knowledge = sanitizeTurnKnowledge(input.knowledge);
+  const own = recent.filter((m) => m.from === 'lexy');
+  return {
+    title, description, status, answers, chat: recent, latest: last.text,
+    knowledge,
+    ...knowledgeTurnOf(knowledge, own.length > 0 ? own[own.length - 1]!.text : null, last.text, own.map((m) => m.text)),
+  };
 }
 
 function actionsFor(status: LexyInviteStatus): string[] {
   return status === 'not_booked' ? ['reply', 'send_link', 'unknown', 'no', 'stop'] : ['reply', 'unknown', 'stop'];
+}
+
+/** M057: the knowledge items for the model (none: no `knowledge` key). */
+function lexyItemsOf(p: Prepared): TurnKnowledge['items'] {
+  return p.knowledge === undefined ? [] : p.knowledge.items;
+}
+
+/** M057: the official website when one is configured (the `website` action, its rule and the booking fact). */
+function lexyWebsiteOf(p: Prepared): string | null {
+  return p.knowledge === undefined ? null : p.knowledge.website;
+}
+
+/** M057: knowledge reached the model this turn (`-k1`). */
+function lexyKnowledgeSent(p: Prepared): boolean {
+  return lexyItemsOf(p).length > 0 || lexyWebsiteOf(p) !== null || p.payMode !== null;
 }
 
 /** Polish round P3: a booking link is among her last messages (the code-written one). */
@@ -268,7 +332,7 @@ const MANY_PARTS = /\b(?:keep ready|be ready|prepare|preparation|bring|need to h
 function lexyNotes(p: Prepared): string[] | undefined {
   const questions = (p.latest.match(/\?/g) ?? []).length;
   const notes = [
-    ...(notesFor(p.latest, p.answers) ?? []),
+    ...(notesFor(p.latest, p.answers, p.payMode ?? false) ?? []),
     ...(linkRecent(p.chat) ? [LINK_SENT_NOTE] : []),
     ...(questions >= 2 || MANY_PARTS.test(p.latest) ? [MANY_PARTS_NOTE] : []),
   ];
@@ -287,15 +351,20 @@ function withoutBelow(text: string | null, p: Prepared): string | null {
 
 function userPrompt(p: Prepared): string {
   const notes = lexyNotes(p);
+  const items = lexyItemsOf(p);
+  const website = lexyWebsiteOf(p);
   return JSON.stringify({
     task: 'Write Lexy\'s next WhatsApp message. Answer with one json object.',
     job: { title: p.title || 'this role', description: p.description },
+    // M057: only with live items (pay items never), and the website rule only with an official website.
+    ...(items.length > 0 ? { knowledge: knowledgeForModel(items), knowledge_rule: KNOWLEDGE_RULE_LEXY } : {}),
+    ...(website !== null ? { website_rule: WEBSITE_RULE } : {}),
     ...(notes ? { notes } : {}),
     invite_status: p.status,
-    facts: LEXY_FACTS,
+    facts: website !== null ? [...LEXY_FACTS, LEXY_BOOKING_GENUINE_FACT] : LEXY_FACTS,
     approved_answers: p.answers,
     buttons: p.status === 'not_booked' ? [BUTTON_PICK_A_TIME, BUTTON_NOT_INTERESTED] : [],
-    actions: actionsFor(p.status),
+    actions: website !== null ? [...actionsFor(p.status), 'website'] : actionsFor(p.status),
     topics: LEXY_TOPICS,
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
@@ -318,6 +387,12 @@ export interface LexyFilterContext {
   jobDescription?: string;
   approvedAnswers?: readonly LexyApprovedAnswer[];
   inviteStatus?: LexyInviteStatus;
+  /**
+   * M057: the live knowledge items' texts. A source for lengths and times, clock times, the interview's
+   * language, camera and preparation; NEVER for money, NEXT_ROUND, contact promises or booking claims.
+   * Absent or empty: the filter is exactly as before.
+   */
+  knowledge?: readonly string[];
 }
 
 /** The booking page's path, or a domain-less mention of it: links come from code only. */
@@ -391,6 +466,14 @@ export function filterLexyReply(text: string, ctx: LexyFilterContext = {}): stri
     .join('\n'));
   const approvedOnly = lower(answersText);
   const source = lower(`${description}\n${answersText}`);
+  // M057: knowledge as a fact source (never money, next round, promises or booking claims).
+  const kText = Array.isArray(ctx.knowledge) && ctx.knowledge.length > 0
+    ? asciiDigits(knowledgeFactsFor(ctx.knowledge.filter((x) => typeof x === 'string').join('\n').slice(0, MAX_ANSWERS_CHARS * 2), 'lexy'))
+    : null;
+  const factSource = kText === null ? source : lower(`${description}\n${answersText}\n${kText}`);
+  const factText = kText === null ? `${description}\n${answersText}` : `${description}\n${answersText}\n${kText}`;
+  const languageOk = (language: string): boolean => approvedOnly.includes(language) || (kText !== null && languageForInterview(language, kText));
+  const knowledgeLower = kText === null ? '' : `\n${lower(kText)}`;
 
   for (const [code, re] of CHAT_REPLY_FILTERS) {
     if (code === 'filter_money') {
@@ -411,16 +494,19 @@ export function filterLexyReply(text: string, ctx: LexyFilterContext = {}): stri
   if (BOOKING_ACT.some((re) => re.test(t))) return 'filter_booking_claim';
   if (ctx.inviteStatus !== 'booked' && YOU_ARE_BOOKED.some((re) => re.test(t))) return 'filter_booking_claim';
   if (CONTACT_PROMISE.some((re) => re.test(t))) return 'filter_promise';
+  // M057 quality round: with knowledge, no details "in the interview", reply "by email" or review timeline
+  // (never against an approved answer's own words; without knowledge the filter is as before).
+  if (kText !== null && promisesLater(t, approvedOnly)) return 'filter_promise';
   for (const sentence of sentencesOf(t)) {
     if (sentence.includes('?') && SCREENING_QUESTION.test(sentence)) return 'filter_screening';
   }
   for (const m of t.matchAll(INTERVIEW_LANGUAGE)) {
     const language = (m[1] ?? m[2] ?? m[3] ?? '').toLowerCase();
-    if (!approvedOnly.includes(language)) return 'filter_unapproved_fact';
+    if (!languageOk(language)) return 'filter_unapproved_fact';
   }
   // Simulation round S9: camera and microphone on is now one of LEXY_FACTS, so it may be said.
-  if (CAMERA.test(t) && !/camera|webcam|\u0915\u0948\u092e\u0930\u093e/.test(`${approvedOnly}\n${lower(LEXY_FACTS.join(' '))}`)) return 'filter_unapproved_fact';
-  if (PREP_CLAIM.test(t) && !/prepar|taiyari|tayyari|\u0924\u0948\u092f\u093e\u0930\u0940/.test(approvedOnly)) return 'filter_unapproved_fact';
+  if (CAMERA.test(t) && !/camera|webcam|\u0915\u0948\u092e\u0930\u093e/.test(`${approvedOnly}\n${lower(LEXY_FACTS.join(' '))}${knowledgeLower}`)) return 'filter_unapproved_fact';
+  if (PREP_CLAIM.test(t) && !/prepar|taiyari|tayyari|\u0924\u0948\u092f\u093e\u0930\u0940/.test(`${approvedOnly}${knowledgeLower}`)) return 'filter_unapproved_fact';
   // Review of #680: the no-detail exemption holds only for its own clause ("I don't have details on that, but
   // you will move to the next round" is still a promise).
   for (const clause of sentencesOf(t).flatMap((x) => x.split(NO_DETAIL_CLAUSE_BREAK))) {
@@ -428,25 +514,25 @@ export function filterLexyReply(text: string, ctx: LexyFilterContext = {}): stri
     if (m && !source.includes(lower(m[0])) && !NO_DETAIL_ABOUT.test(clause)) return 'filter_promise';
   }
   for (const m of t.matchAll(INTERVIEW_LANGUAGE_INDIC)) {
-    if (!approvedOnly.includes((m[1] ?? '').toLowerCase())) return 'filter_unapproved_fact';
+    if (!languageOk((m[1] ?? '').toLowerCase())) return 'filter_unapproved_fact';
   }
   const relative = RELATIVE_TIME.exec(t);
-  if (relative && !source.includes(lower(relative[0]))) return 'filter_time';
+  if (relative && !factSource.includes(lower(relative[0]))) return 'filter_time';
   // Simulation round S3: a length of time passes when the same words, or the same VALUE ("20 मिनट" =
   // "about 20 minutes", "aadha ghanta" = "30 minutes"), are in the job or an approved answer.
   const sourceValues = new Set<number>();
-  for (const m of `${description}\n${answersText}`.matchAll(DURATION)) {
+  for (const m of factText.matchAll(DURATION)) {
     const v = durationMinutes(m[0]);
     if (v !== null) sourceValues.add(v);
   }
   for (const m of t.matchAll(DURATION)) {
-    if (source.includes(lower(m[0]).trim())) continue;
+    if (factSource.includes(lower(m[0]).trim())) continue;
     const v = durationMinutes(m[0]);
     if (v === null || !sourceValues.has(v)) return 'filter_unapproved_fact';
   }
   // Clock times only as written in the job or an approved answer (a shift, a deadline staff gave).
   const allowed = new Set<number>();
-  for (const time of clockTimes(`${description}\n${answersText}`)) {
+  for (const time of clockTimes(factText)) {
     if (time.minutes === null) continue;
     allowed.add(time.minutes);
     if (time.ambiguous && time.minutes < 12 * 60) allowed.add(time.minutes + 12 * 60);
@@ -457,6 +543,15 @@ export function filterLexyReply(text: string, ctx: LexyFilterContext = {}): stri
     if (!allowed.has(time.minutes) && !(time.ambiguous && allowed.has(alt))) return 'filter_time';
   }
   return null;
+}
+
+const INTERVIEW_WORD = /\b(?:interview|call|meeting|conversation|round)\b|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942/i;
+
+/** M057: knowledge states the interview's language: one of its sentences names it and speaks of the interview. */
+function languageForInterview(language: string, knowledge: string): boolean {
+  if (language === '') return false;
+  return sentencesOf(knowledge.replace(/\n+/g, '. '))
+    .some((s) => INTERVIEW_WORD.test(s) && new RegExp(`\\b${language}\\b`, 'i').test(s));
 }
 
 /**
@@ -537,12 +632,47 @@ function linkWhenBooked(p: Prepared): LexyChatResult {
   return p.status === 'booked' ? { kind: 'reply', text: LEXY_REPLY_BOOKED_INFO } : { kind: 'unknown', topic: 'booking' };
 }
 
+/** M057: what one proposal learned on the way, for the knowledge finish and Try it's trace. */
+interface LexyTurn {
+  p?: Prepared;
+  website: boolean;
+  dropped: Array<{ text: string; code: string }>;
+}
+
 /**
  * Ask the model for Lexy's next message. Never throws, never writes, never changes state.
+ * M057: with knowledge, code adds the Pay item's text on a pay question and the website line after a
+ * `website` action, after the polish below; without it the result is exactly as before.
  */
 export async function proposeLexyReply(input: LexyChatInput, deps: LexyChatDeps = {}): Promise<LexyChatResult> {
-  const result = await proposeLexyReplyUnpolished(input, deps);
-  // Polish round P3: with a booking link already among her last messages, no sentence says "below".
+  const turn: LexyTurn = { website: false, dropped: [] };
+  const polished = withoutBelowResult(await proposeLexyReplyUnpolished(input, deps, turn), input);
+  let result: LexyChatResult = polished;
+  try {
+    if (turn.p !== undefined && turn.p.knowledge !== undefined) result = finishLexyKnowledgeTurn(polished, turn.p, turn.website);
+  } catch {
+    result = polished;
+  }
+  if (typeof deps.trace === 'function' && turn.p !== undefined) {
+    try {
+      const p = turn.p;
+      const flagged = result.kind === 'reply' || result.kind === 'send_link' ? result : null;
+      deps.trace({
+        promptVersion: lexyPromptVersionFor(lexyKnowledgeSent(p)),
+        itemIds: lexyItemsOf(p).map((i) => i.id),
+        payItemId: flagged?.pay === true ? (p.knowledge?.payItemId ?? null) : null,
+        website: flagged?.website === true,
+        dropped: turn.dropped,
+      });
+    } catch {
+      /* a trace never changes a reply */
+    }
+  }
+  return result;
+}
+
+/** Polish round P3: with a booking link already among her last messages, no sentence says "below". */
+function withoutBelowResult(result: LexyChatResult, input: LexyChatInput): LexyChatResult {
   if (result.kind !== 'send_link' && result.kind !== 'reply') return result;
   const p = prepare(input);
   if ('code' in p) return result;
@@ -552,11 +682,64 @@ export async function proposeLexyReply(input: LexyChatInput, deps: LexyChatDeps 
   return text === null ? (p.status === 'not_booked' ? { kind: 'send_link', text: null } : linkWhenBooked(p)) : { kind: 'reply', text };
 }
 
-async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDeps = {}): Promise<LexyChatResult> {
+/** Quality round: the candidate asks whether the link, the page or the company is genuine (not just for the website). */
+const GENUINE_ASK = /\b(?:scam|fake|fraud|genuine|legit|legitimate|real|safe|trust\w*|asli|farzi|suspicious|fishy|phishing|verify)\b|\u092b\u094d\u0930\u0949\u0921|\u0927\u094b\u0916\u093e|\u0905\u0938\u0932\u0940|\u092b\u0930\u094d\u091c\u0940/i;
+
+/** M057: Lexy's result with the code-written pay and website lines (a send_link stays one: the link follows). */
+function finishLexyKnowledgeTurn(core: LexyChatResult, p: Prepared, askedWebsite = false): LexyChatResult {
+  const k = p.knowledge;
+  if (k === undefined) return core;
+  const pay = p.payTurn && k.payText !== null;
+  // Fix round (review M4): the line goes only when the candidate asked for it (code decides from their words).
+  const site = p.websiteTurn && k.website !== null;
+  // A confirmation (not interested, stop) is the candidate's decision: never replaced.
+  if (core.kind === 'confirm') return core;
+  if (!pay && !site) {
+    // Review fix round (quality m2): asked for the website again after its line went: no "the address follows".
+    if (askedWebsite && core.kind === 'reply' && k.website !== null) {
+      const again = websiteAgain(core.text, chatLanguageOf(p.latest), k.website);
+      if (again !== null) return again;
+    }
+    // Fix round (review B2): pay asked again right after the line went: her words, or a short pointer.
+    if (p.payMode !== 'sent' || !asksForPay(p.latest) || (core.kind !== 'unknown' && core.kind !== 'reply')) return core;
+    return { kind: 'reply', text: withPayPointer(core.text ?? null, chatLanguageOf(p.latest)) };
+  }
+  // Fix round (review minor 6): the website line with a "no detail" answer keeps it one: the no-detail line
+  // still follows and the question is still listed for staff.
+  const language = chatLanguageOf(p.latest);
+  // Quality round (simulation problem 4): asked whether the link or the company is genuine, the line that the
+  // booking page runs on HIKU (so its address differs from the website's) goes with the website line.
+  // Not when her own words already say it (the booking fact names HIKU).
+  const saysHiku = /\bHIKU\b/.test(core.kind === 'reply' || core.kind === 'send_link' || core.kind === 'unknown' ? (core.text ?? '') : '');
+  const siteLine = site ? (GENUINE_ASK.test(p.latest) && !saysHiku ? `${websiteLine(language, k.website as string)}\n${bookingDomainLine(language)}` : websiteLine(language, k.website as string)) : null;
+  if (core.kind === 'unknown' && !pay) {
+    const line = siteLine as string;
+    const kept = withoutLinkRefusal(core.text ?? null, language);
+    const own = kept ? joinKnowledgeLines(kept, null, null, false) : '';
+    return { ...core, text: own !== '' ? `${own}\n${line}` : line };
+  }
+  const raw = core.kind === 'reply' ? core.text : core.kind === 'send_link' || core.kind === 'unknown' ? (core.text ?? null) : null;
+  // Quality round: a message about pay alone gets the pay line alone; with the website line, no "I can't share a link".
+  // Review fix round (quality M1): every candidate message since her last one is about pay alone.
+  const words = pay && payOnlyTurn(p.chat) ? null : site ? withoutLinkRefusal(raw, language) : raw;
+  const text = joinKnowledgeLines(
+    words,
+    pay ? k.payText : null,
+    siteLine,
+    core.kind === 'unknown',
+  );
+  if (text === '') return core;
+  const flags = { ...(pay ? { pay: true as const } : {}), ...(site ? { website: true as const } : {}) };
+  if (core.kind === 'send_link') return { kind: 'send_link', text, ...flags };
+  return { kind: 'reply', text, ...flags };
+}
+
+async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDeps, turn: LexyTurn): Promise<LexyChatResult> {
   let aiQuestion = false;
   try {
     const p = prepare(input);
     if ('code' in p) return { kind: 'fallback', code: p.code };
+    turn.p = p;
     aiQuestion = isAiQuestion(p.latest);
 
     const runner = deps.runner ?? getWhatsappChatRunner();
@@ -577,11 +760,30 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
 
     const answer = typeof raw === 'string' ? parseModelAnswer(raw) : null;
     if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' }, aiQuestion);
-    const action = answer.action === 'link' ? 'send_link' : answer.action;
+    let action = answer.action === 'link' ? 'send_link' : answer.action;
+    // M057: `website` exists only with an official website; its words are a reply, code adds the line.
+    if (action === 'website' && lexyWebsiteOf(p) !== null) {
+      turn.website = true;
+      action = 'reply';
+    }
     if (!ACTIONS.has(action)) return honest({ kind: 'fallback', code: 'model_bad_action' }, aiQuestion);
     const allowed = actionsFor(p.status);
     let text = answer.reply.replace(/\s+/g, ' ').trim();
-    const filterCtx: LexyFilterContext = { jobDescription: p.description, approvedAnswers: p.answers, inviteStatus: p.status };
+    const items = lexyItemsOf(p);
+    const filterCtx: LexyFilterContext = {
+      jobDescription: p.description, approvedAnswers: p.answers, inviteStatus: p.status,
+      ...(items.length > 0 ? { knowledge: items.map((i) => i.text) } : {}),
+    };
+    // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
+    const filter = typeof deps.trace !== 'function' ? filterLexyReply : (x: string, ctx: LexyFilterContext) => {
+      const code = filterLexyReply(x, ctx);
+      // Quality round (minor 7): an empty "reply" is no dropped sentence.
+      if (code !== null && code !== 'filter_empty' && x.trim() !== '' && sentencesOf(x.trim()).length === 1 && !turn.dropped.some((d) => d.text === x.trim() && d.code === code)) {
+        turn.dropped.push({ text: x.trim(), code });
+      }
+      return code;
+    };
+    const keepChecked = (x: string): string | null => keepPassingSentences(x, (y) => filter(y, filterCtx));
 
     if (action === 'stop') return { kind: 'confirm', action: 'stop' };
     if (action === 'no') {
@@ -590,7 +792,7 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
       // Interviewed (F7): nothing to cancel and nothing is "booked": her own checked words, else the
       // approved no-detail line.
       if (p.status === 'interviewed') {
-        const refusedWords = text === '' ? 'filter_empty' : filterLexyReply(text, filterCtx);
+        const refusedWords = text === '' ? 'filter_empty' : filter(text, filterCtx);
         return honest(refusedWords === null ? { kind: 'reply', text } : { kind: 'unknown', topic: 'process' }, aiQuestion);
       }
       return { kind: 'confirm', action: 'no' };
@@ -598,8 +800,8 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     if (action === 'unknown') {
       // Words before the approved line pass the same filter as any reply; refused words are dropped.
       const topic = topicOf(readTopic(raw));
-      const refusedWords = text === '' ? null : filterLexyReply(text, filterCtx);
-      const kept = refusedWords === null ? null : withoutRefusedSentences(text, filterCtx);
+      const refusedWords = text === '' ? null : filter(text, filterCtx);
+      const kept = refusedWords === null ? null : keepChecked(text);
       return honest(
         text === '' ? { kind: 'unknown', topic }
           : refusedWords === null ? { kind: 'unknown', topic, text }
@@ -610,8 +812,8 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     if (action === 'send_link') {
       if (!allowed.includes('send_link')) return honest(linkWhenBooked(p), aiQuestion);
       // Words the filter refuses are dropped; the link still goes. The code says why, for the logs and the evaluation.
-      const refusedWords = text === '' ? null : filterLexyReply(text, filterCtx);
-      const kept = refusedWords === null ? null : withoutRefusedSentences(text, filterCtx);
+      const refusedWords = text === '' ? null : filter(text, filterCtx);
+      const kept = refusedWords === null ? null : keepChecked(text);
       return honest(
         refusedWords === null ? { kind: 'send_link', text: text === '' ? null : text }
           : kept !== null ? { kind: 'send_link', text: kept } : { kind: 'send_link', text: null, code: refusedWords },
@@ -620,10 +822,10 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     }
 
     // reply
-    const refused = filterLexyReply(text, filterCtx);
+    const refused = filter(text, filterCtx);
     if (refused !== null) {
       if (refused === 'filter_empty') return honest({ kind: 'fallback', code: 'model_empty_reply' }, aiQuestion);
-      const { kept, dropped } = keepPassing(text, (x) => filterLexyReply(x, filterCtx));
+      const { kept, dropped } = keepPassing(text, (x) => filter(x, filterCtx));
       if (kept === null) return honest({ kind: 'unknown', topic: topicOf(readTopic(raw)), code: refused }, aiQuestion);
       // Simulation 2026-12-22 (problem 9): a dropped sentence that answered what she may not (an invented fact,
       // a promise, money) leaves part of the question open: the no-detail line follows her kept words (the
@@ -640,3 +842,6 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     return honest({ kind: 'fallback', code: 'internal' }, aiQuestion);
   }
 }
+
+// M057: the save-time check of Bot knowledge refuses the same contact promises Lexy's filter does.
+export { CONTACT_PROMISE as LEXY_CONTACT_PROMISE };

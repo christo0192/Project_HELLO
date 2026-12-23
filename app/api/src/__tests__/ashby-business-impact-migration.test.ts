@@ -317,6 +317,10 @@ describe('0140 shape', () => {
       // 0237_hiku_reply_ratings.sql (Ask Hiku reply feedback) adds ONE new hiku_reply_ratings table and its guard function, keyed
       // to hiku_messages; it alters none of these tables.
       '0237_hiku_reply_ratings.sql',
+      // 0238_whatsapp_bot_knowledge.sql (M057, Bot knowledge) adds four NEW whatsapp_knowledge_* tables and NEW
+      // whatsapp_knowledge_* functions; it only reads ashby_job_mappings and roles, re-declares no function and
+      // alters none of these tables.
+      '0238_whatsapp_bot_knowledge.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);
