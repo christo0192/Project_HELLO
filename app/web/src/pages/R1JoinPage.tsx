@@ -10,6 +10,7 @@ import { useCapabilitySupport } from '../lib/capability-check';
 import {
   classifyR1Error,
   isFinalRefusal,
+  isStructuredInterview,
   r1Api,
   r1BusyOwnSessionLive,
   r1BusySlotsFull,
@@ -85,6 +86,19 @@ type Stage =
   | { name: 'ended'; kind: R1EndedKind };
 
 const DEFAULT_ROLE_TITLE = 'Sales Program Advisor';
+/**
+ * Structured Lexy bots (design v3, 1.2 and 7.6): a structured interview names the role the bot was set up
+ * for (`role_title`), never the sales role and never the role-play. Without one ("Publish" requires one, so
+ * this is rare) a sentence names it ("Interview for the role you applied for"), and a heading reads as one
+ * too, never a lone lowercase phrase.
+ */
+const STRUCTURED_ROLE_FALLBACK = 'the role you applied for';
+const STRUCTURED_HEADING_FALLBACK = 'Interview for the role you applied for';
+const STRUCTURED_FORMAT_FACT = 'Questions about your background and experience';
+const STRUCTURED_LANDING_SUMMARY =
+  'A conversation with our AI interviewer about your background and experience. Your consent is on file. ' +
+  'Next we will check your camera, microphone and connection.';
+
 /** A cold worker takes 15-25 s to boot; poll the exchange for at most about 36 s. */
 const PREPARING_ATTEMPTS = 12;
 const PREPARING_RETRY_MS = 3_000;
@@ -558,8 +572,9 @@ export function R1JoinPage() {
         kind,
         liveElsewhere || r1BusyOwnSessionLive(error),
         r1BusySlotsFull(error),
-        // A legacy round keeps today's wording (30); a staged one waits as long as its interview runs.
-        status?.format.roleplay_mode === 'staged_v1' ? r1InterviewMinutes(status) : R1_LEGACY_MINUTES,
+        // A legacy round keeps today's wording (30); a staged or structured one waits as long as its
+        // interview runs.
+        status?.format.roleplay_mode === 'staged_v1' || isStructuredInterview(status) ? r1InterviewMinutes(status) : R1_LEGACY_MINUTES,
       ));
       setStage({ name: 'landing' });
     }
@@ -638,16 +653,22 @@ export function R1JoinPage() {
     );
   }
 
-  const roleTitle = status?.role_title ?? DEFAULT_ROLE_TITLE;
+  // A structured interview has no role-play and no sales role: neither is ever named for it.
+  const structured = isStructuredInterview(status);
+  const roleTitle = structured ? status?.role_title ?? STRUCTURED_ROLE_FALLBACK : status?.role_title ?? DEFAULT_ROLE_TITLE;
+  // The landing and the live view print the role as a heading: without a role name it reads as a sentence.
+  const roleHeading = structured && !status?.role_title ? STRUCTURED_HEADING_FALLBACK : roleTitle;
   const minutes = r1InterviewMinutes(status);
   const roleplayMinutes = status?.format.roleplay_mode === 'staged_v1' ? status.format.roleplay_minutes ?? null : null;
   const pills = [minutes === null ? 'Duration unavailable' : `About ${minutes} minutes`, 'Camera and microphone on', 'Private and secure'];
   const facts = [
     minutes === null ? 'With an AI interviewer (duration unavailable)' : `About ${minutes} minutes with an AI interviewer`,
     'Your camera and microphone stay on throughout',
-    roleplayMinutes === null
-      ? 'Includes a short sales role-play in which the interviewer plays a prospective learner'
-      : `Includes a sales role-play of up to ${roleplayMinutes} minutes in which the interviewer plays a prospective learner`,
+    structured
+      ? STRUCTURED_FORMAT_FACT
+      : roleplayMinutes === null
+        ? 'Includes a short sales role-play in which the interviewer plays a prospective learner'
+        : `Includes a sales role-play of up to ${roleplayMinutes} minutes in which the interviewer plays a prospective learner`,
   ];
   const retryable = stage.name === 'closed'
     && (stage.kind === 'paused' || stage.kind === 'unavailable');
@@ -709,7 +730,9 @@ export function R1JoinPage() {
 
       {stage.name === 'landing' && (
         <R1Landing
-          roleTitle={roleTitle}
+          roleTitle={roleHeading}
+          // A structured interview says what it is; a role-play keeps R1Landing's own line.
+          summary={structured ? STRUCTURED_LANDING_SUMMARY : undefined}
           pills={pills}
           attemptsLeft={status?.attempts_left ?? 0}
           error={landingError}
@@ -752,7 +775,7 @@ export function R1JoinPage() {
 
       {stage.name === 'live' && (
         <R1LiveView
-          roleTitle={roleTitle}
+          roleTitle={roleHeading}
           phase={phase}
           agentPresent={agentPresent}
           leadVisible={isLeadCardVisible(phase, lastActive)}

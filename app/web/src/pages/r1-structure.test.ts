@@ -88,6 +88,29 @@ describe('R1 is a separate surface from the legacy candidate join', () => {
   });
 });
 
+describe('a structured interview names no role-play and no sales role (structured Lexy bots, M16)', () => {
+  const page = read('src/pages/R1JoinPage.tsx');
+  const ROLE_PLAY_WORDS = /role-?play|sales|learner|Sales Program Advisor/i;
+
+  it('reads the format through the client module, and gives the landing its own line', () => {
+    expect(page).toContain('const structured = isStructuredInterview(status);');
+    expect(page).toContain('summary={structured ? STRUCTURED_LANDING_SUMMARY : undefined}');
+    // The role-play keeps R1Landing's own line: the default is used whenever no summary is given.
+    const landing = read('src/components/candidate-r1/R1Landing.tsx');
+    expect(landing).toContain('summary = ROLE_PLAY_SUMMARY,');
+  });
+
+  it('never falls back to the sales role, and lists the structured format in place of the role-play line', () => {
+    expect(page).toMatch(/const roleTitle = structured \? status\?\.role_title \?\? STRUCTURED_ROLE_FALLBACK : /);
+    for (const name of ['STRUCTURED_ROLE_FALLBACK', 'STRUCTURED_HEADING_FALLBACK', 'STRUCTURED_FORMAT_FACT', 'STRUCTURED_LANDING_SUMMARY']) {
+      const value = page.match(new RegExp(`const ${name} =\\s*([\\s\\S]*?);\\n`));
+      expect(value, name).not.toBeNull();
+      expect(value![1], name).not.toMatch(ROLE_PLAY_WORDS);
+    }
+    expect(page).toMatch(/structured\s*\?\s*STRUCTURED_FORMAT_FACT\s*:\s*roleplayMinutes === null/);
+  });
+});
+
 describe('R1 never touches the legacy or recording paths', () => {
   const LEGACY_CONSENT = new RegExp(
     [

@@ -17,11 +17,15 @@ function walk(directory: string): string[] {
 const root = process.cwd();
 /** The interviewer's name before Lexy, as a word (identifiers like `dex_absent` never match). */
 const DEX = /\bDex\b/;
-const directories = ['src/components/candidate-r1', 'src/components/r1-review', 'src/components/r1'];
+// Structured Lexy bots: the builder's components and both pages. The Christy / Lexy control on the
+// Agents page names Christy on purpose and stays outside this scan.
+const directories = ['src/components/candidate-r1', 'src/components/r1-review', 'src/components/r1',
+  'src/components/lexy-bots'];
 const singles = ['src/lib/r1-review.ts', 'src/pages/R1InterviewsPage.tsx', 'src/pages/R1JoinPage.tsx',
   'src/pages/R1ReviewPage.tsx', 'src/pages/R1SettingsPage.tsx', 'src/pages/R1MeetBridgePage.tsx',
   'src/pages/R1BookPage.tsx', 'src/pages/R1BookManagePage.tsx',
-  'src/lib/r1-meet-bookings.ts', 'src/pages/R1MeetBookingsPage.tsx'];
+  'src/lib/r1-meet-bookings.ts', 'src/pages/R1MeetBookingsPage.tsx',
+  'src/pages/LexyBotsPage.tsx', 'src/pages/LexyBotEditorPage.tsx', 'src/lib/lexy-bots.ts'];
 
 describe('R1 shipped copy', () => {
   it('strips comments while preserving code and URLs', () => {

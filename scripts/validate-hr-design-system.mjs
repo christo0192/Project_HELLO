@@ -175,6 +175,8 @@ export const EXPECTED_ROUTES = [
   '/ashby/review/:applicationLinkId', '/mfa/*',
   // M047: the Ask Hiku chat (shown only when /api/me says hiku: true).
   '/ask-hiku', '/ask-hiku/:conversationId', '/ask-hiku/reports/:reportId/print',
+  // Structured Lexy bots: the Agents page's Lexy side (shown only when /api/me says lexy_bots: true).
+  '/roles/lexy', '/roles/lexy/:botId',
 ];
 
 /** The only files that may print Plex Mono: a position in a recording. */

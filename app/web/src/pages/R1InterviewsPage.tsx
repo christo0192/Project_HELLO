@@ -23,6 +23,10 @@
  *
  * A round held over Google Meet carries a "Via Meet" chip and its status never talks of a link
  * (`roundStatusWord`); a row without `channel: 'meet'` is exactly as before.
+ *
+ * Structured Lexy bots (design v3, 1.3): a row of a round tied to or run on an interview bot carries a chip
+ * with the bot's name, its verdict shows the word and never a number (`r1RoundResultView`), and an interview
+ * cut short says so. A role-play row has no `bot_name` and reads exactly as before.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
@@ -65,7 +69,7 @@ import {
   queueViewFrom,
   r1ResultWords,
 } from '../lib/r1-queue';
-import { roundStatusWord, shownRoundStatus } from '../lib/r1-review';
+import { STRUCTURED_CUT_SHORT_SENTENCE, roundStatusWord, shownRoundStatus } from '../lib/r1-review';
 import { r1OwnStatus, r1OwnStatusLine } from '../lib/r1-own-status';
 import type { ReviewQueue } from '../lib/review-queue';
 import { useServerCandidateListMode } from '../lib/candidate-list-server';
@@ -104,6 +108,11 @@ const RESULT_CELL = 'inline-flex items-center gap-2 whitespace-nowrap';
 const VERDICT_OF_MARK = { full: 'advance', half: 'hold', empty: 'reject' } as const;
 
 function ResultCell({ round, nowMs }: { round: R1QueueRound; nowMs: number }) {
+  // A structured interview with too little answered to rate: no verdict, and no score is coming. The
+  // same words as the review and the candidate's R1 tab.
+  if (!round.scores_withheld && round.result?.state === 'cut_short') {
+    return <span className="text-label text-ink-secondary">{STRUCTURED_CUT_SHORT_SENTENCE}</span>;
+  }
   const result = r1ResultWords(round, nowMs);
   if (result.kind === 'text') return <span className="text-label text-ink-secondary">{result.text}</span>;
   const { word, mark, overall, warnings } = result.verdict;
@@ -166,6 +175,11 @@ function QueueRow({ round, listSearch, reviewQueue, reviewerId }: { round: R1Que
         <ReviewedTick mark={round.review_mark} reviewerId={reviewerId} className="ml-2" />
         {round.is_staff_dry_run && <span className="ml-2"><Tag>Staff dry run</Tag></span>}
         <ViaMeetTag channel={round.channel} className="ml-2" />
+        {round.bot_name && (
+          <Tag srPrefix="Interview:" className="ml-2 max-w-full whitespace-normal break-words">
+            {round.bot_name}
+          </Tag>
+        )}
         {/* The columns this width has no room for, in one line. */}
         <p className="mt-0.5 text-meta text-ink-tertiary md:hidden">
           <span className={statusShade}>{status}</span>

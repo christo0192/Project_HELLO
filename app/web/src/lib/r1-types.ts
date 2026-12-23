@@ -85,7 +85,10 @@ export interface R1AttemptSummary {
 
 /* ── The review page: `GET /api/interview-rounds/:id/review` ──────────── */
 
-/** `transcript_turns.phase` (0116). Null on a turn from before phases, or one the worker did not tag. */
+/**
+ * `transcript_turns.phase` (0116). Null on a turn from before phases, or one the worker did not tag.
+ * `intro`, `qualify` and `core` are a structured interview's own phases (0234).
+ */
 export type R1TurnPhase =
   | 'opening'
   | 'icebreaker'
@@ -94,7 +97,10 @@ export type R1TurnPhase =
   | 'aside'
   | 'roleplay_exit'
   | 'wrapup'
-  | 'closing';
+  | 'closing'
+  | 'intro'
+  | 'qualify'
+  | 'core';
 
 export interface R1ReviewTurn {
   turn_index: number;
@@ -155,13 +161,19 @@ export interface R1ReviewMetric {
  * rule, shown by display only.
  */
 export interface R1ShownResult {
-  state: 'verdict' | 'not_enough_roleplay' | 'not_scored';
+  /** `cut_short`: a structured interview with too little answered to rate (no verdict, no overall). */
+  state: 'verdict' | 'not_enough_roleplay' | 'not_scored' | 'cut_short';
   recommendation: R1Recommendation | null;
   overall: number | null;
   source: 'decided' | 'stored' | null;
   has_warnings: boolean;
   qualifying_turns: number | null;
   min_turns: number;
+  /**
+   * Present (true) only on a structured interview's result: the lists show its verdict word, never a
+   * number (design v3, m15). Absent on every role-play result.
+   */
+  structured?: true;
 }
 
 export interface R1ReviewAssessment {
@@ -293,6 +305,86 @@ export interface R1ReviewResponse {
    * field and reads anything it does not understand as "unavailable", never as a crash.
    */
   call_maps?: unknown;
+  /**
+   * Structured Lexy bots (design v3, 1.3 and 6.6): present only for a round tied or pinned to a
+   * structured interview bot; absent for every role-play round. Read only through
+   * `readStructuredReview` (`lib/r1-review.ts`), which checks every field and skips what it does not
+   * understand, never as a crash.
+   */
+  structured?: R1StructuredReview;
+}
+
+/* ── A structured interview's result (`structured` on the review) ────── */
+
+/** A topic's five-level signal. */
+export type R1StructuredSignal = 'strong_no' | 'no' | 'mixed' | 'yes' | 'strong_yes';
+
+export interface R1StructuredEvidence {
+  turn_index: number;
+  quote: string;
+  /** A candidate turn of the same block, outside the topic's own turns. */
+  outside_topic?: boolean;
+}
+
+/**
+ * One topic as the review sends it (API `lib/r1/structured/review.ts`). `weight_bps`, `requirements`,
+ * `pass_rule`, `question`, `levels` and `levels_source` are sent to staff only.
+ */
+export interface R1StructuredTopic {
+  topic_id: string;
+  title: string;
+  kind?: string | null;
+  block?: 'qualify' | 'core';
+  section_id?: string | null;
+  section_title?: string | null;
+  status?: string | null;
+  rated?: boolean;
+  level?: number | null;
+  signal?: R1StructuredSignal | null;
+  signal_word?: string | null;
+  criteria?: string | null;
+  confirmed?: boolean;
+  result?: 'passed' | 'not_met' | 'not_clear' | null;
+  live_gate?: string | null;
+  rationale?: string | null;
+  evidence?: R1StructuredEvidence[];
+  follow_ups?: number | null;
+  depth_planned?: string | null;
+  depth_used?: string | null;
+  flags?: string[];
+  weight_bps?: number | null;
+  requirements?: string;
+  pass_rule?: string;
+  question?: string;
+  levels?: Partial<Record<R1StructuredSignal, string>>;
+  levels_source?: 'topic' | 'general';
+}
+
+export interface R1StructuredSection {
+  section_id?: string | null;
+  title?: string | null;
+  /** Staff only. */
+  goal?: string;
+  topics?: R1StructuredTopic[];
+}
+
+export interface R1StructuredReview {
+  bot?: { id?: string | null; name?: string | null; version?: number | null; version_id?: string | null; scorecard_sha?: string | null };
+  role_name?: string | null;
+  state?: 'pending' | 'withheld' | 'verdict' | 'cut_short' | 'not_scored';
+  outcome?: string | null;
+  recommendation?: R1Recommendation | null;
+  verdict_word?: string | null;
+  overall?: number | null;
+  reasons?: Array<{ code: string; text: string; topic_id?: string }>;
+  coverage?: { rated?: number; scored?: number; eligible?: number; answered?: number; pct?: number | null } | null;
+  warnings?: string[];
+  cut_short?: boolean;
+  must_haves?: R1StructuredTopic[];
+  sections?: R1StructuredSection[];
+  skipped?: Array<{ topic_id: string; title: string; status: string }>;
+  audit?: Array<{ turn_index: number; flags: string[] }>;
+  audit_note?: string | null;
 }
 
 /**
@@ -387,6 +479,11 @@ export interface R1Round {
   channel?: R1RoundChannel | null;
   /** What the round's result reads as. Null: no assessment yet. Absent from an older API, while withheld, or when unread. */
   result?: R1ShownResult | null;
+  /**
+   * Structured Lexy bots: the interview bot a round is tied to or ran on; `version` is null until the
+   * round is pinned at its first admission. Absent on every role-play round.
+   */
+  bot?: { id: string; name: string; version: number | null } | null;
 }
 
 export interface R1RoundsResponse {
@@ -444,6 +541,8 @@ export interface R1QueueRound {
   result?: R1ShownResult | null;
   /** 0171: who marked the round reviewed, or null. Absent from an older API, or when the marks were not read. */
   review_mark?: ReviewMark | null;
+  /** Structured Lexy bots: the interview bot's name. Absent on every role-play row. */
+  bot_name?: string | null;
 }
 
 export interface R1QueueResponse {
@@ -468,6 +567,18 @@ export interface R1QueueResponse {
 export interface R1SendInput {
   /** HR attests the candidate is located in India (D14). Must be literally true. */
   india_location_attested: true;
+  /**
+   * Structured Lexy bots: a live interview bot chosen in the send dialog. Never sent for the mock call,
+   * so a mock-call send is exactly today's body.
+   */
+  r1_bot_id?: string;
+}
+
+/** `GET /api/r1-bots/suggest?candidate_id=`: the send dialog's default interview. */
+export interface R1BotSuggestion {
+  bot: { id: string; name: string; version: number | null } | null;
+  /** `job_bot`, `no_ashby_job`, `job_has_no_bot`, `bot_not_live` or `structured_off`. */
+  reason: string;
 }
 
 /** 201 body. `join_url` is returned exactly once; the server keeps only a digest. */
@@ -476,6 +587,12 @@ export interface R1SendResponse {
   status: R1RoundStatus;
   expires_at: string;
   join_url: string;
+  /**
+   * Structured Lexy bots: present only when the request named `r1_bot_id`, structured interviews are on and
+   * the round was tied to that bot (`name` may be null). Absent in every other case: a send that named a
+   * bot and gets no `bot` back was made as the mock call (`r1SendFellBackToMockCall`).
+   */
+  bot?: { id: string; name: string | null } | null;
 }
 
 /** 200 body of `POST /api/interview-rounds/:id/reissue`. */

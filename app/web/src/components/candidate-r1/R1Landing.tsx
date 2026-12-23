@@ -20,7 +20,16 @@ interface R1LandingProps {
   busy: boolean;
   onContinue: () => void;
   onWithdraw: () => void;
+  /**
+   * Structured Lexy bots: the line that says what the interview is, for an interview with no role-play.
+   * Absent for a role-play round, which keeps today's line.
+   */
+  summary?: string;
 }
+
+const ROLE_PLAY_SUMMARY =
+  'A conversation with our AI interviewer that includes a short sales role-play. Your consent is on file. ' +
+  'Next we will check your camera, microphone and connection.';
 
 /**
  * The page a candidate with consent on file lands on. It describes the format,
@@ -38,6 +47,7 @@ export function R1Landing({
   busy,
   onContinue,
   onWithdraw,
+  summary = ROLE_PLAY_SUMMARY,
 }: R1LandingProps) {
   return (
     <section
@@ -47,10 +57,7 @@ export function R1Landing({
       <p className="candidate-eyebrow">Your invitation</p>
       <h1 id="r1-landing-title">Video interview</h1>
       <h2 className="candidate-role">{roleTitle}</h2>
-      <p className="candidate-muted">
-        A conversation with our AI interviewer that includes a short sales role-play. Your
-        consent is on file. Next we will check your camera, microphone and connection.
-      </p>
+      <p className="candidate-muted">{summary}</p>
       <div className="candidate-landing__meta">
         {pills.map((pill) => (
           <span className="candidate-pill" key={pill}>

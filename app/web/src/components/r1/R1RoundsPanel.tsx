@@ -25,6 +25,10 @@
  * at a time; focus moves to it, Escape closes it and returns focus to the
  * button that opened it, and a finished action hands focus to the card.
  *
+ * Structured Lexy bots: a round tied to or run on an interview bot carries a chip with the bot's name,
+ * and an interview cut short says so in the words of the R1 list and the review. A role-play round has
+ * neither, and reads exactly as before.
+ *
  * A round held over Google Meet (`channel: 'meet'`) carries a "Via Meet" chip
  * and has no candidate link: no Reissue, "Open until" for its expiry, and its
  * cancel and retake words cover both ways it can be booked (by the candidate on
@@ -72,7 +76,7 @@ import {
   r1StatusTone,
 } from '../../lib/r1';
 import { attemptLabels, r1RecordingStateCopy, showsRecordingRow } from '../../lib/r1-recording';
-import { roundStatusWord, scoreCanArrive, shownRoundStatus } from '../../lib/r1-review';
+import { STRUCTURED_CUT_SHORT_SENTENCE, roundStatusWord, scoreCanArrive, shownRoundStatus } from '../../lib/r1-review';
 import type { R1Round } from '../../lib/r1-types';
 import type { MeResponse } from '../../types';
 
@@ -279,8 +283,12 @@ export function R1RoundsPanel({
           view.recommendation === null &&
           (view.notEnoughRoleplay || round.status_write === 'human_review' || round.overall !== null || scoreGone);
         const withheld = decisionBlocked || round.scores_withheld === true;
+        // A structured interview with too little answered to rate: no verdict, and no score is coming.
+        const cutShort = round.result?.state === 'cut_short';
+        const botName = typeof round.bot?.name === 'string' && round.bot.name.trim() !== '' ? round.bot.name : null;
         const ownStatus = r1OwnStatus(round);
         const showsResult =
+          cutShort ||
           view.recommendation !== null ||
           notScored ||
           status === 'completed' ||
@@ -313,6 +321,7 @@ export function R1RoundsPanel({
               {!withheld && ownStatus && <Tag>{R1_OWN_STATUS_PREFIX} {ownStatus.text}</Tag>}
               {round.is_staff_dry_run === true && <Tag>Staff dry run</Tag>}
               <ViaMeetTag channel={round.channel} />
+              {botName && <Tag srPrefix="Interview:">{botName}</Tag>}
               <span className="text-label text-ink-secondary">{attemptsLabel(round)}</span>
               <Link
                 to={`/interviews/${round.id}`}
@@ -332,6 +341,8 @@ export function R1RoundsPanel({
               <p className="mt-1 text-label text-ink-secondary">
                 {withheld ? (
                   R1_RESULT_WITHHELD
+                ) : cutShort ? (
+                  `AI result: ${STRUCTURED_CUT_SHORT_SENTENCE}`
                 ) : view.recommendation !== null ? (
                   <span className={family ? FAMILY_CLASSES[family].text : undefined}>
                     {`AI recommendation: ${R1_RECOMMENDATION_LABEL[view.recommendation]}` +
