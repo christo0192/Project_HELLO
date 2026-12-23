@@ -12,7 +12,7 @@ import {
   shortenJdSchema,
   updateRoleSchema,
 } from '../schemas/roles.js';
-import { requireRole } from '../lib/rbac.js';
+import { ownerFilterOf, requireRole } from '../lib/rbac.js';
 import { recordAudit } from '../lib/audit.js';
 import {
   cancelRoleDraft,
@@ -107,8 +107,7 @@ export function laneConsequence(attachments: readonly LaneAttachment[], action: 
 /** Role ids per `ashby_job_mappings` read on the list route. */
 const ROLE_MAPPING_BATCH = 100;
 
-// List roles — viewer and above
-// Interviewer sees only own records; admin sees all
+// List roles — viewer and above, every agent (M056: an interviewer too)
 //
 // Every row carries `has_ashby_mapping` (M008): true iff at least one
 // NON-ARCHIVED `ashby_job_mappings` row names the role, as its main, cold or
@@ -130,10 +129,8 @@ rolesRouter.get('/', requireRole('viewer'), async (req, res, next) => {
     .select('*')
     .order('created_at', { ascending: false });
 
-  // Interviewer: filter by owner_id
-  if (req.authUser?.appRole === 'interviewer') {
-    q = q.eq('owner_id', req.authUser.id);
-  }
+  const ownerId = ownerFilterOf(req.authUser);
+  if (ownerId !== null) q = q.eq('owner_id', ownerId);
 
   const { data, error } = await q;
   if (error) return next(error);
@@ -400,18 +397,15 @@ rolesRouter.post(
   },
 );
 
-// Get one role — viewer and above
-// Interviewer sees only own records; admin sees all
+// Get one role — viewer and above, any agent
 rolesRouter.get('/:id', requireRole('viewer'), validateParams(roleIdParamSchema), async (req, res) => {
   let q = supabase
     .from('roles')
     .select('*')
     .eq('id', req.params.id);
 
-  // Interviewer: must own the record
-  if (req.authUser?.appRole === 'interviewer') {
-    q = q.eq('owner_id', req.authUser.id);
-  }
+  const ownerId = ownerFilterOf(req.authUser);
+  if (ownerId !== null) q = q.eq('owner_id', ownerId);
 
   const { data, error } = await q.single();
   if (error) return res.status(404).json({ error: 'Role not found' });
@@ -436,7 +430,8 @@ export function setRoleQuestionPartsStoreForTests(store: QuestionPartsStore | nu
 rolesRouter.get('/:id/question-parts', requireRole('viewer'), validateParams(roleIdParamSchema), async (req, res) => {
   if (!questionPartsEnabled()) return res.json({ questions: [] });
   let q = supabase.from('roles').select('screening_template').eq('id', req.params.id);
-  if (req.authUser?.appRole === 'interviewer') q = q.eq('owner_id', req.authUser.id);
+  const ownerId = ownerFilterOf(req.authUser);
+  if (ownerId !== null) q = q.eq('owner_id', ownerId);
   const { data, error } = await q.single();
   if (error || !data) return res.status(404).json({ error: 'Role not found' });
   const questions = asCandidateTemplate((data as Record<string, unknown>).screening_template);
@@ -520,7 +515,7 @@ rolesRouter.post('/', requireRole('interviewer'), validateBody(createRoleSchema)
 });
 
 // Update role — interviewer and above
-// Interviewer can only update own records; admin sees all
+// Any agent, whoever created it (M056); its owner never changes
 rolesRouter.put(
   '/:id',
   requireRole('interviewer'),
@@ -529,13 +524,14 @@ rolesRouter.put(
   async (req, res, next) => {
     const { title, agent_name, jd, required_skills, screening_template, interviewer_instructions, is_active, interest_check, bot_type, confirm_lane_change } =
       req.body;
+    const ownerId = ownerFilterOf(req.authUser);
 
     // 0208: an agent that is a job's cold or warm bot is never re-typed or
     // archived silently: the first save answers 409 with the consequence, and
     // the editor saves again with `confirm_lane_change: true`.
     if ((bot_type !== undefined || is_active === false) && confirm_lane_change !== true) {
       let currentQ = supabase.from('roles').select('bot_type, is_active').eq('id', req.params.id);
-      if (req.authUser?.appRole === 'interviewer') currentQ = currentQ.eq('owner_id', req.authUser.id);
+      if (ownerId !== null) currentQ = currentQ.eq('owner_id', ownerId);
       const { data: current, error: currentError } = await currentQ.maybeSingle();
       if (currentError) return next(currentError);
       if (current) {
@@ -565,7 +561,7 @@ rolesRouter.put(
     // reason instead of a 500. Read only when a type is being set.
     if (bot_type !== undefined && bot_type !== null) {
       let kindQ = supabase.from('roles').select('interview_kind').eq('id', req.params.id);
-      if (req.authUser?.appRole === 'interviewer') kindQ = kindQ.eq('owner_id', req.authUser.id);
+      if (ownerId !== null) kindQ = kindQ.eq('owner_id', ownerId);
       const { data: kindRow, error: kindError } = await kindQ.maybeSingle();
       if (kindError) return next(kindError);
       if (!kindRow) return res.status(404).json({ error: 'Role not found' });
@@ -592,10 +588,7 @@ rolesRouter.put(
       .update(patch)
       .eq('id', req.params.id);
 
-    // Interviewer: must own the record
-    if (req.authUser?.appRole === 'interviewer') {
-      q = q.eq('owner_id', req.authUser.id);
-    }
+    if (ownerId !== null) q = q.eq('owner_id', ownerId);
 
     const { data, error } = await q.select().single();
     if (error) return next(error);
@@ -701,13 +694,13 @@ rolesRouter.delete(
   validateParams(roleIdParamSchema),
   async (req, res, next) => {
     const roleId = req.params.id;
-    const isInterviewer = req.authUser?.appRole === 'interviewer';
+    const ownerId = ownerFilterOf(req.authUser);
 
     // OWNERSHIP FIRST, and as its own read. Every branch below has to be
     // scoped to a role this caller may touch, and doing it once here keeps a
     // later branch from forgetting.
     let owned = supabase.from('roles').select('id').eq('id', roleId);
-    if (isInterviewer) owned = owned.eq('owner_id', req.authUser!.id);
+    if (ownerId !== null) owned = owned.eq('owner_id', ownerId);
     const { data: role, error: roleError } = await owned.maybeSingle();
     if (roleError) return next(roleError);
     if (!role) return res.status(404).json({ error: 'Role not found' });
@@ -793,7 +786,7 @@ rolesRouter.delete(
 
     if (referenced) {
       let archive = supabase.from('roles').update({ is_active: false }).eq('id', roleId);
-      if (isInterviewer) archive = archive.eq('owner_id', req.authUser!.id);
+      if (ownerId !== null) archive = archive.eq('owner_id', ownerId);
       const { data, error } = await archive.select('id').maybeSingle();
       if (error) return next(error);
       if (!data) return res.status(404).json({ error: 'Role not found' });
@@ -816,7 +809,7 @@ rolesRouter.delete(
     }
 
     let remove = supabase.from('roles').delete().eq('id', roleId);
-    if (isInterviewer) remove = remove.eq('owner_id', req.authUser!.id);
+    if (ownerId !== null) remove = remove.eq('owner_id', ownerId);
     const { data: deleted, error: deleteError } = await remove.select('id').maybeSingle();
     if (deleteError) return next(deleteError);
     if (!deleted) return res.status(404).json({ error: 'Role not found' });
@@ -871,7 +864,7 @@ rolesRouter.post(
   validateBody(emptyBodySchema),
   async (req, res, next) => {
     const sourceId = req.params.id;
-    const isInterviewer = req.authUser?.appRole === 'interviewer';
+    const ownerId = ownerFilterOf(req.authUser);
 
     let sourceQ = supabase
       .from('roles')
@@ -879,7 +872,7 @@ rolesRouter.post(
         'id,title,agent_name,jd,required_skills,screening_template,interviewer_instructions,bot_type,interview_kind,active_scorecard_version_id',
       )
       .eq('id', sourceId);
-    if (isInterviewer) sourceQ = sourceQ.eq('owner_id', req.authUser!.id);
+    if (ownerId !== null) sourceQ = sourceQ.eq('owner_id', ownerId);
     const { data: source, error: sourceError } = await sourceQ.maybeSingle();
     if (sourceError) return next(sourceError);
     if (!source) return res.status(404).json({ error: 'Role not found' });
@@ -967,10 +960,10 @@ rolesRouter.post(
   validateBody(emptyBodySchema),
   async (req, res, next) => {
     const roleId = req.params.id;
-    const isInterviewer = req.authUser?.appRole === 'interviewer';
+    const ownerId = ownerFilterOf(req.authUser);
 
     let owned = supabase.from('roles').select('id,is_active,interview_kind').eq('id', roleId);
-    if (isInterviewer) owned = owned.eq('owner_id', req.authUser!.id);
+    if (ownerId !== null) owned = owned.eq('owner_id', ownerId);
     const { data: role, error: roleError } = await owned.maybeSingle();
     if (roleError) return next(roleError);
     if (!role) return res.status(404).json({ error: 'Role not found' });
@@ -1013,7 +1006,7 @@ rolesRouter.post(
     }
 
     let archive = supabase.from('roles').update({ is_active: false }).eq('id', roleId);
-    if (isInterviewer) archive = archive.eq('owner_id', req.authUser!.id);
+    if (ownerId !== null) archive = archive.eq('owner_id', ownerId);
     const { data, error } = await archive.select('id').maybeSingle();
     if (error) return next(error);
     if (!data) return res.status(404).json({ error: 'Role not found' });

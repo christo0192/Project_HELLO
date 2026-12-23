@@ -560,15 +560,15 @@ describe('D. POST /candidates/:id/phone/release-duplicate-hold', () => {
     expect(mockRpc).not.toHaveBeenCalled();
   });
 
-  it('a viewer is forbidden; an interviewer who does not own the candidate gets 404', async () => {
+  it('a viewer is forbidden; a candidate that does not exist is 404 to an interviewer', async () => {
     tables();
     const viewer = await request(makeApp({ id: ACTOR_ID, appRole: 'viewer' })).post(RELEASE).send({ confirm: true });
     expect(viewer.status).toBe(403);
 
     tables({ candidates: { data: null, error: null } });
-    const stranger = await request(makeApp({ id: ACTOR_ID, appRole: 'interviewer' })).post(RELEASE).send({ confirm: true });
-    expect(stranger.status).toBe(404);
-    expect(stranger.body.error).toBe('candidate_not_found');
+    const missing = await request(makeApp({ id: ACTOR_ID, appRole: 'interviewer' })).post(RELEASE).send({ confirm: true });
+    expect(missing.status).toBe(404);
+    expect(missing.body.error).toBe('candidate_not_found');
     expect(mockRpc).not.toHaveBeenCalled();
   });
 

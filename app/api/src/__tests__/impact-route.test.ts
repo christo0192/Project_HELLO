@@ -10,7 +10,7 @@
  * in-memory store applies the candidate page's rule (D-M031-5) so the route's
  * scoping can be checked end to end.
  *
- * Pins: role gating (interviewer and up; admin for the switch) with the
+ * Pins: role gating (admin only: the page is hidden from interviewers, M056) with the
  * contract's 403 body; every query parameter validated (400 invalid_filter)
  * before the database is asked; 503 impact_unavailable on any failure or any
  * answer the contract cannot carry; one audit row per call with the filter and
@@ -95,6 +95,8 @@ describe('who may call', () => {
   it.each([
     ['viewer', '/api/impact/summary'],
     ['viewer', '/api/impact/candidates?step=called'],
+    ['interviewer', '/api/impact/summary'],
+    ['interviewer', '/api/impact/candidates?step=called'],
     ['interviewer', '/api/impact/exclusions'],
     ['viewer', '/api/impact/exclusions'],
   ])('%s is refused %s with the contract body, and nothing is read', async (role, path) => {
@@ -116,10 +118,19 @@ describe('who may call', () => {
     for (const fn of Object.values(store)) expect(fn).not.toHaveBeenCalled();
   });
 
-  it.each(['interviewer', 'admin'])('%s reads the summary and the list', async (role) => {
+  it('admin reads the summary and the list', async () => {
     const store = pgStore();
-    expect((await request(appWith(role, store, { userId: INTERVIEWER })).get('/api/impact/summary')).status).toBe(200);
-    expect((await request(appWith(role, store, { userId: INTERVIEWER })).get('/api/impact/candidates?step=hired')).status).toBe(200);
+    expect((await request(appWith('admin', store)).get('/api/impact/summary')).status).toBe(200);
+    expect((await request(appWith('admin', store)).get('/api/impact/candidates?step=hired')).status).toBe(200);
+  });
+
+  it('an interviewer gets exactly a viewer\'s answer, so the hidden page says nothing about itself (M056)', async () => {
+    for (const path of ['/api/impact/summary', '/api/impact/candidates?step=came_in']) {
+      const asViewer = await request(appWith('viewer', pgStore())).get(path);
+      const asInterviewer = await request(appWith('interviewer', pgStore(), { userId: INTERVIEWER })).get(path);
+      expect(asInterviewer.status, path).toBe(asViewer.status);
+      expect(asInterviewer.body, path).toEqual(asViewer.body);
+    }
   });
 });
 
@@ -128,7 +139,7 @@ describe('who may call', () => {
 describe('GET /api/impact/summary', () => {
   it('answers exactly the contract, from what Postgres answered, and validates against the OpenAPI schema', async () => {
     const store = pgStore();
-    const res = await request(appWith('interviewer', store, { userId: INTERVIEWER })).get('/api/impact/summary?from=2026-09-01&to=2026-11-10');
+    const res = await request(appWith('admin', store)).get('/api/impact/summary?from=2026-09-01&to=2026-11-10');
     expect(res.status).toBe(200);
     expect(fieldDiff(res.body, CONTRACT_SUMMARY_EXAMPLE)).toEqual([]);
     expect(validateNamed(res.body, 'ImpactSummaryResponse', SPEC)).toEqual([]);
@@ -230,11 +241,11 @@ describe('GET /api/impact/summary', () => {
 
   it('writes one audit row with the filter and counts only', async () => {
     const entries = captureAudits();
-    const res = await request(appWith('interviewer', pgStore(), { userId: INTERVIEWER }))
+    const res = await request(appWith('admin', pgStore()))
       .get(`/api/impact/summary?from=2026-09-01&to=2026-11-10&job=${MAPPING}`);
     expect(res.status).toBe(200);
     expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({ event: 'resource.read', userId: INTERVIEWER, userRole: 'interviewer' });
+    expect(entries[0]).toMatchObject({ event: 'resource.read', userId: ADMIN, userRole: 'admin' });
     expect(entries[0].metadata).toEqual({
       resource: 'impact_summary', job_mapping_id: MAPPING, from: '2026-09-01', to: '2026-11-10',
       progress_enabled: true, came_in: 22, coverage_checked: 15, coverage_total: 22,
@@ -391,16 +402,14 @@ describe('GET /api/impact/candidates: who is listed', () => {
     expect(detail).not.toContain("appRole === 'interviewer'");
   });
 
-  it('an interviewer gets the admin\'s list, nothing hidden (M056)', async () => {
+  it('an interviewer is refused before the store is asked: no name, no count, no hidden number (M056)', async () => {
     const store = scopedStore();
+    const entries = captureAudits();
     const res = await request(appWith('interviewer', store, { userId: INTERVIEWER })).get('/api/impact/candidates?step=came_in');
-    expect(res.status).toBe(200);
-    expect(store.candidates).toHaveBeenCalledWith(expect.objectContaining({ scope: { kind: 'all' } }), true, NOW);
-    expect(res.body).toMatchObject({ total: 6, hidden: 0 });
-    expect(res.body.rows.map((r: { candidateId: string | null }) => r.candidateId)).toEqual(FIXTURE.map((a) => a.candidateId));
-    const asAdmin = await request(appWith('admin', scopedStore())).get('/api/impact/candidates?step=came_in');
-    expect(res.body).toEqual(asAdmin.body);
-    expect(validateNamed(res.body, 'ImpactCandidatesResponse', SPEC)).toEqual([]);
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ ok: false, error: 'forbidden' });
+    expect(store.candidates).not.toHaveBeenCalled();
+    expect(entries.filter((e) => e.event === 'resource.list')).toEqual([]);
   });
 
   it('an admin gets every application, the one with no candidate record included', async () => {
@@ -438,9 +447,9 @@ describe('GET /api/impact/candidates: who is listed', () => {
     expect(res.body.rows).toHaveLength(2);
   });
 
-  it('answers what Postgres answered for an interviewer: their 9, 13 hidden', async () => {
+  it('passes on the hidden count Postgres answered: 9 listed, 13 hidden', async () => {
     const store = pgStore({ candidates: vi.fn(async () => clone(PG.candidatesOwnerCameIn)) });
-    const res = await request(appWith('interviewer', store, { userId: INTERVIEWER })).get('/api/impact/candidates?step=came_in');
+    const res = await request(appWith('admin', store)).get('/api/impact/candidates?step=came_in');
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ total: 9, hidden: 13, page: 1, pageSize: 50 });
     expect(res.body.rows.every((r: { candidateId: string | null }) => r.candidateId !== null)).toBe(true);
@@ -460,11 +469,11 @@ describe('GET /api/impact/candidates: who is listed', () => {
 describe('GET /api/impact/candidates: the audit row', () => {
   it('one row per call: who (the actor), the filter and the counts, never a name or a candidate id', async () => {
     const entries = captureAudits();
-    const res = await request(appWith('interviewer', scopedStore(), { userId: INTERVIEWER }))
+    const res = await request(appWith('admin', scopedStore()))
       .get(`/api/impact/candidates?verdict=select&outcome=r1&from=2026-09-01&to=2026-11-10&job=${MAPPING}`);
     expect(res.status).toBe(200);
     expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({ event: 'resource.list', userId: INTERVIEWER, userRole: 'interviewer' });
+    expect(entries[0]).toMatchObject({ event: 'resource.list', userId: ADMIN, userRole: 'admin' });
     expect(entries[0].metadata).toEqual({
       resource: 'impact_candidates', job_mapping_id: MAPPING, from: '2026-09-01', to: '2026-11-10',
       verdict: 'select', outcome: 'r1', scope: 'all', page: 1, page_size: 50, total: 6, hidden: 0, returned: 6,

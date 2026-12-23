@@ -12,6 +12,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { ownerFilterOf } from '../../rbac.js';
 import type { HikuConfig } from '../config.js';
 import type { HikuRouteClient, HikuTurnSession } from '../route-client.js';
 import type { HikuStore } from '../store.js';
@@ -74,7 +75,7 @@ export function createHikuMinePart(opts: {
   const cache = new Map<string, { at: number; attention: HikuAttention }>();
   // Review N1: the chat agent's areas for the turn that read them (attention.today leaves those items out).
   const areasByTurn = new Map<string, { calling?: boolean; ashby?: boolean }>();
-  const gapsFor = (userId: string, role: 'admin' | 'interviewer') => store.liveAgentGaps(role === 'admin' ? null : userId);
+  const gapsFor = (userId: string, role: 'admin' | 'interviewer') => store.liveAgentGaps(ownerFilterOf({ id: userId, appRole: role }));
   const inflight = new Map<string, Promise<{ attention: HikuAttention; cachedAt: number }>>();
 
   return {

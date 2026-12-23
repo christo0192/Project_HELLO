@@ -112,27 +112,23 @@ describe('GET /api/notifications — recruiter boundary', () => {
     expect(body).not.toContain('idempotency_key');
   });
 
-  it('interviewer sees intents ONLY for candidates they own', async () => {
-    // from() call order: candidates (owned ids, paged), then notification_intents
-    // once per batch of 100 owned ids. scale-guard.test.ts covers many batches.
-    mockFrom
-      .mockReturnValueOnce(chainable({ data: [{ id: CANDIDATE_A }], error: null }))
-      .mockReturnValueOnce(chainable({ data: [INTENT], error: null }));
+  it('interviewer sees all intents, as an admin does, from one query with no owner filter (M056)', async () => {
+    const both = [INTENT, { ...INTENT, id: '00000000-0000-4000-8000-0000000000c2', candidate_id: CANDIDATE_B }];
+    mockFrom.mockImplementation(() => chainable({ data: both, error: null }));
     const res = await request(makeApp(makeUser('interviewer')))
       .get('/api/notifications')
       .set(AUTH);
     expect(res.status).toBe(200);
-    expect(res.body.intents).toHaveLength(1);
-    expect(res.body.intents[0].candidate_id).toBe(CANDIDATE_A);
-    // The query must be scoped to owned candidates (in-filter).
-    const intentCall = mockFrom.mock.calls.filter((c: string[]) => c[0] === 'notification_intents');
-    expect(intentCall).toHaveLength(1);
+    expect(res.body.intents.map((i: { candidate_id: string }) => i.candidate_id)).toEqual([CANDIDATE_A, CANDIDATE_B]);
+    // No read of "their" candidates first, and no second batch.
+    expect(mockFrom.mock.calls.map((c: string[]) => c[0])).toEqual(['notification_intents']);
+    expect(JSON.stringify(res.body)).not.toContain('idempotency_key');
+    const asAdmin = await request(makeApp(makeUser('admin'))).get('/api/notifications').set(AUTH);
+    expect(res.body).toEqual(asAdmin.body);
   });
 
-  it('interviewer with no owned candidates → empty list (no intent query)', async () => {
-    mockFrom
-      .mockReturnValueOnce(chainable({ data: [], error: null }))
-      .mockReturnValueOnce(chainable({ data: [], error: null }));
+  it('no intents at all → an empty list, for an interviewer too', async () => {
+    mockFrom.mockReturnValueOnce(chainable({ data: [], error: null }));
     const res = await request(makeApp(makeUser('interviewer')))
       .get('/api/notifications')
       .set(AUTH);

@@ -91,12 +91,12 @@ export interface HikuMineStore {
   clearAgentChats(ownerId: string, agentId: string): Promise<void>;
   /**
    * Review S3/S4: the live phone agents (an enabled Ashby mapping) without a scorecard or without questions,
-   * read slim (no job description). `ownerId` scopes it exactly as GET /api/roles does for an interviewer;
-   * null reads every agent (an admin). Lexy agents (interview_kind sales_r1) have neither and are skipped.
+   * read slim (no job description). `ownerId` scopes it exactly as GET /api/roles is scoped;
+   * null reads every agent (admin and interviewer, M056). Lexy agents (interview_kind sales_r1) have neither and are skipped.
    */
   liveAgentGaps(ownerId: string | null): Promise<{ count: number; titles: string[] }>;
   /**
-   * Admins only (the caller checks): Christy callbacks overdue, by the product's own definition (0042
+   * Full access only (the caller checks): Christy callbacks overdue, by the product's own definition (0042
    * phone_backlog: status scheduled or confirmed and starts_at in the past). One HEAD count and the five
    * earliest names through the appointment's engagement; no RPC, no audit row.
    */

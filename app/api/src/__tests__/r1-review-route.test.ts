@@ -205,17 +205,33 @@ describe('who may read a review', () => {
     expect((await review(appFor('interviewer', OWNER, tables))).status).toBe(200);
   });
 
-  it('refuses an interviewer who does not own the candidate, and audits it, with nothing about the round', async () => {
+  it('lets an interviewer read a candidate somebody else owns, or nobody does, exactly as an admin reads it (M056)', async () => {
     const res = await review(appFor('interviewer', OTHER));
-    expect(res.status).toBe(403);
-    expect(res.body).toEqual({ error: 'access_denied' });
-    expect(audits.map((a) => a.event)).toContain('rbac.access_denied');
-    expect(audits.map((a) => a.event)).not.toContain('resource.read');
+    expect(res.status).toBe(200);
+    expect(res.body.attempts[0].turns).toHaveLength(2);
+    expect(res.body).toEqual((await review(appFor('admin', OTHER))).body);
+    expect(audits.map((a) => a.event)).toContain('resource.read');
+    expect(audits.map((a) => a.event)).not.toContain('rbac.access_denied');
+    const unowned = tablesFor();
+    unowned.candidates[0].owner_id = null;
+    expect((await review(appFor('interviewer', OTHER, unowned))).status).toBe(200);
   });
 
-  it('tells an interviewer nothing about whether a round exists', async () => {
+  it('refuses an inactive interviewer, and audits it, with nothing about the round or whether it exists', async () => {
+    for (const round of [undefined, '20000000-0000-4000-8000-00000000dead']) {
+      audits.length = 0;
+      const res = await review(appFor('interviewer', OWNER, tablesFor(), false), ...(round ? [round] : []));
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ error: 'access_denied' });
+      expect(audits.map((a) => a.event)).toContain('rbac.access_denied');
+      expect(audits.map((a) => a.event)).not.toContain('resource.read');
+    }
+  });
+
+  it('answers an interviewer 404 for a round that does not exist, as it answers an admin (M056)', async () => {
     const res = await review(appFor('interviewer', OTHER), '20000000-0000-4000-8000-00000000dead');
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(404);
+    expect(res.body).toEqual({ error: 'not_found' });
   });
 
   it('answers 404 for a round that does not exist to those who see every candidate', async () => {

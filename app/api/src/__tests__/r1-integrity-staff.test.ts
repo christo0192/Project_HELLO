@@ -531,16 +531,23 @@ describe('9.1 the read: the exact shape', () => {
 });
 
 describe('9.1 who may read', () => {
-  it('admin and viewer any round; can_review only for admin and the owning interviewer', async () => {
+  it('every staff role any round; can_review for admin and interviewer, not for a viewer', async () => {
     expect((await request(app(admin)).get(READ)).body.can_review).toBe(true);
     expect((await request(app(viewer)).get(READ)).body.can_review).toBe(false);
     expect((await request(app(owner)).get(READ)).body.can_review).toBe(true);
   });
-  it('an interviewer who does not own the candidate gets 404 (the denial audited), and reads no integrity row', async () => {
+  it('an interviewer who does not own the candidate reads the round as an admin does, and may review (M056)', async () => {
     const response = await request(app(other)).get(READ);
+    expect(response.status).toBe(200);
+    expect(response.body.can_review).toBe(true);
+    expect(response.body).toEqual((await request(app(admin)).get(READ)).body);
+    expect(audits.map((a) => a.event)).not.toContain('rbac.access_denied');
+  });
+  it('an inactive interviewer gets 404 (the denial audited), and reads no integrity row', async () => {
+    const response = await request(app({ ...owner, active: false })).get(READ);
     expect(response.status).toBe(404);
     expect(response.body).toEqual({ error: 'not_found' });
-    expect(reads).toEqual(['round', 'candidateOwner']);
+    expect(reads.filter((r) => r !== 'round' && r !== 'candidateOwner')).toEqual([]);
     expect(audits.map((a) => a.event)).toEqual(['rbac.access_denied']);
   });
   it('an inactive user, an unknown round: 404; a malformed id: 400', async () => {
@@ -616,10 +623,11 @@ describe('9.3 the decision', () => {
     const shown = (await request(app(owner)).get(READ)).body.attempts[0].flags.find((f: { flag_id: string }) => f.flag_id === F_FACE).review;
     expect(shown).toEqual({ decision: 'unclear', note: '', reviewer_label: 'Reviewer a000', at: new Date(NOW + 3000).toISOString() });
   });
-  it('a viewer and a shared viewer are refused before the route; an interviewer who does not own the candidate gets 404', async () => {
+  it('a viewer is refused before the route; an interviewer who does not own the candidate decides (M056)', async () => {
     expect((await request(app(viewer)).post(review()).send({ decision: 'concern', note: '' })).status).toBe(403);
-    expect((await request(app(other)).post(review()).send({ decision: 'concern', note: '' })).status).toBe(404);
     expect(data.reviews).toHaveLength(2);
+    expect((await request(app(other)).post(review()).send({ decision: 'concern', note: '' })).status).toBe(200);
+    expect(data.reviews).toHaveLength(3);
   });
   it.each([
     [{ decision: 'guilty', note: '' }, 'decision'],

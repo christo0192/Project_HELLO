@@ -4,18 +4,18 @@
  * One builder, used by the read tool `attention.today` (in a turn, on the turn's session) and by
  * GET /api/hiku/attention (the home page block, on a session of its own). Every source is an EXISTING route,
  * called over loopback with the signed-in user's own token, so each route's role, ownership and switch rules
- * hold unchanged (an interviewer sees their own candidates only). No model call, no write.
+ * hold unchanged (an interviewer sees every candidate, as an admin does: M056). No model call, no write.
  *
  *   selects_unreviewed   POST /api/candidates/page {recommendation: advance, review: not_reviewed} three ways (all,
  *                        ta=pending, ta=any tracked): Selects to review = Ashby decision pending or unknown
  *                        (calibration slice 1; one already accepted or rejected in Ashby is not waiting)
  *   calling_halted       GET  /api/phone/halt-state (unaudited) admission.halted (+ reason)          0 or 1
- *   callbacks_overdue    admins only (interviewers have no such row): a slim service-role HEAD count on
+ *   callbacks_overdue    full access (lib/rbac.ts: admin and interviewer): a slim service-role HEAD count on
  *                        phone_appointments by 0042's definition and up to five names (mine/store.ts
  *                        overdueCallbacks); not the phone health or calendar reads, which audit each call
  *   ashby_failed         GET  /api/integrations/ashby/mission-control/health  backlog.operationsFailed count
- *   agents_incomplete    Hiku's own slim read (mine/store.ts liveAgentGaps: no job description), scoped to
- *                        the interviewer's own agents as GET /api/roles is; Lexy agents skipped (review S3/S4)
+ *   agents_incomplete    Hiku's own slim read (mine/store.ts liveAgentGaps: no job description), over
+ *                        the agents GET /api/roles lists (every one); Lexy agents skipped (review S3/S4)
  *   lexy_to_review       GET  /api/interview-rounds?view=to-review                                   count, names
  *   meet_today           GET  /api/interview-rounds/meet-bookings (today, IST)                        count (cancelled, failed and drained not counted)
  *   hiku_unclear         Hiku's own store: this user's confirmed actions whose outcome is not known   count
@@ -23,11 +23,15 @@
  * Under a "My Hiku agent" without the calling area the calling items are left out, without the Ashby area
  * the Ashby and agent items (review N1).
  *
+ * The links to Mission Control and Ashby Live Jobs are for admins only (M056): those two pages stay closed to
+ * interviewers, so an interviewer gets the item and its count with no link.
+ *
  * A source that fails, refuses or answers something unreadable makes its item `unavailable` ("could not
  * check"), never zero. Names: at most five per item, as the route gives them (R68), cleaned. Codes, counts
  * and links are fixed; nothing here is model text.
  */
 
+import { hasFullAccess } from '../../rbac.js';
 import { personName } from '../tools/person-text.js';
 import type { HikuHandlerResult } from '../tools/registry.js';
 import type { HikuRouteSpec } from '../route-client.js';
@@ -107,9 +111,9 @@ export interface HikuAttentionDeps {
   call: (route: HikuRouteSpec, body?: unknown, query?: Record<string, string>) => Promise<HikuHandlerResult>;
   /** This user's confirmed Hiku actions with no outcome yet. */
   unresolvedActions: () => Promise<number>;
-  /** Admins: Christy callbacks overdue (count and up to five names). Not called for an interviewer. */
+  /** Christy callbacks overdue (count and up to five names). Called only for a role with full access. */
   overdueCallbacks: () => Promise<{ count: number; names: string[] }>;
-  /** Live phone agents without a scorecard or questions (slim, owner-scoped for an interviewer). */
+  /** Live phone agents without a scorecard or questions (slim). */
   agentGaps: () => Promise<{ count: number; titles: string[] }>;
   /** Areas a chat's own agent has off (review N1): their items are left out. */
   areasOff?: { calling?: boolean; ashby?: boolean };
@@ -195,7 +199,9 @@ export function selectsToReview(all: Obj | null, pending: Obj | null, tracked: O
 export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAttention> {
   const now = deps.clock();
   const day = istDay(now);
-  const admin = deps.role === 'admin';
+  // Two different questions (M056): may they see the calling facts, and may they open the admin pages.
+  const fullAccess = hasFullAccess(deps.role);
+  const opensAdminPages = deps.role === 'admin';
   const read = async (route: HikuRouteSpec, body?: unknown, query?: Record<string, string>): Promise<Obj | unknown[] | null> => {
     try {
       const r = await deps.call(route, body, query);
@@ -243,8 +249,8 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
     timed('lexy', () => read(ATTENTION_ROUTES.lexyRounds, undefined, { view: 'to-review', page_size: '10' })),
     timed('meet', () => read(ATTENTION_ROUTES.meetBookings, undefined, { from: dayStart.toISOString(), to: new Date(dayStart.getTime() + DAY_MS).toISOString(), limit: '100' })),
     timed('unresolved', () => deps.unresolvedActions()),
-    // Admins only (review N5); "could not check" only when the read really failed.
-    callingOn && admin ? timed('callbacks', () => deps.overdueCallbacks()) : null,
+    // Full access only (review N5); "could not check" only when the read really failed.
+    callingOn && fullAccess ? timed('callbacks', () => deps.overdueCallbacks()) : null,
   ]);
   deps.onTimings?.({ total_ms: Date.now() - started, ...took });
   const [pageRaw, pendingRaw, trackedRaw] = selectReads ?? [null, null, null];
@@ -260,7 +266,7 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
   // Calling halted (the reason code with it); a missing admission block is "could not check" (review N5).
   const admission = obj(phone?.admission);
   if (callingOn) {
-    items.push(item('calling_halted', admin ? '/mission-control' : null,
+    items.push(item('calling_halted', opensAdminPages ? '/mission-control' : null,
       phone && admission && typeof admission.halted === 'boolean'
         ? { count: admission.halted ? 1 : 0, names: [], more: false, reason: admission.halted ? code(admission.halt_reason) : null }
         : null));
@@ -272,7 +278,7 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
   // accepted or rejected in Ashby). Unknown is counted and named apart, as unknown.
   items.push(selectsToReview(page, obj(pendingRaw), obj(trackedRaw)));
 
-  if (callingOn && admin) {
+  if (callingOn && fullAccess) {
     items.push(item('callbacks_overdue', '/phone-calendar', overdue ? { count: overdue.count, names: overdue.names.map((n) => personName(n).name).filter((n): n is string => n !== null) } : null));
   }
 
@@ -286,7 +292,7 @@ export async function buildAttention(deps: HikuAttentionDeps): Promise<HikuAtten
 
   if (ashbyOn) {
     const failed = count(obj(ashby?.backlog)?.operationsFailed);
-    items.push(item('ashby_failed', admin ? '/ashby-mission-control' : null, ashby && failed !== null ? { count: failed } : null));
+    items.push(item('ashby_failed', opensAdminPages ? '/ashby-mission-control' : null, ashby && failed !== null ? { count: failed } : null));
     items.push(item('agents_incomplete', '/roles', gaps ? { count: gaps.count, names: gaps.titles.map((t) => agentTitle(t)).filter((t): t is string => t !== null) } : null));
   }
 

@@ -190,16 +190,30 @@ describe('R1 recruiter routes', () => {
     expect(missing.body.error).toBe('r1_role_not_configured');
   });
 
-  it('enforces owner/admin/viewer IDOR boundaries', async () => {
+  it('admin and interviewer act on any round, whoever owns the candidate; a viewer reads and never writes (M056)', async () => {
     const tables = baseTables();
     tables.interview_rounds.push({ id: ROUND, candidate_id: CANDIDATE, created_by: OWNER, status: 'invited', attempts_allowed: 2, attempts_counted: 0, version: 1 });
     expect((await request(appFor('admin', OTHER, tables).app).post(`/api/interview-rounds/${ROUND}/cancel`)).status).toBe(200);
     tables.interview_rounds[0].status = 'invited';
     expect((await request(appFor('interviewer', OWNER, tables).app).post(`/api/interview-rounds/${ROUND}/cancel`)).status).toBe(200);
     tables.interview_rounds[0].status = 'invited';
-    expect((await request(appFor('interviewer', OTHER, tables).app).post(`/api/interview-rounds/${ROUND}/cancel`)).status).toBe(403);
+    expect((await request(appFor('interviewer', OTHER, tables).app).post(`/api/interview-rounds/${ROUND}/cancel`)).status).toBe(200);
+    expect(tables.interview_rounds[0].status).toBe('cancelled');
+    tables.interview_rounds[0].status = 'invited';
     expect((await request(appFor('viewer', OTHER, tables).app).get(`/api/candidates/${CANDIDATE}/interview-rounds`)).status).toBe(200);
     expect((await request(appFor('viewer', OTHER, tables).app).post(`/api/interview-rounds/${ROUND}/cancel`)).status).toBe(403);
+    expect(tables.interview_rounds[0].status).toBe('invited');
+  });
+
+  it.each([['somebody else', OTHER], ['nobody', null]])('an interviewer sends R1 for a candidate %s owns, and the owner does not change (M056)', async (_who, ownerId) => {
+    const tables = baseTables();
+    tables.candidates[0].owner_id = ownerId;
+    const response = await request(appFor('interviewer', OWNER, tables).app)
+      .post(`/api/candidates/${CANDIDATE}/interview-rounds`).send({ india_location_attested: true });
+    expect(response.status).toBe(201);
+    expect(tables.interview_rounds[0].created_by).toBe(OWNER);
+    // Sending used to make the sender the owner of an unowned candidate. No row changes owner any more.
+    expect(tables.candidates[0].owner_id).toBe(ownerId);
   });
 
   describe('GET /candidates/:id/interview-rounds while an appeal blocks decision use', () => {

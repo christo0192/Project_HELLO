@@ -121,18 +121,32 @@ describe('who may do what', () => {
     expect(calls[0]![1]).toEqual([THREAD, null, NOW.toISOString()]);
   });
 
-  it('an interviewer is scoped to their own candidates: another owner\'s chat answers 404 not_found', async () => {
-    const { store, calls } = fakeStore({ send: () => ({ status: 'not_found' }), check: () => ({ status: 'not_found' }), handback: () => ({ status: 'not_found' }) });
+  it('an interviewer gets 403 from every route: only the WhatsApp page calls them, and it is hidden from interviewers (M056)', async () => {
+    const { store, calls } = fakeStore();
     const app = appAs(AS.interviewer, store);
+    const refused = { error: { type: 'authorization_error', message: 'Insufficient permissions' } };
+    for (const r of [
+      await reply(app),
+      await request(app).get(`/api/whatsapp/conversations/${THREAD}/reply-state`),
+      await request(app).post(`/api/whatsapp/conversations/${THREAD}/handback`).send({}),
+      await request(app).get('/api/whatsapp/staff-reply/settings'),
+      await request(app).post('/api/whatsapp/staff-reply/switch').send({ on: true, expected_version: 7 }),
+    ]) {
+      expect(r.status).toBe(403);
+      expect(r.body).toEqual(refused);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('a chat the database does not find answers 404 not_found on all three', async () => {
+    const { store, calls } = fakeStore({ send: () => ({ status: 'not_found' }), check: () => ({ status: 'not_found' }), handback: () => ({ status: 'not_found' }) });
+    const app = appAs(AS.admin, store);
     const r = await reply(app);
     expect(r.status).toBe(404);
     expect(r.body).toEqual({ error: 'not_found' });
     expect((await request(app).get(`/api/whatsapp/conversations/${THREAD}/reply-state`)).status).toBe(404);
     expect((await request(app).post(`/api/whatsapp/conversations/${THREAD}/handback`).send({})).status).toBe(404);
-    const send = calls.find((c) => c[0] === 'send')![1][0] as Record<string, unknown>;
-    expect(send).toMatchObject({ threadId: THREAD, actorId: INTERVIEWER, ownerId: INTERVIEWER });
-    expect(calls.find((c) => c[0] === 'check')![1][1]).toBe(INTERVIEWER);
-    expect(calls.find((c) => c[0] === 'handback')![1]).toEqual([THREAD, INTERVIEWER, INTERVIEWER, NOW.toISOString()]);
+    expect(calls.find((c) => c[0] === 'handback')![1]).toEqual([THREAD, ADMIN, null, NOW.toISOString()]);
   });
 
   it('an admin replies with no owner scope; the text, key, seen time and booking URL go to SQL as given', async () => {
@@ -305,7 +319,7 @@ describe('every SQL answer has its HTTP answer', () => {
 describe('reply state, hand back, settings, switch', () => {
   it('the state carries the window, the quiet and the bot; an unknown SQL code is dropped', async () => {
     const { store } = fakeStore({ check: () => ({ ...okCheck, can_reply: false, code: 'window_closed', quiet_until: '2026-12-23T05:00:00+00:00', bot: 'lexy' }) });
-    const st = await request(appAs(AS.interviewer, store)).get(`/api/whatsapp/conversations/${THREAD}/reply-state`);
+    const st = await request(appAs(AS.admin, store)).get(`/api/whatsapp/conversations/${THREAD}/reply-state`);
     expect(st.body).toEqual({
       can_reply: false, code: 'window_closed', may_send: true, switch_on: true, bot: 'lexy',
       last_inbound_at: okCheck.last_inbound_at, window_open_until: okCheck.window_open_until,
@@ -343,13 +357,13 @@ describe('logs carry codes only', () => {
     const logs: string[] = [];
     for (const status of ['ok', 'window_closed', 'stale_view', 'rate_limited_you', 'db_error']) {
       const { store } = fakeStore({ send: () => (status === 'ok' ? { status, message_id: MSG, duplicate: false } : { status }) });
-      await reply(appAs(AS.interviewer, store, { logs }), { text: SECRET_TEXT });
+      await reply(appAs(AS.admin, store, { logs }), { text: SECRET_TEXT });
     }
     const { store } = fakeStore();
-    await reply(appAs(AS.interviewer, store, { logs }), { text: 'Call 9876543210 or meera@example.test' });
+    await reply(appAs(AS.admin, store, { logs }), { text: 'Call 9876543210 or meera@example.test' });
     const all = logs.join('\n');
     expect(logs.length).toBeGreaterThanOrEqual(6);
-    for (const secret of ['Meera', 'call me back', '9876543210', 'example.test', THREAD, MSG, KEY, INTERVIEWER, SEEN]) {
+    for (const secret of ['Meera', 'call me back', '9876543210', 'example.test', THREAD, MSG, KEY, ADMIN, SEEN]) {
       expect(all, secret).not.toContain(secret);
     }
     expect(logs).toContain(JSON.stringify(['whatsapp_staff_reply', { outcome: 'queued' }]));

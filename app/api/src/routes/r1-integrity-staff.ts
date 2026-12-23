@@ -172,7 +172,7 @@ export function createR1IntegrityStaffRouter(deps: R1IntegrityStaffRouteDeps = {
       const found = await r1IntegrityStaffFlag({ store, env: env(), onRulesInvalid }, actor, roundId, flagId);
       if (found.kind === 'forbidden') return refuse(req, res, 'forbidden');
       if (found.kind === 'not_found') return answer(res, 404, { error: 'not_found' });
-      // Deciding is admin, or the interviewer who owns the candidate (never a viewer).
+      // Deciding is admin or interviewer, any round (never a viewer).
       if (!found.canReview) return refuse(req, res, 'forbidden');
       sessionId = found.flag.sessionId;
       saved = await store.insertReview({

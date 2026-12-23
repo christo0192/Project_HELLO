@@ -372,9 +372,7 @@ describe('attention', () => {
         throw new Error('down');
       },
       agentGaps: async () => ({ count: 1, titles: ['Sales advisor'] }),
-      overdueCallbacks: async () => {
-        throw new Error('an interviewer is never asked');
-      },
+      overdueCallbacks: async () => ({ count: 1, names: ['Aarav Example'] }),
       call: async (route) => {
         if (route.template === '/api/candidates/page') return ok({ total: 7, rows: Array.from({ length: 7 }, (_, i) => ({ name: `Aarav Example ${String.fromCharCode(65 + i)}` })) });
         if (route.template === '/api/phone/halt-state') return ok({ admission: { halted: true, halt_reason: 'operator_pause' } });
@@ -382,13 +380,15 @@ describe('attention', () => {
       },
     });
     const by = new Map(a.items.map((i) => [i.code, i]));
-    expect(a.items.map((i) => i.code)).toEqual(ATTENTION_CODES.filter((c) => c !== 'callbacks_overdue'));
+    expect(a.items.map((i) => i.code)).toEqual([...ATTENTION_CODES]);
     // Calibration slice 1: the rows carry no Ashby decision (the TA switch off): all seven are "unknown", named apart.
     expect(by.get('selects_unreviewed')).toMatchObject({ state: 'ok', count: 7, ashby: { decision_known: false, unknown: 7, pending: null } });
     expect(by.get('selects_unreviewed')!.ashby!.unknown_names).toHaveLength(5);
     expect(by.get('calling_halted')).toMatchObject({ state: 'ok', count: 1, reason: 'operator_pause', link: null });
-    // Interviewers do not get the overdue callbacks (review N5); no phone health read at all (review S3).
-    expect(by.has('callbacks_overdue')).toBe(false);
+    // An interviewer gets the overdue callbacks, as an admin does (M056); no phone health read at all (review S3).
+    expect(by.get('callbacks_overdue')).toMatchObject({ state: 'ok', count: 1, names: ['Aarav Example'], link: '/phone-calendar' });
+    // The two items whose page only an admin opens still carry no link.
+    expect(by.get('ashby_failed')).toMatchObject({ link: null, page: null });
     expect(by.get('agents_incomplete')).toMatchObject({ count: 1, names: ['Sales advisor'] });
     for (const code of ['hiku_unclear', 'lexy_to_review', 'meet_today', 'ashby_failed'] as const) {
       expect(by.get(code), code).toMatchObject({ state: 'unavailable', count: null });
@@ -497,7 +497,7 @@ describe('attention', () => {
     };
     expect(write({ total_ms: 812, candidates: 640, halt: 90, ashby: 300, agents: 120, lexy: 700, meet: 210, unresolved: 40, callbacks: 80 }))
       .toBe('t812:c640:h90:a300:g120:l700:m210:u40:b80');
-    // The longest it can be, and an interviewer's list (no callbacks).
+    // The longest it can be, and one with a source missing.
     const worst = Object.fromEntries(['total_ms', 'candidates', 'halt', 'ashby', 'agents', 'lexy', 'meet', 'unresolved', 'callbacks'].map((k) => [k, 9_999_999]));
     expect(write(worst)).toBe('t99999:c99999:h99999:a99999:g99999:l99999:m99999:u99999:b99999');
     expect(write({ total_ms: 5, candidates: 4 })).toBe('t5:c4');

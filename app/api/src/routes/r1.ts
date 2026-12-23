@@ -9,7 +9,7 @@ import { enqueueStructuredPreparation } from '../lib/r1/structured/prepare.js';
 import { readRoundBots } from '../lib/r1/structured/resolve.js';
 import { readR1StagedReadiness } from '../lib/r1/staged-readiness.js';
 import { env } from '../lib/env.js';
-import { requireRole } from '../lib/rbac.js';
+import { hasFullAccess, isOwnerLimited, requireRole } from '../lib/rbac.js';
 import { auditAccessDenied, recordAudit } from '../lib/audit.js';
 import { projectRecordingContext } from '../lib/r1/recording/context.js';
 import { toCanonicalUuid } from '../lib/r1/recording/keys.js';
@@ -41,26 +41,18 @@ function r1Enabled(res: Response): boolean {
   if (!c.enabled) { res.status(409).json({ error: 'r1_disabled', r1_status: c.status }); return false; }
   return true;
 }
+/** Reads: every staff role. Changes: admin and interviewer. Any candidate, whoever owns it, and its owner never changes (M056). */
+const mayTouch = (req: Request, write: boolean): boolean => (write ? hasFullAccess(req.authUser?.appRole) : !isOwnerLimited(req.authUser?.appRole));
 async function candidateAccess(req: Request, res: Response, candidateId: string, write = false): Promise<any | null> {
-  const { data: candidate, error } = await supabase.from('candidates').select('id,owner_id,status,decision_use_blocked_at').eq('id', candidateId).maybeSingle();
+  const { data: candidate, error } = await supabase.from('candidates').select('id,status,decision_use_blocked_at').eq('id', candidateId).maybeSingle();
   if (error || !candidate) { res.status(404).json({ error: 'not_found' }); return null; }
-  const actor = req.authUser!;
-  if (actor.appRole === 'admin') return candidate;
-  if (actor.appRole === 'viewer') { if (write) { res.status(403).json({ error: 'access_denied' }); return null; } return candidate; }
-  if (candidate.owner_id === actor.id) return candidate;
-  if (write && candidate.owner_id === null) {
-    const { data: claimed } = await supabase.from('candidates').update({ owner_id: actor.id }).eq('id', candidate.id).is('owner_id', null).select('id,owner_id,status,decision_use_blocked_at');
-    if (claimed?.length === 1) return claimed[0];
-    res.status(409).json({ error: 'candidate_ownership_conflict' }); return null;
-  }
+  if (mayTouch(req, write)) return candidate;
   res.status(403).json({ error: 'access_denied' }); return null;
 }
 async function roundAccess(req: Request, res: Response, roundId: string, write = true): Promise<any | null> {
-  const { data: round } = await supabase.from('interview_rounds').select('id,candidate_id,created_by,status,attempts_allowed,attempts_counted,expires_at,version').eq('id', roundId).maybeSingle();
+  const { data: round } = await supabase.from('interview_rounds').select('id,candidate_id,status,attempts_allowed,attempts_counted,expires_at,version').eq('id', roundId).maybeSingle();
   if (!round) { res.status(404).json({ error: 'not_found' }); return null; }
-  const actor = req.authUser!;
-  if (actor.appRole === 'admin' || (actor.appRole === 'interviewer' && round.created_by === actor.id)) return round;
-  if (!write && actor.appRole === 'viewer') return round;
+  if (mayTouch(req, write)) return round;
   res.status(403).json({ error: 'access_denied' }); return null;
 }
 function joinUrl(token: string): string { return `${(process.env.WEB_ORIGIN ?? 'http://localhost:5173').split(',')[0].replace(/\/+$/, '')}/candidate/r1#${token}`; }
@@ -198,7 +190,7 @@ r1Router.post('/interview-rounds/search', requireRole('viewer'), (req, res, next
 
 /**
  * One round as a reviewer sees it (lib/r1/review.ts). Viewer and above, by the rule of the R1 video,
- * so this is where viewers gain R1 transcripts; the phone transcript route stays admin-only. It
+ * so this is where viewers gain R1 transcripts; the phone transcript route is interviewer+. It
  * carries a transcript, so it is never cached. A read event: the audit fails open.
  */
 r1Router.get('/interview-rounds/:id/review', requireRole('viewer'), async (req, res, next) => { try {
@@ -232,7 +224,7 @@ for (const action of ['cancel', 'reissue', 'grant-retake'] as const) r1Router.po
 } catch (e) { next(e); } });
 
 /**
- * HR cancels the 24 h pending reject R1 opened (plan 6.5). Admin or the owning interviewer, like
+ * HR cancels the 24 h pending reject R1 opened (plan 6.5). Admin or interviewer, any round, like
  * the other round actions. Deliberately NOT gated on R1_ENABLED: cancelling a pending reject is
  * always the safe direction, even while R1 is switched off. The cancellation is an audited
  * override of the R1 interview's own status (0156: never the candidate's screening status): the RPC

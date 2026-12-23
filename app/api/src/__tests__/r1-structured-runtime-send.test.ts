@@ -189,13 +189,14 @@ describe('with r1_bot_id while the interviews switch is on', () => {
 });
 
 describe('the candidate must be one the user may act on (today\'s rule, before any bot is looked at)', () => {
-  it('an interviewer who does not own the candidate: 403 access_denied, nothing sent', async () => {
+  it('an interviewer who does not own the candidate sends with a bot as an admin does, and the candidate keeps its owner (M056)', async () => {
     const w = world();
     const response = await send(w.as('interviewer', STRANGER), { india_location_attested: true, r1_bot_id: BOT });
-    expect(response.status).toBe(403);
-    expect(response.body).toEqual({ error: 'access_denied' });
-    expect(sendRpcs(w.db)).toEqual([]);
-    expect(w.tables.interview_rounds).toEqual([]);
+    expect(response.status).toBe(201);
+    expect(sendRpcs(w.db)).toEqual(['r1_send_round_with_bot']);
+    expect(w.tables.interview_rounds).toHaveLength(1);
+    expect(w.tables.interview_rounds![0]).toMatchObject({ r1_bot_id: BOT, r1_bot_tie_source: 'send', created_by: STRANGER });
+    expect(w.tables.candidates![0]!.owner_id).toBe(OWNER);
   });
 
   it('a viewer: 403, nothing sent', async () => {

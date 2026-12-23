@@ -41,7 +41,7 @@ import express, { type Express } from 'express';
 import request from 'supertest';
 import { createApp } from '../app.js';
 import { mockAuthGetUser, type AuthUser } from '../lib/auth.js';
-import { ID_BATCH_CONCURRENCY, ID_BATCH_SIZE, POSTGREST_MAX_ROWS } from '../lib/id-batches.js';
+import { ID_BATCH_SIZE, POSTGREST_MAX_ROWS } from '../lib/id-batches.js';
 import { scaleDb as engine, UNDICI_OVERFLOW_ERROR, type RecordedQuery, type Row } from './support/scale-db.js';
 import {
   CALENDAR_FROM, CALENDAR_TO, FAILURES_FROM, FUNNEL_FROM, FUNNEL_TO, SCALE_ADMIN_ID, SCALE_INTERVIEWER_ID,
@@ -315,29 +315,20 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
       expectNoSilentLimit();
     });
 
-    it('as interviewer: the newest 100 intents across EVERY candidate they own, newest first', async () => {
+    it('as interviewer: the same newest 100, whoever owns the candidate, in one read (M056)', async () => {
       const res = await get('/api/notifications', interviewer);
       expect(res.status).toBe(200);
-      const want = ws.intentsNewestFirst.filter((i) => ws.owned.has(i.candidate_id)).slice(0, 100);
-      expect((res.body.intents as Row[]).map((i) => i.id)).toEqual(want.map((i) => i.id));
+      expect((res.body.intents as Row[]).map((i) => i.id)).toEqual(ws.intentsNewestFirst.slice(0, 100).map((i) => i.id));
+      expect((res.body.intents as Row[]).some((i) => !ws.owned.has(String(i.candidate_id)))).toBe(true);
+      expect(engine.queries.filter((q) => q.table === 'notification_intents')).toHaveLength(1);
       expectNoSilentLimit();
     });
 
-    it('as interviewer: fails the request, never a partial list, when one batch of intents fails', async () => {
-      const oldest = scaleIds.candidate(0);
-      engine.failWhen = (q) => q.table === 'notification_intents' && (q.inValues ?? []).includes(oldest);
-      const res = await get('/api/notifications', interviewer);
-      expect(res.status).toBeGreaterThanOrEqual(500);
-      expect(res.body.intents).toBeUndefined();
-    });
-
-    it('as interviewer: starts no new batch once one has failed', async () => {
+    it('as interviewer: a failed read fails the request, never an empty list', async () => {
       engine.failWhen = (q) => q.table === 'notification_intents';
       const res = await get('/api/notifications', interviewer);
       expect(res.status).toBeGreaterThanOrEqual(500);
-      // In production each failed batch costs about 8 s of postgrest-js retries.
-      expect(ws.owned.size).toBeGreaterThan(ID_BATCH_SIZE * ID_BATCH_CONCURRENCY);
-      expect(engine.queries.filter((q) => q.table === 'notification_intents').length).toBeLessThanOrEqual(ID_BATCH_CONCURRENCY);
+      expect(res.body.intents).toBeUndefined();
     });
   });
 
@@ -515,9 +506,6 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
       }
     }, HOOK_TIMEOUT_MS);
 
-    /** The rounds an interviewer owns: their candidates are the even ones. */
-    const ownedOnly = (ids: readonly string[]): string[] => ids.filter((id) => Number(id.slice(-12)) % 2 === 0);
-
     /** Every page of a view, in order. */
     async function walk(query: string, user: AuthUser): Promise<{ ids: string[]; total: number }> {
       const ids: string[] = [];
@@ -552,11 +540,10 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
       expectNoSilentLimit();
     });
 
-    it('as interviewer: walks every page of exactly the rounds they own, each once, in order', async () => {
-      const want = ownedOnly(rounds.toReview);
+    it('as interviewer: walks every page of every round, whoever owns the candidate, each once, in order (M056)', async () => {
       const { ids, total } = await walk('view=to-review', interviewer);
-      expect(total).toBe(want.length);
-      expect(ids).toEqual(want);
+      expect(total).toBe(rounds.toReview.length);
+      expect(ids).toEqual(rounds.toReview);
       expectNoSilentLimit();
     });
 
@@ -586,8 +573,8 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
         expectNoSilentLimit();
       });
 
-      it('as interviewer: counts and pages exactly the rounds they own', async () => {
-        const want = ownedOnly(rounds.toReview);
+      it('as interviewer: counts and pages every round (M056)', async () => {
+        const want = rounds.toReview;
         const first = await search('Candidate', `?page_size=${PAGE}`, interviewer);
         expect(first.body.total).toBe(want.length);
         expect((first.body.rounds as Row[]).map((row) => row.id)).toEqual(want.slice(0, PAGE));
@@ -763,8 +750,8 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
       expectNoSilentLimit();
     });
 
-    it('as interviewer: every application exactly once, at the default page (M056)', async () => {
-      const { ids, total } = await walk(interviewer);
+    it('as admin: every application exactly once, at the default page', async () => {
+      const { ids, total } = await walk(admin);
       expect(total).toBe(n);
       expect(ids).toEqual(Array.from({ length: n }, (_, i) => scaleIds.link(i)));
       for (const { args } of calls) {
@@ -784,12 +771,19 @@ describe.each(SIZES)('a workspace of %i candidates', { timeout: TEST_TIMEOUT_MS 
       expect(calls).toEqual([]);
     });
 
-    it.each([
-      ['admin', admin, n],
-      ['interviewer', interviewer, n],
-    ] as const)('facets as %s: one call, counts over every application in scope, at most 45 cells', async (_who, user, expected) => {
+    it.each(['/api/calibration/rows', '/api/calibration/facets'])('%s as interviewer: 403 before any read, the page is hidden from them (M056)', async (path) => {
       engine.queries.length = 0;
-      const res = await get('/api/calibration/facets', user);
+      const res = await get(path, interviewer);
+      expect(res.status).toBe(403);
+      expect(res.body).toEqual({ ok: false, error: 'forbidden' });
+      expect(calls).toEqual([]);
+      expect(engine.queries).toEqual([]);
+    });
+
+    it('facets as admin: one call, counts over every application, at most 45 cells', async () => {
+      const expected = n;
+      engine.queries.length = 0;
+      const res = await get('/api/calibration/facets', admin);
       expect(res.status).toBe(200);
       expect(res.body.total).toBe(expected);
       const by = res.body.by as Array<{ count: number }>;

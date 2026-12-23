@@ -163,8 +163,8 @@ paths:
     get:
       tags: [r1]
       operationId: listR1Queue
-      summary: The R1 queue, one server page at a time (viewer+; an interviewer sees only candidates they own)
-      description: 'Read rule = the rule of the R1 video: admin and viewer every candidate, interviewer only a candidate they own, applied as a filter on the read so a page and its total count only what the caller may see. VIEWS (0171) follow a person's review mark (PUT /api/review-marks/r1/{roundId}): reviewed is a finished round somebody marked reviewed, to-review (the page says Not reviewed) a finished round nobody has marked; in-progress and all are as below. The body then carries counts (each view's size for this person: the page's own count for its view and three HEAD counts for the others; null on a search, which reads no count) and each row its review_mark (reviewed_at and reviewed_by, or null). If the read that carries the marks (the page or a count) fails, the page is read as before 0171 and answers WITHOUT counts or any row's review_mark, so a client keeps its older words; any other failed read answers 503 and is not read again; the rest of this description is that read. BEFORE 0171 VIEWS came from status, status_write and expires_at; R1 had no human-feedback record, so Reviewed meant a status outcome had settled, not that a person watched the interview. Expired below means what the candidate routes read: status expired, or status invited or in_progress with expires_at passed, whether or not anything has written expired yet. in-progress: status is invited or in_progress and the link has not lapsed (a retake re-opens a round, so one can carry an older result). Finished means completed, or expired or cancelled with a counted attempt (a round whose retake lapsed or was cancelled, which keeps its result). reviewed: a finished round whose status_write is advanced, rejected or pending_reject_cancelled. to-review: every other finished round, with any other status_write or none yet (scoring has not finished); so while auto-status is off a finished round stays here. all: every round, including one that ended with nothing counted. An interview that outlasts its link reads as expired until its attempt settles, so it is in all, with in_progress true on its attempt, and not in in-progress. SORT is by the date the link was sent, then id: oldest first by default in to-review, newest first otherwise. STAFF DRY RUNS (consent_locale en-IN-x-staff) are hidden unless dry_runs=include. WHILE AN APPEAL BLOCKS DECISION USE a row has recommendation, overall, status_write and pending_reject_until null and scores_withheld true, and the round is left out of to-review and reviewed, because which of those it sat in would give the verdict away; it stays in all and in-progress. An attempt covered by a consent withdrawal reads as a deleted recording, as on the review page. A page past the end answers the last page, and page says which. Each row carries the candidate''s name and no contact detail, and each attempt its recording summary with no URL or key. r1_deployed is false on a server that does not run R1, so the sidebar can hide its item for a viewer, who cannot read availability. Cache-Control is no-store.'
+      summary: The R1 queue, one server page at a time (viewer+, every candidate)
+      description: 'Read rule = the rule of the R1 video: every staff role, every candidate. VIEWS (0171) follow a person's review mark (PUT /api/review-marks/r1/{roundId}): reviewed is a finished round somebody marked reviewed, to-review (the page says Not reviewed) a finished round nobody has marked; in-progress and all are as below. The body then carries counts (each view's size for this person: the page's own count for its view and three HEAD counts for the others; null on a search, which reads no count) and each row its review_mark (reviewed_at and reviewed_by, or null). If the read that carries the marks (the page or a count) fails, the page is read as before 0171 and answers WITHOUT counts or any row's review_mark, so a client keeps its older words; any other failed read answers 503 and is not read again; the rest of this description is that read. BEFORE 0171 VIEWS came from status, status_write and expires_at; R1 had no human-feedback record, so Reviewed meant a status outcome had settled, not that a person watched the interview. Expired below means what the candidate routes read: status expired, or status invited or in_progress with expires_at passed, whether or not anything has written expired yet. in-progress: status is invited or in_progress and the link has not lapsed (a retake re-opens a round, so one can carry an older result). Finished means completed, or expired or cancelled with a counted attempt (a round whose retake lapsed or was cancelled, which keeps its result). reviewed: a finished round whose status_write is advanced, rejected or pending_reject_cancelled. to-review: every other finished round, with any other status_write or none yet (scoring has not finished); so while auto-status is off a finished round stays here. all: every round, including one that ended with nothing counted. An interview that outlasts its link reads as expired until its attempt settles, so it is in all, with in_progress true on its attempt, and not in in-progress. SORT is by the date the link was sent, then id: oldest first by default in to-review, newest first otherwise. STAFF DRY RUNS (consent_locale en-IN-x-staff) are hidden unless dry_runs=include. WHILE AN APPEAL BLOCKS DECISION USE a row has recommendation, overall, status_write and pending_reject_until null and scores_withheld true, and the round is left out of to-review and reviewed, because which of those it sat in would give the verdict away; it stays in all and in-progress. An attempt covered by a consent withdrawal reads as a deleted recording, as on the review page. A page past the end answers the last page, and page says which. Each row carries the candidate''s name and no contact detail, and each attempt its recording summary with no URL or key. r1_deployed is false on a server that does not run R1, so the sidebar can hide its item for a viewer, who cannot read availability. Cache-Control is no-store.'
       parameters:
         - name: view
           in: query
@@ -292,8 +292,8 @@ paths:
     get:
       tags: [r1]
       operationId: getR1Recording
-      summary: Mint a short-lived playback URL for one R1 attempt's recording (viewer+; an interviewer must own the candidate)
-      description: 'Read rule = the candidate-detail rule: admin and viewer any candidate, interviewer only a candidate they own (uniform 403 plus an rbac.access_denied audit for anyone else, also when the round does not exist). The query parameter session_id names the attempt and must be an attempt of this round. Every expected condition is a 200 carrying a state and no URL: none, recording, processing, failed, deleted. A Google Meet attempt may also carry meet_video (pending, ready or unavailable): when ready, url is the stored Meet video (video/mp4, both voices), has_video is true and started_at_ms is the video's own start, verified, signed and audited like the recording; pending or unavailable, the audio plays as before. M044 A4: a ready Meet video recorded from the candidate source also carries meet_video_content (mixed_single: one person on camera; mixed_multi: other people visible; composite_source: another person was in the call and this recording shows the candidate only; composite_360: the same, from Recall's lower-quality per-participant files) and meet_video_width / meet_video_height (the stored file's own dimensions, or null); older videos carry none of them. A candidate-only file still being composed reads as pending. Only ready and partial carry a URL: url + content_type for a combined or audio-only recording, video_url + audio_url (+ their content types) for a recovered, split one, and expires_in_sec (R1_RECORDING_DOWNLOAD_TTL_SEC). The object is HEAD-verified first: a missing object or a changed ETag quarantines the recording (state failed, reason object_missing or integrity) and audits recording.quarantined (fail-closed); an unanswerable HEAD or an unconfigured store is 503 r1_recording_unavailable and never a URL. The answer never contains a key, bucket, hash or upload id. Cache-Control: no-store. Audited as recording.download (fail-open).'
+      summary: Mint a short-lived playback URL for one R1 attempt's recording (viewer+, any candidate)
+      description: 'Read rule = the candidate-detail rule: every staff role, any candidate (uniform 403 plus an rbac.access_denied audit for anyone else). The query parameter session_id names the attempt and must be an attempt of this round. Every expected condition is a 200 carrying a state and no URL: none, recording, processing, failed, deleted. A Google Meet attempt may also carry meet_video (pending, ready or unavailable): when ready, url is the stored Meet video (video/mp4, both voices), has_video is true and started_at_ms is the video's own start, verified, signed and audited like the recording; pending or unavailable, the audio plays as before. M044 A4: a ready Meet video recorded from the candidate source also carries meet_video_content (mixed_single: one person on camera; mixed_multi: other people visible; composite_source: another person was in the call and this recording shows the candidate only; composite_360: the same, from Recall's lower-quality per-participant files) and meet_video_width / meet_video_height (the stored file's own dimensions, or null); older videos carry none of them. A candidate-only file still being composed reads as pending. Only ready and partial carry a URL: url + content_type for a combined or audio-only recording, video_url + audio_url (+ their content types) for a recovered, split one, and expires_in_sec (R1_RECORDING_DOWNLOAD_TTL_SEC). The object is HEAD-verified first: a missing object or a changed ETag quarantines the recording (state failed, reason object_missing or integrity) and audits recording.quarantined (fail-closed); an unanswerable HEAD or an unconfigured store is 503 r1_recording_unavailable and never a URL. The answer never contains a key, bucket, hash or upload id. Cache-Control: no-store. Audited as recording.download (fail-open).'
       parameters:
         - name: id
           in: path
@@ -317,8 +317,8 @@ paths:
     get:
       tags: [r1]
       operationId: getR1Review
-      summary: One R1 round as a reviewer sees it (viewer+; an interviewer must own the candidate)
-      description: 'Read rule = the rule of the R1 video: admin and viewer any candidate, interviewer only a candidate they own (uniform 403 plus an rbac.access_denied audit for anyone else, also when the round does not exist). This is where viewers read R1 transcripts; the phone transcript route stays admin-only. Answers round, candidate (name, role title, skills, experience and parsed resume facts; no contact detail), attempts[] (persona, session times, recording summary, turns[] with turn_started_at_ms and the 0136 facts turn_ended_at_ms, ai_voice and ai_played_ms, each null when not known), assessment, events[] (r1_admin_log, each with its turn_index), phone_screening (one line of context with its evidence_grade and scoring_status, or null) and rubric. The assessment projects metric_results (with structured evidence[{turn_index, quote}]) and from raw only the gate, administration_quality, agreement and thresholds, plus shown: what the page shows (state verdict, not_enough_roleplay or not_scored, recommendation, overall, source decided or stored, has_warnings, qualifying_turns, min_turns). Every scored interview shows its verdict, failed checks as warnings; a role-play under min_turns qualifying candidate turns is not scored; an older verdict a failed check withheld is shown by display only (R1_VERDICT_ALWAYS_ACTS, default on). While an appeal blocks decision use the round''s recommendation, overall, status_write and pending_reject_until are null, scores_withheld is true, and assessment and phone_screening are null. An attempt made at or before a withdrawal or decline of consent has consent_withdrawn and transcript_hidden true, turns empty, a recording summary of deleted with reason consent_withdrawn, and no evidence quotes or rationales in the assessment; a consent superseded by a newer notice is not a withdrawal. An attempt whose session has not ended has in_progress true and turns empty. is_staff_dry_run marks a staff dry run. The round carries channel, browser or meet, and, for a finished round only (the R1 queue's finished: completed, or ended short with a counted attempt), review_mark (0171): who marked the round reviewed and when, the attempt that was newest then (attempt_session_id) and stale (true when a newer counted attempt has finished since, so a client reads it as not reviewed), or null; absent on an unfinished round, which cannot be marked, and when the mark could not be read. The answer never contains a key, URL, ETag, digest or consent proof: a recording is minted separately by GET /api/interview-rounds/{id}/recording. Cache-Control: no-store. Audited as resource.read (fail-open).'
+      summary: One R1 round as a reviewer sees it (viewer+, any candidate)
+      description: 'Read rule = the rule of the R1 video: every staff role, any candidate (uniform 403 plus an rbac.access_denied audit for anyone else). This is where viewers read R1 transcripts; the phone transcript route is interviewer+. Answers round, candidate (name, role title, skills, experience and parsed resume facts; no contact detail), attempts[] (persona, session times, recording summary, turns[] with turn_started_at_ms and the 0136 facts turn_ended_at_ms, ai_voice and ai_played_ms, each null when not known), assessment, events[] (r1_admin_log, each with its turn_index), phone_screening (one line of context with its evidence_grade and scoring_status, or null) and rubric. The assessment projects metric_results (with structured evidence[{turn_index, quote}]) and from raw only the gate, administration_quality, agreement and thresholds, plus shown: what the page shows (state verdict, not_enough_roleplay or not_scored, recommendation, overall, source decided or stored, has_warnings, qualifying_turns, min_turns). Every scored interview shows its verdict, failed checks as warnings; a role-play under min_turns qualifying candidate turns is not scored; an older verdict a failed check withheld is shown by display only (R1_VERDICT_ALWAYS_ACTS, default on). While an appeal blocks decision use the round''s recommendation, overall, status_write and pending_reject_until are null, scores_withheld is true, and assessment and phone_screening are null. An attempt made at or before a withdrawal or decline of consent has consent_withdrawn and transcript_hidden true, turns empty, a recording summary of deleted with reason consent_withdrawn, and no evidence quotes or rationales in the assessment; a consent superseded by a newer notice is not a withdrawal. An attempt whose session has not ended has in_progress true and turns empty. is_staff_dry_run marks a staff dry run. The round carries channel, browser or meet, and, for a finished round only (the R1 queue's finished: completed, or ended short with a counted attempt), review_mark (0171): who marked the round reviewed and when, the attempt that was newest then (attempt_session_id) and stale (true when a newer counted attempt has finished since, so a client reads it as not reviewed), or null; absent on an unfinished round, which cannot be marked, and when the mark could not be read. The answer never contains a key, URL, ETag, digest or consent proof: a recording is minted separately by GET /api/interview-rounds/{id}/recording. Cache-Control: no-store. Audited as resource.read (fail-open).'
       parameters:
         - name: id
           in: path
@@ -344,8 +344,8 @@ paths:
     get:
       tags: [r1]
       operationId: getR1Integrity
-      summary: The integrity observations of one R1 round, staff only (viewer+; an interviewer must own the candidate; M044, dark)
-      description: 'Contracts 9.1 (with rulings R3, R5, R10, R16). Read rule = the R1 review read: admin and viewer any candidate, interviewer only a candidate they own; anyone else, or a round that does not exist, is 404 not_found (a denial is audited as rbac.access_denied). Never on the shared-viewer allow-list: a shared viewer gets the uniform 403 before the route. While R1_MEET_INTEGRITY is off the answer is 404 not_found before anything is read (not even the round or the access check) and nothing is audited. Answers round_id, can_review (admin, or the interviewer who owns the candidate) and attempts[] in the order they started, each only when it has integrity data, an attempt whose consent was withdrawn or declined left out: session_id; health (status bound|lost|ended of the latest report, call_s, live_watched_s summed across socket epochs, post_call verified|pending|failed|off from the attempt''s post-call jobs (verified: a try finished, with the seconds of video and audio it covered in post_call_video_s and post_call_audio_s, else null; pending: a try running, a retry to come, or none yet with R1_MEET_INTEGRITY_POSTCALL on; failed: every try failed and none is left; off: no try and the pass is off), face_enrol, voice_enrol, cam_src_height_p50, share_src_height_p50, stored_height of the stored Meet video, prewake ok|failed|none, and (contracts 1.6 R30) loop_lag_max_ms, the largest the watcher sent across the socket epochs, and (contracts 1.7 R34) task_failures, the largest across them (the watcher process''s running total of dead background tasks: a machine-level indicator, not a per-booking count), each null when no epoch sent it; when the watcher never reported but the API knows the attempt''s bot or ran a post-call pass for it, status never_connected (added to the contract''s example set; contracts 1.6 R32: the closed status list is bound, lost, ended, never_connected) with live_watched_s 0, face_enrol, voice_enrol, the source heights, loop_lag_max_ms and task_failures null and the API''s own prewake; null when there is neither); flags[] oldest first, of rules whose setting visible_to_reviewers is true (flag_id, rule_id, engine, origin live|post_call|both, post_call_status confirmed|not_confirmed|none, participant_role, started_at, ended_at, offset_ms into the recording the Recording tab plays or null, offset_estimated (false only when the done post-call pass measured that recording''s start with good confidence; the nominal start or the first timed turn is estimated), phase from the transcript turn at the flag, excluded for a head, eye or lip flag in the transition phase, calibrating, measured, thresholds, evidence_frames, evidence_frame_numbers (contracts 1.6 R31: the stills that exist, an ascending array of 1 to 3 taken from the flag''s evidence mask, bit 0 = still 1; evidence_frames is its length), interventions[{outcome, spoken_at, neutral_answer_used, after_check, liveness_response}], review {decision, note, reviewer_label You or Reviewer <4 hex>, at} or null); integrity_turn_indexes[] (every intervention line and held reply of the attempt, ascending). Nothing here changes a status, a score or a verdict. Cache-Control: no-store. Audited as resource.read (fail-open).'
+      summary: The integrity observations of one R1 round, staff only (viewer+; any candidate; M044, dark)
+      description: 'Contracts 9.1 (with rulings R3, R5, R10, R16). Read rule = the R1 review read: every staff role, any candidate; anyone else, or a round that does not exist, is 404 not_found (a denial is audited as rbac.access_denied). Never on the shared-viewer allow-list: a shared viewer gets the uniform 403 before the route. While R1_MEET_INTEGRITY is off the answer is 404 not_found before anything is read (not even the round or the access check) and nothing is audited. Answers round_id, can_review (admin or interviewer) and attempts[] in the order they started, each only when it has integrity data, an attempt whose consent was withdrawn or declined left out: session_id; health (status bound|lost|ended of the latest report, call_s, live_watched_s summed across socket epochs, post_call verified|pending|failed|off from the attempt''s post-call jobs (verified: a try finished, with the seconds of video and audio it covered in post_call_video_s and post_call_audio_s, else null; pending: a try running, a retry to come, or none yet with R1_MEET_INTEGRITY_POSTCALL on; failed: every try failed and none is left; off: no try and the pass is off), face_enrol, voice_enrol, cam_src_height_p50, share_src_height_p50, stored_height of the stored Meet video, prewake ok|failed|none, and (contracts 1.6 R30) loop_lag_max_ms, the largest the watcher sent across the socket epochs, and (contracts 1.7 R34) task_failures, the largest across them (the watcher process''s running total of dead background tasks: a machine-level indicator, not a per-booking count), each null when no epoch sent it; when the watcher never reported but the API knows the attempt''s bot or ran a post-call pass for it, status never_connected (added to the contract''s example set; contracts 1.6 R32: the closed status list is bound, lost, ended, never_connected) with live_watched_s 0, face_enrol, voice_enrol, the source heights, loop_lag_max_ms and task_failures null and the API''s own prewake; null when there is neither); flags[] oldest first, of rules whose setting visible_to_reviewers is true (flag_id, rule_id, engine, origin live|post_call|both, post_call_status confirmed|not_confirmed|none, participant_role, started_at, ended_at, offset_ms into the recording the Recording tab plays or null, offset_estimated (false only when the done post-call pass measured that recording''s start with good confidence; the nominal start or the first timed turn is estimated), phase from the transcript turn at the flag, excluded for a head, eye or lip flag in the transition phase, calibrating, measured, thresholds, evidence_frames, evidence_frame_numbers (contracts 1.6 R31: the stills that exist, an ascending array of 1 to 3 taken from the flag''s evidence mask, bit 0 = still 1; evidence_frames is its length), interventions[{outcome, spoken_at, neutral_answer_used, after_check, liveness_response}], review {decision, note, reviewer_label You or Reviewer <4 hex>, at} or null); integrity_turn_indexes[] (every intervention line and held reply of the attempt, ascending). Nothing here changes a status, a score or a verdict. Cache-Control: no-store. Audited as resource.read (fail-open).'
       parameters:
         - name: id
           in: path
@@ -394,7 +394,7 @@ paths:
       tags: [r1]
       operationId: reviewR1IntegrityFlag
       summary: A reviewer's decision on one integrity flag (interviewer+; M044, dark)
-      description: 'Contracts 9.3. Admin, or the interviewer who owns the candidate; a viewer is refused before the route, anyone else (or a round, flag or hidden rule the caller cannot see) is 404 not_found; while R1_MEET_INTEGRITY is off every caller gets 404 not_found before anything is read or audited. Body exactly {"decision": "no_concern" | "concern" | "unclear", "note": "<0..1000 characters>"} (note may be left out: empty); anything else is 400 invalid_request with field. Append-only: every decision is a new row and the latest wins. A decision never changes a status, a score or a verdict. Answers {"review": {decision, note, reviewer_label, at}} as 9.1 shows it. Cache-Control: no-store. Audited as resource.create (decision only, never the note).'
+      description: 'Contracts 9.3. Admin or interviewer, any candidate; a viewer is refused before the route, anyone else (or a round, flag or hidden rule the caller cannot see) is 404 not_found; while R1_MEET_INTEGRITY is off every caller gets 404 not_found before anything is read or audited. Body exactly {"decision": "no_concern" | "concern" | "unclear", "note": "<0..1000 characters>"} (note may be left out: empty); anything else is 400 invalid_request with field. Append-only: every decision is a new row and the latest wins. A decision never changes a status, a score or a verdict. Answers {"review": {decision, note, reviewer_label, at}} as 9.1 shows it. Cache-Control: no-store. Audited as resource.create (decision only, never the note).'
       parameters:
         - name: id
           in: path
@@ -473,8 +473,8 @@ paths:
     get:
       tags: [r1]
       operationId: listR1MeetBookings
-      summary: R1 bookings over Google Meet, by slot start (viewer+; an interviewer sees only candidates they own; M034, dark)
-      description: 'R1 over Google Meet (M034), dark behind R1_MEET_ENABLED: while Meet is off (R1_ENABLED and a valid Meet configuration are both needed) nothing is read and the answer is 200 with meet_enabled false, bookings empty and next_cursor null. Read rule = the rule of the R1 video, applied as a filter on the read: admin and viewer every booking (one whose Ashby application matched no candidate included), interviewer only a booking whose candidate they own. Each booking carries exactly id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version, source (ashby or public_page), staff_trial and video_source (M044 S01): never the Meet URL, a ticket field, an Ashby id, the attester, the Recall bot, the session or the profile. Sorted by start_at, then id. Filters: status, from (start_at at or after) and to (start_at before), each an ISO 8601 instant with its zone; limit 1 to 100 (default 50). next_cursor is set only when another page follows; pass it back as cursor, unchanged, with the same filters. Not audited (a list read); Cache-Control: no-store.'
+      summary: R1 bookings over Google Meet, by slot start (viewer+; every booking; M034, dark)
+      description: 'R1 over Google Meet (M034), dark behind R1_MEET_ENABLED: while Meet is off (R1_ENABLED and a valid Meet configuration are both needed) nothing is read and the answer is 200 with meet_enabled false, bookings empty and next_cursor null. Read rule = the rule of the R1 video: every staff role, every booking (one whose Ashby application matched no candidate included). Each booking carries exactly id, candidate_id, round_id, status, reason, start_at, end_at, created_at, updated_at, version, source (ashby or public_page), staff_trial and video_source (M044 S01): never the Meet URL, a ticket field, an Ashby id, the attester, the Recall bot, the session or the profile. Sorted by start_at, then id. Filters: status, from (start_at at or after) and to (start_at before), each an ISO 8601 instant with its zone; limit 1 to 100 (default 50). next_cursor is set only when another page follows; pass it back as cursor, unchanged, with the same filters. Not audited (a list read); Cache-Control: no-store.'
       parameters:
         - name: status
           in: query
@@ -569,7 +569,7 @@ paths:
                           description: 'Where the booking came from: ashby = scheduled by HR in Ashby (M034); public_page = booked by the candidate on the public R1 booking page (M035).'
                         staff_trial:
                           type: boolean
-                          description: 'An admin marked the booking as a staff trial (M044 S01): with R1_MEET_VIDEO_SOURCE=staff its bot records the candidate-only video. Changed only while the booking has no bot.'
+                          description: 'A staff member (interviewer+) marked the booking as a staff trial (M044 S01): with R1_MEET_VIDEO_SOURCE=staff its bot records the candidate-only video. Changed only while the booking has no bot.'
                         video_source:
                           type: string
                           enum: [speaker, candidate]
@@ -585,8 +585,8 @@ paths:
     get:
       tags: [r1]
       operationId: getR1MeetBooking
-      summary: One R1 booking over Google Meet (viewer+; an interviewer must own the candidate; M034, dark)
-      description: 'One booking, with the fields and the read rule of GET /api/interview-rounds/meet-bookings. 404 not_found when it does not exist, when the caller may not see it (an interviewer who does not own its candidate), and always while Meet is off (nothing is read). Cache-Control: no-store.'
+      summary: One R1 booking over Google Meet (viewer+; any booking; M034, dark)
+      description: 'One booking, with the fields and the read rule of GET /api/interview-rounds/meet-bookings. 404 not_found when it does not exist, and always while Meet is off (nothing is read). Cache-Control: no-store.'
       parameters:
         - name: id
           in: path
@@ -644,7 +644,7 @@ paths:
                     description: 'Where the booking came from: ashby = scheduled by HR in Ashby (M034); public_page = booked by the candidate on the public R1 booking page (M035).'
                   staff_trial:
                     type: boolean
-                    description: 'An admin marked the booking as a staff trial (M044 S01). Changed only while the booking has no bot.'
+                    description: 'A staff member (interviewer+) marked the booking as a staff trial (M044 S01). Changed only while the booking has no bot.'
                   video_source:
                     type: string
                     enum: [speaker, candidate]
@@ -658,8 +658,8 @@ paths:
     put:
       tags: [r1]
       operationId: setR1MeetBookingStaffTrial
-      summary: Mark or unmark a Meet booking as a staff trial (admin; M044 S01, dark)
-      description: 'Admin only. The body is exactly {"staff_trial": true | false}. With no bot yet (status pending, unmatched_application, unmapped_scheduler or blocked, no Recall bot attached) the marker is stored and the bot, when it is made, reads it. With a bot that is scheduled and not yet sent to the call (bot_scheduled): if R1_MEET_VIDEO_SOURCE is staff, video is on and the change alters what that bot records, the bot is replaced (the public move''s steps: one GET, the DELETE of the undispatched bot, set_bot replace, which gives the next create a new generation and so a new Idempotency-Key, the marker on that generation, then the ensure_bot job) and bot_replaced is true; with any other setting only the marker is stored. Never within the public move''s cutoff (R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES, default 30) of the slot start. 409 staff_trial_locked with a reason (bot_dispatched: Recall has sent the bot or the interview is under way; starting_soon; finished; booking_changed: another change came first; no_generation) and nothing changes. 503 when Recall or the database could not be reached; if that happens after the scheduled bot was removed, the next bot is still queued, made from the marker as it was. Asking for the value the booking already has is 200 with changed false and writes nothing. Every change of the marker is audited once (resource.update, resource r1_meet_booking_staff_trial; fail-closed). 404 not_found while Meet is off (nothing is read). Cache-Control: no-store.'
+      summary: Mark or unmark a Meet booking as a staff trial (interviewer+; M044 S01, dark)
+      description: 'Interviewer and above. The body is exactly {"staff_trial": true | false}. With no bot yet (status pending, unmatched_application, unmapped_scheduler or blocked, no Recall bot attached) the marker is stored and the bot, when it is made, reads it. With a bot that is scheduled and not yet sent to the call (bot_scheduled): if R1_MEET_VIDEO_SOURCE is staff, video is on and the change alters what that bot records, the bot is replaced (the public move''s steps: one GET, the DELETE of the undispatched bot, set_bot replace, which gives the next create a new generation and so a new Idempotency-Key, the marker on that generation, then the ensure_bot job) and bot_replaced is true; with any other setting only the marker is stored. Never within the public move''s cutoff (R1_MEET_PUBLIC_MANAGE_CUTOFF_MINUTES, default 30) of the slot start. 409 staff_trial_locked with a reason (bot_dispatched: Recall has sent the bot or the interview is under way; starting_soon; finished; booking_changed: another change came first; no_generation) and nothing changes. 503 when Recall or the database could not be reached; if that happens after the scheduled bot was removed, the next bot is still queued, made from the marker as it was. Asking for the value the booking already has is 200 with changed false and writes nothing. Every change of the marker is audited once (resource.update, resource r1_meet_booking_staff_trial; fail-closed). 404 not_found while Meet is off (nothing is read). Cache-Control: no-store.'
       parameters:
         - name: id
           in: path
@@ -735,7 +735,7 @@ paths:
                     type: boolean
                     description: The scheduled bot was removed and the next one queued; it is created from the new marker.
         '400': { description: 'Malformed booking id (invalid_id), or a body that is not exactly {"staff_trial": <boolean>} (invalid_body).' }
-        '403': { description: 'The caller is not an admin, or the account is inactive (access_denied).' }
+        '403': { description: 'The caller is below interviewer, or the account is inactive (access_denied).' }
         '404': { description: 'No such booking, or Meet is off (not_found).' }
         '409': { description: 'The marker cannot change now (staff_trial_locked, with reason bot_dispatched, starting_soon, finished, booking_changed or no_generation). Nothing changed.' }
         '503': { description: 'Recall, the read or the write failed, or the row was not what the schema allows (service_unavailable).' }
@@ -3511,7 +3511,7 @@ paths:
     get:
       tags: [roles]
       operationId: listRoles
-      summary: List roles (viewer+; interviewer scoped to own records)
+      summary: List roles (viewer+, every agent)
       responses:
         '200':
           description: Array of role rows, each flagged with whether it has a non-archived Ashby job mapping.
@@ -3757,7 +3757,7 @@ paths:
     get:
       tags: [roles]
       operationId: getRoleQuestionParts
-      summary: The parts the phone bot listens for under each of a role's questions (viewer+; interviewer must own)
+      summary: The parts the phone bot listens for under each of a role's questions (viewer+, any agent)
       description: Read-only and fail-soft. With QUESTION_PARTS_AUTO off, or when the parts cannot be read, the list is empty and the editor shows nothing. Per question, ready (with its validated parts), single (one thing asked), failed (treated as one question) or none (not worked out yet; it happens in the background after a save).
       parameters:
         - name: id
@@ -3797,7 +3797,7 @@ paths:
     post:
       tags: [roles]
       operationId: duplicateRole
-      summary: Duplicate an agent (interviewer+; interviewer must own the source)
+      summary: Duplicate an agent (interviewer+, any agent)
       description: "0169. Copies the agent's questions, job description, required skills, interviewer instructions, bot type and active scorecard (a frozen snapshot with new ids) into a new active agent named '<agent> (copy)', owned by the caller. Ashby job mappings, candidates, calls and every other row that points at the source are never copied. If the scorecard copy fails the new agent is removed and the answer is 500."
       requestBody:
         required: false
@@ -3824,7 +3824,7 @@ paths:
         '403':
           description: Insufficient role.
         '404':
-          description: No such agent, or not one this caller owns.
+          description: No such agent.
         '409':
           description: R1 role-play agents cannot be duplicated.
         '500':
@@ -3840,7 +3840,7 @@ paths:
     post:
       tags: [roles]
       operationId: archiveRole
-      summary: Archive an agent (interviewer+; interviewer must own it)
+      summary: Archive an agent (interviewer+, any agent)
       description: "0169. Sets is_active false and nothing else: candidates, calls, engagements and Ashby links are untouched, and un-archive is PUT {is_active: true}. Refused while a live Ashby mapping names the agent (nothing on the dial path reads is_active, so archiving a mapped agent would not stop its calls). Idempotent."
       requestBody:
         required: false
@@ -3873,14 +3873,14 @@ paths:
         '403':
           description: Insufficient role.
         '404':
-          description: No such agent, or not one this caller owns.
+          description: No such agent.
         '409':
           description: Mapped to a live Ashby job, or an R1 role-play agent. Nothing was changed.
   /api/roles/{id}:
     delete:
       tags: [roles]
       operationId: deleteRole
-      summary: Remove a role - archives it when anything references it (interviewer+)
+      summary: Remove a role - archives it when anything references it (interviewer+, any agent)
       description: Deletes only a role nothing references. A role with candidates or sessions is ARCHIVED (is_active false) instead, because the foreign keys are ON DELETE SET NULL and a hard delete would silently detach every candidate from the job they applied for. A role mapped to a LIVE Ashby job is refused - that key is ON DELETE RESTRICT. A role held only by a mapping deleted in Ashby Mission Control (archived, still RESTRICT) is archived, reason deleted_ashby_mapping_exists.
       parameters:
         - name: id
@@ -3916,7 +3916,7 @@ paths:
         '403':
           description: Insufficient role.
         '404':
-          description: No such role, or not one this caller owns.
+          description: No such role.
         '409':
           description: Mapped to a live Ashby job. Nothing was changed.
     parameters:
@@ -3929,7 +3929,7 @@ paths:
     get:
       tags: [roles]
       operationId: getRole
-      summary: Get one role (viewer+; interviewer must own)
+      summary: Get one role (viewer+, any agent)
       responses:
         '200':
           description: Role row.
@@ -3952,7 +3952,7 @@ paths:
     put:
       tags: [roles]
       operationId: updateRole
-      summary: Update role (interviewer+; interviewer must own)
+      summary: Update role (interviewer+, any agent)
       requestBody:
         required: true
         content:
@@ -3987,9 +3987,9 @@ paths:
 
   # ── Scorecards ──────────────────────────────────────────────────────
   # Two surfaces on one router (mounted at /api/scorecards):
-  #   1. the global metric LIBRARY ("Scorebar") — admin-only CRUD of reusable
+  #   1. the global metric LIBRARY ("Scorebar") — read interviewer+, changed by admins only: reusable
   #      metric templates (snake_case DB rows), and
-  #   2. each ROLE's immutable scorecard — interviewer-owns-own / admin-all,
+  #   2. each ROLE's immutable scorecard — admin and interviewer, any role,
   #      returning camelCase domain objects with a weight-redistribute preview.
   # Response envelopes here are documented inline (no new component schemas), so
   # the schema-count guard is unchanged; only the path-count guard moves.
@@ -3997,7 +3997,7 @@ paths:
     get:
       tags: [scorecards]
       operationId: listScorecardMetrics
-      summary: List non-archived metric library templates ordered by name (admin only)
+      summary: List non-archived metric library templates ordered by name (interviewer+; changing the library is admin only)
       responses:
         '200':
           description: Array of scorecard metric library rows (snake_case DB rows).
@@ -4041,7 +4041,7 @@ paths:
                       type: string
                       format: date-time
         '403':
-          description: Authenticated but not an admin (the metric library is admin-only).
+          description: Authenticated but below interviewer.
           content:
             application/json:
               schema:
@@ -4435,7 +4435,7 @@ paths:
     get:
       tags: [scorecards]
       operationId: getRoleScorecard
-      summary: Get a role's active immutable scorecard version, or null (viewer+; interviewer must own)
+      summary: Get a role's active immutable scorecard version, or null (interviewer+, any role)
       responses:
         '200':
           description: The active scorecard version (camelCase domain object), or null when the role has none.
@@ -4494,7 +4494,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: An interviewer that does not own this role.
+          description: Below interviewer.
           content:
             application/json:
               schema:
@@ -4514,7 +4514,7 @@ paths:
     put:
       tags: [scorecards]
       operationId: putRoleScorecard
-      summary: Save a role scorecard as a NEW immutable version and repoint the role (interviewer must own; admin all)
+      summary: Save a role scorecard as a NEW immutable version and repoint the role (interviewer+, any role)
       description: Snapshots the referenced library metrics server-side (name/key/rubric are copied, never trusted from the client), validates weights total exactly 10000 bps, appends a new immutable version, and repoints roles.active_scorecard_version_id to it.
       requestBody:
         required: true
@@ -4602,7 +4602,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: An interviewer that does not own this role.
+          description: Below interviewer.
           content:
             application/json:
               schema:
@@ -4637,7 +4637,7 @@ paths:
     post:
       tags: [scorecards]
       operationId: redistributeRoleScorecard
-      summary: Preview weight redistribution over a working metric set (interviewer must own; admin all)
+      summary: Preview weight redistribution over a working metric set (interviewer+, any role)
       description: Pure calculator, no database write. The body carries the FULL working metric set (the exact shape GET returns), plus the edited metric id and its new weight; the response returns the same metrics with weights redistributed to total 10000 bps.
       requestBody:
         required: true
@@ -4721,7 +4721,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: An interviewer that does not own this role.
+          description: Below interviewer.
           content:
             application/json:
               schema:
@@ -4744,7 +4744,7 @@ paths:
     get:
       tags: [candidates]
       operationId: listCandidates
-      summary: List candidates (viewer+; interviewer scoped to own records)
+      summary: List candidates (viewer+, every candidate)
       parameters:
         - name: role_id
           in: query
@@ -4778,7 +4778,7 @@ paths:
     get:
       tags: [candidates]
       operationId: getCandidatesSummary
-      summary: Aggregate assessment metrics (viewer+; interviewer scoped to own records)
+      summary: Aggregate assessment metrics (viewer+, every candidate)
       responses:
         '200':
           description: Aggregate assessment metrics.
@@ -4797,8 +4797,8 @@ paths:
     get:
       tags: [candidates]
       operationId: getCandidatesScored
-      summary: Who Christy scored on given IST days, counted by verdict (viewer+; interviewer scoped to own candidates)
-      description: "M047 (R68 follow-up). A candidate is scored on IST day D when their LATEST phone assessment (an assessment of an R1 / Lexy session never counts) was created on D, so a re-scored candidate counts once, on the day of the newest score. One selected set (the caller's scope, the optional agent and job, the window) gives both counts (over the whole set) and rows (that set narrowed by recommendation, newest score first, cut to limit); matched always equals the count the recommendation names (counts.total without one). A candidate under a decision-use block counts under withheld, never under a verdict, and its row carries no verdict and no score. phone_e164 admin-only, as on the list. Every read is paged past the row cap and fails closed (503, never zeros). Unaudited, like the list. Cache-Control no-store. Not open to a shared viewer."
+      summary: Who Christy scored on given IST days, counted by verdict (viewer+, every candidate)
+      description: "M047 (R68 follow-up). A candidate is scored on IST day D when their LATEST phone assessment (an assessment of an R1 / Lexy session never counts) was created on D, so a re-scored candidate counts once, on the day of the newest score. One selected set (the caller's scope, the optional agent and job, the window) gives both counts (over the whole set) and rows (that set narrowed by recommendation, newest score first, cut to limit); matched always equals the count the recommendation names (counts.total without one). A candidate under a decision-use block counts under withheld, never under a verdict, and its row carries no verdict and no score. phone_e164 admin and interviewer only, as on the list. Every read is paged past the row cap and fails closed (503, never zeros). Unaudited, like the list. Cache-Control no-store. Not open to a shared viewer."
       parameters:
         - name: from
           in: query
@@ -4873,7 +4873,7 @@ paths:
     get:
       tags: [candidates]
       operationId: listCandidateAshbyJobs
-      summary: Ashby jobs the Candidates page filters by (viewer+; interviewer scoped to mappings they own)
+      summary: Ashby jobs the Candidates page filters by (viewer+, every mapping)
       description: Every NON-archived Ashby job mapping, any mapping_kind, live and paused alike, with exactly four fields - the mapping id (the value CandidateListItem.ashby_job_id carries), the saved job name, the status and the role. Never the Ashby external job id, stage ids or the owner. Reads only saved mappings, never Ashby. Not audited (the same kind of viewer read as GET /api/roles). Paged past the PostgREST row cap and bounded at 5,000 mappings; past the bound, or on any database error, the answer is an error, never a short or empty list. Not open to a shared viewer.
       responses:
         '200':
@@ -4894,8 +4894,8 @@ paths:
     get:
       tags: [candidates]
       operationId: getCandidateListPage
-      summary: One page of the Candidates list, without search text (viewer+; interviewer scoped to own candidates)
-      description: "M045 S10. The query is the Candidates page's own address. Rows carry exactly the GET /api/candidates row fields, in its order (phone_e164 admin-only, phone_state_reason interviewer+). The meaning of every filter, the search and the order is the page's (pinned by the parity test against the web's functions). Page numbers reach row 2,000; past it the answer has no rows, capped=true and total null, and the list continues by keyset with after / before (a candidate id: the rows after or before that candidate's place in the order). One database call (plus a shared read repair of at most 150 ms when rows in scope can be repaired). Unaudited, like the legacy list. Cache-Control no-store. Not open to a shared viewer. 404 unless CANDIDATE_LIST_MODE=server and the read model is ready."
+      summary: One page of the Candidates list, without search text (viewer+, every candidate)
+      description: "M045 S10. The query is the Candidates page's own address. Rows carry exactly the GET /api/candidates row fields, in its order (phone_e164 and phone_state_reason interviewer+). The meaning of every filter, the search and the order is the page's (pinned by the parity test against the web's functions). Page numbers reach row 2,000; past it the answer has no rows, capped=true and total null, and the list continues by keyset with after / before (a candidate id: the rows after or before that candidate's place in the order). One database call (plus a shared read repair of at most 150 ms when rows in scope can be repaired). Unaudited, like the legacy list. Cache-Control no-store. Not open to a shared viewer. 404 unless CANDIDATE_LIST_MODE=server and the read model is ready."
       parameters:
         - name: status
           in: query
@@ -4948,7 +4948,7 @@ paths:
         - name: job
           in: query
           required: false
-          description: "An Ashby job mapping id; a job the page would not offer (archived, unknown status, another interviewer's) filters nothing."
+          description: "An Ashby job mapping id; a job the page would not offer (archived, unknown status) filters nothing."
           schema:
             type: string
         - name: review
@@ -5016,7 +5016,7 @@ paths:
         - name: bucket
           in: query
           required: false
-          description: "0227. Only the people of one candidate bucket (a UUID, any case), together with every other filter, the sort, the counts and the walk. A value that is not a UUID is a 400, never dropped (a dropped bucket would list everybody). A bucket the user may not open (not theirs and not shared with them), an archived one and an unknown one all answer the same EMPTY list with total 0, never a wider one, and say nothing about whether the bucket exists. The list's own scope (an interviewer's own candidates) still applies on top. The acting user is always the signed-in one: a request key `bucket_user` is not understood (422 unsupported_filter). A database before 0227 cannot apply it: answered 422 unsupported_filter naming bucket, never a wider list."
+          description: "0227. Only the people of one candidate bucket (a UUID, any case), together with every other filter, the sort, the counts and the walk. A value that is not a UUID is a 400, never dropped (a dropped bucket would list everybody). A bucket the user may not open (not theirs and not shared with them), an archived one and an unknown one all answer the same EMPTY list with total 0, never a wider one, and say nothing about whether the bucket exists. The list's own scope still applies on top. The acting user is always the signed-in one: a request key `bucket_user` is not understood (422 unsupported_filter). A database before 0227 cannot apply it: answered 422 unsupported_filter naming bucket, never a wider list."
           schema:
             type: string
             format: uuid
@@ -5151,7 +5151,7 @@ paths:
       tags: [candidates]
       operationId: postCandidateListPage
       summary: One page of the Candidates list, with search text in the body (viewer+; a read, unaudited)
-      description: "M045 S10. The query is the Candidates page's own address. Rows carry exactly the GET /api/candidates row fields, in its order (phone_e164 admin-only, phone_state_reason interviewer+). The meaning of every filter, the search and the order is the page's (pinned by the parity test against the web's functions). Page numbers reach row 2,000; past it the answer has no rows, capped=true and total null, and the list continues by keyset with after / before (a candidate id: the rows after or before that candidate's place in the order). One database call (plus a shared read repair of at most 150 ms when rows in scope can be repaired). Unaudited, like the legacy list. Cache-Control no-store. Not open to a shared viewer. 404 unless CANDIDATE_LIST_MODE=server and the read model is ready. The same answer as the GET; the keys come in a JSON body so search text goes in no URL."
+      description: "M045 S10. The query is the Candidates page's own address. Rows carry exactly the GET /api/candidates row fields, in its order (phone_e164 and phone_state_reason interviewer+). The meaning of every filter, the search and the order is the page's (pinned by the parity test against the web's functions). Page numbers reach row 2,000; past it the answer has no rows, capped=true and total null, and the list continues by keyset with after / before (a candidate id: the rows after or before that candidate's place in the order). One database call (plus a shared read repair of at most 150 ms when rows in scope can be repaired). Unaudited, like the legacy list. Cache-Control no-store. Not open to a shared viewer. 404 unless CANDIDATE_LIST_MODE=server and the read model is ready. The same answer as the GET; the keys come in a JSON body so search text goes in no URL."
       requestBody:
         required: true
         content:
@@ -5228,7 +5228,7 @@ paths:
                   description: Digits or a whole number.
                 q:
                   type: string
-                  description: Search text (at most 100 characters are kept). Every whitespace-separated term in the folded name or email; for admins only, phone digits too.
+                  description: Search text (at most 100 characters are kept). Every whitespace-separated term in the folded name or email; for admins and interviewers, phone digits too.
                 after:
                   type: string
                   format: uuid
@@ -5319,7 +5319,7 @@ paths:
     get:
       tags: [candidates]
       operationId: getCandidateListFacets
-      summary: Every count the Candidates page shows, without search text (viewer+; interviewer scoped)
+      summary: Every count the Candidates page shows, without search text (viewer+, every candidate)
       description: "M045 S10. total, status, recommendation, resume_review, intake_type, assessed_total and assessed count the SCOPE (role, job, Ashby job state and owner), as the page's Filters panel and pipeline bar do; job_state counts the role and job for every job state; review counts every other filter and the search; visible and arriving are the rows the table shows. Without a search all of it comes from the read model's incremental counts; with one, the review counts, visible and arriving come from one pass over the matched rows, at most 50,000 (search_capped). One database call. Unaudited."
       parameters:
         - name: status
@@ -5373,7 +5373,7 @@ paths:
         - name: job
           in: query
           required: false
-          description: "An Ashby job mapping id; a job the page would not offer (archived, unknown status, another interviewer's) filters nothing."
+          description: "An Ashby job mapping id; a job the page would not offer (archived, unknown status) filters nothing."
           schema:
             type: string
         - name: review
@@ -5448,7 +5448,7 @@ paths:
         - name: bucket
           in: query
           required: false
-          description: "0227. Only the people of one candidate bucket (a UUID, any case), together with every other filter, the sort, the counts and the walk. A value that is not a UUID is a 400, never dropped (a dropped bucket would list everybody). A bucket the user may not open (not theirs and not shared with them), an archived one and an unknown one all answer the same EMPTY list with total 0, never a wider one, and say nothing about whether the bucket exists. The list's own scope (an interviewer's own candidates) still applies on top. The acting user is always the signed-in one: a request key `bucket_user` is not understood (422 unsupported_filter). A database before 0227 cannot apply it: answered 422 unsupported_filter naming bucket, never a wider list."
+          description: "0227. Only the people of one candidate bucket (a UUID, any case), together with every other filter, the sort, the counts and the walk. A value that is not a UUID is a 400, never dropped (a dropped bucket would list everybody). A bucket the user may not open (not theirs and not shared with them), an archived one and an unknown one all answer the same EMPTY list with total 0, never a wider one, and say nothing about whether the bucket exists. The list's own scope still applies on top. The acting user is always the signed-in one: a request key `bucket_user` is not understood (422 unsupported_filter). A database before 0227 cannot apply it: answered 422 unsupported_filter naming bucket, never a wider list."
           schema:
             type: string
             format: uuid
@@ -5777,7 +5777,7 @@ paths:
                   description: Digits or a whole number.
                 q:
                   type: string
-                  description: Search text (at most 100 characters are kept). Every whitespace-separated term in the folded name or email; for admins only, phone digits too.
+                  description: Search text (at most 100 characters are kept). Every whitespace-separated term in the folded name or email; for admins and interviewers, phone digits too.
       responses:
         '200':
           description: The counts.
@@ -5988,7 +5988,7 @@ paths:
     get:
       tags: [candidates]
       operationId: getCandidateReviewNext
-      summary: Next not reviewed over the Candidates list's keys, without search text (viewer+; interviewer scoped)
+      summary: Next not reviewed over the Candidates list's keys, without search text (viewer+, every candidate)
       description: "M045 S10, replacing the id arrays #551 handed over in router state. The next candidate after current in the list's order (current's place is read even when the filters no longer hold it, e.g. it was just marked) whose review state is not_reviewed and whose latest screening holds no review mark now, wrapping once to the start, never current; a candidate with nothing to review is never a target or counted. others_not_reviewed is exact (with a search, at most 50,000: search_capped). One database call. Unaudited."
       parameters:
         - name: status
@@ -6042,7 +6042,7 @@ paths:
         - name: job
           in: query
           required: false
-          description: "An Ashby job mapping id; a job the page would not offer (archived, unknown status, another interviewer's) filters nothing."
+          description: "An Ashby job mapping id; a job the page would not offer (archived, unknown status) filters nothing."
           schema:
             type: string
         - name: review
@@ -6110,7 +6110,7 @@ paths:
         - name: bucket
           in: query
           required: false
-          description: "0227. Only the people of one candidate bucket (a UUID, any case), together with every other filter, the sort, the counts and the walk. A value that is not a UUID is a 400, never dropped (a dropped bucket would list everybody). A bucket the user may not open (not theirs and not shared with them), an archived one and an unknown one all answer the same EMPTY list with total 0, never a wider one, and say nothing about whether the bucket exists. The list's own scope (an interviewer's own candidates) still applies on top. The acting user is always the signed-in one: a request key `bucket_user` is not understood (422 unsupported_filter). A database before 0227 cannot apply it: answered 422 unsupported_filter naming bucket, never a wider list."
+          description: "0227. Only the people of one candidate bucket (a UUID, any case), together with every other filter, the sort, the counts and the walk. A value that is not a UUID is a 400, never dropped (a dropped bucket would list everybody). A bucket the user may not open (not theirs and not shared with them), an archived one and an unknown one all answer the same EMPTY list with total 0, never a wider one, and say nothing about whether the bucket exists. The list's own scope still applies on top. The acting user is always the signed-in one: a request key `bucket_user` is not understood (422 unsupported_filter). A database before 0227 cannot apply it: answered 422 unsupported_filter naming bucket, never a wider list."
           schema:
             type: string
             format: uuid
@@ -6299,7 +6299,7 @@ paths:
                   description: Digits or a whole number.
                 q:
                   type: string
-                  description: Search text (at most 100 characters are kept). Every whitespace-separated term in the folded name or email; for admins only, phone digits too.
+                  description: Search text (at most 100 characters are kept). Every whitespace-separated term in the folded name or email; for admins and interviewers, phone digits too.
                 current:
                   type: string
                   format: uuid
@@ -6392,7 +6392,7 @@ paths:
     post:
       tags: [candidates]
       operationId: pickCandidates
-      summary: The phone booking panel's candidate type-ahead (admin only, the panel's floor)
+      summary: The phone booking panel's candidate type-ahead (interviewer+, the panel's floor)
       description: "M045 S10. Candidates whose folded name or email holds every term of q (never the phone number), newest first, at most limit (default 20, at most 50). q must hold at least 3 characters after trimming and one term of at least 3. id, name, role and display status key only: never an email or a number. One database call. Unaudited."
       requestBody:
         required: true
@@ -6447,7 +6447,7 @@ paths:
                         phone_state_reason:
                           type: string
                           nullable: true
-                          description: As CandidateListItem.phone_state_reason (staff only; the pick is admin-only).
+                          description: As CandidateListItem.phone_state_reason (staff only; the pick is interviewer+).
                         dial_count:
                           type: integer
                           minimum: 0
@@ -6484,7 +6484,7 @@ paths:
     get:
       tags: [candidates]
       operationId: getDashboardSummary
-      summary: The Dashboard's numbers in one answer (viewer+; interviewer scoped)
+      summary: The Dashboard's numbers in one answer (viewer+, every candidate)
       description: "M045 S10 (design 3f). total, arriving, status (count per display status key), recommendation_distribution, assessed_count and average_score (candidates without a decision block, rounded to one decimal, as GET /api/candidates/summary), added_per_day (14 UTC days ending today), phone_progress_unknown, recent (the five newest list rows, redacted as the list), facts_as_of and pending_refresh. One database call. Unaudited. GET /api/candidates/summary stays for older webs."
       responses:
         '200':
@@ -6653,7 +6653,7 @@ paths:
       tags: [candidates, phone]
       operationId: releaseCandidatePhoneDuplicateHold
       summary: Release a same-job duplicate-application phone hold (interviewer+)
-      description: 0114 (C8). Same authorization as the manual phone request - interviewers only for candidates they own, admins for any. Requires explicit confirmation. The held engagement is resolved server-side from the candidate (state pending_prereqs, state_reason duplicate_application); the client never names one, and more than one held engagement is refused rather than guessed. The database re-checks the hold under lock, records the release so the engagement is never re-held, writes its own phone_identity_hold_release audit row, and re-runs the prerequisite evaluator. It never creates a call attempt or a queue job. The response carries no phone, email, name or the other candidate row.
+      description: 0114 (C8). Same authorization as the manual phone request - admins and interviewers, for any candidate. Requires explicit confirmation. The held engagement is resolved server-side from the candidate (state pending_prereqs, state_reason duplicate_application); the client never names one, and more than one held engagement is refused rather than guessed. The database re-checks the hold under lock, records the release so the engagement is never re-held, writes its own phone_identity_hold_release audit row, and re-runs the prerequisite evaluator. It never creates a call attempt or a queue job. The response carries no phone, email, name or the other candidate row.
       requestBody:
         required: true
         content:
@@ -6702,7 +6702,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/SimpleError'
         '404':
-          description: Candidate not found or not visible to this recruiter.
+          description: Candidate not found.
           content:
             application/json:
               schema:
@@ -6760,7 +6760,7 @@ paths:
       tags: [candidates, phone]
       operationId: listCandidatePhoneAttempts
       summary: List bounded phone-attempt evidence for a visible candidate
-      description: Returns stable keyset-paginated attempt facts and sanitized recording/transcript availability. It never returns provider identifiers, lease fields, phone data, object keys, manifests, signed URLs or transcript text. Transcript links are session-scoped because reconnect legs reuse a session; the existing admin-only transcript authorization is unchanged. Interviewers see recording access unavailable when the associated session is ownerless or not theirs.
+      description: Returns stable keyset-paginated attempt facts and sanitized recording/transcript availability. It never returns provider identifiers, lease fields, phone data, object keys, manifests, signed URLs or transcript text. Transcript links are session-scoped because reconnect legs reuse a session; the transcript needs interviewer or above, so a viewer gets no link.
       responses:
         '200':
           description: Bounded phone-attempt history.
@@ -6775,7 +6775,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '404':
-          description: Candidate not found or not visible to this recruiter.
+          description: Candidate not found.
           content:
             application/json:
               schema:
@@ -6822,7 +6822,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorBody' }
         '404':
-          description: Candidate unknown, not owned, or has no live application.
+          description: Candidate unknown, or has no live application.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SimpleError' }
@@ -6850,7 +6850,7 @@ paths:
     patch:
       tags: [candidates, phone]
       operationId: rescheduleCandidatePhoneAppointment
-      summary: Reschedule an owned candidate phone appointment (interviewer+)
+      summary: Reschedule a candidate phone appointment (interviewer+, any candidate)
       requestBody:
         required: true
         content:
@@ -6892,7 +6892,7 @@ paths:
     delete:
       tags: [candidates, phone]
       operationId: cancelCandidatePhoneAppointment
-      summary: Cancel an owned candidate phone appointment (interviewer+)
+      summary: Cancel a candidate phone appointment (interviewer+, any candidate)
       requestBody:
         required: true
         content:
@@ -6943,7 +6943,7 @@ paths:
       tags: [candidates, phone]
       operationId: getCandidatePhoneCycles
       summary: Read bounded immutable phone-screening cycle history (interviewer+)
-      description: Returns sanitized cycle state and appointment summaries for an owned candidate. Terminal cycles remain historical and are never reopened. No phone number, provider identifier, transcript, recording key, lease, or consent secret is returned.
+      description: Returns sanitized cycle state and appointment summaries for any candidate. Terminal cycles remain historical and are never reopened. No phone number, provider identifier, transcript, recording key, lease, or consent secret is returned.
       responses:
         '200':
           description: Cycle history, or an empty projection while phone screening is disabled.
@@ -6998,7 +6998,7 @@ paths:
                             source: { type: string, nullable: true }
                             version: { type: integer, nullable: true }
         '404':
-          description: Candidate unknown, not owned by the caller, or malformed id.
+          description: Candidate unknown, or malformed id.
           content:
             application/json:
               schema:
@@ -7058,7 +7058,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '404':
-          description: Candidate unknown, not owned by the caller, or malformed id.
+          description: Candidate unknown, or malformed id.
           content:
             application/json:
               schema:
@@ -7144,7 +7144,7 @@ paths:
     post:
       tags: [candidates, phone]
       operationId: verifyCandidatePhone
-      summary: Verify a replacement Indian phone number (admin only)
+      summary: Verify a replacement Indian phone number (interviewer+)
       description: Stores only the dialable candidate value and a digest-backed verification event. The number is never returned, logged, or included in audit metadata.
       requestBody:
         required: true
@@ -7207,7 +7207,7 @@ paths:
       tags: [candidates, ashby]
       operationId: getCandidateAshbyWorkflow
       summary: Read-only Ashby screening workflow status for a candidate (viewer+)
-      description: Sanitized, read-only projection of the candidate's Ashby screening workflow, rendered as a status card in the candidate Overview. Same state vocabulary as the Mission Control workflow list, but deliberately narrower - it never returns external Ashby identifiers, internal row ids (application link, operation, ingestion, session), operation keys, markers, leases, invite tokens, provider payloads, or candidate PII. Viewer role or above; the existing interviewer ownership rule is re-applied verbatim, so this grants no new access. A malformed id, an unknown candidate and a candidate the caller does not own all return the identical 404 used by GET /api/candidates/{id}. A candidate with no Ashby application link is not an error - the response is 200 with `workflow: null` and no card is rendered. There is no action on this surface; retry, cancel and stage controls remain in Mission Control.
+      description: Sanitized, read-only projection of the candidate's Ashby screening workflow, rendered as a status card in the candidate Overview. Same state vocabulary as the Mission Control workflow list, but deliberately narrower - it never returns external Ashby identifiers, internal row ids (application link, operation, ingestion, session), operation keys, markers, leases, invite tokens, provider payloads, or candidate PII. Viewer role or above; the candidate-detail rule applies (every staff role, any candidate). A malformed id and an unknown candidate both return the identical 404 used by GET /api/candidates/{id}. A candidate with no Ashby application link is not an error - the response is 200 with `workflow: null` and no card is rendered. There is no action on this surface; retry, cancel and stage controls remain in Mission Control.
       responses:
         '200':
           description: The candidate's current Ashby workflow, or null when not Ashby-linked.
@@ -7216,7 +7216,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AshbyCandidateWorkflowResponse'
         '404':
-          description: Candidate unknown, not owned by the caller, or malformed id.
+          description: Candidate unknown, or malformed id.
           content:
             application/json:
               schema:
@@ -7233,7 +7233,7 @@ paths:
     get:
       tags: [calibration]
       operationId: getCandidateTaFeedback
-      summary: The candidate page's short TA feedback section (0206). Interviewer and above.
+      summary: The candidate page's short TA feedback section (0206). Interviewer and above, any candidate.
       description: Dark behind CALIBRATION_PAGE. The Calibration detail of the candidate's covered application(s), as GET /api/calibration/applications/{linkId} answers each one; an empty list when the candidate is outside the caller's scope or the population. One audit row per read with something to show, counts only. `Cache-Control: no-store`.
       security:
         - bearerAuth: []
@@ -7369,8 +7369,8 @@ paths:
     get:
       tags: [candidates]
       operationId: getCandidateHikuReview
-      summary: Hiku's own review of the candidate's phone screening call, for the candidate page (M047). Admin only; 404 while Ask Hiku or its reviews switch is off.
-      description: "state is none (an open restriction or erasure request, which wins over everything; or no review), withheld (a review exists but an appeal is open: no opinion field is sent) or review. The verdict, the agreement and Christy's recommendation are sent only when verdict_shown is true (HIKU_REVIEW_SHOW_VERDICT); the per-metric levels beside Christy's are always sent. The words (findings, quotes, summary, criteria labels) come from the candidate's call and from whatever any admin asked Hiku, and are shown as text only. No audit id (who asked, the chat, the run, the cost) and no prompt or packet hash is ever sent. A review changes nothing in the scorecard or in Ashby. Not for shared viewers. Cache-Control: no-store."
+      summary: Hiku's own review of the candidate's phone screening call, for the candidate page (M047). Interviewer and above; 404 while Ask Hiku or its reviews switch is off.
+      description: "state is none (an open restriction or erasure request, which wins over everything; or no review), withheld (a review exists but an appeal is open: no opinion field is sent) or review. The verdict, the agreement and Christy's recommendation are sent only when verdict_shown is true (HIKU_REVIEW_SHOW_VERDICT); the per-metric levels beside Christy's are always sent. The words (findings, quotes, summary, criteria labels) come from the candidate's call and from whatever any colleague asked Hiku, and are shown as text only. No audit id (who asked, the chat, the run, the cost) and no prompt or packet hash is ever sent. A review changes nothing in the scorecard or in Ashby. Not for shared viewers. Cache-Control: no-store."
       security:
         - bearerAuth: []
       parameters:
@@ -7482,7 +7482,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: Below admin, or a shared view-only visitor.
+          description: Below interviewer, or a shared view-only visitor.
           content:
             application/json:
               schema:
@@ -7509,7 +7509,7 @@ paths:
     get:
       tags: [whatsapp]
       operationId: getWhatsappOverview
-      summary: 'The WhatsApp page overview: both bots switches, sender health, today caps used, needs-team and open-question counts, jobs Lexy cannot see R1 for; codes and counts only (viewer and up).'
+      summary: 'The WhatsApp page overview: both bots switches, sender health, today caps used, needs-team and open-question counts, jobs Lexy cannot see R1 for; codes and counts only (viewer and admin; the page is hidden from interviewers, so they get 403).'
       security:
         - bearerAuth: []
       responses:
@@ -7640,7 +7640,7 @@ paths:
     get:
       tags: [whatsapp]
       operationId: listWhatsappConversations
-      summary: 'WhatsApp conversations of both bots, no message text; an interviewer sees only owned candidates (viewer and up).'
+      summary: 'WhatsApp conversations of both bots, no message text (viewer and admin; the page is hidden from interviewers, so they get 403).'
       security:
         - bearerAuth: []
       parameters:
@@ -7720,7 +7720,7 @@ paths:
     get:
       tags: [whatsapp]
       operationId: getWhatsappConversation
-      summary: 'One conversation: the thread, the Lexy invite if any, every message rendered from its code, the 24-hour window end; no number or Meta id (viewer and up).'
+      summary: 'One conversation: the thread, the Lexy invite if any, every message rendered from its code, the 24-hour window end; no number or Meta id (viewer and admin; the page is hidden from interviewers, so they get 403).'
       security:
         - bearerAuth: []
       parameters:
@@ -7865,7 +7865,7 @@ paths:
     get:
       tags: [whatsapp]
       operationId: getWhatsappReplyState
-      summary: 'M054: whether a TA can reply to this chat now and why not (switch, connection, pause, hold, STOP, number, 24-hour window, a bot answer in flight), the window end and the bot''s quiet; codes only (viewer and up; may_send false for viewers).'
+      summary: 'M054: whether a TA can reply to this chat now and why not (switch, connection, pause, hold, STOP, number, 24-hour window, a bot answer in flight), the window end and the bot''s quiet; codes only (viewer and admin; the page is hidden from interviewers, so they get 403; may_send false for viewers).'
       security:
         - bearerAuth: []
       parameters:
@@ -7944,7 +7944,7 @@ paths:
     post:
       tags: [whatsapp]
       operationId: sendWhatsappStaffReply
-      summary: 'M054: a TA''s typed reply to the candidate, inside the 24-hour window, signed with the TA''s first name and queued on the WhatsApp outbox; the bot then stays quiet on this chat for 24 hours. Every rule is checked in SQL under the thread''s lock (interviewer and up, own candidates only).'
+      summary: 'M054: a TA''s typed reply to the candidate, inside the 24-hour window, signed with the TA''s first name and queued on the WhatsApp outbox; the bot then stays quiet on this chat for 24 hours. Every rule is checked in SQL under the thread''s lock (admin; the page is hidden from interviewers).'
       security:
         - bearerAuth: []
       parameters:
@@ -8066,7 +8066,7 @@ paths:
     post:
       tags: [whatsapp]
       operationId: handBackWhatsappChat
-      summary: 'M054: end the bot''s quiet on this chat now; the bot answers the candidate''s next message. Audited; allowed with the switch off (interviewer and up, own candidates only).'
+      summary: 'M054: end the bot''s quiet on this chat now; the bot answers the candidate''s next message. Audited; allowed with the switch off (admin; the page is hidden from interviewers).'
       security:
         - bearerAuth: []
       parameters:
@@ -8145,7 +8145,7 @@ paths:
     get:
       tags: [whatsapp]
       operationId: getWhatsappStaffReplySettings
-      summary: 'M054: the TA reply switch, its compare-and-set version and whether a WhatsApp sender is configured (viewer and up).'
+      summary: 'M054: the TA reply switch, its compare-and-set version and whether a WhatsApp sender is configured (viewer and admin; the page is hidden from interviewers, so they get 403).'
       security:
         - bearerAuth: []
       responses:
@@ -8267,7 +8267,7 @@ paths:
     get:
       tags: [whatsapp]
       operationId: listWhatsappOpenQuestions
-      summary: 'Questions the bots could not answer, with the candidate words, topic and job (viewer and up).'
+      summary: 'Questions the bots could not answer, with the candidate words, topic and job (viewer and admin; the page is hidden from interviewers, so they get 403).'
       security:
         - bearerAuth: []
       parameters:
@@ -8398,7 +8398,7 @@ paths:
     get:
       tags: [whatsapp]
       operationId: listWhatsappAnswers
-      summary: 'The approved answers the bots may use (viewer and up).'
+      summary: 'The approved answers the bots may use (viewer and admin; the page is hidden from interviewers, so they get 403).'
       security:
         - bearerAuth: []
       parameters:
@@ -8723,7 +8723,7 @@ paths:
     post:
       tags: [whatsapp]
       operationId: inviteToLexy
-      summary: 'Invite applications to Lexy's interview on WhatsApp (1 to 50); per item queued, exists, waiting (stored; sent once Christy is done on that number, code christy_in_progress) or refused with a code; only candidates the caller can see (interviewer and up).'
+      summary: 'Invite applications to Lexy's interview on WhatsApp (1 to 50); per item queued, exists, waiting (stored; sent once Christy is done on that number, code christy_in_progress) or refused with a code; any candidate (interviewer and up).'
       security:
         - bearerAuth: []
       requestBody:
@@ -8788,7 +8788,7 @@ paths:
     get:
       tags: [whatsapp]
       operationId: listLexyEligible
-      summary: 'Applications of one screening job and whether each can be invited to Lexy's interview (interviewer and up).'
+      summary: 'Applications of one screening job and whether each can be invited to Lexy's interview (admin; the page is hidden from interviewers).'
       security:
         - bearerAuth: []
       parameters:
@@ -9233,7 +9233,7 @@ paths:
     get:
       tags: [screening]
       operationId: getScreeningSession
-      summary: Session, transcript and latest assessment (admin only)
+      summary: Session, transcript and latest assessment (interviewer+, and a shared view-only visitor)
       responses:
         '200':
           description: Session detail envelope.
@@ -12800,7 +12800,7 @@ paths:
       tags: [ashby]
       operationId: getAshbyScopedReview
       summary: Candidate Overview + Review payload resolved from an application link
-      description: Read-only. Resolves the candidate/session SERVER-SIDE from the opaque application link and returns the same envelope as GET /api/candidates/{id}. Viewer role or above; the existing interviewer ownership rule is re-applied, so the link grants no new privilege. A malformed, unknown, unlinked or unowned id all return the identical 404, so the surface cannot be used to enumerate links.
+      description: Read-only. Resolves the candidate/session SERVER-SIDE from the opaque application link and returns the same envelope as GET /api/candidates/{id}. Viewer role or above; the candidate-detail rule applies (every staff role, any candidate). A malformed, unknown or unlinked id all return the identical 404, so the surface cannot be used to enumerate links.
       security:
         - bearerAuth: []
       responses:
@@ -12811,7 +12811,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/CandidateDetail'
         '404':
-          description: Link unknown, unresolved, not owned by the caller, or malformed.
+          description: Link unknown, unresolved, or malformed.
           content:
             application/json:
               schema:
@@ -12835,7 +12835,7 @@ paths:
       tags: [ashby]
       operationId: listAshbyScopedReviewNotes
       summary: Read-only recruiter notes for the linked candidate
-      description: 'Read-only list of the linked candidate''s append-only recruiter notes, oldest first and read to its end: a list past the page bound fails rather than answer part of it. Same server-side link resolution, role and ownership rules as the review payload; the scoped experience never adds a note.'
+      description: 'Read-only list of the linked candidate''s append-only recruiter notes, oldest first and read to its end: a list past the page bound fails rather than answer part of it. Same server-side link resolution, role rule as the review payload; the scoped experience never adds a note.'
       security:
         - bearerAuth: []
       responses:
@@ -12846,7 +12846,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/NoteListResponse'
         '404':
-          description: Link unknown, unresolved, not owned by the caller, or malformed.
+          description: Link unknown, unresolved, or malformed.
           content:
             application/json:
               schema:
@@ -12871,7 +12871,7 @@ paths:
       tags: [ashby]
       operationId: getAshbyScopedReviewWorkflow
       summary: Read-only Ashby workflow status for the linked candidate
-      description: The SAME sanitized projection as GET /api/candidates/{id}/ashby-workflow, addressed through the opaque application link instead of a candidate id because the scoped review shell never learns one. Same server-side link resolution, same viewer role rule and same interviewer ownership rule as the rest of this router - it broadens no access and adds no navigation. A linked candidate with no Ashby workflow returns 200 with `workflow: null`.
+      description: The SAME sanitized projection as GET /api/candidates/{id}/ashby-workflow, addressed through the opaque application link instead of a candidate id because the scoped review shell never learns one. Same server-side link resolution, same viewer role rule as the rest of this router - it broadens no access and adds no navigation. A linked candidate with no Ashby workflow returns 200 with `workflow: null`.
       security:
         - bearerAuth: []
       responses:
@@ -12882,7 +12882,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AshbyCandidateWorkflowResponse'
         '404':
-          description: Link unknown, unresolved, not owned by the caller, or malformed.
+          description: Link unknown, unresolved, or malformed.
           content:
             application/json:
               schema:
@@ -12926,7 +12926,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/SimpleError'
         '409':
-          description: Candidate ownership conflict or session transition conflict.
+          description: Session transition conflict.
           content:
             application/json:
               schema:
@@ -13154,7 +13154,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/SimpleError'
         '403':
-          description: Candidate or owner mismatch.
+          description: Candidate mismatch, or below interviewer.
           content:
             application/json:
               schema:
@@ -13365,7 +13365,7 @@ paths:
     get:
       tags: [recordings]
       operationId: downloadRecording
-      summary: Mint a short-TTL signed recording URL for a recruiter (viewer+; interviewer must own)
+      summary: Mint a short-TTL signed recording URL for a recruiter (viewer+, any session)
       description: Gates fail-closed on deleted (404) / quarantined (409) / revoked (403). When a completed session has linked Egress but no object key yet, the explicit download request first performs bounded authoritative finalization; pending processing returns 409/503 without minting. Once ready — when recording_sha256 is persisted — stored bytes are re-verified server-side (SHA-256 fetched through storage vs the persisted digest) BEFORE minting. A mismatch or over-cap object quarantines the session (409); a storage read failure is a redacted fail-closed 500 and never mints a URL. No hash (legacy rows) skips re-verification entirely.
       responses:
         '200':
@@ -13381,7 +13381,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: Non-privileged role, not the owning interviewer, or recording revoked (uniform denial).
+          description: Non-privileged role, or recording revoked (uniform denial).
           content:
             application/json:
               schema:
@@ -13423,7 +13423,7 @@ paths:
       tags: [recordings]
       operationId: downloadAttemptRecording
       summary: Mint a short-TTL signed URL for a verified attempt recording
-      description: Mirrors session recording authorization exactly — active admin/viewer may read any session, while an interviewer must own the associated call_session. Missing and non-owned attempts are uniformly denied to non-privileged callers. The parent session's revocation, quarantine and deletion gates are inherited, and the attempt must have server-verified ready metadata. Stored bytes are re-read and compared with the persisted digest before minting; no URL is minted on storage, size or integrity failure.
+      description: Mirrors session recording authorization exactly — every active staff role may read any session. Non-privileged callers are uniformly denied. The parent session's revocation, quarantine and deletion gates are inherited, and the attempt must have server-verified ready metadata. Stored bytes are re-read and compared with the persisted digest before minting; no URL is minted on storage, size or integrity failure.
       responses:
         '200':
           description: Short-TTL signed URL, minted only after explicit request.
@@ -13438,7 +13438,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: Inactive, non-privileged, non-owning interviewer, revoked parent, or ownerless interviewer access.
+          description: Inactive, non-privileged, or revoked parent.
           content:
             application/json:
               schema:
@@ -16283,7 +16283,7 @@ paths:
     get:
       tags: [impact]
       operationId: getBusinessImpactSummary
-      summary: The business-impact page's aggregates — what happened in Ashby to the applications Christy screened (M031). Interviewer and above.
+      summary: The business-impact page's aggregates — what happened in Ashby to the applications Christy screened (M031). Admin only (the page is hidden from interviewers).
       description: One row per Ashby application HIKU imported, on mappings an admin has not left out (an archived mapping is out unless an admin keeps it; erased and restricted subjects are never counted), cohorted by the IST day it entered the Christy stage. The steps nest — each counts only applications that reached the step before — so no share is over 1. `connected` is consent given; `sub` under it is call answered (voicemail included); a browser_primary mapping's called and connected are its browser session starting and the consent bound to that session. `scored` is a Select, Borderline or Reject verdict (provisional included) of the newest non-R1 assessment on that application's OWN sessions, never the same person's other applications. The verdict table counts the connected applications by verdict, less any whose appeal blocks decision use (their verdict is suppressed everywhere; they still count in the pipeline). `decided` is leaving the Christy stage; `moved_forward` is reaching a later stage of the plan; `r1` to `hired` are the labelled milestones or later; Archived-type and Lead-type stages never count as reached. While ASHBY_PROGRESS_ENABLED is off, or none of the window's applications has been read from Ashby (`meta.coverage.checked` 0), every Ashby-side figure (decided onward, still and dropped, the verdict cells, leaves, Ashby timings and shares) is null, never 0. Timings give the median and p90 in days only from n 5 (`meta.minTimingN`); n is always given. Counts, shares, days, opaque ids and stage titles only, no personal data. One audit row per request with the filter and counts. Computed live by the 0140 function impact_summary.
       security:
         - bearerAuth: []
@@ -16327,7 +16327,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: forbidden — below interviewer.
+          description: forbidden — admin required.
           content:
             application/json:
               schema:
@@ -16342,8 +16342,8 @@ paths:
     get:
       tags: [impact]
       operationId: listBusinessImpactCandidates
-      summary: The applications behind one business-impact figure, scoped exactly like the candidate page (M031 D-M031-3, D-M031-5). Interviewer and above.
-      description: Exactly one selector — `step` (a pipeline step; `dropped=true` for the ones that stopped there and Ashby archived, `reachedOnly=true` is the default), or `verdict` with `outcome` (one cell of the verdict table), or `leaveStageId` (archived after that stage) — over the same window, job and nested rows as the summary, so total + hidden equals the figure. VISIBILITY follows GET /api/candidates/{id} exactly (lib/candidate-scope.ts) — an interviewer is listed only the candidates whose owner_id is theirs; a role that opens every candidate is listed all, including an application with no candidate record yet (candidateId and name null). What the viewer cannot open is never returned, not even as an id, and is counted in `hidden`; for an interviewer an application with no candidate record counts there too. While an appeal blocks decision use the candidate's verdict is suppressed everywhere, as on the candidate list — the row has no verdict, score or provisional mark, and the application is left out of the verdict table and its lists (neither listed nor hidden), so no list can be subtracted from its cell. A row carries only the candidate record's name and role, Christy's verdict and score, and the Ashby stage and status — no email, phone, Ashby id or archive free text. Paged in a total order (newest Ashby move first, then newest came in); a page past the end is empty. One audit row per request (who, the filter, the counts; never a name), fail-closed — without it no name is sent (503).
+      summary: The applications behind one business-impact figure, scoped exactly like the candidate page (M031 D-M031-3, D-M031-5). Admin only (the page is hidden from interviewers).
+      description: Exactly one selector — `step` (a pipeline step; `dropped=true` for the ones that stopped there and Ashby archived, `reachedOnly=true` is the default), or `verdict` with `outcome` (one cell of the verdict table), or `leaveStageId` (archived after that stage) — over the same window, job and nested rows as the summary, so total + hidden equals the figure. VISIBILITY follows GET /api/candidates/{id} exactly (lib/candidate-scope.ts) — every candidate is listed, including an application with no candidate record yet (candidateId and name null). What the viewer cannot open is never returned, not even as an id, and is counted in `hidden`. While an appeal blocks decision use the candidate's verdict is suppressed everywhere, as on the candidate list — the row has no verdict, score or provisional mark, and the application is left out of the verdict table and its lists (neither listed nor hidden), so no list can be subtracted from its cell. A row carries only the candidate record's name and role, Christy's verdict and score, and the Ashby stage and status — no email, phone, Ashby id or archive free text. Paged in a total order (newest Ashby move first, then newest came in); a page past the end is empty. One audit row per request (who, the filter, the counts; never a name), fail-closed — without it no name is sent (503).
       security:
         - bearerAuth: []
       parameters:
@@ -16433,7 +16433,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: forbidden — below interviewer.
+          description: forbidden — admin required.
           content:
             application/json:
               schema:
@@ -16529,8 +16529,8 @@ paths:
     get:
       tags: [calibration]
       operationId: getCalibrationRows
-      summary: A page of the Calibration list — our bot's verdict next to the TA's decision per candidate (0206). Interviewer and above.
-      description: Dark behind CALIBRATION_PAGE. One row per candidate whose latest AI recommendation came from an Ashby application a Christy scorecard reached (a 0205 sync row) and whose list facts carry a TA decision; every fence of the Candidates list applies (erasure, restriction, public booking imports). Admins see every candidate; an interviewer only the candidates they own (the candidate page's rule). The agreement is computed — agree, disagree (bot Select and TA Reject, or bot Reject and TA accepted), borderline (bot Borderline), withdrawn (archived by the candidate, never a TA reject) and pending (TA pending). Each row has the archive reason (Ashby's catalogue text), the stage reached, the count of TA feedback cards with the newest one's overall label, date and stage, the count of TA notes and the last TA activity; no TA free text. Newest activity first. `Cache-Control: no-store`.
+      summary: A page of the Calibration list — our bot's verdict next to the TA's decision per candidate (0206). Admin only (the page is hidden from interviewers).
+      description: Dark behind CALIBRATION_PAGE. One row per candidate whose latest AI recommendation came from an Ashby application a Christy scorecard reached (a 0205 sync row) and whose list facts carry a TA decision; every fence of the Candidates list applies (erasure, restriction, public booking imports). Every candidate is listed. The agreement is computed — agree, disagree (bot Select and TA Reject, or bot Reject and TA accepted), borderline (bot Borderline), withdrawn (archived by the candidate, never a TA reject) and pending (TA pending). Each row has the archive reason (Ashby's catalogue text), the stage reached, the count of TA feedback cards with the newest one's overall label, date and stage, the count of TA notes and the last TA activity; no TA free text. Newest activity first. `Cache-Control: no-store`.
       security:
         - bearerAuth: []
       parameters:
@@ -16593,7 +16593,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: forbidden — below interviewer, or a shared view-only principal.
+          description: forbidden — admin required.
           content:
             application/json:
               schema:
@@ -16620,7 +16620,7 @@ paths:
     get:
       tags: [calibration]
       operationId: getCalibrationFacets
-      summary: Calibration counts by agreement, bot verdict and TA decision (0206). Interviewer and above.
+      summary: Calibration counts by agreement, bot verdict and TA decision (0206). Admin only (the page is hidden from interviewers).
       description: Dark behind CALIBRATION_PAGE. The same population and scope as GET /api/calibration/rows, under the job filter only. `Cache-Control: no-store`.
       security:
         - bearerAuth: []
@@ -16651,7 +16651,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: forbidden — below interviewer, or a shared view-only principal.
+          description: forbidden — admin required.
           content:
             application/json:
               schema:
@@ -16678,7 +16678,7 @@ paths:
     get:
       tags: [calibration]
       operationId: getCalibrationApplication
-      summary: One application of the Calibration list with the TA's reasons (0206). Interviewer and above.
+      summary: One application of the Calibration list with the TA's reasons (0206). Admin only (the page is hidden from interviewers).
       description: Dark behind CALIBRATION_PAGE. The archive reason, the stage path, every TA feedback card (form, stage at submission, author display name, date, overall label, the answers of allowlisted field types), our own bot cards as dates only, and the candidate's TA and system notes (private ones marked), newest first. Staff free text about a candidate, as received; never logged. 404 not_found outside the caller's scope or the population. One audit row per read, counts only. `Cache-Control: no-store`.
       security:
         - bearerAuth: []
@@ -16703,7 +16703,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: forbidden — below interviewer, or a shared view-only principal.
+          description: forbidden — admin required.
           content:
             application/json:
               schema:
@@ -17275,7 +17275,7 @@ paths:
     get:
       tags: [notes]
       operationId: listNotes
-      summary: Append-only recruiter notes for a candidate (viewer read-only, ownership-scoped).
+      summary: Append-only recruiter notes for a candidate (viewer read-only, any candidate).
       parameters:
         - name: candidate_id
           in: query
@@ -17299,7 +17299,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/NoteListResponse'
         '403':
-          description: Non-owner or viewer mutation denied.
+          description: Not a staff role.
           content:
             application/json:
               schema:
@@ -17307,7 +17307,7 @@ paths:
     post:
       tags: [notes]
       operationId: createNote
-      summary: Append a bounded note (interviewer+/admin, ownership).
+      summary: Append a bounded note (interviewer+, any candidate).
       description: 'A note can name a moment (0137): round_id, session_id and media_ms (needs session_id), milliseconds into that attempt''s recording. The attempt must be one of the round''s and the round the candidate''s, or the answer is 400 invalid_note_anchor, the same for a round that does not exist. With session_id and no round_id it is a phone screening note (0171): the session must be one of the candidate''s call sessions and not an R1 attempt, or the answer is 400 invalid_note_anchor; media_ms is then a time on that screening''s recording. Notes are human words: they reach no AI.'
       requestBody:
         required: true
@@ -17329,7 +17329,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: Non-owner denied.
+          description: Below interviewer.
           content:
             application/json:
               schema:
@@ -17339,8 +17339,8 @@ paths:
     get:
       tags: [notes]
       operationId: listRoundNotes
-      summary: Every note on one R1 round, oldest first (viewer read-only, ownership-scoped).
-      description: 'The rule of GET /api/notes: admin and viewer any candidate, an interviewer only a candidate they own. A missing round answers an interviewer the same 403 as someone else''s. The list is read to its end, never truncated: a list past the page bound fails. A note on the candidate alone is not here: GET /api/notes with no limit answers every note. Cache-Control: no-store.'
+      summary: Every note on one R1 round, oldest first (viewer read-only, any candidate).
+      description: 'The rule of GET /api/notes: every staff role, any candidate. A missing round is 404. The list is read to its end, never truncated: a list past the page bound fails. A note on the candidate alone is not here: GET /api/notes with no limit answers every note. Cache-Control: no-store.'
       parameters:
         - name: roundId
           in: path
@@ -17362,7 +17362,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: Not allowed to read this candidate's notes, or an interviewer asking for a round that does not exist.
+          description: Not allowed to read this candidate's notes.
           content:
             application/json:
               schema:
@@ -17378,8 +17378,8 @@ paths:
     get:
       tags: [notes]
       operationId: listSessionNotes
-      summary: Every note on one phone screening, oldest first (viewer read-only, ownership-scoped; 0171).
-      description: 'The rule of GET /api/notes/rounds/{roundId}: admin and viewer any candidate, an interviewer only a candidate they own, and a missing screening answers an interviewer the same 403 as someone else''s. A phone screening note names the session and no round; an R1 attempt is not a phone screening and answers as missing. A shared viewer may make this read, as it reads a round''s notes. The list is read to its end, never truncated. Cache-Control: no-store.'
+      summary: Every note on one phone screening, oldest first (viewer read-only, any candidate; 0171).
+      description: 'The rule of GET /api/notes/rounds/{roundId}: every staff role, any candidate, and a missing screening is 404. A phone screening note names the session and no round; an R1 attempt is not a phone screening and answers as missing. A shared viewer may make this read, as it reads a round''s notes. The list is read to its end, never truncated. Cache-Control: no-store.'
       parameters:
         - name: sessionId
           in: path
@@ -17401,7 +17401,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: Not allowed to read this candidate's notes, or an interviewer asking for a screening that does not exist.
+          description: Not allowed to read this candidate's notes.
           content:
             application/json:
               schema:
@@ -17417,8 +17417,8 @@ paths:
     put:
       tags: [notes]
       operationId: markPhoneScreeningReviewed
-      summary: Mark a phone screening reviewed for the whole team (0171; admin, or an interviewer who owns the candidate).
-      description: 'One request, no body. The screening must be one of the candidate''s call sessions that is not an R1 attempt and is completed or carries a phone scorecard (the Candidates list judges the session of the latest phone scorecard, which can be an expired session the partial-scoring sweep scored), or the answer is 409 not_reviewable. If the audit row cannot be written the mark is taken back and the answer is 500. Idempotent: a second mark, by anyone, keeps the first one''s reviewed_by and reviewed_at. An appeal does not stop it: a mark is not a decision. Audited (resource.update) only when it wrote a mark. A missing session answers an interviewer the same 403 as someone else''s. Cache-Control: no-store.'
+      summary: Mark a phone screening reviewed for the whole team (0171; admin or interviewer, any candidate).
+      description: 'One request, no body. The screening must be one of the candidate''s call sessions that is not an R1 attempt and is completed or carries a phone scorecard (the Candidates list judges the session of the latest phone scorecard, which can be an expired session the partial-scoring sweep scored), or the answer is 409 not_reviewable. If the audit row cannot be written the mark is taken back and the answer is 500. Idempotent: a second mark, by anyone, keeps the first one''s reviewed_by and reviewed_at. An appeal does not stop it: a mark is not a decision. Audited (resource.update) only when it wrote a mark. A missing session is 404. Cache-Control: no-store.'
       parameters:
         - name: sessionId
           in: path
@@ -17447,8 +17447,8 @@ paths:
                     additionalProperties: false
                 additionalProperties: false
         '400': { description: 'Malformed session id (invalid_id).' }
-        '403': { description: 'Not admin, nor an interviewer who owns the candidate; or an interviewer asking for a session that does not exist.' }
-        '404': { description: 'No such session (not_found), to an admin.' }
+        '403': { description: 'Below interviewer.' }
+        '404': { description: 'No such session (not_found).' }
         '409': { description: 'Not a finished phone screening (not_reviewable).' }
         '503': { description: 'A read or the write failed (service_unavailable); nothing is guessed.' }
     delete:
@@ -17477,16 +17477,16 @@ paths:
                     nullable: true
                 additionalProperties: false
         '400': { description: 'Malformed session id (invalid_id).' }
-        '403': { description: 'Not admin, nor an interviewer who owns the candidate.' }
-        '404': { description: 'No such session (not_found), to an admin.' }
+        '403': { description: 'Below interviewer.' }
+        '404': { description: 'No such session (not_found).' }
         '503': { description: 'A read or the delete failed (service_unavailable).' }
 
   /api/review-marks/r1/{roundId}:
     put:
       tags: [r1]
       operationId: markR1RoundReviewed
-      summary: Mark an R1 round reviewed for the whole team (0171; admin, or an interviewer who owns the candidate).
-      description: 'One request, no body. The round must be finished as the R1 queue defines it (completed, or expired or cancelled with a counted attempt), or the answer is 409 not_reviewable. The mark records the round''s newest counted attempt (attempt_session_id); a retake or a reissued link clears it in the database (0171 trigger), and a mark that lands while the round re-opens is taken back (409 not_reviewable). If the audit row cannot be written the change is taken back and the answer is 500. Idempotent: a second mark keeps the first one''s reviewed_by and reviewed_at. Audited (resource.update) only when it wrote a mark. A missing round answers an interviewer the same 403 as someone else''s. Cache-Control: no-store.'
+      summary: Mark an R1 round reviewed for the whole team (0171; admin or interviewer, any candidate).
+      description: 'One request, no body. The round must be finished as the R1 queue defines it (completed, or expired or cancelled with a counted attempt), or the answer is 409 not_reviewable. The mark records the round''s newest counted attempt (attempt_session_id); a retake or a reissued link clears it in the database (0171 trigger), and a mark that lands while the round re-opens is taken back (409 not_reviewable). If the audit row cannot be written the change is taken back and the answer is 500. Idempotent: a second mark keeps the first one''s reviewed_by and reviewed_at. Audited (resource.update) only when it wrote a mark. A missing round is 404. Cache-Control: no-store.'
       parameters:
         - name: roundId
           in: path
@@ -17521,8 +17521,8 @@ paths:
                     additionalProperties: false
                 additionalProperties: false
         '400': { description: 'Malformed round id (invalid_id).' }
-        '403': { description: 'Not admin, nor an interviewer who owns the candidate; or an interviewer asking for a round that does not exist.' }
-        '404': { description: 'No such round (not_found), to an admin.' }
+        '403': { description: 'Below interviewer.' }
+        '404': { description: 'No such round (not_found).' }
         '409': { description: 'The round has not finished (not_reviewable).' }
         '503': { description: 'A read or the write failed (service_unavailable); nothing is guessed.' }
     delete:
@@ -17551,8 +17551,8 @@ paths:
                     nullable: true
                 additionalProperties: false
         '400': { description: 'Malformed round id (invalid_id).' }
-        '403': { description: 'Not admin, nor an interviewer who owns the candidate.' }
-        '404': { description: 'No such round (not_found), to an admin.' }
+        '403': { description: 'Below interviewer.' }
+        '404': { description: 'No such round (not_found).' }
         '503': { description: 'A read or the delete failed (service_unavailable).' }
 
   /api/notes/{candidateId}/status:
@@ -17720,7 +17720,7 @@ paths:
     get:
       tags: [notifications]
       operationId: listNotificationIntents
-      summary: Recruiter (interviewer+) notification intents — own/authorized only, no contact/token material.
+      summary: Recruiter (interviewer+) notification intents — the latest 100 of any candidate, no contact/token material.
       responses:
         '200':
           description: Bounded intent list.
@@ -17772,7 +17772,7 @@ paths:
     post:
       tags: [export]
       operationId: auditCandidateReportExport
-      summary: Record that a stakeholder HTML report was generated in the browser (interviewer+, ownership-scoped). Counts only; no content.
+      summary: Record that a stakeholder HTML report was generated in the browser (interviewer+, any candidate). Counts only; no content.
       parameters:
         - name: candidateId
           in: path
@@ -17810,7 +17810,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: Viewer, or interviewer who does not own the candidate.
+          description: Below interviewer.
           content:
             application/json:
               schema:
@@ -17827,7 +17827,7 @@ paths:
     post:
       tags: [appeals]
       operationId: issueAppealGrant
-      summary: Issue a one-time appeal grant (SHA-256 digest persisted; plaintext returned once). Interviewer+/admin, ownership.
+      summary: Issue a one-time appeal grant (SHA-256 digest persisted; plaintext returned once). Interviewer and above, any candidate.
       requestBody:
         required: true
         content:
@@ -17848,7 +17848,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorBody'
         '403':
-          description: Non-owner denied.
+          description: Below interviewer.
           content:
             application/json:
               schema:
@@ -17880,7 +17880,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AppealListResponse'
         '403':
-          description: Non-owner denied.
+          description: Not a staff role.
           content:
             application/json:
               schema:
@@ -17968,7 +17968,7 @@ paths:
 
   # ── Phone screening operator API (P6) ───────────────────────────
   # Internal calendar, engagement, health and control surface over
-  # migration 0042. Reads are interviewer+, every mutation is admin-only
+  # migration 0042. Reads, moving and cancelling a booking are interviewer+; every other mutation is admin-only
   # and delegates to a 0042 SECURITY DEFINER RPC. Disabled by default.
   /api/phone/calendar:
     get:
@@ -18019,7 +18019,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthErrorBody'
         '403':
-          description: Authenticated but insufficiently privileged — reads need interviewer or above, every mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
+          description: Authenticated but insufficiently privileged — reads, moving and cancelling a booking need interviewer or above, every other mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
           content:
             application/json:
               schema:
@@ -18071,7 +18071,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthErrorBody'
         '403':
-          description: Authenticated but insufficiently privileged — reads need interviewer or above, every mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
+          description: Authenticated but insufficiently privileged — reads, moving and cancelling a booking need interviewer or above, every other mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
           content:
             application/json:
               schema:
@@ -18130,7 +18130,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthErrorBody'
         '403':
-          description: Authenticated but insufficiently privileged — reads need interviewer or above, every mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
+          description: Authenticated but insufficiently privileged — reads, moving and cancelling a booking need interviewer or above, every other mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
           content:
             application/json:
               schema:
@@ -18169,7 +18169,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthErrorBody'
         '403':
-          description: Authenticated but insufficiently privileged — reads need interviewer or above, every mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
+          description: Authenticated but insufficiently privileged — reads, moving and cancelling a booking need interviewer or above, every other mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
           content:
             application/json:
               schema:
@@ -18277,7 +18277,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthErrorBody'
         '403':
-          description: Authenticated but insufficiently privileged — reads need interviewer or above, every mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
+          description: Authenticated but insufficiently privileged — reads, moving and cancelling a booking need interviewer or above, every other mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
           content:
             application/json:
               schema:
@@ -18293,7 +18293,7 @@ paths:
       tags: [phone]
       operationId: reschedulePhoneAppointment
       summary: Reschedule a live appointment, superseding it atomically
-      description: Admin only. Rescheduling is schedule_phone_appointment with an expected version — it supersedes the live row and inserts the new one inside ONE transaction under the engagement row lock. There is deliberately no cancel-then-book, which would leave a window in which the candidate has no slot at all. The path id is resolved first to find the engagement and to refuse a request aimed at a row that is no longer live; the RPC re-checks the version under the lock and stays the authority, so superseded_appointment_id is returned verbatim from the RPC rather than echoed back from the path.
+      description: Interviewer role or above. Rescheduling is schedule_phone_appointment with an expected version — it supersedes the live row and inserts the new one inside ONE transaction under the engagement row lock. There is deliberately no cancel-then-book, which would leave a window in which the candidate has no slot at all. The path id is resolved first to find the engagement and to refuse a request aimed at a row that is no longer live; the RPC re-checks the version under the lock and stays the authority, so superseded_appointment_id is returned verbatim from the RPC rather than echoed back from the path.
       security:
         - bearerAuth: []
       parameters:
@@ -18354,7 +18354,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthErrorBody'
         '403':
-          description: Authenticated but insufficiently privileged — reads need interviewer or above, every mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
+          description: Authenticated but insufficiently privileged — reads, moving and cancelling a booking need interviewer or above, every other mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
           content:
             application/json:
               schema:
@@ -18369,7 +18369,7 @@ paths:
       tags: [phone]
       operationId: cancelPhoneAppointment
       summary: Cancel a live appointment
-      description: Admin only. Delegates to cancel_phone_appointment with the required expected version — the RPC treats a null version as cancel-regardless, which is exactly the lost update the version column prevents. The reason vocabulary is 0042's, NARROWED to the reasons an operator may give; superseded and system_deferral_expired are written only by the substrate itself and are refused here so the audit trail cannot misdescribe what happened. already_cancelled is idempotent success, not a conflict.
+      description: Interviewer role or above. Delegates to cancel_phone_appointment with the required expected version — the RPC treats a null version as cancel-regardless, which is exactly the lost update the version column prevents. The reason vocabulary is 0042's, NARROWED to the reasons an operator may give; superseded and system_deferral_expired are written only by the substrate itself and are refused here so the audit trail cannot misdescribe what happened. already_cancelled is idempotent success, not a conflict.
       security:
         - bearerAuth: []
       parameters:
@@ -18430,7 +18430,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthErrorBody'
         '403':
-          description: Authenticated but insufficiently privileged — reads need interviewer or above, every mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
+          description: Authenticated but insufficiently privileged — reads, moving and cancelling a booking need interviewer or above, every other mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
           content:
             application/json:
               schema:
@@ -18493,7 +18493,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthErrorBody'
         '403':
-          description: Authenticated but insufficiently privileged — reads need interviewer or above, every mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
+          description: Authenticated but insufficiently privileged — reads, moving and cancelling a booking need interviewer or above, every other mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
           content:
             application/json:
               schema:
@@ -18557,7 +18557,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/AuthErrorBody'
         '403':
-          description: Authenticated but insufficiently privileged — reads need interviewer or above, every mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
+          description: Authenticated but insufficiently privileged — reads, moving and cancelling a booking need interviewer or above, every other mutation needs admin, and the global viewer read-only guard rejects a viewer mutation before the role gate.
           content:
             application/json:
               schema:
@@ -18815,7 +18815,7 @@ paths:
       tags: [buckets]
       operationId: createBucket
       summary: Create a bucket, optionally with candidates (any staff role, a viewer included).
-      description: 'Name 1..60 characters, unique per owner among live buckets (any case); at most 100 live buckets per owner (both kinds) and 500 candidates per bucket. An interviewer adds only their own candidates; unknown or not-owned ids are counted in `skipped`, not told apart. Writes one audit row (ids and counts only). Migration 0228: rule_params (the Candidates page address text of its filters, without q) makes a bucket that fills itself: its people are those who match the filters now, under the owner''s current access; it is not combined with candidate_ids. The filter keys are the list''s, minus q (422 invalid_rule), bucket and the resolved dates (422 unsupported_filter), plus added and scored (today, yesterday, 7d, 30d or YYYY-MM-DD..YYYY-MM-DD, rolling with India''s day). The view keys page, size, sort and dir are dropped unread. The saved address is rebuilt from the cleaned filters.'
+      description: 'Name 1..60 characters, unique per owner among live buckets (any case); at most 100 live buckets per owner (both kinds) and 500 candidates per bucket. Any candidate may be added; unknown ids are counted in `skipped`. Writes one audit row (ids and counts only). Migration 0228: rule_params (the Candidates page address text of its filters, without q) makes a bucket that fills itself: its people are those who match the filters now, under the owner''s current access; it is not combined with candidate_ids. The filter keys are the list''s, minus q (422 invalid_rule), bucket and the resolved dates (422 unsupported_filter), plus added and scored (today, yesterday, 7d, 30d or YYYY-MM-DD..YYYY-MM-DD, rolling with India''s day). The view keys page, size, sort and dir are dropped unread. The saved address is rebuilt from the cleaned filters.'
       security:
         - bearerAuth: []
       requestBody:
@@ -25761,7 +25761,7 @@ components:
           allOf:
             - $ref: '#/components/schemas/CandidateRubric'
           nullable: true
-          description: 0183 (rubric filter). The per-metric ratings of the SAME assessment latest_recommendation comes from (the newest non-R1 assessment), read for the latest assessment ids only. null when that assessment is not a four-level role scorecard (a schema_version 1 or pre-0093 five-point screening, or none yet) and while a decision-use block hides the recommendation. OMITTED from every row when the ratings could not be read, so a client shows no rubric filter. Visible to whoever may open the candidate's scorecard (viewer and above; an interviewer only for owned candidates). On the server-side list (GET and POST /api/candidates/page, the dashboard summary's recent; 0194) every row carries it from the read model, never omitted.
+          description: 0183 (rubric filter). The per-metric ratings of the SAME assessment latest_recommendation comes from (the newest non-R1 assessment), read for the latest assessment ids only. null when that assessment is not a four-level role scorecard (a schema_version 1 or pre-0093 five-point screening, or none yet) and while a decision-use block hides the recommendation. OMITTED from every row when the ratings could not be read, so a client shows no rubric filter. Visible to whoever may open the candidate's scorecard (viewer and above). On the server-side list (GET and POST /api/candidates/page, the dashboard summary's recent; 0194) every row carries it from the read model, never omitted.
         ta_decision:
           type: string
           enum: [accepted, rejected, pending]
@@ -25909,7 +25909,7 @@ components:
         phone_e164:
           type: string
           nullable: true
-          description: Admin only, as on the list; null for every other role.
+          description: Admin and interviewer only, as on the list; null for every other role.
         status:
           type: string
           nullable: true
@@ -26115,7 +26115,7 @@ components:
         recorded_total_sec:
           type: number
           nullable: true
-          description: M013 S02. GET /api/candidates/{id} only. Sum of this session's legs' known recording lengths (see CandidatePhoneAttempt.recorded_sec). null when none is known, for a session with no phone legs, when the legs could not be read, or for an interviewer who does not own the session.
+          description: M013 S02. GET /api/candidates/{id} only. Sum of this session's legs' known recording lengths (see CandidatePhoneAttempt.recorded_sec). null when none is known, for a session with no phone legs, or when the legs could not be read.
         recorded_legs:
           type: integer
           minimum: 0
@@ -26277,7 +26277,7 @@ components:
         role_title:
           type: string
           nullable: true
-          description: 'M045 S13, GET /api/candidates/{id} only: the title of the candidate''s role, by the roles list''s visibility rule (an interviewer only a role they own; null for a shared viewer, no role, an unseen role or a failed read). Absent from an older API and from other answers of this shape.'
+          description: 'M045 S13, GET /api/candidates/{id} only: the title of the candidate''s role, by the roles list''s visibility rule (any role; null for a shared viewer, no role, an unseen role or a failed read). Absent from an older API and from other answers of this shape.'
       additionalProperties: false
 
     # ── Resumes ──────────────────────────────────────────────────────
@@ -26288,7 +26288,7 @@ components:
         raw:
           type: string
           # Nullable so the role-based redaction stays TRUTHFUL. The number is
-          # admin-only; below admin both string forms are withheld and `null`
+          # for admins and interviewers; below them both string forms are withheld and `null`
           # says "withheld", where '' would say "the document held no number".
           # `valid` is a boolean and survives for every role.
           nullable: true
@@ -28793,7 +28793,7 @@ components:
         calibration:
           type: boolean
           enum: [true]
-          description: "0206: present (true) only while CALIBRATION_PAGE=on and the user is a staff interviewer or admin; the web then shows the Calibration page and the candidate page's TA feedback section. Absent means neither."
+          description: "0206: present (true) only while CALIBRATION_PAGE=on and the user is a staff interviewer or admin; the web then shows the candidate page's TA feedback section and, to an admin, the Calibration page. Absent means neither."
         lexy_bots:
           type: boolean
           enum: [true]
@@ -31146,7 +31146,7 @@ components:
         candidate_name:
           type: string
           nullable: true
-          description: "M045 S10: the candidate's name, only while CANDIDATE_LIST_MODE=server (owner-scoped as the intent itself); null with no candidate or no name; absent in legacy mode."
+          description: "M045 S10: the candidate's name, only while CANDIDATE_LIST_MODE=server (any candidate, as the intent itself); null with no candidate or no name; absent in legacy mode."
       additionalProperties: false
 
     NotificationIntentListResponse:

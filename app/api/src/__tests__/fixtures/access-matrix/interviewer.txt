@@ -139,12 +139,10 @@ mine: 200, handler ran
   read ashby_job_mappings where archived_at not.is null and role_id eq <role:target>
   read call_sessions where role_id eq <role:target>
   read candidates where role_id eq <role:target>
-  read roles where id eq <role:target> and owner_id eq <user:interviewer>
-  update roles {"is_active":false} where id eq <role:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = Role not found
-  read roles where id eq <role:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  read roles where id eq <role:target>
+  update roles {"is_active":false} where id eq <role:target>
+other: same as mine
+nobody: same as mine
 
 ## GET /api/admin/allowlist
 own: 403, stopped before the handler
@@ -198,11 +196,8 @@ own: 403, stopped before the handler
 mine: 200, handler ran
   > appeals[0] = {"assessment_id":"<assessment:target>","candidate_id":"<candidate:target>","category":"scoring","created_at":"<time>","description":"text","id":"<appeal:target>","session_id":"<session:target>","status":"open","updated_at":"<time>"}
   read appeal_requests where candidate_id eq <candidate:target>
-  read candidates where id eq <candidate:target>
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
-  read candidates where id eq <candidate:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## GET /api/bot-knowledge/history
 own: 403, stopped before the handler
@@ -265,31 +260,21 @@ own: 200, handler ran
 other: same as own
 
 ## GET /api/calibration/applications/:linkId
-mine: 200, handler ran
-  > application = {"agreement":"agree","archive_reason_text":null,"archive_reason_type":null,"archived_at":null,"ashby_status":null,"bot":"advance","bot_cards":[],"candidate_id":"<candidate:target>","candidate_name":"text","cards":[],"furthest_milestone":null,"job_mapping_id":"<mapping:target>","job_name":"text","link_id":"<link:target>","notes":[],"read":{"error_code":null,"feedback_complete":false,"last_read_at":null,"notes_complete":false},"stage_reached":null,"stages":[],"ta":"accepted"}
-  > ok = true
-  audit resource.read 200 as interviewer
-  function calibration_detail {"p_facts_version":27,"p_link_id":"<link:target>","p_owner_id":null}
+mine: 403, stopped before the handler
+  > error = forbidden
+  > ok = false
 other: same as mine
 nobody: same as mine
 
 ## GET /api/calibration/facets
-own: 200, handler ran
-  > by = []
-  > ok = true
-  > total = 3
-  function calibration_facets {"p_facts_version":27,"p_job_mapping_id":null,"p_owner_id":null}
+own: 403, stopped before the handler
+  > error = forbidden
+  > ok = false
 
 ## GET /api/calibration/rows
-own: 200, handler ran
-  > ok = true
-  > page = 1
-  > page_size = 50
-  > rows[0] = {"agreement":"agree","archive_reason_text":null,"archive_reason_type":null,"archived_at":null,"ashby_status":null,"bot":"advance","candidate_id":"<candidate:mine>","candidate_name":"text","furthest_milestone":null,"job_mapping_id":"<mapping:mine>","job_name":"text","last_ta_activity":null,"link_id":"<link:mine>","newest_card":null,"read":{"error_code":null,"feedback_complete":false,"last_read_at":null,"notes_complete":false},"stage_reached":null,"ta":"accepted","ta_cards":0,"ta_notes":0}
-  > rows[1] = {"agreement":"agree","archive_reason_text":null,"archive_reason_type":null,"archived_at":null,"ashby_status":null,"bot":"advance","candidate_id":"<candidate:other>","candidate_name":"text","furthest_milestone":null,"job_mapping_id":"<mapping:other>","job_name":"text","last_ta_activity":null,"link_id":"<link:other>","newest_card":null,"read":{"error_code":null,"feedback_complete":false,"last_read_at":null,"notes_complete":false},"stage_reached":null,"ta":"accepted","ta_cards":0,"ta_notes":0}
-  > rows[2] = {"agreement":"agree","archive_reason_text":null,"archive_reason_type":null,"archived_at":null,"ashby_status":null,"bot":"advance","candidate_id":"<candidate:nobody>","candidate_name":"text","furthest_milestone":null,"job_mapping_id":"<mapping:nobody>","job_name":"text","last_ta_activity":null,"link_id":"<link:nobody>","newest_card":null,"read":{"error_code":null,"feedback_complete":false,"last_read_at":null,"notes_complete":false},"stage_reached":null,"ta":"accepted","ta_cards":0,"ta_notes":0}
-  > total = 3
-  function calibration_rows {"p_agreement":null,"p_bot":[],"p_facts_version":27,"p_job_mapping_id":null,"p_limit":50,"p_offset":0,"p_owner_id":null,"p_ta":[]}
+own: 403, stopped before the handler
+  > error = forbidden
+  > ok = false
 
 ## GET /api/candidates
 own: 200, handler ran
@@ -486,10 +471,24 @@ mine: 200, handler ran
   read interview_round_consents where round_id in ["<round:target>"] and withdrawn_at not.is null
   read interview_round_recordings where round_id in ["<round:target>"]
   read interview_rounds where candidate_id eq <candidate:target>
-other: 403, handler ran
-  > error = access_denied
+other: 200, handler ran
+  > rounds[0] = {"attempts":[{"attempt_number":1,"consent_withdrawn":false,"counted":true,"ended_at":"<time>","in_progress":false,"outcome":"complete","recording":{"camera_off_ms":null,"degraded_at_ms":null,"deleted_at":null,"duration_ms":1200000,"has_video":true,"mode":"single","reason":null,"retention_until":"<time>","started_at_ms":0,"state":"ready"},"session_id":"<r1session:target>","session_status":"completed","started_at":"<time>"}],"attempts_allowed":1,"attempts_counted":1,"channel":"browser","created_at":"<time>","created_by":"<user:someone>","expires_at":"<time>","id":"<round:target>","is_staff_dry_run":false,"overall":64,"pending_reject_until":null,"recommendation":"hold","result":{"has_warnings":false,"min_turns":8,"overall":64,"qualifying_turns":null,"recommendation":"hold","source":"decided","state":"verdict"},"status":"completed","status_write":null}
+  read assessments where id in ["<r1assessment:target>"]
+  read call_sessions where interview_round_id in ["<round:target>"]
   read candidates where id eq <candidate:target>
-nobody: same as other
+  read interview_round_attempts where round_id in ["<round:target>"]
+  read interview_round_consents where round_id in ["<round:target>"] and withdrawn_at not.is null
+  read interview_round_recordings where round_id in ["<round:target>"]
+  read interview_rounds where candidate_id eq <candidate:target>
+nobody: 200, handler ran
+  > rounds[0] = {"attempts":[{"attempt_number":1,"consent_withdrawn":false,"counted":true,"ended_at":"<time>","in_progress":false,"outcome":"complete","recording":{"camera_off_ms":null,"degraded_at_ms":null,"deleted_at":null,"duration_ms":1200000,"has_video":true,"mode":"single","reason":null,"retention_until":"<time>","started_at_ms":0,"state":"ready"},"session_id":"<r1session:target>","session_status":"completed","started_at":"<time>"}],"attempts_allowed":1,"attempts_counted":1,"channel":"browser","created_at":"<time>","created_by":"<user:admin>","expires_at":"<time>","id":"<round:target>","is_staff_dry_run":false,"overall":64,"pending_reject_until":null,"recommendation":"hold","result":{"has_warnings":false,"min_turns":8,"overall":64,"qualifying_turns":null,"recommendation":"hold","source":"decided","state":"verdict"},"status":"completed","status_write":null}
+  read assessments where id in ["<r1assessment:target>"]
+  read call_sessions where interview_round_id in ["<round:target>"]
+  read candidates where id eq <candidate:target>
+  read interview_round_attempts where round_id in ["<round:target>"]
+  read interview_round_consents where round_id in ["<round:target>"] and withdrawn_at not.is null
+  read interview_round_recordings where round_id in ["<round:target>"]
+  read interview_rounds where candidate_id eq <candidate:target>
 
 ## GET /api/candidates/:id/phone-attempts
 mine: 200, handler ran
@@ -752,7 +751,7 @@ own: 200, handler ran
 
 ## GET /api/hiku/attention
 own: 200, handler ran
-  > attention = {"day":"text","items":[{"code":"calling_halted","count":null,"link":null,"more":false,"names":[],"page":null,"reason":null,"state":"unavailable"},{"code":"hiku_unclear","count":1,"link":"text","more":true,"names":[],"page":"text","reason":null,"state":"ok"},{"code":"selects_unreviewed","count":null,"link":"text","more":false,"names":[],"page":"text","reason":null,"state":"unavailable"},{"code":"lexy_to_review","count":null,"link":"text","more":false,"names":[],"page":"text","reason":null,"state":"unavailable"},{"code":"meet_today","count":null,"link":"text","more":false,"names":[],"page":"text","reason":null,"state":"unavailable"},{"code":"ashby_failed","count":null,"link":null,"more":false,"names":[],"page":null,"reason":null,"state":"unavailable"},{"code":"agents_incomplete","count":1,"link":"text","more":false,"names":["text"],"page":"text","reason":null,"state":"ok"}],"quiet":false}
+  > attention = {"day":"text","items":[{"code":"calling_halted","count":null,"link":null,"more":false,"names":[],"page":null,"reason":null,"state":"unavailable"},{"code":"hiku_unclear","count":1,"link":"text","more":true,"names":[],"page":"text","reason":null,"state":"ok"},{"code":"selects_unreviewed","count":null,"link":"text","more":false,"names":[],"page":"text","reason":null,"state":"unavailable"},{"code":"callbacks_overdue","count":0,"link":"text","more":false,"names":[],"page":"text","reason":null,"state":"ok"},{"code":"lexy_to_review","count":null,"link":"text","more":false,"names":[],"page":"text","reason":null,"state":"unavailable"},{"code":"meet_today","count":null,"link":"text","more":false,"names":[],"page":"text","reason":null,"state":"unavailable"},{"code":"ashby_failed","count":null,"link":null,"more":false,"names":[],"page":null,"reason":null,"state":"unavailable"},{"code":"agents_incomplete","count":3,"link":"text","more":false,"names":["text","text","text"],"page":"text","reason":null,"state":"ok"}],"quiet":false}
   > checked_at = <time>
   outside GET http://127.0.0.1:1/api/interview-rounds
   outside GET http://127.0.0.1:1/api/phone/halt-state
@@ -760,7 +759,8 @@ own: 200, handler ran
   outside POST http://127.0.0.1:1/api/candidates/page
   read ashby_job_mappings where archived_at is null and role_id not.is null and status eq enabled
   read hiku_pending_actions where result is null and state eq confirmed and user_id eq <user:interviewer>
-  read roles where id in ["<role:mine>","<role:other>","<role:nobody>"] and owner_id eq <user:interviewer>
+  read phone_appointments where starts_at lt <time> and status in ["confirmed","scheduled"]
+  read roles where id in ["<role:mine>","<role:other>","<role:nobody>"]
 
 ## GET /api/hiku/changes
 own: 404, stopped before the handler
@@ -910,15 +910,9 @@ other: 404, handler ran
   read hiku_reports where id eq <thing:target>
 
 ## GET /api/impact/candidates
-own: 200, handler ran
-  > hidden = 0
-  > ok = true
-  > page = 1
-  > pageSize = 50
-  > rows = []
-  > total = 0
-  audit resource.list 200 as interviewer
-  function impact_candidates {"p_dropped":false,"p_from":null,"p_job":null,"p_leave_stage_id":null,"p_now":"<time>","p_outcome":null,"p_owner_id":null,"p_page":1,"p_page_size":50,"p_progress_enabled":true,"p_scope":"all","p_step":"came_in","p_to":null,"p_verdict":null}
+own: 403, stopped before the handler
+  > error = forbidden
+  > ok = false
 
 ## GET /api/impact/exclusions
 own: 403, stopped before the handler
@@ -926,27 +920,9 @@ own: 403, stopped before the handler
   > ok = false
 
 ## GET /api/impact/summary
-own: 200, handler ran
-  > byJob = []
-  > cohorts = []
-  > filters = {"from":"text","job":null,"jobs":[],"to":"text"}
-  > leaves = []
-  > meta = {"coverage":{"checked":0,"total":0},"generatedAt":"<time>","labelsConfigured":true,"lastPassAt":null,"minTimingN":5,"progressEnabled":true,"staleRows":0,"timezone":"text","unlabelledStages":0}
-  > ok = true
-  > pipeline[0] = {"droppedHere":0,"label":"came_in","ofCameIn":null,"ofPrevious":null,"reached":0,"step":"came_in","stillHere":0}
-  > pipeline[1] = {"droppedHere":0,"label":"called","ofCameIn":null,"ofPrevious":null,"reached":0,"step":"called","stillHere":0}
-  > pipeline[2] = {"droppedHere":0,"label":"connected","ofCameIn":null,"ofPrevious":null,"reached":0,"step":"connected","stillHere":0,"sub":{"label":"talked","reached":0}}
-  > pipeline[3] = {"droppedHere":0,"label":"scored","ofCameIn":null,"ofPrevious":null,"reached":0,"step":"scored","stillHere":0}
-  > pipeline[4] = {"droppedHere":0,"label":"decided","ofCameIn":null,"ofPrevious":null,"reached":0,"step":"decided","stillHere":0}
-  > pipeline[5] = {"droppedHere":0,"label":"moved_forward","ofCameIn":null,"ofPrevious":null,"reached":0,"step":"moved_forward","stillHere":0}
-  > pipeline[6] = {"droppedHere":0,"label":"r1","ofCameIn":null,"ofPrevious":null,"reached":0,"step":"r1","stillHere":0}
-  > pipeline[7] = {"droppedHere":0,"label":"r2","ofCameIn":null,"ofPrevious":null,"reached":0,"step":"r2","stillHere":0}
-  > pipeline[8] = {"droppedHere":0,"label":"offer","ofCameIn":null,"ofPrevious":null,"reached":0,"step":"offer","stillHere":0}
-  > pipeline[9] = {"droppedHere":0,"label":"hired","ofCameIn":null,"ofPrevious":null,"reached":0,"step":"hired","stillHere":0}
-  > timings = []
-  > verdictOutcomes = {"columns":[],"rows":[]}
-  audit resource.read 200 as interviewer
-  function impact_summary {"p_from":null,"p_job":null,"p_now":"<time>","p_progress_enabled":true,"p_to":null}
+own: 403, stopped before the handler
+  > error = forbidden
+  > ok = false
 
 ## GET /api/integrations/ashby/mission-control/access-check
 own: 403, stopped before the handler
@@ -1112,7 +1088,7 @@ nobody: same as mine
 
 ## GET /api/interview-rounds
 own: 200, handler ran
-  > counts = {"all":1,"in-progress":0,"reviewed":1,"to-review":0}
+  > counts = {"all":3,"in-progress":0,"reviewed":3,"to-review":0}
   > page = 1
   > page_size = 25
   > r1_deployed = true
@@ -1120,10 +1096,10 @@ own: 200, handler ran
   > sort = oldest
   > total = 0
   > view = to-review
-  read interview_rounds where candidates.decision_use_blocked_at is null and candidates.owner_id eq <user:interviewer> and consent_locale neq en-IN-x-staff and or(and(attempts_counted.gt.0,or(status.eq.cancelled,status.eq.expired,and(status.in.(invited,in_progress),expires_at.lte.<time>))),status.eq.completed)
-  read interview_rounds where candidates.decision_use_blocked_at is null and candidates.owner_id eq <user:interviewer> and consent_locale neq en-IN-x-staff and or(and(attempts_counted.gt.0,or(status.eq.cancelled,status.eq.expired,and(status.in.(invited,in_progress),expires_at.lte.<time>))),status.eq.completed) and r1_review_marks is null
-  read interview_rounds where candidates.owner_id eq <user:interviewer> and consent_locale neq en-IN-x-staff
-  read interview_rounds where candidates.owner_id eq <user:interviewer> and consent_locale neq en-IN-x-staff and expires_at gt <time> and status in ["in_progress","invited"]
+  read interview_rounds where candidates.decision_use_blocked_at is null and consent_locale neq en-IN-x-staff and or(and(attempts_counted.gt.0,or(status.eq.cancelled,status.eq.expired,and(status.in.(invited,in_progress),expires_at.lte.<time>))),status.eq.completed)
+  read interview_rounds where candidates.decision_use_blocked_at is null and consent_locale neq en-IN-x-staff and or(and(attempts_counted.gt.0,or(status.eq.cancelled,status.eq.expired,and(status.in.(invited,in_progress),expires_at.lte.<time>))),status.eq.completed) and r1_review_marks is null
+  read interview_rounds where consent_locale neq en-IN-x-staff
+  read interview_rounds where consent_locale neq en-IN-x-staff and expires_at gt <time> and status in ["in_progress","invited"]
 
 ## GET /api/interview-rounds/:id/integrity
 mine: 200, handler ran
@@ -1147,12 +1123,8 @@ mine: 200, handler ran
   read r1_meet_bookings where round_id eq <round:target>
   read r1_settings where singleton eq true
   read transcript_turns where session_id eq <r1session:target>
-other: 404, handler ran
-  > error = not_found
-  audit rbac.access_denied 403 as interviewer
-  read candidates where id eq <candidate:target>
-  read interview_rounds where id eq <round:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## GET /api/interview-rounds/:id/integrity/flags/:flagId/frames/:n
 mine: 200, handler ran
@@ -1167,12 +1139,8 @@ mine: 200, handler ran
   read interview_rounds where id eq <round:target>
   read r1_integrity_flags where id eq <flag:target>
   read r1_settings where singleton eq true
-other: 404, handler ran
-  > error = not_found
-  audit rbac.access_denied 403 as interviewer
-  read candidates where id eq <candidate:target>
-  read interview_rounds where id eq <round:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## GET /api/interview-rounds/:id/recording
 mine: 200, handler ran
@@ -1228,12 +1196,62 @@ mine: 200, handler ran
   read r1_review_marks where round_id eq <round:target>
   read roles where id eq <role:target>
   read transcript_turns where session_id eq <r1session:target>
-other: 403, handler ran
-  > error = access_denied
-  audit rbac.access_denied 403 as interviewer
+other: 200, handler ran
+  > assessment = {"created_at":"<time>","id":"<r1assessment:target>","metric_results":[],"overall_score":64,"r1":{"administration_quality":null,"agreement":null,"code":null,"gate":null,"outcome":null,"thresholds":null,"valid":null},"raw_recommendation":null,"recommendation":"hold","score_scale_max":5,"scoring_status":"complete","session_id":"<r1session:target>","shown":{"has_warnings":false,"min_turns":8,"overall":64,"qualifying_turns":null,"recommendation":"hold","source":"decided","state":"verdict"}}
+  > attempts[0] = {"attempt_number":1,"consent_withdrawn":false,"counted":true,"ended_at":"<time>","in_progress":false,"learner_name":null,"outcome":"complete","persona_id":"p1_career_switcher","persona_label":"text","recording":{"camera_off_ms":null,"degraded_at_ms":null,"deleted_at":null,"duration_ms":1200000,"has_video":true,"mode":"single","reason":null,"retention_until":"<time>","started_at_ms":0,"state":"ready"},"session_id":"<r1session:target>","session_status":"completed","started_at":"<time>","transcript_hidden":false,"turns":[{"ai_played_ms":null,"ai_voice":null,"interrupted":false,"is_gate":false,"phase":null,"speaker":"agent","text":"text","turn_ended_at_ms":null,"turn_index":0,"turn_started_at_ms":null},{"ai_played_ms":null,"ai_voice":null,"interrupted":false,"is_gate":false,"phase":null,"speaker":"candidate","text":"text","turn_ended_at_ms":null,"turn_index":1,"turn_started_at_ms":null}]}
+  > candidate = {"experience_years":3,"id":"<candidate:target>","name":"text","resume":{"summary":"text"},"role_title":"text","skills":["sales"]}
+  > events = []
+  > phone_screening = {"created_at":"<time>","evidence_grade":null,"overall_score":72,"recommendation":"advance","scoring_status":"complete"}
+  > replaced_assessments = []
+  > round = {"attempts_allowed":1,"attempts_counted":1,"candidate_id":"<candidate:target>","channel":"browser","created_at":"<time>","created_by":"<user:someone>","expires_at":"<time>","id":"<round:target>","is_staff_dry_run":false,"overall":64,"pending_reject_until":null,"recommendation":"hold","review_mark":{"attempt_session_id":"<r1session:target>","reviewed_at":"<time>","reviewed_by":"<user:someone>","stale":false},"scores_withheld":false,"status":"completed","status_write":null}
+  > rubric[0] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2500}
+  > rubric[1] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2500}
+  > rubric[2] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":1500}
+  > rubric[3] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":1500}
+  > rubric[4] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2000}
+  audit resource.read 200 as interviewer
+  read assessments where id eq <r1assessment:target>
+  read assessments where session_id in ["<session:target>"]
+  read call_sessions where candidate_id eq <candidate:target> and interview_round_id is null
+  read call_sessions where interview_round_id eq <round:target>
   read candidates where id eq <candidate:target>
+  read interview_round_attempts where round_id eq <round:target>
+  read interview_round_consents where round_id in ["<round:target>"] and withdrawn_at not.is null
+  read interview_round_meet_videos where round_id eq <round:target>
+  read interview_round_recordings where round_id eq <round:target>
   read interview_rounds where id eq <round:target>
-nobody: same as other
+  read r1_admin_log where session_id in ["<r1session:target>"]
+  read r1_review_marks where round_id eq <round:target>
+  read roles where id eq <role:target>
+  read transcript_turns where session_id eq <r1session:target>
+nobody: 200, handler ran
+  > assessment = {"created_at":"<time>","id":"<r1assessment:target>","metric_results":[],"overall_score":64,"r1":{"administration_quality":null,"agreement":null,"code":null,"gate":null,"outcome":null,"thresholds":null,"valid":null},"raw_recommendation":null,"recommendation":"hold","score_scale_max":5,"scoring_status":"complete","session_id":"<r1session:target>","shown":{"has_warnings":false,"min_turns":8,"overall":64,"qualifying_turns":null,"recommendation":"hold","source":"decided","state":"verdict"}}
+  > attempts[0] = {"attempt_number":1,"consent_withdrawn":false,"counted":true,"ended_at":"<time>","in_progress":false,"learner_name":null,"outcome":"complete","persona_id":"p1_career_switcher","persona_label":"text","recording":{"camera_off_ms":null,"degraded_at_ms":null,"deleted_at":null,"duration_ms":1200000,"has_video":true,"mode":"single","reason":null,"retention_until":"<time>","started_at_ms":0,"state":"ready"},"session_id":"<r1session:target>","session_status":"completed","started_at":"<time>","transcript_hidden":false,"turns":[{"ai_played_ms":null,"ai_voice":null,"interrupted":false,"is_gate":false,"phase":null,"speaker":"agent","text":"text","turn_ended_at_ms":null,"turn_index":0,"turn_started_at_ms":null},{"ai_played_ms":null,"ai_voice":null,"interrupted":false,"is_gate":false,"phase":null,"speaker":"candidate","text":"text","turn_ended_at_ms":null,"turn_index":1,"turn_started_at_ms":null}]}
+  > candidate = {"experience_years":3,"id":"<candidate:target>","name":"text","resume":{"summary":"text"},"role_title":"text","skills":["sales"]}
+  > events = []
+  > phone_screening = {"created_at":"<time>","evidence_grade":null,"overall_score":72,"recommendation":"advance","scoring_status":"complete"}
+  > replaced_assessments = []
+  > round = {"attempts_allowed":1,"attempts_counted":1,"candidate_id":"<candidate:target>","channel":"browser","created_at":"<time>","created_by":"<user:admin>","expires_at":"<time>","id":"<round:target>","is_staff_dry_run":false,"overall":64,"pending_reject_until":null,"recommendation":"hold","review_mark":{"attempt_session_id":"<r1session:target>","reviewed_at":"<time>","reviewed_by":"<user:admin>","stale":false},"scores_withheld":false,"status":"completed","status_write":null}
+  > rubric[0] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2500}
+  > rubric[1] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2500}
+  > rubric[2] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":1500}
+  > rubric[3] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":1500}
+  > rubric[4] = {"key":"text","levels":{"1":"text","2":"text","3":"text","4":"text"},"name":"text","weight_bps":2000}
+  audit resource.read 200 as interviewer
+  read assessments where id eq <r1assessment:target>
+  read assessments where session_id in ["<session:target>"]
+  read call_sessions where candidate_id eq <candidate:target> and interview_round_id is null
+  read call_sessions where interview_round_id eq <round:target>
+  read candidates where id eq <candidate:target>
+  read interview_round_attempts where round_id eq <round:target>
+  read interview_round_consents where round_id in ["<round:target>"] and withdrawn_at not.is null
+  read interview_round_meet_videos where round_id eq <round:target>
+  read interview_round_recordings where round_id eq <round:target>
+  read interview_rounds where id eq <round:target>
+  read r1_admin_log where session_id in ["<r1session:target>"]
+  read r1_review_marks where round_id eq <round:target>
+  read roles where id eq <role:target>
+  read transcript_turns where session_id eq <r1session:target>
 
 ## GET /api/interview-rounds/availability
 own: 200, handler ran
@@ -1246,9 +1264,11 @@ own: 200, handler ran
 ## GET /api/interview-rounds/meet-bookings
 own: 200, handler ran
   > bookings[0] = {"candidate_id":"<candidate:mine>","created_at":"<time>","end_at":"<time>","id":"<booking:mine>","reason":"attempt_settled","round_id":"<round:mine>","source":"public_page","staff_trial":false,"start_at":"<time>","status":"completed","updated_at":"<time>","version":1,"video_source":"candidate"}
+  > bookings[1] = {"candidate_id":"<candidate:other>","created_at":"<time>","end_at":"<time>","id":"<booking:other>","reason":"attempt_settled","round_id":"<round:other>","source":"public_page","staff_trial":false,"start_at":"<time>","status":"completed","updated_at":"<time>","version":1,"video_source":"candidate"}
+  > bookings[2] = {"candidate_id":"<candidate:nobody>","created_at":"<time>","end_at":"<time>","id":"<booking:nobody>","reason":"attempt_settled","round_id":"<round:nobody>","source":"public_page","staff_trial":false,"start_at":"<time>","status":"completed","updated_at":"<time>","version":1,"video_source":"candidate"}
   > meet_enabled = true
   > next_cursor = null
-  read r1_meet_bookings where candidates.owner_id eq <user:interviewer>
+  read r1_meet_bookings
 
 ## GET /api/interview-rounds/meet-bookings/:id
 mine: 200, handler ran
@@ -1265,11 +1285,9 @@ mine: 200, handler ran
   > updated_at = <time>
   > version = 1
   > video_source = candidate
-  read r1_meet_bookings where candidates.owner_id eq <user:interviewer> and id eq <booking:target>
-other: 404, handler ran
-  > error = not_found
-  read r1_meet_bookings where candidates.owner_id eq <user:interviewer> and id eq <booking:target>
-nobody: same as other
+  read r1_meet_bookings where id eq <booking:target>
+other: same as mine
+nobody: same as mine
 
 ## GET /api/interview-rounds/review-next
 own: 200, handler ran
@@ -1280,10 +1298,10 @@ own: 200, handler ran
   > next_id = null
   > others_not_reviewed = 0
   function candidate_list_readiness {"p_version":27}
-  read interview_rounds where candidates.decision_use_blocked_at is null and candidates.owner_id eq <user:interviewer> and consent_locale neq en-IN-x-staff and or(and(attempts_counted.gt.0,or(status.eq.cancelled,status.eq.expired,and(status.in.(invited,in_progress),expires_at.lte.<time>))),status.eq.completed)
-  read interview_rounds where candidates.decision_use_blocked_at is null and candidates.owner_id eq <user:interviewer> and consent_locale neq en-IN-x-staff and or(and(attempts_counted.gt.0,or(status.eq.cancelled,status.eq.expired,and(status.in.(invited,in_progress),expires_at.lte.<time>))),status.eq.completed) and r1_review_marks is null
-  read interview_rounds where candidates.owner_id eq <user:interviewer> and consent_locale neq en-IN-x-staff
-  read interview_rounds where candidates.owner_id eq <user:interviewer> and consent_locale neq en-IN-x-staff and expires_at gt <time> and status in ["in_progress","invited"]
+  read interview_rounds where candidates.decision_use_blocked_at is null and consent_locale neq en-IN-x-staff and or(and(attempts_counted.gt.0,or(status.eq.cancelled,status.eq.expired,and(status.in.(invited,in_progress),expires_at.lte.<time>))),status.eq.completed)
+  read interview_rounds where candidates.decision_use_blocked_at is null and consent_locale neq en-IN-x-staff and or(and(attempts_counted.gt.0,or(status.eq.cancelled,status.eq.expired,and(status.in.(invited,in_progress),expires_at.lte.<time>))),status.eq.completed) and r1_review_marks is null
+  read interview_rounds where consent_locale neq en-IN-x-staff
+  read interview_rounds where consent_locale neq en-IN-x-staff and expires_at gt <time> and status in ["in_progress","invited"]
 
 ## GET /api/me
 own: 200, handler ran
@@ -1334,7 +1352,9 @@ nobody: same as mine
 ## GET /api/notifications
 own: 200, handler ran
   > intents[0] = {"candidate_id":"<candidate:mine>","candidate_name":"text","consent_verified":true,"created_at":"<time>","id":"intent-mine","kind":"assessment_ready"}
-  read notification_intents where candidates.owner_id eq <user:interviewer>
+  > intents[1] = {"candidate_id":"<candidate:nobody>","candidate_name":"text","consent_verified":true,"created_at":"<time>","id":"intent-nobody","kind":"assessment_ready"}
+  > intents[2] = {"candidate_id":"<candidate:other>","candidate_name":"text","consent_verified":true,"created_at":"<time>","id":"intent-other","kind":"assessment_ready"}
+  read notification_intents
 
 ## GET /api/phone/calendar
 own: 200, handler ran
@@ -1605,9 +1625,60 @@ own: 200, handler ran
   > [0].screening_template = [{"id":"q1","mandatory":true,"question":"text","weight":1}]
   > [0].title = text
   > [0].updated_at = <time>
+  > [1].active_scorecard_version_id = null
+  > [1].agent_name = text
+  > [1].ashby_mapping_statuses = ["enabled"]
+  > [1].bot_type = null
+  > [1].created_at = <time>
+  > [1].has_ashby_mapping = true
+  > [1].id = <role:other>
+  > [1].interest_check = false
+  > [1].interview_kind = null
+  > [1].interviewer_instructions = text
+  > [1].is_active = true
+  > [1].jd = text
+  > [1].owner_id = <user:someone>
+  > [1].required_skills = ["sales"]
+  > [1].screening_template = [{"id":"q1","mandatory":true,"question":"text","weight":1}]
+  > [1].title = text
+  > [1].updated_at = <time>
+  > [2].active_scorecard_version_id = null
+  > [2].agent_name = text
+  > [2].ashby_mapping_statuses = ["enabled"]
+  > [2].bot_type = null
+  > [2].created_at = <time>
+  > [2].has_ashby_mapping = true
+  > [2].id = <role:nobody>
+  > [2].interest_check = false
+  > [2].interview_kind = null
+  > [2].interviewer_instructions = text
+  > [2].is_active = true
+  > [2].jd = text
+  > [2].owner_id = null
+  > [2].required_skills = ["sales"]
+  > [2].screening_template = [{"id":"q1","mandatory":true,"question":"text","weight":1}]
+  > [2].title = text
+  > [2].updated_at = <time>
+  > [3].active_scorecard_version_id = null
+  > [3].agent_name = null
+  > [3].ashby_mapping_statuses = []
+  > [3].bot_type = null
+  > [3].created_at = <time>
+  > [3].has_ashby_mapping = false
+  > [3].id = <role:target>
+  > [3].interest_check = false
+  > [3].interview_kind = sales_r1
+  > [3].interviewer_instructions = text
+  > [3].is_active = true
+  > [3].jd = text
+  > [3].owner_id = <user:admin>
+  > [3].required_skills = []
+  > [3].screening_template = []
+  > [3].title = text
+  > [3].updated_at = <time>
   read ashby_job_mappings where archived_at is null and or(cold_role_id.not.is.null,warm_role_id.not.is.null)
-  read ashby_job_mappings where archived_at is null and role_id in ["<role:mine>"]
-  read roles where owner_id eq <user:interviewer>
+  read ashby_job_mappings where archived_at is null and role_id in ["<role:mine>","<role:other>","<role:nobody>","<role:target>"]
+  read roles
 
 ## GET /api/roles/:id
 mine: 200, handler ran
@@ -1626,11 +1697,41 @@ mine: 200, handler ran
   > screening_template[0] = {"id":"q1","mandatory":true,"question":"text","weight":1}
   > title = text
   > updated_at = <time>
-  read roles where id eq <role:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = Role not found
-  read roles where id eq <role:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  read roles where id eq <role:target>
+other: 200, handler ran
+  > active_scorecard_version_id = null
+  > agent_name = text
+  > bot_type = null
+  > created_at = <time>
+  > id = <role:target>
+  > interest_check = false
+  > interview_kind = null
+  > interviewer_instructions = text
+  > is_active = true
+  > jd = text
+  > owner_id = <user:someone>
+  > required_skills = ["sales"]
+  > screening_template[0] = {"id":"q1","mandatory":true,"question":"text","weight":1}
+  > title = text
+  > updated_at = <time>
+  read roles where id eq <role:target>
+nobody: 200, handler ran
+  > active_scorecard_version_id = null
+  > agent_name = text
+  > bot_type = null
+  > created_at = <time>
+  > id = <role:target>
+  > interest_check = false
+  > interview_kind = null
+  > interviewer_instructions = text
+  > is_active = true
+  > jd = text
+  > owner_id = null
+  > required_skills = ["sales"]
+  > screening_template[0] = {"id":"q1","mandatory":true,"question":"text","weight":1}
+  > title = text
+  > updated_at = <time>
+  read roles where id eq <role:target>
 
 ## GET /api/roles/:id/question-parts
 mine: 200, handler ran
@@ -1662,17 +1763,26 @@ other: 404, handler ran
   read role_drafts where id eq <thing:target> and owner_id eq <user:interviewer>
 
 ## GET /api/scorecards/metrics
-own: 403, stopped before the handler
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+own: 200, handler ran
+  > [0].archived_at = null
+  > [0].created_at = <time>
+  > [0].created_by = <user:admin>
+  > [0].default_instruction = text
+  > [0].description = null
+  > [0].id = <metric:target>
+  > [0].key = closing
+  > [0].name = text
+  > [0].rubric = {"1":"no","2":"weak","3":"good","4":"strong"}
+  > [0].updated_at = <time>
+  > [0].version = 1
+  read scorecard_metric_library where archived_at is null
 
 ## GET /api/scorecards/roles/:roleId/scorecard
 mine: 200, handler ran
   > scorecard = null
   read roles where id eq <role:target>
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
-  read roles where id eq <role:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## GET /api/screening/:id
 mine: 200, handler ran
@@ -1724,83 +1834,42 @@ other: 404, handler ran
   > error = not_found
 
 ## GET /api/whatsapp/answers
-own: 200, handler ran
-  > items = []
-  > max_active = 200
-  function whatsapp_answers_list {"p_include_archived":false}
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
 ## GET /api/whatsapp/conversations
-own: 200, handler ran
-  > items[0] = {"bot":"christy","candidate_id":"<candidate:mine>","job_title":"text","lane":"warm","last_activity_at":"<time>","last_from":"candidate","name":"text","needs_team":false,"state":"open","thread_id":"<thing:mine>"}
-  > next_cursor = null
-  function whatsapp_conversation_list {"p_cursor":null,"p_filters":{},"p_limit":50,"p_owner_id":"<user:interviewer>"}
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
 ## GET /api/whatsapp/conversations/:threadId
-mine: 200, handler ran
-  > invite = null
-  > messages = []
-  > thread = {"bot":"christy","candidate_id":"<candidate:target>","id":"<thing:target>","job_title":"text","lane":"warm","name":"text","needs_team":false,"opted_out":false,"state":"open"}
-  > window_open_until = null
-  function whatsapp_conversation_view {"p_owner_id":"<user:interviewer>","p_thread_id":"<thing:target>"}
-other: 404, handler ran
-  > error = not_found
-  function whatsapp_conversation_view {"p_owner_id":"<user:interviewer>","p_thread_id":"<thing:target>"}
-nobody: same as other
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
 
 ## GET /api/whatsapp/conversations/:threadId/reply-state
-mine: 200, handler ran
-  > bot = christy
-  > bot_quiet = false
-  > can_reply = true
-  > code = null
-  > last_inbound_at = null
-  > may_send = true
-  > quiet_until = null
-  > switch_on = true
-  > window_open_until = null
-  function whatsapp_staff_reply_check {"p_now":"<time>","p_owner_id":"<user:interviewer>","p_thread_id":"<thing:target>"}
-other: 404, handler ran
-  > error = not_found
-  function whatsapp_staff_reply_check {"p_now":"<time>","p_owner_id":"<user:interviewer>","p_thread_id":"<thing:target>"}
-nobody: same as other
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
 
 ## GET /api/whatsapp/lexy/eligible
-mine: 200, handler ran
-  > items[0] = {"application_link_id":"<link:target>","can_invite":true,"candidate_id":"<candidate:target>","code":null,"name":null}
-  > next_cursor = null
-  function whatsapp_lexy_eligible {"p_cursor":null,"p_job_mapping_id":"<mapping:target>","p_owner_id":"<user:interviewer>","p_public_booking_on":false}
-other: 200, handler ran
-  > items[0] = {"application_link_id":"<link:mine>","can_invite":true,"candidate_id":"<candidate:mine>","code":null,"name":null}
-  > next_cursor = null
-  function whatsapp_lexy_eligible {"p_cursor":null,"p_job_mapping_id":"<mapping:target>","p_owner_id":"<user:interviewer>","p_public_booking_on":false}
-nobody: same as other
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
 
 ## GET /api/whatsapp/overview
-own: 200, handler ran
-  > caller = {"can_edit_answers":false,"can_invite":true,"can_switch":false,"role":"interviewer"}
-  > config = {"can_send":true,"chat_enabled":true,"lexy_reminder_on":true,"public_booking_on":false,"webhook":true}
-  > jobs_without_r1 = []
-  > needs_team = 0
-  > open_questions = 0
-  > sender = {"healthy":false,"last_beat_at":null}
-  > switches = {"christy":{"cold":false,"cold_rule_in_force":false,"pause_reason":null,"paused":false,"tests":false,"warm":false},"lexy":{"auto":false,"auto_held":false,"auto_held_at":null,"auto_held_reason":null,"manual":false,"test_numbers_count":0},"version":1}
-  > tap = {"on":false,"template_ready":true,"today":{"dialled_2min":0,"lapsed":0,"missed":0,"taps":0},"version":1,"wait_minutes":120}
-  > today = {"christy":{"cold":0,"warm":0},"lexy":{"invites":0,"reminders":0},"lexy_cap":100,"reserve":100,"total_cap":200,"used":0}
-  function whatsapp_overview_v2 {"p_now":"<time>"}
-  function whatsapp_tap_overview {"p_now":"<time>"}
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
 ## GET /api/whatsapp/questions
-own: 200, handler ran
-  > items[0] = {"bot":"lexy","candidate_id":"<candidate:mine>","created_at":"text","id":"<entry:mine>","job_mapping_id":null,"job_title":null,"text":"text","thread_id":"<thing:mine>","topic":"other"}
-  > next_cursor = null
-  function whatsapp_open_question_list {"p_cursor":null,"p_limit":50,"p_owner_id":"<user:interviewer>"}
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
 ## GET /api/whatsapp/staff-reply/settings
-own: 200, handler ran
-  > can_send = true
-  > on = true
-  > version = 1
-  function whatsapp_staff_reply_settings {}
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
 ## PATCH /api/admin/allowlist/:id
 own: 403, stopped before the handler
@@ -1918,10 +1987,8 @@ mine: 201, handler ran
   insert appeal_grants {"candidate_id":"<candidate:target>","created_by":"<user:interviewer>","expires_at":"<time>","session_id":"<session:target>","token_digest":"<opaque>"}
   read call_sessions where id eq <session:target>
   read candidates where id eq <candidate:target>
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
-  read candidates where id eq <candidate:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## POST /api/assess/:sessionId
 mine: 403, stopped before the handler
@@ -2018,19 +2085,8 @@ mine: 201, handler ran
   function r1_send_round {"p_candidate_id":"<candidate:target>","p_candidate_status_at_send":"screened","p_created_by":"<user:interviewer>","p_expires_at":"<time>","p_link_token_digest":"<opaque>","p_role_id":"<role:own>"}
   read candidates where id eq <candidate:target>
   read roles where interview_kind eq sales_r1
-other: 403, handler ran
-  > error = access_denied
-  read candidates where id eq <candidate:target>
-nobody: 201, handler ran
-  > expires_at = <time>
-  > id = <round:own>
-  > join_url = text
-  > status = invited
-  audit resource.create 201 as interviewer
-  function r1_send_round {"p_candidate_id":"<candidate:target>","p_candidate_status_at_send":"screened","p_created_by":"<user:interviewer>","p_expires_at":"<time>","p_link_token_digest":"<opaque>","p_role_id":"<role:own>"}
-  read candidates where id eq <candidate:target>
-  read roles where interview_kind eq sales_r1
-  update candidates {"owner_id":"<user:interviewer>"} where id eq <candidate:target> and owner_id is null
+other: same as mine
+nobody: same as mine
 
 ## POST /api/candidates/:id/phone-appointments
 mine: 201, handler ran
@@ -2314,10 +2370,8 @@ mine: 204, handler ran
   > (empty)
   insert audit_events {"action":"export_completed","actor_id":"<user:interviewer>","actor_type":"recruiter","correlation_id":null,"metadata":{"format":"html","planned_recordings":1,"transcript":true},"result":"success","target_id":"<candidate:target>","target_type":"candidate"}
   read candidates where id eq <candidate:target>
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
-  read candidates where id eq <candidate:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## POST /api/hiku/actions/:id/confirm
 own: 200, handler ran
@@ -2642,10 +2696,8 @@ mine: 200, handler ran
   audit resource.update 200 as interviewer
   function r1_transition_round {"p_action":"cancel","p_expected_version":1,"p_expires_at":null,"p_link_token_digest":null,"p_round_id":"<round:target>"}
   read interview_rounds where id eq <round:target>
-other: 403, handler ran
-  > error = access_denied
-  read interview_rounds where id eq <round:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## POST /api/interview-rounds/:id/cancel-pending-reject
 mine: 200, handler ran
@@ -2654,10 +2706,8 @@ mine: 200, handler ran
   audit resource.update 200 as interviewer
   function r1_cancel_pending_reject {"p_actor":"<user:interviewer>","p_round_id":"<round:target>"}
   read interview_rounds where id eq <round:target>
-other: 403, handler ran
-  > error = access_denied
-  read interview_rounds where id eq <round:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## POST /api/interview-rounds/:id/grant-retake
 mine: 200, handler ran
@@ -2665,10 +2715,8 @@ mine: 200, handler ran
   audit resource.update 200 as interviewer
   function r1_transition_round {"p_action":"grant-retake","p_expected_version":1,"p_expires_at":"<time>","p_link_token_digest":null,"p_round_id":"<round:target>"}
   read interview_rounds where id eq <round:target>
-other: 403, handler ran
-  > error = access_denied
-  read interview_rounds where id eq <round:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## POST /api/interview-rounds/:id/integrity/flags/:flagId/review
 mine: 200, handler ran
@@ -2681,12 +2729,8 @@ mine: 200, handler ran
   read interview_rounds where id eq <round:target>
   read r1_integrity_flags where id eq <flag:target>
   read r1_settings where singleton eq true
-other: 404, handler ran
-  > error = not_found
-  audit rbac.access_denied 403 as interviewer
-  read candidates where id eq <candidate:target>
-  read interview_rounds where id eq <round:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## POST /api/interview-rounds/:id/reissue
 mine: 200, handler ran
@@ -2695,10 +2739,8 @@ mine: 200, handler ran
   audit resource.update 200 as interviewer
   function r1_transition_round {"p_action":"reissue","p_expected_version":1,"p_expires_at":"<time>","p_link_token_digest":"<opaque>","p_round_id":"<round:target>"}
   read interview_rounds where id eq <round:target>
-other: 403, handler ran
-  > error = access_denied
-  read interview_rounds where id eq <round:target>
-nobody: same as other
+other: same as mine
+nobody: same as mine
 
 ## POST /api/interview-rounds/search
 own: 200, handler ran
@@ -2710,7 +2752,7 @@ own: 200, handler ran
   > sort = oldest
   > total = 0
   > view = to-review
-  read interview_rounds where candidates.decision_use_blocked_at is null and candidates.owner_id eq <user:interviewer> and consent_locale neq en-IN-x-staff and or(and(attempts_counted.gt.0,or(status.eq.cancelled,status.eq.expired,and(status.in.(invited,in_progress),expires_at.lte.<time>))),status.eq.completed) and r1_review_marks is null
+  read interview_rounds where candidates.decision_use_blocked_at is null and consent_locale neq en-IN-x-staff and or(and(attempts_counted.gt.0,or(status.eq.cancelled,status.eq.expired,and(status.in.(invited,in_progress),expires_at.lte.<time>))),status.eq.completed) and r1_review_marks is null
 
 ## POST /api/livekit/:sessionId/recording
 mine: 200, handler ran
@@ -3009,12 +3051,10 @@ mine: 200, handler ran
   audit resource.update 200 as interviewer
   read ashby_job_mappings where archived_at is null and or(cold_role_id.eq.<role:target>,role_id.eq.<role:target>,warm_role_id.eq.<role:target>)
   read ashby_job_mappings where archived_at is null and role_id eq <role:target>
-  read roles where id eq <role:target> and owner_id eq <user:interviewer>
-  update roles {"is_active":false} where id eq <role:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = Role not found
-  read roles where id eq <role:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  read roles where id eq <role:target>
+  update roles {"is_active":false} where id eq <role:target>
+other: same as mine
+nobody: same as mine
 
 ## POST /api/roles/:id/duplicate
 mine: 201, handler ran
@@ -3034,11 +3074,43 @@ mine: 201, handler ran
   > updated_at = <time>
   audit resource.create 201 as interviewer
   insert roles {"agent_name":"Agent mine (copy)","interviewer_instructions":"","is_active":true,"jd":"Sell courses.","owner_id":"<user:interviewer>","required_skills":["sales"],"screening_template":[{"id":"q1","mandatory":true,"question":"Why do you want this job?","weight":1}],"title":"Role mine"}
-  read roles where id eq <role:target> and owner_id eq <user:interviewer>
-other: 404, handler ran
-  > error = Role not found
-  read roles where id eq <role:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  read roles where id eq <role:target>
+other: 201, handler ran
+  > active_scorecard_version_id = null
+  > agent_name = text
+  > ashby_mapping_statuses = []
+  > created_at = <time>
+  > has_ashby_mapping = false
+  > id = <id>
+  > interviewer_instructions = text
+  > is_active = true
+  > jd = text
+  > owner_id = <user:interviewer>
+  > required_skills = ["sales"]
+  > screening_template[0] = {"id":"q1","mandatory":true,"question":"text","weight":1}
+  > title = text
+  > updated_at = <time>
+  audit resource.create 201 as interviewer
+  insert roles {"agent_name":"Agent other (copy)","interviewer_instructions":"","is_active":true,"jd":"Sell courses.","owner_id":"<user:interviewer>","required_skills":["sales"],"screening_template":[{"id":"q1","mandatory":true,"question":"Why do you want this job?","weight":1}],"title":"Role other"}
+  read roles where id eq <role:target>
+nobody: 201, handler ran
+  > active_scorecard_version_id = null
+  > agent_name = text
+  > ashby_mapping_statuses = []
+  > created_at = <time>
+  > has_ashby_mapping = false
+  > id = <id>
+  > interviewer_instructions = text
+  > is_active = true
+  > jd = text
+  > owner_id = <user:interviewer>
+  > required_skills = ["sales"]
+  > screening_template[0] = {"id":"q1","mandatory":true,"question":"text","weight":1}
+  > title = text
+  > updated_at = <time>
+  audit resource.create 201 as interviewer
+  insert roles {"agent_name":"Agent nobody (copy)","interviewer_instructions":"","is_active":true,"jd":"Sell courses.","owner_id":"<user:interviewer>","required_skills":["sales"],"screening_template":[{"id":"q1","mandatory":true,"question":"Why do you want this job?","weight":1}],"title":"Role nobody"}
+  read roles where id eq <role:target>
 
 ## POST /api/roles/draft
 own: 202, handler ran
@@ -3096,10 +3168,14 @@ mine: 200, handler ran
   > metrics[0] = {"displayOrder":0,"id":"<metric:target>","instruction":"text","key":"text","libraryMetricId":"<metric:target>","name":"text","rubric":{"1":"text","2":"text","3":"text","4":"text"},"weightBps":6000}
   > metrics[1] = {"displayOrder":1,"id":"<metric:other>","instruction":"text","key":"text","libraryMetricId":"<metric:other>","name":"text","rubric":{"1":"text","2":"text","3":"text","4":"text"},"weightBps":4000}
   read roles where id eq <role:target>
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: 200, handler ran
+  > metrics[0] = {"displayOrder":0,"id":"<metric:mine>","instruction":"text","key":"text","libraryMetricId":"<metric:mine>","name":"text","rubric":{"1":"text","2":"text","3":"text","4":"text"},"weightBps":6000}
+  > metrics[1] = {"displayOrder":1,"id":"<metric:target>","instruction":"text","key":"text","libraryMetricId":"<metric:target>","name":"text","rubric":{"1":"text","2":"text","3":"text","4":"text"},"weightBps":4000}
   read roles where id eq <role:target>
-nobody: same as other
+nobody: 200, handler ran
+  > metrics[0] = {"displayOrder":0,"id":"<metric:mine>","instruction":"text","key":"text","libraryMetricId":"<metric:mine>","name":"text","rubric":{"1":"text","2":"text","3":"text","4":"text"},"weightBps":6000}
+  > metrics[1] = {"displayOrder":1,"id":"<metric:other>","instruction":"text","key":"text","libraryMetricId":"<metric:other>","name":"text","rubric":{"1":"text","2":"text","3":"text","4":"text"},"weightBps":4000}
+  read roles where id eq <role:target>
 
 ## POST /api/screening/:id/turn
 mine: 403, stopped before the handler
@@ -3156,28 +3232,16 @@ other: same as mine
 nobody: same as mine
 
 ## POST /api/whatsapp/conversations/:threadId/handback
-mine: 200, handler ran
-  > changed = true
-  > status = ok
-  function whatsapp_staff_handback {"p_actor":"<user:interviewer>","p_now":"<time>","p_owner_id":"<user:interviewer>","p_thread_id":"<thing:target>"}
-other: 404, handler ran
-  > error = not_found
-  function whatsapp_staff_handback {"p_actor":"<user:interviewer>","p_now":"<time>","p_owner_id":"<user:interviewer>","p_thread_id":"<thing:target>"}
-nobody: same as other
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
 
 ## POST /api/whatsapp/conversations/:threadId/reply
-mine: 200, handler ran
-  > duplicate = false
-  > message_id = null
-  > quiet_until = null
-  > status = ok
-  function whatsapp_staff_reply {"p_actor":"<user:interviewer>","p_allowed_url":null,"p_client_key":"<entry:own>","p_now":"<time>","p_owner_id":"<user:interviewer>","p_seen_until":"<time>","p_text":"Hello there","p_thread_id":"<thing:target>"}
-  function whatsapp_staff_reply_settings {}
-other: 404, handler ran
-  > error = not_found
-  function whatsapp_staff_reply {"p_actor":"<user:interviewer>","p_allowed_url":null,"p_client_key":"<entry:own>","p_now":"<time>","p_owner_id":"<user:interviewer>","p_seen_until":"<time>","p_text":"Hello there","p_thread_id":"<thing:target>"}
-  function whatsapp_staff_reply_settings {}
-nobody: same as other
+mine: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+other: same as mine
+nobody: same as mine
 
 ## POST /api/whatsapp/lexy/invites
 mine: 200, handler ran
@@ -3287,8 +3351,25 @@ other: same as mine
 nobody: same as mine
 
 ## PUT /api/interview-rounds/meet-bookings/:id/staff-trial
-mine: 403, stopped before the handler
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+mine: 200, handler ran
+  > bot_replaced = false
+  > candidate_id = <candidate:target>
+  > changed = true
+  > created_at = <time>
+  > end_at = <time>
+  > id = <booking:target>
+  > reason = attempt_settled
+  > round_id = <round:target>
+  > source = public_page
+  > staff_trial = true
+  > start_at = <time>
+  > status = pending
+  > updated_at = <time>
+  > version = 1
+  > video_source = candidate
+  audit resource.update 200 as interviewer
+  read r1_meet_bookings where id eq <booking:target>
+  update r1_meet_bookings {"staff_trial":true} where id eq <booking:target> and recall_bot_id is null and staff_trial eq false and status in ["blocked","pending","unmapped_scheduler","unmatched_application"]
 other: same as mine
 nobody: same as mine
 
@@ -3374,11 +3455,43 @@ mine: 200, handler ran
   > title = text
   > updated_at = <time>
   audit resource.update 200 as interviewer
-  update roles {"title":"Renamed"} where id eq <role:target> and owner_id eq <user:interviewer>
-other: 500, handler ran
-  > error = {"message":"Internal server error","type":"internal_error"}
-  update roles {"title":"Renamed"} where id eq <role:target> and owner_id eq <user:interviewer>
-nobody: same as other
+  update roles {"title":"Renamed"} where id eq <role:target>
+other: 200, handler ran
+  > active_scorecard_version_id = null
+  > agent_name = text
+  > bot_type = null
+  > created_at = <time>
+  > id = <role:target>
+  > interest_check = false
+  > interview_kind = null
+  > interviewer_instructions = text
+  > is_active = true
+  > jd = text
+  > owner_id = <user:someone>
+  > required_skills = ["sales"]
+  > screening_template[0] = {"id":"q1","mandatory":true,"question":"text","weight":1}
+  > title = text
+  > updated_at = <time>
+  audit resource.update 200 as interviewer
+  update roles {"title":"Renamed"} where id eq <role:target>
+nobody: 200, handler ran
+  > active_scorecard_version_id = null
+  > agent_name = text
+  > bot_type = null
+  > created_at = <time>
+  > id = <role:target>
+  > interest_check = false
+  > interview_kind = null
+  > interviewer_instructions = text
+  > is_active = true
+  > jd = text
+  > owner_id = null
+  > required_skills = ["sales"]
+  > screening_template[0] = {"id":"q1","mandatory":true,"question":"text","weight":1}
+  > title = text
+  > updated_at = <time>
+  audit resource.update 200 as interviewer
+  update roles {"title":"Renamed"} where id eq <role:target>
 
 ## PUT /api/scorecards/roles/:roleId/scorecard
 mine: 201, handler ran
@@ -3389,11 +3502,9 @@ mine: 201, handler ran
   read role_scorecard_versions where role_id eq <role:target>
   read roles where id eq <role:target>
   read scorecard_metric_library where id in ["<metric:own>"]
-  update roles {"active_scorecard_version_id":"<id>"} where id eq <role:target> and owner_id eq <user:interviewer>
-other: 403, handler ran
-  > error = {"message":"Insufficient permissions","type":"authorization_error"}
-  read roles where id eq <role:target>
-nobody: same as other
+  update roles {"active_scorecard_version_id":"<id>"} where id eq <role:target>
+other: same as mine
+nobody: same as mine
 
 ## PUT /api/whatsapp/answers/:id
 own: 403, stopped before the handler

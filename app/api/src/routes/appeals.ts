@@ -2,7 +2,7 @@
  * Phase 9 L3 — appeals (consistency #3/#4).
  *
  * - POST /api/appeals/grants — authenticated interviewer+/admin with
- *   candidate ownership; explicit bounded expiry required (no hidden policy
+ *   (any candidate, M056); explicit bounded expiry required (no hidden policy
  *   default); returns plaintext ONCE; persists SHA-256 digest only.
  * - POST /api/appeals — public candidate submission (grant-authenticated).
  *   Validates the one-time grant inline, builds a MINIMIZED assessment
@@ -23,7 +23,7 @@
 import { Router } from 'express';
 import { createHash } from 'node:crypto';
 import { supabase } from '../lib/supabase.js';
-import { requireRole, requireInterviewer } from '../lib/rbac.js';
+import { isOwnerLimited, requireRole, requireInterviewer } from '../lib/rbac.js';
 import { validateBody, validateQuery, validateParams } from '../lib/validation.js';
 import {
   appealGrantCreateSchema,
@@ -92,7 +92,7 @@ function buildAssessmentSnapshot(a: {
 
 /**
  * POST /api/appeals/grants
- * Interviewer+/admin with candidate ownership; explicit bounded expiry.
+ * Admin and interviewer, any candidate (M056); explicit bounded expiry.
  * Plaintext token returned once; only SHA-256 digest persisted.
  */
 appealsRouter.post(
@@ -110,7 +110,7 @@ appealsRouter.post(
         .eq('id', candidate_id)
         .maybeSingle();
       if (!candidate) return res.status(404).json({ error: 'candidate_not_found' });
-      if (user.appRole === 'interviewer' && candidate.owner_id !== user.id) {
+      if (isOwnerLimited(user.appRole) && candidate.owner_id !== user.id) {
         return res.status(403).json(forbiddenBody());
       }
 
@@ -141,7 +141,7 @@ appealsRouter.post(
 
 /**
  * GET /api/appeals?candidate_id=
- * Recruiter list (viewer read-only; interviewer owns; admin all).
+ * Recruiter list, any candidate: viewer, interviewer and admin (M056).
  */
 appealsRouter.get(
   '/',
@@ -151,7 +151,7 @@ appealsRouter.get(
     try {
       const candidateId = req.query.candidate_id as string;
       const user = req.authUser!;
-      if (user.appRole === 'interviewer') {
+      if (isOwnerLimited(user.appRole)) {
         const { data: candidate } = await supabase
           .from('candidates')
           .select('owner_id')

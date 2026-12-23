@@ -220,17 +220,34 @@ describe('who may do what', () => {
     expect(calls.find((c) => c[0] === 'conversationList')![1][0]).toBeNull();
   });
 
-  it('an interviewer: page reads scoped to their own candidates; invites anyone\'s (M056); no switches or answers', async () => {
+  it('an interviewer gets 403 from every route of the WhatsApp page, which is hidden from them, and nothing is read (M056)', async () => {
     const { store, calls } = fakeStore();
     const app = appAs(AS.interviewer, store);
+    for (const p of ['/api/whatsapp/overview', '/api/whatsapp/conversations', `/api/whatsapp/conversations/${THREAD}`, '/api/whatsapp/questions', '/api/whatsapp/answers', `/api/whatsapp/lexy/eligible?job_mapping_id=${JOB}`]) {
+      const r = await request(app).get(p);
+      expect(r.status, p).toBe(403);
+      // The body every refused role gets from requireRole.
+      expect(r.body, p).toEqual({ error: { type: 'authorization_error', message: 'Insufficient permissions' } });
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('an admin: the page\'s reads carry the filters and no owner', async () => {
+    const { store, calls } = fakeStore();
+    const app = appAs(AS.admin, store);
     await request(app).get('/api/whatsapp/conversations?bot=lexy&needs_team=true');
-    expect(calls.find((c) => c[0] === 'conversationList')![1].slice(0, 2)).toEqual([INTERVIEWER, { bot: 'lexy', needs_team: true }]);
+    expect(calls.find((c) => c[0] === 'conversationList')![1].slice(0, 2)).toEqual([null, { bot: 'lexy', needs_team: true }]);
     await request(app).get(`/api/whatsapp/conversations/${THREAD}`);
-    expect(calls.find((c) => c[0] === 'conversationView')![1]).toEqual([THREAD, INTERVIEWER]);
+    expect(calls.find((c) => c[0] === 'conversationView')![1]).toEqual([THREAD, null]);
     await request(app).get('/api/whatsapp/questions');
-    expect(calls.find((c) => c[0] === 'questionList')![1][0]).toBe(INTERVIEWER);
+    expect(calls.find((c) => c[0] === 'questionList')![1][0]).toBeNull();
     await request(app).get(`/api/whatsapp/lexy/eligible?job_mapping_id=${JOB}`);
-    expect(calls.find((c) => c[0] === 'lexyEligible')![1].slice(0, 2)).toEqual([JOB, INTERVIEWER]);
+    expect(calls.find((c) => c[0] === 'lexyEligible')![1].slice(0, 2)).toEqual([JOB, null]);
+  });
+
+  it('an interviewer invites anyone\'s candidate, as the candidate page does (M056); no switches or answers', async () => {
+    const { store, calls } = fakeStore();
+    const app = appAs(AS.interviewer, store);
 
     // Someone else's candidate is invited too; only a link that does not exist is refused.
     const LINK_NONE = '0e000000-0000-4000-8000-0000000000ff';
@@ -294,13 +311,15 @@ describe('who may do what', () => {
 describe('what the routes answer', () => {
   it('the overview joins the SQL counts with the caps, the booking page and what the caller may do', async () => {
     const { store } = fakeStore();
-    const r = await request(appAs(AS.interviewer, store)).get('/api/whatsapp/overview');
+    const r = await request(appAs(AS.admin, store)).get('/api/whatsapp/overview');
     expect(r.status).toBe(200);
     expect(r.body.switches.lexy).toEqual({ manual: true, auto: false, auto_held: false, auto_held_reason: null, auto_held_at: null, test_numbers_count: 1 });
     expect(r.body.today).toEqual({ total_cap: 200, used: 3, christy: { warm: 1, cold: 0 }, lexy: { invites: 2, reminders: 0 }, lexy_cap: 100, reserve: 100 });
     expect(r.body.config).toEqual({ can_send: false, webhook: false, chat_enabled: false, public_booking_on: true, lexy_reminder_on: false });
     expect(r.body.jobs_without_r1).toEqual([{ job_mapping_id: JOB, job_title: 'Invented Job' }]);
-    expect(r.body.caller).toEqual({ role: 'interviewer', can_switch: false, can_invite: true, can_edit_answers: false });
+    expect(r.body.caller).toEqual({ role: 'admin', can_switch: true, can_invite: true, can_edit_answers: true });
+    const asViewer = await request(appAs(AS.viewer, store)).get('/api/whatsapp/overview');
+    expect(asViewer.body.caller).toEqual({ role: 'viewer', can_switch: false, can_invite: false, can_edit_answers: false });
   });
 
   it('F9: before 0222 is applied the reads are empty and the writes 503', async () => {

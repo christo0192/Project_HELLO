@@ -98,6 +98,7 @@ async function readAs(user: Reader): Promise<Row> {
 const STAFF: Array<[string, Reader]> = [
   ['an admin', { id: STRANGER, appRole: 'admin', active: true }],
   ['the owning interviewer', { id: OWNER_ID, appRole: 'interviewer', active: true }],
+  ['an interviewer who does not own the candidate (M056)', { id: STRANGER, appRole: 'interviewer', active: true }],
   ['a staff viewer', { id: STRANGER, appRole: 'viewer', active: true }],
 ];
 const SHARED: Reader = { id: STRANGER, appRole: 'viewer', active: true, shared: true };

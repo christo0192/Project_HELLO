@@ -10,7 +10,7 @@
  *
  *  - true iff a NON-ARCHIVED mapping names the role, whatever its status;
  *  - an archived-only role is false (a deleted mapping is not a mapped job);
- *  - the interviewer owner filter still applies;
+ *  - an interviewer gets every role, like an admin (M056);
  *  - ONE mapping read for the page (not one per role), and no audit write.
  *
  * The mock applies the filters the route puts on the query to an in-memory
@@ -183,16 +183,16 @@ describe('GET /api/roles — has_ashby_mapping', () => {
     });
   });
 
-  it('keeps the interviewer owner filter, and flags only the rows they see', async () => {
+  it('gives an interviewer every role with its flag, exactly as an admin gets them (M056)', async () => {
     const res = await list('interviewer');
     expect(res.status).toBe(200);
     const roleQuery = queries.find((q) => q.table === 'roles');
-    expect(roleQuery?.filters).toContainEqual(['eq', 'owner_id', ME]);
-    expect(res.body.map((r: { id: string }) => r.id)).not.toContain(R_OTHERS);
-    expect(flags(res.body)[R_LIVE]).toBe(true);
+    expect(roleQuery?.filters.map((f) => f[1])).not.toContain('owner_id');
+    expect(flags(res.body)[R_OTHERS]).toBe(true);
     const mappingQuery = queries.find((q) => q.table === 'ashby_job_mappings');
     const inFilter = mappingQuery?.filters.find(([op]) => op === 'in');
-    expect(inFilter?.[2]).not.toContain(R_OTHERS);
+    expect(inFilter?.[2]).toContain(R_OTHERS);
+    expect(res.body).toEqual((await list('admin')).body);
   });
 
   it('flags a job’s cold and warm agents, and no agent outside the list', async () => {

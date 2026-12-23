@@ -3,9 +3,9 @@
  * 0231), mounted at /api/whatsapp next to routes/whatsapp-staff.ts behind staff sign-in. The JSON is in
  * routes/whatsapp-staff-reply-types.ts.
  *
- * Roles: viewer and up read the reply state and the switch; interviewer and up reply and hand back,
- * an interviewer only on candidates they own (another owner's chat answers 404, never 403, as the
- * conversation read does); admin turns the switch. A shared view-only visitor never reaches these
+ * Roles: only the standalone WhatsApp page calls these routes (the candidate page's panel is read only),
+ * and that page is hidden from interviewers (M056, owner 2026-12-22): 403. A viewer and an admin read the
+ * reply state and the switch; an admin replies, hands back and turns the switch. A shared view-only visitor never reaches these
  * routes (lib/shared-viewer-routes.ts lists none of them: the uniform 403).
  *
  * Every rule is checked in SQL under the thread's lock (whatsapp_staff_reply). The API first reads the
@@ -22,7 +22,7 @@ import { staffReplyProblem } from '../integrations/whatsapp/staff-reply.js';
 import { createSupabaseStaffReplyStore, type StaffReplyStore } from '../integrations/whatsapp/staff-reply-store.js';
 import type { Json } from '../integrations/whatsapp/store.js';
 import { createLogger } from '../lib/logger.js';
-import { requireRole } from '../lib/rbac.js';
+import { ownerFilterOf, requireRole, requireWhatsappPageReader } from '../lib/rbac.js';
 import { supabase } from '../lib/supabase.js';
 import type {
   WhatsappStaffHandbackResult,
@@ -86,8 +86,8 @@ function actorOf(req: Request): Actor | null {
   return { id: u.id, role: u.appRole };
 }
 
-/** The conversation read's owner rule (whatsapp-staff.ts): interviewer = own candidates, others = all. */
-const ownerScope = (a: Actor): string | null => (a.role === 'interviewer' ? a.id : null);
+/** The conversation read's owner rule (whatsapp-staff.ts). Null: every candidate. */
+const ownerScope = (a: Actor): string | null => ownerFilterOf({ id: a.id, appRole: a.role });
 
 function defaultLog(): StaffReplyLog {
   const logger = createLogger('whatsapp_staff_reply');
@@ -114,7 +114,7 @@ export function createWhatsappStaffReplyRouter(deps: WhatsappStaffReplyRouterDep
       });
     };
 
-  router.get('/conversations/:threadId/reply-state', requireRole('viewer'), safe(async (req, res) => {
+  router.get('/conversations/:threadId/reply-state', requireWhatsappPageReader, safe(async (req, res) => {
     const actor = actorOf(req)!;
     const id = UUID.safeParse(req.params.threadId);
     if (!id.success) return fail(res, 400, 'invalid_request');
@@ -141,7 +141,7 @@ export function createWhatsappStaffReplyRouter(deps: WhatsappStaffReplyRouterDep
     return res.json(out);
   }));
 
-  router.post('/conversations/:threadId/reply', requireRole('interviewer'), safe(async (req, res) => {
+  router.post('/conversations/:threadId/reply', requireRole('admin'), safe(async (req, res) => {
     const actor = actorOf(req)!;
     const id = UUID.safeParse(req.params.threadId);
     const b = body(replyBody, req);
@@ -202,7 +202,7 @@ export function createWhatsappStaffReplyRouter(deps: WhatsappStaffReplyRouterDep
     return fail(res, 503, 'whatsapp_write_error');
   }
 
-  router.post('/conversations/:threadId/handback', requireRole('interviewer'), safe(async (req, res) => {
+  router.post('/conversations/:threadId/handback', requireRole('admin'), safe(async (req, res) => {
     const actor = actorOf(req)!;
     const id = UUID.safeParse(req.params.threadId);
     if (!id.success || body(emptyBody, req) === null) return fail(res, 400, 'invalid_request');
@@ -215,7 +215,7 @@ export function createWhatsappStaffReplyRouter(deps: WhatsappStaffReplyRouterDep
     return fail(res, 503, 'whatsapp_write_error');
   }));
 
-  router.get('/staff-reply/settings', requireRole('viewer'), safe(async (_req, res) => {
+  router.get('/staff-reply/settings', requireWhatsappPageReader, safe(async (_req, res) => {
     const j = await store().settings();
     const canSend = whatsappCanSend(config());
     // F9: before 0231 is applied the switch reads off.

@@ -821,7 +821,7 @@ describe('a row leaves in the legacy shape, redacted twice', () => {
   });
 });
 
-describe('notifications: one join for an interviewer in server mode (design 3g)', () => {
+describe('notifications: one read, with the name in server mode (design 3g)', () => {
   const OWN = '0d000000-0000-4000-8000-000000000101';
   const OTHER = '0d000000-0000-4000-8000-000000000102';
   const intent = (i: number, candidate: string | null) => ({
@@ -834,7 +834,7 @@ describe('notifications: one join for an interviewer in server mode (design 3g)'
     engine.tables.notification_intents = [intent(1, OWN), intent(2, OTHER), intent(3, OWN), intent(4, null)];
   });
 
-  it('the same intents, newest first, as the legacy path, in one read, with the candidate\'s name', async () => {
+  it('an interviewer reads every intent as an admin does (M056): newest first, as the legacy path, in one read, with the name', async () => {
     vi.stubEnv('CANDIDATE_LIST_MODE', 'legacy');
     const legacy = await get(INTERVIEWER, '/api/notifications');
     expect(legacy.body.intents.every((i: object) => !('candidate_name' in i))).toBe(true);
@@ -843,9 +843,10 @@ describe('notifications: one join for an interviewer in server mode (design 3g)'
     const joined = await get(INTERVIEWER, '/api/notifications');
     expect(joined.status).toBe(200);
     expect(joined.body.intents.map(({ candidate_name: _n, ...rest }: Record<string, unknown>) => rest)).toEqual(legacy.body.intents);
-    expect(joined.body.intents.map((i: { candidate_name: unknown }) => i.candidate_name)).toEqual(['Own Person', 'Own Person']);
-    expect(joined.body.intents.map((i: { candidate_id: string }) => i.candidate_id)).toEqual([OWN, OWN]);
+    expect(joined.body.intents.map((i: { candidate_name: unknown }) => i.candidate_name)).toEqual([null, 'Own Person', 'Other Person', 'Own Person']);
+    expect(joined.body.intents.map((i: { candidate_id: string | null }) => i.candidate_id)).toEqual([null, OWN, OTHER, OWN]);
     expect(engine.queries.map((q) => q.table)).toEqual(['notification_intents']);
+    expect(joined.body).toEqual((await get(ADMIN, '/api/notifications')).body);
   });
 
   it('an admin reads every intent, with the name in server mode only (null with no candidate)', async () => {

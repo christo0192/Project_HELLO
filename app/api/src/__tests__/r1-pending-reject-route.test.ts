@@ -123,9 +123,16 @@ describe('POST /api/interview-rounds/:id/cancel-pending-reject', () => {
     expect(rpc).toHaveBeenCalledWith('r1_cancel_pending_reject', { p_round_id: ROUND, p_actor: OTHER });
   });
 
-  it('refuses a non-owning interviewer and a viewer, without calling the RPC', async () => {
+  it('lets an interviewer cancel for a candidate somebody else owns, in their own name, audited (M056)', async () => {
+    rpc.mockResolvedValue({ data: { status: 'ok', override: { disabled: false } }, error: null });
     const other = appFor('interviewer', OTHER);
-    expect((await request(other.app).post(`/api/interview-rounds/${ROUND}/cancel-pending-reject`)).status).toBe(403);
+    expect((await request(other.app).post(`/api/interview-rounds/${ROUND}/cancel-pending-reject`)).status).toBe(200);
+    expect(rpc).toHaveBeenCalledWith('r1_cancel_pending_reject', { p_round_id: ROUND, p_actor: OTHER });
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ event: 'resource.update' });
+  });
+
+  it('refuses a viewer, without calling the RPC', async () => {
     const viewer = appFor('viewer', OWNER);
     expect((await request(viewer.app).post(`/api/interview-rounds/${ROUND}/cancel-pending-reject`)).status).toBe(403);
     expect(rpc).not.toHaveBeenCalled();

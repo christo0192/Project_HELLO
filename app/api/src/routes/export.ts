@@ -25,7 +25,7 @@
 
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
-import { requireInterviewer } from '../lib/rbac.js';
+import { isOwnerLimited, requireInterviewer } from '../lib/rbac.js';
 import { validateBody, validateParams } from '../lib/validation.js';
 import { exportCandidateParamSchema, exportReportAuditBodySchema } from '../schemas/export.js';
 import { CSV_BOM, toCsv, csvFilename } from '../lib/export-csv.js';
@@ -323,8 +323,9 @@ exportRouter.get(
  * The stakeholder report (one self-contained HTML file with the call audio
  * embedded) is generated in the browser from the data the signed-in user is
  * already allowed to read, so no server route sees it being built. This route
- * records that it happened: same `export_completed` audit action and the same
- * ownership scope as the CSV route (interviewer owns; admin all). The body is
+ * records that it happened: same `export_completed` audit action as the CSV route,
+ * for any candidate (admin and interviewer, M056; the CSV route above, which no page calls, keeps its
+ * own-candidates-only rule for an interviewer). The body is
  * counts and a flag only (`exportReportAuditBodySchema`); no content is stored.
  * Each recording the report embeds is separately audited as `recording.download`.
  */
@@ -345,7 +346,7 @@ exportRouter.post(
         .eq('id', candidateId)
         .maybeSingle();
       if (!candidate) return res.status(404).json({ error: 'candidate_not_found' });
-      if (user.appRole === 'interviewer' && candidate.owner_id !== user.id) {
+      if (isOwnerLimited(user.appRole) && candidate.owner_id !== user.id) {
         return res.status(403).json(forbiddenBody());
       }
 

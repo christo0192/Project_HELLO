@@ -121,6 +121,22 @@ export function requireRoleOrSharedViewer(minRole: AppRole) {
 }
 
 /**
+ * M056: a read that ONLY the standalone WhatsApp page makes. That page is hidden from interviewers (owner
+ * 2026-12-22), and a viewer keeps the reads it had, so this names who may read instead of a minimum role:
+ * an admin and a viewer. An interviewer, or an unknown role, gets `requireRole`'s own 403. Never use it on a
+ * route another page calls. (Calibration and Business impact refused a viewer already, so they are plain
+ * admin gates.)
+ */
+const WHATSAPP_PAGE_READERS: ReadonlySet<string> = new Set<AppRole>(['admin', 'viewer']);
+export function requireWhatsappPageReader(req: Request, res: Response, next: NextFunction): void {
+  if (!WHATSAPP_PAGE_READERS.has(req.authUser?.appRole ?? '')) {
+    res.status(403).json(forbiddenBody());
+    return;
+  }
+  next();
+}
+
+/**
  * Require viewer role (read-only) — only GET/HEAD allowed.
  */
 export function requireViewer(req: Request, res: Response, next: NextFunction): void {
@@ -213,7 +229,8 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
 // ── Ownership helper ────────────────────────────────────────────────
 
 /**
- * Ownership check for interviewer-scoped resources.
+ * Ownership check for interviewer-scoped resources. No route uses it (M056: what an interviewer may reach
+ * is `isOwnerLimited`); it keeps its old rule and is on the exceptions list of rbac-exceptions-guard.test.ts.
  *
  * Interviewers may only access resources they own (matched by a resource's
  * `created_by` or `interviewer_id` field equalling the user's auth id).

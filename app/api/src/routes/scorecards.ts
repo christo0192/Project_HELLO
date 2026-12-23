@@ -26,7 +26,7 @@ import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
 import { supabase } from '../lib/supabase.js';
 import { validateBody, validateParams } from '../lib/validation.js';
-import { requireRole } from '../lib/rbac.js';
+import { isOwnerLimited, ownerFilterOf, requireRole } from '../lib/rbac.js';
 import { recordAudit } from '../lib/audit.js';
 import { loadActiveRoleScorecard } from '../lib/scorecards/store.js';
 import {
@@ -115,11 +115,12 @@ function deriveKey(name: string): string | null {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Metric library — admin only
+// Metric library — reading it is interviewer and above (the agent's scorecard editor lists it);
+// changing it is admin only (the Scorebar page)
 // ═══════════════════════════════════════════════════════════════════════
 
 // GET /metrics — list non-archived templates, ordered by name.
-scorecardsRouter.get('/metrics', requireRole('admin'), async (_req, res, next) => {
+scorecardsRouter.get('/metrics', requireRole('interviewer'), async (_req, res, next) => {
   const { data, error } = await supabase
     .from(LIBRARY)
     .select('*')
@@ -339,7 +340,7 @@ scorecardsRouter.post(
 );
 
 // ═══════════════════════════════════════════════════════════════════════
-// Role scorecard — interviewer owns own role via owner_id, admin all
+// Role scorecard — admin and interviewer, any role (M056)
 // ═══════════════════════════════════════════════════════════════════════
 
 interface RoleAccessRow {
@@ -349,9 +350,9 @@ interface RoleAccessRow {
 }
 
 /**
- * Load the role and enforce ownership. Returns the role row, or null after
- * having already responded (404 unknown role, 403 non-owner interviewer, 500
- * on read error). Viewers and admins are never owner-scoped here.
+ * Load the role. Returns the role row, or null after having already responded
+ * (404 unknown role, 500 on read error, 403 for a role limited to its own
+ * records: none today, lib/rbac.ts).
  */
 async function loadRoleWithAccess(req: any, res: any): Promise<RoleAccessRow | null> {
   const { data, error } = await supabase
@@ -367,7 +368,7 @@ async function loadRoleWithAccess(req: any, res: any): Promise<RoleAccessRow | n
     res.status(404).json({ error: 'role_not_found' });
     return null;
   }
-  if (req.authUser?.appRole === 'interviewer' && data.owner_id !== req.authUser.id) {
+  if (isOwnerLimited(req.authUser?.appRole) && data.owner_id !== req.authUser?.id) {
     forbidden(res);
     return null;
   }
@@ -376,11 +377,10 @@ async function loadRoleWithAccess(req: any, res: any): Promise<RoleAccessRow | n
 
 // GET /roles/:roleId/scorecard — the active immutable version (or null).
 //
-// OWNER-SCOPED, not viewer-readable: the active scorecard exposes the role's
-// internal per-metric config (instructions, rubric, weights) — recruiter scoring
-// IP. So it is gated exactly like the PUT: requireRole('interviewer') blocks
-// viewers, and loadRoleWithAccess then owner-scopes interviewers (a non-owner
-// interviewer gets 403) while admins see all.
+// NOT viewer-readable: the active scorecard exposes the role's internal
+// per-metric config (instructions, rubric, weights) — recruiter scoring IP. So
+// it is gated exactly like the PUT: requireRole('interviewer') blocks viewers;
+// admins and interviewers see every role's.
 scorecardsRouter.get(
   '/roles/:roleId/scorecard',
   requireRole('interviewer'),
@@ -506,9 +506,10 @@ scorecardsRouter.put(
     if (mErr) return mapWriteError(res, next, mErr);
 
     // (3) Repoint the role's active version (pointer trigger asserts the
-    // version belongs to the role). Owner-scope the update for interviewers.
+    // version belongs to the role).
     let updateQ = supabase.from('roles').update({ active_scorecard_version_id: versionId }).eq('id', roleId);
-    if (req.authUser?.appRole === 'interviewer') updateQ = updateQ.eq('owner_id', req.authUser.id);
+    const ownerId = ownerFilterOf(req.authUser);
+    if (ownerId !== null) updateQ = updateQ.eq('owner_id', ownerId);
     const { data: updated, error: uErr } = await updateQ.select('id').maybeSingle();
     if (uErr) return mapWriteError(res, next, uErr);
     if (!updated) return res.status(404).json({ error: 'role_not_found' });

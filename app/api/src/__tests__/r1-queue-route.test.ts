@@ -2,7 +2,7 @@
  * GET /api/interview-rounds and POST /api/interview-rounds/search: the R1 queue, one server page at a time.
  *
  * What this pins is what the queue must never get wrong: who sees which round (the candidate-access
- * rule, so an interviewer only ever pages through their own), which view a round sits in, what an
+ * rule: every staff role pages through every candidate, M056), which view a round sits in, what an
  * appeal withholds and that a view cannot give it away, what a withdrawn consent says, that a failed
  * read fails the page rather than dropping rows, and that a search puts a candidate's name in no URL.
  * Scale is driven in scale-guard.test.ts.
@@ -291,18 +291,21 @@ describeBoth('who sees what', () => {
     expect(rowIds((await list('', role, OTHER)).body)).toEqual([roundId(0), roundId(1), roundId(2)]);
   });
 
-  it('an interviewer sees only candidates they own, whoever sent the round', async () => {
+  it('an interviewer sees every candidate, whoever owns them and whoever sent the round (M056)', async () => {
     engine.tables.interview_rounds[0].created_by = OTHER;
     const res = await list('', 'interviewer', OWNER);
-    expect(rowIds(res.body)).toEqual([roundId(0)]);
-    expect(res.body.total).toBe(1);
+    expect(rowIds(res.body)).toEqual([roundId(0), roundId(1), roundId(2)]);
+    expect(res.body.total).toBe(3);
+    expect(res.body).toEqual((await list('', 'admin', OWNER)).body);
   });
 
-  it('a search cannot reach past that rule, and the count says nothing about what it found elsewhere', async () => {
-    expect((await find('Candidate 1', '', 'interviewer', OWNER)).body).toMatchObject({ rounds: [], total: 0 });
-    const own = await find('Candidate', '', 'interviewer', OWNER);
-    expect(rowIds(own.body)).toEqual([roundId(0)]);
-    expect(own.body.total).toBe(1);
+  it('a search follows the same rule, and the count with it', async () => {
+    const one = await find('Candidate 1', '', 'interviewer', OWNER);
+    expect(rowIds(one.body)).toEqual([roundId(1)]);
+    expect(one.body.total).toBe(1);
+    const all = await find('Candidate', '', 'interviewer', OWNER);
+    expect(rowIds(all.body)).toEqual([roundId(0), roundId(1), roundId(2)]);
+    expect(all.body.total).toBe(3);
   });
 
   it('refuses an inactive user', async () => {
@@ -831,8 +834,9 @@ describe('review marks (0171): the views follow a person\'s mark', () => {
     expect(body.rounds.map((round: Row) => round.review_mark)).toEqual([
       { reviewed_at: '2026-12-10T09:00:00.000Z', reviewed_by: REVIEWER }, null, null, null,
     ]);
-    const mine = await list('?view=all', 'interviewer', OWNER);
-    expect(mine.body.counts).toEqual({ 'to-review': 1, reviewed: 1, 'in-progress': 1, all: 3 });
+    // An interviewer's counts are the same, the candidate somebody else owns included (M056).
+    const theirs = await list('?view=all', 'interviewer', OWNER);
+    expect(theirs.body.counts).toEqual({ 'to-review': 2, reviewed: 1, 'in-progress': 1, all: 4 });
   });
 
   it('keeps an appeal-blocked candidate out of both, so they are neither Reviewed nor Not reviewed', async () => {

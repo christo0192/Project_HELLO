@@ -20,10 +20,7 @@
  * carry one. `role_id` is nulled during per-day aggregation, and the job
  * rollup's `job_mapping_id` never reaches a series row. `breakdown=role` adds
  * per-role TOTALS (role ids and counts, no series) for the roles the caller
- * sees in GET /api/roles: an interviewer only the roles they own.
- *
- * KNOWN GAP, unchanged here: the unfiltered totals and a `role_id` read have no
- * owner check (any interviewer may ask for any role id); that predates M045.
+ * sees in GET /api/roles: every role, for an interviewer as for an admin (M056).
  *
  * M045 S6 refresh on view: with `FUNNEL_ROLLUP_MODE=diff` the roll-up is
  * brought up to date first when this process has not checked it for a minute
@@ -33,7 +30,7 @@
 
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { supabase } from '../lib/supabase.js';
-import { requireRole } from '../lib/rbac.js';
+import { ownerFilterOf, requireRole } from '../lib/rbac.js';
 import { validateQuery } from '../lib/validation.js';
 import { screeningFunnelSummaryQuerySchema } from '../schemas/funnel.js';
 import { loadFunnelSummary } from '../lib/funnel/summary.js';
@@ -74,9 +71,8 @@ funnelRouter.get(
           ? {
               breakdown: 'role' as const,
               // The breakdown lists roles, so it lists only those the caller
-              // sees in GET /api/roles: an interviewer their own, an admin
-              // every one. (The totals and a role_id read are unchanged.)
-              breakdownOwnerId: req.authUser?.appRole === 'interviewer' ? req.authUser.id : null,
+              // sees in GET /api/roles: the same rule, so every one.
+              breakdownOwnerId: ownerFilterOf(req.authUser),
             }
           : {}),
       });

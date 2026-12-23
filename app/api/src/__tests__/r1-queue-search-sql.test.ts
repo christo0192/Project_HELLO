@@ -233,14 +233,14 @@ describeBoth('the search in SQL answers as the scan does', () => {
     expect((await find('candidate', '?view=all&page_size=50')).body.total).toBe(26);
   });
 
-  it('cannot reach past who-sees-what', async () => {
+  it('asks for every candidate for each staff role, whoever owns them (M056)', async () => {
     addRound(0, {}, { owner_id: OWNER });
     addRound(1, {}, { owner_id: OTHER });
     addRound(2, {}, { owner_id: null });
-    expect((await find('Candidate 1', '', 'interviewer', OWNER)).body).toMatchObject({ rounds: [], total: 0 });
-    const own = await find('Candidate', '', 'interviewer', OWNER);
-    expect(rowIds(own.body)).toEqual([roundId(0)]);
-    expect(rpcCalls.at(-1)!.args).toMatchObject({ p_sees_all: false, p_owner_id: OWNER });
+    expect(rowIds((await find('Candidate 1', '', 'interviewer', OWNER)).body)).toEqual([roundId(1)]);
+    const all = await find('Candidate', '', 'interviewer', OWNER);
+    expect([...rowIds(all.body)].sort()).toEqual([roundId(0), roundId(1), roundId(2)]);
+    expect(rpcCalls.at(-1)!.args).toMatchObject({ p_sees_all: true, p_owner_id: null });
     expect((await find('Candidate', '', 'viewer', OTHER)).body.total).toBe(3);
     expect(rpcCalls.at(-1)!.args).toMatchObject({ p_sees_all: true, p_owner_id: null });
   });

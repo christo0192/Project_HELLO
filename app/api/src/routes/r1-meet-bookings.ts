@@ -12,10 +12,9 @@
  * 404 because, as far as this API is concerned, no booking exists while Meet is off. The checks that
  * need no database (the caller's account, the query, the id) still answer first.
  *
- * WHO SEES WHAT. Viewer and above (`requireRole('viewer')`), by the rule of the R1 video, applied as
- * a filter on the read (`lib/r1/meet/bookings-read.ts`): admin and viewer every booking, an
- * interviewer only one whose candidate they own, an inactive account nobody (403 `access_denied`,
- * recorded like the R1 queue's refusal). A list read, so a successful read is not audited, as the
+ * WHO SEES WHAT. Viewer and above (`requireRole('viewer')`), by the rule of the R1 video
+ * (`lib/r1/meet/bookings-read.ts`): every staff role every booking (M056), an inactive account nobody
+ * (403 `access_denied`, recorded like the R1 queue's refusal). A list read, so a successful read is not audited, as the
  * queue is not.
  *
  * WHAT LEAVES. Thirteen fields: id, candidate_id, round_id, status, reason, start_at, end_at,
@@ -24,7 +23,7 @@
  * Recall bot, the session, the profile, or a calendar, manage or request column of 0143. Every answer
  * is `Cache-Control: no-store`.
  *
- * THE STAFF-TRIAL MARKER (M044 S01). Admin only (`requireRole('admin')`, and active). The body is
+ * THE STAFF-TRIAL MARKER (M044 S01). Admin or interviewer (`requireRole('interviewer')`, and active). The body is
  * exactly `{ "staff_trial": true | false }`. It changes while the booking has no bot, or while its bot
  * is scheduled and not yet sent to the call; with `R1_MEET_VIDEO_SOURCE=staff` and video on, a change
  * that alters what that bot records replaces it (lib/r1/meet/staff-trial.ts: the public move's release,
@@ -168,7 +167,7 @@ export function createR1MeetBookingsRouter(deps: R1MeetBookingsRouterDeps = {}):
     }
   });
 
-  router.put('/interview-rounds/meet-bookings/:id/staff-trial', requireRole('admin'), async (req, res, next) => {
+  router.put('/interview-rounds/meet-bookings/:id/staff-trial', requireRole('interviewer'), async (req, res, next) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
       const actor = staffActor(req);

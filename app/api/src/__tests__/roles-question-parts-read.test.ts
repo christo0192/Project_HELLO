@@ -114,10 +114,11 @@ describe('GET /api/roles/:id/question-parts', () => {
     expect((supabase.from as ReturnType<typeof vi.fn>).mock.calls.length).toBe(before);
   });
 
-  it('an interviewer reads only their own role; a missing role is 404', async () => {
+  it('an interviewer reads any role, with no owner filter (M056); a missing role is 404', async () => {
     setRoleQuestionPartsStoreForTests(store(new Map()));
-    await request(app('interviewer')).get(`/api/roles/${ROLE}/question-parts`).set(AUTH);
-    expect(filters).toContainEqual(['owner_id', OWNER]);
+    expect((await request(app('interviewer')).get(`/api/roles/${ROLE}/question-parts`).set(AUTH)).status).toBe(200);
+    expect(filters).toContainEqual(['id', ROLE]);
+    expect(filters.map(([col]) => col)).not.toContain('owner_id');
     roleRow = null;
     expect((await request(app()).get(`/api/roles/${ROLE}/question-parts`).set(AUTH)).status).toBe(404);
   });

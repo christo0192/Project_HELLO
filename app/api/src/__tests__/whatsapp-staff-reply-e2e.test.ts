@@ -14,7 +14,8 @@
  * Walks, on one Christy person and one Lexy person:
  *   1. dark: the reply is refused `off`, nothing is stored;
  *   2. an admin turns the switch on; the candidate writes; Christy's model answers as plain text;
- *   3. the owning TA reads the chat and replies; a double click sends once; another interviewer gets 404;
+ *   3. a TA (admin: the page is hidden from interviewers, M056) reads the chat and replies; a double click
+ *      sends once; an interviewer gets 403;
  *      a second TA who read the chat before that reply gets stale_view; the sender sends it as plain text
  *      (preview_url false, signed); delivered and read reach the panel;
  *   4. the candidate writes again: the model is NOT asked; the chat is back in "Needs the team";
@@ -194,7 +195,7 @@ describe.skipIf(!PGLITE_DIR)('TA replies to WhatsApp chats from HIKU, end to end
     app.use('/api/whatsapp', createWhatsappStaffReplyRouter({ store: () => replies, config: () => loadWhatsappConfig(env), booking, clock: () => now, log }));
     return app;
   };
-  const priya = () => staffApp(PRIYA, 'interviewer');
+  const priya = () => staffApp(PRIYA, 'admin');
   /** The `at` of the newest message the panel shows, as the panel received it. */
   const newestAt = async (t: string, app = priya()) => {
     const conv = await request(app).get(`/api/whatsapp/conversations/${t}`);
@@ -275,7 +276,7 @@ describe.skipIf(!PGLITE_DIR)('TA replies to WhatsApp chats from HIKU, end to end
     expect(last.text.body).toBe('Happy to help with that.');
   });
 
-  it('3. the owning TA replies; a double click sends once; another interviewer gets 404; a stale second TA is refused', async () => {
+  it('3. the TA replies; a double click sends once; an interviewer gets 403; a stale second TA is refused', async () => {
     now = T(3);
     await say('What is the salary?');
     now = T(4);
@@ -294,7 +295,7 @@ describe.skipIf(!PGLITE_DIR)('TA replies to WhatsApp chats from HIKU, end to end
         where m.id = $1`, [r.body.message_id]);
     expect(row).toEqual({ status: 'queued', purpose: 'reply', body: `The pay band is shared in the next call.${SIGNED}` });
     const other = staffApp('00000000-0000-4000-8090-000000000003', 'interviewer');
-    expect((await replyAs(other, thread, 'Hello', key(3), seenUntil)).status).toBe(404);
+    expect((await replyAs(other, thread, 'Hello', key(3), seenUntil)).status).toBe(403);
     const second = await replyAs(staffApp(ARJUN, 'admin'), thread, 'From Arjun', key(4), seenUntil);
     expect([second.status, second.body]).toEqual([409, { error: 'refused', code: 'stale_view' }]);
     expect(await staffRows(thread)).toBe(1);

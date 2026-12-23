@@ -206,10 +206,17 @@ describe('bot_type on create and update', () => {
     expect(roleWrites('update')).toHaveLength(0);
   });
 
-  it("an interviewer cannot type another owner's agent (404)", async () => {
-    db.roles[0].owner_id = OTHER;
+  it.each([['another owner', OTHER], ['nobody', null]])("an interviewer types %s's agent, and its owner does not change (M056)", async (_who, ownerId) => {
+    db.roles[0].owner_id = ownerId;
     const res = await request(app()).put(`/api/roles/${SRC}`).set(AUTH).send({ bot_type: 'cold' });
-    expect(res.status).toBe(404);
+    expect(res.status).toBe(200);
+    expect(roleWrites('update').map((w) => w.payload)).toEqual([{ bot_type: 'cold' }]);
+    expect(db.roles[0].owner_id).toBe(ownerId);
+  });
+
+  it('a viewer cannot (403, nothing written)', async () => {
+    const res = await request(app('viewer')).put(`/api/roles/${SRC}`).set(AUTH).send({ bot_type: 'cold' });
+    expect(res.status).toBe(403);
     expect(roleWrites('update')).toHaveLength(0);
   });
 });
@@ -284,11 +291,12 @@ describe('POST /api/roles/:id/duplicate', () => {
     expect(db.roles).toHaveLength(3);
   });
 
-  it("an interviewer cannot duplicate another owner's agent (404, nothing written)", async () => {
+  it("an interviewer duplicates another owner's agent: the copy is theirs, the source keeps its owner (M056)", async () => {
     db.roles[0].owner_id = OTHER;
     const res = await request(app()).post(`/api/roles/${SRC}/duplicate`).set(AUTH).send({});
-    expect(res.status).toBe(404);
-    expect(writes).toHaveLength(0);
+    expect(res.status).toBe(201);
+    expect((roleWrites('insert')[0].payload as Row).owner_id).toBe(OWNER);
+    expect(db.roles.find((r) => r.id === SRC)!.owner_id).toBe(OTHER);
   });
 
   it('refuses an R1 agent (409) and a body', async () => {
@@ -354,14 +362,14 @@ describe('POST /api/roles/:id/archive', () => {
     expect(recordAudit).not.toHaveBeenCalled();
   });
 
-  it("refuses R1 (409) and another owner's agent (404)", async () => {
+  it("refuses R1 (409); another owner's agent is archived too, and its owner does not change (M056)", async () => {
     const r1 = await request(app()).post(`/api/roles/${R1}/archive`).set(AUTH).send({});
     expect(r1.status).toBe(409);
     expect(r1.body.error.message).toBe('R1 role-play agents are managed on the R1 page.');
-    db.roles[0].owner_id = OTHER;
-    const other = await request(app()).post(`/api/roles/${SRC}/archive`).set(AUTH).send({});
-    expect(other.status).toBe(404);
     expect(writes).toHaveLength(0);
+    db.roles[0].owner_id = OTHER;
+    await request(app()).post(`/api/roles/${SRC}/archive`).set(AUTH).send({}).expect(200);
+    expect(db.roles[0]).toMatchObject({ is_active: false, owner_id: OTHER });
   });
 
   it('an admin may archive any agent', async () => {

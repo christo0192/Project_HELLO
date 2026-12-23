@@ -1,6 +1,6 @@
 /**
- * Who may play an R1 recording (IMPLEMENTER-RULES C6): exactly the people who could open the
- * candidate's detail page.
+ * Who may see R1 records (the queue, a review, a recording, a Meet booking; IMPLEMENTER-RULES C6):
+ * exactly the people who could open the candidate's detail page.
  *
  *   admin, interviewer, viewer   any candidate (M056; an interviewer only their own before)
  *   an unknown role              nobody
@@ -15,12 +15,12 @@ export interface R1StaffActor {
   readonly active: boolean;
 }
 
-/** Roles that see every candidate. */
+/** Does this actor's role see every candidate? The one rule of lib/rbac.ts: no staff role is limited to its own. */
 export function seesEveryCandidate(actor: Pick<R1StaffActor, 'appRole'>): boolean {
-  return actor.appRole === 'admin' || actor.appRole === 'viewer';
+  return !isOwnerLimited(actor.appRole);
 }
 
 /** May this actor play recordings, any candidate's? No read is needed: no staff role is limited to its own. */
 export function staffMayPlayRecordings(actor: R1StaffActor): boolean {
-  return actor.active && !isOwnerLimited(actor.appRole);
+  return actor.active && seesEveryCandidate(actor);
 }

@@ -1,5 +1,5 @@
 /**
- * The staff-trial marker of a Meet booking (M044 S01, dark): an admin marks a booking as a staff
+ * The staff-trial marker of a Meet booking (M044 S01, dark): an admin or an interviewer marks a booking as a staff
  * trial on the Meet bookings page, so `R1_MEET_VIDEO_SOURCE=staff` (video-config.ts) creates its bot
  * with the candidate-only video while every other booking keeps today's. The route is
  * `PUT /api/interview-rounds/meet-bookings/{id}/staff-trial` (routes/r1-meet-bookings.ts), which
@@ -35,7 +35,7 @@
  * TRUTHFUL. The marker is written only after the bot it would describe is gone, on the generation
  * whose bot `ensure_bot` will make from it; `video_source` always describes the bot actually attached.
  * So a failure part-way leaves either the old bot and the old marker, or the old marker and a new bot
- * made from it: never a marker that claims a bot it did not get, and the admin read shows both.
+ * made from it: never a marker that claims a bot it did not get, and the staff read shows both.
  *
  * IDEMPOTENT. Asking for the value the booking already has is `ok` with `changed: false`, whatever the
  * status, and writes nothing (so nothing is audited). Logs are closed words only: never an id.
@@ -44,6 +44,7 @@
  */
 
 import type { supabase } from '../../supabase.js';
+import { hasFullAccess } from '../../rbac.js';
 import type { R1StaffActor } from '../recording/access.js';
 import { readR1MeetBooking, type R1MeetBookingView } from './bookings-read.js';
 import { R1MeetJobError, R1_MEET_MAX_VERSION, r1MeetJobs, type R1MeetJobSpec } from './jobs.js';
@@ -193,7 +194,7 @@ async function settle(
 
 /**
  * Mark (`staffTrial: true`) or unmark one booking. `bookingId` must already be a lower-case uuid (the
- * route canonicalises it). Admin only, and active. Never rejects.
+ * route canonicalises it). Admin or interviewer (M056), and active. Never rejects.
  */
 export async function setR1MeetStaffTrial(
   deps: R1MeetStaffTrialDeps,
@@ -201,7 +202,7 @@ export async function setR1MeetStaffTrial(
   bookingId: string,
   staffTrial: boolean,
 ): Promise<R1MeetStaffTrialResult> {
-  if (actor.active !== true || actor.appRole !== 'admin') return FORBIDDEN;
+  if (actor.active !== true || !hasFullAccess(actor.appRole)) return FORBIDDEN;
   if (!LOWER_UUID.test(bookingId) || typeof staffTrial !== 'boolean') return NOT_FOUND;
   try {
     const store = createR1MeetStore(deps.db);
