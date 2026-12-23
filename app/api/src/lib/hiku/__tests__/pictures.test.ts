@@ -208,7 +208,7 @@ describe('processPictureUpload', () => {
     expect(await processPictureUpload(jpeg(4097, 100), { scanner: clean })).toMatchObject({ ok: false, status: 422, code: 'picture_dimensions' });
     expect(await processPictureUpload(webpLossless(4096, 4096), { scanner: clean })).toMatchObject({ ok: true });
     expect(await processPictureUpload(jpeg(0, 100), { scanner: clean })).toMatchObject({ ok: false, code: 'picture_dimensions' });
-    expect(await processPictureUpload(tableThreeRows(), { scanner: infected })).toEqual({ ok: false, status: 422, code: 'not_clean', reason: 'infected', message: HIKU_PICTURE_TEXT.infected });
+    expect(await processPictureUpload(tableThreeRows(), { scanner: infected })).toEqual({ ok: false, status: 422, code: 'not_clean', reason: 'infected', logCode: 'infected', message: HIKU_PICTURE_TEXT.infected });
     // The user is told only "could not be checked"; what the scanner said (here: stale signatures) goes to the log.
     expect(await processPictureUpload(tableThreeRows(), { scanner: stale })).toMatchObject({ ok: false, code: 'not_clean', reason: 'scanner_error', logCode: 'scanner_signatures_stale', message: HIKU_PICTURE_TEXT.notScanned });
     expect(await processPictureUpload(tableThreeRows(), { scanner: broken })).toMatchObject({ ok: false, code: 'not_clean', reason: 'scanner_error' });
