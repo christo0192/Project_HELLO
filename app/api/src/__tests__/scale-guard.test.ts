@@ -42,6 +42,7 @@ import request from 'supertest';
 import { createApp } from '../app.js';
 import { mockAuthGetUser, type AuthUser } from '../lib/auth.js';
 import { ID_BATCH_SIZE, POSTGREST_MAX_ROWS } from '../lib/id-batches.js';
+import { MemoryRateLimitStore, setRateLimitStore } from '../lib/rate-limit.js';
 import { scaleDb as engine, UNDICI_OVERFLOW_ERROR, type RecordedQuery, type Row } from './support/scale-db.js';
 import {
   CALENDAR_FROM, CALENDAR_TO, FAILURES_FROM, FUNNEL_FROM, FUNNEL_TO, SCALE_ADMIN_ID, SCALE_INTERVIEWER_ID,
@@ -111,6 +112,10 @@ function expectNoSilentLimit(reportsCut: readonly string[] = []): void {
 
 beforeEach(() => {
   engine.reset({ overflowAt: ID_BATCH_SIZE });
+  // Every request here comes from one IP, and the suite sends more than the
+  // limiter's 300 a minute. Each test starts with a full allowance, so a fast
+  // machine is not answered 429 by a limit this suite is not about.
+  setRateLimitStore(new MemoryRateLimitStore());
   // Rows a read's ORDER BY leaves tied come back in a different order per read,
   // as Postgres may answer them, so a paged read with no total order skips and
   // repeats rows here too.
