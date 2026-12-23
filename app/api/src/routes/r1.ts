@@ -43,8 +43,9 @@ function r1Enabled(res: Response): boolean {
 }
 /** Reads: every staff role. Changes: admin and interviewer. Any candidate, whoever owns it, and its owner never changes (M056). */
 const mayTouch = (req: Request, write: boolean): boolean => (write ? hasFullAccess(req.authUser?.appRole) : !isOwnerLimited(req.authUser?.appRole));
+// owner_id is read but not used here: the role-play recording (r1-structured-runtime-roleplay.test.ts) holds this read as main makes it.
 async function candidateAccess(req: Request, res: Response, candidateId: string, write = false): Promise<any | null> {
-  const { data: candidate, error } = await supabase.from('candidates').select('id,status,decision_use_blocked_at').eq('id', candidateId).maybeSingle();
+  const { data: candidate, error } = await supabase.from('candidates').select('id,owner_id,status,decision_use_blocked_at').eq('id', candidateId).maybeSingle();
   if (error || !candidate) { res.status(404).json({ error: 'not_found' }); return null; }
   if (mayTouch(req, write)) return candidate;
   res.status(403).json({ error: 'access_denied' }); return null;
