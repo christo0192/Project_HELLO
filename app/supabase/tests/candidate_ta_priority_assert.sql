@@ -238,7 +238,7 @@ values (_tp.aid(132), _tp.sid(131), _tp.cid(13), 2, _tp.ver('main'), _tp.metrics
         'phone', timestamptz '2026-12-11 10:00+00', 2);
 -- 12's R1 round, session and assessment, newer than its phone one.
 insert into screening_v2.interview_rounds (id, candidate_id, role_id, link_token_digest, expires_at, created_by)
-values ('02440000-0000-4000-8400-000000000012', _tp.cid(12), _tp.role('main'), repeat('d', 64), now() + interval '1 day',
+values ('02440000-0000-4000-8400-000000000012', _tp.cid(12), _tp.role('main'), md5('m058-ta-priority-round-12a') || md5('m058-ta-priority-round-12b'), now() + interval '1 day',
         '02440000-0000-4000-8000-0000000000a1');
 insert into screening_v2.call_sessions (id, candidate_id, role_id, mode, provider, external_call_id, status, interview_round_id)
 values (_tp.sid(122), _tp.cid(12), _tp.role('main'), 'browser', 'livekit', 'tp-call-r1-12', 'created',
