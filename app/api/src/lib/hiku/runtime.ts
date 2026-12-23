@@ -399,6 +399,9 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
   // M047 S5: the reviewer queue and the review tools (HIKU_REVIEWS_ENABLED and the continuous engine only).
   const reviewPart = createReviewPart({ config, store, driver, clock, machineId, supabase: options.supabase, log: (e, f) => log(e, f), ...(options.makeReviewDeps ?? {}) });
   reviewSpend = (usage) => reviewPart.withReviewSpend(usage);
+  // M047 reads (R69): built once, shared by the /api/hiku/reads routes (the handle's `reads`) and the ready-made
+  // reports' database figures (the same reader, so the same role and views).
+  const readsDeps = options.makeReads ? options.makeReads() : createHikuReadsDeps(options.supabase);
   const registry = new HikuToolRegistry(createHikuToolSet({
     routes,
     turnMemo,
@@ -431,6 +434,12 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
         pipelineReader ??= options.makePipeline ? options.makePipeline() : createSupabasePipelineReader(needClient());
         return pipelineReader(q);
       },
+    },
+    readyReports: {
+      db: () => readsDeps.db,
+      dbReadsOn: () => config.capabilities.db_query,
+      countCallsSince: (userId, tool, sinceIso) => readsDeps.countCallsSince(userId, tool, sinceIso),
+      toolTimeoutMs: config.toolTimeoutMs,
     },
     ...(config.engine === 'continuous' ? { readsPerTurn: HIKU_CONTINUOUS_UNCAPPED } : {}),
     ...(reviewPart.toolDeps() ? { reviews: reviewPart.toolDeps()! } : {}),
@@ -529,7 +538,7 @@ export function createHikuRuntime(options: CreateHikuRuntimeOptions = {}): HikuR
     uploads,
     reports,
     prepareDigest: (input) => prepareDigest({ config, routes, reports, store, events, clock }, input),
-    reads: options.makeReads ? options.makeReads() : createHikuReadsDeps(options.supabase),
+    reads: readsDeps,
     mine,
     changeLog,
     writes: options.makeWrites ? options.makeWrites() : createHikuWritesDeps(options.supabase),

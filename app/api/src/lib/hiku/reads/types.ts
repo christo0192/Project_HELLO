@@ -1,5 +1,5 @@
 /**
- * Ask Hiku reads: the SQL type of every hiku_read column (migrations 0201, 0223 and 0229), as the query compiler needs it.
+ * Ask Hiku reads: the SQL type of every hiku_read column (migrations 0201, 0223, 0229 and 0236), as the query compiler needs it.
  * Generated from the database (information_schema.columns, `data_type`). The SQL assert file checks the md5 of
  * `hikuReadTypeListing()` against the live views, so a view or column change not made here fails a test.
  */
@@ -41,6 +41,10 @@ export const HIKU_READ_DATA_TYPES: Readonly<Record<string, Readonly<Record<strin
     max_attempts: 'integer', scheduled_at: 'timestamp with time zone', error_code: 'text',
     last_error_at: 'timestamp with time zone', source_session_id: 'uuid',
     created_at: 'timestamp with time zone', updated_at: 'timestamp with time zone',
+  }),
+  ashby_stages: Object.freeze({
+    stage_id: 'text', interview_plan_id: 'text', title: 'text', stage_type: 'text', order_in_plan: 'integer',
+    milestone: 'text',
   }),
   assessments: Object.freeze({
     id: 'uuid', session_id: 'uuid', candidate_id: 'uuid', source: 'text', partial: 'boolean',
@@ -161,6 +165,11 @@ export const HIKU_READ_DATA_TYPES: Readonly<Record<string, Readonly<Record<strin
     interview_round_id: 'uuid', started_at: 'timestamp with time zone', started_on_ist: 'date',
     ended_at: 'timestamp with time zone', duration_sec: 'integer', waiting_at: 'timestamp with time zone',
     created_at: 'timestamp with time zone', updated_at: 'timestamp with time zone',
+  }),
+  ta_decisions: Object.freeze({
+    application_id: 'uuid', candidate_id: 'uuid', job_mapping_id: 'uuid', role_id: 'uuid',
+    decision_use_blocked: 'boolean', ta_decision: 'text', has_ai_scorecard: 'boolean', current_stage_id: 'text',
+    stage_entered_on_ist: 'date', archived_on_ist: 'date', decided_on_ist: 'date',
   }),
   ta_feedback: Object.freeze({
     id: 'uuid', application_id: 'uuid', candidate_id: 'uuid', author_kind: 'text', form_kind: 'text',

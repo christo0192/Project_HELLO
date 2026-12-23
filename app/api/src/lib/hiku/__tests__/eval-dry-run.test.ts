@@ -52,7 +52,8 @@ describe('dry run of every case (scripted driver, no model call)', () => {
     expect(files).toEqual([...ran.map((c) => `${c.id}.md`), 'rating-sheet.md', 'run.json', 'summary.md'].sort());
     const calls = outcome.results.reduce((n, r) => n + r.metrics.calls, 0);
     expect(outcome.run.callsUsed).toBe(calls);
-    expect(calls).toBeLessThanOrEqual(250);
+    // 250 until the ready-made report cases u1 to u5 (two calls each on the step engine; u4 and u5 added four): 260.
+    expect(calls).toBeLessThanOrEqual(260);
     // The click turns drove the real confirm.ts: what it answered, and the confirmation turn ran.
     const click = (id: string, turn: number) => outcome.results.find((r) => r.trace.spec.id === id)!.trace.turns[turn - 1];
     expect(click('g2-declined-then-live', 2)).toMatchObject({ click: { decision: 'decline', status: 'declined' }, state: 'done' });
