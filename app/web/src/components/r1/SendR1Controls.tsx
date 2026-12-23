@@ -16,8 +16,9 @@
  *
  * Interview (structured Lexy bots, design v3 3.6 and 7.3). Only when GET /api/me says `lexy_bots: true`
  * (`lexyBotsEnabledFor`), opening the confirmation reads the live interview bots and the suggestion for
- * this candidate (`GET /api/r1-bots/suggest`, the bot of their job), and an "Interview" select offers the
- * mock call or one of those bots, the suggestion chosen first. A chosen bot adds only its id to the send.
+ * this candidate (`GET /api/r1-bots/suggest`, the bot of their job), and an "Interview" picker (the
+ * dashboard's Combobox, never a native select) offers the mock call or one of those bots, the suggestion
+ * chosen first. A chosen bot adds only its id to the send.
  * Without the flag, with structured interviews switched off, with the bot routes off on this API, or when
  * no bot can be offered, nothing of it is drawn and the send is exactly today's request.
  *
@@ -34,8 +35,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, ApiError } from '../../api';
-import { CandidateButton, CandidateLabel } from '../design/candidate';
-import { cx } from '../design/cx';
+import { CandidateButton } from '../design/candidate';
+import { Combobox } from '../design/Combobox';
+import type { ComboboxOption } from '../design/Combobox';
 import { interviewOptions } from '../lexy-bots/ChangeJobInterviewDialog';
 import { apiClient } from '../../lib/api-client';
 import { useAuthMe } from '../../lib/auth';
@@ -100,6 +102,11 @@ const NO_CHOICE = 'none';
 /** The send refusals that mean the chosen bot cannot be used. */
 const BOT_REFUSALS: ReadonlySet<string> = new Set(['bot_not_found', 'bot_archived', 'bot_not_live']);
 
+/** The id of the bot the API suggested, or null. */
+function suggestedIdOf(choices: InterviewChoices): string | null {
+  return choices.status === 'ready' ? choices.suggestion?.bot?.id ?? null : null;
+}
+
 type Read<T> = { status: 'ok'; value: T } | { status: 'off' } | { status: 'failed' };
 
 /**
@@ -132,13 +139,6 @@ async function boundedRead<T>(read: (signal: AbortSignal) => Promise<T>, outer: 
   }
 }
 
-/** The same field look as the candidate inputs, on `--c-*` tokens. */
-const SELECT_CLASS = cx(
-  'min-h-11 w-full rounded-control border border-[var(--c-control-border)] bg-[var(--c-surface)] px-3 py-2 text-sm',
-  'text-[var(--c-ink)] focus:border-[var(--c-accent)] focus:outline-none focus:ring-1 focus:ring-[var(--c-accent)]',
-  'disabled:bg-[var(--c-border-light)]',
-);
-
 export function SendR1Controls({
   candidateId,
   candidateName,
@@ -156,6 +156,7 @@ export function SendR1Controls({
   const attestId = `r1-send-${uid}-attest`;
   const interviewId = `r1-send-${uid}-interview`;
   const interviewHintId = `r1-send-${uid}-interview-hint`;
+  const interviewLabelId = `r1-send-${uid}-interview-label`;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const attestRef = useRef<HTMLInputElement | null>(null);
   const confirmRef = useRef<HTMLDivElement | null>(null);
@@ -255,10 +256,14 @@ export function SendR1Controls({
     return listed.length > 1 || readFailed || refused.length > 0 ? listed : null;
   }, [choices, refused]);
   const chosen = options?.find((option) => option.value === interview) ?? null;
+  /** The picker's rows: the suggested bot says so in its name. */
+  const pickerOptions: ComboboxOption[] = (options ?? []).map((option) =>
+    option.value !== '' && option.value === suggestedIdOf(choices) ? { ...option, label: `${option.label} (suggested)` } : option,
+  );
   const botChosen = options !== null && chosen !== null && chosen.value !== '';
   const needsChoice = options !== null && chosen === null;
   const interviewLoading = lexyBots && choices.status === 'loading';
-  const suggestedId = choices.status === 'ready' ? choices.suggestion?.bot?.id ?? null : null;
+  const suggestedId = suggestedIdOf(choices);
   const suggestionUnknown = choices.status === 'ready' && choices.suggestion === null;
   const listFailed = choices.status === 'ready' && choices.listFailed;
 
@@ -408,29 +413,29 @@ export function SendR1Controls({
           )}
           {options && (
             <div className="mt-3">
-              <CandidateLabel htmlFor={interviewId}>Interview</CandidateLabel>
-              <select
+              {/* The dashboard's own picker (never a native select on a recruiter screen). Its trigger is
+                  named "Interview" plus the current choice; with nothing chosen it says so. */}
+              <label id={interviewLabelId} htmlFor={interviewId} className="mb-1 block text-sm font-medium text-[var(--c-ink-secondary)]">
+                Interview
+              </label>
+              <Combobox
                 id={interviewId}
+                labelId={interviewLabelId}
                 value={chosen ? interview : NO_CHOICE}
-                onChange={(event) => {
-                  setInterview(event.target.value);
+                onChange={(value) => {
+                  setInterview(value);
                   setError(null);
                 }}
+                options={pickerOptions}
+                placeholder="Choose an interview"
+                searchLabel="Search interviews"
+                listLabel="Interviews"
+                noun={['interview', 'interviews']}
+                searchable={false}
                 disabled={busy}
                 aria-describedby={interviewHintId}
-                className={SELECT_CLASS}
-              >
-                {needsChoice && (
-                  <option value={NO_CHOICE} disabled>
-                    Choose an interview
-                  </option>
-                )}
-                {options.map((option) => (
-                  <option key={option.value || 'mock-call'} value={option.value}>
-                    {option.value !== '' && option.value === suggestedId ? `${option.label} (suggested)` : option.label}
-                  </option>
-                ))}
-              </select>
+                size="lg"
+              />
               <p id={interviewHintId} className="mt-1 text-sm text-ink-secondary">
                 {needsChoice
                   ? 'Nothing is chosen yet.'
