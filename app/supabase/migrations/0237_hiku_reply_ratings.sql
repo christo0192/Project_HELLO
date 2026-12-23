@@ -15,7 +15,7 @@
 --   * hiku_reply_ratings_guard()  SECURITY INVOKER, search_path pinned, executable by nobody directly; only its
 --                         trigger calls it. On INSERT it refuses a message that is not a Hiku text reply in that
 --                         chat, or a chat the user does not own (P0001, hiku_rating_not_reply), and writes the
---                         reply's real seq over whatever the API sent. On UPDATE it freezes who, which chat,
+--                         reply's real seq and the database's now() over whatever the API sent. On UPDATE it freezes who, which chat,
 --                         which message and when it was created (P0001, hiku_rating_frozen) and moves updated_at.
 --
 -- PRIVACY. Chats are private to their owner; a rating is the one thing a user hands to HIKU admins on purpose, and
@@ -112,6 +112,9 @@ begin
     raise exception 'hiku_rating_not_reply: message %', new.message_id using errcode = 'P0001';
   end if;
   new.message_seq := r.seq;
+  -- The times are the database's, whatever the caller sent.
+  new.created_at := now();
+  new.updated_at := now();
   return new;
 end;
 $$;

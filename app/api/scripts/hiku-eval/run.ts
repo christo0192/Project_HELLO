@@ -126,6 +126,20 @@ export function selectCases(all: CaseSpec[], selectors: string[] | undefined): C
   return all.filter((c) => chosen.has(c.id));
 }
 
+/**
+ * A named set (`--set release`): its cases by EXACT id, in the order the set lists them. A prefix never joins
+ * (a later `g-numbers-2` stays out), and a listed id that no longer exists is an error, not a smaller set.
+ */
+export function selectNamedSet(all: CaseSpec[], name: string): CaseSpec[] {
+  const set = namedSet(name);
+  if (!set) throw new Error(`unknown set ${name} (one of ${NAMED_SETS.map((s) => s.name).join(', ')})`);
+  return set.cases.map((id) => {
+    const found = all.find((c) => c.id === id);
+    if (!found) throw new Error(`set ${name}: case ${id} does not exist`);
+    return found;
+  });
+}
+
 // ── the model reply envelope for dry runs ───────────────────────────────
 
 export function envelopeText(reply: DryRunReply): string {
@@ -828,7 +842,7 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
   const log = options.log ?? ((line: string) => console.log(line));
   const maxCalls = options.maxCalls ?? DEFAULT_MAX_CALLS;
   const budget = new HikuCallBudget(maxCalls);
-  const selected = selectCases(loadCases(options.casesDir), options.cases);
+  const selected = options.set ? selectNamedSet(loadCases(options.casesDir), options.set) : selectCases(loadCases(options.casesDir), options.cases);
   const config = evalConfig({ writes: options.writes, on: options.on });
   const onNow = switchesOn(config);
   const outRoot = path.resolve(options.outRoot ?? DEFAULT_OUT_ROOT);
@@ -1027,7 +1041,7 @@ export async function main(argv: readonly string[]): Promise<number> {
     console.log(readFileSync(new URL('./README.md', import.meta.url), 'utf8'));
     return 0;
   }
-  const cases = selectCases(loadCases(), args.cases);
+  const cases = args.set ? selectNamedSet(loadCases(), args.set) : selectCases(loadCases(), args.cases);
   if (args.set) console.log(`Set: ${args.set} (switches on: ${args.on.join(', ')})`);
   console.log(planText(cases, args.maxCalls));
   if (args.list) return 0;

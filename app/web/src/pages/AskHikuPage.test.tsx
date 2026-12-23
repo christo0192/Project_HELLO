@@ -1623,6 +1623,8 @@ describe('AskHikuPage: a chat deleted in another tab, long names', () => {
     renderPage(`/ask-hiku/${CID}`);
     expect(await screen.findByRole('heading', { level: 1, name })).toHaveAttribute('dir', 'auto');
     expect(screen.getByRole('link', { name: new RegExp(name) }).querySelector('span[dir="auto"]')).not.toBeNull();
+  });
+});
 
 describe('AskHikuPage: thumbs under a Hiku reply (reply feedback)', () => {
   const helpfulButton = () => screen.getByRole('button', { name: HIKU_FEEDBACK_TEXT.helpfulLabel });
@@ -1661,6 +1663,17 @@ describe('AskHikuPage: thumbs under a Hiku reply (reply feedback)', () => {
     const groups = screen.getAllByRole('group', { name: HIKU_FEEDBACK_TEXT.groupLabel });
     expect(groups).toHaveLength(2);
     for (const g of groups) expect(g).toHaveAccessibleDescription(HIKU_FEEDBACK_TEXT.disclosure);
+    // Each button is described by it too, so it is read before a press whichever control is reached first.
+    for (const b of [...screen.getAllByRole('button', { name: HIKU_FEEDBACK_TEXT.helpfulLabel }), ...screen.getAllByRole('button', { name: HIKU_FEEDBACK_TEXT.notHelpfulLabel })]) {
+      expect(b).toHaveAccessibleDescription(HIKU_FEEDBACK_TEXT.disclosure);
+    }
+    // Under the older reply the sentence is drawn as soon as the control is hovered or focused (and always where
+    // there is no hover); under the newest it is always drawn.
+    const marks = screen.getAllByText(HIKU_FEEDBACK_TEXT.disclosure).filter((el) => el.hasAttribute('data-hiku-disclosure'));
+    expect(marks.map((m) => m.getAttribute('data-hiku-disclosure'))).toEqual(['on-hover-or-focus', 'always']);
+    expect(marks[0].className).toMatch(/group-hover\/fb:not-sr-only/);
+    expect(marks[0].className).toMatch(/group-focus-within\/fb:not-sr-only/);
+    expect(marks[0].className).toMatch(/\[@media\(hover:none\)\]:not-sr-only/);
   });
 
   it('shows the rating the chat read carries, on a reload of an old chat', async () => {
@@ -1707,6 +1720,22 @@ describe('AskHikuPage: thumbs under a Hiku reply (reply feedback)', () => {
     await waitFor(() => expect(screen.queryByRole('textbox', { name: HIKU_FEEDBACK_TEXT.noteLabel })).toBeNull());
     expect(notHelpfulButton()).toHaveAttribute('aria-pressed', 'true');
     expect(await screen.findByText(HIKU_FEEDBACK_TEXT.noteSaved)).toBeInTheDocument();
+  });
+
+  it('the note box does not take focus from where the person went while the save was on its way', async () => {
+    let finish: (v: unknown) => void = () => undefined;
+    api.hikuRateReply.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    renderPage(`/ask-hiku/${CID}`);
+    await userEvent.click(await screen.findByRole('button', { name: HIKU_FEEDBACK_TEXT.notHelpfulLabel }));
+    // The composer is the page's only text box until the note box opens.
+    const composer = screen.getByRole('textbox');
+    await userEvent.click(composer);
+    expect(composer).toHaveFocus();
+    await act(async () => { finish(stored('down')); });
+    const box = await screen.findByRole('textbox', { name: HIKU_FEEDBACK_TEXT.noteLabel });
+    expect(box).toBeInTheDocument();
+    expect(composer).toHaveFocus();
+    expect(box).not.toHaveFocus();
   });
 
   it('Skip and Escape close the note box without a second request; the rating stays and focus returns to the button', async () => {

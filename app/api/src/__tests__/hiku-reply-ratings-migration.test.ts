@@ -98,6 +98,9 @@ describe('0237 shape', () => {
     for (const col of ['user_id', 'conversation_id', 'message_id', 'created_at']) expect(GUARD_BODY).toContain(`new.${col} is distinct from old.${col}`);
     // The real seq of the reply overrides whatever the API sent.
     expect(GUARD_BODY).toContain('new.message_seq := r.seq');
+    // The insert's times are the database's, not the caller's.
+    expect(GUARD_BODY).toContain('new.created_at := now();');
+    expect(GUARD_BODY).toContain('new.updated_at := now();');
   });
 
   it('caps every stored value', () => {

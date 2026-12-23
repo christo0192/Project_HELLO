@@ -28,6 +28,8 @@ export interface HikuRatableMessage {
   author: string;
   kind: string;
   turnId: string | null;
+  /** When the reply was written (an ISO instant), or null when the store does not say. */
+  createdAt: string | null;
 }
 
 export interface HikuRatingRecord {
@@ -56,11 +58,32 @@ export interface HikuRatingWrite {
   messageSeq: number;
   turnId: string | null;
   rating: HikuRating;
-  note: string | null;
+  /**
+   * The note. `undefined` leaves the stored note as it is (the column is left out of the write, so it is kept
+   * atomically and a clear that lands meanwhile is never undone); `null` removes it. A rating other than
+   * `down` must send `null` (the table refuses a note on an `up`).
+   */
+  note?: string | null;
+  /** What produced the reply. A null here never overwrites what is already stored: the column is left out. */
   modelReported: string | null;
   engine: string | null;
   agentId: string | null;
   agentName: string | null;
+}
+
+/** The longest reply or question the admin read returns, in characters. */
+export const HIKU_FEEDBACK_TEXT_MAX = 4_000;
+
+export interface HikuClippedText {
+  text: string;
+  /** The text was longer than HIKU_FEEDBACK_TEXT_MAX and was cut. */
+  truncated: boolean;
+}
+
+/** Cut a text to HIKU_FEEDBACK_TEXT_MAX characters (whole characters, never half of an emoji). */
+export function clipText(text: string): HikuClippedText {
+  const chars = Array.from(text);
+  return chars.length > HIKU_FEEDBACK_TEXT_MAX ? { text: chars.slice(0, HIKU_FEEDBACK_TEXT_MAX).join(''), truncated: true } : { text, truncated: false };
 }
 
 export interface HikuFeedbackFilter {
@@ -92,12 +115,15 @@ export interface HikuFeedbackItem {
   engine: string | null;
   agentId: string | null;
   agentName: string | null;
-  /** The chat was deleted (hidden) by its owner after the rating was given. */
+  /** The chat was deleted (hidden) by its owner after the rating was given: then no chat text is returned. */
   chatHidden: boolean;
-  /** The user's text message before the reply, or null when there is none. */
-  question: { seq: number; text: string } | null;
-  /** The rated reply's text, or null when the message is gone. */
-  reply: string | null;
+  /**
+   * The latest user text message before the reply in that chat (an older one after a card or a multi-reply turn),
+   * or null when there is none, or when the chat is hidden.
+   */
+  question: { seq: number; text: string; truncated: boolean } | null;
+  /** The rated reply's text, or null when the message is gone or the chat is hidden. */
+  reply: HikuClippedText | null;
   /** The cursor that continues after this row. */
   cursor: HikuFeedbackCursor;
 }
@@ -239,7 +265,7 @@ export function createSupabaseHikuFeedbackStore(client: SupabaseClient): HikuFee
     async messageForRating(conversationId, messageId) {
       const { data, error } = await client
         .from('hiku_messages')
-        .select('id, conversation_id, seq, author, kind, turn_id')
+        .select('id, conversation_id, seq, author, kind, turn_id, created_at')
         .eq('id', messageId)
         .eq('conversation_id', conversationId)
         .maybeSingle();
@@ -248,7 +274,7 @@ export function createSupabaseHikuFeedbackStore(client: SupabaseClient): HikuFee
       if (!row) return null;
       const seq = typeof row.seq === 'string' ? Number(row.seq) : row.seq;
       if (typeof seq !== 'number' || !Number.isFinite(seq)) throw new HikuStoreError('hiku_store_bad_row');
-      return { id: str(row, 'id'), conversationId: str(row, 'conversation_id'), seq, author: str(row, 'author'), kind: str(row, 'kind'), turnId: strOrNull(row, 'turn_id') };
+      return { id: str(row, 'id'), conversationId: str(row, 'conversation_id'), seq, author: str(row, 'author'), kind: str(row, 'kind'), turnId: strOrNull(row, 'turn_id'), createdAt: strOrNull(row, 'created_at') };
     },
 
     async turnModel(turnId) {
@@ -299,11 +325,12 @@ export function createSupabaseHikuFeedbackStore(client: SupabaseClient): HikuFee
             message_seq: input.messageSeq,
             turn_id: input.turnId,
             rating: input.rating,
-            note: input.note,
-            model_reported: input.modelReported,
-            engine: input.engine,
-            agent_id: input.agentId,
-            agent_name: input.agentName,
+            // A column left out of an upsert keeps what is stored (and is null on a new row): so a repeated press
+            // with no note, or with nothing known about the turn, never changes those columns.
+            ...(input.note !== undefined ? { note: input.note } : {}),
+            ...(input.modelReported !== null ? { model_reported: input.modelReported } : {}),
+            ...(input.engine !== null ? { engine: input.engine } : {}),
+            ...(input.agentId !== null || input.agentName !== null ? { agent_id: input.agentId, agent_name: input.agentName } : {}),
           },
           { onConflict: 'user_id,message_id' },
         )
@@ -341,24 +368,25 @@ export function createSupabaseHikuFeedbackStore(client: SupabaseClient): HikuFee
       const all = ((data ?? []) as Row[]).map(toRating);
       const rows = all.slice(0, page.limit);
 
-      // The rated replies, and whether each chat is still shown (batched reads).
-      const replyIds = [...new Set(rows.map((r) => r.messageId))];
+      // Whether each chat is still shown (batched reads). A chat the read did not confirm as active counts as hidden.
       const chatIds = [...new Set(rows.map((r) => r.conversationId))];
+      const shownChats = new Set<string>();
+      for (const chunk of chunkIds(chatIds)) {
+        const { data: chats, error: e } = await client.from('hiku_conversations').select('id, status').in('id', chunk);
+        if (e) throw new HikuStoreError('hiku_store_conversation_read');
+        for (const c of (chats ?? []) as Row[]) if (typeof c.id === 'string' && c.status === 'active') shownChats.add(c.id);
+      }
+      // Chat text is read only for chats that are still shown: a deleted chat's words are not read at all.
+      const shownRows = rows.filter((r) => shownChats.has(r.conversationId));
       const replies = new Map<string, string>();
-      const hiddenChats = new Set<string>();
-      for (const chunk of chunkIds(replyIds)) {
+      for (const chunk of chunkIds([...new Set(shownRows.map((r) => r.messageId))])) {
         const { data: msgs, error: e } = await client.from('hiku_messages').select('id, body').in('id', chunk);
         if (e) throw new HikuStoreError('hiku_store_messages_read');
         for (const m of (msgs ?? []) as Row[]) if (typeof m.id === 'string' && typeof m.body === 'string') replies.set(m.id, m.body);
       }
-      for (const chunk of chunkIds(chatIds)) {
-        const { data: chats, error: e } = await client.from('hiku_conversations').select('id, status').in('id', chunk);
-        if (e) throw new HikuStoreError('hiku_store_conversation_read');
-        for (const c of (chats ?? []) as Row[]) if (typeof c.id === 'string' && c.status !== 'active') hiddenChats.add(c.id);
-      }
       // The question before each reply: the latest user text message in the chat with a smaller seq.
       const questions = new Map<string, { seq: number; text: string }>();
-      await mapChunks(chunkIds(rows, QUESTION_BATCH), async (group) => {
+      await mapChunks(chunkIds(shownRows, QUESTION_BATCH), async (group) => {
         await Promise.all(group.map(async (r) => {
           const { data: q, error: e } = await client
             .from('hiku_messages')
@@ -395,9 +423,9 @@ export function createSupabaseHikuFeedbackStore(client: SupabaseClient): HikuFee
           engine: r.engine,
           agentId: r.agentId,
           agentName: r.agentName,
-          chatHidden: hiddenChats.has(r.conversationId),
-          question: questions.get(r.id) ?? null,
-          reply: replies.get(r.messageId) ?? null,
+          chatHidden: !shownChats.has(r.conversationId),
+          question: questions.has(r.id) ? { seq: questions.get(r.id)!.seq, ...clipText(questions.get(r.id)!.text) } : null,
+          reply: replies.has(r.messageId) ? clipText(replies.get(r.messageId)!) : null,
           cursor: { at: r.updatedAt, id: r.id },
         })),
       };
@@ -466,7 +494,7 @@ export class MemoryHikuFeedbackStore implements HikuFeedbackStore {
   async messageForRating(conversationId: string, messageId: string): Promise<HikuRatableMessage | null> {
     this.maybeFail('messages_read');
     const m = (this.mem.messages.get(conversationId) ?? []).find((x) => x.id === messageId);
-    return m ? { id: m.id, conversationId: m.conversationId, seq: m.seq, author: m.author, kind: m.kind, turnId: m.turnId } : null;
+    return m ? { id: m.id, conversationId: m.conversationId, seq: m.seq, author: m.author, kind: m.kind, turnId: m.turnId, createdAt: m.createdAt } : null;
   }
 
   async turnModel(turnId: string): Promise<string | null> {
@@ -500,12 +528,15 @@ export class MemoryHikuFeedbackStore implements HikuFeedbackStore {
     const msg = (this.mem.messages.get(input.conversationId) ?? []).find((x) => x.id === input.messageId);
     if (!chat || chat.ownerId !== input.userId || !msg || msg.author !== 'hiku' || msg.kind !== 'text') return null;
     // The table's CHECKs.
-    if (input.note !== null && (input.rating !== 'down' || input.note.length === 0 || Array.from(input.note).length > HIKU_RATING_NOTE_MAX)) {
-      throw new HikuStoreError('hiku_store_rating_write');
-    }
     const now = this.nowIso();
     const k = this.key(input.userId, input.messageId);
     const prior = this.ratings.get(k);
+    // A column left out of the write keeps what is stored, as an upsert that omits it does.
+    const note = input.note === undefined ? (prior?.note ?? null) : input.note;
+    // The table's CHECKs.
+    if (note !== null && (input.rating !== 'down' || note.length === 0 || Array.from(note).length > HIKU_RATING_NOTE_MAX)) {
+      throw new HikuStoreError('hiku_store_rating_write');
+    }
     const next = {
       id: prior?.id ?? `00000000-0000-4000-8000-${String(this.order + 1).padStart(12, '0')}`,
       userId: input.userId,
@@ -514,11 +545,11 @@ export class MemoryHikuFeedbackStore implements HikuFeedbackStore {
       messageSeq: msg.seq,
       turnId: input.turnId,
       rating: input.rating,
-      note: input.note,
-      modelReported: input.modelReported,
-      engine: input.engine,
-      agentId: input.agentId,
-      agentName: input.agentName,
+      note,
+      modelReported: input.modelReported ?? prior?.modelReported ?? null,
+      engine: input.engine ?? prior?.engine ?? null,
+      agentId: input.agentId !== null || input.agentName !== null ? input.agentId : (prior?.agentId ?? null),
+      agentName: input.agentId !== null || input.agentName !== null ? input.agentName : (prior?.agentName ?? null),
       createdAt: prior?.createdAt ?? now,
       updatedAt: now,
       order: (this.order += 1),
@@ -557,6 +588,7 @@ export class MemoryHikuFeedbackStore implements HikuFeedbackStore {
       hasMore: sorted.length > start + page.limit,
       items: slice.map((r) => {
         const chat = this.mem.conversations.get(r.conversationId);
+        const shown = chat?.status === 'active';
         const list = this.mem.messages.get(r.conversationId) ?? [];
         const reply = list.find((m) => m.id === r.messageId);
         const q = [...list].reverse().find((m) => m.author === 'user' && m.kind === 'text' && m.seq < r.messageSeq && m.body !== null);
@@ -575,9 +607,9 @@ export class MemoryHikuFeedbackStore implements HikuFeedbackStore {
           engine: r.engine,
           agentId: r.agentId,
           agentName: r.agentName,
-          chatHidden: chat ? chat.status !== 'active' : false,
-          question: q && q.body !== null ? { seq: q.seq, text: q.body } : null,
-          reply: reply?.body ?? null,
+          chatHidden: !shown,
+          question: shown && q && q.body !== null ? { seq: q.seq, ...clipText(q.body) } : null,
+          reply: shown && reply?.body ? clipText(reply.body) : null,
           cursor: { at: r.updatedAt, id: r.id },
         };
       }),

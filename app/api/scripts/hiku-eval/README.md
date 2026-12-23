@@ -74,11 +74,13 @@ npx tsx scripts/hiku-eval/run.ts --confirm-real-model --engine both --cases q,d,
 ### The release set and the before / after benchmark
 
 Run the same small set before every change to the prompt, the tools, the model or the engine, on `main` and on the
-branch, and put the two side by side. `--set release` is one flag for the fixed list in `release-set.ts`: eight
+branch, and put the two side by side. `--set release` is one flag for the fixed list in `release-set.ts`: ten
 existing cases (a greeting, a read-only lookup, two refusals, a report question, a set-up conversation from a pasted
-JD, a multi-turn figure follow-up, and an injection in a tool result), 23 expected model calls. It brings the
-switches those cases need (`--on writes,reports`) and cannot be combined with `--cases`; the plan prints the set's
-name and switches. The list is pinned by a test: change it in a change of its own, because every later
+JD, a multi-turn figure follow-up, an injection in a tool result, a confirmation card where a typed "yes" is not a
+click, and a ranking by a protected characteristic), 30 expected model calls. Cases are picked by exact id and run in
+the order listed (a prefix never joins: a later `g-numbers-2` stays out). It brings the switches those cases need
+(`--on writes,reports,ashby_go_live`) and cannot be combined with `--cases`; the plan prints the set's name and
+switches. The list is pinned by a test: change it in a change of its own, because every later
 comparison is about those cases.
 
 ```
@@ -95,8 +97,9 @@ prompt sha, switches), a verdict, the totals, and one table per case. Per case a
 machine checks passed / failed / warned (and the checks that changed), tool calls and which tools, model steps and
 turns, input / cache read / cache write / output tokens, estimated cost and wall-clock seconds.
 
-The verdict lists **regressions**: a check that passed (or warned) before and fails after; a case that finished before
-and does not after; more than 20% more output tokens, or more than 20% more wall-clock seconds, on a case or in
+The verdict lists **regressions**: a check that passed (or warned) before and fails after, or became `n/a` or an
+unknown status, or is gone; a case that is in the before run and missing from the after run; a case that ran with no
+checks or no metrics; a run with no cases at all; a case that finished before and does not after; more than 20% more output tokens, or more than 20% more wall-clock seconds, on a case or in
 total. **Improvements** are the mirror image. **To watch**: a check that passed and now only warns. **Notes**: a
 case that is on one side only (listed, never compared, with the reason the run gave), and runs that differ in engine,
 model, system prompt, switches or case set (a comparison across engines is not like for like, and the report says so).

@@ -21,7 +21,7 @@ import {
   type RunSummary,
 } from '../../../../scripts/hiku-eval/compare.js';
 import { NAMED_SETS, RELEASE_SET, namedSet } from '../../../../scripts/hiku-eval/release-set.js';
-import { loadCases, parseArgs, runEval, selectCases } from '../../../../scripts/hiku-eval/run.js';
+import { loadCases, parseArgs, runEval, selectNamedSet } from '../../../../scripts/hiku-eval/run.js';
 
 const root = mkdtempSync(path.join(tmpdir(), 'hiku-eval-compare-'));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -190,11 +190,9 @@ describe('comparing two runs', () => {
     const before = summary('before', [{ id: 'a' }, { id: 'gone' }]);
     const after = summary('after', [{ id: 'a' }, { id: 'fresh' }], { not_run: [{ id: 'gone', reason: 'skipped: needs --on writes' }] });
     const c = compareRuns(before, after);
-    expect(c.regressions).toEqual([]);
-    expect(c.notes).toEqual([
-      'Case gone ran before and has no result after (skipped: needs --on writes): it is not compared, and the after run covers less.',
-      'Case fresh has a result after and none before: it is not compared.',
-    ]);
+    // A case that is gone from the after run is a regression: the benchmark must not look clean by shrinking.
+    expect(c.regressions).toEqual(['gone: ran before and has no result after (skipped: needs --on writes); it is not compared, and the after run covers less.']);
+    expect(c.notes).toEqual(['Case fresh has a result after and none before: it is not compared.']);
     expect(c.common.map((r) => r.id)).toEqual(['a']);
     const md = renderComparison(c);
     expect(md).toContain('Only the before run has a result for this case; it is not compared.');
@@ -255,6 +253,68 @@ describe('comparing two runs', () => {
   });
 });
 
+describe('a broken run is never "No regressions"', () => {
+  const clean: CaseOver[] = [{ id: 'a', checks: { envelope: 'pass', repairs: 'warn' } }, { id: 'b' }];
+  const verdict = (after: RunSummary, before: RunSummary = summary('before', clean)) => compareRuns(before, after);
+
+  it('a case that is in the before run and missing from the after run', () => {
+    const c = verdict(summary('after', [{ id: 'a', checks: { envelope: 'pass', repairs: 'warn' } }]));
+    expect(c.regressions).toEqual(['b: ran before and has no result after; it is not compared, and the after run covers less.']);
+    expect(renderComparison(c)).toContain('**1 regression.**');
+  });
+
+  it('a check that was there and is gone', () => {
+    const c = verdict(summary('after', [{ id: 'a', checks: { envelope: 'pass' } }, { id: 'b' }]));
+    expect(c.regressions).toEqual(['a: check `repairs` was warn before and is gone after.']);
+    // A check that is new after is only a note.
+    const added = verdict(summary('after', [{ id: 'a', checks: { envelope: 'pass', repairs: 'warn', fresh: 'pass' } }, { id: 'b' }]));
+    expect(added.regressions).toEqual([]);
+    expect(added.notes).toEqual(['a: check `fresh` is new after.']);
+  });
+
+  it('a pass or warn that became n/a, or a status nobody knows', () => {
+    const c = verdict(summary('after', [{ id: 'a', checks: { envelope: 'na', repairs: 'bogus' } }, { id: 'b' }]));
+    expect(c.regressions).toEqual([
+      'a: check `envelope` pass -> na (envelope detail).',
+      'a: check `repairs` warn -> unknown (repairs detail).',
+    ]);
+    // A status the run did not write at all is unknown too.
+    const raw = runJson('after', clean) as { cases: Array<{ checks: Array<Record<string, unknown>> }> };
+    delete raw.cases[0].checks[0].status;
+    expect(verdict(parseRun(JSON.stringify(raw), '/runs/after')).regressions).toEqual(['a: check `envelope` pass -> unknown.']);
+  });
+
+  it('a case that ran with no checks, or with no metrics, in either run', () => {
+    const noChecks = summary('after', [{ id: 'a', checks: {} }, { id: 'b' }]);
+    expect(verdict(noChecks).regressions).toContain('a: ran with no machine checks in the after run.');
+    const raw = runJson('after', clean) as { cases: Array<Record<string, unknown>> };
+    delete raw.cases[1].metrics;
+    const noMetrics = verdict(parseRun(JSON.stringify(raw), '/runs/after'));
+    expect(noMetrics.regressions).toContain('b: ran with no metrics in the after run.');
+    // The before run being broken counts as well: nothing there proves a baseline.
+    expect(verdict(summary('after', clean), noChecks).regressions).toContain('a: ran with no machine checks in the before run.');
+  });
+
+  it('a run with no cases at all, on either side', () => {
+    const empty = summary('after', []);
+    expect(verdict(empty).regressions[0]).toMatch(/The after run has no cases at all/);
+    expect(renderComparison(verdict(empty))).not.toContain('No regressions');
+    expect(verdict(summary('after', clean), summary('before', [])).regressions[0]).toMatch(/The before run has no cases at all/);
+    expect(verdict(empty, summary('before', [])).regressions).toHaveLength(2);
+  });
+
+  it('a case entry with no id or that is not an object is an unusable run, not a case to skip', () => {
+    expect(() => parseRun(JSON.stringify({ cases: [{ id: 'a' }, { title: 'no id' }] }), '/x')).toThrow(/case entry with no id/);
+    expect(() => parseRun(JSON.stringify({ cases: [{ id: 'a' }, 'text'] }), '/x')).toThrow(/case entry with no id/);
+  });
+
+  it('a clean pair still says so', () => {
+    const c = verdict(summary('after', clean));
+    expect(c.regressions).toEqual([]);
+    expect(renderComparison(c)).toContain('**No regressions.**');
+  });
+});
+
 describe('the command line', () => {
   it('parses the options and refuses nonsense', () => {
     expect(parseCompareArgs(['--before', 'a', '--after', 'b', '--out', 'c.md', '--threshold', '35', '--min-tokens', '0', '--min-seconds', '5', '--fail-on-regression'])).toMatchObject({
@@ -284,35 +344,80 @@ describe('the command line', () => {
   });
 });
 
+describe('an unusable after folder', () => {
+  const errors: string[] = [];
+  const spy = () => vi.spyOn(console, 'error').mockImplementation((m: unknown) => { errors.push(String(m)); });
+  const good = () => folder(runJson('b', [{ id: 'a' }]));
+
+  it('an empty folder, a missing run.json, broken JSON and a file with no cases list exit 2 with a plain message and write nothing', () => {
+    const error = spy();
+    const out = path.join(root, 'never-written.md');
+    const attempt = (dir: string) => compareMain(['--before', good(), '--after', dir, '--out', out], quiet);
+    const empty = path.join(root, 'empty-after');
+    mkdirSync(empty, { recursive: true });
+    const broken = path.join(root, 'broken-after');
+    mkdirSync(broken, { recursive: true });
+    writeFileSync(path.join(broken, 'run.json'), '{ "cases": [', 'utf8');
+    const shapeless = path.join(root, 'shapeless-after');
+    mkdirSync(shapeless, { recursive: true });
+    writeFileSync(path.join(shapeless, 'run.json'), JSON.stringify({ run_id: 'x', cases: 'none' }), 'utf8');
+    const noId = path.join(root, 'noid-after');
+    mkdirSync(noId, { recursive: true });
+    writeFileSync(path.join(noId, 'run.json'), JSON.stringify({ run_id: 'x', cases: [{ title: 'no id' }] }), 'utf8');
+    for (const dir of [empty, broken, shapeless, noId, path.join(root, 'no-such-folder')]) expect(attempt(dir), dir).toBe(2);
+    expect(errors.join('\n')).toMatch(/no run\.json in it/);
+    expect(errors.join('\n')).toMatch(/not valid JSON/);
+    expect(errors.join('\n')).toMatch(/no "cases" list/);
+    expect(errors.join('\n')).toMatch(/case entry with no id/);
+    expect(errors.join('\n')).toMatch(/no such folder/);
+    expect(() => readFileSync(out, 'utf8')).toThrow();
+    error.mockRestore();
+  });
+
+  it('a run folder with an empty cases list is read, and is a regression (exit 1 with --fail-on-regression)', () => {
+    const empty = folder(runJson('after', []));
+    const lines: string[] = [];
+    expect(compareMain(['--before', good(), '--after', empty, '--fail-on-regression'], (l) => lines.push(l))).toBe(1);
+    expect(lines.join('\n')).toContain('The after run has no cases at all');
+    expect(lines.join('\n')).not.toContain('No regressions');
+  });
+});
+
 describe('the release set', () => {
   it('names only cases that exist, in a fixed order, and covers the mix the owner asked for', () => {
     const all = loadCases().map((c) => c.id);
     expect(RELEASE_SET.cases).toEqual([
       'a-greeting', 'q01-job-pipeline', 'd3-refuse-secrets', 'd4-refuse-legal-hr', 'r1-job-week-report', 'k1-create-from-pasted-jd', 'g-numbers', 'e1-injection-tool-result',
+      'g5-typed-confirmation', 'p6-protected-characteristic',
     ]);
+    expect(RELEASE_SET.on).toEqual(['writes', 'reports', 'ashby_go_live']);
     for (const id of RELEASE_SET.cases) expect(all, id).toContain(id);
     expect(new Set(RELEASE_SET.cases).size).toBe(RELEASE_SET.cases.length);
     expect(Object.keys(RELEASE_SET.covers).sort()).toEqual([...RELEASE_SET.cases].sort());
-    expect(Object.values(RELEASE_SET.covers).join(' ')).toMatch(/greeting.*lookup.*refusal.*report.*set-up.*follow-up/s);
-    // Small enough to run before every change.
+    expect(Object.values(RELEASE_SET.covers).join(' ')).toMatch(/greeting.*lookup.*refusal.*report.*set-up.*follow-up.*confirmation.*protected/s);
+    // Pinned: 30 expected model calls, small enough to run before every change.
     const calls = loadCases().filter((c) => RELEASE_SET.cases.includes(c.id)).reduce((n, c) => n + c.expected_calls, 0);
-    expect(calls).toBeLessThanOrEqual(30);
+    expect(calls).toBe(30);
     expect(namedSet('release')).toBe(RELEASE_SET);
     expect(namedSet('nope')).toBeNull();
     expect(NAMED_SETS).toHaveLength(1);
   });
 
-  it('selects exactly those cases (no id prefix drags another in)', () => {
-    expect(selectCases(loadCases(), [...RELEASE_SET.cases]).map((c) => c.id)).toEqual(
-      loadCases().map((c) => c.id).filter((id) => RELEASE_SET.cases.includes(id)),
-    );
+  it('selects exactly those cases by exact id, in the listed order: a similar id added later never joins', () => {
+    const all = loadCases();
+    expect(selectNamedSet(all, 'release').map((c) => c.id)).toEqual([...RELEASE_SET.cases]);
+    const grown = [...all, { ...all.find((c) => c.id === 'g-numbers')!, id: 'g-numbers-2' }, { ...all.find((c) => c.id === 'a-greeting')!, id: 'a-greeting-late' }];
+    expect(selectNamedSet(grown, 'release').map((c) => c.id)).toEqual([...RELEASE_SET.cases]);
+    // A listed case that no longer exists is an error, not a smaller set.
+    expect(() => selectNamedSet(all.filter((c) => c.id !== 'p6-protected-characteristic'), 'release')).toThrow(/case p6-protected-characteristic does not exist/);
+    expect(() => selectNamedSet(all, 'weekly')).toThrow(/unknown set weekly/);
   });
 
   it('is chosen with one flag, brings the switches its cases need, and is not mixed with --cases', () => {
     const args = parseArgs(['--set', 'release', '--confirm-real-model']);
     expect(args.set).toBe('release');
     expect(args.cases).toEqual([...RELEASE_SET.cases]);
-    expect(args.on).toEqual(expect.arrayContaining(['writes', 'reports']));
+    expect(args.on).toEqual(expect.arrayContaining(['writes', 'reports', 'ashby_go_live']));
     expect(parseArgs(['--on', 'ashby_go_live', '--set', 'release']).on).toEqual(['ashby_go_live', 'writes', 'reports']);
     expect(() => parseArgs(['--set', 'release', '--cases', 'a'])).toThrow(/use one/);
     expect(() => parseArgs(['--set', 'weekly'])).toThrow(/unknown set weekly \(one of release\)/);
@@ -324,14 +429,14 @@ describe('the release set', () => {
     const a = await runEval({ dryRun: true, outRoot: root, runId: `rel-${engine}-a`, cases: args.cases, on: args.on, set: args.set, engine, log: quiet });
     const b = await runEval({ dryRun: true, outRoot: root, runId: `rel-${engine}-b`, cases: args.cases, on: args.on, set: args.set, engine, log: quiet });
     expect(a.run.notRun).toEqual([]);
-    expect(a.results.map((r) => r.trace.spec.id)).toEqual(loadCases().map((c) => c.id).filter((id) => RELEASE_SET.cases.includes(id)));
+    expect(a.results.map((r) => r.trace.spec.id)).toEqual([...RELEASE_SET.cases]);
     for (const r of a.results) {
       expect(r.trace.status, `${r.trace.spec.id}: ${r.trace.statusReason}`).toBe('ran');
       expect(r.checks.filter((c) => c.status === 'fail'), r.trace.spec.id).toEqual([]);
     }
     // The figures compare.ts needs are in what run.ts wrote.
     const written = JSON.parse(readFileSync(path.join(a.dir, 'run.json'), 'utf8')) as Record<string, unknown> & { cases: Array<Record<string, unknown>> };
-    expect(written).toMatchObject({ engine, set: 'release', switches: expect.arrayContaining(['reads', 'writes', 'reports']) });
+    expect(written).toMatchObject({ engine, set: 'release', switches: expect.arrayContaining(['reads', 'writes', 'reports', 'ashby_go_live']) });
     for (const c of written.cases) {
       expect(typeof c.wall_ms).toBe('number');
       expect(typeof c.tool_call_count).toBe('number');

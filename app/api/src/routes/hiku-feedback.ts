@@ -47,7 +47,9 @@ const DAY_MS = 86_400_000;
 export const HIKU_FEEDBACK_DEFAULT_DAYS = 30;
 export const HIKU_FEEDBACK_MAX_DAYS = 92;
 export const HIKU_FEEDBACK_PAGE_DEFAULT = 50;
-export const HIKU_FEEDBACK_PAGE_MAX = 100;
+export const HIKU_FEEDBACK_PAGE_MAX = 50;
+/** The longest agent name stored (the table's CHECK counts characters). */
+const AGENT_NAME_MAX = 40;
 
 const ratingBodySchema = z
   .object({
@@ -102,13 +104,16 @@ function itemView(i: HikuFeedbackItem): Record<string, unknown> {
     engine: i.engine,
     agent: i.agentId || i.agentName ? { id: i.agentId, name: i.agentName } : null,
     chat_hidden: i.chatHidden,
-    question: i.question ? { seq: i.question.seq, text: i.question.text } : null,
-    reply: i.reply,
+    // A deleted chat's words are never returned (the store does not read them); the rating itself is kept.
+    // Each text is cut at 4,000 characters and says so.
+    question: i.question ? { seq: i.question.seq, text: i.question.text, truncated: i.question.truncated } : null,
+    reply: i.reply ? { text: i.reply.text, truncated: i.reply.truncated } : null,
   };
 }
 
 export function createHikuFeedbackRouter(rt: HikuRuntimeHandle): Router {
   const router = Router();
+  const startedAt = rt.clock();
 
   // The same visibility gate as the other Hiku routers: nothing below reads anything for anyone else.
   router.use((req, res, next) => {
@@ -152,17 +157,15 @@ export function createHikuFeedbackRouter(rt: HikuRuntimeHandle): Router {
       const parsed = ratingBodySchema.safeParse(req.body ?? {});
       if (!parsed.success || hasBadText(parsed.data.note ?? '')) return fail(res, 400, 'invalid_request');
       const { rating } = parsed.data;
-      const existing = await rt.feedback.getRating(user.id, found.message.id);
-      let note: string | null;
-      if (parsed.data.note === undefined) {
-        // No note sent: a "not helpful" pressed again keeps the note it had; any other change starts without one.
-        note = rating === 'down' && existing?.rating === 'down' ? existing.note : null;
-      } else {
-        note = parsed.data.note === null ? null : cleanRatingNote(parsed.data.note);
-      }
-      if (note !== null && (rating !== 'down' || Array.from(note).length > HIKU_RATING_NOTE_MAX)) return fail(res, 400, 'invalid_request');
+      // No note sent: a "not helpful" pressed again leaves the note column out of the write, so the stored note is
+      // kept atomically (no read first, and a clear that lands meanwhile is not undone); any other rating has none.
+      let note: string | null | undefined;
+      if (parsed.data.note === undefined) note = rating === 'down' ? undefined : null;
+      else note = parsed.data.note === null ? null : cleanRatingNote(parsed.data.note);
+      if (note && (rating !== 'down' || Array.from(note).length > HIKU_RATING_NOTE_MAX)) return fail(res, 400, 'invalid_request');
 
-      // What produced the reply, as best it is known now: each lookup fails open (the rating is the point).
+      // What produced the reply: the model its own turn reported. Each lookup fails open (the rating is the point),
+      // and a value that is not known is left out of the write, so it never overwrites one stored earlier.
       let modelReported: string | null = null;
       if (found.message.turnId) {
         try {
@@ -178,7 +181,7 @@ export function createHikuFeedbackRouter(rt: HikuRuntimeHandle): Router {
           const agent = await rt.mine.store.getChatAgent(user.id, found.chat.id);
           if (agent) {
             agentId = agent.id;
-            agentName = agent.name.slice(0, 40);
+            agentName = Array.from(agent.name).slice(0, AGENT_NAME_MAX).join('');
           }
         } catch {
           agentId = null;
@@ -186,6 +189,8 @@ export function createHikuFeedbackRouter(rt: HikuRuntimeHandle): Router {
         }
       }
 
+      const wrote = found.message.createdAt ? Date.parse(found.message.createdAt) : Number.NaN;
+      const engineOfReply = Number.isFinite(wrote) && wrote >= startedAt ? rt.config.engine : null;
       const saved = await rt.feedback.setRating({
         userId: user.id,
         conversationId: found.chat.id,
@@ -195,7 +200,9 @@ export function createHikuFeedbackRouter(rt: HikuRuntimeHandle): Router {
         rating,
         note,
         modelReported,
-        engine: rt.config.engine,
+        // The turn does not record its engine. The process's engine is the reply's only when the reply was written
+        // after this process started (the engine is read once at start); an older reply's engine is not known.
+        engine: engineOfReply,
         agentId,
         agentName,
       });
@@ -268,9 +275,21 @@ export function createHikuFeedbackRouter(rt: HikuRuntimeHandle): Router {
         // The day totals ride with the first page only, and ignore the rating filter (up and down side by side).
         after ? Promise.resolve(null) : rt.feedback.dailyTotals(window),
       ]);
-      // The rows carry other people's chat text: the read is recorded (fail-open).
+      // The rows carry other people's chat text: the read is recorded BEFORE anything is sent, and fails closed: when
+      // the audit row cannot be written no text leaves (a plain 500). The row names the ratings returned (at most
+      // one page of ids, never any chat text).
       await recordAudit(req, 'resource.list', 200, {
-        metadata: { resource: 'hiku_reply_rating', count: page.items.length, rating: rating ?? 'all', from: fromDay, to: toDay },
+        failClosed: true,
+        // Ids, a count and the validated filter only (the redactor would mangle digit-heavy ids).
+        skipRedact: true,
+        metadata: {
+          resource: 'hiku_reply_rating',
+          count: page.items.length,
+          rating_ids: page.items.map((i) => i.id),
+          rating: rating ?? 'all',
+          from: fromDay,
+          to: toDay,
+        },
       });
       const last = page.items[page.items.length - 1];
       res.json({

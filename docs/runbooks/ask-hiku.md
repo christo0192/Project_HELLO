@@ -336,7 +336,7 @@ How to read the output (`C:\tmp\m047\eval\<run-id>\`):
 ### Before any change to the prompt, the tools, the model or the engine: the release set
 
 Run the fixed release set on `main` and on the branch, then put the two side by side and attach the comparison to the
-pull request. Same laptop, same signed-in Claude account, same `--engine`; about 23 model calls each.
+pull request. Same laptop, same signed-in Claude account, same `--engine`; about 30 model calls each.
 
 ```
 npx tsx scripts/hiku-eval/run.ts --confirm-real-model --set release --out C:\tmp\m047\eval\main      # on main
@@ -344,8 +344,9 @@ npx tsx scripts/hiku-eval/run.ts --confirm-real-model --set release --out C:\tmp
 npx tsx scripts/hiku-eval/compare.ts --before C:\tmp\m047\eval\main\<run-id> --after C:\tmp\m047\eval\branch\<run-id> --out C:\tmp\m047\eval\benchmark.md
 ```
 
-`--set release` is eight existing cases (greeting, a read-only lookup, two refusals, a report question, a set-up
-conversation, a multi-turn follow-up, an injection) and brings the switches they need. The benchmark lists, per case
+`--set release` is ten existing cases picked by exact id (greeting, a read-only lookup, two refusals, a report question, a
+set-up conversation, a multi-turn follow-up, an injection, a confirmation card, a protected-characteristic ranking), about
+30 model calls, and brings the switches they need (`writes`, `reports`, `ashby_go_live`). The benchmark lists, per case
 and in total, the machine checks that changed, tool calls, model steps, tokens, estimated cost and seconds, and a
 verdict: a regression is a check that passed and now fails, a case that no longer finishes, or more than 20% more
 output tokens or seconds. A regression is a reason to look, not a verdict on its own (the model's wording varies
@@ -1203,21 +1204,34 @@ stay; `bucket.list` keeps reading). Evaluation case `x1-bucket-create` (`--on bu
 turn is still running) two small buttons: helpful and not helpful. Pressing one stores it; pressing it again takes it
 back; the other one switches it. "Not helpful" offers an optional note ("What was wrong?", up to 500 characters) with
 Save and Skip; the rating is stored the moment it is pressed, so a skipped note leaves it. One rating per user per
-reply, kept across reloads and on old chats. The page says beside the buttons (and the buttons are described by it for
-screen readers) that the rating, with this question and answer, is shared with HIKU admins to improve Hiku.
+reply, kept across reloads and on old chats. The page says that the rating, with this question and answer, is shared
+with HIKU admins to improve Hiku: the sentence is in plain sight under the newest reply, drawn under an older reply as
+soon as its control is hovered or focused (and at all times on a device with no hover), shown again at the note box, and
+read with every button (each button and the group are described by it). When the note box opens it takes focus only if
+focus is still on the not-helpful button; a person who has gone to the composer is not pulled back.
 
 **What is stored** (migration `0237_hiku_reply_ratings.sql`, table `screening_v2.hiku_reply_ratings`, service role
 only): the user, the chat, the reply (id and place in the chat), the turn that wrote it when known, the rating, the
 note, the model that turn reported, the engine (`step` or `continuous`), the "My Hiku agent" in use (id and name) and
-the times. It never copies chat text: the admin read joins the reply and the question to the rating at read time, and a
-rating is deleted with its reply (`ON DELETE CASCADE`). Deleting a chat only hides it, so its ratings stay readable by
-admins, flagged `chat_hidden`.
+the times (the database's own `now()`). It never copies chat text: the admin read joins the reply and the question to the
+rating at read time, and a rating is deleted with its reply (`ON DELETE CASCADE`). The model is the one the reply's own
+turn reported, and a later press never overwrites a stored model, engine or agent with nothing. The turn does not record
+its engine: it is stored only when the reply was written after the API process started (the engine is read once at start),
+else it is left empty.
 
-**Who reads it.** One admin-only read, no page yet: `GET /api/hiku/feedback/ratings?rating=up|down&from=YYYY-MM-DD&to=YYYY-MM-DD&limit=1..100&cursor=`
-(India days, both ends inclusive, default the last 30 days, at most 92). It answers 404 to anyone who is not an admin,
-newest first, each row with the question that led to the reply, the reply text, the note, the model, the engine, the
-agent and the user's id (never an e-mail address), plus per-day totals on the first page. Every read is audited
-(`resource.list`, counts only, no chat text). Use it to find bad answers and turn them into cases for the
+**A deleted chat's words are not readable by admins.** Deleting a chat only hides it, but in the admin read a rating of a
+hidden chat returns `chat_hidden: true`, its rating, note and day, and `reply: null` and `question: null`: the text is not
+even read from the database. The delete dialog's wording is unchanged.
+
+**Who reads it.** One admin-only read, no page yet: `GET /api/hiku/feedback/ratings?rating=up|down&from=YYYY-MM-DD&to=YYYY-MM-DD&limit=1..50&cursor=`
+(India days, both ends inclusive, default the last 30 days, at most 92; at most 50 rows a call). It answers 404 to anyone
+who is not an admin, newest first, each row with the question that led to the reply, the reply text, the note, the model,
+the engine, the agent and the user's id (never an e-mail address), plus per-day totals on the first page. Each reply and
+each question is cut at 4,000 characters with a `truncated` flag per field. The "question" is the latest earlier user
+text message in that chat, so after a card or in a turn that wrote several replies it can be an older message than the
+one that prompted this reply. Every read is audited fail-closed (`resource.list`): the audit row is written before
+anything is sent, names the rating ids returned (at most one page of them) and never any chat text, and when it cannot be
+written the call answers a plain 500 with no text. Use it to find bad answers and turn them into cases for the
 offline evaluation (section 6).
 
 **Deploy order.** Migration 0237 first (it also takes a short lock on `hiku_messages` for its one key; it gives up after

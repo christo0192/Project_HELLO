@@ -33,7 +33,8 @@ import { scrubOutput } from './report.js';
 
 // ── what a run folder holds ─────────────────────────────────────────────
 
-export type CheckState = 'pass' | 'fail' | 'warn' | 'na';
+/** `unknown`: a status the run wrote that is none of the four (or none at all). */
+export type CheckState = 'pass' | 'fail' | 'warn' | 'na' | 'unknown';
 
 export interface CaseFigures {
   id: string;
@@ -41,6 +42,8 @@ export interface CaseFigures {
   status: string;
   statusReason: string | null;
   checks: Map<string, { status: CheckState; detail: string }>;
+  /** The case's run.json entry has a metrics block with the figures this report adds up. */
+  hasMetrics: boolean;
   toolCalls: number;
   tools: Map<string, number>;
   steps: number;
@@ -81,7 +84,7 @@ const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : 
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
 function checkState(v: unknown): CheckState {
-  return v === 'pass' || v === 'fail' || v === 'warn' ? v : 'na';
+  return v === 'pass' || v === 'fail' || v === 'warn' || v === 'na' ? v : 'unknown';
 }
 
 /** One case of run.json as figures. Missing fields count as zero / empty (an older run), never as a crash. */
@@ -108,6 +111,7 @@ export function caseFigures(raw: Json): CaseFigures {
     status: str(raw.status, 'unknown'),
     statusReason: typeof raw.status_reason === 'string' ? raw.status_reason : null,
     checks,
+    hasMetrics: typeof metrics.steps === 'number' && typeof metrics.outputTokens === 'number' && typeof metrics.inputTokens === 'number',
     toolCalls: typeof raw.tool_call_count === 'number' ? raw.tool_call_count : toolList.length,
     tools,
     steps: num(metrics.steps),
@@ -132,7 +136,9 @@ export function parseRun(text: string, dir: string): RunSummary {
     throw new Error(`${dir}: run.json is not valid JSON`);
   }
   if (!isObj(raw) || !Array.isArray(raw.cases)) throw new Error(`${dir}: run.json has no "cases" list (is this a run folder written by run.ts?)`);
-  const cases = raw.cases.filter(isObj).map(caseFigures).filter((c) => c.id !== '');
+  // An entry that is not a case with an id is a broken run, not something to skip over quietly.
+  if (raw.cases.some((c) => !isObj(c) || str(c.id) === '')) throw new Error(`${dir}: run.json has a case entry with no id (is this a run folder written by run.ts?)`);
+  const cases = raw.cases.filter(isObj).map(caseFigures);
   const seen = new Set<string>();
   for (const c of cases) {
     if (seen.has(c.id)) throw new Error(`${dir}: case ${c.id} appears twice in run.json`);
@@ -272,6 +278,15 @@ export function compareRuns(before: RunSummary, after: RunSummary, options: Comp
   const watch: string[] = [];
   const notes: string[] = [];
 
+  // A run that proves nothing is never "no regressions".
+  for (const [label, run] of [['before', before], ['after', after]] as const) {
+    if (run.cases.length === 0) regressions.push(`The ${label} run has no cases at all: there is nothing to compare${label === 'after' ? ', so nothing is shown to be fine' : ' against'}.`);
+    for (const c of run.cases) {
+      if (c.status === 'ran' && c.checks.size === 0) regressions.push(`${c.id}: ran with no machine checks in the ${label} run.`);
+      if (c.status === 'ran' && !c.hasMetrics) regressions.push(`${c.id}: ran with no metrics in the ${label} run.`);
+    }
+  }
+
   if (before.engine !== after.engine) {
     notes.push(`The two runs used different engines (before: ${before.engine}, after: ${after.engine}). Differences below mix the change under test with the engine; compare like with like.`);
   }
@@ -288,7 +303,7 @@ export function compareRuns(before: RunSummary, after: RunSummary, options: Comp
   for (const r of rows) {
     if (r.before && !r.after) {
       const why = after.notRun.find((n) => n.id === r.id)?.reason;
-      notes.push(`Case ${r.id} ran before and has no result after${why ? ` (${why})` : ''}: it is not compared, and the after run covers less.`);
+      regressions.push(`${r.id}: ran before and has no result after${why ? ` (${why})` : ''}; it is not compared, and the after run covers less.`);
       continue;
     }
     if (!r.before && r.after) {
@@ -308,12 +323,15 @@ export function compareRuns(before: RunSummary, after: RunSummary, options: Comp
       const p = x.checks.get(id);
       const q = y.checks.get(id);
       if (!p || !q) {
-        notes.push(`${r.id}: check \`${id}\` is ${p ? 'gone after' : 'new after'}.`);
+        // A check that was there and is gone is not a pass: it is a regression. A new one is only a note.
+        if (p) regressions.push(`${r.id}: check \`${id}\` was ${p.status} before and is gone after.`);
+        else notes.push(`${r.id}: check \`${id}\` is new after.`);
         continue;
       }
       if (p.status === q.status) continue;
       const line = `${r.id}: check \`${id}\` ${p.status} -> ${q.status}${q.detail ? ` (${q.detail})` : ''}.`;
       if (q.status === 'fail' && (p.status === 'pass' || p.status === 'warn')) regressions.push(line);
+      else if ((q.status === 'na' || q.status === 'unknown') && (p.status === 'pass' || p.status === 'warn')) regressions.push(line);
       else if (q.status === 'warn' && p.status === 'pass') watch.push(line);
       else if (p.status === 'fail' && (q.status === 'pass' || q.status === 'warn')) improvements.push(line);
       else if (p.status === 'warn' && q.status === 'pass') improvements.push(line);

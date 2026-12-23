@@ -7,7 +7,9 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  clipText,
   createSupabaseHikuFeedbackStore,
+  HIKU_FEEDBACK_TEXT_MAX,
   decodeFeedbackCursor,
   encodeFeedbackCursor,
   istDay,
@@ -37,7 +39,7 @@ const write = (over: Partial<HikuRatingWrite> = {}): HikuRatingWrite => ({
   modelReported: 'claude-opus-5-5', engine: 'continuous', agentId: null, agentName: null, ...over,
 });
 
-interface Op { table: string; kind: string; columns: string[]; filters: string[] }
+interface Op { table: string; kind: string; columns: string[]; filters: string[]; payload?: string[] }
 
 /** A recording client: answers canned rows per table and notes every table, column and filter used. */
 function fakeClient(answers: Record<string, unknown[]> = {}, errors: Record<string, unknown> = {}) {
@@ -48,7 +50,7 @@ function fakeClient(answers: Record<string, unknown[]> = {}, errors: Record<stri
     const cols = (s: string) => s.split(',').map((c) => c.trim()).filter(Boolean);
     const api: Record<string, unknown> = {
       select(c = '*') { if (!op) { op = { table, kind: 'select', columns: cols(c), filters: [] }; ops.push(op); } else op.columns.push(...cols(c)); return api; },
-      upsert(v: Record<string, unknown>) { op = { table, kind: 'upsert', columns: Object.keys(v), filters: [] }; ops.push(op); return api; },
+      upsert(v: Record<string, unknown>) { op = { table, kind: 'upsert', columns: Object.keys(v), filters: [], payload: Object.keys(v) }; ops.push(op); return api; },
       delete() { op = { table, kind: 'delete', columns: [], filters: [] }; ops.push(op); return api; },
       or(f: string) { op!.filters.push(`or:${f}`); return api; },
       order(c: string) { op!.filters.push(`order:${c}`); return api; },
@@ -88,6 +90,7 @@ describe('createSupabaseHikuFeedbackStore against the migration', () => {
     expect(await store.turnModel('t')).toBe('claude-opus-5-5');
     expect(await store.getRating(USER_ID, MSG)).toMatchObject({ rating: 'down', note: 'Wrong job', messageSeq: 2, engine: 'continuous' });
     expect(await store.setRating(write())).toMatchObject({ rating: 'down' });
+    expect(await store.setRating(write({ note: undefined, modelReported: null, engine: null, agentId: null, agentName: null }))).toMatchObject({ rating: 'down' });
     expect((await store.ratingsFor(USER_ID, CHAT, [MSG])).get(MSG)).toMatchObject({ rating: 'down' });
     await store.listRatings({ rating: 'down', fromIso: NOW, toIso: NOW }, { limit: 10 });
     await store.dailyTotals({});
@@ -96,8 +99,12 @@ describe('createSupabaseHikuFeedbackStore against the migration', () => {
     for (const op of ops.filter((o) => o.table === 'hiku_reply_ratings')) {
       for (const c of op.columns.filter((x) => x !== '*')) expect(TABLE_COLUMNS.has(c), `${op.kind} ${c}`).toBe(true);
     }
-    const upsert = ops.find((o) => o.kind === 'upsert')!;
-    expect(upsert.columns).toEqual(expect.arrayContaining(['user_id', 'conversation_id', 'message_id', 'rating', 'note', 'model_reported', 'engine', 'agent_id', 'agent_name']));
+    const upserts = ops.filter((o) => o.kind === 'upsert');
+    expect(upserts[0].payload).toEqual(expect.arrayContaining(['user_id', 'conversation_id', 'message_id', 'rating', 'note', 'model_reported', 'engine']));
+    // A repeated press with no note and nothing known about the turn leaves those columns out of the write, so
+    // the database keeps what it holds (atomically: nothing is read first).
+    for (const c of ['note', 'model_reported', 'engine', 'agent_id', 'agent_name']) expect(upserts[1].payload, c).not.toContain(c);
+    expect(upserts[1].payload).toEqual(expect.arrayContaining(['user_id', 'message_id', 'rating']));
     // The delete names both the user and the message.
     const del = ops.find((o) => o.kind === 'delete')!;
     expect(del.filters).toEqual(expect.arrayContaining(['user_id', 'message_id']));
@@ -143,11 +150,33 @@ describe('createSupabaseHikuFeedbackStore against the migration', () => {
     const page = await createSupabaseHikuFeedbackStore(client).listRatings({}, { limit: 2, after: { at: NOW, id: '77777777-7777-4777-8777-777777777777' } });
     expect(page.hasMore).toBe(true);
     expect(page.items).toHaveLength(2);
-    expect(page.items[0]).toMatchObject({ reply: 'The reply', chatHidden: true, ratedAt: NOW, cursor: { at: NOW, id: '77777777-7777-4777-8777-000000000003' } });
-    expect(page.items[0].question).toMatchObject({ text: 'The reply' });
+    // The chat is deleted: the rating, its note and day stay, no chat text is returned and none was read.
+    expect(page.items[0]).toMatchObject({ reply: null, question: null, note: 'Wrong job', chatHidden: true, ratedAt: NOW, cursor: { at: NOW, id: '77777777-7777-4777-8777-000000000003' } });
+    expect(ops.filter((o) => o.table === 'hiku_messages')).toEqual([]);
     const list = ops[0];
     expect(list.filters.some((f) => f.startsWith('or:updated_at.lt.'))).toBe(true);
     expect(list.filters).toEqual(expect.arrayContaining(['order:updated_at', 'order:id']));
+  });
+
+  it('returns the reply and the question of a shown chat, each cut at 4,000 characters with a flag', async () => {
+    const long = 'x'.repeat(HIKU_FEEDBACK_TEXT_MAX + 50);
+    const { client } = fakeClient({
+      hiku_reply_ratings: [ratingRow()],
+      hiku_messages: [{ id: MSG, body: long, seq: 1 }],
+      hiku_conversations: [{ id: CHAT, status: 'active' }],
+    });
+    const [item] = (await createSupabaseHikuFeedbackStore(client).listRatings({}, { limit: 5 })).items;
+    expect(item.chatHidden).toBe(false);
+    expect(item.reply).toEqual({ text: 'x'.repeat(HIKU_FEEDBACK_TEXT_MAX), truncated: true });
+    expect(item.question).toEqual({ seq: 1, text: 'x'.repeat(HIKU_FEEDBACK_TEXT_MAX), truncated: true });
+    const { client: short } = fakeClient({ hiku_reply_ratings: [ratingRow()], hiku_messages: [{ id: MSG, body: 'ok', seq: 1 }], hiku_conversations: [{ id: CHAT, status: 'active' }] });
+    expect((await createSupabaseHikuFeedbackStore(short).listRatings({}, { limit: 5 })).items[0].reply).toEqual({ text: 'ok', truncated: false });
+  });
+
+  it('a chat the read did not confirm as active is treated as hidden (no text)', async () => {
+    const { client } = fakeClient({ hiku_reply_ratings: [ratingRow()], hiku_messages: [{ id: MSG, body: 'secret words', seq: 1 }], hiku_conversations: [] });
+    const [item] = (await createSupabaseHikuFeedbackStore(client).listRatings({}, { limit: 5 })).items;
+    expect(item).toMatchObject({ chatHidden: true, reply: null, question: null });
   });
 
   it('totals count India days, newest first, and flag a read that hit its bound', async () => {
@@ -182,6 +211,16 @@ describe('the cursor', () => {
     expect(decodeFeedbackCursor(enc(`${NOW}`))).toBeNull();
     expect(decodeFeedbackCursor('not base64!')).toBeNull();
     expect(decodeFeedbackCursor('A'.repeat(200))).toBeNull();
+  });
+});
+
+describe('clipText', () => {
+  it('cuts by whole characters, never through an emoji', () => {
+    const emoji = '\u{1F600}'.repeat(HIKU_FEEDBACK_TEXT_MAX + 1);
+    const out = clipText(emoji);
+    expect(out.truncated).toBe(true);
+    expect(Array.from(out.text)).toHaveLength(HIKU_FEEDBACK_TEXT_MAX);
+    expect(clipText('\u{1F600}'.repeat(HIKU_FEEDBACK_TEXT_MAX))).toMatchObject({ truncated: false });
   });
 });
 
@@ -265,15 +304,15 @@ describe('MemoryHikuFeedbackStore', () => {
       ids.push(a.messageId);
     }
     const all = await w.store.listRatings({}, { limit: 100 });
-    expect(all.items.map((i) => i.reply)).toEqual(['Answer 5', 'Answer 4', 'Answer 3', 'Answer 2', 'Answer 1']);
+    expect(all.items.map((i) => i.reply?.text)).toEqual(['Answer 5', 'Answer 4', 'Answer 3', 'Answer 2', 'Answer 1']);
     expect(all.items[0].question).toMatchObject({ text: 'Question 5' });
-    expect((await w.store.listRatings({ rating: 'up' }, { limit: 100 })).items.map((i) => i.reply)).toEqual(['Answer 4', 'Answer 2']);
+    expect((await w.store.listRatings({ rating: 'up' }, { limit: 100 })).items.map((i) => i.reply?.text)).toEqual(['Answer 4', 'Answer 2']);
 
     const p1 = await w.store.listRatings({}, { limit: 2 });
     expect(p1.hasMore).toBe(true);
     const p2 = await w.store.listRatings({}, { limit: 2, after: p1.items[1].cursor });
     const p3 = await w.store.listRatings({}, { limit: 2, after: p2.items[1].cursor });
-    expect([...p1.items, ...p2.items, ...p3.items].map((i) => i.reply)).toEqual(all.items.map((i) => i.reply));
+    expect([...p1.items, ...p2.items, ...p3.items].map((i) => i.reply?.text)).toEqual(all.items.map((i) => i.reply?.text));
     expect(p3.hasMore).toBe(false);
 
     const totals = await w.store.dailyTotals({});
@@ -283,12 +322,31 @@ describe('MemoryHikuFeedbackStore', () => {
     expect((await w.store.listRatings({ toIso: '2026-01-01T00:00:00Z' }, { limit: 10 })).items).toEqual([]);
   });
 
+  it('a write with no note, or nothing known about the turn, keeps what is stored; a clear is never undone by it', async () => {
+    const w = world();
+    const { a } = await exchange(w, 'Q', 'A');
+    await put(w, a.messageId, { note: 'Wrong week', modelReported: 'claude-opus-5-5', engine: 'continuous', agentId: '55555555-5555-4555-8555-555555555555', agentName: 'Pune screener' });
+    // The same press again: no note, nothing known: the stored values stay (a null never overwrites).
+    const again = (await put(w, a.messageId, { note: undefined, modelReported: null, engine: null, agentId: null, agentName: null }))!;
+    expect(again).toMatchObject({ note: 'Wrong week', modelReported: 'claude-opus-5-5', engine: 'continuous', agentName: 'Pune screener' });
+    // A note sent as null removes it; a different model replaces the stored one.
+    expect(await put(w, a.messageId, { note: null, modelReported: 'claude-opus-5-6' })).toMatchObject({ note: null, modelReported: 'claude-opus-5-6' });
+    // Cleared, then pressed again with no note: a fresh row, no note, nothing resurrected.
+    await put(w, a.messageId, { note: 'Another' });
+    expect(await w.store.clearRating(USER_ID, a.messageId)).toBe(true);
+    expect(await put(w, a.messageId, { note: undefined, modelReported: null, engine: null, agentId: null, agentName: null })).toMatchObject({ note: null, modelReported: null, engine: null });
+    // The table's CHECK: a note cannot stay on an up.
+    await put(w, a.messageId, { note: 'Kept' });
+    await expect(put(w, a.messageId, { rating: 'up', note: undefined })).rejects.toMatchObject({ code: 'hiku_store_rating_write' });
+  });
+
   it('marks a hidden chat\'s ratings', async () => {
     const w = world();
     const { a } = await exchange(w, 'Q', 'A');
     await put(w, a.messageId);
     w.mem.conversations.get(w.chat.id)!.status = 'archived';
-    expect((await w.store.listRatings({}, { limit: 5 })).items[0].chatHidden).toBe(true);
+    const [item] = (await w.store.listRatings({}, { limit: 5 })).items;
+    expect(item).toMatchObject({ chatHidden: true, reply: null, question: null, rating: 'down' });
   });
 
   it('fails like the real store when told to', async () => {
