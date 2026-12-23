@@ -81,6 +81,24 @@ export function newToolState(): FakeToolState {
   };
 }
 
+/** A read neither an admin nor an interviewer has: what a call refused for its role is tested with (M056). */
+export function viewerOnlyRead(state: FakeToolState): HikuToolDefinition {
+  return {
+    name: 'test.viewer_read',
+    class: 'read',
+    roles: ['viewer'],
+    capability: 'reads',
+    description: 'A read no staff role may call (test tool).',
+    input: z.object({}).strict(),
+    label: 'Reading viewer data',
+    handler: async () => {
+      state.readCalls += 1;
+      return { status: 'ok', raw: { ok: true } };
+    },
+    shaper: () => ({ data: { ok: true } }),
+  };
+}
+
 export function fakeTools(state: FakeToolState): HikuToolDefinition[] {
   return [
     {

@@ -82,7 +82,7 @@ describe('declarations', () => {
     expect(t.unresolvedBlocks).toBe(name === 'ashby.pause_mapping' ? false : undefined);
   });
 
-  it('the reads: three admin-only, readiness for interviewers too, all on the reads switch', () => {
+  it('the reads: three registered for an admin, readiness for both, all on the reads switch', () => {
     for (const name of ['ashby.list_jobs', 'ashby.job_stages', 'ashby.backlog_preview']) {
       expect(byName.get(name)).toMatchObject({ class: 'read', roles: ['admin'], capability: 'reads' });
     }
@@ -110,12 +110,15 @@ describe('declarations', () => {
     expect(registry.check({ tool: 'ashby.job_stages', args: { external_job_id: 'abc:123_x.y-z' } }, access).ok).toBe(true);
   });
 
-  it('switches off and interviewer: refused before anything runs', () => {
+  it('switches off: refused before anything runs; an interviewer has what an admin has (M056)', () => {
     const registry = new HikuToolRegistry(tools);
     const off = { reads: true, reports: false, writes: false, live_edits: false, ashby_go_live: false, lexy_go_live: false, test_calls: false, dialler_control: false, dialler_resume: false };
     expect(registry.check({ tool: 'ashby.enable_mapping', args: { mapping_id: ROLE } }, { role: 'admin', capabilities: off })).toMatchObject({ ok: false, code: 'switched_off' });
     expect(registry.check({ tool: 'ashby.map_ai_interview', args: { external_job_id: 'j' } }, { role: 'admin', capabilities: { ...off, ashby_go_live: true } })).toMatchObject({ ok: false, code: 'switched_off' });
-    expect(registry.check({ tool: 'ashby.enable_mapping', args: { mapping_id: ROLE } }, { role: 'interviewer', capabilities: { ...off, ashby_go_live: true } })).toMatchObject({ ok: false, code: 'role_not_allowed' });
+    expect(registry.check({ tool: 'ashby.enable_mapping', args: { mapping_id: ROLE } }, { role: 'interviewer', capabilities: off })).toMatchObject({ ok: false, code: 'switched_off' });
+    expect(registry.check({ tool: 'ashby.enable_mapping', args: { mapping_id: ROLE } }, { role: 'interviewer', capabilities: { ...off, ashby_go_live: true } })).toMatchObject({ ok: true });
+    expect(registry.check({ tool: 'ashby.enable_mapping', args: { mapping_id: ROLE } }, { role: 'viewer', capabilities: { ...off, ashby_go_live: true } })).toMatchObject({ ok: false, code: 'role_not_allowed' });
+    expect(registry.enabledFor({ role: 'interviewer', capabilities: { ...off, ashby_go_live: true } })).toEqual(registry.enabledFor({ role: 'admin', capabilities: { ...off, ashby_go_live: true } }));
     expect(registry.enabledFor({ role: 'admin', capabilities: off }).filter((n) => n.startsWith('ashby.'))).toEqual(['ashby.backlog_preview', 'ashby.job_stages', 'ashby.list_jobs', 'ashby.readiness']);
   });
 

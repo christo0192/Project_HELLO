@@ -4,7 +4,7 @@
  *   dialler.pause_all  POST /api/phone/halt        live  admin  HIKU_DIALLER_CONTROL_ENABLED (off)
  *   dialler.resume     POST /api/phone/halt/clear  live  admin  HIKU_DIALLER_RESUME_ENABLED (off; recommended to stay off)
  *
- * Both run only from a confirmed card, through the existing routes as the confirming admin (whose id
+ * Both run only from a confirmed card, through the existing routes as the person who confirmed (whose id
  * the halt rows record: `set_phone_halt` / `clear_phone_halt` take the actor, and a clear without one
  * is refused, 0114 C10b). One route call per handler; read-back of the halt state.
  *
@@ -377,7 +377,7 @@ export function createDiallerTools(deps: HikuDiallerToolDeps): HikuToolDefinitio
       roles: ['admin'],
       capability: 'dialler_control',
       description:
-        "Halts ALL of Christy's calling, for every job at once (not one job: that is ashby.pause_mapping). reason is one of operator_pause, provider_incident, cost_control, legal_hold, emergency_stop. A call in progress carries on; first calls, retries and booked callbacks wait until an admin clears the halt. Lexy is not affected. Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Never say calling is halted unless the result says executed and verified. Admins only.",
+        "Halts ALL of Christy's calling, for every job at once (not one job: that is ashby.pause_mapping). reason is one of operator_pause, provider_incident, cost_control, legal_hold, emergency_stop. A call in progress carries on; first calls, retries and booked callbacks wait until the halt is cleared. Lexy is not affected. Needs the user to confirm a card the server builds; you get awaiting_confirmation and must stop. Never say calling is halted unless the result says executed and verified.",
       input: pauseAllInput,
       label: 'Halting all calling',
       materialFields: ['requested_reason'],
@@ -407,7 +407,7 @@ export function createDiallerTools(deps: HikuDiallerToolDeps): HikuToolDefinitio
       roles: ['admin'],
       capability: 'dialler_resume',
       description:
-        "Clears an operator pause of Christy's calling, so she calls again for every live job: everyone already due (first calls, retries, reconnects, booked callbacks), a few at a time. halt_reason must name the halt in force. A halt for any other reason (provider incident, cost control, legal hold, emergency stop) is never cleared here nor in Mission Control: it is cleared through the phone halt runbook (cleared_by in phone.halt_state). Needs the user to confirm a card the server builds, which lasts two minutes; you get awaiting_confirmation and must stop. Admins only.",
+        "Clears an operator pause of Christy's calling, so she calls again for every live job: everyone already due (first calls, retries, reconnects, booked callbacks), a few at a time. halt_reason must name the halt in force. A halt for any other reason (provider incident, cost control, legal hold, emergency stop) is never cleared here nor in Mission Control: it is cleared through the phone halt runbook (cleared_by in phone.halt_state). Needs the user to confirm a card the server builds, which lasts two minutes; you get awaiting_confirmation and must stop.",
       input: resumeInput,
       label: 'Resuming calling',
       materialFields: ['halted', 'halt_reason_in_force', 'waiting_band'],

@@ -5,9 +5,9 @@
  * route -> its admin check -> the fake reader.
  *
  * Covers: who may reach POST /api/hiku/reads/db-query and /reads/ashby (admin only, on its switch; 404
- * otherwise, also for an interviewer and a viewer), the strict bodies, the daily budgets, the busy and
+ * otherwise, also for an interviewer calling directly and a viewer), the strict bodies, the daily budgets, the busy and
  * not-connected answers, and a scripted chat: an admin's db.query and ashby.read reach the model as data
- * plus untrusted text blocks, nothing of the rows is stored, an interviewer is refused before any route.
+ * plus untrusted text blocks, nothing of the rows is stored, and an interviewer's chat gets the same (M056).
  */
 
 import { randomUUID } from 'node:crypto';
@@ -292,14 +292,23 @@ describe('a scripted chat', () => {
     expect(texts).toContain('30 days');
   });
 
-  it('an interviewer is refused before any route (role_not_allowed), and the tools are not offered', async () => {
-    const b = build({ outcomes: [reply('Looking.', [{ tool: 'db.query', args: SQL }, { tool: 'ashby.read', args: { op: 'tags' } }]), reply('I cannot read that.')] });
-    const id = await newChat(b, T.int);
-    expect(await send(b, id, 'Query the database.', T.int)).toBe('done');
-    const calls = b.mem.toolCalls.filter((c) => c.tool === 'db.query' || c.tool === 'ashby.read');
-    expect(calls.map((c) => [c.state, c.refusalCode])).toEqual([['refused', 'role_not_allowed'], ['refused', 'role_not_allowed']]);
-    expect(b.seen).toEqual([]);
-    expect(b.rt.registry.enabledFor({ role: 'interviewer', capabilities: b.rt.config.capabilities })).not.toContain('db.query');
+  it('an interviewer\'s chat reads the database and Ashby as an admin\'s does, with their own token (M056)', async () => {
+    const said: string[] = [];
+    for (const token of [T.int, T.admin]) {
+      const b = build({ outcomes: [reply('Looking.', [{ tool: 'db.query', args: SQL }, { tool: 'ashby.read', args: { op: 'tags' } }]), reply('Two people.')] });
+      const id = await newChat(b, token);
+      expect(await send(b, id, 'Query the database.', token)).toBe('done');
+      const calls = b.mem.toolCalls.filter((c) => c.tool === 'db.query' || c.tool === 'ashby.read');
+      expect(calls.map((c) => [c.state, c.refusalCode])).toEqual([['ok', null], ['ok', null]]);
+      expect(b.seen.map((s) => `${s.path} ${s.auth}`)).toEqual([`${DBQ} Bearer ${token}`, `${ASH} Bearer ${token}`]);
+      // What the model was shown, without what differs from chat to chat (ids and times).
+      const shown = b.driver.calls[1].transcript;
+      said.push(shown.slice(shown.indexOf('Asha Example') - 200, shown.indexOf('Asha Example') + 400).replace(/[0-9a-f-]{32,36}/g, 'id'));
+      expect(shown).toContain('source="ashby_notes"');
+    }
+    expect(said[0]).toBe(said[1]);
+    const b = build();
+    expect(b.rt.registry.enabledFor({ role: 'interviewer', capabilities: b.rt.config.capabilities })).toEqual(b.rt.registry.enabledFor({ role: 'admin', capabilities: b.rt.config.capabilities }));
     expect(b.rt.registry.enabledFor({ role: 'admin', capabilities: b.rt.config.capabilities })).toEqual(expect.arrayContaining(['db.schema', 'db.query', 'ashby.read']));
   });
 

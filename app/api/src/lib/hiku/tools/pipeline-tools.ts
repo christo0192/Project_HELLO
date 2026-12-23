@@ -3,8 +3,7 @@
  *
  * One read tool, job-scoped:
  *   - the eight groups the Candidates page shows, over the WHOLE job (POST /api/candidates/facets with the
- *     job filter, the user's own token: an interviewer's counts are their own candidates, exactly as their
- *     list shows them), the Disconnected sub-statuses, and the scored people's verdict by what the talent
+ *     job filter, the user's own token: exactly what their list shows them), the Disconnected sub-statuses, and the scored people's verdict by what the talent
  *     team did in Ashby (the facets' TA group);
  *   - for the "In process" group, one plain reason per person and per reason the count, the next call time
  *     and whether HIKU will call them without anyone acting (pipeline-store.ts: the latest phone screening
@@ -23,6 +22,7 @@
 
 import { z } from 'zod';
 import { CANDIDATE_GROUP_LABEL, CANDIDATE_GROUP_ORDER, disconnectedSubLabel, type CandidateGroup } from '../../candidate-facts/candidate-group.js';
+import { isOwnerLimited, ownerFilterOf } from '../../rbac.js';
 import type { HikuRouteClient, HikuRouteSpec } from '../route-client.js';
 import { HIKU_READ_ROUTES, UUID_PARAM_RE } from '../route-client.js';
 import {
@@ -80,7 +80,7 @@ type PipelineArgs = z.infer<typeof input>;
  * time), never as a standing caveat.
  */
 export const PIPELINE_CANNOT_TELL = Object.freeze({
-  archive_reason: 'why Ashby archived anyone (db.query reads the written archive reason, for admins)',
+  archive_reason: 'why Ashby archived anyone (db.query reads the written archive reason)',
   call_time_shifts: 'whether something these reads cannot see holds a call or makes it later than next_call_ist: the fleet\'s daily dial cap, the calls already running, the routing lane switches (cold / warm), the WhatsApp step before a cold call, consent missing or expired, a resume not yet ready, another application of the same person dialled today (the calling hours, two tries a day, the 5-hour gap after the last try, the three-dial limit, the no-answer budget and a New Lead / Hello Christy move are applied in next_try)',
 });
 
@@ -345,18 +345,18 @@ export function shapeJobPipeline(raw: unknown): HikuShapedResult {
       : { group: CANDIDATE_GROUP_LABEL[r.group], could_not_read: true };
   }
 
-  // Slice 1 review (q18): the scope is in the total's own name, so it cannot be dropped: an interviewer's
-  // counts are their own candidates, never "the whole job".
-  const admin = r.role === 'admin';
-  const scope = admin ? 'everyone in this job' : 'ONLY your own candidates in this job, as your Candidates list shows them (never call these the whole job)';
-  const totalKey = admin ? 'everyone_in_this_job' : 'your_candidates_in_this_job';
+  // Slice 1 review (q18): the scope is in the total's own name, so it cannot be dropped: a person limited to
+  // their own records (lib/rbac.ts; none of today's roles) never hears their counts called "the whole job".
+  const wholeJob = !isOwnerLimited(r.role);
+  const scope = wholeJob ? 'everyone in this job' : 'ONLY your own candidates in this job, as your Candidates list shows them (never call these the whole job)';
+  const totalKey = wholeJob ? 'everyone_in_this_job' : 'your_candidates_in_this_job';
   const data = {
     job: jobName(r.jobs, jobId),
     // Slice 1 review: a job found from the user's words is named in the reply, so they can see which.
     ...(typeof r.job_name_asked === 'string' ? { job_found_from_your_words: r.job_name_asked, say_which_job: 'name this job (job) in the reply' } : {}),
     job_status: jobStatus,
     scope,
-    counted_over: admin
+    counted_over: wholeJob
       ? 'the whole job: every candidate the Candidates list holds for it, whatever day they came in (not a page, not a date range)'
       : 'all of your own candidates in this job, whatever day they came in (not a page, not a date range; other people\'s candidates are not counted)',
     as_of_ist: istStamp(f.facts_as_of),
@@ -381,7 +381,7 @@ export function shapeJobPipeline(raw: unknown): HikuShapedResult {
   const summary = {
     job_id: jobId,
     total: mCount(f.group_total),
-    scope: admin ? 'job' : 'own',
+    scope: wholeJob ? 'job' : 'own',
     groups: Object.fromEntries(groups.map((g) => [g.group, g.count])),
     in_process_reasons: inProcess ? Object.fromEntries((inProcess.by_reason as Obj[]).map((b) => [b.reason, b.count])) : null,
     calling_halted: halted,
@@ -398,7 +398,7 @@ export function createPipelineTools(deps: HikuPipelineToolDeps): HikuToolDefinit
       class: 'read',
       roles: ['admin', 'interviewer'],
       capability: 'reads',
-      description: `THE tool for a question about ONE job ("where is everyone in <job>", "why are these people in progress and not dialled", "how is <job> doing"). Name the job either way, exactly one: job_name (the job's name as the user said it; matched on the user's own jobs list; if it matches none or several, the answer lists the matches instead: offer them as choices) or job_id (a job_id from candidates.search or an earlier answer). Counts over the WHOLE job (never a page or a date range), as the Candidates page groups them (In process, Select, Borderline, Reject, No response, Disconnected, Advanced, Hired), with the Disconnected sub-statuses; for In process, one plain reason per person counted by reason (no answer and retry due, hung up early and retry due, missed callback and new call due, callback booked, waiting for the first call, call attempts used up, no usable number, duplicate, do not call, archived, other) with the last dial (time and outcome), the dials today, the next call time (IST, the earliest the dialler's own rules allow, with next_try saying which rule) and how many HIKU will call without anyone acting (none while the job is paused or calling is halted); scored people's verdicts split by what the talent team did in Ashby; whether calling is halted. cannot_tell lists what these reads never show: mention it only when the question turns on it, and never guess a cause. Optional group (in_process, select, borderline, reject, no_response, disconnected, advanced, hired) lists up to ${PIPELINE_NAMES_MAX} names of that group. An interviewer sees their own candidates only, as on their list: their totals (your_candidates_in_this_job) are never called the whole job. A job found from a name is named in the reply (job), and a near match is offered as a choice, never taken as the job or as proof that it does not exist.`,
+      description: `THE tool for a question about ONE job ("where is everyone in <job>", "why are these people in progress and not dialled", "how is <job> doing"). Name the job either way, exactly one: job_name (the job's name as the user said it; matched on the user's own jobs list; if it matches none or several, the answer lists the matches instead: offer them as choices) or job_id (a job_id from candidates.search or an earlier answer). Counts over the WHOLE job (never a page or a date range), as the Candidates page groups them (In process, Select, Borderline, Reject, No response, Disconnected, Advanced, Hired), with the Disconnected sub-statuses; for In process, one plain reason per person counted by reason (no answer and retry due, hung up early and retry due, missed callback and new call due, callback booked, waiting for the first call, call attempts used up, no usable number, duplicate, do not call, archived, other) with the last dial (time and outcome), the dials today, the next call time (IST, the earliest the dialler's own rules allow, with next_try saying which rule) and how many HIKU will call without anyone acting (none while the job is paused or calling is halted); scored people's verdicts split by what the talent team did in Ashby; whether calling is halted. cannot_tell lists what these reads never show: mention it only when the question turns on it, and never guess a cause. Optional group (in_process, select, borderline, reject, no_response, disconnected, advanced, hired) lists up to ${PIPELINE_NAMES_MAX} names of that group. A job found from a name is named in the reply (job), and a near match is offered as a choice, never taken as the job or as proof that it does not exist.`,
       input,
       label: 'Reading where everyone in the job is',
       handler: async (args: PipelineArgs, ctx) => {
@@ -423,7 +423,7 @@ export function createPipelineTools(deps: HikuPipelineToolDeps): HikuToolDefinit
         if (facets.status !== 'ok') {
           return facets.status === 'failed' && facets.code === 'not_found' ? { status: 'failed', code: 'list_unavailable' } : facets;
         }
-        const ownerId = ctx.role === 'admin' ? null : ctx.userId;
+        const ownerId = ownerFilterOf({ id: ctx.userId, appRole: ctx.role });
         const [halt, jobs, list, facts] = await Promise.all([
           optional(call(R.haltState, undefined, ctx)),
           jobsFirst ? Promise.resolve(jobsFirst) : optional(call(R.ashbyJobs, undefined, ctx)),

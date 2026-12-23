@@ -20,6 +20,8 @@ import type { Request } from 'express';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from './logger.js';
 import type { EventName } from './logger.js';
+import { getCorrelationId } from './correlation.js';
+import { cameThroughHiku } from './hiku-ticket.js';
 
 // ── Audit event allowlist ───────────────────────────────────────────
 
@@ -417,12 +419,17 @@ export async function recordAudit(
   opts: AuditOptions = {},
 ): Promise<void> {
   const metadata = opts.skipRedact
-    ? (opts.metadata ?? {})
+    ? { ...opts.metadata }
     : (redactForAudit(opts.metadata ?? {}) as Record<string, unknown>);
+
+  // M056: what an interviewer did on an admin-only route through Ask Hiku says so, and carries the id of the
+  // Hiku tool call (the correlation id its request was sent with). The role stays the person's own.
+  const viaHiku = cameThroughHiku(req);
+  if (viaHiku) metadata.via = 'ask_hiku';
 
   const entry: AuditEntry = {
     event: opts.eventOverride ?? event,
-    correlationId: (req as any).correlationId ?? null,
+    correlationId: (req as any).correlationId ?? (viaHiku ? getCorrelationId() : null),
     userId: req.authUser?.id ?? null,
     userRole: req.authUser?.appRole ?? null,
     method: req.method,

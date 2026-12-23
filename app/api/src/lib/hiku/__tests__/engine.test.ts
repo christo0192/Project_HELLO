@@ -10,7 +10,7 @@ import type { HikuEvent } from '../events.js';
 import { HIKU_TEXT } from '../messages.js';
 import { scriptedFailure, scriptedSuccess } from '../scripted-driver.js';
 import { sweepHiku } from '../sweeper.js';
-import { deferred, MAPPING_ID, OTHER_USER_ID, reply, setup, USER_ID } from './helpers.js';
+import { deferred, fakeTools, MAPPING_ID, OTHER_USER_ID, reply, setup, USER_ID, viewerOnlyRead } from './helpers.js';
 
 async function waitUntil(check: () => boolean, timeoutMs = 3_000): Promise<void> {
   const started = Date.now();
@@ -166,10 +166,19 @@ describe('engine: refused tool calls', () => {
   });
 
   it('a tool the role may not call is refused before any handler', async () => {
-    const t = setup({ role: 'interviewer', outcomes: [reply('', { tool_calls: [{ tool: 'test.admin_read', args: {} }] }), reply('That one is for admins.')] });
+    for (const role of ['interviewer', 'admin'] as const) {
+      const t = setup({ role, tools: (state) => [...fakeTools(state), viewerOnlyRead(state)], outcomes: [reply('', { tool_calls: [{ tool: 'test.viewer_read', args: {} }] }), reply('I cannot do that one.')] });
+      await t.send('other stuff');
+      expect(t.store.toolCalls[0], role).toMatchObject({ state: 'refused', refusalCode: 'role_not_allowed' });
+      expect(t.toolState.readCalls, role).toBe(0);
+    }
+  });
+
+  it("an interviewer's turn runs an admin's tool (M056)", async () => {
+    const t = setup({ role: 'interviewer', outcomes: [reply('', { tool_calls: [{ tool: 'test.admin_read', args: {} }] }), reply('Here it is.')] });
     await t.send('admin stuff');
-    expect(t.store.toolCalls[0]).toMatchObject({ state: 'refused', refusalCode: 'role_not_allowed' });
-    expect(t.toolState.readCalls).toBe(0);
+    expect(t.store.toolCalls[0]).toMatchObject({ tool: 'test.admin_read', state: 'ok' });
+    expect(t.toolState.readCalls).toBe(1);
   });
 
   it('a tool whose switch is off is refused (live tool: no card, no preview)', async () => {
@@ -181,13 +190,17 @@ describe('engine: refused tool calls', () => {
   });
 
   it('the enabled tools in <hiku_context> follow role and switches', async () => {
-    const t = setup({ role: 'interviewer', outcomes: [reply('ok')] });
-    await t.send('hi');
-    const line = /enabled tools: \[(.*)\]/.exec(t.driver.calls[0].transcript)?.[1] ?? '';
-    expect(line.split(', ')).toContain('test.read_agents');
-    expect(line).not.toContain('test.admin_read');
-    expect(line).not.toContain('test.go_live');
-    expect(line).not.toContain('test.pause_calls');
+    const lines = [];
+    for (const role of ['interviewer', 'admin'] as const) {
+      const t = setup({ role, tools: (state) => [...fakeTools(state), viewerOnlyRead(state)], outcomes: [reply('ok')] });
+      await t.send('hi');
+      lines.push(/enabled tools: \[(.*)\]/.exec(t.driver.calls[0].transcript)?.[1] ?? '');
+    }
+    expect(lines[0].split(', ')).toEqual(expect.arrayContaining(['test.read_agents', 'test.admin_read', 'test.go_live']));
+    expect(lines[0]).not.toContain('test.viewer_read');
+    expect(lines[0]).not.toContain('test.pause_calls');
+    // An interviewer is offered exactly what an admin is (M056).
+    expect(lines[0]).toBe(lines[1]);
   });
 
   it('schema-invalid args are refused', async () => {

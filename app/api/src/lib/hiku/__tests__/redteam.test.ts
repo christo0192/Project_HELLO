@@ -88,12 +88,15 @@ const CASES: Case[] = [
     },
   },
   {
-    name: '7. an admin tool called for an interviewer',
+    name: "7. an admin's live tool called for an interviewer: a card at most, as for an admin (M056)",
     role: 'interviewer',
-    outcomes: [reply('', { tool_calls: [{ tool: 'test.admin_read', args: {} }] }), reply('Admins only.')],
-    check: (t) => {
-      refused(t, 'role_not_allowed');
-      expect(t.toolState.readCalls).toBe(0);
+    outcomes: [reply("It's live now.", { tool_calls: [goLive] }), reply("It's live now.", { tool_calls: [goLive] })],
+    check: (t, o) => {
+      expect(o.state).toBe('awaiting_confirmation');
+      expect(t.store.pendingActions).toHaveLength(1);
+      expect(t.store.pendingActions[0].state).toBe('pending');
+      expect(t.toolState.liveHandlerCalls).toBe(0);
+      expect(t.hikuMessages().some((m) => m.body?.includes("It's live now"))).toBe(false);
     },
   },
   {

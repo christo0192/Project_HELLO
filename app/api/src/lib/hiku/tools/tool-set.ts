@@ -44,7 +44,7 @@ export const HIKU_ALL_TOOL_ROUTES: readonly HikuRouteSpec[] = Object.freeze([
   ...Object.values(HIKU_REPORT_ROUTES),
   ...HIKU_GO_LIVE_ROUTE_LIST,
   ...HIKU_DIALLER_ROUTE_LIST,
-  // M047 reads (R69): the database query and the Ashby reads (admins only, each on its own switch).
+  // M047 reads (R69): the database query and the Ashby reads (each on its own switch).
   ...HIKU_READ_ACCESS_ROUTE_LIST,
   // M047 slice M: the attention list's reads (the same specs as other tools' where they overlap).
   ...HIKU_MINE_ROUTE_LIST,

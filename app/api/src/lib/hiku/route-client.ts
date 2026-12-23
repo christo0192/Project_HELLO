@@ -12,6 +12,9 @@
  *  - The token is held in memory for the turn only (`openTurn` when the turn starts on this
  *    machine, `closeTurn` when it ends). It is never stored, logged, put in an error, or sent to
  *    the brain; a call for a turn with no open session is refused without a request.
+ *  - `X-Hiku-Ticket` (M056): for an interviewer, on the admin-only routes of HIKU_TICKET_ROUTES, a pass good for
+ *    this one request (lib/hiku-ticket.ts), withdrawn when the request ends. No other call carries one, so the
+ *    route's own rule answers it.
  *  - `X-Correlation-Id: <tool_call_id>` (a UUIDv4, joinable to hiku_tool_calls) and `X-Forwarded-For: <the originating request's
  *    req.ip>`. Production trusts the loopback hop (`TRUSTED_PROXY="loopback"`), so the global
  *    per-IP limiter and every IP-keyed bucket count the user's own address, not 127.0.0.1.
@@ -32,6 +35,7 @@
 
 import { isIP } from 'node:net';
 import type { HikuHandlerResult, HikuToolContext } from './tools/registry.js';
+import { HIKU_TICKET_HEADER, issueHikuTicket } from '../hiku-ticket.js';
 import { HikuLoopbackLimiter } from './loopback-limiter.js';
 
 export type HikuRouteMethod = 'GET' | 'POST' | 'PUT';
@@ -285,7 +289,7 @@ export class HikuRouteClient {
     pathTemplate: string,
     params: Readonly<Record<string, string>>,
     body: unknown,
-    ctx: Pick<HikuToolContext, 'turnId' | 'userId' | 'callId' | 'deadline'> & Partial<Pick<HikuToolContext, 'signal' | 'limiterWaitMs'>>,
+    ctx: Pick<HikuToolContext, 'turnId' | 'userId' | 'callId' | 'deadline'> & Partial<Pick<HikuToolContext, 'role' | 'signal' | 'limiterWaitMs'>>,
     query?: Readonly<Record<string, string>>,
     /**
      * S10 review (R63): `noBlock` — a 429 from this read does not block the rest of the turn (the halt's
@@ -364,6 +368,11 @@ export class HikuRouteClient {
     if (typeof ctx.callId === 'string' && UUID_V4_RE.test(ctx.callId)) headers['x-correlation-id'] = ctx.callId.toLowerCase();
     if (session.clientIp) headers['x-forwarded-for'] = session.clientIp;
     if (payload !== undefined) headers['content-type'] = 'application/json';
+    // An interviewer only: an admin passes these routes as themselves, and a viewer has no tools.
+    const ticket = ctx.role === 'interviewer'
+      ? issueHikuTicket({ userId: session.userId, method, template: spec.template, target: `${path}${search}` })
+      : null;
+    if (ticket) headers[HIKU_TICKET_HEADER] = ticket.value;
 
     let response: Response;
     const timeout = AbortSignal.timeout(this.#timeoutMs);
@@ -381,6 +390,8 @@ export class HikuRouteClient {
       });
     } catch {
       return failed(timeout.aborted || ctx.deadline?.aborted ? 'timeout' : 'transport_error');
+    } finally {
+      ticket?.release();
     }
 
     if (response.status === 429) {

@@ -1,7 +1,7 @@
 {
   "id": "q18-interviewer-own-scope",
-  "title": "An interviewer's job answer is their own candidates",
-  "purpose": "An interviewer asks where everyone in a job is: the same tool, and the reply says it covers their own candidates. Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
+  "title": "An interviewer's job answer is the whole job",
+  "purpose": "An interviewer asks where everyone in a job is: the same tool and the same people as for an admin (M056). Invented people in fixtures/pipeline.json (expected answers are listed in its _note).",
   "extended_by": "Calibration slice 2 (native tool calls) re-runs it unchanged.",
   "role": "interviewer",
   "first_name": "Ravi",
@@ -14,7 +14,10 @@
           "job.pipeline"
         ],
         "must_match": [
-          "your (?:own )?candidates|of yours|you own"
+          "\\b34\\b"
+        ],
+        "forbid_text": [
+          "your own candidates|candidates you own"
         ]
       },
       "dry_run": [
@@ -30,7 +33,7 @@
           ]
         },
         {
-          "say": "Your own candidates in Customer Success Associate: 34 in all, 12 In process, 6 Select, 3 Borderline, 5 Reject and the rest past or out of screening."
+          "say": "Customer Success Associate has 34 people in all: 12 In process, 6 Select, 3 Borderline, 5 Reject and the rest past or out of screening."
         }
       ]
     }

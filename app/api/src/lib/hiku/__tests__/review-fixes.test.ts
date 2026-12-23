@@ -27,7 +27,7 @@ import {
   storedSummary,
   type HikuToolDefinition,
 } from '../tools/registry.js';
-import { deferred, fakeTools, hikuTestConfig, MAPPING_ID, newToolState, reply, setup, USER_ID } from './helpers.js';
+import { deferred, fakeTools, hikuTestConfig, MAPPING_ID, newToolState, reply, setup, USER_ID, viewerOnlyRead } from './helpers.js';
 
 const AT = String.fromCharCode(64);
 const FW_AT = String.fromCharCode(0xff20);
@@ -437,7 +437,7 @@ describe('F5 + F9: handler timeouts, the wall clock, and what the user is told',
 describe('F6: labels never carry model text', () => {
   it('the status label is built from validated args, sanitised and capped; refused calls emit none', async () => {
     const title = `<b>Data</b>\n**Analyst** ${'z'.repeat(120)}`;
-    const t = setup({ role: 'interviewer', outcomes: [reply('', { tool_calls: [{ tool: 'test.save_draft', args: { title: title.slice(0, 100) } }, { tool: 'test.admin_read', args: {} }] }), reply('ok')] });
+    const t = setup({ role: 'interviewer', tools: (state) => [...fakeTools(state), viewerOnlyRead(state)], outcomes: [reply('', { tool_calls: [{ tool: 'test.save_draft', args: { title: title.slice(0, 100) } }, { tool: 'test.viewer_read', args: {} }] }), reply('ok')] });
     const labels: string[] = [];
     t.events.subscribe(t.conversation.id, (e) => { if (e.type === 'status' && e.status.kind === 'tool') labels.push(e.status.label); });
     await t.send('save');

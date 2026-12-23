@@ -1,6 +1,6 @@
 /**
  * The monitoring reads of slice S7 (design 2.5): the catalogue (read / reads, strict, fixed labels,
- * no `@`), roles per tool (admin-only reads refused for an interviewer with no request; viewers get
+ * no `@`), roles per tool (an interviewer has all ten, as an admin; viewers get
  * nothing), each tool's exact route and query, the route's 400 / 403 / 404 / 429 / 500 mapped as the
  * read tools map them, and every shaper keeping allow-listed counts, states and codes only: route
  * answers full of candidate personal data and staff-written free text lose all of it. Timing (R51):
@@ -118,18 +118,18 @@ describe('the monitoring catalogue', () => {
     expect(a).toBe(buildSystemPrompt(loadSystemPromptText(), world().registry).text);
   });
 
-  it('roles: viewer nothing; interviewer the six staff reads; admin all ten', () => {
+  it('roles: viewer nothing; interviewer and admin all ten', () => {
     const { registry } = world();
     expect(registry.enabledFor({ role: 'viewer', capabilities: CAPS })).toEqual([]);
-    expect(registry.enabledFor({ role: 'interviewer', capabilities: CAPS }).sort()).toEqual(NAMES.filter((n) => !ADMIN_ONLY.includes(n)));
+    expect(registry.enabledFor({ role: 'interviewer', capabilities: CAPS }).sort()).toEqual(NAMES);
     expect(registry.enabledFor({ role: 'admin', capabilities: CAPS }).sort()).toEqual(NAMES);
     expect(registry.enabledFor({ role: 'admin', capabilities: { ...CAPS, reads: false } })).toEqual([]);
   });
 
-  it('an interviewer calling an admin read is refused before any request', async () => {
+  it('a viewer calling a monitoring read is refused before any request', async () => {
     const w = world();
     for (const tool of ADMIN_ONLY) {
-      const { outcome } = await execute(w.registry, tool, {}, { role: 'interviewer' });
+      const { outcome } = await execute(w.registry, tool, {}, { role: 'viewer' });
       expect(outcome).toMatchObject({ kind: 'refused', code: 'role_not_allowed' });
     }
     const { outcome } = await execute(w.registry, 'candidate.brief', { candidate_id: CAND }, { role: 'viewer' });

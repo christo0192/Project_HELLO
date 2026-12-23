@@ -896,18 +896,14 @@ other: 404, handler ran
 own: 200, handler ran
   > report = {"card":{"blocks":[],"exports":["csv","print"],"report_id":"<thing:target>","scope":"text","scope_id":null,"title":"text","type":"report"},"from":"text","generated_at":"<time>","id":"<thing:target>","kind":"funnel","title":"text","to":"text"}
   read hiku_reports where id eq <thing:target>
-other: 404, handler ran
-  > error = {"code":"not_found"}
-  read hiku_reports where id eq <thing:target>
+other: same as own
 
 ## GET /api/hiku/reports/:id/export
 own: 200, handler ran
   > text/csv
   insert audit_events {"action":"export_completed","actor_id":"<user:interviewer>","actor_type":"recruiter","correlation_id":"<id>","metadata":{"format":"csv","record_types":["hiku_report"],"report_kind":"funnel"},"result":"success","target_id":"<thing:target>","target_type":"hiku_report"}
   read hiku_reports where id eq <thing:target>
-other: 404, handler ran
-  > error = {"code":"not_found"}
-  read hiku_reports where id eq <thing:target>
+other: same as own
 
 ## GET /api/impact/candidates
 own: 403, stopped before the handler

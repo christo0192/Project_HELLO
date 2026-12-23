@@ -13,6 +13,7 @@
 
 import type { NextFunction, Request, Response } from 'express';
 import type { AuthUser } from './auth.js';
+import { cameThroughHiku } from './hiku-ticket.js';
 
 // ── Role hierarchy ───────────────────────────────────────────────────
 
@@ -36,6 +37,15 @@ function roleLevel(role: AppRole): number {
 export function hasRoleAtLeast(role: AppRole | null | undefined, minRole: AppRole): boolean {
   if (!role) return false;
   return roleLevel(role) >= roleLevel(minRole);
+}
+
+/**
+ * What every minimum-role gate asks: the person's role is high enough, or the request is Ask Hiku's own call
+ * for an interviewer, proved by a one-use ticket for exactly this route (lib/hiku-ticket.ts, which also holds
+ * the closed list of routes a ticket can be for). The role itself is never changed.
+ */
+export function passesRoleGate(req: Request, minRole: AppRole): boolean {
+  return hasRoleAtLeast(req.authUser?.appRole, minRole) || (req.authUser !== undefined && cameThroughHiku(req));
 }
 
 // ── What a role may see and do on the six staff pages (M056) ─────────
@@ -88,12 +98,7 @@ function forbiddenBody(): Record<string, unknown> {
  */
 export function requireRole(minRole: AppRole) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const user = req.authUser;
-    if (!user) {
-      res.status(403).json(forbiddenBody());
-      return;
-    }
-    if (roleLevel(user.appRole) < roleLevel(minRole)) {
+    if (!passesRoleGate(req, minRole)) {
       res.status(403).json(forbiddenBody());
       return;
     }
@@ -214,12 +219,7 @@ export function requireInterviewer(req: Request, res: Response, next: NextFuncti
  * Require admin role.
  */
 export function requireAdmin(req: Request, res: Response, next: NextFunction): void {
-  const user = req.authUser;
-  if (!user) {
-    res.status(403).json(forbiddenBody());
-    return;
-  }
-  if (roleLevel(user.appRole) < roleLevel('admin')) {
+  if (!passesRoleGate(req, 'admin')) {
     res.status(403).json(forbiddenBody());
     return;
   }

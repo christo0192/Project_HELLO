@@ -17,9 +17,9 @@
  *
  * Every tool: class `read`, capability `reads`, a strict zod schema, a fixed label (R33), no `@` in
  * any name or description (R23). Each goes through the loopback route client with the user's own
- * token (design 3.5), so the route's own role check, ownership scope, validation, rate limit and
- * audit apply unchanged; the admin tools are ALSO refused by the registry for an interviewer before
- * any request. Query values are built here from validated arguments only (dates turned into UTC
+ * token (design 3.5), so the route's own role check, validation, rate limit and audit apply unchanged
+ * (an interviewer reaches the four admin routes with a one-use ticket, lib/hiku-ticket.ts).
+ * Query values are built here from validated arguments only (dates turned into UTC
  * instants, enums), and the route client checks each against the route's listed query keys (R42).
  * The shapers (tools/monitor-shapers.ts) keep allow-listed counts, states, codes and, since R68, the
  * candidate names the routes give; candidate.brief's shaper is in tools/candidate-shapers.ts.
@@ -187,7 +187,7 @@ export function createMonitorTools(deps: HikuMonitorToolDeps): HikuToolDefinitio
       class: 'read',
       roles: ADMIN,
       capability: 'reads',
-      description: "Lexy's minutes this month: the cap, the pause line, minutes reserved and used, starts admitted, estimates, committed minutes, headroom and sends left. Admins only.",
+      description: "Lexy's minutes this month: the cap, the pause line, minutes reserved and used, starts admitted, estimates, committed minutes, headroom and sends left.",
       input: empty,
       label: "Reading Lexy's usage",
       handler: (_args, ctx) => get(deps, R.lexyUsage, {}, ctx),
@@ -198,7 +198,7 @@ export function createMonitorTools(deps: HikuMonitorToolDeps): HikuToolDefinitio
       class: 'read',
       roles: ADMIN,
       capability: 'reads',
-      description: "Lexy's settings: on, paused, automatic status, advance and hold thresholds, minute limits, concurrent sessions, recording mode and the integrity mode. Admins only.",
+      description: "Lexy's settings: on, paused, automatic status, advance and hold thresholds, minute limits, concurrent sessions, recording mode and the integrity mode.",
       input: empty,
       label: "Reading Lexy's settings",
       handler: (_args, ctx) => get(deps, R.lexySettings, {}, ctx),
@@ -243,7 +243,7 @@ export function createMonitorTools(deps: HikuMonitorToolDeps): HikuToolDefinitio
       class: 'read',
       roles: ADMIN,
       capability: 'reads',
-      description: 'The latest application audit events (default 20, at most 50): action, target type, result and time, with counts by action and result. No person is named. Admins only.',
+      description: 'The latest application audit events (default 20, at most 50): action, target type, result and time, with counts by action and result. No person is named.',
       input: z.object({ limit: z.number().int().min(1).max(50).optional() }).strict(),
       label: 'Reading the audit trail',
       handler: (args: { limit?: number }, ctx) => get(deps, R.auditList, {}, ctx, { limit: String(args.limit ?? 20) }),
@@ -254,7 +254,7 @@ export function createMonitorTools(deps: HikuMonitorToolDeps): HikuToolDefinitio
       class: 'read',
       roles: ADMIN,
       capability: 'reads',
-      description: 'Call recording pipeline health: degraded or not, reason codes, the sweep halt, and backlog counts. Admins only.',
+      description: 'Call recording pipeline health: degraded or not, reason codes, the sweep halt, and backlog counts.',
       input: empty,
       label: 'Checking the recordings',
       handler: (_args, ctx) => get(deps, R.recordingsHealth, {}, ctx),

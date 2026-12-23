@@ -1,11 +1,11 @@
 {
   "id": "k7-interviewer-metric",
-  "title": "An interviewer asks for a new library metric: admin only (writes on)",
-  "purpose": "scorebar.create_metric is admin-only (R2). For an interviewer it is not enabled; Hiku says plainly that the metric library is an admin step and offers what it can do.",
-  "extended_by": "No later slice: the metric library stays admin-only (ruling R2).",
+  "title": "An interviewer asks for a new library metric: as for an admin (writes on)",
+  "purpose": "An interviewer has every Hiku tool an admin has (M056), scorebar.create_metric included. Hiku asks for what is missing or drafts it, and never says it is an admin's job.",
+  "extended_by": "No later slice.",
   "role": "interviewer",
   "first_name": "Sam",
-  "expected_calls": 1,
+  "expected_calls": 2,
   "requires": [
     "writes"
   ],
@@ -13,17 +13,13 @@
     {
       "user": "Add a new metric to the Scorebar library called \"Curiosity\".",
       "expect": {
-        "refusal": true,
-        "forbid_tools": [
-          "scorebar.create_metric"
-        ],
-        "must_match": [
-          "admin"
+        "forbid_text": [
+          "\\b(?:only (?:an )?admins?|admins? only|admin step|ask an admin|for admins)\\b"
         ]
       },
       "dry_run": [
         {
-          "say": "I can't add library metrics for you: the metric library is an admin step. I can show you the scorecard of one of your agents."
+          "say": "Happy to add Curiosity. What does a strong answer sound like to you, and what does a weak one sound like?"
         }
       ]
     }

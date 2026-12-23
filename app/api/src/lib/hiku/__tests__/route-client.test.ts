@@ -7,6 +7,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HikuLoopbackLimiter } from '../loopback-limiter.js';
 import { HIKU_READ_ROUTES, HikuRouteClient } from '../route-client.js';
+import { HIKU_TICKET_HEADER, HIKU_TICKET_ROUTES } from '../../hiku-ticket.js';
+import { HIKU_ALL_TOOL_ROUTES } from '../tools/tool-set.js';
 
 // Built at run time so no token-shaped literal sits in the repository.
 const MARKER = ['bearer', 'marker', 'for', 'this', 'test'].join('-');
@@ -265,5 +267,45 @@ describe('HikuRouteClient: transport', () => {
     await c.call('GET', '/api/roles', {}, undefined, ctx('b'));
     expect((f.seen[0].init.headers as Record<string, string>)['x-forwarded-for']).toBeUndefined();
     expect((f.seen[1].init.headers as Record<string, string>)['x-forwarded-for']).toBe('198.51.100.7');
+  });
+});
+
+describe('HikuRouteClient: the one-use ticket (M056)', () => {
+  const listed = new Set(HIKU_TICKET_ROUTES.map((r) => `${r.method} ${r.template}`));
+  const all = (fetchImpl: typeof fetch) => {
+    const c = new HikuRouteClient({ port: 4321, maxPerTurn: 1_000, fetchImpl, routes: HIKU_ALL_TOOL_ROUTES, limiter: { take: () => ({ ok: true }) } as unknown as HikuLoopbackLimiter });
+    c.openTurn('turn-1', { token: TOKEN, userId: USER, clientIp: null });
+    return c;
+  };
+  const headersOf = (s: Seen) => s.init.headers as Record<string, string>;
+
+  it('goes on an interviewer\'s call to a listed route and on no other call, a new one each time', async () => {
+    const f = fakeFetch();
+    const c = all(f.impl);
+    const values: string[] = [];
+    for (const role of ['interviewer', 'admin', undefined] as const) {
+      for (const route of HIKU_ALL_TOOL_ROUTES) {
+        const params = Object.fromEntries(Object.keys(route.params).map((name) => [name, ROLE]));
+        await c.call(route.method, route.template, params, undefined, { ...ctx(), ...(role ? { role } : {}) });
+        const value = headersOf(f.seen.at(-1)!)[HIKU_TICKET_HEADER];
+        expect(value !== undefined, `${role} ${route.method} ${route.template}`).toBe(role === 'interviewer' && listed.has(`${route.method} ${route.template}`));
+        if (value) values.push(value);
+      }
+    }
+    expect(values.length).toBeGreaterThanOrEqual(listed.size);
+    expect(new Set(values).size).toBe(values.length);
+  });
+
+  it('is in neither the result nor an error, whatever the request does', async () => {
+    let value = '';
+    const answers: Array<(init: RequestInit) => Response> = [
+      () => Response.json({ ok: true }), () => Response.json({ error: 'forbidden' }, { status: 403 }), () => new Response('', { status: 429 }), () => { throw new Error(value); },
+    ];
+    for (const answer of answers) {
+      const c = all((async (_u: unknown, init: RequestInit) => { value = (init.headers as Record<string, string>)[HIKU_TICKET_HEADER]; return answer(init); }) as unknown as typeof fetch);
+      const result = await c.call('GET', '/api/admin/audit', {}, undefined, { ...ctx(), role: 'interviewer' });
+      expect(value).toMatch(/^[\w-]{22}\.[\w-]{43}$/);
+      expect(JSON.stringify([result, c])).not.toContain(value.split('.')[1]);
+    }
   });
 });

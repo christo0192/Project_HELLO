@@ -74,6 +74,7 @@ import { createHikuMineRouter } from './routes/hiku-mine.js';
 import { createHikuWritesRouter } from './routes/hiku-writes.js';
 import { createHikuFeedbackRouter } from './routes/hiku-feedback.js';
 import type { HikuRuntimeHandle } from './lib/hiku/runtime.js';
+import { hikuTicketGate } from './lib/hiku-ticket.js';
 import {
   malformedJsonHandler,
   oversizedJsonHandler,
@@ -490,6 +491,9 @@ export function createApp(opts: CreateAppOptions = {}) {
       next();
     });
   });
+
+  // ── Ask Hiku's one-use ticket (M056): used up and taken off the request before anything else sees it ─
+  app.use(hikuTicketGate);
 
   // ── Shared viewer choke point (M039): default deny, right after auth ─
   // A shared principal may make only the exact GET reads in SHARED_VIEWER_ROUTES; everything else is

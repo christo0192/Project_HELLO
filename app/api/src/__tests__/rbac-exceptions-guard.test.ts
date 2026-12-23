@@ -10,7 +10,8 @@
  *  2. Each kept route is called through the real app: a candidate somebody else owns, or nobody owns, is
  *     refused and nothing is written.
  *
- * Not read: Ask Hiku's own code (lib/hiku, routes/hiku*), which has its own tools and switches.
+ * Ask Hiku's code (lib/hiku, routes/hiku*) is read like the rest. Its tools' `roles` lists are not comparisons:
+ * lib/hiku/tools/registry.ts gives an interviewer every tool an admin has.
  * A comparison that names both roles together ("is staff") is not a limit, so it is left out.
  */
 import { readFileSync, readdirSync } from 'node:fs';
@@ -54,6 +55,12 @@ const OWN_RECORDS_ONLY: Record<string, { sites: number; why: string }> = {
   'routes/r1-bots.ts': { sites: 1, why: `every /api/r1-bots route on a bot, its list and its past interviews: ${BOTS_PENDING}` },
 };
 
+/** The same comparison where it gives an interviewer more, not less: Ask Hiku's one-use ticket. */
+const INTERVIEWER_TICKET: Record<string, { sites: number; why: string }> = {
+  'lib/hiku-ticket.ts': { sites: 1, why: 'a ticket counts for an interviewer only: an admin needs none, and nobody else may use one' },
+  'lib/hiku/route-client.ts': { sites: 1, why: 'a ticket is asked for on an interviewer\'s call only' },
+};
+
 /** Comparisons with 'admin' alone. */
 const ADMIN_ONLY: Record<string, { sites: number; why: string }> = {
   'routes/dsar.ts': { sites: 3, why: 'the same data requests: an admin passes the ownership check, and only an admin gets the phone number in an answer' },
@@ -61,6 +68,12 @@ const ADMIN_ONLY: Record<string, { sites: number; why: string }> = {
   'lib/rbac.ts': { sites: 1, why: 'requireOwnership again: an admin passes' },
   'lib/r1/structured/suggest.ts': { sites: 1, why: `GET /api/r1-bots/suggest, for a candidate who is somebody else's: ${BOTS_PENDING}` },
   'lib/maintenance.ts': { sites: 1, why: 'maintenance mode lets an admin through to end it; not a page an interviewer was given' },
+  'routes/hiku-feedback.ts': { sites: 1, why: 'GET /api/hiku/feedback/ratings, everybody\'s ratings of the replies in their private chats, with the words of both: no tool calls it, so it is not one of the admin tools an interviewer was given' },
+  'routes/hiku-actions.ts': { sites: 1, why: 'POST /api/hiku/admin/clear-halt, which switches Hiku itself back on after its safety stop: no page and no tool calls it' },
+  'lib/hiku/mine/attention.ts': { sites: 1, why: 'only an admin gets links to Mission Control and Live Jobs, pages an interviewer cannot open; the items and counts are the same' },
+  'lib/hiku/mine/runtime-part.ts': { sites: 1, why: 'not a limit: it names the caller admin or interviewer, and ownerFilterOf decides' },
+  'lib/hiku/tools/mine-tools.ts': { sites: 1, why: 'not a limit: it names the caller admin or interviewer for attention.today' },
+  'routes/hiku-mine.ts': { sites: 1, why: 'not a limit: the same naming for the attention route' },
   'routes/whatsapp-staff.ts': { sites: 3, why: 'what the WhatsApp page may offer its reader; the page is hidden from interviewers' },
   'routes/whatsapp-knowledge.ts': { sites: 3, why: 'the Bot knowledge page belongs to the WhatsApp work and keeps its authors\' own check: an admin always, an interviewer only while an admin has turned on the setting `ta_access`, and the settings themselves an admin alone' },
 };
@@ -70,10 +83,13 @@ function sources(dir = SRC): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const full = path.join(dir, e.name);
     const rel = path.relative(SRC, full).replace(/\\/g, '/');
-    if (e.isDirectory()) return e.name === '__tests__' || rel === 'lib/hiku' ? [] : sources(full);
-    return e.name.endsWith('.ts') && !e.name.endsWith('.test.ts') && !rel.startsWith('routes/hiku') ? [rel] : [];
+    if (e.isDirectory()) return e.name === '__tests__' ? [] : sources(full);
+    return e.name.endsWith('.ts') && !e.name.endsWith('.test.ts') ? [rel] : [];
   });
 }
+
+/** Parsing every source file takes a few seconds, and far longer on a busy machine. */
+const READS_ALL_SOURCE = 120_000;
 
 const COMPARES = new Set([
   ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken,
@@ -115,18 +131,18 @@ describe('where a role is compared by hand', () => {
   });
 
   it('an interviewer is limited to their own records only in the named places', () => {
-    expect(inSource('interviewer'), 'use isOwnerLimited / ownerFilterOf (lib/rbac.ts), or name the place in OWN_RECORDS_ONLY with its reason').toEqual(listed(OWN_RECORDS_ONLY));
-  });
+    expect(inSource('interviewer'), 'use isOwnerLimited / ownerFilterOf (lib/rbac.ts), or name the place in OWN_RECORDS_ONLY with its reason').toEqual(listed({ ...OWN_RECORDS_ONLY, ...INTERVIEWER_TICKET }));
+  }, READS_ALL_SOURCE);
 
   it('something is for an admin alone only in the named places', () => {
     expect(inSource('admin'), 'use hasFullAccess or requireRole (lib/rbac.ts), or name the place in ADMIN_ONLY with its reason').toEqual(listed(ADMIN_ONLY));
-  });
+  }, READS_ALL_SOURCE);
 
   it('no query is limited to the caller by hand: the filter comes from ownerFilterOf', () => {
     const byHand = sources().filter((rel) => /\.eq\(\s*'(?:[\w.]+\.)?owner_id'\s*,\s*[\w.!?]*(?:user|authUser|actor)[!?]?\.id\s*\)/i.test(readFileSync(path.join(SRC, rel), 'utf8')));
     // The interview queue filters by the actor behind seesEveryCandidate, which is the same rule.
     expect(byHand).toEqual(['lib/r1/queue.ts']);
-  });
+  }, READS_ALL_SOURCE);
 });
 
 // ── The kept routes themselves ───────────────────────────────────────────────

@@ -189,9 +189,9 @@ describe('the setup tool catalogue', () => {
     }
   });
 
-  it('roles: the metric library is admin only (R2); viewers nothing; writes off offers no write tool', () => {
+  it('roles: an interviewer has every setup tool, a library metric included (M056); viewers nothing; writes off offers no write tool', () => {
     const { registry } = world();
-    expect(registry.enabledFor({ role: 'interviewer', capabilities: CAPS })).not.toContain('scorebar.create_metric');
+    expect(registry.enabledFor({ role: 'interviewer', capabilities: CAPS })).toEqual(registry.enabledFor({ role: 'admin', capabilities: CAPS }));
     expect(registry.enabledFor({ role: 'interviewer', capabilities: CAPS })).toEqual(expect.arrayContaining(['agents.create_draft', 'scorecard.set']));
     expect(registry.enabledFor({ role: 'admin', capabilities: CAPS })).toContain('scorebar.create_metric');
     expect(registry.enabledFor({ role: 'viewer', capabilities: CAPS })).toEqual([]);
@@ -273,9 +273,9 @@ describe('refused with no request made', () => {
     expect(w.call).not.toHaveBeenCalled();
   });
 
-  it('an interviewer creating a library metric is role_not_allowed', async () => {
+  it('a viewer creating a library metric is role_not_allowed', async () => {
     const w = world();
-    const { outcome } = await execute(w, 'scorebar.create_metric', { name: 'Grit', default_instruction: 'x', rubric: { 1: 'a', 2: 'b', 3: 'c', 4: 'd' } }, { role: 'interviewer' as never, capabilities: CAPS });
+    const { outcome } = await execute(w, 'scorebar.create_metric', { name: 'Grit', default_instruction: 'x', rubric: { 1: 'a', 2: 'b', 3: 'c', 4: 'd' } }, { role: 'viewer' as never, capabilities: CAPS });
     expect(outcome).toMatchObject({ kind: 'refused', code: 'role_not_allowed' });
     expect(w.call).not.toHaveBeenCalled();
   });

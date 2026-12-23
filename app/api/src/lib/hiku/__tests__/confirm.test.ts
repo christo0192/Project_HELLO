@@ -280,7 +280,6 @@ describe('confirm: what changed between the card and the click is checked again'
     ['Hiku was halted', ({ t }) => { t.store.runtime.halted = true; t.store.runtime.haltedReason = 'automatic: isolation_breach'; return {}; }, 'halted'],
     ['the kill switch was thrown', () => ({ deps: { config: hikuTestConfig({ HIKU_ENABLED: 'false', HIKU_ASHBY_GO_LIVE_ENABLED: 'true' }) } }), 'disabled'],
     ['the user left the pilot list', () => ({ deps: { config: hikuTestConfig({ HIKU_PILOT_USER_IDS: OTHER_USER_ID, HIKU_ASHBY_GO_LIVE_ENABLED: 'true' }) } }), 'not_pilot'],
-    ['the user is now an interviewer', ({ user }) => ({ user: { ...user, role: 'interviewer' } }), 'role_not_allowed'],
     ['the user is now a viewer', ({ user }) => ({ user: { ...user, role: 'viewer' } }), 'role_not_allowed'],
   ];
   it.each(cases)('%s: refused, nothing executes, the action is failed', async (_name, change, code) => {
@@ -294,6 +293,15 @@ describe('confirm: what changed between the card and the click is checked again'
     expect(t.toolState.livePreviewCalls).toBe(1); // nothing was even previewed again
     expect(t.store.pendingActions[0]).toMatchObject({ state: 'failed', result: { status: 'failed', code } });
     expect(t.store.toolCalls.find((c) => c.id === action.toolCallId)).toMatchObject({ state: 'refused', refusalCode: code });
+  });
+
+  it('the user is now an interviewer: the card still executes, once (M056)', async () => {
+    const { t, action, user } = await withCard();
+    t.driver.push(reply('Done.'));
+    const result = await confirmAction(t.actionDeps(), { actionId: action.id, user: { ...user, role: 'interviewer' }, previewHash: action.previewHash });
+    expect(result).toMatchObject({ ok: true, http: 200, status: 'executed' });
+    if (result.ok) await result.turn;
+    expect(t.toolState.world.enableCalls).toBe(1);
   });
 
   it('a config getter is read at click time', async () => {

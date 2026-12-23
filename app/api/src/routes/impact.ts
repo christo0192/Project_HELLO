@@ -13,7 +13,8 @@
  * `impact_unavailable` (and 404 `not_found` for an unknown mapping).
  *
  * WHO SEES WHAT. These routes serve only the Business impact page, which is
- * hidden from interviewers (owner 2026-12-22): admin only, everyone else 403.
+ * hidden from interviewers (owner 2026-12-22): admin only, everyone else 403
+ * (but Ask Hiku's own summary call for an interviewer, lib/hiku-ticket.ts).
  * The candidate list still follows the candidate page's own rule
  * (lib/candidate-scope.ts, D-M031-5). What the reader cannot open is
  * never sent, not even as an id; `hidden` counts it so total + hidden is the
@@ -25,7 +26,7 @@
  */
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { supabase } from '../lib/supabase.js';
-import { hasRoleAtLeast, type AppRole } from '../lib/rbac.js';
+import { passesRoleGate, type AppRole } from '../lib/rbac.js';
 import { recordAudit } from '../lib/audit.js';
 import { createLogger } from '../lib/logger.js';
 import { candidateScope } from '../lib/candidate-scope.js';
@@ -66,7 +67,7 @@ function fail(res: Response, status: number, error: ErrorCode): void {
 /** The contract's 403 body, with requireRole's comparison. */
 function atLeast(minRole: AppRole) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    if (!req.authUser || !hasRoleAtLeast(req.authUser.appRole, minRole)) {
+    if (!passesRoleGate(req, minRole)) {
       fail(res, 403, 'forbidden');
       return;
     }

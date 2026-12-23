@@ -3,7 +3,7 @@
  * the card's numbers equal the source routes' numbers in a fixture test; the numbers guard blocks a
  * planted number that is not in the report and lets the report's numbers through, including a
  * percentage the calculator derived from two of them; grounding sources exclude dates and ids (R48).
- * Review fixes: an interviewer's report is always scoped to a job or agent they own (F3); a job-scoped
+ * Review fixes: an unscoped report needs full access (F3, M056: an admin or an interviewer); a job-scoped
  * report has no all-jobs figure (F2); each block names its clock and every rate divides two counts of
  * one block (F4); scope and as-of on the card, CSV and print view, "not available" for a rollup that
  * never ran (S1); one report per turn and 20 a day (S2). Also: the capability switch, roles,
@@ -137,11 +137,27 @@ describe('the report catalogue', () => {
 });
 
 describe('scope per role and kind (R60, review F3)', () => {
-  it('an interviewer asking for an all-jobs report: scope_required, the fixed notice, no request, nothing stored', async () => {
+  it('an interviewer asking for an all-jobs report gets the one an admin gets (M056)', async () => {
+    for (const tool of ['report.job_week', 'report.funnel', 'report.stakeholder_summary']) {
+      const built = [];
+      for (const role of ['interviewer', 'admin'] as const) {
+        const w = world();
+        const { outcome } = await execute(w.registry, tool, WEEK, { role, notice: w.notice });
+        expect(outcome.kind, `${tool} ${role}`).toBe('ok');
+        expect(w.notices).toEqual([]);
+        built.push({ seen: w.routes.seen, data: stored(w)[0].data });
+      }
+      expect(built[0], tool).toEqual(built[1]);
+      expect(built[0].data.scope).toEqual({ job_id: null, role_id: null });
+    }
+  });
+
+  it('without full access an all-jobs report is scope_required: the fixed notice, no request, nothing stored', async () => {
     for (const tool of ['report.job_week', 'report.funnel', 'report.stakeholder_summary']) {
       const w = world();
-      const { outcome } = await execute(w.registry, tool, WEEK, { role: 'interviewer', notice: w.notice });
-      expect(outcome, tool).toMatchObject({ kind: 'failed', code: 'scope_required' });
+      const def = w.registry.get(tool)!;
+      const outcome = await def.handler(WEEK as never, { userId: USER, role: 'viewer', conversationId: CONV, turnId: 'turn-1', notice: w.notice } as never);
+      expect(outcome, tool).toMatchObject({ status: 'failed', code: 'scope_required' });
       expect(w.notices).toEqual([HIKU_REPORT_TEXT.scopeRequired]);
       expect(HIKU_REPORT_TEXT.scopeRequired).toBe('I can only report on your own jobs. Tell me which job or agent.');
       expect(w.routes.seen).toEqual([]);
@@ -149,7 +165,7 @@ describe('scope per role and kind (R60, review F3)', () => {
     }
   });
 
-  it('an admin may leave the scope out; an interviewer scoped to their own job or agent may not be refused', async () => {
+  it('an admin may leave the scope out; an interviewer naming a job or an agent reads it first, then the summaries', async () => {
     for (const tool of ['report.job_week', 'report.funnel', 'report.stakeholder_summary']) {
       const w = world();
       expect((await execute(w.registry, tool, WEEK, { role: 'admin' })).outcome.kind, tool).toBe('ok');
@@ -417,7 +433,8 @@ describe('limits (review S2)', () => {
     // A first call that failed still uses the turn's one report call.
     const m2 = new Map<string, unknown>();
     const w2 = world({ memo: m2 });
-    expect((await execute(w2.registry, 'report.funnel', WEEK, { role: 'interviewer' })).outcome).toMatchObject({ code: 'scope_required' });
+    w2.routes.answers.delete(`/api/roles/${ROLE}`);
+    expect((await execute(w2.registry, 'report.funnel', { ...WEEK, role_id: ROLE }, { role: 'interviewer' })).outcome).toMatchObject({ code: 'not_found' });
     expect((await execute(w2.registry, 'report.funnel', { ...WEEK, role_id: ROLE }, { role: 'interviewer' })).outcome).toMatchObject({ code: 'already_reported' });
   });
 

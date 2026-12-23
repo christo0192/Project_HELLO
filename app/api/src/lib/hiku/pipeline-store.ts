@@ -8,9 +8,9 @@
  * service-role client, in a few bounded batch reads (no N+1, no RPC, no write, no migration).
  *
  * SCOPE, as the list's. The people are the job's "In process" rows of the list read model
- * (candidate_list_facts, staff group), for an interviewer only their own (`owner_id` in the query, then
- * checked once more on the live candidates row, as the list checks a page's rows). An admin sees the
- * whole job. Viewers have no chat (R2). Nothing here takes an owner from the request.
+ * (candidate_list_facts, staff group): the whole job for an admin and an interviewer (M056), and for anyone
+ * `ownerFilterOf` limits only their own (`owner_id` in the query, then checked once more on the live
+ * candidates row, as the list checks a page's rows). Viewers have no chat (R2). Nothing here takes an owner from the request.
  *
  * Every read fails closed: a failed batch throws `HikuStoreError('hiku_pipeline_read')` and the tool says
  * the reasons could not be read (never zeros, never a made-up reason).
@@ -97,7 +97,7 @@ export interface HikuPipelineFacts {
 
 export interface HikuPipelineQuery {
   jobId: string;
-  /** An interviewer's own id (their scope); null for an admin. */
+  /** The one owner whose candidates count (lib/rbac.ts ownerFilterOf); null for everyone's. */
   ownerId: string | null;
 }
 
@@ -487,7 +487,7 @@ export function createSupabasePipelineReader(client: SupabaseClient): HikuPipeli
     const wanted = factRows.slice(0, PIPELINE_IN_PROCESS_MAX).map((r) => str(r.candidate_id)).filter((id): id is string => id !== null);
     if (wanted.length === 0) return { mapping, inProcess: [], truncated };
 
-    // The live candidates row: the interviewer's scope checked once more, the name, the number's digest.
+    // The live candidates row: the owner's scope checked once more, the name, the number's digest.
     const cands = (await byChunks(wanted, (chunk) => client.from('candidates').select('id, name, owner_id, phone_e164').in('id', chunk)))
       .filter((c) => ownerId === null || c.owner_id === ownerId);
     const ids = cands.map((c) => str(c.id)).filter((id): id is string => id !== null);

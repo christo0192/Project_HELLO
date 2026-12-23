@@ -5,14 +5,14 @@
  * same visibility gate (interviewer or admin, in the pilot list, never a shared viewer; anyone else
  * gets the same 404 as a missing path), with their own rate buckets in app.ts.
  *
- *   GET  /reports/:id                          a stored report and its card (owner, or any admin)
+ *   GET  /reports/:id                          a stored report and its card (owner, or full access)
  *   GET  /reports/:id/export?format=csv|print  the CSV download or the print view's plain data, from the
  *                                              STORED row only; one `export_completed` audit row
  *   POST /conversations/:id/digest             today's digest for my chat (the web calls it on open)
  *   PUT  /conversations/:id/digest-opt-in      { opt_in: boolean } for my chat
  *
  * The report routes answer 404 while HIKU_REPORTS_ENABLED is off, the digest routes while
- * HIKU_DIGEST_ENABLED is off. Another user's report (unless the caller is an admin), a malformed id
+ * HIKU_DIGEST_ENABLED is off. Another user's report (unless the caller has full access, lib/rbac.ts), a malformed id
  * and a report that does not exist answer the same 404. Nothing here is model text (R33): the card,
  * the CSV and the print view are built from the stored numbers with fixed labels; the print view is
  * data for the web to lay out, never HTML built on the server.
@@ -23,6 +23,7 @@ import { z } from 'zod';
 import { extractBearerToken } from '../lib/auth.js';
 import { getCorrelationId } from '../lib/correlation.js';
 import { createLogger } from '../lib/logger.js';
+import { hasFullAccess } from '../lib/rbac.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
 import { reportTitle } from '../lib/hiku/report-messages.js';
 import { buildReportCard, buildReportCsv, buildReportPrint, reportCsvFilename, type HikuStoredReport } from '../lib/hiku/reports.js';
@@ -69,7 +70,7 @@ export function createHikuReportsRouter(rt: HikuRuntimeHandle): Router {
     next();
   });
 
-  /** The report named by `:id` when the caller owns it or is an admin; else a 404 has been sent. */
+  /** The report named by `:id` when the caller owns it or has full access; else a 404 has been sent. */
   async function readableReport(req: Request, res: Response): Promise<HikuStoredReport | null> {
     if (!rt.config.capabilities.reports) {
       notFound(res);
@@ -82,7 +83,7 @@ export function createHikuReportsRouter(rt: HikuRuntimeHandle): Router {
     }
     const report = await rt.reports.getReport(id.toLowerCase());
     const user = req.authUser!;
-    if (!report || (report.ownerId !== user.id && user.appRole !== 'admin')) {
+    if (!report || (report.ownerId !== user.id && !hasFullAccess(user.appRole))) {
       notFound(res);
       return null;
     }

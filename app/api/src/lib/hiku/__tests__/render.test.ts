@@ -28,7 +28,7 @@ import { fakeTools, hikuTestConfig, newToolState } from './helpers.js';
 // of its own, refusals' own limits quoted, only a check that answers the question asked is run rather than offered,
 // counts by aggregate and text in small batches (a result has no next page), "No other live action is retried".
 // Ready-made reports (S6): the NUMBERS sentence on how reports count people is scoped to the older reports; report.daily_funnel counts the IST day.
-const SYSTEM_MD_SHA256 = '074a65ec7b5182db2a5f366f3fb4d9b525b3c821a87f9d33a0cf4746594bd2bb';
+const SYSTEM_MD_SHA256 = '768451f2f2e8818d89cf81ed7e3234f9ceb5806716b211b178435df3b5fcee8b';
 
 const AT = String.fromCharCode(64);
 

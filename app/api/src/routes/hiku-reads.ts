@@ -3,9 +3,9 @@
  *
  * Mounted by createApp next to the other Hiku routers ONLY when the Hiku runtime exists, behind the same
  * visibility gate (anyone Hiku is not visible to gets the same 404 as a missing path), with their own rate
- * bucket in app.ts. Each route also answers 404 while its switch is off and to anyone but an ADMIN: the
- * role is the request's own, resolved by the sign-in check on every call (database reads bypass the
- * per-owner rules, so interviewers and viewers never get them).
+ * bucket in app.ts. Each route also answers 404 while its switch is off and to anyone but an ADMIN or Ask
+ * Hiku's own call for an interviewer (a one-use ticket, lib/hiku-ticket.ts): an interviewer calling it
+ * directly, and any viewer, never gets it. The role is resolved by the sign-in check on every call.
  *
  *   POST /reads/db-query   { from, select, ... }  one STRUCTURED query over the hiku_read views (never SQL;
  *                                                  lib/hiku/reads/query.ts) (HIKU_DB_QUERY_ENABLED)
@@ -21,6 +21,7 @@
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { createLogger } from '../lib/logger.js';
+import { passesRoleGate } from '../lib/rbac.js';
 import type { HikuRuntimeHandle } from '../lib/hiku/runtime.js';
 import { hikuAshbyReadArgs } from '../lib/hiku/reads/ashby-reader.js';
 import { hikuQuerySpec } from '../lib/hiku/reads/query.js';
@@ -54,7 +55,7 @@ export function createHikuReadsRouter(rt: HikuRuntimeHandle): Router {
   };
 
   router.use('/reads', (req, res, next) => {
-    if (!rt.config.enabled || !rt.visibleFor(req.authUser) || req.authUser?.appRole !== 'admin') {
+    if (!rt.config.enabled || !rt.visibleFor(req.authUser) || !passesRoleGate(req, 'admin')) {
       notFound(res);
       return;
     }
