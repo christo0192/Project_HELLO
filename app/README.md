@@ -15,6 +15,8 @@ and `docs/current-state.md` for schema documentation.
 - `voice-livekit/`: LiveKit Agents worker using Sarvam STT/TTS, Anthropic Haiku,
   Silero VAD, and the multilingual turn detector.
 - `supabase/`: prototype `screening_v2` schema and migrations.
+- `accent-scorer/`: private Fly service that scores a candidate's phone-call
+  recordings with the frozen accent voice model (M060; see its README).
 
 `voice/` is the previous Pipecat implementation retained only as a local
 rollback/reference path during migration. It is not the target production voice

@@ -40,6 +40,8 @@ function run2(voiceDir, apiDir) {
     "real configs must SURFACE the approved worker region allowlist as a stable code");
   ok(/region_configs_checked=fly\.toml,fly\.phone\.toml,app\/api\/fly\.toml/.test(out),
     "the region contract must cover ALL THREE Fly app configs, and say which it checked");
+  ok(/region_configs_checked=[^\n]*app\/accent-scorer\/fly\.toml/.test(out),
+    "the region contract must also cover the accent scorer's Fly config (M060)");
 }
 
 const GOOD_BROWSER = `app = "project-hello-voice"

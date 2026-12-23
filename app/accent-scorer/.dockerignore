@@ -1,0 +1,11 @@
+tests/
+**/__pycache__
+**/*.pyc
+.pytest_cache/
+.ruff_cache/
+README.md
+fly.toml
+.gitignore
+requirements-test.in
+requirements-test.txt
+tools/compile_requirements.sh

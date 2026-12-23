@@ -1,0 +1,11 @@
+line-length = 140
+target-version = "py312"
+
+[lint]
+select = ["E", "F", "W", "B", "UP", "I"]
+ignore = ["E501", "UP007"]
+
+[lint.per-file-ignores]
+# The scorer core is copied byte for byte on its numeric path (README "The scorer core"): its research
+# style (one-letter names, two statements on a line) is kept rather than reformatted.
+"accent_scorer/scorer.py" = ["E701", "E702", "E741", "B007", "UP", "I"]

@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+# Production parity data carries candidate and attempt ids: it never enters git.
+parity.json

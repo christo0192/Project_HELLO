@@ -1,0 +1,4 @@
+# Test-only tools on top of the runtime pins (CI installs requirements-torch.txt, requirements.txt,
+# then this file). Compile with tools/compile_requirements.sh.
+pytest==9.2.0
+ruff==0.15.2

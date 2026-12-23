@@ -21,11 +21,15 @@ function jobs(text) {
     .map(([, name, body]) => [name, body]));
 }
 const graph = jobs(workflow);
-const required = ['scope', 'node', 'voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union', 'r1-watch', 'hiku-brain'];
+const required = ['scope', 'node', 'voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union', 'r1-watch', 'hiku-brain', 'accent-scorer'];
+// The order of the jobs in the file. accent-scorer sits before r1-watch because the watcher's own structure test
+// reads everything from `r1-watch:` to the verdict job as the watcher job; a job placed between them would be
+// judged by the watcher's install rules.
+const fileOrder = ['scope', 'node', 'voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union', 'accent-scorer', 'r1-watch', 'hiku-brain'];
 
 function assertGraph(text) {
   const graph = jobs(text);
-  assert.deepEqual(Object.keys(graph), [...required, 'quality']);
+  assert.deepEqual(Object.keys(graph), [...fileOrder, 'quality']);
   assert.match(text, /^name: Quality$/m);
   for (const name of required) {
     if (name === 'voice-union') assert.match(graph[name], /^    if: always\(\)$/m);
@@ -38,8 +42,8 @@ function assertGraph(text) {
   const verdict = graph.quality;
   assert.match(verdict, /^    name: quality$/m);
   assert.match(verdict, /^    if: always\(\)$/m);
-  assert.match(verdict, /^    needs: \[scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain\]$/m);
-  const vars = ['SCOPE_RESULT', 'NODE_RESULT', 'WORKER_RESULT', 'R1_RESULT', 'SHARDS_RESULT', 'COLLECT_RESULT', 'UNION_RESULT', 'WATCH_RESULT', 'HIKU_BRAIN_RESULT'];
+  assert.match(verdict, /^    needs: \[scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain, accent-scorer\]$/m);
+  const vars = ['SCOPE_RESULT', 'NODE_RESULT', 'WORKER_RESULT', 'R1_RESULT', 'SHARDS_RESULT', 'COLLECT_RESULT', 'UNION_RESULT', 'WATCH_RESULT', 'HIKU_BRAIN_RESULT', 'ACCENT_SCORER_RESULT'];
   for (const [index, name] of required.entries()) {
     assert.ok(verdict.includes(`${vars[index]}: \${{ needs.${name}.result }}`));
   }
@@ -52,7 +56,10 @@ function assertGraph(text) {
 check('parallel jobs feed the unchanged, always-running quality check', () => assertGraph(workflow));
 check('a missing dependency, bypassed verdict or conditional job is rejected', () => {
   for (const bad of [
-    workflow.replace('needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain]', 'needs: [scope, node, voice-worker]'),
+    workflow.replace('needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain, accent-scorer]', 'needs: [scope, node, voice-worker]'),
+    workflow.replace('voice-union, r1-watch, hiku-brain, accent-scorer]', 'voice-union, r1-watch, hiku-brain]'),
+    workflow.replace('test "$ACCENT_SCORER_RESULT" = success', 'true'),
+    workflow.replace('  accent-scorer:\n', '  accent-scorer:\n    if: false\n'),
     workflow.replace('test "$WATCH_RESULT" = success', 'true'),
     workflow.replace('test "$HIKU_BRAIN_RESULT" = success', 'true'),
     workflow.replace('  hiku-brain:\n', '  hiku-brain:\n    if: false\n'),
@@ -218,6 +225,18 @@ check('the brain job tests without skips, builds the image and smoke-runs it', (
   assert.ok(job.includes('docker run --rm --network none hiku-brain:ci node src/selfcheck.mjs argv'));
   assert.ok(job.includes('/v1/health') && job.includes('/v1/step'));
   // The brain deploys only by its own manual workflow, never as a side effect of Quality.
+  assert.doesNotMatch(job, /flyctl|fly deploy/);
+});
+check('the accent scorer job installs the hashed pins, lints and tests without skips', () => {
+  const job = graph['accent-scorer'];
+  assert.match(job, /^    name: quality-accent-scorer$/m);
+  assert.match(job, /ACCENT_SCORER_REQUIRE_HEAVY: "1"/);
+  assert.ok(job.includes('--require-hashes --no-deps --index-url https://download.pytorch.org/whl/cpu -r app/accent-scorer/requirements-torch.txt'));
+  assert.ok(job.includes('--require-hashes -r app/accent-scorer/requirements.txt'));
+  assert.ok(job.includes('--require-hashes -r app/accent-scorer/requirements-test.txt'));
+  assert.ok(job.includes('/tmp/accent-scorer-venv/bin/ruff check .'));
+  assert.match(job, /grep -Eq '\[0-9\]\+ skipped' \/tmp\/accent-scorer-test\.log/);
+  // The scorer deploys only by its own manual workflow, never as a side effect of Quality.
   assert.doesNotMatch(job, /flyctl|fly deploy/);
 });
 check('deploy and branch governance still consume the same public check names', () => {
