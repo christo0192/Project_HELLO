@@ -85,6 +85,8 @@ beforeEach(() => {
   api.hikuHealth.mockResolvedValue(healthy);
   api.hikuEvents.mockResolvedValue({ events: [], idle: true });
   api.hikuDeletePicture.mockResolvedValue(undefined);
+  // A thumbnail that is not already held in the tab asks for its bytes: answer, so nothing rejects after the test has ended.
+  api.hikuPicture.mockResolvedValue({ blob: new Blob(['pixels'], { type: 'image/png' }) });
   // jsdom has no image decoding: a picture decodes at 800 x 600 and is written out as a few bytes.
   vi.stubGlobal('createImageBitmap', vi.fn(async () => ({ width: 800, height: 600, close: () => undefined })));
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: () => undefined, fillRect: () => undefined, fillStyle: '' } as unknown as CanvasRenderingContext2D);
