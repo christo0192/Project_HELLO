@@ -51,6 +51,8 @@ const ALLOWED_OBJECT_READERS: readonly string[] = [
   'app/api/src/__tests__/phone-0114-scaffold.test.ts',
   'app/api/src/__tests__/phone-0125-scaffold.test.ts',
   'app/api/src/__tests__/phone-0130-intake.test.ts',
+  // The drift script's check list (names the store function among the appended checks).
+  'app/api/src/__tests__/r1-lk-liveness-release-gate.test.ts',
 ];
 
 /** API production files that may carry the field or the code's names for it (ruling minor 10). */
