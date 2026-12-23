@@ -1076,6 +1076,16 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/candidates/pick': 'one SQL function answers at most 50 rows by trigram search; no id-list read',
   '/api/dashboard/summary': 'one SQL function aggregates the cube in the database and answers counts and 5 rows; no id-list read',
   '/api/interview-rounds/review-next': "the R1 queue's own read of one 50-round page of the Not reviewed view (GET /api/interview-rounds); bounded by the page",
+  // Structured Lexy bots (404 while R1_STRUCTURED_BUILDER is off). Bots and job attachments are staff-made
+  // configuration, not candidates; every read below has its own hard cap, and every id list is read in slices of 100.
+  '/api/r1-bots': 'grows with staff-made bots, not candidates: at most 500 bots (.limit(500), newest changed first, archived left out unless asked, an interviewer only their own); their versions and job counts read in slices of 100 ids',
+  '/api/r1-bots/:id': 'one bot by key, its latest version by key and its live job count; no list read',
+  '/api/r1-bots/:id/calibration': 'one bot: at most 200 past rounds (limit 1 to 200, CALIBRATION_MAX_ROWS), scoped to the candidates the user may see; their assessments, versions and facts read in slices of 100 / 20 ids',
+  '/api/r1-bots/:id/history': "one bot: at most 51 versions (HISTORY_VERSION_LIMIT + 1) and 200 events (HISTORY_EVENT_LIMIT) since the bot's own creation time, and its attachments (.limit(1000)); no id-list read",
+  '/api/r1-bots/:id/jobs': "one bot's live job attachments (.limit(500)); their live mappings read in slices of 100 job ids",
+  '/api/r1-bots/job-options': 'grows with Ashby job mappings (configuration), not candidates: at most 500 live mappings (.limit(500)); their attachments and bot names read in slices of 100 ids',
+  '/api/r1-bots/jobs/:externalJobId/booked': 'one SQL function (r1_bot_booked_count) answers three counts for one job; no list read',
+  '/api/r1-bots/suggest': "one candidate's newest 50 Ashby application links (.limit(50)), then one bot and one version by key",
   '/api/candidates/:id/interview-rounds': ONE_CANDIDATE,
   '/api/candidates/:id/phone-attempts': ONE_CANDIDATE,
   '/api/candidates/:id/phone-cycles': ONE_CANDIDATE,
@@ -1324,6 +1334,8 @@ const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number
   { file: 'lib/phone-runtime/read.ts', values: 'ids', sites: 1, why: 'one due pass, at most PHONE_RUNTIME_MAX_ROWS (200) candidates' },
   { file: 'lib/question-parts-store.ts', values: '[DERIVER_VERSION, ...PREVIOUS_DERIVER_VERSIONS]', sites: 1, why: 'the current deriver version and the fixed list of older ones (S27 K8): two values' },
   { file: 'lib/r1/queue.ts', values: '[...ids]', sites: 1, why: 'M045 S13: one page of a SQL search, at most R1_QUEUE_MAX_PAGE_SIZE (50) round ids' },
+  // Structured Lexy bots: the send dialog's suggestion (GET /api/r1-bots/suggest).
+  { file: 'lib/r1/structured/suggest.ts', values: 'jobIds', sites: 1, why: "the distinct jobs of one candidate's newest Ashby application links, read with .limit(50): at most 50 job ids" },
   // M035 S06 / 0153: the public booking match facts (one person's up to 200 applications) read
   // every `.in()` through chunkIds, so they are batches and need no entry here.
   // M044 S03: the staff integrity read, keyed by one round (lib/r1/meet/integrity/staff.ts).

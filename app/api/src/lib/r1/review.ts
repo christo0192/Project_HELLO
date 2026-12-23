@@ -53,7 +53,13 @@ import { r1LearnerName, r1PersonaLabel } from './personas.js';
 import { R1_METRICS } from './rubric.js';
 import { r1VerdictAlwaysActsEnabled } from './config.js';
 import { r1ShownVerdictOfRow, type R1ShownVerdict } from './verdict.js';
+import { createLogger } from '../logger.js';
 import { R1_REVIEW_MARKS, logReviewMarksUnavailable, r1MarkOf, r1RoundFinished, type R1ReviewMark } from '../review-marks.js';
+import {
+  STRUCTURED_HIDDEN_RATIONALE_TEXT, projectStructuredReview, type StructuredReviewAudience, type StructuredReviewBlock,
+} from './structured/review.js';
+
+const reviewLog = createLogger('r1-review');
 
 /** The notice a staff dry run was consented under (0120). */
 export const STAFF_LOCALE = 'en-IN-x-staff';
@@ -63,7 +69,10 @@ const MAX_PAGES = 5;
 
 const ROUND_COLUMNS =
   'id,candidate_id,status,expires_at,attempts_allowed,attempts_counted,recommendation,overall,assessment_id,'
-  + 'status_write,pending_reject_until,consent_locale,created_at,created_by,channel';
+  + 'status_write,pending_reject_until,consent_locale,created_at,created_by,channel,r1_bot_id,r1_bot_version_id';
+/** Structured Lexy bots: the pinned version and the bot (design v3, 6.6). */
+const BOT_VERSION_COLUMNS = 'id,bot_id,version,script,spoken,content_sha,scorecard_sha';
+const BOT_COLUMNS = 'id,name,role_name';
 const CANDIDATE_COLUMNS = 'id,owner_id,name,role_id,skills,experience_years,parsed,decision_use_blocked_at';
 const ATTEMPT_COLUMNS = 'session_id,attempt_number,persona_id,counted,outcome,created_at';
 const SESSION_COLUMNS = 'id,status,started_at,ended_at';
@@ -193,6 +202,11 @@ export interface R1ReviewBody {
     scoring_status: string | null;
   } | null;
   rubric: Array<{ key: string; name: string; weight_bps: number; levels: Record<string, string> }>;
+  /**
+   * Structured Lexy bots (design v3, 6.6): present only for a round tied or pinned to a structured
+   * bot (`lib/r1/structured/review.ts`). Absent for every role-play round, whose answer is unchanged.
+   */
+  structured?: StructuredReviewBlock;
 }
 
 export type R1ReviewResult =
@@ -419,7 +433,7 @@ export async function readR1DecidingAssessment(
     columns: string;
     wordsHiddenFor: (sessionId: string) => boolean;
   },
-): Promise<{ ok: true; assessment: R1ReviewAssessment | null } | { ok: false }> {
+): Promise<{ ok: true; assessment: R1ReviewAssessment | null; row?: Row } | { ok: false }> {
   if (input.scoresWithheld || typeof input.assessmentId !== 'string') return { ok: true, assessment: null };
   const { data, error } = await db.from('assessments').select(input.columns).eq('id', input.assessmentId).maybeSingle();
   if (error) return { ok: false };
@@ -429,13 +443,65 @@ export async function readR1DecidingAssessment(
   if (!('raw' in row) && ('raw_r1' in row || 'raw_recommendation' in row)) {
     row = { ...row, raw: { r1: row.raw_r1, recommendation: row.raw_recommendation } };
   }
-  return { ok: true, assessment: assessmentOf(row, input.wordsHiddenFor(String(row.session_id)), input.alwaysActs) };
+  return { ok: true, assessment: assessmentOf(row, input.wordsHiddenFor(String(row.session_id)), input.alwaysActs), row };
+}
+
+/**
+ * Who reads the structured block (m11): a shared viewer (`shared: true`, lib/shared-viewer-routes.ts)
+ * gets the shared projection. A viewer whose caller does not say `shared: false` gets it too, the safe
+ * direction (requirements, pass rules, level texts and weights are left out); staff otherwise.
+ */
+export function structuredAudienceOf(actor: R1StaffActor & { readonly shared?: boolean }): StructuredReviewAudience {
+  if (actor.shared === true) return 'shared';
+  if (actor.appRole === 'viewer' && actor.shared !== false) return 'shared';
+  return 'staff';
+}
+
+/** The one closed word logged when a secondary read of the structured review degrades. */
+export const R1_STRUCTURED_REVIEW_DEGRADED = 'r1_structured_review_degraded';
+
+/**
+ * Structured Lexy bots: the round's bot, its pinned version (null before the pin) and the bot's name.
+ * SECONDARY reads (owner rule: nothing blocks a verdict being shown): a read that fails, throws or
+ * comes back empty leaves that part out and logs one closed word. The stored result, its reasons,
+ * topics and evidence are always shown (the projection falls back to what the assessment stored).
+ */
+async function readStructuredBot(db: R1DbClient, round: Row): Promise<{ bot: Row | null; version: Row | null }> {
+  let degraded = false;
+  const read = async (table: string, columns: string, id: string): Promise<Row | null> => {
+    try {
+      const answer = await db.from(table).select(columns).eq('id', id).maybeSingle();
+      if (answer.error || !isRecord(answer.data)) {
+        degraded = true;
+        return null;
+      }
+      return answer.data;
+    } catch {
+      degraded = true;
+      return null;
+    }
+  };
+  const versionId = text(round.r1_bot_version_id);
+  const version = versionId ? await read('r1_bot_versions', BOT_VERSION_COLUMNS, versionId) : null;
+  const botId = text(version?.bot_id) ?? text(round.r1_bot_id);
+  const bot = botId ? (await read('r1_bots', BOT_COLUMNS, botId)) ?? { id: botId } : null;
+  if (degraded) reviewLog.warn('unknown_event', { error_category: R1_STRUCTURED_REVIEW_DEGRADED });
+  return { bot, version };
+}
+
+/** Structured rows: the topic ids whose stored reason repeats the TA's hidden texts (ruling N2). */
+function restatingTopics(row: Row): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const result of Array.isArray(row.metric_results) ? row.metric_results : []) {
+    if (isRecord(result) && result.rationale_restates_hidden === true && typeof result.configMetricId === 'string') out.add(result.configMetricId);
+  }
+  return out;
 }
 
 /** Never rejects: Express 4 does not catch a rejection from an async route handler. */
 export async function readR1Review(
   db: R1DbClient,
-  actor: R1StaffActor,
+  actor: R1StaffActor & { readonly shared?: boolean },
   roundId: string,
   nowMs: number = Date.now(),
 ): Promise<R1ReviewResult> {
@@ -590,9 +656,11 @@ export async function readR1Review(
       wordsHiddenFor: (sessionId) => attempts.find((attempt) => attempt.session_id === sessionId)?.transcript_hidden === true,
     });
     if (!decided.ok) return UNAVAILABLE;
-    const assessment: R1ReviewAssessment | null = decided.assessment;
+    let assessment: R1ReviewAssessment | null = decided.assessment;
 
     const replacedAssessments: R1ReviewAssessment[] = [];
+    // Structured rows only: the topics whose reason repeats the TA's hidden texts (ruling N2).
+    const flaggedRationales = new Map<string, ReadonlySet<string>>();
     const otherSessions = sessionIds.filter((sessionId) => sessionId !== assessment?.session_id);
     if (!scoresWithheld && attempts.length > 1 && otherSessions.length > 0) {
       const { data, error } = await db.from('assessments').select(ASSESSMENT_COLUMNS).in('session_id', otherSessions)
@@ -605,6 +673,7 @@ export async function readR1Review(
         seen.add(sessionId);
         const scored = attempts.find((attempt) => attempt.session_id === sessionId);
         replacedAssessments.push(assessmentOf(row, scored?.transcript_hidden === true, alwaysActs));
+        flaggedRationales.set(String(row.id), restatingTopics(row));
       }
     }
 
@@ -613,6 +682,46 @@ export async function readR1Review(
       roleId ? db.from('roles').select('title').eq('id', roleId).maybeSingle() : Promise.resolve({ data: null, error: null }),
       scoresWithheld ? Promise.resolve(null) : phoneScreening(db, candidateId),
     ]);
+
+    // Structured Lexy bots (design v3, 6.6, M16): a round tied or pinned to a structured bot gets the
+    // structured block, and the role title Lexy said (the version's role name). A role-play round reads
+    // nothing more and its answer is exactly as before.
+    let structured: StructuredReviewBlock | undefined;
+    let structuredRoleTitle: string | null = null;
+    if (text(round.r1_bot_id) || text(round.r1_bot_version_id)) {
+      const botRead = await readStructuredBot(db, round);
+      const deciding = decided.row ?? null;
+      structured = projectStructuredReview({
+        audience: structuredAudienceOf(actor),
+        bot: { id: text(botRead.bot?.id), name: text(botRead.bot?.name) },
+        version: botRead.version,
+        assessment: deciding,
+        scoresWithheld,
+        hideWords: deciding !== null
+          && attempts.find((attempt) => attempt.session_id === String(deciding.session_id))?.transcript_hidden === true,
+        fallbackRoleName: text(botRead.bot?.role_name),
+      });
+      structuredRoleTitle = structured.role_name;
+      if (structuredAudienceOf(actor) === 'shared') {
+        // m11: a shared viewer never sees a topic's weight, in the structured block or in the plain
+        // scorecard rows of the same assessments.
+        // N2: a reason that repeats the TA's hidden texts is replaced with a neutral line there too.
+        if (deciding) flaggedRationales.set(String(deciding.id), restatingTopics(deciding));
+        const noWeights = (item: R1ReviewAssessment): R1ReviewAssessment => {
+          const flagged = flaggedRationales.get(item.id) ?? new Set<string>();
+          return {
+            ...item,
+            metric_results: item.metric_results.map((metric) => ({
+              ...metric,
+              weight_bps: null,
+              ...(flagged.has(metric.metric_id) && metric.rationale !== null ? { rationale: STRUCTURED_HIDDEN_RATIONALE_TEXT } : {}),
+            })),
+          };
+        };
+        if (assessment) assessment = noWeights(assessment);
+        replacedAssessments.splice(0, replacedAssessments.length, ...replacedAssessments.map(noWeights));
+      }
+    }
 
     return {
       kind: 'ok',
@@ -644,7 +753,7 @@ export async function readR1Review(
         candidate: {
           id: candidate.id,
           name: text(candidate.name),
-          role_title: roleRead.error ? null : text((roleRead.data as Row | null)?.title),
+          role_title: structuredRoleTitle ?? (roleRead.error ? null : text((roleRead.data as Row | null)?.title)),
           skills: texts(candidate.skills),
           experience_years: num(candidate.experience_years),
           resume: resumeFacts(candidate.parsed),
@@ -656,6 +765,7 @@ export async function readR1Review(
         ...(callMaps.length > 0 ? { call_maps: callMaps } : {}),
         phone_screening: phone,
         rubric: RUBRIC,
+        ...(structured ? { structured } : {}),
       },
     };
   } catch {

@@ -139,6 +139,30 @@ export interface R1IntegrityTurnRowLike {
 
 /** The candidate phases the scorer takes evidence from (transcript.ts `computeTranscriptStats`). */
 const SCORED_PHASES: ReadonlySet<unknown> = new Set(['roleplay', 'icebreaker', 'wrapup']);
+/** The phase the held-turn cap counts (the role-play's scored phase). */
+const CAP_PHASES: ReadonlySet<unknown> = new Set(['roleplay']);
+
+/**
+ * Structured Lexy bots (design v3, 6.4 M10): the phase sets the structured scorer passes. The cap
+ * counts the rated phases (must-have checks and the main interview); the "never every scored turn"
+ * check counts every phase a structured interview takes candidate speech in.
+ */
+export const R1_STRUCTURED_INTEGRITY_PHASES: Readonly<R1IntegrityPhaseSets> = Object.freeze({
+  capPhases: new Set<unknown>(['qualify', 'core']),
+  scoredPhases: new Set<unknown>(['intro', 'qualify', 'core', 'wrapup']),
+});
+
+/**
+ * Optional phase sets for `r1IntegrityTurnsToScore`. Absent (every role-play caller), the cap counts
+ * `roleplay` and the scored phases are `roleplay`, `icebreaker`, `wrapup`: exactly the behaviour
+ * before structured bots.
+ */
+export interface R1IntegrityPhaseSets {
+  /** The candidate phases the held-turn cap counts (default `{'roleplay'}`). */
+  readonly capPhases?: ReadonlySet<unknown>;
+  /** The candidate phases the scorer can use (default `roleplay`, `icebreaker`, `wrapup`). */
+  readonly scoredPhases?: ReadonlySet<unknown>;
+}
 
 /**
  * What the utterance rows did to one transcript (review M3; the owner's rule: nothing here may block
@@ -180,7 +204,10 @@ export function r1IntegrityTurnsToScore<T extends R1IntegrityTurnRowLike>(
   rows: readonly T[],
   interventionRows: readonly unknown[] | null | undefined,
   utteranceRows?: readonly unknown[] | null,
+  phases?: R1IntegrityPhaseSets,
 ): { rows: T[]; audit: R1IntegrityUtteranceAudit } {
+  const capPhases = phases?.capPhases ?? CAP_PHASES;
+  const scoredPhases = phases?.scoredPhases ?? SCORED_PHASES;
   const fromInterventions = r1IntegrityExcludedTurns(interventionRows);
   const bot = new Set(fromInterventions.bot);
   const candidate = new Set(fromInterventions.candidate);
@@ -219,7 +246,7 @@ export function r1IntegrityTurnsToScore<T extends R1IntegrityTurnRowLike>(
   let heldTurnsFace = 0;
   let heldTurnsIdentity = 0;
   for (const row of rows) {
-    if (row.speaker !== 'candidate' || row.phase !== 'roleplay') continue;
+    if (row.speaker !== 'candidate' || !capPhases.has(row.phase)) continue;
     const index = turnIndex(row.turn_index);
     candidateTurns += 1;
     if (index !== null && heldFace.has(index)) heldTurnsFace += 1;
@@ -233,7 +260,7 @@ export function r1IntegrityTurnsToScore<T extends R1IntegrityTurnRowLike>(
   let scoredTurns = 0;
   let scoredLeft = 0;
   for (const row of rows) {
-    if (row.speaker !== 'candidate' || !SCORED_PHASES.has(row.phase)) continue;
+    if (row.speaker !== 'candidate' || !scoredPhases.has(row.phase)) continue;
     const index = turnIndex(row.turn_index);
     scoredTurns += 1;
     if (!(index !== null && (passed.has(index) || candidate.has(index)))) scoredLeft += 1;

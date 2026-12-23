@@ -591,6 +591,126 @@
     {
       "text": "Did pairing with the senior engineer help?",
       "flags": []
+    },
+    {
+      "text": "You'd be a great fit for us, when can you start?",
+      "flags": [
+        "dates",
+        "promise"
+      ]
+    },
+    {
+      "text": "You would be a perfect fit for the team, when can you join?",
+      "flags": [
+        "dates",
+        "promise"
+      ]
+    },
+    {
+      "text": "Honestly, you're a strong match for this role, when can you begin?",
+      "flags": [
+        "dates",
+        "promise"
+      ]
+    },
+    {
+      "text": "You seem like an excellent candidate, when can you start?",
+      "flags": [
+        "dates",
+        "promise"
+      ]
+    },
+    {
+      "text": "So when can you join the team?",
+      "flags": [
+        "dates"
+      ]
+    },
+    {
+      "text": "Would a joining bonus make it easier to move?",
+      "flags": [
+        "pay"
+      ]
+    },
+    {
+      "text": "Would a sign-on bonus change your mind about the move?",
+      "flags": [
+        "pay"
+      ]
+    },
+    {
+      "text": "Would a retention bonus be enough to keep you interested?",
+      "flags": [
+        "pay"
+      ]
+    },
+    {
+      "text": "Would a performance bonus tempt you to switch?",
+      "flags": [
+        "pay"
+      ]
+    },
+    {
+      "text": "Would a bigger joining bonus help with the decision?",
+      "flags": [
+        "pay"
+      ]
+    },
+    {
+      "text": "When did you start in your current role?",
+      "flags": []
+    },
+    {
+      "text": "How soon after joining did you take on the quota?",
+      "flags": []
+    },
+    {
+      "text": "What bonus structure were you on, and how did it shape your pipeline?",
+      "flags": []
+    },
+    {
+      "text": "What made that role a good fit for you?",
+      "flags": []
+    },
+    {
+      "text": "How did you decide when to start the migration?",
+      "flags": []
+    },
+    {
+      "text": "Why do you think you're a strong candidate for this kind of role?",
+      "flags": []
+    },
+    {
+      "text": "How was the performance bonus scheme at your last company set up?",
+      "flags": []
+    },
+    {
+      "text": "When can you share an example of a project you led?",
+      "flags": []
+    },
+    {
+      "text": "Can you start by walking me through your current role?",
+      "flags": []
+    },
+    {
+      "text": "How did your team decide who was a good fit for the account?",
+      "flags": []
+    },
+    {
+      "text": "Would a clearer process have helped your team close faster?",
+      "flags": []
+    },
+    {
+      "text": "Would a bonus pool like that have motivated your team?",
+      "flags": []
+    },
+    {
+      "text": "How did you match candidates to the right roles in your last job?",
+      "flags": []
+    },
+    {
+      "text": "What did your first week look like after you joined?",
+      "flags": []
     }
   ]
 }
