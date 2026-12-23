@@ -17,6 +17,9 @@ dist-ssr
 
 # Playwright e2e output (screenshots, axe reports, traces, HTML report)
 e2e/.artifacts/
+# and the full-stack role suite's own (its database and logs live in .work)
+e2e-fullstack/.artifacts/
+e2e-fullstack/.work/
 
 # Editor directories and files
 .vscode/*
