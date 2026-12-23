@@ -396,7 +396,8 @@ function TryReply({
   const messages = (Array.isArray(response.messages) ? response.messages : []).filter((m) => !isPlaceholder(m));
   const seconds = (Math.max(0, response.ms ?? 0) / 1000).toFixed(1);
   const note = outcomeLine(response);
-  const payAsked = PAY_QUESTION.test(asked);
+  // The API says whether the message was a pay question; an older API without the field falls back to the page check.
+  const payAsked = typeof response.pay_asked === "boolean" ? response.pay_asked : PAY_QUESTION.test(asked);
   const payReason = typeof response.pay_reason === 'string' ? response.pay_reason.trim() : '';
   // Pay switched off: the API says so for every reply (it stops before asking whether pay was asked), so the
   // page shows it only under a pay question, with the way to Settings for an admin.
