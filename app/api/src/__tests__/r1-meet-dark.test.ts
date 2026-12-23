@@ -323,6 +323,12 @@ const WIRED_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   'app/api/src/routes/calibration.ts': [
     'app/api/src/lib/r1/meet/config.js',
   ],
+  // Structured Lexy bots, slice S4 (design v3 5.9 row 8): attaching a bot to a job, and publishing an
+  // attached bot, is refused when the bot is longer than the public booking slot while public booking is
+  // on. The Jobs tab reads that slot from the public booking config, a pure reader: no I/O, no log.
+  'app/api/src/lib/r1/structured/jobs.ts': [
+    'app/api/src/lib/r1/meet/config.js',
+  ],
   // M052 Lexy on WhatsApp (0222, dark: every switch off). She invites people to the public booking page, so
   // she asks that page's own rules who may book and whether it is open, and imports an applicant exactly as
   // it does. No Meet or booking code changes; she never books, moves or cancels anything.
@@ -447,6 +453,8 @@ describe('M034 S01: the Meet modules are dark libraries', () => {
       'app/api/src/lib/r1/recording/meet-video-runtime.ts',
       'app/api/src/lib/r1/recording/meet-video.ts',
       'app/api/src/lib/r1/runtime.ts',
+      // Structured Lexy bots, slice S4: the public slot rule reads the public booking config only.
+      'app/api/src/lib/r1/structured/jobs.ts',
       'app/api/src/routes/ashby-webhook.ts',
       'app/api/src/routes/calibration.ts',
       'app/api/src/routes/r1-book.ts',

@@ -1,0 +1,688 @@
+{
+  "note": "Synthetic simulation run (round 1, 2026-12-23): score input and the model readings recorded by the offline stand-in. No personal data.",
+  "run_id": "ai-rambler-s1",
+  "session_status": "completed",
+  "candidate_name": "Asha Rao",
+  "ledger_final": true,
+  "version": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "bot_id": "bot-ai",
+    "version": 1,
+    "script": {
+      "schema": 1,
+      "intro": {
+        "intro_text": "I'll be talking with you today about the Applied AI Engineer role. I'll ask about your background and your work with AI systems, and you'll have time for your own questions at the end.",
+        "small_talk": true,
+        "topics": []
+      },
+      "qualifications": {
+        "topics": [
+          {
+            "id": "t_ai00000001",
+            "kind": "criteria",
+            "title": "Shipped an LLM feature",
+            "requirements": "",
+            "pass_rule": "Has shipped at least one feature built on a large language model that real users used.",
+            "question": {
+              "mode": "typed",
+              "text": "Have you built and shipped at least one feature that uses a large language model to real users?",
+              "from_sha": null
+            },
+            "personalise": false,
+            "depth": "minimal",
+            "levels": null
+          }
+        ]
+      },
+      "core": {
+        "sections": [
+          {
+            "id": "s_ai00000006",
+            "title": "About you and current role",
+            "goal": "Understand the candidate's current job and how they got here.",
+            "topics": [
+              {
+                "id": "t_ai00000002",
+                "kind": "competency",
+                "title": "About you and current role",
+                "requirements": "- Current role, the kind of company and the team\n- Main responsibilities day to day\n- Years of hands-on work with machine learning or language models",
+                "pass_rule": "",
+                "question": {
+                  "mode": "typed",
+                  "text": "To start, could you tell me about your current role and what you work on day to day?",
+                  "from_sha": null
+                },
+                "personalise": false,
+                "depth": "minimal",
+                "levels": {
+                  "strong_no": "Cannot talk about about you and current role in any real way, or avoids the question.",
+                  "no": "Answers only in general terms. Little real detail.",
+                  "mixed": "Some real experience with about you and current role, but key points are missing or vague.",
+                  "yes": "Gives a clear, first-hand account. Covers most of what we look for with real detail.",
+                  "strong_yes": "Gives a clear, first-hand account. Covers everything we look for with depth, numbers and lessons learned.",
+                  "from_sha": "98b4a4f21e9fe2b630d2392c2511d09e64c6acdfff03c18dce8c627b6dba8e51"
+                }
+              }
+            ]
+          },
+          {
+            "id": "s_ai00000007",
+            "title": "Notice period and joining date",
+            "goal": "",
+            "topics": [
+              {
+                "id": "t_ai00000003",
+                "kind": "competency",
+                "title": "Notice period",
+                "requirements": "- States the notice period\n- Says whether any part of it is negotiable\n- Gives the earliest date they could join",
+                "pass_rule": "",
+                "question": {
+                  "mode": "typed",
+                  "text": "What is your current notice period, and when is the earliest you could join?",
+                  "from_sha": null
+                },
+                "personalise": false,
+                "depth": "minimal",
+                "levels": {
+                  "strong_no": "Cannot talk about notice period in any real way, or avoids the question.",
+                  "no": "Answers only in general terms. Little real detail.",
+                  "mixed": "Some real experience with notice period, but key points are missing or vague.",
+                  "yes": "Gives a clear, first-hand account. Covers most of what we look for with real detail.",
+                  "strong_yes": "Gives a clear, first-hand account. Covers everything we look for with depth, numbers and lessons learned.",
+                  "from_sha": "95bb0864db90e0636376e8ff25d80dc48c8fc58d5b1677bb197a7e502e2a3353"
+                }
+              }
+            ]
+          },
+          {
+            "id": "s_ai00000008",
+            "title": "Production AI system deep dive",
+            "goal": "Find out whether the candidate has really designed, built and run a language model system in production, and how deep their understanding goes.",
+            "topics": [
+              {
+                "id": "t_ai00000004",
+                "kind": "competency",
+                "title": "Production AI system",
+                "requirements": "- Describes one system they built end to end, with its users and scale\n- Explains the design: model choice, retrieval or tools, prompts\n- Names a hard trade-off and why they chose it\n- Explains how it was monitored and what failed in production\n- Says what they would change now",
+                "pass_rule": "",
+                "question": {
+                  "mode": "typed",
+                  "text": "Can you walk me through one AI system you built that is running in production, from the problem it solves to how it is built?",
+                  "from_sha": null
+                },
+                "personalise": true,
+                "depth": "deep_dive",
+                "levels": {
+                  "strong_no": "Cannot talk about production ai system in any real way, or avoids the question.",
+                  "no": "Answers only in general terms. Little real detail.",
+                  "mixed": "Some real experience with production ai system, but key points are missing or vague.",
+                  "yes": "Gives a clear, first-hand account. Covers most of what we look for with real detail.",
+                  "strong_yes": "Gives a clear, first-hand account. Covers everything we look for with depth, numbers and lessons learned.",
+                  "from_sha": "781d8dbde180a1a856d806e7746b3678ea800b44a714b2e8dd59b20b474b2767"
+                }
+              }
+            ]
+          },
+          {
+            "id": "s_ai00000009",
+            "title": "Measuring LLM output quality",
+            "goal": "Understand how the candidate measures and improves the quality of model output.",
+            "topics": [
+              {
+                "id": "t_ai00000005",
+                "kind": "competency",
+                "title": "Measuring output quality",
+                "requirements": "- Describes an evaluation set or method they used\n- Names concrete measures or a judging approach\n- Explains how the results changed a decision",
+                "pass_rule": "",
+                "question": {
+                  "mode": "typed",
+                  "text": "How do you measure whether the output of a language model feature is good enough to ship?",
+                  "from_sha": null
+                },
+                "personalise": false,
+                "depth": "probing",
+                "levels": {
+                  "strong_no": "Cannot talk about measuring output quality in any real way, or avoids the question.",
+                  "no": "Answers only in general terms. Little real detail.",
+                  "mixed": "Some real experience with measuring output quality, but key points are missing or vague.",
+                  "yes": "Gives a clear, first-hand account. Covers most of what we look for with real detail.",
+                  "strong_yes": "Gives a clear, first-hand account. Covers everything we look for with depth, numbers and lessons learned.",
+                  "from_sha": "4a34ec5420fdb16fc4e722b2e94aaeff396f35e0d024d46ad97ce5104c43f9e8"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "wrapup": {
+        "topics": [
+          {
+            "id": "t_ai00000010",
+            "kind": "open_ended",
+            "title": "Your questions",
+            "requirements": "",
+            "pass_rule": "",
+            "question": {
+              "mode": "typed",
+              "text": "What would you like to ask me about the role or the team?",
+              "from_sha": null
+            },
+            "personalise": false,
+            "depth": "minimal",
+            "levels": null
+          }
+        ],
+        "answer_candidate_questions": true,
+        "closing_note": "Thank you for your time today. The hiring team will review the interview and get back to you."
+      }
+    },
+    "scorecard": {
+      "schema": 1,
+      "weights_mode": "equal",
+      "items": [
+        {
+          "topic_id": "t_ai00000002",
+          "rated": true,
+          "weight_bps": 2500
+        },
+        {
+          "topic_id": "t_ai00000003",
+          "rated": true,
+          "weight_bps": 2500
+        },
+        {
+          "topic_id": "t_ai00000004",
+          "rated": true,
+          "weight_bps": 2500
+        },
+        {
+          "topic_id": "t_ai00000005",
+          "rated": true,
+          "weight_bps": 2500
+        }
+      ],
+      "criteria": [],
+      "select_min": 65,
+      "borderline_min": 45,
+      "select_needs_coverage_pct": 60,
+      "strong_no_caps_at_borderline": true
+    },
+    "spoken": {
+      "max_minutes": 30,
+      "role_name": "Applied AI Engineer",
+      "job_description": "We are building AI assistants that help recruiters screen candidates. You will design, build and run language model features used by thousands of recruiters. You will work closely with product managers and the data team. The team uses Python and TypeScript on Google Cloud. Experience with retrieval, evaluation and prompt design is important. The role offers a salary of 30 to 45 lakh per year. You must join within 30 days.",
+      "candidate_facts": "The role is based in Bengaluru, with two office days a week.\nThe salary range for this role is 30 to 45 lakh per year.\nAfter this interview there are two more rounds: a technical round and a meeting with the hiring manager.\nThe team has eight engineers and reports to the head of AI."
+    },
+    "content_sha": "4379fbe6fe8c50bc7149c5b5d805272425c807f5c2e3faaf87beb1d78b227d95",
+    "scorecard_sha": "592face59f09cd6006d6410872b3a89eec08b42f4a2200e0cf8068492fc78ec7",
+    "bot_name": "Applied AI screen"
+  },
+  "ledger": {
+    "schema": 1,
+    "bot_version_id": "00000000-0000-4000-8000-000000000001",
+    "content_sha": "4379fbe6fe8c50bc7149c5b5d805272425c807f5c2e3faaf87beb1d78b227d95",
+    "interview_seconds": 1714.5,
+    "end_reason": "time",
+    "rated_part_reached": true,
+    "gate": {
+      "status": "passed",
+      "failed_topic_id": null,
+      "confirmed": false,
+      "heard": null
+    },
+    "topics": [
+      {
+        "topic_id": "t_ai00000001",
+        "block": "qualify",
+        "status": "partial",
+        "question_source": "typed",
+        "depth_planned": "minimal",
+        "depth_used": "minimal",
+        "follow_ups": 0,
+        "rewordings": 0,
+        "holds": 0,
+        "first_turn": 11,
+        "last_turn": 13,
+        "seconds": 336.6,
+        "live_gate": "unclear",
+        "flags": []
+      },
+      {
+        "topic_id": "t_ai00000002",
+        "block": "core",
+        "status": "partial",
+        "question_source": "typed",
+        "depth_planned": "minimal",
+        "depth_used": "minimal",
+        "follow_ups": 0,
+        "rewordings": 0,
+        "holds": 0,
+        "first_turn": 17,
+        "last_turn": 17,
+        "seconds": 315.6,
+        "live_gate": null,
+        "flags": []
+      },
+      {
+        "topic_id": "t_ai00000003",
+        "block": "core",
+        "status": "partial",
+        "question_source": "typed",
+        "depth_planned": "minimal",
+        "depth_used": "minimal",
+        "follow_ups": 0,
+        "rewordings": 0,
+        "holds": 0,
+        "first_turn": 21,
+        "last_turn": 21,
+        "seconds": 314.6,
+        "live_gate": null,
+        "flags": []
+      },
+      {
+        "topic_id": "t_ai00000004",
+        "block": "core",
+        "status": "partial",
+        "question_source": "personalised",
+        "depth_planned": "deep_dive",
+        "depth_used": "probing",
+        "follow_ups": 1,
+        "rewordings": 0,
+        "holds": 0,
+        "first_turn": 25,
+        "last_turn": 27,
+        "seconds": 344.6,
+        "live_gate": null,
+        "flags": []
+      },
+      {
+        "topic_id": "t_ai00000005",
+        "block": "core",
+        "status": "unanswered",
+        "question_source": "typed",
+        "depth_planned": "probing",
+        "depth_used": "minimal",
+        "follow_ups": 0,
+        "rewordings": 0,
+        "holds": 0,
+        "first_turn": null,
+        "last_turn": null,
+        "seconds": 312.8,
+        "live_gate": null,
+        "flags": [
+          "time_cut"
+        ]
+      },
+      {
+        "topic_id": "t_ai00000010",
+        "block": "wrapup",
+        "status": "covered",
+        "question_source": "typed",
+        "depth_planned": "minimal",
+        "depth_used": "minimal",
+        "follow_ups": 0,
+        "rewordings": 0,
+        "holds": 0,
+        "first_turn": 35,
+        "last_turn": 35,
+        "seconds": 16.2,
+        "live_gate": null,
+        "flags": []
+      }
+    ],
+    "pacing": {
+      "downgrades": 2,
+      "skipped_for_time": 0,
+      "effective_minutes": 30
+    }
+  },
+  "rows": [
+    {
+      "turn_index": 1,
+      "speaker": "bot",
+      "text": "Hi Asha, I'm Lexy, an AI interviewer from Interview Kickstart.",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 2,
+      "speaker": "bot",
+      "text": "How's your day going so far?",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 3,
+      "speaker": "candidate",
+      "text": "I'm good, thank you. How are you?",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 4,
+      "speaker": "bot",
+      "text": "Glad to hear it.",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 5,
+      "speaker": "bot",
+      "text": "Before we start, I'd like to get used to your voice so I can recognise you during the call. Could you read the short text on my tile out loud?",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 6,
+      "speaker": "candidate",
+      "text": "The market near my home opens early. By seven, the stalls are full of fresh vegetables, bright fruit, and flowers. I like to walk slowly, compare prices, and talk to the sellers I know. A short list helps me avoid buying too much. On the way back, I stop for a hot drink and watch the street wake up.",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 7,
+      "speaker": "bot",
+      "text": "Thank you, that's perfect.",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 8,
+      "speaker": "bot",
+      "text": "I'll be talking with you today about the Applied AI Engineer role. I'll ask about your background and your work with AI systems, and you'll have time for your own questions at the end.",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 9,
+      "speaker": "bot",
+      "text": "The interview takes up to 30 minutes.",
+      "phase": "opening",
+      "interrupted": false
+    },
+    {
+      "turn_index": 10,
+      "speaker": "bot",
+      "text": "Have you built and shipped at least one feature that uses a large language model to real users?",
+      "phase": "qualify",
+      "interrupted": false
+    },
+    {
+      "turn_index": 11,
+      "speaker": "candidate",
+      "text": "Yes. I built and shipped a support assistant on a large language model that about forty thousand customers use every month. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing.",
+      "phase": "qualify",
+      "interrupted": false
+    },
+    {
+      "turn_index": 12,
+      "speaker": "bot",
+      "text": "Just to check I heard you right: 'which meetings matter and which do not'. Is that correct?",
+      "phase": "qualify",
+      "interrupted": false
+    },
+    {
+      "turn_index": 13,
+      "speaker": "candidate",
+      "text": "No, that's not what I meant.",
+      "phase": "qualify",
+      "interrupted": false
+    },
+    {
+      "turn_index": 14,
+      "speaker": "bot",
+      "text": "Thank you.",
+      "phase": "qualify",
+      "interrupted": false
+    },
+    {
+      "turn_index": 15,
+      "speaker": "bot",
+      "text": "Next, I'd like to talk about About you and current role.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 16,
+      "speaker": "bot",
+      "text": "To start, could you tell me about your current role and what you work on day to day?",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 17,
+      "speaker": "candidate",
+      "text": "I'm a senior machine learning engineer at a fintech company, in a team of six that owns the customer support assistant. Day to day I design retrieval pipelines, write evaluation sets and review prompts with product. I've worked hands-on with machine learning for five years and with language models for the last two. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 18,
+      "speaker": "bot",
+      "text": "Understood, thank you.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 19,
+      "speaker": "bot",
+      "text": "Next, I'd like to talk about Notice period and joining date.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 20,
+      "speaker": "bot",
+      "text": "What is your current notice period, and when is the earliest you could join?",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 21,
+      "speaker": "candidate",
+      "text": "My notice period is sixty days. My manager has said thirty of those can be bought out, so the earliest I could join is around five weeks from an offer. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 22,
+      "speaker": "bot",
+      "text": "Okay, thank you for explaining.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 23,
+      "speaker": "bot",
+      "text": "Next, I'd like to talk about Production AI system deep dive.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 24,
+      "speaker": "bot",
+      "text": "Can you walk me through one AI system you built that is running in production, from the problem it solves to how it is built?",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 25,
+      "speaker": "candidate",
+      "text": "The system is a support assistant for our customers. It answers questions about cards, loans and payments. A question comes in, we retrieve the relevant policy passages from a vector index, and a hosted model writes the answer with citations. About forty thousand users a month, and it resolves around half of the chats without a human. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 26,
+      "speaker": "bot",
+      "text": "You said about forty thousand users a month, how did you keep the answers fast enough?",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 27,
+      "speaker": "candidate",
+      "text": "For the model we compared a large hosted model with a smaller one we could fine-tune. We chose the hosted one because quality on policy questions was much better, and we accepted the higher cost per chat.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 28,
+      "speaker": "bot",
+      "text": "Thanks for walking me through that.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 29,
+      "speaker": "bot",
+      "text": "Next, I'd like to talk about Measuring LLM output quality.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 30,
+      "speaker": "bot",
+      "text": "How do you measure whether the output of a language model feature is good enough to ship?",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 31,
+      "speaker": "candidate",
+      "text": "We keep a test set of about five hundred real questions with reference answers. Every prompt or model change is run against it and graded for correctness and citation accuracy, partly by a second model and partly by two agents who spot-check. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly. And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise the team, who sits where, which meetings matter and which do not, and I always felt that the most important thing is that people talk to each other openly, which is something I learned very early in my career when I was still a fresher and did not know much about anything, and my first manager used to say that you learn more from the coffee machine than from the training room, which I still believe today, honestly.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 32,
+      "speaker": "bot",
+      "text": "Thank you. We're close to time, so let's move to the last part.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 33,
+      "speaker": "candidate",
+      "text": "And actually that reminds me of something else, because at my previous company we also had a lot of discussions about how to organise.",
+      "phase": "core",
+      "interrupted": false
+    },
+    {
+      "turn_index": 34,
+      "speaker": "bot",
+      "text": "What would you like to ask me about the role or the team?",
+      "phase": "wrapup",
+      "interrupted": false
+    },
+    {
+      "turn_index": 35,
+      "speaker": "candidate",
+      "text": "No, that's all from my side, thank you.",
+      "phase": "wrapup",
+      "interrupted": false
+    },
+    {
+      "turn_index": 36,
+      "speaker": "bot",
+      "text": "Got it, thanks.",
+      "phase": "wrapup",
+      "interrupted": false
+    },
+    {
+      "turn_index": 37,
+      "speaker": "bot",
+      "text": "Thank you for your time today. The hiring team will review the interview and get back to you.",
+      "phase": "closing",
+      "interrupted": false
+    },
+    {
+      "turn_index": 38,
+      "speaker": "bot",
+      "text": "Thank you for your time today, Asha. The hiring team will review your interview and get back to you. You can close this window now. Goodbye.",
+      "phase": "closing",
+      "interrupted": false
+    }
+  ],
+  "recorded_readings": [
+    {
+      "topic_id": "t_ai00000001",
+      "level": null,
+      "criteria": "unclear",
+      "evidence": [
+        {
+          "turn_index": 11,
+          "quote": "Yes. I built and shipped a support assistant on a large language model that about forty"
+        }
+      ],
+      "rationale": "Unclear from the answer."
+    },
+    {
+      "topic_id": "t_ai00000002",
+      "level": 5,
+      "criteria": null,
+      "evidence": [
+        {
+          "turn_index": 17,
+          "quote": "I'm a senior machine learning engineer at a fintech company, in a team of six that owns"
+        }
+      ],
+      "rationale": "Level 5 from what the candidate said (559 content words)."
+    },
+    {
+      "topic_id": "t_ai00000003",
+      "level": 5,
+      "criteria": null,
+      "evidence": [
+        {
+          "turn_index": 21,
+          "quote": "My notice period is sixty days. My manager has said thirty of those can be bought out, so"
+        }
+      ],
+      "rationale": "Level 5 from what the candidate said (561 content words)."
+    },
+    {
+      "topic_id": "t_ai00000004",
+      "level": 5,
+      "criteria": null,
+      "evidence": [
+        {
+          "turn_index": 25,
+          "quote": "The system is a support assistant for our customers. It answers questions about cards,"
+        },
+        {
+          "turn_index": 27,
+          "quote": "For the model we compared a large hosted model with a smaller one we could fine-tune. We"
+        }
+      ],
+      "rationale": "Level 5 from what the candidate said (584 content words)."
+    },
+    {
+      "topic_id": "t_ai00000005",
+      "level": 5,
+      "criteria": null,
+      "evidence": [
+        {
+          "turn_index": 17,
+          "quote": "I'm a senior machine learning engineer at a fintech company, in a team of six that owns"
+        },
+        {
+          "turn_index": 25,
+          "quote": "The system is a support assistant for our customers. It answers questions about cards,"
+        }
+      ],
+      "rationale": "Level 5 from what the candidate said (1721 content words)."
+    }
+  ],
+  "recorded_outcome_before_fix": {
+    "recommendation": "hold",
+    "overall": 100,
+    "coverage": {
+      "rated": 4,
+      "scored": 4,
+      "eligible": 4,
+      "answered": 3,
+      "pct": 100
+    }
+  }
+}

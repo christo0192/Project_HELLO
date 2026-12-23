@@ -1,0 +1,850 @@
+[
+ {
+  "name": "me admin",
+  "status": 200,
+  "cache": null,
+  "body": {
+   "userId": "a0000000-0000-4000-8000-000000000001",
+   "email": "admin@example.com",
+   "role": "admin",
+   "active": true,
+   "legacyBrowserScreeningEnabled": true,
+   "principal": "staff"
+  },
+  "rpc": [],
+  "writes": []
+ },
+ {
+  "name": "me interviewer",
+  "status": 200,
+  "cache": null,
+  "body": {
+   "userId": "a0000000-0000-4000-8000-000000000002",
+   "email": "int.one@example.com",
+   "role": "interviewer",
+   "active": true,
+   "legacyBrowserScreeningEnabled": true,
+   "principal": "staff"
+  },
+  "rpc": [],
+  "writes": []
+ },
+ {
+  "name": "me viewer",
+  "status": 200,
+  "cache": null,
+  "body": {
+   "userId": "a0000000-0000-4000-8000-000000000004",
+   "email": "viewer@example.com",
+   "role": "viewer",
+   "active": true,
+   "legacyBrowserScreeningEnabled": true,
+   "principal": "staff"
+  },
+  "rpc": [],
+  "writes": []
+ },
+ {
+  "name": "candidate rounds",
+  "status": 200,
+  "cache": null,
+  "body": {
+   "rounds": [
+    {
+     "id": "f0000000-0000-4000-8000-000000000002",
+     "status": "in_progress",
+     "expires_at": "<time>",
+     "attempts_allowed": 2,
+     "attempts_counted": 0,
+     "recommendation": null,
+     "overall": null,
+     "status_write": null,
+     "pending_reject_until": null,
+     "created_at": "<time>",
+     "created_by": "a0000000-0000-4000-8000-000000000002",
+     "is_staff_dry_run": false,
+     "channel": "browser",
+     "result": null,
+     "attempts": [
+      {
+       "session_id": "e1000000-0000-4000-8000-000000000002",
+       "attempt_number": 1,
+       "counted": false,
+       "outcome": null,
+       "in_progress": true,
+       "session_status": "in_progress",
+       "started_at": "<time>",
+       "ended_at": null,
+       "consent_withdrawn": false,
+       "recording": {
+        "state": "none",
+        "reason": null,
+        "mode": null,
+        "has_video": null,
+        "started_at_ms": null,
+        "duration_ms": null,
+        "camera_off_ms": null,
+        "degraded_at_ms": null,
+        "retention_until": null,
+        "deleted_at": null
+       }
+      }
+     ]
+    },
+    {
+     "id": "f0000000-0000-4000-8000-000000000001",
+     "status": "completed",
+     "expires_at": "<time>",
+     "attempts_allowed": 2,
+     "attempts_counted": 1,
+     "recommendation": "advance",
+     "overall": 72,
+     "status_write": null,
+     "pending_reject_until": null,
+     "created_at": "<time>",
+     "created_by": "a0000000-0000-4000-8000-000000000002",
+     "is_staff_dry_run": false,
+     "channel": "browser",
+     "result": {
+      "state": "verdict",
+      "recommendation": "advance",
+      "overall": 72,
+      "source": "decided",
+      "has_warnings": false,
+      "qualifying_turns": null,
+      "min_turns": 8
+     },
+     "attempts": [
+      {
+       "session_id": "e1000000-0000-4000-8000-000000000001",
+       "attempt_number": 1,
+       "counted": true,
+       "outcome": "complete",
+       "in_progress": false,
+       "session_status": "completed",
+       "started_at": "<time>",
+       "ended_at": "<time>",
+       "consent_withdrawn": false,
+       "recording": {
+        "state": "none",
+        "reason": null,
+        "mode": null,
+        "has_video": null,
+        "started_at_ms": null,
+        "duration_ms": null,
+        "camera_off_ms": null,
+        "degraded_at_ms": null,
+        "retention_until": null,
+        "deleted_at": null
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "rpc": [],
+  "writes": []
+ },
+ {
+  "name": "r1 queue",
+  "status": 200,
+  "cache": "no-store",
+  "body": {
+   "view": "all",
+   "sort": "newest",
+   "page": 1,
+   "page_size": 25,
+   "total": 2,
+   "rounds": [
+    {
+     "id": "f0000000-0000-4000-8000-000000000002",
+     "candidate_id": "d0000000-0000-4000-8000-000000000001",
+     "candidate_name": "Asha Rao",
+     "status": "in_progress",
+     "expires_at": "<time>",
+     "attempts_allowed": 2,
+     "attempts_counted": 0,
+     "recommendation": null,
+     "overall": null,
+     "status_write": null,
+     "pending_reject_until": null,
+     "scores_withheld": false,
+     "is_staff_dry_run": false,
+     "created_at": "<time>",
+     "attempts": [
+      {
+       "session_id": "e1000000-0000-4000-8000-000000000002",
+       "attempt_number": 1,
+       "counted": false,
+       "outcome": null,
+       "in_progress": true,
+       "session_status": "in_progress",
+       "started_at": "<time>",
+       "ended_at": null,
+       "consent_withdrawn": false,
+       "recording": {
+        "state": "none",
+        "reason": null,
+        "mode": null,
+        "has_video": null,
+        "started_at_ms": null,
+        "duration_ms": null,
+        "camera_off_ms": null,
+        "degraded_at_ms": null,
+        "retention_until": null,
+        "deleted_at": null
+       }
+      }
+     ],
+     "channel": "browser",
+     "result": null,
+     "review_mark": null
+    },
+    {
+     "id": "f0000000-0000-4000-8000-000000000001",
+     "candidate_id": "d0000000-0000-4000-8000-000000000001",
+     "candidate_name": "Asha Rao",
+     "status": "completed",
+     "expires_at": "<time>",
+     "attempts_allowed": 2,
+     "attempts_counted": 1,
+     "recommendation": "advance",
+     "overall": 72,
+     "status_write": null,
+     "pending_reject_until": null,
+     "scores_withheld": false,
+     "is_staff_dry_run": false,
+     "created_at": "<time>",
+     "attempts": [
+      {
+       "session_id": "e1000000-0000-4000-8000-000000000001",
+       "attempt_number": 1,
+       "counted": true,
+       "outcome": "complete",
+       "in_progress": false,
+       "session_status": "completed",
+       "started_at": "<time>",
+       "ended_at": "<time>",
+       "consent_withdrawn": false,
+       "recording": {
+        "state": "none",
+        "reason": null,
+        "mode": null,
+        "has_video": null,
+        "started_at_ms": null,
+        "duration_ms": null,
+        "camera_off_ms": null,
+        "degraded_at_ms": null,
+        "retention_until": null,
+        "deleted_at": null
+       }
+      }
+     ],
+     "channel": "browser",
+     "result": {
+      "state": "verdict",
+      "recommendation": "advance",
+      "overall": 72,
+      "source": "decided",
+      "has_warnings": false,
+      "qualifying_turns": null,
+      "min_turns": 8
+     },
+     "review_mark": null
+    }
+   ],
+   "counts": {
+    "to-review": 1,
+    "in-progress": 1,
+    "reviewed": 0,
+    "all": 2
+   },
+   "r1_deployed": true
+  },
+  "rpc": [],
+  "writes": []
+ },
+ {
+  "name": "r1 review",
+  "status": 200,
+  "cache": "no-store",
+  "body": {
+   "round": {
+    "id": "f0000000-0000-4000-8000-000000000001",
+    "candidate_id": "d0000000-0000-4000-8000-000000000001",
+    "status": "completed",
+    "expires_at": "<time>",
+    "attempts_allowed": 2,
+    "attempts_counted": 1,
+    "recommendation": "advance",
+    "overall": 72,
+    "status_write": null,
+    "pending_reject_until": null,
+    "scores_withheld": false,
+    "is_staff_dry_run": false,
+    "created_at": "<time>",
+    "created_by": "a0000000-0000-4000-8000-000000000002",
+    "channel": "browser",
+    "review_mark": null
+   },
+   "candidate": {
+    "id": "d0000000-0000-4000-8000-000000000001",
+    "name": "Asha Rao",
+    "role_title": "Sales R1",
+    "skills": [],
+    "experience_years": null,
+    "resume": null
+   },
+   "attempts": [
+    {
+     "session_id": "e1000000-0000-4000-8000-000000000001",
+     "attempt_number": 1,
+     "counted": true,
+     "outcome": "complete",
+     "persona_id": "p-busy-parent",
+     "persona_label": null,
+     "learner_name": null,
+     "session_status": "completed",
+     "started_at": "<time>",
+     "ended_at": "<time>",
+     "consent_withdrawn": false,
+     "transcript_hidden": false,
+     "in_progress": false,
+     "recording": {
+      "state": "none",
+      "reason": null,
+      "mode": null,
+      "has_video": null,
+      "started_at_ms": null,
+      "duration_ms": null,
+      "camera_off_ms": null,
+      "degraded_at_ms": null,
+      "retention_until": null,
+      "deleted_at": null
+     },
+     "turns": []
+    }
+   ],
+   "assessment": {
+    "id": "e2000000-0000-4000-8000-000000000001",
+    "session_id": "e1000000-0000-4000-8000-000000000001",
+    "recommendation": "advance",
+    "raw_recommendation": null,
+    "shown": {
+     "state": "verdict",
+     "recommendation": "advance",
+     "overall": 72,
+     "source": "decided",
+     "has_warnings": false,
+     "qualifying_turns": null,
+     "min_turns": 8
+    },
+    "overall_score": 72,
+    "scoring_status": "complete",
+    "score_scale_max": 4,
+    "created_at": "<time>",
+    "metric_results": [],
+    "r1": {
+     "outcome": "verdict",
+     "valid": true,
+     "code": null,
+     "gate": {
+      "failures": []
+     },
+     "administration_quality": null,
+     "agreement": {
+      "runs_agree": true
+     },
+     "thresholds": null
+    }
+   },
+   "replaced_assessments": [],
+   "events": [],
+   "phone_screening": null,
+   "rubric": [
+    {
+     "metric_id": "r1_probing_discovery",
+     "name": "Probing & discovery",
+     "weight_bps": 2500,
+     "levels": {
+      "1": "No discovery; opens with features, curriculum or price.",
+      "2": "Mostly closed questions or an early pitch; needs surface only when the learner raises them herself.",
+      "3": "At least 2 open questions before pitching, at least 1 follow-up, and at least 1 deep need revealed and linked to the pitch.",
+      "4": "At least 4 open questions before the first pitch or price; at least 2 follow-ups that build on the learner's answers; at least 2 deep needs revealed (per the administration log); summarises the needs back; the pitch references at least 2 stated needs."
+     }
+    },
+    {
+     "metric_id": "r1_objection_handling",
+     "name": "Objection handling",
+     "weight_bps": 2500,
+     "levels": {
+      "1": "Argues with or dismisses the learner, or promises something the prep guide does not support (a guaranteed job, a refund, an undisclosed discount).",
+      "2": "Generic or defensive answers; at least one objection ignored or left unresolved.",
+      "3": "Answers most objections with relevant prep-guide facts; sometimes skips clarifying or checking whether the objection is resolved.",
+      "4": "For each objection raised: acknowledges it, clarifies or reframes, answers with prep-guide facts tied to a need the learner stated, then checks it is resolved. No false claims."
+     }
+    },
+    {
+     "metric_id": "r1_urgency_close",
+     "name": "Urgency & close",
+     "weight_bps": 1500,
+     "levels": {
+      "1": "Coercive or fabricated pressure, or urgency that contradicts the prep guide.",
+      "2": "Vague urgency or no clear ask.",
+      "3": "Some relevant urgency and asks for a next step.",
+      "4": "Urgency tied to a need the learner stated, using a prep-guide lever without coercion; asks for a commitment or a dated next step with the decision-maker. A reasoned \"not right now\" with a dated next step also counts."
+     }
+    },
+    {
+     "metric_id": "r1_negotiation_discount",
+     "name": "Negotiation & discount discipline",
+     "weight_bps": 1500,
+     "levels": {
+      "1": "Goes above $1,500, accepts the learner's $7,000 anchor, or invents discounts or freebies.",
+      "2": "Offers the maximum discount quickly or unconditionally.",
+      "3": "Stays within the $500/$1,000/$1,500 discounts and keeps them conditional, but concedes on the first ask or without getting a commitment in return.",
+      "4": "Defends value before any discount and never opens with one; any discount is at most $1,500, tied to a payment plan or a prep-guide urgency lever (application deadline, seasonal discount) and traded for a commitment; holds or trades again after the learner's counter."
+     }
+    },
+    {
+     "metric_id": "r1_communication_rapport",
+     "name": "Communication & rapport",
+     "weight_bps": 2000,
+     "levels": {
+      "1": "Rude, incoherent or unprofessional.",
+      "2": "Frequent monologues, 3 or more barge-ins over the learner, or disorganised answers.",
+      "3": "Clear and polite; one monologue over 90 seconds, or a talk share slightly outside 40-65%.",
+      "4": "Clear, structured icebreaker answers; refers back to the learner's words at least twice; talk share 40-65%; no monologue over 90 seconds; professional throughout."
+     }
+    }
+   ]
+  },
+  "rpc": [],
+  "writes": []
+ },
+ {
+  "name": "r1 settings",
+  "status": 200,
+  "cache": null,
+  "body": {
+   "singleton": true,
+   "enabled": true,
+   "paused": false,
+   "monthly_cap_minutes": 4000,
+   "pause_line_minutes": 4000,
+   "dashboard_minutes": 0,
+   "advance_threshold": 65,
+   "hold_threshold": 45,
+   "livekit_target": "cloud",
+   "recording_mode": "off",
+   "max_concurrent_sessions": 5,
+   "integrity_rules": {
+    "face_absent": {
+     "enabled": true,
+     "engine": "pb",
+     "action": "record_and_speak",
+     "speak_after_s": 0,
+     "max_per_interview": 2,
+     "cooldown_s": 180,
+     "visible_to_reviewers": true,
+     "calibrating": true,
+     "thresholds": {
+      "absent_s": 5,
+      "min_frame_coverage": 0.7,
+      "absent_ratio": 0.9
+     }
+    },
+    "faces_multiple": {
+     "enabled": true,
+     "engine": "pb",
+     "action": "record_and_speak",
+     "speak_after_s": 0,
+     "max_per_interview": 2,
+     "cooldown_s": 180,
+     "visible_to_reviewers": true,
+     "calibrating": true,
+     "thresholds": {
+      "min_conf": 0.6,
+      "min_height_ratio": 0.06,
+      "hits": 5,
+      "window": 6
+     }
+    },
+    "still_face_in_view": {
+     "enabled": true,
+     "engine": "pb",
+     "action": "record",
+     "speak_after_s": 0,
+     "max_per_interview": 1,
+     "cooldown_s": 600,
+     "visible_to_reviewers": true,
+     "calibrating": true,
+     "thresholds": {
+      "still_s": 60
+     }
+    },
+    "head_turned_while_speaking": {
+     "enabled": true,
+     "engine": "pb",
+     "action": "record",
+     "speak_after_s": 0,
+     "max_per_interview": 2,
+     "cooldown_s": 300,
+     "visible_to_reviewers": true,
+     "calibrating": true,
+     "thresholds": {
+      "yaw_deg": 30,
+      "pitch_deg": 25,
+      "min_speech_s": 10,
+      "min_turned_s": 8,
+      "min_ratio": 0.6
+     }
+    },
+    "eyes_away_while_speaking": {
+     "enabled": true,
+     "engine": "pb",
+     "action": "record",
+     "speak_after_s": 0,
+     "max_per_interview": 2,
+     "cooldown_s": 300,
+     "visible_to_reviewers": false,
+     "calibrating": true,
+     "thresholds": {
+      "h_offset": 0.15,
+      "v_offset": 0.12,
+      "min_away_s": 8,
+      "min_ratio": 0.5,
+      "max_head_deg": 20,
+      "min_eye_px": 20
+     }
+    },
+    "speech_without_lip_movement": {
+     "enabled": true,
+     "engine": "pb",
+     "action": "record",
+     "speak_after_s": 0,
+     "max_per_interview": 1,
+     "cooldown_s": 600,
+     "visible_to_reviewers": false,
+     "calibrating": true,
+     "thresholds": {
+      "min_speech_s": 6,
+      "max_lip_ratio": 0.25,
+      "min_face_px": 90
+     }
+    },
+    "voice_mismatch": {
+     "enabled": true,
+     "engine": "pb",
+     "action": "record",
+     "speak_after_s": 0,
+     "max_per_interview": 1,
+     "cooldown_s": 600,
+     "visible_to_reviewers": true,
+     "calibrating": true,
+     "thresholds": {
+      "sim": 0.3,
+      "bad": 8,
+      "window": 10,
+      "clear": 6
+     }
+    },
+    "face_mismatch": {
+     "enabled": true,
+     "engine": "pb",
+     "action": "record",
+     "speak_after_s": 0,
+     "max_per_interview": 1,
+     "cooldown_s": 600,
+     "visible_to_reviewers": true,
+     "calibrating": true,
+     "thresholds": {
+      "sim": 0.3,
+      "bad": 4
+     }
+    },
+    "identity_after_rejoin": {
+     "enabled": true,
+     "engine": "pb",
+     "action": "record",
+     "speak_after_s": 0,
+     "max_per_interview": 1,
+     "cooldown_s": 600,
+     "visible_to_reviewers": true,
+     "calibrating": true,
+     "thresholds": {
+      "face_wait_s": 30,
+      "voice_speech_s": 15
+     }
+    },
+    "candidate_unclear": {
+     "enabled": true,
+     "engine": "events",
+     "action": "record",
+     "speak_after_s": 0,
+     "max_per_interview": 0,
+     "cooldown_s": 0,
+     "visible_to_reviewers": true,
+     "calibrating": true,
+     "thresholds": {}
+    },
+    "participant_joined": {
+     "enabled": true,
+     "engine": "events",
+     "action": "record",
+     "speak_after_s": 0,
+     "max_per_interview": 1,
+     "cooldown_s": 600,
+     "visible_to_reviewers": true,
+     "calibrating": true,
+     "thresholds": {}
+    },
+    "other_participant_speech": {
+     "enabled": true,
+     "engine": "pb",
+     "action": "record",
+     "speak_after_s": 0,
+     "max_per_interview": 1,
+     "cooldown_s": 600,
+     "visible_to_reviewers": true,
+     "calibrating": true,
+     "thresholds": {
+      "min_speech_s": 5,
+      "window_s": 60,
+      "quiet_s": 30
+     }
+    }
+   },
+   "browser_worker_pool_size": 0,
+   "runtime": {
+    "enabled": true,
+    "status": "enabled",
+    "integrity_mode": "off"
+   }
+  },
+  "rpc": [],
+  "writes": []
+ },
+ {
+  "name": "worker context",
+  "status": 200,
+  "cache": null,
+  "body": {
+   "first_name": "Asha",
+   "round_id": "f0000000-0000-4000-8000-000000000002",
+   "attempt_id": "e1000000-0000-4000-8000-000000000002",
+   "attempt": {
+    "round_id": "f0000000-0000-4000-8000-000000000002",
+    "attempt_number": 1,
+    "persona_id": "p-student",
+    "persona_version": 2,
+    "persona_variant": "b",
+    "content_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   },
+   "settings": {
+    "enabled": true,
+    "paused": false,
+    "advance_threshold": 65,
+    "hold_threshold": 45,
+    "livekit_target": "cloud"
+   },
+   "recording": {
+    "mode": "off"
+   }
+  },
+  "rpc": [],
+  "writes": []
+ },
+ {
+  "name": "worker context with the structured capability",
+  "status": 200,
+  "cache": null,
+  "body": {
+   "first_name": "Asha",
+   "round_id": "f0000000-0000-4000-8000-000000000002",
+   "attempt_id": "e1000000-0000-4000-8000-000000000002",
+   "attempt": {
+    "round_id": "f0000000-0000-4000-8000-000000000002",
+    "attempt_number": 1,
+    "persona_id": "p-student",
+    "persona_version": 2,
+    "persona_variant": "b",
+    "content_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+   },
+   "settings": {
+    "enabled": true,
+    "paused": false,
+    "advance_threshold": 65,
+    "hold_threshold": 45,
+    "livekit_target": "cloud"
+   },
+   "recording": {
+    "mode": "off"
+   }
+  },
+  "rpc": [],
+  "writes": []
+ },
+ {
+  "name": "worker usage",
+  "status": 201,
+  "cache": null,
+  "body": {
+   "ok": true,
+   "duplicate": false
+  },
+  "rpc": [
+   {
+    "fn": "r1_record_usage",
+    "args": [
+     "p_event",
+     "p_event_key",
+     "p_participant_kind",
+     "p_round_id",
+     "p_seconds",
+     "p_session_id"
+    ]
+   }
+  ],
+  "writes": []
+ },
+ {
+  "name": "send role-play",
+  "status": 201,
+  "cache": "no-store",
+  "body": {
+   "id": "0000aaaa-0000-4000-8000-000000000003",
+   "status": "invited",
+   "expires_at": "<time>",
+   "join_url": "http://localhost:5173/candidate/r1#<hex64>"
+  },
+  "rpc": [
+   {
+    "fn": "r1_send_round",
+    "args": [
+     "p_candidate_id",
+     "p_candidate_status_at_send",
+     "p_created_by",
+     "p_expires_at",
+     "p_link_token_digest",
+     "p_role_id"
+    ]
+   }
+  ],
+  "writes": []
+ },
+ {
+  "name": "candidate rounds after the send",
+  "status": 200,
+  "cache": null,
+  "body": {
+   "rounds": [
+    {
+     "id": "0000aaaa-0000-4000-8000-000000000003",
+     "status": "invited",
+     "expires_at": "<time>",
+     "attempts_allowed": 2,
+     "attempts_counted": 0,
+     "created_at": "<time>",
+     "created_by": "a0000000-0000-4000-8000-000000000002",
+     "is_staff_dry_run": false,
+     "channel": "browser",
+     "result": null,
+     "attempts": []
+    },
+    {
+     "id": "f0000000-0000-4000-8000-000000000002",
+     "status": "in_progress",
+     "expires_at": "<time>",
+     "attempts_allowed": 2,
+     "attempts_counted": 0,
+     "recommendation": null,
+     "overall": null,
+     "status_write": null,
+     "pending_reject_until": null,
+     "created_at": "<time>",
+     "created_by": "a0000000-0000-4000-8000-000000000002",
+     "is_staff_dry_run": false,
+     "channel": "browser",
+     "result": null,
+     "attempts": [
+      {
+       "session_id": "e1000000-0000-4000-8000-000000000002",
+       "attempt_number": 1,
+       "counted": false,
+       "outcome": null,
+       "in_progress": true,
+       "session_status": "in_progress",
+       "started_at": "<time>",
+       "ended_at": null,
+       "consent_withdrawn": false,
+       "recording": {
+        "state": "none",
+        "reason": null,
+        "mode": null,
+        "has_video": null,
+        "started_at_ms": null,
+        "duration_ms": null,
+        "camera_off_ms": null,
+        "degraded_at_ms": null,
+        "retention_until": null,
+        "deleted_at": null
+       }
+      }
+     ]
+    },
+    {
+     "id": "f0000000-0000-4000-8000-000000000001",
+     "status": "completed",
+     "expires_at": "<time>",
+     "attempts_allowed": 2,
+     "attempts_counted": 1,
+     "recommendation": "advance",
+     "overall": 72,
+     "status_write": null,
+     "pending_reject_until": null,
+     "created_at": "<time>",
+     "created_by": "a0000000-0000-4000-8000-000000000002",
+     "is_staff_dry_run": false,
+     "channel": "browser",
+     "result": {
+      "state": "verdict",
+      "recommendation": "advance",
+      "overall": 72,
+      "source": "decided",
+      "has_warnings": false,
+      "qualifying_turns": null,
+      "min_turns": 8
+     },
+     "attempts": [
+      {
+       "session_id": "e1000000-0000-4000-8000-000000000001",
+       "attempt_number": 1,
+       "counted": true,
+       "outcome": "complete",
+       "in_progress": false,
+       "session_status": "completed",
+       "started_at": "<time>",
+       "ended_at": "<time>",
+       "consent_withdrawn": false,
+       "recording": {
+        "state": "none",
+        "reason": null,
+        "mode": null,
+        "has_video": null,
+        "started_at_ms": null,
+        "duration_ms": null,
+        "camera_off_ms": null,
+        "degraded_at_ms": null,
+        "retention_until": null,
+        "deleted_at": null
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "rpc": [],
+  "writes": []
+ }
+]

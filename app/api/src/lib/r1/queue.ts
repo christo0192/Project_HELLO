@@ -108,6 +108,7 @@ import { R1_SHOWN_VERDICT_COLUMNS, r1ShownVerdictOfSelect, type R1ShownVerdict }
 import { R1_REVIEW_MARKS, logReviewMarksUnavailable, markOf, type ReviewMark } from '../review-marks.js';
 import { r1QueueSearchMode } from '../read-paths-config.js';
 import { createLogger } from '../logger.js';
+import { readRoundBots, type RoundBot } from './structured/resolve.js';
 
 const queueLogger = createLogger('r1-queue');
 
@@ -159,9 +160,11 @@ const finishedFilter = reviewedFilter;
 
 const MARK_COLUMNS = 'reviewed_at,reviewed_by,attempt_session_id';
 
+// `r1_bot_id` (0233, structured Lexy bots): a row of a round tied to or run on a bot carries its name
+// (`bot_name`), read for the page's rows only when one has a bot (`readRoundBots`). It never leaves.
 const ROUND_COLUMNS =
   'id,candidate_id,status,expires_at,attempts_allowed,attempts_counted,recommendation,overall,status_write,'
-  + 'pending_reject_until,consent_locale,created_at,channel,assessment_id';
+  + 'pending_reject_until,consent_locale,created_at,channel,assessment_id,r1_bot_id';
 const CANDIDATE_EMBED = 'candidates!inner(name,decision_use_blocked_at)';
 const ATTEMPT_COLUMNS = 'session_id,round_id,attempt_number,counted,outcome,created_at';
 
@@ -202,6 +205,8 @@ export interface R1QueueRound {
   result: R1ShownVerdict | null;
   /** 0171: who marked the round reviewed and when, or null. Absent on the fallback read. */
   review_mark?: ReviewMark | null;
+  /** Structured Lexy bots (slice S6): the name of the bot the round is tied to or run on. Absent on a role-play round. */
+  bot_name?: string;
 }
 
 /**
@@ -271,6 +276,11 @@ function num(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
+}
+
+/** `{bot_name}` for a row whose round has a bot with a name; nothing for a role-play row. */
+function botNameOf(bot: RoundBot | undefined): { bot_name?: string } {
+  return bot !== undefined && typeof bot.name === 'string' ? { bot_name: bot.name } : {};
 }
 
 function positiveInt(value: unknown, fallback: number): number | null {
@@ -599,6 +609,11 @@ async function readQueue(
     if (attemptRows === null || recordingRows === null || sessionRows === null) return UNAVAILABLE;
     const shownResults = await shownResultsPromise;
     if (shownResults === null) return UNAVAILABLE;
+    // No read at all unless a row of the page has a bot. A failed read never fails the page: the rows
+    // come back without `bot_name` and one closed line is logged.
+    const botsRead = await readRoundBots(db as never, window.rows);
+    if (!botsRead.ok) queueLogger.warn('db_error', { error_category: 'r1_queue_bot_names_unreadable' });
+    const bots = botsRead.ok ? botsRead : { byRound: new Map<string, RoundBot>() };
 
     const sessions = new Map(sessionRows.map((row) => [String(row.id), row]));
     const recordings = new Map((recordingRows as unknown as R1RecordingRow[]).map((row) => [row.session_id, row]));
@@ -633,6 +648,7 @@ async function readQueue(
         channel: round.channel === 'meet' ? 'meet' : 'browser',
         result: withheld ? null : shownResults.get(String(round.id)) ?? null,
         ...(marks ? { review_mark: embeddedMark(round[R1_REVIEW_MARKS]) } : {}),
+        ...botNameOf(bots.byRound.get(String(round.id))),
       };
     });
 

@@ -50,16 +50,32 @@ paths:
       tags: [r1]
       operationId: listR1InterviewRounds
       summary: List R1 rounds for a candidate (viewer+; no video URLs; scores withheld while an appeal blocks decision use)
-      description: 'recommendation, overall, status_write and pending_reject_until are null, and scores_withheld is true, while decision use is blocked (an open appeal); scores_withheld is absent otherwise. Each round carries attempts[] (R1-REC), ordered by attempt_number: session_id, attempt_number, counted, outcome, in_progress, session_status, started_at, ended_at, consent_withdrawn and a recording summary (state none, recording, processing, ready, partial, failed or deleted; a reason; mode single or split; has_video; started_at_ms; duration_ms; camera_off_ms; degraded_at_ms; retention_until; deleted_at). An attempt covered by a consent withdrawal reads as a deleted recording, as in the queue and on the review page. A summary never carries a URL, key, bucket, hash or upload id. If the attempts, recordings, sessions or withdrawals cannot be read the rounds come back without attempts instead of failing the list. is_staff_dry_run marks a staff dry run, whose notice promises no decision use. result is what the round's result reads as (state verdict, not_enough_roleplay or not_scored; recommendation; overall; source decided or stored; has_warnings; qualifying_turns; min_turns), null with no assessment; an older round whose verdict a failed check withheld shows it with source stored, by display only. result is absent while an appeal blocks decision use and when it could not be read. channel is browser or meet (M034): how the candidate joins. A meet round is booked in Ashby and its link is never reissued.'
+      description: 'recommendation, overall, status_write and pending_reject_until are null, and scores_withheld is true, while decision use is blocked (an open appeal); scores_withheld is absent otherwise. Each round carries attempts[] (R1-REC), ordered by attempt_number: session_id, attempt_number, counted, outcome, in_progress, session_status, started_at, ended_at, consent_withdrawn and a recording summary (state none, recording, processing, ready, partial, failed or deleted; a reason; mode single or split; has_video; started_at_ms; duration_ms; camera_off_ms; degraded_at_ms; retention_until; deleted_at). An attempt covered by a consent withdrawal reads as a deleted recording, as in the queue and on the review page. A summary never carries a URL, key, bucket, hash or upload id. If the attempts, recordings, sessions or withdrawals cannot be read the rounds come back without attempts instead of failing the list. is_staff_dry_run marks a staff dry run, whose notice promises no decision use. result is what the round's result reads as (state verdict, not_enough_roleplay or not_scored; recommendation; overall; source decided or stored; has_warnings; qualifying_turns; min_turns), null with no assessment; an older round whose verdict a failed check withheld shows it with source stored, by display only. result is absent while an appeal blocks decision use and when it could not be read. channel is browser or meet (M034): how the candidate joins. A meet round is booked in Ashby and its link is never reissued. STRUCTURED LEXY BOTS (design v3 3.2 / 3.5, slice S6): a round tied to or run on a structured bot also carries bot {id, name, version}, version null until the round is pinned just before its first admission; a role-play round has no bot key. result.state may also be cut_short: a structured interview with too little answered to rate (no verdict, no overall, no status effect).'
       responses:
         '200': { description: R1 round cards }
     post:
       tags: [r1]
       operationId: sendR1InterviewRound
       summary: Create an R1 round and return its one-time join URL
+      description: 'india_location_attested must be true. STRUCTURED LEXY BOTS (design v3 3.2 / 3.6, slice S6): optional r1_bot_id names a live structured bot; it is used only while R1_STRUCTURED_INTERVIEWS is on (the round is then created by r1_send_round_with_bot and tied to that bot, source send), and otherwise ignored, today''s call made byte for byte. With a bot the send is refused 409 bot_not_found, bot_archived or bot_not_live.'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [india_location_attested]
+              properties:
+                india_location_attested:
+                  type: boolean
+                  enum: [true]
+                r1_bot_id:
+                  type: string
+                  format: uuid
+                  description: 'A live structured bot (slice S6). Ignored while R1_STRUCTURED_INTERVIEWS is off.'
       responses:
-        '201': { description: Created; Cache-Control is no-store }
-        '409': { description: R1 disabled, paused, ineligible, or at capacity }
+        '201': { description: 'Created; Cache-Control is no-store. The body is {id, status, expires_at, join_url}. Optional bot (slice S6, for the send dialog): present only while R1_STRUCTURED_INTERVIEWS is on and the request named r1_bot_id, as {id, name} of the bot the round is tied to (name null when it could not be read). Absent otherwise: on a plain role-play send, and on a send with r1_bot_id while the switch is off, the body is exactly the mock call answer, so a client that asked for a bot and gets no bot knows a mock call round was made.' }
+        '409': { description: 'R1 disabled, paused, ineligible, or at capacity; with r1_bot_id also bot_not_found, bot_archived or bot_not_live.' }
   /api/interview-rounds/review-next:
     get:
       tags: [r1]
@@ -186,7 +202,7 @@ paths:
             type: string
             enum: [include]
       responses:
-        '200': { description: 'One page: view, sort, page, page_size, total, counts (0171; absent on the fallback read), r1_deployed and rounds, each with review_mark (0171; absent on the fallback read), candidate_name, status, attempts_allowed, attempts_counted, the AI recommendation and overall, status_write, pending_reject_until, scores_withheld, is_staff_dry_run, created_at, channel (browser or meet), result (as on the candidate's rounds list; null while withheld) and attempts, each with in_progress, session_status, started_at, ended_at, consent_withdrawn and its recording summary.' }
+        '200': { description: 'One page: view, sort, page, page_size, total, counts (0171; absent on the fallback read), r1_deployed and rounds, each with review_mark (0171; absent on the fallback read), candidate_name, status, attempts_allowed, attempts_counted, the AI recommendation and overall, status_write, pending_reject_until, scores_withheld, is_staff_dry_run, created_at, channel (browser or meet), result (as on the candidate's rounds list; null while withheld) and attempts, each with in_progress, session_status, started_at, ended_at, consent_withdrawn and its recording summary. A row of a round tied to or run on a structured bot also carries bot_name (slice S6), and its result.state may be cut_short; a role-play row has no bot_name.' }
         '400': { description: 'A query parameter is not one this route takes (invalid_query), including q: a name goes in no URL, so a search is POST /api/interview-rounds/search.' }
         '403': { description: The caller's account is inactive (access_denied). }
         '503': { description: 'A read failed (service_unavailable): never a partial page.' }
@@ -311,7 +327,15 @@ paths:
             type: string
             format: uuid
       responses:
-        '200': { description: 'The review: round, candidate, attempts with their turns, assessment (the one that decided the round), replaced_assessments (the newest scorecard of each attempt a later attempt replaced), events, phone_screening and rubric.' }
+        '200':
+          description: 'The review: round, candidate, attempts with their turns, assessment (the one that decided the round), replaced_assessments (the newest scorecard of each attempt a later attempt replaced), events, phone_screening and rubric. STRUCTURED LEXY BOTS (design v3 1.3 / 6.6, slice S7): a round pinned to a structured bot also carries structured (R1StructuredReview: the bot and its version and scorecard sha, the verdict and the reasons the scorecard produced, coverage, warnings, must-have checks live and after the call, the main-interview topics by section, and the after-call speech flags), the candidate''s role title is the bot''s role name, and a cut-short interview reads Cut short: not enough of the interview to rate, with no verdict. A role-play round has no structured key. A shared viewer never gets requirements, pass rules, level texts or weights.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  structured:
+                    $ref: '#/components/schemas/R1StructuredReview'
         '400': { description: Malformed round id (invalid_id). }
         '403': { description: Not allowed to read this candidate's interviews (access_denied). }
         '404': { description: No such round (not_found). }
@@ -883,10 +907,36 @@ paths:
     post:
       tags: [r1]
       operationId: getR1WorkerContext
-      description: 'Worker bearer. FAILS CLOSED: a failed read of the candidate, the attempt or the settings, or a missing attempt row, is 503 service_unavailable with no body of context, so the worker aborts or retries cleanly (context_failed) instead of starting with a seed-picked persona that differs from the one recorded on the attempt.'
+      description: 'Worker bearer. FAILS CLOSED: a failed read of the candidate, the attempt or the settings, or a missing attempt row, is 503 service_unavailable with no body of context, so the worker aborts or retries cleanly (context_failed) instead of starting with a seed-picked persona that differs from the one recorded on the attempt. STRUCTURED LEXY BOTS (design v3 3.4, slice S6): the worker sends capabilities (structured_v1 when it can run a structured interview); any other key is ignored. A round not pinned to a structured bot gets today''s body byte for byte. A pinned round with the capability gets today''s body plus interview_mode structured_v1 and structured (R1StructuredContext: the pinned version''s script without levels or scorecard, the spoken settings and the answer lines; never resume text, contact details or other candidates'' data), and never roleplay_mode. A pinned round without the capability is 409 r1_structured_worker_missing after its start is given back (r1_structured_return_start): never the mock call.'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [room]
+              properties:
+                room:
+                  type: string
+                capabilities:
+                  type: array
+                  items:
+                    type: string
+                    enum: [structured_v1]
       responses:
-        '200': { description: 'Sanitized R1 worker context, including the server-assigned attempt (persona) and a recording block {mode: off|audio|av}. mode is off unless R1 and the R2 recording config are enabled, r1_settings.recording_mode is not off, and the round holds a live consent containing video_audio_recording. It is a separate guarded read: a failure there is mode off, never a 503.' }
-        '409': { description: The room is not a waiting or in-progress R1 browser session (r1_session). }
+        '200':
+          description: 'Sanitized R1 worker context, including the server-assigned attempt (persona) and a recording block {mode: off|audio|av}. mode is off unless R1 and the R2 recording config are enabled, r1_settings.recording_mode is not off, and the round holds a live consent containing video_audio_recording. It is a separate guarded read: a failure there is mode off, never a 503. interview_mode and structured only for a round pinned to a structured bot (slice S6).'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  interview_mode:
+                    type: string
+                    enum: [structured_v1]
+                  structured:
+                    $ref: '#/components/schemas/R1StructuredContext'
+        '409': { description: 'The room is not a waiting or in-progress R1 browser session (r1_session), or the round is pinned to a structured bot and the worker did not declare structured_v1 (r1_structured_worker_missing; the start was given back).' }
         '503': { description: A required read failed (service_unavailable), or the worker secret is not configured (worker_auth_not_configured). }
   /api/internal/r1/usage:
     post:
@@ -948,6 +998,37 @@ paths:
           description: Unknown attempt.
         '409':
           description: A different outcome was already recorded (r1_outcome_conflict), or the attempt's session is not settled yet or does not match (r1_session_not_settled).
+  /api/internal/r1/structured/ledger:
+    post:
+      tags: [r1]
+      operationId: writeR1StructuredLedger
+      summary: 'The structured interview ledger of one R1 session (worker bearer)'
+      description: 'Worker bearer (WORKER_CONTEXT_SECRET), mounted before recruiter sign-in with a 64 kB body limit. The worker posts its per-session ledger (LedgerV1: topic statuses, follow-ups, turn spans, the gate, pacing; topic ids and counts, never transcript text) as the interview goes and a final one before its terminal write. Stored by r1_structured_record_run when the room is an R1 browser session of a round pinned to the ledger''s bot_version_id and seq is newer; final is sticky; a completed or failed session is accepted for 10 minutes after it ended. Never switch-gated. 201 stored; 200 ignored (seq not newer); 409 r1_session (not an R1 browser session, a round not pinned to that version, or ended too long ago); 400 invalid_r1_room, invalid_ledger or ledger_too_large (over 49152 bytes); 503 when the write could not be confirmed.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/R1StructuredLedgerRequest'
+      responses:
+        '201':
+          description: 'Stored.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1StructuredLedgerResponse'
+        '200':
+          description: 'Ignored: a sequence number not newer than the stored one ({ok, ignored}).'
+        '400':
+          description: 'invalid_r1_room, invalid_ledger or ledger_too_large.'
+        '401':
+          description: 'No worker bearer (authentication_required).'
+        '403':
+          description: 'A wrong worker bearer (access_denied).'
+        '409':
+          description: 'r1_session.'
+        '503':
+          description: 'The write could not be confirmed (service_unavailable), or the worker secret is not configured (worker_auth_not_configured).'
   /api/internal/r1/recording/prepare:
     post:
       tags: [r1]
@@ -1403,6 +1484,7 @@ paths:
                   format:
                     type: object
                     additionalProperties: false
+                    description: 'For a round with an explicit or pinned structured bot (slice S6): duration_minutes is the bot''s length (10 to 30), includes_role_play false and interview_mode structured_v1, and role_title is the bot''s role name. A role-play round has no interview_mode.'
                     required: [duration_minutes, camera_required, microphone_required, interviewer, includes_role_play]
                     properties:
                       duration_minutes:
@@ -1415,6 +1497,9 @@ paths:
                         type: string
                       includes_role_play:
                         type: boolean
+                      interview_mode:
+                        type: string
+                        enum: [structured_v1]
         '400':
           description: Request validation failed.
         '404':
@@ -1664,7 +1749,7 @@ paths:
       tags: [r1]
       operationId: createR1Attempt
       summary: Admit an R1 attempt (link token) or rejoin a live one (link token + nonce)
-      description: 'Without a nonce: runs r1_admit_attempt (budget, concurrency, starts, consent, the live R1 limit) and returns an attempt token plus a per-attempt nonce that only the creating tab keeps. The live R1 limit (0131) is r1_settings.max_concurrent_sessions (1 to 15, default 1), capped by the browser worker pool (one session per machine, floor 1) on the self-hosted target and always 1 on Cloud. 409 r1_busy when every slot is in use (r1_in_flight), the Cloud agent sessions are full (cloud_capacity_exhausted), or, only above a limit of 1, this round already has a live session (round_live, a second tab without the nonce). The busy answer carries a Retry-After header equal to retry_after_sec: 1800 at a limit of 1 ("another interview is finishing, about 30 minutes"; the body is exactly {error, retry_after_sec}), 300 with busy_reason slots_full above it ("all interview slots are in use, about 5 minutes"), and 300 with busy_reason own_session_live for round_live ("your interview is open on another device or tab"). Refused with 503 r1_unavailable BEFORE admission while DeepSeek is unhealthy (cached probe), so an outage spends no start and no capacity. With the nonce: re-mints an attempt token for the attempt that is still live and admits nothing. The persona is never returned.'
+      description: 'Without a nonce: runs r1_admit_attempt (budget, concurrency, starts, consent, the live R1 limit) and returns an attempt token plus a per-attempt nonce that only the creating tab keeps. The live R1 limit (0131) is r1_settings.max_concurrent_sessions (1 to 15, default 1), capped by the browser worker pool (one session per machine, floor 1) on the self-hosted target and always 1 on Cloud. 409 r1_busy when every slot is in use (r1_in_flight), the Cloud agent sessions are full (cloud_capacity_exhausted), or, only above a limit of 1, this round already has a live session (round_live, a second tab without the nonce). The busy answer carries a Retry-After header equal to retry_after_sec: 1800 at a limit of 1 ("another interview is finishing, about 30 minutes"; the body is exactly {error, retry_after_sec}), 300 with busy_reason slots_full above it ("all interview slots are in use, about 5 minutes"), and 300 with busy_reason own_session_live for round_live ("your interview is open on another device or tab"). Refused with 503 r1_unavailable BEFORE admission while DeepSeek is unhealthy (cached probe), so an outage spends no start and no capacity. STRUCTURED LEXY BOTS (design v3 3.4, slice S6): just before admission a round tied to a structured bot (or, while R1_STRUCTURED_INTERVIEWS is on, an untied round whose job has a bot attached) is pinned to that bot''s latest version; a failure there is 503 service_unavailable BEFORE admission, so no start is spent, and a round that has a bot is never admitted as the mock call. A round that already used a start is never pinned. With the nonce: re-mints an attempt token for the attempt that is still live and admits nothing. The persona is never returned.'
       security: []
       requestBody:
         required: true
@@ -1867,7 +1952,7 @@ paths:
       tags: [r1]
       operationId: exchangeR1MeetTicket
       summary: Exchange a single-use Meet bridge ticket for an audio-only LiveKit join (M034, dark)
-      description: 'The Meet bridge page (opened by the Recall bot as its output media) trades the ticket from its URL fragment for a room token. Dark behind R1_MEET_ENABLED: off, every call answers 503 meet_disabled before the body is parsed or anything is read. The ticket is single use and stored only as an HMAC digest (domain hello:r1:meet-bridge:v1). Order on a first call: strict body; the digest keys; a read-only look-up of the booking by digest, which answers ticket_unknown, ticket_already_claimed (also raises an alert), round_not_live, ticket_not_yet_valid and ticket_expired without spending the ticket; then the R1 switch, the round (a live Meet round), maintenance, the R1 settings and endpoint (fence 7 on the R1 SFU), the DeepSeek probe and consent (the HR-attested consent counts); only then the claim (r1_meet_claim_ticket, authoritative, single use), so no transient refusal burns the ticket. The round''s own live session is continued, bound to the booking first when it is not yet (a re-arm, or an admission whose bind or answer was lost); with none, the server admits the attempt itself (the nonce never leaves the server) and binds the session to the booking right away (r1_meet_bind_session). A first call never waits for a worker: unless the session is already in progress (a token at once) it answers 202 here, so every slow step runs on a call that can be repeated. The resumed call provisions the marked room (its metadata mirrors channel meet and the bridge identity), runs the worker gate with the Meet dispatch values (no gate, or a disabled one, never yields a token on any endpoint), checks consent again, and mints the token: microphone only, no data, no metadata updates, identity meet-<first 8 of the session id> (no candidate id), 10 minute TTL, signed with the secret of the selected endpoint. Every 202 carries a fresh resume_token (domain hello:r1:meet-resume:v1, 5 minutes); {ticket, resume_token} continues the same booking and session with no second claim and no admission, only the gates again. No answer names the candidate, the round, the booking or the session.'
+      description: 'The Meet bridge page (opened by the Recall bot as its output media) trades the ticket from its URL fragment for a room token. Dark behind R1_MEET_ENABLED: off, every call answers 503 meet_disabled before the body is parsed or anything is read. The ticket is single use and stored only as an HMAC digest (domain hello:r1:meet-bridge:v1). Order on a first call: strict body; the digest keys; a read-only look-up of the booking by digest, which answers ticket_unknown, ticket_already_claimed (also raises an alert), round_not_live, ticket_not_yet_valid and ticket_expired without spending the ticket; then the R1 switch, the round (a live Meet round), maintenance, the R1 settings and endpoint (fence 7 on the R1 SFU), the DeepSeek probe and consent (the HR-attested consent counts); only then the claim (r1_meet_claim_ticket, authoritative, single use), so no transient refusal burns the ticket. The round''s own live session is continued, bound to the booking first when it is not yet (a re-arm, or an admission whose bind or answer was lost); with none, the server admits the attempt itself (the nonce never leaves the server) and binds the session to the booking right away (r1_meet_bind_session); just before that admission a round with a structured bot is pinned to its latest version (design v3 3.4, slice S6), and a failure there refuses before admission (503 service_unavailable, no start spent). A first call never waits for a worker: unless the session is already in progress (a token at once) it answers 202 here, so every slow step runs on a call that can be repeated. The resumed call provisions the marked room (its metadata mirrors channel meet and the bridge identity), runs the worker gate with the Meet dispatch values (no gate, or a disabled one, never yields a token on any endpoint), checks consent again, and mints the token: microphone only, no data, no metadata updates, identity meet-<first 8 of the session id> (no candidate id), 10 minute TTL, signed with the secret of the selected endpoint. Every 202 carries a fresh resume_token (domain hello:r1:meet-resume:v1, 5 minutes); {ticket, resume_token} continues the same booking and session with no second claim and no admission, only the gates again. No answer names the candidate, the round, the booking or the session.'
       security: []
       requestBody:
         required: true
@@ -14039,6 +14124,1935 @@ paths:
               schema:
                 $ref: '#/components/schemas/StatusResponse'
 
+  /api/r1-bots:
+    get:
+      tags: [r1]
+      operationId: listR1Bots
+      summary: 'The Lexy interview bots in scope, with the built-in mock call (viewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Archived bots only with archived=1. Each row: status, estimated length against its limit (estimate_seconds, over_limit), Used on N jobs (jobs_count), the latest published version, whether the draft has changes candidates do not get yet, and can_edit (admin, or the owning interviewer). roleplay is the built-in Mock call role-play (no row, never editable). small_talk_on is null: small talk is switched by the voice app''s own setting (R1_LEXY_SMALL_TALK), which the API does not read. Cache-Control: no-store.'
+      parameters:
+        - name: archived
+          in: query
+          required: false
+          description: '1 also lists archived bots.'
+          schema:
+            type: string
+            enum: ['0', '1']
+      responses:
+        '200':
+          description: 'The bots in scope, newest change first.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotListResponse'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+    post:
+      tags: [r1]
+      operationId: createR1Bot
+      summary: 'Create a structured interview bot (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Creates a draft owned by the caller with the starter script and the default scorecard (design 2.3.4, 6.2.3), so it can go live without scorecard setup once the role name is set. The name is unique among live and draft bots (409 name_taken). Audited (resource.create, resource r1_bot).'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/R1BotCreateRequest'
+      responses:
+        '201':
+          description: 'The new bot, as GET /api/r1-bots/{id} answers it.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1Bot'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '409':
+          description: 'Another live or draft bot has this name (name_taken).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/suggest:
+    get:
+      tags: [r1]
+      operationId: suggestR1Bot
+      summary: 'The default of the dashboard send''s Interview select (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Reads the candidate with the R1 send rule (candidateAccess), read only: admin and viewer any candidate, an interviewer a candidate they own or one nobody owns yet (the send would claim it; this read claims nothing); 403 access_denied for a candidate owned by someone else, 404 not_found for an unknown one. Answers the live bot attached to the job of the candidate''s newest Ashby application whose job has a bot (reason job_bot), else bot null with reason no_ashby_job, job_has_no_bot or bot_not_live (the mock call). While R1_STRUCTURED_INTERVIEWS is off: bot null, reason structured_off. Reads no name, resume or contact detail and writes nothing.'
+      parameters:
+        - name: candidate_id
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: 'The suggestion.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotSuggestResponse'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The candidate is owned by another interviewer (access_denied; a candidate nobody owns yet is allowed, as the send would claim it), or the caller is below interviewer.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/job-options:
+    get:
+      tags: [r1]
+      operationId: listR1BotJobOptions
+      summary: 'Jobs a bot may be attached to, with their current interview (admin)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Every live (not archived) Ashby job mapping of either kind (screening: TA screening job; r1_interview: AI screening job), with its mapping_status (enabled, paused, drift) and the bot it runs now (bot null: the mock call role-play). At most 500.'
+      responses:
+        '200':
+          description: 'The jobs.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotJobOptionsResponse'
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/jobs/{externalJobId}/booked:
+    get:
+      tags: [r1]
+      operationId: countR1BotJobBooked
+      summary: 'Interviews of a job that are booked on a bot and not started (admin)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. For the Remove dialog (r1_bot_booked_count): live, unpinned rounds of the job tied to a bot. booked counts them all; job_tied are the ones the keep or mock-call choice applies to; send_tied (a dashboard send with a bot) keep their bot whatever is chosen.'
+      parameters:
+        - name: externalJobId
+          in: path
+          required: true
+          description: 'The Ashby job id (1 to 256 characters).'
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 'The counts.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotBookedResponse'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}:
+    get:
+      tags: [r1]
+      operationId: getR1Bot
+      summary: 'One bot as the editor reads it (viewer+; an interviewer only their own)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Settings, the draft (revision, script, scorecard, settings), revision, valid and issues {errors, warnings}: the current publish errors and warnings (design 2.3.2; valid is true when there are no errors; a refused publish answers the same lists), the time estimate (null when the draft does not parse), the latest published version, has_unpublished_changes and jobs_count. Cache-Control: no-store.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: 'The bot.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1Bot'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}/draft:
+    put:
+      tags: [r1]
+      operationId: saveR1BotDraft
+      summary: 'Autosave the draft (interviewer+, owner or admin)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Conditional on revision: a stale revision is 409 revision_conflict with the stored revision (another tab or person changed the bot). The script and scorecard must pass the draft rules (design 2.3.1: shapes, unique ids, at most 30 topics, scorecard topics exist), else 400 draft_invalid_shape with errors; the scorecard is then kept in step with the script (a new rateable topic rated, a deleted one dropped, equal weights recomputed) and returned. max_minutes is 10 to 30 in release 1. Saves only the draft and settings columns; never status, the latest version or archiving. valid, errors and warnings are the publish rules over what was saved. An archived bot is 409 archived; a name another live or draft bot has is 409 name_taken. Not audited: drafts never reach a candidate; versions are the audited unit.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/R1BotSaveDraftRequest'
+      responses:
+        '200':
+          description: 'Saved.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotDraftSaveResponse'
+        '400':
+          description: 'Validation failed (validation_error, the request guard shape), or the draft rules failed (draft_invalid_shape, with errors), or the script or scorecard is larger than its column allows (draft_too_large: 262144 bytes of stored JSON text for the script, 32768 for the scorecard), or any text holds the character U+0000 (text_ill_formed).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '409':
+          description: 'revision_conflict (with revision), archived (also when an archive raced the save) or name_taken.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}/publish:
+    post:
+      tags: [r1]
+      operationId: publishR1Bot
+      summary: 'Publish the draft as a new version, and go live (interviewer+, owner or admin)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Validates with the publish rules (design 2.3.2, including public_slot_too_short for a bot attached to a job while public booking is on and its length exceeds the public slot): any error is 409 draft_invalid with errors and warnings; warnings never block. Then r1_bot_publish with the content and scorecard shas: an identical draft makes no new version (created false); otherwise version = max + 1. go_live true makes a draft bot live, and is refused with 409 structured_off while R1_STRUCTURED_INTERVIEWS is off (a live bot publishing its changes is not refused). Publishing applies to interviews booked and not started; a started interview keeps its version. Audited by the database function.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/R1BotPublishRequest'
+      responses:
+        '200':
+          description: 'Published.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotPublishResponse'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '409':
+          description: 'revision_conflict, draft_invalid (with errors and warnings), structured_off, archived or max_minutes_over_limit.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}/discard:
+    post:
+      tags: [r1]
+      operationId: discardR1BotDraft
+      summary: 'Discard changes: the draft back to the latest version (interviewer+, owner or admin)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Replaces the draft script, scorecard and spoken settings with the latest version''s (the name stays), at revision (409 revision_conflict otherwise). 409 no_version when nothing was published. Audited (resource.update, event discard).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/R1BotRevisionRequest'
+      responses:
+        '200':
+          description: 'The bot after the reset.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1Bot'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '409':
+          description: 'revision_conflict, no_version or archived.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}/status:
+    post:
+      tags: [r1]
+      operationId: setR1BotStatus
+      summary: 'Take a live bot offline, back to draft (interviewer+, owner or admin)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Only status draft is accepted (a bot goes live through publish). Refused while the bot is attached to a job (409 attached_to_jobs: Remove it from its jobs first). Interviews already pinned or explicitly sent with it still run on it. Audited by the database function.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/R1BotSetStatusRequest'
+      responses:
+        '200':
+          description: 'The bot is a draft.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotStatusResponse'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '409':
+          description: 'attached_to_jobs or archived.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}/archive:
+    post:
+      tags: [r1]
+      operationId: archiveR1Bot
+      summary: 'Archive a bot (interviewer+, owner or admin)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Refused while attached to a job (409 attached_to_jobs). Idempotent. Frees the name. Interviews already pinned or sent with it still run on it. Audited by the database function.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/R1BotEmptyRequest'
+      responses:
+        '200':
+          description: 'Archived.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotArchiveResponse'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '409':
+          description: 'attached_to_jobs.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}/duplicate:
+    post:
+      tags: [r1]
+      operationId: duplicateR1Bot
+      summary: 'Duplicate a bot as a new draft owned by the caller (interviewer+)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. The source must be in the caller''s scope. Copies the draft script, scorecard and settings; the copy is a draft with no version and no job. Its name is the given one, else Copy of X, then Copy of X (2) and so on. Audited (resource.create, event duplicate).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/R1BotDuplicateRequest'
+      responses:
+        '201':
+          description: 'The copy.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1Bot'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '409':
+          description: 'name_taken.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}/generate/question:
+    post:
+      tags: [r1]
+      operationId: generateR1BotQuestion
+      summary: 'Write a topic''s question from what the TA is looking for (interviewer+, owner or admin; model)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. The body carries the text itself, never a revision (m5). Written by deepseek-v4-flash through the R1 authoring runner (its own breaker; never the phone or default runner), 30 s per call, the attempt and one repair, then 502 generation_failed; a failure never blocks saving. The question is one question ending with a question mark, 15 to 300 characters, with no URL, e-mail, phone number or braces, no run of 8 words copied from the requirements, and passes the structured speech guard in question mode. from_sha is the source sha of exactly the given texts (a later change marks it out of date). The prompt holds only the TA''s own text. Rate limited (the strict bucket, 429).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/R1BotGenerateQuestionRequest'
+      responses:
+        '200':
+          description: 'The question.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotGeneratedQuestion'
+        '400':
+          description: 'Validation failed, or nothing to write from (nothing_to_write_from).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '409':
+          description: 'archived.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '429':
+          description: 'Too many generations (rate limit).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '502':
+          description: 'The model gave no usable question after one repair (generation_failed).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}/generate/levels:
+    post:
+      tags: [r1]
+      operationId: generateR1BotLevels
+      summary: 'Write a topic''s five rating levels (interviewer+, owner or admin; model)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. From the topic''s requirements (at least 10 characters, else 400 requirements_required) and the section goal, in the body (m5). Same runner, limits and failure answer as the question. Each level is 10 to 300 characters, distinct, with no URL, e-mail, phone number or braces. Levels are never spoken and never reach the worker. from_sha is the levels source sha of the given requirements and section goal.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/R1BotGenerateLevelsRequest'
+      responses:
+        '200':
+          description: 'The levels.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotGeneratedLevels'
+        '400':
+          description: 'Validation failed, or requirements_required.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '409':
+          description: 'archived.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '429':
+          description: 'Too many generations (rate limit).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '502':
+          description: 'generation_failed.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}/jobs:
+    get:
+      tags: [r1]
+      operationId: listR1BotJobs
+      summary: 'The jobs a bot is attached to (interviewer+; an interviewer only for their own bot)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Live attachments, newest first, each with the job''s live mapping kind (screening or r1_interview) and status (enabled, paused or drift); both null when the job has no live mapping.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: 'The jobs.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotJobsResponse'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+    post:
+      tags: [r1]
+      operationId: attachR1BotJob
+      summary: 'Attach a live bot to an Ashby job (admin)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Refused with 409 structured_off while R1_STRUCTURED_INTERVIEWS is off; bot_not_live for a draft bot; bot_archived; bot_longer_than_public_slot while public booking is on and the bot''s published length exceeds the public slot (with max_minutes and slot_minutes); no_live_mapping unless the job has a live mapping of either kind; job_has_bot (with bot_id and bot_name) when another bot is attached and replace is not true. With replace the other bot is detached and its job-tied rounds move to this bot. Attaching ties every booked, unstarted interview of the job to the bot (tied). 200 unchanged when this bot is already attached. Audited by the database function.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/R1BotAttachRequest'
+      responses:
+        '201':
+          description: 'Attached.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotAttachResponse'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '409':
+          description: 'structured_off, bot_not_live, bot_archived, bot_longer_than_public_slot, no_live_mapping or job_has_bot.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}/jobs/{externalJobId}:
+    delete:
+      tags: [r1]
+      operationId: detachR1BotJob
+      summary: 'Remove a bot from a job (admin)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. keep_booked=1 (the default) keeps interviews already booked on this bot; keep_booked=0 gives the job''s booked, unstarted interviews tied by the job the mock call role-play (a dashboard-send tie and a pinned round are never touched). Names the expected bot: another bot attached to the job is 409 bot_mismatch and nothing changes; no bot attached is 404 not_attached. Allowed in every switch state (the safe direction). Audited by the database function.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+        - name: externalJobId
+          in: path
+          required: true
+          description: 'The Ashby job id (1 to 256 characters).'
+          schema:
+            type: string
+        - name: keep_booked
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ['0', '1']
+      responses:
+        '200':
+          description: 'Detached.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotDetachResponse'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'not_enabled, or not_attached.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '409':
+          description: 'bot_mismatch.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}/history:
+    get:
+      tags: [r1]
+      operationId: getR1BotHistory
+      summary: 'The Changes tab: versions and events (viewer+; an interviewer only their own)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. The newest 50 versions with who, when, the shas, the content (script, scorecard, spoken; for Copy into draft) and what changed against the version before (changes, and summary in one sentence); and the bot''s status and job events from audit_events (create, duplicate, discard, copy_version, publish, status, archive, attach, detach), newest 200. Codes, counts, versions, job ids and job labels only; an event''s text names a job by its label, never by its Ashby id. The audit read starts at the bot''s creation time (less 10 minutes for clock skew).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: 'The history.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotHistoryResponse'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}/calibration:
+    get:
+      tags: [r1]
+      operationId: getR1BotCalibration
+      summary: 'Past interviews of this bot against the TA''s decisions (interviewer+, owner or admin)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. The newest scored rounds of this bot, any version (limit, at most 200, default 200), only of candidates the caller may see: admin every candidate, an interviewer only candidates they own (the candidate page''s rule); a candidate whose decision use is blocked by an appeal is left out. Each row: the stored verdict and overall (outcome verdict, cut_short or not_scored), the version, and the TA''s decision with the agreement word when the Candidates list facts carry one (the Calibration page''s source, CANDIDATE_LIST_MODE and CANDIDATE_TA_DECISION); otherwise ta_decision_available is false and ta_decision and agreement are null. Staff only. Cache-Control: no-store.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: 'The rows.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotCalibrationResponse'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+  /api/r1-bots/{id}/calibration/preview:
+    post:
+      tags: [r1]
+      operationId: previewR1BotCalibration
+      summary: 'The draft scorecard over the same past interviews (interviewer+, owner or admin; no model)'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): admin every bot; an interviewer only bots they own (any other is 404); a viewer reads every bot and changes nothing. Applies the given scorecard (applyScorecard, the function the after-call scorer uses) to the stored topic results of the same scoped rows as GET .../calibration; topics missing from the scorecard are ignored; rounds cut short or not scored stay without a verdict. Answers the Select, Borderline and Reject counts now and with the draft, agreement with the TA now and with the draft (null without the TA source), and the rows whose verdict would change. No model call and no write: stored verdicts never change.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: 'The bot id.'
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/R1BotCalibrationPreviewRequest'
+      responses:
+        '200':
+          description: 'The preview.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotCalibrationPreviewResponse'
+        '400':
+          description: 'The body, path or query failed validation (validation_error).'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '403':
+          description: 'The caller''s role is below the route''s (authorization_error), or a viewer called a write.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/R1BotError'
+                  - type: object
+                    description: 'The shared request guards: request validation (validateBody, validateQuery, validateParams: type validation_error with details) and the role checks (requireRole, viewerReadOnly: type authorization_error).'
+                    required: [error]
+                    properties:
+                      error:
+                        type: object
+                        required: [type, message]
+                        properties:
+                          type:
+                            type: string
+                            enum: [validation_error, authorization_error]
+                          message:
+                            type: string
+                          details:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                field:
+                                  type: string
+                                code:
+                                  type: string
+                                message:
+                                  type: string
+        '404':
+          description: 'The builder is switched off (not_enabled), or no such bot in the caller''s scope (not_found): an interviewer reaches only bots they own, as with Christy''s agents.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
+        '503':
+          description: 'A read or write could not be confirmed (service_unavailable): never a guess.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/R1BotError'
   /api/me:
     get:
       tags: [auth]
@@ -26780,6 +28794,1741 @@ components:
           type: boolean
           enum: [true]
           description: "0206: present (true) only while CALIBRATION_PAGE=on and the user is a staff interviewer or admin; the web then shows the Calibration page and the candidate page's TA feedback section. Absent means neither."
+        lexy_bots:
+          type: boolean
+          enum: [true]
+          description: "Structured Lexy bots (design v3 3.1 / 3.2): present (true) only while R1_STRUCTURED_BUILDER=on and the user is a staff interviewer or admin; the web then shows the Christy / Lexy control on the Agents page. Absent means no Lexy bots page."
+      additionalProperties: false
+
+    R1BotError:
+      type: object
+      description: 'An error answer of the structured Lexy bot routes. Only error is always present.'
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: A closed code, e.g. not_enabled, not_found, archived, revision_conflict, draft_invalid, structured_off, attached_to_jobs, name_taken, generation_failed, service_unavailable.
+        revision:
+          type: integer
+          nullable: true
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotIssue'
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotIssue'
+        bot_id:
+          type: string
+          format: uuid
+          nullable: true
+        bot_name:
+          type: string
+          nullable: true
+        max_minutes:
+          type: integer
+        slot_minutes:
+          type: integer
+          nullable: true
+    R1BotIssue:
+      type: object
+      required: [path, code]
+      properties:
+        path:
+          type: string
+          description: 'The JSON path of the field, e.g. script.core.sections[0].topics[1].question.text.'
+        code:
+          type: string
+          description: 'A rule code of design 2.3.1 / 2.3.2 (errors) or a warning code (check_cannot_fail, question_stale, levels_stale, estimate_over_limit, no_select_possible, jd_lines_dropped).'
+      additionalProperties: false
+    R1BotVersionSummary:
+      type: object
+      required: [id, version, created_at, created_by, content_sha, scorecard_sha]
+      properties:
+        id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        created_by:
+          type: string
+          nullable: true
+        content_sha:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        scorecard_sha:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+      additionalProperties: false
+    R1BotEstimate:
+      type: object
+      description: 'The length bar (design 2.4): seconds, minutes rounded up, the limit, and each topic.'
+      required: [total_seconds, minutes, max_minutes, over_limit, topics]
+      properties:
+        total_seconds:
+          type: integer
+        minutes:
+          type: integer
+        max_minutes:
+          type: integer
+        over_limit:
+          type: boolean
+        topics:
+          type: array
+          items:
+            type: object
+            required: [topic_id, seconds]
+            properties:
+              topic_id:
+                type: string
+              seconds:
+                type: integer
+            additionalProperties: false
+      additionalProperties: false
+    R1BotListItem:
+      type: object
+      required: [id, name, bot_type, status, owner_id, can_edit, role_name, max_minutes, estimate_seconds, over_limit, jobs_count, latest_version, has_unpublished_changes, created_at, updated_at, archived_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        bot_type:
+          type: string
+          enum: [structured]
+        status:
+          type: string
+          enum: [draft, live, archived]
+        owner_id:
+          type: string
+        can_edit:
+          type: boolean
+        role_name:
+          type: string
+        max_minutes:
+          type: integer
+        estimate_seconds:
+          type: integer
+          nullable: true
+        over_limit:
+          type: boolean
+        jobs_count:
+          type: integer
+        latest_version:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/R1BotVersionSummary'
+        has_unpublished_changes:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        archived_at:
+          type: string
+          format: date-time
+          nullable: true
+      additionalProperties: false
+    R1BotRoleplay:
+      type: object
+      description: 'The built-in Mock call role-play: listed, never a row, never editable.'
+      required: [name, built_in]
+      properties:
+        name:
+          type: string
+        built_in:
+          type: boolean
+          enum: [true]
+      additionalProperties: false
+    R1BotListResponse:
+      type: object
+      required: [bots, roleplay, small_talk_on]
+      properties:
+        bots:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotListItem'
+        roleplay:
+          $ref: '#/components/schemas/R1BotRoleplay'
+        small_talk_on:
+          type: boolean
+          nullable: true
+          description: 'Null: the API does not read the voice app''s small-talk switch.'
+      additionalProperties: false
+    R1BotSettings:
+      type: object
+      description: 'The Settings tab. Release 1 accepts 10 to 30 minutes.'
+      required: [name, role_name, max_minutes, job_description, candidate_facts]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        role_name:
+          type: string
+          maxLength: 120
+        max_minutes:
+          type: integer
+          minimum: 10
+          maximum: 30
+        job_description:
+          type: string
+          maxLength: 6000
+        candidate_facts:
+          type: string
+          maxLength: 2000
+      additionalProperties: false
+    R1BotLevels:
+      type: object
+      required: [strong_no, no, mixed, yes, strong_yes, from_sha]
+      properties:
+        strong_no:
+          type: string
+          maxLength: 300
+        no:
+          type: string
+          maxLength: 300
+        mixed:
+          type: string
+          maxLength: 300
+        yes:
+          type: string
+          maxLength: 300
+        strong_yes:
+          type: string
+          maxLength: 300
+        from_sha:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+      additionalProperties: false
+    R1BotScriptQuestion:
+      type: object
+      required: [mode, text, from_sha]
+      properties:
+        mode:
+          type: string
+          enum: [typed, generated]
+        text:
+          type: string
+          maxLength: 400
+        from_sha:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          nullable: true
+      additionalProperties: false
+    R1BotScriptTopic:
+      type: object
+      description: 'One topic (design 2.3, ScriptV1 Topic).'
+      required: [id, kind, title, requirements, pass_rule, question, personalise, depth, levels]
+      properties:
+        id:
+          type: string
+          pattern: '^t_[a-z0-9]{10}$'
+        kind:
+          type: string
+          enum: [competency, criteria, open_ended]
+        title:
+          type: string
+          maxLength: 80
+        requirements:
+          type: string
+          maxLength: 1500
+        pass_rule:
+          type: string
+          maxLength: 300
+        question:
+          $ref: '#/components/schemas/R1BotScriptQuestion'
+        personalise:
+          type: boolean
+        depth:
+          type: string
+          enum: [minimal, probing, deep_dive]
+        levels:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/R1BotLevels'
+      additionalProperties: false
+    R1BotScriptSection:
+      type: object
+      required: [id, title, goal, topics]
+      properties:
+        id:
+          type: string
+          pattern: '^s_[a-z0-9]{10}$'
+        title:
+          type: string
+          maxLength: 80
+        goal:
+          type: string
+          maxLength: 600
+        topics:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotScriptTopic'
+      additionalProperties: false
+    R1BotScript:
+      type: object
+      description: 'ScriptV1 (design 2.3; lib/r1/structured/script.ts is the authority): Introduction, Must-have checks, Main interview, Closing.'
+      required: [schema, intro, qualifications, core, wrapup]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        intro:
+          type: object
+          required: [intro_text, small_talk, topics]
+          properties:
+            intro_text:
+              type: string
+              maxLength: 600
+            small_talk:
+              type: boolean
+            topics:
+              type: array
+              items:
+                $ref: '#/components/schemas/R1BotScriptTopic'
+          additionalProperties: false
+        qualifications:
+          type: object
+          required: [topics]
+          properties:
+            topics:
+              type: array
+              items:
+                $ref: '#/components/schemas/R1BotScriptTopic'
+          additionalProperties: false
+        core:
+          type: object
+          required: [sections]
+          properties:
+            sections:
+              type: array
+              items:
+                $ref: '#/components/schemas/R1BotScriptSection'
+          additionalProperties: false
+        wrapup:
+          type: object
+          required: [topics, answer_candidate_questions, closing_note]
+          properties:
+            topics:
+              type: array
+              items:
+                $ref: '#/components/schemas/R1BotScriptTopic'
+            answer_candidate_questions:
+              type: boolean
+            closing_note:
+              type: string
+              maxLength: 400
+          additionalProperties: false
+      additionalProperties: false
+    R1BotScorecard:
+      type: object
+      description: 'ScorecardV1 (design 2.3 / 6.2; lib/r1/structured/scorecard.ts is the authority).'
+      required: [schema, weights_mode, items, criteria, select_min, borderline_min, select_needs_coverage_pct, strong_no_caps_at_borderline]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        weights_mode:
+          type: string
+          enum: [equal, custom]
+        items:
+          type: array
+          items:
+            type: object
+            required: [topic_id, rated, weight_bps]
+            properties:
+              topic_id:
+                type: string
+              rated:
+                type: boolean
+              weight_bps:
+                type: integer
+            additionalProperties: false
+        criteria:
+          type: array
+          items:
+            type: object
+            required: [topic_id, when_not_met, rated]
+            properties:
+              topic_id:
+                type: string
+              when_not_met:
+                type: string
+                enum: [reject, at_most_borderline, no_effect]
+              rated:
+                type: boolean
+            additionalProperties: false
+        select_min:
+          type: integer
+          minimum: 50
+          maximum: 95
+        borderline_min:
+          type: integer
+          minimum: 20
+          maximum: 90
+        select_needs_coverage_pct:
+          type: integer
+          minimum: 0
+          maximum: 100
+        strong_no_caps_at_borderline:
+          type: boolean
+      additionalProperties: false
+    R1BotDraft:
+      type: object
+      required: [revision, script, scorecard, settings, valid, errors, warnings]
+      properties:
+        revision:
+          type: integer
+        script:
+          $ref: '#/components/schemas/R1BotScript'
+        scorecard:
+          $ref: '#/components/schemas/R1BotScorecard'
+        settings:
+          $ref: '#/components/schemas/R1BotSettings'
+        valid:
+          type: boolean
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotIssue'
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotIssue'
+      additionalProperties: false
+    R1Bot:
+      type: object
+      description: 'One bot as the editor reads it: the list row plus the revision, validity and current publish issues, settings, the draft (with its settings) and the estimate.'
+      required: [id, name, bot_type, status, owner_id, can_edit, role_name, max_minutes, estimate_seconds, over_limit, jobs_count, latest_version, has_unpublished_changes, created_at, updated_at, archived_at, revision, valid, issues, small_talk_on, settings, draft, estimate]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        bot_type:
+          type: string
+          enum: [structured]
+        status:
+          type: string
+          enum: [draft, live, archived]
+        owner_id:
+          type: string
+        can_edit:
+          type: boolean
+        role_name:
+          type: string
+        max_minutes:
+          type: integer
+        estimate_seconds:
+          type: integer
+          nullable: true
+        over_limit:
+          type: boolean
+        jobs_count:
+          type: integer
+        latest_version:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/R1BotVersionSummary'
+        has_unpublished_changes:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        archived_at:
+          type: string
+          format: date-time
+          nullable: true
+        revision:
+          type: integer
+        valid:
+          type: boolean
+        issues:
+          type: object
+          required: [errors, warnings]
+          properties:
+            errors:
+              type: array
+              items:
+                $ref: '#/components/schemas/R1BotIssue'
+            warnings:
+              type: array
+              items:
+                $ref: '#/components/schemas/R1BotIssue'
+          additionalProperties: false
+          description: 'The current publish errors and warnings of the draft (design 2.3.2).'
+        small_talk_on:
+          type: boolean
+          nullable: true
+        settings:
+          $ref: '#/components/schemas/R1BotSettings'
+        draft:
+          $ref: '#/components/schemas/R1BotDraft'
+        estimate:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/R1BotEstimate'
+      additionalProperties: false
+    R1BotCreateRequest:
+      type: object
+      required: [name, bot_type]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+        bot_type:
+          type: string
+          enum: [structured]
+      additionalProperties: false
+    R1BotSaveDraftRequest:
+      type: object
+      required: [revision, script, scorecard, settings]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+        script:
+          $ref: '#/components/schemas/R1BotScript'
+        scorecard:
+          $ref: '#/components/schemas/R1BotScorecard'
+        settings:
+          $ref: '#/components/schemas/R1BotSettings'
+      additionalProperties: false
+    R1BotDraftSaveResponse:
+      type: object
+      description: 'The saved revision, the publish rules over what was saved, and the scorecard as kept in step with the script.'
+      required: [revision, valid, errors, warnings, estimate_seconds, scorecard]
+      properties:
+        revision:
+          type: integer
+        valid:
+          type: boolean
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotIssue'
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotIssue'
+        estimate_seconds:
+          type: integer
+          nullable: true
+        scorecard:
+          $ref: '#/components/schemas/R1BotScorecard'
+      additionalProperties: false
+    R1BotPublishRequest:
+      type: object
+      required: [revision, go_live]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+        go_live:
+          type: boolean
+      additionalProperties: false
+    R1BotPublishResponse:
+      type: object
+      required: [version, version_id, created, status, warnings]
+      properties:
+        version:
+          type: integer
+        version_id:
+          type: string
+          format: uuid
+        created:
+          type: boolean
+        status:
+          type: string
+          enum: [draft, live]
+        warnings:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotIssue'
+      additionalProperties: false
+    R1BotRevisionRequest:
+      type: object
+      required: [revision]
+      properties:
+        revision:
+          type: integer
+          minimum: 1
+      additionalProperties: false
+    R1BotSetStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [draft]
+      additionalProperties: false
+    R1BotEmptyRequest:
+      type: object
+      description: 'An empty object.'
+      properties: {}
+      additionalProperties: false
+    R1BotStatusResponse:
+      type: object
+      required: [status, changed]
+      properties:
+        status:
+          type: string
+          enum: [draft]
+        changed:
+          type: boolean
+      additionalProperties: false
+    R1BotArchiveResponse:
+      type: object
+      required: [status, already_archived]
+      properties:
+        status:
+          type: string
+          enum: [archived]
+        already_archived:
+          type: boolean
+      additionalProperties: false
+    R1BotDuplicateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 80
+      additionalProperties: false
+    R1BotGenerateQuestionRequest:
+      type: object
+      required: [topic]
+      properties:
+        topic:
+          type: object
+          required: [title, kind, requirements]
+          properties:
+            title:
+              type: string
+              maxLength: 80
+            kind:
+              type: string
+              enum: [competency, criteria, open_ended]
+            requirements:
+              type: string
+              maxLength: 1500
+          description: Other topic keys are ignored.
+        section_goal:
+          type: string
+          maxLength: 600
+        role_name:
+          type: string
+          maxLength: 120
+        job_description:
+          type: string
+          maxLength: 6000
+      additionalProperties: false
+    R1BotGeneratedQuestion:
+      type: object
+      required: [text, from_sha]
+      properties:
+        text:
+          type: string
+        from_sha:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+      additionalProperties: false
+    R1BotGenerateLevelsRequest:
+      type: object
+      required: [topic]
+      properties:
+        topic:
+          type: object
+          required: [title, kind, requirements]
+          properties:
+            title:
+              type: string
+              maxLength: 80
+            kind:
+              type: string
+              enum: [competency, criteria, open_ended]
+            requirements:
+              type: string
+              maxLength: 1500
+          description: Other topic keys are ignored.
+        section_goal:
+          type: string
+          maxLength: 600
+      additionalProperties: false
+    R1BotGeneratedLevels:
+      type: object
+      required: [levels]
+      properties:
+        levels:
+          $ref: '#/components/schemas/R1BotLevels'
+      additionalProperties: false
+    R1BotJob:
+      type: object
+      description: 'A job the bot is attached to. mapping_kind screening is a TA screening job, r1_interview an AI screening job; both mapping fields are null when the job has no live mapping.'
+      required: [external_job_id, job_label, mapping_kind, mapping_status, attached_at]
+      properties:
+        external_job_id:
+          type: string
+        job_label:
+          type: string
+        mapping_kind:
+          type: string
+          enum: [screening, r1_interview]
+          nullable: true
+        mapping_status:
+          type: string
+          enum: [enabled, paused, drift]
+          nullable: true
+        attached_at:
+          type: string
+          format: date-time
+      additionalProperties: false
+    R1BotJobsResponse:
+      type: object
+      required: [jobs]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotJob'
+      additionalProperties: false
+    R1BotAttachRequest:
+      type: object
+      required: [external_job_id]
+      properties:
+        external_job_id:
+          type: string
+          minLength: 1
+          maxLength: 256
+        replace:
+          type: boolean
+      additionalProperties: false
+    R1BotAttachResponse:
+      type: object
+      required: [tied, unchanged, replaced_bot_id]
+      properties:
+        tied:
+          type: integer
+        unchanged:
+          type: boolean
+        replaced_bot_id:
+          type: string
+          format: uuid
+          nullable: true
+      additionalProperties: false
+    R1BotDetachResponse:
+      type: object
+      required: [kept, untied]
+      properties:
+        kept:
+          type: integer
+        untied:
+          type: integer
+      additionalProperties: false
+    R1BotBookedResponse:
+      type: object
+      required: [booked, job_tied, send_tied]
+      properties:
+        booked:
+          type: integer
+        job_tied:
+          type: integer
+        send_tied:
+          type: integer
+      additionalProperties: false
+    R1BotJobOption:
+      type: object
+      required: [external_job_id, job_label, mapping_kind, mapping_status, bot]
+      properties:
+        external_job_id:
+          type: string
+        job_label:
+          type: string
+        mapping_kind:
+          type: string
+          enum: [screening, r1_interview]
+        mapping_status:
+          type: string
+          enum: [enabled, paused, drift]
+        bot:
+          type: object
+          nullable: true
+          required: [id, name]
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+              nullable: true
+          additionalProperties: false
+          description: 'The bot the job runs now, or null: the mock call role-play.'
+      additionalProperties: false
+    R1BotJobOptionsResponse:
+      type: object
+      required: [jobs]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotJobOption'
+      additionalProperties: false
+    R1BotVersionChanges:
+      type: object
+      required: [first, compared, topics_added, topics_removed, topics_changed, sections_added, sections_removed, scorecard_changed, settings_changed, intro_or_closing_changed]
+      properties:
+        first:
+          type: boolean
+        compared:
+          type: boolean
+        topics_added:
+          type: integer
+        topics_removed:
+          type: integer
+        topics_changed:
+          type: integer
+        sections_added:
+          type: integer
+        sections_removed:
+          type: integer
+        scorecard_changed:
+          type: boolean
+        settings_changed:
+          type: array
+          items:
+            type: string
+            enum: [max_minutes, role_name, job_description, candidate_facts]
+        intro_or_closing_changed:
+          type: boolean
+      additionalProperties: false
+    R1BotHistoryVersion:
+      type: object
+      description: 'One published version with its content (for Copy into draft) and what changed against the version before.'
+      required: [id, version, created_at, created_by, content_sha, scorecard_sha, changes, summary, script, scorecard, spoken]
+      properties:
+        id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        created_by:
+          type: string
+          nullable: true
+        content_sha:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        scorecard_sha:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        changes:
+          $ref: '#/components/schemas/R1BotVersionChanges'
+        summary:
+          type: string
+          description: 'The changes in one plain sentence.'
+        script:
+          $ref: '#/components/schemas/R1BotScript'
+        scorecard:
+          $ref: '#/components/schemas/R1BotScorecard'
+        spoken:
+          type: object
+          required: [max_minutes, role_name, job_description, candidate_facts]
+          properties:
+            max_minutes:
+              type: integer
+            role_name:
+              type: string
+            job_description:
+              type: string
+            candidate_facts:
+              type: string
+          additionalProperties: false
+      additionalProperties: false
+    R1BotHistoryEvent:
+      type: object
+      required: [at, text, actor_id, event, version, status, external_job_id, job_label, tied, kept, untied]
+      properties:
+        at:
+          type: string
+          format: date-time
+        text:
+          type: string
+          description: 'The event in one plain sentence.'
+        actor_id:
+          type: string
+          nullable: true
+        event:
+          type: string
+          enum: [create, duplicate, discard, copy_version, publish, status, archive, attach, detach]
+        version:
+          type: integer
+          nullable: true
+        status:
+          type: string
+          nullable: true
+        external_job_id:
+          type: string
+          nullable: true
+        job_label:
+          type: string
+          nullable: true
+          description: 'The job''s label as attached (empty when it had none); null for an event that is not about a job. The text names the job by this label, never by its Ashby id.'
+        tied:
+          type: integer
+          nullable: true
+        kept:
+          type: integer
+          nullable: true
+        untied:
+          type: integer
+          nullable: true
+      additionalProperties: false
+    R1BotHistoryResponse:
+      type: object
+      required: [versions, events]
+      properties:
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotHistoryVersion'
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotHistoryEvent'
+      additionalProperties: false
+    R1BotCalibrationRow:
+      type: object
+      required: [round_id, candidate_id, candidate_name, version, scored_at, outcome, verdict, overall, ta_decision, agreement]
+      properties:
+        round_id:
+          type: string
+          format: uuid
+        candidate_id:
+          type: string
+          format: uuid
+        candidate_name:
+          type: string
+          nullable: true
+        version:
+          type: integer
+          nullable: true
+        scored_at:
+          type: string
+          format: date-time
+          nullable: true
+        outcome:
+          type: string
+          enum: [verdict, cut_short, not_scored]
+        verdict:
+          type: string
+          enum: [advance, hold, reject]
+          nullable: true
+        overall:
+          type: number
+          nullable: true
+        ta_decision:
+          type: string
+          enum: [accepted, rejected, pending]
+          nullable: true
+        agreement:
+          type: string
+          enum: [agree, disagree, borderline, withdrawn, pending]
+          nullable: true
+      additionalProperties: false
+    R1BotCalibrationResponse:
+      type: object
+      required: [ta_decision_available, rounds]
+      properties:
+        ta_decision_available:
+          type: boolean
+        rounds:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotCalibrationRow'
+      additionalProperties: false
+    R1BotCalibrationPreviewRequest:
+      type: object
+      required: [scorecard]
+      properties:
+        scorecard:
+          $ref: '#/components/schemas/R1BotScorecard'
+      additionalProperties: false
+    R1BotVerdictCounts:
+      type: object
+      required: [advance, hold, reject, no_verdict]
+      properties:
+        advance:
+          type: integer
+        hold:
+          type: integer
+        reject:
+          type: integer
+        no_verdict:
+          type: integer
+      additionalProperties: false
+    R1BotAgreementCounts:
+      type: object
+      required: [agree, disagree, borderline, withdrawn, pending]
+      properties:
+        agree:
+          type: integer
+        disagree:
+          type: integer
+        borderline:
+          type: integer
+        withdrawn:
+          type: integer
+        pending:
+          type: integer
+      additionalProperties: false
+    R1BotPreviewChange:
+      type: object
+      description: 'A round whose verdict the draft scorecard would change: before is the stored verdict, after the draft''s, with the draft''s reasons.'
+      required: [round_id, candidate_id, candidate_name, version, ta_decision, before, after, overall_before, overall_after, agreement_before, agreement_after, reasons]
+      properties:
+        round_id:
+          type: string
+          format: uuid
+        candidate_id:
+          type: string
+          format: uuid
+        candidate_name:
+          type: string
+          nullable: true
+        version:
+          type: integer
+          nullable: true
+        ta_decision:
+          type: string
+          enum: [accepted, rejected, pending]
+          nullable: true
+        before:
+          type: string
+          enum: [advance, hold, reject]
+          nullable: true
+        after:
+          type: string
+          enum: [advance, hold, reject]
+          nullable: true
+        overall_before:
+          type: number
+          nullable: true
+        overall_after:
+          type: number
+          nullable: true
+        agreement_before:
+          type: string
+          enum: [agree, disagree, borderline, withdrawn, pending]
+          nullable: true
+        agreement_after:
+          type: string
+          enum: [agree, disagree, borderline, withdrawn, pending]
+          nullable: true
+        reasons:
+          type: array
+          items:
+            type: object
+            required: [code, text]
+            properties:
+              code:
+                type: string
+              text:
+                type: string
+            additionalProperties: false
+      additionalProperties: false
+    R1BotCalibrationPreviewResponse:
+      type: object
+      required: [ta_decision_available, rounds, before, after, agreement_before, agreement_after, changed]
+      properties:
+        ta_decision_available:
+          type: boolean
+        rounds:
+          type: integer
+        before:
+          $ref: '#/components/schemas/R1BotVerdictCounts'
+        after:
+          $ref: '#/components/schemas/R1BotVerdictCounts'
+        agreement_before:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/R1BotAgreementCounts'
+        agreement_after:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/R1BotAgreementCounts'
+        changed:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1BotPreviewChange'
+      additionalProperties: false
+    R1BotSuggestResponse:
+      type: object
+      required: [bot, reason]
+      properties:
+        bot:
+          type: object
+          nullable: true
+          required: [id, name, version]
+          properties:
+            id:
+              type: string
+              format: uuid
+            name:
+              type: string
+            version:
+              type: integer
+              nullable: true
+          additionalProperties: false
+        reason:
+          type: string
+          enum: [job_bot, no_ashby_job, job_has_no_bot, bot_not_live, structured_off]
+      additionalProperties: false
+    R1StructuredLedgerTopic:
+      type: object
+      required: [topic_id, block, status, question_source, depth_planned, depth_used, follow_ups, rewordings, holds, first_turn, last_turn, seconds, live_gate, flags]
+      properties:
+        topic_id:
+          type: string
+          pattern: '^t_[a-z0-9]{10}$'
+        block:
+          type: string
+          enum: [intro, qualify, core, wrapup]
+        status:
+          type: string
+          enum: [covered, partial, declined, unanswered, skipped_time, skipped_gate, not_reached, ended_early]
+        question_source:
+          type: string
+          enum: [typed, generated, personalised]
+        depth_planned:
+          type: string
+          enum: [minimal, probing, deep_dive]
+        depth_used:
+          type: string
+          enum: [minimal, probing, deep_dive]
+        follow_ups:
+          type: integer
+          minimum: 0
+          maximum: 8
+        rewordings:
+          type: integer
+          minimum: 0
+          maximum: 4
+        holds:
+          type: integer
+          minimum: 0
+          maximum: 6
+        first_turn:
+          type: integer
+          nullable: true
+        last_turn:
+          type: integer
+          nullable: true
+        seconds:
+          type: number
+          minimum: 0
+          maximum: 1800
+        live_gate:
+          type: string
+          enum: [pass, fail, unclear]
+          nullable: true
+        flags:
+          type: array
+          maxItems: 7
+          items:
+            type: string
+            enum: [judge_fallback, not_understood, injection_attempt, time_cut, candidate_question, held_turns, reply_lost]
+      additionalProperties: false
+    R1StructuredLedger:
+      type: object
+      description: 'LedgerV1 (design 3.3; app/api/src/schemas/r1-bots.ts is the authority). At most 49152 bytes.'
+      required: [schema, bot_version_id, content_sha, interview_seconds, end_reason, rated_part_reached, gate, topics, pacing]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        bot_version_id:
+          type: string
+          format: uuid
+        content_sha:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        interview_seconds:
+          type: number
+          minimum: 0
+          maximum: 2200
+        end_reason:
+          type: string
+          enum: [completed, time, gate_failed, candidate_end, candidate_left, silence, system]
+          nullable: true
+        rated_part_reached:
+          type: boolean
+        gate:
+          type: object
+          required: [status, failed_topic_id, confirmed, heard]
+          properties:
+            status:
+              type: string
+              enum: [not_run, passed, failed]
+            failed_topic_id:
+              type: string
+              nullable: true
+            confirmed:
+              type: boolean
+            heard:
+              type: string
+              maxLength: 120
+              nullable: true
+          additionalProperties: false
+        topics:
+          type: array
+          maxItems: 30
+          items:
+            $ref: '#/components/schemas/R1StructuredLedgerTopic'
+        pacing:
+          type: object
+          required: [downgrades, skipped_for_time, effective_minutes]
+          properties:
+            downgrades:
+              type: integer
+            skipped_for_time:
+              type: integer
+            effective_minutes:
+              type: integer
+              minimum: 10
+              maximum: 30
+          additionalProperties: false
+        lexy_model_turns:
+          type: array
+          maxItems: 400
+          description: 'Optional: the transcript turn indexes of Lexy lines whose words came from the model; the scoring slice audits only those turns. Older workers do not send it.'
+          items:
+            type: integer
+            minimum: 0
+      additionalProperties: false
+    R1StructuredLedgerRequest:
+      type: object
+      required: [room, seq, final, ledger]
+      properties:
+        room:
+          type: string
+          pattern: '^screening-[0-9a-f-]{36}$'
+        seq:
+          type: integer
+          minimum: 1
+        final:
+          type: boolean
+        ledger:
+          $ref: '#/components/schemas/R1StructuredLedger'
+      additionalProperties: false
+    R1StructuredLedgerResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        ignored:
+          type: boolean
+          enum: [true]
+      additionalProperties: false
+    R1StructuredTopic:
+      type: object
+      description: 'One topic as the worker gets it (design 3.4). No levels, no scorecard, no resume field.'
+      required: [id, kind, title, requirements, pass_rule, depth, question, question_source, estimate_seconds]
+      properties:
+        id:
+          type: string
+          pattern: '^t_[a-z0-9]{10}$'
+        kind:
+          type: string
+          enum: [competency, criteria, open_ended]
+        title:
+          type: string
+        requirements:
+          type: string
+        pass_rule:
+          type: string
+        depth:
+          type: string
+          enum: [minimal, probing, deep_dive]
+        question:
+          type: string
+          description: 'The first ask, spoken as written.'
+        question_source:
+          type: string
+          enum: [typed, generated, personalised]
+        estimate_seconds:
+          type: integer
+      additionalProperties: false
+    R1StructuredAnswerLine:
+      type: object
+      required: [id, source, text]
+      properties:
+        id:
+          type: integer
+        source:
+          type: string
+          enum: [facts, jd]
+        text:
+          type: string
+          maxLength: 300
+      additionalProperties: false
+    R1StructuredContext:
+      type: object
+      description: 'The structured block of POST /api/internal/r1/context for a round pinned to a structured bot (design 3.4, slice S6), sent with interview_mode structured_v1. The pinned version''s content; answer_lines are the only job-description text that reaches the worker.'
+      required: [schema, bot_version_id, content_sha, max_minutes, role_name, intro, qualifications, sections, wrapup]
+      properties:
+        schema:
+          type: integer
+          enum: [1]
+        bot_version_id:
+          type: string
+          format: uuid
+        content_sha:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        max_minutes:
+          type: integer
+          minimum: 10
+          maximum: 30
+        role_name:
+          type: string
+        intro:
+          type: object
+          required: [intro_text, small_talk, topics]
+          properties:
+            intro_text:
+              type: string
+            small_talk:
+              type: boolean
+            topics:
+              type: array
+              items:
+                $ref: '#/components/schemas/R1StructuredTopic'
+          additionalProperties: false
+        qualifications:
+          type: array
+          items:
+            $ref: '#/components/schemas/R1StructuredTopic'
+        sections:
+          type: array
+          items:
+            type: object
+            required: [id, title, goal, topics]
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+              goal:
+                type: string
+              topics:
+                type: array
+                items:
+                  $ref: '#/components/schemas/R1StructuredTopic'
+            additionalProperties: false
+        wrapup:
+          type: object
+          required: [topics, answer_candidate_questions, closing_note, answer_lines]
+          properties:
+            topics:
+              type: array
+              items:
+                $ref: '#/components/schemas/R1StructuredTopic'
+            answer_candidate_questions:
+              type: boolean
+            closing_note:
+              type: string
+            answer_lines:
+              type: array
+              maxItems: 60
+              items:
+                $ref: '#/components/schemas/R1StructuredAnswerLine'
+          additionalProperties: false
+      additionalProperties: false
+    R1StructuredReview:
+      type: object
+      description: 'The structured block of GET /api/interview-rounds/{id}/review for a round pinned to a structured bot (design 1.3 and 6.6; built by the scoring slice, lib/r1/structured/review.ts projectStructuredReview). Absent for a role-play round. A shared viewer gets the same block without the staff-only fields (a section''s goal; a topic''s weight_bps, requirements, pass_rule, question, levels and levels_source), and a reason that would repeat a hidden text reads as a fixed sentence instead.'
+      required: [bot, role_name, state, outcome, recommendation, verdict_word, overall, reasons, coverage, warnings, cut_short, must_haves, sections, skipped, audit, audit_note]
+      properties:
+        bot:
+          type: object
+          required: [id, name, version, version_id, scorecard_sha]
+          properties:
+            id:
+              type: string
+              nullable: true
+            name:
+              type: string
+              nullable: true
+            version:
+              type: integer
+              nullable: true
+              description: 'The pinned version number, or null before the pin.'
+            version_id:
+              type: string
+              nullable: true
+            scorecard_sha:
+              type: string
+              nullable: true
+          additionalProperties: false
+        role_name:
+          type: string
+          nullable: true
+        state:
+          type: string
+          enum: [pending, withheld, verdict, cut_short, not_scored]
+          description: 'pending: no result yet; withheld: an appeal withholds it; verdict; cut_short: no verdict (Cut short: not enough of the interview to rate); not_scored: a placeholder (no speech, scoring failed).'
+        outcome:
+          type: string
+          nullable: true
+          description: 'raw.r1.outcome: scored, too_little_interview, no_candidate_speech or scoring_failed.'
+        recommendation:
+          type: string
+          enum: [advance, hold, reject]
+          nullable: true
+        verdict_word:
+          type: string
+          nullable: true
+          description: 'Select, Borderline or Reject.'
+        overall:
+          type: number
+          nullable: true
+          description: '0..100, or null (a structured verdict may have none: the word is shown).'
+        reasons:
+          type: array
+          maxItems: 16
+          items:
+            type: object
+            required: [code, text]
+            properties:
+              code:
+                type: string
+              text:
+                type: string
+              topic_id:
+                type: string
+            additionalProperties: false
+        coverage:
+          type: object
+          nullable: true
+          required: [rated, scored, eligible, answered, pct]
+          properties:
+            rated:
+              type: integer
+            scored:
+              type: integer
+            eligible:
+              type: integer
+            answered:
+              type: integer
+            pct:
+              type: integer
+              nullable: true
+          additionalProperties: false
+        warnings:
+          type: array
+          description: 'Closed words: runs_disagree, integrity_incomplete, ledger_missing, ledger_not_final, lexy_audit.'
+          items:
+            type: string
+        cut_short:
+          type: boolean
+        must_haves:
+          type: array
+          items:
+            type: object
+            required: [topic_id, title, kind, block, section_id, section_title, status, rated, level, signal, signal_word, criteria, confirmed, result, live_gate, rationale, evidence, follow_ups, depth_planned, depth_used, flags]
+            properties:
+              topic_id:
+                type: string
+              title:
+                type: string
+              kind:
+                type: string
+                nullable: true
+              block:
+                type: string
+                enum: [qualify, core]
+              section_id:
+                type: string
+                nullable: true
+              section_title:
+                type: string
+                nullable: true
+              status:
+                type: string
+                nullable: true
+                description: 'The worker ledger status: covered, partial, declined, unanswered, skipped_time, skipped_gate, not_reached, ended_early.'
+              rated:
+                type: boolean
+              level:
+                type: number
+                nullable: true
+                description: 'The median level 1..5 (halves are normal).'
+              signal:
+                type: string
+                enum: [strong_no, no, mixed, yes, strong_yes]
+                nullable: true
+              signal_word:
+                type: string
+                nullable: true
+              criteria:
+                type: string
+                nullable: true
+                description: 'Yes/no topics and checks: met, not_met (only when confirmed) or unclear.'
+              confirmed:
+                type: boolean
+              result:
+                type: string
+                enum: [passed, not_met, not_clear]
+                nullable: true
+                description: 'Must-have checks: the after-call reading (Passed, Not met, Not clear).'
+              live_gate:
+                type: string
+                nullable: true
+                description: 'The live gate reading: pass, fail or unclear.'
+              rationale:
+                type: string
+                nullable: true
+              evidence:
+                type: array
+                items:
+                  type: object
+                  required: [turn_index, quote, outside_topic]
+                  properties:
+                    turn_index:
+                      type: integer
+                    quote:
+                      type: string
+                    outside_topic:
+                      type: boolean
+                  additionalProperties: false
+              follow_ups:
+                type: integer
+                nullable: true
+              depth_planned:
+                type: string
+                nullable: true
+              depth_used:
+                type: string
+                nullable: true
+              flags:
+                type: array
+                items:
+                  type: string
+              weight_bps:
+                type: integer
+                nullable: true
+                description: 'Staff only.'
+              requirements:
+                type: string
+                description: 'Staff only.'
+              pass_rule:
+                type: string
+                description: 'Staff only.'
+              question:
+                type: string
+                description: 'Staff only.'
+              levels:
+                type: object
+                description: 'Staff only: the five level texts.'
+                required: [strong_no, no, mixed, yes, strong_yes]
+                properties:
+                  strong_no:
+                    type: string
+                  no:
+                    type: string
+                  mixed:
+                    type: string
+                  yes:
+                    type: string
+                  strong_yes:
+                    type: string
+                additionalProperties: false
+              levels_source:
+                type: string
+                enum: [topic, general]
+                description: 'Staff only: topic when the topic''s own level texts were used, general otherwise.'
+            additionalProperties: false
+        sections:
+          type: array
+          items:
+            type: object
+            required: [section_id, title, topics]
+            properties:
+              section_id:
+                type: string
+                nullable: true
+              title:
+                type: string
+                nullable: true
+              goal:
+                type: string
+                description: 'Staff only.'
+              topics:
+                type: array
+                items:
+                  type: object
+                  required: [topic_id, title, kind, block, section_id, section_title, status, rated, level, signal, signal_word, criteria, confirmed, result, live_gate, rationale, evidence, follow_ups, depth_planned, depth_used, flags]
+                  properties:
+                    topic_id:
+                      type: string
+                    title:
+                      type: string
+                    kind:
+                      type: string
+                      nullable: true
+                    block:
+                      type: string
+                      enum: [qualify, core]
+                    section_id:
+                      type: string
+                      nullable: true
+                    section_title:
+                      type: string
+                      nullable: true
+                    status:
+                      type: string
+                      nullable: true
+                      description: 'The worker ledger status: covered, partial, declined, unanswered, skipped_time, skipped_gate, not_reached, ended_early.'
+                    rated:
+                      type: boolean
+                    level:
+                      type: number
+                      nullable: true
+                      description: 'The median level 1..5 (halves are normal).'
+                    signal:
+                      type: string
+                      enum: [strong_no, no, mixed, yes, strong_yes]
+                      nullable: true
+                    signal_word:
+                      type: string
+                      nullable: true
+                    criteria:
+                      type: string
+                      nullable: true
+                      description: 'Yes/no topics and checks: met, not_met (only when confirmed) or unclear.'
+                    confirmed:
+                      type: boolean
+                    result:
+                      type: string
+                      enum: [passed, not_met, not_clear]
+                      nullable: true
+                      description: 'Must-have checks: the after-call reading (Passed, Not met, Not clear).'
+                    live_gate:
+                      type: string
+                      nullable: true
+                      description: 'The live gate reading: pass, fail or unclear.'
+                    rationale:
+                      type: string
+                      nullable: true
+                    evidence:
+                      type: array
+                      items:
+                        type: object
+                        required: [turn_index, quote, outside_topic]
+                        properties:
+                          turn_index:
+                            type: integer
+                          quote:
+                            type: string
+                          outside_topic:
+                            type: boolean
+                        additionalProperties: false
+                    follow_ups:
+                      type: integer
+                      nullable: true
+                    depth_planned:
+                      type: string
+                      nullable: true
+                    depth_used:
+                      type: string
+                      nullable: true
+                    flags:
+                      type: array
+                      items:
+                        type: string
+                    weight_bps:
+                      type: integer
+                      nullable: true
+                      description: 'Staff only.'
+                    requirements:
+                      type: string
+                      description: 'Staff only.'
+                    pass_rule:
+                      type: string
+                      description: 'Staff only.'
+                    question:
+                      type: string
+                      description: 'Staff only.'
+                    levels:
+                      type: object
+                      description: 'Staff only: the five level texts.'
+                      required: [strong_no, no, mixed, yes, strong_yes]
+                      properties:
+                        strong_no:
+                          type: string
+                        no:
+                          type: string
+                        mixed:
+                          type: string
+                        yes:
+                          type: string
+                        strong_yes:
+                          type: string
+                      additionalProperties: false
+                    levels_source:
+                      type: string
+                      enum: [topic, general]
+                      description: 'Staff only: topic when the topic''s own level texts were used, general otherwise.'
+                  additionalProperties: false
+            additionalProperties: false
+        skipped:
+          type: array
+          items:
+            type: object
+            required: [topic_id, title, status]
+            properties:
+              topic_id:
+                type: string
+              title:
+                type: string
+              status:
+                type: string
+            additionalProperties: false
+        audit:
+          type: array
+          description: 'Lexy turns the after-call audit flagged; never changes the verdict.'
+          items:
+            type: object
+            required: [turn_index, flags]
+            properties:
+              turn_index:
+                type: integer
+              flags:
+                type: array
+                items:
+                  type: string
+            additionalProperties: false
+        audit_note:
+          type: string
+          nullable: true
+          description: 'Lexy may have said something about pay, dates or terms (when the audit flagged a turn).'
       additionalProperties: false
 
     AdminMember:

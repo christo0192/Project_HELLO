@@ -187,10 +187,19 @@ export function decideR1Verdict(input: R1VerdictDecisionInput): R1VerdictDecisio
 
 // ── Showing (the review page and the R1 lists) ──────────────────────────────────────────────────
 
+/**
+ * The outcome of a structured interview below its cut-short floor (design v3, 6.5 step 0): no verdict.
+ * Written only by the structured scorer (lib/r1/structured/assessment.ts), never for a role-play.
+ */
+export const R1_STRUCTURED_CUT_SHORT_OUTCOME = 'too_little_interview';
+
 /** What a reader is shown for one assessment. */
 export interface R1ShownVerdict {
-  /** `verdict`: a verdict and overall; `not_enough_roleplay`: the floor; `not_scored`: neither. */
-  readonly state: 'verdict' | 'not_enough_roleplay' | 'not_scored';
+  /**
+   * `verdict`: a verdict and overall (a structured verdict may have no overall); `not_enough_roleplay`:
+   * the role-play floor; `cut_short`: a structured interview below its floor; `not_scored`: neither.
+   */
+  readonly state: 'verdict' | 'not_enough_roleplay' | 'cut_short' | 'not_scored';
   readonly recommendation: R1Verdict | null;
   readonly overall: number | null;
   /**
@@ -204,6 +213,11 @@ export interface R1ShownVerdict {
   readonly qualifying_turns: number | null;
   /** The floor, so the page can say "3 of 8". */
   readonly min_turns: number;
+  /**
+   * Present (true) only for a structured interview's result: the lists show its verdict WORD, never a
+   * number (design v3, m15). Absent for every role-play result, so a role-play answer is unchanged.
+   */
+  readonly structured?: true;
 }
 
 /** The closed fields `r1ShownVerdict` reads, as a select returns them (loosely typed). */
@@ -214,6 +228,13 @@ export interface R1ShownVerdictFields extends R1VerdictFields {
   readonly r1RunsAgree?: unknown;
   /** `raw.r1.administration_quality.counts.qualifyingTurns`. */
   readonly r1QualifyingTurns?: unknown;
+  /** `raw.r1.structured.schema`: set only on a structured interview's assessment. */
+  readonly r1Structured?: unknown;
+}
+
+/** A structured assessment's marker: `raw.r1.structured.schema` 1 (a JSON number, or text by `->>`). */
+function isStructuredMarker(value: unknown): boolean {
+  return value === 1 || value === '1';
 }
 
 function finite(value: unknown): number | null {
@@ -235,6 +256,28 @@ export function r1ShownVerdict(fields: R1ShownVerdictFields | null | undefined, 
   };
   const none = (state: 'not_enough_roleplay' | 'not_scored'): R1ShownVerdict =>
     ({ state, recommendation: null, overall: null, source: null, has_warnings: false, ...base });
+
+  // Structured Lexy bots (design v3, 6.6, M2): its own rule, decided by the after-call scorecard. A
+  // verdict is shown with its word even when there is no overall; the cut-short floor is its own state.
+  // The switch is the role-play's and does not apply: a structured verdict always decides.
+  if (isStructuredMarker(f.r1Structured) || f.r1Outcome === R1_STRUCTURED_CUT_SHORT_OUTCOME) {
+    const structured = { structured: true as const };
+    if (f.r1Outcome === R1_STRUCTURED_CUT_SHORT_OUTCOME) {
+      return { state: 'cut_short', recommendation: null, overall: null, source: null, has_warnings: false, ...base, ...structured };
+    }
+    if (isVerdict(f.recommendation)) {
+      return {
+        state: 'verdict',
+        recommendation: f.recommendation,
+        overall: finite(f.overallScore),
+        source: 'decided',
+        has_warnings: f.r1Valid === false || f.r1RunsAgree === false,
+        ...base,
+        ...structured,
+      };
+    }
+    return { ...none('not_scored'), ...structured };
+  }
 
   if (f.r1Outcome === R1_TOO_LITTLE_ROLEPLAY) return none('not_enough_roleplay');
   const columnHolds = isVerdict(f.recommendation);
@@ -273,19 +316,22 @@ export function r1ShownVerdictOfRow(
     r1GateFailures: record(r1.gate).failures,
     r1RunsAgree: record(r1.agreement).runs_agree,
     r1QualifyingTurns: record(record(r1.administration_quality).counts).qualifyingTurns,
+    r1Structured: record(r1.structured).schema,
   }, alwaysActs);
 }
 
 /**
  * The `assessments` select for a list that shows a round's result: the columns, and the closed fields
  * of `raw.r1` each by its own JSON path (PostgREST `alias:column->key->>key`), never `raw` itself.
+ * `r1_structured` is null for every role-play row.
  */
 export const R1_SHOWN_VERDICT_COLUMNS =
   'id,recommendation,overall_score,'
   + 'r1_outcome:raw->r1->>outcome,r1_scored_recommendation:raw->r1->>scored_recommendation,'
   + 'r1_valid:raw->r1->valid,r1_gate_failures:raw->r1->gate->failures,'
   + 'r1_runs_agree:raw->r1->agreement->runs_agree,'
-  + 'r1_qualifying_turns:raw->r1->administration_quality->counts->qualifyingTurns';
+  + 'r1_qualifying_turns:raw->r1->administration_quality->counts->qualifyingTurns,'
+  + 'r1_structured:raw->r1->structured->>schema';
 
 /** One row of `R1_SHOWN_VERDICT_COLUMNS`, as the shown verdict. */
 export function r1ShownVerdictOfSelect(row: Record<string, unknown>, alwaysActs: boolean): R1ShownVerdict {
@@ -298,5 +344,6 @@ export function r1ShownVerdictOfSelect(row: Record<string, unknown>, alwaysActs:
     r1GateFailures: row.r1_gate_failures,
     r1RunsAgree: row.r1_runs_agree,
     r1QualifyingTurns: row.r1_qualifying_turns,
+    r1Structured: row.r1_structured,
   }, alwaysActs);
 }
