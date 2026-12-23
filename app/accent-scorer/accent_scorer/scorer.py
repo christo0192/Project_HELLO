@@ -21,7 +21,8 @@ removal, ridge). The only additions, all outside the numbers:
     cap the job stops with status `unusable`, code `too_long`;
   - optional `should_stop()` checked between files, before the VAD, between 10 s encoder windows and before
     F0: when it returns a code (`timeout` or `cancelled`) the job stops with status `failed` and that code;
-  - the encoder is loaded with `local_files_only=True` when HF_HUB_OFFLINE=1 (the image bakes the weights).
+  - the encoder is loaded with `local_files_only=True` when HF_HUB_OFFLINE=1 (the image bakes the weights);
+  - `_decode` reads local files only (protocol_whitelist "file") and accepts only an MP3 container.
 """
 from __future__ import annotations
 
@@ -44,6 +45,7 @@ F0 = dict(time_step=0.01, pitch_floor=60.0, pitch_ceiling=400.0, min_voiced_fram
 ENCODER = "facebook/wav2vec2-xls-r-300m"
 
 _HERE = pathlib.Path(__file__).resolve().parent
+ALLOWED_CONTAINERS = ("mp3",)          # service copy: the only container _decode accepts
 _state: dict = {}
 
 
@@ -87,10 +89,17 @@ def _decode(path: str, max_s: float | None = None):
 
     Service copy: with `max_s`, decoding stops with ScoreStop("too_long") as soon as more than max_s seconds
     have been decoded (a decompression guard); under the cap the samples are exactly as before.
+    Service copy: the file may only be read from the local disk (protocol_whitelist "file", so an HLS or
+    concat playlist cannot pull remote or other local segments) and must be an MP3 container (the egress
+    pipeline writes phone-<attempt>-egress.mp3), else ValueError (the caller counts it as a decode failure).
+    The samples of an accepted file do not change: the format is still probed exactly as in the research
+    run, so the same mp3 demuxer and the same decoder read it; the two checks only refuse other files.
     """
     import av
-    c = av.open(str(path))
+    c = av.open(str(path), options={"protocol_whitelist": "file"})
     try:
+        if c.format.name not in ALLOWED_CONTAINERS:
+            raise ValueError("container format not allowed")
         s = c.streams.audio[0]
         nch = s.codec_context.channels if hasattr(s.codec_context, "channels") else s.channels
         rs = av.AudioResampler(format="s16p", layout="stereo", rate=SR)

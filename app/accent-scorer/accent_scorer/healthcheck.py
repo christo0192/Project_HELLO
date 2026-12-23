@@ -1,11 +1,13 @@
 """Used by the deploy workflow over `flyctl ssh console`: GET /healthz on the machine itself.
 
-Exit 0 when the model is loaded and the version is the pinned one, else 1. /healthz needs no token, so
-no secret crosses the workflow log.
+`python -m accent_scorer.healthcheck [--build <id>]` exits 0 when the model is loaded at the pinned
+version (and, with --build, the machine runs that build), else 1. /healthz needs no token, so no secret
+crosses the workflow log.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -14,7 +16,16 @@ import urllib.request
 from .config import MODEL_VERSION
 
 
-def main() -> int:
+def check(body: dict, build: str | None) -> bool:
+    if body.get("ok") is not True or body.get("model_version") != MODEL_VERSION:
+        return False
+    return build is None or body.get("build") == build
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--build", default=None)
+    args = parser.parse_args(argv)
     port = os.environ.get("ACCENT_SCORER_PORT", "8080")
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=5) as resp:
@@ -22,10 +33,10 @@ def main() -> int:
     except Exception as exc:
         print(f"healthcheck: not ready ({type(exc).__name__})")
         return 1
-    if body.get("ok") is True and body.get("model_version") == MODEL_VERSION:
-        print(f"healthcheck: ok, model {MODEL_VERSION} loaded")
+    if check(body, args.build):
+        print(f"healthcheck: ok, model {MODEL_VERSION} loaded, build {body.get('build')}")
         return 0
-    print("healthcheck: unexpected answer")
+    print(f"healthcheck: not ok (ok={body.get('ok')}, build={body.get('build')})")
     return 1
 
 

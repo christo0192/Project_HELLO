@@ -1,7 +1,7 @@
 """Build-time self-check, run by the Dockerfile with HF_HUB_OFFLINE=1 after the weights are baked.
 
 It proves, inside the image and with no network, that every engine of the chain loads and runs: PyAV
-decodes a synthetic stereo file, the Silero VAD bundled with faster-whisper runs, Praat (parselmouth)
+decodes a synthetic stereo mp3 (the only container the service accepts), the Silero VAD bundled with faster-whisper runs, Praat (parselmouth)
 finds F0 on a synthetic tone, the encoder loads from the baked cache at the pinned revision and one 1 s
 window goes through it. Only synthetic signals; nothing is printed but "ok" lines.
 """
@@ -18,16 +18,16 @@ from . import scorer
 from .config import MODEL_VERSION
 
 
-def _stereo_wav(path: str, seconds: float = 2.0) -> None:
+def _stereo_mp3(path: str, seconds: float = 2.0) -> None:
     import av
 
     sr = 16000
     t = np.arange(int(seconds * sr)) / sr
     left = (0.3 * np.sin(2 * np.pi * 220 * t) * 32767).astype(np.int16)
     right = np.zeros_like(left)
-    with av.open(path, "w") as out:
-        stream = out.add_stream("pcm_s16le", rate=sr, layout="stereo")
-        frame = av.AudioFrame.from_ndarray(np.stack([left, right], axis=1).reshape(1, -1), format="s16", layout="stereo")
+    with av.open(path, "w", format="mp3") as out:
+        stream = out.add_stream("libmp3lame", rate=sr, layout="stereo")
+        frame = av.AudioFrame.from_ndarray(np.stack([left, right]), format="s16p", layout="stereo")
         frame.sample_rate = sr
         for packet in stream.encode(frame):
             out.mux(packet)
@@ -42,10 +42,10 @@ def main() -> int:
     z = np.load(scorer._HERE / "accent_model_v1.npz")
     assert str(z["model_version"]) == MODEL_VERSION == scorer.MODEL_VERSION, "model version mismatch"
     with tempfile.TemporaryDirectory() as d:
-        p = os.path.join(d, "s.wav")
-        _stereo_wav(p)
+        p = os.path.join(d, "s.audio")
+        _stereo_mp3(p)
         left, right, nch = scorer._decode(p)
-        assert nch == 2 and len(left) == len(right) and abs(len(left) - 32000) < 1600, "decode"
+        assert nch == 2 and len(left) == len(right) and abs(len(left) - 32000) < 3200, "decode"
     print("selfcheck: decode ok")
     assert scorer._speech_segments(np.zeros(32000, np.int16)) == [], "vad"
     print("selfcheck: vad ok")

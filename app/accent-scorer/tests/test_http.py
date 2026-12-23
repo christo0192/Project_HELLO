@@ -59,7 +59,7 @@ def test_healthz_is_503_until_the_model_is_loaded_and_jobs_heartbeat_while_it_lo
             status, _, lines = await task
             resp = await client.get("/healthz")
             assert resp.status == 200
-            assert await resp.json() == {"ok": True, "model_version": MODEL_VERSION}
+            assert await resp.json() == {"ok": True, "model_version": MODEL_VERSION, "build": "dev"}
             return status, lines
 
     status, lines = run(go())
@@ -102,9 +102,33 @@ def test_missing_or_wrong_token_is_401(tmp_path, headers):
 def test_unset_or_short_server_token_is_503_and_starts_no_job(tmp_path, token):
     calls = []
     service = make_service(tmp_path, token=token, score_fn=lambda p, s: calls.append(p) or ok_score(p, s))
-    status, _, _ = score_once(service, headers=auth(token or ""))
+    status, _, _ = score_once(service, headers=auth(token or "some-presented-token"))
     assert status == 503
     assert calls == []
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": ""}, {"Authorization": "Bearer "}, {"Authorization": "bearer x"},
+                                     {"Authorization": "Token x"}])
+def test_no_or_malformed_token_is_401_even_when_not_configured(tmp_path, headers):
+    # A caller with no token learns nothing about the configuration.
+    status, _, _ = score_once(make_service(tmp_path, token=None, allowed_host=None), headers=headers)
+    assert status == 401
+
+
+@pytest.mark.parametrize("header", ["Bearer \udcff" + TOKEN, "Bearer \ud800", "Bearer  " + TOKEN, "Bearer " + TOKEN + " ",
+                                    "Bearer " + TOKEN.upper()])
+def test_odd_bearer_values_are_refused_without_an_error(tmp_path, header):
+    service = make_service(tmp_path)
+    assert service._authorized(service._presented(header)) is False
+
+
+def test_an_unencodable_header_on_the_wire_is_401_not_500(tmp_path):
+    async def go():
+        async with serve(make_service(tmp_path)) as client:
+            resp = await client.post("/v1/score", data=b"{}", headers={"Authorization": "Bearer \xff\xfe" + TOKEN})
+            return resp.status
+
+    assert run(go()) == 401
 
 
 @pytest.mark.parametrize("host", [None, "", "https://example.supabase.co"])

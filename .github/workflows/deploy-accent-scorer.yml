@@ -20,7 +20,8 @@ name: Deploy accent scorer (Fly)
 # check is green; the app exists, has a private Flycast address and NO public address. Then deploy
 # with --no-public-ips and --ha=false (one machine), check that exactly one machine exists and that no
 # public address appeared, and read GET /healthz on the machine itself (over `flyctl ssh console`;
-# /healthz needs no token): the model must be loaded at the pinned version.
+# /healthz needs no token): the model must be loaded at the pinned version and the machine must run
+# this commit's build (the image bakes the first 12 characters of the SHA, as deploy-hiku-brain.yml does).
 #
 # Security: contents read and checks read only. The token is a step env for flyctl, never echoed.
 # Actions are pinned to the same full commit SHAs deploy-hiku-brain.yml uses.
@@ -95,7 +96,7 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_ACCENT_SCORER }}
         run: |
           set -euo pipefail
-          flyctl deploy --remote-only --no-public-ips --ha=false --config fly.toml
+          flyctl deploy --remote-only --no-public-ips --ha=false --config fly.toml --build-arg "ACCENT_SCORER_BUILD=${GITHUB_SHA::12}"
       # One job at a time per machine, and one machine: a second machine would only add a second
       # 4 GB box the API never needs (it sends one candidate at a time).
       - name: Exactly one machine
@@ -118,15 +119,16 @@ jobs:
           fi
       # /healthz is read on the machine itself: the runner is not on the private network. It is 503
       # until the model is loaded (about 8 to 30 s after a start), so the check retries for 2 minutes.
-      - name: Verify /healthz on the machine (model loaded, pinned version)
+      - name: Verify /healthz on the machine (model loaded, pinned version, this build)
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_ACCENT_SCORER }}
         run: |
           set -euo pipefail
+          build="${GITHUB_SHA::12}"
           for i in $(seq 1 20); do
-            if flyctl ssh console -a "$APP" -C "env PYTHONPATH=/app /opt/venv/bin/python -m accent_scorer.healthcheck"; then
-              echo "scorer healthy"; exit 0
+            if flyctl ssh console -a "$APP" -C "env PYTHONPATH=/app /opt/venv/bin/python -m accent_scorer.healthcheck --build $build"; then
+              echo "scorer healthy on build $build"; exit 0
             fi
             sleep 6
           done
-          echo "::error::the scorer's /healthz did not report the loaded model"; exit 1
+          echo "::error::the scorer's /healthz did not report the loaded model on build $build"; exit 1

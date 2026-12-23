@@ -61,5 +61,11 @@ RUN chmod -R a+rX,go-w /opt/hf /app
 
 USER 10001:10001
 RUN python -m accent_scorer.selfcheck
+# The build id (first 12 characters of the commit SHA, from the deploy workflow), reported by /healthz
+# so the workflow can check that the machine runs the build it just deployed. Set after the
+# self-check so the heavy layers stay cached across builds.
+ARG ACCENT_SCORER_BUILD=dev
+ENV ACCENT_SCORER_BUILD=${ACCENT_SCORER_BUILD}
+LABEL org.opencontainers.image.revision=${ACCENT_SCORER_BUILD}
 EXPOSE 8080
 CMD ["python", "-m", "accent_scorer"]

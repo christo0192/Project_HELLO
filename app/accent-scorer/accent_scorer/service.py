@@ -6,7 +6,7 @@ accepted job is NDJSON: `{"type":"hb"}` at once and then every HEARTBEAT_S secon
 result line. Work stops when the client goes away (checked between downloads and between 10 s encoder
 windows) or at the wall limit.
 
-Never logged or returned: a URL, the token, the key in clear (a sha256 prefix is logged), a pitch value,
+Never logged or returned: a URL, the token, the key in clear (a keyed hash is logged), a pitch value,
 an exception message.
 """
 
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import hashlib
 import hmac
 import json
@@ -41,12 +42,17 @@ LOAD_ATTEMPTS = 3
 LOAD_RETRY_S = 5.0
 # After the wall limit the encoder thread is given this long to notice the stop before the result is sent.
 STOP_GRACE_S = 5.0
+# A scoring thread still alive this long after its job's deadline is taken as hung in a native call: the
+# process exits so Fly restarts it (otherwise the one slot stays taken and every later job gets 429).
+WATCHDOG_S = 60.0
+TMP_PREFIX = "job-"
 
 ScoreFn = Callable[[list, Callable[[], "str | None"]], dict]
 
 
-def key_hash(key: str) -> str:
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+def key_hash(key: str, secret: str | None) -> str:
+    """12 hex of HMAC-SHA256(key) keyed with the service token: log lines cannot be matched to an id list."""
+    return hmac.new((secret or "").encode("utf-8"), key.encode("utf-8"), hashlib.sha256).hexdigest()[:12]
 
 
 def result_line(key: str, status: str, code: str | None = None, score: float | None = None,
@@ -144,7 +150,8 @@ class _Writer:
 class Service:
     def __init__(self, settings: Settings, score_fn: ScoreFn, load_fn: Callable[[], None],
                  log: Callable[..., None] = default_log, clock: Callable[[], float] = time.monotonic,
-                 session_factory: Callable[[], aiohttp.ClientSession] | None = None, fetch=fetch_to_file):
+                 session_factory: Callable[[], aiohttp.ClientSession] | None = None, fetch=fetch_to_file,
+                 exit_fn: Callable[[int], None] = os._exit):
         self.settings = settings
         self.score_fn = score_fn
         self.load_fn = load_fn
@@ -152,6 +159,7 @@ class Service:
         self.clock = clock
         self.session_factory = session_factory or _default_session
         self.fetch = fetch
+        self.exit_fn = exit_fn
         self.loaded = threading.Event()
         self.load_failed = threading.Event()
         self.busy = False
@@ -170,8 +178,25 @@ class Service:
         return app
 
     async def _on_startup(self, _app):
+        self._clean_tmp_root()
         self.session = self.session_factory()
         threading.Thread(target=self._load_model, name="model-load", daemon=True).start()
+
+    def _clean_tmp_root(self):
+        """Remove job folders a previous process left behind (a crash or a watchdog exit)."""
+        root = self.settings.tmp_dir or tempfile.gettempdir()
+        removed = 0
+        try:
+            names = os.listdir(root)
+        except OSError:
+            return
+        for name in names:
+            path = os.path.join(root, name)
+            if name.startswith(TMP_PREFIX) and os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+        if removed:
+            self.log("tmp_cleaned", folders=removed)
 
     async def _on_shutdown(self, _app):
         job = self.current
@@ -200,22 +225,42 @@ class Service:
 
     # ── routes ───────────────────────────────────────────────────────────
     async def healthz(self, _request: web.Request) -> web.Response:
-        if self.loaded.is_set():
-            return web.json_response({"ok": True, "model_version": MODEL_VERSION}, headers={"Cache-Control": "no-store"})
-        return web.json_response({"ok": False, "model_version": MODEL_VERSION}, status=503, headers={"Cache-Control": "no-store"})
+        body = {"ok": self.loaded.is_set(), "model_version": MODEL_VERSION, "build": self.settings.build}
+        return web.json_response(body, status=200 if self.loaded.is_set() else 503, headers={"Cache-Control": "no-store"})
 
-    def _authorized(self, header: str | None) -> bool:
-        token = self.settings.token or ""
+    @staticmethod
+    def _presented(header: str | None) -> bytes | None:
+        """The bearer value as bytes, or None for a missing, malformed or unencodable header."""
         if not header or not header.startswith("Bearer "):
+            return None
+        value = header[len("Bearer "):]
+        if not value:
+            return None
+        try:
+            return value.encode("utf-8")
+        except UnicodeError:
+            return None
+
+    def _authorized(self, presented: bytes | None) -> bool:
+        if presented is None:
             return False
-        return hmac.compare_digest(header[len("Bearer "):].encode("utf-8"), token.encode("utf-8"))
+        try:
+            expected = (self.settings.token or "").encode("utf-8")
+        except UnicodeError:
+            return False
+        return hmac.compare_digest(presented, expected)
 
     async def score(self, request: web.Request) -> web.StreamResponse:
         rid = secrets.token_hex(6)
+        presented = self._presented(request.headers.get("Authorization"))
+        if presented is None:
+            # Before the configuration check: a caller with no token learns nothing about it.
+            self.log("refused", rid=rid, reason="unauthorized")
+            return _json(401, {"error": "unauthorized"}, rid)
         if not self.settings.configured:
             self.log("refused", rid=rid, reason="not_configured")
             return _json(503, {"error": "not_configured"}, rid)
-        if not self._authorized(request.headers.get("Authorization")):
+        if not self._authorized(presented):
             self.log("refused", rid=rid, reason="unauthorized")
             return _json(401, {"error": "unauthorized"}, rid)
         try:
@@ -245,12 +290,13 @@ class Service:
         result = result_line(key, "failed", "internal")
         tmp = None
         hb = None
+        writer = None
         hb_done = asyncio.Event()
         try:
             await resp.prepare(request)
             writer = _Writer(resp, job)
             hb = asyncio.create_task(self._heartbeat(request, writer, job, hb_done))
-            tmp = tempfile.mkdtemp(prefix="job-", dir=self.settings.tmp_dir)
+            tmp = tempfile.mkdtemp(prefix=TMP_PREFIX, dir=self.settings.tmp_dir)
             result = await self._run(job, key, urls, tmp, stats)
             hb_done.set()
             await hb                       # the last heartbeat is fully written before the result line
@@ -267,6 +313,17 @@ class Service:
             # never the message: it could carry a URL
             self.log("job_error", rid=rid, error=type(exc).__name__)
             result = result_line(key, "failed", "internal")
+            # The 200 headers may already be out: stop the heartbeat, then still end with one result line.
+            hb_done.set()
+            if hb is not None:
+                if not hb.done():
+                    hb.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await hb
+            if writer is not None:
+                await writer.line(result)
+                with contextlib.suppress(ConnectionError, RuntimeError, aiohttp.ClientError):
+                    await resp.write_eof()
             return resp
         finally:
             hb_done.set()
@@ -276,7 +333,7 @@ class Service:
                 shutil.rmtree(tmp, ignore_errors=True)
             speech = result.get("speech_seconds")
             self.log(
-                "job", rid=rid, key_hash=key_hash(key), status=_log_status(result, job), code=result.get("code"),
+                "job", rid=rid, key_hash=key_hash(key, self.settings.token), status=_log_status(result, job), code=result.get("code"),
                 speech_s=speech, calls=result.get("calls"), urls=len(urls), bytes=stats["bytes"],
                 wait_s=round(stats["wait_s"], 1), download_s=round(stats["download_s"], 1),
                 score_s=round(stats["score_s"], 1), total_s=round(self.clock() - t0, 1),
@@ -285,10 +342,18 @@ class Service:
             )
             fut = job.future
             if fut is not None and not fut.done():
-                # The encoder thread has not reached a stop check yet: it keeps the slot until it ends.
+                # The encoder thread has not reached a stop check yet: it keeps the slot until it ends,
+                # and a watchdog ends the process if it is still running WATCHDOG_S after the deadline.
                 fut.add_done_callback(lambda _f: self._release())
+                delay = max(job.deadline + WATCHDOG_S - self.clock(), 0.0)
+                asyncio.get_running_loop().call_later(delay, self._watchdog, fut, rid)
             else:
                 self._release()
+
+    def _watchdog(self, fut, rid: str):
+        if not fut.done():
+            self.log("watchdog_exit", rid=rid, reason="scoring_thread_hung")
+            self.exit_fn(1)
 
     async def _heartbeat(self, request: web.Request, writer: _Writer, job: _Job, done: asyncio.Event):
         while not done.is_set():

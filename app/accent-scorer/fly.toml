@@ -51,4 +51,6 @@ kill_timeout = 30
 [[vm]]
   cpu_kind = "performance"
   cpus = 2
-  memory_mb = 4096 # the scorer core's measured peak is 2.38 GB max RSS
+  # 8 GB: the core's measured peak is 2.38 GB, but at the decoded-audio cap (2,400 s) the loudness step
+  # alone needs about 1.84 GB on top of the encoder (the sum is in accent_scorer/config.py).
+  memory_mb = 8192

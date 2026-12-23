@@ -62,7 +62,7 @@ def test_no_log_line_contains_a_url_the_token_the_key_or_pitch(tmp_path):
 def test_every_job_logs_one_line_with_the_key_hash_and_counts(tmp_path):
     lines = [json.loads(x) for x in scenario_logs(tmp_path)]
     jobs = [x for x in lines if x["event"] == "job"]
-    assert jobs and all(j["key_hash"] == key_hash(KEY) and len(j["key_hash"]) == 12 for j in jobs)
+    assert jobs and all(j["key_hash"] == key_hash(KEY, TOKEN) and len(j["key_hash"]) == 12 for j in jobs)
     assert set(jobs[0]) >= {"rid", "key_hash", "status", "code", "speech_s", "calls", "urls", "download_s", "score_s",
                             "total_s", "speech_capped", "client_gone"}
     refused = {x["reason"] for x in lines if x["event"] == "refused"}
