@@ -57,7 +57,9 @@ function readBody(req: Request, res: Response): Promise<unknown> {
 export function createHikuPicturesRouter(rt: HikuRuntimeHandle): Router {
   const router = Router();
 
-  router.use((req, res, next) => {
+  // Scoped to the picture paths ONLY: this router is mounted under /api/hiku ahead of the others, so a gate on every path
+  // would answer 404 for the whole of Ask Hiku while the switch is off (the default). Any other path falls straight through.
+  router.use('/conversations/:id/pictures', (req, res, next) => {
     // Off by default (HIKU_PICTURES_ENABLED): the same 404 a missing path gives.
     if (!rt.config.enabled || !rt.config.picturesEnabled || !rt.visibleFor(req.authUser)) {
       notFound(res);

@@ -341,6 +341,58 @@ describe('the switch, the generic scanner answer, expiry and taking a picture ba
   });
 });
 
+describe('the pictures router must not touch any other /api/hiku path (Round 3: a router-wide gate took the whole of Ask Hiku down while the switch was off)', () => {
+  async function everythingElse(b: Built) {
+    const id = await newChat(b.app);
+    const get = (path: string, token = T.int) => as(request(b.app).get(`/api/hiku${path}`), token);
+    const mine = await get('/mine');
+    const attention = await get('/attention');
+    const memories = await get('/memories');
+    const agents = await get('/my-agents');
+    const list = await get('/conversations');
+    const one = await get(`/conversations/${id}`);
+    const agentOfChat = await get(`/conversations/${id}/agent`);
+    const reads = await as(request(b.app).post('/api/hiku/reads/db-query'), T.admin).send({});
+    const report = await get('/reports/does-not-exist');
+    const health = await get('/health');
+    const sent = await as(request(b.app).post(`/api/hiku/conversations/${id}/messages`), T.int).send({ client_message_id: cid(), text: 'hello' });
+    const bad = await as(request(b.app).post(`/api/hiku/conversations/${id}/messages`), T.int).send({ client_message_id: cid() });
+    if (sent.status === 202) await waitTurn(b, sent.body.turn_id);
+    return { mine, attention, memories, agents, list, one, agentOfChat, reads, report, health, sent, bad };
+  }
+
+  it.each([['OFF', true], ['ON', false]])('pictures %s: mine, reads, the chat list, a chat and a message send all answer as they always did', async (_name, switchOff) => {
+    const b = await build({ switchOff });
+    const r = await everythingElse(b);
+    expect(r.mine.status).toBe(200);
+    expect(r.attention.status).toBe(200);
+    expect(r.memories.status).toBe(200);
+    expect(r.agents.status).toBe(200);
+    expect(r.list.status).toBe(200);
+    expect(r.one.status).toBe(200);
+    expect(r.agentOfChat.status).toBe(200);
+    expect(r.health.status).toBe(200);
+    expect(r.sent.status).toBe(202);
+    expect(r.bad.status).toBe(422);
+    // The reads route has its own switches; what it answers must not depend on the pictures switch (compared below), and
+    // an unknown report id is the reports router's own answer, not the pictures gate's bare 404.
+    expect(r.report.body).not.toEqual({ error: { code: 'not_found' } });
+    expect(r.health.body.pictures_available).toBe(!switchOff);
+    // Only the picture paths are gated.
+    const id = await newChat(b.app);
+    const pic = await as(request(b.app).post(`/api/hiku/conversations/${id}/pictures`), T.int).attach('file', TABLE, { filename: 'a.png' });
+    expect(pic.status).toBe(switchOff ? 404 : 201);
+  });
+
+  it('the answers of the other routes are the same with the switch on and off', async () => {
+    const off = await everythingElse(await build({ switchOff: true }));
+    const on = await everythingElse(await build());
+    for (const key of ['mine', 'attention', 'memories', 'agents', 'list', 'agentOfChat', 'reads', 'report', 'bad'] as const) {
+      expect(off[key].status, key).toBe(on[key].status);
+    }
+  });
+});
+
 describe('GET /api/hiku/conversations/:id/pictures/:pictureId', () => {
   it('answers the owner the stored bytes with private headers, and everyone else the same 404', async () => {
     const b = await build();
