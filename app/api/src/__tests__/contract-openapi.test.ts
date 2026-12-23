@@ -872,7 +872,9 @@ describe('OpenAPI document integrity', () => {
     //   /api/bot-knowledge: overview, items (list and add), items/{id}, .../live, .../archive, .../restore,
     //   .../history, history, check, questions, questions/{id}/words, .../dismiss, settings and try. Inline
     //   bodies, no new schema. 308 + 14 = 322.
-    expect(Object.keys(paths).length).toBe(322);
+    // M059 TA-pending assistant adds FOUR under /api/ta-pending-agent: the summary, runs, runs/{id} and
+    //   runs/{id}/cancel. Inline bodies, no new schema. 322 + 4 = 326.
+    expect(Object.keys(paths).length).toBe(326);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas

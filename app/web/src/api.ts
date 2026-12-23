@@ -138,6 +138,7 @@ import type {
   R1UsageResponse,
 } from './lib/r1-types';
 import type { LiveKitUsageResponse } from './lib/livekitUsage';
+import type { TaPendingAgentRun, TaPendingAgentRunCreated, TaPendingAgentStatus } from './lib/ta-pending-agent-types';
 import type {
   AshbyStageCatalogRefreshResponse,
   AshbyStageCatalogResponse,
@@ -1467,4 +1468,12 @@ export const api = {
   getBucketNotifications: (signal?: AbortSignal) => request<BucketNotificationsResponse>('/api/bucket-notifications', { signal }),
   markBucketNotificationsSeen: (body: { all: true } | { bucket_id: string; candidate_id?: string }) =>
     request<{ unread: number }>('/api/bucket-notifications/seen', { method: 'POST', body: JSON.stringify(body) }),
+  // ── TA-pending priority assistant (M059). A 404 / 403 / any failure on the status read: the launcher is not drawn. ──
+  getTaPendingAgent: (signal?: AbortSignal) => request<TaPendingAgentStatus>('/api/ta-pending-agent', { signal }),
+  startTaPendingAgentRun: (text: string) =>
+    request<TaPendingAgentRunCreated>('/api/ta-pending-agent/runs', { method: 'POST', body: JSON.stringify({ request: text }) }),
+  getTaPendingAgentRun: (id: string, signal?: AbortSignal) =>
+    request<TaPendingAgentRun>(`/api/ta-pending-agent/runs/${encodeURIComponent(id)}`, { signal }),
+  cancelTaPendingAgentRun: (id: string) =>
+    request<{ ok: true }>(`/api/ta-pending-agent/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: JSON.stringify({}) }),
 };

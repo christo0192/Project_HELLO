@@ -140,6 +140,7 @@ import type { PipelineTone } from "../components/talent";
 import { CandidateGroupBar } from "../components/talent/CandidateGroupBar";
 import { LeadLaneBadge } from "../components/talent/LeadLaneBadge";
 import { TaPriorityChip } from "../components/talent/TaPriorityChip";
+import { PriorityAssistant } from "../components/ta-pending-agent/PriorityAssistant";
 import {
   CANDIDATE_GROUP_LABEL,
   CANDIDATE_GROUP_MARK,
@@ -1291,6 +1292,14 @@ export function CandidatesPage() {
       applyFilters({ bucket: id });
     },
     [applyFilters],
+  );
+  /** A bucket the Priority assistant made: filtered in place where the list can take a bucket, else its page. */
+  const openAssistantBucket = useCallback(
+    (id: string) => {
+      if (bucketFilterOn) chooseBucket(id);
+      else navigate(`/buckets/${encodeURIComponent(id)}`);
+    },
+    [bucketFilterOn, chooseBucket, navigate],
   );
   const removeBucket = useCallback(() => {
     bucketChosenRef.current = null;
@@ -2727,6 +2736,8 @@ export function CandidatesPage() {
           ))}
 
       </div>
+      {/* M059: the Priority assistant, one floating button in the corner (never a row of controls). Nothing on an API without it. */}
+      <PriorityAssistant onOpenBucket={openAssistantBucket} />
     </CandidateShell>
   );
 }

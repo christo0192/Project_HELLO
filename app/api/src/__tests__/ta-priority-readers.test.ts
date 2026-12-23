@@ -62,6 +62,8 @@ const ALLOWED_FIELD_FILES: readonly string[] = [
   'app/api/src/lib/candidate-list-query.ts',
   'app/api/src/lib/candidate-list-read.ts',
   'app/api/src/lib/candidate-list-enrichment.ts',
+  // M059: the TA-pending assistant may narrow its list by the review priority filter (the list's own filter; read only).
+  'app/api/src/lib/ta-pending-agent/filters.ts',
   'app/api/src/routes/candidates.ts',
   'app/api/src/lib/candidate-facts/facts.ts',
   'app/api/src/lib/dsar.ts',
