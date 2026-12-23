@@ -694,7 +694,9 @@ describe('ashby.enable_mapping: unknown outcomes (R45)', () => {
     // The last step runs no tool (its go-live is ignored) and its words are the reply; no dead-end notice.
     expect(notices(b, id)).toEqual([]);
     expect(b.mem.pendingActions).toEqual([]);
-    expect(fake.seen).toHaveLength(3);
+    // The refusal ends the turn at once, while requests already sent may still be on their way here.
+    await vi.waitFor(() => expect(fake.seen.length).toBeGreaterThanOrEqual(3), { timeout: 5_000, interval: 5 });
+    expect(fake.seen.map((s) => `${s.method} ${s.path}`).sort()).toEqual([`GET ${MC}/mappings`, `GET ${MC}/jobs`, `GET /api/roles/${ROLE_ID}`].sort());
     expect(b.driver.calls).toHaveLength(2);
     expect(b.driver.calls[1].transcript).toContain('<limit>This question has used all its lookups.');
   });
