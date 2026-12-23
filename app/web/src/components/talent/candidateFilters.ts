@@ -58,6 +58,11 @@
  * - `bucket` (0227) is one candidate bucket's id (a canonical lower-case uuid): only its people. Server
  *   list only (the server checks access; one the reader cannot open is an empty list). The legacy list
  *   cannot apply it, so the page drops it from the address there (CandidatesPage).
+ * - `priority` (0244, M058) is a comma-separated subset of the review priorities high | medium | low. It
+ *   narrows the TA-pending candidates to those bands and implies TA pending (a candidate who is not TA
+ *   pending matches only through `ta`): the rule `matchesCandidateFilters` and the server share. Applied
+ *   only while the rows carry the field (`ta_priority`); without it the filter is kept in the address,
+ *   said as not available, and not applied. Never a bucket rule.
  * - `q` is a free-text search (name / email / phone digits). Applied
  *   client-side over the already-loaded rows by `matchesCandidateSearch`
  *   (candidateSearch.ts) and NEVER sent to the API, so it can only narrow
@@ -68,7 +73,7 @@
  * no fabricated metrics.
  */
 
-import type { Candidate, LeadLane, ReviewState, TaDecision } from '../../types';
+import type { Candidate, LeadLane, ReviewState, TaDecision, TaPriority } from '../../types';
 import { candidateStatusKey, candidateStatusLabel, candidateStatusMark } from './status';
 import { addedAtOf } from './status-key';
 import { INTAKE_TYPE_ORDER, RESUME_REVIEW_ORDER } from './ResumeReviewBadge';
@@ -170,6 +175,92 @@ export function taDecisionLabel(decision: string | null | undefined): string | n
   return decision && TA_SET.has(decision) ? TA_LABELS[decision as TaDecision] : null;
 }
 
+/** Review priorities (0244, M058), in the panel's and the address's order. */
+export const TA_PRIORITY_ORDER = ['high', 'medium', 'low'] as const satisfies readonly TaPriority[];
+const TA_PRIORITY_SET = new Set<string>(TA_PRIORITY_ORDER);
+
+/** A review priority value, or false for anything else. */
+export function isTaPriority(value: unknown): value is TaPriority {
+  return typeof value === 'string' && TA_PRIORITY_SET.has(value);
+}
+
+/** The panel option's word for a priority (under the "Review priority" heading). */
+export const TA_PRIORITY_OPTION_LABEL: Readonly<Record<TaPriority, string>> = {
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
+};
+
+/** The chip's and the active-filter chip's words for a priority: "High priority" (never a bare "High"). */
+export function taPriorityLabel(priority: string | null | undefined): string | null {
+  return priority === 'high' ? 'High priority' : priority === 'medium' ? 'Medium priority' : priority === 'low' ? 'Low priority' : null;
+}
+
+/**
+ * The hover on a priority chip. It says what the tag is based on and how often TAs moved past candidates of
+ * that band forward, promises no accuracy, and never names how the candidate sounded.
+ */
+const TA_PRIORITY_SHARED =
+  'Ranked from the scorecard against how TAs decided on past candidates of this job. In a check on 162 of them, TAs moved forward about 9 in 10 of the High group, 8 in 10 of Medium and 4 in 10 of Low; High and Medium were close. A guide to the order of review, not a decision.';
+export const TA_PRIORITY_HOVER: Readonly<Record<TaPriority, string>> = {
+  high: `High review priority: near the top of this job's scored candidates. ${TA_PRIORITY_SHARED}`,
+  medium: `Medium review priority: in the middle of this job's scored candidates. ${TA_PRIORITY_SHARED}`,
+  low: `Low review priority: near the bottom of this job's scored candidates. ${TA_PRIORITY_SHARED}`,
+};
+
+/** The one line under the Review priority options. */
+export const TA_PRIORITY_FILTER_HINT = 'Orders TA-pending candidates for review. Ranked from the scorecard; never a decision.';
+
+/** Said under the TA line when a `priority` in the address cannot be applied (the rows carry no priority). */
+export const TA_PRIORITY_UNAVAILABLE_NOTE = 'Review priority is not available right now, so that filter is not applied.';
+
+/** Why "+ Bucket from these filters" is not offered while a priority is chosen. */
+export const TA_PRIORITY_BUCKET_REASON = 'Remove the review priority filter first: a bucket is never filled by priority.';
+
+/** Whether the loaded rows carry the review priority (0244): the field is on every row or on none. */
+export function rowsCarryTaPriority(rows: ReadonlyArray<Candidate>): boolean {
+  return rows.length > 0 && rows.every((row) => 'ta_priority' in row);
+}
+
+/**
+ * Ticking or unticking a review priority. Ticking one also ticks "TA pending" (a priority only ever
+ * narrows the TA-pending candidates), so the boxes say what the list shows.
+ */
+export function toggleTaPriorityChoice(
+  current: Pick<CandidateFilters, 'taDecisions' | 'taPriorities'>,
+  value: TaPriority,
+): { taDecisions: TaDecision[]; taPriorities: TaPriority[] } {
+  const was = current.taPriorities ?? [];
+  const on = !was.includes(value);
+  const taPriorities = TA_PRIORITY_ORDER.filter((p) => (p === value ? on : was.includes(p)));
+  const decisions = current.taDecisions ?? [];
+  const taDecisions = TA_ORDER.filter((t) => decisions.includes(t) || (on && t === 'pending'));
+  return { taDecisions, taPriorities };
+}
+
+/**
+ * Ticking or unticking a TA decision. Unticking "TA pending" also clears the review priorities, which only
+ * ever narrow it.
+ */
+export function toggleTaDecisionChoice(
+  current: Pick<CandidateFilters, 'taDecisions' | 'taPriorities'>,
+  value: TaDecision,
+): { taDecisions: TaDecision[]; taPriorities: TaPriority[] } {
+  const was = current.taDecisions ?? [];
+  const taDecisions = TA_ORDER.filter((t) => (t === value ? !was.includes(t) : was.includes(t)));
+  const pendingOff = value === 'pending' && !taDecisions.includes('pending');
+  return { taDecisions, taPriorities: pendingOff ? [] : [...(current.taPriorities ?? [])] };
+}
+
+/** Removing one TA decision (a chip's ×): removing "TA pending" also clears the review priorities. */
+export function removeTaDecisionChoice(
+  current: Pick<CandidateFilters, 'taDecisions' | 'taPriorities'>,
+  value: string,
+): { taDecisions: TaDecision[]; taPriorities: TaPriority[] } {
+  const taDecisions = (current.taDecisions ?? []).filter((t) => t !== value);
+  return { taDecisions, taPriorities: value === 'pending' ? [] : [...(current.taPriorities ?? [])] };
+}
+
 /** Lead lanes (0218), in the control's order. */
 export const LEAD_LANE_ORDER = ['warm', 'cold'] as const satisfies readonly LeadLane[];
 
@@ -256,6 +347,12 @@ export interface CandidateFilters {
   /** One candidate bucket's id (0227), or null / absent for every candidate. Server list only. */
   bucket?: string | null;
   /**
+   * 0244 (M058): the ticked review priorities (empty or absent = all). Optional, so a filter object written
+   * before it stays valid. Narrows TA pending to those bands; applied only when the caller says the rows
+   * carry the field (`priorityAvailable`).
+   */
+  taPriorities?: TaPriority[];
+  /**
    * Normalized free-text search (`''` = none). Client-side only; see
    * `matchesCandidateSearch`. `matchesCandidateFilters` deliberately ignores
    * it so the two predicates stay independently testable.
@@ -338,6 +435,10 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
   const scored = parseDateFilter(params.get('scored'));
   const lead = params.get('lead');
   const rawBucket = params.get('bucket')?.trim().toLowerCase() ?? '';
+  const rawPriority = params.get('priority');
+  const taPriorities = rawPriority
+    ? TA_PRIORITY_ORDER.filter((p) => rawPriority.split(',').map((x) => x.trim()).includes(p))
+    : [];
   return {
     statuses: [...statuses],
     recommendations: [...recommendations],
@@ -358,6 +459,7 @@ export function parseCandidateFilters(params: URLSearchParams): CandidateFilters
     ...(scored ? { scored } : {}),
     ...(lead === 'warm' || lead === 'cold' ? { lead } : {}),
     ...(CANONICAL_UUID.test(rawBucket) ? { bucket: rawBucket } : {}),
+    ...(taPriorities.length > 0 ? { taPriorities: [...taPriorities] } : {}),
     query: normalizeCandidateQuery(params.get('q')),
   };
 }
@@ -411,6 +513,10 @@ export function buildCandidateSearch(filters: CandidateFilters): URLSearchParams
   if (filters.lead) params.set('lead', filters.lead);
   // 0227, after the older keys for the same reason.
   if (filters.bucket) params.set('bucket', filters.bucket);
+  // 0244, after the older keys for the same reason.
+  if ((filters.taPriorities?.length ?? 0) > 0) {
+    params.set('priority', TA_PRIORITY_ORDER.filter((p) => filters.taPriorities!.includes(p)).join(','));
+  }
   // LAST, so every pre-existing canonical href is byte-identical.
   const query = normalizeCandidateQuery(filters.query);
   if (query) params.set('q', query);
@@ -449,11 +555,13 @@ export function matchesCandidateFilters(
   /**
    * The chosen job's agent (role) and its metrics' current definitions: the only rubric a ticked rating is
    * read against (0183). `taAvailable`: the rows carry `ta_decision` (0198); without it a ticked TA
-   * decision is not applied (the page shows it as not available).
+   * decision is not applied (the page shows it as not available). `priorityAvailable`: the rows carry
+   * `ta_priority` (0244); without it a ticked review priority is not applied, said the same way.
    */
   context: {
     rubricScope?: RubricScope | null;
     taAvailable?: boolean;
+    priorityAvailable?: boolean;
     /** The clock the date presets are read with (default: now). */
     now?: number;
     /** The rows carry `scorecard_at`; without it a Scorecard date filter is not applied (default true). */
@@ -491,12 +599,15 @@ export function matchesCandidateFilters(
   // earlier definition of the metric never fits.
   if (!matchesRubricFilter(candidate, filters.rubric ?? [], context.rubricScope)) return false;
   // 0198: a row with no TA decision (none shown, or not tracked in Ashby) is in none of the three.
-  if (
-    context.taAvailable &&
-    (filters.taDecisions?.length ?? 0) > 0 &&
-    !(candidate.ta_decision && filters.taDecisions!.includes(candidate.ta_decision))
-  ) {
-    return false;
+  // 0244: a review priority narrows TA pending to its bands and implies TA pending; a candidate who is not
+  // TA pending matches only through a ticked TA decision. The server's rule (0244 truth table) exactly.
+  const T = context.taAvailable ? (filters.taDecisions ?? []) : [];
+  const P = context.priorityAvailable ? (filters.taPriorities ?? []) : [];
+  if (T.length > 0 || P.length > 0) {
+    if (candidate.ta_decision === 'pending') {
+      if (!(T.includes('pending') || P.length > 0)) return false;
+      if (P.length > 0 && !(candidate.ta_priority && P.includes(candidate.ta_priority))) return false;
+    } else if (!(candidate.ta_decision && T.includes(candidate.ta_decision))) return false;
   }
   return true;
 }
@@ -638,6 +749,7 @@ export function hasActiveFilters(filters: CandidateFilters): boolean {
     Boolean(filters.scored) ||
     Boolean(filters.lead) ||
     Boolean(filters.bucket) ||
+    (filters.taPriorities?.length ?? 0) > 0 ||
     filters.query !== ''
   );
 }
@@ -760,10 +872,14 @@ export function offeredStatuses(counts: ReadonlyMap<string, number>, selected: r
   );
 }
 
-/** How many choices the Filters panel holds: groups, statuses, recommendations, TA decisions, intake, resume, the lead type, and each ticked rubric metric once. */
+/**
+ * How many choices the Filters panel holds: groups, statuses, recommendations, TA decisions, intake, resume,
+ * the lead type, each ticked rubric metric once, and the review priority (0244) once for any ticked.
+ */
 export function panelFilterCount(filters: CandidateFilters): number {
   return (filters.groups?.length ?? 0) + filters.statuses.length + filters.recommendations.length + filters.intakeType.length
-    + filters.resumeReview.length + (filters.rubric?.length ?? 0) + (filters.taDecisions?.length ?? 0) + (filters.lead ? 1 : 0);
+    + filters.resumeReview.length + (filters.rubric?.length ?? 0) + (filters.taDecisions?.length ?? 0) + (filters.lead ? 1 : 0)
+    + ((filters.taPriorities?.length ?? 0) > 0 ? 1 : 0);
 }
 
 /**

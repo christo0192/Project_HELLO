@@ -4935,6 +4935,12 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: priority
+          in: query
+          required: false
+          description: "0244. Review priority: comma-separated subset of high, medium, low. Narrows TA-pending candidates to those bands and implies TA pending (a non-pending candidate matches only through the ta filter). Unknown values are dropped. Understood only while TA_PRIORITY_ENABLED is on and CANDIDATE_TA_DECISION is not off; otherwise 422 unsupported_filter naming priority. A database before 0244 cannot apply it: answered 422 unsupported_filter naming priority, never a wider list."
+          schema:
+            type: string
         - name: page
           in: query
           required: false
@@ -5124,6 +5130,9 @@ paths:
                   type: string
                   format: uuid
                   description: As in the GET query string (0227): one bucket's people; an unreachable or unknown bucket is an empty list.
+                priority:
+                  type: string
+                  description: "As in the GET query string (0244): high, medium, low (comma-separated); narrows TA-pending candidates to those review priority bands."
                 sort:
                   type: string
                 dir:
@@ -5358,6 +5367,12 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: priority
+          in: query
+          required: false
+          description: "0244. Review priority: comma-separated subset of high, medium, low. Narrows TA-pending candidates to those bands and implies TA pending (a non-pending candidate matches only through the ta filter). Unknown values are dropped. Understood only while TA_PRIORITY_ENABLED is on and CANDIDATE_TA_DECISION is not off; otherwise 422 unsupported_filter naming priority. A database before 0244 cannot apply it: answered 422 unsupported_filter naming priority, never a wider list."
+          schema:
+            type: string
         - name: page
           in: query
           required: false
@@ -5661,6 +5676,9 @@ paths:
                   type: string
                   format: uuid
                   description: As in the GET query string (0227): one bucket's people; an unreachable or unknown bucket is an empty list.
+                priority:
+                  type: string
+                  description: "As in the GET query string (0244): high, medium, low (comma-separated); narrows TA-pending candidates to those review priority bands."
                 rubric_group:
                   description: "0194. '0' or 0 skips the Rubric group; '1', 1 or absent computes it (as in the GET query string)."
 
@@ -6011,6 +6029,12 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: priority
+          in: query
+          required: false
+          description: "0244. Review priority: comma-separated subset of high, medium, low. Narrows TA-pending candidates to those bands and implies TA pending (a non-pending candidate matches only through the ta filter). Unknown values are dropped. Understood only while TA_PRIORITY_ENABLED is on and CANDIDATE_TA_DECISION is not off; otherwise 422 unsupported_filter naming priority. A database before 0244 cannot apply it: answered 422 unsupported_filter naming priority, never a wider list."
+          schema:
+            type: string
         - name: page
           in: query
           required: false
@@ -6177,6 +6201,9 @@ paths:
                   type: string
                   format: uuid
                   description: As in the GET query string (0227): one bucket's people; an unreachable or unknown bucket is an empty list.
+                priority:
+                  type: string
+                  description: "As in the GET query string (0244): high, medium, low (comma-separated); narrows TA-pending candidates to those review priority bands."
                 sort:
                   type: string
                 dir:
@@ -21078,6 +21105,11 @@ components:
           enum: [warm, cold]
           nullable: true
           description: "0218. warm (Hello Christy) or cold (New Lead, imported from that stage), from the Ashby application link the row takes its job from; null with no lane (no Ashby link, a public R1 booking or an AI Interview job). Never from the agent. On the server-side list every row carries it (null before migration 0218); on the legacy list on every row or on none (OMITTED when the lanes could not be read). The candidate page (GET /api/candidates/{id}) carries it on the candidate, null when unknown."
+        ta_priority:
+          type: string
+          enum: [high, medium, low]
+          nullable: true
+          description: "0244 (M058). Review priority for a TA-pending candidate, ranked from the scorecard against how TAs decided on past candidates of the same job. null unless the TA decision is pending, the scorecard qualifies and the job is on the priority allowlist; null under a decision-use block. Shown only to order manual review; never a decision. On every row or on none: OMITTED when TA_PRIORITY_ENABLED is not on or CANDIDATE_TA_DECISION is off, or (legacy list) when the priorities could not be read."
       additionalProperties: true
 
     CandidateDialCount:

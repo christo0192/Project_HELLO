@@ -42,6 +42,10 @@ import {
   type CandidateFactsRuntimeHandle,
 } from './lib/candidate-facts/runtime.js';
 import {
+  createTaPriorityRuntime,
+  type TaPriorityRuntimeHandle,
+} from './lib/ta-priority/runtime.js';
+import {
   createR1Runtime,
   createR1StorageRuntime,
   type R1RuntimeHandle,
@@ -215,6 +219,19 @@ try {
   candidateFactsRuntime = null;
 }
 
+// TA priority agent (M058, migration 0244; off by default). Its own gate (`TA_PRIORITY_ENABLED`): off,
+// createTaPriorityRuntime returns null and constructs nothing: no scheduler, no timer, no DB call. On, it
+// ranks TA-pending candidates of the allowlisted jobs for manual review every 10 minutes, writing only its
+// own side table. A failure to build it must never prevent the API, or any other runtime, from serving.
+let taPriorityRuntime: TaPriorityRuntimeHandle | null = null;
+try {
+  taPriorityRuntime = createTaPriorityRuntime();
+} catch {
+  // Sanitized: the error is not logged verbatim because it can carry config text.
+  startupLogger.warn('unknown_event', { error_category: 'ta_priority_runtime_create_failed' });
+  taPriorityRuntime = null;
+}
+
 // ── R1 queue runtime (disabled by default) ────────────────────────────────────
 // A SIXTH independent try/catch, same rule as the five above. `createR1Runtime` returns
 // null unless `R1_ENABLED` is exactly "true", so with the shipped default nothing is
@@ -365,6 +382,10 @@ server.listen(env.port, () => {
     // Only present when CANDIDATE_LIST_MODE is shadow or server.
     candidateFactsRuntime.scheduler.start();
   }
+  if (taPriorityRuntime) {
+    // Only present when TA_PRIORITY_ENABLED is on. The runtime itself holds off its first pass for 120 s.
+    taPriorityRuntime.scheduler.start();
+  }
   if (r1Runtime) {
     // Only present when R1_ENABLED is on. Start the assessment queue loop and the
     // pending-reject status loop now that the process is serving.
@@ -478,6 +499,15 @@ shutdown.boot(server).then(async (code) => {
       // Stopped in its own try, like the others. A refresh pass cut short leaves its claimed marks
       // to their lease (120 s); any machine claims them again after it.
       await candidateFactsRuntime.stop();
+    } catch {
+      // Never let a worker-stop failure change the process exit code.
+    }
+  }
+  if (taPriorityRuntime) {
+    try {
+      // Stopped in its own try, like the others. A pass cut short writes nothing (or a whole store
+      // call); the next pass on any machine repairs the rows.
+      await taPriorityRuntime.stop();
     } catch {
       // Never let a worker-stop failure change the process exit code.
     }

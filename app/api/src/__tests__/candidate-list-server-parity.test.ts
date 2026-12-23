@@ -510,6 +510,8 @@ const TEMPLATE = `-- 0191 (M045 S10): the server-side Candidates list reads, run
 --       legacy list's for that role); the filters and counts themselves: candidate_list_groups_assert.sql.
 --   (0218) the lead type: every row carries \`lead_lane\`, which the legacy fixture leaves off (its lanes read is
 --       not stubbed: a database before 0218), so R3 compares the other fields; the rest: candidate_lead_lane_assert.sql.
+--   (0244) the review priority: every row carries \`ta_priority\` (null here: the fixture stores no priority row), which
+--       the legacy fixture leaves off, so R3 compares the other fields; the rest: candidate_ta_priority_assert.sql.
 --   (0198) the TA decision: every row carries the facts' \`ta_decision\` (R3); the base cases include the TA
 --       filter alone, with the recommendation filter and with others, and every case's facets carry the TA
 --       group (per recommendation: accepted, rejected, pending, untracked), as the page computes them (R2).
@@ -576,7 +578,10 @@ begin
   if not (got ? 'lead_lane') then
     return 'lead_lane';
   end if;
-  if (select count(*) from jsonb_object_keys(got - 'lead_lane')) <> (select count(*) from jsonb_object_keys(exp)) then
+  if not (got ? 'ta_priority') then
+    return 'ta_priority';
+  end if;
+  if (select count(*) from jsonb_object_keys(got - 'lead_lane' - 'ta_priority')) <> (select count(*) from jsonb_object_keys(exp)) then
     return 'the set of fields';
   end if;
   return null;
@@ -624,7 +629,7 @@ begin
     'candidate_list_pending_sql()', 'candidate_list_search_sync()', 'candidate_list_moved_sql()',
     'candidate_list_rubric_scope(uuid)', 'candidate_list_rubric_ticks(jsonb,jsonb)',
     'candidate_list_rubric_resolve(jsonb,uuid,uuid,uuid,text)', 'candidate_list_rubric_group_sql()',
-    'candidate_list_ta(jsonb)', 'candidate_list_groups(jsonb)'] loop
+    'candidate_list_ta(jsonb)', 'candidate_list_groups(jsonb)', 'candidate_ta_priority_band(uuid)'] loop
     foreach r in array array['anon', 'authenticated', 'service_role'] loop
       perform _clr_tests.assert('R1 ' || r || ' may not execute the helper ' || f,
         not has_function_privilege(r, 'screening_v2.' || f, 'execute'));
