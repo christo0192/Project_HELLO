@@ -124,6 +124,8 @@ let tables: TableStore;
 let queryLog: Array<{ table: string; method: string; args: unknown[] }> = [];
 /** 0220: when set, hiku_sessions_erase_all answers a database error with this code. */
 let sessionEraseFails: string | null = null;
+/** 0241: when set, hiku_pictures_erase_all answers a database error with this code. */
+let pictureEraseFails: string | null = null;
 
 function makeFrom(tableName: string) {
   const source: any[] = (() => {
@@ -259,6 +261,8 @@ async function fakeRpc(fn: string, args: Record<string, unknown>): Promise<{ dat
   if (fn === 'hiku_change_log_erase_candidate') return { data: 0, error: null };
   // 0220: the stored Ask Hiku sessions that name the person.
   if (fn === 'hiku_sessions_erase_all') return { data: sessionEraseFails ? null : 0, error: sessionEraseFails ? { message: 'down', code: sessionEraseFails } : null };
+  // 0241: the stored Ask Hiku pasted pictures, which may show the person.
+  if (fn === 'hiku_pictures_erase_all') return { data: pictureEraseFails ? null : 0, error: pictureEraseFails ? { message: 'down', code: pictureEraseFails } : null };
   if (fn !== 'mark_ashby_application_links_erased') return { data: null, error: { message: `no function ${fn}` } };
   const candidateId = args.p_candidate_id;
   if (!candidateId) return { data: { status: 'invalid_request' }, error: null };
@@ -826,6 +830,8 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
       { table: 'rpc', method: 'hiku_change_log_erase_candidate', args: [{ p_candidate_id: bob, p_ashby_candidate_id: null }] },
       // 0220: then every stored Ask Hiku session (any of them may know the person).
       { table: 'rpc', method: 'hiku_sessions_erase_all', args: [undefined] },
+      // 0241: and every stored pasted picture (a screenshot may show the person; pictures cannot be selected per person).
+      { table: 'rpc', method: 'hiku_pictures_erase_all', args: [undefined] },
     ]);
     const linkUpdate = queryLog.findIndex(e => e.table === 'ashby_application_links' && e.method === 'update');
     const listed = queryLog.findIndex(e => e.table === 'rpc');
@@ -851,6 +857,36 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
     const retry = await request(app).post(`/api/dsar/${crate.body.data.id}/delete`).set('Authorization', VALID_TOKEN);
     expect(retry.status).toBe(200);
     expect(retry.body.data.deleted_entities).toEqual(expect.arrayContaining(['hiku_sessions_erased:0']));
+  });
+
+  it('0241: a failed picture erasure keeps the candidate and the request in progress; a retry completes and says how many pictures went', async () => {
+    const bob = '33333333-3333-4333-8333-333333333333';
+    const { app, tables } = createGovApp(makeInterviewer());
+    const crate = await request(app).post('/api/dsar').set('Authorization', VALID_TOKEN).send({ candidate_id: bob, request_type: 'delete' });
+    pictureEraseFails = 'XX000';
+    try {
+      const first = await request(app).post(`/api/dsar/${crate.body.data.id}/delete`).set('Authorization', VALID_TOKEN);
+      expect(first.status).toBe(500);
+      expect(tables.candidates.some((c: { id: string }) => c.id === bob)).toBe(true);
+    } finally {
+      pictureEraseFails = null;
+    }
+    const retry = await request(app).post(`/api/dsar/${crate.body.data.id}/delete`).set('Authorization', VALID_TOKEN);
+    expect(retry.status).toBe(200);
+    expect(retry.body.data.deleted_entities).toEqual(expect.arrayContaining(['hiku_pictures_erased:0']));
+  });
+
+  it('0241: before the migration is applied (no such function) there is no picture to erase: the erasure completes', async () => {
+    const bob = '33333333-3333-4333-8333-333333333333';
+    const { app } = createGovApp(makeInterviewer());
+    const crate = await request(app).post('/api/dsar').set('Authorization', VALID_TOKEN).send({ candidate_id: bob, request_type: 'delete' });
+    pictureEraseFails = 'PGRST202';
+    try {
+      const res = await request(app).post(`/api/dsar/${crate.body.data.id}/delete`).set('Authorization', VALID_TOKEN);
+      expect(res.status).toBe(200);
+    } finally {
+      pictureEraseFails = null;
+    }
   });
 
   it('0220: before the migration is applied (no such function) there is no session to erase: the erasure completes', async () => {

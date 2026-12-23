@@ -333,10 +333,17 @@ describe('0138 shape', () => {
       '0235_whatsapp_sim_fixes.sql',
       // 0236_hiku_read_ta_decisions.sql (Ask Hiku ready-made reports) adds two NEW hiku_read views over these tables and alters none of them.
       '0236_hiku_read_ta_decisions.sql',
+      // 0237_hiku_reply_ratings.sql (Ask Hiku reply feedback) adds ONE new hiku_reply_ratings table and its guard function, keyed
+      // to hiku_messages; it alters none of these tables.
+      '0237_hiku_reply_ratings.sql',
       // 0238_whatsapp_bot_knowledge.sql (M057, Bot knowledge) adds four NEW whatsapp_knowledge_* tables and NEW
       // whatsapp_knowledge_* functions; it only reads ashby_job_mappings and roles, re-declares no function and
       // alters none of these tables.
       '0238_whatsapp_bot_knowledge.sql',
+      // 0241_hiku_pictures.sql (Ask Hiku pasted pictures) adds one NEW service-role table keyed to hiku_conversations and alters none of these tables.
+      '0241_hiku_pictures.sql',
+      // 0242_hiku_documents.sql (Ask Hiku documents) adds one NEW table, screening_v2.hiku_documents, and alters none of these.
+      '0242_hiku_documents.sql',
       // 0244_candidate_ta_priority.sql (M058 review priority) adds a NEW candidate_ta_priorities table and its functions
       // and re-declares three candidate list helpers; it alters none of these tables.
       '0244_candidate_ta_priority.sql',

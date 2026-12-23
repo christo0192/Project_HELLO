@@ -92,6 +92,21 @@ export interface HikuMessage {
   created_at: string;
   /** Not in the API's view: set only on our own optimistic copy. */
   client_message_id?: string | null;
+  /** Reply feedback: the signed-in user's thumb on this Hiku reply, when the chat read says so. */
+  rating?: HikuRatingValue | null;
+  /** The note on a "not helpful" rating, when the chat read says so. */
+  rating_note?: string | null;
+}
+
+/** A thumb on a Hiku reply: helpful or not helpful. */
+export type HikuRatingValue = 'up' | 'down';
+
+/**
+ * `PUT /api/hiku/conversations/:id/messages/:messageId/rating` `{rating, note?}` and the matching DELETE: 200 with what is
+ * stored now (`null` after a clear). 400 `invalid_request`; 404 for a chat or reply that is not yours or is gone.
+ */
+export interface HikuRatingResponse {
+  rating: { value: HikuRatingValue; note: string | null; updated_at: string } | null;
 }
 
 /** The status of a running turn. At most one per events answer. */
@@ -122,6 +137,8 @@ export interface HikuSendMessageInput {
   text?: string;
   /** Calibration slice 1: the answer to the chat's open choices card. */
   choices_answer?: HikuChoicesAnswerPayload;
+  /** M047 pasted pictures: ids of pictures uploaded to this chat (up to 4), shown in this order; `text` may then be absent. */
+  picture_ids?: string[];
 }
 
 /**
@@ -200,6 +217,26 @@ export interface HikuProgressResponse {
 
 /* ── Job description upload (setup slice) ─────────────────────────────── */
 
+/** M047 pasted pictures: one picture as a user message's card records it (never the bytes). */
+export interface HikuPictureRef {
+  id: string;
+  mime: 'image/png' | 'image/jpeg' | 'image/webp';
+  width: number;
+  height: number;
+  bytes: number;
+}
+
+/** The card on a user message that carries pictures. */
+export interface HikuPicturesCard {
+  type: 'pictures';
+  pictures: HikuPictureRef[];
+}
+
+/** `POST /api/hiku/conversations/:id/pictures` (multipart, one field `file`) → 201. */
+export interface HikuPictureUploadResponse {
+  picture: HikuPictureRef;
+}
+
 /** `POST /api/hiku/conversations/:id/attachments` (multipart, one field `file`) → 201. */
 export interface HikuUploadResponse {
   attachment: { id: string; filename: string; chars: number; truncated: boolean };
@@ -245,6 +282,8 @@ export interface HikuHealthResponse {
   unresolved_actions?: number;
   /** Whether the daily digest exists on this server (HIKU_DIGEST_ENABLED). Absent on older APIs: no. */
   digest_available?: boolean;
+  /** HIKU_PICTURES_ENABLED: the page offers pictures only when this is true. */
+  pictures_available?: boolean;
 }
 
 /* ── Confirmation cards and confirm / decline (design section 4) ──────── */
@@ -386,6 +425,27 @@ export interface HikuReportResponse {
 }
 
 /**
+ * `GET /api/hiku/documents/:id[?version=N]` (404 while HIKU_DOCUMENTS_ENABLED is off, or not yours, or its chat is
+ * archived). `html` is the page the SERVER assembled (its own Content-Security-Policy first): drawn only inside a
+ * sandboxed frame without scripts (lib/hiku/document.ts), never put in the page itself. `width_px` and `height_px` are
+ * the page's box in CSS pixels (a picture's own size for `image`).
+ */
+export interface HikuDocumentResponse {
+  document: {
+    id: string;
+    version: number;
+    latest_version: number;
+    title: string;
+    summary: string;
+    page: string;
+    width_px: number;
+    height_px: number;
+    created_at: string;
+    html: string;
+  };
+}
+
+/**
  * `GET /api/hiku/reports/:id/export?format=print` → `{print}` (reports.ts `buildReportPrint`): plain data,
  * no HTML. `lines` holds "Prepared by HIKU on … (IST) from HIKU data you may see."; `footer` the fixed
  * closing sentence. `format=csv` answers text/csv with `Content-Disposition: attachment; filename="…"`.
@@ -461,7 +521,9 @@ export type HikuCard =
   /** Calibration slice 1: choices on a Hiku text message (checked by lib/hiku/choices.ts before drawing). */
   | { type: 'choices'; v?: number; questions?: unknown }
   /** Calibration slice 1: the card on the user's answer (what it answers). */
-  | { type: 'choices_answer'; message_id: string; seq?: number; answers?: unknown };
+  | { type: 'choices_answer'; message_id: string; seq?: number; answers?: unknown }
+  /** M047 pasted pictures: the pictures a user message carries. */
+  | HikuPicturesCard;
 
 /* ── Refusal codes on a send (409 unless noted) ───────────────────────── */
 

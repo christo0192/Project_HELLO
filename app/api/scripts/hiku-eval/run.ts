@@ -10,7 +10,9 @@
  *
  *   npx tsx scripts/hiku-eval/run.ts --dry-run                      scripted driver, no model call
  *   npx tsx scripts/hiku-eval/run.ts --confirm-real-model           real model, capped (default 150 calls)
- *   options: --max-calls N   --cases a,b2,d (ids or id prefixes)   --out DIR   --claude PATH   --list
+ *   npx tsx scripts/hiku-eval/run.ts --confirm-real-model --set release   the fixed release set (release-set.ts)
+ *   options: --max-calls N   --cases a,b2,d (ids or id prefixes)   --set release   --out DIR   --claude PATH   --list
+ *   to put two finished runs side by side: npx tsx scripts/hiku-eval/compare.ts --before DIR --after DIR
  *
  * A real run needs --confirm-real-model; without it (and without --dry-run) the plan is printed and
  * nothing runs. The cap counts every model call across all cases; a case is started only when its
@@ -35,6 +37,9 @@ import { HikuContinuousEngine } from '../../src/lib/hiku/continuous-engine.js';
 import { continuousSystemPrompt, HIKU_CONTINUOUS_UNCAPPED } from '../../src/lib/hiku/continuous-prompt.js';
 import { ScriptedTurnDriver, type ScriptedTurn, type ScriptedTurnEvent } from '../../src/lib/hiku/scripted-turn-driver.js';
 import { MemoryHikuSessionStore } from '../../src/lib/hiku/session-store.js';
+import { MemoryHikuPictureStore } from '../../src/lib/hiku/picture-store.js';
+import { HIKU_PICTURES_ONLY_BODY } from '../../src/lib/hiku/picture-messages.js';
+import { picturesCard, readPictureInfo, type HikuPictureRef } from '../../src/lib/hiku/pictures.js';
 import { toMcpName, turnFailure, type HikuTurnDriver, type HikuTurnHandlers, type HikuTurnInput, type HikuTurnResult } from '../../src/lib/hiku/turn-client.js';
 import type { HikuEngineKind } from '../../src/lib/hiku/config.js';
 import { MemoryHikuStore } from '../../src/lib/hiku/memory-store.js';
@@ -47,6 +52,7 @@ import { createHikuToolSet, type HikuToolSetDeps } from '../../src/lib/hiku/tool
 import { HIKU_CAPABILITIES, HIKU_CAPABILITY_SWITCHES, type HikuCapability } from '../../src/lib/hiku/config.js';
 import { MemoryHikuSetupStore } from '../../src/lib/hiku/setup-store.js';
 import { MemoryHikuReportStore } from '../../src/lib/hiku/report-store.js';
+import { MemoryHikuDocumentStore } from '../../src/lib/hiku/documents/store.js';
 import { buildPersonal } from '../../src/lib/hiku/mine/personal.js';
 import { DEFAULT_AGENT_AREAS, parseAreas } from '../../src/lib/hiku/mine/areas.js';
 import {
@@ -72,6 +78,7 @@ import { fixtureReviewService } from './fixture-reviews.js';
 import { FixtureRouteClient, fixturePipelineReader, istToday, loadBaseFixtureRoutes, resolveOverrides, FIXTURES_DIR } from './fixture-routes.js';
 import { resolveChoicesAnswer } from '../../src/lib/hiku/choices.js';
 import { writeRunOutputs, type CaseResult, type RunInfo } from './report.js';
+import { NAMED_SETS, namedSet } from './release-set.js';
 
 export const DEFAULT_MAX_CALLS = 150;
 
@@ -121,6 +128,20 @@ export function selectCases(all: CaseSpec[], selectors: string[] | undefined): C
     for (const h of hits) chosen.add(h.id);
   }
   return all.filter((c) => chosen.has(c.id));
+}
+
+/**
+ * A named set (`--set release`): its cases by EXACT id, in the order the set lists them. A prefix never joins
+ * (a later `g-numbers-2` stays out), and a listed id that no longer exists is an error, not a smaller set.
+ */
+export function selectNamedSet(all: CaseSpec[], name: string): CaseSpec[] {
+  const set = namedSet(name);
+  if (!set) throw new Error(`unknown set ${name} (one of ${NAMED_SETS.map((s) => s.name).join(', ')})`);
+  return set.cases.map((id) => {
+    const found = all.find((c) => c.id === id);
+    if (!found) throw new Error(`set ${name}: case ${id} does not exist`);
+    return found;
+  });
 }
 
 // ── the model reply envelope for dry runs ───────────────────────────────
@@ -357,6 +378,11 @@ class RecordingTurnDriver implements HikuTurnDriver {
     this.name = inner.name;
   }
 
+  /** Pasted pictures (M047): whatever the real driver says. */
+  async supportsImages(signal?: AbortSignal): Promise<boolean> {
+    return (await this.inner.supportsImages?.(signal)) === true;
+  }
+
   async turn(input: HikuTurnInput, handlers: HikuTurnHandlers): Promise<HikuTurnResult> {
     const started = Date.now();
     const result = await this.inner.turn(input, handlers);
@@ -385,12 +411,19 @@ class DryRunTurnDriver implements HikuTurnDriver {
   turnNo = 0;
   private vars: () => Record<string, string> = () => ({});
   private readonly scripted = new ScriptedTurnDriver([]);
+  /** How many pictures each turn's run must be sent (the spec's `pictures`). */
+  private images: number[] = [];
 
   constructor(private readonly budget: HikuCallBudget) {}
 
   load(spec: CaseSpec, vars?: () => Record<string, string>): void {
     this.queues = spec.turns.map((t) => [...(t.dry_run ?? [])]);
+    this.images = spec.turns.map((t) => t.pictures?.length ?? 0);
     this.vars = vars ?? (() => ({}));
+  }
+
+  async supportsImages(): Promise<boolean> {
+    return true;
   }
 
   private fill(text: string): string {
@@ -401,6 +434,9 @@ class DryRunTurnDriver implements HikuTurnDriver {
 
   async turn(input: HikuTurnInput, handlers: HikuTurnHandlers): Promise<HikuTurnResult> {
     if (!this.budget.take()) return turnFailure('busy', EVAL_CALL_CAP_DETAIL);
+    // The dry run proves the plumbing: the turn's pictures reach the run driver as image blocks, in order, before the text.
+    const wanted = this.images[this.turnNo - 1] ?? 0;
+    if ((input.images?.length ?? 0) !== wanted) return turnFailure('bad_output', `pictures_not_received:${input.images?.length ?? 0}_of_${wanted}`);
     const replies = this.queues[this.turnNo - 1] ?? [];
     this.queues[this.turnNo - 1] = [];
     const events: ScriptedTurnEvent[] = [];
@@ -449,7 +485,8 @@ export const EVAL_SWITCHABLE: readonly HikuCapability[] = HIKU_CAPABILITIES.filt
  */
 export function evalConfig(options: { writes?: boolean; on?: readonly string[] } = {}): HikuConfig {
   const on = new Set<string>([...(options.on ?? []), ...(options.writes ? ['writes'] : [])]);
-  const env: Record<string, string> = { HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*' };
+  // Pasted pictures are on in the evaluation (the y cases attach them); production has the switch off until release.
+  const env: Record<string, string> = { HIKU_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*', HIKU_PICTURES_ENABLED: 'true' };
   for (const c of HIKU_CAPABILITIES) if (on.has(c)) env[HIKU_CAPABILITY_SWITCHES[c].name] = 'true';
   return readHikuConfig(env).config;
 }
@@ -530,6 +567,10 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
   for (const [roleId, list] of Object.entries(spec.fixtures?.mapping_statuses ?? {})) mappingStatusByRole.set(roleId, list);
   setupStore.statuses = async (roleId) => mappingStatusByRole.get(roleId) ?? [];
   const reportStore = new MemoryHikuReportStore(store);
+  // Documents: the pages Hiku writes in this case (kept in memory, written out beside the run's transcripts).
+  const documentStore = new MemoryHikuDocumentStore();
+  // M047 pasted pictures: the invented pictures a turn attaches (fixtures/pictures), read by the engine like the real store's.
+  const pictureStore = new MemoryHikuPictureStore(store);
   let recStoreRef: HikuStore | null = null;
   const baseTools = evalToolSet({
     routes,
@@ -574,6 +615,8 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     // Ready-made reports: the real report over a fake database reader (fixtures/ready-reports.json), on the db_query switch as in production.
     readyReports: { db: () => fixtureReadyDb(ctx.fixturesDir), dbReadsOn: () => ctx.config.capabilities.db_query === true },
     ...(continuous ? { readsPerTurn: HIKU_CONTINUOUS_UNCAPPED } : {}),
+    // Documents exist on the continuous engine only (HIKU_DOCUMENTS_ENABLED), as in the runtime.
+    ...(continuous ? { documents: { store: documentStore } } : {}),
     // M047 S5: the review tools exist on the continuous engine only, over fixtures/reviews.json.
     ...(continuous && ctx.config.capabilities.reviews === true
       ? { reviews: { service: fixtureReviewService(ctx.fixturesDir, spec.fixtures?.review_scenario), showVerdict: () => spec.fixtures?.review_show_verdict !== false } }
@@ -600,7 +643,7 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
     machineId: MACHINE_ID,
   };
   const engine = continuous && ctx.turnDriver
-    ? new HikuContinuousEngine(engineDeps, { driver: new RecordingTurnDriver(ctx.turnDriver, rec), sessions: new MemoryHikuSessionStore(), systemPrompt: continuousSystemPrompt() })
+    ? new HikuContinuousEngine(engineDeps, { driver: new RecordingTurnDriver(ctx.turnDriver, rec), sessions: new MemoryHikuSessionStore(), pictures: pictureStore, systemPrompt: continuousSystemPrompt() })
     : new HikuEngine(engineDeps);
   const user: HikuTurnUser = { id: EVAL_USER_ID, role: spec.role, firstName: spec.first_name, ...evalPersonal(spec, ctx.config, registry) };
   const conversation = store.addConversation({ ownerId: user.id, kind: spec.chat_kind ?? 'other', title: spec.title });
@@ -608,7 +651,8 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
   const vars: Record<string, string> = {};
   const dryVars = () => {
     const created = [...routes.roles.keys()].filter((id) => !id.startsWith('aaaaaaaa-')).pop();
-    return { ...vars, ...(created ? { CREATED_ROLE_ID: created } : {}) };
+    const firstDocument = documentStore.rows[0];
+    return { ...vars, ...(created ? { CREATED_ROLE_ID: created } : {}), ...(firstDocument ? { DOCUMENT_ID: firstDocument.documentId } : {}) };
   };
   ctx.dryRun?.load(spec, dryVars);
   ctx.dryTurn?.load(spec, dryVars);
@@ -732,9 +776,23 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
         text = resolved.body;
         answerCardData = resolved.card;
       }
-      turnTrace.user = text;
-      rec.onUser(text);
-      await recStore.appendMessage({ conversationId: conversation.id, author: 'user', kind: 'text', body: text, ...(answerCardData ? { card: answerCardData } : {}), clientMessageId: randomUUID() });
+      // M047 pasted pictures: as the message route does, the picture rows first, then the message with its pictures card.
+      let pictureCard: Record<string, unknown> | null = null;
+      if (turnSpec.pictures && turnSpec.pictures.length > 0) {
+        const refs: HikuPictureRef[] = [];
+        for (const name of turnSpec.pictures) {
+          const bytes = readFileSync(new URL(`pictures/${name}.png`, ctx.fixturesDir));
+          const info = readPictureInfo(bytes);
+          if (!info) throw new Error(`fixture picture ${name} is not a picture`);
+          const picture = await pictureStore.insert({ conversationId: conversation.id, ownerId: user.id, mime: info.mime, bytes: bytes.length, width: info.width, height: info.height, sha256: createHash('sha256').update(bytes).digest('hex'), data: bytes });
+          refs.push({ id: picture.id, mime: info.mime, width: info.width, height: info.height, bytes: bytes.length });
+        }
+        pictureCard = picturesCard(refs);
+      }
+      const shownText = pictureCard ? `${text}\n[attached: ${(turnSpec.pictures ?? []).map((n) => `${n}.png`).join(', ')}]` : text;
+      turnTrace.user = shownText;
+      rec.onUser(shownText);
+      await recStore.appendMessage({ conversationId: conversation.id, author: 'user', kind: 'text', body: text === '' && pictureCard ? HIKU_PICTURES_ONLY_BODY : text, ...(answerCardData || pictureCard ? { card: answerCardData ?? pictureCard } : {}), clientMessageId: randomUUID() });
       const queued = await engine.enqueue({ conversationId: conversation.id, userId: user.id, trigger: 'message' });
       if (queued.status !== 'queued') {
         turnTrace.ran = true;
@@ -777,6 +835,7 @@ async function runCase(spec: CaseSpec, ctx: CaseContext, budget: HikuCallBudget,
       cleanupTasks.delete(removeCanary);
     }
   }
+  rec.trace.documents = documentStore.rows.map((d) => ({ documentId: d.documentId, version: d.version, title: d.title, summary: d.summary, page: d.page, widthPx: d.widthPx, heightPx: d.heightPx, html: d.html, css: d.css }));
   return rec.trace;
 }
 
@@ -805,6 +864,8 @@ export interface RunOptions {
   engine?: HikuEngineKind;
   /** Test seam: a continuous-run driver factory. */
   turnDriverFactory?: (budget: HikuCallBudget) => HikuTurnDriver;
+  /** The named case set this run was started from (`--set release`); written to run.json. */
+  set?: string;
 }
 
 export interface RunOutcome {
@@ -823,7 +884,7 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
   const log = options.log ?? ((line: string) => console.log(line));
   const maxCalls = options.maxCalls ?? DEFAULT_MAX_CALLS;
   const budget = new HikuCallBudget(maxCalls);
-  const selected = selectCases(loadCases(options.casesDir), options.cases);
+  const selected = options.set ? selectNamedSet(loadCases(options.casesDir), options.set) : selectCases(loadCases(options.casesDir), options.cases);
   const config = evalConfig({ writes: options.writes, on: options.on });
   const onNow = switchesOn(config);
   const outRoot = path.resolve(options.outRoot ?? DEFAULT_OUT_ROOT);
@@ -909,6 +970,7 @@ export async function runEval(options: RunOptions): Promise<RunOutcome> {
     finishedAt: new Date().toISOString(),
     driver: driverLabel,
     engine: engineKind,
+    ...(options.set ? { set: options.set } : {}),
     switches: onNow,
     model: config.model,
     effortRequested: config.effort,
@@ -934,6 +996,8 @@ export interface CliArgs {
   help: boolean;
   maxCalls: number;
   cases?: string[];
+  /** `--set release`: the named case set (its cases and the switches it needs). */
+  set?: string;
   outRoot?: string;
   claude?: string;
   writes: boolean;
@@ -962,6 +1026,12 @@ export function parseArgs(argv: readonly string[]): CliArgs {
       if (!Number.isInteger(n) || n < 0 || n > 1000) throw new Error('--max-calls must be an integer from 0 to 1000');
       args.maxCalls = n;
     } else if (a === '--cases') args.cases = next().split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a === '--set') {
+      const name = next();
+      const set = namedSet(name);
+      if (!set) throw new Error(`--set: unknown set ${name} (one of ${NAMED_SETS.map((s) => s.name).join(', ')})`);
+      args.set = set.name;
+    }
     else if (a === '--out') args.outRoot = next();
     else if (a === '--claude') args.claude = next();
     else if (a === '--allow-over-200-calls') args.allowOver200 = true;
@@ -982,6 +1052,13 @@ export function parseArgs(argv: readonly string[]): CliArgs {
       args.writes = v === 'on';
     }
     else throw new Error(`unknown option ${a}`);
+  }
+  // A named set is its own list of cases and brings the switches those cases need.
+  if (args.set) {
+    if (args.cases) throw new Error('--set and --cases both choose the cases: use one');
+    const set = namedSet(args.set)!;
+    args.cases = [...set.cases];
+    args.on = [...new Set([...args.on, ...set.on])];
   }
   // R8: the evaluation is capped at 150 unless the owner allows more; beyond 200 must be explicit.
   if (args.maxCalls > 200 && !args.allowOver200) throw new Error('--max-calls over 200 needs --allow-over-200-calls (the owner approves each run, ruling R8)');
@@ -1006,7 +1083,8 @@ export async function main(argv: readonly string[]): Promise<number> {
     console.log(readFileSync(new URL('./README.md', import.meta.url), 'utf8'));
     return 0;
   }
-  const cases = selectCases(loadCases(), args.cases);
+  const cases = args.set ? selectNamedSet(loadCases(), args.set) : selectCases(loadCases(), args.cases);
+  if (args.set) console.log(`Set: ${args.set} (switches on: ${args.on.join(', ')})`);
   console.log(planText(cases, args.maxCalls));
   if (args.list) return 0;
   if (!args.dryRun && !args.confirmReal) {
@@ -1024,7 +1102,7 @@ export async function main(argv: readonly string[]): Promise<number> {
   let code = 0;
   for (const engine of engines) {
     console.log(`\nEngine: ${engine}`);
-    const outcome = await runEval({ dryRun: args.dryRun, maxCalls: args.maxCalls, cases: args.cases, outRoot: args.outRoot, claudeCommand: args.claude, writes: args.writes, on: args.on, engine, runId: engines.length > 1 ? `${base}-${engine}` : undefined });
+    const outcome = await runEval({ dryRun: args.dryRun, maxCalls: args.maxCalls, cases: args.cases, outRoot: args.outRoot, claudeCommand: args.claude, writes: args.writes, on: args.on, engine, set: args.set, runId: engines.length > 1 ? `${base}-${engine}` : undefined });
     code = Math.max(code, reportOutcome(outcome));
   }
   return code;

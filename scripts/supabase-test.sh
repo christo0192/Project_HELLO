@@ -1253,6 +1253,20 @@ fi
 log '0220: PASS — sessions are service-role only, follow the chat, and go with a candidate erasure or 30 idle days.'
 
 # =====================================================================
+# 0241: Ask Hiku pasted pictures: posture, checks, the chat-delete cascade and
+# the erase-all function a candidate erasure calls. One rolled-back transaction.
+# =====================================================================
+log '0241: Ask Hiku pasted pictures assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < app/supabase/tests/hiku_pictures_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0241 Ask Hiku pasted pictures assertions FAILED.'
+  exit 1
+fi
+log '0241: PASS — pictures are service-role only, follow the chat, are size-checked, and all go with a candidate erasure.'
+
+# =====================================================================
 # 0228: candidate buckets that fill themselves - posture, the rule, people worked out at read time, rolling
 # presets, the owner's scope now (paused, stale), hand edits refused, the id reader equal to the page,
 # masking, notifications without evaluation, limits, kind fixed and erasure, in one rolled-back transaction.

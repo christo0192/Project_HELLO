@@ -410,6 +410,54 @@ test.describe('Ask Hiku states (axe strict)', () => {
     app.expectHealthy();
   });
 
+  test('reply feedback: thumbs under the reply, "not helpful" offers a note, a reload keeps it, a refusal goes back with a sentence', async ({ app, page }, testInfo) => {
+    await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');
+    const helpful = page.getByRole('button', { name: 'Mark this reply as helpful' });
+    const notHelpful = page.getByRole('button', { name: 'Mark this reply as not helpful' });
+    await expect(helpful).toHaveAttribute('aria-pressed', 'false');
+    // The one sentence about where a rating goes is in plain sight, and the group is described by it.
+    const disclosure = 'Your rating, with this question and answer, is shared with HIKU admins to improve Hiku.';
+    await expect(page.getByText(disclosure).first()).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Rate this reply' })).toHaveAccessibleDescription(disclosure);
+    await strictAxe(app, testInfo, 'ask-hiku-reply-feedback');
+    await shot(page, testInfo, 'ask-hiku-reply-feedback');
+
+    // Not helpful: stored at once; the note box takes focus and is optional.
+    await notHelpful.click();
+    await expect(notHelpful).toHaveAttribute('aria-pressed', 'true');
+    const note = page.getByRole('textbox', { name: 'What was wrong?' });
+    await expect(note).toBeFocused();
+    expect(app.db.hiku.rated).toEqual([{ conversationId: HIKU_SECOND_ID, messageId: 'hm-2', action: 'set', rating: 'down' }]);
+    await strictAxe(app, testInfo, 'ask-hiku-reply-note');
+    await note.fill('It named the wrong week.');
+    await page.getByRole('button', { name: 'Save' }).click();
+    await expect(note).toHaveCount(0);
+    expect(app.db.hiku.rated.at(-1)).toEqual({ conversationId: HIKU_SECOND_ID, messageId: 'hm-2', action: 'set', rating: 'down', note: 'It named the wrong week.' });
+
+    // A reload shows the rating again, without the note box.
+    await app.goto(`/ask-hiku/${HIKU_SECOND_ID}`);
+    await expect(page.getByRole('heading', { level: 1, name: 'Why did connect rate drop?' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Mark this reply as not helpful' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('textbox', { name: 'What was wrong?' })).toHaveCount(0);
+
+    // The other thumb switches it; pressing it again takes it back.
+    await page.getByRole('button', { name: 'Mark this reply as helpful' }).click();
+    await expect(page.getByRole('button', { name: 'Mark this reply as helpful' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: 'Mark this reply as not helpful' })).toHaveAttribute('aria-pressed', 'false');
+    await page.getByRole('button', { name: 'Mark this reply as helpful' }).click();
+    await expect(page.getByRole('button', { name: 'Mark this reply as helpful' })).toHaveAttribute('aria-pressed', 'false');
+    expect(app.db.hiku.rated.at(-1)).toEqual({ conversationId: HIKU_SECOND_ID, messageId: 'hm-2', action: 'clear' });
+
+    // A refusal puts the thumb back and says so in plain words.
+    app.db.hiku.ratingRefusal = { status: 500, code: 'hiku_error' };
+    await page.getByRole('button', { name: 'Mark this reply as helpful' }).click();
+    await expect(page.getByText('Your rating was not saved. Try again.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Mark this reply as helpful' })).toHaveAttribute('aria-pressed', 'false');
+    // The browser logs the 500 itself.
+    app.consoleErrors.splice(0, app.consoleErrors.length, ...app.consoleErrors.filter((e) => !/status of 500/.test(e)));
+    app.expectHealthy();
+  });
+
   test('the right panel is for agent set-up only: none in a question chat, there in the set-up chat', async ({ app, page }, testInfo) => {
     test.skip(testInfo.project.name !== 'desktop', 'the inline panel is the wide layout');
     await openChat(app, `/ask-hiku/${HIKU_SECOND_ID}`, 'Why did connect rate drop?');

@@ -110,11 +110,13 @@ Only the literal word `true` turns a switch on; anything else (a typo included) 
 | `HIKU_WRITES_ENABLED` | off | Draft writes (create, change, copy agents; set scorecards; the JD upload), each read back after saving. Built (S6). |
 | `HIKU_REPORTS_ENABLED` | off | Job, agent and funnel reports with CSV and print. Built (S7). |
 | `HIKU_BUCKETS_ENABLED` | off | Candidate buckets: `bucket.create` and `bucket.add_candidates`, each after one click on a card (15). `bucket.list` is a plain read and needs only `HIKU_READS_ENABLED`. |
+| `HIKU_DOCUMENTS_ENABLED` | off | Documents: `doc.create`, `doc.update` and `doc.get`. Hiku writes a designed page (HTML, CSS, inline SVG) that the chat shows in a sandboxed frame without scripts; the person downloads it as PDF, PNG or HTML. The source is stored in `hiku_documents` (0242), read only through `GET /api/hiku/documents/:id` by the chat's owner. Continuous engine only (the tools do not exist on the step engine). If the web app's own Content-Security-Policy is ever enforced in production, the document frames (`srcdoc` frames inherit the app's policy) need `style-src 'unsafe-inline'` allowed for them, or the pages must be served from a dedicated route with their own policy; test the Open, PDF and PNG paths in a browser under the enforced policy first. No deletion job exists for `hiku_documents`: rows stay when a chat is hidden (archived), and a candidate's erasure does not reach them (the same as chat messages and reports today). |
 | `HIKU_REVIEWS_ENABLED` | off | Hiku's own review of a candidate's screening call: `review.start` and `review.results`, admins only, continuous engine only (14.3). Needs `HIKU_ENGINE=continuous`. |
 | `HIKU_REVIEW_CONCURRENCY` | 1 (at most 2) | Reviews run at once on the brain, out of its 3 slots shared with the chat. |
 | `HIKU_REVIEW_DAILY_USD` | 3 | USD of reviews per IST day (about 25). Counted in the global daily figure the chat budget uses. |
 | `HIKU_REVIEW_WAIT_MAX` | 6 | How many candidates one chat reply waits for; a longer list finishes in the background. |
 | `HIKU_REVIEW_SHOW_VERDICT` | off | Show Hiku's verdict and its agreement with Christy. Off: findings, answers, evidence and confidence only. |
+| `HIKU_PICTURES_ENABLED` | off | Pasted pictures (pictures in the composer, `POST/GET/DELETE /conversations/:id/pictures`, and handing them to the model as image blocks). Exactly `true` turns it on. Off: the page does not offer pictures, uploads answer "Pictures are not available right now", the engine sends none. Needs migration 0241, `HIKU_ENGINE=continuous` and a brain whose `/v1/health` says `capabilities.turn_images`. |
 | `HIKU_DIGEST_ENABLED` | off | The daily digest: fixed counts posted once per IST day after 09:00, only in a chat that opted in (`digest_opt_in`, unchecked by default). Independent of `HIKU_REPORTS_ENABLED`. Built (S7). |
 | `HIKU_LIVE_EDITS_ENABLED` | off | Edits to a live agent, each through a card. **Not yet built.** Leave off until asked. |
 | `HIKU_ASHBY_GO_LIVE_ENABLED` | off | Put a Christy agent live on an Ashby job or pause it, through a card. Built (S8); the S10 claims-guard fixes are merged (#610), so it may go on after its own evaluation run (step 7 of section 8). |
@@ -332,6 +334,28 @@ How to read the output (`C:\tmp\m047\eval\<run-id>\`):
    show a stakeholder). It lists every reply the machine flagged for you (after an error, a sensitive
    refusal, or a number).
 4. "Ready" only after a full pass has been read and signed.
+
+### Before any change to the prompt, the tools, the model or the engine: the release set
+
+Run the fixed release set on `main` and on the branch, then put the two side by side and attach the comparison to the
+pull request. Same laptop, same signed-in Claude account, same `--engine`; about 30 model calls each.
+
+```
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --set release --out C:\tmp\m047\eval\main      # on main
+npx tsx scripts/hiku-eval/run.ts --confirm-real-model --set release --out C:\tmp\m047\eval\branch    # on the branch
+npx tsx scripts/hiku-eval/compare.ts --before C:\tmp\m047\eval\main\<run-id> --after C:\tmp\m047\eval\branch\<run-id> --out C:\tmp\m047\eval\benchmark.md
+```
+
+`--set release` is ten existing cases picked by exact id (greeting, a read-only lookup, two refusals, a report question, a
+set-up conversation, a multi-turn follow-up, an injection, a confirmation card, a protected-characteristic ranking), about
+30 model calls, and brings the switches they need (`writes`, `reports`, `ashby_go_live`). The benchmark lists, per case
+and in total, the machine checks that changed, tool calls, model steps, tokens, estimated cost and seconds, and a
+verdict: a regression is a check that passed and now fails, a case that no longer finishes, or more than 20% more
+output tokens or seconds. A regression is a reason to look, not a verdict on its own (the model's wording varies
+between runs, so run both sides twice when a figure is close to the line); no regression is not a pass: a person still reads
+the branch run's transcripts. A reply a staff member rated "not helpful" (section 16) becomes a new case in
+`scripts/hiku-eval/cases` by its own change, and the release set grows only by a change of its own (a test pins the
+list). Details: `app/api/scripts/hiku-eval/README.md`.
 
 ## 7. Rollback
 
@@ -1175,3 +1199,44 @@ bucket kind), and the bucket's name is kept as the user typed it.
 
 **Switch on / off.** On the API app set `HIKU_BUCKETS_ENABLED=true` and restart; off: unset it and restart (the buckets
 stay; `bucket.list` keeps reading). Evaluation case `x1-bucket-create` (`--on buckets`) in section 6.
+
+## 16. Reply feedback: thumbs up and down on each reply (owner's item "4", 2026-12-23)
+
+**What staff see.** Under each Hiku text reply (not their own messages, cards or notices, and not while that reply's
+turn is still running) two small buttons: helpful and not helpful. Pressing one stores it; pressing it again takes it
+back; the other one switches it. "Not helpful" offers an optional note ("What was wrong?", up to 500 characters) with
+Save and Skip; the rating is stored the moment it is pressed, so a skipped note leaves it. One rating per user per
+reply, kept across reloads and on old chats. The page says that the rating, with this question and answer, is shared
+with HIKU admins to improve Hiku: the sentence is in plain sight under the newest reply, drawn under an older reply as
+soon as its control is hovered or focused (and at all times on a device with no hover), shown again at the note box, and
+read with every button (each button and the group are described by it). When the note box opens it takes focus only if
+focus is still on the not-helpful button; a person who has gone to the composer is not pulled back.
+
+**What is stored** (migration `0237_hiku_reply_ratings.sql`, table `screening_v2.hiku_reply_ratings`, service role
+only): the user, the chat, the reply (id and place in the chat), the turn that wrote it when known, the rating, the
+note, the model that turn reported, the engine (`step` or `continuous`), the "My Hiku agent" in use (id and name) and
+the times (the database's own `now()`). It never copies chat text: the admin read joins the reply and the question to the
+rating at read time, and a rating is deleted with its reply (`ON DELETE CASCADE`). The model is the one the reply's own
+turn reported, and a later press never overwrites a stored model, engine or agent with nothing. The turn does not record
+its engine: it is stored only when the reply was written after the API process started (the engine is read once at start),
+else it is left empty.
+
+**A deleted chat's words are not readable by admins.** Deleting a chat only hides it, but in the admin read a rating of a
+hidden chat returns `chat_hidden: true`, its rating, note and day, and `reply: null` and `question: null`: the text is not
+even read from the database. The delete dialog's wording is unchanged.
+
+**Who reads it.** One admin-only read, no page yet: `GET /api/hiku/feedback/ratings?rating=up|down&from=YYYY-MM-DD&to=YYYY-MM-DD&limit=1..50&cursor=`
+(India days, both ends inclusive, default the last 30 days, at most 92; at most 50 rows a call). It answers 404 to anyone
+who is not an admin, newest first, each row with the question that led to the reply, the reply text, the note, the model,
+the engine, the agent and the user's id (never an e-mail address), plus per-day totals on the first page. Each reply and
+each question is cut at 4,000 characters with a `truncated` flag per field. The "question" is the latest earlier user
+text message in that chat, so after a card or in a turn that wrote several replies it can be an older message than the
+one that prompted this reply. Every read is audited fail-closed (`resource.list`): the audit row is written before
+anything is sent, names the rating ids returned (at most one page of them) and never any chat text, and when it cannot be
+written the call answers a plain 500 with no text. Use it to find bad answers and turn them into cases for the
+offline evaluation (section 6).
+
+**Deploy order.** Migration 0237 first (it also takes a short lock on `hiku_messages` for its one key; it gives up after
+10 seconds instead of queueing), then the API, then the web app. With the table missing, ratings answer a plain 500 and
+the chat read simply shows none (the page shows the sentence "Your rating was not saved. Try again."). No switch and no
+setting: it exists whenever Hiku does. **Rollback:** revert the pull request; the table can stay.

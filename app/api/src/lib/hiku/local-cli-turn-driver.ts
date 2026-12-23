@@ -112,6 +112,11 @@ export class LocalCliTurnDriver implements HikuTurnDriver {
     return this.manager;
   }
 
+  /** The brain's run manager takes pictures (the same code the real brain runs), so this driver does too. */
+  async supportsImages(): Promise<boolean> {
+    return true;
+  }
+
   async turn(input: HikuTurnInput, handlers: HikuTurnHandlers): Promise<HikuTurnResult> {
     if (input.signal.aborted) return turnFailure('cancelled', 'aborted_before_send');
     if (!this.options.budget.take()) return turnFailure('busy', EVAL_CALL_CAP_DETAIL);
@@ -130,6 +135,8 @@ export class LocalCliTurnDriver implements HikuTurnDriver {
       max_usd: input.maxUsd,
       timeout_ms: input.timeoutMs,
       ...(input.effort ? { effort: input.effort } : {}),
+      // Pasted pictures: handed to the brain's own run manager, which puts them in the CLI's stream-json input.
+      ...(input.images && input.images.length > 0 ? { images: input.images.map((i) => ({ media_type: i.mediaType, data: i.data })) } : {}),
     });
     if (checked.error) return turnFailure('bad_output', `turn_body:${checked.error}`);
     let run: { runId: string; token: string } | null = null;
