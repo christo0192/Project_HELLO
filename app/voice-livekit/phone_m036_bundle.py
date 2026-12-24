@@ -105,6 +105,11 @@ CHILDREN: tuple[Child, ...] = (
     Child("PHONE_AUTO_QUESTION_PARTS", "S27",
           requires=("PHONE_DOUBT_PART_ASK", "PHONE_MISSED_ANSWER_REPAIR", S06, "PHONE_REPAIR_BUDGET",
                     "PHONE_GENERAL_FOLLOWUPS")),
+    # M036 S28 (M061): from the candidate's 2nd question in a row, answer only
+    # and hold the pending question until a go-ahead; candidate questions
+    # never count as failed asks. Needs only the master and its own switch
+    # (S24 / S26 readers are used when those are on), so no requires.
+    Child("PHONE_CANDIDATE_QNA_HOLD", "S28"),
 )
 CHILD_NAMES: tuple[str, ...] = tuple(child.name for child in CHILDREN)
 

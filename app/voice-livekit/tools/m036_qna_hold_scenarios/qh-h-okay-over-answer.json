@@ -1,0 +1,174 @@
+{
+ "session_id": "qh-h-okay-over-answer",
+ "plan": {
+  "source": "qna_hold_scenario",
+  "question_count": 3,
+  "questions": [
+   {
+    "key": "q1",
+    "text": "Can you tell me about your current job and the tools you use every day?",
+    "mandatory": true
+   },
+   {
+    "key": "q2",
+    "text": "What is your notice period at the moment?",
+    "mandatory": true
+   },
+   {
+    "key": "q3",
+    "text": "Are you comfortable working rotational shifts from the office?",
+    "mandatory": true
+   }
+  ]
+ },
+ "turns": [
+  {
+   "i": 0,
+   "speaker": "bot",
+   "text": "Hi, this is Christy calling from the hiring team. Am I speaking with the candidate?",
+   "gate": true
+  },
+  {
+   "i": 1,
+   "speaker": "candidate",
+   "text": "Yes, speaking.",
+   "gate": true
+  },
+  {
+   "i": 2,
+   "speaker": "bot",
+   "text": "This call is recorded so the hiring team can review it. Are you available right now? Is it okay to continue?",
+   "gate": true
+  },
+  {
+   "i": 3,
+   "speaker": "candidate",
+   "text": "Yes, that's fine.",
+   "gate": true
+  },
+  {
+   "i": 4,
+   "speaker": "bot",
+   "text": "Just to confirm, this is about the Guest Support Associate role. Your background stood out to our hiring team for this role, so I wanted to speak with you. Would you be interested in taking this further?",
+   "gate": false
+  },
+  {
+   "i": 5,
+   "speaker": "candidate",
+   "text": "Yes, sure.",
+   "gate": false
+  },
+  {
+   "i": 6,
+   "speaker": "bot",
+   "text": "Can you tell me about your current job and the tools you use every day?",
+   "gate": false
+  },
+  {
+   "i": 7,
+   "speaker": "candidate",
+   "text": "What are the shift timings?",
+   "gate": false
+  },
+  {
+   "i": 8,
+   "speaker": "bot",
+   "text": "Sure, happy to help with that.",
+   "gate": false
+  },
+  {
+   "i": 9,
+   "speaker": "candidate",
+   "text": "Is it work from home or office?",
+   "gate": false
+  },
+  {
+   "i": 10,
+   "speaker": "bot",
+   "text": "Sure, happy to help with that. [interrupted question]",
+   "gate": false
+  },
+  {
+   "i": 11,
+   "speaker": "candidate",
+   "text": "Okay okay.",
+   "gate": false
+  },
+  {
+   "i": 12,
+   "speaker": "bot",
+   "text": "Sure, happy to help with that.",
+   "gate": false
+  },
+  {
+   "i": 13,
+   "speaker": "candidate",
+   "text": "Okay, go ahead.",
+   "gate": false
+  },
+  {
+   "i": 14,
+   "speaker": "bot",
+   "text": "Sure, happy to help with that.",
+   "gate": false
+  },
+  {
+   "i": 15,
+   "speaker": "candidate",
+   "text": "I work in customer support at a travel booking company, mostly on Zendesk and Excel, for about two years.",
+   "gate": false
+  },
+  {
+   "i": 16,
+   "speaker": "bot",
+   "text": "What is your notice period at the moment?",
+   "gate": false
+  },
+  {
+   "i": 17,
+   "speaker": "candidate",
+   "text": "My notice period is thirty days.",
+   "gate": false
+  },
+  {
+   "i": 18,
+   "speaker": "bot",
+   "text": "Are you comfortable working rotational shifts from the office?",
+   "gate": false
+  },
+  {
+   "i": 19,
+   "speaker": "candidate",
+   "text": "Yes, rotational shifts from the office are fine.",
+   "gate": false
+  },
+  {
+   "i": 20,
+   "speaker": "bot",
+   "text": "Thanks so much for your time, the team will review and get back to you.",
+   "gate": false
+  }
+ ],
+ "progress": [],
+ "worker_context": {
+  "role_title": "Guest Support Associate",
+  "interest_check": true,
+  "bot_type": "cold"
+ },
+ "expect": {
+  "hold": [
+   "enter",
+   "exit_go_ahead"
+  ],
+  "held": "q1",
+  "answer": [
+   "q1",
+   "I work in customer support at a travel booking company, mostly on Zendesk and Excel, for about two years."
+  ],
+  "barge": "Okay okay.",
+  "no_reask_next": "Okay okay.",
+  "reask_after": "Okay, go ahead.",
+  "ending": "completed",
+  "deterministic": true
+ }
+}

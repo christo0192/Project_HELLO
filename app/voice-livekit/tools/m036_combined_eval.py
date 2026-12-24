@@ -178,6 +178,7 @@ def production_profile() -> dict:
     values["PHONE_BULBUL_V4"] = "off"
     values["PHONE_DOUBT_PART_ASK"] = "off"  # M036 S26 ships dark (an arm may turn it on)
     values["PHONE_AUTO_QUESTION_PARTS"] = "off"  # M036 S27 ships dark (an arm may turn it on)
+    values["PHONE_CANDIDATE_QNA_HOLD"] = "off"  # M036 S28 ships dark (an arm may turn it on)
     values["PHONE_M036_BUNDLE"] = "on"
     values["PHONE_FOLLOWUP_WORDING"] = "model"
     values.update(h.CONFIG)

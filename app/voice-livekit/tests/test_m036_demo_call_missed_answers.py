@@ -41,6 +41,8 @@ PROD = {
     "PHONE_DOUBT_PART_ASK": "off",
     # M036 S27 rides S26 and ships dark too.
     "PHONE_AUTO_QUESTION_PARTS": "off",
+    # M036 S28 (candidate Q&A hold) came after the call and ships dark too.
+    "PHONE_CANDIDATE_QNA_HOLD": "off",
     "PHONE_FOLLOWUP_WORDING": "model",
     "PHONE_RECONNECT_PROBES": "fresh",
 }
