@@ -575,21 +575,79 @@ class TestBackchannelStartedOverTheReply(_HoldCall):
 
     COALESCED = False
 
-    def test_backchannel_over_the_reply_is_ignored_silently(self):
-        out = self.run_virtual(self.h_call, ON)
-        trace = out["trace"]
-        self.assertIn(h.HOLD_ANSWER_INSTRUCTION, trace[1])
-        self.assertEqual(trace[2], "")  # Round 4 (a): no reply, no state change
-        self.assertIn("backchannel_ignored", out["log"])
-        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[3])
-        self.assertEqual(out["keys"], [])
-
     def test_coalesced_go_ahead_after_the_reply_is_taken(self):
         self.COALESCED = True
         out = self.run_virtual(self.h_call, ON)
         trace = out["trace"]
         self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[2])
         self.assertNotIn(h.HOLD_CHECK_AGAIN_INSTRUCTION, trace[2])
+        self.assertIn("exit_go_ahead", out["log"])
+
+
+class TestRound5GoAheadOverTheCheckLine(_HoldCall):
+    """Round 5: only speech begun during the ANSWER part of a fully played
+    HOLD reply is a silent backchannel; a go-ahead begun over the check
+    line's last words, or with the playout times missing, is taken."""
+
+    ANSWER = ("I don't have that detail either, I'm afraid, the hiring team can go "
+              "through the work location and the shift pattern with you. ")
+
+    async def go_call(self, clock, *, reply_s, begun_after_start_s, anchor=True):
+        import asyncio
+        import sys
+        import types
+
+        agent, session, state, client, hooks = await self.coordinator()
+        try:
+            hooks["assistant_delivery_complete"].set()
+            trace = []
+
+            async def turn(text, started=None):
+                context = types.SimpleNamespace(items=[])
+                message = types.SimpleNamespace(
+                    text_content=text,
+                    **({"metrics": {"started_speaking_at": started}} if started is not None else {}))
+                try:
+                    await hooks["on_native_turn"](text, message, context)
+                except sys.modules["livekit.agents"].StopResponse:
+                    pass
+                await asyncio.sleep(.05)
+                trace.append("\n".join(str(i.get("content")) for i in context.items))
+                return agent._endpointing_reply_snapshot.get("fallback") or ""
+
+            async def play(line, seconds):
+                self.deliver(hooks, line)
+                start = clock.wall()  # the coordinator's own clock
+                hooks["latest_assistant_anchor"][0] = int(round(start * 1000)) if anchor else None
+                await asyncio.sleep(seconds)
+                await agent._on_reply_delivered(False, hooks["speech_sequence"][0])
+                return start
+
+            await play(await turn("Is it work from home?"), 1.0)
+            await turn("What would be the work timing?")  # HOLD
+            start = await play(self.ANSWER + h.CHECK_LINE, reply_s)
+            await asyncio.sleep(.5)
+            await turn("Yes yes, go ahead.", started=start + begun_after_start_s)
+            return {"trace": trace, "log": _categories(hooks), "keys": list(client.committed_keys)}
+        finally:
+            await self.close(hooks)
+
+    def test_go_ahead_over_the_check_lines_last_words_is_taken(self):
+        out = self.run_virtual(lambda c: self.go_call(c, reply_s=10.0, begun_after_start_s=9.5), ON)
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], out["trace"][2])
+        self.assertIn("exit_go_ahead", out["log"])
+        self.assertNotIn("backchannel_ignored", out["log"])
+
+    def test_backchannel_early_in_a_long_reply_is_ignored_silently(self):
+        out = self.run_virtual(lambda c: self.go_call(c, reply_s=14.7, begun_after_start_s=0.8), ON)
+        self.assertEqual(out["trace"][2], "")
+        self.assertIn("backchannel_ignored", out["log"])
+        self.assertNotIn("exit_go_ahead", out["log"])
+
+    def test_missing_playout_times_take_the_go_ahead(self):
+        out = self.run_virtual(
+            lambda c: self.go_call(c, reply_s=14.7, begun_after_start_s=0.8, anchor=False), ON)
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], out["trace"][2])
         self.assertIn("exit_go_ahead", out["log"])
 
 

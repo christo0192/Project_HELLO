@@ -8519,6 +8519,8 @@ async def _run_native_phone_screening(
     # Round 4: a turn finalised this long after a HOLD reply ended carries
     # speech begun after it, whatever its first fragment's anchor says.
     _QNA_HOLD_OVERLAP_FINAL_MS = 3000
+    # Round 5: a go-ahead begun this close before the check line is taken.
+    _QNA_HOLD_CHECK_MARGIN_MS = 1000
     _QNA_HOLD_FRAGMENT_TAIL = frozenset(
         "i i'm the a an to and but so before if my about of is are what which how can could".split())
 
@@ -8630,7 +8632,26 @@ async def _run_native_phone_screening(
             (candidate_speaking or {}).get("m036_vad_marks"), None, ended,
         ):
             return False
-        return int(time.time() * 1000) - ended <= _QNA_HOLD_OVERLAP_FINAL_MS
+        if int(time.time() * 1000) - ended > _QNA_HOLD_OVERLAP_FINAL_MS:
+            return False
+        # Round 5: only speech begun during the ANSWER part is a backchannel.
+        # A "yes, go ahead" begun over the check line's last words is the
+        # real go-ahead. The check line's start is estimated from its share
+        # of the spoken reply; with any input missing the turn counts as
+        # begun after it (taken). The invitation has no answer part.
+        qh = phone_candidate_qna_hold
+        spoken = qh._clean(latest_assistant[0]).casefold()  # noqa: SLF001
+        check = qh._clean(qh.CHECK_LINE).casefold()  # noqa: SLF001
+        playout_start = latest_assistant_anchor[0]
+        if (
+            not spoken or not spoken.endswith(check)
+            or not isinstance(playout_start, int) or isinstance(playout_start, bool)
+            or playout_start >= ended
+        ):
+            return False
+        share = min(1.0, len(check) / len(spoken))
+        check_start = playout_start + (1.0 - share) * (ended - playout_start)
+        return started < check_start - _QNA_HOLD_CHECK_MARGIN_MS
 
     def _qna_hold_cut_backchannel(interrupted: bool, overlapped: bool = False) -> bool:
         """Round 3 (finding 6a): a go-ahead over a HOLD reply is a backchannel
