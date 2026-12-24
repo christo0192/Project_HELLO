@@ -122,7 +122,10 @@ SCENARIOS = {
                      "Okay, go ahead.", A1]},
         {"hold": ["enter", "exit_go_ahead"], "held": "q1", "answer": ["q1", A1],
          "barge": "Okay okay.", "no_reask_next": "Okay okay.",
-         "reask_after": "Okay, go ahead.", "ending": "completed", "det": True}),
+         "reask_after": "Okay, go ahead.", "ending": "completed",
+         # Provider only: the deterministic HOLD reply is the check line alone
+         # (no answer part), where an "okay" over it is rightly a go-ahead.
+         "det": False}),
     # (i) in hold, a question plus a real answer in one turn: the answer is credited.
     "qh-i-question-plus-answer": (
         YES, {"q1": ["What are the shift timings?", "Is it work from home or office?",
