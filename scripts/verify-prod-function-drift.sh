@@ -133,6 +133,13 @@
 # the WHERE builder, pinned on `candidate_ta_priority_band`, the read-time helper only its body calls. The
 # store is new (a missing one fails the regprocedure cast), pinned on `left_pending_at`. Appended at the end only.
 #
+# 0245 (M060, the accent listening result of a TA-pending candidate) re-declares no earlier function. Its five new
+# functions fail the regprocedure cast when missing; each is pinned on a token of the rule it carries: the gates on
+# `recording_revoked_at` (a revoked recording is never sent), the inputs on `pending_attempts` (the due rule), the
+# claim on `claim_key` (the compare-and-set names its recordings), the store on `pending_error` (a failure on newer
+# recordings keeps an ok result) and the assistant's read on `candidate_accent_recordings` (a result is returned only
+# while the gates still give recordings). Appended at the end only.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -231,6 +238,11 @@ CHECKS=(
   "screening_v2.candidate_list_ta(jsonb)|ta_priority"
   "screening_v2.candidate_list_where_sql(text,text[],integer,boolean)|candidate_ta_priority_band"
   "screening_v2.candidate_ta_priority_store(text,jsonb,jsonb,jsonb)|left_pending_at"
+  "screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"
+  "screening_v2.candidate_accent_audio_inputs(text,integer,text[])|pending_attempts"
+  "screening_v2.candidate_accent_claim(uuid,text,text,integer)|claim_key"
+  "screening_v2.candidate_accent_store(uuid,text,text,text,numeric,numeric,integer,text)|pending_error"
+  "screening_v2.candidate_accent_scores_read(uuid[],text)|candidate_accent_recordings"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

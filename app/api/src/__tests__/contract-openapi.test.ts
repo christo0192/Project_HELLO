@@ -4016,3 +4016,16 @@ describe('structured Lexy bots (S4): builder routes and the worker ledger', () =
     expect(mockFrom).not.toHaveBeenCalled();
   });
 });
+
+describe('TA-pending assistant summary (M060): the configured accent lens', () => {
+  it('GET /api/ta-pending-agent documents accent = audio | transcript | off, required, and nothing else', () => {
+    const op = ((spec.paths as YMap)['/api/ta-pending-agent'] as YMap).get as YMap;
+    const schema = ((((op.responses as YMap)['200'] as YMap).content as YMap)['application/json'] as YMap).schema as YMap;
+    const base = { enabled: true, pending: 3, running_run_id: '00000000-0000-4000-8000-000000000123' };
+    for (const accent of ['audio', 'transcript', 'off']) expect(validateSchema({ ...base, accent }, schema, spec), accent).toEqual([]);
+    expect(validateSchema({ ...base, accent: 'on' }, schema, spec)).not.toEqual([]);
+    expect(validateSchema({ ...base, accent: false }, schema, spec)).not.toEqual([]);
+    expect(validateSchema(base, schema, spec)).not.toEqual([]);
+    expect(validateSchema({ ...base, accent: 'audio', score: 0.5 }, schema, spec)).not.toEqual([]);
+  });
+});

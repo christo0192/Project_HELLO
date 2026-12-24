@@ -66,6 +66,7 @@ beforeEach(() => {
 afterEach(() => {
   release();
   delete process.env.TA_PENDING_AGENT_ENABLED;
+  delete process.env.TA_PENDING_AGENT_ACCENT_LENS;
 });
 
 describe('/api/ta-pending-agent', () => {
@@ -89,7 +90,52 @@ describe('/api/ta-pending-agent', () => {
     const res = await request(appFor('interviewer')).get('/api/ta-pending-agent');
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
-    expect(res.body).toEqual({ enabled: true, pending: 1, running_run_id: null });
+    expect(res.body).toEqual({ enabled: true, pending: 1, running_run_id: null, accent: 'off' });
+  });
+
+  it('summary: `accent` names the configured lens (audio, transcript or off), read at use', async () => {
+    for (const [raw, accent] of [['audio', 'audio'], [' AUDIO ', 'audio'], ['on', 'transcript'], ['off', 'off'], ['junk', 'off']] as const) {
+      process.env.TA_PENDING_AGENT_ACCENT_LENS = raw;
+      const res = await request(appFor('admin')).get('/api/ta-pending-agent');
+      expect(res.status).toBe(200);
+      expect(res.body.accent).toBe(accent);
+    }
+  });
+
+  it('audio mode: an accent request answers the audio note and never a score or a third', async () => {
+    process.env.TA_PENDING_AGENT_ACCENT_LENS = 'audio';
+    release();
+    const prompts: string[] = [];
+    const app = express();
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+      (req as unknown as { authUser: unknown }).authUser = { id: ME, appRole: 'admin', active: true };
+      next();
+    });
+    app.use(express.json());
+    app.use('/api/ta-pending-agent', createTaPendingAgentRouter({
+      store,
+      deps: () => ({
+        ...deps(),
+        async readAccentScores(ids: string[]) {
+          return new Map(ids.map((cid) => [cid, { candidate_id: cid, status: 'ok' as const, score: 0.61237, speech_seconds: 98.6 }]));
+        },
+        async callModel(p: string, o: { kind: 'interpret' | 'judge' }) {
+          prompts.push(p);
+          return o.kind === 'interpret'
+            ? { in_scope: true, title: 'Non MTI', criteria: 'neutral accent', filters: {}, accent_only: true }
+            : { band: 'high', reason: 'clear-sounding speech on the call' };
+        },
+      }),
+    }));
+    const start = await request(app).post('/api/ta-pending-agent/runs').send({ request: 'non MTI first' });
+    await store.get(start.body.run_id)!.finished;
+    const res = await request(app).get(`/api/ta-pending-agent/runs/${start.body.run_id}`);
+    expect(res.body).toMatchObject({ status: 'done', accent_lens: true });
+    expect(res.body.accent_note).toMatch(/^Accent was sorted by listening to the call recording with a voice model, not from the text\./);
+    expect(res.body.accent_note).toContain('0 of 1 candidates had no listening result');
+    expect(res.body.result.left_out).toEqual({ no_transcript: 0, model_failed: 0, over_cap: 0, no_accent_result: 0 });
+    expect(prompts.some((p) => p.includes('sounds_like: upper third of the reference group; own speech heard: 99 seconds'))).toBe(true);
+    for (const s of ['0.61237', '0.612', '98.6', 'third', 'reference group']) expect(JSON.stringify(res.body)).not.toContain(s);
   });
 
   it('body validation: missing, too short, too long or an unknown key is 400 invalid_request', async () => {
@@ -139,7 +185,7 @@ describe('/api/ta-pending-agent', () => {
     expect(res.body.title).toBe('Sales');
     expect(res.body.result.buckets[0]).toMatchObject({ band: 'high', bucket_id: '40000000-0000-4000-8000-000000000004', count: 1 });
     expect(res.body.result.rows[0]).toEqual({ candidate_id: C1, name: 'Someone', band: 'high', reason: 'sold plans', ai_recommendation: 'select', overrode_ai: false });
-    expect(res.body.result.left_out).toEqual({ no_transcript: 0, model_failed: 0, over_cap: 0 });
+    expect(res.body.result.left_out).toEqual({ no_transcript: 0, model_failed: 0, over_cap: 0, no_accent_result: 0 });
     expect(res.body.result.note).toBeNull();
   });
 });

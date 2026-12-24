@@ -24,7 +24,6 @@ import { InlineNotice } from '../design/Notice';
 import { cx } from '../design/cx';
 import {
   ACTIVE,
-  ASSISTANT_EXAMPLES,
   ASSISTANT_INTRO,
   BAND_WORDS,
   BANDS,
@@ -33,6 +32,7 @@ import {
   POLL_MS,
   REQUEST_MAX,
   REQUEST_MIN,
+  assistantExamples,
   filtersLine,
   progressWords,
   runErrorWords,
@@ -112,6 +112,7 @@ export function PriorityAssistant({ onOpenBucket }: PriorityAssistantProps) {
         enabled: true,
         pending: Math.max(0, Number(answer.pending) || 0),
         running_run_id: typeof answer.running_run_id === 'string' ? answer.running_run_id : null,
+        accent: answer.accent === 'audio' || answer.accent === 'transcript' ? answer.accent : 'off',
       });
       if (typeof answer.running_run_id === 'string' && answer.running_run_id !== '') attach(answer.running_run_id, null);
     } catch (error) {
@@ -259,6 +260,9 @@ export function PriorityAssistant({ onOpenBucket }: PriorityAssistantProps) {
           : '';
 
   if (!status) return null;
+  // The accent example joins only when the server listens to the call (named as the list it replaces, so the
+  // examples markup below is untouched).
+  const ASSISTANT_EXAMPLES = assistantExamples(status.accent);
 
   return (
     <>
@@ -479,15 +483,17 @@ function Progress({
   );
 }
 
-function leftOutLines(left: { no_transcript?: number; model_failed?: number; over_cap?: number } | undefined): string[] {
+function leftOutLines(left: { no_transcript?: number; model_failed?: number; over_cap?: number; no_accent_result?: number } | undefined): string[] {
   const n = (v: unknown) => Math.max(0, Number(v) || 0);
   const lines: string[] = [];
   const noTranscript = n(left?.no_transcript);
   const failed = n(left?.model_failed);
   const overCap = n(left?.over_cap);
+  const noAccent = n(left?.no_accent_result);
   if (noTranscript > 0) lines.push(`${noTranscript} had no transcript`);
   if (failed > 0) lines.push(`${failed} could not be read`);
   if (overCap > 0) lines.push(`${overCap} ${overCap === 1 ? 'was' : 'were'} over the 150 limit`);
+  if (noAccent > 0) lines.push(`${noAccent} had no accent result yet`);
   return lines;
 }
 

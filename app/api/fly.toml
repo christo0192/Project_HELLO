@@ -202,6 +202,15 @@ primary_region = "sin"
   # GET /api/me). Drain, verification and rollback:
   # docs/runbooks/r1-operations.md. R1 and phone never read this.
   LEGACY_BROWSER_SCREENING_ENABLED = "false"
+  # M060 (migration 0245): the accent listening agent. "on" sends the consented
+  # phone recordings of TA-pending candidates (all jobs) to the private accent
+  # scorer (Flycast only, no public address) and stores one result per
+  # candidate; it never changes a status, verdict, stage, scorecard or Ashby
+  # record. The token is the Fly secret ACCENT_SCORER_TOKEN (never here); with
+  # no token the agent is not started. KILL SWITCH, no deploy needed:
+  #   fly secrets set ACCENT_AUDIO_ENABLED=off -a project-hello-api
+  ACCENT_AUDIO_ENABLED = "on"
+  ACCENT_SCORER_URL = "http://project-hello-accent-scorer.flycast"
   # M058 (migration 0244): the TA priority agent. "on" runs a background pass
   # every 10 minutes that ranks TA-pending candidates of the listed Ashby jobs
   # from their stored scorecard and shows High / Medium / Low priority on the
@@ -218,9 +227,12 @@ primary_region = "sin"
   # KILL SWITCH, no deploy needed (a Fly secret overrides [env]):
   #   fly secrets set TA_PENDING_AGENT_ENABLED=off -a project-hello-api
   TA_PENDING_AGENT_ENABLED = "on"
-  # Its transcript-only language lens stays off until it matches the TAs' own
-  # ratings: a request that mentions accent is told it was not judged.
-  TA_PENDING_AGENT_ACCENT_LENS = "off"
+  # M060: a request that mentions accent / MTI is sorted with the stored accent
+  # listening results (a voice model run on the call recording), never from
+  # the transcript. off = not judged (sorted on the rest); on = the old
+  # transcript-only lens. KILL SWITCH, no deploy needed:
+  #   fly secrets set TA_PENDING_AGENT_ACCENT_LENS=off -a project-hello-api
+  TA_PENDING_AGENT_ACCENT_LENS = "audio"
 
 [http_service]
   internal_port = 8787

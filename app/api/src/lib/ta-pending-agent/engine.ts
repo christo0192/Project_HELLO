@@ -7,18 +7,29 @@
  * Low) on the user's own account. A cancelled, failed or timed-out run saves nothing; a bucket refusal while saving
  * archives the buckets this run already made.
  *
- * Everything the engine touches comes in as a dependency (list read, transcript read, model, bucket create and
- * archive, clock, logger), so it runs without the network in tests. Logs carry counts and fixed codes only:
+ * Accent (M060): a request that asks about accent / MTI (requestAsksAccent, in code) is handled by the configured
+ * TA_PENDING_AGENT_ACCENT_LENS mode, unless the interpret step says the request asks to IGNORE accent (it can switch
+ * the lens off for the run, never on). In `audio` mode the stored listening results are read once, batched, for the
+ * candidates whose call was read, and each judge prompt gets an <accent_listening> block built by our code. An
+ * accent-only request leaves out the candidates with no listening result (`left_out.no_accent_result`).
+ *
+ * Everything the engine touches comes in as a dependency (list read, transcript read, listening results, model,
+ * bucket create and archive, clock, logger), so it runs without the network in tests. Logs carry counts and fixed codes only:
  * never a name, the request, a transcript or a model answer.
  */
 import { randomUUID } from 'node:crypto';
 import type { CandidateListFilters, CandidateListPrincipal, CandidateListView } from '../candidate-list-query.js';
-import { ACCENT_NOTE, ACCENT_OFF_NOTE, isAccentLensEnabled, requestAsksAccent } from './accent-lens.js';
+import { accentThird, type AccentScoreRow } from '../accent-audio/reader.js';
+import {
+  ACCENT_AUDIO_READ_FAILED_NOTE, ACCENT_NOTE, ACCENT_OFF_NOTE, accentAudioNote, accentLensMode, requestAsksAccent,
+  requestIgnoresAccent, stripAccentFigures,
+  type AccentLensMode,
+} from './accent-lens.js';
 import { TA_AGENT_LIMITS } from './config.js';
 import { cleanAgentFilters, istDay, pendingListQuery, type AgentJobOption, type FilterApplied } from './filters.js';
 import {
   BANDS, buildInterpretPrompt, buildJudgePrompt, INTERPRET_SYSTEM, judgeSystem, parseInterpretAnswer, parseJudgeAnswer,
-  type Band, type CandidateCall,
+  type AccentMode, type Band, type CandidateCall, type ListeningResult,
 } from './prompts.js';
 
 // ── Dependencies ────────────────────────────────────────────────────────────────────────────────────
@@ -54,8 +65,13 @@ export interface EngineDeps {
   readCall(candidateId: string): Promise<CandidateCall | null>;
   /** One model call answering JSON. Throws on any failure. */
   callModel(prompt: string, opts: { system: string; kind: 'interpret' | 'judge' }): Promise<unknown>;
-  /** Whether the language lens is switched on (default: the TA_PENDING_AGENT_ACCENT_LENS switch). */
-  accentLensEnabled?: () => boolean;
+  /** The accent lens mode (default: the TA_PENDING_AGENT_ACCENT_LENS switch, read at use). */
+  accentLensMode?: () => AccentLensMode;
+  /**
+   * Audio mode: the stored accent listening results of these candidates (one batched read; a candidate with no row
+   * is absent). Throws on a failed read. Missing = every read fails (the run goes on without listening results).
+   */
+  readAccentScores?(candidateIds: string[]): Promise<Map<string, AccentScoreRow>>;
   /** Whether the model can be called now (key present, provider circuit not open). */
   modelAvailable(): boolean;
   createBucket(args: { user: string; name: string; colour: string; ids: string[]; scopeOwner: string | null }): Promise<BucketCreateAnswer>;
@@ -81,7 +97,8 @@ export interface ResultRow {
 
 export interface RunResult {
   buckets: Array<{ band: Band; bucket_id: string | null; name: string | null; count: number }>;
-  left_out: { no_transcript: number; model_failed: number; over_cap: number };
+  /** `no_accent_result`: an accent-only request in audio mode left these out (no listening result yet). */
+  left_out: { no_transcript: number; model_failed: number; over_cap: number; no_accent_result: number };
   overrode_ai: number;
   rows: ResultRow[];
   note: string | null;
@@ -95,10 +112,14 @@ export interface Run {
   request: string;
   status: RunStatus;
   title: string | null;
-  /** The request itself mentions accent / MTI / pronunciation. */
+  /** The request itself mentions accent / MTI / pronunciation (false once the interpret step says to ignore it). */
   accentLens: boolean;
-  /** The lens actually runs: asked for AND switched on (TA_PENDING_AGENT_ACCENT_LENS). */
+  /** The lens actually runs: asked for AND switched on (TA_PENDING_AGENT_ACCENT_LENS `on` or `audio`). */
   lensActive: boolean;
+  /** How accent is handled in this run (see prompts.ts AccentMode). */
+  accentMode: AccentMode;
+  /** The accent note shown with the run; in audio mode it is set when the run finishes (it carries the counts). */
+  accentNote: string | null;
   filtersApplied: FilterApplied[];
   total: number;
   done: number;
@@ -119,7 +140,7 @@ export function runView(run: Run): Record<string, unknown> {
     request: run.request,
     title: run.title,
     accent_lens: run.accentLens,
-    accent_note: run.accentLens ? (run.lensActive ? ACCENT_NOTE : ACCENT_OFF_NOTE) : null,
+    accent_note: run.accentLens ? run.accentNote : null,
     filters_applied: run.filtersApplied,
     total: run.total,
     done: run.done,
@@ -290,7 +311,10 @@ export async function startRun(store: RunStore, deps: EngineDeps, input: StartIn
   if (store.runningCount() >= limits.maxRunningInProcess) return { ok: false, status: 503, error: 'busy' };
 
   let settle!: () => void;
-  const asksAccent = requestAsksAccent(input.request);
+  // Asked, and not told to leave it out (the fixed negation rule; the model's ignore_accent can switch it off too).
+  const asksAccent = requestAsksAccent(input.request) && !requestIgnoresAccent(input.request);
+  const lensMode = deps.accentLensMode ? deps.accentLensMode() : accentLensMode();
+  const accentMode: AccentMode = !asksAccent ? 'none' : lensMode === 'audio' ? 'audio' : lensMode === 'on' ? 'lens' : 'not_judged';
   const run: Run = {
     id: randomUUID(),
     userId: input.userId,
@@ -300,7 +324,9 @@ export async function startRun(store: RunStore, deps: EngineDeps, input: StartIn
     status: 'reading',
     title: null,
     accentLens: asksAccent,
-    lensActive: asksAccent && (deps.accentLensEnabled ? deps.accentLensEnabled() : isAccentLensEnabled()),
+    lensActive: accentMode === 'lens' || accentMode === 'audio',
+    accentMode,
+    accentNote: accentMode === 'lens' ? ACCENT_NOTE : accentMode === 'not_judged' ? ACCENT_OFF_NOTE : null,
     filtersApplied: [],
     total: 0,
     done: 0,
@@ -312,9 +338,22 @@ export async function startRun(store: RunStore, deps: EngineDeps, input: StartIn
     finished: new Promise<void>((resolve) => { settle = resolve; }),
   };
   store.add(run);
-  deps.logger.info('unknown_event', { phase: 'ta_agent_run_started', error_type: run.lensActive ? 'lens-on' : run.accentLens ? 'lens-asked-off' : 'lens-off' });
+  deps.logger.info('unknown_event', { phase: 'ta_agent_run_started', error_type: START_LOG[accentMode] });
   void execute(run, deps, limits).finally(() => settle());
   return { ok: true, run };
+}
+
+const START_LOG: Record<AccentMode, string> = { none: 'lens-off', lens: 'lens-on', not_judged: 'lens-asked-off', audio: 'lens-audio' };
+
+/** The judge's view of one stored listening result (a failed one "could not be listened to", a missing one "not yet"). */
+export function listeningOf(row: AccentScoreRow | undefined): ListeningResult {
+  if (row?.status === 'ok' && typeof row.score === 'number' && Number.isFinite(row.score)) {
+    return { kind: 'heard', third: accentThird(row.score), speechSeconds: row.speech_seconds };
+  }
+  if (row?.status === 'too_short') return { kind: 'not_available', why: 'too_short' };
+  if (row?.status === 'unusable') return { kind: 'not_available', why: 'no_usable_recording' };
+  if (row?.status === 'failed') return { kind: 'not_available', why: 'could_not_listen' };
+  return { kind: 'not_available', why: 'not_listened' };
 }
 
 /** Stops further model calls; the run ends `failed` / `interrupted` and saves nothing. */
@@ -352,6 +391,14 @@ async function execute(run: Run, deps: EngineDeps, limits: typeof TA_AGENT_LIMIT
     check();
     if (!interpreted) throw new Stop('model_unavailable');
     run.title = interpreted.title;
+    if (run.accentLens && interpreted.ignoreAccent) {
+      // The request asks to IGNORE accent: the run behaves as if accent was not asked (the model can only switch
+      // the lens off, never on: requestAsksAccent alone decides that it was asked).
+      run.accentLens = false;
+      run.lensActive = false;
+      run.accentMode = 'none';
+      run.accentNote = null;
+    }
     if (!interpreted.inScope) {
       finish(run, deps, emptyResult(NOT_IN_SCOPE_NOTE));
       return;
@@ -378,17 +425,19 @@ async function execute(run: Run, deps: EngineDeps, limits: typeof TA_AGENT_LIMIT
     const picked = unique.slice(0, limits.maxCandidates);
     const overCap = Math.max(0, Math.max(total, unique.length) - picked.length);
     if (picked.length === 0) {
-      finish(run, deps, { ...emptyResult(NONE_MATCH_NOTE), left_out: { no_transcript: 0, model_failed: 0, over_cap: overCap } });
+      finish(run, deps, { ...emptyResult(NONE_MATCH_NOTE), left_out: { ...emptyResult('').left_out, over_cap: overCap } });
       return;
     }
     run.total = picked.length;
 
-    // 3. Judge every candidate.
+    // 3. Read every call, then (audio mode) the listening results in one read, then judge every candidate.
     run.status = 'sorting';
-    const system = judgeSystem(run.lensActive ? 'lens' : run.accentLens ? 'not_judged' : 'none');
+    const audio = run.accentMode === 'audio';
+    const system = judgeSystem(run.accentMode);
     const judged: ResultRow[] = [];
     let noTranscript = 0;
     let modelFailed = 0;
+    let noAccentResult = 0;
     let stopCode: RunError | null = null;
     const stopNow = () => {
       if (stopCode) return true;
@@ -396,12 +445,52 @@ async function execute(run: Run, deps: EngineDeps, limits: typeof TA_AGENT_LIMIT
       else if (deps.now() - run.startedAt > limits.runDeadlineMs) stopCode = 'deadline';
       return stopCode !== null;
     };
+    const calls = new Map<string, CandidateCall>();
     await pool(picked, limits.parallel, stopNow, async (row) => {
+      let read = false;
       try {
         const call = await deps.readCall(row.id);
         if (stopNow()) return;
-        if (!call || !call.turns.some((t) => t.speaker === 'candidate' && t.text.trim() !== '')) {
+        if (call && call.turns.some((t) => t.speaker === 'candidate' && t.text.trim() !== '')) {
+          calls.set(row.id, call);
+          read = true;
+        } else {
           noTranscript += 1;
+        }
+      } catch {
+        // A failed transcript read: the candidate cannot be judged.
+        noTranscript += 1;
+      } finally {
+        if (!read && !stopCode) run.done += 1;
+      }
+    });
+    if (stopNow()) throw new Stop(stopCode ?? 'internal');
+    const toJudge = picked.filter((r) => calls.has(r.id));
+
+    let listening: Map<string, AccentScoreRow> | null = null;
+    if (audio && toJudge.length > 0) {
+      try {
+        if (!deps.readAccentScores) throw new Error('no_reader');
+        listening = await deps.readAccentScores(toJudge.map((r) => r.id));
+      } catch {
+        listening = null;
+        deps.logger.error('unknown_event', { phase: 'ta_agent_accent_read_failed' });
+      }
+      check();
+    }
+    const accentReadFailed = audio && toJudge.length > 0 && listening === null;
+    const heard = (cid: string) => listeningOf(listening?.get(cid)).kind === 'heard';
+    const accentLooked = audio ? toJudge.length : 0;
+    const accentMissing = audio ? toJudge.filter((r) => !heard(r.id)).length : 0;
+    // An accent-only request: nobody is judged without a listening result (they would only sink into Low). When the
+    // read failed, everyone is judged on the rest, as the note says.
+    const leaveOutUnheard = audio && interpreted.accentOnly && !accentReadFailed;
+
+    await pool(toJudge, limits.parallel, stopNow, async (row) => {
+      try {
+        const call = calls.get(row.id)!;
+        if (leaveOutUnheard && !heard(row.id)) {
+          noAccentResult += 1;
           return;
         }
         const ai = aiRecommendationOf(row.latest_recommendation);
@@ -413,6 +502,7 @@ async function execute(run: Run, deps: EngineDeps, limits: typeof TA_AGENT_LIMIT
             call,
             aiRecommendation: ai,
             aiScore: typeof row.latest_score === 'number' ? row.latest_score : null,
+            ...(audio ? { listening: listeningOf(listening?.get(row.id)) } : {}),
           }), { system, kind: 'judge' }));
         } catch {
           answer = null;
@@ -426,14 +516,14 @@ async function execute(run: Run, deps: EngineDeps, limits: typeof TA_AGENT_LIMIT
           candidate_id: row.id,
           name: typeof row.name === 'string' ? row.name : '',
           band: answer.band,
-          reason: answer.reason,
+          reason: audio ? stripAccentFigures(answer.reason) : answer.reason,
           ai_recommendation: ai,
           overrode_ai: overrodeAi(answer.band, ai),
         });
       } catch {
-        // A failed transcript read: the candidate cannot be judged.
-        noTranscript += 1;
+        modelFailed += 1;
       } finally {
+        calls.delete(row.id);
         if (!stopCode) run.done += 1;
       }
     });
@@ -469,9 +559,16 @@ async function execute(run: Run, deps: EngineDeps, limits: typeof TA_AGENT_LIMIT
       created.push(saved.id);
       buckets.push({ band, bucket_id: saved.id, name: saved.name, count: ids.length });
     }
+    if (audio) run.accentNote = accentReadFailed ? ACCENT_AUDIO_READ_FAILED_NOTE : accentAudioNote(accentMissing, accentLooked);
+    if (audio) {
+      deps.logger.info('unknown_event', {
+        phase: 'ta_agent_accent_counts',
+        error_type: `looked-${accentLooked}:missing-${accentMissing}:left-${noAccentResult}:rf-${accentReadFailed ? 1 : 0}`,
+      });
+    }
     finish(run, deps, {
       buckets,
-      left_out: { no_transcript: noTranscript, model_failed: modelFailed, over_cap: overCap },
+      left_out: { no_transcript: noTranscript, model_failed: modelFailed, over_cap: overCap, no_accent_result: noAccentResult },
       overrode_ai: judged.filter((r) => r.overrode_ai).length,
       rows: judged,
       note: null,
@@ -492,7 +589,7 @@ async function execute(run: Run, deps: EngineDeps, limits: typeof TA_AGENT_LIMIT
 function emptyResult(note: string): RunResult {
   return {
     buckets: BANDS.map((band) => ({ band, bucket_id: null, name: null, count: 0 })),
-    left_out: { no_transcript: 0, model_failed: 0, over_cap: 0 },
+    left_out: { no_transcript: 0, model_failed: 0, over_cap: 0, no_accent_result: 0 },
     overrode_ai: 0,
     rows: [],
     note,
@@ -510,7 +607,7 @@ function finish(run: Run, deps: EngineDeps, result: RunResult): void {
   const counts = result.buckets.map((b) => b.count).join('-');
   deps.logger.info('unknown_event', {
     phase: 'ta_agent_run_done',
-    error_type: `bands-${counts}:nt-${result.left_out.no_transcript}:mf-${result.left_out.model_failed}:oc-${result.left_out.over_cap}`,
+    error_type: `bands-${counts}:nt-${result.left_out.no_transcript}:mf-${result.left_out.model_failed}:oc-${result.left_out.over_cap}:na-${result.left_out.no_accent_result}`,
   });
 }
 

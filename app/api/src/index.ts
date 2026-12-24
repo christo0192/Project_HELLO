@@ -46,6 +46,10 @@ import {
   type TaPriorityRuntimeHandle,
 } from './lib/ta-priority/runtime.js';
 import {
+  createAccentAudioRuntime,
+  type AccentAudioRuntimeHandle,
+} from './lib/accent-audio/runtime.js';
+import {
   createR1Runtime,
   createR1StorageRuntime,
   type R1RuntimeHandle,
@@ -232,6 +236,20 @@ try {
   taPriorityRuntime = null;
 }
 
+// Accent listening agent (M060, migration 0245). Its own gate (`ACCENT_AUDIO_ENABLED`, plus the scorer's URL and
+// token): off or not configured, createAccentAudioRuntime returns null and constructs nothing: no scheduler, no
+// timer, no DB or scorer call. On, it sends the consented phone recordings of TA-pending candidates to the private
+// accent scorer and stores one result per candidate in its own side table. A failure to build it must never prevent
+// the API, or any other runtime, from serving.
+let accentAudioRuntime: AccentAudioRuntimeHandle | null = null;
+try {
+  accentAudioRuntime = createAccentAudioRuntime();
+} catch {
+  // Sanitized: the error is not logged verbatim because it can carry config text.
+  startupLogger.warn('unknown_event', { error_category: 'accent_audio_runtime_create_failed' });
+  accentAudioRuntime = null;
+}
+
 // ── R1 queue runtime (disabled by default) ────────────────────────────────────
 // A SIXTH independent try/catch, same rule as the five above. `createR1Runtime` returns
 // null unless `R1_ENABLED` is exactly "true", so with the shipped default nothing is
@@ -386,6 +404,10 @@ server.listen(env.port, () => {
     // Only present when TA_PRIORITY_ENABLED is on. The runtime itself holds off its first pass for 120 s.
     taPriorityRuntime.scheduler.start();
   }
+  if (accentAudioRuntime) {
+    // Only present when ACCENT_AUDIO_ENABLED is on and the scorer is configured. It holds off its first pass for 120 s.
+    accentAudioRuntime.scheduler.start();
+  }
   if (r1Runtime) {
     // Only present when R1_ENABLED is on. Start the assessment queue loop and the
     // pending-reject status loop now that the process is serving.
@@ -508,6 +530,15 @@ shutdown.boot(server).then(async (code) => {
       // Stopped in its own try, like the others. A pass cut short writes nothing (or a whole store
       // call); the next pass on any machine repairs the rows.
       await taPriorityRuntime.stop();
+    } catch {
+      // Never let a worker-stop failure change the process exit code.
+    }
+  }
+  if (accentAudioRuntime) {
+    try {
+      // Stopped in its own try, like the others. The scorer request in flight is aborted at once; that candidate's
+      // claim lapses and any machine takes it again on a later pass.
+      await accentAudioRuntime.stop();
     } catch {
       // Never let a worker-stop failure change the process exit code.
     }

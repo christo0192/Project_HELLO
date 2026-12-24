@@ -102,7 +102,7 @@ export function priorityAssistantRoutes(): Array<[string, string, Handler]> {
   return [
     ['GET', '/api/ta-pending-agent', (_r, db) => {
       const s = stateOf(db);
-      return ok({ enabled: s.armed, pending: s.armed ? s.pending : 0, running_run_id: null });
+      return ok({ enabled: s.armed, pending: s.armed ? s.pending : 0, running_run_id: null, accent: 'off' });
     }],
     ['POST', '/api/ta-pending-agent/runs', ({ body }, db) => {
       const s = stateOf(db);
