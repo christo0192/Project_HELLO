@@ -932,7 +932,16 @@ begin
   perform _wb.ok(s, 'test_gate_none', _wb.check(e, _wb.ist(28, '11:00'), n) = 'none');
   update screening_v2.phone_test_gates set consumed_at = n where request_id = 'wb-b08-gate';
   perform _wb.ok(s, 'ok_again', _wb.check(e, _wb.ist(28, '11:00'), n) = 'ok');
-  -- three reached dials this cycle: closed; a changed number: closed
+  -- a changed number (the thread is the old one's): closed, never the new number (FX-6)
+  update screening_v2.candidates set phone_e164 = '+919999480899' where id = _wb.cand_of(e);
+  perform _wb.ok(s, 'changed_number_closed', _wb.check(e, _wb.ist(28, '11:00'), n) = 'closed');
+  update screening_v2.candidates set phone_e164 = '+9199994' || '00801' where id = _wb.cand_of(e);
+  perform _wb.ok(s, 'number_back_ok', _wb.check(e, _wb.ist(28, '11:00'), n) = 'ok');
+  -- a suppressed number: closed
+  perform screening_v2.suppress_candidate_phone(_wb.cand_of(e), 'candidate_opt_out', 'candidate', null, n);
+  perform _wb.ok(s, 'suppressed_closed', _wb.check(e, _wb.ist(28, '11:00'), n) = 'closed');
+  delete from screening_v2.phone_suppressions where candidate_id = _wb.cand_of(e);
+  -- three reached dials this cycle: closed
   perform _wb.attempt(e, _wb.at(20), 'ended', 'disconnected', true);
   perform _wb.attempt(e, _wb.at(21), 'ended', 'disconnected', true);
   perform _wb.attempt(e, _wb.at(22), 'ended', 'disconnected', true);
