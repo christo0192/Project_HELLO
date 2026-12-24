@@ -8121,7 +8121,7 @@ class TestPerTurnInstructionsWithoutResume(unittest.TestCase):
                     break
             calls.append(src[start + len(opener):end])
             start = src.find(opener, end)
-        self.assertEqual(len(calls), 6)
+        self.assertEqual(len(calls), 7)
         for args in calls:
             with self.subTest(args=" ".join(args.split())):
                 self.assertIn(
