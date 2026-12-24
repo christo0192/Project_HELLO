@@ -750,7 +750,10 @@ $$;
 -- [Cancel this time] (M1): cancel the cycle's own WhatsApp booking, then EXACTLY the deferral of
 -- whatsapp_apply_action's "Call me tomorrow" (never an immediate call). With this cycle's two deferrals
 -- used, the booking is kept and the team looks. A booking made on a call or by staff is never cancelled here.
-create or replace function screening_v2.whatsapp_book_cancel(p_thread_id uuid, p_now timestamptz)
+-- Stale guard (as whatsapp_book_take): a Cancel whose Meta time p_at is older than the tap that made the newest
+-- booking answers book_cancel_stale and changes nothing (the candidate's newest word was that booking). A
+-- Cancel that cancels stamps book_tap_at, so an older Yes delivered after it is stale in whatsapp_book_take.
+create or replace function screening_v2.whatsapp_book_cancel(p_thread_id uuid, p_at timestamptz, p_now timestamptz)
 returns text
 language plpgsql
 security definer
@@ -765,6 +768,9 @@ begin
   select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id for update;
   if not found then
     return 'no_thread';
+  end if;
+  if p_at is not null and v_thr.book_tap_at is not null and p_at < v_thr.book_tap_at then
+    return 'book_cancel_stale';
   end if;
   perform pg_advisory_xact_lock(hashtext('ashby_phone_engagement'), hashtext(v_thr.application_link_id::text));
   perform 1 from screening_v2.ashby_application_links where id = v_thr.application_link_id for update;
@@ -806,6 +812,7 @@ begin
                           + make_interval(mins => screening_v2.whatsapp_wait_minutes()),
          deferrals = case when deferral_cycle = v_eng.cycle_number then deferrals + 1 else 1 end,
          deferral_cycle = v_eng.cycle_number,
+         book_tap_at = coalesce(p_at, p_now),
          pending_confirm = null, pending_confirm_at = null, last_activity_at = p_now, updated_at = p_now
    where id = v_thr.id;
   perform screening_v2.whatsapp_book_say(p_thread_id, 'bkcancelled', p_now);
@@ -922,7 +929,7 @@ begin
     when 'book_times' then screening_v2.whatsapp_book_list(v_thr.id, '', v_xpp, p_now)
     when 'book_take' then screening_v2.whatsapp_book_take(v_thr.id, screening_v2.whatsapp_book_slot(p_arg), p_at,
                                                           v_xpp, p_now)
-    when 'book_unbook' then screening_v2.whatsapp_book_cancel(v_thr.id, p_now)
+    when 'book_unbook' then screening_v2.whatsapp_book_cancel(v_thr.id, p_at, p_now)
     else 'book_invalid' end;
 end;
 $$;
@@ -1800,9 +1807,10 @@ comment on function screening_v2.whatsapp_book_take(uuid, timestamptz, timestamp
   '0246 "Book a call time": the Yes, call then button, the only path that books. X1: the slot check and '
   'schedule_phone_appointment first; only on ok, in the same subtransaction, the cold Yes and the deferral clear. '
   'A refused slot writes nothing but the reply.';
-comment on function screening_v2.whatsapp_book_cancel(uuid, timestamptz) is
+comment on function screening_v2.whatsapp_book_cancel(uuid, timestamptz, timestamptz) is
   '0246 "Book a call time" (M1): cancels the cycle''s own WhatsApp booking, then today''s Call me tomorrow '
-  'deferral; with both deferrals used the booking is kept and the team looks.';
+  'deferral; with both deferrals used the booking is kept and the team looks. A tap older than the newest '
+  'booking tap is stale and changes nothing.';
 comment on function screening_v2.whatsapp_book_drop(uuid, timestamptz) is
   '0246 "Book a call time" (X3): cancels every live WhatsApp booking on the thread''s link; the count. No reply.';
 comment on function screening_v2.whatsapp_book_drop_line(text, timestamptz) is

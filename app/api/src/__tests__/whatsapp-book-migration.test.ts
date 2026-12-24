@@ -303,7 +303,7 @@ describe('the docker harness (scripts/test-whatsapp-book.sh), its CI job and the
     expect(ASSERT).toContain("raise exception 'wb FAIL %/%: %'");
     for (const s of ['B02_x1_refusal', 'B03_x1_success', 'B04_x2_switch_off', 'B05_x3_stop_maybe', 'B06_x3_stop_and_no', 'B07_x4_ask_only',
       'B08_slot_edges', 'B09_two_a_day', 'B10_capacity', 'B11_change_and_cancel', 'B12_taken', 'B13_phone_parsing', 'B14_due_read',
-      'B15_duplicate', 'B16_quiet_and_cap', 'B17_switch']) {
+      'B15_duplicate', 'B16_quiet_and_cap', 'B17_switch', 'B18_stale_cancel']) {
       expect(ASSERT, s).toContain(`'${s}'`);
     }
   });

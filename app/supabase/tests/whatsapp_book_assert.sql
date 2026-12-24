@@ -28,6 +28,8 @@
 -- B15  wb duplicate delivery (one booking, one reply)
 -- B16  wb staff quiet, cap (a typed time while quiet; a tap books; the 9th reply of the day)
 -- B17  wb switch and grants; the status read; the chat settle; the list mask; typed refusals; in_call
+-- B18  wb stale cancel (review MINOR 1: an older Cancel delivered after a newer Yes changes nothing; an older
+--      Yes delivered after a Cancel is stale)
 -- =====================================================================
 
 set client_min_messages = notice;
@@ -1322,6 +1324,57 @@ begin
   perform _wb.ok(s, 'in_call_nothing', _wb.act(r, 'book_take_in_call') = 1 and _wb.all_replies(c) = 0 and _wb.appts(c) = 0, r::text);
   r := _wb.btn(c, 'unbook', null, _wb.at(54, 5));
   perform _wb.ok(s, 'cancel_in_call', _wb.act(r, 'book_cancel_in_call') = 1 and _wb.all_replies(c) = 0, r::text);
+end;
+$$;
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- B18 wb stale cancel.
+-- ═══════════════════════════════════════════════════════════════════════
+-- A booking button whose Meta time p_at is older than its delivery p_now (out of order, or a Meta retry).
+create function _wb.btn_late(p_eng uuid, p_choice text, p_slot text, p_at timestamptz, p_now timestamptz)
+returns jsonb language sql as $$
+  select screening_v2.whatsapp_record_inbound(jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+    'mid_sha', screening_v2.sha256_hex('in.' || gen_random_uuid()::text),
+    'from_sha', _wb.digest_of(p_eng),
+    'kind', 'button', 'choice', p_choice, 'label', p_choice, 'book_slot', p_slot,
+    'thread_hint', _wb.tid(p_eng)::text,
+    'at', to_char(p_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))), false, p_now);
+$$;
+
+do $$
+declare s constant text := 'B18_stale_cancel'; e uuid; r jsonb; t screening_v2.whatsapp_threads%rowtype; n integer;
+  d integer := 60;
+begin
+  e := _wb.warm('wb-b18', '01801', _wb.at(d, 1));
+  perform _wb.book(true);
+  r := _wb.btn(e, 'at', _wb.s12(_wb.ist(d + 1, '10:00')), _wb.at(d, 5));
+  perform _wb.ok(s, 'first', _wb.act(r, 'book_take_ok') = 1, r::text);
+  -- the newest word: a Yes for 12:30, tapped at +8
+  r := _wb.btn(e, 'at', _wb.s12(_wb.ist(d + 1, '12:30')), _wb.at(d, 8));
+  perform _wb.ok(s, 'moved', _wb.act(r, 'book_take_moved') = 1, r::text);
+  n := _wb.all_replies(e);
+  -- a Cancel tapped at +6 (before that Yes) delivered at +9: stale, the 12:30 booking stays, no reply, no deferral
+  r := _wb.btn_late(e, 'unbook', null, _wb.at(d, 6), _wb.at(d, 9));
+  t := _wb.thread(e);
+  perform _wb.ok(s, 'cancel_stale', _wb.act(r, 'book_cancel_stale') = 1 and (_wb.live(e)).starts_at = _wb.ist(d + 1, '12:30')
+    and _wb.all_replies(e) = n and _wb.replies(e, 'bkcancelled') = 0 and t.deferred_until is null and coalesce(t.deferrals, 0) = 0
+    and t.book_tap_at = _wb.at(d, 8), r::text);
+  -- a Cancel tapped at +10: cancelled, and its tap time is kept as the newest
+  r := _wb.btn(e, 'unbook', null, _wb.at(d, 10));
+  t := _wb.thread(e);
+  perform _wb.ok(s, 'cancel_ok', _wb.act(r, 'book_cancel_ok') = 1 and (_wb.live(e)).id is null
+    and t.book_tap_at = _wb.at(d, 10), r::text);
+  n := _wb.all_replies(e);
+  -- a Yes tapped at +9 (before the Cancel) delivered at +11: stale, nothing booked, no reply
+  r := _wb.btn_late(e, 'at', _wb.s12(_wb.ist(d + 1, '15:00')), _wb.at(d, 9), _wb.at(d, 11));
+  perform _wb.ok(s, 'yes_after_cancel_stale', _wb.act(r, 'book_take_stale') = 1 and (_wb.live(e)).id is null
+    and _wb.all_replies(e) = n, r::text);
+  -- a Cancel with no Meta time is never stale (as the take): nothing to cancel
+  r := to_jsonb(screening_v2.whatsapp_book_cancel(_wb.tid(e), null, _wb.at(d, 12)));
+  perform _wb.ok(s, 'no_time_not_stale', r = '"book_cancel_none"'::jsonb, r::text);
+  -- a new Yes tapped after the Cancel books
+  r := _wb.btn(e, 'at', _wb.s12(_wb.ist(d + 1, '15:00')), _wb.at(d, 13));
+  perform _wb.ok(s, 'yes_after_cancel', _wb.act(r, 'book_take_ok') = 1 and (_wb.live(e)).starts_at = _wb.ist(d + 1, '15:00'), r::text);
 end;
 $$;
 
