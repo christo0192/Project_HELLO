@@ -222,14 +222,16 @@ describe('0244 TA priority: the table, the reads and the store', () => {
       expect(declaration(M0244, name)).toContain(token);
       if (earlier) expect(declaration(read(earlier), name)).not.toContain(token);
     }
-    // Appended at the end of the list; only 0245's five new-function checks follow (candidate-accent-scores-migration.test.ts).
+    // Appended at the end of the list; only 0245's five new-function checks follow (candidate-accent-scores-migration.test.ts),
+    // then 0246's five (WhatsApp call booking, whatsapp-book-migration.test.ts).
     const list = drift.slice(drift.indexOf('CHECKS=(\n'), drift.indexOf('\n)\n', drift.indexOf('CHECKS=(\n')));
     const lines = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
     const at = lines.indexOf(`"${checks.at(-1)![0]}|${checks.at(-1)![2]}"`);
     expect(at).toBeGreaterThan(0);
     expect(lines.slice(at + 1).map((l) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(l)?.[1]))
       .toEqual(['candidate_accent_recordings', 'candidate_accent_audio_inputs', 'candidate_accent_claim', 'candidate_accent_store',
-        'candidate_accent_scores_read']);
+        'candidate_accent_scores_read', 'schedule_phone_appointment', 'whatsapp_apply_action', 'whatsapp_record_inbound',
+        'list_phone_wa_book_due', 'whatsapp_book_take']);
   });
 
   it('grants: the helper and the builders to no API role; the job and the legacy read to service_role only', () => {

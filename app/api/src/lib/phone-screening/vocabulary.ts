@@ -291,8 +291,11 @@ export type PhoneAppointmentStatus = (typeof PHONE_APPOINTMENT_STATUSES)[number]
 /** The two statuses `cancel_phone_appointment` and the expiry sweeper act on. */
 export const PHONE_LIVE_APPOINTMENT_STATUSES = ['scheduled', 'confirmed'] as const;
 
-/** `chk_phone_appointments_source` / `schedule_phone_appointment`'s allowlist. */
-export const PHONE_APPOINTMENT_SOURCES = ['candidate_voice', 'hr_manual', 'system_deferral'] as const;
+/**
+ * `chk_phone_appointments_source` / `schedule_phone_appointment`'s allowlist. 0246 (M063) adds
+ * `candidate_whatsapp`: a time the candidate booked with Christy on WhatsApp.
+ */
+export const PHONE_APPOINTMENT_SOURCES = ['candidate_voice', 'hr_manual', 'system_deferral', 'candidate_whatsapp'] as const;
 
 export type PhoneAppointmentSource = (typeof PHONE_APPOINTMENT_SOURCES)[number];
 

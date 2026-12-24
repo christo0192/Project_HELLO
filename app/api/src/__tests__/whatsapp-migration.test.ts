@@ -88,6 +88,9 @@ describe('0216 / 0217 placement', () => {
     const sim = new Set(['whatsapp_chat_claim', 'whatsapp_apply_action']);
     // 0238 (M057, Bot knowledge) re-declares no function at all (whatsapp-knowledge-migration.test.ts): no
     // exemption, the loop below holds it to that.
+    // 0246 (M063, WhatsApp call booking) re-declares these two, the newest body byte for byte plus marked
+    // hunks; whatsapp-book-migration.test.ts pins that.
+    const book = new Set(['whatsapp_apply_action', 'whatsapp_record_inbound']);
     const all = files();
     for (const later of all.slice(all.indexOf(FILE_0217) + 1)) {
       const text = read(later);
@@ -96,6 +99,7 @@ describe('0216 / 0217 placement', () => {
         if (later === '0230_whatsapp_tap_to_call.sql' && tap.has(name)) continue;
         if (later === '0231_whatsapp_staff_reply.sql' && staff.has(name)) continue;
         if (later === '0235_whatsapp_sim_fixes.sql' && sim.has(name)) continue;
+        if (later === '0246_whatsapp_book_call.sql' && book.has(name)) continue;
         expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
       }
     }
