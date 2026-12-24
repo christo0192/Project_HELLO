@@ -18,6 +18,14 @@ class R1ContextError(RuntimeError):
     """Raised when the R1 context cannot be securely fetched and validated."""
 
 
+# What this worker can run, declared in every context request (design v3 section 3.4).  The API
+# answers a round pinned to a structured bot only to a worker that declares ``structured_v1``; an
+# older worker (no capability) gets 409 with its start given back, never the mock call.  The API
+# ignores the key for every other round, so the role-play body is unchanged.
+STRUCTURED_CAPABILITY = "structured_v1"
+WORKER_CAPABILITIES: tuple[str, ...] = (STRUCTURED_CAPABILITY,)
+
+
 def validate_roleplay_mode(context: dict[str, Any], *, staged: bool) -> str:
     """Validate the authenticated API envelope against the worker's latched mode.
 
@@ -77,7 +85,7 @@ async def fetch_context(
         context = await asyncio.to_thread(
             requester,
             "/api/internal/r1/context",
-            {"room": room},
+            {"room": room, "capabilities": list(WORKER_CAPABILITIES)},
             timeout,
         )
     except Exception as exc:  # requester is injected by tests and must fail closed too.
