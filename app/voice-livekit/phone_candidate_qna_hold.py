@@ -81,7 +81,11 @@ _GO_AHEAD_UNIT = (
     r"(?:(?:please|you\s+can|you\s+may|we\s+can|let'?s|lets|can\s+you|could\s+you|shall\s+we|"
     r"should\s+we|can\s+we)\s+)?(?:go\s+ahead|carry\s+on|continue|proceed|go\s+on|move\s+on|start|"
     r"ask(?:\s+(?:me|your|the))?(?:\s+(?:your|the|my))?(?:\s+questions?)?)(?:\s+(?:with\s+)?(?:your|the)\s+questions?)?|"
-    r"go\s+for\s+it|" + _FILLER_WORDS + r")"
+    r"go\s+for\s+it|"
+    # Round 3 (finding 1): more ways to say "carry on" after the check line.
+    r"no\s+problem|no\s+issues?|(?:you\s+can|you\s+may)\s+(?:go|ask|start)|go|bas|"
+    r"(?:aap\s+)?(?:boliye|bolo|bolie|puchiye|poochiye|puchhiye|pucho|poocho|puchho)|"
+    r"aage\s+(?:badhiye|badho|chaliye)|" + _FILLER_WORDS + r")"
 )
 _GO_AHEAD_RE = re.compile(r"^\W*" + _GO_AHEAD_UNIT + r"(?:\W+" + _GO_AHEAD_UNIT + r")*\W*$", re.I)
 _FILLER_ONLY_RE = re.compile(r"^\W*" + _FILLER_WORDS + r"(?:\W+" + _FILLER_WORDS + r")*\W*$", re.I)
@@ -92,10 +96,10 @@ _STILL_HAVE_RE = re.compile(
     r"\b(?:"
     r"(?:haven'?t|have\s+not|havent|not)\s+(?:yet\s+)?(?:finished|done|completed|over)(?:\s+with)?"
     r"(?:\s+(?:my|all|asking|all\s+my|my\s+all))*\s+(?:questions?|doubts?|queries)"
-    r"|(?:i\s+)?(?:still\s+)?(?:have|got)\s+(?:some|a\s+few|few|more|other|another|one\s+more|a\s+couple\s+of|"
+    r"|(?:i\s+|i'?ve\s+)(?:still\s+)?(?:have|got)\s+(?:some|a\s+few|few|more|other|another|one\s+more|a\s+couple\s+of|"
     r"couple\s+of|two|2|three|3|many|lots\s+of|a\s+lot\s+of)\s+(?:more\s+)?(?:questions?|doubts?|queries)"
     r"|(?:i\s+)?still\s+have\s+(?:a\s+)?(?:questions?|doubts?|queries)"
-    r"|(?:i\s+)?(?:have|got)\s+(?:a|one)\s+(?:more\s+)?(?:question|doubt|query)"
+    r"|(?:i\s+|i'?ve\s+)(?:have|got)\s+(?:a|one)\s+(?:more\s+)?(?:question|doubt|query)"
     r"|one\s+more\s+(?:question|doubt|query|thing)"
     r"|(?:can|could|may)\s+i\s+(?:please\s+)?ask\s+(?:you\s+)?(?:something|a\s+question|one\s+more|another|more|"
     r"a\s+few|some)"
@@ -133,6 +137,22 @@ _WANTS_INFO_RE = re.compile(
 )
 _FIRST_SENTENCE_RE = re.compile(r"[^.?!]+[.?!]?")
 _NOT_INTERESTED_RE = re.compile(r"\bnot\s+interested\b|\binterest(?:ed)?\s+nahi\b|\bno\s+thanks?\b", re.I)
+#: Round 3 (finding 2): not interested / decline / wrong person: never a HOLD question.
+_REFUSAL_RE = re.compile(
+    r"\bnot\s+interested\b|\binterest(?:ed)?\s+nahi\b|\bno\s+thanks?\b|\bwrong\s+(?:number|person|guy)\b|"
+    r"\b(?:don'?t|do\s+not|stop)\s+call(?:ing)?\s+me\b|\bnot\s+looking\b|\bnahi\s+chahiye\b|"
+    r"\bremove\s+my\s+number\b|\bnot\s+(?:me|the\s+right\s+person)\b|\bnever\s+applied\b",
+    re.I,
+)
+_STILL_HAVE_MAX_WORDS = 10
+#: Affirmation-only words: a short reply to the check line made only of these
+#: is a go-ahead even where a yes/no reader would credit it.
+_AFFIRM_WORDS = frozenset((
+    "i", "i'm", "im", "am", "okay", "ok", "with", "that", "it", "it's", "this", "is", "fine", "good", "yes",
+    "yeah", "yep", "ya", "no", "sure", "totally", "absolutely", "problem", "you", "can", "go", "ahead", "me",
+    "all", "right", "alright", "haan", "han", "ji", "theek", "thik", "hai", "bas", "great", "cool", "perfect",
+    "carry", "on", "continue", "please", "boliye", "puchiye", "poochiye", "aage", "badhiye", "now", "so",
+))
 
 
 def go_ahead(text: Any) -> bool:
@@ -154,12 +174,33 @@ def go_ahead(text: Any) -> bool:
     return True
 
 
+def refusal(text: Any) -> bool:
+    """Round 3 (finding 2): a not-interested, decline, withdrawal or
+    wrong-person shape ("Not interested. Why are you calling me?", "Who is
+    this? You have the wrong number."): today's readers own it. Pure."""
+    clean = _clean(text)
+    if not clean:
+        return False
+    return bool(_REFUSAL_RE.search(clean)) or phone.classify_midcall_withdrawal(clean) is not None
+
+
+def affirmation_only(text: Any) -> bool:
+    """Round 3 (finding 1): the turn is made only of affirmation words ("I'm
+    okay with that", "Yes you can go"). Pure."""
+    words = [w.strip("'").lower() for w in re.findall(r"[A-Za-z']+", _clean(text))]
+    return bool(words) and all(w in _AFFIRM_WORDS for w in words)
+
+
 def still_have_questions(text: Any) -> bool:
     """The turn says the candidate still has questions ("wait, I have more
     questions", "no, I haven't finished my questions", "can I ask you
-    something?"). "I don't have any more questions" is not. Pure."""
+    something?"). "I don't have any more questions" is not, nor a long
+    answer that only mentions queries ("I got a lot of queries daily and I
+    resolve them on Freshdesk"). Pure."""
     clean = _clean(text)
-    if not clean:
+    if not clean or refusal(clean):
+        return False
+    if len(clean.split()) > _STILL_HAVE_MAX_WORDS and not carries_question(clean):
         return False
     match = _STILL_HAVE_RE.search(clean)
     if match is None:
@@ -186,7 +227,7 @@ def candidate_question(text: Any, route: Any = None, question_back: Any = None) 
     statement. A whole-turn go-ahead phrased as a question ("can you
     continue?") is not. Pure."""
     clean = _clean(text)
-    if not clean or go_ahead(clean) or phone.is_callback_request(clean):
+    if not clean or go_ahead(clean) or phone.is_callback_request(clean) or refusal(clean):
         return False
     if route in ("candidate_question", "role_clarification"):
         return True
@@ -233,6 +274,8 @@ def hold_turn_kind(text: Any, route: Any = None, question_back: Any = None) -> s
         return FILLER
     if go_ahead(clean):
         return GO_AHEAD
+    if refusal(clean):
+        return OTHER  # Round 3 (finding 2): today's readers own it
     if still_have_questions(clean):
         return QUESTION if carries_question(clean) else MORE
     if candidate_question(clean, route, question_back):
@@ -264,6 +307,10 @@ class HoldState:
     in_hold: bool = False
     key: str | None = None
     rounds: int = 0
+    #: Round 3 (finding 6): check-agains given for fillers / cut go-aheads
+    #: since the last HOLD reply that was not a check-again.
+    fillers: int = 0
+    cut_go_aheads: int = 0
 
     def count(self, key: str) -> int:
         return int(self.consecutive.get(key, 0))
@@ -286,9 +333,13 @@ class HoldState:
         self.in_hold = True
         self.key = key
         self.rounds = 1
+        self.fillers = 0
+        self.cut_go_aheads = 0
 
     def round(self) -> int:
         self.rounds += 1
+        self.fillers = 0
+        self.cut_go_aheads = 0
         return self.rounds
 
     def exit(self) -> None:
@@ -298,6 +349,8 @@ class HoldState:
         self.in_hold = False
         self.key = None
         self.rounds = 0
+        self.fillers = 0
+        self.cut_go_aheads = 0
 
     def holding(self, key: str) -> bool:
         return self.in_hold and self.key == key
@@ -422,9 +475,18 @@ def _source_rule() -> str:
         return ""
 
 
+def evict_heard(heard: list, limit: int = 4) -> None:
+    """Round 3 (finding 7): bound S27's per-key words to ``limit`` entries,
+    the oldest UNCOUNTED entry first, so HOLD turns never push counted
+    answer words out (all counted: the oldest goes). In place."""
+    while len(heard) > limit:
+        drop = next((i for i, e in enumerate(heard) if not e.get("counts")), 0)
+        del heard[drop]
+
+
 # ── the HOLD reply repair (finding 5) ────────────────────────────────────
 
-_REPLY_SENTENCE_RE = re.compile(r"[^.!?]+[.!?]*")
+_REPLY_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 _CHECK_LIKE_RE = re.compile(
     r"^\W*(?:(?:so|and|okay|ok|great|sure|alright)\W+)*(?:is\s+there\s+)?anything\s+else\b"
     r"|\b(?:carry\s+on|go\s+on|continue)\s+with\s+(?:my|the)\s+questions\b"
@@ -434,23 +496,23 @@ _CHECK_LIKE_RE = re.compile(
 
 
 def repair_hold_reply(speech: Any, check_line: Any = CHECK_LINE) -> str | None:
-    """The HOLD reply as it may be spoken: the model's answer sentences up to
-    (not including) the first sentence that asks the candidate anything other
-    than the check, then the fixed check line exactly once. A screening
-    question the model tacked on (or any other question act) is never kept,
-    and a reply that left the check out gets it appended. None: nothing
-    speakable. Pure."""
+    """The HOLD reply as it may be spoken: the model's statement sentences,
+    word for word (only runs of white space are joined), without any sentence
+    that asks the candidate something (a tacked-on screening question or any
+    other ask) or words the check its own way, then the fixed check line
+    exactly once. Sentences end only at . ! or ? followed by a space, so
+    "9 a.m." and "3.5 LPA" are never split. None: nothing speakable. Pure."""
     check = _clean(check_line) or CHECK_LINE
-    clean = _clean(speech)
-    if not clean:
+    compact = " ".join(str(speech).split()) if isinstance(speech, str) else ""
+    if not compact:
         return None
     kept: list[str] = []
-    for sentence in (s.strip() for s in _REPLY_SENTENCE_RE.findall(clean)):
+    for sentence in (s.strip() for s in _REPLY_SPLIT_RE.split(compact)):
         if not sentence:
             continue
-        if _CHECK_LIKE_RE.search(sentence):
+        if _CHECK_LIKE_RE.search(_clean(sentence)):
             continue  # the model's own wording of the check: the fixed one is appended
         if phone.phone_generated_question_act_count(sentence) > 0:
-            break  # a screening question (or any other ask): nothing after it is kept
+            continue  # an ask (finding 4: the statements after it are kept)
         kept.append(sentence)
     return " ".join(kept + [check]).strip()

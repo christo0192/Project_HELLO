@@ -289,7 +289,7 @@ class TestInterruptedHoldReply(_HoldCall):
                 })
                 line = snapshot.get("fallback") or ""
                 if cut:
-                    line = line.split(".")[0] + " -"  # only the start of the answer played
+                    line = " ".join(line.split()[:2]) + " -"  # only the start played (the check not yet heard)
                 self.deliver(hooks, line)
                 if cut:
                     hooks["reply_handle"][0].interrupted = True
@@ -378,6 +378,131 @@ class TestSilencePromptInHold(_HoldCall):
         self.assertEqual(out["keys"], ["crm"])
         self.assertEqual(out["rows"]["crm"]["disposition"], "asked_answered")
         self.assertIn("escalation", trace[3]["instructions"], "the call moves on to the next question")
+
+
+class TestRound3Readers(unittest.TestCase):
+    """Adversarial review round 3: findings 1, 2, 3, 4, 5, 7 (pure parts)."""
+
+    def test_replies_to_the_check_line_are_go_aheads(self):
+        for text in ("Okay no problem", "Yes, okay, no problem", "Haan boliye", "Yes you can go", "Ji puchiye",
+                     "Aage badhiye", "Yeah fine go", "Okay bas", "yes", "no", "Sure, carry on"):
+            with self.subTest(text=text):
+                self.assertEqual(h.hold_turn_kind(text), h.GO_AHEAD)
+        self.assertTrue(h.affirmation_only("I'm okay with that"))
+        self.assertFalse(h.affirmation_only("Thirty days notice"))
+
+    def test_refusals_are_never_questions(self):
+        for text in ("Not interested. Why are you calling me?", "Not interested, which company is this?",
+                     "Who is this? You have the wrong number."):
+            with self.subTest(text=text):
+                self.assertTrue(h.refusal(text))
+                self.assertFalse(h.candidate_question(text))
+                self.assertFalse(h.still_have_questions(text))
+                self.assertEqual(h.hold_turn_kind(text), h.OTHER)
+        self.assertFalse(h.refusal("What are the shift timings?"))
+
+    def test_answers_that_mention_queries_are_not_still_have(self):
+        for text in ("When customers have some doubts about the product, I explain it",
+                     "I got a lot of queries daily and I resolve them on Freshdesk"):
+            with self.subTest(text=text):
+                self.assertFalse(h.still_have_questions(text))
+        for text in ("I have a few more questions", "Wait, I have one more question", "Can I ask you something?"):
+            with self.subTest(text=text):
+                self.assertTrue(h.still_have_questions(text))
+
+    def test_repair_keeps_the_answer_words(self):
+        reply = "That\u2019s a good question. The shift is 9 a.m. to 6 p.m. and pay is 3.5 LPA."
+        self.assertEqual(h.repair_hold_reply(reply), reply + " " + h.CHECK_LINE)
+
+    def test_repair_keeps_statements_after_a_question(self):
+        self.assertEqual(h.repair_hold_reply("Good question, is it the timing you mean? It is 9 to 6."),
+                         "It is 9 to 6. " + h.CHECK_LINE)
+
+    def test_counted_words_are_never_evicted_first(self):
+        heard = [{"exchange": 1, "counts": True}] + [{"exchange": i, "counts": False} for i in range(2, 7)]
+        h.evict_heard(heard, 4)
+        self.assertEqual([e["exchange"] for e in heard], [1, 4, 5, 6])
+
+
+class TestRound3ThroughTheCoordinator(_HoldCall):
+    """Round 3 findings 1, 2 and 6 at the coordinator."""
+
+    cut_call = TestInterruptedHoldReply.cut_call
+    OPEN = (("crm", "Is it work from home?", False), ("crm", "What would be the work timing?", False))
+
+    def run_rows(self, rows):
+        return self.run_virtual(lambda clock: self.cut_call(clock, self.OPEN + tuple(rows)), ON)
+
+    def test_okay_with_that_is_a_go_ahead_not_an_answer(self):
+        out = self.run_rows([("crm", "I'm okay with that"), ("crm", "I have used Salesforce and Zendesk.")])
+        trace = out["trace"]
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[2]["instructions"])
+        self.assertNotIn("crm", trace[2]["keys"])
+        self.assertEqual(out["rows"]["crm"]["disposition"], "asked_answered")
+        self.assertNotIn("okay with that", str(out["rows"]["crm"]["turns"]))
+
+    def test_refusal_in_hold_is_not_a_hold_round(self):
+        out = self.run_rows([("crm", "Not interested, which company is this?")])
+        self.assertNotIn(h.HOLD_ANSWER_INSTRUCTION, out["trace"][2]["instructions"])
+        self.assertNotIn(h.HOLD_CHECK_AGAIN_INSTRUCTION, out["trace"][2]["instructions"])
+
+    def test_second_cut_go_ahead_is_taken(self):
+        self.OPEN = (self.OPEN[0], ("crm", "What would be the work timing?", True))
+        out = self.run_rows([("crm", "Okay.", True), ("crm", "Okay.", False)])
+        trace = out["trace"]
+        self.assertIn(h.HOLD_CHECK_AGAIN_INSTRUCTION, trace[2]["instructions"])
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[3]["instructions"])
+
+    def test_question_plus_answer_in_hold_is_credited(self):
+        mixed = "Is there a cab facility? I have used Salesforce and Zendesk for tickets and calls every day."
+        out = self.run_rows([("crm", mixed)])
+        self.assertNotIn(h.HOLD_ANSWER_INSTRUCTION, out["trace"][2]["instructions"])
+        self.assertEqual(out["rows"]["crm"]["disposition"], "asked_answered")
+
+    def test_fillers_get_one_check_again_then_no_reply(self):
+        out = self.run_rows([("crm", "Hmm."), ("crm", "Hmm."), ("crm", "Okay.")])
+        trace = out["trace"]
+        self.assertIn(h.HOLD_CHECK_AGAIN_INSTRUCTION, trace[2]["instructions"])
+        self.assertEqual(trace[3]["instructions"], "")
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[4]["instructions"])
+
+
+class TestRound3InterestRefusal(unittest.IsolatedAsyncioTestCase):
+    """Round 3 finding 2: in the interest check a refusal that also asks
+    something is read by today's reader / judge, inside HOLD too."""
+
+    async def asyncSetUp(self):
+        from tests import test_m036_interest_check as ic
+
+        self.ic = ic
+        case = ic._Interest("run")
+        self.case = case
+        env = patch.dict(os.environ, {**ic.ON, h.FLAG: "on"})
+        env.start()
+        self.addCleanup(env.stop)
+        await case.asyncSetUp()
+        for cleanup in getattr(case, "_cleanups", ())[::-1]:
+            self.addCleanup(cleanup[0], *cleanup[1], **cleanup[2])
+
+    async def test_refusal_outside_and_inside_hold(self):
+        from tests import gate_replay as gr
+        import phone_interest as pi
+
+        refusal = "Not interested, which company is this?"
+        q1, q2 = "What is the salary for this role?", "Is it work from home?"
+        answers = {refusal: gr.judge_json("not_interested", "Not interested"),
+                   q1: gr.judge_json("question", q1), q2: gr.judge_json("question", q2)}
+        c, _, _ = await self.case.coordinator(answers)
+        injected, _ = await self.case._turn(c, refusal)
+        self.assertIn(pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, injected)
+        self.assertNotIn("carry on with my questions", injected)
+
+        c, _, _ = await self.case.coordinator(answers)
+        await self.case._turn(c, q1)
+        injected, _ = await self.case._turn(c, q2)
+        self.assertIn("carry on with my questions", injected)  # HOLD
+        injected, _ = await self.case._turn(c, refusal)
+        self.assertIn(pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, injected)
 
 
 class TestHoldReplyThroughLlmNode(unittest.IsolatedAsyncioTestCase):

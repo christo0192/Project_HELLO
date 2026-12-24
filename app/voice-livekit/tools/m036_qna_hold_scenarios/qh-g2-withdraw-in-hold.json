@@ -110,7 +110,7 @@
  "expect": {
   "hold": [
    "enter",
-   "exit_other"
+   "exit_preempted"
   ],
   "held": "q1",
   "ending": "opt_out",

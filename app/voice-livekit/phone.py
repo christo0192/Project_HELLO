@@ -19551,6 +19551,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         )
                     if repaired:
                         yield repaired
+                    speech = repaired
+                    self._m036_audit_reply_claims(speech)  # M036 S09, log-only, after speech
                     return
                 async for chunk in result:
                     yield chunk
@@ -19905,8 +19907,9 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                     if prefix_released and released_text:
                         # The early prefix was already spoken: speak only the
                         # rest (or, if the repair cut into it, only the check).
-                        if repaired.startswith(released_text):
-                            rest = repaired[len(released_text):].strip()
+                        spoken = " ".join(released_text.split())  # the repair joins white space only
+                        if repaired.startswith(spoken):
+                            rest = repaired[len(spoken):].strip()
                         else:
                             rest = _m061._clean(m061_hold.get("line"))  # noqa: SLF001
                         m061_replacement = (" " + rest) if rest else ""

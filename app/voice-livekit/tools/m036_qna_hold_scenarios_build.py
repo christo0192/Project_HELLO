@@ -113,7 +113,7 @@ SCENARIOS = {
          "det": False}),
     "qh-g2-withdraw-in-hold": (
         YES, {"q1": ["What are the shift timings?", "Is it work from home or office?", "No, stop calling me."]},
-        {"hold": ["enter", "exit_other"], "held": "q1", "ending": "opt_out", "q1_not_filed": True, "det": True}),
+        {"hold": ["enter", "exit_preempted"], "held": "q1", "ending": "opt_out", "q1_not_filed": True, "det": True}),
     # (h) in hold, "okay okay" over the answer before the check line was
     # delivered: not a go-ahead (ignored as a backchannel, or the check again;
     # never the held question next), then a real go-ahead.
