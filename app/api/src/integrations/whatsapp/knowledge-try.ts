@@ -213,7 +213,7 @@ function chatMessage(text: string, handoff: boolean, language: ChatLanguage, k: 
   };
 }
 
-function fixedMessage(r: { kind: 'text'; body: string } | { kind: 'buttons'; body: string; buttons: ReadonlyArray<{ label: string }> } | null, kind: KnowledgeTryMessage['kind']): KnowledgeTryMessage | null {
+function fixedMessage(r: { kind: 'text' | 'list'; body: string } | { kind: 'buttons'; body: string; buttons: ReadonlyArray<{ label: string }> } | null, kind: KnowledgeTryMessage['kind']): KnowledgeTryMessage | null {
   if (r === null) return null;
   return { by: 'code', text: r.body, kind, ...(r.kind === 'buttons' ? { buttons: r.buttons.map((b) => b.label) } : {}) };
 }

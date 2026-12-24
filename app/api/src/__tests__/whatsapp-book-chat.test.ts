@@ -93,7 +93,7 @@ async function matrix(extra: Record<string, unknown>, workerExtra: Record<string
       const runner = { runDeepseek: async () => JSON.stringify(answer) };
       const logs: unknown[] = [];
       const r = await runChatTick({
-        store: store as never, dailyTurns: 300, chatDeps: { runner }, clock: () => new Date(NOW), log: (e, f) => { logs.push([e, f]); }, ...workerExtra,
+        store: store as never, dailyTurns: 300, chatDeps: { runner }, clock: () => new Date(NOW), log: (e: string, f: unknown) => { logs.push([e, f]); }, ...workerExtra,
       } as never);
       out.push([answer, lane, r, settles, logs]);
     }
