@@ -8602,15 +8602,32 @@ async def _run_native_phone_screening(
             return True
         return not _qna_hold_answered(question, text)
 
-    def _qna_hold_cut_backchannel(interrupted: bool) -> bool:
+    def _qna_hold_started_over_reply(message: Any) -> bool:
+        """Scenario h: the candidate's turn STARTED while the HOLD reply was
+        still playing (the SDK's speech-start anchor is before the reply's
+        playout end), even if the reply then played to the end uninterrupted:
+        a real call's "okay okay" over the answer."""
+        if not qna_hold.in_hold or message is None:
+            return False
+        metrics = getattr(message, "metrics", None)
+        if not (isinstance(metrics, Mapping) and metrics.get("started_speaking_at") is not None):
+            return False
+        started = _turn_anchor_ms(message)
+        ended = m036_delivered_wall_ms.get("value")
+        return isinstance(started, int) and isinstance(ended, int) and started < ended
+
+    def _qna_hold_cut_backchannel(interrupted: bool, overlapped: bool = False) -> bool:
         """Round 3 (finding 6a): a go-ahead over a HOLD reply is a backchannel
         (the check again) only while the check line has not been heard yet and
-        only once in a row; a second cut go-ahead is taken."""
-        if not interrupted:
+        only once in a row; a second cut go-ahead is taken. A go-ahead that
+        STARTED while the reply was playing (scenario h) is a backchannel once
+        too, whatever had played by the time it was finalised."""
+        if not interrupted and not overlapped:
             return False
-        played = phone_candidate_qna_hold._clean(latest_assistant[0]).casefold()  # noqa: SLF001
-        if "anything else you'd like to ask" in played:
-            return False
+        if not overlapped:
+            played = phone_candidate_qna_hold._clean(latest_assistant[0]).casefold()  # noqa: SLF001
+            if "anything else you'd like to ask" in played:
+                return False
         qna_hold.cut_go_aheads += 1
         return qna_hold.cut_go_aheads <= 1
 
@@ -8638,7 +8655,7 @@ async def _run_native_phone_screening(
 
     def _qna_hold_screening_turn(
         turn_ctx: Any, question: Any, text: Any, route_now: str | None, *,
-        delivered: bool, interrupted: bool,
+        delivered: bool, interrupted: bool, overlapped: bool = False,
     ) -> str | None:
         """M061 (R1-R6, R8): one screening turn under the hold rules.
         ``"handled"``: a HOLD reply was authored (the hook returns);
@@ -8679,7 +8696,7 @@ async def _run_native_phone_screening(
                 _qna_hold_reply(turn_ctx, qh.HOLD_INVITATION_INSTRUCTION, qh.INVITATION_LINE, "invite", key)
                 return "handled"
             if kind == qh.GO_AHEAD:
-                if _qna_hold_cut_backchannel(interrupted):
+                if _qna_hold_cut_backchannel(interrupted, overlapped):
                     # Finding 7: an "okay" over the answer is a backchannel,
                     # not a go-ahead: the check again.
                     _qna_hold_reply(turn_ctx, qh.HOLD_CHECK_AGAIN_INSTRUCTION, qh.CHECK_LINE, "check_again", key)
@@ -14675,6 +14692,7 @@ async def _run_native_phone_screening(
                 qna_hold_verdict = _qna_hold_screening_turn(
                     turn_ctx, question, text, route,
                     delivered=bool(prior_delivery_complete), interrupted=bool(prior_interrupted),
+                    overlapped=_qna_hold_started_over_reply(message),
                 )
                 if qna_hold_verdict == "handled":
                     # Scenario h: a HOLD turn after "Are you still there?" is the

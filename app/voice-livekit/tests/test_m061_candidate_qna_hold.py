@@ -505,6 +505,57 @@ class TestRound3InterestRefusal(unittest.IsolatedAsyncioTestCase):
         self.assertIn(pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, injected)
 
 
+class TestBackchannelStartedOverTheReply(_HoldCall):
+    """Scenario h: "Okay okay." that STARTED while the HOLD reply played is a
+    backchannel (the check again) even though the reply then played to the end
+    uninterrupted; a later plain go-ahead is taken."""
+
+    async def h_call(self, clock):
+        import asyncio
+        import sys
+        import time
+        import types
+
+        agent, session, state, client, hooks = await self.coordinator()
+        try:
+            hooks["assistant_delivery_complete"].set()
+            trace = []
+
+            async def step(text, started=None):
+                context = types.SimpleNamespace(items=[])
+                message = types.SimpleNamespace(
+                    text_content=text,
+                    **({"metrics": {"started_speaking_at": started}} if started is not None else {}))
+                try:
+                    await hooks["on_native_turn"](text, message, context)
+                except sys.modules["livekit.agents"].StopResponse:
+                    pass
+                await asyncio.sleep(.05)
+                fallback = agent._endpointing_reply_snapshot.get("fallback") or ""
+                trace.append("\n".join(str(i.get("content")) for i in context.items))
+                self.deliver(hooks, fallback)
+                await asyncio.sleep(1.0)  # the reply plays
+                await agent._on_reply_delivered(False, hooks["speech_sequence"][0])
+                await asyncio.sleep(.5)
+
+            await step("Is it work from home?")
+            await step("What would be the work timing?")  # HOLD
+            await step("Okay okay.", started=time.time() - 1.0)  # began while the reply played
+            await step("Okay.", started=time.time())
+            return {"trace": trace, "keys": list(client.committed_keys)}
+        finally:
+            await self.close(hooks)
+
+    def test_backchannel_over_the_reply_gets_the_check_again(self):
+        out = self.run_virtual(self.h_call, ON)
+        trace = out["trace"]
+        self.assertIn(h.HOLD_ANSWER_INSTRUCTION, trace[1])
+        self.assertIn(h.HOLD_CHECK_AGAIN_INSTRUCTION, trace[2])
+        self.assertNotIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[2])
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[3])
+        self.assertEqual(out["keys"], [])
+
+
 class TestHoldReplyThroughLlmNode(unittest.IsolatedAsyncioTestCase):
     """Finding 5 at the real llm_node: the armed HOLD reply is repaired before speech."""
 
