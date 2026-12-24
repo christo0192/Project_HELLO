@@ -4,26 +4,30 @@
 -- ONE transaction, rolled back; any failed assertion raises and stops.
 --
 -- What it proves:
---   P1 posture: the table has RLS on and no policy, service_role only; the four functions are executable by
---      service_role only; each sets search_path and nothing else; the gates and the inputs definers, the claim and
---      the store not; no index of the facts names ta_decision (0198's rule); no advisory lock anywhere.
+--   P1 posture: the table has RLS on and no policy, service_role only; the five functions are executable by
+--      service_role only; each sets search_path and nothing else; the gates, the inputs and the read definers, the
+--      claim and the store not; no index of the facts names ta_decision (0198's rule); no advisory lock anywhere.
 --   P2 the table's checks: a score only with ok, a claim-only row carries nothing, the key shapes, the fixed codes
 --      (no `sign_failed`), the claim names its key, pending tries only beside an ok result for other recordings.
 --   G  the gates (the helper, run as service_role): TA pending only (accepted left out); blocked, restricted
---      (pending and fulfilled) and deletion-requested candidates left out; an opt-out on ANY leg (outcome, or an event
---      on a leg with no session) leaves out every recording; every pre-consent outcome (opt_out, declined,
+--      (pending and fulfilled) and deletion-requested candidates left out; an opt-out in any form (an opted_out
+--      engagement, an opt_out outcome on any leg, an event on a leg with no session, a candidate_opt_out suppression
+--      by candidate id or by the line's digest; a wrong_number suppression does not count) leaves out every recording; every pre-consent outcome (opt_out, declined,
 --      consent_failed, abandoned_pre_disclosure, voicemail) leaves out its leg; only consent-bound legs (session
 --      bound), ready, within the size cap, not revoked, the session not quarantined and its recording not deleted.
 --   I  the inputs: exactly the helper's answers; at most the six newest legs, oldest first; the key is the sha256
---      of the sorted attempt ids; newest candidate first; truncated; 22023.
+--      of the sorted attempt ids; newest candidate first; truncated; recordings keys to skip hold no place; 22023.
 --   C  the claim: claimed (naming its key), then held; not due once stored with the same key; due again on a new key;
 --      not_due for recordings that are no longer the current ones; a failed result is retried after 30 minutes and
 --      at most three times; an expired claim lapses; refused and gone; 22023.
---   S  the store: only by the holder of an unexpired claim for that key (refused otherwise, nothing written); the
+--   S  the store: only while the row holds an unexpired claim on that key (refused otherwise, nothing written); the
 --      row, rounded; clears the claim; attempts per key; `changed` when the recordings changed, the candidate opted
 --      out or left TA pending (only the claim cleared); a fence that appears during the claim refuses and clears it;
 --      a failure on new recordings keeps an ok result and counts pending tries (3, then not due until the recordings
 --      change again); a later ok replaces the row; refused, gone; 22023 on every malformed argument.
+--   R  the assistant's read: stored results only while the gates still give recordings (an opt-out, a revoked
+--      recording or a fence after an ok hides it; claim-only rows never); an ok kept beside newer failing recordings
+--      IS returned; another model version none; 22023.
 --   E  erasure: deleting the candidate deletes their rows.
 --
 -- Rows are made up ("Accent candidate N").
@@ -88,11 +92,16 @@ create function _as.row_of(v jsonb, n integer) returns jsonb language sql immuta
   select e.r from jsonb_array_elements(v->'rows') e(r) where (e.r->>'candidate_id')::uuid = _as.cid(n)
 $$;
 create function _as.claim(n integer, p_key text) returns text language sql volatile as $$
-  select screening_v2.candidate_accent_claim(_as.cid(n), 'xlsr16-s2-p5-v1', p_key, 360)
+  select screening_v2.candidate_accent_claim(_as.cid(n), 'xlsr16-s2-p5-v1', p_key, 600)
 $$;
 create function _as.store(n integer, p_key text, p_status text, p_score numeric, p_code text) returns text
 language sql volatile as $$
   select screening_v2.candidate_accent_store(_as.cid(n), 'xlsr16-s2-p5-v1', p_key, p_status, p_score, 142.54, 2, p_code)
+$$;
+-- The last three digits of the candidates the assistant's read returns, sorted.
+create function _as.read(p_ns integer[], p_model text default 'xlsr16-s2-p5-v1') returns text language sql volatile as $$
+  select coalesce(string_agg(right(r.candidate_id::text, 3), ',' order by r.candidate_id), '')
+    from screening_v2.candidate_accent_scores_read(array(select _as.cid(x) from unnest(p_ns) x), p_model) r
 $$;
 create function _as.gates(n integer) returns jsonb language sql volatile as $$
   select screening_v2.candidate_accent_recordings(_as.cid(n))
@@ -144,7 +153,7 @@ insert into screening_v2.ashby_job_mappings
   (id, external_job_id, role_id, owner_id, ai_screening_stage_id, ta_screening_stage_id, status, delivery_mode)
 values (_as.job(), 'as-job', _as.role(), _as.owner(), 'as-ai', 'as-ta', 'enabled', 'manual');
 
--- Candidates 1..19 (a leg nk is leg k of candidate n):
+-- Candidates 1..22 (a leg nk is leg k of candidate n):
 --   1 pending, two good legs (11, 12)                                   -> in, both legs
 --   2 pending, a voicemail leg (21) and a good leg (22)                 -> in, leg 22 only
 --   3 pending, a good leg (31) and an opt-out EVENT on a leg with no
@@ -166,11 +175,17 @@ values (_as.job(), 'as-job', _as.role(), _as.owner(), 'as-ai', 'as-ta', 'enabled
 --  17 pending, a pending deletion request, a good leg (171)             -> out
 --  18 pending, a FULFILLED restriction request, a good leg (181)        -> out
 --  19 pending, a good leg (191)                                         -> in
+--  20 pending, a good leg (201), the engagement opted_out               -> out
+--  21 pending, a good leg (211), a candidate_opt_out suppression naming
+--     the candidate (another line)                                      -> out
+--  22 pending, a good leg (221), a candidate_opt_out suppression of the
+--     line's digest naming no candidate                                 -> out
+--   1 also has a wrong_number suppression of its own line and id        -> still in
 alter table screening_v2.candidates disable trigger user;
 insert into screening_v2.candidates (id, name, email, phone_e164, phone_valid, role_id, created_at, decision_use_blocked_at)
 select _as.cid(n), 'Accent candidate ' || n, 'as.' || n || '@example.test', '+9198' || lpad(n::text, 8, '0'), true,
        _as.role(), timestamptz '2026-12-01 12:00+05:30' + make_interval(days => n), case when n = 7 then now() end
-  from generate_series(1, 19) n;
+  from generate_series(1, 22) n;
 alter table screening_v2.candidates enable trigger user;
 insert into screening_v2.data_subject_requests (candidate_id, request_type, request_status, requested_by, fulfilled_at)
 values (_as.cid(8), 'restrict', 'pending', _as.owner(), null),
@@ -181,20 +196,21 @@ alter table screening_v2.ashby_application_links disable trigger user;
 insert into screening_v2.ashby_application_links
   (id, external_application_id, external_job_id, job_mapping_id, external_resume_file_handle, candidate_id)
 select _as.id('8400', n), 'as-app-' || n, 'as-job', _as.job(), repeat('h', 64), _as.cid(n)
-  from generate_series(1, 19) n where n <> 12;
+  from generate_series(1, 22) n where n <> 12;
 alter table screening_v2.ashby_application_links enable trigger user;
 
 alter table screening_v2.phone_engagements disable trigger user;
 insert into screening_v2.phone_engagements (id, application_link_id, candidate_id, role_id, state, terminal_at)
-select _as.id('8500', n), _as.id('8400', n), _as.cid(n), _as.role(), 'completed', timestamptz '2026-12-12 10:00+00'
-  from generate_series(1, 19) n where n <> 12;
+select _as.id('8500', n), _as.id('8400', n), _as.cid(n), _as.role(), case when n = 20 then 'opted_out' else 'completed' end,
+       timestamptz '2026-12-12 10:00+00'
+  from generate_series(1, 22) n where n <> 12;
 alter table screening_v2.phone_engagements enable trigger user;
 
 -- The legs: (candidate, leg number, outcome).
 create table _as.legs (n integer, k integer, outcome text default 'completed');
 insert into _as.legs (n, k) values (1, 1), (1, 2), (2, 2), (3, 1), (3, 2), (4, 1), (5, 1), (6, 1), (7, 1), (8, 1),
   (9, 1), (9, 2), (9, 3), (9, 4), (9, 5), (9, 6), (9, 7), (10, 1), (11, 1), (13, 1), (14, 1), (15, 1), (16, 1),
-  (17, 1), (18, 1), (19, 1);
+  (17, 1), (18, 1), (19, 1), (20, 1), (21, 1), (22, 1);
 insert into _as.legs (n, k, outcome) values (2, 1, 'voicemail'), (13, 2, 'declined'), (13, 3, 'consent_failed'),
   (13, 4, 'abandoned_pre_disclosure'), (13, 5, 'voicemail'), (14, 2, 'opt_out');
 
@@ -227,6 +243,10 @@ select _as.att(n * 10 + k), _as.id('8500', n), k, 1, case when k = 1 then 'initi
 alter table screening_v2.phone_call_attempts enable trigger user;
 insert into screening_v2.phone_call_events (source, provider_event_id, engagement_id, attempt_id, event_type, applied)
 values ('internal', 'as-optout-32', _as.id('8500', 3), _as.att(32), 'candidate.opt_out', true);
+insert into screening_v2.phone_suppressions (candidate_id, phone_sha256, reason, source)
+values (_as.cid(21), repeat('c', 64), 'candidate_opt_out', 'candidate'),
+       (null, screening_v2.sha256_hex('+9198' || lpad('22', 8, '0')), 'candidate_opt_out', 'candidate'),
+       (_as.cid(1), screening_v2.sha256_hex('+9198' || lpad('1', 8, '0')), 'wrong_number', 'candidate');
 
 -- The read model's rows: all pending but 6 (accepted); 12 has none.
 insert into screening_v2.candidate_list_facts
@@ -236,7 +256,7 @@ insert into screening_v2.candidate_list_facts
 select _as.cid(n), c.role_id, null, c.created_at, 'screened', 'screened', 'screened', n = 7, 0,
        50, 'hold', 'not_reviewed', false, c.created_at, _as.job(), 'borderline', 'borderline',
        case when n = 6 then 'accepted' else 'pending' end, 27, md5(n::text), now()
-  from generate_series(1, 19) n
+  from generate_series(1, 22) n
   join screening_v2.candidates c on c.id = _as.cid(n)
  where n <> 12;
 delete from screening_v2.candidate_list_dirty;
@@ -264,9 +284,10 @@ begin
   perform _as.ok('P1 service_role has no truncate or references on the table',
     not has_table_privilege('service_role', 'screening_v2.candidate_accent_scores', 'truncate')
     and not has_table_privilege('service_role', 'screening_v2.candidate_accent_scores', 'references'));
-  foreach f in array array['candidate_accent_recordings(uuid)', 'candidate_accent_audio_inputs(text,integer)',
+  foreach f in array array['candidate_accent_recordings(uuid)', 'candidate_accent_audio_inputs(text,integer,text[])',
                            'candidate_accent_claim(uuid,text,text,integer)',
-                           'candidate_accent_store(uuid,text,text,text,numeric,numeric,integer,text)'] loop
+                           'candidate_accent_store(uuid,text,text,text,numeric,numeric,integer,text)',
+                           'candidate_accent_scores_read(uuid[],text)'] loop
     perform _as.ok('P1 service_role may execute ' || f, has_function_privilege('service_role', 'screening_v2.' || f, 'execute'));
     foreach r in array array['anon', 'authenticated'] loop
       perform _as.ok('P1 ' || r || ' may not execute ' || f, not has_function_privilege(r, 'screening_v2.' || f, 'execute'));
@@ -277,9 +298,13 @@ begin
     perform _as.ok('P1 ' || f || ' takes no advisory lock',
       (select prosrc from pg_proc where oid = ('screening_v2.' || f)::regprocedure) !~ 'pg_advisory');
   end loop;
-  perform _as.ok('P1 the gates and the inputs are definers',
+  perform _as.ok('P1 the gates, the inputs and the read are definers',
     (select prosecdef from pg_proc where oid = 'screening_v2.candidate_accent_recordings(uuid)'::regprocedure)
-    and (select prosecdef from pg_proc where oid = 'screening_v2.candidate_accent_audio_inputs(text,integer)'::regprocedure));
+    and (select prosecdef from pg_proc where oid = 'screening_v2.candidate_accent_audio_inputs(text,integer,text[])'::regprocedure)
+    and (select prosecdef from pg_proc where oid = 'screening_v2.candidate_accent_scores_read(uuid[],text)'::regprocedure));
+  perform _as.ok('P1 the inputs have one signature',
+    (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = 'screening_v2' and p.proname = 'candidate_accent_audio_inputs') = 1);
   perform _as.ok('P1 the claim and the store are not definers',
     not (select prosecdef from pg_proc where oid = 'screening_v2.candidate_accent_claim(uuid,text,text,integer)'::regprocedure)
     and not (select prosecdef from pg_proc
@@ -365,6 +390,10 @@ begin
   perform _as.ok('G a pending deletion request', _as.gates(17) is null);
   perform _as.ok('G a fulfilled restriction request', _as.gates(18) is null);
   perform _as.ok('G an unknown candidate', _as.gates(99) is null);
+  perform _as.ok('G an opted_out engagement: no recording at all', _as.gates(20) is null);
+  perform _as.ok('G a candidate_opt_out suppression naming the candidate', _as.gates(21) is null);
+  perform _as.ok('G a candidate_opt_out suppression of the line''s digest', _as.gates(22) is null);
+  perform _as.ok('G a wrong_number suppression does not count as an opt-out', _as.legs_of(1) = '11,12');
   perform _as.ok('G at most the six newest legs, oldest first', _as.legs_of(9) = '92,93,94,95,96,97', _as.legs_of(9));
   perform _as.ok('G the key is the sha256 of the sorted attempt ids', _as.gates(1)->>'recordings_key' = _as.key(array[11, 12]));
   perform _as.ok('G the key of the six', _as.gates(9)->>'recordings_key' = _as.key(array[92, 93, 94, 95, 96, 97]));
@@ -392,12 +421,21 @@ begin
   perform _as.ok('I a limit of 2: the two newest, truncated', _as.ids(v) = '019,013' and (v->>'truncated')::boolean, v::text);
   v := _as.inputs(5);
   perform _as.ok('I a limit of exactly the count: not truncated', _as.ids(v) = '019,013,009,002,001' and not (v->>'truncated')::boolean);
+  v := screening_v2.candidate_accent_audio_inputs('xlsr16-s2-p5-v1', 2, array[_as.key(array[191]), _as.key(array[131])]);
+  perform _as.ok('I skipped keys hold no place in the window', _as.ids(v) = '009,002' and (v->>'truncated')::boolean, v::text);
+  v := screening_v2.candidate_accent_audio_inputs('xlsr16-s2-p5-v1', 50, array[repeat('f', 64)]);
+  perform _as.ok('I an unknown key to skip changes nothing', _as.ids(v) = '019,013,009,002,001', v::text);
+  v := screening_v2.candidate_accent_audio_inputs('xlsr16-s2-p5-v1', 50, array[]::text[]);
+  perform _as.ok('I an empty skip list changes nothing', _as.ids(v) = '019,013,009,002,001', v::text);
 end;
 $$;
 select _as.raises('I a limit of 0', $q$select _as.inputs(0)$q$, '22023');
 select _as.raises('I a limit of 51', $q$select _as.inputs(51)$q$, '22023');
 select _as.raises('I a malformed model version', $q$select screening_v2.candidate_accent_audio_inputs('X Y', 5)$q$, '22023');
 select _as.raises('I no model version', $q$select screening_v2.candidate_accent_audio_inputs(null, 5)$q$, '22023');
+select _as.raises('I over 1000 keys to skip',
+  $q$select screening_v2.candidate_accent_audio_inputs('xlsr16-s2-p5-v1', 5, array(select repeat('f', 64) from generate_series(1, 1001)))$q$,
+  '22023');
 reset role;
 
 -- ═══ C + S the claim and the store ═════════════════════════════════════════
@@ -409,14 +447,14 @@ declare
   r screening_v2.candidate_accent_scores;
 begin
   set local role service_role;
-  -- Only the holder of an unexpired claim for that key may store.
+  -- Only while the row holds an unexpired claim on that key may a result be stored.
   perform _as.ok('S refused without a claim', _as.store(1, k1, 'ok', 0.5, null) = 'refused');
   perform _as.ok('S a refusal without a claim writes nothing', _as.score_row(1) is null);
 
   perform _as.ok('C a due candidate is claimed', _as.claim(1, k1) = 'claimed');
   r := _as.score_row(1);
   perform _as.ok('C the claim is a claim-only row naming its key', r.status is null and r.attempts = 0
-    and r.claim_key = k1 and r.claimed_until > now() and r.claimed_until <= now() + interval '360 seconds');
+    and r.claim_key = k1 and r.claimed_until > now() and r.claimed_until <= now() + interval '600 seconds');
   perform _as.ok('C a claimed candidate is held', _as.claim(1, k1) = 'held');
   perform _as.ok('I a claimed candidate is not an input', _as.ids(_as.inputs()) = '019,013,009,002');
   perform _as.ok('C not_due for recordings that are not the current ones', _as.claim(1, repeat('e', 64)) = 'not_due');
@@ -504,7 +542,7 @@ begin
   perform _as.ok('C three tries per set of recordings, then not due', _as.claim(9, _as.key(array[92, 93, 94, 95, 96, 97])) = 'not_due');
   perform _as.ok('S three attempts on the key', (_as.score_row(9)).attempts = 3);
 
-  -- An expired claim lapses: its holder may no longer store; the candidate is claimable again.
+  -- An expired claim lapses: its key may no longer store; the candidate is claimable again.
   perform _as.ok('C claim 2', _as.claim(2, _as.key(array[22])) = 'claimed');
   reset role;
   update screening_v2.candidate_accent_scores set claimed_until = now() - interval '1 second' where candidate_id = _as.cid(2);
@@ -577,7 +615,68 @@ begin
 end;
 $$;
 
+-- ═══ R the assistant's read ════════════════════════════════════════════════
+-- State here: 1 ok on its current recordings; 2 too_short; 9 failed; 13 claim-only (opted out); 19 claim-only
+-- (left TA pending).
+do $$
+declare
+  k4 text := _as.key(array[11, 12, 13, 14, 15]);
+begin
+  set local role service_role;
+  perform _as.ok('R stored results of gated candidates, claim-only rows never', _as.read(array[1, 2, 9, 13, 19, 20, 99]) = '001,002,009',
+    _as.read(array[1, 2, 9, 13, 19, 20, 99]));
+  perform _as.ok('R another model version: none', _as.read(array[1, 2, 9], 'xlsr16-s2-p5-v2') = '');
+  perform _as.ok('R an empty list: none', _as.read(array[]::integer[]) = '');
+  perform _as.ok('R the row', (select r.status = 'ok' and r.score = -0.25 and r.speech_seconds = 142.5
+    from screening_v2.candidate_accent_scores_read(array[_as.cid(1)], 'xlsr16-s2-p5-v1') r));
+  -- Keep-ok: newer recordings that fail keep the ok result, and the read still returns it.
+  reset role;
+  perform _as.add_leg(1, 5);
+  set local role service_role;
+  perform _as.ok('R claim the newer recordings', _as.claim(1, k4) = 'claimed');
+  perform _as.ok('R a failure on them', _as.store(1, k4, 'failed', null, 'timeout') = 'stored');
+  perform _as.ok('R the ok result kept beside newer failing recordings is returned',
+    _as.read(array[1]) = '001' and (_as.score_row(1)).pending_key = k4 and (_as.score_row(1)).recordings_key <> k4);
+  -- An opt-out after the ok result hides it.
+  reset role;
+  alter table screening_v2.phone_engagements disable trigger user;
+  update screening_v2.phone_engagements set state = 'opted_out' where id = _as.id('8500', 1);
+  alter table screening_v2.phone_engagements enable trigger user;
+  set local role service_role;
+  perform _as.ok('R an opt-out after an ok: no row', _as.read(array[1]) = '');
+  perform _as.ok('R the row itself is kept (the subject''s copy)', (_as.score_row(1)).status = 'ok');
+  -- A withdrawn recording after a result hides it.
+  reset role;
+  update screening_v2.candidate_accent_scores set status = 'ok', score = 0.3, last_error = null where candidate_id = _as.cid(2);
+  set local role service_role;
+  perform _as.ok('R an ok result of candidate 2', _as.read(array[2]) = '002');
+  reset role;
+  alter table screening_v2.call_sessions disable trigger user;
+  update screening_v2.call_sessions set recording_revoked_at = now() where candidate_id = _as.cid(2);
+  alter table screening_v2.call_sessions enable trigger user;
+  set local role service_role;
+  perform _as.ok('R a revoked recording after an ok: no row', _as.read(array[2]) = '');
+  -- A fence after a result hides it.
+  reset role;
+  update screening_v2.candidate_accent_scores set status = 'ok', score = 0.1, last_error = null where candidate_id = _as.cid(9);
+  set local role service_role;
+  perform _as.ok('R an ok result of candidate 9', _as.read(array[9]) = '009');
+  reset role;
+  insert into screening_v2.data_subject_requests (candidate_id, request_type, request_status, requested_by)
+  values (_as.cid(9), 'restrict', 'pending', _as.owner());
+  set local role service_role;
+  perform _as.ok('R a fence after an ok: no row', _as.read(array[9]) = '');
+  reset role;
+end;
+$$;
+
 set local role service_role;
+select _as.raises('R over 500 ids',
+  $q$select * from screening_v2.candidate_accent_scores_read(array(select _as.cid(x) from generate_series(1, 501) x), 'xlsr16-s2-p5-v1')$q$,
+  '22023');
+select _as.raises('R no ids', $q$select * from screening_v2.candidate_accent_scores_read(null, 'xlsr16-s2-p5-v1')$q$, '22023');
+select _as.raises('R a malformed model version',
+  $q$select * from screening_v2.candidate_accent_scores_read(array[_as.cid(1)], 'X Y')$q$, '22023');
 select _as.raises('C a ttl under 60 s', $q$select screening_v2.candidate_accent_claim(_as.cid(1), 'xlsr16-s2-p5-v1', repeat('a', 64), 59)$q$, '22023');
 select _as.raises('C a ttl over 900 s', $q$select screening_v2.candidate_accent_claim(_as.cid(1), 'xlsr16-s2-p5-v1', repeat('a', 64), 901)$q$, '22023');
 select _as.raises('C a malformed key', $q$select screening_v2.candidate_accent_claim(_as.cid(1), 'xlsr16-s2-p5-v1', 'abc', 360)$q$, '22023');

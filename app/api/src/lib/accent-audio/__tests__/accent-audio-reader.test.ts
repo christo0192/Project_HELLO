@@ -1,7 +1,8 @@
 /**
- * M060: the reader of stored accent listening results (reader.ts): rows mapped, a non-ok row carries no score, an
- * `ok` row with no usable score is dropped, claim-only rows (no status) are ignored, a read error throws, ids are
- * read in batches; and the thirds at the two cut points.
+ * M060: the reader of stored accent listening results (reader.ts): one gated function call per batch
+ * (candidate_accent_scores_read; the gates themselves are proven on Postgres in candidate_accent_scores_assert.sql),
+ * rows mapped, a non-ok row carries no score, an `ok` row with no usable score is dropped, claim-only rows (no status)
+ * are ignored, a read error or a malformed answer throws, ids are read in batches; and the thirds at the two cut points.
  */
 import { describe, expect, it } from 'vitest';
 import { ACCENT_MODEL_VERSION, ACCENT_THIRD_CUTS, accentThird, readAccentScores, type AccentScoresReadClient } from '../reader.js';
@@ -16,26 +17,20 @@ void _plain;
 
 const id = (n: number) => `0b600000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
-function fakeClient(rows: Array<Record<string, unknown>>, options: { error?: boolean } = {}) {
-  const reads: Array<{ table: string; columns: string; eq: [string, unknown]; ids: string[] }> = [];
+function fakeClient(rows: Array<Record<string, unknown>>, options: { error?: boolean; data?: unknown } = {}) {
+  const reads: Array<{ fn: string; model: string; ids: string[] }> = [];
   const client: AccentScoresReadClient = {
-    from(table: string) {
-      const read = { table, columns: '', eq: ['', null] as [string, unknown], ids: [] as string[] };
-      const q = {
-        select(columns: string) { read.columns = columns; return q; },
-        eq(column: string, value: unknown) { read.eq = [column, value]; return q; },
-        in(column: string, values: string[]) {
-          read.ids = [...values];
-          reads.push(read);
-          if (column !== 'candidate_id') throw new Error('unexpected column');
-          if (options.error) return Promise.resolve({ data: null, error: { code: 'XX000' } });
-          return Promise.resolve({
-            data: rows.filter((r) => values.includes(r.candidate_id as string) && r.model_version === read.eq[1]),
-            error: null,
-          });
-        },
-      };
-      return q;
+    rpc(fn, args) {
+      reads.push({ fn, model: args.p_model_version, ids: [...args.p_candidate_ids] });
+      if (options.error) return Promise.resolve({ data: null, error: { code: 'XX000' } });
+      if (options.data !== undefined) return Promise.resolve({ data: options.data, error: null });
+      // The function returns the four columns only.
+      return Promise.resolve({
+        data: rows
+          .filter((r) => args.p_candidate_ids.includes(r.candidate_id as string) && r.model_version === args.p_model_version)
+          .map(({ model_version: _m, ...r }) => r),
+        error: null,
+      });
     },
   };
   return { client, reads };
@@ -60,7 +55,8 @@ describe('readAccentScores', () => {
     expect(out.get(id(2))).toEqual({ candidate_id: id(2), status: 'too_short', score: null, speech_seconds: 9.5 });
     expect(out.get(id(3))).toEqual({ candidate_id: id(3), status: 'unusable', score: null, speech_seconds: null });
     expect(out.get(id(4))!.score).toBeNull();
-    expect(reads[0]).toMatchObject({ table: 'candidate_accent_scores', columns: 'candidate_id, status, score, speech_seconds', eq: ['model_version', ACCENT_MODEL_VERSION] });
+    expect(reads[0]).toMatchObject({ fn: 'candidate_accent_scores_read', model: ACCENT_MODEL_VERSION });
+    expect(reads[0]!.ids).toEqual([1, 2, 3, 4, 5, 6].map(id));
   });
 
   it('drops an ok row without a usable score, a claim-only row and a row of an unknown status', async () => {
@@ -81,6 +77,13 @@ describe('readAccentScores', () => {
   it('a read error throws a fixed code', async () => {
     const { client } = fakeClient([], { error: true });
     await expect(readAccentScores(client, [id(1)])).rejects.toThrow('accent_scores_read_failed');
+  });
+
+  it('an answer that is not a list throws; null is no rows; non-object entries are ignored', async () => {
+    await expect(readAccentScores(fakeClient([], { data: { rows: [] } }).client, [id(1)])).rejects.toThrow('accent_scores_read_failed');
+    expect((await readAccentScores(fakeClient([], { data: null }).client, [id(1)])).size).toBe(0);
+    const out = await readAccentScores(fakeClient([], { data: [7, 'x', null, row(1)] }).client, [id(1)]);
+    expect([...out.keys()]).toEqual([id(1)]);
   });
 
   it('reads the ids in batches, each id once', async () => {

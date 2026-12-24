@@ -470,10 +470,10 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // (interviewer-company-wide-migration.test.ts), then 0244 (M058, the review priority) appends
     // four: the three candidate list helpers it re-declares and its store
     // (candidate-ta-priority-migration.test.ts), then 0245 (M060, the accent listening
-    // result) appends four for new functions only: its gates, inputs, claim and store
+    // result) appends five for new functions only: its gates, inputs, claim, store and read
     // (candidate-accent-scores-migration.test.ts), and nothing else follows.
     expect(checks).toHaveLength(
-      3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 4);
+      3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -566,6 +566,7 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'candidate_accent_audio_inputs',
       'candidate_accent_claim',
       'candidate_accent_store',
+      'candidate_accent_scores_read',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

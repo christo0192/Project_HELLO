@@ -588,15 +588,16 @@ describe('the accent lens by audio (M060)', () => {
     expect(runView(started.run).accent_note).toBe(accentAudioNote(6, 6));
   });
 
-  it('the negation rule switches the lens off in code: each phrase, both orders', () => {
+  it('the negation rule switches the lens off in code: each phrase, both orders, inside one clause', () => {
     const off = [
-      'ignore the accent, B2C sales first', 'ignore accent', 'B2C first, ignoring MTI', 'accent: ignore it',
-      "don't consider accent", 'do not consider the MTI', 'dont consider pronunciation',
+      'ignore the accent, B2C sales first', 'ignore accent', 'B2C first, ignoring MTI', 'ignore all accent',
+      "don't consider accent", 'do not consider the MTI', 'dont consider pronunciation', "don't consider MTI",
       "don't care about the accent", 'do not care about MTI', 'I do not care about their accent at all',
-      "accent doesn't matter", 'MTI does not matter here', 'the mother tongue doesnt matter',
+      "accent doesn't matter", 'MTI does not matter here', 'the mother tongue doesnt matter', "accent don't matter",
+      'accent is not important', "the accent isn't important", 'MTI not important', 'pronunciation is irrelevant',
       "doesn't matter what accent", 'regardless of accent', 'irrespective of MTI', 'no need to check accent',
       'skip accent', 'skip the MTI part', 'skipping their pronunciation', 'without considering accent',
-      'not based on accent', 'Accent, ignore', "Don\u2019t consider accent", 'IGNORE MTI',
+      'not based on accent', "Don\u2019t consider accent", 'IGNORE MTI', 'B2C first and regardless of accent',
       // The rule does not read what stands before the phrase (documented in accent-lens.ts).
       "don't ignore accent",
     ];
@@ -606,12 +607,23 @@ describe('the accent lens by audio (M060)', () => {
     }
     const on = [
       'non MTI first', 'no MTI', 'no MTI please, B2C sales', 'neutral accent first', 'strong MTI last',
+      'candidates without MTI', 'not heavy accent',
       'skip anyone with strong MTI', 'ignore the transcript slips, sort by accent and clarity of speech overall',
       'sort by accent. Ignore candidates who did not finish', 'candidates whose accent is clear and who never skip questions',
       'accent first; regardless of the job', 'MTI first and the rest does not matter much to me at all really',
+      // A comma, a colon, and / but / then end the clause; ignore takes only the / any / their / all before the
+      // accent word; after the accent word only the matter / important / irrelevant phrases count.
+      "I don't care about experience, sort by accent", 'Ignore freshers, rank by MTI', 'Ignore candidates with strong MTI',
+      'rank by MTI regardless of experience', 'accent first, regardless of the job', 'sort by accent, ignore freshers',
+      'MTI first, not based on the AI recommendation', 'sort by accent but ignore freshers',
+      'accent first then regardless of experience', "experience doesn't matter: sort by accent",
     ];
     for (const t of on) expect(requestIgnoresAccent(t), t).toBe(false);
     expect(requestIgnoresAccent(42 as unknown as string)).toBe(false);
+  });
+
+  it('known limit of the negation rule: a clause break between the accent word and the phrase keeps the lens on', () => {
+    for (const t of ['accent: ignore it', 'Accent, ignore']) expect(requestIgnoresAccent(t), t).toBe(false);
   });
 
   it('a request the negation rule catches runs with the lens off even when the model says not to ignore it', async () => {
@@ -640,14 +652,23 @@ describe('the accent lens by audio (M060)', () => {
     expect(accentAudioNote(2, 3)).toContain('2 of 3 candidates had no listening result');
   });
 
-  it('rule 6 backstop: a sentence with a third, a percentile or a decimal next to accent wording is taken out', () => {
+  it('rule 6 backstop: a sentence with a percentile, a placed third or a number near the listening result is taken out', () => {
     expect(stripAccentFigures('Clear-sounding speech on the call. Their accent sits in the upper third of the group. Strong B2C sales.'))
       .toBe('Clear-sounding speech on the call. Strong B2C sales.');
     expect(stripAccentFigures('The voice model scored 0.49 on accent. Good closing.')).toBe('Good closing.');
     expect(stripAccentFigures('Sounds like the 80th percentile! Weak objection handling.')).toBe('Weak objection handling.');
     expect(stripAccentFigures('Speech placed in the lower third.')).toBe(ACCENT_FIGURE_FALLBACK);
-    // Kept: a figure without accent wording, accent wording without a figure.
-    for (const keep of ['Sold 2.5 lakh in a quarter. Clear speech.', 'The third answer was weak.', 'Clear-sounding speech, some fillers.', '']) {
+    expect(stripAccentFigures('Top third of the reference group. Real B2C sales.')).toBe('Real B2C sales.');
+    expect(stripAccentFigures('Listening score 62%. Real B2C sales.')).toBe('Real B2C sales.');
+    expect(stripAccentFigures('An accent score of 0.52 here. Real B2C sales.')).toBe('Real B2C sales.');
+    expect(stripAccentFigures('Model score: .5 on the calls. Real B2C sales.')).toBe('Real B2C sales.');
+    expect(stripAccentFigures('Rated 3 by listening. Real B2C sales.')).toBe('Real B2C sales.');
+    // Kept: figures that are not about the listening result, and accent wording without a figure.
+    for (const keep of [
+      'Clear speech, 3.5 years in sales.', 'sounds confident; third sales job', 'Sold 2.5 lakh in a quarter. Clear speech.',
+      'The third answer was weak.', 'Clear-sounding speech, some fillers.', 'Accent is clear; 40% of calls closed last year.',
+      'Listening skills were strong on the call and she closed two deals in her last 12 months of sales work.', '',
+    ]) {
       expect(stripAccentFigures(keep), keep).toBe(keep);
     }
   });

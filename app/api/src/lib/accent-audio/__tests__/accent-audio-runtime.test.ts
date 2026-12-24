@@ -2,8 +2,11 @@
  * M060: the accent listening agent (runtime.ts): the switch and the configuration, the self-throttle and backlog
  * pacing, the claim, the signed-link origin check (our own faults are never stored), the 150 s budget, the circuit
  * breaker (failures open it, busy does not), stop() aborting the request in flight, what is stored for each outcome
- * (a failure only after the scorer took the job), `changed` from the store, the per-key limit on unstored tries,
- * the 20 s bound on every signing and database call, and counts-only logs.
+ * (a failure only after the scorer took the job), `changed` from the store, the per-key limit on unstored tries (it
+ * expires after 60 minutes, skipped keys take no place in the input window, a refused or changed store is an unstored
+ * try), idle pacing when nothing was sent, the 20 s bound on every signing and database call and the 30 s bound on
+ * the whole signing step, the claim lasting longer than everything it covers, withTimeout never leaving a rejection
+ * unhandled, and counts-only logs.
  */
 import { describe, expect, it, vi } from 'vitest';
 
@@ -18,12 +21,17 @@ import {
   ACCENT_PASS_BUDGET_MS,
   ACCENT_REST_GAP_MS,
   ACCENT_UNSTORED_TRIES,
+  ACCENT_UNSTORED_TTL_MS,
   createAccentAudioRuntime,
   isAllowedSignedUrl,
   storedFailureCode,
   type AccentAudioRuntimeOptions,
 } from '../runtime.js';
-import type { AccentScorer, ScoreOutcome } from '../client.js';
+import { SCORER_WALL_MS, type AccentScorer, type ScoreOutcome } from '../client.js';
+import {
+  ACCENT_CALL_TIMEOUT_MS, ACCENT_CLAIM_TTL_SECONDS, ACCENT_SIGN_BUDGET_MS, ACCENT_SKIP_KEYS_MAX, AccentCallTimeout,
+  loadAccentInputs, withTimeout,
+} from '../rpc.js';
 import { ACCENT_MODEL_VERSION } from '../reader.js';
 
 const STORAGE = 'https://test-project.supabase.co';
@@ -64,13 +72,16 @@ interface World {
   signed: (objectKey: string) => string | null;
   logs: Array<{ level: string; event: string; fields: Record<string, unknown> }>;
   busy: boolean;
+  /** The input read leaves out the keys to skip, as the SQL does (default true). */
+  honourSkip: boolean;
 }
 
 function world(partial: Partial<World> = {}): World {
   return {
     clock: 1_000_000, inputs: { truncated: false, rows: [] }, claims: {}, storeAnswers: {}, hang: new Set(), calls: [], scored: [],
     answers: [OK], scoreMs: 1_000,
-    signs: [], signed: (k) => `${STORAGE}/storage/v1/object/sign/${BUCKET}/${k}?token=t`, logs: [], busy: false, ...partial,
+    signs: [], signed: (k) => `${STORAGE}/storage/v1/object/sign/${BUCKET}/${k}?token=t`, logs: [], busy: false,
+    honourSkip: true, ...partial,
   };
 }
 
@@ -105,7 +116,12 @@ function options(w: World, extra: Partial<AccentAudioRuntimeOptions> = {}): Acce
       rpc: async (fn: string, args: Record<string, unknown>) => {
         w.calls.push({ fn, args });
         if (w.hang.has(fn)) return new Promise<never>(() => undefined);
-        if (fn === 'candidate_accent_audio_inputs') return w.inputsError ? { data: null, error: { code: 'XX000' } } : { data: w.inputs, error: null };
+        if (fn === 'candidate_accent_audio_inputs') {
+          if (w.inputsError) return { data: null, error: { code: 'XX000' } };
+          const skip = new Set((args.p_skip_keys as string[] | undefined) ?? []);
+          const rows = w.honourSkip ? w.inputs.rows.filter((r) => !skip.has((r as { recordings_key: string }).recordings_key)) : w.inputs.rows;
+          return { data: { ...w.inputs, rows }, error: null };
+        }
         if (fn === 'candidate_accent_claim') return { data: w.claims[args.p_candidate_id as string] ?? 'claimed', error: null };
         if (fn === 'candidate_accent_store') {
           return w.storeError ? { data: null, error: { code: 'XX000' } }
@@ -221,6 +237,28 @@ describe('pacing', () => {
     expect((await rt.tickOutcome()).skipped).toBeNull();
   });
 
+  it('a pass that sent nothing rests (idle pacing), even when the read was truncated', async () => {
+    const w = world({ inputs: { truncated: true, rows: [1, 2].map((n) => inputRow(n)) }, claims: { [cand(1)]: 'held', [cand(2)]: 'not_due' } });
+    const rt = ready(w);
+    const start = w.clock;
+    const out = await rt.tickOutcome();
+    expect(out.counts.sent).toBe(0);
+    expect(out.backlog).toBe(false);
+    w.clock = start + ACCENT_REST_GAP_MS - 1;
+    expect((await rt.tickOutcome()).skipped).toBe('too_soon');
+    w.clock += 1;
+    expect((await rt.tickOutcome()).skipped).toBeNull();
+  });
+
+  it('a pass whose only candidates fail to sign sent nothing: it rests', async () => {
+    const w = world({ inputs: { truncated: true, rows: [inputRow(1)] } });
+    w.signed = () => null;
+    const rt = ready(w);
+    const out = await rt.tickOutcome();
+    expect(out.counts).toMatchObject({ sent: 0, sign_failed: 1 });
+    expect(out.backlog).toBe(false);
+  });
+
   it('the 150 s budget: no new candidate after it; the rest is left for a backlog pass', async () => {
     const w = world({ inputs: { truncated: false, rows: [1, 2, 3, 4, 5].map((n) => inputRow(n)) }, scoreMs: 60_000 });
     const rt = ready(w);
@@ -261,7 +299,7 @@ describe('one candidate', () => {
     const rt = ready(w);
     expect(await rt.tick()).toBe(true);
     expect(rpc(w, 'candidate_accent_claim').map((c) => c.args)).toEqual([{
-      p_candidate_id: cand(1), p_model_version: ACCENT_MODEL_VERSION, p_recordings_key: key(1), p_ttl_seconds: 360,
+      p_candidate_id: cand(1), p_model_version: ACCENT_MODEL_VERSION, p_recordings_key: key(1), p_ttl_seconds: 600,
     }]);
     expect(w.signs).toEqual([1, 2, 3].map((i) => `phone-${att(1, i)}-egress.mp3`));
     expect(w.scored).toEqual([{ key: key(1), urls: w.signs.map((k) => `${STORAGE}/storage/v1/object/sign/${BUCKET}/${k}?token=t`) }]);
@@ -405,10 +443,80 @@ describe('a candidate that keeps failing without a stored result', () => {
       w.clock += ACCENT_REST_GAP_MS;
     }
     const out = await rt.tickOutcome();
-    expect(out.counts).toMatchObject({ skipped_repeat: 1, claimed: 0 });
+    // The key is sent as a key to skip, so the read leaves it out; nothing is claimed or sent.
+    expect(out.counts).toMatchObject({ inputs: 0, claimed: 0, sent: 0 });
+    expect(rpc(w, 'candidate_accent_audio_inputs').map((c) => c.args.p_skip_keys)).toEqual([undefined, undefined, undefined, [key(1)]]);
     expect(rpc(w, 'candidate_accent_claim')).toHaveLength(ACCENT_UNSTORED_TRIES);
     expect(w.scored).toHaveLength(ACCENT_UNSTORED_TRIES);
     expect(stores(w)).toEqual([]);
+  });
+
+  it('the backstop: a skipped key the read still returns is skipped before the claim', async () => {
+    const w = world({
+      inputs: { truncated: false, rows: [inputRow(1)] }, honourSkip: false,
+      answers: [{ kind: 'failure', failure: 'connection', accepted: false }],
+    });
+    const rt = ready(w);
+    for (let i = 0; i < ACCENT_UNSTORED_TRIES; i += 1) { await rt.tickOutcome(); w.clock += ACCENT_REST_GAP_MS; }
+    expect((await rt.tickOutcome()).counts).toMatchObject({ skipped_repeat: 1, claimed: 0 });
+  });
+
+  it('skipped keys take no place in the window: the next candidate is reached', async () => {
+    // The window is one candidate wide; candidate 1 always fails without a stored result.
+    const w = world({
+      inputs: { truncated: true, rows: [inputRow(1), inputRow(2)] },
+      answers: [{ kind: 'failure', failure: 'connection', accepted: false }],
+    });
+    const rt = ready(w, {
+      inputLimit: 1,
+      client: {
+        rpc: async (fn: string, args: Record<string, unknown>) => {
+          w.calls.push({ fn, args });
+          if (fn === 'candidate_accent_audio_inputs') {
+            const skip = new Set((args.p_skip_keys as string[] | undefined) ?? []);
+            const due = w.inputs.rows.filter((r) => !skip.has((r as { recordings_key: string }).recordings_key));
+            return { data: { truncated: due.length > 1, rows: due.slice(0, 1) }, error: null };
+          }
+          if (fn === 'candidate_accent_claim') return { data: 'claimed', error: null };
+          return { data: 'stored', error: null };
+        },
+      },
+    });
+    for (let i = 0; i < ACCENT_UNSTORED_TRIES; i += 1) { await rt.tickOutcome(); w.clock += ACCENT_REST_GAP_MS; }
+    expect(w.scored.map((s) => s.key)).toEqual([key(1), key(1), key(1)]);
+    w.answers = [OK];
+    const out = await rt.tickOutcome();
+    expect(w.scored.at(-1)!.key).toBe(key(2));
+    expect(out.counts).toMatchObject({ claimed: 1, stored: 1 });
+  });
+
+  it('a key is forgotten 60 minutes after its last unstored try, then tried again', async () => {
+    const w = world({
+      inputs: { truncated: false, rows: [inputRow(1)] },
+      answers: [{ kind: 'failure', failure: 'connection', accepted: false }],
+    });
+    const rt = ready(w);
+    for (let i = 0; i < ACCENT_UNSTORED_TRIES; i += 1) { await rt.tickOutcome(); w.clock += ACCENT_REST_GAP_MS; }
+    const lastTry = w.clock - ACCENT_REST_GAP_MS;
+    expect((await rt.tickOutcome()).counts.claimed).toBe(0);
+    w.clock = lastTry + ACCENT_UNSTORED_TTL_MS;
+    const out = await rt.tickOutcome();
+    expect(out.counts.claimed).toBe(1);
+    expect(rpc(w, 'candidate_accent_audio_inputs').at(-1)!.args.p_skip_keys).toBeUndefined();
+    expect(ACCENT_UNSTORED_TTL_MS).toBe(3_600_000);
+  });
+
+  it('a refused or changed store is an unstored try: it does not clear the count', async () => {
+    for (const answer of ['refused', 'changed']) {
+      const w = world({ inputs: { truncated: false, rows: [inputRow(1)] }, storeAnswers: { [cand(1)]: answer } });
+      const rt = ready(w);
+      for (let i = 0; i < ACCENT_UNSTORED_TRIES; i += 1) {
+        expect((await rt.tickOutcome()).counts[answer as 'refused' | 'changed'], answer).toBe(1);
+        w.clock += ACCENT_REST_GAP_MS;
+      }
+      expect((await rt.tickOutcome()).counts.claimed, answer).toBe(0);
+      expect(w.scored, answer).toHaveLength(ACCENT_UNSTORED_TRIES);
+    }
   });
 
   it('a new recordings key of the same candidate starts again; a stored result clears the count', async () => {
@@ -416,7 +524,7 @@ describe('a candidate that keeps failing without a stored result', () => {
     w.signed = () => null;
     const rt = ready(w);
     for (let i = 0; i < ACCENT_UNSTORED_TRIES; i += 1) { await rt.tickOutcome(); w.clock += ACCENT_REST_GAP_MS; }
-    expect((await rt.tickOutcome()).counts.skipped_repeat).toBe(1);
+    expect((await rt.tickOutcome()).counts).toMatchObject({ inputs: 0, claimed: 0 });
     w.clock += ACCENT_REST_GAP_MS;
     w.inputs = { truncated: false, rows: [{ ...inputRow(1), recordings_key: key(99) }] };
     w.signed = (k) => `${STORAGE}/storage/v1/object/sign/${BUCKET}/${k}?token=t`;
@@ -426,6 +534,35 @@ describe('a candidate that keeps failing without a stored result', () => {
 
 describe('every signing and database call is bounded', () => {
   const stuck = { callTimeoutMs: 50 };
+
+  it('the claim outlasts everything it covers: signing + one scorer request + the store + a margin', () => {
+    const margin = 60_000;
+    expect(ACCENT_CLAIM_TTL_SECONDS * 1000).toBeGreaterThan(ACCENT_SIGN_BUDGET_MS + SCORER_WALL_MS + ACCENT_CALL_TIMEOUT_MS + margin);
+    expect([ACCENT_CLAIM_TTL_SECONDS, ACCENT_SIGN_BUDGET_MS, SCORER_WALL_MS, ACCENT_CALL_TIMEOUT_MS]).toEqual([600, 30_000, 270_000, 20_000]);
+    // The SQL accepts 60..900 s.
+    expect(ACCENT_CLAIM_TTL_SECONDS).toBeGreaterThanOrEqual(60);
+    expect(ACCENT_CLAIM_TTL_SECONDS).toBeLessThanOrEqual(900);
+  });
+
+  it('the whole signing step is bounded in total: slow signs that each finish in time still end it, nothing sent', async () => {
+    const w = world({ inputs: { truncated: false, rows: [inputRow(1, 6), inputRow(2)] } });
+    let calls = 0;
+    const rt = ready(w, {
+      callTimeoutMs: 1_000,
+      signBudgetMs: 80,
+      sign: async (k) => {
+        calls += 1;
+        if (k.includes(att(2, 1))) return `${STORAGE}/storage/v1/object/sign/${BUCKET}/${k}?token=t`;
+        await new Promise((r) => setTimeout(r, 40));
+        return `${STORAGE}/storage/v1/object/sign/${BUCKET}/${k}?token=t`;
+      },
+    });
+    const out = await rt.tickOutcome();
+    expect(out.counts).toMatchObject({ sign_failed: 1, stored: 1, sent: 1 });
+    expect(w.scored.map((s) => s.key)).toEqual([key(2)]);
+    // The step stopped early: not all six links of candidate 1 were minted.
+    expect(calls).toBeLessThan(7);
+  });
 
   it('a sign that never answers: our fault after the bound, nothing stored, the pass goes on', async () => {
     const w = world({ inputs: { truncated: false, rows: [1, 2].map((n) => inputRow(n)) } });
@@ -497,6 +634,36 @@ describe('busy and the breaker', () => {
     expect((await rt.tickOutcome()).skipped).toBe('breaker_open');
     w.clock += ACCENT_BREAKER_PAUSE_MS;
     expect((await rt.tickOutcome()).skipped).toBeNull();
+  });
+
+  it('a valid result line of any status is a success for the breaker, failed with the scorer\'s code included', async () => {
+    const failedLine = (code: string): ScoreOutcome => ({
+      kind: 'result', result: { status: 'failed', score: null, speechSeconds: null, calls: null, code: code as never },
+    });
+    const w = world({
+      inputs: { truncated: false, rows: [1, 2, 3, 4, 5, 6, 7].map((n) => inputRow(n)) },
+      answers: ['download_failed', 'decode_failed', 'too_large', 'too_long', 'mono_or_empty', 'download_failed', 'decode_failed']
+        .map(failedLine),
+    });
+    const rt = ready(w);
+    const out = await rt.tickOutcome();
+    expect(w.scored).toHaveLength(7);
+    expect(out.stopped).toBeNull();
+    expect(out.counts).toMatchObject({ failed: 7, stored: 7, scorer_failures: 0 });
+    expect(w.logs.some((l) => l.fields.error_type === 'accent_breaker_open')).toBe(false);
+  });
+
+  it('a valid result line between transport faults resets the count', async () => {
+    const fail: ScoreOutcome = { kind: 'failure', failure: 'connection', accepted: false };
+    const line: ScoreOutcome = { kind: 'result', result: { status: 'failed', score: null, speechSeconds: null, calls: null, code: 'download_failed' } };
+    const w = world({
+      inputs: { truncated: false, rows: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => inputRow(n)) },
+      answers: [fail, fail, fail, fail, line, fail, fail, fail],
+    });
+    const rt = ready(w);
+    const out = await rt.tickOutcome();
+    expect(w.scored).toHaveLength(8);
+    expect(out.stopped).toBeNull();
   });
 
   it('a success between failures resets the count', async () => {
@@ -591,5 +758,47 @@ describe('isAllowedSignedUrl', () => {
     expect(isAllowedSignedUrl(`https://user@test-project.supabase.co/storage/v1/object/sign/${BUCKET}/a.mp3`, STORAGE, BUCKET)).toBe(false);
     expect(isAllowedSignedUrl(`${STORAGE}/storage/v1/object/sign/${BUCKET}`, STORAGE, BUCKET)).toBe(false);
     expect(isAllowedSignedUrl('not a url', STORAGE, BUCKET)).toBe(false);
+  });
+});
+
+describe('withTimeout', () => {
+  it('a call that rejects after the abort or the timeout never leaves an unhandled rejection', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const late = (ms: number) => new Promise<never>((_, reject) => setTimeout(() => reject(new Error('late')), ms));
+      const aborted = new AbortController();
+      aborted.abort();
+      await expect(withTimeout(late(10), 1_000, aborted.signal)).rejects.toMatchObject({ why: 'aborted' });
+      await expect(withTimeout(late(30), 5)).rejects.toBeInstanceOf(AccentCallTimeout);
+      const during = new AbortController();
+      const pending = withTimeout(late(30), 1_000, during.signal);
+      during.abort();
+      await expect(pending).rejects.toMatchObject({ why: 'aborted' });
+      await new Promise((r) => setTimeout(r, 60));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('passes the answer or the call\'s own rejection through', async () => {
+    await expect(withTimeout(Promise.resolve(7), 1_000)).resolves.toBe(7);
+    await expect(withTimeout(Promise.reject(new Error('own')), 1_000)).rejects.toThrow('own');
+  });
+});
+
+describe('loadAccentInputs: the keys to skip', () => {
+  it('sent only when there are any, well formed, at most ACCENT_SKIP_KEYS_MAX', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const client = { rpc: async (_fn: string, args: Record<string, unknown>) => { seen.push(args); return { data: { truncated: false, rows: [] }, error: null }; } };
+    await loadAccentInputs(client, ACCENT_MODEL_VERSION, 20);
+    await loadAccentInputs(client, ACCENT_MODEL_VERSION, 20, [key(1), 'not a key', key(2)]);
+    await loadAccentInputs(client, ACCENT_MODEL_VERSION, 20, Array.from({ length: 1_200 }, (_, i) => key(i + 1)));
+    expect(seen[0]).toEqual({ p_model_version: ACCENT_MODEL_VERSION, p_limit: 20 });
+    expect(seen[1]).toEqual({ p_model_version: ACCENT_MODEL_VERSION, p_limit: 20, p_skip_keys: [key(1), key(2)] });
+    expect((seen[2]!.p_skip_keys as string[]).length).toBe(ACCENT_SKIP_KEYS_MAX);
+    expect(ACCENT_SKIP_KEYS_MAX).toBe(1000);
   });
 });

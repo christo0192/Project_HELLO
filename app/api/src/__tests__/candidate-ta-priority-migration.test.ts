@@ -222,13 +222,14 @@ describe('0244 TA priority: the table, the reads and the store', () => {
       expect(declaration(M0244, name)).toContain(token);
       if (earlier) expect(declaration(read(earlier), name)).not.toContain(token);
     }
-    // Appended at the end of the list; only 0245's four new-function checks follow (candidate-accent-scores-migration.test.ts).
+    // Appended at the end of the list; only 0245's five new-function checks follow (candidate-accent-scores-migration.test.ts).
     const list = drift.slice(drift.indexOf('CHECKS=(\n'), drift.indexOf('\n)\n', drift.indexOf('CHECKS=(\n')));
     const lines = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
     const at = lines.indexOf(`"${checks.at(-1)![0]}|${checks.at(-1)![2]}"`);
     expect(at).toBeGreaterThan(0);
     expect(lines.slice(at + 1).map((l) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(l)?.[1]))
-      .toEqual(['candidate_accent_recordings', 'candidate_accent_audio_inputs', 'candidate_accent_claim', 'candidate_accent_store']);
+      .toEqual(['candidate_accent_recordings', 'candidate_accent_audio_inputs', 'candidate_accent_claim', 'candidate_accent_store',
+        'candidate_accent_scores_read']);
   });
 
   it('grants: the helper and the builders to no API role; the job and the legacy read to service_role only', () => {

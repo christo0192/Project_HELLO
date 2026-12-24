@@ -7,6 +7,13 @@
  * candidates TAs moved past TA Screen on the job it learned from. It is a first sort, never a verdict, and no
  * pitch value is stored anywhere.
  *
+ * WHAT IS READ. Only through candidate_accent_scores_read (0245, service role): a stored result is returned only while
+ * the 0245 gates still give the candidate recordings (TA pending, not fenced, no opt-out in any form, at least one
+ * consented, ready, unrevoked recording), so an opt-out, a withdrawn recording or a fence after a result hides it at
+ * once. A result that rests on OLDER recordings than the current ones IS returned: an ok result is kept while newer
+ * recordings fail (the store's keep-ok rule), and it is still the candidate's own consented speech. Claim-only rows
+ * are never returned. The DSAR export reads the table directly (the subject is entitled to the row).
+ *
  * WHAT IS SHOWN. Never the raw score: `accentThird` places it in the upper / middle / lower third of the
  * reference group (193 scores, none of them in-sample; cut points fixed with the model version).
  */
@@ -40,9 +47,14 @@ export function accentThird(score: number): AccentThird {
  * plain SupabaseClient and the test fakes all fit, so no caller needs a cast.
  */
 export interface AccentScoresReadClient {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  from(table: 'candidate_accent_scores'): any;
+  rpc(
+    fn: 'candidate_accent_scores_read',
+    args: { p_candidate_ids: string[]; p_model_version: string },
+  ): PromiseLike<{ data: unknown; error: unknown }>;
 }
+
+/** Ids per call (the function refuses more than 500; 100 keeps each answer small). */
+export const ACCENT_READ_BATCH = 100;
 
 const STATUSES: readonly AccentStatus[] = ['ok', 'too_short', 'unusable', 'failed'];
 const num = (v: unknown): number | null => {
@@ -51,8 +63,8 @@ const num = (v: unknown): number | null => {
 };
 
 /**
- * The stored results for these candidates, batched by id. A candidate with no row is absent from the map.
- * Throws on a failed read (the caller decides what a missing lens means).
+ * The stored results for these candidates that the gates still allow (see WHAT IS READ), batched by id. A candidate
+ * with no returned row is absent from the map. Throws on a failed read (the caller decides what a missing lens means).
  */
 export async function readAccentScores(
   client: AccentScoresReadClient,
@@ -62,14 +74,12 @@ export async function readAccentScores(
   const out = new Map<string, AccentScoreRow>();
   const ids = [...new Set(candidateIds)];
   if (ids.length === 0) return out;
-  const batches = await mapChunks(chunkIds(ids), async (chunk) => {
-    const { data, error } = await client
-      .from('candidate_accent_scores')
-      .select('candidate_id, status, score, speech_seconds')
-      .eq('model_version', modelVersion)
-      .in('candidate_id', chunk);
-    if (error) throw new Error('accent_scores_read_failed');
-    return (data ?? []) as Array<Record<string, unknown>>;
+  const batches = await mapChunks(chunkIds(ids, ACCENT_READ_BATCH), async (chunk) => {
+    const { data, error } = await client.rpc('candidate_accent_scores_read', {
+      p_candidate_ids: chunk, p_model_version: modelVersion,
+    });
+    if (error || (data !== null && data !== undefined && !Array.isArray(data))) throw new Error('accent_scores_read_failed');
+    return ((data ?? []) as unknown[]).filter((r): r is Record<string, unknown> => typeof r === 'object' && r !== null);
   });
   for (const rows of batches) {
     for (const r of rows ?? []) {

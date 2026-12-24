@@ -5,7 +5,7 @@
 -- scorer service and stores ONE result per candidate and model version here. The result NEVER changes a status,
 -- verdict, stage, scorecard or Ashby record; only the assistant reads it, as a first sort. No pitch value is stored.
 --
--- WHAT. One new table and four new functions (no index: see COST OF THE INPUTS).
+-- WHAT. One new table and five new functions (no index: see COST OF THE INPUTS).
 --   candidate_accent_scores   one row per (candidate, model version). `status` ok | too_short | unusable | failed,
 --                             or NULL for a row the job has CLAIMED but never stored a result on (see THE CLAIM).
 --                             `score` (the raw model output) only with ok; `speech_seconds` and `calls` as the scorer
@@ -18,16 +18,23 @@
 --   candidate_accent_recordings(candidate)   THE one place the gates live: the candidate's qualifying recordings
 --                             (at most six, oldest first) and their key, or NULL when the candidate is not TA pending,
 --                             is fenced, has opted out, or has no qualifying recording. Security definer.
---   candidate_accent_audio_inputs(model version, limit)   what the job reads: the DUE TA-pending candidates of ALL
---                             jobs, newest first, each with the helper's recordings and key. LIMIT in SQL (at most
+--   candidate_accent_audio_inputs(model version, limit, keys to skip)   what the job reads: the DUE TA-pending
+--                             candidates of ALL jobs, newest first, each with the helper's recordings and key, except
+--                             the recordings keys the job asks to skip (at most 1000: keys that failed in that process
+--                             with nothing stored, so they do not hold places in the window). LIMIT in SQL (at most
 --                             50); `truncated` says more were due. Security definer.
 --   candidate_accent_claim(candidate, model version, recordings key, ttl seconds)   compare-and-set on the claim
 --                             before a candidate is sent to the scorer; it re-reads the helper (`not_due` when the key
 --                             is no longer the current one).
 --   candidate_accent_store(candidate, model version, recordings key, status, score, speech s, calls, code)   the
---                             ONE way a result is written: only by the holder of an unexpired claim for that key, and
+--                             ONE way a result is written: only while the row holds an unexpired claim on that key, and
 --                             only while the helper still gives that key (`changed` otherwise).
---   All four: service_role only.
+--   candidate_accent_scores_read(candidate ids, model version)   what the assistant reads: the stored results of
+--                             these candidates (at most 500 ids a call), ONLY for candidates the helper still gives
+--                             recordings for (TA pending, not fenced, not opted out, a qualifying recording). A result
+--                             that rests on older recordings than the current ones IS returned (an ok result kept
+--                             while newer recordings fail, see THE STORE). Security definer.
+--   All five: service_role only.
 --
 -- WHICH CANDIDATES. TA decision pending as the Candidates page reads it (`candidate_list_facts.ta_decision =
 -- 'pending'`, 0198), of every job. Left out (0244's fence): a decision-use block, or a restriction or deletion request
@@ -35,9 +42,15 @@
 -- (there are no `no_recording` rows); a recording that appears later makes them due.
 --
 -- WHICH RECORDINGS (the gates of the attempt download route, routes/recordings.ts, plus consent). Nothing at all for a
--- candidate who has opted out on ANY phone leg (a leg with outcome `opt_out`, or a `candidate.opt_out` event on any
--- leg, earlier or later): none of their recordings is ever sent. Otherwise a phone leg (`phone_call_attempts`) of one
--- of the candidate's sessions, used only when ALL hold:
+-- candidate who has opted out, earlier or later, in any of these ways: an engagement in state `opted_out`; a leg with
+-- outcome `opt_out`; a `candidate.opt_out` event naming any leg; a `candidate_opt_out` row of phone_suppressions for
+-- the candidate (by candidate id, idx_phone_suppressions_candidate) or for their line (by the sha256 of their number,
+-- the unique key uq_phone_suppressions_phone; the dialler matches suppressions the same two ways, 0186). An APPLIED
+-- `candidate.opt_out` event that names only the engagement (no leg) always moves the engagement to `opted_out` and
+-- writes the line's suppression in the same transaction (apply_phone_event, 0114/0195), so the checks above cover it;
+-- an engagement-only event that was NOT applied is not read (there is no index on phone_call_events.engagement_id).
+-- None of such a candidate's recordings is ever sent. Otherwise a phone leg (`phone_call_attempts`) of one of the
+-- candidate's sessions, used only when ALL hold:
 --   consent-bound: `session_id` is set (0107 binds it at the recording consent step) and the outcome is not one of
 --     PRE_CONSENT_ATTEMPT_OUTCOMES (lib/attempt-consent-stage.ts: abandoned_pre_disclosure, consent_failed, declined,
 --     voicemail, opt_out);
@@ -60,11 +73,12 @@
 -- compare-and-set of the claim on an existing row that is still due and not claimed. A claimed-but-never-stored row
 -- carries NO status, score or key: the assistant's reader (lib/accent-audio/reader.ts) keeps only rows whose status is
 -- one of the four, so a claim can never make an unscored candidate look scored. A claim is never released by hand: it
--- ends with the store (which clears it) or lapses after its ttl (the job uses 6 minutes; one scorer request is at most
--- 4.5), so a busy scorer, a crash or a stop just lets it lapse.
+-- ends with the store (which clears it) or lapses after its ttl (the job uses 10 minutes: signing at most 30 s, one
+-- scorer request at most 270 s and the store at most 20 s leave 280 s of margin), so a busy scorer, a crash or a stop
+-- just lets it lapse.
 --
--- THE STORE. Refused (`refused`) for a fenced candidate or for a caller that does not hold an unexpired claim for that
--- key; `gone` when the candidate no longer exists; `changed` when the helper no longer gives that key (a new or
+-- THE STORE. Refused (`refused`) for a fenced candidate, or when the row holds no unexpired claim on this key (the
+-- claim is owned by key: whoever calls with the key of the live claim stores); `gone` when the candidate no longer exists; `changed` when the helper no longer gives that key (a new or
 -- withdrawn recording, the candidate left TA pending or opted out): it then only clears the claim. The row is locked
 -- (select for update) for the store, so two stores of one candidate run one after the other. Otherwise:
 --   a `failed` result on new recordings of a candidate whose stored result is `ok` keeps the ok result (status, score,
@@ -80,14 +94,16 @@
 --
 -- COST OF THE INPUTS (the production database is small and has had slow-query incidents). No index is added:
 -- 0198's rule keeps ta_decision in no index (candidate_ta_decision_assert.sql, T1). Measured read-only in production
--- on 2026-12-23: candidate_list_facts has 2,570 rows in 1.1 MB, 135 of them TA-pending. The inputs read is therefore a
--- filtered scan of a 1 MB table, sorted newest first, plus per TA-pending candidate the helper's probes: primary keys
--- of candidates and the facts, the restriction anti-join, the opt-out anti-join over the candidate's engagements
--- (index on candidate_id), their legs (uq_phone_call_attempts_seq) and events (idx_phone_call_events_attempt), the
--- sessions (idx_v2_sessions_candidate) and their legs (idx_phone_call_attempts_session); then a primary-key probe of
--- candidate_accent_scores. The LIMIT stops after limit + 1 due candidates; with nothing due it visits every TA-pending
--- candidate once (a few index probes each: milliseconds for 135). An index on the facts should be reconsidered (with a
--- change to the 0198 rule) only if the table grows past roughly 100,000 rows.
+-- on 2026-12-23: candidate_list_facts has 2,570 rows in 1.1 MB, 135 of them TA-pending. The inputs read is a filtered
+-- scan of that 1 MB table, and the helper runs for EVERY TA-pending candidate (135 that day) before the due rule, the
+-- sort and the LIMIT apply, each run a handful of index probes: primary keys of candidates and the facts, the
+-- restriction anti-join, the opt-out anti-joins over the candidate's engagements (index on candidate_id), their legs
+-- (uq_phone_call_attempts_seq) and events (idx_phone_call_events_attempt), and the suppressions
+-- (idx_phone_suppressions_candidate, uq_phone_suppressions_phone), then the sessions (idx_v2_sessions_candidate) and
+-- their legs (idx_phone_call_attempts_session); then a primary-key probe of candidate_accent_scores. Milliseconds for
+-- 135; the cost grows with the TA-pending count, not with the size of the phone tables. An index on the facts should be
+-- reconsidered (with a change to the 0198 rule) only if the table grows past roughly 100,000 rows. The keys to skip
+-- are compared in memory (at most 1000). The assistant's read runs the helper once per returned row (at most 500).
 --
 -- LOCKS AND ROLE. No existing table's columns or rows are changed. Creating the table adds the foreign key to
 -- candidates (a brief lock), bounded by the 10 s lock_timeout below; on a timeout the migration fails as a whole and can simply be run again. Every function sets
@@ -189,14 +205,22 @@ as $$
             where d.candidate_id = c.id
               and d.request_type in ('restrict', 'delete')
               and d.request_status in ('pending', 'in_progress', 'fulfilled'))
-         -- Opted out on ANY leg: nothing is sent.
+         -- Opted out in any way, on any engagement or leg: nothing is sent.
          and not exists (
            select 1 from screening_v2.phone_engagements g
-             join screening_v2.phone_call_attempts o on o.engagement_id = g.id
             where g.candidate_id = c.id
-              and (o.outcome_class = 'opt_out'
-                   or exists (select 1 from screening_v2.phone_call_events e
-                               where e.attempt_id = o.id and e.event_type = 'candidate.opt_out')))
+              and (g.state = 'opted_out'
+                   or exists (
+                     select 1 from screening_v2.phone_call_attempts o
+                      where o.engagement_id = g.id
+                        and (o.outcome_class = 'opt_out'
+                             or exists (select 1 from screening_v2.phone_call_events e
+                                         where e.attempt_id = o.id and e.event_type = 'candidate.opt_out')))))
+         and not exists (select 1 from screening_v2.phone_suppressions p
+                          where p.candidate_id = c.id and p.reason = 'candidate_opt_out')
+         and (c.phone_e164 is null or not exists (
+               select 1 from screening_v2.phone_suppressions p
+                where p.phone_sha256 = screening_v2.sha256_hex(c.phone_e164) and p.reason = 'candidate_opt_out'))
          -- The session's recording.
          and s.recording_quarantined is not true
          and s.recording_revoked_at is null
@@ -214,10 +238,11 @@ as $$
 $$;
 comment on function screening_v2.candidate_accent_recordings(uuid) is
   '0245: the one place the accent listening gates live: the candidate''s qualifying phone recordings (at most six, '
-  'attempt id and object key, oldest first) and their key, or null (not TA pending, fenced, opted out on any leg, '
+  'attempt id and object key, oldest first) and their key, or null (not TA pending, fenced, opted out in any way, '
   'or nothing consented, ready and unrevoked). service_role only.';
 
-create or replace function screening_v2.candidate_accent_audio_inputs(p_model_version text, p_limit integer)
+create or replace function screening_v2.candidate_accent_audio_inputs(
+  p_model_version text, p_limit integer, p_skip_keys text[] default null)
 returns jsonb
 language plpgsql
 stable
@@ -229,7 +254,8 @@ declare
   v_rows jsonb;
 begin
   if p_model_version is null or p_model_version !~ '^[a-z0-9][a-z0-9.-]{2,63}$'
-     or p_limit is null or p_limit < 1 or p_limit > 50 then
+     or p_limit is null or p_limit < 1 or p_limit > 50
+     or coalesce(cardinality(p_skip_keys), 0) > 1000 then
     raise exception 'candidate_accent_audio_inputs_arguments' using errcode = '22023';
   end if;
 
@@ -241,6 +267,8 @@ begin
         on r.candidate_id = f.candidate_id and r.model_version = p_model_version
      where f.ta_decision = 'pending'
        and l.j is not null
+       -- Keys the job asked to skip (failed in its process with nothing stored) hold no place in the window.
+       and (p_skip_keys is null or not ((l.j->>'recordings_key') = any (p_skip_keys)))
        -- DUE (see the header).
        and (r.candidate_id is null
             or ((r.claimed_until is null or r.claimed_until <= now())
@@ -265,10 +293,11 @@ begin
   return jsonb_build_object('truncated', v_count > p_limit, 'rows', v_rows);
 end;
 $$;
-comment on function screening_v2.candidate_accent_audio_inputs(text, integer) is
+comment on function screening_v2.candidate_accent_audio_inputs(text, integer, text[]) is
   '0245: what the accent listening job reads: the due TA-pending candidates of all jobs, newest first, each with at '
   'most six consented, ready, unrevoked phone recordings (attempt id and object key, oldest first) and their key; '
-  'at most p_limit (50) rows and a truncated flag. service_role only.';
+  'at most p_limit (50) rows and a truncated flag; recordings keys in p_skip_keys (at most 1000) are left out. '
+  'service_role only.';
 
 create or replace function screening_v2.candidate_accent_claim(
   p_candidate_id uuid, p_model_version text, p_recordings_key text, p_ttl_seconds integer)
@@ -371,7 +400,7 @@ begin
   select * into v_row from screening_v2.candidate_accent_scores t
    where t.candidate_id = p_candidate_id and t.model_version = p_model_version
    for update;
-  -- Only the holder of an unexpired claim for these recordings may store.
+  -- Only while the row holds an unexpired claim on this key (the claim is owned by key).
   if v_row.candidate_id is null or v_row.claim_key is distinct from p_recordings_key or v_row.claimed_until <= now() then
     return 'refused';
   end if;
@@ -434,21 +463,53 @@ begin
 end;
 $$;
 comment on function screening_v2.candidate_accent_store(uuid, text, text, text, numeric, numeric, integer, text) is
-  '0245: stored | refused | changed | gone: the one way a listening result is written (only by the holder of an '
-  'unexpired claim for that key, only while the gates still give that key; a fenced candidate is refused; fixed status '
+  '0245: stored | refused | changed | gone: the one way a listening result is written (only while the row holds an '
+  'unexpired claim on that key, only while the gates still give that key; a fenced candidate is refused; fixed status '
   'and code lists; score only with ok; a failure on newer recordings keeps an ok result; clears the claim). '
   'service_role only.';
+
+create or replace function screening_v2.candidate_accent_scores_read(p_candidate_ids uuid[], p_model_version text)
+returns table (candidate_id uuid, status text, score numeric, speech_seconds numeric)
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+begin
+  if p_candidate_ids is null or cardinality(p_candidate_ids) > 500
+     or p_model_version is null or p_model_version !~ '^[a-z0-9][a-z0-9.-]{2,63}$' then
+    raise exception 'candidate_accent_scores_read_arguments' using errcode = '22023';
+  end if;
+  -- A stored result only while the gates still give the candidate recordings: an opt-out, a withdrawn or deleted
+  -- recording, a fence or leaving TA pending hides it at once (nothing would otherwise clear it, since such a
+  -- candidate is never claimed again). A result on older recordings than the current ones IS returned: the ok result
+  -- kept while newer recordings fail (THE STORE). Claim-only rows (status null) are never returned.
+  return query
+    select r.candidate_id, r.status, r.score, r.speech_seconds
+      from screening_v2.candidate_accent_scores r
+     where r.model_version = p_model_version
+       and r.candidate_id = any (p_candidate_ids)
+       and r.status is not null
+       and screening_v2.candidate_accent_recordings(r.candidate_id) is not null;
+end;
+$$;
+comment on function screening_v2.candidate_accent_scores_read(uuid[], text) is
+  '0245: the Priority assistant''s read of stored accent listening results (at most 500 ids): a row only while '
+  'candidate_accent_recordings gives the candidate recordings (TA pending, not fenced, not opted out, a qualifying '
+  'recording); a result on older recordings than the current ones is returned. service_role only.';
 
 -- ═══════════════════════════════════════════════════════════════════════
 -- §3 grants
 -- ═══════════════════════════════════════════════════════════════════════
 revoke all on function screening_v2.candidate_accent_recordings(uuid) from public, anon, authenticated;
-revoke all on function screening_v2.candidate_accent_audio_inputs(text, integer) from public, anon, authenticated;
+revoke all on function screening_v2.candidate_accent_audio_inputs(text, integer, text[]) from public, anon, authenticated;
 revoke all on function screening_v2.candidate_accent_claim(uuid, text, text, integer) from public, anon, authenticated;
 revoke all on function screening_v2.candidate_accent_store(uuid, text, text, text, numeric, numeric, integer, text) from public, anon, authenticated;
+revoke all on function screening_v2.candidate_accent_scores_read(uuid[], text) from public, anon, authenticated;
 grant execute on function screening_v2.candidate_accent_recordings(uuid) to service_role;
-grant execute on function screening_v2.candidate_accent_audio_inputs(text, integer) to service_role;
+grant execute on function screening_v2.candidate_accent_audio_inputs(text, integer, text[]) to service_role;
 grant execute on function screening_v2.candidate_accent_claim(uuid, text, text, integer) to service_role;
 grant execute on function screening_v2.candidate_accent_store(uuid, text, text, text, numeric, numeric, integer, text) to service_role;
+grant execute on function screening_v2.candidate_accent_scores_read(uuid[], text) to service_role;
 
 notify pgrst, 'reload schema';

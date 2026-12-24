@@ -1,11 +1,12 @@
 /**
  * 0245 (M060, the accent listening result of a TA-pending candidate): the text of the migration, pinned.
  * The table (keys, cascade, checks, RLS on, no policy, service_role only), no index (0198's rule),
- * the four functions (the gates and the inputs definers, the claim and the store not; search_path only, nothing
+ * the five functions (the gates, the inputs and the read definers, the claim and the store not; search_path only, nothing
  * needing more than the migration role, which is not a superuser), the fence (decision-use block, restriction and
- * deletion requests), the consent and recording gates in ONE helper that the inputs, the claim and the store all call
- * (routes/recordings.ts and lib/attempt-consent-stage.ts), the candidate-wide opt-out, the due rule written the same
- * way in the inputs and the claim, the store's claim-holder rule and row lock, its fixed lists, the kept ok result,
+ * deletion requests), the consent and recording gates in ONE helper that the inputs, the claim, the store and the
+ * assistant's read all call (routes/recordings.ts and lib/attempt-consent-stage.ts), the candidate-wide opt-out (legs,
+ * events, engagement state, suppressions), the due rule written the same
+ * way in the inputs and the claim, the store's claim-on-this-key rule and row lock, its fixed lists, the kept ok result,
  * and the grants. Behaviour on real Postgres: app/supabase/tests/candidate_accent_scores_assert.sql.
  */
 import { readFileSync, readdirSync } from 'node:fs';
@@ -36,12 +37,14 @@ const flat = (s: string): string => s.split('\n').map((l) => l.replace(/--.*$/, 
 
 const FUNCTIONS = [
   'candidate_accent_recordings', 'candidate_accent_audio_inputs', 'candidate_accent_claim', 'candidate_accent_store',
+  'candidate_accent_scores_read',
 ] as const;
 const SIGNATURES = {
   candidate_accent_recordings: 'uuid',
-  candidate_accent_audio_inputs: 'text, integer',
+  candidate_accent_audio_inputs: 'text, integer, text[]',
   candidate_accent_claim: 'uuid, text, text, integer',
   candidate_accent_store: 'uuid, text, text, text, numeric, numeric, integer, text',
+  candidate_accent_scores_read: 'uuid[], text',
 } as const;
 const FENCE = [
   'c.decision_use_blocked_at',
@@ -122,6 +125,7 @@ describe('0245 accent scores: the table', () => {
     expect(CODE).not.toMatch(/\bcreate (unique )?index\b/i);
     expect(SQL).toContain('2,570 rows in 1.1 MB, 135 of them TA-pending');
     expect(SQL).toContain('roughly 100,000 rows');
+    expect(SQL).toContain('the helper runs for EVERY TA-pending candidate (135 that day) before the due rule, the');
   });
 
   it('alters no other table and writes rows only inside the claim and the store', () => {
@@ -131,7 +135,7 @@ describe('0245 accent scores: the table', () => {
       .split('\n').map((l) => l.replace(/--.*$/, '')).join('\n');
     expect(outside).not.toMatch(/\b(insert into|update screening_v2\.|delete from|truncate|drop)\b/i);
     expect(CODE).not.toMatch(/\b(drop|truncate|delete from)\b/i);
-    for (const f of ['candidate_accent_recordings', 'candidate_accent_audio_inputs']) {
+    for (const f of ['candidate_accent_recordings', 'candidate_accent_audio_inputs', 'candidate_accent_scores_read']) {
       expect(body(f), f).not.toMatch(/\b(insert into|update screening_v2|delete from|for update)\b/i);
     }
     expect([...body('candidate_accent_claim').matchAll(/(insert into|update) ([\w.]+)/g)].map((m) => m[2]))
@@ -146,7 +150,7 @@ describe('0245 accent scores: the table', () => {
 });
 
 describe('0245 accent scores: the functions', () => {
-  it('declares exactly the four functions, once each', () => {
+  it('declares exactly the five functions, once each', () => {
     const declared = [...SQL.matchAll(/create or replace function screening_v2\.([a-z0-9_]+)\(/g)].map((m) => m[1]);
     expect(declared).toEqual([...FUNCTIONS]);
   });
@@ -164,9 +168,10 @@ describe('0245 accent scores: the functions', () => {
     expect(settings).toEqual(['local']);
   });
 
-  it('the gates and the inputs are stable security definers; the claim and the store are not definers', () => {
+  it('the gates, the inputs and the read are stable security definers; the claim and the store are not definers', () => {
     expect(head('candidate_accent_recordings')).toMatch(/\nstable\nsecurity definer\n/);
     expect(head('candidate_accent_audio_inputs')).toMatch(/\nstable\nsecurity definer\n/);
+    expect(head('candidate_accent_scores_read')).toMatch(/\nstable\nsecurity definer\n/);
     expect(head('candidate_accent_claim')).not.toMatch(/security definer/);
     expect(head('candidate_accent_store')).not.toMatch(/security definer/);
   });
@@ -177,14 +182,15 @@ describe('0245 accent scores: the functions', () => {
     }
   });
 
-  it('the inputs, the claim and the store all read the gates through the one helper', () => {
+  it('the inputs, the claim, the store and the read all read the gates through the one helper', () => {
     expect(body('candidate_accent_audio_inputs')).toContain('screening_v2.candidate_accent_recordings(f.candidate_id)');
+    expect(body('candidate_accent_scores_read')).toContain('screening_v2.candidate_accent_recordings(r.candidate_id) is not null');
     for (const f of ['candidate_accent_claim', 'candidate_accent_store']) {
       expect(body(f), f).toContain("(screening_v2.candidate_accent_recordings(p_candidate_id)->>'recordings_key') is distinct from p_recordings_key");
     }
     // The gates themselves are written once.
-    for (const f of ['candidate_accent_audio_inputs', 'candidate_accent_claim', 'candidate_accent_store']) {
-      expect(body(f), f).not.toMatch(/recording_revoked_at|phone_call_attempts|candidate\.opt_out/);
+    for (const f of ['candidate_accent_audio_inputs', 'candidate_accent_claim', 'candidate_accent_store', 'candidate_accent_scores_read']) {
+      expect(body(f), f).not.toMatch(/recording_revoked_at|phone_call_attempts|phone_suppressions|candidate\.opt_out/);
     }
   });
 
@@ -197,6 +203,20 @@ describe('0245 accent scores: the functions', () => {
     expect(b).toContain('p_limit < 1 or p_limit > 50');
     expect(b).toContain("'truncated', v_count > p_limit");
     expect(b).toContain("using errcode = '22023'");
+    // Recordings keys the job skips (failed in its process, nothing stored) hold no place in the window; capped.
+    expect(b).toContain("and (p_skip_keys is null or not ((l.j->>'recordings_key') = any (p_skip_keys)))");
+    expect(b).toContain('coalesce(cardinality(p_skip_keys), 0) > 1000');
+    expect(head('candidate_accent_audio_inputs')).toContain('p_skip_keys text[] default null');
+  });
+
+  it('the read: stored results only while the gates give recordings, at most 500 ids, the four columns', () => {
+    const b = flat(body('candidate_accent_scores_read'));
+    expect(head('candidate_accent_scores_read')).toContain(
+      'returns table (candidate_id uuid, status text, score numeric, speech_seconds numeric)');
+    expect(b).toContain('cardinality(p_candidate_ids) > 500');
+    expect(b).toContain('r.model_version = p_model_version and r.candidate_id = any (p_candidate_ids) and r.status is not null');
+    expect(b).toContain("raise exception 'candidate_accent_scores_read_arguments' using errcode = '22023'");
+    expect(body('candidate_accent_scores_read')).toContain('IS returned');
   });
 
   it('the gates: TA pending, consent-bound, ready, unquarantined, undeleted, unrevoked legs, the object key read, at most six', () => {
@@ -221,10 +241,13 @@ describe('0245 accent scores: the functions', () => {
     expect(b).toContain("encode(sha256(convert_to(string_agg(x.id::text, ',' order by x.id), 'UTF8')), 'hex')");
   });
 
-  it('the gates: an opt-out on ANY leg of the candidate (outcome or event) leaves out every recording', () => {
+  it('the gates: an opt-out in any form (engagement, leg outcome, leg event, suppression) leaves out every recording', () => {
     const b = flat(body('candidate_accent_recordings'));
-    expect(b).toContain('and not exists ( select 1 from screening_v2.phone_engagements g join screening_v2.phone_call_attempts o on o.engagement_id = g.id where g.candidate_id = c.id');
+    expect(b).toContain("and not exists ( select 1 from screening_v2.phone_engagements g where g.candidate_id = c.id and (g.state = 'opted_out' or exists ( select 1 from screening_v2.phone_call_attempts o where o.engagement_id = g.id");
     expect(b).toContain("o.outcome_class = 'opt_out' or exists (select 1 from screening_v2.phone_call_events e where e.attempt_id = o.id and e.event_type = 'candidate.opt_out')");
+    // The two suppression matches of the dialler (0186): by candidate id and by the line's digest.
+    expect(b).toContain("not exists (select 1 from screening_v2.phone_suppressions p where p.candidate_id = c.id and p.reason = 'candidate_opt_out')");
+    expect(b).toContain("p.phone_sha256 = screening_v2.sha256_hex(c.phone_e164) and p.reason = 'candidate_opt_out'");
   });
 
   it('the due rule is the same in the inputs and the claim', () => {
@@ -250,7 +273,7 @@ describe('0245 accent scores: the functions', () => {
     expect(set.replace(/\s+/g, ' ')).toBe('claim_key = excluded.claim_key, claimed_until = excluded.claimed_until, updated_at = now()');
   });
 
-  it('the store: only the claim holder, the row locked, fixed lists, score only with ok, a kept ok result, clears the claim', () => {
+  it('the store: only on the live claim of this key, the row locked, fixed lists, score only with ok, a kept ok result, clears the claim', () => {
     const b = body('candidate_accent_store');
     const f = flat(b);
     expect(f).toContain('for update;');
@@ -266,16 +289,17 @@ describe('0245 accent scores: the functions', () => {
     for (const a of ['stored', 'refused', 'changed', 'gone']) expect(b).toContain(`return '${a}';`);
   });
 
-  it('the drift checks: four appended at the end, each token in its 0245 body', () => {
+  it('the drift checks: five appended at the end, each token in its 0245 body', () => {
     const drift = readFileSync(path.resolve(here, '../../../../scripts/verify-prod-function-drift.sh'), 'utf8').replace(/\r\n/g, '\n');
     const list = drift.slice(drift.indexOf('CHECKS=(\n'), drift.indexOf('\n)\n', drift.indexOf('CHECKS=(\n')));
     const lines = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
-    const ours = lines.slice(-4);
+    const ours = lines.slice(-5);
     expect(ours).toEqual([
       '"screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"',
-      '"screening_v2.candidate_accent_audio_inputs(text,integer)|pending_attempts"',
+      '"screening_v2.candidate_accent_audio_inputs(text,integer,text[])|pending_attempts"',
       '"screening_v2.candidate_accent_claim(uuid,text,text,integer)|claim_key"',
       '"screening_v2.candidate_accent_store(uuid,text,text,text,numeric,numeric,integer,text)|pending_error"',
+      '"screening_v2.candidate_accent_scores_read(uuid[],text)|candidate_accent_recordings"',
     ]);
     for (const c of ours) {
       const [, name, args, token] = /^"screening_v2\.([a-z0-9_]+)\(([^)]*)\)\|(.+)"$/.exec(c) ?? [];
@@ -291,6 +315,6 @@ describe('0245 accent scores: the functions', () => {
       expect(SQL).toContain(`grant execute on function ${sig} to service_role;`);
       expect(head(f)).toContain(`function screening_v2.${f}(`);
     }
-    expect(CODE.match(/\bgrant execute\b/g)).toHaveLength(4);
+    expect(CODE.match(/\bgrant execute\b/g)).toHaveLength(5);
   });
 });

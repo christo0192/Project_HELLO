@@ -102,48 +102,67 @@ export function requestAsksAccent(text: string): boolean {
 
 /*
  * THE NEGATION RULE (requestIgnoresAccent), fixed in code, a second way to switch the lens off besides the model's
- * `ignore_accent` (it can only switch OFF, never on). The request switches the lens off for the run when one of these
- * phrases stands within three words of an accent word (ACCENT_WORDS), before or after it, in the same sentence:
- *   ignore, ignoring, don't / do not consider, don't / do not care about, doesn't / does not matter, regardless of,
- *   irrespective of, no need to check, without considering, not based on
- * and `skip` / `skipping` only directly before the accent word (one of "the", "any", "their" may stand between):
- * "skip anyone with strong MTI" asks to sort ON accent and keeps the lens.
- * The rule does not read what comes before the phrase: "don't ignore accent" also switches the lens off (the safe
- * side; the user can ask again without the phrase). "no MTI" and "non MTI first" hold no phrase and stay on.
- * Apostrophes may be straight or curly or left out ("dont"); case is ignored.
+ * `ignore_accent` (it can only switch OFF, never on). The request is cut into clauses: a clause ends at . ! ? ; , :
+ * and at the words "and", "but", "then". The lens is off for the run when, inside ONE clause:
+ *   - one of these phrases stands before an accent word (ACCENT_WORDS), at most three words between:
+ *       don't / do not consider, don't / do not care about, doesn't / does not matter, regardless of,
+ *       irrespective of, no need to check, without considering, not based on;
+ *   - ignore / ignoring / skip / skipping stands directly before the accent word, only "the", "any", "their" or
+ *     "all" between ("ignore the accent"); "ignore candidates with strong MTI" and "skip anyone with strong MTI" ask
+ *     to sort ON accent and keep the lens;
+ *   - the accent word comes first and one of these follows, at most three words between: doesn't / does not /
+ *     don't matter, isn't / is not important, not important, is irrelevant ("accent doesn't matter").
+ * So "sort by accent, ignore freshers", "rank by MTI regardless of experience" and "MTI first, not based on the AI
+ * recommendation" keep the lens. The rule does not read what comes before the phrase: "don't ignore accent" also
+ * switches the lens off (the safe side; the user can ask again without the phrase). "no MTI", "non MTI first",
+ * "candidates without MTI" and "not heavy accent" hold no phrase and stay on. Known limit: a clause break between
+ * the accent word and the phrase ("accent: ignore it", "Accent, ignore") is read as two clauses and keeps the lens
+ * on (the model's `ignore_accent` can still switch it off). Apostrophes may be straight or curly or left out
+ * ("dont"); case is ignored.
  */
-const NEGATION = String.raw`(?:ignore|ignoring|(?:don'?t|do\s+not)\s+consider|(?:don'?t|do\s+not)\s+care\s+about|(?:doesn'?t|does\s+not)\s+matter|regardless\s+of|irrespective\s+of|no\s+need\s+to\s+check|without\s+considering|not\s+based\s+on)`;
-const SEP = String.raw`[,:]?\s+`;
-const GAP = String.raw`(?:${SEP}[^\s.!?;]+){0,3}?`;
 const ACCENT_SRC = ACCENT_WORDS.source;
+const CLAUSE_BREAK = /[.!?;,:]|\b(?:and|but|then)\b/i;
+const WITHIN_THREE = String.raw`(?:\s+\S+){0,3}?\s+`;
+const BEFORE = String.raw`(?:(?:don'?t|do\s+not)\s+consider|(?:don'?t|do\s+not)\s+care\s+about|(?:doesn'?t|does\s+not)\s+matter|regardless\s+of|irrespective\s+of|no\s+need\s+to\s+check|without\s+considering|not\s+based\s+on)`;
+const AFTER = String.raw`(?:(?:doesn'?t|does\s+not|don'?t)\s+matter|(?:isn'?t|is\s+not)\s+important|not\s+important|is\s+irrelevant)`;
 const IGNORES_ACCENT = [
-  new RegExp(String.raw`\b${NEGATION}${GAP}${SEP}${ACCENT_SRC}`, 'i'),
-  new RegExp(String.raw`${ACCENT_SRC}${GAP}${SEP}${NEGATION}\b`, 'i'),
-  new RegExp(String.raw`\bskip(?:ping)?\s+(?:(?:the|any|their)\s+)?${ACCENT_SRC}`, 'i'),
+  new RegExp(String.raw`\b${BEFORE}${WITHIN_THREE}${ACCENT_SRC}`, 'i'),
+  new RegExp(String.raw`\b(?:ignor(?:e|ing)|skip(?:ping)?)\s+(?:(?:the|any|their|all)\s+){0,2}${ACCENT_SRC}`, 'i'),
+  new RegExp(String.raw`${ACCENT_SRC}${WITHIN_THREE}${AFTER}\b`, 'i'),
 ];
 
 /** True when the request says to leave accent out (THE NEGATION RULE above). */
 export function requestIgnoresAccent(text: string): boolean {
   if (typeof text !== 'string') return false;
   const t = text.replace(/[\u2018\u2019\u02bc]/g, "'");
-  return IGNORES_ACCENT.some((re) => re.test(t));
+  return t.split(CLAUSE_BREAK).some((clause) => IGNORES_ACCENT.some((re) => re.test(clause)));
 }
 
-/** Words that tie a sentence of a reason to the accent listening result. */
-const LISTENING_WORDS = new RegExp(String.raw`${ACCENT_SRC}|\b(?:sound\w*|speech|spoken|voice|listen\w*|reference\s+group)\b`, 'i');
-const FIGURE = /\b(?:thirds?|percentiles?)\b|\d*\.\d+/i;
+/** A figure from the listening result, sentence by sentence (stripAccentFigures). */
+const FIGURE_TERM = String.raw`\b(?:listening|accent\s+score|voice\s+model|model\s+score)\b`;
+const FIGURE_NUMBER = String.raw`(?<![\w.])(?:\d+(?:\.\d+)?|\.\d+)%?`;
+const FIGURE_GAP = String.raw`(?:[\s:,=()-]+[^\s]+){0,3}?[\s:,=()-]+`;
+const ACCENT_FIGURES = [
+  /\bpercentiles?\b/i,
+  // "third" with a place in the reference group, in either order.
+  /\bthirds?\b[\s\S]*\b(?:upper|middle|lower|top|bottom|reference\s+group)\b|\b(?:upper|middle|lower|top|bottom|reference\s+group)\b[\s\S]*\bthirds?\b/i,
+  new RegExp(String.raw`${FIGURE_TERM}${FIGURE_GAP}${FIGURE_NUMBER}`, 'i'),
+  new RegExp(String.raw`${FIGURE_NUMBER}${FIGURE_GAP}${FIGURE_TERM}`, 'i'),
+];
 /** What is left when every sentence of a reason was a figure about accent. */
 export const ACCENT_FIGURE_FALLBACK = 'Sorted with the accent listening result and the call.';
 
 /**
  * Rule 6 backstop (audio mode): the judge must never put a third, a percentile or a number from the listening result
- * in a reason. A sentence that holds "third", "percentile" or a decimal (0.49) AND accent / listening wording is taken
- * out; the rest of the reason is kept.
+ * in a reason. A sentence is taken out when it holds "percentile"; or "third" together with upper / middle / lower /
+ * top / bottom / "reference group"; or a number (decimal, whole or %) within three words of "listening",
+ * "accent score", "voice model" or "model score". The rest of the reason is kept ("Clear speech, 3.5 years in
+ * sales." and "sounds confident; third sales job" stay).
  */
 export function stripAccentFigures(reason: string): string {
   if (typeof reason !== 'string' || reason === '') return reason;
   const sentences = reason.split(/(?<=[.!?])\s+/);
-  const kept = sentences.filter((s) => !(FIGURE.test(s) && LISTENING_WORDS.test(s)));
+  const kept = sentences.filter((s) => !ACCENT_FIGURES.some((re) => re.test(s)));
   if (kept.length === sentences.length) return reason;
   const out = kept.join(' ').trim();
   return out === '' ? ACCENT_FIGURE_FALLBACK : out;

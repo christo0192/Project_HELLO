@@ -331,8 +331,8 @@ describe('0140 shape', () => {
       // 0244_candidate_ta_priority.sql (M058 review priority) adds a NEW candidate_ta_priorities table and its functions
       // and re-declares three candidate list helpers; it alters none of these tables.
       '0244_candidate_ta_priority.sql',
-      // 0245_candidate_accent_scores.sql (M060 accent listening) adds a NEW candidate_accent_scores table, its four
-      // functions and one partial index on candidate_list_facts; it alters none of these tables.
+      // 0245_candidate_accent_scores.sql (M060 accent listening) adds a NEW candidate_accent_scores table and its five
+      // functions (no index); it alters none of these tables.
       '0245_candidate_accent_scores.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));

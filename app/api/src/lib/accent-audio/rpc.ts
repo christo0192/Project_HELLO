@@ -1,16 +1,22 @@
 /**
  * lib/accent-audio/rpc.ts — the accent listening agent's only way into the database (migration 0245).
  *
- * Three service-role functions, called by name, nothing else:
- *   candidate_accent_audio_inputs(p_model_version, p_limit)   the due TA-pending candidates (all jobs), newest
+ * Three service-role functions, called by name, nothing else (the Priority assistant's read is reader.ts):
+ *   candidate_accent_audio_inputs(p_model_version, p_limit, p_skip_keys)
+ *                                                             the due TA-pending candidates (all jobs), newest
  *                                                             first, each with at most six consented recordings
  *                                                             (attempt id + object key, oldest first) and their
- *                                                             recordings key; `truncated` when more were due;
+ *                                                             recordings key, leaving out the keys to skip (keys
+ *                                                             that failed in this process with nothing stored, so
+ *                                                             they take no place in the window); `truncated` when
+ *                                                             more were due;
  *   candidate_accent_claim(p_candidate_id, p_model_version, p_recordings_key, p_ttl_seconds)
  *                                                             the compare-and-set claim before the scorer is called;
  *   candidate_accent_store(p_candidate_id, p_model_version, p_recordings_key, p_status, p_score,
- *                          p_speech_seconds, p_calls, p_code)  the ONLY write of a result, by the holder of the
- *                                                             claim, while the recordings are still the current ones.
+ *                          p_speech_seconds, p_calls, p_code)  the ONLY write of a result, while the row holds an
+ *                                                             unexpired claim on this recordings key (the claim is
+ *                                                             owned by key) and the recordings are still the current
+ *                                                             ones.
  * Every call the agent makes through these is bounded by `withTimeout` (ACCENT_CALL_TIMEOUT_MS).
  * Errors are never logged verbatim (a driver message can carry a URL); callers log a fixed code.
  */
@@ -22,8 +28,18 @@ export interface AccentRpcClient {
 
 /** The most candidates one input read returns (the SQL caps it at 50). */
 export const ACCENT_INPUT_LIMIT = 20;
-/** How long a claim holds (longer than one scorer request, 270 s, plus signing and the store). */
-export const ACCENT_CLAIM_TTL_SECONDS = 360;
+/** The most keys to skip one input read sends (the SQL refuses more than 1000). */
+export const ACCENT_SKIP_KEYS_MAX = 1000;
+/** The whole signing step of one candidate (up to six links) is bounded by this, in total. */
+export const ACCENT_SIGN_BUDGET_MS = 30_000;
+/**
+ * How long a claim holds. Everything between the claim and the store must fit inside it, or the store is refused
+ * and the result lost: signing at most ACCENT_SIGN_BUDGET_MS (30 s) + one scorer request at most SCORER_WALL_MS
+ * (client.ts, 270 s; its first-line and silence limits end it sooner) + the store at most ACCENT_CALL_TIMEOUT_MS
+ * (20 s) = 320 s, leaving 280 s of margin for a slow clock or a slow claim answer. 600 s (the SQL allows 60..900).
+ * Pinned in accent-audio-runtime.test.ts.
+ */
+export const ACCENT_CLAIM_TTL_SECONDS = 600;
 
 /**
  * The codes the store accepts: the scorer's own. The agent's own faults (a link it could not mint, or one that failed
@@ -107,10 +123,14 @@ export async function loadAccentInputs(
   client: AccentRpcClient,
   modelVersion: string,
   limit: number = ACCENT_INPUT_LIMIT,
+  skipKeys: readonly string[] = [],
 ): Promise<AccentInputs> {
   let answer: { data: unknown; error: unknown };
+  const skip = skipKeys.filter((k) => KEY.test(k)).slice(0, ACCENT_SKIP_KEYS_MAX);
   try {
-    answer = await client.rpc('candidate_accent_audio_inputs', { p_model_version: modelVersion, p_limit: limit });
+    answer = await client.rpc('candidate_accent_audio_inputs', {
+      p_model_version: modelVersion, p_limit: limit, ...(skip.length > 0 ? { p_skip_keys: skip } : {}),
+    });
   } catch {
     throw new AccentRpcError('inputs');
   }
@@ -189,9 +209,12 @@ export class AccentCallTimeout extends Error {
 
 /**
  * The call's answer, or AccentCallTimeout after `ms` (or at once when `signal` aborts): a hung storage or database
- * call can never hold a pass in flight or outlast shutdown. The underlying call is left to finish on its own.
+ * call can never hold a pass in flight or outlast shutdown. The underlying call is left to finish on its own; a
+ * no-op catch is always attached to it, so its late rejection (after a timeout or an abort) is never unhandled.
  */
 export function withTimeout<T>(call: PromiseLike<T>, ms: number = ACCENT_CALL_TIMEOUT_MS, signal?: AbortSignal): Promise<T> {
+  const settled = Promise.resolve(call);
+  settled.catch(() => {});
   if (signal?.aborted) return Promise.reject(new AccentCallTimeout('aborted'));
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => { done(); reject(new AccentCallTimeout('aborted')); };
@@ -201,6 +224,6 @@ export function withTimeout<T>(call: PromiseLike<T>, ms: number = ACCENT_CALL_TI
       signal?.removeEventListener('abort', onAbort);
     }
     signal?.addEventListener('abort', onAbort, { once: true });
-    Promise.resolve(call).then((v) => { done(); resolve(v); }, (e: unknown) => { done(); reject(e); });
+    settled.then((v) => { done(); resolve(v); }, (e: unknown) => { done(); reject(e); });
   });
 }
