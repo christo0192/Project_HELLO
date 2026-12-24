@@ -57,6 +57,11 @@ OPEN_PHASES = frozenset({
     "candidate_qna",
     "patience",
     "post_interrupt_ack",
+    # M061 (PHONE_CANDIDATE_QNA_HOLD): after the check line ("anything else
+    # you'd like to ask, or ...?") or the invitation ("what would you like to
+    # know?") the candidate may ask a real question; like ``wind_down``, a
+    # bare "okay" costs at most the open minimum. One literal serves both.
+    "candidate_qna_hold",
 })
 
 # Open markers include the action verbs of a polite request ("Could you

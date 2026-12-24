@@ -49,6 +49,7 @@ import phone_missed_answer
 import phone_casual_acks
 import phone_doubt_ask
 import phone_auto_parts
+import phone_candidate_qna_hold
 import phone_m036_bundle as bundle
 import phone_recovery
 import phone_repair_ledger
@@ -65,8 +66,8 @@ CHILDREN = bundle.CHILD_NAMES
 
 #: Pinned in scripts/m036-release-profile.test.mjs and the API bundle test too:
 #: the three implementations must agree on the canonical text.
-FINGERPRINT_ALL_ON = "6892-8b65-5340-6bea"
-FINGERPRINT_ALL_OFF = "af38-2235-1f27-fcf8"
+FINGERPRINT_ALL_ON = "971d-0356-87f5-bbb9"
+FINGERPRINT_ALL_OFF = "ed94-6da6-497c-2e11"
 
 #: Router settings the shipped fly.phone.toml pins (S04 needs the continuation router).
 ROUTER = {"PHONE_TURN_MODE": "toolless", "PHONE_OBJECTIVE_PREEMPTIVE": "off"}
@@ -98,6 +99,7 @@ READERS = {
     "PHONE_CASUAL_ACKS": phone_casual_acks.phone_casual_acks_enabled,
     "PHONE_DOUBT_PART_ASK": phone_doubt_ask.doubt_part_ask_enabled,
     "PHONE_AUTO_QUESTION_PARTS": phone_auto_parts.auto_parts_enabled,
+    "PHONE_CANDIDATE_QNA_HOLD": phone_candidate_qna_hold.enabled,
 }
 
 
@@ -282,7 +284,7 @@ class TestDependencyRules(unittest.TestCase):
                                     "PHONE_AUTO_QUESTION_PARTS"},
             "PHONE_GENERAL_FOLLOWUPS": {"PHONE_MISSED_ANSWER_REPAIR", "PHONE_DOUBT_PART_ASK",
                                         "PHONE_AUTO_QUESTION_PARTS"},
-            # M036 S26 needs S24 (and S06, S20, S13); S27 needs S26.
+            # M036 S26 needs S24 (and S06, S20, S13); S27 needs S26. S28 needs none.
             "PHONE_MISSED_ANSWER_REPAIR": {"PHONE_DOUBT_PART_ASK", "PHONE_AUTO_QUESTION_PARTS"},
             "PHONE_DOUBT_PART_ASK": {"PHONE_AUTO_QUESTION_PARTS"},
             "PHONE_WARM_FACTUAL_REPLIES": {"PHONE_EARLY_ANSWER_MAPPING", "PHONE_CASUAL_ACKS"},

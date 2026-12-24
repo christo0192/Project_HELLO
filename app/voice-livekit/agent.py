@@ -47,6 +47,7 @@ import phone_doubt_ask  # M036 S26
 import phone_auto_parts  # M036 S27
 import phone_part_rules  # M036 S27 code-first reader (pure)
 import phone_interest  # the opening interest check (pure)
+import phone_candidate_qna_hold  # M061: hold the screening while the candidate asks (pure)
 import recording
 import recording_api
 import worker_ready_api
@@ -4472,6 +4473,8 @@ def _m036_effective_children() -> dict[str, bool]:
         "PHONE_DOUBT_PART_ASK": phone_doubt_ask.doubt_part_ask_enabled(),
         # M036 S27: the reader itself requires S26.
         "PHONE_AUTO_QUESTION_PARTS": phone_auto_parts.auto_parts_enabled(),
+        # M061 S28: the screening HOLD while the candidate asks questions.
+        "PHONE_CANDIDATE_QNA_HOLD": phone_candidate_qna_hold.enabled(),
     }
 
 
@@ -8504,6 +8507,299 @@ async def _run_native_phone_screening(
     #: its first hold go-ahead. The go-ahead is never the question's ask: the
     #: next answer-path turn on the key reads THIS line as the delivered ask.
     s26_hold_prompt: dict[str, str] = {}
+    # M061 (PHONE_CANDIDATE_QNA_HOLD, dark): from the candidate's 2nd question
+    # in a row the screening is held: answer, the fixed check, and the pending
+    # question only after a go-ahead. Read once per call. False = OFF: no
+    # M061 branch runs and every counter / route is today's.
+    qna_hold_on = phone_candidate_qna_hold.enabled()
+    qna_hold = phone_candidate_qna_hold.HoldState()
+    #: M061: key -> the line that asked the pending question before HOLD (the
+    #: HOLD check is never its ask; the answer path reads THIS line).
+    qna_hold_prompt: dict[str, str] = {}
+    # Round 4: a turn finalised this long after a HOLD reply ended carries
+    # speech begun after it, whatever its first fragment's anchor says.
+    _QNA_HOLD_OVERLAP_FINAL_MS = 3000
+    # Round 5: a go-ahead begun this close before the check line is taken.
+    _QNA_HOLD_CHECK_MARGIN_MS = 1000
+    _QNA_HOLD_FRAGMENT_TAIL = frozenset(
+        "i i'm the a an to and but so before if my about of is are what which how can could".split())
+
+    def _qna_hold_log(category: str, key: Any) -> None:
+        """M061: one content-free line per HOLD entry, round and exit."""
+        _log.info(
+            "unknown_event", error_type=phone_candidate_qna_hold.LOG_TYPE,
+            error_category=category, turn_index=qna_hold.rounds, schema=str(key or "none")[:64],
+        )
+
+    def _qna_hold_reply(turn_ctx: Any, instruction: str, fallback: str, category: str, key: Any) -> None:
+        """M061: a HOLD reply (answer + check, the check again, or the
+        invitation). The model answers; the check / invitation is a fixed
+        sentence, and it is also the zero-question veto's fallback (objective
+        None), never the pending question. No boundary commit: no route here
+        captures a boundary, so nothing is credited."""
+        setattr(agent, "_turn_policy", "clarification")
+        set_reply_snapshot(fallback, phase="candidate_qna_hold", fallback_without_prefix=fallback)
+        add_turn_instruction(turn_ctx, instruction)
+        _qna_hold_arm(fallback)
+        _qna_hold_log(category, key)
+
+    def _qna_hold_arm(line: str) -> None:
+        """M061 (finding 5): the reply of this turn is repaired before it is
+        spoken (answer sentences + the fixed check; the invitation verbatim)."""
+        setattr(agent, "_m061_hold_reply", {
+            "line": line, "fixed": line == phone_candidate_qna_hold.INVITATION_LINE,
+        })
+
+    def _qna_hold_enter(key: str) -> None:
+        qna_hold.enter(key)
+        qna_hold_prompt.setdefault(key, (latest_assistant[0] or "").strip())
+
+    def _qna_hold_drop(category: str) -> None:
+        """M061 (finding 11): the held key is no longer owed (or the phase moved)."""
+        if qna_hold.in_hold:
+            _qna_hold_log(category, qna_hold.key)
+            qna_hold_prompt.pop(str(qna_hold.key), None)
+            qna_hold.exit()
+
+    def _qna_hold_answered(question: Any, text: Any) -> bool:
+        """M061 (finding 8): the turn carries an answer to the pending question
+        (slots / coverage evidence, a decline, or S23's full plain answer)."""
+        try:
+            dims = phone.phone_turn_dimensions(question.objective_text, None, text)
+            if phone_missed_answer.question_back_blocked(dims):
+                return True
+        except Exception:  # noqa: BLE001 - a reader never breaks a turn
+            pass
+        if _m036_plain_answer(question, text, question_tail=True) == phone_question_slots.PLAIN_FULL:
+            return True
+        # Scenario i: "Is there a cab facility? I work in customer support ...":
+        # the statements without the question are read on their own.
+        rest = " ".join(
+            sentence for sentence in re.split(r"(?<=[.!?])\s+", str(text or "").strip())
+            if sentence and "?" not in sentence
+        )
+        if not rest or rest == str(text or "").strip():
+            return False
+        if len(rest.split()) >= 4 and \
+                _m036_plain_answer(question, rest, question_tail=True) == phone_question_slots.PLAIN_FULL:
+            return True
+        # An open question: a first-person statement of some length beside
+        # the question is the answer; the normal flow (and the coverage judge)
+        # reads the whole turn.
+        return (
+            len(rest.split()) >= 8
+            and re.match(r"(?i)\s*(?:i|i'm|i've|i am|my|we|currently|right now)\b", rest) is not None
+            and phone.phone_turn_substance(rest) == phone.PHONE_SUBSTANCE_SUBSTANTIVE
+            and not phone_candidate_qna_hold.refusal(rest)
+            and not phone_candidate_qna_hold.still_have_questions(rest)
+        )
+
+    def _qna_hold_reply_to_check(question: Any, text: Any) -> bool:
+        """Round 3 (finding 1): a short reply in HOLD (6 words or fewer) is a
+        reply to the check line, a go-ahead, unless it is a refusal or it
+        carries more than affirmation words and positively answers the
+        pending question ("Thirty days."). Never credits a yes/no question."""
+        qh = phone_candidate_qna_hold
+        words = re.findall(r"[A-Za-z0-9']+", str(text or ""))
+        if not words or len(words) > 6 or qh.refusal(text) or phone.is_callback_request(str(text or "")):
+            return False
+        if qh.affirmation_only(text):
+            return True
+        return not _qna_hold_answered(question, text)
+
+    def _qna_hold_started_over_reply(message: Any) -> bool:
+        """Scenario h: the candidate's turn STARTED while the HOLD reply was
+        still playing (the SDK's speech-start anchor is before the reply's
+        playout end), even if the reply then played to the end uninterrupted:
+        a real call's "okay okay" over the answer."""
+        if not qna_hold.in_hold or message is None:
+            return False
+        metrics = getattr(message, "metrics", None)
+        if not (isinstance(metrics, Mapping) and metrics.get("started_speaking_at") is not None):
+            return False
+        started = _turn_anchor_ms(message)
+        ended = m036_delivered_wall_ms.get("value")
+        if not (isinstance(started, int) and isinstance(ended, int) and started < ended):
+            return False
+        # Round 4 (scenario h, real model): the anchor is the FIRST fragment's
+        # start, so a coalesced "Okay okay. Okay, go ahead." looks begun over
+        # the reply. The newest speech is after the reply when a presence
+        # prompt played since, when the local VAD saw an onset after the
+        # reply's playout end, or when the turn was finalised well after it.
+        if silence_prompted["value"]:
+            return False
+        if _m036_vad_onset_after(
+            (candidate_speaking or {}).get("m036_vad_marks"), None, ended,
+        ):
+            return False
+        if int(time.time() * 1000) - ended > _QNA_HOLD_OVERLAP_FINAL_MS:
+            return False
+        # Round 5: only speech begun during the ANSWER part is a backchannel.
+        # A "yes, go ahead" begun over the check line's last words is the
+        # real go-ahead. The check line's start is estimated from its share
+        # of the spoken reply; with any input missing the turn counts as
+        # begun after it (taken). The invitation has no answer part.
+        qh = phone_candidate_qna_hold
+        spoken = qh._clean(latest_assistant[0]).casefold()  # noqa: SLF001
+        check = qh._clean(qh.CHECK_LINE).casefold()  # noqa: SLF001
+        playout_start = latest_assistant_anchor[0]
+        if (
+            not spoken or not spoken.endswith(check)
+            or not isinstance(playout_start, int) or isinstance(playout_start, bool)
+            or playout_start >= ended
+        ):
+            return False
+        share = min(1.0, len(check) / len(spoken))
+        check_start = playout_start + (1.0 - share) * (ended - playout_start)
+        return started < check_start - _QNA_HOLD_CHECK_MARGIN_MS
+
+    def _qna_hold_cut_backchannel(interrupted: bool, overlapped: bool = False) -> bool:
+        """Round 3 (finding 6a): a go-ahead over a HOLD reply is a backchannel
+        (the check again) only while the check line has not been heard yet and
+        only once in a row; a second cut go-ahead is taken. A go-ahead that
+        STARTED while the reply was playing (scenario h) is a backchannel once
+        too, whatever had played by the time it was finalised."""
+        if not interrupted and not overlapped:
+            return False
+        if not overlapped:
+            played = phone_candidate_qna_hold._clean(latest_assistant[0]).casefold()  # noqa: SLF001
+            if "anything else you'd like to ask" in played:
+                return False
+        qna_hold.cut_go_aheads += 1
+        return qna_hold.cut_go_aheads <= 1
+
+    def _qna_hold_resume(turn_ctx: Any, question: Any, held_line: str) -> None:
+        """M061 (R3c, finding 10): the pending question again, fresh. In full
+        unless part of it was already settled (S13 held follow-up, S26 ask):
+        then only what the last real ask asked."""
+        qh = phone_candidate_qna_hold
+        setattr(agent, "_turn_policy", "clarification")
+        set_question_reply_snapshot(question)
+        instruction = qh.HOLD_RESUME_LEAD + phone_question_instructions(
+            question, state.role_title,
+            resume_on_file=phone.phone_resume_on_file(state.resume_facts),
+        )
+        if (
+            question.key in general_followup_snapshot
+            or (doubt_part_ask and question.key in s26_asked_keys)
+            # S27: words already counted on this key answered part of it.
+            or (auto_question_parts and any(e.get("counts") for e in s27_heard.get(question.key, [])))
+        ):
+            reference = held_line or general_followup_snapshot.get(question.key, ("", ""))[1]
+            if reference:
+                instruction = qh.HOLD_RESUME_PART_LEAD + reference
+        add_turn_instruction(turn_ctx, instruction)
+
+    def _qna_hold_screening_turn(
+        turn_ctx: Any, question: Any, text: Any, route_now: str | None, *,
+        delivered: bool, interrupted: bool, overlapped: bool = False,
+    ) -> str | None:
+        """M061 (R1-R6, R8): one screening turn under the hold rules.
+        ``"handled"``: a HOLD reply was authored (the hook returns);
+        ``"question"``: the first candidate question in a row (today's question
+        route, uncounted); ``"release"``: HOLD ended on this turn and the normal
+        flow reads it as an answer to the line that asked the question; None:
+        the normal flow reads the turn."""
+        qh = phone_candidate_qna_hold
+        key = question.key
+        if qna_hold.in_hold and qna_hold.key != key:
+            _qna_hold_drop("exit_moved")
+        if route_now in ("callback_deferral",) or (
+            qna_hold.in_hold and phone.is_callback_request(text)
+        ):
+            _qna_hold_drop("exit_callback")
+            return None  # today's callback flow (finding 1)
+        if qna_hold.in_hold and (callback_flow["state"] is not None or withdrawal["pending"]):
+            # Round 4 (g1): a callback negotiation or a withdrawal confirmation
+            # owns this reply ("Today around six pm works."), never HOLD.
+            _qna_hold_drop("exit_preempted")
+            return None
+        back = (
+            phone_missed_answer.question_back_shape(question.objective_text, text)
+            if missed_answer_repair and route_now is None else None
+        )
+        if qna_hold.holding(key):
+            if route_now == "connectivity_check" or phone.phone_repeat_presence_kind(text) is not None:
+                _qna_hold_reply(turn_ctx, qh.HOLD_CHECK_AGAIN_INSTRUCTION, qh.CHECK_LINE, "check_again", key)
+                return "handled"
+            if phone_doubt_ask.hold_request(text, question.objective_text):
+                _qna_hold_reply(turn_ctx, qh.HOLD_INVITATION_INSTRUCTION, qh.INVITATION_LINE, "invite_wait", key)
+                return "handled"
+            kind = qh.hold_turn_kind(text, route_now, back)
+            if kind in (qh.QUESTION, qh.MORE) and _qna_hold_answered(question, text):
+                kind = qh.OTHER  # "Is it WFH? I've used Freshdesk.": the answer is kept
+            if kind == qh.OTHER and _qna_hold_reply_to_check(question, text):
+                kind = qh.GO_AHEAD  # Round 3 (finding 1): "I'm okay with that" answers the check
+            if kind != qh.FILLER:
+                qna_hold.fillers = 0
+            if kind == qh.QUESTION:
+                qna_hold.round()
+                _qna_hold_reply(turn_ctx, qh.HOLD_ANSWER_INSTRUCTION, qh.CHECK_LINE, "round", key)
+                return "handled"
+            if kind == qh.MORE:
+                _qna_hold_reply(turn_ctx, qh.HOLD_INVITATION_INSTRUCTION, qh.INVITATION_LINE, "invite", key)
+                return "handled"
+            if kind == qh.GO_AHEAD:
+                if _qna_hold_cut_backchannel(interrupted, overlapped):
+                    if overlapped and not interrupted:
+                        # Round 4 (a): begun over a reply that then played in
+                        # full: a backchannel, ignored silently (no reply, no
+                        # HOLD state change).
+                        _qna_hold_log("backchannel_ignored", key)
+                        _stop_turn("hesitation_suppressed")
+                    # Finding 7: an "okay" over the answer is a backchannel,
+                    # not a go-ahead: the check again.
+                    _qna_hold_reply(turn_ctx, qh.HOLD_CHECK_AGAIN_INSTRUCTION, qh.CHECK_LINE, "check_again", key)
+                    return "handled"
+                _qna_hold_log("exit_go_ahead", key)
+                held_line = qna_hold_prompt.pop(key, "")
+                qna_hold.exit()
+                _qna_hold_resume(turn_ctx, question, held_line)
+                return "handled"
+            if kind == qh.FILLER:
+                # Finding 9: a bare "hmm" stays in HOLD and gets the check again
+                # (the normal flow would ask the pending question). Round 3
+                # (finding 6b): once; later fillers get no new reply (the
+                # silence ladder still runs).
+                if qna_hold.fillers >= 1:
+                    _stop_turn("hesitation_suppressed")
+                qna_hold.fillers += 1
+                _qna_hold_reply(turn_ctx, qh.HOLD_CHECK_AGAIN_INSTRUCTION, qh.CHECK_LINE, "check_again", key)
+                return "handled"
+            words = [w.strip("'").lower() for w in re.findall(r"[A-Za-z']+", str(text or ""))]
+            if words and len(words) <= 4 and words[-1] in _QNA_HOLD_FRAGMENT_TAIL \
+                    and not _qna_hold_answered(question, text):
+                # Finding 9: a fragment ("Before I.") stays in HOLD.
+                _qna_hold_reply(turn_ctx, qh.HOLD_INVITATION_INSTRUCTION, qh.INVITATION_LINE, "invite_fragment", key)
+                return "handled"
+            # Anything else (an answer to the pending question): HOLD ends and
+            # the normal flow reads this same turn (R3d).
+            _qna_hold_log("exit_other", key)
+            qna_hold.exit()
+            return "release"
+        if route_now == "connectivity_check" or route_now == "hesitation" \
+                or phone.phone_repeat_presence_kind(text) is not None \
+                or phone_doubt_ask.hold_request(text, question.objective_text):
+            return None  # today's paths; a filler or a wait does not break the run
+        if qh.still_have_questions(text) and not _qna_hold_answered(question, text):
+            # R5: "No, I haven't finished my questions" is never an answer.
+            _qna_hold_enter(key)
+            if qh.carries_question(text):
+                _qna_hold_reply(turn_ctx, qh.HOLD_ANSWER_INSTRUCTION, qh.CHECK_LINE, "enter_more_question", key)
+            else:
+                _qna_hold_reply(turn_ctx, qh.HOLD_INVITATION_INSTRUCTION, qh.INVITATION_LINE, "enter_more", key)
+            return "handled"
+        if qh.candidate_question(text, route_now, back):
+            if _qna_hold_answered(question, text):
+                qna_hold.note_other(key)
+                return None  # S23's mixed case: the answer is credited as today
+            if qna_hold.note_question(key, exchange_state["id"]) >= 2:
+                _qna_hold_enter(key)  # R2: the 2nd question in a row
+                _qna_hold_reply(turn_ctx, qh.HOLD_ANSWER_INSTRUCTION, qh.CHECK_LINE, "enter", key)
+                return "handled"
+            return "question"  # R1
+        qna_hold.note_other(key)
+        return None
 
     def _s26_log(category: str, **fields: Any) -> None:
         """M036 S26: content-free (fixed ids, counts and durations only)."""
@@ -8559,6 +8855,8 @@ async def _run_native_phone_screening(
                 reason if reason in PHONE_TURN_DROP_REASONS else "unlisted"
             ),
         )
+        if qna_hold_on:
+            setattr(agent, "_m061_hold_reply", None)  # M061: no reply runs this turn
         from livekit.agents import StopResponse  # noqa: PLC0415
         raise StopResponse()
 
@@ -9834,7 +10132,97 @@ async def _run_native_phone_screening(
         )
         return True
 
-    async def _interest_turn(turn_ctx: Any, text: Any) -> bool:
+    def _qna_hold_interest_turn(turn_ctx: Any, words: str, *, delivered: bool, interrupted: bool) -> bool:
+        """M061 (R7): the hold rules in the interest check, read BEFORE the
+        deterministic interest reading and the judge (a bare "no" in HOLD
+        means no more questions, never BARE_NO). True: handled."""
+        qh = phone_candidate_qna_hold
+        key = qh.INTEREST_KEY
+        route_now = phone.candidate_turn_route(words)
+        if route_now == "callback_deferral" or phone.is_callback_request(words):
+            _qna_hold_drop("exit_callback")
+            return False
+        if qna_hold.in_hold and (callback_flow["state"] is not None or withdrawal["pending"]):
+            _qna_hold_drop("exit_preempted")  # Round 4 (g1): that exchange owns it
+            return False
+
+        def _check_again(category: str) -> bool:
+            _interest_ask(turn_ctx, qh.interest_check_again_instruction(), "qna_hold_" + category, "det",
+                          fallback=qh.INTEREST_CHECK_LINE)
+            _qna_hold_arm(qh.INTEREST_CHECK_LINE)
+            _qna_hold_log(category, key)
+            return True
+
+        def _answer(category: str) -> bool:
+            _interest_ask(turn_ctx, qh.interest_hold_instruction(_itexts().answer_instruction),
+                          "qna_hold_" + category, "det", fallback=qh.INTEREST_CHECK_LINE)
+            _qna_hold_arm(qh.INTEREST_CHECK_LINE)
+            _qna_hold_log(category, key)
+            return True
+
+        def _invite(category: str) -> bool:
+            _interest_ask(turn_ctx, qh.interest_invitation_instruction(), "qna_hold_" + category, "det",
+                          fallback=qh.INVITATION_LINE)
+            _qna_hold_arm(qh.INVITATION_LINE)
+            _qna_hold_log(category, key)
+            return True
+
+        if qna_hold.holding(key):
+            if qh.refusal(words):
+                # Round 3 (finding 2): not interested / wrong person: today's reading.
+                _qna_hold_log("exit_other", key)
+                qna_hold.exit()
+                return False
+            if route_now == "connectivity_check" or phone.phone_repeat_presence_kind(words) is not None:
+                return _check_again("check_again")
+            kind = qh.hold_turn_kind(words, route_now)
+            if kind != qh.FILLER:
+                qna_hold.fillers = 0
+            if kind == qh.QUESTION:
+                qna_hold.round()
+                return _answer("round")
+            if kind == qh.MORE:
+                return _invite("invite")
+            if kind == qh.FILLER:
+                if qna_hold.fillers >= 1:
+                    _stop_turn("hesitation_suppressed")  # Round 3 (finding 6b)
+                qna_hold.fillers += 1
+                return _check_again("check_again")
+            if kind == qh.GO_AHEAD:
+                if _qna_hold_cut_backchannel(interrupted):
+                    return _check_again("check_again")
+                _qna_hold_log("exit_go_ahead", key)
+                qna_hold.exit()
+                if qh.clear_interest_yes(words):
+                    _interest_yes(turn_ctx, "det")  # "yes I'm interested, go ahead"
+                    return True
+                _interest_ask(turn_ctx, qh.interest_resume_instruction(_itexts().decision_fallback),
+                              "qna_hold_resume", "det")
+                return True
+            _qna_hold_log("exit_other", key)
+            qna_hold.exit()
+            return False  # today's interest reading of this same turn
+        if qh.still_have_questions(words):
+            qna_hold.enter(key)
+            return _answer("enter_more_question") if qh.carries_question(words) else _invite("enter_more")
+        if qh.candidate_question(words, route_now):
+            # Round 3 (finding 2): ``candidate_question`` is False on any
+            # not-interested / decline / wrong-person shape ("Not interested,
+            # which company is this?"), which today's reading and judge own.
+            if qna_hold.note_question(key, exchange_state["id"]) >= 2:
+                qna_hold.enter(key)
+                return _answer("enter")
+            # R7 first question: today's answer + "go ahead?" turn, read
+            # deterministically so a judge timeout cannot turn it into a re-ask.
+            interest_state["rounds"] += 1
+            _interest_ask(turn_ctx, _itexts().answer_instruction, "question_answered", "det")
+            return True
+        qna_hold.note_other(key)
+        return False
+
+    async def _interest_turn(
+        turn_ctx: Any, text: Any, *, delivered: bool = True, interrupted: bool = False,
+    ) -> bool:
         """Read one reply to the interest question and act. True: the turn is
         handled (the hook returns). False: an existing path owns it."""
         words = str(text or "")
@@ -9852,6 +10240,10 @@ async def _run_native_phone_screening(
                 and phone_interest.denies_applying(words)):
             # 0169 (design 6.4): a warm candidate says they never applied.
             return _warm_denied(turn_ctx, words, "det")
+        if qna_hold_on and _qna_hold_interest_turn(
+            turn_ctx, words, delivered=delivered, interrupted=interrupted,
+        ):
+            return True  # M061 (R7)
         if interest_state["clarified"]:
             # R2: after the either-or clarifier only explicit phrases are read
             # here; a bare yes / no goes to the judge with the clarifier as the
@@ -9877,6 +10269,22 @@ async def _run_native_phone_screening(
             return True
         if reading in (gate_judge.INTENT_NOT_INTERESTED, phone_interest.NOT_INTERESTED):
             _interest_no(turn_ctx, source)
+            return True
+        if reading == gate_judge.INTENT_QUESTION and qna_hold_on:
+            # M061 (R7): the judge's question counts toward the streak; no
+            # third-question deferral and no round cap while the hold is on.
+            if qna_hold.note_question(phone_candidate_qna_hold.INTEREST_KEY, exchange_state["id"]) >= 2:
+                qna_hold.enter(phone_candidate_qna_hold.INTEREST_KEY)
+                _interest_ask(
+                    turn_ctx,
+                    phone_candidate_qna_hold.interest_hold_instruction(_itexts().answer_instruction),
+                    "qna_hold_enter", source, fallback=phone_candidate_qna_hold.INTEREST_CHECK_LINE,
+                )
+                _qna_hold_arm(phone_candidate_qna_hold.INTEREST_CHECK_LINE)
+                _qna_hold_log("enter", phone_candidate_qna_hold.INTEREST_KEY)
+            else:
+                interest_state["rounds"] += 1
+                _interest_ask(turn_ctx, _itexts().answer_instruction, "question_answered", source)
             return True
         if reading == gate_judge.INTENT_QUESTION:
             if interest_state["rounds"] < phone_interest.MAX_ANSWERED_QUESTIONS:
@@ -10034,6 +10442,13 @@ async def _run_native_phone_screening(
             or callback_flow["state"] is not None
             or withdrawal["pending"]
             or phone.is_explicit_end_call_request(text)
+            or (
+                # Round 4 (g1): a callback request in HOLD goes to today's
+                # callback route, as it does once the window has closed.
+                qna_hold_on and qna_hold.in_hold
+                and (phone.is_callback_request(text)
+                     or phone.candidate_turn_route(text) == "callback_deferral")
+            )
         ):
             return None
         route, decision, basis = await window.read_turn(text)
@@ -14062,6 +14477,8 @@ async def _run_native_phone_screening(
         reply_snapshot.clear()
         compensation_slots.update(phone.phone_compensation_slots(text))
         authorize_generated_reply(None)
+        if qna_hold_on:
+            setattr(agent, "_m061_hold_reply", None)  # M061: armed per HOLD reply only
         if early_answers is not None:  # M036 S23 (A1): listen ahead, deferred
             _early_turn_start(
                 text,
@@ -14170,6 +14587,8 @@ async def _run_native_phone_screening(
         if revocation_route == "swallow":
             _stop_turn("revocation_fragment")
         if revocation_route == "reply":
+            if qna_hold_on:
+                _qna_hold_drop("exit_preempted")  # Round 4 (g1): the window's exchange owns the call
             return
         # THE OPENING INTEREST CHECK. While it is open, the reply answers the
         # interest question, never question 1: it is read ONCE here (A1). The
@@ -14177,8 +14596,14 @@ async def _run_native_phone_screening(
         # active callback negotiation and a pending withdrawal keep their
         # existing paths (`_interest_turn` returns False for them); a plain
         # "not interested" is the interest check's, never a consent withdrawal.
-        if interest_state["open"] and await _interest_turn(turn_ctx, text):
+        if interest_state["open"] and await _interest_turn(
+            turn_ctx, text,
+            **({"delivered": bool(prior_delivery_complete), "interrupted": bool(prior_interrupted)}
+               if qna_hold_on else {}),
+        ):
             return
+        if qna_hold_on and not interest_state["open"] and qna_hold.holding(phone_candidate_qna_hold.INTEREST_KEY):
+            _qna_hold_drop("exit_phase")  # M061 (finding 11): the interest check closed
         active_flow_for_withdrawal = callback_flow["state"]
         withdrawal_active = (
             phone.phone_midcall_opt_out_enabled()
@@ -14197,11 +14622,15 @@ async def _run_native_phone_screening(
         if withdrawal_route is not None and withdrawal_continuation:
             # A consumed continuation fragment is the same LOGICAL turn.
             _uncount_continuation_fragment()
+        if qna_hold_on and withdrawal_route is not None:
+            _qna_hold_drop("exit_preempted")  # M061: a higher-priority route took the turn
         if withdrawal_route == "swallow":
             _stop_turn("withdrawal_fragment")
         if withdrawal_route == "reply":
             return
         if candidate_end_requested.is_set() or phone.is_explicit_end_call_request(text):
+            if qna_hold_on:
+                _qna_hold_drop("exit_preempted")  # M061: the end-call route took the turn
             candidate_end_requested.set()
             reply_plan[0] = phone.PHONE_CANDIDATE_END_TEXT
             set_reply_snapshot(phone.PHONE_CANDIDATE_END_TEXT, phase="candidate_end")
@@ -14290,7 +14719,12 @@ async def _run_native_phone_screening(
                 heard[-1]["words"] = text.strip()[:600]
             else:
                 heard.append({"exchange": exchange_state["id"], "words": text.strip()[:600], "counts": False})
-            del heard[:-4]
+            if qna_hold_on:
+                # M061 round 3 (finding 7): HOLD turns never push counted
+                # answer words out; the oldest uncounted entry goes first.
+                phone_candidate_qna_hold.evict_heard(heard, 4)
+            else:
+                del heard[:-4]
         # Classify completion BEFORE Q&A/closing. Previously a bare "Hmm" in
         # CANDIDATE_QNA consumed a Q&A round and armed a reply; the candidate's
         # real question then arrived under closing/recovery and was never answered.
@@ -14302,6 +14736,39 @@ async def _run_native_phone_screening(
             # not overridden by the regex, so it must not end the screening.
             _window_note("callback_route_overruled")
             route = None
+        # M061 (PHONE_CANDIDATE_QNA_HOLD, dark): the hold rules read the turn
+        # here, after the withdrawal / end-call / callback / goodbye paths and
+        # once the route is known, and BEFORE every question-back counter, the
+        # S24 / S26 readers, the answer gate and the interrupted-line guard
+        # (a barge-in over a HOLD reply is read by the HOLD readers).
+        qna_hold_question = False
+        qna_hold_release = False
+        if qna_hold_on:
+            if (
+                question is None or closing.state is not ClosingState.SCREENING
+                or identity_response or conflict_reply_pending["value"]
+                or turn_mode != phone.PHONE_TURN_MODE_TOOLLESS
+            ):
+                _qna_hold_drop("exit_phase")
+            else:
+                qna_hold_verdict = _qna_hold_screening_turn(
+                    turn_ctx, question, text, route,
+                    delivered=bool(prior_delivery_complete), interrupted=bool(prior_interrupted),
+                    overlapped=_qna_hold_started_over_reply(message),
+                )
+                if qna_hold_verdict == "handled":
+                    # Scenario h: a HOLD turn after "Are you still there?" is the
+                    # candidate's reply to it. Left set, the next real answer
+                    # would be read as a presence reply and the question re-asked.
+                    silence_prompted["value"] = False
+                    return
+                qna_hold_question = qna_hold_verdict == "question"
+                if qna_hold_verdict == "release":
+                    # R3d: the HOLD reply was never a question ask, so a cut
+                    # over it is not a cut plan line: the turn is read as an
+                    # answer to the line that asked the question.
+                    qna_hold_release = True
+                    guard_cut_kind = None
         # M036 S24 (RC1b): an explicit deferral or an indirect question to the
         # interviewer with NO question mark ("I'll come to that, but first I
         # want to check whether you ...") is a question back: it takes the
@@ -14335,12 +14802,19 @@ async def _run_native_phone_screening(
         if (
             doubt_part_ask and route == "candidate_question" and question is not None
             and question.key in s26_asked_keys and closing.state is ClosingState.SCREENING
+            and not qna_hold_question  # M061 (R8): a candidate question stays one
         ):
             # M036 S26 (review B1): after the one doubt-ask the question route
             # (which re-instructs the whole question) never runs on this key;
             # the answer path answers their question and moves on.
             route = None
             _s26_log("after_ask_no_reask", rejection_reason="question_route")
+        if qna_hold_question and route is None:
+            # M061 (R1): the first candidate question in a row takes today's
+            # question route (answer, then the same question), also when it
+            # is a statement asking for information or a question back S24
+            # has already repaired once on this key.
+            route = "candidate_question"
         # M036 S26 (R3, review B4): a hold request S26 itself recognises
         # ("just give me a second", "ek minute", "can you hold on a second?")
         # is a wait on the patience gate's existing thinking path: the
@@ -14949,6 +15423,9 @@ async def _run_native_phone_screening(
             # A request to repeat the bot's own question keeps its inherited,
             # separate (uncounted) limit, whatever S06's flag.
             and phone.phone_repeat_presence_kind(text) is None
+            # M061 (R4): with the hold on, a candidate's question never counts
+            # toward the pending question's caps (no ledger decision either).
+            and not qna_hold_on
         ):
             # M036 S20 (lane J): a question back instead of an answer is
             # answered and the owed question asked again, but bounded by the
@@ -15067,6 +15544,10 @@ async def _run_native_phone_screening(
         # Neither route credits the words to a question the candidate had not
         # yet heard, so nothing can be answered twice.
         overlap = _native_turn_predates_question(message, latest_assistant_anchor[0])
+        if qna_hold_release:
+            # M061 (R3d): speech over a HOLD reply is not speech over a plan
+            # line; the ordinary path reads it against the real ask.
+            overlap = False
         if (
             interrupted_credit_guard and overlap
             and screening_anchor[0] is not None
@@ -16151,6 +16632,17 @@ async def _run_native_phone_screening(
             if held_prompt:
                 prompt = held_prompt
                 _s26_log("hold_prompt_restored")
+        if (
+            qna_hold_on and question is not None and question.key in qna_hold_prompt
+            and not qna_hold.holding(question.key)
+        ):
+            # M061 (R3d): the line before this reply was a HOLD answer / check,
+            # never an ask: the line that asked the question is the delivered
+            # ask this reply answers (delivery gate and ask_delivered read it).
+            held_ask = qna_hold_prompt.pop(question.key)
+            if held_ask:
+                prompt = held_ask
+                _qna_hold_log("hold_prompt_restored", question.key)
         if question is None or not prompt:
             # F0b — DEGRADE, DO NOT EXECUTE. An empty question prompt here means
             # the native tracking the guard reads was not populated for the ask

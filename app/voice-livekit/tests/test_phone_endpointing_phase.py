@@ -823,7 +823,9 @@ class TestEveryReplyPhaseIsClassified(unittest.TestCase):
     class, so a new phase cannot silently fall into the wrong one."""
 
     OPEN = {"candidate_qna", "patience", "post_interrupt_ack", "resume_conflict",
-            "screening", "wind_down"}
+            "screening", "wind_down",
+            # M061: the HOLD check line / invitation (a question may follow).
+            "candidate_qna_hold"}
     SHORT = {"callback", "candidate_end", "candidate_opt_out", "close_scheduled",
              "closing", "drop_or_timeout", "exception", "name_confirm",
              "revocation_confirm", "teardown", "withdrawal_confirm",

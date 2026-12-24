@@ -51,7 +51,8 @@ RESUMED_EVENTS = ["call.answered", phone.CONSENT_RESUMED_EVENT]
 #: Every spelling of the rollback value, and values that keep the default.
 ROLLBACK_VALUES = ("none", " NONE ", "off", "False", "0")
 DEFAULT_VALUES = (None, "fresh", " Fresh ")
-ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES}, "PHONE_M036_BUNDLE": "on"}
+ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES}, "PHONE_M036_BUNDLE": "on",
+          "PHONE_CANDIDATE_QNA_HOLD": "off"}  # M061 S28: the hold has its own tests; this suite pins today's behaviour
 _REPO = Path(__file__).resolve().parents[3]
 _WORKER = Path(__file__).resolve().parents[1]
 

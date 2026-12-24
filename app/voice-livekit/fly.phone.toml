@@ -105,6 +105,8 @@ kill_timeout = 300
   PHONE_DOUBT_PART_ASK = "off"
   # S27 auto question parts; requires S26 (rollback: "off").
   PHONE_AUTO_QUESTION_PARTS = "off"
+  # S28 candidate Q&A hold; requires only the master (rollback: "off").
+  PHONE_CANDIDATE_QNA_HOLD = "off"
   # S23 early-answer mapping (rollback: "off").
   PHONE_EARLY_ANSWER_MAPPING = "off"
   # S25 casual acknowledgements; requires S09 (rollback: "off").
