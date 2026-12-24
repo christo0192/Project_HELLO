@@ -22,7 +22,7 @@ import {
   PHONE_RESIDUAL_CODES,
   PHONE_SUBSTRATE_RESIDUALS,
 } from '../lib/phone-screening/index.js';
-import { MIGRATION_0042, MIGRATION_0114, functionBody } from './support/phone-migration.js';
+import { MIGRATION_0042, MIGRATION_0114, MIGRATION_0246, functionBody } from './support/phone-migration.js';
 
 /** 0042 with SQL line comments removed. Every prose mention of `confirmed`
  *  lives in a comment, so a check over raw text would be answered by the
@@ -178,8 +178,13 @@ describe('0114 (C5): the residuals still hold against the 0114 bodies', () => {
   // not 0042's. Pin that, so a registry slip back to 0042 cannot make R-a/R-c
   // pass on history.
   it('schedule and expire resolve to their 0114 declarations', () => {
+    // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment from 0114 byte for byte plus one
+    // marked source hunk (phone-0114-appointments.test.ts), so schedule resolves to that body: the 0114
+    // refusals are in it, and it is not 0042's.
+    expect(MIGRATION_0114, 'expire_phone_appointments did not resolve to 0114').toContain(functionBody('expire_phone_appointments'));
+    expect(MIGRATION_0246, 'schedule_phone_appointment did not resolve to 0246').toContain(functionBody('schedule_phone_appointment'));
+    expect(functionBody('schedule_phone_appointment')).toContain('-- ▼ 0114 C5-b booking refusals');
     for (const name of ['schedule_phone_appointment', 'expire_phone_appointments']) {
-      expect(MIGRATION_0114, `${name} did not resolve to 0114`).toContain(functionBody(name));
       expect(MIGRATION_0042).not.toContain(functionBody(name));
     }
   });
