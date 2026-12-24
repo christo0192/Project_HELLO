@@ -37,6 +37,7 @@ import { verifyAshbySignature } from '../integrations/ashby/webhook-verify.js';
 import {
   loadWhatsappConfig,
   whatsappHandshakeActive,
+  whatsappPlanScope,
   whatsappWebhookActive,
   type WhatsappConfig,
 } from '../integrations/whatsapp/config.js';
@@ -163,8 +164,13 @@ export function createWhatsappWebhookRouter(deps: WhatsappWebhookDeps = {}): Rou
         res.status(400).json({ status: 'bad_json' });
         return;
       }
-      const parsed = parseWebhook(body, c.phoneNumberId);
       const now = clock().toISOString();
+      // M063: only with WHATSAPP_BOOK_ENABLED does the strict time reader run (same `now` as the SQL p_now).
+      const parsed = parseWebhook(
+        body,
+        c.phoneNumberId,
+        c.bookEnabled ? { nowIso: now, excludePhoneParsing: whatsappPlanScope(process.env).excludePhoneParsing } : null,
+      );
       try {
         for (let i = 0; i < parsed.messages.length; i += INBOUND_CHUNK) {
           const r = await store().recordInbound(parsed.messages.slice(i, i + INBOUND_CHUNK), c.chatEnabled, now);
