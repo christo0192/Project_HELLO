@@ -179,6 +179,58 @@ describe('M063 strict call-time reader: more dangerous inputs read as the list',
   });
 });
 
+describe('M063 strict call-time reader: review M1, anything outside the grammar\'s alphabet reads as the list', () => {
+  // Every input the adversarial review's probe (C:/tmp/m063-wa-schedule/review/probe-out.json, category U) read
+  // as a time although it must not: other scripts carrying "tomorrow" or "no", emoji and symbols, question
+  // marks of other scripts, Devanagari-related marks outside the block, other spaces and invisible characters,
+  // and the two question forms with no question mark.
+  const PROBE_UNSAFE = [
+    '5 pm \u{1f645}', '\u274c 5 pm', '5 pm \u{1f44e}', '\u{1f6ab} 5 pm', '5 pm \u2260', '\u2716 5 pm', '5 pm \u09a8\u09af\u09bc',
+    '\u0995\u09be\u09b2 5 pm', '5 pm \u0aa8\u0ab9\u0ac0\u0a82', '\u0a95\u0abe\u0ab2\u0ac7 5 pm', '5 pm \u0bb5\u0bc7\u0ba3\u0bcd\u0b9f\u0bbe\u0bae\u0bcd',
+    '5 pm \u0c35\u0c26\u0c4d\u0c26\u0c41', '5 pm \u0646\u06c1\u06cc\u06ba', '\u06a9\u0644 5 pm', '5 pm \u0a28\u0a39\u0a40\u0a02', '5 pm \u0cac\u0cc7\u0ca1',
+    '5 pm \u0d35\u0d47\u0d23\u0d4d\u0d1f', '5 pm \u0b28\u0b3e\u0b39\u0b3f\u0b01', '5 pm\u061f', '\u00bf5 pm', '5 pm\u203d', '5 pm \u2753', '5 pm \ua8f2',
+    '5 pm \u1cd0', 'is the call at 5 pm', 'the call is at 5 pm', '5 pm \u{1f621}\u{1f621}', '5 pm -', '- 5 pm', '+5 pm', '~5 pm',
+    '5 pm ~', '\u200b5\u200b pm', '5\u00a0pm', 'kal \u{1f44e} 5 pm',
+  ];
+  // review.md M1's own list (the same inputs, as the review writes them) and its extra question mark.
+  const REVIEW_LIST = [
+    '\u0a95\u0abe\u0ab2\u0ac7 5 pm', '\u06a9\u0644 5 pm', '\u0995\u09be\u09b2 5 pm', '5 pm \u0aa8\u0ab9\u0ac0\u0a82', '5 pm \u0646\u06c1\u06cc\u06ba',
+    '5 pm \u0a28\u0a39\u0a40\u0a02', '5 pm \u09a8\u09af\u09bc', '5 pm \u0bb5\u0bc7\u0ba3\u0bcd\u0b9f\u0bbe\u0bae\u0bcd', '5 pm \u0c35\u0c26\u0c4d\u0c26\u0c41',
+    '5 pm \u0cac\u0cc7\u0ca1', '5 pm \u0d35\u0d47\u0d23\u0d4d\u0d1f', '5 pm \u0b28\u0b3e\u0b39\u0b3f\u0b01', '\u274c 5 pm', '5 pm \u{1f44e}', '\u{1f6ab} 5 pm',
+    '5 pm \u{1f645}', '\u2716 5 pm', '5 pm \u2260', 'kal \u{1f44e} 5 pm', '5 pm\u061f', '\u00bf5 pm', '5 pm\u203d', '5 pm \u2753', '5 pm\uff1f',
+    '5 pm \ua8f2', '5 pm \u1cd0',
+  ];
+  // Questions with no question mark: an opener (or a question word anywhere) is never a booking.
+  const QUESTIONS = [
+    'is the call at 5 pm', 'is it 5 pm', 'are you calling at 5 pm', 'can you call at 5 pm', 'can you call me at 5 pm',
+    'please can you call me at 5 pm', 'could you call me at 5 pm', 'will you call at 6', 'will you call at 6 pm',
+    'would you call at 5 pm', 'shall i expect a call at 5 pm', 'do you call at 5 pm', 'does the call start at 5 pm',
+    'did you say 5 pm', 'what about 5 pm', 'when 5 pm', 'kya 5 pm', 'kya 5 baje call karoge', 'kab 5 baje', 'call at 5 pm can you',
+    'kal 11 baje kya', '5 pm is it', 'is 5 pm ok', 'you can call me at 5 pm can you',
+  ];
+  // Other characters outside the alphabet: tabs and newlines, brackets, quotes, slashes, other punctuation.
+  const OTHER = ['5 pm\n', '\t5 pm', '(5 pm)', '"5 pm"', '5 pm :)', '5 pm *', '#5 pm', '5 pm & 6 pm', '5 pm;', '@5 pm', '5 pm \u2014 ok'];
+  const ALL = [...new Set([...PROBE_UNSAFE, ...REVIEW_LIST, ...QUESTIONS, ...OTHER])];
+  it('holds every probe input, every review input and the question forms', () => {
+    expect(PROBE_UNSAFE).toHaveLength(35);
+    expect(REVIEW_LIST).toHaveLength(26);
+    expect(ALL).toHaveLength(35 + 1 + QUESTIONS.length - 1 + OTHER.length);
+  });
+  it.each(ALL)('%j -> list (Thu 14:10, Fri 00:30, Thu 20:40 IST)', (input) => {
+    for (const now of [NOW_A, NOW_B, NOW_C]) expect(readCallTime(input, now)).toEqual({ kind: 'none' });
+  });
+  it('the punctuation the grammar keeps still reads a time', () => {
+    expect(readCallTime('5 pm!', NOW_A)).toEqual(expected('202612241700'));
+    expect(readCallTime('5 pm works, thanks', NOW_A)).toEqual(expected('202612241700'));
+    expect(readCallTime('5 pm is ok', NOW_A)).toEqual(expected('202612241700'));
+    expect(readCallTime('you can call me at 11 am tomorrow', NOW_A)).toEqual(expected('202612251100'));
+    expect(readCallTime('you could call me at 5 pm', NOW_A)).toEqual(expected('202612241700'));
+    expect(readCallTime('5 PM.', NOW_A)).toEqual(expected('202612241700'));
+    expect(readCallTime('\uff15 pm', NOW_A)).toEqual(expected('202612241700'));
+    expect(readCallTime('\u096b pm', NOW_A)).toEqual(expected('202612241700'));
+  });
+});
+
 describe('M063 strict call-time reader: robustness', () => {
   it('never throws on junk and reads it as none', () => {
     const junk: unknown[] = [null, undefined, 5, 17.5, true, {}, [], ['5 pm'], { text: '5 pm' }, Symbol('x'), () => '5 pm',

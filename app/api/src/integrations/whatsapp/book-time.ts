@@ -202,6 +202,10 @@ type Token =
 /** Normalised tokens, or null when the message is out of the grammar's alphabet. */
 function tokensOf(text: string): string[] | null {
   if (text.length === 0 || text.length > MAX_INPUT || text.includes('?')) return null;
+  // Review M1: a space other than the ASCII space (NBSP, thin, ideographic, tab, newline) or an invisible
+  // format character (zero-width space, joiners, direction marks) is out of the grammar. Checked before NFKC,
+  // which would turn some of them into a plain space.
+  if (/[^\S ]|\p{Cf}/u.test(text)) return null;
   let s = text.normalize('NFKC').toLowerCase();
   if (s.includes('?')) return null;
   // Devanagari digits to ASCII; any other Devanagari character is out of the grammar.
@@ -210,6 +214,10 @@ function tokensOf(text: string): string[] | null {
   s = s.replace(/(?<![a-z])([ap])\.m\.?(?![a-z])/g, '$1m');
   s = s.replace(/(?<![a-z])([ap]m)\.(?!\d)/g, '$1');
   s = s.replace(/['`‘’‛ʼ´]/g, '');
+  // Review M1: the grammar's whole alphabet. Any other character (another script, an emoji, a symbol such as
+  // ❌ 👎 ≠ ~ + -, a question mark of another script) could carry a day word or a "no" the grammar cannot
+  // read, so the whole message is out of the grammar and the caller sends the pick list.
+  if (/[^a-z0-9:., !]/.test(s)) return null;
   s = s.replace(/[^a-z0-9:.]/g, ' ');
   s = s.replace(/(?<!\d)[:.]|[:.](?!\d)/g, ' ');
   s = s.replace(/(\d)([a-z])/g, '$1 $2').replace(/([a-z])(\d)/g, '$1 $2');
@@ -229,9 +237,25 @@ function tokensOf(text: string): string[] | null {
   return out;
 }
 
+/**
+ * Review M1: words that make a message a question even with no question mark ("is the call at 5 pm",
+ * "can you call at 5 pm", "will you call at 6", "kab call karoge"). Checked before the fillers. The two words
+ * that are also fillers stay fillers only in a statement: `is` when followed by fine / good / ok / okay
+ * ("5 pm is fine"), `can` / `could` when "you" comes just before ("you can call me at 11 am tomorrow").
+ */
+const QUESTION = new Set([
+  'are', 'will', 'would', 'shall', 'should', 'may', 'do', 'does', 'did',
+  'what', 'when', 'where', 'which', 'why', 'how', 'kya', 'kab', 'kaun', 'kahan', 'kaise', 'kyun', 'kyon',
+]);
+const IS_STATEMENT = new Set(['fine', 'good', 'ok', 'okay']);
+
 function classify(tokens: readonly string[]): Token[] | null {
   const out: Token[] = [];
-  for (const t of tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i]!;
+    if (QUESTION.has(t)) return null;
+    if (t === 'is' && !IS_STATEMENT.has(tokens[i + 1] ?? '')) return null;
+    if ((t === 'can' || t === 'could') && tokens[i - 1] !== 'you') return null;
     if (FILLER.has(t)) continue;
     const day = DAYS.get(t);
     if (day !== undefined) { out.push({ c: 'day', v: day }); continue; }
