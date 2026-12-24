@@ -179,6 +179,8 @@ export interface WhatsappOverview {
   caller: { role: 'admin' | 'interviewer' | 'viewer'; can_switch: boolean; can_invite: boolean; can_edit_answers: boolean };
   /** M053 "Call me now" button; null (or absent on an older API) when the read is not there. */
   tap?: WhatsappOverviewTap | null;
+  /** M063 "Book a call time" switch; null (or absent on an older API) when the read is not there. */
+  book?: WhatsappOverviewBook | null;
 }
 
 /** M053: the "Call me now" switch, its no-tap wait and today's counts (IST day). */
@@ -198,6 +200,21 @@ export interface WhatsappTapSwitchRequest {
   switch: 'tap';
   on: boolean;
   wait_minutes?: number;
+  expected_version: number;
+}
+
+/** M063: the "Book a call time" switch. `armed` is the server setting (WHATSAPP_BOOK_ENABLED). */
+export interface WhatsappOverviewBook {
+  on: boolean;
+  /** Compare-and-set token for POST /switches `{switch: 'book'}`. */
+  version: number;
+  armed: boolean;
+}
+
+/** M063: POST /api/whatsapp/switches for the book switch. 409 `not_armed` while the server setting is off. */
+export interface WhatsappBookSwitchRequest {
+  switch: 'book';
+  on: boolean;
   expected_version: number;
 }
 
