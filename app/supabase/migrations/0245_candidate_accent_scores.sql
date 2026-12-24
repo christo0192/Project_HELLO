@@ -5,77 +5,92 @@
 -- scorer service and stores ONE result per candidate and model version here. The result NEVER changes a status,
 -- verdict, stage, scorecard or Ashby record; only the assistant reads it, as a first sort. No pitch value is stored.
 --
--- WHAT. One new table, three new functions, one partial index on the list facts.
+-- WHAT. One new table and four new functions (no index: see COST OF THE INPUTS).
 --   candidate_accent_scores   one row per (candidate, model version). `status` ok | too_short | unusable | failed,
 --                             or NULL for a row the job has CLAIMED but never stored a result on (see THE CLAIM).
 --                             `score` (the raw model output) only with ok; `speech_seconds` and `calls` as the scorer
 --                             reported them; `recordings_key` the sha256 (hex) of the sorted attempt ids the result
 --                             rests on (a newer recording changes it and makes the row due again); `attempts` the
 --                             results stored for that key in a row; `last_error` a short code from a fixed list
---                             (never free text); `claimed_until` the claim; `scored_at` when the result was stored.
+--                             (never free text); `claim_key` / `claimed_until` the claim (which recordings, until
+--                             when); `pending_*` failed tries on NEWER recordings of a candidate whose `ok` result is
+--                             kept (see THE STORE); `scored_at` when the result was stored.
+--   candidate_accent_recordings(candidate)   THE one place the gates live: the candidate's qualifying recordings
+--                             (at most six, oldest first) and their key, or NULL when the candidate is not TA pending,
+--                             is fenced, has opted out, or has no qualifying recording. Security definer.
 --   candidate_accent_audio_inputs(model version, limit)   what the job reads: the DUE TA-pending candidates of ALL
---                             jobs, newest first, each with at most six consented recordings (the six most recent
---                             qualifying legs, returned oldest first) and their recordings_key. LIMIT in SQL (at most
---                             50); `truncated` says more were due. Security definer, service_role only.
---   candidate_accent_claim(candidate, model version, recordings key, ttl seconds)   compare-and-set on
---                             claimed_until before a candidate is sent to the scorer. Service_role only.
+--                             jobs, newest first, each with the helper's recordings and key. LIMIT in SQL (at most
+--                             50); `truncated` says more were due. Security definer.
+--   candidate_accent_claim(candidate, model version, recordings key, ttl seconds)   compare-and-set on the claim
+--                             before a candidate is sent to the scorer; it re-reads the helper (`not_due` when the key
+--                             is no longer the current one).
 --   candidate_accent_store(candidate, model version, recordings key, status, score, speech s, calls, code)   the
---                             ONE way a result is written (advisory lock; refuses a fenced candidate). Service_role only.
+--                             ONE way a result is written: only by the holder of an unexpired claim for that key, and
+--                             only while the helper still gives that key (`changed` otherwise).
+--   All four: service_role only.
 --
 -- WHICH CANDIDATES. TA decision pending as the Candidates page reads it (`candidate_list_facts.ta_decision =
 -- 'pending'`, 0198), of every job. Left out (0244's fence): a decision-use block, or a restriction or deletion request
 -- that is pending, in progress or fulfilled. A candidate with no qualifying recording is not returned and gets no row
 -- (there are no `no_recording` rows); a recording that appears later makes them due.
 --
--- WHICH RECORDINGS (the gates of the attempt download route, routes/recordings.ts, plus consent). A phone leg
--- (`phone_call_attempts`) of one of the candidate's sessions, used only when ALL hold:
---   consent-bound: `session_id` is set (0107 binds it at the recording consent step), the outcome is not one of
+-- WHICH RECORDINGS (the gates of the attempt download route, routes/recordings.ts, plus consent). Nothing at all for a
+-- candidate who has opted out on ANY phone leg (a leg with outcome `opt_out`, or a `candidate.opt_out` event on any
+-- leg, earlier or later): none of their recordings is ever sent. Otherwise a phone leg (`phone_call_attempts`) of one
+-- of the candidate's sessions, used only when ALL hold:
+--   consent-bound: `session_id` is set (0107 binds it at the recording consent step) and the outcome is not one of
 --     PRE_CONSENT_ATTEMPT_OUTCOMES (lib/attempt-consent-stage.ts: abandoned_pre_disclosure, consent_failed, declined,
---     voicemail, opt_out) and no `candidate.opt_out` event names the leg (a withdrawal after consent);
+--     voicemail, opt_out);
 --   the recording is ready, has an object key (read from `recording_object_key`, never derived), is not
 --     quarantined, not deleted, and at most 26214400 bytes (RECORDING_MAX_BYTES's default; the scorer refuses more);
 --   the session is not quarantined, its recording not revoked and not deleted.
 -- Voicemail, declined and opt-out legs are therefore never scored. Lexy / Meet sessions have no phone legs.
 --
--- DUE (one rule, written twice: in the inputs and in the claim). A candidate is due for a model version when there is
--- no row; or the row is not claimed now (claimed_until null or past) AND (it was never stored (status null), or its
--- recordings_key differs from the one the recordings give now, or it is `failed` with attempts < 3 and its last result
--- is over 30 minutes old). `too_short` and `unusable` are FINAL for their key (never retried); `ok` is final too.
+-- DUE (one rule, written twice: in the inputs and in the claim; K = the helper's key now). A candidate is due for a
+-- model version when there is no row; or the row is not claimed now (claimed_until null or past) AND one of:
+--   it was never stored (status null);
+--   its recordings_key is not K, unless K has already failed 3 times as pending tries, or failed less than 30
+--     minutes ago (pending_key = K);
+--   it is `failed` for K with attempts < 3 and its last result is over 30 minutes old.
+-- `too_short`, `unusable` and `ok` are FINAL for their key (never retried): a failure is tried at most 3 times per
+-- set of recordings, then waits for the recordings to change.
 --
 -- THE CLAIM (why a nullable status). Before a candidate is sent to the scorer the job claims the row: an insert of a
--- row with status NULL, attempts 0 and claimed_until = now() + ttl when there is none, or a compare-and-set of
--- claimed_until on an existing row that is still due and not claimed. A claimed-but-never-stored row therefore carries
--- NO status, score or key: the assistant's reader (lib/accent-audio/reader.ts) keeps only rows whose status is one of
--- the four, so a claim can never make an unscored candidate look scored (a `failed` placeholder would read as "listened
--- to and failed"). A separate claim table would need a second write path and a join in every read for the same effect.
--- A claim is never released by hand: it ends with the store (which clears it) or lapses after its ttl (the job uses
--- about 6 minutes; one scorer request is at most 4.5), so a busy scorer, a crash or a stop just lets it lapse.
+-- row with status NULL, attempts 0, claim_key = K and claimed_until = now() + ttl when there is none, or a
+-- compare-and-set of the claim on an existing row that is still due and not claimed. A claimed-but-never-stored row
+-- carries NO status, score or key: the assistant's reader (lib/accent-audio/reader.ts) keeps only rows whose status is
+-- one of the four, so a claim can never make an unscored candidate look scored. A claim is never released by hand: it
+-- ends with the store (which clears it) or lapses after its ttl (the job uses 6 minutes; one scorer request is at most
+-- 4.5), so a busy scorer, a crash or a stop just lets it lapse.
 --
--- THE STORE. One transaction advisory lock first (two API machines may store at once). Refused (`refused`) for a
--- fenced candidate, `gone` when the candidate no longer exists. Otherwise it upserts the result, sets scored_at,
--- clears the claim, and counts attempts: +1 when the recordings_key is the stored one, else 1. A later result for a
--- new key replaces the old one whatever it is. Arguments are checked against fixed lists (22023): status, code, score
--- a finite number only with ok (|score| < 1000), speech seconds 0..100000, calls 0..6.
+-- THE STORE. Refused (`refused`) for a fenced candidate or for a caller that does not hold an unexpired claim for that
+-- key; `gone` when the candidate no longer exists; `changed` when the helper no longer gives that key (a new or
+-- withdrawn recording, the candidate left TA pending or opted out): it then only clears the claim. The row is locked
+-- (select for update) for the store, so two stores of one candidate run one after the other. Otherwise:
+--   a `failed` result on new recordings of a candidate whose stored result is `ok` keeps the ok result (status, score,
+--     speech, calls, key) and records the failure in pending_key / pending_attempts / pending_error / pending_at;
+--   any other result replaces the row: attempts +1 when the key is the stored one, else 1; pending_* cleared.
+-- It sets scored_at and clears the claim. Arguments are checked against fixed lists (22023): status, code, score a
+-- finite number only with ok (|score| < 1000), speech seconds 0..100000, calls 0..6.
 --
 -- KEYS. candidate_id references candidates ON DELETE CASCADE: an erasure takes the rows. Scores are KEPT when the
 -- candidate leaves TA pending (orchestrator decision 2): they go with the candidate. The table holds an opinion about
 -- a person: service_role only (select, insert, update, delete), RLS on with no policy, never readable by anon or
 -- authenticated; the data-subject export lists it (lib/dsar.ts).
 --
--- COST OF THE INPUTS (the production database is small and has had slow-query incidents). ta_decision was in no
--- index (0198); this migration adds ONE partial index, idx_candidate_list_facts_ta_pending_created, on
--- candidate_list_facts (created_at desc, candidate_id) where ta_decision = 'pending'. Expected plan: an index scan of
--- that partial index in newest-first order, a primary-key probe of candidates (the block), the restriction anti-join,
--- and per candidate a lateral read of its sessions (idx_v2_sessions_candidate) and their legs
--- (idx_phone_call_attempts_session) with the opt-out anti-join (idx_phone_call_events_attempt), then a primary-key
--- probe of candidate_accent_scores; the LIMIT stops the scan after limit + 1 due candidates. With nothing due it
--- visits every TA-pending candidate once (a few index probes each: milliseconds for thousands); it never scans the
--- facts, the sessions or the legs whole.
+-- COST OF THE INPUTS (the production database is small and has had slow-query incidents). No index is added:
+-- 0198's rule keeps ta_decision in no index (candidate_ta_decision_assert.sql, T1). Measured read-only in production
+-- on 2026-12-23: candidate_list_facts has 2,570 rows in 1.1 MB, 135 of them TA-pending. The inputs read is therefore a
+-- filtered scan of a 1 MB table, sorted newest first, plus per TA-pending candidate the helper's probes: primary keys
+-- of candidates and the facts, the restriction anti-join, the opt-out anti-join over the candidate's engagements
+-- (index on candidate_id), their legs (uq_phone_call_attempts_seq) and events (idx_phone_call_events_attempt), the
+-- sessions (idx_v2_sessions_candidate) and their legs (idx_phone_call_attempts_session); then a primary-key probe of
+-- candidate_accent_scores. The LIMIT stops after limit + 1 due candidates; with nothing due it visits every TA-pending
+-- candidate once (a few index probes each: milliseconds for 135). An index on the facts should be reconsidered (with a
+-- change to the 0198 rule) only if the table grows past roughly 100,000 rows.
 --
 -- LOCKS AND ROLE. No existing table's columns or rows are changed. Creating the table adds the foreign key to
--- candidates (a brief lock); building the partial index takes a SHARE lock on candidate_list_facts for the build (a
--- small table: milliseconds), which blocks only the facts refresher's writes meanwhile. Both waits are bounded by the
--- 10 s lock_timeout below; on a timeout the migration fails as a whole and can simply be run again. Every function sets
+-- candidates (a brief lock), bounded by the 10 s lock_timeout below; on a timeout the migration fails as a whole and can simply be run again. Every function sets
 -- search_path only (no other SET clause, no owner change, no extension): nothing needs more than the migration role,
 -- which is not a superuser. Idempotent: every statement can run twice.
 -- ADDITIVE. DEPLOY ORDER: migrations before the API; an older API never calls these functions. Rollback: deploy the
@@ -97,7 +112,12 @@ create table if not exists screening_v2.candidate_accent_scores (
   recordings_key   text null,
   attempts         integer not null default 0,
   last_error       text null,
+  claim_key        text null,
   claimed_until    timestamptz null,
+  pending_key      text null,
+  pending_attempts integer not null default 0,
+  pending_error    text null,
+  pending_at       timestamptz null,
   scored_at        timestamptz null,
   created_at       timestamptz not null default now(),
   updated_at       timestamptz not null default now(),
@@ -111,13 +131,25 @@ create table if not exists screening_v2.candidate_accent_scores (
   constraint chk_cas_attempts      check (attempts between 0 and 100000),
   constraint chk_cas_error         check (last_error is null or last_error in (
                                      'download_failed', 'not_allowed_url', 'too_large', 'too_long', 'decode_failed',
-                                     'mono_or_empty', 'timeout', 'internal', 'sign_failed')),
+                                     'mono_or_empty', 'timeout', 'internal')),
+  -- A claim names its recordings and its end, or nothing.
+  constraint chk_cas_claim         check ((claim_key is null) = (claimed_until is null)
+                                          and (claim_key is null or claim_key ~ '^[0-9a-f]{64}$')),
+  -- Pending tries exist only beside a kept ok result, for other recordings.
+  constraint chk_cas_pending       check ((pending_key is null) = (pending_at is null)
+                                          and (pending_key is null or (status = 'ok' and pending_key ~ '^[0-9a-f]{64}$'
+                                                                       and pending_key <> recordings_key))
+                                          and (pending_key is not null or (pending_attempts = 0 and pending_error is null))
+                                          and pending_attempts between 0 and 100000),
+  constraint chk_cas_pending_error check (pending_error is null or pending_error in (
+                                     'download_failed', 'not_allowed_url', 'too_large', 'too_long', 'decode_failed',
+                                     'mono_or_empty', 'timeout', 'internal')),
   -- A stored result has its key and its time; a claim-only row has nothing but the claim.
   constraint chk_cas_stored        check ((status is null) = (scored_at is null)
                                           and (status is null) = (recordings_key is null)),
   constraint chk_cas_claim_only    check (status is not null
                                           or (score is null and speech_seconds is null and calls is null
-                                              and last_error is null and attempts = 0))
+                                              and last_error is null and attempts = 0 and pending_key is null))
 );
 alter table screening_v2.candidate_accent_scores enable row level security;
 revoke all on table screening_v2.candidate_accent_scores from public, anon, authenticated, service_role;
@@ -127,16 +159,64 @@ comment on table screening_v2.candidate_accent_scores is
   'written only by candidate_accent_claim and candidate_accent_store, read only by the Priority assistant as a first '
   'sort, never a decision. status null = a claim with no result yet. No pitch is stored. service_role only.';
 
--- The inputs' newest-first walk over the TA-pending candidates (see COST OF THE INPUTS).
-create index if not exists idx_candidate_list_facts_ta_pending_created
-  on screening_v2.candidate_list_facts (created_at desc, candidate_id)
-  where ta_decision = 'pending';
-comment on index screening_v2.idx_candidate_list_facts_ta_pending_created is
-  '0245 (M060): serves candidate_accent_audio_inputs, the TA-pending candidates newest first.';
+-- ═══════════════════════════════════════════════════════════════════════
+-- §2 the gates, the read, the claim and the store
+-- ═══════════════════════════════════════════════════════════════════════
+create or replace function screening_v2.candidate_accent_recordings(p_candidate_id uuid)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  -- WHICH CANDIDATES and WHICH RECORDINGS (see the header): {recordings_key, recordings}, or null.
+  select case when count(*) = 0 then null else jsonb_build_object(
+           'recordings_key', encode(sha256(convert_to(string_agg(x.id::text, ',' order by x.id), 'UTF8')), 'hex'),
+           'recordings', jsonb_agg(jsonb_build_object('attempt_id', x.id, 'object_key', x.object_key) order by x.at, x.id))
+         end
+    from (
+      select a.id, a.recording_object_key as object_key, coalesce(a.ended_at, a.answered_at, a.admitted_at) as at
+        from screening_v2.candidates c
+        join screening_v2.call_sessions s on s.candidate_id = c.id
+        join screening_v2.phone_call_attempts a on a.session_id = s.id
+       where c.id = p_candidate_id
+         -- TA pending, not fenced.
+         and exists (select 1 from screening_v2.candidate_list_facts f
+                      where f.candidate_id = c.id and f.ta_decision = 'pending')
+         and c.decision_use_blocked_at is null
+         and not exists (
+           select 1 from screening_v2.data_subject_requests d
+            where d.candidate_id = c.id
+              and d.request_type in ('restrict', 'delete')
+              and d.request_status in ('pending', 'in_progress', 'fulfilled'))
+         -- Opted out on ANY leg: nothing is sent.
+         and not exists (
+           select 1 from screening_v2.phone_engagements g
+             join screening_v2.phone_call_attempts o on o.engagement_id = g.id
+            where g.candidate_id = c.id
+              and (o.outcome_class = 'opt_out'
+                   or exists (select 1 from screening_v2.phone_call_events e
+                               where e.attempt_id = o.id and e.event_type = 'candidate.opt_out')))
+         -- The session's recording.
+         and s.recording_quarantined is not true
+         and s.recording_revoked_at is null
+         and s.recording_deleted_at is null
+         -- The leg: consent-bound and ready.
+         and a.recording_ready
+         and a.recording_object_key is not null
+         and a.recording_quarantined = false
+         and a.recording_deleted_at is null
+         and a.recording_size_bytes between 1 and 26214400
+         and (a.outcome_class is null or a.outcome_class not in
+                ('abandoned_pre_disclosure', 'consent_failed', 'declined', 'voicemail', 'opt_out'))
+       order by coalesce(a.ended_at, a.answered_at, a.admitted_at) desc, a.id desc
+       limit 6) x
+$$;
+comment on function screening_v2.candidate_accent_recordings(uuid) is
+  '0245: the one place the accent listening gates live: the candidate''s qualifying phone recordings (at most six, '
+  'attempt id and object key, oldest first) and their key, or null (not TA pending, fenced, opted out on any leg, '
+  'or nothing consented, ready and unrevoked). service_role only.';
 
--- ═══════════════════════════════════════════════════════════════════════
--- §2 the read, the claim and the store
--- ═══════════════════════════════════════════════════════════════════════
 create or replace function screening_v2.candidate_accent_audio_inputs(p_model_version text, p_limit integer)
 returns jsonb
 language plpgsql
@@ -154,51 +234,22 @@ begin
   end if;
 
   with due as (
-    select f.candidate_id, f.created_at, l.recordings, l.recordings_key
+    select f.candidate_id, f.created_at, l.j->'recordings' as recordings, l.j->>'recordings_key' as recordings_key
       from screening_v2.candidate_list_facts f
-      join screening_v2.candidates c on c.id = f.candidate_id
-     cross join lateral (
-       -- The six most recent qualifying legs (see WHICH RECORDINGS), oldest first, and the key of their ids.
-       select count(*)::integer as n,
-              jsonb_agg(jsonb_build_object('attempt_id', x.id, 'object_key', x.object_key) order by x.at, x.id) as recordings,
-              encode(sha256(convert_to(string_agg(x.id::text, ',' order by x.id), 'UTF8')), 'hex') as recordings_key
-         from (
-           select a.id, a.recording_object_key as object_key, coalesce(a.ended_at, a.answered_at, a.admitted_at) as at
-             from screening_v2.call_sessions s
-             join screening_v2.phone_call_attempts a on a.session_id = s.id
-            where s.candidate_id = f.candidate_id
-              and s.recording_quarantined is not true
-              and s.recording_revoked_at is null
-              and s.recording_deleted_at is null
-              and a.recording_ready
-              and a.recording_object_key is not null
-              and a.recording_quarantined = false
-              and a.recording_deleted_at is null
-              and a.recording_size_bytes between 1 and 26214400
-              and (a.outcome_class is null or a.outcome_class not in
-                     ('abandoned_pre_disclosure', 'consent_failed', 'declined', 'voicemail', 'opt_out'))
-              and not exists (
-                select 1 from screening_v2.phone_call_events e
-                 where e.attempt_id = a.id and e.event_type = 'candidate.opt_out')
-            order by coalesce(a.ended_at, a.answered_at, a.admitted_at) desc, a.id desc
-            limit 6) x
-     ) l
+     cross join lateral (select screening_v2.candidate_accent_recordings(f.candidate_id) as j) l
       left join screening_v2.candidate_accent_scores r
         on r.candidate_id = f.candidate_id and r.model_version = p_model_version
      where f.ta_decision = 'pending'
-       and c.decision_use_blocked_at is null
-       and not exists (
-         select 1 from screening_v2.data_subject_requests d
-          where d.candidate_id = c.id
-            and d.request_type in ('restrict', 'delete')
-            and d.request_status in ('pending', 'in_progress', 'fulfilled'))
-       and l.n > 0
+       and l.j is not null
        -- DUE (see the header).
        and (r.candidate_id is null
             or ((r.claimed_until is null or r.claimed_until <= now())
                 and (r.status is null
-                     or r.recordings_key is distinct from l.recordings_key
-                     or (r.status = 'failed' and r.attempts < 3 and r.scored_at <= now() - interval '30 minutes'))))
+                     or (r.recordings_key is distinct from l.j->>'recordings_key'
+                         and (r.pending_key is distinct from l.j->>'recordings_key'
+                              or (r.pending_attempts < 3 and r.pending_at <= now() - interval '30 minutes')))
+                     or (r.recordings_key = l.j->>'recordings_key' and r.status = 'failed' and r.attempts < 3
+                         and r.scored_at <= now() - interval '30 minutes'))))
      order by f.created_at desc, f.candidate_id
      limit p_limit + 1
   )
@@ -247,19 +298,28 @@ begin
                    and d.request_status in ('pending', 'in_progress', 'fulfilled')))) then
     return 'refused';
   end if;
+  -- The gates again, now: only the current recordings may be claimed.
+  if (screening_v2.candidate_accent_recordings(p_candidate_id)->>'recordings_key') is distinct from p_recordings_key then
+    return 'not_due';
+  end if;
 
   -- Compare-and-set: a new claim-only row, or the claim of an existing row that is not claimed and still DUE for
   -- this key (the rule of the inputs, see the header).
   begin
-    insert into screening_v2.candidate_accent_scores as t (candidate_id, model_version, attempts, claimed_until)
-    values (p_candidate_id, p_model_version, 0, now() + make_interval(secs => p_ttl_seconds))
+    insert into screening_v2.candidate_accent_scores as t
+      (candidate_id, model_version, attempts, claim_key, claimed_until)
+    values (p_candidate_id, p_model_version, 0, p_recordings_key, now() + make_interval(secs => p_ttl_seconds))
     on conflict (candidate_id, model_version) do update
-       set claimed_until = excluded.claimed_until,
+       set claim_key = excluded.claim_key,
+           claimed_until = excluded.claimed_until,
            updated_at = now()
      where (t.claimed_until is null or t.claimed_until <= now())
        and (t.status is null
-            or t.recordings_key is distinct from p_recordings_key
-            or (t.status = 'failed' and t.attempts < 3 and t.scored_at <= now() - interval '30 minutes'));
+            or (t.recordings_key is distinct from p_recordings_key
+                and (t.pending_key is distinct from p_recordings_key
+                     or (t.pending_attempts < 3 and t.pending_at <= now() - interval '30 minutes')))
+            or (t.recordings_key = p_recordings_key and t.status = 'failed' and t.attempts < 3
+                and t.scored_at <= now() - interval '30 minutes'));
     get diagnostics v_n = row_count;
   exception when foreign_key_violation then
     -- The candidate was erased between the check and the write.
@@ -277,8 +337,8 @@ begin
 end;
 $$;
 comment on function screening_v2.candidate_accent_claim(uuid, text, text, integer) is
-  '0245: claimed | held | not_due | refused | gone: the compare-and-set claim of a due candidate before it is sent '
-  'to the scorer (a claim-only row has status null). service_role only.';
+  '0245: claimed | held | not_due | refused | gone: the compare-and-set claim of a due candidate''s CURRENT recordings '
+  'before they are sent to the scorer (a claim-only row has status null). service_role only.';
 
 create or replace function screening_v2.candidate_accent_store(
   p_candidate_id uuid, p_model_version text, p_recordings_key text, p_status text,
@@ -287,10 +347,9 @@ returns text
 language plpgsql
 set search_path = pg_catalog, screening_v2
 as $$
+declare
+  v_row screening_v2.candidate_accent_scores;
 begin
-  -- Stores run one after the other (two machines may run the job at once).
-  perform pg_advisory_xact_lock(hashtextextended('screening_v2.candidate_accent_store', 0));
-
   if p_candidate_id is null
      or p_model_version is null or p_model_version !~ '^[a-z0-9][a-z0-9.-]{2,63}$'
      or p_recordings_key is null or p_recordings_key !~ '^[0-9a-f]{64}$'
@@ -301,11 +360,20 @@ begin
      or (p_calls is not null and (p_calls < 0 or p_calls > 6))
      or (p_code is not null and p_code not in (
            'download_failed', 'not_allowed_url', 'too_large', 'too_long', 'decode_failed',
-           'mono_or_empty', 'timeout', 'internal', 'sign_failed')) then
+           'mono_or_empty', 'timeout', 'internal')) then
     raise exception 'candidate_accent_store_arguments' using errcode = '22023';
   end if;
   if not exists (select 1 from screening_v2.candidates c where c.id = p_candidate_id) then
     return 'gone';
+  end if;
+
+  -- The row, locked: two stores of one candidate run one after the other.
+  select * into v_row from screening_v2.candidate_accent_scores t
+   where t.candidate_id = p_candidate_id and t.model_version = p_model_version
+   for update;
+  -- Only the holder of an unexpired claim for these recordings may store.
+  if v_row.candidate_id is null or v_row.claim_key is distinct from p_recordings_key or v_row.claimed_until <= now() then
+    return 'refused';
   end if;
   if exists (
        select 1 from screening_v2.candidates c
@@ -315,40 +383,70 @@ begin
                  where d.candidate_id = c.id
                    and d.request_type in ('restrict', 'delete')
                    and d.request_status in ('pending', 'in_progress', 'fulfilled')))) then
+    update screening_v2.candidate_accent_scores t
+       set claim_key = null, claimed_until = null, updated_at = now()
+     where t.candidate_id = p_candidate_id and t.model_version = p_model_version;
     return 'refused';
   end if;
+  -- The gates again, now: a result for recordings that are no longer the current ones is not written.
+  if (screening_v2.candidate_accent_recordings(p_candidate_id)->>'recordings_key') is distinct from p_recordings_key then
+    update screening_v2.candidate_accent_scores t
+       set claim_key = null, claimed_until = null, updated_at = now()
+     where t.candidate_id = p_candidate_id and t.model_version = p_model_version;
+    return 'changed';
+  end if;
 
-  insert into screening_v2.candidate_accent_scores as t
-    (candidate_id, model_version, status, score, speech_seconds, calls, recordings_key, attempts, last_error,
-     claimed_until, scored_at)
-  values (p_candidate_id, p_model_version, p_status, round(p_score, 6), round(p_speech_seconds, 1), p_calls,
-          p_recordings_key, 1, p_code, null, now())
-  on conflict (candidate_id, model_version) do update
-     set status = excluded.status,
-         score = excluded.score,
-         speech_seconds = excluded.speech_seconds,
-         calls = excluded.calls,
+  if v_row.status = 'ok' and p_status = 'failed' and v_row.recordings_key is distinct from p_recordings_key then
+    -- A failure on newer recordings keeps the good result: only the pending tries move.
+    update screening_v2.candidate_accent_scores t
+       set pending_attempts = case when t.pending_key is not distinct from p_recordings_key
+                                   then least(t.pending_attempts + 1, 100000) else 1 end,
+           pending_key = p_recordings_key,
+           pending_error = p_code,
+           pending_at = now(),
+           claim_key = null,
+           claimed_until = null,
+           updated_at = now()
+     where t.candidate_id = p_candidate_id and t.model_version = p_model_version;
+    return 'stored';
+  end if;
+
+  update screening_v2.candidate_accent_scores t
+     set status = p_status,
+         score = round(p_score, 6),
+         speech_seconds = round(p_speech_seconds, 1),
+         calls = p_calls,
          -- Results in a row for the same recordings: +1; a new key starts again at 1.
-         attempts = case when t.recordings_key is not distinct from excluded.recordings_key
+         attempts = case when t.recordings_key is not distinct from p_recordings_key
                          then least(t.attempts + 1, 100000) else 1 end,
-         recordings_key = excluded.recordings_key,
-         last_error = excluded.last_error,
+         recordings_key = p_recordings_key,
+         last_error = p_code,
+         pending_key = null,
+         pending_attempts = 0,
+         pending_error = null,
+         pending_at = null,
+         claim_key = null,
          claimed_until = null,
          scored_at = now(),
-         updated_at = now();
+         updated_at = now()
+   where t.candidate_id = p_candidate_id and t.model_version = p_model_version;
   return 'stored';
 end;
 $$;
 comment on function screening_v2.candidate_accent_store(uuid, text, text, text, numeric, numeric, integer, text) is
-  '0245: stored | refused | gone: the one way a listening result is written (advisory lock; a fenced candidate is '
-  'refused; fixed status and code lists; score only with ok; clears the claim). service_role only.';
+  '0245: stored | refused | changed | gone: the one way a listening result is written (only by the holder of an '
+  'unexpired claim for that key, only while the gates still give that key; a fenced candidate is refused; fixed status '
+  'and code lists; score only with ok; a failure on newer recordings keeps an ok result; clears the claim). '
+  'service_role only.';
 
 -- ═══════════════════════════════════════════════════════════════════════
 -- §3 grants
 -- ═══════════════════════════════════════════════════════════════════════
+revoke all on function screening_v2.candidate_accent_recordings(uuid) from public, anon, authenticated;
 revoke all on function screening_v2.candidate_accent_audio_inputs(text, integer) from public, anon, authenticated;
 revoke all on function screening_v2.candidate_accent_claim(uuid, text, text, integer) from public, anon, authenticated;
 revoke all on function screening_v2.candidate_accent_store(uuid, text, text, text, numeric, numeric, integer, text) from public, anon, authenticated;
+grant execute on function screening_v2.candidate_accent_recordings(uuid) to service_role;
 grant execute on function screening_v2.candidate_accent_audio_inputs(text, integer) to service_role;
 grant execute on function screening_v2.candidate_accent_claim(uuid, text, text, integer) to service_role;
 grant execute on function screening_v2.candidate_accent_store(uuid, text, text, text, numeric, numeric, integer, text) to service_role;

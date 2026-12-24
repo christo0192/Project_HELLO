@@ -22,6 +22,7 @@ import type { CandidateListFilters, CandidateListPrincipal, CandidateListView } 
 import { accentThird, type AccentScoreRow } from '../accent-audio/reader.js';
 import {
   ACCENT_AUDIO_READ_FAILED_NOTE, ACCENT_NOTE, ACCENT_OFF_NOTE, accentAudioNote, accentLensMode, requestAsksAccent,
+  requestIgnoresAccent, stripAccentFigures,
   type AccentLensMode,
 } from './accent-lens.js';
 import { TA_AGENT_LIMITS } from './config.js';
@@ -310,7 +311,8 @@ export async function startRun(store: RunStore, deps: EngineDeps, input: StartIn
   if (store.runningCount() >= limits.maxRunningInProcess) return { ok: false, status: 503, error: 'busy' };
 
   let settle!: () => void;
-  const asksAccent = requestAsksAccent(input.request);
+  // Asked, and not told to leave it out (the fixed negation rule; the model's ignore_accent can switch it off too).
+  const asksAccent = requestAsksAccent(input.request) && !requestIgnoresAccent(input.request);
   const lensMode = deps.accentLensMode ? deps.accentLensMode() : accentLensMode();
   const accentMode: AccentMode = !asksAccent ? 'none' : lensMode === 'audio' ? 'audio' : lensMode === 'on' ? 'lens' : 'not_judged';
   const run: Run = {
@@ -343,13 +345,14 @@ export async function startRun(store: RunStore, deps: EngineDeps, input: StartIn
 
 const START_LOG: Record<AccentMode, string> = { none: 'lens-off', lens: 'lens-on', not_judged: 'lens-asked-off', audio: 'lens-audio' };
 
-/** The judge's view of one stored listening result (a missing or failed one is "not listened to yet"). */
+/** The judge's view of one stored listening result (a failed one "could not be listened to", a missing one "not yet"). */
 export function listeningOf(row: AccentScoreRow | undefined): ListeningResult {
   if (row?.status === 'ok' && typeof row.score === 'number' && Number.isFinite(row.score)) {
     return { kind: 'heard', third: accentThird(row.score), speechSeconds: row.speech_seconds };
   }
   if (row?.status === 'too_short') return { kind: 'not_available', why: 'too_short' };
   if (row?.status === 'unusable') return { kind: 'not_available', why: 'no_usable_recording' };
+  if (row?.status === 'failed') return { kind: 'not_available', why: 'could_not_listen' };
   return { kind: 'not_available', why: 'not_listened' };
 }
 
@@ -513,7 +516,7 @@ async function execute(run: Run, deps: EngineDeps, limits: typeof TA_AGENT_LIMIT
           candidate_id: row.id,
           name: typeof row.name === 'string' ? row.name : '',
           band: answer.band,
-          reason: answer.reason,
+          reason: audio ? stripAccentFigures(answer.reason) : answer.reason,
           ai_recommendation: ai,
           overrode_ai: overrodeAi(answer.band, ai),
         });

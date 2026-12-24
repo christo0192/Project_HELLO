@@ -4,8 +4,9 @@
 # never stubs.
 #
 # app/supabase/tests/candidate_accent_scores_assert.sql, one rolled-back transaction: posture, the table's checks,
-# the inputs (TA pending only, consent-bound and ready legs only, at most six, the key, truncated), the claim
-# (compare-and-set, due rules, three tries) and the store (advisory lock, fixed lists, refused, gone), and erasure.
+# the gates (TA pending only, the fence, opt-out on any leg, consent-bound and ready legs only, at most six, the key),
+# the inputs (truncated), the claim (compare-and-set, due rules, three tries) and the store (claim holder only,
+# changed, a kept ok result, fixed lists, refused, gone), and erasure.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

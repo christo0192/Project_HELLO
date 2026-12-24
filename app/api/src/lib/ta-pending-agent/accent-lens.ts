@@ -74,10 +74,16 @@ export const ACCENT_OFF_NOTE =
  * had no listening result.
  */
 export function accentAudioNote(missing: number, looked: number): string {
+  if (looked <= 0 || missing >= looked) {
+    // Nothing was heard for anyone in this run: the sort did not use listening at all, so the note must not say so.
+    return 'No candidate in this run had a listening result yet (no usable recording, under 20 seconds of speech, '
+      + 'could not be listened to, or not listened to yet), so accent did not change this sort: it uses the rest of your '
+      + 'request, the transcript and the AI recommendation.';
+  }
   return 'Accent was sorted by listening to the call recording with a voice model, not from the text. It is a first sort, '
     + 'not a verdict: on a 30-clip test it put the better-rated speaker first in about 3 of 4 pairs, which is below our own '
     + 'bar, and it learned from US Program Advisor calls only, so it is untested on other jobs. '
-    + `${missing} of ${looked} candidates had no listening result (no usable recording, under 20 seconds of speech, or not listened to yet).`;
+    + `${missing} of ${looked} candidates had no listening result (no usable recording, under 20 seconds of speech, could not be listened to, or not listened to yet).`;
 }
 
 /** The run note in audio mode when the stored listening results could not be read. */
@@ -92,4 +98,53 @@ const ACCENT_WORDS = /\b(?:non[\s-]?mti|mti'?s?|accents?|accented|pronunciations
  */
 export function requestAsksAccent(text: string): boolean {
   return typeof text === 'string' && ACCENT_WORDS.test(text);
+}
+
+/*
+ * THE NEGATION RULE (requestIgnoresAccent), fixed in code, a second way to switch the lens off besides the model's
+ * `ignore_accent` (it can only switch OFF, never on). The request switches the lens off for the run when one of these
+ * phrases stands within three words of an accent word (ACCENT_WORDS), before or after it, in the same sentence:
+ *   ignore, ignoring, don't / do not consider, don't / do not care about, doesn't / does not matter, regardless of,
+ *   irrespective of, no need to check, without considering, not based on
+ * and `skip` / `skipping` only directly before the accent word (one of "the", "any", "their" may stand between):
+ * "skip anyone with strong MTI" asks to sort ON accent and keeps the lens.
+ * The rule does not read what comes before the phrase: "don't ignore accent" also switches the lens off (the safe
+ * side; the user can ask again without the phrase). "no MTI" and "non MTI first" hold no phrase and stay on.
+ * Apostrophes may be straight or curly or left out ("dont"); case is ignored.
+ */
+const NEGATION = String.raw`(?:ignore|ignoring|(?:don'?t|do\s+not)\s+consider|(?:don'?t|do\s+not)\s+care\s+about|(?:doesn'?t|does\s+not)\s+matter|regardless\s+of|irrespective\s+of|no\s+need\s+to\s+check|without\s+considering|not\s+based\s+on)`;
+const SEP = String.raw`[,:]?\s+`;
+const GAP = String.raw`(?:${SEP}[^\s.!?;]+){0,3}?`;
+const ACCENT_SRC = ACCENT_WORDS.source;
+const IGNORES_ACCENT = [
+  new RegExp(String.raw`\b${NEGATION}${GAP}${SEP}${ACCENT_SRC}`, 'i'),
+  new RegExp(String.raw`${ACCENT_SRC}${GAP}${SEP}${NEGATION}\b`, 'i'),
+  new RegExp(String.raw`\bskip(?:ping)?\s+(?:(?:the|any|their)\s+)?${ACCENT_SRC}`, 'i'),
+];
+
+/** True when the request says to leave accent out (THE NEGATION RULE above). */
+export function requestIgnoresAccent(text: string): boolean {
+  if (typeof text !== 'string') return false;
+  const t = text.replace(/[\u2018\u2019\u02bc]/g, "'");
+  return IGNORES_ACCENT.some((re) => re.test(t));
+}
+
+/** Words that tie a sentence of a reason to the accent listening result. */
+const LISTENING_WORDS = new RegExp(String.raw`${ACCENT_SRC}|\b(?:sound\w*|speech|spoken|voice|listen\w*|reference\s+group)\b`, 'i');
+const FIGURE = /\b(?:thirds?|percentiles?)\b|\d*\.\d+/i;
+/** What is left when every sentence of a reason was a figure about accent. */
+export const ACCENT_FIGURE_FALLBACK = 'Sorted with the accent listening result and the call.';
+
+/**
+ * Rule 6 backstop (audio mode): the judge must never put a third, a percentile or a number from the listening result
+ * in a reason. A sentence that holds "third", "percentile" or a decimal (0.49) AND accent / listening wording is taken
+ * out; the rest of the reason is kept.
+ */
+export function stripAccentFigures(reason: string): string {
+  if (typeof reason !== 'string' || reason === '') return reason;
+  const sentences = reason.split(/(?<=[.!?])\s+/);
+  const kept = sentences.filter((s) => !(FIGURE.test(s) && LISTENING_WORDS.test(s)));
+  if (kept.length === sentences.length) return reason;
+  const out = kept.join(' ').trim();
+  return out === '' ? ACCENT_FIGURE_FALLBACK : out;
 }

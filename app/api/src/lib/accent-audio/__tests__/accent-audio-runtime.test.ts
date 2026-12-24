@@ -1,7 +1,9 @@
 /**
  * M060: the accent listening agent (runtime.ts): the switch and the configuration, the self-throttle and backlog
- * pacing, the claim, the signed-link origin check, the 150 s budget, the circuit breaker (failures open it, busy
- * does not), stop() aborting the request in flight, what is stored for each outcome, and counts-only logs.
+ * pacing, the claim, the signed-link origin check (our own faults are never stored), the 150 s budget, the circuit
+ * breaker (failures open it, busy does not), stop() aborting the request in flight, what is stored for each outcome
+ * (a failure only after the scorer took the job), `changed` from the store, the per-key limit on unstored tries,
+ * the 20 s bound on every signing and database call, and counts-only logs.
  */
 import { describe, expect, it, vi } from 'vitest';
 
@@ -15,8 +17,10 @@ import {
   ACCENT_FIRST_PASS_DELAY_MS,
   ACCENT_PASS_BUDGET_MS,
   ACCENT_REST_GAP_MS,
+  ACCENT_UNSTORED_TRIES,
   createAccentAudioRuntime,
   isAllowedSignedUrl,
+  storedFailureCode,
   type AccentAudioRuntimeOptions,
 } from '../runtime.js';
 import type { AccentScorer, ScoreOutcome } from '../client.js';
@@ -46,6 +50,10 @@ interface World {
   inputsError?: boolean;
   claims: Record<string, string>;
   storeError?: boolean;
+  /** What the store answers per candidate (default `stored`). */
+  storeAnswers: Record<string, string>;
+  /** RPC functions that never answer. */
+  hang: Set<string>;
   calls: Array<{ fn: string; args: Record<string, unknown> }>;
   scored: Array<{ key: string; urls: string[] }>;
   /** What the scorer answers, in order (the last repeats). */
@@ -60,7 +68,8 @@ interface World {
 
 function world(partial: Partial<World> = {}): World {
   return {
-    clock: 1_000_000, inputs: { truncated: false, rows: [] }, claims: {}, calls: [], scored: [], answers: [OK], scoreMs: 1_000,
+    clock: 1_000_000, inputs: { truncated: false, rows: [] }, claims: {}, storeAnswers: {}, hang: new Set(), calls: [], scored: [],
+    answers: [OK], scoreMs: 1_000,
     signs: [], signed: (k) => `${STORAGE}/storage/v1/object/sign/${BUCKET}/${k}?token=t`, logs: [], busy: false, ...partial,
   };
 }
@@ -95,9 +104,13 @@ function options(w: World, extra: Partial<AccentAudioRuntimeOptions> = {}): Acce
     client: {
       rpc: async (fn: string, args: Record<string, unknown>) => {
         w.calls.push({ fn, args });
+        if (w.hang.has(fn)) return new Promise<never>(() => undefined);
         if (fn === 'candidate_accent_audio_inputs') return w.inputsError ? { data: null, error: { code: 'XX000' } } : { data: w.inputs, error: null };
         if (fn === 'candidate_accent_claim') return { data: w.claims[args.p_candidate_id as string] ?? 'claimed', error: null };
-        if (fn === 'candidate_accent_store') return w.storeError ? { data: null, error: { code: 'XX000' } } : { data: 'stored', error: null };
+        if (fn === 'candidate_accent_store') {
+          return w.storeError ? { data: null, error: { code: 'XX000' } }
+            : { data: w.storeAnswers[args.p_candidate_id as string] ?? 'stored', error: null };
+        }
         return { data: null, error: { code: 'PGRST202' } };
       },
     },
@@ -272,7 +285,7 @@ describe('one candidate', () => {
     expect(out.counts).toMatchObject({ held: 1, not_due: 1, refused: 1, gone: 1, claimed: 0 });
   });
 
-  it('a link off the storage origin or outside the bucket path: stored failed / not_allowed_url, never sent, the pass goes on', async () => {
+  it('a link off the storage origin or outside the bucket path: our fault, never stored or sent; a breaker failure', async () => {
     const bad = new Map<string, string>([
       [`phone-${att(1, 1)}-egress.mp3`, 'https://evil.example.test/storage/v1/object/sign/recordings_v2/x?token=t'],
       [`phone-${att(2, 1)}-egress.mp3`, `${STORAGE}/storage/v1/object/public/recordings_v2/x`],
@@ -283,19 +296,28 @@ describe('one candidate', () => {
     const rt = ready(w);
     const out = await rt.tickOutcome();
     expect(w.scored.map((s) => s.key)).toEqual([key(4)]);
-    expect(stores(w).map((s) => [s.p_candidate_id, s.p_status, s.p_code])).toEqual([
-      [cand(1), 'failed', 'not_allowed_url'], [cand(2), 'failed', 'not_allowed_url'], [cand(3), 'failed', 'not_allowed_url'], [cand(4), 'ok', null],
-    ]);
-    expect(out.counts.not_allowed_url).toBe(3);
+    expect(stores(w).map((s) => [s.p_candidate_id, s.p_status, s.p_code])).toEqual([[cand(4), 'ok', null]]);
+    expect(out.counts).toMatchObject({ not_allowed_url: 3, scorer_failures: 3, claimed: 4, stored: 1 });
   });
 
-  it('a link storage would not mint: stored failed / sign_failed', async () => {
+  it('a link storage would not mint: our fault, never stored, nothing sent', async () => {
     const w = world({ inputs: { truncated: false, rows: [inputRow(1, 2)] } });
     w.signed = () => null;
     const rt = ready(w);
-    await rt.tick();
+    const out = await rt.tickOutcome();
     expect(w.scored).toEqual([]);
-    expect(stores(w).map((s) => [s.p_status, s.p_code])).toEqual([['failed', 'sign_failed']]);
+    expect(stores(w)).toEqual([]);
+    expect(out.counts).toMatchObject({ sign_failed: 1, scorer_failures: 1 });
+  });
+
+  it('five of our own link faults open the breaker like scorer failures', async () => {
+    const w = world({ inputs: { truncated: false, rows: [1, 2, 3, 4, 5, 6].map((n) => inputRow(n)) } });
+    w.signed = () => null;
+    const rt = ready(w);
+    const out = await rt.tickOutcome();
+    expect(out.stopped).toBe('breaker');
+    expect(out.counts.sign_failed).toBe(5);
+    expect(stores(w)).toEqual([]);
   });
 
   it('every result status is stored with its code; score only with ok', async () => {
@@ -314,19 +336,134 @@ describe('one candidate', () => {
     ]);
   });
 
-  it('silence or the wall limit after the scorer took the job: stored failed / timeout; other failures store nothing', async () => {
+  it('after the scorer took the job (200), any end without a valid result is stored failed: timeout or internal', async () => {
     const w = world({
-      inputs: { truncated: false, rows: [1, 2, 3, 4].map((n) => inputRow(n)) },
+      inputs: { truncated: false, rows: [1, 2, 3, 4, 5].map((n) => inputRow(n)) },
       answers: [
-        { kind: 'failure', failure: 'silence' }, { kind: 'failure', failure: 'wall_timeout' },
-        { kind: 'failure', failure: 'connection' }, { kind: 'failure', failure: 'unauthorized' },
+        { kind: 'failure', failure: 'silence', accepted: true }, { kind: 'failure', failure: 'wall_timeout', accepted: true },
+        { kind: 'failure', failure: 'no_result', accepted: true }, { kind: 'failure', failure: 'bad_response', accepted: true },
+        { kind: 'failure', failure: 'connection', accepted: true },
       ],
     });
     const rt = ready(w);
-    await rt.tick();
+    const out = await rt.tickOutcome();
     expect(stores(w).map((s) => [s.p_candidate_id, s.p_status, s.p_code])).toEqual([
-      [cand(1), 'failed', 'timeout'], [cand(2), 'failed', 'timeout'],
+      [cand(1), 'failed', 'timeout'], [cand(2), 'failed', 'timeout'], [cand(3), 'failed', 'internal'],
+      [cand(4), 'failed', 'internal'], [cand(5), 'failed', 'internal'],
     ]);
+    expect(out.counts).toMatchObject({ failed: 5, scorer_failures: 5, stored: 5 });
+  });
+
+  it('before the scorer took the job (or no first line): nothing stored, a breaker failure', async () => {
+    const w = world({
+      inputs: { truncated: false, rows: [1, 2, 3, 4].map((n) => inputRow(n)) },
+      answers: [
+        { kind: 'failure', failure: 'connection', accepted: false }, { kind: 'failure', failure: 'unauthorized', accepted: false },
+        { kind: 'failure', failure: 'http_error', accepted: false }, { kind: 'failure', failure: 'first_line_timeout', accepted: true },
+      ],
+    });
+    const rt = ready(w);
+    const out = await rt.tickOutcome();
+    expect(stores(w)).toEqual([]);
+    expect(out.counts).toMatchObject({ scorer_failures: 4, failed: 0 });
+  });
+
+  it('storedFailureCode: the rule in one place', () => {
+    expect(storedFailureCode('silence', true)).toBe('timeout');
+    expect(storedFailureCode('wall_timeout', true)).toBe('timeout');
+    for (const f of ['no_result', 'bad_response', 'connection', 'http_error'] as const) expect(storedFailureCode(f, true)).toBe('internal');
+    for (const f of ['silence', 'connection', 'unauthorized', 'bad_request', 'http_error', 'first_line_timeout'] as const) {
+      expect(storedFailureCode(f, false)).toBeNull();
+    }
+    expect(storedFailureCode('first_line_timeout', true)).toBeNull();
+    expect(storedFailureCode('aborted', true)).toBeNull();
+  });
+
+  it('the store answers changed (or refused): counted, not a failure, the pass goes on', async () => {
+    const w = world({
+      inputs: { truncated: false, rows: [1, 2, 3].map((n) => inputRow(n)) },
+      storeAnswers: { [cand(1)]: 'changed', [cand(2)]: 'refused' },
+    });
+    const rt = ready(w);
+    const out = await rt.tickOutcome();
+    expect(out.failed).toBeNull();
+    expect(out.counts).toMatchObject({ changed: 1, refused: 1, stored: 1, scorer_failures: 0 });
+    expect(w.scored).toHaveLength(3);
+  });
+});
+
+describe('a candidate that keeps failing without a stored result', () => {
+  it('the same key is tried at most 3 times per process, then skipped before the claim', async () => {
+    const w = world({
+      inputs: { truncated: false, rows: [inputRow(1)] },
+      answers: [{ kind: 'failure', failure: 'connection', accepted: false }],
+    });
+    const rt = ready(w);
+    for (let i = 0; i < ACCENT_UNSTORED_TRIES; i += 1) {
+      const out = await rt.tickOutcome();
+      expect(out.counts.claimed, `pass ${i}`).toBe(1);
+      w.clock += ACCENT_REST_GAP_MS;
+    }
+    const out = await rt.tickOutcome();
+    expect(out.counts).toMatchObject({ skipped_repeat: 1, claimed: 0 });
+    expect(rpc(w, 'candidate_accent_claim')).toHaveLength(ACCENT_UNSTORED_TRIES);
+    expect(w.scored).toHaveLength(ACCENT_UNSTORED_TRIES);
+    expect(stores(w)).toEqual([]);
+  });
+
+  it('a new recordings key of the same candidate starts again; a stored result clears the count', async () => {
+    const w = world({ inputs: { truncated: false, rows: [inputRow(1)] } });
+    w.signed = () => null;
+    const rt = ready(w);
+    for (let i = 0; i < ACCENT_UNSTORED_TRIES; i += 1) { await rt.tickOutcome(); w.clock += ACCENT_REST_GAP_MS; }
+    expect((await rt.tickOutcome()).counts.skipped_repeat).toBe(1);
+    w.clock += ACCENT_REST_GAP_MS;
+    w.inputs = { truncated: false, rows: [{ ...inputRow(1), recordings_key: key(99) }] };
+    w.signed = (k) => `${STORAGE}/storage/v1/object/sign/${BUCKET}/${k}?token=t`;
+    expect((await rt.tickOutcome()).counts).toMatchObject({ claimed: 1, stored: 1, skipped_repeat: 0 });
+  });
+});
+
+describe('every signing and database call is bounded', () => {
+  const stuck = { callTimeoutMs: 50 };
+
+  it('a sign that never answers: our fault after the bound, nothing stored, the pass goes on', async () => {
+    const w = world({ inputs: { truncated: false, rows: [1, 2].map((n) => inputRow(n)) } });
+    const rt = ready(w, {
+      ...stuck,
+      sign: async (k) => (k.includes(att(1, 1)) ? new Promise<string | null>(() => undefined) : `${STORAGE}/storage/v1/object/sign/${BUCKET}/${k}?token=t`),
+    });
+    const out = await rt.tickOutcome();
+    expect(out.counts).toMatchObject({ sign_failed: 1, stored: 1 });
+    expect(w.scored.map((s) => s.key)).toEqual([key(2)]);
+    expect(stores(w).map((s) => s.p_candidate_id)).toEqual([cand(2)]);
+  });
+
+  for (const [fn, stage] of [
+    ['candidate_accent_audio_inputs', 'inputs'], ['candidate_accent_claim', 'claim'], ['candidate_accent_store', 'store'],
+  ] as const) {
+    it(`${fn} that never answers: the pass ends as failed ${stage}, no pass stays in flight`, async () => {
+      const w = world({ inputs: { truncated: false, rows: [1, 2].map((n) => inputRow(n)) } });
+      w.hang.add(fn);
+      const rt = ready(w, stuck);
+      const out = await rt.tickOutcome();
+      expect(out.failed).toBe(stage);
+      expect(w.logs.some((l) => l.fields.error_type === `${stage}_timeout`)).toBe(true);
+      w.clock += ACCENT_REST_GAP_MS;
+      expect((await rt.tickOutcome()).skipped).toBeNull();
+    });
+  }
+
+  it('stop() during a call that never answers returns at once (the default 20 s bound is not waited)', async () => {
+    const w = world({ inputs: { truncated: false, rows: [inputRow(1)] } });
+    w.hang.add('candidate_accent_claim');
+    const rt = ready(w);
+    const pass = rt.tickOutcome();
+    await vi.waitFor(() => expect(rpc(w, 'candidate_accent_claim')).toHaveLength(1));
+    const t0 = Date.now();
+    await rt.stop();
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    expect((await pass).stopped).toBe('aborted');
   });
 });
 
@@ -349,7 +486,7 @@ describe('busy and the breaker', () => {
   it('five scorer failures in a row open it for 15 minutes: the pass stops and no pass starts meanwhile', async () => {
     const w = world({
       inputs: { truncated: false, rows: [1, 2, 3, 4, 5, 6, 7].map((n) => inputRow(n)) },
-      answers: [{ kind: 'failure', failure: 'http_error' }],
+      answers: [{ kind: 'failure', failure: 'http_error', accepted: false }],
     });
     const rt = ready(w);
     const out = await rt.tickOutcome();
@@ -363,7 +500,7 @@ describe('busy and the breaker', () => {
   });
 
   it('a success between failures resets the count', async () => {
-    const fail: ScoreOutcome = { kind: 'failure', failure: 'connection' };
+    const fail: ScoreOutcome = { kind: 'failure', failure: 'connection', accepted: false };
     const w = world({
       inputs: { truncated: false, rows: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => inputRow(n)) },
       answers: [fail, fail, fail, fail, OK, fail, fail, fail],
@@ -382,7 +519,7 @@ describe('stop', () => {
     const rt = ready(w, {
       scorer: {
         score: (_k, _u, signal) => new Promise<ScoreOutcome>((resolve) => {
-          signal?.addEventListener('abort', () => { sawAbort = true; resolve({ kind: 'failure', failure: 'aborted' }); }, { once: true });
+          signal?.addEventListener('abort', () => { sawAbort = true; resolve({ kind: 'failure', failure: 'aborted', accepted: true }); }, { once: true });
         }),
       },
     });
@@ -428,7 +565,7 @@ describe('the log', () => {
   it('carries counts only: never an id, a URL, a key or a score', async () => {
     const w = world({
       inputs: { truncated: true, rows: [1, 2, 3].map((n) => inputRow(n, 2)) },
-      answers: [OK, { kind: 'failure', failure: 'silence' }, { kind: 'busy' }],
+      answers: [OK, { kind: 'failure', failure: 'silence', accepted: true }, { kind: 'busy' }],
     });
     const rt = ready(w);
     await rt.tick();

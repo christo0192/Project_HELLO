@@ -1,11 +1,12 @@
 /**
  * 0245 (M060, the accent listening result of a TA-pending candidate): the text of the migration, pinned.
- * The table (keys, cascade, checks, RLS on, no policy, service_role only), the one partial index on the list facts,
- * the three functions (inputs a definer, claim and store not; search_path only, nothing needing more than the
- * migration role, which is not a superuser), the fence (decision-use block, restriction and deletion requests) in all
- * three, the consent and recording gates of the inputs (routes/recordings.ts and lib/attempt-consent-stage.ts), the
- * due rule written the same way in the inputs and the claim, the store's advisory lock first and its fixed lists, and
- * the grants. Behaviour on real Postgres: app/supabase/tests/candidate_accent_scores_assert.sql.
+ * The table (keys, cascade, checks, RLS on, no policy, service_role only), no index (0198's rule),
+ * the four functions (the gates and the inputs definers, the claim and the store not; search_path only, nothing
+ * needing more than the migration role, which is not a superuser), the fence (decision-use block, restriction and
+ * deletion requests), the consent and recording gates in ONE helper that the inputs, the claim and the store all call
+ * (routes/recordings.ts and lib/attempt-consent-stage.ts), the candidate-wide opt-out, the due rule written the same
+ * way in the inputs and the claim, the store's claim-holder rule and row lock, its fixed lists, the kept ok result,
+ * and the grants. Behaviour on real Postgres: app/supabase/tests/candidate_accent_scores_assert.sql.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -31,9 +32,13 @@ function declaration(name: string): string {
 }
 const head = (name: string): string => declaration(name).split('\nas $$\n')[0]!;
 const body = (name: string): string => declaration(name).split('\nas $$\n')[1]!;
+const flat = (s: string): string => s.split('\n').map((l) => l.replace(/--.*$/, '')).join(' ').replace(/\s+/g, ' ');
 
-const FUNCTIONS = ['candidate_accent_audio_inputs', 'candidate_accent_claim', 'candidate_accent_store'] as const;
+const FUNCTIONS = [
+  'candidate_accent_recordings', 'candidate_accent_audio_inputs', 'candidate_accent_claim', 'candidate_accent_store',
+] as const;
 const SIGNATURES = {
+  candidate_accent_recordings: 'uuid',
   candidate_accent_audio_inputs: 'text, integer',
   candidate_accent_claim: 'uuid, text, text, integer',
   candidate_accent_store: 'uuid, text, text, text, numeric, numeric, integer, text',
@@ -69,29 +74,37 @@ describe('0245 accent scores: the table', () => {
     expect(CODE).not.toMatch(/\bcreate policy\b/i);
   });
 
-  it('the columns of the fixed contract (plus claimed_until and created_at), and no pitch', () => {
+  it('the columns of the fixed contract (plus the claim, the pending tries and the times), and no pitch', () => {
     const table = SQL.slice(SQL.indexOf('create table if not exists'), SQL.indexOf('\n);\n', SQL.indexOf('create table if not exists')));
     const cols = [...table.matchAll(/^ {2}([a-z_]+)\s+(uuid|text|numeric|integer|timestamptz)\b/gm)].map((m) => m[1]);
     expect(cols).toEqual([
       'candidate_id', 'model_version', 'status', 'score', 'speech_seconds', 'calls', 'recordings_key', 'attempts',
-      'last_error', 'claimed_until', 'scored_at', 'created_at', 'updated_at',
+      'last_error', 'claim_key', 'claimed_until', 'pending_key', 'pending_attempts', 'pending_error', 'pending_at',
+      'scored_at', 'created_at', 'updated_at',
     ]);
     expect(table).not.toMatch(/^\s+\w*(f0|pitch)\w*\s/im);
   });
 
-  it('the checks: status list (null only for a claim), score only with ok, key shape, the fixed codes', () => {
-    expect(SQL).toContain("check (status is null or status in ('ok', 'too_short', 'unusable', 'failed'))");
-    expect(SQL).toContain("check ((status = 'ok') = (score is not null) and (score is null or abs(score) < 1000))");
-    expect(SQL).toContain("check (recordings_key is null or recordings_key ~ '^[0-9a-f]{64}$')");
-    expect(SQL).toMatch(/check \(\(status is null\) = \(scored_at is null\)\s+and \(status is null\) = \(recordings_key is null\)\)/);
-    expect(SQL).toMatch(/or \(score is null and speech_seconds is null and calls is null\s+and last_error is null and attempts = 0\)/);
-    // The store's code list, the table's and the API's are the same list.
+  it('the checks: status list (null only for a claim), score only with ok, key shapes, the claim, the pending tries', () => {
+    const t = flat(SQL.slice(SQL.indexOf('create table if not exists'), SQL.indexOf('\n);\n', SQL.indexOf('create table if not exists'))));
+    expect(t).toContain("check (status is null or status in ('ok', 'too_short', 'unusable', 'failed'))");
+    expect(t).toContain("check ((status = 'ok') = (score is not null) and (score is null or abs(score) < 1000))");
+    expect(t).toContain("check (recordings_key is null or recordings_key ~ '^[0-9a-f]{64}$')");
+    expect(t).toContain('check ((status is null) = (scored_at is null) and (status is null) = (recordings_key is null))');
+    expect(t).toContain("check ((claim_key is null) = (claimed_until is null) and (claim_key is null or claim_key ~ '^[0-9a-f]{64}$'))");
+    expect(t).toContain("(pending_key is null or (status = 'ok' and pending_key ~ '^[0-9a-f]{64}$' and pending_key <> recordings_key))");
+    expect(t).toContain('(pending_key is not null or (pending_attempts = 0 and pending_error is null))');
+    expect(t).toContain('or (score is null and speech_seconds is null and calls is null and last_error is null and attempts = 0 and pending_key is null)');
+  });
+
+  it('the code lists of the table (twice) and the store are the scorer\'s codes, and nothing of ours', () => {
     const lists = [...SQL.matchAll(/'download_failed', 'not_allowed_url'[^)]*\)/g)].map((m) => m[0].replace(/\s+/g, ' '));
-    expect(lists).toHaveLength(2);
+    expect(lists).toHaveLength(3);
     for (const l of lists) {
       expect([...l.matchAll(/'([a-z_]+)'/g)].map((m) => m[1])).toEqual([...STORE_CODES]);
     }
-    expect([...STORE_CODES]).toEqual([...SCORER_CODES, 'sign_failed']);
+    expect([...STORE_CODES]).toEqual([...SCORER_CODES]);
+    expect(CODE).not.toContain('sign_failed');
   });
 
   it('the model version check accepts ours', () => {
@@ -105,9 +118,10 @@ describe('0245 accent scores: the table', () => {
     expect(CODE.match(/\bgrant [a-z, ]+ on table/g)).toHaveLength(1);
   });
 
-  it('one partial index on the facts for the newest-first TA-pending walk, and no other index', () => {
-    expect(CODE.match(/\bcreate (unique )?index\b/gi)).toHaveLength(1);
-    expect(SQL).toMatch(/create index if not exists idx_candidate_list_facts_ta_pending_created\n\s+on screening_v2\.candidate_list_facts \(created_at desc, candidate_id\)\n\s+where ta_decision = 'pending';/);
+  it('no index at all (0198 keeps ta_decision in no index; the facts table is small, see COST OF THE INPUTS)', () => {
+    expect(CODE).not.toMatch(/\bcreate (unique )?index\b/i);
+    expect(SQL).toContain('2,570 rows in 1.1 MB, 135 of them TA-pending');
+    expect(SQL).toContain('roughly 100,000 rows');
   });
 
   it('alters no other table and writes rows only inside the claim and the store', () => {
@@ -117,18 +131,22 @@ describe('0245 accent scores: the table', () => {
       .split('\n').map((l) => l.replace(/--.*$/, '')).join('\n');
     expect(outside).not.toMatch(/\b(insert into|update screening_v2\.|delete from|truncate|drop)\b/i);
     expect(CODE).not.toMatch(/\b(drop|truncate|delete from)\b/i);
-    expect(body('candidate_accent_audio_inputs')).not.toMatch(/\b(insert into|update |delete from)\b/i);
-    for (const f of ['candidate_accent_claim', 'candidate_accent_store']) {
-      const writes = [...body(f).matchAll(/insert into ([\w.]+)/g)].map((m) => m[1]);
-      expect(writes, f).toEqual(['screening_v2.candidate_accent_scores']);
-      expect(body(f), f).not.toMatch(/\bupdate screening_v2\.|\bdelete from\b/);
+    for (const f of ['candidate_accent_recordings', 'candidate_accent_audio_inputs']) {
+      expect(body(f), f).not.toMatch(/\b(insert into|update screening_v2|delete from|for update)\b/i);
     }
-    expect(CODE).not.toMatch(/\block table\b/i);
+    expect([...body('candidate_accent_claim').matchAll(/(insert into|update) ([\w.]+)/g)].map((m) => m[2]))
+      .toEqual(['screening_v2.candidate_accent_scores']);
+    expect(body('candidate_accent_claim')).not.toMatch(/\bupdate screening_v2\.|\bdelete from\b/);
+    const storeWrites = [...body('candidate_accent_store').matchAll(/\b(insert into|update) (screening_v2\.[\w.]+)/g)].map((m) => m[2]);
+    expect(storeWrites.length).toBeGreaterThan(0);
+    expect(new Set(storeWrites)).toEqual(new Set(['screening_v2.candidate_accent_scores']));
+    expect(body('candidate_accent_store')).not.toMatch(/\binsert into\b|\bdelete from\b/);
+    expect(CODE).not.toMatch(/\block table\b|pg_advisory/i);
   });
 });
 
 describe('0245 accent scores: the functions', () => {
-  it('declares exactly the three functions, once each', () => {
+  it('declares exactly the four functions, once each', () => {
     const declared = [...SQL.matchAll(/create or replace function screening_v2\.([a-z0-9_]+)\(/g)].map((m) => m[1]);
     expect(declared).toEqual([...FUNCTIONS]);
   });
@@ -142,19 +160,32 @@ describe('0245 accent scores: the functions', () => {
       expect(head(f).match(/^set /gm), f).toHaveLength(1);
     }
     const outside = FUNCTIONS.reduce((s, f) => s.replace(declaration(f), ''), SQL).replace(/--.*$/gm, '');
-    const settings = [...outside.matchAll(/^\s*set ([a-z_.]+)/gim)]
-      .map((m) => m[1]!.toLowerCase());
+    const settings = [...outside.matchAll(/^\s*set ([a-z_.]+)/gim)].map((m) => m[1]!.toLowerCase());
     expect(settings).toEqual(['local']);
   });
 
-  it('the inputs are a stable security definer; the claim and the store are not definers', () => {
+  it('the gates and the inputs are stable security definers; the claim and the store are not definers', () => {
+    expect(head('candidate_accent_recordings')).toMatch(/\nstable\nsecurity definer\n/);
     expect(head('candidate_accent_audio_inputs')).toMatch(/\nstable\nsecurity definer\n/);
     expect(head('candidate_accent_claim')).not.toMatch(/security definer/);
     expect(head('candidate_accent_store')).not.toMatch(/security definer/);
   });
 
-  it('the fence (block, restriction or deletion request) is in all three', () => {
-    for (const f of FUNCTIONS) for (const part of FENCE) expect(body(f), `${f}: ${part}`).toContain(part);
+  it('the fence (block, restriction or deletion request) is in the gates, the claim and the store', () => {
+    for (const f of ['candidate_accent_recordings', 'candidate_accent_claim', 'candidate_accent_store']) {
+      for (const part of FENCE) expect(body(f), `${f}: ${part}`).toContain(part);
+    }
+  });
+
+  it('the inputs, the claim and the store all read the gates through the one helper', () => {
+    expect(body('candidate_accent_audio_inputs')).toContain('screening_v2.candidate_accent_recordings(f.candidate_id)');
+    for (const f of ['candidate_accent_claim', 'candidate_accent_store']) {
+      expect(body(f), f).toContain("(screening_v2.candidate_accent_recordings(p_candidate_id)->>'recordings_key') is distinct from p_recordings_key");
+    }
+    // The gates themselves are written once.
+    for (const f of ['candidate_accent_audio_inputs', 'candidate_accent_claim', 'candidate_accent_store']) {
+      expect(body(f), f).not.toMatch(/recording_revoked_at|phone_call_attempts|candidate\.opt_out/);
+    }
   });
 
   it('the inputs: TA pending of the facts, all jobs, newest first, LIMIT in SQL capped at 50, a truncated flag', () => {
@@ -168,16 +199,16 @@ describe('0245 accent scores: the functions', () => {
     expect(b).toContain("using errcode = '22023'");
   });
 
-  it('the inputs: only consent-bound, ready, unquarantined, undeleted, unrevoked legs, the object key read, at most six', () => {
-    const b = body('candidate_accent_audio_inputs');
+  it('the gates: TA pending, consent-bound, ready, unquarantined, undeleted, unrevoked legs, the object key read, at most six', () => {
+    const b = body('candidate_accent_recordings');
+    expect(b).toContain("f.candidate_id = c.id and f.ta_decision = 'pending'");
     // Consent-bound: the leg's session_id joins its session (0107 binds it at consent).
+    expect(b).toContain('join screening_v2.call_sessions s on s.candidate_id = c.id');
     expect(b).toContain('join screening_v2.phone_call_attempts a on a.session_id = s.id');
-    expect(b).toContain('where s.candidate_id = f.candidate_id');
     for (const gate of [
       's.recording_quarantined is not true', 's.recording_revoked_at is null', 's.recording_deleted_at is null',
       'a.recording_ready', 'a.recording_object_key is not null', 'a.recording_quarantined = false',
       'a.recording_deleted_at is null', 'a.recording_size_bytes between 1 and 26214400',
-      "e.attempt_id = a.id and e.event_type = 'candidate.opt_out'",
     ]) expect(b, gate).toContain(gate);
     // The pre-consent outcomes are exactly the API's list.
     const listed = /a\.outcome_class not in\s*\(([^)]*)\)/.exec(b)?.[1] ?? '';
@@ -190,46 +221,61 @@ describe('0245 accent scores: the functions', () => {
     expect(b).toContain("encode(sha256(convert_to(string_agg(x.id::text, ',' order by x.id), 'UTF8')), 'hex')");
   });
 
-  it('the due rule is the same in the inputs and the claim', () => {
-    const rule = (s: string) => s.replace(/\s+/g, ' ');
-    const inputs = rule(body('candidate_accent_audio_inputs'));
-    const claim = rule(body('candidate_accent_claim'));
-    expect(inputs).toContain("(r.claimed_until is null or r.claimed_until <= now()) and (r.status is null or r.recordings_key is distinct from l.recordings_key or (r.status = 'failed' and r.attempts < 3 and r.scored_at <= now() - interval '30 minutes'))");
-    expect(claim).toContain("(t.claimed_until is null or t.claimed_until <= now()) and (t.status is null or t.recordings_key is distinct from p_recordings_key or (t.status = 'failed' and t.attempts < 3 and t.scored_at <= now() - interval '30 minutes'))");
+  it('the gates: an opt-out on ANY leg of the candidate (outcome or event) leaves out every recording', () => {
+    const b = flat(body('candidate_accent_recordings'));
+    expect(b).toContain('and not exists ( select 1 from screening_v2.phone_engagements g join screening_v2.phone_call_attempts o on o.engagement_id = g.id where g.candidate_id = c.id');
+    expect(b).toContain("o.outcome_class = 'opt_out' or exists (select 1 from screening_v2.phone_call_events e where e.attempt_id = o.id and e.event_type = 'candidate.opt_out')");
   });
 
-  it('the claim: a claim-only row with no status, a bounded ttl, five fixed answers', () => {
+  it('the due rule is the same in the inputs and the claim', () => {
+    const inputs = flat(body('candidate_accent_audio_inputs'));
+    const claim = flat(body('candidate_accent_claim'));
+    const rule = (r: string, k: string) => `(${r}.claimed_until is null or ${r}.claimed_until <= now()) and (${r}.status is null`
+      + ` or (${r}.recordings_key is distinct from ${k} and (${r}.pending_key is distinct from ${k}`
+      + ` or (${r}.pending_attempts < 3 and ${r}.pending_at <= now() - interval '30 minutes')))`
+      + ` or (${r}.recordings_key = ${k} and ${r}.status = 'failed' and ${r}.attempts < 3`
+      + ` and ${r}.scored_at <= now() - interval '30 minutes'))`;
+    expect(inputs).toContain(rule('r', "l.j->>'recordings_key'"));
+    expect(claim).toContain(rule('t', 'p_recordings_key'));
+  });
+
+  it('the claim: a claim-only row naming its recordings, a bounded ttl, five fixed answers', () => {
     const b = body('candidate_accent_claim');
-    expect(b).toContain('insert into screening_v2.candidate_accent_scores as t (candidate_id, model_version, attempts, claimed_until)');
-    expect(b).toContain('values (p_candidate_id, p_model_version, 0, now() + make_interval(secs => p_ttl_seconds))');
+    expect(flat(b)).toContain('insert into screening_v2.candidate_accent_scores as t (candidate_id, model_version, attempts, claim_key, claimed_until)');
+    expect(b).toContain('values (p_candidate_id, p_model_version, 0, p_recordings_key, now() + make_interval(secs => p_ttl_seconds))');
     expect(b).toContain('p_ttl_seconds < 60 or p_ttl_seconds > 900');
     for (const a of ['claimed', 'held', 'not_due', 'refused', 'gone']) expect(b).toContain(`return '${a}';`);
     // The claim never writes a status: its update sets the claim only.
     const set = /do update\n\s+set ([\s\S]*?)\n\s+where/.exec(b)?.[1] ?? '';
-    expect(set.replace(/\s+/g, ' ')).toBe('claimed_until = excluded.claimed_until, updated_at = now()');
+    expect(set.replace(/\s+/g, ' ')).toBe('claim_key = excluded.claim_key, claimed_until = excluded.claimed_until, updated_at = now()');
   });
 
-  it('the store: the advisory lock first, fixed lists, score only with ok, clears the claim, counts attempts per key', () => {
+  it('the store: only the claim holder, the row locked, fixed lists, score only with ok, a kept ok result, clears the claim', () => {
     const b = body('candidate_accent_store');
-    const first = b.split('\n').map((l) => l.trim()).find((l) => l !== '' && !l.startsWith('--') && l !== 'begin');
-    expect(first).toBe("perform pg_advisory_xact_lock(hashtextextended('screening_v2.candidate_accent_store', 0));");
+    const f = flat(b);
+    expect(f).toContain('for update;');
+    expect(f).toContain('if v_row.candidate_id is null or v_row.claim_key is distinct from p_recordings_key or v_row.claimed_until <= now() then return \'refused\';');
+    expect(b.indexOf('for update')).toBeLessThan(b.indexOf("'changed'"));
     expect(b).toContain("p_status not in ('ok', 'too_short', 'unusable', 'failed')");
     expect(b).toContain("(p_status = 'ok') <> (p_score is not null)");
-    expect(b).toContain('claimed_until = null');
+    expect(f).toContain("if v_row.status = 'ok' and p_status = 'failed' and v_row.recordings_key is distinct from p_recordings_key then");
+    expect(f).toContain('pending_key = p_recordings_key, pending_error = p_code, pending_at = now()');
+    expect(b.match(/claimed_until = null/g)?.length).toBe(4);
     expect(b).toContain('scored_at = now()');
-    expect(b).toMatch(/attempts = case when t\.recordings_key is not distinct from excluded\.recordings_key\s+then least\(t\.attempts \+ 1, 100000\) else 1 end/);
-    for (const a of ['stored', 'refused', 'gone']) expect(b).toContain(`return '${a}';`);
+    expect(b).toMatch(/attempts = case when t\.recordings_key is not distinct from p_recordings_key\s+then least\(t\.attempts \+ 1, 100000\) else 1 end/);
+    for (const a of ['stored', 'refused', 'changed', 'gone']) expect(b).toContain(`return '${a}';`);
   });
 
-  it('the drift checks: three appended at the end, each token in its 0245 body', () => {
+  it('the drift checks: four appended at the end, each token in its 0245 body', () => {
     const drift = readFileSync(path.resolve(here, '../../../../scripts/verify-prod-function-drift.sh'), 'utf8').replace(/\r\n/g, '\n');
     const list = drift.slice(drift.indexOf('CHECKS=(\n'), drift.indexOf('\n)\n', drift.indexOf('CHECKS=(\n')));
     const lines = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
-    const ours = lines.slice(-3);
+    const ours = lines.slice(-4);
     expect(ours).toEqual([
-      '"screening_v2.candidate_accent_audio_inputs(text,integer)|recording_revoked_at"',
-      '"screening_v2.candidate_accent_claim(uuid,text,text,integer)|claimed_until"',
-      '"screening_v2.candidate_accent_store(uuid,text,text,text,numeric,numeric,integer,text)|last_error"',
+      '"screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"',
+      '"screening_v2.candidate_accent_audio_inputs(text,integer)|pending_attempts"',
+      '"screening_v2.candidate_accent_claim(uuid,text,text,integer)|claim_key"',
+      '"screening_v2.candidate_accent_store(uuid,text,text,text,numeric,numeric,integer,text)|pending_error"',
     ]);
     for (const c of ours) {
       const [, name, args, token] = /^"screening_v2\.([a-z0-9_]+)\(([^)]*)\)\|(.+)"$/.exec(c) ?? [];
@@ -245,6 +291,6 @@ describe('0245 accent scores: the functions', () => {
       expect(SQL).toContain(`grant execute on function ${sig} to service_role;`);
       expect(head(f)).toContain(`function screening_v2.${f}(`);
     }
-    expect(CODE.match(/\bgrant execute\b/g)).toHaveLength(3);
+    expect(CODE.match(/\bgrant execute\b/g)).toHaveLength(4);
   });
 });

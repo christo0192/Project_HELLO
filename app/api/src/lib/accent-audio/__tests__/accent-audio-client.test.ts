@@ -1,7 +1,8 @@
 /**
  * M060: the accent scorer's HTTP client (client.ts) against a local fake NDJSON server: heartbeats then the result,
- * the silence and first-line limits, busy (429), 401, a malformed line, a wrong model version or key, an abort, and
- * what the request carries (bearer, body, no redirect followed).
+ * the silence and first-line limits, busy (429), 401, a malformed line, a wrong model version or key, an abort, the
+ * line limit in UTF-8 bytes, long garbage streams, whether each failure came after the 200 (`accepted`), and what the
+ * request carries (bearer, body, no redirect followed).
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import http from 'node:http';
@@ -58,13 +59,13 @@ describe('the request', () => {
 
   it('does not follow a redirect', async () => {
     script = (_req, res) => { res.writeHead(302, { location: 'http://elsewhere.example.test/' }); res.end(); };
-    expect(await client().score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'connection' });
+    expect(await client().score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'connection', accepted: false });
   });
 
   it('refuses no URL or more than six without calling', async () => {
     seen.length = 0;
-    expect(await client().score(KEY, [])).toEqual({ kind: 'failure', failure: 'bad_request' });
-    expect(await client().score(KEY, Array(7).fill(URLS[0]))).toEqual({ kind: 'failure', failure: 'bad_request' });
+    expect(await client().score(KEY, [])).toEqual({ kind: 'failure', failure: 'bad_request', accepted: false });
+    expect(await client().score(KEY, Array(7).fill(URLS[0]))).toEqual({ kind: 'failure', failure: 'bad_request', accepted: false });
     expect(seen).toHaveLength(0);
   });
 
@@ -106,18 +107,18 @@ describe('the stream', () => {
   it('silence after the first line: a dead stream', async () => {
     script = (_req, res) => { ndjson(res); res.write('{"type":"hb"}\n'); };
     const t0 = Date.now();
-    expect(await client().score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'silence' });
+    expect(await client().score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'silence', accepted: true });
     expect(Date.now() - t0).toBeLessThan(2_000);
   });
 
   it('no first line within the first-line limit', async () => {
     script = (_req, res) => { ndjson(res); };
-    expect(await client({ firstLineMs: 400, silenceMs: 5_000 }).score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'first_line_timeout' });
+    expect(await client({ firstLineMs: 400, silenceMs: 5_000 }).score(KEY, URLS)).toMatchObject({ kind: 'failure', failure: 'first_line_timeout' });
   });
 
   it('no response at all within the first-line limit', async () => {
     script = () => undefined;
-    expect(await client({ firstLineMs: 400 }).score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'first_line_timeout' });
+    expect(await client({ firstLineMs: 400 }).score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'first_line_timeout', accepted: false });
   });
 
   it('the wall limit ends a stream that keeps beating', async () => {
@@ -126,12 +127,41 @@ describe('the stream', () => {
       const t = setInterval(() => res.write('{"type":"hb"}\n'), 50);
       res.on('close', () => clearInterval(t));
     };
-    expect(await client({ wallMs: 600 }).score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'wall_timeout' });
+    expect(await client({ wallMs: 600 }).score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'wall_timeout', accepted: true });
   });
 
   it('a stream that ends without a result', async () => {
     script = (_req, res) => { ndjson(res); res.end('{"type":"hb"}\n'); };
-    expect(await client().score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'no_result' });
+    expect(await client().score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'no_result', accepted: true });
+  });
+
+  it('the line limit counts UTF-8 bytes: a heartbeat under 64 Ki characters but over 64 KiB is refused', async () => {
+    const pad = '\u00e9'.repeat(40_000); // 40,000 characters, 80,000 bytes
+    script = (_req, res) => { ndjson(res); res.write(`{"type":"hb","pad":"${pad}"}\n`); res.end(`${result()}\n`); };
+    expect(await client().score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'bad_response', accepted: true });
+    // The same characters in ASCII (40,000 bytes) pass as a heartbeat.
+    script = (_req, res) => { ndjson(res); res.write(`{"type":"hb","pad":"${'e'.repeat(40_000)}"}\n`); res.end(`${result()}\n`); };
+    expect((await client().score(KEY, URLS)).kind).toBe('result');
+  });
+
+  it('a long stream of garbage with no newline is cut at 64 KiB, long before the wall limit', async () => {
+    script = (_req, res) => {
+      ndjson(res);
+      const t = setInterval(() => res.write('z'.repeat(8_192)), 5);
+      res.on('close', () => clearInterval(t));
+    };
+    const t0 = Date.now();
+    expect(await client({ wallMs: 10_000 }).score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'bad_response', accepted: true });
+    expect(Date.now() - t0).toBeLessThan(2_000);
+  });
+
+  it('a long stream of garbage lines: refused at the first one', async () => {
+    script = (_req, res) => {
+      ndjson(res);
+      const t = setInterval(() => res.write('<html>garbage</html>\n'), 5);
+      res.on('close', () => clearInterval(t));
+    };
+    expect(await client({ wallMs: 10_000 }).score(KEY, URLS)).toEqual({ kind: 'failure', failure: 'bad_response', accepted: true });
   });
 
   it('a malformed line, a wrong model version, a wrong key: bad_response', async () => {
@@ -139,7 +169,7 @@ describe('the stream', () => {
       result({ status: 'great' }), result({ score: null }), result({ status: 'too_short', score: 0.5 }),
       result({ code: 'free text from the service' }), result({ calls: 9 }), result({ speech_seconds: -1 }), '[1,2]']) {
       script = (_req, res) => { ndjson(res); res.end(`${line}\n`); };
-      expect(await client().score(KEY, URLS), line).toEqual({ kind: 'failure', failure: 'bad_response' });
+      expect(await client().score(KEY, URLS), line).toEqual({ kind: 'failure', failure: 'bad_response', accepted: true });
     }
   });
 });
@@ -147,10 +177,10 @@ describe('the stream', () => {
 describe('statuses', () => {
   it.each([
     [429, { kind: 'busy' }],
-    [401, { kind: 'failure', failure: 'unauthorized' }],
-    [400, { kind: 'failure', failure: 'bad_request' }],
-    [500, { kind: 'failure', failure: 'http_error' }],
-    [503, { kind: 'failure', failure: 'http_error' }],
+    [401, { kind: 'failure', failure: 'unauthorized', accepted: false }],
+    [400, { kind: 'failure', failure: 'bad_request', accepted: false }],
+    [500, { kind: 'failure', failure: 'http_error', accepted: false }],
+    [503, { kind: 'failure', failure: 'http_error', accepted: false }],
   ])('%s is %j', async (status, expected) => {
     script = (_req, res) => { res.writeHead(status, { 'retry-after': '30' }); res.end('{"code":"busy"}'); };
     expect(await client().score(KEY, URLS)).toEqual(expected);
@@ -162,7 +192,7 @@ describe('statuses', () => {
     const port = (closed.address() as AddressInfo).port;
     await new Promise<void>((resolve) => closed.close(() => resolve()));
     expect(await new AccentScorerClient({ url: `http://127.0.0.1:${port}`, token: TOKEN }).score(KEY, URLS))
-      .toEqual({ kind: 'failure', failure: 'connection' });
+      .toEqual({ kind: 'failure', failure: 'connection', accepted: false });
   });
 });
 
@@ -176,7 +206,7 @@ describe('abort', () => {
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 200);
     const t0 = Date.now();
-    expect(await client({ wallMs: 10_000 }).score(KEY, URLS, ac.signal)).toEqual({ kind: 'failure', failure: 'aborted' });
+    expect(await client({ wallMs: 10_000 }).score(KEY, URLS, ac.signal)).toEqual({ kind: 'failure', failure: 'aborted', accepted: true });
     expect(Date.now() - t0).toBeLessThan(1_500);
   });
 
@@ -184,7 +214,7 @@ describe('abort', () => {
     seen.length = 0;
     const ac = new AbortController();
     ac.abort();
-    expect(await client().score(KEY, URLS, ac.signal)).toEqual({ kind: 'failure', failure: 'aborted' });
+    expect(await client().score(KEY, URLS, ac.signal)).toEqual({ kind: 'failure', failure: 'aborted', accepted: false });
     expect(seen).toHaveLength(0);
   });
 });

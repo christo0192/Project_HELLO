@@ -10,7 +10,8 @@ import {
 } from '../lib/ta-pending-agent/prompts.js';
 import {
   ACCENT_AUDIO_READ_FAILED_NOTE, ACCENT_LENS_PROMPT, ACCENT_NOTE, ACCENT_OFF_NOTE, ACCENT_OFF_PROMPT, accentApiMode,
-  accentAudioNote, accentLensMode, parseAccentLensMode, requestAsksAccent, type AccentLensMode,
+  accentAudioNote, accentLensMode, parseAccentLensMode, requestAsksAccent, requestIgnoresAccent, stripAccentFigures,
+  ACCENT_FIGURE_FALLBACK, type AccentLensMode,
 } from '../lib/ta-pending-agent/accent-lens.js';
 import type { AccentScoreRow } from '../lib/accent-audio/reader.js';
 import { cleanAgentFilters, pendingListQuery, resolveRuleDate } from '../lib/ta-pending-agent/filters.js';
@@ -490,7 +491,8 @@ describe('the accent lens by audio (M060)', () => {
     expect(blockOf(judgePromptOf(f, 3)!)).toBe('sounds_like: lower third of the reference group; own speech heard: unknown');
     expect(blockOf(judgePromptOf(f, 4)!)).toBe('not available: under 20 seconds of speech');
     expect(blockOf(judgePromptOf(f, 5)!)).toBe('not available: no usable recording');
-    expect(blockOf(judgePromptOf(f, 6)!)).toBe('not available: not listened to yet');
+    // A failed listening reads differently from one not done yet.
+    expect(blockOf(judgePromptOf(f, 6)!)).toBe('not available: could not be listened to');
     expect(blockOf(judgePromptOf(f, 7)!)).toBe('not available: not listened to yet');
     for (let n = 1; n <= 7; n += 1) expect(judgePromptOf(f, n)!).not.toMatch(/0\.4\d|0\.5\d/);
     // Its own rules, never the transcript lens; the block sits between the opinion and the transcript.
@@ -505,7 +507,7 @@ describe('the accent lens by audio (M060)', () => {
     expect(r.result!.left_out).toEqual({ no_transcript: 1, model_failed: 0, over_cap: 0, no_accent_result: 0 });
     expect(runView(r).accent_lens).toBe(true);
     expect(runView(r).accent_note).toBe(accentAudioNote(4, 7));
-    expect(runView(r).accent_note).toContain('4 of 7 candidates had no listening result (no usable recording, under 20 seconds of speech, or not listened to yet).');
+    expect(runView(r).accent_note).toContain('4 of 7 candidates had no listening result (no usable recording, under 20 seconds of speech, could not be listened to, or not listened to yet).');
     expect(r.done).toBe(8);
     // Nothing about the score reaches the run as the API answers it, nor the logs.
     const answered = JSON.stringify(runView(r));
@@ -584,6 +586,80 @@ describe('the accent lens by audio (M060)', () => {
     release();
     await started.run.finished;
     expect(runView(started.run).accent_note).toBe(accentAudioNote(6, 6));
+  });
+
+  it('the negation rule switches the lens off in code: each phrase, both orders', () => {
+    const off = [
+      'ignore the accent, B2C sales first', 'ignore accent', 'B2C first, ignoring MTI', 'accent: ignore it',
+      "don't consider accent", 'do not consider the MTI', 'dont consider pronunciation',
+      "don't care about the accent", 'do not care about MTI', 'I do not care about their accent at all',
+      "accent doesn't matter", 'MTI does not matter here', 'the mother tongue doesnt matter',
+      "doesn't matter what accent", 'regardless of accent', 'irrespective of MTI', 'no need to check accent',
+      'skip accent', 'skip the MTI part', 'skipping their pronunciation', 'without considering accent',
+      'not based on accent', 'Accent, ignore', "Don\u2019t consider accent", 'IGNORE MTI',
+      // The rule does not read what stands before the phrase (documented in accent-lens.ts).
+      "don't ignore accent",
+    ];
+    for (const t of off) {
+      expect(requestAsksAccent(t), t).toBe(true);
+      expect(requestIgnoresAccent(t), t).toBe(true);
+    }
+    const on = [
+      'non MTI first', 'no MTI', 'no MTI please, B2C sales', 'neutral accent first', 'strong MTI last',
+      'skip anyone with strong MTI', 'ignore the transcript slips, sort by accent and clarity of speech overall',
+      'sort by accent. Ignore candidates who did not finish', 'candidates whose accent is clear and who never skip questions',
+      'accent first; regardless of the job', 'MTI first and the rest does not matter much to me at all really',
+    ];
+    for (const t of on) expect(requestIgnoresAccent(t), t).toBe(false);
+    expect(requestIgnoresAccent(42 as unknown as string)).toBe(false);
+  });
+
+  it('a request the negation rule catches runs with the lens off even when the model says not to ignore it', async () => {
+    for (const mode of ['audio', 'on', 'off'] as const) {
+      const f = fake({ accentMode: mode, accentRows: [ok(1, 0.6)], interpret: { ...mixed, ignore_accent: false } });
+      const r = await run(f, "accent doesn't matter, real B2C sales first");
+      expect(r.status, mode).toBe('done');
+      expect(r.accentLens, mode).toBe(false);
+      expect(r.lensActive, mode).toBe(false);
+      expect(r.accentMode, mode).toBe('none');
+      expect(runView(r).accent_note, mode).toBeNull();
+      expect(f.accentReads, mode).toEqual([]);
+      expect(f.prompts.filter((p) => p.kind === 'judge').every((p) => p.system === JUDGE_SYSTEM && !p.prompt.includes('<accent_listening>'))).toBe(true);
+    }
+  });
+
+  it('the note when nobody in the run had a listening result (0 of 0 too) does not say accent was sorted by listening', () => {
+    for (const [missing, looked] of [[0, 0], [3, 3], [6, 6]] as const) {
+      const note = accentAudioNote(missing, looked);
+      expect(note).not.toMatch(/^Accent was sorted by listening/);
+      expect(note).toBe('No candidate in this run had a listening result yet (no usable recording, under 20 seconds of speech, '
+        + 'could not be listened to, or not listened to yet), so accent did not change this sort: it uses the rest of your '
+        + 'request, the transcript and the AI recommendation.');
+    }
+    expect(accentAudioNote(2, 3)).toMatch(/^Accent was sorted by listening/);
+    expect(accentAudioNote(2, 3)).toContain('2 of 3 candidates had no listening result');
+  });
+
+  it('rule 6 backstop: a sentence with a third, a percentile or a decimal next to accent wording is taken out', () => {
+    expect(stripAccentFigures('Clear-sounding speech on the call. Their accent sits in the upper third of the group. Strong B2C sales.'))
+      .toBe('Clear-sounding speech on the call. Strong B2C sales.');
+    expect(stripAccentFigures('The voice model scored 0.49 on accent. Good closing.')).toBe('Good closing.');
+    expect(stripAccentFigures('Sounds like the 80th percentile! Weak objection handling.')).toBe('Weak objection handling.');
+    expect(stripAccentFigures('Speech placed in the lower third.')).toBe(ACCENT_FIGURE_FALLBACK);
+    // Kept: a figure without accent wording, accent wording without a figure.
+    for (const keep of ['Sold 2.5 lakh in a quarter. Clear speech.', 'The third answer was weak.', 'Clear-sounding speech, some fillers.', '']) {
+      expect(stripAccentFigures(keep), keep).toBe(keep);
+    }
+  });
+
+  it('the backstop runs on the judge\'s reasons in audio mode only', async () => {
+    const said = 'Clear-sounding speech. Accent in the upper third of the reference group. Real B2C sales.';
+    const audio = fake({ accentMode: 'audio', interpret: mixed, accentRows: [ok(1, 0.6)], judge: () => ({ band: 'high', reason: said }) });
+    const r = await run(audio, 'non MTI and B2C first');
+    expect(r.result!.rows.every((x) => x.reason === 'Clear-sounding speech. Real B2C sales.')).toBe(true);
+    const plain = fake({ judge: () => ({ band: 'high', reason: said }) });
+    const r2 = await run(plain, 'real B2C sales first');
+    expect(r2.result!.rows.every((x) => x.reason === said)).toBe(true);
   });
 
   it('every system prompt stays under the runner\'s 4,000-character cap', () => {

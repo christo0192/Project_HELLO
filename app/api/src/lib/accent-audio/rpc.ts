@@ -9,7 +9,9 @@
  *   candidate_accent_claim(p_candidate_id, p_model_version, p_recordings_key, p_ttl_seconds)
  *                                                             the compare-and-set claim before the scorer is called;
  *   candidate_accent_store(p_candidate_id, p_model_version, p_recordings_key, p_status, p_score,
- *                          p_speech_seconds, p_calls, p_code)  the ONLY write of a result.
+ *                          p_speech_seconds, p_calls, p_code)  the ONLY write of a result, by the holder of the
+ *                                                             claim, while the recordings are still the current ones.
+ * Every call the agent makes through these is bounded by `withTimeout` (ACCENT_CALL_TIMEOUT_MS).
  * Errors are never logged verbatim (a driver message can carry a URL); callers log a fixed code.
  */
 import type { AccentStatus } from './reader.js';
@@ -23,10 +25,12 @@ export const ACCENT_INPUT_LIMIT = 20;
 /** How long a claim holds (longer than one scorer request, 270 s, plus signing and the store). */
 export const ACCENT_CLAIM_TTL_SECONDS = 360;
 
-/** The codes the store accepts: the scorer's and the agent's own `sign_failed`. */
+/**
+ * The codes the store accepts: the scorer's own. The agent's own faults (a link it could not mint, or one that failed
+ * its own origin check) are never stored: they must not use up the candidate's tries.
+ */
 export const STORE_CODES = [
   'download_failed', 'not_allowed_url', 'too_large', 'too_long', 'decode_failed', 'mono_or_empty', 'timeout', 'internal',
-  'sign_failed',
 ] as const;
 export type StoreCode = (typeof STORE_CODES)[number];
 
@@ -48,7 +52,8 @@ export interface AccentInputs {
 }
 
 export type ClaimAnswer = 'claimed' | 'held' | 'not_due' | 'refused' | 'gone';
-export type StoreAnswer = 'stored' | 'refused' | 'gone';
+/** `changed`: the recordings are no longer the current ones (nothing written but the claim cleared). */
+export type StoreAnswer = 'stored' | 'refused' | 'changed' | 'gone';
 
 export interface AccentStoreWrite {
   candidate_id: string;
@@ -127,7 +132,7 @@ export async function loadAccentInputs(
 }
 
 const CLAIM_ANSWERS: readonly ClaimAnswer[] = ['claimed', 'held', 'not_due', 'refused', 'gone'];
-const STORE_ANSWERS: readonly StoreAnswer[] = ['stored', 'refused', 'gone'];
+const STORE_ANSWERS: readonly StoreAnswer[] = ['stored', 'refused', 'changed', 'gone'];
 
 /** The compare-and-set claim. Throws AccentRpcError('claim') on any error or unknown answer. */
 export async function claimAccentCandidate(
@@ -170,4 +175,32 @@ export async function storeAccentResult(client: AccentRpcClient, write: AccentSt
   const found = STORE_ANSWERS.find((a) => a === answer.data);
   if (answer.error || !found) throw new AccentRpcError('store');
   return found;
+}
+
+/** The longest one storage or database call of the agent may take before the pass gives up on it. */
+export const ACCENT_CALL_TIMEOUT_MS = 20_000;
+
+/** Thrown by withTimeout when the call took too long, or when the pass was stopped meanwhile. */
+export class AccentCallTimeout extends Error {
+  constructor(readonly why: 'timeout' | 'aborted') {
+    super(`accent_call_${why}`);
+  }
+}
+
+/**
+ * The call's answer, or AccentCallTimeout after `ms` (or at once when `signal` aborts): a hung storage or database
+ * call can never hold a pass in flight or outlast shutdown. The underlying call is left to finish on its own.
+ */
+export function withTimeout<T>(call: PromiseLike<T>, ms: number = ACCENT_CALL_TIMEOUT_MS, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) return Promise.reject(new AccentCallTimeout('aborted'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => { done(); reject(new AccentCallTimeout('aborted')); };
+    const timer = setTimeout(() => { done(); reject(new AccentCallTimeout('timeout')); }, ms);
+    function done(): void {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve(call).then((v) => { done(); resolve(v); }, (e: unknown) => { done(); reject(e); });
+  });
 }

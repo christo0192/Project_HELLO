@@ -179,11 +179,12 @@ export function transcriptText(turns: readonly TranscriptTurn[], cap: number = T
 /** One candidate's accent listening result as the judge sees it: a third and seconds of speech, or why there is none. */
 export type ListeningResult =
   | { kind: 'heard'; third: 'upper' | 'middle' | 'lower'; speechSeconds: number | null }
-  | { kind: 'not_available'; why: 'no_usable_recording' | 'too_short' | 'not_listened' };
+  | { kind: 'not_available'; why: 'no_usable_recording' | 'too_short' | 'could_not_listen' | 'not_listened' };
 
 const NOT_AVAILABLE_WORDS: Record<Extract<ListeningResult, { kind: 'not_available' }>['why'], string> = {
   no_usable_recording: 'no usable recording',
   too_short: 'under 20 seconds of speech',
+  could_not_listen: 'could not be listened to',
   not_listened: 'not listened to yet',
 };
 

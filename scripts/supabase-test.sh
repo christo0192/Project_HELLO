@@ -1321,10 +1321,10 @@ fi
 log '0244: PASS - candidate TA priority assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
-# 0245: the accent listening result of a TA-pending candidate - posture, the table's checks, the inputs (TA
-# pending only, consent-bound ready legs only, at most six, the key, truncated), the claim (compare-and-set, the
-# due rules, three tries), the store (advisory lock, fixed lists, refused, gone) and erasure, in one rolled-back
-# transaction.
+# 0245: the accent listening result of a TA-pending candidate - posture, the table's checks, the gates (TA
+# pending only, the fence, opt-out on any leg, consent-bound ready legs only, at most six, the key), the inputs
+# (truncated), the claim (compare-and-set, the due rules, three tries), the store (claim holder only, changed,
+# a kept ok result, fixed lists, refused, gone) and erasure, in one rolled-back transaction.
 # =====================================================================
 log '0245: candidate accent scores assertions...'
 env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-candidate-accent-scores.sh 2>&1 | tee -a "$RESULTS_FILE"

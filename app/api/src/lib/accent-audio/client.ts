@@ -8,10 +8,11 @@
  * RESPONSE. `200 application/x-ndjson`: `{"type":"hb"}` lines at least every 10 s from the moment the job is
  * accepted (also while the model loads), then exactly one `{"type":"result", key, model_version, status, score,
  * speech_seconds, calls, code}` line. Other line types are ignored. `429` (one job at a time) is `busy`, not a
- * failure; `401`, `400`, any other status, a transport error, a timeout or a malformed answer is a failure.
+ * failure; `401`, `400`, any other status, a transport error, a timeout or a malformed answer is a failure. Every
+ * failure says whether the scorer had already answered 200 (`accepted`): the runtime stores a failure only then.
  *
  * LIMITS. Time to the first line (connect, a cold start of the machine and the model load): 90 s. After that, no
- * line for 35 s is a dead stream. Whole request: 270 s. Lines over 64 KiB are refused. An AbortSignal (the
+ * line for 35 s is a dead stream. Whole request: 270 s. Lines over 64 KiB (UTF-8 bytes) are refused. An AbortSignal (the
  * runtime's stop) ends the request at once.
  *
  * STRICT RESULT. type `result`; key equal to ours; model_version equal to ours; status in the four; score a finite
@@ -59,7 +60,8 @@ export type ScorerFailure =
 export type ScoreOutcome =
   | { kind: 'result'; result: ScorerResult }
   | { kind: 'busy' }
-  | { kind: 'failure'; failure: ScorerFailure };
+  /** `accepted`: the scorer had answered 200 (it took the job) before the failure. */
+  | { kind: 'failure'; failure: ScorerFailure; accepted: boolean };
 
 export interface AccentScorerClientOptions {
   /** The scorer's plain origin (config.ts validated it). */
@@ -78,6 +80,8 @@ export interface AccentScorer {
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+/** The UTF-8 size of a line: the limit counts bytes, not characters. */
+const byteLength = (text: string): number => Buffer.byteLength(text, 'utf8');
 
 /** The result line, checked strictly against the contract; null when anything is off. */
 export function parseResultLine(value: unknown, key: string, modelVersion: string): ScorerResult | null {
@@ -134,7 +138,8 @@ export class AccentScorerClient implements AccentScorer {
   }
 
   async score(key: string, urls: readonly string[], signal?: AbortSignal): Promise<ScoreOutcome> {
-    const failure = (f: ScorerFailure): ScoreOutcome => ({ kind: 'failure', failure: f });
+    let accepted = false;
+    const failure = (f: ScorerFailure): ScoreOutcome => ({ kind: 'failure', failure: f, accepted });
     if (signal?.aborted) return failure('aborted');
     if (typeof key !== 'string' || key === '' || urls.length < 1 || urls.length > SCORER_MAX_URLS) return failure('bad_request');
 
@@ -176,6 +181,7 @@ export class AccentScorerClient implements AccentScorer {
         if (response.status === 400) return failure('bad_request');
         return failure('http_error');
       }
+      accepted = true;
       if (!response.body) return failure('bad_response');
       reader = response.body.getReader();
       if (why) return transport();
@@ -194,7 +200,7 @@ export class AccentScorerClient implements AccentScorer {
           // A last line without its newline still counts.
           if (buffer.trim() !== '') {
             const last = this.line(buffer, key);
-            if (last) return last;
+            if (last) return last.kind === 'failure' ? failure(last.failure) : last;
           }
           return failure('no_result');
         }
@@ -209,10 +215,10 @@ export class AccentScorerClient implements AccentScorer {
           const out = this.line(text, key);
           if (out) {
             await reader.cancel().catch(() => undefined);
-            return out;
+            return out.kind === 'failure' ? failure(out.failure) : out;
           }
         }
-        if (buffer.length > SCORER_MAX_LINE_BYTES) {
+        if (byteLength(buffer) > SCORER_MAX_LINE_BYTES) {
           await reader.cancel().catch(() => undefined);
           return failure('bad_response');
         }
@@ -226,16 +232,16 @@ export class AccentScorerClient implements AccentScorer {
 
   /** One NDJSON line: null for a heartbeat or another type, the outcome for a result (or a malformed line). */
   private line(text: string, key: string): ScoreOutcome | null {
-    if (text.length > SCORER_MAX_LINE_BYTES) return { kind: 'failure', failure: 'bad_response' };
+    if (byteLength(text) > SCORER_MAX_LINE_BYTES) return { kind: 'failure', failure: 'bad_response', accepted: true };
     let value: unknown;
     try {
       value = JSON.parse(text);
     } catch {
-      return { kind: 'failure', failure: 'bad_response' };
+      return { kind: 'failure', failure: 'bad_response', accepted: true };
     }
-    if (!isRecord(value) || typeof value.type !== 'string') return { kind: 'failure', failure: 'bad_response' };
+    if (!isRecord(value) || typeof value.type !== 'string') return { kind: 'failure', failure: 'bad_response', accepted: true };
     if (value.type !== 'result') return null;
     const result = parseResultLine(value, key, this.modelVersion);
-    return result ? { kind: 'result', result } : { kind: 'failure', failure: 'bad_response' };
+    return result ? { kind: 'result', result } : { kind: 'failure', failure: 'bad_response', accepted: true };
   }
 }

@@ -19,18 +19,23 @@
  *
  * ONE PASS.
  *   1. candidate_accent_audio_inputs(model version, 20): the due TA-pending candidates of all jobs, newest first.
- *   2. For each, in order: claim it (compare-and-set, about 6 minutes); mint a signed read link for exactly each
- *      returned object key from the recordings bucket, TTL RECORDING_DOWNLOAD_TTL_SEC; every link's origin must be
- *      SUPABASE_URL's and its path must start with /storage/v1/object/sign/<bucket>/ (else the result is stored as
- *      `failed` / `not_allowed_url` and the pass goes on); POST them to the scorer (one request at a time);
- *      store the result.
- *   3. What is stored: every result line (ok, too_short, unusable, failed with the scorer's code); a link that
- *      could not be minted (`failed` / `sign_failed`); a link that failed the origin check (`failed` /
- *      `not_allowed_url`); a stream the scorer accepted and then let fall silent or run past 270 s (`failed` /
- *      `timeout`, at most 3 tries per set of recordings). NOT stored (the claim just lapses): busy, a stop, and the
- *      failures that say nothing about the candidate (connection, no first line within 90 s, 401, 400, other
- *      statuses, a malformed answer).
- *   4. Counts only in the log: never an id, a URL, a key or a score.
+ *   2. For each, in order: claim it (compare-and-set on its CURRENT recordings, about 6 minutes); mint a signed read
+ *      link for exactly each returned object key from the recordings bucket, TTL RECORDING_DOWNLOAD_TTL_SEC; every
+ *      link's origin must be SUPABASE_URL's and its path must start with /storage/v1/object/sign/<bucket>/; POST
+ *      them to the scorer (one request at a time); store the result (the store re-checks every gate: `changed` when
+ *      the recordings changed meanwhile, `refused` when a fence appeared; both are counted, neither is a failure).
+ *   3. STORED (they use up the candidate's tries: 3 per set of recordings): every result line (ok, too_short,
+ *      unusable, failed with the scorer's code); and any end of a request the scorer had ACCEPTED (answered 200)
+ *      without a valid result line: silence or the 270 s limit (`failed` / `timeout`), a stream that ended, broke
+ *      or carried a bad line (`failed` / `internal`).
+ *      NOT STORED (the claim just lapses): busy, a stop, our own faults (a link that could not be minted or that
+ *      failed our origin check) and the failures before the scorer accepted the job (connection, 401, 400, other
+ *      statuses, no first line within 90 s). These count toward the breaker, and a per-process counter keeps the
+ *      same recordings key from being tried more than 3 times without a stored result (ACCENT_UNSTORED_TRIES).
+ *   4. Every signing and database call is bounded (ACCENT_CALL_TIMEOUT_MS, 20 s, and the stop): a hung call can
+ *      neither hold a pass in flight nor outlast shutdown. A hung sign is our own fault (above); a hung database
+ *      call stops the pass like a failed one.
+ *   5. Counts only in the log: never an id, a URL, a key or a score.
  *
  * THE MACHINE. The API machine has shared CPU: the pass does no audio work, only I/O. It never calls the scorer's
  * /healthz (that would wake the machine for nothing). Machine mints of signed links are not written to the audit
@@ -53,8 +58,10 @@ import { isAccentAudioEnabled, loadAccentAudioConfig, type AccentAudioConfig } f
 import { AccentScorerClient, type AccentScorer, type ScoreOutcome, type ScorerFailure } from './client.js';
 import { ACCENT_MODEL_VERSION } from './reader.js';
 import {
+  ACCENT_CALL_TIMEOUT_MS,
   ACCENT_CLAIM_TTL_SECONDS,
   ACCENT_INPUT_LIMIT,
+  AccentCallTimeout,
   AccentRpcError,
   claimAccentCandidate,
   loadAccentInputs,
@@ -64,6 +71,7 @@ import {
   type AccentStoreWrite,
   type ClaimAnswer,
   type StoreCode,
+  withTimeout,
 } from './rpc.js';
 
 /** No pass in the first two minutes after the runtime is built (clear of boot). */
@@ -80,6 +88,10 @@ export const ACCENT_BREAKER_PAUSE_MS = 900_000;
 /** The scheduler's base interval while resting, and while a backlog waits (the self-throttle holds the cadence). */
 export const ACCENT_INTERVAL_MS = 60_000;
 export const ACCENT_BACKLOG_INTERVAL_MS = 15_000;
+/** Tries of one recordings key per process that may end with nothing stored before the key is skipped. */
+export const ACCENT_UNSTORED_TRIES = 3;
+/** The most keys that counter remembers (the oldest is forgotten first). */
+export const ACCENT_UNSTORED_KEYS = 1000;
 
 const logger = createLogger('accent-listening-agent');
 
@@ -103,6 +115,8 @@ export interface AccentAudioRuntimeOptions {
   bucket?: string;
   modelVersion?: string;
   inputLimit?: number;
+  /** The bound on every signing and database call (default ACCENT_CALL_TIMEOUT_MS, 20 s). */
+  callTimeoutMs?: number;
   now?: () => number;
   logger?: Logger;
   scheduler?: {
@@ -121,7 +135,11 @@ export interface AccentPassCounts {
   held: number;
   not_due: number;
   refused: number;
+  /** The store found the recordings changed (or the candidate opted out or left TA pending) meanwhile. */
+  changed: number;
   gone: number;
+  /** Skipped before the claim: this key already ended ACCENT_UNSTORED_TRIES times with nothing stored. */
+  skipped_repeat: number;
   ok: number;
   too_short: number;
   unusable: number;
@@ -156,8 +174,8 @@ export interface AccentAudioRuntimeHandle {
 }
 
 const emptyCounts = (): AccentPassCounts => ({
-  inputs: 0, claimed: 0, held: 0, not_due: 0, refused: 0, gone: 0, ok: 0, too_short: 0, unusable: 0, failed: 0,
-  stored: 0, busy: 0, scorer_failures: 0, not_allowed_url: 0, sign_failed: 0, left: 0,
+  inputs: 0, claimed: 0, held: 0, not_due: 0, refused: 0, changed: 0, gone: 0, skipped_repeat: 0, ok: 0, too_short: 0,
+  unusable: 0, failed: 0, stored: 0, busy: 0, scorer_failures: 0, not_allowed_url: 0, sign_failed: 0, left: 0,
 });
 
 /** True when a signed link is on the storage origin and under the bucket's signed-object path. */
@@ -173,8 +191,14 @@ export function isAllowedSignedUrl(url: string, storageOrigin: string, bucket: s
   }
 }
 
-/** Failures after the scorer accepted the job (it went silent or ran too long): stored as `timeout`. */
-const STORED_FAILURES: ReadonlySet<ScorerFailure> = new Set(['silence', 'wall_timeout']);
+/**
+ * The stored code of a failure the scorer had accepted (answered 200): silence or the wall limit is `timeout`, any
+ * other end without a valid result line `internal`. Null: not stored (before the 200, no first line, or a stop).
+ */
+export function storedFailureCode(failure: ScorerFailure, accepted: boolean): StoreCode | null {
+  if (!accepted || failure === 'aborted' || failure === 'first_line_timeout') return null;
+  return failure === 'silence' || failure === 'wall_timeout' ? 'timeout' : 'internal';
+}
 
 function defaultSigner(bucket: string, ttlSec: number): SignRecording {
   return async (objectKey) => {
@@ -207,6 +231,7 @@ export function createAccentAudioRuntime(options: AccentAudioRuntimeOptions = {}
   const sign = options.sign ?? defaultSigner(bucket, env.recordingDownloadTtlSec);
   const modelVersion = options.modelVersion ?? ACCENT_MODEL_VERSION;
   const inputLimit = options.inputLimit ?? ACCENT_INPUT_LIMIT;
+  const callTimeoutMs = options.callTimeoutMs ?? ACCENT_CALL_TIMEOUT_MS;
   const progressStore = options.scannerBusy ? null : createProgressStore(supabase as unknown as SupabaseClient);
   const scannerBusy = options.scannerBusy ?? (() => (progressStore as NonNullable<typeof progressStore>).scannerBusy());
 
@@ -219,6 +244,14 @@ export function createAccentAudioRuntime(options: AccentAudioRuntimeOptions = {}
   let scannerSkips = 0;
   let failuresInRow = 0;
   let breakerOpenUntil = 0;
+  // Per recordings key: tries in this process that ended with nothing stored. Insertion order = age.
+  const unstored = new Map<string, number>();
+  const unstoredTry = (key: string): void => {
+    const n = (unstored.get(key) ?? 0) + 1;
+    unstored.delete(key);
+    unstored.set(key, n);
+    while (unstored.size > ACCENT_UNSTORED_KEYS) unstored.delete(unstored.keys().next().value as string);
+  };
 
   const outcome = (o: Partial<AccentPassOutcome>): AccentPassOutcome => ({
     skipped: null, failed: null, backlog: false, stopped: null, counts: emptyCounts(), ...o,
@@ -236,11 +269,13 @@ export function createAccentAudioRuntime(options: AccentAudioRuntimeOptions = {}
   const runPass = async (signal: AbortSignal): Promise<AccentPassOutcome> => {
     const started = now();
     const counts = emptyCounts();
+    const aborted = (err: unknown) => err instanceof AccentCallTimeout && err.why === 'aborted';
     let inputs: AccentInputs;
     try {
-      inputs = await loadAccentInputs(client, modelVersion, inputLimit);
-    } catch {
-      log.warn('db_error', { error_category: 'accent_pass_failed', error_type: 'inputs' });
+      inputs = await withTimeout(loadAccentInputs(client, modelVersion, inputLimit), callTimeoutMs, signal);
+    } catch (err) {
+      if (aborted(err)) return outcome({ stopped: 'aborted', counts });
+      log.warn('db_error', { error_category: 'accent_pass_failed', error_type: err instanceof AccentCallTimeout ? 'inputs_timeout' : 'inputs' });
       return outcome({ failed: 'inputs', counts });
     }
     counts.inputs = inputs.rows.length;
@@ -248,22 +283,28 @@ export function createAccentAudioRuntime(options: AccentAudioRuntimeOptions = {}
     let stopped: AccentPassOutcome['stopped'] = null;
     let failed: AccentPassOutcome['failed'] = null;
 
+    /** True when the pass may go on; false when the store failed (stage `store`) or the pass was stopped. */
     const store = async (write: Omit<AccentStoreWrite, 'model_version'>): Promise<boolean> => {
       try {
-        const answer = await storeAccentResult(client, { ...write, model_version: modelVersion });
+        const answer = await withTimeout(storeAccentResult(client, { ...write, model_version: modelVersion }), callTimeoutMs, signal);
         if (answer === 'stored') counts.stored += 1;
         else counts[answer] += 1;
+        // Stored or not, the database now decides about this key: the process counter forgets it.
+        unstored.delete(write.recordings_key);
         return true;
-      } catch {
-        log.warn('db_error', { error_category: 'accent_pass_failed', error_type: 'store' });
+      } catch (err) {
+        if (aborted(err)) { stopped = 'aborted'; return false; }
+        log.warn('db_error', { error_category: 'accent_pass_failed', error_type: err instanceof AccentCallTimeout ? 'store_timeout' : 'store' });
         failed = 'store';
         return false;
       }
     };
-    const storeFailed = (row: AccentInputs['rows'][number], code: StoreCode) => store({
-      candidate_id: row.candidate_id, recordings_key: row.recordings_key, status: 'failed', score: null,
-      speech_seconds: null, calls: null, code,
-    });
+    /** A failure that leaves nothing stored: the breaker and the per-key counter. */
+    const unstoredFailure = (key: string): void => {
+      counts.scorer_failures += 1;
+      scorerFailed();
+      unstoredTry(key);
+    };
 
     let index = 0;
     for (; index < inputs.rows.length; index += 1) {
@@ -271,12 +312,20 @@ export function createAccentAudioRuntime(options: AccentAudioRuntimeOptions = {}
       if (signal.aborted || stopping) { stopped = 'aborted'; break; }
       if (now() - started >= ACCENT_PASS_BUDGET_MS) { stopped = 'budget'; break; }
       if (breakerOpenUntil > now()) { stopped = 'breaker'; break; }
+      if ((unstored.get(row.recordings_key) ?? 0) >= ACCENT_UNSTORED_TRIES) {
+        counts.skipped_repeat += 1;
+        continue;
+      }
 
       let claim: ClaimAnswer;
       try {
-        claim = await claimAccentCandidate(client, row.candidate_id, modelVersion, row.recordings_key, ACCENT_CLAIM_TTL_SECONDS);
+        claim = await withTimeout(
+          claimAccentCandidate(client, row.candidate_id, modelVersion, row.recordings_key, ACCENT_CLAIM_TTL_SECONDS),
+          callTimeoutMs, signal);
       } catch (err) {
-        log.warn('db_error', { error_category: 'accent_pass_failed', error_type: err instanceof AccentRpcError ? err.stage : 'claim' });
+        if (aborted(err)) { stopped = 'aborted'; break; }
+        const stage = err instanceof AccentRpcError ? err.stage : err instanceof AccentCallTimeout ? 'claim_timeout' : 'claim';
+        log.warn('db_error', { error_category: 'accent_pass_failed', error_type: stage });
         failed = 'claim';
         break;
       }
@@ -287,18 +336,26 @@ export function createAccentAudioRuntime(options: AccentAudioRuntimeOptions = {}
       counts.claimed += 1;
 
       // Signed links for exactly the returned object keys, each checked against the storage origin and path.
+      // A link we could not mint, or one that fails our own check, is OUR fault: never stored, the claim lapses.
       const urls: string[] = [];
-      let linkProblem: StoreCode | null = null;
+      let linkProblem: 'sign_failed' | 'not_allowed_url' | null = null;
       for (const rec of row.recordings) {
-        const url = await sign(rec.object_key);
+        let url: string | null;
+        try {
+          url = await withTimeout(sign(rec.object_key), callTimeoutMs, signal);
+        } catch (err) {
+          if (aborted(err)) { stopped = 'aborted'; break; }
+          url = null;
+        }
         if (url === null) { linkProblem = 'sign_failed'; break; }
         if (!isAllowedSignedUrl(url, storageOrigin, bucket)) { linkProblem = 'not_allowed_url'; break; }
         urls.push(url);
       }
-      if (signal.aborted || stopping) { stopped = 'aborted'; break; }
+      if (stopped || signal.aborted || stopping) { stopped = 'aborted'; break; }
       if (linkProblem) {
         counts[linkProblem] += 1;
-        if (!(await storeFailed(row, linkProblem))) break;
+        unstoredFailure(row.recordings_key);
+        if (breakerOpenUntil > now()) { stopped = 'breaker'; index += 1; break; }
         continue;
       }
 
@@ -306,7 +363,7 @@ export function createAccentAudioRuntime(options: AccentAudioRuntimeOptions = {}
       try {
         answer = await scorer.score(row.recordings_key, urls, signal);
       } catch {
-        answer = { kind: 'failure', failure: 'connection' };
+        answer = { kind: 'failure', failure: 'connection', accepted: false };
       }
       if (answer.kind === 'busy') {
         counts.busy += 1;
@@ -315,12 +372,19 @@ export function createAccentAudioRuntime(options: AccentAudioRuntimeOptions = {}
         break;
       }
       if (answer.kind === 'failure') {
-        if (answer.failure === 'aborted') { stopped = 'aborted'; break; }
-        counts.scorer_failures += 1;
-        scorerFailed();
-        if (STORED_FAILURES.has(answer.failure)) {
+        if (answer.failure === 'aborted' || signal.aborted || stopping) { stopped = 'aborted'; break; }
+        const code = storedFailureCode(answer.failure, answer.accepted);
+        if (code === null) {
+          unstoredFailure(row.recordings_key);
+        } else {
+          // The scorer took the job and ended without a result: a stored failure (3 tries per recordings).
           counts.failed += 1;
-          if (!(await storeFailed(row, 'timeout'))) break;
+          counts.scorer_failures += 1;
+          scorerFailed();
+          if (!(await store({
+            candidate_id: row.candidate_id, recordings_key: row.recordings_key, status: 'failed', score: null,
+            speech_seconds: null, calls: null, code,
+          }))) break;
         }
         if (breakerOpenUntil > now()) { stopped = 'breaker'; index += 1; break; }
         continue;
@@ -345,8 +409,9 @@ export function createAccentAudioRuntime(options: AccentAudioRuntimeOptions = {}
     const more = inputs.truncated || stopped === 'budget' || stopped === 'busy';
     logCounts(log, 'accent_pass', [
       ['inputs', counts.inputs], ['truncated', inputs.truncated ? 1 : 0], ['claimed', counts.claimed],
-      ['held', counts.held], ['not_due', counts.not_due], ['refused', counts.refused], ['gone', counts.gone],
-      ['left', counts.left], ['duration_ms', now() - started],
+      ['held', counts.held], ['not_due', counts.not_due], ['refused', counts.refused], ['changed', counts.changed],
+      ['gone', counts.gone], ['skipped_repeat', counts.skipped_repeat], ['left', counts.left],
+      ['duration_ms', now() - started],
     ]);
     logCounts(log, 'accent_pass_results', [
       ['ok', counts.ok], ['too_short', counts.too_short], ['unusable', counts.unusable], ['failed', counts.failed],
