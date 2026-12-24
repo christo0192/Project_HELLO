@@ -8516,6 +8516,9 @@ async def _run_native_phone_screening(
     #: M061: key -> the line that asked the pending question before HOLD (the
     #: HOLD check is never its ask; the answer path reads THIS line).
     qna_hold_prompt: dict[str, str] = {}
+    # Round 4: a turn finalised this long after a HOLD reply ended carries
+    # speech begun after it, whatever its first fragment's anchor says.
+    _QNA_HOLD_OVERLAP_FINAL_MS = 3000
     _QNA_HOLD_FRAGMENT_TAIL = frozenset(
         "i i'm the a an to and but so before if my about of is are what which how can could".split())
 
@@ -8614,7 +8617,20 @@ async def _run_native_phone_screening(
             return False
         started = _turn_anchor_ms(message)
         ended = m036_delivered_wall_ms.get("value")
-        return isinstance(started, int) and isinstance(ended, int) and started < ended
+        if not (isinstance(started, int) and isinstance(ended, int) and started < ended):
+            return False
+        # Round 4 (scenario h, real model): the anchor is the FIRST fragment's
+        # start, so a coalesced "Okay okay. Okay, go ahead." looks begun over
+        # the reply. The newest speech is after the reply when a presence
+        # prompt played since, when the local VAD saw an onset after the
+        # reply's playout end, or when the turn was finalised well after it.
+        if silence_prompted["value"]:
+            return False
+        if _m036_vad_onset_after(
+            (candidate_speaking or {}).get("m036_vad_marks"), None, ended,
+        ):
+            return False
+        return int(time.time() * 1000) - ended <= _QNA_HOLD_OVERLAP_FINAL_MS
 
     def _qna_hold_cut_backchannel(interrupted: bool, overlapped: bool = False) -> bool:
         """Round 3 (finding 6a): a go-ahead over a HOLD reply is a backchannel
@@ -8667,9 +8683,16 @@ async def _run_native_phone_screening(
         key = question.key
         if qna_hold.in_hold and qna_hold.key != key:
             _qna_hold_drop("exit_moved")
-        if route_now in ("callback_deferral",):
+        if route_now in ("callback_deferral",) or (
+            qna_hold.in_hold and phone.is_callback_request(text)
+        ):
             _qna_hold_drop("exit_callback")
             return None  # today's callback flow (finding 1)
+        if qna_hold.in_hold and (callback_flow["state"] is not None or withdrawal["pending"]):
+            # Round 4 (g1): a callback negotiation or a withdrawal confirmation
+            # owns this reply ("Today around six pm works."), never HOLD.
+            _qna_hold_drop("exit_preempted")
+            return None
         back = (
             phone_missed_answer.question_back_shape(question.objective_text, text)
             if missed_answer_repair and route_now is None else None
@@ -8697,6 +8720,12 @@ async def _run_native_phone_screening(
                 return "handled"
             if kind == qh.GO_AHEAD:
                 if _qna_hold_cut_backchannel(interrupted, overlapped):
+                    if overlapped and not interrupted:
+                        # Round 4 (a): begun over a reply that then played in
+                        # full: a backchannel, ignored silently (no reply, no
+                        # HOLD state change).
+                        _qna_hold_log("backchannel_ignored", key)
+                        _stop_turn("hesitation_suppressed")
                     # Finding 7: an "okay" over the answer is a backchannel,
                     # not a go-ahead: the check again.
                     _qna_hold_reply(turn_ctx, qh.HOLD_CHECK_AGAIN_INSTRUCTION, qh.CHECK_LINE, "check_again", key)
@@ -10092,6 +10121,9 @@ async def _run_native_phone_screening(
         if route_now == "callback_deferral" or phone.is_callback_request(words):
             _qna_hold_drop("exit_callback")
             return False
+        if qna_hold.in_hold and (callback_flow["state"] is not None or withdrawal["pending"]):
+            _qna_hold_drop("exit_preempted")  # Round 4 (g1): that exchange owns it
+            return False
 
         def _check_again(category: str) -> bool:
             _interest_ask(turn_ctx, qh.interest_check_again_instruction(), "qna_hold_" + category, "det",
@@ -10389,6 +10421,13 @@ async def _run_native_phone_screening(
             or callback_flow["state"] is not None
             or withdrawal["pending"]
             or phone.is_explicit_end_call_request(text)
+            or (
+                # Round 4 (g1): a callback request in HOLD goes to today's
+                # callback route, as it does once the window has closed.
+                qna_hold_on and qna_hold.in_hold
+                and (phone.is_callback_request(text)
+                     or phone.candidate_turn_route(text) == "callback_deferral")
+            )
         ):
             return None
         route, decision, basis = await window.read_turn(text)
@@ -14527,6 +14566,8 @@ async def _run_native_phone_screening(
         if revocation_route == "swallow":
             _stop_turn("revocation_fragment")
         if revocation_route == "reply":
+            if qna_hold_on:
+                _qna_hold_drop("exit_preempted")  # Round 4 (g1): the window's exchange owns the call
             return
         # THE OPENING INTEREST CHECK. While it is open, the reply answers the
         # interest question, never question 1: it is read ONCE here (A1). The

@@ -298,7 +298,7 @@ class TestInterruptedHoldReply(_HoldCall):
                 await asyncio.sleep(.8)
             await asyncio.sleep(.8)
             return {"trace": trace, "keys": list(client.committed_keys),
-                    "rows": {r["question_key"]: r for r in client.boundaries}}
+                    "rows": {r["question_key"]: r for r in client.boundaries}, "log": _categories(hooks)}
         finally:
             await self.close(hooks)
 
@@ -467,6 +467,26 @@ class TestRound3ThroughTheCoordinator(_HoldCall):
         self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[4]["instructions"])
 
 
+class TestRound4CallbackInHold(_HoldCall):
+    """Round 4 (g1): a callback request in HOLD goes to today's callback route,
+    and the time reply belongs to the callback exchange, never to HOLD."""
+
+    cut_call = TestInterruptedHoldReply.cut_call
+    OPEN = TestRound3ThroughTheCoordinator.OPEN
+    run_rows = TestRound3ThroughTheCoordinator.run_rows
+
+    def test_callback_request_and_time_reply_leave_hold(self):
+        out = self.run_rows([("crm", "Okay, can you call me in the evening?"),
+                             ("crm", "Today around six pm works.")])
+        trace = out["trace"]
+        for index in (2, 3):
+            for line in (h.HOLD_ANSWER_INSTRUCTION, h.HOLD_CHECK_AGAIN_INSTRUCTION,
+                         h.HOLD_INVITATION_INSTRUCTION, h.HOLD_RESUME_LEAD.strip()[:40]):
+                self.assertNotIn(line, trace[index]["instructions"], index)
+        self.assertIn("exit_callback", out["log"])
+        self.assertNotIn("exit_go_ahead", out["log"])
+
+
 class TestRound3InterestRefusal(unittest.IsolatedAsyncioTestCase):
     """Round 3 finding 2: in the interest check a refusal that also asks
     something is read by today's reader / judge, inside HOLD too."""
@@ -540,20 +560,37 @@ class TestBackchannelStartedOverTheReply(_HoldCall):
 
             await step("Is it work from home?")
             await step("What would be the work timing?")  # HOLD
-            await step("Okay okay.", started=time.time() - 1.0)  # began while the reply played
-            await step("Okay.", started=time.time())
-            return {"trace": trace, "keys": list(client.committed_keys)}
+            if self.COALESCED:
+                # Real-model h: the "Okay okay." fragment is merged into a
+                # go-ahead said long after the reply ended; the anchor is the
+                # first fragment's start, inside the reply.
+                await asyncio.sleep(5.0)
+                await step("Okay okay. Okay, go ahead.", started=time.time() - 20.0)
+            else:
+                await step("Okay okay.", started=time.time() - 1.0)  # began while the reply played
+                await step("Okay.", started=time.time())
+            return {"trace": trace, "keys": list(client.committed_keys), "log": _categories(hooks)}
         finally:
             await self.close(hooks)
 
-    def test_backchannel_over_the_reply_gets_the_check_again(self):
+    COALESCED = False
+
+    def test_backchannel_over_the_reply_is_ignored_silently(self):
         out = self.run_virtual(self.h_call, ON)
         trace = out["trace"]
         self.assertIn(h.HOLD_ANSWER_INSTRUCTION, trace[1])
-        self.assertIn(h.HOLD_CHECK_AGAIN_INSTRUCTION, trace[2])
-        self.assertNotIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[2])
+        self.assertEqual(trace[2], "")  # Round 4 (a): no reply, no state change
+        self.assertIn("backchannel_ignored", out["log"])
         self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[3])
         self.assertEqual(out["keys"], [])
+
+    def test_coalesced_go_ahead_after_the_reply_is_taken(self):
+        self.COALESCED = True
+        out = self.run_virtual(self.h_call, ON)
+        trace = out["trace"]
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[2])
+        self.assertNotIn(h.HOLD_CHECK_AGAIN_INSTRUCTION, trace[2])
+        self.assertIn("exit_go_ahead", out["log"])
 
 
 class TestHoldReplyThroughLlmNode(unittest.IsolatedAsyncioTestCase):
