@@ -420,3 +420,37 @@ def _source_rule() -> str:
         return phone_interest.SOURCE_NEUTRAL_RULE
     except Exception:  # noqa: BLE001
         return ""
+
+
+# ── the HOLD reply repair (finding 5) ────────────────────────────────────
+
+_REPLY_SENTENCE_RE = re.compile(r"[^.!?]+[.!?]*")
+_CHECK_LIKE_RE = re.compile(
+    r"^\W*(?:(?:so|and|okay|ok|great|sure|alright)\W+)*(?:is\s+there\s+)?anything\s+else\b"
+    r"|\b(?:carry\s+on|go\s+on|continue)\s+with\s+(?:my|the)\s+questions\b"
+    r"|\bany\s+other\s+questions?\b|\bany\s+more\s+questions?\b",
+    re.I,
+)
+
+
+def repair_hold_reply(speech: Any, check_line: Any = CHECK_LINE) -> str | None:
+    """The HOLD reply as it may be spoken: the model's answer sentences up to
+    (not including) the first sentence that asks the candidate anything other
+    than the check, then the fixed check line exactly once. A screening
+    question the model tacked on (or any other question act) is never kept,
+    and a reply that left the check out gets it appended. None: nothing
+    speakable. Pure."""
+    check = _clean(check_line) or CHECK_LINE
+    clean = _clean(speech)
+    if not clean:
+        return None
+    kept: list[str] = []
+    for sentence in (s.strip() for s in _REPLY_SENTENCE_RE.findall(clean)):
+        if not sentence:
+            continue
+        if _CHECK_LIKE_RE.search(sentence):
+            continue  # the model's own wording of the check: the fixed one is appended
+        if phone.phone_generated_question_act_count(sentence) > 0:
+            break  # a screening question (or any other ask): nothing after it is kept
+        kept.append(sentence)
+    return " ".join(kept + [check]).strip()

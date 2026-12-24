@@ -15,6 +15,7 @@ import os
 import unittest
 from unittest.mock import patch
 
+import phone
 import phone_candidate_qna_hold as h
 from tests.test_m036_demo_call_missed_answers import PROD
 from tests.test_m036_doubt_part_ask import _S26Call
@@ -234,6 +235,205 @@ class TestHoldThroughTheCoordinator(_HoldCall):
             self.assertNotIn(h.HOLD_ANSWER_INSTRUCTION, step["instructions"])
             self.assertNotIn(h.HOLD_INVITATION_INSTRUCTION, step["instructions"])
             self.assertNotIn(h.CHECK_LINE, str(step["fallback"]))
+
+
+class TestHoldReplyRepair(unittest.TestCase):
+    """Finding 5: the HOLD reply is spoken as answer sentences + the fixed check."""
+
+    def test_tacked_on_question_is_cut(self):
+        self.assertEqual(
+            h.repair_hold_reply("The timing is nine to six. Now, which CRM tools have you used?"),
+            "The timing is nine to six. " + h.CHECK_LINE)
+        self.assertEqual(h.repair_hold_reply("Tell me which CRM tools you used."), h.CHECK_LINE)
+
+    def test_missing_check_is_appended_and_own_check_replaced(self):
+        self.assertEqual(h.repair_hold_reply("I don't have that detail."), "I don't have that detail. " + h.CHECK_LINE)
+        self.assertEqual(h.repair_hold_reply("Sure! So, anything else you want to know?"), "Sure! " + h.CHECK_LINE)
+        good = "Yes, it is work from home. " + h.CHECK_LINE
+        self.assertEqual(h.repair_hold_reply(good), good)
+
+    def test_nothing_speakable(self):
+        self.assertIsNone(h.repair_hold_reply("  "))
+
+
+CUT_SCRIPT = (
+    ("crm", "Is it work from home?", False),                 # R1
+    ("crm", "What would be the work timing?", True),         # R2: HOLD; this reply is cut
+    ("crm", "okay okay", True),                              # over the cut reply: not a go-ahead
+    ("crm", "Do you give a cab?", False),                    # a new question over a cut reply
+    ("crm", "Okay.", False),                                 # go-ahead after a played check
+    ("crm", "I have used Salesforce and Zendesk for tickets and calls."),
+)
+
+
+class TestInterruptedHoldReply(_HoldCall):
+    """Finding 3: a barge-in over a HOLD reply is read by the HOLD readers."""
+
+    async def cut_call(self, clock, script):
+        import asyncio
+
+        agent, session, state, client, hooks = await self.coordinator()
+        try:
+            hooks["assistant_delivery_complete"].set()
+            trace = []
+            for row in script:
+                owed, text = row[0], row[1]
+                cut = len(row) > 2 and row[2]
+                context = await self.turn(hooks, text)
+                await asyncio.sleep(.05)
+                snapshot = agent._endpointing_reply_snapshot
+                trace.append({
+                    "text": text, "keys": list(client.committed_keys),
+                    "instructions": "\n".join(str(i.get("content")) for i in context.items),
+                    "fallback": snapshot.get("fallback"),
+                })
+                line = snapshot.get("fallback") or ""
+                if cut:
+                    line = line.split(".")[0] + " -"  # only the start of the answer played
+                self.deliver(hooks, line)
+                if cut:
+                    hooks["reply_handle"][0].interrupted = True
+                    hooks["assistant_delivery_complete"].clear()
+                await agent._on_reply_delivered(bool(cut), hooks["speech_sequence"][0])
+                await asyncio.sleep(.8)
+            await asyncio.sleep(.8)
+            return {"trace": trace, "keys": list(client.committed_keys),
+                    "rows": {r["question_key"]: r for r in client.boundaries}}
+        finally:
+            await self.close(hooks)
+
+    def test_barge_in_over_a_hold_reply(self):
+        out = self.run_virtual(lambda clock: self.cut_call(clock, CUT_SCRIPT), ON)
+        trace = out["trace"]
+        self.assertIn(h.HOLD_ANSWER_INSTRUCTION, trace[1]["instructions"])
+        # (a) "okay okay" over the cut HOLD reply: the check again, still HOLD.
+        self.assertIn(h.HOLD_CHECK_AGAIN_INSTRUCTION, trace[2]["instructions"])
+        self.assertNotIn("Authorized objective", trace[2]["instructions"])
+        self.assertEqual(trace[2]["fallback"], h.CHECK_LINE)
+        # (b) a new question over a cut HOLD reply: answered, still HOLD.
+        self.assertIn(h.HOLD_ANSWER_INSTRUCTION, trace[3]["instructions"])
+        self.assertEqual(trace[3]["fallback"], h.CHECK_LINE)
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[4]["instructions"])
+        for index in range(5):
+            self.assertNotIn("crm", trace[index]["keys"], "nothing credited during HOLD (%d)" % index)
+        self.assertEqual(out["keys"], ["crm"])
+        turns = str(out["rows"]["crm"]["turns"])
+        for words in ("okay okay", "cab", "work timing", "work from home"):
+            self.assertNotIn(words, turns, "HOLD words are never carried to the row")
+        self.assertEqual(out["rows"]["crm"]["disposition"], "asked_answered")
+
+
+class TestSilencePromptInHold(_HoldCall):
+    """Simulator scenario h: "Are you still there?" during HOLD, then the
+    go-ahead: the real answer after the fresh ask is credited once."""
+
+    ANSWER = "I have used Salesforce and Zendesk for tickets and calls."
+
+    async def h_call(self, clock):
+        import asyncio
+
+        agent, session, state, client, hooks = await self.coordinator()
+        try:
+            hooks["assistant_delivery_complete"].set()
+            trace = []
+
+            async def step(text):
+                context = await self.turn(hooks, text)
+                await asyncio.sleep(.05)
+                snapshot = agent._endpointing_reply_snapshot
+                trace.append({
+                    "text": text, "keys": list(client.committed_keys),
+                    "instructions": "\n".join(str(i.get("content")) for i in context.items),
+                    "fallback": snapshot.get("fallback"),
+                })
+                self.deliver(hooks, snapshot.get("fallback") or "")
+                await agent._on_reply_delivered(False, hooks["speech_sequence"][0])
+                await asyncio.sleep(.8)
+
+            await step("Is it work from home?")
+            await step("What would be the work timing?")  # HOLD; the check line played
+            hooks["agent_listening"].set()
+            for _ in range(400):
+                await asyncio.sleep(.1)
+                if phone.PHONE_SILENCE_PROMPT_TEXT in session.spoken:
+                    break
+            prompted = phone.PHONE_SILENCE_PROMPT_TEXT in session.spoken
+            await asyncio.sleep(1.0)
+            await step("Okay okay. Okay, go ahead.")
+            await step(self.ANSWER)
+            await asyncio.sleep(.8)
+            return {"trace": trace, "keys": list(client.committed_keys), "prompted": prompted,
+                    "rows": {r["question_key"]: r for r in client.boundaries}}
+        finally:
+            await self.close(hooks)
+
+    def test_answer_after_presence_prompt_and_go_ahead_is_credited(self):
+        import phone
+
+        out = self.run_virtual(self.h_call, ON)
+        trace = out["trace"]
+        self.assertTrue(out["prompted"])
+        self.assertIn(h.HOLD_ANSWER_INSTRUCTION, trace[1]["instructions"])
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[2]["instructions"])
+        self.assertEqual(out["keys"], ["crm"])
+        self.assertEqual(out["rows"]["crm"]["disposition"], "asked_answered")
+        self.assertIn("escalation", trace[3]["instructions"], "the call moves on to the next question")
+
+
+class TestHoldReplyThroughLlmNode(unittest.IsolatedAsyncioTestCase):
+    """Finding 5 at the real llm_node: the armed HOLD reply is repaired before speech."""
+
+    MODEL = "The timing is nine to six. Now, which CRM tools have you used?"
+
+    def _agent(self, calls, model_text):
+        import types
+        from unittest.mock import AsyncMock
+
+        import phone
+
+        from tests import test_m036_g_rig_regress as rig
+
+        class BaseAgent:
+            def __init__(self, instructions=""):
+                self.instructions = instructions
+                self.chat_ctx = types.SimpleNamespace(items=[])
+
+            async def llm_node(self, chat_ctx, tools, model_settings):
+                calls.append(chat_ctx)
+                yield model_text
+
+        agent = phone.phone_agent_class(BaseAgent)(
+            "sys", client=rig.overlap.fixtures.FakeEventClient(),
+            attempt_id=rig.overlap.fixtures._ATTEMPT_ID, say=AsyncMock(),
+            on_user_turn=lambda *a, **k: None, native_turns=True)
+        agent._screening_authorized = True
+        agent._turn_policy = "clarification"
+        agent.authorize_generation(None, phase="candidate_qna_hold")
+        return agent, rig._ctx(h.HOLD_ANSWER_INSTRUCTION)
+
+    async def reply(self, agent, ctx):
+        import types
+
+        out = []
+        async for chunk in agent.llm_node(ctx, [], types.SimpleNamespace(tool_choice=None)):
+            out.append(chunk if isinstance(chunk, str) else "")
+        return "".join(out).strip()
+
+    async def test_armed_reply_loses_the_screening_question(self):
+        calls = []
+        agent, ctx = self._agent(calls, self.MODEL)
+        agent._m061_hold_reply = {"line": h.CHECK_LINE, "fixed": False}
+        text = await self.reply(agent, ctx)
+        self.assertNotIn("CRM", text)
+        self.assertTrue(text.endswith(h.CHECK_LINE), text)
+        self.assertIn("nine to six", text)
+        self.assertIsNone(agent._m061_hold_reply)  # used once
+
+    async def test_unarmed_reply_is_untouched(self):
+        calls = []
+        agent, ctx = self._agent(calls, self.MODEL)
+        text = await self.reply(agent, ctx)
+        self.assertNotIn(h.CHECK_LINE, text)
 
 
 if __name__ == "__main__":

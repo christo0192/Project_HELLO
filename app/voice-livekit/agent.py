@@ -4473,6 +4473,8 @@ def _m036_effective_children() -> dict[str, bool]:
         "PHONE_DOUBT_PART_ASK": phone_doubt_ask.doubt_part_ask_enabled(),
         # M036 S27: the reader itself requires S26.
         "PHONE_AUTO_QUESTION_PARTS": phone_auto_parts.auto_parts_enabled(),
+        # M061 S28: the screening HOLD while the candidate asks questions.
+        "PHONE_CANDIDATE_QNA_HOLD": phone_candidate_qna_hold.enabled(),
     }
 
 
@@ -8533,7 +8535,15 @@ async def _run_native_phone_screening(
         setattr(agent, "_turn_policy", "clarification")
         set_reply_snapshot(fallback, phase="candidate_qna_hold", fallback_without_prefix=fallback)
         add_turn_instruction(turn_ctx, instruction)
+        _qna_hold_arm(fallback)
         _qna_hold_log(category, key)
+
+    def _qna_hold_arm(line: str) -> None:
+        """M061 (finding 5): the reply of this turn is repaired before it is
+        spoken (answer sentences + the fixed check; the invitation verbatim)."""
+        setattr(agent, "_m061_hold_reply", {
+            "line": line, "fixed": line == phone_candidate_qna_hold.INVITATION_LINE,
+        })
 
     def _qna_hold_enter(key: str) -> None:
         qna_hold.enter(key)
@@ -8568,7 +8578,12 @@ async def _run_native_phone_screening(
             question, state.role_title,
             resume_on_file=phone.phone_resume_on_file(state.resume_facts),
         )
-        if question.key in general_followup_snapshot or (doubt_part_ask and question.key in s26_asked_keys):
+        if (
+            question.key in general_followup_snapshot
+            or (doubt_part_ask and question.key in s26_asked_keys)
+            # S27: words already counted on this key answered part of it.
+            or (auto_question_parts and any(e.get("counts") for e in s27_heard.get(question.key, [])))
+        ):
             reference = held_line or general_followup_snapshot.get(question.key, ("", ""))[1]
             if reference:
                 instruction = qh.HOLD_RESUME_PART_LEAD + reference
@@ -10006,18 +10021,21 @@ async def _run_native_phone_screening(
         def _check_again(category: str) -> bool:
             _interest_ask(turn_ctx, qh.interest_check_again_instruction(), "qna_hold_" + category, "det",
                           fallback=qh.INTEREST_CHECK_LINE)
+            _qna_hold_arm(qh.INTEREST_CHECK_LINE)
             _qna_hold_log(category, key)
             return True
 
         def _answer(category: str) -> bool:
             _interest_ask(turn_ctx, qh.interest_hold_instruction(_itexts().answer_instruction),
                           "qna_hold_" + category, "det", fallback=qh.INTEREST_CHECK_LINE)
+            _qna_hold_arm(qh.INTEREST_CHECK_LINE)
             _qna_hold_log(category, key)
             return True
 
         def _invite(category: str) -> bool:
             _interest_ask(turn_ctx, qh.interest_invitation_instruction(), "qna_hold_" + category, "det",
                           fallback=qh.INVITATION_LINE)
+            _qna_hold_arm(qh.INVITATION_LINE)
             _qna_hold_log(category, key)
             return True
 
@@ -10121,6 +10139,7 @@ async def _run_native_phone_screening(
                     phone_candidate_qna_hold.interest_hold_instruction(_itexts().answer_instruction),
                     "qna_hold_enter", source, fallback=phone_candidate_qna_hold.INTEREST_CHECK_LINE,
                 )
+                _qna_hold_arm(phone_candidate_qna_hold.INTEREST_CHECK_LINE)
                 _qna_hold_log("enter", phone_candidate_qna_hold.INTEREST_KEY)
             else:
                 interest_state["rounds"] += 1
@@ -14310,6 +14329,8 @@ async def _run_native_phone_screening(
         reply_snapshot.clear()
         compensation_slots.update(phone.phone_compensation_slots(text))
         authorize_generated_reply(None)
+        if qna_hold_on:
+            setattr(agent, "_m061_hold_reply", None)  # M061: armed per HOLD reply only
         if early_answers is not None:  # M036 S23 (A1): listen ahead, deferred
             _early_turn_start(
                 text,
@@ -14576,6 +14597,10 @@ async def _run_native_phone_screening(
                     delivered=bool(prior_delivery_complete), interrupted=bool(prior_interrupted),
                 )
                 if qna_hold_verdict == "handled":
+                    # Scenario h: a HOLD turn after "Are you still there?" is the
+                    # candidate's reply to it. Left set, the next real answer
+                    # would be read as a presence reply and the question re-asked.
+                    silence_prompted["value"] = False
                     return
                 qna_hold_question = qna_hold_verdict == "question"
                 if qna_hold_verdict == "release":
