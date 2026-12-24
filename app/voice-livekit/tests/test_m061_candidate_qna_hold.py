@@ -1,0 +1,711 @@
+"""M061 (PHONE_CANDIDATE_QNA_HOLD): hold the screening while the candidate
+asks questions. Synthetic lines only; no provider anywhere.
+
+* Pure readers: go-ahead, "still have questions", information-asking
+  statements, the HOLD turn kinds (the owner's call shapes), the state holder,
+  the instruction texts and the flag reader.
+* The real native coordinator (virtual clock, in-memory fakes): a run of
+  candidate questions on one pending question with the switch ON (answered,
+  held, the question asked again only after a go-ahead, then credited once)
+  and the same run with the switch OFF (today's caps, no HOLD line at all).
+"""
+from __future__ import annotations
+
+import os
+import unittest
+from unittest.mock import patch
+
+import phone
+import phone_candidate_qna_hold as h
+from tests.test_m036_demo_call_missed_answers import PROD
+from tests.test_m036_doubt_part_ask import _S26Call
+
+ON = {**PROD, h.FLAG: "on"}
+OFF = {**PROD, h.FLAG: "off"}
+
+
+class TestFlag(unittest.TestCase):
+    def test_needs_master_and_child(self):
+        for env, expected in (
+            ({"PHONE_M036_BUNDLE": "on", h.FLAG: "on"}, True),
+            ({"PHONE_M036_BUNDLE": "on", h.FLAG: " ON "}, True),
+            ({"PHONE_M036_BUNDLE": "off", h.FLAG: "on"}, False),
+            ({"PHONE_M036_BUNDLE": "on", h.FLAG: "off"}, False),
+            ({"PHONE_M036_BUNDLE": "on"}, False),
+        ):
+            with patch.dict(os.environ, env, clear=False):
+                if h.FLAG not in env:
+                    os.environ.pop(h.FLAG, None)
+                self.assertEqual(h.enabled(), expected, env)
+
+
+class TestReaders(unittest.TestCase):
+    #: The owner's call (names removed), turn by turn.
+    QUESTIONS = (
+        "May I know about the company name?",
+        "Before that, I would like to know more about the company.",
+        "What is the company headcount?",
+        "I would like to know about the role a bit more in detail before I.",
+        "Sorry, uh, is it work from home?",
+        "So. Okay, okay. And what what would be the work timing?",
+        "okay, and what would be the work timing?",
+        "Tell me about the company.",
+    )
+    GO_AHEADS = (
+        "Okay.", "okay", "yes", "Yeah.", "Sure.", "No.", "Nope.", "Nothing else.", "That's all.", "I'm good.",
+        "Go ahead.", "Okay, you can continue.", "Can you continue?", "No, I don't have any more questions.",
+        "I don't have any questions.", "yeah sure go ahead", "ha ji", "theek hai", "proceed", "you can ask",
+    )
+    MORE = (
+        "No, I haven't finished my questions.", "wait, I have more questions", "I have one doubt.",
+        "kuch puchna hai", "Can I ask you something?", "I still have a few questions.",
+    )
+    OTHER = (
+        "I have used Salesforce and Zendesk.", "Yes, I have used Freshdesk for tickets.",
+        "No, I haven't finished my graduation.", "No, stop calling me.", "Okay, call me later.",
+        "not interested",
+    )
+
+    def test_questions(self):
+        for text in self.QUESTIONS:
+            self.assertEqual(h.hold_turn_kind(text), h.QUESTION, text)
+            self.assertTrue(h.candidate_question(text), text)
+
+    def test_go_aheads(self):
+        for text in self.GO_AHEADS:
+            self.assertEqual(h.hold_turn_kind(text), h.GO_AHEAD, text)
+            self.assertFalse(h.candidate_question(text), text)
+
+    def test_still_have_questions(self):
+        for text in self.MORE:
+            self.assertEqual(h.hold_turn_kind(text), h.MORE, text)
+            self.assertTrue(h.still_have_questions(text), text)
+
+    def test_other(self):
+        for text in self.OTHER:
+            self.assertEqual(h.hold_turn_kind(text), h.OTHER, text)
+            self.assertFalse(h.go_ahead(text), text)
+
+    def test_go_ahead_plus_question_is_a_question(self):
+        self.assertEqual(h.hold_turn_kind("Okay, and what would be the work timing?"), h.QUESTION)
+
+    def test_still_have_with_a_question(self):
+        text = "uh No, I haven't finished my all questions. So do the company provide cab or any other allowances?"
+        self.assertTrue(h.still_have_questions(text))
+        self.assertTrue(h.carries_question(text))
+        self.assertEqual(h.hold_turn_kind(text), h.QUESTION)
+        self.assertTrue(h.carries_question("Wait, I have one more question, what's the salary?"))
+        self.assertFalse(h.carries_question("Can I ask you something?"))
+
+    def test_not_still_have(self):
+        for text in ("I don't have any more questions.", "No more questions.", "I have used Salesforce."):
+            self.assertFalse(h.still_have_questions(text), text)
+
+    def test_fillers(self):
+        for text in ("Umm.", "hmm", "uh"):
+            self.assertEqual(h.hold_turn_kind(text), h.FILLER, text)
+            self.assertFalse(h.go_ahead(text), text)
+
+    def test_route_hint(self):
+        self.assertEqual(h.hold_turn_kind("Is the shift fixed", route="candidate_question"), h.QUESTION)
+        self.assertEqual(h.hold_turn_kind("I'll come to that, first", question_back="deferral"), h.QUESTION)
+
+    def test_clear_interest_yes(self):
+        self.assertTrue(h.clear_interest_yes("yes I'm interested, go ahead"))
+        self.assertFalse(h.clear_interest_yes("okay go ahead"))
+        self.assertFalse(h.clear_interest_yes("not interested"))
+
+
+class TestState(unittest.TestCase):
+    def test_streak_and_hold(self):
+        s = h.HoldState()
+        self.assertEqual(s.note_question("q1", 1), 1)
+        self.assertEqual(s.note_question("q1", 1), 1, "a continuation fragment is not counted twice")
+        self.assertEqual(s.note_question("q1", 2), 2)
+        s.enter("q1")
+        self.assertTrue(s.holding("q1"))
+        self.assertFalse(s.holding("q2"))
+        self.assertEqual(s.round(), 2)
+        s.exit()
+        self.assertFalse(s.in_hold)
+        self.assertEqual(s.count("q1"), 0, "R6: the streak resets after a go-ahead")
+        self.assertEqual(s.note_question("q1", 3), 1)
+
+    def test_other_breaks_the_streak(self):
+        s = h.HoldState()
+        s.note_question("q1", 1)
+        s.note_other("q1")
+        self.assertEqual(s.note_question("q1", 2), 1)
+
+
+class TestTexts(unittest.TestCase):
+    def test_check_and_invitation_carry_a_question(self):
+        for line in (h.CHECK_LINE, h.INVITATION_LINE, h.INTEREST_CHECK_LINE):
+            self.assertTrue(line.endswith("?"), line)
+        self.assertTrue(h.CHECK_LINE.endswith("carry on with my questions?"))
+
+    def test_hold_instruction_names_the_fixed_check_and_no_question(self):
+        self.assertIn(h.CHECK_LINE, h.HOLD_ANSWER_INSTRUCTION)
+        self.assertIn("Do NOT ask any screening question", h.HOLD_ANSWER_INSTRUCTION)
+        self.assertIn("don't have that detail", h.HOLD_ANSWER_INSTRUCTION)
+        self.assertIn(h.INVITATION_LINE, h.HOLD_INVITATION_INSTRUCTION)
+        self.assertIn(h.CHECK_LINE, h.HOLD_CHECK_AGAIN_INSTRUCTION)
+        self.assertIn("IN FULL", h.HOLD_RESUME_LEAD)
+
+    def test_interest_hold_instruction_keeps_the_rules(self):
+        import phone_interest
+
+        for opener in (phone_interest.COLD, phone_interest.WARM, phone_interest.REACTIVATION):
+            base = phone_interest.opener_texts(opener).answer_instruction
+            text = h.interest_hold_instruction(base)
+            self.assertNotIn("Then ask once more", text, opener)
+            self.assertIn(h.INTEREST_CHECK_LINE, text, opener)
+            self.assertIn("you are Christy", text, opener)
+            self.assertIn("Never invent", text, opener)
+            self.assertIn(base.split("Do not ask anything else.")[1].strip()[:60], text, opener)
+        self.assertIn(phone_interest.SOURCE_NEUTRAL_RULE.strip()[:30],
+                      h.interest_resume_instruction("Would you be interested?"))
+        self.assertIn(h.INVITATION_LINE, h.interest_invitation_instruction())
+
+    def test_flag_off_texts_are_not_in_pinned_prompts(self):
+        import agent
+        import phone_interest
+
+        self.assertNotIn(h.CHECK_LINE, phone_interest.INTEREST_ANSWER_INSTRUCTION)
+        self.assertNotIn(h.CHECK_LINE, agent.phone_question_instructions.__doc__ or "")
+
+
+# ── the real coordinator ────────────────────────────────────────────────
+
+PLAN = (
+    ("crm", "Which CRM tools have you used for handling tickets and calls?", True),
+    ("esc", "Tell me about a specific customer issue or escalation you handled.", False),
+    ("sheets", "How comfortable are you using Google Sheets or Excel?", False),
+)
+SCRIPT = (
+    ("crm", "Sorry, uh, is it work from home?"),                       # R1
+    ("crm", "And what would be the work timing?"),                      # R2: HOLD
+    ("crm", "Does the company provide a cab?"),                         # R3a
+    ("crm", "No, I haven't finished my questions."),                    # R3b
+    ("crm", "Is there any night shift allowance?"),                     # R3a
+    ("crm", "Okay."),                                                   # R3c: go-ahead
+    ("crm", "I have used Salesforce and Zendesk for tickets and calls."),
+    ("esc", "A customer was charged twice and I got the refund done the same day."),
+    ("sheets", "I use Excel every day for reports and pivot tables."),
+)
+
+
+class _HoldCall(_S26Call):
+    PLAN = PLAN
+
+
+def _categories(hooks):
+    return [
+        call.kwargs.get("error_category")
+        for call in hooks["log"].info.call_args_list
+        if call.kwargs.get("error_type") == h.LOG_TYPE
+    ]
+
+
+class TestHoldThroughTheCoordinator(_HoldCall):
+    def test_switch_on_holds_and_credits_once(self):
+        out = self.run_call(ON, SCRIPT)
+        trace = out["trace"]
+        self.assertEqual(out["keys"], ["crm", "esc", "sheets"], "every question committed once, in order")
+        # R1: today's turn, the question asked again in the same reply.
+        self.assertIn(PLAN[0][1], trace[0]["instructions"])
+        self.assertNotIn(h.HOLD_ANSWER_INSTRUCTION, trace[0]["instructions"])
+        for index in (1, 2, 4):  # HOLD answers: the check, never the question
+            self.assertIn(h.HOLD_ANSWER_INSTRUCTION, trace[index]["instructions"], index)
+            self.assertNotIn("Authorized objective", trace[index]["instructions"], index)
+            self.assertEqual(trace[index]["fallback"], h.CHECK_LINE, index)
+        self.assertIn(h.HOLD_INVITATION_INSTRUCTION, trace[3]["instructions"])
+        self.assertEqual(trace[3]["fallback"], h.INVITATION_LINE)
+        # R3c: the go-ahead asks the pending question again, in full.
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[5]["instructions"])
+        self.assertIn(PLAN[0][1], trace[5]["instructions"])
+        for index in range(6):
+            self.assertNotIn("crm", trace[index]["keys"], "nothing committed during the questions (%d)" % index)
+        self.assertEqual(out["outcomes"].get("crm"), out["rows"]["crm"]["disposition"])
+        self.assertNotEqual(out["rows"]["crm"].get("disposition"), "asked_unanswered")
+
+    def test_switch_off_has_no_hold_line(self):
+        out = self.run_call(OFF, SCRIPT)
+        for step in out["trace"]:
+            self.assertNotIn(h.HOLD_ANSWER_INSTRUCTION, step["instructions"])
+            self.assertNotIn(h.HOLD_INVITATION_INSTRUCTION, step["instructions"])
+            self.assertNotIn(h.CHECK_LINE, str(step["fallback"]))
+
+
+class TestHoldReplyRepair(unittest.TestCase):
+    """Finding 5: the HOLD reply is spoken as answer sentences + the fixed check."""
+
+    def test_tacked_on_question_is_cut(self):
+        self.assertEqual(
+            h.repair_hold_reply("The timing is nine to six. Now, which CRM tools have you used?"),
+            "The timing is nine to six. " + h.CHECK_LINE)
+        self.assertEqual(h.repair_hold_reply("Tell me which CRM tools you used."), h.CHECK_LINE)
+
+    def test_missing_check_is_appended_and_own_check_replaced(self):
+        self.assertEqual(h.repair_hold_reply("I don't have that detail."), "I don't have that detail. " + h.CHECK_LINE)
+        self.assertEqual(h.repair_hold_reply("Sure! So, anything else you want to know?"), "Sure! " + h.CHECK_LINE)
+        good = "Yes, it is work from home. " + h.CHECK_LINE
+        self.assertEqual(h.repair_hold_reply(good), good)
+
+    def test_nothing_speakable(self):
+        self.assertIsNone(h.repair_hold_reply("  "))
+
+
+CUT_SCRIPT = (
+    ("crm", "Is it work from home?", False),                 # R1
+    ("crm", "What would be the work timing?", True),         # R2: HOLD; this reply is cut
+    ("crm", "okay okay", True),                              # over the cut reply: not a go-ahead
+    ("crm", "Do you give a cab?", False),                    # a new question over a cut reply
+    ("crm", "Okay.", False),                                 # go-ahead after a played check
+    ("crm", "I have used Salesforce and Zendesk for tickets and calls."),
+)
+
+
+class TestInterruptedHoldReply(_HoldCall):
+    """Finding 3: a barge-in over a HOLD reply is read by the HOLD readers."""
+
+    async def cut_call(self, clock, script):
+        import asyncio
+
+        agent, session, state, client, hooks = await self.coordinator()
+        try:
+            hooks["assistant_delivery_complete"].set()
+            trace = []
+            for row in script:
+                owed, text = row[0], row[1]
+                cut = len(row) > 2 and row[2]
+                context = await self.turn(hooks, text)
+                await asyncio.sleep(.05)
+                snapshot = agent._endpointing_reply_snapshot
+                trace.append({
+                    "text": text, "keys": list(client.committed_keys),
+                    "instructions": "\n".join(str(i.get("content")) for i in context.items),
+                    "fallback": snapshot.get("fallback"),
+                })
+                line = snapshot.get("fallback") or ""
+                if cut:
+                    line = " ".join(line.split()[:2]) + " -"  # only the start played (the check not yet heard)
+                self.deliver(hooks, line)
+                if cut:
+                    hooks["reply_handle"][0].interrupted = True
+                    hooks["assistant_delivery_complete"].clear()
+                await agent._on_reply_delivered(bool(cut), hooks["speech_sequence"][0])
+                await asyncio.sleep(.8)
+            await asyncio.sleep(.8)
+            return {"trace": trace, "keys": list(client.committed_keys),
+                    "rows": {r["question_key"]: r for r in client.boundaries}, "log": _categories(hooks)}
+        finally:
+            await self.close(hooks)
+
+    def test_barge_in_over_a_hold_reply(self):
+        out = self.run_virtual(lambda clock: self.cut_call(clock, CUT_SCRIPT), ON)
+        trace = out["trace"]
+        self.assertIn(h.HOLD_ANSWER_INSTRUCTION, trace[1]["instructions"])
+        # (a) "okay okay" over the cut HOLD reply: the check again, still HOLD.
+        self.assertIn(h.HOLD_CHECK_AGAIN_INSTRUCTION, trace[2]["instructions"])
+        self.assertNotIn("Authorized objective", trace[2]["instructions"])
+        self.assertEqual(trace[2]["fallback"], h.CHECK_LINE)
+        # (b) a new question over a cut HOLD reply: answered, still HOLD.
+        self.assertIn(h.HOLD_ANSWER_INSTRUCTION, trace[3]["instructions"])
+        self.assertEqual(trace[3]["fallback"], h.CHECK_LINE)
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[4]["instructions"])
+        for index in range(5):
+            self.assertNotIn("crm", trace[index]["keys"], "nothing credited during HOLD (%d)" % index)
+        self.assertEqual(out["keys"], ["crm"])
+        turns = str(out["rows"]["crm"]["turns"])
+        for words in ("okay okay", "cab", "work timing", "work from home"):
+            self.assertNotIn(words, turns, "HOLD words are never carried to the row")
+        self.assertEqual(out["rows"]["crm"]["disposition"], "asked_answered")
+
+
+class TestSilencePromptInHold(_HoldCall):
+    """Simulator scenario h: "Are you still there?" during HOLD, then the
+    go-ahead: the real answer after the fresh ask is credited once."""
+
+    ANSWER = "I have used Salesforce and Zendesk for tickets and calls."
+
+    async def h_call(self, clock):
+        import asyncio
+
+        agent, session, state, client, hooks = await self.coordinator()
+        try:
+            hooks["assistant_delivery_complete"].set()
+            trace = []
+
+            async def step(text):
+                context = await self.turn(hooks, text)
+                await asyncio.sleep(.05)
+                snapshot = agent._endpointing_reply_snapshot
+                trace.append({
+                    "text": text, "keys": list(client.committed_keys),
+                    "instructions": "\n".join(str(i.get("content")) for i in context.items),
+                    "fallback": snapshot.get("fallback"),
+                })
+                self.deliver(hooks, snapshot.get("fallback") or "")
+                await agent._on_reply_delivered(False, hooks["speech_sequence"][0])
+                await asyncio.sleep(.8)
+
+            await step("Is it work from home?")
+            await step("What would be the work timing?")  # HOLD; the check line played
+            hooks["agent_listening"].set()
+            for _ in range(400):
+                await asyncio.sleep(.1)
+                if phone.PHONE_SILENCE_PROMPT_TEXT in session.spoken:
+                    break
+            prompted = phone.PHONE_SILENCE_PROMPT_TEXT in session.spoken
+            await asyncio.sleep(1.0)
+            await step("Okay okay. Okay, go ahead.")
+            await step(self.ANSWER)
+            await asyncio.sleep(.8)
+            return {"trace": trace, "keys": list(client.committed_keys), "prompted": prompted,
+                    "rows": {r["question_key"]: r for r in client.boundaries}}
+        finally:
+            await self.close(hooks)
+
+    def test_answer_after_presence_prompt_and_go_ahead_is_credited(self):
+        import phone
+
+        out = self.run_virtual(self.h_call, ON)
+        trace = out["trace"]
+        self.assertTrue(out["prompted"])
+        self.assertIn(h.HOLD_ANSWER_INSTRUCTION, trace[1]["instructions"])
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[2]["instructions"])
+        self.assertEqual(out["keys"], ["crm"])
+        self.assertEqual(out["rows"]["crm"]["disposition"], "asked_answered")
+        self.assertIn("escalation", trace[3]["instructions"], "the call moves on to the next question")
+
+
+class TestRound3Readers(unittest.TestCase):
+    """Adversarial review round 3: findings 1, 2, 3, 4, 5, 7 (pure parts)."""
+
+    def test_replies_to_the_check_line_are_go_aheads(self):
+        for text in ("Okay no problem", "Yes, okay, no problem", "Haan boliye", "Yes you can go", "Ji puchiye",
+                     "Aage badhiye", "Yeah fine go", "Okay bas", "yes", "no", "Sure, carry on"):
+            with self.subTest(text=text):
+                self.assertEqual(h.hold_turn_kind(text), h.GO_AHEAD)
+        self.assertTrue(h.affirmation_only("I'm okay with that"))
+        self.assertFalse(h.affirmation_only("Thirty days notice"))
+
+    def test_refusals_are_never_questions(self):
+        for text in ("Not interested. Why are you calling me?", "Not interested, which company is this?",
+                     "Who is this? You have the wrong number."):
+            with self.subTest(text=text):
+                self.assertTrue(h.refusal(text))
+                self.assertFalse(h.candidate_question(text))
+                self.assertFalse(h.still_have_questions(text))
+                self.assertEqual(h.hold_turn_kind(text), h.OTHER)
+        self.assertFalse(h.refusal("What are the shift timings?"))
+
+    def test_answers_that_mention_queries_are_not_still_have(self):
+        for text in ("When customers have some doubts about the product, I explain it",
+                     "I got a lot of queries daily and I resolve them on Freshdesk"):
+            with self.subTest(text=text):
+                self.assertFalse(h.still_have_questions(text))
+        for text in ("I have a few more questions", "Wait, I have one more question", "Can I ask you something?"):
+            with self.subTest(text=text):
+                self.assertTrue(h.still_have_questions(text))
+
+    def test_repair_keeps_the_answer_words(self):
+        reply = "That\u2019s a good question. The shift is 9 a.m. to 6 p.m. and pay is 3.5 LPA."
+        self.assertEqual(h.repair_hold_reply(reply), reply + " " + h.CHECK_LINE)
+
+    def test_repair_keeps_statements_after_a_question(self):
+        self.assertEqual(h.repair_hold_reply("Good question, is it the timing you mean? It is 9 to 6."),
+                         "It is 9 to 6. " + h.CHECK_LINE)
+
+    def test_counted_words_are_never_evicted_first(self):
+        heard = [{"exchange": 1, "counts": True}] + [{"exchange": i, "counts": False} for i in range(2, 7)]
+        h.evict_heard(heard, 4)
+        self.assertEqual([e["exchange"] for e in heard], [1, 4, 5, 6])
+
+
+class TestRound3ThroughTheCoordinator(_HoldCall):
+    """Round 3 findings 1, 2 and 6 at the coordinator."""
+
+    cut_call = TestInterruptedHoldReply.cut_call
+    OPEN = (("crm", "Is it work from home?", False), ("crm", "What would be the work timing?", False))
+
+    def run_rows(self, rows):
+        return self.run_virtual(lambda clock: self.cut_call(clock, self.OPEN + tuple(rows)), ON)
+
+    def test_okay_with_that_is_a_go_ahead_not_an_answer(self):
+        out = self.run_rows([("crm", "I'm okay with that"), ("crm", "I have used Salesforce and Zendesk.")])
+        trace = out["trace"]
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[2]["instructions"])
+        self.assertNotIn("crm", trace[2]["keys"])
+        self.assertEqual(out["rows"]["crm"]["disposition"], "asked_answered")
+        self.assertNotIn("okay with that", str(out["rows"]["crm"]["turns"]))
+
+    def test_refusal_in_hold_is_not_a_hold_round(self):
+        out = self.run_rows([("crm", "Not interested, which company is this?")])
+        self.assertNotIn(h.HOLD_ANSWER_INSTRUCTION, out["trace"][2]["instructions"])
+        self.assertNotIn(h.HOLD_CHECK_AGAIN_INSTRUCTION, out["trace"][2]["instructions"])
+
+    def test_second_cut_go_ahead_is_taken(self):
+        self.OPEN = (self.OPEN[0], ("crm", "What would be the work timing?", True))
+        out = self.run_rows([("crm", "Okay.", True), ("crm", "Okay.", False)])
+        trace = out["trace"]
+        self.assertIn(h.HOLD_CHECK_AGAIN_INSTRUCTION, trace[2]["instructions"])
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[3]["instructions"])
+
+    def test_question_plus_answer_in_hold_is_credited(self):
+        mixed = "Is there a cab facility? I have used Salesforce and Zendesk for tickets and calls every day."
+        out = self.run_rows([("crm", mixed)])
+        self.assertNotIn(h.HOLD_ANSWER_INSTRUCTION, out["trace"][2]["instructions"])
+        self.assertEqual(out["rows"]["crm"]["disposition"], "asked_answered")
+
+    def test_fillers_get_one_check_again_then_no_reply(self):
+        out = self.run_rows([("crm", "Hmm."), ("crm", "Hmm."), ("crm", "Okay.")])
+        trace = out["trace"]
+        self.assertIn(h.HOLD_CHECK_AGAIN_INSTRUCTION, trace[2]["instructions"])
+        self.assertEqual(trace[3]["instructions"], "")
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[4]["instructions"])
+
+
+class TestRound4CallbackInHold(_HoldCall):
+    """Round 4 (g1): a callback request in HOLD goes to today's callback route,
+    and the time reply belongs to the callback exchange, never to HOLD."""
+
+    cut_call = TestInterruptedHoldReply.cut_call
+    OPEN = TestRound3ThroughTheCoordinator.OPEN
+    run_rows = TestRound3ThroughTheCoordinator.run_rows
+
+    def test_callback_request_and_time_reply_leave_hold(self):
+        out = self.run_rows([("crm", "Okay, can you call me in the evening?"),
+                             ("crm", "Today around six pm works.")])
+        trace = out["trace"]
+        for index in (2, 3):
+            for line in (h.HOLD_ANSWER_INSTRUCTION, h.HOLD_CHECK_AGAIN_INSTRUCTION,
+                         h.HOLD_INVITATION_INSTRUCTION, h.HOLD_RESUME_LEAD.strip()[:40]):
+                self.assertNotIn(line, trace[index]["instructions"], index)
+        self.assertIn("exit_callback", out["log"])
+        self.assertNotIn("exit_go_ahead", out["log"])
+
+
+class TestRound3InterestRefusal(unittest.IsolatedAsyncioTestCase):
+    """Round 3 finding 2: in the interest check a refusal that also asks
+    something is read by today's reader / judge, inside HOLD too."""
+
+    async def asyncSetUp(self):
+        from tests import test_m036_interest_check as ic
+
+        self.ic = ic
+        case = ic._Interest("run")
+        self.case = case
+        env = patch.dict(os.environ, {**ic.ON, h.FLAG: "on"})
+        env.start()
+        self.addCleanup(env.stop)
+        await case.asyncSetUp()
+        for cleanup in getattr(case, "_cleanups", ())[::-1]:
+            self.addCleanup(cleanup[0], *cleanup[1], **cleanup[2])
+
+    async def test_refusal_outside_and_inside_hold(self):
+        from tests import gate_replay as gr
+        import phone_interest as pi
+
+        refusal = "Not interested, which company is this?"
+        q1, q2 = "What is the salary for this role?", "Is it work from home?"
+        answers = {refusal: gr.judge_json("not_interested", "Not interested"),
+                   q1: gr.judge_json("question", q1), q2: gr.judge_json("question", q2)}
+        c, _, _ = await self.case.coordinator(answers)
+        injected, _ = await self.case._turn(c, refusal)
+        self.assertIn(pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, injected)
+        self.assertNotIn("carry on with my questions", injected)
+
+        c, _, _ = await self.case.coordinator(answers)
+        await self.case._turn(c, q1)
+        injected, _ = await self.case._turn(c, q2)
+        self.assertIn("carry on with my questions", injected)  # HOLD
+        injected, _ = await self.case._turn(c, refusal)
+        self.assertIn(pi.INTEREST_DECLINED_CLOSE_INSTRUCTION, injected)
+
+
+class TestBackchannelStartedOverTheReply(_HoldCall):
+    """Scenario h: "Okay okay." that STARTED while the HOLD reply played is a
+    backchannel (the check again) even though the reply then played to the end
+    uninterrupted; a later plain go-ahead is taken."""
+
+    async def h_call(self, clock):
+        import asyncio
+        import sys
+        import time
+        import types
+
+        agent, session, state, client, hooks = await self.coordinator()
+        try:
+            hooks["assistant_delivery_complete"].set()
+            trace = []
+
+            async def step(text, started=None):
+                context = types.SimpleNamespace(items=[])
+                message = types.SimpleNamespace(
+                    text_content=text,
+                    **({"metrics": {"started_speaking_at": started}} if started is not None else {}))
+                try:
+                    await hooks["on_native_turn"](text, message, context)
+                except sys.modules["livekit.agents"].StopResponse:
+                    pass
+                await asyncio.sleep(.05)
+                fallback = agent._endpointing_reply_snapshot.get("fallback") or ""
+                trace.append("\n".join(str(i.get("content")) for i in context.items))
+                self.deliver(hooks, fallback)
+                await asyncio.sleep(1.0)  # the reply plays
+                await agent._on_reply_delivered(False, hooks["speech_sequence"][0])
+                await asyncio.sleep(.5)
+
+            await step("Is it work from home?")
+            await step("What would be the work timing?")  # HOLD
+            if self.COALESCED:
+                # Real-model h: the "Okay okay." fragment is merged into a
+                # go-ahead said long after the reply ended; the anchor is the
+                # first fragment's start, inside the reply.
+                await asyncio.sleep(5.0)
+                await step("Okay okay. Okay, go ahead.", started=time.time() - 20.0)
+            else:
+                await step("Okay okay.", started=time.time() - 1.0)  # began while the reply played
+                await step("Okay.", started=time.time())
+            return {"trace": trace, "keys": list(client.committed_keys), "log": _categories(hooks)}
+        finally:
+            await self.close(hooks)
+
+    COALESCED = False
+
+    def test_coalesced_go_ahead_after_the_reply_is_taken(self):
+        self.COALESCED = True
+        out = self.run_virtual(self.h_call, ON)
+        trace = out["trace"]
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[2])
+        self.assertNotIn(h.HOLD_CHECK_AGAIN_INSTRUCTION, trace[2])
+        self.assertIn("exit_go_ahead", out["log"])
+
+
+class TestRound5GoAheadOverTheCheckLine(_HoldCall):
+    """Round 5: only speech begun during the ANSWER part of a fully played
+    HOLD reply is a silent backchannel; a go-ahead begun over the check
+    line's last words, or with the playout times missing, is taken."""
+
+    ANSWER = ("I don't have that detail either, I'm afraid, the hiring team can go "
+              "through the work location and the shift pattern with you. ")
+
+    async def go_call(self, clock, *, reply_s, begun_after_start_s, anchor=True):
+        import asyncio
+        import sys
+        import types
+
+        agent, session, state, client, hooks = await self.coordinator()
+        try:
+            hooks["assistant_delivery_complete"].set()
+            trace = []
+
+            async def turn(text, started=None):
+                context = types.SimpleNamespace(items=[])
+                message = types.SimpleNamespace(
+                    text_content=text,
+                    **({"metrics": {"started_speaking_at": started}} if started is not None else {}))
+                try:
+                    await hooks["on_native_turn"](text, message, context)
+                except sys.modules["livekit.agents"].StopResponse:
+                    pass
+                await asyncio.sleep(.05)
+                trace.append("\n".join(str(i.get("content")) for i in context.items))
+                return agent._endpointing_reply_snapshot.get("fallback") or ""
+
+            async def play(line, seconds):
+                self.deliver(hooks, line)
+                start = clock.wall()  # the coordinator's own clock
+                hooks["latest_assistant_anchor"][0] = int(round(start * 1000)) if anchor else None
+                await asyncio.sleep(seconds)
+                await agent._on_reply_delivered(False, hooks["speech_sequence"][0])
+                return start
+
+            await play(await turn("Is it work from home?"), 1.0)
+            await turn("What would be the work timing?")  # HOLD
+            start = await play(self.ANSWER + h.CHECK_LINE, reply_s)
+            await asyncio.sleep(.5)
+            await turn("Yes yes, go ahead.", started=start + begun_after_start_s)
+            return {"trace": trace, "log": _categories(hooks), "keys": list(client.committed_keys)}
+        finally:
+            await self.close(hooks)
+
+    def test_go_ahead_over_the_check_lines_last_words_is_taken(self):
+        out = self.run_virtual(lambda c: self.go_call(c, reply_s=10.0, begun_after_start_s=9.5), ON)
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], out["trace"][2])
+        self.assertIn("exit_go_ahead", out["log"])
+        self.assertNotIn("backchannel_ignored", out["log"])
+
+    def test_backchannel_early_in_a_long_reply_is_ignored_silently(self):
+        out = self.run_virtual(lambda c: self.go_call(c, reply_s=14.7, begun_after_start_s=0.8), ON)
+        self.assertEqual(out["trace"][2], "")
+        self.assertIn("backchannel_ignored", out["log"])
+        self.assertNotIn("exit_go_ahead", out["log"])
+
+    def test_missing_playout_times_take_the_go_ahead(self):
+        out = self.run_virtual(
+            lambda c: self.go_call(c, reply_s=14.7, begun_after_start_s=0.8, anchor=False), ON)
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], out["trace"][2])
+        self.assertIn("exit_go_ahead", out["log"])
+
+
+class TestHoldReplyThroughLlmNode(unittest.IsolatedAsyncioTestCase):
+    """Finding 5 at the real llm_node: the armed HOLD reply is repaired before speech."""
+
+    MODEL = "The timing is nine to six. Now, which CRM tools have you used?"
+
+    def _agent(self, calls, model_text):
+        import types
+        from unittest.mock import AsyncMock
+
+        import phone
+
+        from tests import test_m036_g_rig_regress as rig
+
+        class BaseAgent:
+            def __init__(self, instructions=""):
+                self.instructions = instructions
+                self.chat_ctx = types.SimpleNamespace(items=[])
+
+            async def llm_node(self, chat_ctx, tools, model_settings):
+                calls.append(chat_ctx)
+                yield model_text
+
+        agent = phone.phone_agent_class(BaseAgent)(
+            "sys", client=rig.overlap.fixtures.FakeEventClient(),
+            attempt_id=rig.overlap.fixtures._ATTEMPT_ID, say=AsyncMock(),
+            on_user_turn=lambda *a, **k: None, native_turns=True)
+        agent._screening_authorized = True
+        agent._turn_policy = "clarification"
+        agent.authorize_generation(None, phase="candidate_qna_hold")
+        return agent, rig._ctx(h.HOLD_ANSWER_INSTRUCTION)
+
+    async def reply(self, agent, ctx):
+        import types
+
+        out = []
+        async for chunk in agent.llm_node(ctx, [], types.SimpleNamespace(tool_choice=None)):
+            out.append(chunk if isinstance(chunk, str) else "")
+        return "".join(out).strip()
+
+    async def test_armed_reply_loses_the_screening_question(self):
+        calls = []
+        agent, ctx = self._agent(calls, self.MODEL)
+        agent._m061_hold_reply = {"line": h.CHECK_LINE, "fixed": False}
+        text = await self.reply(agent, ctx)
+        self.assertNotIn("CRM", text)
+        self.assertTrue(text.endswith(h.CHECK_LINE), text)
+        self.assertIn("nine to six", text)
+        self.assertIsNone(agent._m061_hold_reply)  # used once
+
+    async def test_unarmed_reply_is_untouched(self):
+        calls = []
+        agent, ctx = self._agent(calls, self.MODEL)
+        text = await self.reply(agent, ctx)
+        self.assertNotIn(h.CHECK_LINE, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

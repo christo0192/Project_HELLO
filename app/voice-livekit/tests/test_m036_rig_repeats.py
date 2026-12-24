@@ -37,7 +37,7 @@ S01 = "PHONE_INTERRUPTED_CREDIT_GUARD"
 S06 = "PHONE_REPEAT_PRESENCE_REPAIR"
 S07 = "PHONE_ESSENTIAL_ANSWER_REPAIR"
 ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES}, "PHONE_M036_BUNDLE": "on",
-          "PHONE_FOLLOWUP_WORDING": "fixed"}
+          "PHONE_FOLLOWUP_WORDING": "fixed", "PHONE_CANDIDATE_QNA_HOLD": "off"}  # M061 S28: the hold has its own tests; this suite pins today's behaviour
 #: The k1 answer and the notice answer of the rig call, verbatim.
 ROLE_ANSWER = "I managed operations and I was still describing my role."
 NOTICE_ANSWER = "30 days."

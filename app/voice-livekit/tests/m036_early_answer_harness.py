@@ -55,7 +55,8 @@ PLAIN = {
 _M036_BASE = {name: "off" for name in phone_m036_bundle.CHILD_NAMES}
 FLAG = "PHONE_EARLY_ANSWER_MAPPING"
 #: The arms. ON is the whole bundle plus S23 (the shipped profile's shape).
-ALL_ON = {name: "on" for name in phone_m036_bundle.CHILD_NAMES}
+ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES},
+          "PHONE_CANDIDATE_QNA_HOLD": "off"}  # M061 S28: the hold has its own tests; this suite pins today's behaviour
 OFF = {**_M036_BASE, "PHONE_M036_BUNDLE": "off", FLAG: "off"}
 MASTER_OFF = {**ALL_ON, "PHONE_M036_BUNDLE": "off", FLAG: "on"}
 CHILD_OFF = {**ALL_ON, "PHONE_M036_BUNDLE": "on", FLAG: "off"}

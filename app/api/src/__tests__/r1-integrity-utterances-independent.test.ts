@@ -560,17 +560,20 @@ describe('the production mount in app.ts', { timeout: 120_000 }, () => {
     const { createApp } = await import('../app.js');
     return createApp({ nodeEnv: 'test', webOrigin: 'http://localhost:5173', auditSinkOverride: async () => {} } as never);
   }
+  // The real mount reads the real clock, and the route accepts spoken_at only within the last 7 days: a fixed
+  // date in these rows turned every 200 here into a 400 one week after it was written.
+  const liveBot = (o: Row = {}): Row => bot({ spoken_at: new Date(Date.now() - 60_000).toISOString(), ...o });
 
   it('switch off: 404 with a valid bearer and body, nothing read', async () => {
     vi.stubEnv('R1_MEET_INTEGRITY', 'off');
-    const answer = await request(await realApp()).post(PATH).set(BEARER).send({ session_id: S1, rows: [bot()] });
+    const answer = await request(await realApp()).post(PATH).set(BEARER).send({ session_id: S1, rows: [liveBot()] });
     expect(answer.status).toBe(404);
     expect(dbCalls()).toBe(0);
   });
 
   it('switch on: the default router stores with the session\'s round; no recruiter login needed', async () => {
     vi.stubEnv('R1_MEET_INTEGRITY', 'on');
-    const answer = await request(await realApp()).post(PATH).set(BEARER).send({ session_id: S1, rows: [bot(), held()] });
+    const answer = await request(await realApp()).post(PATH).set(BEARER).send({ session_id: S1, rows: [liveBot(), held()] });
     expect(answer.status).toBe(200);
     expect(answer.body).toEqual({ ok: true, inserted: 2 });
     expect(db.utterances.map((u) => u.round_id)).toEqual([R1, R1]);
@@ -578,12 +581,12 @@ describe('the production mount in app.ts', { timeout: 120_000 }, () => {
 
   it('switch on: a missing bearer is 401 at the real mount', async () => {
     vi.stubEnv('R1_MEET_INTEGRITY', 'on');
-    expect((await request(await realApp()).post(PATH).send({ session_id: S1, rows: [bot()] })).status).toBe(401);
+    expect((await request(await realApp()).post(PATH).send({ session_id: S1, rows: [liveBot()] })).status).toBe(401);
   });
 
   it('a full post of 20 rows of 2,000 ASCII characters fits the 64 kB body limit', async () => {
     vi.stubEnv('R1_MEET_INTEGRITY', 'on');
-    const rows = Array.from({ length: 20 }, (_v, i) => bot({ transcript_turn_index: 400 + i, text: 'w'.repeat(2000) }));
+    const rows = Array.from({ length: 20 }, (_v, i) => liveBot({ transcript_turn_index: 400 + i, text: 'w'.repeat(2000) }));
     const answer = await request(await realApp()).post(PATH).set(BEARER).send({ session_id: S1, rows });
     expect(answer.status).toBe(200);
     expect(answer.body).toEqual({ ok: true, inserted: 20 });
@@ -591,7 +594,7 @@ describe('the production mount in app.ts', { timeout: 120_000 }, () => {
 
   it('the old integrity prefix does not reach this route', async () => {
     vi.stubEnv('R1_MEET_INTEGRITY', 'on');
-    const answer = await request(await realApp()).post('/api/internal/r1/integrity/v1/utterances').set(BEARER).send({ session_id: S1, rows: [bot()] });
+    const answer = await request(await realApp()).post('/api/internal/r1/integrity/v1/utterances').set(BEARER).send({ session_id: S1, rows: [liveBot()] });
     expect(answer.status).toBe(404);
     expect(db.utterances).toHaveLength(0);
   });

@@ -43,6 +43,7 @@ FULL_BUNDLE = {
     "PHONE_M036_BUNDLE": "on", "PHONE_SAARAS_V4": "off",
     "PHONE_BULBUL_V4": "off", "PHONE_STT_FINAL_METRICS": "off",
     "PHONE_FOLLOWUP_WORDING": "fixed",
+    "PHONE_CANDIDATE_QNA_HOLD": "off",  # M061 S28: the hold has its own tests; this suite pins today's behaviour
 }
 ANSWER ="I have worked in operations for six years."
 LONG_REPEAT = (

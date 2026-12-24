@@ -1154,7 +1154,7 @@ class TestSplitFinalCommitLandsFirst(_S07Coordinator):
     CTC_ANSWER = "My current fixed CTC is ten lakhs per annum."
     S01_ON = dict(ON, PHONE_INTERRUPTED_CREDIT_GUARD="on")
     ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES}, "PHONE_M036_BUNDLE": "on",
-              "PHONE_FOLLOWUP_WORDING": "fixed"}
+              "PHONE_FOLLOWUP_WORDING": "fixed", "PHONE_CANDIDATE_QNA_HOLD": "off"}  # M061 S28: the hold has its own tests; this suite pins today's behaviour
     MASTER_OFF_ALL = {**ALL_ON, "PHONE_M036_BUNDLE": "off"}
     #: The coalesced split (lane D's repro): the reply after it re-asks notice.
     SPLIT = ("Sorry, correction:", "five years, not six.")
@@ -1238,7 +1238,7 @@ class TestFixIntegration2SplitAndCredit(_S07Coordinator):
     CTC_ANSWER = "My current fixed CTC is ten lakhs per annum."
     S01_ON = dict(ON, PHONE_INTERRUPTED_CREDIT_GUARD="on")
     ALL_ON = {**{name: "on" for name in phone_m036_bundle.CHILD_NAMES}, "PHONE_M036_BUNDLE": "on",
-              "PHONE_FOLLOWUP_WORDING": "fixed"}
+              "PHONE_FOLLOWUP_WORDING": "fixed", "PHONE_CANDIDATE_QNA_HOLD": "off"}  # M061 S28: the hold has its own tests; this suite pins today's behaviour
     MASTER_OFF_ALL = {**ALL_ON, "PHONE_M036_BUNDLE": "off"}
     CORRECTION_LINE = (phone.PHONE_ESSENTIAL_CORRECTION_LEAD + " "
                        + phone.PHONE_ESSENTIAL_CORRECTION_NOTICE_ASK)

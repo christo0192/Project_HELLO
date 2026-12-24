@@ -18731,6 +18731,9 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             # M036 S15 (lane A): fixed copy armed by the coordinator for the
             # reply of THIS turn (see `arm_m036_fixed_reply`). None = inert.
             self._m036_fixed_reply: str | None = None
+            # M061: the HOLD reply repair armed by the coordinator for THIS
+            # turn's reply ({"line": check or invitation, "fixed": bool}); None = inert.
+            self._m061_hold_reply: dict[str, Any] | None = None
 
         def arm_m036_fixed_reply(self, text: Any) -> None:
             """M036 S15: the next reply of this turn is ``text``, verbatim.
@@ -19526,6 +19529,31 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                 or objective is None
                 or self._turn_policy not in {"substantive", "clarification", "closing"}
             ):
+                m061_hold = getattr(self, "_m061_hold_reply", None)
+                if isinstance(m061_hold, dict) and not self._generation_allow_closing:
+                    # M061 (PHONE_CANDIDATE_QNA_HOLD, finding 5): a HOLD reply
+                    # has no objective, so it is buffered here and spoken as its
+                    # answer sentences plus the fixed check line (or the fixed
+                    # invitation): a tacked-on screening question is never spoken.
+                    self._m061_hold_reply = None
+                    import phone_candidate_qna_hold as _m061  # noqa: PLC0415 - lazy: it imports phone
+
+                    drafted_parts: list[str] = []
+                    async for chunk in result:
+                        drafted_parts.append(_chunk_text(chunk))
+                    drafted = "".join(drafted_parts).strip()
+                    line = _m061._clean(m061_hold.get("line"))  # noqa: SLF001
+                    repaired = line if m061_hold.get("fixed") else _m061.repair_hold_reply(drafted, line)
+                    repaired = repaired or line
+                    if " ".join(repaired.split()) != " ".join(drafted.split()):
+                        _log.info(
+                            "unknown_event", error_type=_m061.LOG_TYPE, error_category="reply_repaired",
+                        )
+                    if repaired:
+                        yield repaired
+                    speech = repaired
+                    self._m036_audit_reply_claims(speech)  # M036 S09, log-only, after speech
+                    return
                 async for chunk in result:
                     yield chunk
                 return
@@ -19827,6 +19855,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             held: list[Any] = []
             parts: list[str] = []
             prefix_released = False
+            released_text = ""  # M061: what the early prefix release spoke
             self._generation_prefix_released = False
             async for chunk in result:
                 held.append(chunk)
@@ -19853,8 +19882,39 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         yield buffered
                     held = []
                     prefix_released = True
+                    released_text = candidate_prefix
 
             speech = "".join(parts).strip()
+            # M061 (PHONE_CANDIDATE_QNA_HOLD, finding 5): a HOLD reply armed by
+            # the coordinator (None unless the switch is on) is spoken as its
+            # answer sentences plus the fixed check line: a screening question
+            # the model tacked on is cut, a missing check is appended.
+            m061_hold = getattr(self, "_m061_hold_reply", None)
+            m061_replacement: str | None = None
+            if isinstance(m061_hold, dict) and not self._generation_allow_closing:
+                self._m061_hold_reply = None
+                import phone_candidate_qna_hold as _m061  # noqa: PLC0415 - lazy: it imports phone
+
+                if m061_hold.get("fixed"):
+                    repaired = _m061._clean(m061_hold.get("line"))  # noqa: SLF001
+                else:
+                    repaired = _m061.repair_hold_reply(speech, m061_hold.get("line"))
+                if repaired and " ".join(repaired.split()) != " ".join(speech.split()):
+                    _log.info(
+                        "unknown_event", error_type=_m061.LOG_TYPE, error_category="reply_repaired",
+                    )
+                    speech = repaired
+                    if prefix_released and released_text:
+                        # The early prefix was already spoken: speak only the
+                        # rest (or, if the repair cut into it, only the check).
+                        spoken = " ".join(released_text.split())  # the repair joins white space only
+                        if repaired.startswith(spoken):
+                            rest = repaired[len(spoken):].strip()
+                        else:
+                            rest = _m061._clean(m061_hold.get("line"))  # noqa: SLF001
+                        m061_replacement = (" " + rest) if rest else ""
+                    else:
+                        m061_replacement = repaired
             rejection_reason = phone_generated_reply_rejection_reason(
                 speech, objective,
                 allow_closing=self._generation_allow_closing,
@@ -19876,6 +19936,11 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             )
             if rejection_reason is None:
                 self._m036_model_followup_ready(speech)  # M036 S13 (model only), before audio
+                if m061_replacement is not None:  # M061: the repaired HOLD reply
+                    if m061_replacement:
+                        yield m061_replacement
+                    self._m036_audit_reply_claims(speech)
+                    return
                 for chunk in held:
                     yield chunk
                 self._m036_audit_reply_claims(speech)  # M036 S09, log-only, after speech

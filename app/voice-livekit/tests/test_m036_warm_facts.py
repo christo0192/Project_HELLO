@@ -761,7 +761,9 @@ class TestClaimAudit(unittest.TestCase):
 
     def test_both_generation_exits_call_the_audit(self):
         source = (_WORKER / "phone.py").read_text(encoding="utf-8")
-        self.assertEqual(source.count("self._m036_audit_reply_claims(speech)"), 2)
+        # 2 + the two M061 HOLD-reply exits (the repaired text that is spoken
+        # is audited: a HOLD reply states role and company facts).
+        self.assertEqual(source.count("self._m036_audit_reply_claims(speech)"), 4)
         # The buffered exit audits AFTER the held chunks are yielded (no
         # pre-speech work).
         self.assertIn("                for chunk in held:\n                    yield chunk\n"
