@@ -561,12 +561,17 @@ const watchFlyText = (() => {
 const brainFlyText = (() => {
   try { return readFileSync(path.join(root, "app/hiku-brain/fly.toml"), "utf8"); } catch { return null; }
 })();
+// The accent scorer (M060) is a Fly app of this repo too: same region contract, read the same way.
+const scorerFlyText = (() => {
+  try { return readFileSync(path.join(root, "app/accent-scorer/fly.toml"), "utf8"); } catch { return null; }
+})();
 const REGION_SCOPED = [
   ["fly.toml", browser],
   ["fly.phone.toml", phoneCfg],
   ...(apiFlyText !== null ? [["app/api/fly.toml", apiFlyText]] : []),
   ...(watchFlyText !== null ? [["app/r1-watch/fly.toml", watchFlyText]] : []),
   ...(brainFlyText !== null ? [["app/hiku-brain/fly.toml", brainFlyText]] : []),
+  ...(scorerFlyText !== null ? [["app/accent-scorer/fly.toml", scorerFlyText]] : []),
 ];
 for (const [label, text] of REGION_SCOPED) {
   const declared = topLevelStringAll(text, "primary_region");
@@ -613,6 +618,25 @@ if (brainFlyText !== null) {
   const killTimeout = brainFlyText.match(/^kill_timeout\s*=\s*(\d+)\s*(#.*)?$/m);
   ok(killTimeout !== null && Number(killTimeout[1]) >= 1 && Number(killTimeout[1]) <= 300,
     "app/hiku-brain/fly.toml must declare kill_timeout (1..300 s)");
+}
+// The scorer's own invariants: its name; its token is a Fly secret, never an [env] value; private
+// (no forced HTTPS: Flycast is plain HTTP; one http_service, no [[services]]); it sleeps when idle
+// (auto_stop "stop", min 0); a kill_timeout within Fly's 300 s maximum.
+if (scorerFlyText !== null) {
+  ok(topLevelString(scorerFlyText, "app") === "project-hello-accent-scorer",
+    "app/accent-scorer/fly.toml must name the app project-hello-accent-scorer");
+  ok(!envKeys(scorerFlyText).includes("ACCENT_SCORER_TOKEN"),
+    "app/accent-scorer/fly.toml must not set ACCENT_SCORER_TOKEN in [env]: it is a Fly secret");
+  ok(/^\s*force_https\s*=\s*false\s*(#.*)?$/m.test(scorerFlyText),
+    "app/accent-scorer/fly.toml must set force_https = false (private Flycast service)");
+  ok(!/^\s*\[\[services\]\]/m.test(scorerFlyText),
+    "app/accent-scorer/fly.toml must not declare [[services]]: its one service is the private http_service");
+  ok(/^\s*auto_stop_machines\s*=\s*"stop"\s*(#.*)?$/m.test(scorerFlyText)
+    && /^\s*min_machines_running\s*=\s*0\s*(#.*)?$/m.test(scorerFlyText),
+    "app/accent-scorer/fly.toml must stop when idle (auto_stop_machines = \"stop\", min_machines_running = 0)");
+  const killTimeout = scorerFlyText.match(/^kill_timeout\s*=\s*(\d+)\s*(#.*)?$/m);
+  ok(killTimeout !== null && Number(killTimeout[1]) >= 1 && Number(killTimeout[1]) <= 300,
+    "app/accent-scorer/fly.toml must declare kill_timeout (1..300 s)");
 }
 notes.push(`worker_regions_approved=${APPROVED_WORKER_REGIONS.join(",")}`);
 notes.push(`region_configs_checked=${REGION_SCOPED.map(([l]) => l).join(",")}`);

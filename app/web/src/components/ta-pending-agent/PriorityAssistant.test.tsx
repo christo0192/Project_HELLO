@@ -118,6 +118,22 @@ describe('PriorityAssistant launcher', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('leaves room under the page for the launcher only while it is drawn', async () => {
+    m.getTaPendingAgent.mockResolvedValue({ enabled: false, pending: 0, running_run_id: null });
+    const off = render(<PriorityAssistant onOpenBucket={vi.fn()} />);
+    await waitFor(() => expect(m.getTaPendingAgent).toHaveBeenCalled());
+    await act(async () => {});
+    expect(off.container.querySelector('[data-assistant-room]')).toBeNull();
+    off.unmount();
+    m.getTaPendingAgent.mockResolvedValue(status());
+    const on = render(<PriorityAssistant onOpenBucket={vi.fn()} />);
+    await screen.findByRole('button', { name: 'Priority assistant: sort TA-pending candidates' });
+    const room = on.container.querySelector('[data-assistant-room]');
+    expect(room).not.toBeNull();
+    expect(room).toHaveAttribute('aria-hidden', 'true');
+    expect(room).toHaveClass('h-16');
+  });
+
   it('draws nothing for a shared viewer (403) or an API without the call', async () => {
     m.getTaPendingAgent.mockRejectedValue(apiError(403, 'forbidden'));
     const first = render(<PriorityAssistant onOpenBucket={vi.fn()} />);
@@ -151,6 +167,43 @@ describe('PriorityAssistant launcher', () => {
     expect(launcher).toHaveAttribute('aria-expanded', 'false');
   });
 
+  it('keeps its name, with a hidden spark and the count inside the pill', async () => {
+    render(<PriorityAssistant onOpenBucket={vi.fn()} />);
+    const launcher = await screen.findByRole('button', { name: 'Priority assistant: sort TA-pending candidates' });
+    expect(launcher).toHaveAttribute('type', 'button');
+    expect(launcher).toHaveAttribute('aria-expanded', 'false');
+    expect(launcher).toHaveAccessibleDescription('128 pending');
+    const spark = launcher.querySelector('svg');
+    expect(spark).not.toBeNull();
+    expect(spark).toHaveAttribute('aria-hidden', 'true');
+    expect(spark).toHaveAttribute('focusable', 'false');
+    expect(within(launcher).getByText('Priority assistant')).toBeInTheDocument();
+    expect(within(launcher).getByText('128 pending')).toBeInTheDocument();
+    // The glows and the fill are decoration only.
+    for (const layer of launcher.querySelectorAll('.assistant-launcher__glow, .assistant-launcher__lift')) {
+      expect(layer).toHaveAttribute('aria-hidden', 'true');
+    }
+  });
+
+  it('pops the count only when the number changes, never on first paint or a re-read of the same number', async () => {
+    render(<PriorityAssistant onOpenBucket={vi.fn()} />);
+    const first = await screen.findByText('128 pending');
+    expect(first).toHaveClass('assistant-launcher__count');
+    expect(first).not.toHaveClass('assistant-launcher__count--pop');
+    // Opening reads the status again: the same number, no pop.
+    const { user, launcher } = await openPanel();
+    await waitFor(() => expect(m.getTaPendingAgent).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(screen.getByText('128 pending')).not.toHaveClass('assistant-launcher__count--pop');
+    // A new number on the next read pops.
+    m.getTaPendingAgent.mockResolvedValue(status({ pending: 120 }));
+    await user.click(launcher);
+    await user.click(launcher);
+    const changed = await screen.findByText('120 pending');
+    expect(changed).toHaveClass('assistant-launcher__count--pop');
+    expect(launcher).toHaveAccessibleDescription('120 pending');
+  });
+
   it('fills the text box from an example', async () => {
     render(<PriorityAssistant onOpenBucket={vi.fn()} />);
     const { user, box } = await openPanel();
@@ -175,6 +228,31 @@ describe('PriorityAssistant run', () => {
     expect(box).toHaveValue('');
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(m.cancelTaPendingAgentRun).toHaveBeenCalledWith(RUN);
+  });
+
+  it('shows the examples on the empty state only, so the conversation takes their room', async () => {
+    m.startTaPendingAgentRun.mockResolvedValue({ run_id: RUN });
+    m.getTaPendingAgentRun.mockResolvedValue(doneRun());
+    render(<PriorityAssistant onOpenBucket={vi.fn()} />);
+    const { user, box, dialog } = await openPanel();
+    const examples = within(dialog).getByRole('group', { name: 'Examples' });
+    for (const example of ASSISTANT_EXAMPLES) expect(within(examples).getByRole('button', { name: example })).toBeInTheDocument();
+    await user.type(box, 'Real B2C sales experience first{Enter}');
+    await within(dialog).findByText('Medium 0');
+    expect(within(dialog).queryByRole('group', { name: 'Examples' })).toBeNull();
+    for (const example of ASSISTANT_EXAMPLES) expect(within(dialog).queryByRole('button', { name: example })).toBeNull();
+    // The request box and Send stay.
+    expect(within(dialog).getByRole('textbox', { name: 'Your request' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Send' })).toBeInTheDocument();
+  });
+
+  it('hides the examples for a run picked up from elsewhere too', async () => {
+    m.getTaPendingAgent.mockResolvedValue(status({ running_run_id: OTHER_RUN }));
+    m.getTaPendingAgentRun.mockResolvedValue(run({ run_id: OTHER_RUN, request: 'Handled the price objection well' }));
+    render(<PriorityAssistant onOpenBucket={vi.fn()} />);
+    const { dialog } = await openPanel();
+    await within(dialog).findByText('Reading 57 of 128 candidates');
+    expect(within(dialog).queryByRole('group', { name: 'Examples' })).toBeNull();
   });
 
   it('Shift and Enter makes a new line instead of sending', async () => {

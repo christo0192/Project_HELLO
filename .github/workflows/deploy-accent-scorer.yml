@@ -1,0 +1,134 @@
+name: Deploy accent scorer (Fly)
+
+# Deploys the accent scorer (app/accent-scorer, M060) to project-hello-accent-scorer.
+#
+# MANUAL ONLY (workflow_dispatch; never on push or workflow_run), and separate from
+# deploy-fly.yml on purpose:
+#  - deploy-fly.yml deploys the API on green Quality runs of main by path (^app/api/). The scorer app
+#    does not exist until it is created by hand, so a merge must never try to deploy it: a missing app
+#    can never turn main red, and a scorer change can never deploy the API.
+#  - Never deploy the scorer by hand with `fly deploy`: its fly.toml has an [http_service] (Flycast
+#    auto-start needs the proxy), and a plain deploy of such an app allocates public addresses.
+#  - It does nothing until the one-time setup in app/accent-scorer/README.md is done:
+#    `fly apps create project-hello-accent-scorer`, a private Flycast address, the app's secrets, and
+#    the repository secret FLY_API_TOKEN_ACCENT_SCORER (a `fly tokens create deploy -a
+#    project-hello-accent-scorer` token). Without it the first step fails closed with that message;
+#    without the app, `flyctl status` fails before any deploy. This workflow creates no app and sets
+#    no secret.
+#
+# Gates, in order: main only; the operator types the app name; the token exists; the commit's Quality
+# check is green; the app exists, has a private Flycast address and NO public address. Then deploy
+# with --no-public-ips and --ha=false (one machine), check that exactly one machine exists and that no
+# public address appeared, and read GET /healthz on the machine itself (over `flyctl ssh console`;
+# /healthz needs no token): the model must be loaded at the pinned version and the machine must run
+# this commit's build (the image bakes the first 12 characters of the SHA, as deploy-hiku-brain.yml does).
+#
+# Security: contents read and checks read only. The token is a step env for flyctl, never echoed.
+# Actions are pinned to the same full commit SHAs deploy-hiku-brain.yml uses.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type project-hello-accent-scorer to deploy the scorer
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  checks: read
+
+concurrency:
+  group: fly-deploy-accent-scorer
+  cancel-in-progress: false
+
+jobs:
+  deploy-accent-scorer:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      APP: project-hello-accent-scorer
+    steps:
+      - name: Refuse unless confirmed and the deploy token exists
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_ACCENT_SCORER }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIRM" != "project-hello-accent-scorer" ]; then
+            echo "::error::type the app name project-hello-accent-scorer to confirm"; exit 1
+          fi
+          if [ -z "${FLY_API_TOKEN:-}" ]; then
+            echo "::error::FLY_API_TOKEN_ACCENT_SCORER is not configured: create the app and its deploy token first (app/accent-scorer/README.md, One-time setup)"; exit 1
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.x
+      - name: Require a green Quality check for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          verdict="$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=quality" --jq '[.check_runs[] | .conclusion] | if length == 0 then "missing" elif all(. == "success") then "success" else "failed" end')"
+          if [ "$verdict" != "success" ]; then
+            echo "::error::the quality check of this commit is '$verdict'; deploy only a commit whose Quality run passed"; exit 1
+          fi
+      - uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be # v1.5
+      - name: Refuse unless the app exists, is private (Flycast) and has no public address
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_ACCENT_SCORER }}
+        run: |
+          set -euo pipefail
+          flyctl status -a "$APP"
+          flyctl ips list -a "$APP" --json > /tmp/ips.json
+          jq -r '(. // [])[] | "\(.Type // .type) \(.Address // .address)"' /tmp/ips.json
+          public="$(jq '[(. // [])[] | select((.Type // .type) != "private_v6")] | length' /tmp/ips.json)"
+          private="$(jq '[(. // [])[] | select((.Type // .type) == "private_v6")] | length' /tmp/ips.json)"
+          if [ "$public" != "0" ]; then
+            echo "::error::$APP has $public public address(es); the scorer must be private. Release them (fly ips release) before deploying"; exit 1
+          fi
+          if [ "$private" = "0" ]; then
+            echo "::error::$APP has no private Flycast address: run fly ips allocate-v6 --private -a $APP first"; exit 1
+          fi
+      - name: Deploy the scorer (no public IPs, one machine)
+        working-directory: app/accent-scorer
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_ACCENT_SCORER }}
+        run: |
+          set -euo pipefail
+          flyctl deploy --remote-only --no-public-ips --ha=false --config fly.toml --build-arg "ACCENT_SCORER_BUILD=${GITHUB_SHA::12}"
+      # One job at a time per machine, and one machine: a second machine would only add a second
+      # 4 GB box the API never needs (it sends one candidate at a time).
+      - name: Exactly one machine
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_ACCENT_SCORER }}
+        run: |
+          set -euo pipefail
+          count="$(flyctl machines list -a "$APP" --json | jq 'length')"
+          if [ "$count" != "1" ]; then
+            echo "::error::$APP runs $count machines; the scorer needs exactly one (fly scale count 1 -a $APP)"; exit 1
+          fi
+      - name: Still no public address after the deploy
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_ACCENT_SCORER }}
+        run: |
+          set -euo pipefail
+          public="$(flyctl ips list -a "$APP" --json | jq '[(. // [])[] | select((.Type // .type) != "private_v6")] | length')"
+          if [ "$public" != "0" ]; then
+            echo "::error::$APP gained $public public address(es) during the deploy; release them now (fly ips release)"; exit 1
+          fi
+      # /healthz is read on the machine itself: the runner is not on the private network. It is 503
+      # until the model is loaded (about 8 to 30 s after a start), so the check retries for 2 minutes.
+      - name: Verify /healthz on the machine (model loaded, pinned version, this build)
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_ACCENT_SCORER }}
+        run: |
+          set -euo pipefail
+          build="${GITHUB_SHA::12}"
+          for i in $(seq 1 20); do
+            if flyctl ssh console -a "$APP" -C "env PYTHONPATH=/app /opt/venv/bin/python -m accent_scorer.healthcheck --build $build"; then
+              echo "scorer healthy on build $build"; exit 0
+            fi
+            sleep 6
+          done
+          echo "::error::the scorer's /healthz did not report the loaded model on build $build"; exit 1

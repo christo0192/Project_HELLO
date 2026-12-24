@@ -25,7 +25,10 @@
 
 /** Regions approved for NEW Fly resource creation by this project's workers.
  *  `sin` (Singapore) is where every existing app in this project actually runs
- *  and is the region Fly recommended when it refused `bom`. */
+ *  and is the region Fly recommended when it refused `bom`.
+ *  Every Fly app config of the repo is held to it by validate-voice-worker-apps.mjs
+ *  (§5c): the two voice workers, the API, r1-watch, hiku-brain and the accent
+ *  scorer (app/accent-scorer/fly.toml, M060, `sin`). */
 export const APPROVED_WORKER_REGIONS = Object.freeze(["sin"]);
 const APPROVED_REGIONS_DEFAULT = APPROVED_WORKER_REGIONS;
 
