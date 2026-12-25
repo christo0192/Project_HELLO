@@ -73,6 +73,16 @@ export const BOOKED_BEFORE_ATTACH_MAX_ROUNDS = 1000;
  * live bookings with a bot (ids in pages of 100), and those bookings' Ashby application links (the job a
  * round belongs to, as `r1_structured_round_job` reads it). Null when a read fails: the attach itself is
  * done by then, so the count is reported unknown rather than failing the answer.
+ *
+ * KNOWN OVER-COUNT (review of PR #701, minor 4). On a REPLACE (`replaced_bot_id` set), the bookings of
+ * the job's rounds (re-tied from the replaced structured bot, or untied until now) are counted too,
+ * although a Recall bot created while that bot was attached (and this API was live) already carries the
+ * 90-minute timer. They cannot be told apart cheaply: after `r1_bot_attach_job` a re-tied round looks
+ * like a newly tied one,
+ * and no column records when a booking's Recall bot was created (or under which API), so excluding them
+ * could also hide bots made with 45 minutes before this API was deployed. The same holds for a round a
+ * detach-with-keep left on this bot earlier. So on a replace the count may name interviews that in fact
+ * have the longer timer.
  */
 export async function bookedBeforeAttach(
   db: StructuredDb,

@@ -340,7 +340,9 @@ describe('the public booking slot (rulings R2.3: a warning) and booked_before_at
     const res = await request(appFor(INT1)).post(`/api/r1-bots/${BOT_C}/publish`).set(AUTH).send({ revision: bot(BOT_C).draft_revision, go_live: false });
     expect(res.status).toBe(200);
     expect((res.body.warnings as Row[]).map((e) => e.code)).toContain('public_slot_too_short');
-    expect(botsDb.rows('r1_bot_versions').filter((v) => v.bot_id === BOT_C).length).toBeGreaterThanOrEqual(versionsBefore);
+    // The publish is no longer refused, and its content differs from version 1 (seeded with
+    // max_minutes 20; the save stored the retired 30), so it creates exactly one version.
+    expect(botsDb.rows('r1_bot_versions').filter((v) => v.bot_id === BOT_C)).toHaveLength(versionsBefore + 1);
   });
 
   it('booked_before_attach counts the job\'s booked Meet interviews whose Recall bot already exists; 0 when unchanged', async () => {
