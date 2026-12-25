@@ -8572,20 +8572,25 @@ async def _run_native_phone_screening(
             pass
         if _m036_plain_answer(question, text, question_tail=True) == phone_question_slots.PLAIN_FULL:
             return True
-        # Round 7 (finding 3): a short uncertain answer ("Around thirty days?",
-        # "Thirty days, right?") that the pending question's own reader
-        # accepts without its "?" / tag is an answer, not a question.
+        # Round 7 (finding 3), tightened in round 8 (finding 1): a short
+        # uncertain answer ("Around thirty days?", "Thirty days, right?") is an
+        # answer only when its stem carries a concrete value (or a confirming
+        # tag) and no request / policy / topic word, and the pending
+        # question's own reader reads the stem as a FULL answer. When in doubt
+        # it is a question ("Notice period buyout?", "Two years bond?").
         stem = phone_candidate_qna_hold.short_answer_stem(text)
-        if stem is not None and _m036_plain_answer(question, stem) in (
-            phone_question_slots.PLAIN_FULL, phone_question_slots.PLAIN_PARTIAL,
-        ):
+        if stem is not None and _m036_plain_answer(question, stem) == phone_question_slots.PLAIN_FULL:
             return True
         # Scenario i: "Is there a cab facility? I work in customer support ...":
-        # the statements without the question are read on their own.
+        # the statements without the question are read on their own. Round 8
+        # (finding 3): a long one-sentence answer ending "..., did I answer
+        # your question?" gives its lead-in clauses (as ``turn_shape`` does).
         rest = " ".join(
             sentence for sentence in re.split(r"(?<=[.!?])\s+", str(text or "").strip())
             if sentence and "?" not in sentence
         )
+        if not rest:
+            rest = phone_candidate_qna_hold.answer_rest(text)
         if not rest or rest == str(text or "").strip():
             return False
         if len(rest.split()) >= 4 and \

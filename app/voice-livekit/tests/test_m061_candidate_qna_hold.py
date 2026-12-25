@@ -573,6 +573,11 @@ class TestRound7TurnShape(unittest.TestCase):
         self.assertIsNone(h.short_answer_stem("Do you provide a cab?"))
         self.assertIsNone(h.short_answer_stem("Thirty days."))
         self.assertIsNone(h.short_answer_stem(TAG_ANSWER_A))
+        # Round 8 (finding 1): a value or a confirming tag, no request word.
+        self.assertEqual(h.short_answer_stem("Six LPA?"), "Six LPA")
+        self.assertIsNone(h.short_answer_stem("Immediate joiner?"))
+        self.assertIsNone(h.short_answer_stem("Two years bond?"))
+        self.assertIsNone(h.short_answer_stem("Six LPA is the budget?"))
 
     def test_move_on_after_the_check_is_a_go_ahead(self):
         for text in ("No, you can you can move on.", "No, you can move on.", "No, carry on.", "No, go ahead.",
@@ -674,7 +679,9 @@ class TestRound7AnsweredSide(_HoldCall):
         # the 2nd question in a row. What the normal flow then does with them
         # is today's behaviour, identical with the switch off (only "Thirty
         # days notice?" is credited there; the others are asked again).
-        for answer in ("Around thirty days?", "Thirty days notice?", "Immediate joiner?", "Thirty days, right?"):
+        # Round 8: "Immediate joiner?" carries no value: a question now (in
+        # TestRound8StemCredit).
+        for answer in ("Around thirty days?", "Thirty days notice?", "Thirty days, right?"):
             with self.subTest(answer=answer):
                 on = self.run_turns([("notice", "Is it work from home?", False), ("notice", answer, False)])
                 off = self.run_virtual(lambda clock: self.cut_call(
@@ -693,6 +700,214 @@ class TestRound7AnsweredSide(_HoldCall):
                     + open_rows + (("crm", text, False),)), ON)
                 self.assertIn("round", out["log"], text)
                 self.assertNotIn("crm", out["trace"][-1]["keys"], text)
+
+
+# ── round 8 ─────────────────────────────────────────────────────────────
+
+from tests import m036_early_answer_harness as _eh8  # noqa: E402
+
+#: Finding 1: short "?" turns that ask about the job, each with the
+#: templated question it was wrongly credited against in round 7.
+STEM_QUESTIONS = (
+    ("notice", _eh8.Q8_OPEN, ("Immediate joining required?", "Notice period buyout?", "Immediate joiner?")),
+    ("shift", _eh8.Q4, ("Relocation allowance?", "Night shift also?", "Office in Pune only?")),
+    ("tenure", _eh8.Q5, ("Fixed salary?", "Two years bond?")),
+    ("ectc", _eh8.Q7, ("Negotiable?", "Fixed or variable?")),
+    ("location", _eh8.Q9, ("Pune only?",)),
+)
+#: Finding 2: short confirmations of a reported job fact.
+REPORTED_CONFIRMATIONS = (
+    "You told me the shift is night, is it rotational?", "HR said it is hybrid, is that correct?",
+    "My friend told me there is a cab facility, is that true?", "The recruiter said the salary is fixed, is it?",
+)
+#: Finding 3: closers about the conversation, last in a one-sentence answer.
+CONVERSATION_CLOSERS = (
+    "did I answer your question?", "what do you think?", "is that fine for you?", "are you getting me?",
+    "does that answer your question?", "you know how customers are?", "would you not agree?",
+    "do you want me to explain more?", "is that what you were looking for?", "can you hear me?",
+)
+RUN_ON_ESC = ("Yeah so one customer was very angry because his plan was blocked after three failed payments so I "
+              "listened fully and checked the account and found the old discount code and raised it with billing "
+              "and called him back the same evening, ")
+RUN_ON_SHEETS = ("So for sheets I use Excel every day for my reports and I make pivot tables and lookups for the "
+                 "whole team and I also keep the daily call tracker in Google Sheets updated for my lead before "
+                 "every evening huddle, ")
+RUN_ON_CRM = ("Sure so at my last job I used Zendesk every single day for tickets and calls and I also logged every "
+              "callback in the CRM so my lead could see the full history of each customer before the next shift "
+              "started, ")
+#: Long answers that end by asking about this job (finding 3 / 4).
+JOB_TOPIC_ENDS = (
+    "What is the salary for this role?", "Is there a cab facility?", "How many rounds are there?",
+    "Who will be my manager?", "Do I have to relocate?", "Will the team be in the same office?",
+    "And the interview, it will be online?", "The team lead, what is his name?",
+    "You said the shift is night, is it rotational?",
+)
+
+
+class TestRound8Readers(unittest.TestCase):
+    """Round 8 findings 1-4 at the readers."""
+
+    def ask(self, text):
+        return h.candidate_question(text, phone.candidate_turn_route(text))
+
+    def test_job_questions_have_no_answer_stem(self):
+        import phone_question_slots
+
+        for _key, question, phrases in STEM_QUESTIONS:
+            for text in phrases:
+                self.assertIsNone(h.short_answer_stem(text), text)
+                self.assertTrue(self.ask(text), text)
+        # Value-bearing uncertain answers keep a stem the reader reads FULL.
+        for question, text in ((_eh8.Q8_OPEN, "Around thirty days?"), (_eh8.Q8_OPEN, "Thirty days notice?"),
+                               (_eh8.Q8_OPEN, "Thirty days, right?"), (_eh8.Q6, "Six LPA?")):
+            stem = h.short_answer_stem(text)
+            self.assertIsNotNone(stem, text)
+            self.assertEqual(phone_question_slots.plain_answer(question, [stem]), phone_question_slots.PLAIN_FULL, text)
+
+    def test_reported_confirmations_count_in_a_short_turn(self):
+        for text in REPORTED_CONFIRMATIONS:
+            self.assertLessEqual(len(text.split()), h.SHORT_TURN_WORDS, text)
+            self.assertTrue(self.ask(text), text)
+            self.assertEqual(h.hold_turn_kind(text, phone.candidate_turn_route(text)), h.QUESTION, text)
+
+    def test_reported_questions_inside_a_long_answer_do_not_count(self):
+        for tail in ("The customer asked me, what is your plan?", "He was like, why is my bill so high?",
+                     "Then he told me, what is the refund status?"):
+            for lead in LONG_LEADS:
+                text = long_answer(lead, mid=tail)
+                self.assertFalse(self.ask(text), text)
+
+    def test_run_on_answers_ending_in_a_conversation_closer_are_answers(self):
+        for body in (RUN_ON_ESC, RUN_ON_SHEETS, RUN_ON_CRM):
+            for closer in CONVERSATION_CLOSERS:
+                text = body + closer
+                self.assertTrue(40 <= len(text.split()) <= 60, text)
+                self.assertEqual(text.count("?"), 1)
+                self.assertEqual(h.turn_shape(text), h.SHAPE_ANSWER, text)
+                self.assertFalse(self.ask(text), text)
+                self.assertNotEqual(h.hold_turn_kind(text, phone.candidate_turn_route(text)), h.QUESTION, text)
+                self.assertGreaterEqual(len(h.answer_rest(text).split()), h.ANSWER_REST_WORDS, text)
+
+    def test_long_answers_ending_in_a_job_question_count(self):
+        for lead in LONG_LEADS:
+            for end in JOB_TOPIC_ENDS:
+                text = long_answer(lead, end=end)
+                self.assertTrue(self.ask(text), text)
+        for end in JOB_TOPIC_ENDS[:5] + ("do you know how many rounds are there in the interview?",
+                                         "can I give the interview online?"):
+            self.assertTrue(self.ask(RUN_ON_CRM + end[0].lower() + end[1:]), end)  # one sentence, not a closer
+
+    def test_a_short_trailing_statement_keeps_the_question(self):
+        for trail in ("My current package is six lakhs.", "I live in Thane.",
+                      "Because I have small kids at home and I need to plan for it."):
+            text = long_answer("Sure, so", end="What are the shift timings for this role? " + trail)
+            self.assertTrue(self.ask(text), text)
+
+    def test_finding_four(self):
+        self.assertIsNone(h._Q_PAST_RE.search("Is there a cab facility"))  # noqa: SLF001
+        self.assertIsNone(h._Q_PAST_RE.search("How many rounds are there"))  # noqa: SLF001
+        for word in ("manager", "team", "relocate"):
+            self.assertIsNotNone(h._Q_ROLE_TOPIC_RE.search(word), word)  # noqa: SLF001
+        text = "Will I get a cab? I live in Thane."
+        self.assertLessEqual(len(text.split()), h.SHORT_TURN_WORDS)
+        self.assertEqual(h.turn_shape(text), h.SHAPE_ASKS)
+        self.assertTrue(self.ask(text))
+
+    TAGGED = (
+        "I solved it in two days, you know? The customer was happy.",
+        "I handled it end to end, okay?", "We closed it the same day, isn't it?", "I worked on Zendesk, na?",
+        "Mera notice period thirty days hai, haina?", "I have used Zendesk and Freshdesk for two years?",
+        "So I asked him, what is your account number? He told me.",
+        "When it comes to that, I closed the ticket in a day, right?",
+        "How can he upgrade and get that benefit?", "Right?", "No?", "Is that okay?",
+        "What I did was I called the customer back the same day.",
+        "Like when a ticket stays open too long, what is the next step I can take for the customer, right?",
+    )
+
+    def test_tagged_answers_are_not_questions(self):
+        # The round-6 TAGGED table, inside a long answer (round 7 reads by
+        # the shape of the turn: on its own a SHORT tagged turn asks, and only
+        # the pending question's reader can credit it, as in TestRound8StemCredit).
+        for text in (TAG_ANSWER_A, TAG_ANSWER_B):
+            self.assertFalse(self.ask(text))
+            self.assertNotEqual(h.hold_turn_kind(text), h.QUESTION)
+        for tagged in self.TAGGED:
+            for lead in LONG_LEADS:
+                for text in (long_answer(lead, mid=tagged), long_answer(lead, end=tagged)):
+                    self.assertFalse(self.ask(text), text)
+                    self.assertNotEqual(h.hold_turn_kind(text), h.QUESTION, text)
+        for text in ("We closed it the same day, isn't it?", "Right?", "No?", "Is that okay?",
+                     "What I did was I called the customer back the same day."):
+            self.assertFalse(h.candidate_question(text), text)  # the reader alone, as in round 6
+
+
+class TestRound8StemCredit(_HoldCall):
+    """Round 8 finding 1 at the coordinator, each phrase against the templated
+    question it was wrongly credited against."""
+
+    cut_call = TestInterruptedHoldReply.cut_call
+
+    def test_job_questions_are_questions_never_answers(self):
+        for key, question, phrases in STEM_QUESTIONS:
+            for text in phrases:
+                with self.subTest(text=text):
+                    self.PLAN = ((key, question, True), ("crm", PLAN[0][1], True))
+                    out = self.run_virtual(lambda clock: self.cut_call(clock, (
+                        (key, text, False), (key, "What would be the work timing?", False), (key, text, False),
+                    )), ON)
+                    self.assertIn(question, out["trace"][0]["instructions"], text)  # it is pending
+                    self.assertEqual(out["log"][:1], ["enter"], text)  # the phrase was the 1st question
+                    self.assertEqual(out["trace"][1]["fallback"], h.CHECK_LINE, text)
+                    self.assertIn("round", out["log"], text)  # in HOLD: a round
+                    self.assertNotIn("exit_other", out["log"], text)
+                    for step in out["trace"]:
+                        self.assertNotIn(key, step["keys"], text)  # never credited
+
+
+class TestRound8ThroughTheCoordinator(_HoldCall):
+    """Round 8 findings 2 and 3 at the coordinator."""
+
+    cut_call = TestInterruptedHoldReply.cut_call
+
+    def run_turns(self, rows):
+        return self.run_virtual(lambda clock: self.cut_call(clock, tuple(rows)), ON)
+
+    def test_three_reported_confirmations_enter_hold(self):
+        out = self.run_turns([("crm", text, False) for text in REPORTED_CONFIRMATIONS[:3]])
+        self.assertEqual(out["log"][:2], ["enter", "round"])
+        self.assertEqual(out["trace"][1]["fallback"], h.CHECK_LINE)
+        self.assertNotIn("crm", out["keys"])
+
+    def test_two_run_on_answers_with_closers_never_enter_hold(self):
+        closers = CONVERSATION_CLOSERS
+        for first, second in zip(closers[0::2], closers[1::2]):
+            with self.subTest(first=first):
+                out = self.run_turns([
+                    ("crm", "I have used Salesforce and Zendesk for tickets and calls every day.", False),
+                    ("esc", RUN_ON_ESC + first, False), ("sheets", RUN_ON_SHEETS + second, False)])
+                self.assertNotIn("enter", out["log"])
+                self.assertIn("esc", out["trace"][1]["keys"])  # credited
+                self.assertIn("sheets", out["trace"][2]["keys"])
+                for step in out["trace"]:
+                    self.assertNotEqual(step["fallback"], h.CHECK_LINE)
+
+    def test_run_on_answer_in_hold_ends_hold_and_is_credited(self):
+        out = self.run_turns(TestRound3ThroughTheCoordinator.OPEN + (("crm", RUN_ON_CRM + "did I answer your question?",
+                                                                       False),))
+        self.assertIn("exit_other", out["log"])
+        self.assertIn("crm", out["trace"][2]["keys"])
+
+    def test_one_sentence_answer_ending_in_a_job_question_is_credited(self):
+        # It asks (the reader), and its lead-in is an answer (round 8): S23's
+        # mixed case, credited as today and never the 2nd question in a row.
+        text = RUN_ON_CRM + "is there a cab facility?"
+        self.assertTrue(h.candidate_question(text))
+        out = self.run_turns([("crm", "Is it work from home?", False), ("crm", text, False)])
+        self.assertNotIn("enter", out["log"])
+        self.assertIn("crm", out["trace"][1]["keys"])
+        out = self.run_turns(TestRound3ThroughTheCoordinator.OPEN + (("crm", text, False),))
+        self.assertIn("exit_other", out["log"])
+        self.assertIn("crm", out["trace"][2]["keys"])
 
 
 class TestRound4CallbackInHold(_HoldCall):

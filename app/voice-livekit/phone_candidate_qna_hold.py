@@ -321,20 +321,83 @@ _Q_CLOSER_ONLY_RE = re.compile(
     r")\W*$",
     re.I,
 )
-#: Reported speech ("The customer asked me, what is your plan?"): the
-#: question is someone else's, said inside the candidate's account.
-_Q_REPORTED_RE = re.compile(r"\b(?:said|says|asked|asks|told|tells|was\s+like|were\s+like|is\s+like)\b", re.I)
+#: Reported speech in a LONG answer (round 8: never in a short turn). An
+#: asking verb reports someone else's question ("The customer asked me, what
+#: is your plan?", "He was like, why is my bill high?"). A telling verb
+#: reports a question only when its clause ends at the verb ("He told me,
+#: what is the plan?"); with content after it ("HR said it is hybrid, is that
+#: correct?") the "?" clause is the candidate's own confirmation.
+_Q_REPORTED_ASK_RE = re.compile(r"\b(?:asked|asks|asking|was\s+like|were\s+like|is\s+like)\b", re.I)
+_Q_REPORTED_TELL_RE = re.compile(
+    r"\b(?:said|says|told|tells|mentioned|informed)\b(?:\s+(?:me|us|him|her|them|that))*\W*$", re.I)
+_Q_REPORTED_ANY_TELL_RE = re.compile(r"\b(?:said|says|told|tells|mentioned|informed)\b", re.I)
 _Q_FIRST_SUBJECT_RE = re.compile(r"\b(?:i|i'm|im|i've|i'd|i'll|we|we're|we've|we'd|we'll|main|hum)\b", re.I)
 _Q_THIRD_PERSON_RE = re.compile(r"\b(?:he|she|him|her|his|hers|himself|herself)\b", re.I)
 _Q_SECOND_PERSON_RE = re.compile(r"\b(?:you|your|yours|u|aap|aapka|aapki|aapke)\b", re.I)
 #: About THIS job: what a candidate asks the bot at the end of an answer.
+#: Round 8: a long answer's closing question asks only with one of these
+#: (second person alone is not enough).
 _Q_ROLE_TOPIC_RE = re.compile(
     r"\b(?:salary|pay|ctc|package|stipend|in-?hand|incentives?|bonus|benefits?|insurance|pf|"
     r"shifts?|timings?|working\s+hours|week\s*offs?|weekends?|holidays?|leaves?|office|location|remote|"
     r"work\s+from\s+home|wfh|hybrid|cab|transport|training|role|job|position|opening|company|process|"
-    r"interview|rounds?|joining|offer|contract|bond|probation|laptop|hike|appraisal)\b", re.I)
-#: A past-tense account ("The salary was low there?"): about the old job.
-_Q_PAST_RE = re.compile(r"\b(?:was|were|had|did|used\s+to|there)\b", re.I)
+    r"interview|rounds?|joining|offer|contract|bond|probation|laptop|hike|appraisal|"
+    r"manager|team|relocate|relocation|relocating|targets?|notice)\b", re.I)
+#: A person at the new job: "he" / "his" about one of them still asks ("The
+#: team lead, what is his name?").
+_Q_JOB_PERSON_RE = re.compile(
+    r"\b(?:manager|team\s+lead|lead|supervisor|boss|hr|recruiter|interviewer|trainer|reporting)\b", re.I)
+#: A past-tense account ("The salary was low?"): about the old job. Round 8:
+#: no "there" ("Is there a cab facility?", "How many rounds are there?"); a
+#: leading "did" is an auxiliary ("Did the company get my resume?").
+_Q_PAST_RE = re.compile(r"\b(?:was|were|had|used\s+to)\b|(?<!^)\bdid\b", re.I)
+#: Round 8 (finding 3): a closer about the conversation itself, never a
+#: question to answer, whatever words it carries. End-anchored.
+_Q_CONVO_CLOSER_RE = re.compile(
+    r"(?:\b(?:did|have|has)\s+i\s+answered?\s+(?:your|the)\s+question|"
+    r"\b(?:does|did|do)\s+(?:that|this|it)\s+answer\s+(?:your|the)\s+question|"
+    r"\bwhat\s+do\s+you\s+(?:think|say|feel)(?:\s+about\s+(?:it|that|this))?|"
+    r"\bis\s+(?:that|this|it)\s+(?:fine|okay|ok|alright|good|clear)(?:\s+(?:for|with|to)\s+you)?|"
+    r"\b(?:are|r)\s+you\s+(?:getting|following|understanding)\s+(?:me|it|this|that|my\s+point)|"
+    r"\byou\s+(?:get|got|understand)\s+(?:me|it|my\s+point|what\s+i\s+(?:am|'?m)\s+saying)|"
+    r"\byou\s+know\s+how\s+(?:it|this|that|things|customers?|clients?|people|they|we|these|those|managers?)\s+"
+    r"(?:is|are|goes|go|can\s+be|gets?)\b.*|\bwould(?:n'?t)?\s+you\s+(?:not\s+)?agree|"
+    r"\b(?:do|would)\s+you\s+(?:want|like)\s+me\s+to\b.*|\b(?:should|shall|can|may)\s+i\s+"
+    r"(?:continue|go\s+on|explain(?:\s+(?:more|further|it))?|elaborate|add\s+(?:more|something)|"
+    r"tell\s+(?:you\s+)?more|share\s+more|give\s+(?:you\s+)?(?:another|one\s+more|more|an?)\s+(?:example|instance))|"
+    r"\bis\s+(?:that|this)\s+what\s+you\s+(?:were|are)\s+looking\s+for|"
+    r"\b(?:can|could)\s+you\s+hear\s+me|\bam\s+i\s+(?:audible|clear|making\s+sense)|\bmakes?\s+sense|"
+    r"\bdo\s+you\s+understand|\bwhat\s+more\s+can\s+(?:you|one|anyone)\s+ask\b.*|"
+    r"\b(?:is|was)n'?t\s+(?:that|this|it)\s+what\b.*|"
+    r"\b(?:what|anything)\s+else\s+(?:would|do|did|can|should)?\s*you\s+(?:like|want|need)\s+to\s+know\b.*"
+    r")\W*$",
+    re.I,
+)
+#: Round 8 (finding 1): a short "?" stem may be an uncertain answer only
+#: with a concrete value ...
+_STEM_VALUE_RE = re.compile(
+    r"\b(?:\d+(?:\.\d+)?k?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
+    r"hundred|thousand|lakh|lakhs|lac|lacs|crore|crores|half|couple|dozen)\b", re.I)
+#: ... and never with a request / policy / topic word: those ask about the
+#: job ("Immediate joining required?", "Two years bond?", "Negotiable?",
+#: "Fixed or variable?", "Pune only?", "Three months notice is okay?").
+_STEM_ASKS_RE = re.compile(
+    r"\b(?:required|require|requires|compulsory|mandatory|must|necessary|only|also|allowance|allowances|"
+    r"buyout|buy\s*out|bond|negotiable|fixed|variable|or|target|targets|budget|policy|minimum|maximum|max|"
+    r"min|limit|allowed|okay|ok|fine|possible|provided|given|offered|enough|acceptable|available|"
+    r"can|should|you|your)\b", re.I)
+#: A verb or determiner makes a bare stem a statement-order question ("Six
+#: LPA is the budget?"), unless it is the candidate's own ("My notice is
+#: thirty days?").
+_STEM_STATEMENT_RE = re.compile(r"\b(?:is|are|was|will|be|the|this|that|it)\b", re.I)
+#: The first content word of the stem is a topic word ("Notice period
+#: thirty days?", "Salary six LPA?", "Hike on current?"): it asks.
+_STEM_HEAD_RE = re.compile(
+    r"^\W*(?:(?:so|and|okay|ok|sir|ma'?am|uh|um|like|then)\W+)*(?:salary|pay|ctc|package|stipend|hike|incentives?|"
+    r"bonus|shifts?|night|timings?|office|location|relocation|relocate|joining|joiner|notice|cab|training|team|"
+    r"manager|leaves?|week\s*offs?|weekends?|bond|pf|insurance|role|job|company|process|interview|rounds?|"
+    r"work|wfh|hybrid|remote|immediate|immediately)\b", re.I)
 
 
 def _q_words(text: str) -> int:
@@ -363,8 +426,9 @@ def _question_sentence(sentence: str) -> bool:
         clauses = [c for c in _Q_CLAUSE_SPLIT_RE.split(sentence.rstrip(" ?")) if c.strip()]
         if clauses and _Q_CLOSER_ONLY_RE.match(clauses[-1]):
             return False  # a rhetorical closer, not a question
-        if len(clauses) > 1 and _Q_REPORTED_RE.search(" ".join(clauses[:-1])):
-            return False  # someone else's question, reported
+        # Round 8 (finding 2): no reported-speech exclusion here; a short turn
+        # ("HR said it is hybrid, is that correct?") asks. A long answer
+        # leaves reported questions out in ``turn_shape`` (``_reported``).
         return True
     if phone.phone_candidate_question_directed(sentence) \
             and phone_doubt_ask._FIRST_PERSON_RE.search(sentence) is None:  # noqa: SLF001
@@ -388,24 +452,102 @@ _Q_NO_MARK_WH_RE = re.compile(
 )
 
 
+def _reported(sentence: str) -> str | None:
+    """Round 8: ``"ask"`` when a "?" sentence reports someone else's question
+    (an asking verb, or a telling verb that ends its clause: "He told me,
+    what is the plan?"); ``"tell"`` when its lead-in reports a statement and
+    the last clause confirms it ("HR said it is hybrid, is that correct?");
+    else None. Used for LONG turns only."""
+    clauses = [c for c in _Q_CLAUSE_SPLIT_RE.split(sentence.strip().rstrip(" ?")) if c.strip()]
+    if _Q_REPORTED_ASK_RE.search(sentence):
+        return "ask"
+    lead = clauses[:-1]
+    if any(_Q_REPORTED_TELL_RE.search(c) for c in lead):
+        return "ask"
+    if lead and any(_Q_REPORTED_ANY_TELL_RE.search(c) for c in lead):
+        return "tell"
+    return None
+
+
+def _confirms_job_fact(sentence: str) -> bool:
+    """Round 8: a reported job fact the candidate checks ("You said the shift
+    is night, is it rotational?", "My friend told me there is a cab, is that
+    true?"): told by the bot / HR / someone (not "I told", not "he said"),
+    about this job, in the present."""
+    clauses = [c for c in _Q_CLAUSE_SPLIT_RE.split(sentence.strip().rstrip(" ?")) if c.strip()]
+    for clause in clauses[:-1]:
+        match = _Q_REPORTED_ANY_TELL_RE.search(clause)
+        if match is None:
+            continue
+        teller = clause[:match.start()]
+        if re.search(r"\b(?:i|we|he|she|they)\b", teller, re.I):
+            return False
+        part = clause[match.end():] + " " + clauses[-1]
+        return _Q_ROLE_TOPIC_RE.search(part) is not None and _Q_PAST_RE.search(part.strip()) is None
+    return False
+
+
 def _closing_ask(sentence: str) -> bool:
-    """The LAST sentence of a long answer asks the bot: a real question
-    sentence (not a tag, courtesy or rhetorical closer) addressed to the bot
-    (second person) or about this job, not a past-tense or third-person
-    account."""
+    """The closing question of a long answer asks the bot (round 8): a real
+    question sentence, not a closer about the conversation, a rhetorical
+    closer, a tag or someone else's reported question, and its question part
+    carries a THIS-JOB topic word in the present ("..., what is the salary for
+    this role?"). Second person alone is not enough ("did I answer your
+    question?", "what do you think?")."""
     sentence = sentence.strip()
-    if not _question_sentence(sentence) or _Q_TAG_RE.search(sentence):
+    if not _question_sentence(sentence) or _Q_CONVO_CLOSER_RE.search(sentence):
         return False
     clauses = [c for c in _Q_CLAUSE_SPLIT_RE.split(sentence.rstrip(" ?")) if c.strip()]
     last = clauses[-1] if clauses else sentence
     if _Q_RHETORICAL_RE.search(last) or _Q_RHETORICAL_RE.search(sentence):
         return False
-    second = _Q_SECOND_PERSON_RE.search(last) is not None
-    if not second and _Q_THIRD_PERSON_RE.search(last):
+    reported = _reported(sentence)
+    if reported == "ask":
         return False
-    if not second and _Q_PAST_RE.search(last):
+    if reported == "tell":
+        return _confirms_job_fact(sentence)
+    if _Q_TAG_RE.search(sentence):
         return False
-    return second or _Q_ROLE_TOPIC_RE.search(last) is not None
+    # A short fronted topic before the question ("And the interview, it will
+    # be online?", "The team lead, what is his name?") is part of it; a
+    # first-person account before it is not.
+    part = " ".join(
+        [c for c in clauses[:-1] if _q_words(c) <= 5 and _Q_FIRST_SUBJECT_RE.search(c) is None] + [last])
+    if _Q_PAST_RE.search(re.sub(r"^\W*(?:(?:so|and|okay|ok|but|then|also)\W+)*", "", last.strip(), flags=re.I)):
+        return False
+    if _Q_THIRD_PERSON_RE.search(part) and _Q_JOB_PERSON_RE.search(part) is None:
+        return False  # "How can he upgrade and get that benefit?": the customer's story
+    return _Q_ROLE_TOPIC_RE.search(part) is not None
+
+
+#: Round 8: a long answer still asks when its LAST question sentence asks the
+#: bot and only a short statement follows it ("... What is the salary for this
+#: role? My current package is six lakhs.").
+CLOSING_TRAIL_WORDS = 8
+#: ... or only the reason for asking ("... So is there a night shift in this
+#: role? Because I have small kids at home and I need to plan for it.").
+CLOSING_REASON_WORDS = 20
+_CLOSING_REASON_RE = re.compile(r"^\W*(?:because|bcoz|coz|cause|since|as)\b", re.I)
+
+
+def _answer_rest(sentences: list[str]) -> str:
+    """The non-question words of a turn: statements, tag stems, the lead-in
+    clauses of a "?" sentence, and whole reported questions (round 8)."""
+    rest: list[str] = []
+    for sentence in sentences:
+        if not _question_sentence(sentence):
+            rest.append(sentence)
+            continue
+        if _reported(sentence) == "ask":
+            rest.append(sentence.rstrip(" ?"))  # someone else's question, reported
+            continue
+        tag = _Q_TAG_RE.search(sentence)
+        if tag is not None:
+            rest.append(sentence[:tag.start()])  # a tag stem is a statement
+            continue
+        clauses = [c for c in _Q_CLAUSE_SPLIT_RE.split(sentence) if c.strip()]
+        rest.extend(clauses[:-1])  # the lead-in of "..., what is X?"
+    return " ".join(rest)
 
 
 def turn_shape(text: Any) -> str:
@@ -421,32 +563,52 @@ def turn_shape(text: Any) -> str:
         return SHAPE_NONE
     if _q_words(clean) <= SHORT_TURN_WORDS:
         return SHAPE_ASKS
-    rest: list[str] = []
-    for sentence in sentences:
-        if not _question_sentence(sentence):
-            rest.append(sentence)
-            continue
-        tag = _Q_TAG_RE.search(sentence)
-        if tag is not None:
-            rest.append(sentence[:tag.start()])  # a tag stem is a statement
-            continue
-        clauses = [c for c in _Q_CLAUSE_SPLIT_RE.split(sentence) if c.strip()]
-        rest.extend(clauses[:-1])  # the lead-in of "..., what is X?"
-    rest_text = " ".join(rest)
+    rest_text = _answer_rest(sentences)
     if _q_words(rest_text) < ANSWER_REST_WORDS or _Q_FIRST_SUBJECT_RE.search(rest_text) is None:
-        return SHAPE_ASKS  # mostly the question (a long preface, then the ask)
+        # Mostly the question (a long preface, then the ask), unless every
+        # question in it is reported speech inside an account.
+        if not asked or any(_reported(x) != "ask" for x in asked):
+            return SHAPE_ASKS
     last = sentences[-1]
     if _closing_ask(last) or (wants_info(last) and _Q_RHETORICAL_RE.search(last) is None):
         return SHAPE_ASKS
+    asked_at = [i for i, x in enumerate(sentences) if _question_sentence(x)]
+    if asked_at and asked_at[-1] < len(sentences) - 1:
+        trail = " ".join(sentences[asked_at[-1] + 1:])
+        short = _q_words(trail) <= CLOSING_TRAIL_WORDS or (
+            _q_words(trail) <= CLOSING_REASON_WORDS and _CLOSING_REASON_RE.match(trail) is not None)
+        if short and _closing_ask(sentences[asked_at[-1]]):
+            return SHAPE_ASKS
     return SHAPE_ANSWER
 
 
+def answer_rest(text: Any) -> str:
+    """Round 8 (finding 3): the non-question words of a LONG answer-length
+    turn, built as ``turn_shape`` builds them (so a one-sentence run-on answer
+    ending in "..., did I answer your question?" has its account), or "" when
+    the turn is short or those words are too few to be an answer (a long
+    preface before a real question stays a question). Pure."""
+    clean = _clean(text)
+    if not clean or _q_words(clean) <= SHORT_TURN_WORDS:
+        return ""
+    sentences = [x.strip() for x in _Q_SENTENCE_RE.findall(clean) if x.strip()]
+    rest = _answer_rest(sentences).strip()
+    if _q_words(rest) < ANSWER_REST_WORDS or _Q_FIRST_SUBJECT_RE.search(rest) is None:
+        return ""
+    return rest
+
+
 def short_answer_stem(text: Any) -> str | None:
-    """Round 7 (finding 3): a SHORT turn that may be an uncertain answer
-    ("Around thirty days?", "Thirty days, right?"): its words without the
-    "?" or the tag, for the pending question's own answer reader; None when
-    the turn is long, has no "?", or opens like a question to the bot
-    (interrogative word, aux, second person). Pure."""
+    """Round 7 (finding 3), tightened in round 8 (finding 1): a SHORT turn
+    that may be an uncertain answer ("Around thirty days?", "Thirty days,
+    right?", "Six LPA?"): its words without the "?" or the tag, for the
+    pending question's own answer reader (which must then read it as a FULL
+    answer). None (it is a question) when the turn is long, has no "?",
+    opens like a question to the bot, carries no concrete value (a figure or
+    number word) and no confirming tag, carries a request / policy word
+    ("required", "only", "bond", "negotiable", "fixed", "or", ...), or is
+    headed by a topic word ("Notice period buyout?"). When in doubt it is a
+    question. Pure."""
     clean = _clean(text)
     if not clean or "?" not in clean or _q_words(clean) > SHORT_TURN_WORDS:
         return None
@@ -458,7 +620,15 @@ def short_answer_stem(text: Any) -> str | None:
     tag = _Q_TAG_RE.search(clean)
     stem = clean[:tag.start()] if tag is not None else clean
     stem = stem.replace("?", "").strip(" ,")
-    return stem or None
+    if not stem:
+        return None
+    if tag is None and _STEM_VALUE_RE.search(stem) is None:
+        return None
+    if _STEM_ASKS_RE.search(stem) or _STEM_HEAD_RE.match(stem):
+        return None
+    if _STEM_STATEMENT_RE.search(stem) and re.search(r"\b(?:i|i'm|i've|my|mine)\b", stem, re.I) is None:
+        return None  # "Six LPA is the budget?": a statement-order question
+    return stem
 
 
 def carries_question(text: Any) -> bool:
