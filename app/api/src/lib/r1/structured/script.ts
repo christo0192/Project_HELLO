@@ -9,7 +9,7 @@
 import { z } from 'zod';
 import { buildAnswerLines } from './answer-lines.js';
 import { CANONICAL_MAX_DEPTH, isWellFormedText, levelsSourceSha, questionSourceSha, type SpokenSettings } from './canonical.js';
-import { estimateOverLimit, estimateScript } from './estimate.js';
+import { estimateMinutes, estimateOverSafetyStop, estimateScript } from './estimate.js';
 import {
   ScorecardV1, defaultScorecard, scorecardPublishIssues, scorecardSyncIssues, type ScorecardV1Value,
 } from './scorecard.js';
@@ -71,14 +71,23 @@ export const ScriptV1 = z.object({
   }).strict(),
 }).strict();
 
-/** Release 1 bot length: 10 to 30 minutes (owner decisions-3 A1). The column allows up to 60. */
+/**
+ * `max_minutes` is RETIRED IN PLACE (no time pressure, 2026-12-25): it stays in the bot's column, in
+ * every version's `spoken` and in the worker context, always 30, and no code paces, validates or shows
+ * it. The API writes `R1_STRUCTURED_RETIRED_MINUTES` on every save and publish and ignores what a client
+ * sends. The estimate (`estimate.ts`) is the only length; `R1_STRUCTURED_SAFETY_STOP_MINUTES` (60) is the
+ * fixed safety stop, not a bot limit. MIN / MAX are only the bounds versions were stored with (the
+ * database's `r1_bot_publish` still accepts 10..30), read so a stored version parses.
+ */
+export const R1_STRUCTURED_RETIRED_MINUTES = 30;
 export const R1_STRUCTURED_MIN_MINUTES = 10;
 export const R1_STRUCTURED_MAX_MINUTES = 30;
-export const R1_STRUCTURED_DEFAULT_MINUTES = 30;
+export const R1_STRUCTURED_DEFAULT_MINUTES = R1_STRUCTURED_RETIRED_MINUTES;
+export { R1_STRUCTURED_SAFETY_STOP_MINUTES } from './estimate.js';
 /** Total topics across all four blocks (2.3.1). */
 export const MAX_TOPICS = 30;
 
-/** The spoken settings of a version (`r1_bot_versions.spoken`), release 1 bounds. */
+/** The spoken settings of a version (`r1_bot_versions.spoken`); `max_minutes` retired (always 30 from now on). */
 export const SpokenV1 = z.object({
   max_minutes: z.number().int().min(R1_STRUCTURED_MIN_MINUTES).max(R1_STRUCTURED_MAX_MINUTES),
   role_name: z.string().max(120),
@@ -86,8 +95,7 @@ export const SpokenV1 = z.object({
   candidate_facts: z.string().max(2000),
 }).strict();
 
-// The column bounds (10..60): publish reads with these so a length above 30 is reported as
-// `max_minutes_over_limit`, not as a shape error.
+// The column bounds (10..60): publish reads with these, so an older row's value is never a shape error.
 const SpokenStored = SpokenV1.extend({ max_minutes: z.number().int().min(R1_STRUCTURED_MIN_MINUTES).max(60) }).strict();
 
 export type ScriptV1Value = z.infer<typeof ScriptV1>;
@@ -316,6 +324,17 @@ export interface PublishContext {
   public_slot_minutes?: number | null;
 }
 
+/**
+ * The public-slot rule (rulings R2.3): an attached bot, public booking on, and an estimate (whole
+ * minutes, rounded up) longer than the slot. Only ever a warning (`public_slot_too_short`).
+ */
+export function longerThanSlot(estimateMinutesValue: number, context: PublishContext): boolean {
+  return context.attached_to_job === true
+    && context.public_booking_on === true
+    && typeof context.public_slot_minutes === 'number'
+    && estimateMinutesValue > context.public_slot_minutes;
+}
+
 export interface PublishInput {
   script: unknown;
   scorecard: unknown;
@@ -331,7 +350,8 @@ export const REQUIREMENTS_MAX = 1500;
 
 /**
  * The publish rules (2.3.2): `{errors, warnings}` of `{path, code}`. Errors block publishing;
- * warnings do not. Shape and draft-rule failures are reported as errors too (`shape_invalid`,
+ * warnings do not. Nothing about length is an error (rulings R2.3): `estimate_over_safety_stop` and
+ * `public_slot_too_short` are warnings at path `script`. Shape and draft-rule failures are reported as errors too (`shape_invalid`,
  * `unknown_key`, `duplicate_id`, `too_many_topics`, `scorecard_unknown_topic`), and then the
  * content rules are skipped.
  */
@@ -340,23 +360,15 @@ export function validateForPublish(input: PublishInput): ValidationReport {
   const warnings: ScriptIssue[] = [];
   const context = input.context ?? {};
 
-  // Spoken settings: read with the column bounds so a length above 30 has its own code.
-  const rawSpoken = input.spoken;
-  const rawMinutes = rawSpoken !== null && typeof rawSpoken === 'object'
-    ? (rawSpoken as { max_minutes?: unknown }).max_minutes
-    : undefined;
-  const overLimit = typeof rawMinutes === 'number' && Number.isInteger(rawMinutes) && rawMinutes > R1_STRUCTURED_MAX_MINUTES;
-  if (overLimit) errors.push({ path: 'spoken.max_minutes', code: 'max_minutes_over_limit' });
-  // An over-limit length is reported once, above; the other fields are still checked.
-  const spokenResult = SpokenStored.safeParse(
-    overLimit ? { ...(rawSpoken as object), max_minutes: R1_STRUCTURED_MAX_MINUTES } : rawSpoken,
-  );
+  // Spoken settings, read with the column bounds. `max_minutes` is retired: never checked against
+  // anything (the API writes 30), so it has no code of its own.
+  const spokenResult = SpokenStored.safeParse(input.spoken);
   let spoken: SpokenSettings | null = null;
   if (spokenResult.success) {
     const illFormed: ScriptIssue[] = [];
     illFormedIssues(spokenResult.data, 'spoken', illFormed);
     if (illFormed.length > 0) errors.push(...illFormed);
-    else spoken = overLimit ? { ...spokenResult.data, max_minutes: rawMinutes as number } : spokenResult.data;
+    else spoken = spokenResult.data;
   } else {
     errors.push(...zodIssues('spoken', spokenResult.error));
   }
@@ -373,14 +385,6 @@ export function validateForPublish(input: PublishInput): ValidationReport {
   if (spoken) {
     if (spoken.role_name.trim() === '') errors.push({ path: 'spoken.role_name', code: 'role_name_required' });
     else if (textUnsafe(spoken.role_name) !== null) errors.push({ path: 'spoken.role_name', code: 'text_unsafe' });
-    if (
-      context.attached_to_job === true
-      && context.public_booking_on === true
-      && typeof context.public_slot_minutes === 'number'
-      && spoken.max_minutes > context.public_slot_minutes
-    ) {
-      errors.push({ path: 'spoken.max_minutes', code: 'public_slot_too_short' });
-    }
     spoken.candidate_facts.split(/\r\n|\r|\n/).forEach((line, i) => {
       if (line.trim() !== '' && textUnsafe(line, { facts: true }) !== null) {
         errors.push({ path: `spoken.candidate_facts[${i}]`, code: 'text_unsafe' });
@@ -477,11 +481,15 @@ export function validateForPublish(input: PublishInput): ValidationReport {
   errors.push(...scorecardIssues.errors);
   warnings.push(...scorecardIssues.warnings);
 
-  // Length and the job description.
+  // Length (no time pressure, rulings R2.3): the estimate is never a refusal. Over 60 minutes, a warning
+  // that Lexy closes at 60; attached to a job while public booking is on, a warning when the estimate is
+  // longer than the public slot (an interview can run into the next slot).
+  const totalSeconds = estimateScript(script).total_seconds;
+  if (estimateOverSafetyStop(totalSeconds)) warnings.push({ path: 'script', code: 'estimate_over_safety_stop' });
+  if (longerThanSlot(estimateMinutes(totalSeconds), context)) warnings.push({ path: 'script', code: 'public_slot_too_short' });
+
+  // The job description.
   if (spoken) {
-    if (estimateOverLimit(estimateScript(script).total_seconds, spoken.max_minutes)) {
-      warnings.push({ path: 'script', code: 'estimate_over_limit' });
-    }
     if (spoken.job_description.trim() !== '') {
       const lines = buildAnswerLines({ candidate_facts: '', job_description: spoken.job_description });
       if (lines.dropped_jd.length > 0) warnings.push({ path: 'spoken.job_description', code: 'jd_lines_dropped' });

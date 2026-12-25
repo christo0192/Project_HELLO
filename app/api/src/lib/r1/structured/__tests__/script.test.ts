@@ -497,22 +497,25 @@ describe('publish errors (2.3.2): one crafted script per code', () => {
     ], criteria: [{ topic_id: tid('crit1'), when_not_met: 'reject', rated: false }] };
     expect(publish(s, sc).errors).not.toContain('scorecard_nothing_rated');
   });
-  it('public_slot_too_short: attached, public booking on, and longer than the public slot', () => {
+  // No time pressure (rulings R2.3): the slot rule compares the ESTIMATE (baseline 700 s = 12 minutes,
+  // rounded up) with the slot, and is a warning, never an error.
+  it('public_slot_too_short: attached, public booking on, and the estimate longer than the public slot (a warning)', () => {
     const slot = (attached: boolean, on: boolean, minutes: number): PublicSlot => ({ attached, public_booking_on: on, slot_minutes: minutes });
-    expect(publish(baselineScript(), baselineScorecard(), baselineSpoken(), slot(true, true, 25)).errors).toContain('public_slot_too_short');
-    expect(publish(baselineScript(), baselineScorecard(), baselineSpoken(), slot(true, true, 30)).errors).not.toContain('public_slot_too_short');
-    expect(publish(baselineScript(), baselineScorecard(), baselineSpoken(), slot(false, true, 25)).errors).not.toContain('public_slot_too_short');
-    expect(publish(baselineScript(), baselineScorecard(), baselineSpoken(), slot(true, false, 25)).errors).not.toContain('public_slot_too_short');
+    const over = publish(baselineScript(), baselineScorecard(), baselineSpoken(), slot(true, true, 11));
+    expect(over.warnings).toContain('public_slot_too_short');
+    expect(over.errors).not.toContain('public_slot_too_short');
+    expect(publish(baselineScript(), baselineScorecard(), baselineSpoken(), slot(true, true, 12)).warnings).not.toContain('public_slot_too_short');
+    expect(publish(baselineScript(), baselineScorecard(), baselineSpoken(), slot(false, true, 11)).warnings).not.toContain('public_slot_too_short');
+    expect(publish(baselineScript(), baselineScorecard(), baselineSpoken(), slot(true, false, 11)).warnings).not.toContain('public_slot_too_short');
   });
 });
 
-describe('release 1 length: 10 to 30 minutes (2.3.2, 10.2 decision 1)', () => {
-  it('max_minutes_over_limit: 31 minutes is refused', () => {
-    expect(publish(baselineScript(), baselineScorecard(), { ...baselineSpoken(), max_minutes: 31 }).errors).toContain('max_minutes_over_limit');
-  });
-  it('30 and 10 minutes are accepted', () => {
-    for (const minutes of [30, 10]) {
-      expect(publish(baselineScript(), baselineScorecard(), { ...baselineSpoken(), max_minutes: minutes }).errors).not.toContain('max_minutes_over_limit');
+describe('max_minutes retired in place (no time pressure, rulings R2.1)', () => {
+  it('no length code is ever an error: 31 and 60 stored minutes publish, max_minutes_over_limit is gone', () => {
+    for (const minutes of [31, 60, 30, 10]) {
+      const r = publish(baselineScript(), baselineScorecard(), { ...baselineSpoken(), max_minutes: minutes });
+      expect(r.errors).not.toContain('max_minutes_over_limit');
+      expect(r.errors).toEqual([]);
     }
   });
   it('the spoken settings schema accepts 10..30 minutes and refuses 9, 31 and fractions', () => {
@@ -522,10 +525,12 @@ describe('release 1 length: 10 to 30 minutes (2.3.2, 10.2 decision 1)', () => {
   it('the spoken settings schema refuses unknown keys', () => {
     expect(parses('SpokenV1', { ...baselineSpoken(), company: 'x' })).toBe(false);
   });
-  it('the release 1 limits are 10 and 30 minutes, default 30, at most 30 topics', () => {
+  it('the stored bounds stay 10 and 30, the retired value and default 30, the safety stop 60, at most 30 topics', () => {
     expect(exported<number>('R1_STRUCTURED_MIN_MINUTES', scriptExports)).toBe(10);
     expect(exported<number>('R1_STRUCTURED_MAX_MINUTES', scriptExports)).toBe(30);
     expect(exported<number>('R1_STRUCTURED_DEFAULT_MINUTES', scriptExports)).toBe(30);
+    expect(exported<number>('R1_STRUCTURED_RETIRED_MINUTES', scriptExports)).toBe(30);
+    expect(exported<number>('R1_STRUCTURED_SAFETY_STOP_MINUTES', scriptExports)).toBe(60);
     expect(exported<number>('MAX_TOPICS', scriptExports)).toBe(30);
   });
 });
@@ -549,13 +554,31 @@ describe('publish warnings (2.3.2): one crafted script per code, none of them bl
     const s = edit((x) => { coreTopic(x).levels = levelsJson(hex64('b')); });
     expect(publish(s).warnings).toContain('levels_stale');
   });
-  it('estimate_over_limit: an estimate longer than the maximum length', () => {
-    const s = edit((x) => { x.core.sections[0]!.topics.push(topic('deep1', 'competency', 'deep_dive'), topic('deep2', 'competency', 'deep_dive')); });
-    const sc = baselineScorecard();
-    sc.items = [B.comp, B.open, tid('deep1'), tid('deep2')].map((id) => ({ topic_id: id, rated: true, weight_bps: 2500 }));
-    const r = publish(s, sc, { ...baselineSpoken(), max_minutes: 10 }); // 700 + 840 = 1540 s > 600 s
-    expect(r.warnings).toContain('estimate_over_limit');
+  // No time pressure (rulings R2.3): the bot maximum is gone (no estimate_over_limit); only an estimate
+  // over the 60-minute safety stop warns.
+  it('estimate_over_safety_stop: an estimate longer than 60 minutes; estimate_over_limit is gone', () => {
+    const deep = (names: string[]) => names.map((name) => topic(name, 'competency', 'deep_dive'));
+    const unrated = (names: string[]) => ({
+      ...baselineScorecard(),
+      items: [...baselineScorecard().items, ...names.map((name) => ({ topic_id: tid(name), rated: false, weight_bps: 0 }))],
+    });
+    const six = ['deep1', 'deep2', 'deep3', 'deep4', 'deep5', 'deep6'];
+    // 700 + 6 x 420 + 10 (a second section's bridge) + 420 = 3650 s > 3600 s. With a stored max_minutes
+    // of 10 this was "over the limit" before; now only the safety stop warns.
+    const over = edit((x) => {
+      x.core.sections[0]!.topics.push(...deep(six));
+      x.core.sections.push(section('core2', deep(['deep7'])));
+    });
+    const r = publish(over, unrated([...six, 'deep7']), { ...baselineSpoken(), max_minutes: 10 });
+    expect(r.warnings).toContain('estimate_over_safety_stop');
+    expect(r.warnings).not.toContain('estimate_over_limit');
     expect(r.errors).toEqual([]);
+    // 700 + 6 x 420 = 3220 s: no length warning at all, whatever the stored minutes say.
+    const under = edit((x) => { x.core.sections[0]!.topics.push(...deep(six)); });
+    const r6 = publish(under, unrated(six), { ...baselineSpoken(), max_minutes: 10 });
+    expect(r6.warnings).not.toContain('estimate_over_safety_stop');
+    expect(r6.warnings).not.toContain('estimate_over_limit');
+    expect(r6.errors).toEqual([]);
   });
   it('no_select_possible: every rated item is a criteria topic', () => {
     const s = edit((x) => { x.core.sections[0]!.topics.push(topic('crit1', 'criteria', 'minimal')); });

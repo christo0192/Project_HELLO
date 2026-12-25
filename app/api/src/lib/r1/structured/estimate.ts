@@ -18,7 +18,11 @@
  *   open_ended             90      180       300
  *
  * Shown minutes are rounded UP: `ceil(seconds / 60)`, in integers `floor((seconds + 59) / 60)`.
- * Over the limit means `total_seconds > max_minutes * 60` (compared in seconds).
+ *
+ * No time pressure (2026-12-25): the estimate is the only length a bot has. It is never a limit: Lexy
+ * takes the time each topic needs, and only a fixed 60-minute safety stop ends a call that never ends
+ * (`SAFETY_STOP_SECONDS = 3600.0` in `r1_structured_conductor.py`). What the candidate is told (join page,
+ * spoken agenda) is the estimate rounded up and capped at 60 (`spokenMinutes`).
  */
 import type { ScriptV1Value, TopicDepth, TopicKindValue } from './script.js';
 
@@ -83,7 +87,23 @@ export function estimateMinutes(seconds: number): number {
   return Math.floor((Math.max(0, Math.trunc(seconds)) + 59) / 60);
 }
 
-/** True when the estimate is longer than the bot's maximum length. */
+/**
+ * The fixed safety stop of every structured interview, in minutes. Mirrors the worker's
+ * `SAFETY_STOP_SECONDS = 3600.0` (`r1_structured_conductor.py`). Not a setting and not a bot limit.
+ */
+export const R1_STRUCTURED_SAFETY_STOP_MINUTES = 60;
+
+/** The minutes the candidate is told (join page, spoken agenda): the estimate rounded up, at most 60. */
+export function spokenMinutes(totalSeconds: number): number {
+  return Math.min(estimateMinutes(totalSeconds), R1_STRUCTURED_SAFETY_STOP_MINUTES);
+}
+
+/** True when the estimate is longer than the 60-minute safety stop (a warning, never a refusal). */
+export function estimateOverSafetyStop(totalSeconds: number): boolean {
+  return totalSeconds > R1_STRUCTURED_SAFETY_STOP_MINUTES * 60;
+}
+
+/** True when `totalSeconds` is longer than `maxMinutes` (pure; kept for the shared estimate fixtures). */
 export function estimateOverLimit(totalSeconds: number, maxMinutes: number): boolean {
   return totalSeconds > maxMinutes * 60;
 }

@@ -7,7 +7,7 @@
  * (`r1_structured_runs.ledger`); the scoring slice (S7) reads it from here.
  */
 import { z } from 'zod';
-import { Depth, R1_STRUCTURED_MAX_MINUTES, R1_STRUCTURED_MIN_MINUTES, TOPIC_ID, TopicKind } from '../lib/r1/structured/script.js';
+import { Depth, R1_STRUCTURED_SAFETY_STOP_MINUTES, TOPIC_ID, TopicKind } from '../lib/r1/structured/script.js';
 import { ScorecardV1 } from '../lib/r1/structured/scorecard.js';
 
 export { ScriptV1 } from '../lib/r1/structured/script.js';
@@ -46,13 +46,14 @@ export const createBotSchema = z.object({
 }).strict();
 
 /**
- * The Settings tab (1.1 step 6). Release 1 accepts 10 to 30 minutes only (owner decisions-3 A1); the
- * column allows up to 60 for release 2, and nothing here may save more than 30.
+ * The Settings tab (1.1 step 6). `max_minutes` is retired (no time pressure, 2026-12-25): optional, an
+ * integer 1..60 when present (so the dashboard live today, which sends 10..30, keeps saving), and
+ * IGNORED: the API always stores 30.
  */
 export const BotSettings = z.object({
   name: BotName,
   role_name: z.string().max(120),
-  max_minutes: z.number().int().min(R1_STRUCTURED_MIN_MINUTES).max(R1_STRUCTURED_MAX_MINUTES),
+  max_minutes: z.number().int().min(1).max(R1_STRUCTURED_SAFETY_STOP_MINUTES).optional(),
   job_description: z.string().max(6000),
   candidate_facts: z.string().max(2000),
 }).strict();
@@ -120,11 +121,18 @@ export const LedgerTopicFlag = z.enum([
   'judge_fallback', 'not_understood', 'injection_attempt', 'time_cut', 'candidate_question', 'held_turns', 'reply_lost',
 ]);
 
+/**
+ * The longest `interview_seconds` and topic `seconds` a ledger may carry (no time pressure): above the
+ * structured worker's residency (4680 s), so a 60-minute interview with holds and the closing fits.
+ * Was 2200 / 1800 while bots had a 30-minute maximum.
+ */
+export const LEDGER_SECONDS_MAX = 4800;
+
 export const LedgerV1 = z.object({
   schema: z.literal(1),
   bot_version_id: z.string().uuid(),
   content_sha: Sha,
-  interview_seconds: z.number().min(0).max(2200),
+  interview_seconds: z.number().min(0).max(LEDGER_SECONDS_MAX),
   end_reason: z.enum(['completed', 'time', 'gate_failed', 'candidate_end', 'candidate_left', 'silence', 'system']).nullable(),
   rated_part_reached: z.boolean(),
   gate: z.object({
@@ -145,14 +153,16 @@ export const LedgerV1 = z.object({
     holds: z.number().int().min(0).max(6),
     first_turn: z.number().int().min(0).nullable(),
     last_turn: z.number().int().min(0).nullable(),
-    seconds: z.number().min(0).max(1800),
+    seconds: z.number().min(0).max(LEDGER_SECONDS_MAX),
     live_gate: z.enum(['pass', 'fail', 'unclear']).nullable(),
     flags: z.array(LedgerTopicFlag).max(7),
   }).strict()).max(30),
+  // `effective_minutes` retired in place: the new worker still sends 30 (so an older API accepts its
+  // short interviews' ledgers), an older worker sends 10..30; optional, so a later worker may drop it.
   pacing: z.object({
     downgrades: z.number().int().min(0).max(30),
     skipped_for_time: z.number().int().min(0).max(30),
-    effective_minutes: z.number().int().min(10).max(30),
+    effective_minutes: z.number().int().min(10).max(R1_STRUCTURED_SAFETY_STOP_MINUTES).optional(),
   }).strict(),
   /**
    * Optional: the transcript turn indexes of Lexy lines whose words came from the model (the scoring

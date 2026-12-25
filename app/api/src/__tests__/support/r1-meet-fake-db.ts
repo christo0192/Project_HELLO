@@ -262,6 +262,11 @@ export interface FakeTables {
   candidates: Row[];
   /** `screening_v2.r1_meet_public_throttle` (0143 §2). M035 S05. */
   r1_meet_public_throttle: Row[];
+  /**
+   * `screening_v2.r1_bot_job_attachments` (0233): read when a Recall bot is created, to pick a
+   * structured round's longer call timer (no time pressure, rulings R2.5). Empty unless a test seeds it.
+   */
+  r1_bot_job_attachments: Row[];
 }
 
 function checkBooking(b: Row): void {
@@ -504,6 +509,7 @@ export function createR1MeetFakeDb(options: R1MeetFakeDbOptions = {}): R1MeetFak
     interview_round_consents: [],
     candidates: [],
     r1_meet_public_throttle: [],
+    r1_bot_job_attachments: [],
   };
   const users = new Set<string>();
   const settings: FakeDbSettings = { enabled: true, paused: false, admits: true, effectiveConcurrency: 2, sendRound: 'ok', consentTemplate: true, roleConfigured: true, phoneBlock: null };
