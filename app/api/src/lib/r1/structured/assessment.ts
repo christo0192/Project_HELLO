@@ -35,6 +35,7 @@
  * as for the role-play. A partial result is never stored.
  */
 
+import { readAllPages, type PageResult } from '../../id-batches.js';
 import { createLogger } from '../../logger.js';
 import { createProvenance } from '../../model-provenance.js';
 import type {
@@ -90,6 +91,15 @@ import {
 } from './transcript.js';
 
 const log = createLogger('r1-structured-assessment');
+
+/**
+ * The transcript and the admin log of one interview are read in pages of 1000 rows (PostgREST's
+ * `max_rows` truncates silently) until a short page, at most this many pages each. A read that would
+ * need more fails the job (`r1_transcript_read_error` / `r1_admin_log_read_error`): a truncated read is
+ * never scored (no time pressure, rulings R2.4: interviews run up to 60 minutes).
+ */
+export const STRUCTURED_TRANSCRIPT_MAX_PAGES = 10;
+export const STRUCTURED_ADMIN_LOG_MAX_PAGES = 20;
 
 /** `raw.r1.structured.schema` of every structured assessment (verdict.ts reads it by JSON path). */
 export const R1_STRUCTURED_ASSESSMENT_SCHEMA = 1;
@@ -876,23 +886,32 @@ export async function runR1StructuredAssessment(ctx: StructuredAssessmentContext
     const sleep = options.sleep ?? realSleep;
     const ledger = await loadStructuredLedger(client, sessionId, ctx.botVersionId, { sleep, clock: () => now().getTime() });
 
-    // 4. The transcript, integrity-held turns left out, names masked.
-    const { data: turnRows, error: turnError } = await client
-      .from('transcript_turns')
-      .select('turn_index,speaker,text,phase,interrupted')
-      .eq('session_id', sessionId)
-      .eq('is_gate', false)
-      .order('turn_index', { ascending: true });
-    if (turnError) fail('r1_transcript_read_error');
-    const { data: logRows, error: logError } = await client
-      .from('r1_admin_log')
-      .select('event_type,turn_index,family_id,payload,created_at')
-      .eq('session_id', sessionId)
-      .order('created_at', { ascending: true })
-      .limit(2000);
-    if (logError) fail('r1_admin_log_read_error');
-    const rows = (Array.isArray(turnRows) ? turnRows : []) as StructuredTurnRow[];
-    const integrity = await ctx.helpers.integrity(rows, Array.isArray(logRows) ? logRows : [], options.finalAttempt === true);
+    // 4. The transcript, integrity-held turns left out, names masked. Both reads page through every row
+    // (R2.4): a long interview's tail, and its newest integrity events, are never dropped.
+    const turnRead = await readAllPages<StructuredTurnRow>(
+      (from, to) => client
+        .from('transcript_turns')
+        .select('turn_index,speaker,text,phase,interrupted')
+        .eq('session_id', sessionId)
+        .eq('is_gate', false)
+        .order('turn_index', { ascending: true })
+        .range(from, to) as unknown as PageResult,
+      STRUCTURED_TRANSCRIPT_MAX_PAGES,
+    );
+    if (!turnRead.ok) fail('r1_transcript_read_error');
+    const logRead = await readAllPages<unknown>(
+      (from, to) => client
+        .from('r1_admin_log')
+        .select('event_type,turn_index,family_id,payload,created_at')
+        .eq('session_id', sessionId)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to) as unknown as PageResult,
+      STRUCTURED_ADMIN_LOG_MAX_PAGES,
+    );
+    if (!logRead.ok) fail('r1_admin_log_read_error');
+    const rows = turnRead.rows;
+    const integrity = await ctx.helpers.integrity(rows, logRead.rows, options.finalAttempt === true);
     integrityExclusion = integrity.exclusion;
     // Ruling N1: a name that cannot be read is never sent unmasked: the job fails and is retried.
     const { data: candidate, error: candidateError } = await client.from('candidates').select('name').eq('id', session.candidate_id).maybeSingle();
