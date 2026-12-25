@@ -10636,6 +10636,115 @@ paths:
               schema:
                 $ref: '#/components/schemas/PhoneWorkerError'
 
+  /api/integrations/plivo-callback/{key}/answer:
+    post:
+      tags: [phone]
+      operationId: receivePlivoCallbackAnswer
+      summary: The call-back line's answer callback — return the greeting XML (M064)
+      description: Someone rings one of our caller numbers back; Plivo asks THIS callback what to do. The answer is Plivo XML with a recorded greeting in Christy's voice and one key press (1 = the normal dialler calls the person back, 9 = stop calls, confirmed by a second 9) collected by GetDigits whose action is the digits callback; no AI agent is on the call. Mounted before auth (Plivo sends no session). Trust boundary: the secret path key, compared in constant time over sha256 digests; once a Plivo auth token is configured the Plivo V3 signature over the configured base URL plus the key and route is mandatory too. Gated on PLIVO_CALLBACK_ENABLED plus a valid key and base URL; disabled by default (503, no database work). Uses CallUUID, From and To; From and To are accepted only as Indian numbers and are never stored as numbers, echoed or logged. A refused signature, a bad CallUUID or a store error answers 200 with a goodbye or hangup XML, never 500 (Plivo must not re-post a step).
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: The call-back line's secret path key (PLIVO_CALLBACK_URL_KEY). Never logged or echoed.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Plivo XML — the greeting with GetDigits, a busy Hangup when the line is limited, or a goodbye/Hangup on any refused step.
+          content:
+            text/xml:
+              schema: { type: string }
+        '404':
+          description: Wrong key (or any other path or method under this prefix). Empty body.
+        '503':
+          description: The call-back line is disabled (PLIVO_CALLBACK_ENABLED off, or the key or base URL is not valid). Error code plivo_callback_disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+
+  /api/integrations/plivo-callback/{key}/digits:
+    post:
+      tags: [phone]
+      operationId: receivePlivoCallbackDigits
+      summary: The call-back line's GetDigits action — apply the key press, return the next XML (M064)
+      description: The GetDigits action of the call-back line. Same gates as the answer callback (path key, then the V3 signature while a Plivo auth token is configured). Uses CallUUID, Digits and From. Press 1 asks the normal dialler to call the person back (it only re-orders the queue; the calling window, the dial cap and the daily limit still apply); 9 then 9 stops calls for the caller's number. The answer never says whether the caller's number belongs to a candidate. A stale step answers a bare Hangup. Never 500.
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: The call-back line's secret path key (PLIVO_CALLBACK_URL_KEY). Never logged or echoed.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Plivo XML — the confirmation prompt, the closing line with Hangup, or a bare Hangup for a stale step.
+          content:
+            text/xml:
+              schema: { type: string }
+        '404':
+          description: Wrong key (or any other path or method under this prefix). Empty body.
+        '503':
+          description: The call-back line is disabled (PLIVO_CALLBACK_ENABLED off, or the key or base URL is not valid). Error code plivo_callback_disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+
+  /api/integrations/plivo-callback/{key}/hangup:
+    post:
+      tags: [phone]
+      operationId: receivePlivoCallbackHangup
+      summary: The call-back line's hangup callback — record the end of the call (M064)
+      description: The hangup callback of the call-back line. Same gates as the answer callback. Uses CallUUID and BillDuration (whole seconds, else null). Always acknowledges with 200 once past the key check (a refused signature, a bad CallUUID or a store error included), never 500.
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: The call-back line's secret path key (PLIVO_CALLBACK_URL_KEY). Never logged or echoed.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Acknowledged.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok:
+                    type: boolean
+                    const: true
+                additionalProperties: false
+        '404':
+          description: Wrong key (or any other path or method under this prefix). Empty body.
+        '503':
+          description: The call-back line is disabled (PLIVO_CALLBACK_ENABLED off, or the key or base URL is not valid). Error code plivo_callback_disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+
   /api/integrations/ashby/webhook:
     post:
       tags: [ashby]
@@ -25823,7 +25932,7 @@ components:
 
     CandidatePhoneStateReason:
       type: string
-      enum: [no_answer_budget_exhausted, reconnect_budget_exhausted, provider_budget_exhausted, window_closed, assessment_aborted, wrong_number, disclosure_refused, candidate_opt_out, hr_cancelled, emergency_stop, ashby_stage_left, prereq_lost, abandoned_pre_disclosure, consent_gate_failed, callback_deferred_in_call, callback_deferral_limit, late_score_after_stranded_abort, screening_abandoned, identity_unconfirmed, candidate_not_interested, pre_consent_hangup_limit, stage_conflict, cancelled_in_ashby, whatsapp_not_interested, whatsapp_no_reply, whatsapp_undeliverable, whatsapp_opt_out]
+      enum: [no_answer_budget_exhausted, reconnect_budget_exhausted, provider_budget_exhausted, window_closed, assessment_aborted, wrong_number, disclosure_refused, candidate_opt_out, hr_cancelled, emergency_stop, ashby_stage_left, prereq_lost, abandoned_pre_disclosure, consent_gate_failed, callback_deferred_in_call, callback_deferral_limit, late_score_after_stranded_abort, screening_abandoned, identity_unconfirmed, candidate_not_interested, pre_consent_hangup_limit, stage_conflict, cancelled_in_ashby, whatsapp_not_interested, whatsapp_no_reply, whatsapp_undeliverable, whatsapp_opt_out, rejected_twice]
       nullable: true
       description: Why the latest cycle is in its state, projected server-side through a closed allowlist. The underlying column is not constrained, so any value outside this list - including any free text - is reported as null rather than echoed. Always null for the viewer role (the per-cycle view, /api/candidates/{id}/phone-cycles, is interviewer+).
 

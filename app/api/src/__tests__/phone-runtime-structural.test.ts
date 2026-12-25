@@ -109,6 +109,10 @@ describe('1. file inventory', () => {
     // no logger, no timer: it wraps the scheduler's loops and reads no row.
     'probe.ts',
     'read.ts',
+    // M064 (0251): the re-dial slot for the legacy due read used as the
+    // fallback of a failed dialable read (`phone_retry_slot_held_ids`). No
+    // number, no logger, no timer, no write: counts go to two callbacks.
+    'retry-slot-fallback.ts',
     'runtime.ts',
     // M053 (0230): the due pass's one urgent read, composed from the WhatsApp
     // tap read and the Call now read. No number, no logger, no timer, no write.
@@ -473,8 +477,9 @@ describe('11. CONTROLS — the extractors above are not vacuous', () => {
     // moved or the filter stopped matching, all of them would pass while
     // asserting nothing. This is the assertion that would fail instead.
     // 10 since M045 S5a added due-read.ts, 11 since M045 S5b added probe.ts,
-    // 12 since M053 added urgent-read.ts (section 1 pins the inventory).
-    expect(MODULE_FILES.length).toBe(12);
+    // 12 since M053 added urgent-read.ts, 13 since M064 added
+    // retry-slot-fallback.ts (section 1 pins the inventory).
+    expect(MODULE_FILES.length).toBe(13);
     expect(MODULE_FILES.every((f) => f.source.length > 0)).toBe(true);
   });
 

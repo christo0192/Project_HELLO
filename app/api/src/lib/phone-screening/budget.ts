@@ -346,6 +346,10 @@ export function decidePhoneOutcome(
     // closes the engagement instead (abandoned_no_answer /
     // pre_consent_hangup_limit). A single event cannot see that history, so
     // this mirror describes one call, below the cap.
+    //
+    // 0252: a rejection that is the phone_max_rejections_per_cycle()-th closes
+    // as abandoned_no_answer / rejected_twice; a single event cannot see that
+    // history.
     case 'abandoned_pre_disclosure':
       return {
         ...base,
@@ -468,7 +472,11 @@ export const PHONE_OUTCOME_MIGRATION_REASONS: Readonly<
   completed: [],
   disconnected: ['reconnect_budget_exhausted', 'window_closed', 'assessment_aborted'],
   no_answer: ['no_answer_budget_exhausted'],
-  busy: ['no_answer_budget_exhausted'],
+  // 0252: a decline within the ring threshold that is the
+  // phone_max_rejections_per_cycle()-th rejection of the engagement closes it
+  // as abandoned_no_answer / rejected_twice. It reads the attempt history,
+  // which this one-event decision cannot see.
+  busy: ['no_answer_budget_exhausted', 'rejected_twice'],
   voicemail: ['no_answer_budget_exhausted'],
   declined: ['candidate_not_interested'],
   wrong_number: ['wrong_number'],
@@ -480,7 +488,14 @@ export const PHONE_OUTCOME_MIGRATION_REASONS: Readonly<
   // abandoned_no_answer / pre_consent_hangup_limit. It reads the attempt
   // history, which this one-event decision cannot see, so decidePhoneOutcome
   // stays non-terminal for a single abandoned_pre_disclosure.
-  abandoned_pre_disclosure: ['abandoned_pre_disclosure', 'pre_consent_hangup_limit'],
+  // 0252: an early hang-up (sip.participant_left within the talk threshold)
+  // that is the phone_max_rejections_per_cycle()-th rejection closes it as
+  // abandoned_no_answer / rejected_twice, from the same history.
+  abandoned_pre_disclosure: [
+    'abandoned_pre_disclosure',
+    'pre_consent_hangup_limit',
+    'rejected_twice',
+  ],
   // 0095, edge #30. The gate BREAKING is its own failure, with its own owner.
   // Not folded into any existing reason: an operator filtering for calls we
   // broke cannot recover them once merged with a candidate's refusal.

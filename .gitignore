@@ -64,6 +64,8 @@ docs/*.pdf
 *.mp4
 *.mov
 *.mp3
+# M064: the six recorded call-back clips Plivo plays (generated once, never in CI).
+!app/web/public/phone-callback/*.wav
 
 # Synthetic demo artifacts are safe and committed; track all files under docs/demo/
 !docs/demo/

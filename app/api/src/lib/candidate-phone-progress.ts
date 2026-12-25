@@ -120,6 +120,9 @@ export const PHONE_PROGRESS_REASON_ALLOWLIST = [
   'whatsapp_no_reply',
   'whatsapp_undeliverable',
   'whatsapp_opt_out',
+  // 0252 (M064): abandoned_no_answer — the candidate declined our call or hung up
+  // within seconds twice in this cycle ("Declined our calls twice"). Staff only.
+  'rejected_twice',
 ] as const;
 
 const REASON_SET: ReadonlySet<string> = new Set(PHONE_PROGRESS_REASON_ALLOWLIST);

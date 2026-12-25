@@ -34,6 +34,7 @@ import { appealsRouter } from './routes/appeals.js';
 import { ashbyWebhookRouter } from './routes/ashby-webhook.js';
 import { phoneWebhookRouter } from './routes/phone-webhook.js';
 import { plivoWebhookRouter } from './routes/plivo-webhook.js';
+import { plivoCallbackRouter } from './integrations/plivo-callback/router.js';
 import { recallWebhookRouter } from './routes/recall-webhook.js';
 import { whatsappWebhookRouter } from './routes/whatsapp-webhook.js';
 import { whatsappStaffRouter } from './routes/whatsapp-staff.js';
@@ -424,6 +425,20 @@ export function createApp(opts: CreateAppOptions = {}) {
   // router carries its OWN scoped urlencoded parser (Plivo posts form-encoded
   // params, and the global JSON parser is mounted far below, after auth).
   app.use('/api/integrations/plivo', plivoWebhookRouter);
+
+  // Inbound Plivo call-back line (M064): a person rings one of our caller
+  // numbers back and hears a recorded message (press 1 = call me back, 9 =
+  // stop calls). Mounted before recruiter auth for the same reason as the
+  // other webhooks: Plivo sends no session; its trust boundary is the secret
+  // key in the path (compared in constant time over sha256 digests) plus, once
+  // a Plivo auth token is set, the Plivo V3 signature over the request. Only
+  // the three POST callbacks exist on the router, and its own catch-all
+  // answers every other method/path under this prefix with an empty 404, so
+  // nothing here reaches the auth middleware below. Still covered by the
+  // global per-IP limiter. Disabled by default: fails closed (503, no
+  // database work) unless PLIVO_CALLBACK_ENABLED is on AND a valid key and
+  // base URL are set. The router carries its OWN scoped urlencoded parser.
+  app.use('/api/integrations/plivo-callback', plivoCallbackRouter);
 
   // Inbound Recall.ai webhooks for R1 over Google Meet (M034 S03). Mounted
   // before recruiter auth for the same reason as the other webhooks: its trust

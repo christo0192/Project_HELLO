@@ -874,7 +874,10 @@ describe('OpenAPI document integrity', () => {
     //   bodies, no new schema. 308 + 14 = 322.
     // M059 TA-pending assistant adds FOUR under /api/ta-pending-agent: the summary, runs, runs/{id} and
     //   runs/{id}/cancel. Inline bodies, no new schema. 322 + 4 = 326.
-    expect(Object.keys(paths).length).toBe(326);
+    // M064 call-back line (dark) adds THREE public Plivo callbacks under
+    //   /api/integrations/plivo-callback/{key}: answer, digits and hangup. Inline bodies, no new
+    //   schema (the 503 reuses PhoneWorkerError). 326 + 3 = 329.
+    expect(Object.keys(paths).length).toBe(329);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1476,6 +1479,13 @@ describe('auth boundary vs spec security model', () => {
     'POST /api/integrations/plivo/answer',
     'POST /api/integrations/plivo/dial-status',
     'POST /api/integrations/plivo/hangup',
+    // M064 call-back line (dark): mounted pre-auth; its trust boundary is the secret path key
+    // (constant-time over sha256 digests) plus, once a Plivo auth token is set, the V3 signature.
+    // Disabled it answers 503 `plivo_callback_disabled`, and its own catch-all answers every other
+    // path under the prefix with an empty 404, so it never falls through to the recruiter 401.
+    'POST /api/integrations/plivo-callback/{key}/answer',
+    'POST /api/integrations/plivo-callback/{key}/digits',
+    'POST /api/integrations/plivo-callback/{key}/hangup',
     'POST /api/livekit/grant/recording',
     // Phase 9 L4 exact public allowlist (method+path precise).
     'GET /api/status',

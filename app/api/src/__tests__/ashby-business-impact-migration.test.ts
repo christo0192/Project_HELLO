@@ -337,6 +337,14 @@ describe('0140 shape', () => {
       // 0246_whatsapp_book_call.sql (M063, WhatsApp call booking) adds a source to phone_appointments, columns to the
       // whatsapp_* tables and whatsapp_book_* functions, and re-declares three functions; it alters none of these tables.
       '0246_whatsapp_book_call.sql',
+      // 0250_phone_caller_lines.sql (M064, caller-number pool) adds phone tables, attempt columns and functions; it alters none of these tables.
+      '0250_phone_caller_lines.sql',
+      // 0251_phone_retry_slot.sql (M064, re-dial spread) adds slot functions and re-declares list_phone_due; it alters none of these tables.
+      '0251_phone_retry_slot.sql',
+      // 0252_phone_rejections.sql (M064, the rejection rule) re-declares apply_phone_event plus marked hunks; it alters none of these tables.
+      '0252_phone_rejections.sql',
+      // 0253_phone_callback_line.sql (M064, the call-back line) adds phone_callback_* functions and the call-back due read; it alters none of these tables.
+      '0253_phone_callback_line.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

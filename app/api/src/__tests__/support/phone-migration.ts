@@ -84,6 +84,15 @@ export const MIGRATION_0246_PATH = fileURLToPath(
 
 export const MIGRATION_0246 = readFileSync(MIGRATION_0246_PATH, 'utf8');
 
+// 0252 (M064, the rejection rule) re-declares apply_phone_event from 0195 BYTE
+// FOR BYTE plus three marked hunks (m064-rejections-migration.test.ts). It is
+// the newest apply_phone_event body, so it sits FIRST.
+export const MIGRATION_0252_PATH = fileURLToPath(
+  new URL('../../../../supabase/migrations/0252_phone_rejections.sql', import.meta.url),
+);
+
+export const MIGRATION_0252 = readFileSync(MIGRATION_0252_PATH, 'utf8');
+
 export const MIGRATION_0215_PATH = fileURLToPath(
   new URL('../../../../supabase/migrations/0215_phone_jd_1500.sql', import.meta.url),
 );
@@ -498,6 +507,9 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0252 — the rejection rule: apply_phone_event (0195 + three marked hunks),
+    // so it precedes 0246 and everything else.
+    { name: '0252', sql: MIGRATION_0252 },
     // 0246 — WhatsApp call booking: schedule_phone_appointment (0114 + one
     // marked source hunk) and chk_phone_appointments_source, so it precedes 0114
     // and everything else.

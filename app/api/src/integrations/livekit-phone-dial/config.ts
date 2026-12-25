@@ -41,6 +41,9 @@ const _contractVisibleEnvReads = [
   process.env.PHONE_BOUNCE_TRUNK_ID,
   process.env.PHONE_BOUNCE_SIP_USER,
   process.env.PHONE_AGENT_JOIN_TIMEOUT_SEC,
+  // M064: the dial stamp and the caller-line pool, both OFF unless exactly `on`.
+  process.env.PHONE_DIAL_STAMP,
+  process.env.PHONE_CALLER_POOL,
 ];
 void _contractVisibleEnvReads;
 
@@ -161,6 +164,29 @@ export interface PhoneDialConfig {
    * fail-closed when bounce is on.
    */
   bounceSipUser: string;
+  /**
+   * ── M064: THE DIAL STAMP (`PHONE_DIAL_STAMP`), default OFF ─────────────
+   * True only when `PHONE_DIAL_STAMP` is exactly `on`. When true the runtime
+   * wires a `dialStamp` dep and every dial calls `stamp_phone_attempt_dial`
+   * just before Gate 5 (bounded, never changes the dial). OFF: no dep, no RPC,
+   * the dial is exactly as before.
+   *
+   * Optional ONLY so hand-assembled configs (Canary-1's pinned direct-dial
+   * config) keep compiling; `loadPhoneDialConfig` always sets it, and absent
+   * reads as OFF.
+   */
+  dialStampEnabled?: boolean;
+  /**
+   * ── M064: THE CALLER-LINE POOL (`PHONE_CALLER_POOL`), default OFF ──────
+   * `PHONE_CALLER_POOL === 'on' && PHONE_DIAL_STAMP === 'on' && !bounceMode`.
+   * When true the runtime wires a `callerLines` dep and the trunk is picked
+   * from the active caller lines instead of `sipTrunkId`. The pool needs the
+   * stamp (it is what records which line a dial left from), and bounce mode
+   * dials its own trunk, so either one missing turns the pool off.
+   *
+   * Optional for the same reason as `dialStampEnabled`; absent reads as OFF.
+   */
+  callerPoolEnabled?: boolean;
 }
 
 /**
@@ -189,6 +215,9 @@ function boundedInt(
 export function loadPhoneDialConfig(
   source: NodeJS.ProcessEnv = process.env,
 ): PhoneDialConfig {
+  const bounceMode = source.PHONE_BOUNCE_MODE === 'true';
+  // M064: exactly `on` arms each switch; anything else (unset included) is OFF.
+  const dialStampEnabled = source.PHONE_DIAL_STAMP === 'on';
   return {
     sipTrunkId: boundedOpaqueId(source.PHONE_SIP_TRUNK_ID, 128),
     agentName: boundedOpaqueId(source.PHONE_AGENT_NAME, 64),
@@ -204,13 +233,16 @@ export function loadPhoneDialConfig(
     // The SAME `=== 'true'` idiom the domain master switch uses: anything but
     // the exact string `true` is OFF, which is fail-closed for a flag that
     // reroutes every dial.
-    bounceMode: source.PHONE_BOUNCE_MODE === 'true',
+    bounceMode,
     // The bounce trunk is a provider trunk id, the same class as `sipTrunkId`.
     bounceTrunkId: boundedOpaqueId(source.PHONE_BOUNCE_TRUNK_ID, 128),
     // A short endpoint username. 64 is generous for a SIP user and keeps the
     // bound well under anything a provider would accept, so a runaway value is
     // dropped to empty (fail-closed) rather than sent.
     bounceSipUser: boundedOpaqueId(source.PHONE_BOUNCE_SIP_USER, 64),
+    dialStampEnabled,
+    // The pool is effective only with the stamp on and bounce off (§2.1).
+    callerPoolEnabled: source.PHONE_CALLER_POOL === 'on' && dialStampEnabled && !bounceMode,
   };
 }
 

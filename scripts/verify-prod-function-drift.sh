@@ -152,6 +152,13 @@
 # rules hold is never in flight, stale or noticed), pinned on `whatsapp_book_gate`. No earlier body contains its
 # token. Appended at the end only.
 #
+# 0250 to 0253 (M064, caller-number pool, re-dial spread, rejection rule, call-back line). 0250's dial stamp is
+# new (a missing one fails the regprocedure cast), pinned on `requested_by` (it records who asked for the dial).
+# 0251 re-declares the due read (0186 + the retry-slot qualifier), pinned on `phone_retry_slot_holds`. 0252
+# re-declares the event apply (0195 + three marked rejection hunks), pinned on `phone_max_rejections_per_cycle`.
+# No earlier body contains either token. 0253's call-back digits and press are new, pinned on
+# `suppress_candidate_phone` (press 9 stops calls) and `PCB01` (the press's own refusal code). Appended at the end only.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -263,6 +270,11 @@ CHECKS=(
   "screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)|whatsapp_book_gate"
   "screening_v2.whatsapp_chat_settle(uuid,timestamptz,text,text,text,timestamptz)|book_tap_at"
   "screening_v2.whatsapp_plan(timestamptz,integer,integer,integer,boolean,text[])|whatsapp_book_gate"
+  "screening_v2.stamp_phone_attempt_dial(uuid,uuid,uuid,timestamptz)|requested_by"
+  "screening_v2.list_phone_due(timestamptz,integer,integer,uuid,boolean)|phone_retry_slot_holds"
+  "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|phone_max_rejections_per_cycle"
+  "screening_v2.phone_callback_digits(text,text,text,timestamptz)|suppress_candidate_phone"
+  "screening_v2.phone_callback_press(uuid,timestamptz)|PCB01"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

@@ -475,10 +475,12 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // appends eight: the six bodies it re-declares (the booking writer, the apply action,
     // the inbound map, the WhatsApp gate, the chat settle, the warm planner), its booked-call due
     // read and its take
-    // (whatsapp-book-migration.test.ts), and nothing else follows.
+    // (whatsapp-book-migration.test.ts), then 0250 (M064) appends one: the dial stamp; 0251 one:
+    // the due read it re-declares; 0252 one: the event apply it re-declares; 0253 two: the
+    // call-back digits and press, and nothing else follows.
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8);
+        + 8 + 1 + 1 + 1 + 2);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -580,6 +582,11 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'phone_whatsapp_gate',
       'whatsapp_chat_settle',
       'whatsapp_plan',
+      'stamp_phone_attempt_dial',
+      'list_phone_due',
+      'apply_phone_event',
+      'phone_callback_digits',
+      'phone_callback_press',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

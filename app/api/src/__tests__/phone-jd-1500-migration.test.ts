@@ -33,8 +33,10 @@ describe('0215 placement and shape', () => {
     const later = files.filter((f) => f > '0215_phone_jd_1500.sql');
     for (const f of later) expect(read(`app/supabase/migrations/${f}`), f).not.toContain(FROM);
     // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment and the appointment source CHECK, so it sits first.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0246');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0215');
+    // 0252 (M064, the rejection rule) re-declares apply_phone_event, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0252');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0246');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0215');
     expect(functionBody('get_phone_assessment_state')).toContain('left(v_role.jd, 1500)');
   });
 

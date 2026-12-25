@@ -459,6 +459,7 @@ const ENGAGEMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   whatsapp_no_reply: 'No reply on WhatsApp',
   whatsapp_undeliverable: 'The WhatsApp message could not be delivered, so Christy did not call.',
   whatsapp_opt_out: 'Stopped on WhatsApp',
+  rejected_twice: 'Declined our calls twice',
 };
 
 /** Why a screening cycle is in its state, in a recruiter's words. */

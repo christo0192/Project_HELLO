@@ -179,7 +179,7 @@ describe('0193: work_probe is 0192\'s, word for word, with the phone key filled'
 const SOURCES: Array<{ fn: string; file: string; drives: string }> = [
   { fn: 'phone_due_gate', file: '0186_m045_phone_due_read.sql', drives: 'control_present, halted, halt_reason, test_gate' },
   { fn: 'phone_due_any', file: '0186_m045_phone_due_read.sql', drives: 'due_exists (dialable mode)' },
-  { fn: 'list_phone_due', file: '0186_m045_phone_due_read.sql', drives: 'due_exists (the legacy copy mirrors its due CTE)' },
+  { fn: 'list_phone_due', file: '0251_phone_retry_slot.sql', drives: 'due_exists (the legacy copy mirrors its due CTE, unchanged by 0251; dialable mode reaches 0251 through phone_due_any)' },
   { fn: 'reclaim_phone_attempt_leases', file: '0112_phone_dial_orchestration_hardening.sql', drives: 'expired_attempt_leases' },
   { fn: 'phone_answered_reclaim_grace', file: '0096_phone_live_call_protection.sql', drives: 'expired_attempt_leases (the grace)' },
   { fn: 'expire_phone_appointments', file: '0114_phone_outcome_integrity.sql', drives: 'appointments_overdue' },
