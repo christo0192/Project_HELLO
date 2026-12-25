@@ -1,27 +1,17 @@
 /**
- * "Estimated length: 27 min of 30 min" with a bar against the bot's maximum length (design 1.1 item 4).
- * Over the limit is a warning in words, never a colour alone, and never blocks publishing.
+ * The bot's length, as one line at the top of the Questions tab: "Estimated length: about 20 minutes".
+ * There is no maximum: Lexy takes the time each topic needs. Over the 60-minute safety stop a second
+ * line says what happens then, in words; it never blocks publishing.
  */
-import { cx } from '../design';
-import { estimateMinutes, estimateOverLimit } from '../../lib/lexy-bots-estimate';
+import { estimateMinutes, estimateOverSafetyStop } from '../../lib/lexy-bots-estimate';
+import { LENGTH_FIELD_ID, issueWords } from './script-model';
 
-export function LengthBar({ seconds, maxMinutes }: { seconds: number; maxMinutes: number }) {
+export function EstimatedLength({ seconds }: { seconds: number }) {
   const minutes = estimateMinutes(seconds);
-  const over = estimateOverLimit(seconds, maxMinutes);
-  const share = Math.min(1, seconds / Math.max(1, maxMinutes * 60));
   return (
-    <div className="flex flex-col gap-1.5" data-lexy-length="">
-      <p className="text-label text-ink">
-        {over
-          ? `Estimated ${minutes} min, longer than the ${maxMinutes}-minute limit. Lexy will use fewer follow-ups and may not reach the last topics.`
-          : `Estimated length: ${minutes} min of ${maxMinutes} min`}
-      </p>
-      <div aria-hidden="true" className="h-1.5 w-full overflow-hidden rounded-chip bg-[var(--rule)]">
-        <div
-          className={cx('h-full rounded-chip', over ? 'bg-warning' : 'bg-ink-secondary')}
-          style={{ width: `${Math.round(share * 100)}%` }}
-        />
-      </div>
+    <div id={LENGTH_FIELD_ID} tabIndex={-1} className="flex flex-col gap-1" data-lexy-length="">
+      <p className="text-label tabular-nums text-ink">{`Estimated length: about ${minutes} minutes`}</p>
+      {estimateOverSafetyStop(seconds) && <p className="text-label font-medium text-warning-text">{issueWords('estimate_over_safety_stop')}</p>}
     </div>
   );
 }

@@ -27,14 +27,14 @@ import { BotScorecardEditor } from '../components/lexy-bots/BotScorecardEditor';
 import { BotSettingsForm } from '../components/lexy-bots/BotSettingsForm';
 import { statusWordsFor } from '../components/lexy-bots/BotList';
 import { IssueSummary } from '../components/lexy-bots/IssueSummary';
-import { LengthBar } from '../components/lexy-bots/LengthBar';
+import { EstimatedLength } from '../components/lexy-bots/LengthBar';
 import { PublishBanner } from '../components/lexy-bots/PublishBanner';
 import { SaveIndicator } from '../components/lexy-bots/SaveIndicator';
 import { ScriptEditor } from '../components/lexy-bots/ScriptEditor';
 import { TOUCH } from '../components/lexy-bots/TopicCard';
 import { EditorContext, EditorStableContext, mapTopic } from '../components/lexy-bots/editor-context';
 import type { EditorContextValue, EditorStableValue, TypedIssue } from '../components/lexy-bots/editor-context';
-import { draftContent, issueTarget, issueTopicId, issueWords } from '../components/lexy-bots/script-model';
+import { compareOrder, draftContent, issueLine, issueOrder, issueTarget, issueTopicId, issueWords, placedTopics } from '../components/lexy-bots/script-model';
 import type { EditorTab, IssueTarget } from '../components/lexy-bots/script-model';
 import { useBotDraft } from '../components/lexy-bots/useBotDraft';
 import { useConfirm } from '../components/lexy-bots/ConfirmDialog';
@@ -47,6 +47,8 @@ import {
   getLexyBot,
   getLexyBotHistory,
   issuesFromError,
+  LEXY_RETIRED_MAX_MINUTES,
+  listLexyBotJobs,
   lexyBotErrorCopy,
   LEXY_HISTORY_STALE_MS,
   lexyBotKeys,
@@ -56,7 +58,9 @@ import {
   takeLexyBotOffline,
 } from '../lib/lexy-bots';
 import type { LexyBot, LexyScorecard, LexyScript, LexyVersion } from '../lib/lexy-bots';
-import { estimateScript } from '../lib/lexy-bots-estimate';
+import { namesForJobs, readLiveJobNames } from '../lib/ashby-job-names';
+import { useAdminCache } from '../lib/query/admin';
+import { estimateMinutes, estimateScript } from '../lib/lexy-bots-estimate';
 import { useAppQuery, useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
 import type { AppQueryClient } from '../lib/query/scope';
 
@@ -241,7 +245,15 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
   );
 
   // ── Open parts, focus after render, the live region ───────────────────
-  const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set());
+  /**
+   * Folded parts. An opened bot shows its topics as a compact outline: every topic card starts folded,
+   * except one with a problem to fix. Blocks and sections stay open. A topic added on this visit is
+   * open (it is not in the set). Nothing is stored: the next visit starts folded again.
+   */
+  const [closed, setClosed] = useState<ReadonlySet<string>>(() => {
+    const withProblem = new Set(bot.issues.errors.map((issue) => issueTopicId(issue, bot.script)));
+    return new Set(placedTopics(bot.script).filter((p) => !withProblem.has(p.topic.id)).map((p) => `topic:${p.topic.id}`));
+  });
   const isOpen = useCallback((key: string) => !closed.has(key), [closed]);
   const setOpen = useCallback((key: string, open: boolean) => {
     setClosed((prev) => {
@@ -295,9 +307,29 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
     }
     return map;
   }, [issues.errors]);
+  /**
+   * Fields typed in since the save whose answer gave them an error: that error is stale (the text it was
+   * about is gone), so it is not shown until a save that holds the new text answers. The line no longer
+   * flashes under a field already put right, and the page does not move under the pointer.
+   */
+  const editedAt = useRef(new Map<string, number>());
+  const [staleFields, setStaleFields] = useState<ReadonlySet<string>>(() => new Set());
+  const markEdited = (fieldId: string) => {
+    if (!fieldId || !errorByField.has(fieldId)) return;
+    editedAt.current.set(fieldId, editor.changeCount() + 1);
+    setStaleFields((prev) => (prev.has(fieldId) ? prev : new Set(prev).add(fieldId)));
+  };
+  useEffect(() => {
+    const saved = editor.savedChangeCount();
+    setStaleFields((prev) => {
+      const next = new Set([...prev].filter((id) => (editedAt.current.get(id) ?? 0) > saved));
+      return next.size === prev.size ? prev : next;
+    });
+    // After every render: a landed save may hold the newer text (`editor` is new on each render).
+  }, [editor]);
   const fieldError = useCallback(
-    (fieldId: string) => (publishAttempt > 0 || touched.has(fieldId) ? errorByField.get(fieldId) : undefined),
-    [errorByField, publishAttempt, touched],
+    (fieldId: string) => ((publishAttempt > 0 || touched.has(fieldId)) && !staleFields.has(fieldId) ? errorByField.get(fieldId) : undefined),
+    [errorByField, publishAttempt, touched, staleFields],
   );
   const warningsByTopic = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -311,6 +343,18 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
   }, [issues.warnings]);
   const empty = useMemo(() => new Set<string>(), []);
   const topicWarnings = useCallback((topicId: string) => warningsByTopic.get(topicId) ?? empty, [warningsByTopic, empty]);
+
+  // A publish attempt that found problems opens every topic card that has one.
+  useEffect(() => {
+    if (publishAttempt === 0) return;
+    const ids = editorRef.current.currentIssues().errors.map((issue) => issueTopicId(issue, scriptNow.current)).filter((id): id is string => id !== null);
+    if (ids.length === 0) return;
+    setClosed((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.delete(`topic:${id}`);
+      return next.size === prev.size ? prev : next;
+    });
+  }, [publishAttempt]);
 
   const reveal = useCallback(
     (target: IssueTarget) => {
@@ -350,9 +394,12 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const getDraft = useCallback(() => draftRef.current, []);
+  // The role details as loaded: a change to them makes a question Hiku wrote out of date.
+  const [loadedRole] = useState(() => ({ role_name: bot.settings.role_name, job_description: bot.settings.job_description }));
+  const roleDetailsChanged = draft.settings.role_name !== loadedRole.role_name || draft.settings.job_description !== loadedRole.job_description;
   const stable = useMemo<EditorStableValue>(
-    () => ({ botId: bot.id, canEdit, getDraft, updateScript, updateTopic, fieldError, topicWarnings, announce, isOpen, setOpen, focusLater, confirm }),
-    [bot.id, canEdit, getDraft, updateScript, updateTopic, fieldError, topicWarnings, announce, isOpen, setOpen, focusLater, confirm],
+    () => ({ botId: bot.id, canEdit, getDraft, update, updateScript, updateTopic, fieldError, topicWarnings, announce, isOpen, setOpen, focusLater, confirm, roleDetailsChanged }),
+    [bot.id, canEdit, getDraft, update, updateScript, updateTopic, fieldError, topicWarnings, announce, isOpen, setOpen, focusLater, confirm, roleDetailsChanged],
   );
 
   const context = useMemo<EditorContextValue>(
@@ -393,9 +440,17 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
     },
     cache,
   );
-  const latestContent = useMemo(() => {
+  const latestVersion = useMemo(() => {
     const versions = history.data?.versions ?? [];
-    const latest = versions.reduce<LexyVersion | null>((best, v) => (best === null || v.version > best.version ? v : best), null);
+    return versions.reduce<LexyVersion | null>((best, v) => (best === null || v.version > best.version ? v : best), null);
+  }, [history.data]);
+  // What candidates get: the published version's estimate (the attach dialog's "booked before" line).
+  const publishedEstimateSeconds = useMemo(
+    () => (latestVersion?.script ? estimateScript(latestVersion.script).total_seconds : null),
+    [latestVersion],
+  );
+  const latestContent = useMemo(() => {
+    const latest = latestVersion;
     if (!latest || !latest.script || !latest.scorecard || !latest.spoken) return null;
     const spoken = latest.spoken;
     return draftContent({
@@ -409,7 +464,7 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
         candidate_facts: spoken.candidate_facts ?? '',
       },
     });
-  }, [history.data]);
+  }, [latestVersion]);
   const draftNow = useMemo(() => draftContent(draft), [draft]);
   const hasChanges = latestContent !== null
     ? draftNow !== latestContent
@@ -418,12 +473,29 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
       : editor.saveCount > publishedAtSave;
 
 
+  /**
+   * The short confirmation before going live or publishing changes (it was one press before): the bot,
+   * its topics and estimated length, the jobs it runs on, and the warnings, if any. Only when nothing
+   * stops the publish: problems to fix show their list instead, as before.
+   */
+  // "N topics" counts the main interview's topics (warm-ups, checks and closing questions are not counted).
+  const mainTopics = draft.script.core.sections.reduce((sum, section) => sum + section.topics.length, 0);
+  // The jobs it runs on, named as the Jobs tab names them; null when they could not be read (no line).
+  const [confirmPublish, setConfirmPublish] = useState<{ goLive: boolean; jobNames: string[] | null } | null>(null);
+  // The banner's Go live / Publish changes button: focus goes back to it when the dialog closes.
+  const publishButtonRef = useRef<HTMLButtonElement>(null);
+  const admin = useAdminCache();
+  const isAdmin = useAuthRole() === 'admin';
+
   async function publish() {
     if (busy || !canEdit) return;
     setBusy('publish');
     setActionError(null);
     setActionDone(null);
     try {
+      // The draft the server holds may still carry an older maximum (20, say), and the API before it was
+      // retired publishes what it holds: save it once with 30 first. Only here, never for opening the page.
+      if (editor.serverMaxMinutes() !== LEXY_RETIRED_MAX_MINUTES) update((d) => d);
       const saved = await editor.flush();
       if (!saved) {
         setActionError('The latest changes are not saved yet, so nothing was published. Retry the save first.');
@@ -434,7 +506,39 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
         setPublishAttempt((n) => n + 1);
         return;
       }
-      const goLive = status !== 'live';
+      // The jobs as they are now; when they cannot be read the dialog leaves that line out.
+      const [jobs, liveNames] = await Promise.all([
+        jobsQuery.refetch().then((result) => result.data ?? null, () => null),
+        isAdmin ? readLiveJobNames(admin) : Promise.resolve(null),
+      ]);
+      const names = jobs === null ? null : namesForJobs(jobs, liveNames);
+      setConfirmPublish({
+        goLive: status !== 'live',
+        jobNames: jobs === null || names === null ? null : jobs.map((job) => names.get(job.external_job_id) ?? 'Untitled job'),
+      });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function confirmAndPublish() {
+    if (!confirmPublish || busy || !canEdit) return;
+    const goLive = confirmPublish.goLive;
+    setBusy('publish');
+    setActionError(null);
+    try {
+      // Anything typed since the dialog opened is saved first: what goes out is the draft the dialog shows.
+      const saved = await editor.flush();
+      if (!saved) {
+        setConfirmPublish(null);
+        setActionError('The latest changes are not saved yet, so nothing was published. Retry the save first.');
+        return;
+      }
+      if (typedIssues.size > 0 || editor.currentIssues().errors.length > 0) {
+        setConfirmPublish(null);
+        setPublishAttempt((n) => n + 1);
+        return;
+      }
       const answer = await publishLexyBot(bot.id, editor.revision(), goLive);
       setPublishedAtSave(editor.currentSaveCount());
       setPublishedStatus(answer.status ?? 'live');
@@ -446,12 +550,14 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
         : goLive
           ? `${draft.settings.name || 'The bot'} is live${answer.version ? `, as version ${answer.version}` : ''}.`
           : `Changes published${answer.version ? ` as version ${answer.version}` : ''}. Interviews that have not started yet get them.`;
+      // Said once: the success notice sits in a status region (not also in the editor's live region).
       setActionDone(message);
-      announce(message);
+      setConfirmPublish(null);
       void cache.client.invalidateQueries({ queryKey: lexyBotKeys.all(prefix) });
       onRefetch();
       void cache.client.invalidateQueries({ queryKey: lexyBotKeys.history(prefix, bot.id) });
     } catch (e) {
+      setConfirmPublish(null);
       if (lexyErrorCode(e) === 'draft_invalid') {
         const refused = issuesFromError(e);
         if (refused) editor.replaceIssues(refused);
@@ -549,7 +655,6 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
       settings: {
         ...d.settings,
         ...(typeof spoken.role_name === 'string' ? { role_name: spoken.role_name } : {}),
-        ...(typeof spoken.max_minutes === 'number' ? { max_minutes: spoken.max_minutes } : {}),
         ...(typeof spoken.job_description === 'string' ? { job_description: spoken.job_description } : {}),
         ...(typeof spoken.candidate_facts === 'string' ? { candidate_facts: spoken.candidate_facts } : {}),
       },
@@ -565,15 +670,37 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
     );
   }
 
+  // The jobs this bot runs on (the Jobs tab reads the same key): a bot attached to a job cannot be taken
+  // offline or archived, so those actions say why instead of failing after the press.
+  const jobsQuery = useAppQuery(
+    { queryKey: lexyBotKeys.jobs(prefix, bot.id), queryFn: ({ signal }) => listLexyBotJobs(bot.id, signal), staleTime: 0, enabled: canEdit },
+    cache,
+  );
+  const attached = jobsQuery.data ? jobsQuery.data.length > 0 : bot.jobs_count > 0;
+  const attachedReason = attached ? 'Remove it from its jobs first' : undefined;
   const menu: OverflowMenuItem[] = [
     { key: 'duplicate', label: 'Duplicate', onSelect: () => void duplicate(), disabled: !canChange },
     ...(canEdit && status === 'live'
-      ? [{ key: 'offline', label: 'Take offline', haspopup: 'dialog' as const, onSelect: () => setConfirming('offline') }]
+      ? [{ key: 'offline', label: 'Take offline', haspopup: 'dialog' as const, disabled: attached, disabledReason: attachedReason, onSelect: () => setConfirming('offline') }]
       : []),
-    ...(canEdit ? [{ key: 'archive', label: 'Archive', tone: 'danger' as const, haspopup: 'dialog' as const, onSelect: () => setConfirming('archive') }] : []),
+    ...(canEdit
+      ? [{ key: 'archive', label: 'Archive', tone: 'danger' as const, haspopup: 'dialog' as const, disabled: attached, disabledReason: attachedReason, onSelect: () => setConfirming('archive') }]
+      : []),
   ];
 
   const estimate = estimateScript(draft.script);
+  // "Open all" / "Fold all": every topic card at once (sections and blocks are not touched).
+  const topicKeys = placedTopics(draft.script).map((p) => `topic:${p.topic.id}`);
+  const allTopicsOpen = topicKeys.every((key) => !closed.has(key));
+  const setAllTopics = (open: boolean) =>
+    setClosed((prev) => {
+      const next = new Set(prev);
+      for (const key of topicKeys) {
+        if (open) next.delete(key);
+        else next.add(key);
+      }
+      return next;
+    });
   const statusWords = statusWordsFor(status, bot.latest_version !== null || publishedStatus !== null);
   const conflict = editor.saveState === 'conflict';
 
@@ -582,6 +709,7 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
     <EditorContext.Provider value={context}>
       <div
         className="space-y-6"
+        onChangeCapture={(event) => markEdited((event.target as HTMLElement).id)}
         onBlurCapture={(event) => {
           const id = (event.target as HTMLElement).id;
           if (id) setTouched((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
@@ -627,6 +755,7 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
           hasChanges={hasChanges}
           canEdit={canEdit && !conflict}
           busy={busy}
+          publishRef={publishButtonRef}
           onPublish={() => void publish()}
           onDiscard={() => void discard()}
         />
@@ -659,7 +788,14 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
               // Only the selected tab's content is in the page: the draft lives here, not in the panels.
               panel: tab !== 'questions' ? null : (
                 <div className="flex flex-col gap-6">
-                  <LengthBar seconds={estimate.total_seconds} maxMinutes={draft.settings.max_minutes} />
+                  <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+                    <EstimatedLength seconds={estimate.total_seconds} />
+                    {topicKeys.length > 0 && (
+                      <Button type="button" variant="ghost" size="sm" className={TOUCH} onClick={() => setAllTopics(!allTopicsOpen)}>
+                        {allTopicsOpen ? 'Fold all' : 'Open all'}
+                      </Button>
+                    )}
+                  </div>
                   <ScriptEditor />
                 </div>
               ),
@@ -669,11 +805,53 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
             {
               id: 'jobs',
               label: 'Jobs',
-              panel: tab !== 'jobs' ? null : <BotJobsTab botId={bot.id} botName={draft.settings.name || 'this bot'} status={status} canChange={canChange} />,
+              panel: tab !== 'jobs' ? null : <BotJobsTab botId={bot.id} botName={draft.settings.name || 'this bot'} status={status} canChange={canChange} estimateSeconds={publishedEstimateSeconds ?? estimate.total_seconds} />,
             },
             { id: 'changes', label: 'Changes', panel: tab !== 'changes' ? null : <BotHistoryTab botId={bot.id} canEdit={canEdit} onCopy={(version) => void copyIntoDraft(version)} /> },
           ]}
         />
+
+        <Dialog
+          open={confirmPublish !== null}
+          onClose={() => setConfirmPublish(null)}
+          idPrefix="lexy-bot-publish"
+          title={confirmPublish?.goLive === false
+            ? `Publish changes to ${draft.settings.name || 'this bot'}?`
+            : `Go live with ${draft.settings.name || 'this bot'}?`}
+          description={`${mainTopics} ${mainTopics === 1 ? 'topic' : 'topics'}, estimated length about ${estimateMinutes(estimate.total_seconds)} minutes`}
+          returnFocusRef={publishButtonRef}
+          busy={busy === 'publish'}
+        >
+          {confirmPublish && (
+            <div className="flex flex-col gap-3">
+              {confirmPublish.jobNames !== null && (
+                <p className="text-label text-ink-secondary">
+                  {confirmPublish.jobNames.length === 0 ? 'Not on any job yet' : `Runs on ${confirmPublish.jobNames.join(', ')}`}
+                </p>
+              )}
+              {/* The newest save's warnings: the draft that is published, not a copy from when the dialog opened. */}
+              {issues.warnings.length > 0 && (
+                <InlineNotice tone="warning" role="none">
+                  <ul className="flex flex-col gap-1" aria-label="Things to check">
+                    {[...issues.warnings]
+                      .sort((a, b) => compareOrder(issueOrder(a), issueOrder(b)))
+                      .map((warning, index) => (
+                        <li key={`${warning.path}-${warning.code}-${index}`}>{issueLine(warning, draft.script, 'warning')}</li>
+                      ))}
+                  </ul>
+                </InlineNotice>
+              )}
+              <div className="mt-1 flex flex-wrap justify-end gap-2">
+                <Button type="button" variant="ghost" className={TOUCH} disabled={busy === 'publish'} onClick={() => setConfirmPublish(null)}>
+                  Not yet
+                </Button>
+                <Button type="button" variant="primary" className={TOUCH} loading={busy === 'publish'} onClick={() => void confirmAndPublish()}>
+                  {confirmPublish.goLive ? 'Go live' : 'Publish changes'}
+                </Button>
+              </div>
+            </div>
+          )}
+        </Dialog>
 
         <Dialog
           open={confirming !== null}

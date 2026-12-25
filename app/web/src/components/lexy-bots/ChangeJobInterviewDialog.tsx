@@ -7,9 +7,12 @@ import { useEffect, useMemo, useState } from 'react';
 import type { RefObject } from 'react';
 import { Button, Combobox, Dialog, InlineNotice } from '../design';
 import type { ComboboxOption } from '../design';
-import { attachLexyBotJob, bookedWords, countLexyJobBooked, detachLexyBotJob, lexyBotErrorCopy } from '../../lib/lexy-bots';
+import { attachLexyBotJob, attachWarningLines, bookedWords, countLexyJobBooked, detachLexyBotJob, lexyBotErrorCopy } from '../../lib/lexy-bots';
 import type { JobBookedCounts } from '../../lib/lexy-bots';
 import type { LexyBotSummary } from '../../lib/lexy-bots';
+import { estimateMinutes } from '../../lib/lexy-bots-estimate';
+import { AttachResultDone, AttachResultStatus } from './AttachJobDialog';
+import type { AttachOutcome } from './AttachJobDialog';
 import { TOUCH } from './TopicCard';
 
 export const MOCK_CALL_LABEL = 'Mock call role-play';
@@ -18,7 +21,7 @@ export const MOCK_CALL_LABEL = 'Mock call role-play';
 export function interviewOptions(bots: readonly LexyBotSummary[]): ComboboxOption[] {
   return [
     { value: '', label: MOCK_CALL_LABEL, description: 'The built-in sales mock call.' },
-    ...bots.filter((bot) => bot.status === 'live').map((bot) => ({ value: bot.id, label: bot.name || 'Untitled bot', description: `Structured interview, up to ${bot.max_minutes} min` })),
+    ...bots.filter((bot) => bot.status === 'live').map((bot) => ({ value: bot.id, label: bot.name || 'Untitled bot', description: bot.estimate_seconds === null ? 'Structured interview' : `Structured interview, about ${estimateMinutes(bot.estimate_seconds)} min` })),
   ];
 }
 
@@ -40,6 +43,8 @@ export function ChangeJobInterviewDialog({ open, externalJobId, jobName, current
   const [booked, setBooked] = useState<JobBookedCounts | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** A switch to a bot that went through with warnings: shown here until Done. */
+  const [result, setResult] = useState<AttachOutcome | null>(null);
   const options = useMemo(() => interviewOptions(bots), [bots]);
   const chosenBot = bots.find((bot) => bot.id === choice) ?? null;
   const toMockCall = choice === '' && current !== null;
@@ -54,6 +59,7 @@ export function ChangeJobInterviewDialog({ open, externalJobId, jobName, current
     setKeep(true);
     setBooked(null);
     setError(null);
+    setResult(null);
   }, [open, currentId]);
 
   useEffect(() => {
@@ -73,15 +79,20 @@ export function ChangeJobInterviewDialog({ open, externalJobId, jobName, current
     setError(null);
     try {
       if (toMockCall && current) {
-        const result = await detachLexyBotJob(current.id, externalJobId, keep);
+        const detached = await detachLexyBotJob(current.id, externalJobId, keep);
         onDone(
           keep
-            ? `${jobName} now uses the mock call role-play. ${result.kept} booked ${result.kept === 1 ? 'interview stays' : 'interviews stay'} on ${current.name}.`
+            ? `${jobName} now uses the mock call role-play. ${detached.kept} booked ${detached.kept === 1 ? 'interview stays' : 'interviews stay'} on ${current.name}.`
             : `${jobName} now uses the mock call role-play, for booked interviews too.`,
         );
       } else if (chosenBot) {
-        const result = await attachLexyBotJob(chosenBot.id, externalJobId, replacing);
-        onDone(result.unchanged ? `${jobName} already uses ${chosenBot.name}.` : `${jobName} now uses ${chosenBot.name}.${result.tied > 0 ? ` ${result.tied} booked ${result.tied === 1 ? 'interview' : 'interviews'} will use it too.` : ''}`);
+        const answer = await attachLexyBotJob(chosenBot.id, externalJobId, replacing);
+        const message = answer.unchanged
+          ? `${jobName} already uses ${chosenBot.name}.`
+          : `${jobName} now uses ${chosenBot.name}.${answer.tied > 0 ? ` ${answer.tied} booked ${answer.tied === 1 ? 'interview' : 'interviews'} will use it too.` : ''}`;
+        const lines = attachWarningLines(answer.warnings, chosenBot.estimate_seconds);
+        if (lines.length === 0) onDone(message);
+        else setResult({ message, lines });
       }
     } catch (e) {
       setError(lexyBotErrorCopy(e, 'The interview was not changed.'));
@@ -94,13 +105,18 @@ export function ChangeJobInterviewDialog({ open, externalJobId, jobName, current
   return (
     <Dialog
       open={open}
-      onClose={onClose}
+      // Closed on the result: the job was switched, so the page is told as by Done.
+      onClose={() => (result ? onDone(result.message) : onClose())}
       idPrefix="lexy-job-interview"
       title={`Interview for ${jobName}`}
-      description="Interviews for this job that have not started yet use the interview chosen here."
+      description={result ? undefined : 'Interviews for this job that have not started yet use the interview chosen here.'}
       returnFocusRef={returnFocusRef}
       busy={busy}
     >
+      <AttachResultStatus result={result} />
+      {result ? (
+        <AttachResultDone onDone={() => onDone(result.message)} />
+      ) : (
       <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void save(); }}>
         <div className="flex flex-col gap-1.5">
           <label id="lexy-job-interview-label" htmlFor="lexy-job-interview-picker" className="form-label">
@@ -151,6 +167,7 @@ export function ChangeJobInterviewDialog({ open, externalJobId, jobName, current
           </Button>
         </div>
       </form>
+      )}
     </Dialog>
   );
 }

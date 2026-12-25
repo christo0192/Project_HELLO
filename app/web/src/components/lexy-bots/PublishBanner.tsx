@@ -7,6 +7,7 @@
  *   live, no changes         "Live. Candidates get version N, published at ..."
  *   archived                 read only
  */
+import type { Ref } from 'react';
 import { Button, InlineNotice } from '../design';
 import { formatDateTime } from '../../lib/datetime';
 import type { LexyBotStatus, LexyVersionSummary } from '../../lib/lexy-bots';
@@ -18,6 +19,8 @@ export interface PublishBannerProps {
   hasChanges: boolean;
   canEdit: boolean;
   busy: 'publish' | 'discard' | null;
+  /** On the Go live / Publish changes button (focus goes back to it after the go-live dialog). */
+  publishRef?: Ref<HTMLButtonElement>;
   onPublish: () => void;
   onDiscard: () => void;
 }
@@ -31,7 +34,7 @@ function when(value: string | null): string {
   return sameDay ? `at ${time}` : `at ${time} on ${formatDateTime(value, { day: 'numeric', month: 'short' })}`;
 }
 
-export function PublishBanner({ status, latest, hasChanges, canEdit, busy, onPublish, onDiscard }: PublishBannerProps) {
+export function PublishBanner({ status, latest, hasChanges, canEdit, busy, publishRef, onPublish, onDiscard }: PublishBannerProps) {
   if (status === 'archived') {
     return (
       <InlineNotice tone="neutral" role="none">
@@ -46,7 +49,7 @@ export function PublishBanner({ status, latest, hasChanges, canEdit, busy, onPub
         role="none"
         action={
           canEdit ? (
-            <Button type="button" variant="primary" size="sm" className={TOUCH} loading={busy === 'publish'} aria-disabled={busy !== null} onClick={onPublish}>
+            <Button ref={publishRef} type="button" variant="primary" size="sm" className={TOUCH} loading={busy === 'publish'} aria-disabled={busy !== null} onClick={onPublish}>
               Go live
             </Button>
           ) : undefined
@@ -66,7 +69,7 @@ export function PublishBanner({ status, latest, hasChanges, canEdit, busy, onPub
         action={
           canEdit ? (
             <span className="flex flex-wrap gap-2">
-              <Button type="button" variant="primary" size="sm" className={TOUCH} loading={busy === 'publish'} aria-disabled={busy !== null} onClick={onPublish}>
+              <Button ref={publishRef} type="button" variant="primary" size="sm" className={TOUCH} loading={busy === 'publish'} aria-disabled={busy !== null} onClick={onPublish}>
                 Publish changes
               </Button>
               <Button type="button" variant="secondary" size="sm" className={TOUCH} loading={busy === 'discard'} aria-disabled={busy !== null} onClick={onDiscard}>

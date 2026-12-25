@@ -1,13 +1,12 @@
 /**
- * The Settings tab (design 1.1 item 6): the bot's internal name, the role name Lexy says, its maximum
- * length (10 to 30 minutes), the job description, and the facts Lexy may share.
+ * The Settings tab (design 1.1 item 6): the bot's internal name, the role name Lexy says, the job
+ * description, and the facts Lexy may share. A bot has no maximum length: its estimated length is shown
+ * once, on the Questions tab.
  */
 import { useEffect, useState } from 'react';
 import { Field, InlineNotice, TextArea, TextField } from '../design';
-import { LEXY_MAX_MINUTES, LEXY_MIN_MINUTES, LIMITS } from '../../lib/lexy-bots';
+import { LIMITS } from '../../lib/lexy-bots';
 import type { LexyBotSettings } from '../../lib/lexy-bots';
-import { estimateScript } from '../../lib/lexy-bots-estimate';
-import { LengthBar } from './LengthBar';
 import { useEditor } from './editor-context';
 import { fieldIds } from './script-model';
 
@@ -24,20 +23,15 @@ export function BotSettingsForm() {
   const s = draft.settings;
   const set = (patch: Partial<LexyBotSettings>) => update((d) => ({ ...d, settings: { ...d.settings, ...patch } }));
   const jdDropped = issues.warnings.some((w) => w.code === 'jd_lines_dropped');
-  const minutesId = fieldIds.setting('max_minutes');
-  // The two fields the save refuses when blank or out of range are held here as typed, and reach the
-  // draft only when valid, so a half-typed value never turns into a failed save.
-  // A value left invalid is listed with the problems and holds Publish while its field is on the page;
-  // leaving the tab drops it, and the field then shows the value the draft really has.
+  // The bot name, which the save refuses when blank, is held here as typed and reaches the draft only
+  // when it is not blank, so a half-typed value never turns into a failed save. Left blank, it is listed
+  // with the problems and holds Publish while its field is on the page; leaving the tab drops it, and the
+  // field then shows the name the draft really has.
   const nameId = fieldIds.setting('name');
   const [nameText, setNameText] = useState(s.name);
-  const [minutesText, setMinutesText] = useState(String(s.max_minutes));
   useEffect(() => () => {
     reportTypedIssue(nameId, null);
-    reportTypedIssue(minutesId, null);
-  }, [nameId, minutesId, reportTypedIssue]);
-  const minutesNumber = Number(minutesText);
-  const minutesValid = /^\d+$/.test(minutesText.trim()) && minutesNumber >= LEXY_MIN_MINUTES && minutesNumber <= LEXY_MAX_MINUTES;
+  }, [nameId, reportTypedIssue]);
 
   return (
     <div className="flex max-w-[72ch] flex-col gap-5">
@@ -86,42 +80,6 @@ export function BotSettingsForm() {
           />
         )}
       </Field>
-
-      <div className="flex flex-col gap-3">
-        <Field
-          label="Maximum length, in minutes"
-          id={minutesId}
-          hint={`From ${LEXY_MIN_MINUTES} to ${LEXY_MAX_MINUTES} minutes. Lexy paces the interview to reach the closing in time.`}
-          error={minutesValid ? fieldError(minutesId) : `Choose a whole number from ${LEXY_MIN_MINUTES} to ${LEXY_MAX_MINUTES}.`}
-        >
-          {({ id, describedBy, invalid }) => (
-            <TextField
-              id={id}
-              className="w-28"
-              type="number"
-              inputMode="numeric"
-              min={LEXY_MIN_MINUTES}
-              max={LEXY_MAX_MINUTES}
-              step={1}
-              aria-describedby={describedBy}
-              aria-invalid={invalid || undefined}
-              value={minutesText}
-              readOnly={!canEdit}
-              onChange={(e) => {
-                const text = e.target.value;
-                setMinutesText(text);
-                const inRange = /^\d+$/.test(text.trim()) && Number(text) >= LEXY_MIN_MINUTES && Number(text) <= LEXY_MAX_MINUTES;
-                reportTypedIssue(minutesId, inRange
-                  ? null
-                  : { tab: 'settings', where: 'Settings, Maximum length', message: `Choose a whole number from ${LEXY_MIN_MINUTES} to ${LEXY_MAX_MINUTES}.` });
-                const value = Number(text);
-                if (/^\d+$/.test(text.trim()) && value >= LEXY_MIN_MINUTES && value <= LEXY_MAX_MINUTES) set({ max_minutes: value });
-              }}
-            />
-          )}
-        </Field>
-        {minutesValid && <LengthBar seconds={estimateScript(draft.script).total_seconds} maxMinutes={s.max_minutes} />}
-      </div>
 
       <Field
         label="Job description (optional)"

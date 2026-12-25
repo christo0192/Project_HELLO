@@ -6,8 +6,8 @@
  *     flag on, the two-way control ("Christy · TA screening" | "Lexy · AI screening") appears on
  *     both pages and moves between `/roles` and `/roles/lexy`.
  *   - THE LIST. The built-in "Mock call role-play" (read only, "Built in", "Used on every job that
- *     has no interview bot"); each structured bot with name, status word, estimate against its
- *     limit, "Used on N jobs"; "Show archived" off by default; loading and error with retry.
+ *     has no interview bot"); each structured bot with name, status word, its estimate ("About N
+ *     min", no maximum), "Used on N jobs"; "Show archived" off by default; loading and error with retry.
  *   - BOT TYPE FIRST. "New interview bot" asks "What kind of interview?" and shows exactly two
  *     types: the role-play, shown and locked, and "Structured interview", selectable. Nothing else
  *     (no name field, no Create) before a type is picked. Create sends `{name, bot_type}` and opens
@@ -236,17 +236,18 @@ describe('the bot list', () => {
     }
   });
 
-  it('shows each structured bot with its name, status word, estimate against its limit and job count', async () => {
+  it('shows each structured bot with its name, status word, estimate (no maximum) and job count', async () => {
     renderAt('/roles/lexy');
     await screen.findByText('Applied AI screen');
     const live = rowOf('Applied AI screen');
     expect(within(live).getByText('Live')).toBeInTheDocument();
-    expect(live.textContent).toMatch(/27\s*min/);
-    expect(live.textContent).toMatch(/30\s*min/);
+    expect(live.textContent).toMatch(/About 27 min/);
+    expect(live.textContent).not.toMatch(/30\s*min/);
     expect(live.textContent).toMatch(/Used on 2 jobs/);
     const long = rowOf('Data screen');
     expect(within(long).getByText('Draft')).toBeInTheDocument();
-    expect(long.textContent).toMatch(/36\s*min/);
+    expect(long.textContent).toMatch(/About 36 min/);
+    expect(long.textContent).not.toMatch(/limit/);
     expect(long.textContent).toMatch(/Used on 0 jobs|Not used on any job|Used on no jobs/);
   });
 

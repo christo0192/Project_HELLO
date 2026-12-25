@@ -61,7 +61,7 @@ function listOf(script: LexyScript, block: ScriptBlock, sectionId: string | unde
  * list captured at render: the topic cards are memoised and may hold an older handler.
  */
 export function useTopicListActions(block: ScriptBlock, sectionId: string | undefined, noun: string) {
-  const { canEdit, getDraft, updateScript, announce, focusLater, confirm } = useEditorStable();
+  const { canEdit, getDraft, updateScript, announce, focusLater, confirm, isOpen } = useEditorStable();
   const current = () => listOf(getDraft().script, block, sectionId);
 
   function add(kind: TopicKind, max: number) {
@@ -92,7 +92,8 @@ export function useTopicListActions(block: ScriptBlock, sectionId: string | unde
     const rest = current().filter((t) => t.id !== gone.id);
     updateScript((script) => withList(script, block, sectionId, listOf(script, block, sectionId).filter((t) => t.id !== gone.id)));
     const neighbour = rest[index] ?? rest[index - 1];
-    focusLater(neighbour ? fieldIds.topic(neighbour.id, 'title') : addId);
+    // A folded neighbour shows no name field: its Open button takes focus instead.
+    focusLater(neighbour ? fieldIds.topic(neighbour.id, isOpen(`topic:${neighbour.id}`) ? 'title' : 'toggle') : addId);
     announce(`${capital(noun)} ${name} deleted. ${rest.length} left.`);
   }
 

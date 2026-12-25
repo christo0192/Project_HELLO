@@ -115,7 +115,8 @@ export function CalibratePanel() {
           {open ? 'Hide' : 'Calibrate'}
         </Button>
       </div>
-      <div id="lexy-calibrate-body" hidden={!open} className="flex flex-col gap-4">
+      {/* Closed: `hidden`, and no display utility of its own (a `flex` class would outrank the attribute). */}
+      <div id="lexy-calibrate-body" hidden={!open} className={open ? 'flex flex-col gap-4' : 'hidden'}>
         {open && query.isPending && <LoadingPanel compact label="Loading past interviews…" />}
         {open && query.error && (
           <ErrorPanel compact message={lexyBotErrorCopy(query.error, 'Past interviews could not load.')} onRetry={() => void query.refetch()} />

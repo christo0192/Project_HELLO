@@ -18,6 +18,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '../../lib/api-client';
 import {
   isRevisionConflict,
+  LEXY_RETIRED_MAX_MINUTES,
   lexyBotErrorCopy,
   saveLexyDraft,
 } from '../../lib/lexy-bots';
@@ -69,12 +70,28 @@ export interface BotDraftApi {
   currentSaveCount: () => number;
   /** True while a change is not yet on the server. */
   hasUnsaved: () => boolean;
+  /** How many changes were made, read now (the next change is this plus one). */
+  changeCount: () => number;
+  /** The change the server holds, read now: changes after it are not in the last save's answer. */
+  savedChangeCount: () => number;
+  /**
+   * The retired `max_minutes` the draft on the server holds, read now: the bot's own value until a save
+   * lands (the page shows and sends 30, but an untouched bot is never saved just for being opened).
+   */
+  serverMaxMinutes: () => number;
   /** How many saves landed since the page loaded (each one may make the draft differ from the published version). */
   saveCount: number;
 }
 
+/**
+ * The scorecard kept in step with the script, and the retired `max_minutes` held at 30: the page always
+ * sends 30, whatever the server last had (accepted by the API before and after it was retired).
+ */
 function normalise(draft: BotDraft): BotDraft {
-  return { ...draft, scorecard: syncScorecard(draft.script, draft.scorecard) };
+  const settings = draft.settings.max_minutes === LEXY_RETIRED_MAX_MINUTES
+    ? draft.settings
+    : { ...draft.settings, max_minutes: LEXY_RETIRED_MAX_MINUTES };
+  return { ...draft, settings, scorecard: syncScorecard(draft.script, draft.scorecard) };
 }
 
 export interface BotDraftOptions {
@@ -97,6 +114,7 @@ export function useBotDraft(bot: LexyBot, canEdit: boolean, options: BotDraftOpt
   const issuesRef = useRef<LexyIssues>(bot.issues);
   const saveCountRef = useRef(0);
   const revisionRef = useRef(bot.revision);
+  const serverMaxMinutesRef = useRef(bot.settings.max_minutes);
   /** Bumped on every change; `savedSeq` is the change the server holds. */
   const seq = useRef(0);
   const savedSeq = useRef(0);
@@ -130,6 +148,7 @@ export function useBotDraft(bot: LexyBot, canEdit: boolean, options: BotDraftOpt
         const answer = await saveLexyDraft(bot.id, { revision: revisionRef.current, ...sent });
         revisionRef.current = answer.revision;
         savedSeq.current = sentSeq;
+        serverMaxMinutesRef.current = sent.settings.max_minutes;
         issuesRef.current = { errors: answer.errors, warnings: answer.warnings };
         saveCountRef.current += 1;
         // The API keeps the scorecard in step with the script; adopt its copy unless something newer was typed.
@@ -269,5 +288,8 @@ export function useBotDraft(bot: LexyBot, canEdit: boolean, options: BotDraftOpt
     },
     currentSaveCount: () => saveCountRef.current,
     hasUnsaved: () => seq.current !== savedSeq.current,
+    changeCount: () => seq.current,
+    savedChangeCount: () => savedSeq.current,
+    serverMaxMinutes: () => serverMaxMinutesRef.current,
   };
 }

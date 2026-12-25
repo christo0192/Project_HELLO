@@ -14,11 +14,11 @@
 import { memo, useState } from 'react';
 import { Button, Field, SegmentedControl, Switch, TextArea, TextField, cx } from '../design';
 import { generateLexyQuestion, lexyBotErrorCopy, LIMITS } from '../../lib/lexy-bots';
-import type { LexyTopic, ScriptBlock, TopicDepth } from '../../lib/lexy-bots';
-import { estimateMinutes, topicEstimateSeconds, topicTimeLabel } from '../../lib/lexy-bots-estimate';
+import type { LexyTopic, ScriptBlock, TopicDepth, TopicKind } from '../../lib/lexy-bots';
+import { topicEstimateSeconds, topicTimeLabel } from '../../lib/lexy-bots-estimate';
 import { LevelsPreview } from './LevelsPreview';
-import { useEditorStable } from './editor-context';
-import { DEPTH_HELP, DEPTH_LABEL, KIND_LABEL, fieldIds } from './script-model';
+import { mapTopic, useEditorStable } from './editor-context';
+import { DEPTH_LABEL, KIND_LABEL, depthHelp, fieldIds, kindChangeScoringLine, scorecardForKindChange } from './script-model';
 
 /** 44 px under a finger or at phone width, 36 at a desk. */
 export const TOUCH = 'max-sm:h-11 [@media(pointer:coarse)]:h-11';
@@ -48,7 +48,7 @@ export const TopicCard = memo(TopicCardView, (prev, next) =>
   && prev.index === next.index && prev.count === next.count && prev.noun === next.noun);
 
 function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, onDelete }: TopicCardProps) {
-  const { botId, canEdit, getDraft, updateTopic, fieldError, topicWarnings, isOpen, setOpen, announce, confirm } = useEditorStable();
+  const { botId, canEdit, getDraft, update, updateTopic, fieldError, topicWarnings, isOpen, setOpen, announce, confirm, roleDetailsChanged } = useEditorStable();
   const open = isOpen(`topic:${topic.id}`);
   const n = index + 1;
   const name = topic.title.trim() || `New ${noun}`;
@@ -109,6 +109,48 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
     }
   }
 
+  // Folded, the card is one row: the question's first line, muted, under the summary.
+  const questionLine = (topic.question.text.split(/\r?\n/)[0] ?? '').trim();
+  // Kind, follow-up level and time, with a separator only between parts that are shown.
+  const summary = [
+    ...(fixedKind ? [] : [KIND_LABEL[topic.kind]]),
+    ...(core || check ? [`${DEPTH_LABEL[topic.depth]} follow-ups`] : []),
+    topicTimeLabel(seconds),
+  ];
+  // The kind can be changed in the card (main interview: all three; must-have check: Yes/no criteria or
+  // Open-ended). Name, question, what you are looking for and the follow-up level stay; written rating
+  // levels go when the topic becomes Yes/no criteria. Its scorecard entry becomes what a newly added
+  // topic of the new kind gets. The card asks first when levels go or the scoring changes.
+  const kindOptions: TopicKind[] = core
+    ? ['competency', 'criteria', 'open_ended']
+    : check
+      ? (topic.kind === 'competency' ? ['competency', 'criteria', 'open_ended'] : ['criteria', 'open_ended'])
+      : [];
+  async function changeKind(next: TopicKind) {
+    if (!canEdit || next === topic.kind) return;
+    const withKind = (t: LexyTopic): LexyTopic => ({ ...t, kind: next, levels: next === 'criteria' ? null : t.levels });
+    const now = getDraft();
+    const nextScript = mapTopic(now.script, topic.id, withKind);
+    const scoring = kindChangeScoringLine(now.scorecard, scorecardForKindChange(nextScript, now.scorecard, topic.id), topic.id);
+    const dropsLevels = next === 'criteria' && topic.levels !== null;
+    if (dropsLevels || scoring !== null) {
+      const yes = await confirm({
+        title: `Change ${name} to ${KIND_LABEL[next]}?`,
+        description: [
+          dropsLevels ? 'Its written rating levels are removed: a Yes/no criteria topic is rated as met or not met.' : null,
+          scoring,
+        ].filter(Boolean).join(' '),
+        confirmLabel: 'Change kind',
+      });
+      if (!yes) return;
+    }
+    // Read again: the draft may have changed while the question was open.
+    update((d) => {
+      const script = mapTopic(d.script, topic.id, withKind);
+      return { ...d, script, scorecard: scorecardForKindChange(script, d.scorecard, topic.id) };
+    });
+    announce(`${name} is now ${KIND_LABEL[next]}.`);
+  }
   const depthOptions: TopicDepth[] = check ? ['minimal', 'probing'] : ['minimal', 'probing', 'deep_dive'];
 
   return (
@@ -120,19 +162,25 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
             {name}
           </p>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-ink-secondary">
-            {!fixedKind && <span>{KIND_LABEL[topic.kind]}</span>}
-            {(core || check) && <span aria-hidden="true">·</span>}
-            {(core || check) && <span>{DEPTH_LABEL[topic.depth]} follow-ups</span>}
-            <span aria-hidden="true">·</span>
-            <span className="tabular-nums">{topicTimeLabel(seconds)}</span>
+            {/* Each "·" ends the part before it (no break between them), so a wrapped line never starts with one. */}
+            {summary.map((part, i) => (
+              <span key={part} className={cx('whitespace-nowrap', i === summary.length - 1 && 'tabular-nums')}>
+                {part}
+                {i < summary.length - 1 && <span aria-hidden="true" className="ml-2">·</span>}
+              </span>
+            ))}
             {warnings.has('question_stale') && (
               <span className="rounded-chip bg-warning-soft px-1.5 text-warning-text">Question out of date</span>
             )}
           </p>
+          {!open && questionLine !== '' && (
+            <p className="mt-0.5 truncate text-meta text-ink-tertiary" title={questionLine}>{questionLine}</p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-1">
           {canEdit && (
-            <>
+            // At phone width a folded row keeps only Open: Move and Delete are there once the card is open.
+            <span className={cx('flex flex-wrap items-center gap-1', !open && 'max-sm:hidden')}>
               <Button
                 id={fieldIds.topic(topic.id, 'up')}
                 type="button"
@@ -167,7 +215,7 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
               >
                 Delete
               </Button>
-            </>
+            </span>
           )}
           <Button
             id={fieldIds.topic(topic.id, 'toggle')}
@@ -185,8 +233,8 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
         </div>
       </div>
 
-      {/* The name stays on screen when the card is folded, beside its actions. */}
-      <div className="mt-3">
+      {/* Folded: `hidden`, and no display utility of its own (a `flex` class would outrank the attribute). */}
+      <div id={bodyId} hidden={!open} className={cx('mt-3', open ? 'disclosure-body flex flex-col gap-4' : 'hidden')}>
         <Field label="Topic name" id={fieldIds.topic(topic.id, 'title')} error={fieldError(fieldIds.topic(topic.id, 'title'))}>
           {({ id, describedBy, invalid }) => (
             <TextField
@@ -202,9 +250,22 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
             />
           )}
         </Field>
-      </div>
 
-      <div id={bodyId} hidden={!open} className={cx('mt-3 flex flex-col gap-4', open && 'disclosure-body')}>
+        {kindOptions.length > 0 && (
+          <div className="flex flex-col gap-1.5" id={fieldIds.topic(topic.id, 'kind')} tabIndex={-1}>
+            <p className="form-label">Kind</p>
+            <SegmentedControl<TopicKind>
+              ariaLabel={`Kind for ${name}`}
+              value={topic.kind}
+              onChange={(next) => void changeKind(next)}
+              options={kindOptions.map((kind) => ({ value: kind, label: KIND_LABEL[kind], disabled: !canEdit }))}
+            />
+            {topic.levels !== null && topic.kind !== 'criteria' && (
+              <p className="text-xs leading-5 text-ink-secondary">Changing it to Yes/no criteria removes the written rating levels.</p>
+            )}
+          </div>
+        )}
+
         {core && (
           <Field
             label={requirementsRequired ? 'What you are looking for' : 'What you are looking for (optional)'}
@@ -283,6 +344,9 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
                 Undo
               </Button>
             </div>
+          )}
+          {generated && roleDetailsChanged && warnings.has('question_stale') && (
+            <p className="text-xs leading-5 text-warning-text">Written before the role details changed. Write again?</p>
           )}
           {core && (
             <div className="flex flex-col gap-2">
@@ -364,13 +428,8 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
               onChange={(next) => { if (canEdit) set((t) => ({ ...t, depth: next })); }}
               options={depthOptions.map((depth) => ({ value: depth, label: DEPTH_LABEL[depth], disabled: !canEdit }))}
             />
-            <ul className="space-y-0.5 text-xs leading-5 text-ink-tertiary">
-              {depthOptions.map((depth) => (
-                <li key={depth}>
-                  <span className="font-medium text-ink-secondary">{DEPTH_LABEL[depth]}:</span> {DEPTH_HELP[depth]} Takes about {estimateMinutes(topicEstimateSeconds(topic.kind, depth))} min.
-                </li>
-              ))}
-            </ul>
+            {/* Only the selected level's sentence; it changes with the choice. */}
+            <p className="text-xs leading-5 text-ink-secondary">{depthHelp(topic.kind, topic.depth)}</p>
           </div>
         )}
 

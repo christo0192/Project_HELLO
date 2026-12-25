@@ -729,7 +729,9 @@ export const SECTION_MARKER = /^Delete section/;
 export function topicCard(title: string): HTMLElement {
   const input = fields(/^Topic name/).find((f) => f.value === title);
   if (!input) throw new Error(`no topic named ${title}`);
-  return cardAround(input, TOPIC_MARKER);
+  // The whole card (its header with Move, Delete and Fold, and its fields), not only the open body.
+  const card = input.closest('[data-lexy-topic]');
+  return card instanceof HTMLElement ? card : cardAround(input, TOPIC_MARKER);
 }
 
 /** The section card whose "Section name" field holds `title`. */
@@ -756,12 +758,31 @@ export function liveText(): string {
     .join(' | ');
 }
 
+/**
+ * The short confirmation before Go live / Publish changes (it opens only when nothing stops the
+ * publish): press its confirm button.
+ */
+export async function confirmPublish(): Promise<void> {
+  const dialog = await screen.findByRole('dialog', { name: /^(Go live with|Publish changes to) / }, { timeout: 4000 });
+  await userEvent.click(within(dialog).getByRole('button', { name: /^(Go live|Publish changes)$/ }));
+}
+
+/** The Questions tab's "Open all": every topic card opened (an opened bot shows them folded). */
+export async function openAllTopics(): Promise<void> {
+  const open = screen.queryByRole('button', { name: 'Open all' });
+  if (open) await userEvent.click(open);
+}
+
 /** Open a menu (or popover) from `trigger` and choose the item whose name starts with `item`. */
 export async function chooseFromMenu(trigger: HTMLElement, item: string): Promise<void> {
   await userEvent.click(trigger);
   const starts = new RegExp(`^${item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
   const choice = await waitFor(() => {
-    const hit = allByRoles(['menuitem', 'menuitemradio', 'option', 'button', 'radio'], starts).find(
+    // Inside the list the trigger controls when it names one (an open topic card also has buttons named
+    // after the kinds: its Kind control).
+    const controlled = trigger.getAttribute('aria-controls');
+    const scope = controlled ? document.getElementById(controlled) ?? undefined : undefined;
+    const hit = allByRoles(['menuitem', 'menuitemradio', 'option', 'button', 'radio'], starts, scope).find(
       (el) => el !== trigger,
     );
     if (!hit) throw new Error(`no menu item ${item}`);

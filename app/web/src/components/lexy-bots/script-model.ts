@@ -19,6 +19,7 @@ import type {
   TopicDepth,
   TopicKind,
 } from '../../lib/lexy-bots';
+import { publicSlotSentence, SAFETY_STOP_SENTENCE } from '../../lib/lexy-bots';
 
 // ---------------------------------------------------------------------------------------------
 // Ids (design 2.3.3)
@@ -62,11 +63,27 @@ export const DEPTH_LABEL: Record<TopicDepth, string> = {
   deep_dive: 'Deep',
 };
 
+/**
+ * What each follow-up level does, said under the control for the selected level only: what Lexy does
+ * and how many follow-ups to expect, never a time (the level alone bounds a topic, at any minute).
+ */
 export const DEPTH_HELP: Record<TopicDepth, string> = {
-  minimal: 'Follows up only when an answer is vague or missing a part.',
-  probing: 'One or two follow-ups to go further, even after a clear answer.',
-  deep_dive: 'Several follow-ups that build on each other. Use it for the topics that matter most.',
+  minimal: 'Follows up only when an answer is vague or misses something. 0 to 1 follow-ups.',
+  probing: 'Always goes one level deeper, and asks again if something is still missing. 1 to 2 follow-ups.',
+  deep_dive: 'Keeps digging, each question building on the last answer. 2 to 4 follow-ups.',
 };
+
+/** The same for a Yes/no criteria topic: Lexy asks again only while the answer is not a clear yes or no. */
+export const CRITERIA_DEPTH_HELP: Record<TopicDepth, string> = {
+  minimal: 'Asks once more if the answer is not a clear yes or no.',
+  probing: 'Asks up to twice more if the answer is not a clear yes or no.',
+  deep_dive: 'Asks up to twice more if the answer is not a clear yes or no.',
+};
+
+/** The one help line under a topic's follow-up control. */
+export function depthHelp(kind: TopicKind, depth: TopicDepth): string {
+  return kind === 'criteria' ? CRITERIA_DEPTH_HELP[depth] : DEPTH_HELP[depth];
+}
 
 export const SIGNALS = [
   { key: 'strong_no', label: 'Strong no' },
@@ -210,9 +227,43 @@ export function equaliseScorecard(scorecard: LexyScorecard): LexyScorecard {
   return withEqualWeights(scorecard);
 }
 
+/**
+ * The scorecard once a topic's kind changed (`script` holds the new kind): the topic's entries are
+ * dropped, so it gets exactly what a newly added topic of that kind gets (rated or not, a weight of 0
+ * with custom weights, the Yes/no criteria default), and equal weights re-balance as for an added topic.
+ */
+export function scorecardForKindChange(script: LexyScript, scorecard: LexyScorecard, topicId: string): LexyScorecard {
+  return syncScorecard(script, {
+    ...scorecard,
+    items: scorecard.items.filter((item) => item.topic_id !== topicId),
+    criteria: scorecard.criteria.filter((entry) => entry.topic_id !== topicId),
+  });
+}
+
+function topicScoring(scorecard: LexyScorecard, topicId: string): string {
+  return stableJson({
+    item: scorecard.items.find((item) => item.topic_id === topicId) ?? null,
+    criteria: scorecard.criteria.find((entry) => entry.topic_id === topicId) ?? null,
+  });
+}
+
+/** What a kind change does to the topic's own scoring, in one plain line; null when it stays the same. */
+export function kindChangeScoringLine(before: LexyScorecard, after: LexyScorecard, topicId: string): string | null {
+  if (topicScoring(before, topicId) === topicScoring(after, topicId)) return null;
+  const item = after.items.find((entry) => entry.topic_id === topicId);
+  if (!item) return 'Its scoring is reset: it will not be rated until you say what you are looking for.';
+  if (after.criteria.some((entry) => entry.topic_id === topicId)) {
+    return 'Its scoring is reset to the default for a Yes/no criteria topic: If not met, at most Borderline.';
+  }
+  return 'Its scoring is reset to the default: it will be rated on five levels and counted in the score.';
+}
+
 // ---------------------------------------------------------------------------------------------
 // Issues: words, where they are, and which field they belong to
 // ---------------------------------------------------------------------------------------------
+
+/** The old API's length codes: its 30-minute maximum still holds until the interview engine is updated. */
+const OLD_LIMIT_SENTENCE = "The estimated length is over this bot's 30-minute limit. Until the interview engine is updated, Lexy closes at 30 minutes.";
 
 const ISSUE_WORDS: Record<string, string> = {
   role_name_required: 'Add the role name Lexy says (Settings).',
@@ -236,23 +287,47 @@ const ISSUE_WORDS: Record<string, string> = {
   scorecard_nothing_rated: 'Rate at least one topic, or give a Yes/no criteria topic an effect when it is not met.',
   scorecard_out_of_sync: 'The scorecard does not match the questions yet. Wait for the save, then try again.',
   scorecard_unknown_topic: 'The scorecard names a topic that no longer exists. Wait for the save, then try again.',
-  max_minutes_over_limit: 'The maximum length is 30 minutes.',
-  public_slot_too_short: 'The maximum length is longer than the public booking slot.',
   too_many_topics: 'A bot can have at most 30 topics.',
   duplicate_id: 'Two items share an id. Reload the page.',
   shape_invalid: 'Part of this bot could not be read. Reload the page.',
   unknown_key: 'Part of this bot could not be read. Reload the page.',
   // Warnings
   check_cannot_fail: 'This check has no pass rule, so it can never fail. Lexy only makes sure she gets an answer.',
-  question_stale: 'The question was written before the topic last changed. Write it again if it no longer fits.',
+  question_stale: 'This question was written before the role details or the topic last changed. Write it again if it no longer fits.',
   levels_stale: 'The rating levels were written before the topic last changed.',
-  estimate_over_limit: 'The estimated length is longer than the maximum. Lexy will use fewer follow-ups and may not reach the last topics.',
+  estimate_over_safety_stop: SAFETY_STOP_SENTENCE,
+  public_slot_too_short: publicSlotSentence(null, null),
+  // The API before the maximum length was retired: true while the interview engine still stops at 30.
+  estimate_over_limit: OLD_LIMIT_SENTENCE,
+  max_minutes_over_limit: OLD_LIMIT_SENTENCE,
   no_select_possible: 'This bot can give Borderline or Reject but never Select. Rate at least one Competency or Open-ended topic to allow Select.',
   jd_lines_dropped: 'Some job description sentences will never be read out: they have figures, dates, pay words or text Lexy cannot say.',
 };
 
-export function issueWords(code: string): string {
-  return ISSUE_WORDS[code] ?? 'Something here needs a change before publishing.';
+/**
+ * An issue's sentence. A code this page does not know reads as a change to make when it is an error,
+ * and only as something to check when it is a warning (a warning never blocks publishing).
+ */
+export function issueWords(code: string, kind: 'error' | 'warning' = 'error'): string {
+  return ISSUE_WORDS[code] ?? (kind === 'warning' ? 'One more thing to check before going live.' : 'Something here needs a change before publishing.');
+}
+
+/** An issue's sentence, with the two numbers of a public slot warning when the API sent them. */
+export function issueSentence(issue: LexyIssue, kind: 'error' | 'warning' = 'error'): string {
+  if (issue.code === 'public_slot_too_short' && issue.estimate_minutes !== undefined && issue.slot_minutes !== undefined) {
+    return publicSlotSentence(issue.estimate_minutes, issue.slot_minutes);
+  }
+  return issueWords(issue.code, kind);
+}
+
+/**
+ * An issue as one line of a list: "where: sentence". Issues about the whole bot (its length) are on the
+ * Questions tab with no place more exact, so they read as the sentence alone. Both lists use this.
+ */
+export function issueLine(issue: LexyIssue, script: LexyScript, kind: 'error' | 'warning'): string {
+  const where = issueTarget(issue, script).where;
+  const sentence = issueSentence(issue, kind);
+  return where === 'Questions' ? sentence : `${where}: ${sentence}`;
 }
 
 export type EditorTab = 'questions' | 'scorecard' | 'settings' | 'jobs' | 'changes';
@@ -279,6 +354,11 @@ export const fieldIds = {
   scorecardRated: 'lexy-scorecard-rated',
 };
 
+/** The id of the "Estimated length" read-out at the top of the Questions tab. */
+export const LENGTH_FIELD_ID = 'lexy-estimated-length';
+/** Issues about the bot's length; with the path `script` they point at the read-out. */
+const LENGTH_CODES: ReadonlySet<string> = new Set(['estimate_over_safety_stop', 'public_slot_too_short', 'estimate_over_limit', 'max_minutes_over_limit']);
+
 /** Field names a topic's issue path ends in, mapped to the editor's field. */
 const TOPIC_FIELD: Record<string, string> = {
   title: 'title',
@@ -294,12 +374,15 @@ const TOPIC_FIELD: Record<string, string> = {
 /** Where an issue's `path` points, in the editor. */
 export function issueTarget(issue: LexyIssue, script: LexyScript): IssueTarget {
   const path = issue.path;
+  // The bot's length (the estimate; `max_minutes` is retired and never shown): the read-out on Questions.
+  if (path === 'spoken.max_minutes' || (path === 'script' && LENGTH_CODES.has(issue.code))) {
+    return { tab: 'questions', fieldId: LENGTH_FIELD_ID, where: 'Questions', open: [] };
+  }
   if (path.startsWith('spoken.')) {
     const field = path.slice('spoken.'.length).replace(/\[.*$/, '') as keyof LexyBotSettings;
-    const known = ['role_name', 'max_minutes', 'job_description', 'candidate_facts'].includes(field);
+    const known = ['role_name', 'job_description', 'candidate_facts'].includes(field);
     const names: Record<string, string> = {
-      role_name: 'Role name Lexy says', max_minutes: 'Maximum length',
-      job_description: 'Job description', candidate_facts: 'Facts Lexy may share',
+      role_name: 'Role name Lexy says', job_description: 'Job description', candidate_facts: 'Facts Lexy may share',
     };
     return {
       tab: 'settings',
@@ -366,6 +449,58 @@ export function issueTarget(issue: LexyIssue, script: LexyScript): IssueTarget {
   return { tab: 'questions', fieldId: fieldIds.introText, where: 'Questions', open: [] };
 }
 
+/** A topic's fields in the order the card shows them. */
+const TOPIC_FIELD_ORDER = ['title', 'kind', 'requirements', 'question', 'pass_rule', 'depth', 'levels'];
+
+function topicFieldRank(rest: string | undefined): number {
+  const field = TOPIC_FIELD[rest ?? ''] ?? (rest ? 'title' : '');
+  const at = TOPIC_FIELD_ORDER.indexOf(field);
+  return at < 0 ? 0 : at;
+}
+
+/** Where a tab's issues fall in page order (Questions, then Scorecard, then Settings). */
+export function tabRank(tab: EditorTab): number {
+  return tab === 'scorecard' ? 5 : tab === 'settings' ? 6 : tab === 'questions' ? 0 : 7;
+}
+
+/**
+ * An issue's place in page order, to compare as a list of numbers: the length read-out, Introduction,
+ * Must-have checks, Main interview (by section, then topic, then field), Closing, then Scorecard and
+ * Settings. The validator's own order is not the page's.
+ */
+export function issueOrder(issue: LexyIssue): number[] {
+  const path = issue.path;
+  if (path === 'spoken.max_minutes' || (path === 'script' && LENGTH_CODES.has(issue.code))) return [0];
+  if (path.startsWith('scorecard')) return [5];
+  if (path.startsWith('spoken.')) return [6];
+  if (path === 'script.intro.intro_text') return [1, 0];
+  let m = /^script\.intro\.topics\[(\d+)\](?:\.(.*))?$/.exec(path);
+  if (m) return [1, 1, Number(m[1]), topicFieldRank(m[2])];
+  m = /^script\.qualifications\.topics\[(\d+)\](?:\.(.*))?$/.exec(path);
+  if (m) return [2, Number(m[1]), topicFieldRank(m[2])];
+  if (path === 'script.core' || path === 'script.core.sections') return [3, -1];
+  m = /^script\.core\.sections\[(\d+)\](?:\.(.*))?$/.exec(path);
+  if (m) {
+    const rest = m[2] ?? '';
+    const t = /^topics\[(\d+)\](?:\.(.*))?$/.exec(rest);
+    if (t) return [3, Number(m[1]), 2, Number(t[1]), topicFieldRank(t[2])];
+    return [3, Number(m[1]), rest === 'title' || rest === '' ? 0 : rest === 'goal' ? 1 : 3];
+  }
+  m = /^script\.wrapup\.topics\[(\d+)\](?:\.(.*))?$/.exec(path);
+  if (m) return [4, 0, Number(m[1]), topicFieldRank(m[2])];
+  if (path === 'script.wrapup.closing_note') return [4, 1];
+  return [7];
+}
+
+/** Compare two page-order keys. */
+export function compareOrder(a: readonly number[], b: readonly number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const d = (a[i] ?? -1) - (b[i] ?? -1);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
 /** The topic id an issue belongs to, or null (for badges such as "Out of date"). */
 export function issueTopicId(issue: LexyIssue, script: LexyScript): string | null {
   const target = issueTarget(issue, script);
@@ -385,8 +520,12 @@ export function stableJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** The draft's content as a published version holds it: script, scorecard and the spoken settings. */
+/**
+ * The draft's content as a published version holds it: script, scorecard and the spoken settings. The
+ * retired `max_minutes` is left out: it is always 30 now, and an older version's value is no change
+ * anybody can see or make.
+ */
 export function draftContent(draft: { script: unknown; scorecard: unknown; settings: LexyBotSettings }): string {
-  const { role_name, max_minutes, job_description, candidate_facts } = draft.settings;
-  return stableJson({ script: draft.script, scorecard: draft.scorecard, spoken: { role_name, max_minutes, job_description, candidate_facts } });
+  const { role_name, job_description, candidate_facts } = draft.settings;
+  return stableJson({ script: draft.script, scorecard: draft.scorecard, spoken: { role_name, job_description, candidate_facts } });
 }

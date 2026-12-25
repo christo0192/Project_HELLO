@@ -2,12 +2,17 @@
  * "Add a job" (design 1.1 item 8): pick a job that has a live mapping in Ashby Live Jobs; each job shows
  * the interview it uses now. A job that uses another bot asks before switching. Attaching also ties
  * every booked, not started interview of the job to this bot.
+ *
+ * Length never blocks attaching. When the API answers with warnings (the estimate is longer than the
+ * public booking slot, or over the 60-minute safety stop; for a bot over 30 minutes, interviews booked
+ * before keep the 45-minute Google Meet call limit), the dialog stays open on the result: one plain line
+ * each, and Done. The picker's instructions go once the result shows.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { Button, Combobox, Dialog, InlineNotice } from '../design';
 import type { ComboboxOption } from '../design';
-import { attachLexyBotJob, lexyBotErrorCopy, listLexyJobOptions } from '../../lib/lexy-bots';
+import { attachLexyBotJob, attachWarningLines, lexyBotErrorCopy, listLexyJobOptions } from '../../lib/lexy-bots';
 import type { LexyJobOption } from '../../lib/lexy-bots';
 import { namesForJobs, readLiveJobNames } from '../../lib/ashby-job-names';
 import { useAdminCache } from '../../lib/query/admin';
@@ -26,16 +31,58 @@ export function jobStateWords(status: LexyJobOption['mapping_status']): { label:
   return { label: 'No live mapping', runs: false };
 }
 
+export interface AttachOutcome {
+  message: string;
+  lines: string[];
+}
+
+/**
+ * Where an attach that carried warnings says so: the result and its warnings, one per line. It is in the
+ * dialog from the start and empty until then, so a screen reader reads the text when it appears (a status
+ * region mounted together with its text is often not read).
+ */
+export function AttachResultStatus({ result }: { result: AttachOutcome | null }) {
+  return (
+    <div role="status" className={result ? 'flex flex-col gap-3' : undefined}>
+      {result && (
+        <>
+          <InlineNotice tone="success" role="none">{result.message}</InlineNotice>
+          <InlineNotice tone="warning" role="none">
+            <ul className="flex flex-col gap-1" aria-label="Things to know">
+              {result.lines.map((line) => <li key={line}>{line}</li>)}
+            </ul>
+          </InlineNotice>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Done, under the result; it takes focus when it appears. */
+export function AttachResultDone({ onDone }: { onDone: () => void }) {
+  const done = useRef<HTMLButtonElement>(null);
+  useEffect(() => done.current?.focus(), []);
+  return (
+    <div className="mt-4 flex flex-wrap justify-end gap-2">
+      <Button ref={done} type="button" variant="primary" className={TOUCH} onClick={onDone}>
+        Done
+      </Button>
+    </div>
+  );
+}
+
 export interface AttachJobDialogProps {
   open: boolean;
   botId: string;
   botName: string;
+  /** The bot's estimated length, in seconds (what candidates get), or null when not known. */
+  estimateSeconds?: number | null;
   returnFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   onDone: (message: string) => void;
 }
 
-export function AttachJobDialog({ open, botId, botName, returnFocusRef, onClose, onDone }: AttachJobDialogProps) {
+export function AttachJobDialog({ open, botId, botName, estimateSeconds = null, returnFocusRef, onClose, onDone }: AttachJobDialogProps) {
   const [jobs, setJobs] = useState<LexyJobOption[] | null>(null);
   const [liveNames, setLiveNames] = useState<ReadonlyMap<string, string> | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -44,6 +91,8 @@ export function AttachJobDialog({ open, botId, botName, returnFocusRef, onClose,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  /** An attach that went through with warnings: shown here until Done. */
+  const [result, setResult] = useState<AttachOutcome | null>(null);
   const admin = useAdminCache();
   const isAdmin = useAuthRole() === 'admin';
 
@@ -55,6 +104,7 @@ export function AttachJobDialog({ open, botId, botName, returnFocusRef, onClose,
     setChoice('');
     setConfirming(false);
     setError(null);
+    setResult(null);
     listLexyJobOptions(controller.signal)
       .then(setJobs)
       .catch((e) => { if (!controller.signal.aborted) setLoadError(lexyBotErrorCopy(e, 'Jobs could not load.')); });
@@ -96,12 +146,13 @@ export function AttachJobDialog({ open, botId, botName, returnFocusRef, onClose,
     setBusy(true);
     setError(null);
     try {
-      const result = await attachLexyBotJob(botId, chosen.external_job_id, replacing !== null);
-      onDone(
-        result.unchanged
-          ? `${jobName} already uses ${botName}.`
-          : `${jobName} now uses ${botName}.${result.tied > 0 ? ` ${result.tied} booked ${result.tied === 1 ? 'interview' : 'interviews'} will use it too.` : ''}`,
-      );
+      const answer = await attachLexyBotJob(botId, chosen.external_job_id, replacing !== null);
+      const message = answer.unchanged
+        ? `${jobName} already uses ${botName}.`
+        : `${jobName} now uses ${botName}.${answer.tied > 0 ? ` ${answer.tied} booked ${answer.tied === 1 ? 'interview' : 'interviews'} will use it too.` : ''}`;
+      const lines = attachWarningLines(answer.warnings, estimateSeconds);
+      if (lines.length === 0) onDone(message);
+      else setResult({ message, lines });
     } catch (e) {
       setError(lexyBotErrorCopy(e, 'The job was not added.'));
       setConfirming(false);
@@ -113,13 +164,18 @@ export function AttachJobDialog({ open, botId, botName, returnFocusRef, onClose,
   return (
     <Dialog
       open={open}
-      onClose={onClose}
+      // Closed on the result: the job was added, so the tab is told as by Done.
+      onClose={() => (result ? onDone(result.message) : onClose())}
       idPrefix="lexy-attach-job"
       title={`Add a job to ${botName}`}
-      description="Jobs in Ashby Live Jobs are listed, live or paused; the bot runs only while a job is live. Interviews for the job that have not started yet will use this bot."
+      description={result ? undefined : 'Jobs in Ashby Live Jobs are listed, live or paused; the bot runs only while a job is live. Interviews for the job that have not started yet will use this bot.'}
       returnFocusRef={returnFocusRef}
       busy={busy}
     >
+      <AttachResultStatus result={result} />
+      {result ? (
+        <AttachResultDone onDone={() => onDone(result.message)} />
+      ) : (
       <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void attach(); }}>
         <div className="flex flex-col gap-1.5">
           <label id="lexy-attach-job-label" htmlFor="lexy-attach-job-picker" className="form-label">
@@ -164,6 +220,7 @@ export function AttachJobDialog({ open, botId, botName, returnFocusRef, onClose,
           </Button>
         </div>
       </form>
+      )}
     </Dialog>
   );
 }

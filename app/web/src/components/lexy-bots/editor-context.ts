@@ -64,6 +64,8 @@ export interface EditorStableValue {
   botId: string;
   canEdit: boolean;
   getDraft: () => BotDraft;
+  /** Change the whole draft at once (a topic's kind and its scorecard entry together). */
+  update: EditorContextValue['update'];
   updateScript: EditorContextValue['updateScript'];
   updateTopic: EditorContextValue['updateTopic'];
   fieldError: EditorContextValue['fieldError'];
@@ -73,6 +75,8 @@ export interface EditorStableValue {
   setOpen: EditorContextValue['setOpen'];
   focusLater: EditorContextValue['focusLater'];
   confirm: Confirm;
+  /** True once the role name or the job description changed on this visit (questions Hiku wrote may be out of date). */
+  roleDetailsChanged: boolean;
 }
 
 export const EditorStableContext = createContext<EditorStableValue | null>(null);

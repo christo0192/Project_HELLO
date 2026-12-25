@@ -43,6 +43,8 @@ import {
   section,
   serveBot,
   topic,
+  confirmPublish,
+  openAllTopics,
   topicCard,
   withFlag,
   YOUR_QUESTIONS,
@@ -336,6 +338,7 @@ describe('no stale problem blocks publishing', () => {
   async function expectPublishSent() {
     const publish = await findControl(/^(Publish changes|Go live)/);
     await userEvent.click(publish);
+    await confirmPublish();
     await waitFor(() => expect(api.callsTo('POST', /\/publish$/)).toHaveLength(1), { timeout: 4000 });
   }
 
@@ -368,6 +371,7 @@ describe('no stale problem blocks publishing', () => {
     await loaded();
     await badWeight();
     await openTab(/^Questions$/);
+    await openAllTopics();
     const card = topicCard('Python depth');
     const remove = within(card)
       .getAllByRole('button')
@@ -400,7 +404,6 @@ describe('no stale problem blocks publishing', () => {
   }
 
   it.each([
-    ['an out-of-range maximum length', /^Maximum length/, '45'],
     ['a blank bot name', /^Bot name/, ''],
   ])('%s, then a version is copied into the draft: the problem is gone and publishing goes out', async (_l, name, value) => {
     renderEditor();
@@ -414,7 +417,6 @@ describe('no stale problem blocks publishing', () => {
   });
 
   it.each([
-    ['an out-of-range maximum length', /^Maximum length/, '45'],
     ['a blank bot name', /^Bot name/, ''],
   ])('%s, then Discard changes: the problem is gone', async (_l, name, value) => {
     renderEditor();
@@ -430,6 +432,7 @@ describe('no stale problem blocks publishing', () => {
     const publish = queryControl(/^(Publish changes|Go live)/);
     if (publish) {
       await userEvent.click(publish);
+      await confirmPublish();
       await waitFor(() => expect(api.callsTo('POST', /\/publish$/)).toHaveLength(1), { timeout: 4000 });
     }
   });

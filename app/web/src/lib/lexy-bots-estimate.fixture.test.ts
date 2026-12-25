@@ -4,8 +4,8 @@
  * `app/api/src/lib/r1/structured/__fixtures__/estimate-cases.json`.
  *
  * Every case: the total in seconds, the seconds of every topic, and the minutes shown (rounded UP,
- * `ceil(seconds / 60)`, the rule `estimate.ts` states). The over-the-limit rule compares seconds
- * (`total > max_minutes * 60`) for every limit the builder accepts, 10 to 30 minutes.
+ * `ceil(seconds / 60)`, the rule `estimate.ts` states). A bot has no maximum length: the only line is
+ * the fixed 60-minute safety stop, compared in seconds (`total > 3600`).
  *
  * The mirror is assumed to export the same names as the API module it mirrors
  * (`app/api/src/lib/r1/structured/estimate.ts`): `estimateScript`, `topicEstimateSeconds`,
@@ -15,7 +15,14 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // ── Assumed module (design 7.2: "estimate mirror `lib/lexy-bots-estimate.ts`") ──
-import { estimateMinutes, estimateOverLimit, estimateScript, topicEstimateSeconds } from './lexy-bots-estimate';
+import {
+  LEXY_SAFETY_STOP_MINUTES,
+  estimateMinutes,
+  estimateOverLimit,
+  estimateOverSafetyStop,
+  estimateScript,
+  topicEstimateSeconds,
+} from './lexy-bots-estimate';
 
 interface FixtureTopic {
   id: string;
@@ -97,36 +104,31 @@ describe('the minutes shown (rounded up)', () => {
   });
 });
 
-describe('the estimate against the per-bot limit (10 to 30 minutes)', () => {
-  const limits = Array.from({ length: 21 }, (_, i) => 10 + i);
-
-  it.each(CASES.map((c) => [c.name, c] as const))('%s: over the limit exactly when seconds exceed limit x 60', (_name, c) => {
-    for (const max of limits) {
-      expect(estimateOverLimit(c.expected.total_seconds, max), `${c.name} at ${max} min`).toBe(
-        c.expected.total_seconds > max * 60,
-      );
-    }
+describe('the estimate against the 60-minute safety stop', () => {
+  it('the stop is 60 minutes', () => {
+    expect(LEXY_SAFETY_STOP_MINUTES).toBe(60);
   });
 
-  it('a script of exactly 10 minutes fits a 10-minute bot; one second more does not', () => {
-    const ten = CASES.find((c) => c.name === 'exactly_ten_minutes')!;
-    expect(estimateScript(ten.script as never).total_seconds).toBe(600);
-    expect(estimateOverLimit(600, 10)).toBe(false);
-    expect(estimateOverLimit(601, 10)).toBe(true);
+  it.each(CASES.map((c) => [c.name, c] as const))('%s: over the stop exactly when seconds exceed 3600', (_name, c) => {
+    expect(estimateOverSafetyStop(c.expected.total_seconds)).toBe(c.expected.total_seconds > 3600);
   });
 
-  it('a script of exactly 30 minutes fits a 30-minute bot; one second more is over', () => {
-    const thirty = CASES.find((c) => c.name === 'exactly_thirty_minutes')!;
-    expect(estimateScript(thirty.script as never).total_seconds).toBe(1800);
-    expect(estimateOverLimit(1800, 30)).toBe(false);
-    expect(estimateOverLimit(1801, 30)).toBe(true);
+  it('exactly 60 minutes is not over; one second more is', () => {
+    expect(estimateOverSafetyStop(3600)).toBe(false);
+    expect(estimateOverSafetyStop(3601)).toBe(true);
+    expect(estimateMinutes(3601)).toBe(61);
   });
 
-  it('the largest allowed script is far over every release 1 limit (a warning, computed, never a crash)', () => {
+  it('the largest allowed script is far over the stop (said in words, computed, never a crash)', () => {
     const largest = CASES.find((c) => c.name === 'largest_allowed_script')!;
     const seconds = estimateScript(largest.script as never).total_seconds;
     expect(seconds).toBe(largest.expected.total_seconds);
-    for (const max of limits) expect(estimateOverLimit(seconds, max)).toBe(true);
+    expect(estimateOverSafetyStop(seconds)).toBe(true);
+  });
+
+  it('estimateOverLimit, kept as the API keeps it, compares seconds', () => {
+    expect(estimateOverLimit(1800, 30)).toBe(false);
+    expect(estimateOverLimit(1801, 30)).toBe(true);
   });
 });
 
