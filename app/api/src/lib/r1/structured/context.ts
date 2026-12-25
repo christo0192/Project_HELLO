@@ -6,8 +6,8 @@
  * gets today's body plus `interview_mode: 'structured_v1'` and `structured` (schema
  * `R1StructuredContext` in the OpenAPI document), built here from the PINNED version only:
  *
- *   schema, bot_version_id, content_sha, max_minutes (the version's spoken length, 10..30) and
- *   role_name; intro {intro_text, small_talk, topics}; qualifications [topics]; sections [{id, title,
+ *   schema, bot_version_id, content_sha, max_minutes (RETIRED: always 30, whatever the version
+ *   stored; the new worker ignores it, an older worker paces to it) and role_name; intro {intro_text, small_talk, topics}; qualifications [topics]; sections [{id, title,
  *   goal, topics}]; wrapup {topics, answer_candidate_questions, closing_note, answer_lines}.
  *   Each topic: id, kind, title, requirements, pass_rule, depth, question (the first ask, spoken as
  *   written), question_source (typed | generated | personalised) and estimate_seconds.
@@ -24,23 +24,27 @@
  * question. Nothing waits for preparation: a failed preparation read leaves every base question.
  *
  * THE JOIN PAGE (`POST /api/r1/status`). A round with an explicit (tied) or pinned bot answers the
- * bot's role name as `role_title` and `structuredFormat(minutes)` as `format`.
+ * bot's role name as `role_title` and `structuredFormat(minutes)` as `format`. The minutes are the
+ * ESTIMATE of the version the round is pinned or tied to, rounded up and capped at 60 (no time pressure,
+ * rulings R2.6), read once per version and remembered (`readVersionFacts`); with no version yet, null:
+ * the page then shows its text without a number.
  */
 import { buildAnswerLines, type AnswerLine } from './answer-lines.js';
-import { topicEstimateSeconds } from './estimate.js';
+import { spokenMinutes, topicEstimateSeconds } from './estimate.js';
 import { questionProblem } from './generate.js';
 import {
-  R1_STRUCTURED_MAX_MINUTES, R1_STRUCTURED_MIN_MINUTES, ScriptV1, SpokenV1,
+  R1_STRUCTURED_RETIRED_MINUTES, ScriptV1, SpokenV1,
   type SpokenV1Value, type TopicValue,
 } from './script.js';
-import type { StructuredDb } from './store.js';
+import { readVersionFacts, type StructuredDb } from './store.js';
 
 /** The worker's capability word (`r1_context.py` sends it in `capabilities`) and the interview mode. */
 export const STRUCTURED_INTERVIEW_MODE = 'structured_v1' as const;
 
 /** What the join page is told about a structured interview (design 3.5). */
 export interface StructuredFormat {
-  duration_minutes: number;
+  /** The estimate rounded up, 1..60; null when not known (the page shows its text without a number). */
+  duration_minutes: number | null;
   camera_required: true;
   microphone_required: true;
   interviewer: 'ai';
@@ -48,8 +52,8 @@ export interface StructuredFormat {
   interview_mode: typeof STRUCTURED_INTERVIEW_MODE;
 }
 
-/** `R1_STRUCTURED_FORMAT` for a bot of `minutes` (10..30 in release 1). */
-export function structuredFormat(minutes: number): StructuredFormat {
+/** `R1_STRUCTURED_FORMAT` for an interview of about `minutes` (the capped estimate), or null. */
+export function structuredFormat(minutes: number | null): StructuredFormat {
   return {
     duration_minutes: minutes,
     camera_required: true,
@@ -165,7 +169,8 @@ export function buildStructuredContext(version: PinnedVersionRow, prepared: Read
       schema: 1,
       bot_version_id: version.id,
       content_sha: version.content_sha,
-      max_minutes: settings.max_minutes,
+      // Retired in place (rulings R2.7): always 30, so an older worker on rollback runs today's engine at 30.
+      max_minutes: R1_STRUCTURED_RETIRED_MINUTES,
       role_name: settings.role_name,
       intro: { intro_text: s.intro.intro_text, small_talk: s.intro.small_talk, topics: topics(s.intro.topics) },
       qualifications: topics(s.qualifications.topics),
@@ -226,23 +231,19 @@ export type StructuredStatusResult =
   | { ok: true; value: { role_title: string | null; format: StructuredFormat } }
   | { ok: false };
 
-function minutesOf(value: unknown): number | null {
-  return typeof value === 'number' && Number.isInteger(value)
-    && value >= R1_STRUCTURED_MIN_MINUTES && value <= R1_STRUCTURED_MAX_MINUTES ? value : null;
-}
-
-function statusOf(roleName: unknown, minutes: unknown): StructuredStatusResult {
-  const length = minutesOf(minutes);
-  if (length === null) return { ok: false };
+function statusOf(roleName: unknown, totalSeconds: number | null): StructuredStatusResult {
   const role = typeof roleName === 'string' && roleName.trim() !== '' ? roleName.trim() : null;
-  return { ok: true, value: { role_title: role, format: structuredFormat(length) } };
+  return { ok: true, value: { role_title: role, format: structuredFormat(totalSeconds === null ? null : spokenMinutes(totalSeconds)) } };
 }
 
 /**
  * The join page's role title and format for a round with a tied or pinned bot: the pinned version's
- * spoken settings; before the pin, the bot's latest version's (what the pin will fix), or the bot's
- * own settings while it has none. `ok: false` when a read fails (the route answers 503 rather than
- * show the mock call's format for a structured interview).
+ * role name and estimate (rounded up, capped at 60); before the pin, the bot's latest version's (what
+ * the pin will fix); while the bot has no version, its own role name and no number. A version's facts
+ * are read once and remembered by version id (a version never changes), so a status call usually reads
+ * no script. A version whose script cannot be read gives no number. `ok: false` when a read fails or
+ * the version is missing (the route answers 503 rather than show the mock call's format for a
+ * structured interview).
  */
 export async function readStructuredStatus(db: StructuredDb, round: StatusRound): Promise<StructuredStatusResult> {
   try {
@@ -250,17 +251,15 @@ export async function readStructuredStatus(db: StructuredDb, round: StatusRound)
     if (versionId === null) {
       const botId = typeof round.r1_bot_id === 'string' && round.r1_bot_id !== '' ? round.r1_bot_id : null;
       if (botId === null) return { ok: false };
-      const bot = await db.from('r1_bots').select('role_name,max_minutes,latest_version_id').eq('id', botId).maybeSingle();
+      const bot = await db.from('r1_bots').select('role_name,latest_version_id').eq('id', botId).maybeSingle();
       if (bot.error || bot.data === null || typeof bot.data !== 'object') return { ok: false };
-      const row = bot.data as { role_name?: unknown; max_minutes?: unknown; latest_version_id?: unknown };
-      if (typeof row.latest_version_id !== 'string' || row.latest_version_id === '') return statusOf(row.role_name, row.max_minutes);
+      const row = bot.data as { role_name?: unknown; latest_version_id?: unknown };
+      if (typeof row.latest_version_id !== 'string' || row.latest_version_id === '') return statusOf(row.role_name, null);
       versionId = row.latest_version_id;
     }
-    const version = await db.from('r1_bot_versions').select('spoken').eq('id', versionId).maybeSingle();
-    if (version.error || version.data === null || typeof version.data !== 'object') return { ok: false };
-    const spoken = (version.data as { spoken?: unknown }).spoken as { role_name?: unknown; max_minutes?: unknown } | null;
-    if (spoken === null || typeof spoken !== 'object') return { ok: false };
-    return statusOf(spoken.role_name, spoken.max_minutes);
+    const facts = (await readVersionFacts(db, [versionId])).get(versionId);
+    if (!facts) return { ok: false };
+    return statusOf(facts.role_name, facts.total_seconds);
   } catch {
     return { ok: false };
   }

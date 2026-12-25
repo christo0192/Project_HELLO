@@ -187,6 +187,7 @@ export type {
   WhatsappJobWithoutR1,
   WhatsappOpenQuestion,
   WhatsappOverview,
+  WhatsappOverviewBook,
   WhatsappOverviewTap,
   WhatsappQuestionList,
   WhatsappQuestionTopic,

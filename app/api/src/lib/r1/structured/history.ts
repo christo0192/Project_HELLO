@@ -28,7 +28,7 @@ export interface VersionChanges {
   sections_added: number;
   sections_removed: number;
   scorecard_changed: boolean;
-  /** Spoken settings that changed: max_minutes, role_name, job_description, candidate_facts. */
+  /** Spoken settings that changed: role_name, job_description, candidate_facts (never the retired max_minutes). */
   settings_changed: string[];
   /** Introduction text, small talk, closing note or "answer the candidate's questions". */
   intro_or_closing_changed: boolean;
@@ -106,7 +106,8 @@ function frame(script: unknown): string {
   return JSON.stringify({ intro, wrap });
 }
 
-const SPOKEN_KEYS = ['max_minutes', 'role_name', 'job_description', 'candidate_facts'] as const;
+// `max_minutes` is retired (always 30 from now on): a version that only moved it to 30 lists no change.
+const SPOKEN_KEYS = ['role_name', 'job_description', 'candidate_facts'] as const;
 
 /** What changed from `before` to `after` (pure). `before` null means the first version. */
 export function versionChanges(before: Pick<VersionRow, 'script' | 'scorecard' | 'spoken'> | null, after: Pick<VersionRow, 'script' | 'scorecard' | 'spoken'>): VersionChanges {
@@ -163,7 +164,7 @@ export function changesSummary(changes: VersionChanges): string {
   if (changes.intro_or_closing_changed) parts.push('introduction or closing changed');
   if (changes.scorecard_changed) parts.push('scorecard changed');
   const settingWords: Record<string, string> = {
-    max_minutes: 'length', role_name: 'role name', job_description: 'job description', candidate_facts: 'facts',
+    role_name: 'role name', job_description: 'job description', candidate_facts: 'facts',
   };
   if (changes.settings_changed.length) parts.push(`${changes.settings_changed.map((key) => settingWords[key] ?? key).join(', ')} changed`);
   if (parts.length === 0) return 'Published again with no changes.';

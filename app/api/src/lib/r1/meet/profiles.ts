@@ -15,14 +15,18 @@
  *  - everyone-left 90 s = the worker's rejoin grace (R1_REJOIN_GRACE_SEC), so a candidate whose
  *    connection blips can come back before the bot leaves;
  *  - in-call-recording 2700 s = the 45-minute call cap, longer than the worker's maximum session
- *    residency plus its no-show wait;
+ *    residency plus its no-show wait. A booking whose round will run a STRUCTURED Lexy interview when its
+ *    Recall bot is created (runtime-store.ts `createR1MeetStructuredRoundReader`) gets
+ *    `R1_MEET_STRUCTURED_CALL` instead: 5400 s / 90 minutes, longer than the structured worker's
+ *    residency (4680 s) plus the no-show wait (no time pressure, rulings R2.5). Every other bot's body
+ *    is today's, byte for byte;
  *  - in-call-not-recording 900 s: the bot counts as "not recording" until a human joins (recording
  *    starts on participant join), so this is the "nobody came" window after admission;
  *  - waiting room 600 s: the Google Meet maximum Recall allows;
  *  - bot detection (M035 S09), sent explicitly instead of Recall's defaults: the name heuristic
  *    keeps Recall's own word list (`notetaker`, `recorder`, `assistant`; the field is required) but
  *    activates only after 7200 s, longer than any stay the other timers allow (in-call-not-recording
- *    900 + in-call-recording 2700), so it is inert and a candidate whose Meet name contains one of
+ *    900 + in-call-recording 2700, or 5400 for a structured interview), so it is inert and a candidate whose Meet name contains one of
  *    those words never makes Dex leave; the no-speech heuristic keeps Recall's defaults (active
  *    after 1200 s, leave after 600 s), now explicit: a candidate who speaks is never taken for a bot.
  *
@@ -122,6 +126,17 @@ const R1_DEX_SALES: R1MeetObjectiveProfile = Object.freeze({
   }),
   disclosureChatMessage: 'Lexy is an AI interviewer from Interview Kickstart. This call is recorded.',
   participantMetadataRetentionHours: 1,
+});
+
+/**
+ * The call cap of a structured Lexy interview (rulings R2.5): sent as `in_call_recording_timeout`
+ * instead of the profile's only when the booking's round runs a structured bot when its Recall bot is
+ * created. A structured interview has a fixed 60-minute safety stop and no maximum below it; the worker's
+ * residency is 4680 s, so 5400 s never ends a call the worker is still in. Frozen.
+ */
+export const R1_MEET_STRUCTURED_CALL: Readonly<{ maxCallMinutes: number; inCallRecordingTimeoutSec: number }> = Object.freeze({
+  maxCallMinutes: 90,
+  inCallRecordingTimeoutSec: 5400,
 });
 
 /** Every profile this build knows, keyed by id. Deep-frozen. */

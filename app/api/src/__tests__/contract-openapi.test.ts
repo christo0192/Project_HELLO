@@ -3989,7 +3989,10 @@ describe('structured Lexy bots (S4): builder routes and the worker ledger', () =
     expect(validateResponseBody(res.body, 'R1Bot', spec)).toEqual([]);
     expect(res.body.draft.valid).toBe(false);
     expect(res.body.draft.errors.map((e: { code: string }) => e.code)).toContain('role_name_required');
-    expect(res.body.estimate.max_minutes).toBe(30);
+    // No time pressure (rulings R2.1): the estimate has no limit; max_minutes stays only as the retired 30.
+    expect(res.body.estimate).not.toHaveProperty('max_minutes');
+    expect(res.body.estimate.over_safety_stop).toBe(false);
+    expect(res.body.max_minutes).toBe(30);
   });
 
   it('GET /api/me carries lexy_bots only while the builder is on', async () => {

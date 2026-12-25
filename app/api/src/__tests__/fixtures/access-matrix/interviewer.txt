@@ -1474,8 +1474,8 @@ nobody: same as mine
 
 ## GET /api/r1-bots
 own: 200, handler ran
-  > bots[0] = {"archived_at":null,"bot_type":"structured","can_edit":true,"created_at":"<time>","estimate_seconds":490,"has_unpublished_changes":false,"id":"<bot:mine>","jobs_count":1,"latest_version":{"content_sha":"<opaque>","created_at":"<time>","created_by":"<user:interviewer>","id":"<botversion:mine>","scorecard_sha":"<opaque>","version":1},"max_minutes":30,"name":"text","over_limit":false,"owner_id":"<user:interviewer>","role_name":"text","status":"live","updated_at":"<time>"}
-  > bots[1] = {"archived_at":null,"bot_type":"structured","can_edit":true,"created_at":"<time>","estimate_seconds":490,"has_unpublished_changes":false,"id":"<bot:other>","jobs_count":1,"latest_version":{"content_sha":"<opaque>","created_at":"<time>","created_by":"<user:someone>","id":"<botversion:other>","scorecard_sha":"<opaque>","version":1},"max_minutes":30,"name":"text","over_limit":false,"owner_id":"<user:someone>","role_name":"text","status":"live","updated_at":"<time>"}
+  > bots[0] = {"archived_at":null,"bot_type":"structured","can_edit":true,"created_at":"<time>","estimate_seconds":490,"has_unpublished_changes":false,"id":"<bot:mine>","jobs_count":1,"latest_version":{"content_sha":"<opaque>","created_at":"<time>","created_by":"<user:interviewer>","id":"<botversion:mine>","scorecard_sha":"<opaque>","version":1},"max_minutes":30,"name":"text","over_safety_stop":false,"owner_id":"<user:interviewer>","role_name":"text","status":"live","updated_at":"<time>"}
+  > bots[1] = {"archived_at":null,"bot_type":"structured","can_edit":true,"created_at":"<time>","estimate_seconds":490,"has_unpublished_changes":false,"id":"<bot:other>","jobs_count":1,"latest_version":{"content_sha":"<opaque>","created_at":"<time>","created_by":"<user:someone>","id":"<botversion:other>","scorecard_sha":"<opaque>","version":1},"max_minutes":30,"name":"text","over_safety_stop":false,"owner_id":"<user:someone>","role_name":"text","status":"live","updated_at":"<time>"}
   > roleplay = {"built_in":true,"name":"text"}
   > small_talk_on = null
   read r1_bot_job_attachments where bot_id in ["<bot:mine>","<bot:other>"] and detached_at is null
@@ -1489,7 +1489,7 @@ mine: 200, handler ran
   > can_edit = true
   > created_at = <time>
   > draft = {"errors":[],"revision":3,"scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"script":{"core":{"sections":[{"goal":"text","id":"<section>","title":"text","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}]},"intro":{"intro_text":"text","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"text","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}},"settings":{"candidate_facts":"text","job_description":"text","max_minutes":30,"name":"text","role_name":"text"},"valid":true,"warnings":[]}
-  > estimate = {"max_minutes":30,"minutes":9,"over_limit":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
+  > estimate = {"minutes":9,"over_safety_stop":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
   > estimate_seconds = 490
   > has_unpublished_changes = false
   > id = <bot:target>
@@ -1498,7 +1498,7 @@ mine: 200, handler ran
   > latest_version = {"content_sha":"<opaque>","created_at":"<time>","created_by":"<user:interviewer>","id":"<botversion:target>","scorecard_sha":"<opaque>","version":1}
   > max_minutes = 30
   > name = text
-  > over_limit = false
+  > over_safety_stop = false
   > owner_id = <user:interviewer>
   > revision = 3
   > role_name = text
@@ -1516,7 +1516,7 @@ other: 200, handler ran
   > can_edit = true
   > created_at = <time>
   > draft = {"errors":[],"revision":3,"scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"script":{"core":{"sections":[{"goal":"text","id":"<section>","title":"text","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}]},"intro":{"intro_text":"text","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"text","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}},"settings":{"candidate_facts":"text","job_description":"text","max_minutes":30,"name":"text","role_name":"text"},"valid":true,"warnings":[]}
-  > estimate = {"max_minutes":30,"minutes":9,"over_limit":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
+  > estimate = {"minutes":9,"over_safety_stop":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
   > estimate_seconds = 490
   > has_unpublished_changes = false
   > id = <bot:target>
@@ -1525,7 +1525,7 @@ other: 200, handler ran
   > latest_version = {"content_sha":"<opaque>","created_at":"<time>","created_by":"<user:someone>","id":"<botversion:target>","scorecard_sha":"<opaque>","version":1}
   > max_minutes = 30
   > name = text
-  > over_limit = false
+  > over_safety_stop = false
   > owner_id = <user:someone>
   > revision = 3
   > role_name = text
@@ -2903,7 +2903,7 @@ own: 201, handler ran
   > can_edit = true
   > created_at = <time>
   > draft = {"errors":[{"code":"role_name_required","path":"spoken.role_name"},{"code":"title_required","path":"text"},{"code":"question_required","path":"text"},{"code":"requirements_required","path":"text"}],"revision":1,"scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"script":{"core":{"sections":[{"goal":"text","id":"<section>","title":"text","topics":[{"depth":"minimal","id":"<topic>","kind":"competency","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}]},"intro":{"intro_text":"text","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"text","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}},"settings":{"candidate_facts":"text","job_description":"text","max_minutes":30,"name":"text","role_name":"text"},"valid":false,"warnings":[]}
-  > estimate = {"max_minutes":30,"minutes":6,"over_limit":false,"topics":[{"seconds":90,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":340}
+  > estimate = {"minutes":6,"over_safety_stop":false,"topics":[{"seconds":90,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":340}
   > estimate_seconds = 340
   > has_unpublished_changes = false
   > id = <id>
@@ -2912,7 +2912,7 @@ own: 201, handler ran
   > latest_version = null
   > max_minutes = 30
   > name = text
-  > over_limit = false
+  > over_safety_stop = false
   > owner_id = <user:interviewer>
   > revision = 1
   > role_name = text
@@ -2972,7 +2972,7 @@ mine: 200, handler ran
   > can_edit = true
   > created_at = <time>
   > draft = {"errors":[],"revision":4,"scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"script":{"core":{"sections":[{"goal":"text","id":"<section>","title":"text","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}]},"intro":{"intro_text":"text","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"text","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}},"settings":{"candidate_facts":"text","job_description":"text","max_minutes":30,"name":"text","role_name":"text"},"valid":true,"warnings":[]}
-  > estimate = {"max_minutes":30,"minutes":9,"over_limit":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
+  > estimate = {"minutes":9,"over_safety_stop":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
   > estimate_seconds = 490
   > has_unpublished_changes = false
   > id = <bot:target>
@@ -2981,7 +2981,7 @@ mine: 200, handler ran
   > latest_version = {"content_sha":"<opaque>","created_at":"<time>","created_by":"<user:interviewer>","id":"<botversion:target>","scorecard_sha":"<opaque>","version":1}
   > max_minutes = 30
   > name = text
-  > over_limit = false
+  > over_safety_stop = false
   > owner_id = <user:interviewer>
   > revision = 4
   > role_name = text
@@ -3002,7 +3002,7 @@ other: 200, handler ran
   > can_edit = true
   > created_at = <time>
   > draft = {"errors":[],"revision":4,"scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"script":{"core":{"sections":[{"goal":"text","id":"<section>","title":"text","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}]},"intro":{"intro_text":"text","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"text","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}},"settings":{"candidate_facts":"text","job_description":"text","max_minutes":30,"name":"text","role_name":"text"},"valid":true,"warnings":[]}
-  > estimate = {"max_minutes":30,"minutes":9,"over_limit":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
+  > estimate = {"minutes":9,"over_safety_stop":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
   > estimate_seconds = 490
   > has_unpublished_changes = false
   > id = <bot:target>
@@ -3011,7 +3011,7 @@ other: 200, handler ran
   > latest_version = {"content_sha":"<opaque>","created_at":"<time>","created_by":"<user:someone>","id":"<botversion:target>","scorecard_sha":"<opaque>","version":1}
   > max_minutes = 30
   > name = text
-  > over_limit = false
+  > over_safety_stop = false
   > owner_id = <user:someone>
   > revision = 4
   > role_name = text
@@ -3034,7 +3034,7 @@ mine: 201, handler ran
   > can_edit = true
   > created_at = <time>
   > draft = {"errors":[],"revision":1,"scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"script":{"core":{"sections":[{"goal":"text","id":"<section>","title":"text","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}]},"intro":{"intro_text":"text","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"text","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}},"settings":{"candidate_facts":"text","job_description":"text","max_minutes":30,"name":"text","role_name":"text"},"valid":true,"warnings":[]}
-  > estimate = {"max_minutes":30,"minutes":9,"over_limit":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
+  > estimate = {"minutes":9,"over_safety_stop":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
   > estimate_seconds = 490
   > has_unpublished_changes = false
   > id = <id>
@@ -3043,7 +3043,7 @@ mine: 201, handler ran
   > latest_version = null
   > max_minutes = 30
   > name = text
-  > over_limit = false
+  > over_safety_stop = false
   > owner_id = <user:interviewer>
   > revision = 1
   > role_name = text
@@ -3063,7 +3063,7 @@ other: 201, handler ran
   > can_edit = true
   > created_at = <time>
   > draft = {"errors":[],"revision":1,"scorecard":{"borderline_min":45,"criteria":[],"items":[{"rated":true,"topic_id":"<topic>","weight_bps":10000}],"schema":1,"select_min":65,"select_needs_coverage_pct":60,"strong_no_caps_at_borderline":true,"weights_mode":"equal"},"script":{"core":{"sections":[{"goal":"text","id":"<section>","title":"text","topics":[{"depth":"probing","id":"<topic>","kind":"competency","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}]},"intro":{"intro_text":"text","small_talk":true,"topics":[]},"qualifications":{"topics":[]},"schema":1,"wrapup":{"answer_candidate_questions":true,"closing_note":"text","topics":[{"depth":"minimal","id":"<topic>","kind":"open_ended","levels":null,"pass_rule":"text","personalise":false,"question":{"from_sha":null,"mode":"typed","text":"text"},"requirements":"text","title":"text"}]}},"settings":{"candidate_facts":"text","job_description":"text","max_minutes":30,"name":"text","role_name":"text"},"valid":true,"warnings":[]}
-  > estimate = {"max_minutes":30,"minutes":9,"over_limit":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
+  > estimate = {"minutes":9,"over_safety_stop":false,"topics":[{"seconds":240,"topic_id":"<topic>"},{"seconds":90,"topic_id":"<topic>"}],"total_seconds":490}
   > estimate_seconds = 490
   > has_unpublished_changes = false
   > id = <id>
@@ -3072,7 +3072,7 @@ other: 201, handler ran
   > latest_version = null
   > max_minutes = 30
   > name = text
-  > over_limit = false
+  > over_safety_stop = false
   > owner_id = <user:interviewer>
   > revision = 1
   > role_name = text
@@ -3102,12 +3102,14 @@ other: same as mine
 
 ## POST /api/r1-bots/:id/jobs
 mine: 201, handler ran
+  > booked_before_attach = 0
   > replaced_bot_id = null
   > tied = 1
   > unchanged = false
+  > warnings = []
   function r1_bot_attach_job {"p_actor":"<user:interviewer>","p_bot_id":"<bot:target>","p_external_job_id":"job-mine","p_job_label":"Job mine","p_replace":false}
   read ashby_job_mappings where archived_at is null and external_job_id in ["job-mine"] and provider eq ashby
-  read r1_bot_versions where bot_id eq <bot:target> and id eq <botversion:target>
+  read interview_rounds where channel eq meet and expires_at gt <time> and r1_bot_id eq <bot:target> and r1_bot_resolved_at is null and r1_bot_tie_source eq job and starts_used eq 0 and status in ["in_progress","invited"]
   read r1_bots where id eq <bot:target>
 other: same as mine
 

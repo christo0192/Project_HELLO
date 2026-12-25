@@ -71,6 +71,22 @@ export interface InboundItem {
   text?: string;
   label?: string;
   at: string;
+  /**
+   * M063 (set ONLY while WHATSAPP_BOOK_ENABLED is on): a typed whole-message time the strict reader read
+   * (book-time.ts). The 0246 map acts on it only while the database switch is on too.
+   */
+  book?: { kind: 'at'; slot: string } | { kind: 'refused'; why: 'past' | 'too_soon' | 'too_far' | 'out_of_hours' };
+  /** M063: the slot (12 digits, IST) of a `pk` / `at` booking button. `choice` is then 'pick' or 'at'. */
+  book_slot?: string;
+  /** M063 (armed only): the dialler holds phone_parsing links (whatsappPlanScope().excludePhoneParsing). */
+  book_xpp?: true;
+}
+
+/** M063 `whatsapp_book_status`: booking can be offered on this thread; a WhatsApp booking is live (and its slot). */
+export interface BookStatus {
+  offerable: boolean;
+  booked: boolean;
+  slot: string | null;
 }
 
 export interface StatusItem {
@@ -122,6 +138,20 @@ export interface WhatsappStore {
   tapOverview?(now: string): Promise<Json>;
   /** `set_whatsapp_tap_switch` (staff, next PR). `waitMinutes` null keeps the stored wait. */
   setTapSwitch?(on: boolean, waitMinutes: number | null, expectedVersion: number, actorId: string, now: string): Promise<Json>;
+
+  // ── M063 "book a call time" (0246). OPTIONAL as the tap methods: a missing method = today's path.
+
+  /** `whatsapp_book_status`; null on any error, `not_deployed`, or a status other than ok. */
+  bookStatus?(threadId: string, now: string): Promise<BookStatus | null>;
+  /** `whatsapp_chat_settle_book`: settles a chat turn whose model answer was `schedule` (code read the time). */
+  chatSettleBook?(threadId: string, claimedAt: string, kind: 'at' | 'refused' | 'none', arg: string | null, excludePhoneParsing: boolean, now: string): Promise<Json>;
+}
+
+/** M063: `whatsapp_book_status`'s jsonb as a BookStatus; null unless status ok and the shape is right. */
+export function bookStatusOf(j: Json): BookStatus | null {
+  if (j.status !== 'ok' || typeof j.offerable !== 'boolean' || typeof j.booked !== 'boolean') return null;
+  const slot = typeof j.slot === 'string' && /^\d{12}$/.test(j.slot) ? j.slot : null;
+  return { offerable: j.offerable, booked: j.booked, slot };
 }
 
 /** `whatsapp_tap_choose`'s answer, or `'error'` when the call failed or answered something else. */
@@ -265,6 +295,19 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
         p_actor: actorId,
         p_now: now,
       }),
+    // ── M063 "book a call time" (0246); `not_deployed` before 0246 is applied ──
+    async bookStatus(threadId, now) {
+      return bookStatusOf(await call('whatsapp_book_status', { p_thread_id: threadId, p_now: now }));
+    },
+    chatSettleBook: (threadId, claimedAt, kind, arg, excludePhoneParsing, now) =>
+      call('whatsapp_chat_settle_book', {
+        p_thread_id: threadId,
+        p_claimed_at: claimedAt,
+        p_kind: kind,
+        p_arg: arg,
+        p_exclude_phone_parsing: excludePhoneParsing,
+        p_now: now,
+      }),
   };
 }
 
@@ -388,6 +431,10 @@ export interface WhatsappStaffStore {
   tapOverview?(now: string): Promise<Json>;
   /** M053 (0230) `set_whatsapp_tap_switch`. `waitMinutes` null keeps the stored wait. */
   setTapSwitch?(on: boolean, waitMinutes: number | null, expectedVersion: number, actorId: string, now: string): Promise<Json>;
+  /** M063 (0246) `whatsapp_book_switch_state`: `{ status, book_on, version }`. Optional so older doubles still fit. */
+  bookSwitchState?(): Promise<Json>;
+  /** M063 (0246) `set_whatsapp_book_switch`. */
+  setBookSwitch?(on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
 }
 
 export function createSupabaseWhatsappStaffStore(client: SupabaseClient): WhatsappStaffStore {
@@ -451,5 +498,8 @@ export function createSupabaseWhatsappStaffStore(client: SupabaseClient): Whatsa
       call('set_whatsapp_tap_switch', {
         p_on: on, p_wait_minutes: waitMinutes, p_expected_version: expectedVersion, p_actor: actorId, p_now: now,
       }),
+    bookSwitchState: () => call('whatsapp_book_switch_state', {}),
+    setBookSwitch: (on, expectedVersion, actorId, now) =>
+      call('set_whatsapp_book_switch', { p_on: on, p_expected_version: expectedVersion, p_actor: actorId, p_now: now }),
   };
 }

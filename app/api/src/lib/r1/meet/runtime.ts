@@ -124,7 +124,7 @@ import {
   type R1MeetLog,
   type R1MeetRecall,
 } from './recall-actions.js';
-import { createR1MeetStore } from './runtime-store.js';
+import { createR1MeetStore, createR1MeetStructuredRoundReader } from './runtime-store.js';
 
 export type { R1MeetRecall } from './recall-actions.js';
 
@@ -391,6 +391,9 @@ export function createR1MeetLane(deps: R1MeetLaneDeps): R1MeetLane | null {
         store: createR1IntegrityStore(deps.client),
         push: (deps.media ?? createR1MeetMediaPorts(deps.client)).push,
       },
+      // No time pressure (rulings R2.5): a structured Lexy round's Recall bot gets the 90-minute call
+      // timer. Read only when a bot is created; building it performs no I/O.
+      structuredRound: createR1MeetStructuredRoundReader(deps.client),
     }));
 
   const dispatcher = createR1MeetDispatcher({

@@ -256,22 +256,30 @@ describe('autosave with the revision check (design 2.5, 7.4)', () => {
     const settings = validSettings({ name: 'Renamed screen', role_name: 'ML Engineer', max_minutes: 20, job_description: 'You may work with several teams.', candidate_facts: 'The team is in Bengaluru.' });
     const res = await save(INT1, BOT_A, { revision: 4, settings });
     expect(res.status).toBe(200);
+    // max_minutes is retired (no time pressure, rulings R2.1): the 20 sent is ignored, 30 is stored.
     expect(bot(BOT_A)).toMatchObject({
-      name: 'Renamed screen', role_name: 'ML Engineer', max_minutes: 20, job_description: 'You may work with several teams.',
+      name: 'Renamed screen', role_name: 'ML Engineer', max_minutes: 30, job_description: 'You may work with several teams.',
       candidate_facts: 'The team is in Bengaluru.', updated_by: INT1.id,
     });
     grantedWritesOnly();
   });
 
-  it.each([10, 30])('%i minutes is saved', async (minutes) => {
+  it.each([1, 10, 25, 30, 45, 60])('%i minutes is accepted and ignored: the stored column is 30 (retired)', async (minutes) => {
     const res = await save(INT1, BOT_A, { revision: 4, settings: validSettings({ name: 'Applied AI screen', max_minutes: minutes }) });
     expect(res.status).toBe(200);
-    expect(bot(BOT_A).max_minutes).toBe(minutes);
+    expect(bot(BOT_A).max_minutes).toBe(30);
   });
 
-  it.each([9, 31, 45, 60, 20.5])('%s minutes is refused (release 1 is 10 to 30) and nothing is written', async (minutes) => {
+  it('settings without max_minutes are saved, and 30 is stored', async () => {
+    const { max_minutes: _dropped, ...settings } = validSettings({ name: 'Applied AI screen' });
+    const res = await save(INT1, BOT_A, { revision: 4, settings: settings as never });
+    expect(res.status).toBe(200);
+    expect(bot(BOT_A).max_minutes).toBe(30);
+  });
+
+  it.each([0, 61, 20.5, '30'])('%s minutes is refused (an integer 1 to 60 when sent) and nothing is written', async (minutes) => {
     const before = JSON.stringify(bot(BOT_A));
-    const res = await save(INT1, BOT_A, { revision: 4, settings: validSettings({ name: 'Applied AI screen', max_minutes: minutes }) });
+    const res = await save(INT1, BOT_A, { revision: 4, settings: validSettings({ name: 'Applied AI screen', max_minutes: minutes as number }) });
     expect([400, 422]).toContain(res.status);
     expect(JSON.stringify(bot(BOT_A))).toBe(before);
   });
@@ -370,9 +378,14 @@ const CASES: Case[] = [
     code: 'levels_stale', kind: 'warning',
     script: (s) => { s.core.sections[0]!.topics[0]!.levels = { strong_no: 'a', no: 'b', mixed: 'c', yes: 'd', strong_yes: 'e', from_sha: '0'.repeat(64) }; },
   },
+  // No time pressure (rulings R2.3): no bot maximum (estimate_over_limit is gone); an estimate over the
+  // 60-minute safety stop warns: 9 deep dives = 3780 s of topics alone.
   {
-    code: 'estimate_over_limit', kind: 'warning', settings: { max_minutes: 10 },
-    script: (s) => { s.core.sections[0]!.topics = Array.from({ length: 4 }, (_, i) => topic({ id: `t_deep00000${i}`, title: `Deep ${i}`, depth: 'deep_dive' })); },
+    code: 'estimate_over_safety_stop', kind: 'warning', settings: { max_minutes: 10 },
+    script: (s) => {
+      s.core.sections[0]!.topics = Array.from({ length: 8 }, (_, i) => topic({ id: `t_deep00000${i}`, title: `Deep ${i}`, depth: 'deep_dive' }));
+      s.core.sections.push({ id: 's_second0000', title: 'Second', goal: '', topics: [topic({ id: 't_deep000009', title: 'Deep 9', depth: 'deep_dive' })] });
+    },
   },
   {
     code: 'no_select_possible', kind: 'warning',

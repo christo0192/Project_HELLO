@@ -28,6 +28,8 @@ on:
       - 'scripts/test-whatsapp-sim-fixes.sh'
       - 'scripts/test-whatsapp-knowledge.sh'
       - 'app/supabase/tests/whatsapp_knowledge_assert.sql'
+      - 'scripts/test-whatsapp-book.sh'
+      - 'app/supabase/tests/whatsapp_book_assert.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
@@ -110,6 +112,8 @@ on:
       - 'scripts/test-whatsapp-sim-fixes.sh'
       - 'scripts/test-whatsapp-knowledge.sh'
       - 'app/supabase/tests/whatsapp_knowledge_assert.sql'
+      - 'scripts/test-whatsapp-book.sh'
+      - 'app/supabase/tests/whatsapp_book_assert.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
@@ -492,6 +496,21 @@ jobs:
       # every 0238 rule on real rows (who may make live, the per-turn caps, pay, the reads, History, Teach).
       - name: WhatsApp Bot knowledge 0238 (isolated real Postgres)
         run: bash scripts/test-whatsapp-knowledge.sh
+
+  whatsapp-book-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      # 0246 (M063, candidates book Christy's call time on WhatsApp) re-declares the booking writer
+      # (schedule_phone_appointment), the action dispatch and the inbound map, and adds the booking ladder,
+      # the ask / take / cancel writers, the pick list, the switch and the booked-call due read. Only a real
+      # Postgres running the production RPCs proves that the six earlier WhatsApp assert files still pass with
+      # it applied (as a non-superuser role, twice) and every 0246 rule on real rows (a refused slot writes
+      # nothing, the switch off never writes a Yes or calls, STOP / Not interested cancel a booking at once,
+      # only the Yes button books, calling hours, 3 days, two calls a day across jobs, the slot capacity).
+      - name: WhatsApp call booking 0246 (isolated real Postgres)
+        run: bash scripts/test-whatsapp-book.sh
 
   phone-hangup-cap-test:
     runs-on: ubuntu-latest

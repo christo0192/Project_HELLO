@@ -10,13 +10,26 @@
  * settings|switch; no row while that read is not there) and M053's "Call me now button" (the overview's
  * `tap` field and POST /switches `{switch: 'tap'}`; no row when `tap` is null or absent). The tap switch
  * answers 409 `not_armed` while the server setting is off, said in its own words.
+ *
+ * M063 adds "Book a call time" on the same pattern (the overview's `book` field and POST /switches
+ * `{switch: 'book'}`; no row when `book` is null or absent). While the server setting is off
+ * (`book.armed` false) a line under the row says so, and the switch's 409 `not_armed` reads the same way.
  */
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../api';
 import { formatDateTime } from '../../lib/datetime';
-import { SWITCH_COPY, type SwitchCopy, type WhatsappOverview, type WhatsappOverviewTap, type WhatsappSwitchName } from '../../lib/whatsapp';
 import {
+  SWITCH_COPY,
+  type SwitchCopy,
+  type WhatsappOverview,
+  type WhatsappOverviewBook,
+  type WhatsappOverviewTap,
+  type WhatsappSwitchName,
+} from '../../lib/whatsapp';
+import {
+  BOOK_NOT_ARMED_HINT,
+  BOOK_NOT_ARMED_LINE,
   EXTRA_SWITCH_COPY,
   TAP_NOT_ARMED_LINE,
   TAP_TEMPLATE_HINT,
@@ -35,7 +48,7 @@ interface PendingSwitch {
 }
 
 function copyOf(name: AnySwitch): SwitchCopy {
-  return name === 'staff_reply' || name === 'tap' ? EXTRA_SWITCH_COPY[name] : SWITCH_COPY[name];
+  return name === 'staff_reply' || name === 'tap' || name === 'book' ? EXTRA_SWITCH_COPY[name] : SWITCH_COPY[name];
 }
 
 export function WhatsappOverviewTab({
@@ -59,6 +72,7 @@ export function WhatsappOverviewTab({
   const s = overview.switches;
   const lexyHeld = s.lexy.auto_held;
   const tap: WhatsappOverviewTap | null = overview.tap && typeof overview.tap === 'object' ? overview.tap : null;
+  const book: WhatsappOverviewBook | null = overview.book && typeof overview.book === 'object' ? overview.book : null;
 
   // M054: the staff reply switch has its own read; while it is not there the row is not drawn.
   const readStaffReply = useCallback(async () => {
@@ -89,6 +103,8 @@ export function WhatsappOverviewTab({
         await api.setWhatsappStaffReplySwitch(pending.on, staffReply?.version ?? s.version);
       } else if (pending.name === 'tap') {
         await api.setWhatsappTapSwitch(pending.on, tap?.version ?? s.version);
+      } else if (pending.name === 'book') {
+        await api.setWhatsappBookSwitch(pending.on, book?.version ?? s.version);
       } else {
         await api.setWhatsappSwitch(pending.name, pending.on, s.version);
       }
@@ -97,7 +113,13 @@ export function WhatsappOverviewTab({
       onChanged();
       void readStaffReply();
     } catch (e) {
-      setError(pending.name === 'tap' && isNotArmed(e) ? TAP_NOT_ARMED_LINE : whatsappErrorLine(e, 'switch'));
+      setError(
+        pending.name === 'tap' && isNotArmed(e)
+          ? TAP_NOT_ARMED_LINE
+          : pending.name === 'book' && isNotArmed(e)
+            ? BOOK_NOT_ARMED_LINE
+            : whatsappErrorLine(e, 'switch'),
+      );
       onChanged();
       void readStaffReply();
     } finally {
@@ -160,6 +182,11 @@ export function WhatsappOverviewTab({
                     <Figure label="Could not call" value={String(tap.today.lapsed)} />
                   </dl>
                 </div>
+              </SwitchRow>
+            )}
+            {book && (
+              <SwitchRow name="book" checked={book.on} canSwitch={canSwitch} onAsk={ask}>
+                {!book.armed && <p className="mt-1 text-meta text-ink-secondary">{BOOK_NOT_ARMED_HINT}</p>}
               </SwitchRow>
             )}
           </div>
@@ -285,7 +312,7 @@ function SwitchRow({
   checked: boolean;
   canSwitch: boolean;
   onAsk: (name: AnySwitch, on: boolean, from: HTMLElement | null) => void;
-  /** Lines under the switch (M054: the tap row's wait and counts; the pause row's reason). */
+  /** Lines under the switch (M054: the tap row's wait and counts; the pause row's reason; M063: the book row's hint). */
   children?: ReactNode;
 }) {
   const copy = copyOf(name);

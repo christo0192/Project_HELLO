@@ -42,6 +42,7 @@ import type {
   WhatsappConversationListItem,
   WhatsappOpenQuestion,
   WhatsappOverview,
+  WhatsappOverviewBook,
   WhatsappOverviewTap,
   WhatsappQuestionList,
   WhatsappStaffError,
@@ -107,7 +108,8 @@ export function hasContactOrLink(text: string): boolean {
 const TEXT_OK = (max: number) => z.string().trim().min(1).max(max).refine((t) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(t));
 
 const switchBody = z.object({
-  switch: z.enum(['warm', 'cold', 'tests', 'pause', 'cold_rule', 'lexy_manual', 'lexy_auto', 'tap']),
+  // M063: `book` (Christy books a call time on WhatsApp).
+  switch: z.enum(['warm', 'cold', 'tests', 'pause', 'cold_rule', 'lexy_manual', 'lexy_auto', 'tap', 'book']),
   on: z.boolean(),
   // M053: only for `tap` (Christy's no-tap wait, 10 to 480 minutes; absent keeps the stored wait).
   wait_minutes: z.number().int().min(10).max(480).optional(),
@@ -224,6 +226,12 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
         };
       }
     }
+    // M063: the "book a call time" switch; null when 0246 is not there (F9), the method is missing or the read failed.
+    let book: WhatsappOverviewBook | null = null;
+    if (typeof s.bookSwitchState === 'function') {
+      const bk = await s.bookSwitchState();
+      if (bk.status === 'ok') book = { on: bool(bk.book_on), version: num(bk.version), armed: c.bookEnabled };
+    }
     const today = obj(j.today);
     const christy = obj(today.christy);
     const lexy = obj(today.lexy);
@@ -276,6 +284,7 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
         can_edit_answers: actor.role === 'admin',
       },
       tap,
+      book,
     };
     return res.json(out);
   }));
@@ -294,6 +303,15 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
       const tapFailed = writeFailure(res, t);
       if (tapFailed) return tapFailed;
       return res.json({ status: 'ok', version: num(t.version) } satisfies WhatsappSwitchResponse);
+    }
+    if (b.switch === 'book') {
+      // M063: as tap: the env arm WHATSAPP_BOOK_ENABLED must be on before the database switch can be.
+      if (b.on && !config().bookEnabled) return fail(res, 409, 'refused', { code: 'not_armed' });
+      if (typeof s.setBookSwitch !== 'function') return fail(res, 503, 'whatsapp_write_error');
+      const k = await s.setBookSwitch(b.on, b.expected_version, actor.id, nowIso());
+      const bookFailed = writeFailure(res, k);
+      if (bookFailed) return bookFailed;
+      return res.json({ status: 'ok', version: num(k.version) } satisfies WhatsappSwitchResponse);
     }
     const j = b.switch === 'lexy_manual' || b.switch === 'lexy_auto'
       ? await s.setLexySwitch(b.switch, b.on, b.expected_version, actor.id, nowIso())

@@ -30,6 +30,9 @@
  *     make no knowledge read and /api/bot-knowledge answers armed false / 503 not_armed. On, the bots read
  *     live items only when the admin switch (settings.enabled) is on too; with no live item every bot input
  *     is byte for byte as before (parity is the safety, not a switch).
+ *   - M063 "book a call time": WHATSAPP_BOOK_ENABLED=true arms the API side (the typed-time reader, the
+ *     chat's schedule action, the booked-call urgent read, the staff switch). The database switch
+ *     (whatsapp_control.book_on) must be on as well. Off: every request body and reply is today's.
  *
  * Read lazily from an injectable env map, never at import, and never throws.
  *
@@ -65,6 +68,7 @@ const _contractVisibleEnvReads = [
   process.env.WHATSAPP_TAP_ENABLED,
   process.env.WHATSAPP_TEMPLATE_WARM_TAP,
   process.env.WHATSAPP_KNOWLEDGE_ENABLED,
+  process.env.WHATSAPP_BOOK_ENABLED,
 ];
 void _contractVisibleEnvReads;
 
@@ -113,6 +117,11 @@ export interface WhatsappConfig {
   templateWarmTap: string | null;
   /** M057: DEFAULT ON; WHATSAPP_KNOWLEDGE_ENABLED "false", "0", "off" or "no" (trimmed, any case) turns it off. */
   knowledgeEnabled: boolean;
+  /**
+   * M063: WHATSAPP_BOOK_ENABLED === 'true' arms "book a call time" on the API side (the typed-time reader,
+   * the chat's schedule action, the booked-call urgent read, the staff switch). Default false.
+   */
+  bookEnabled: boolean;
 }
 
 function secret(v: string | undefined): string | null {
@@ -171,6 +180,7 @@ export function loadWhatsappConfig(source: NodeJS.ProcessEnv = process.env): Wha
     templateWarmTap: plain(source.WHATSAPP_TEMPLATE_WARM_TAP, /^[a-z0-9_]{1,512}$/),
     // Fix round (review minor 4): someone switching it off in an incident may type FALSE, 0 or off.
     knowledgeEnabled: !/^(?:false|0|off|no)$/i.test((source.WHATSAPP_KNOWLEDGE_ENABLED ?? '').trim()),
+    bookEnabled: source.WHATSAPP_BOOK_ENABLED === 'true',
   };
 }
 
@@ -241,6 +251,7 @@ export function describeWhatsappConfig(c: WhatsappConfig): Record<string, boolea
     tapEnabled: c.tapEnabled,
     warmTap: c.templateWarmTap !== null,
     knowledgeEnabled: c.knowledgeEnabled,
+    bookEnabled: c.bookEnabled,
     warmInFlight: c.warmInFlight,
     graphVersion: c.graphVersion,
   };

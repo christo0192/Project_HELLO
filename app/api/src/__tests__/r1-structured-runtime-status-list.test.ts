@@ -26,6 +26,9 @@ vi.mock('../lib/supabase.js', () => ({
 
 import { r1Router } from '../routes/r1.js';
 import { R1_FORMAT, type R1CandidateDeps } from '../routes/r1-candidate.js';
+import { estimateScript, spokenMinutes } from '../lib/r1/structured/estimate.js';
+import { ScriptV1 } from '../lib/r1/structured/script.js';
+import { topic as builderTopic } from '../lib/r1/structured/__tests__/builders.js';
 import { CANDIDATE, LINK, NOW, ROUND, buildHarness } from './support/r1-candidate-harness.js';
 import {
   BOT, BOT_NAME, OWNER, ROLE_NAME, STRANGER, SWITCH_STATES, V1, V2, V2_ROLE_NAME, addBot, createRuntimeDb, pin, publishAgain,
@@ -88,7 +91,16 @@ function world(arrange: (t: Tables) => void = () => undefined): { db: RuntimeDb;
   return { db, tables, candidate: h.app, staff };
 }
 
-const structuredFormat = (minutes: number) => ({
+// No time pressure (rulings R2.6): the join page's minutes are the ESTIMATE of the version the round is
+// pinned or tied to, rounded up and capped at 60 (the stored spoken.max_minutes is retired and never read).
+const minutesOf = (script: unknown): number => spokenMinutes(estimateScript(ScriptV1.parse(script)).total_seconds);
+/** structuredScript() plus one Deep competency topic: 700 + 420 = 1120 s, 19 minutes. */
+const longerScript = () => {
+  const script = structuredScript();
+  script.core.sections[0]!.topics.push(builderTopic('deep1', 'competency', 'deep_dive'));
+  return script;
+};
+const structuredFormat = (minutes: number | null) => ({
   duration_minutes: minutes, camera_required: true, microphone_required: true, interviewer: 'ai', includes_role_play: false,
   interview_mode: 'structured_v1',
 });
@@ -105,18 +117,19 @@ describe('POST /api/r1/status', () => {
         expect(response.status).toBe(200);
         expect(Object.keys(response.body)).toEqual(STATUS_KEYS);
         expect(response.body.role_title).toBe(ROLE_NAME);
-        expect(response.body.format).toEqual(structuredFormat(20));
+        expect(response.body.format).toEqual(structuredFormat(minutesOf(structuredScript())));
+        expect(response.body.format.duration_minutes).toBe(12);
       });
 
-      it('a pinned round: its pinned version\'s role name and minutes, even after the bot published again', async () => {
+      it('a pinned round: its pinned version\'s role name and estimate, even after the bot published again', async () => {
         const w = world((t) => {
           pin(t, BOT, V1, ROUND_2);
-          publishAgain(t, BOT, versionRow(V2, BOT, 2, structuredScript(), undefined, spokenOf({ role_name: V2_ROLE_NAME, max_minutes: 30 })));
+          publishAgain(t, BOT, versionRow(V2, BOT, 2, longerScript(), undefined, spokenOf({ role_name: V2_ROLE_NAME, max_minutes: 30 })));
           Object.assign(t.r1_bots![0]!, { role_name: V2_ROLE_NAME, max_minutes: 30 });
         });
         const response = await status(w.candidate, LINK_2);
         expect(response.body.role_title).toBe(ROLE_NAME);
-        expect(response.body.format).toEqual(structuredFormat(20));
+        expect(response.body.format).toEqual(structuredFormat(12));
       });
 
       it('a role-play round: today\'s role title and format, no interview_mode', async () => {
@@ -134,12 +147,13 @@ describe('POST /api/r1/status', () => {
   it('a tied, unpinned round shows what it will run: the bot\'s latest published version', async () => {
     const w = world((t) => {
       tie(t, BOT, 'send', ROUND_2);
-      publishAgain(t, BOT, versionRow(V2, BOT, 2, structuredScript(), undefined, spokenOf({ role_name: V2_ROLE_NAME, max_minutes: 25 })));
+      publishAgain(t, BOT, versionRow(V2, BOT, 2, longerScript(), undefined, spokenOf({ role_name: V2_ROLE_NAME, max_minutes: 25 })));
       Object.assign(t.r1_bots![0]!, { role_name: V2_ROLE_NAME, max_minutes: 25 });
     });
     const response = await status(w.candidate, LINK_2);
     expect(response.body.role_title).toBe(V2_ROLE_NAME);
-    expect(response.body.format).toEqual(structuredFormat(25));
+    expect(response.body.format).toEqual(structuredFormat(minutesOf(longerScript())));
+    expect(response.body.format.duration_minutes).toBe(19);
   });
 
   it('never names the bot, its id, the scorecard or anything private to the candidate', async () => {
