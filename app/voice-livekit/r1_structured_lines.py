@@ -19,7 +19,8 @@ from typing import Mapping
 # One tuple per line id: a line with several variants rotates through them (``variant``).
 LINES: dict[str, tuple[str, ...]] = {
     # Opening (after L-OPEN-HI, the small talk and the read-aloud, and the TA's introduction).
-    "S-AGENDA": ("The interview takes up to {minutes} minutes.",),
+    # No time pressure (R1.11): {minutes} is the script's estimate rounded up, at most 60.
+    "S-AGENDA": ("This interview usually takes about {minutes} minutes.",),
     # Main interview: the bridge into a section.
     # The title is the TA's free text, so it stands on its own after the colon.
     "S-SECTION": ("Next section: {section_title}.",),
@@ -55,10 +56,12 @@ LINES: dict[str, tuple[str, ...]] = {
     ),
     # Ends of parts.
     "S-GATE-END": ("Thank you for being open about that. That's all the questions I have on my side.",),
+    # Only near the 60-minute safety stop now (R1.5): the landing, when a wrap-up topic follows.
     "S-TIME-SHORT": ("Thank you. We're close to time, so let's move to the last part.",),
-    # Round 6: the hard cap's one cut-in on a candidate still talking (then the closing).
-    "S-TIME-UP": ("I'm sorry to stop you there, we're out of time.",),
-    # R3-C: a topic past its own time budget, at a turn boundary (then the next topic).
+    # Round 6: the hard cap's one cut-in on a candidate still talking (then the closing); R1.11 text.
+    "S-TIME-UP": ("Thank you. We've reached the end of our time today.",),
+    # R3-C: a topic past its own time budget.  Unreachable since R1.3 (no topic budget); kept so the
+    # guard lists stay stable.
     "S-TOPIC-TIME": ("Thank you. To make sure we cover everything, let me move us on.",),
     "S-WRAP-START": ("That's all my questions.",),
     # Acknowledgements before the next question.
@@ -121,4 +124,4 @@ def lines_digest() -> str:
 
 # The pin: a change to any spoken line changes the digest, and the pin test fails until this is
 # updated on purpose.
-STRUCTURED_LINES_SHA256 = "53fb1f748e662b9866817be96c14e7c56aaef2b563bff11e812fa503573456d2"
+STRUCTURED_LINES_SHA256 = "062a4dabde9c5deab8f02e2b23f612f7eba068660ff5c85200bc44db2881cfff"

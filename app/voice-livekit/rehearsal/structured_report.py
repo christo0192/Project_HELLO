@@ -42,7 +42,10 @@ def run_facts(record: dict[str, Any], score: dict[str, Any] | None) -> dict[str,
     head = record["header"]
     lines = record.get("lexy_lines") or []
     markers = [line["marker"] for line in lines]
-    limit = head["max_minutes"] * 60
+    # R1.13: the safety stop plus the closing (a run file from before carries no ``limit_seconds``).
+    from r1_structured_conductor import CLOSING_RESERVE_SECONDS, SAFETY_STOP_SECONDS
+
+    limit = head.get("limit_seconds") or int(SAFETY_STOP_SECONDS + CLOSING_RESERVE_SECONDS)
     ledger = record.get("final_ledger") or {}
     topics = ledger.get("topics") or []
     phases = [item["phase"] for item in record.get("phase_trace") or []]

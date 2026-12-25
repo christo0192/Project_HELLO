@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import inspect
 import json
 import re
@@ -64,6 +65,7 @@ from r1_structured_conductor import (
     TurnReaders,
     WordMove,
     adds_no_content_word,
+    agenda_minutes,
     first_ask_refusal,
     spoken_sentences,
     is_backchannel,
@@ -72,6 +74,7 @@ from r1_structured_conductor import (
     is_strict_yes,
     judge_key,
 )
+from r1_structured_estimate import estimate_structured
 from r1_structured_guard import speakable_remainder, speech_guard
 from r1_structured_lines import LINES, UNINTERRUPTIBLE, placeholders, render
 from r1_structured_prompts import meaning_messages, reask_messages, wording_messages
@@ -79,6 +82,20 @@ from r1_structured_script import StructuredScript, parse_structured_context
 from r1_tts import INTERVIEWER
 
 _log = StructuredLogger("r1")
+
+# No time pressure (rulings 2026-12-25, R1.10): the structured session's own ceilings, so a 60-minute
+# interview (the conductor's SAFETY_STOP_SECONDS on the wall clock since Lexy's first line) is never
+# cut by them.  Code constants (no environment), set only here: ``r1_session``, ``r1_phases`` and
+# ``r1_stages`` are untouched and the role-play keeps 2160 s residency and its S = 1920 forced close.
+STRUCTURED_RESIDENCY_SECONDS = 4680.0
+STRUCTURED_FORCED_CLOSE_SECONDS = 4380
+STRUCTURED_TIMING = dataclasses.replace(
+    LEGACY_TIMING,
+    forced_close_sec=STRUCTURED_FORCED_CLOSE_SECONDS,
+    residency_sec=int(STRUCTURED_RESIDENCY_SECONDS),
+    usage_bound_sec=4710,
+    interview_minutes=60,
+)
 
 # The phases a structured topic is asked in: committed turns there go to the driver.
 TOPIC_PHASES = frozenset({R1Phase.INTRO, R1Phase.QUALIFY, R1Phase.CORE, R1Phase.WRAPUP})
@@ -130,11 +147,12 @@ class R1StructuredInterview(_base.R1Interview):
     def __init__(self, ctx: Any, context: dict[str, Any], session: Any, writer: Any, **kwargs: Any) -> None:
         runner: Runner | None = kwargs.pop("structured_runner", None)
         super().__init__(ctx, context, session, writer, **kwargs)
-        # Design 5.2 row 1 (m17): a structured interview is never staged.  The legacy profile,
-        # residency and forced close apply whatever the staged role-play flag says.
+        # Design 5.2 row 1 (m17): a structured interview is never staged, whatever the staged
+        # role-play flag says.  R1.10: its own profile (the legacy one with the structured residency
+        # and forced close) and its own residency (``_schedule_residency_deadline``).
         self._staged_roleplay = False
-        self._timing_profile = LEGACY_TIMING
-        self.machine = R1PhaseMachine(self._clock)
+        self._timing_profile = STRUCTURED_TIMING
+        self.machine = R1PhaseMachine(self._clock, timing_profile=STRUCTURED_TIMING)
         self._st_runner = runner
         self._st_clients: dict[str, Any] = {}
         self._st_error: str | None = None
@@ -157,7 +175,7 @@ class R1StructuredInterview(_base.R1Interview):
                     is_repeat_request=_base.is_repeat_request,
                     is_no_questions=_base.is_no_questions,
                 ),
-                residency_seconds=_base.residency_seconds(),
+                residency_seconds=STRUCTURED_RESIDENCY_SECONDS,
                 track_delivery=True,
             )
             self._conductor.bind_forced_close(lambda: self.machine.remaining_forced_close_seconds())
@@ -225,7 +243,20 @@ class R1StructuredInterview(_base.R1Interview):
             error_category="structured_v1",
             schema=_base.content_log_label(pinned.content_sha) if pinned is not None else None,
             option_count=len(pinned.all_topics()) if pinned is not None else 0,
-            duration_sec=float(pinned.max_seconds) if pinned is not None else None,
+            # The script's estimate (R1.1: the bot's stored maximum is no longer read).
+            duration_sec=float(estimate_structured(pinned).total_seconds) if pinned is not None else None,
+        )
+
+    def _schedule_residency_deadline(self) -> None:
+        """R1.10: the structured residency, ``STRUCTURED_RESIDENCY_SECONDS`` after the worker
+        started (the base method's shape; the role-play's own residency in ``r1_session`` is not
+        touched)."""
+        if self._residency_handle is not None:
+            return
+        loop = asyncio.get_running_loop()
+        self._residency_handle = loop.call_at(
+            loop.time() + max(0.0, STRUCTURED_RESIDENCY_SECONDS - self.machine.session_elapsed),
+            self._on_residency_deadline,
         )
 
     def _after_roleplay(self, outcome: str) -> str:
@@ -464,7 +495,7 @@ class R1StructuredInterview(_base.R1Interview):
             names = placeholders(line_id)
             values: dict[str, str] = {}
             if names == {"minutes"} and self._script is not None:
-                values = {"minutes": str(self._script.max_minutes)}
+                values = {"minutes": str(agenda_minutes(self._script))}
             elif names:
                 continue
             for variant in range(len(LINES[line_id])):
