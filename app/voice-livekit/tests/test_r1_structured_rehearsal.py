@@ -49,7 +49,9 @@ class TestAWholeShortInterview(unittest.TestCase):
         self.assertIsNone(record["error"], record["error"])
         self.assertEqual(record["outcome"], "complete")
         self.assertEqual(record["end_reason"], "completed")
-        self.assertLessEqual(record["interview_seconds"], record["header"]["max_minutes"] * 60)
+        # No time pressure (rulings R1.13): the gate is the safety stop plus the closing, not max_minutes.
+        self.assertEqual(record["header"]["limit_seconds"], 3600 + 45)
+        self.assertLessEqual(record["interview_seconds"], record["header"]["limit_seconds"])
 
     def test_every_topic_is_asked_and_the_closing_is_reached(self) -> None:
         markers = [line["marker"] for line in self.record["lexy_lines"]]
