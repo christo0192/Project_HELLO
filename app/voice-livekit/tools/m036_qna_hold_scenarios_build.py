@@ -40,6 +40,12 @@ PLAN = [
 A1 = "I work in customer support at a travel booking company, mostly on Zendesk and Excel, for about two years."
 FULL = {"q1": A1, "q2": "My notice period is thirty days.", "q3": "Yes, rotational shifts from the office are fine."}
 YES = ["Yes, sure."]
+TAG_J1 = ("So right now I work at a travel booking company in the support team, and most days I am on calls with "
+          "customers who need to change a trip, right? Last week one of our customers had a booking that showed "
+          "the wrong date, so he could not check in, and I stayed with him until the hotel fixed it.")
+TAG_J2 = ("And for tools, every day I use Zendesk for the tickets and Excel for my daily report, you know? Like "
+          "when a ticket stays open too long, what is the next step I can take for the customer, right? I look "
+          "at it in Zendesk first and then I update the sheet so my lead can see it.")
 
 #: name -> (interest replies, {key: candidate turns} (None = the call ends there), expect)
 #: expect keys (all optional), read by the checker on the ON arm:
@@ -132,6 +138,12 @@ SCENARIOS = {
                      "Is there a cab facility? " + A1]},
         {"hold": ["enter", "exit_other"], "forbid": ["round"], "held": "q1", "answer": ["q1", A1],
          "no_reask_after": "Is there a cab facility? " + A1, "ending": "completed", "det": True}),
+    # (j) round 6, live false trigger (2026-12-25), invented words: two spoken
+    # answers in a row, each with a rhetorical tag question; never a HOLD.
+    "qh-j-tagged-answers": (
+        YES, {"q1": [TAG_J1, TAG_J2]},
+        {"forbid": ["enter", "round", "check_again"], "held": "q1", "answer": ["q1", TAG_J1],
+         "ending": "completed", "no_check_line": True, "det": True}),
 }
 
 

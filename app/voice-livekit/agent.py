@@ -8572,23 +8572,50 @@ async def _run_native_phone_screening(
             pass
         if _m036_plain_answer(question, text, question_tail=True) == phone_question_slots.PLAIN_FULL:
             return True
+        # Round 7 (finding 3), tightened in round 8 (finding 1): a short
+        # uncertain answer ("Around thirty days?", "Thirty days, right?") is an
+        # answer only when its stem carries a concrete value (or a confirming
+        # tag) and no request / policy / topic word, and the pending
+        # question's own reader reads the stem as a FULL answer. When in doubt
+        # it is a question ("Notice period buyout?", "Two years bond?").
+        stem = phone_candidate_qna_hold.short_answer_stem(text)
+        if stem is not None and _m036_plain_answer(question, stem) == phone_question_slots.PLAIN_FULL:
+            return True
         # Scenario i: "Is there a cab facility? I work in customer support ...":
-        # the statements without the question are read on their own.
+        # the statements without the question are read on their own. Round 8
+        # (finding 3): a long one-sentence answer ending "..., did I answer
+        # your question?" gives its lead-in clauses (as ``turn_shape`` does).
         rest = " ".join(
             sentence for sentence in re.split(r"(?<=[.!?])\s+", str(text or "").strip())
             if sentence and "?" not in sentence
         )
+        if not rest:
+            rest = phone_candidate_qna_hold.answer_rest(text)
         if not rest or rest == str(text or "").strip():
             return False
         if len(rest.split()) >= 4 and \
                 _m036_plain_answer(question, rest, question_tail=True) == phone_question_slots.PLAIN_FULL:
             return True
-        # An open question: a first-person statement of some length beside
-        # the question is the answer; the normal flow (and the coverage judge)
-        # reads the whole turn.
+        # An open question: a first-person account of some length beside the
+        # question is the answer; the normal flow (and the coverage judge)
+        # reads the whole turn. Round 7: the first person may come after a
+        # lead-in ("Sure, so I ..."). A shorter one (5+ words) counts only as
+        # an account of experience that shares a content word with the
+        # pending question ("Is it WFH? I have used Freshdesk for tickets."),
+        # never a need, wish or ability ("I need the cab for night shifts",
+        # "I can learn any tool": finding 4).
+        words = len(rest.split())
+        lead = " ".join(rest.split()[:6])
+        experience = (
+            5 <= words < 8
+            and phone_doubt_ask._shares(question.objective_text, rest)  # noqa: SLF001
+            and re.search(
+                r"(?i)\b(?:need|needs|want|wants|wanted|wish|can|could|will|would|shall|should|may|might|"
+                r"must|learn|prefer|hope|like\s+to|have\s+to|going\s+to|gonna|plan)\b", rest) is None
+        )
         return (
-            len(rest.split()) >= 8
-            and re.match(r"(?i)\s*(?:i|i'm|i've|i am|my|we|currently|right now)\b", rest) is not None
+            (words >= 8 or experience)
+            and re.search(r"(?i)\b(?:i|i'm|i've|i am|my|we|currently|right now)\b", lead) is not None
             and phone.phone_turn_substance(rest) == phone.PHONE_SUBSTANCE_SUBSTANTIVE
             and not phone_candidate_qna_hold.refusal(rest)
             and not phone_candidate_qna_hold.still_have_questions(rest)
