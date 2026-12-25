@@ -251,11 +251,11 @@ function topicScoring(scorecard: LexyScorecard, topicId: string): string {
 export function kindChangeScoringLine(before: LexyScorecard, after: LexyScorecard, topicId: string): string | null {
   if (topicScoring(before, topicId) === topicScoring(after, topicId)) return null;
   const item = after.items.find((entry) => entry.topic_id === topicId);
-  if (!item) return 'It will not be rated until you say what you are looking for.';
+  if (!item) return 'Its scoring is reset: it will not be rated until you say what you are looking for.';
   if (after.criteria.some((entry) => entry.topic_id === topicId)) {
     return 'Its scoring is reset to the default for a Yes/no criteria topic: If not met, at most Borderline.';
   }
-  return 'It will be rated on five levels and counted in the score.';
+  return 'Its scoring is reset to the default: it will be rated on five levels and counted in the score.';
 }
 
 // ---------------------------------------------------------------------------------------------
