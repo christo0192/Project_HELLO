@@ -30,14 +30,16 @@ import { ScorecardV1, syncScorecard } from '../lib/r1/structured/scorecard.js';
 import { starterDraft, starterIntroText, validateDraft } from '../lib/r1/structured/script.js';
 import {
   DRAFT_SCORECARD_MAX_BYTES, DRAFT_SCRIPT_MAX_BYTES, StructuredStoreError, draftReport, hasNulCharacter, jsonbTextBytes, insertBot, listBots, liveAttachmentCounts, liveNamesLike, markDraftValid,
-  presentBot, presentListItem, publishContext, readBot, readVersion, readVersionSummaries, spokenOf, writeDraft,
-  type BotRow, type DraftSettings, type StructuredDb, type VersionSummaryRow,
+  presentBot, presentListItem, publishContext, readBot, readVersion, readVersionFacts, readVersionSummaries, retireMaxMinutes, retiredSettings, spokenOf, writeDraft,
+  type BotRow, type DraftSettings, type StructuredDb, type VersionFacts, type VersionSummaryRow,
 } from '../lib/r1/structured/store.js';
+import { estimateMinutes } from '../lib/r1/structured/estimate.js';
+import { R1_STRUCTURED_RETIRED_MINUTES } from '../lib/r1/structured/script.js';
 import { GenerationError, getAuthoringModel, type AuthoringModel } from '../lib/r1/structured/authoring-runner.js';
 import { generateQuestion } from '../lib/r1/structured/generate.js';
 import { generateLevels } from '../lib/r1/structured/levels.js';
 import {
-  attachJob, bookedCount, detachJob, jobLabel, longerThanPublicSlot, publicSlotMinutes as readPublicSlotMinutes,
+  attachJob, bookedBeforeAttach, bookedCount, detachJob, jobLabel, longerThanPublicSlot, publicSlotMinutes as readPublicSlotMinutes,
   readBotJobs, readJobOptions,
 } from '../lib/r1/structured/jobs.js';
 import { readHistoryEvents, readHistoryVersions } from '../lib/r1/structured/history.js';
@@ -62,6 +64,8 @@ export interface R1BotsRouterDeps {
   interviewsEnabled?: () => boolean;
   /** The public booking slot in minutes while public booking is on, else null (5.9 row 8). */
   publicSlotMinutes?: () => number | null;
+  /** Epoch ms (test seam for the attach answer's booking count); production passes nothing. */
+  now?: () => number;
 }
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
@@ -109,9 +113,17 @@ function settingsOf(row: BotRow): DraftSettings {
   };
 }
 
-/** The draft's spoken settings checked by `r1_bot_publish`: release 1 reads 10..30 only. */
-function clampSettings(settings: DraftSettings): DraftSettings {
-  return { ...settings, max_minutes: Math.min(30, Math.max(10, Math.trunc(settings.max_minutes))) };
+/** The settings as stored: `max_minutes` is retired and always 30, whatever was sent (rulings R2.1). */
+function storedSettings(settings: DraftSettings): DraftSettings & { max_minutes: number } {
+  return retiredSettings(settings);
+}
+
+/** The warning of an attach whose published estimate is longer than the public slot (rulings R2.3). */
+interface AttachSlotWarning {
+  path: 'script';
+  code: 'public_slot_too_short';
+  estimate_minutes: number;
+  slot_minutes: number;
 }
 
 export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
@@ -120,6 +132,7 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
   const interviewsEnabled = deps.interviewsEnabled ?? (() => r1StructuredInterviewsEnabled());
   const slotMinutes = deps.publicSlotMinutes ?? readPublicSlotMinutes;
   const authoring = deps.authoring ?? getAuthoringModel;
+  const now = deps.now ?? (() => Date.now());
 
   const router = Router();
 
@@ -143,10 +156,19 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
     return (await readVersionSummaries(db, [row.latest_version_id])).get(row.latest_version_id) ?? null;
   }
 
+  /** The latest version's facts of the live bots among `rows` (what candidates get, rulings R2.8). */
+  async function liveFacts(rows: readonly BotRow[]): Promise<Map<string, VersionFacts>> {
+    const ids = rows
+      .filter((row) => row.status === 'live' && typeof row.latest_version_id === 'string')
+      .map((row) => row.latest_version_id as string);
+    return ids.length === 0 ? new Map() : readVersionFacts(db, ids);
+  }
+
   async function answerBot(req: Request, res: Response, row: BotRow, status = 200): Promise<void> {
-    const [{ jobs, context }, latest] = await Promise.all([contextFor(row.id), latestOf(row)]);
+    const [{ jobs, context }, latest, facts] = await Promise.all([contextFor(row.id), latestOf(row), liveFacts([row])]);
     const report = draftReport({ script: row.draft_script, scorecard: row.draft_scorecard, settings: row }, context);
-    res.status(status).json(presentBot(row, { canEdit: canEdit(req), latest, jobsCount: jobs, report }));
+    const latestFacts = row.latest_version_id ? facts.get(row.latest_version_id) ?? null : null;
+    res.status(status).json(presentBot(row, { canEdit: canEdit(req), latest, jobsCount: jobs, report, latestFacts }));
   }
 
   /** The bot the caller may change (an admin or an interviewer, any bot), or a 404 / 409 sent. */
@@ -168,9 +190,10 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
     const query = req.query as { archived?: '0' | '1' };
     const rows = await listBots(db, { ownerId: ownerScope(req), includeArchived: query.archived === '1' });
     const latestIds = rows.map((row) => row.latest_version_id).filter((id): id is string => typeof id === 'string');
-    const [latest, jobs] = await Promise.all([
+    const [latest, jobs, facts] = await Promise.all([
       readVersionSummaries(db, latestIds),
       liveAttachmentCounts(db, rows.map((row) => row.id)),
+      liveFacts(rows),
     ]);
     res.setHeader('Cache-Control', 'no-store');
     res.json({
@@ -178,6 +201,7 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
         canEdit: canEdit(req),
         latest: row.latest_version_id ? latest.get(row.latest_version_id) ?? null : null,
         jobsCount: jobs.get(row.id) ?? 0,
+        latestFacts: row.latest_version_id ? facts.get(row.latest_version_id) ?? null : null,
       })),
       roleplay: ROLEPLAY_BOT,
       // Small talk is switched by the voice app's own setting (R1_LEXY_SMALL_TALK), which the API
@@ -193,7 +217,9 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
     // The starter introduction promises nothing about the closing (its candidate questions can be
     // switched off): a neutral sentence the TA edits.
     script.intro.intro_text = starterIntroText('', { questionsAtEnd: false });
-    const settings: DraftSettings = { name: req.body.name, role_name: '', max_minutes: 30, job_description: '', candidate_facts: '' };
+    const settings: DraftSettings = {
+      name: req.body.name, role_name: '', max_minutes: R1_STRUCTURED_RETIRED_MINUTES, job_description: '', candidate_facts: '',
+    };
     const report = draftReport({ script, scorecard, settings }, publishContext(0, slotMinutes()));
     const created = await insertBot(db, { owner: actor, settings, script, scorecard, valid: report.valid });
     if (!created.ok) return res.status(409).json({ error: created.code });
@@ -236,7 +262,9 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
   router.put('/:id/draft', requireRole('interviewer'), validateParams(botIdParamSchema), validateBody(saveDraftSchema), handle(async (req, res) => {
     const row = await editableBot(req, res);
     if (!row) return;
-    const body = req.body as { revision: number; script: unknown; scorecard: unknown; settings: DraftSettings };
+    const sent = req.body as { revision: number; script: unknown; scorecard: unknown; settings: DraftSettings };
+    // `max_minutes` is retired: whatever was sent (or nothing) is stored as 30 (rulings R2.1).
+    const body = { ...sent, settings: storedSettings(sent.settings) };
     // m1: the database refuses U+0000 in text and caps each draft column's stored JSON text; both are
     // answered here as a plain 400, never as a failed write.
     if ([body.script, body.scorecard, body.settings].some(hasNulCharacter)) return res.status(400).json({ error: 'text_ill_formed' });
@@ -281,8 +309,9 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
 
   // ── Publish / go live (2.5, 2.3.2) ───────────────────────────────────────────────────────────
   router.post('/:id/publish', requireRole('interviewer'), validateParams(botIdParamSchema), validateBody(publishSchema), handle(async (req, res) => {
-    const row = await editableBot(req, res);
-    if (!row) return;
+    const found = await editableBot(req, res);
+    if (!found) return;
+    let row = found;
     const body = req.body as { revision: number; go_live: boolean };
     // Going live is new structured work: refused while the interviews switch is off (8.1). A bot
     // that is already live only publishes its changes.
@@ -291,6 +320,12 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
     const { context } = await contextFor(row.id);
     const report = draftReport({ script: row.draft_script, scorecard: row.draft_scorecard, settings: row }, context);
     if (!report.valid) return res.status(409).json({ error: 'draft_invalid', errors: report.errors, warnings: report.warnings });
+    // Rulings R2.1: a version is always published with the retired 30. A row saved before the length
+    // was retired is brought to 30 at this revision first (the database builds `spoken` from the column).
+    if (row.max_minutes !== R1_STRUCTURED_RETIRED_MINUTES) {
+      if (!(await retireMaxMinutes(db, row.id, row.draft_revision))) return res.status(409).json({ error: 'revision_conflict', revision: null });
+      row = { ...row, max_minutes: R1_STRUCTURED_RETIRED_MINUTES };
+    }
     let shas: { content: string; scorecard: string };
     try {
       shas = {
@@ -332,8 +367,8 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
         return res.status(409).json({ error: 'draft_invalid', errors: report.errors, warnings: report.warnings });
       case 'archived':
         return res.status(409).json({ error: 'archived' });
-      case 'max_minutes_over_limit':
-        return res.status(409).json({ error: 'max_minutes_over_limit' });
+      // The database's `max_minutes_over_limit` cannot happen any more (the column is 30, set above): it
+      // falls to the default, a 503, like any answer this code does not expect.
       case 'bot_not_found':
         return res.status(404).json({ error: 'not_found' });
       default:
@@ -353,10 +388,9 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
       : version !== null ? await readVersion(db, row.id, { version }) : null;
     if (!source) return res.status(versionId !== null ? 409 : 404).json({ error: versionId !== null ? 'no_version' : 'not_found' });
     const spoken = (source.spoken ?? {}) as Partial<DraftSettings>;
-    const settings = clampSettings({
+    const settings = storedSettings({
       name: row.name,
       role_name: typeof spoken.role_name === 'string' ? spoken.role_name : row.role_name,
-      max_minutes: typeof spoken.max_minutes === 'number' ? spoken.max_minutes : row.max_minutes,
       job_description: typeof spoken.job_description === 'string' ? spoken.job_description : row.job_description,
       candidate_facts: typeof spoken.candidate_facts === 'string' ? spoken.candidate_facts : row.candidate_facts,
     });
@@ -428,7 +462,7 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
       const name = `${base.slice(0, 80 - suffix.length).trim()}${suffix}`;
       if (!taken.has(name.toLowerCase())) names.push(name);
     }
-    const settings = clampSettings({ ...settingsOf(source), name: base });
+    const settings = storedSettings({ ...settingsOf(source), name: base });
     const report = draftReport({ script: source.draft_script, scorecard: source.draft_scorecard, settings }, publishContext(0, slotMinutes()));
     // A name taken between the read and the insert moves on to the next free one.
     for (const name of asked ? [asked] : names) {
@@ -495,21 +529,33 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
     if (row.status === 'archived') return res.status(409).json({ error: 'bot_archived' });
     if (row.status !== 'live') return res.status(409).json({ error: 'bot_not_live' });
     const body = req.body as { external_job_id: string; replace?: boolean };
-    // 5.9 row 8: the published length (what candidates get) against the public slot.
-    const latest = row.latest_version_id ? await readVersion(db, row.id, { id: row.latest_version_id }) : null;
-    const spokenMinutes = (latest?.spoken as { max_minutes?: unknown } | undefined)?.max_minutes;
-    const minutes = typeof spokenMinutes === 'number' ? spokenMinutes : row.max_minutes;
+    // Rulings R2.3: the published estimate (what candidates get) against the public slot is a WARNING,
+    // never a refusal. A version whose script cannot be read gives no estimate and no warning.
     const slot = slotMinutes();
-    if (longerThanPublicSlot(minutes, slot)) {
-      return res.status(409).json({ error: 'bot_longer_than_public_slot', max_minutes: minutes, slot_minutes: slot });
+    const warnings: AttachSlotWarning[] = [];
+    if (slot !== null && row.latest_version_id) {
+      const seconds = (await readVersionFacts(db, [row.latest_version_id])).get(row.latest_version_id)?.total_seconds ?? null;
+      if (seconds !== null && longerThanPublicSlot(estimateMinutes(seconds), slot)) {
+        warnings.push({ path: 'script', code: 'public_slot_too_short', estimate_minutes: estimateMinutes(seconds), slot_minutes: slot });
+      }
     }
     const label = await jobLabel(db, body.external_job_id);
     const answer = await attachJob(db, {
       botId: row.id, externalJobId: body.external_job_id, label, replace: body.replace === true, actor: req.authUser!.id,
     });
     if (answer.kind === 'refused') return res.status(answer.status).json({ error: answer.code, ...(answer.extra ?? {}) });
-    if (answer.kind === 'unchanged') return res.status(200).json({ tied: 0, unchanged: true, replaced_bot_id: null });
-    return res.status(201).json({ tied: answer.tied, unchanged: false, replaced_bot_id: answer.replaced_bot_id });
+    // `warnings` and `booked_before_attach` are additions: a dashboard that reads only `tied` and
+    // `unchanged` is unaffected. Nothing changed on `unchanged`, so no booking is counted.
+    if (answer.kind === 'unchanged') {
+      return res.status(200).json({ tied: 0, unchanged: true, replaced_bot_id: null, warnings, booked_before_attach: 0 });
+    }
+    // Rulings R2.5: booked Meet interviews of the job whose Recall bot already exists keep its 45-minute
+    // timer; their count (null when it could not be read) lets the dashboard say so.
+    const bookedBefore = await bookedBeforeAttach(db, { botId: row.id, externalJobId: body.external_job_id, nowIso: new Date(now()).toISOString() });
+    if (bookedBefore === null) logger.warn('unknown_event', { error_category: 'r1_bots_booked_before_attach_unreadable' });
+    return res.status(201).json({
+      tied: answer.tied, unchanged: false, replaced_bot_id: answer.replaced_bot_id, warnings, booked_before_attach: bookedBefore,
+    });
   }));
 
   router.delete('/:id/jobs/:externalJobId', requireRole('interviewer'), validateParams(botJobParamSchema), validateQuery(detachQuerySchema), handle(async (req, res) => {

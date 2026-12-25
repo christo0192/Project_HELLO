@@ -12,10 +12,11 @@
  * scope is passed in as `ownerId` (null = every bot), never decided here.
  */
 import { contentSha, type SpokenSettings } from './canonical.js';
-import { estimateMinutes, estimateOverLimit, estimateScript } from './estimate.js';
+import { estimateMinutes, estimateOverSafetyStop, estimateScript } from './estimate.js';
 import type { ScorecardV1Value } from './scorecard.js';
 import {
-  validateDraft, validateForPublish, type PublishContext, type ScriptIssue, type ScriptV1Value,
+  R1_STRUCTURED_RETIRED_MINUTES, ScriptV1, validateDraft, validateForPublish,
+  type PublishContext, type ScriptIssue, type ScriptV1Value,
 } from './script.js';
 
 /** The database client these helpers need (the shared Supabase client satisfies it). */
@@ -90,13 +91,21 @@ export interface VersionRow extends VersionSummaryRow {
   spoken: unknown;
 }
 
-/** The settings a draft write carries (the Settings tab). */
+/**
+ * The settings a draft write carries (the Settings tab). `max_minutes` is retired: whatever a client
+ * sends (or nothing), the API stores `R1_STRUCTURED_RETIRED_MINUTES` (30).
+ */
 export interface DraftSettings {
   name: string;
   role_name: string;
-  max_minutes: number;
+  max_minutes?: number;
   job_description: string;
   candidate_facts: string;
+}
+
+/** The settings as stored: `max_minutes` always the retired 30 (rulings R2.1). */
+export function retiredSettings<T extends { max_minutes?: number }>(settings: T): T & { max_minutes: number } {
+  return { ...settings, max_minutes: R1_STRUCTURED_RETIRED_MINUTES };
 }
 
 /** What a draft write stores: the next revision of script, scorecard and settings. */
@@ -198,7 +207,7 @@ export async function insertBot(
     name: input.settings.name,
     bot_type: 'structured',
     owner_id: input.owner,
-    max_minutes: input.settings.max_minutes,
+    max_minutes: R1_STRUCTURED_RETIRED_MINUTES,
     role_name: input.settings.role_name,
     job_description: input.settings.job_description,
     candidate_facts: input.settings.candidate_facts,
@@ -231,7 +240,7 @@ export async function writeDraft(
     role_name: write.settings.role_name,
     job_description: write.settings.job_description,
     candidate_facts: write.settings.candidate_facts,
-    max_minutes: write.settings.max_minutes,
+    max_minutes: R1_STRUCTURED_RETIRED_MINUTES,
     draft_script: write.script,
     draft_scorecard: write.scorecard,
     draft_revision: expectedRevision + 1,
@@ -263,6 +272,22 @@ export async function markDraftValid(db: StructuredDb, botId: string, revision: 
   const { data, error } = await db
     .from('r1_bots')
     .update({ draft_valid: valid })
+    .eq('id', botId)
+    .eq('draft_revision', revision)
+    .select('id');
+  if (error) throw new StructuredStoreError('bot_update_failed');
+  return Array.isArray(data) && data.length === 1;
+}
+
+/**
+ * Write the retired `max_minutes` (30) into a row that still holds another value (a row saved before
+ * the length was retired), WITHOUT moving the revision, so the publish that follows hashes and stores
+ * 30 (rulings R2.1). Only at `revision`, so a racing save is never overwritten. False = it moved.
+ */
+export async function retireMaxMinutes(db: StructuredDb, botId: string, revision: number): Promise<boolean> {
+  const { data, error } = await db
+    .from('r1_bots')
+    .update({ max_minutes: R1_STRUCTURED_RETIRED_MINUTES })
     .eq('id', botId)
     .eq('draft_revision', revision)
     .select('id');
@@ -336,15 +361,93 @@ export async function liveAttachmentCounts(db: StructuredDb, botIds: string[]): 
 }
 
 // ---------------------------------------------------------------------------------------------
+// What a published version says about its length (cached: a version never changes)
+// ---------------------------------------------------------------------------------------------
+
+/** What the list, the job picker, the attach rule and the join page read of a published version. */
+export interface VersionFacts {
+  /** The estimate of the version's script in seconds, or null when the stored script does not parse. */
+  total_seconds: number | null;
+  /** The version's spoken role name, trimmed; null when empty or unreadable. */
+  role_name: string | null;
+}
+
+/** At most this many versions are remembered per database client; the oldest is forgotten first. */
+export const VERSION_FACTS_CACHE_MAX = 1000;
+/** Versions read per query: scripts can be large, so fewer per page than the usual 100 ids. */
+const VERSION_FACTS_PAGE = 25;
+/**
+ * One cache per database client (production has one: the shared client), so a test's fresh fake
+ * database never sees another test's versions.
+ */
+const versionFactsCaches = new WeakMap<object, Map<string, VersionFacts>>();
+
+function versionFactsCacheOf(db: StructuredDb): Map<string, VersionFacts> {
+  let cache = versionFactsCaches.get(db);
+  if (!cache) {
+    cache = new Map();
+    versionFactsCaches.set(db, cache);
+  }
+  return cache;
+}
+
+/** The facts of one stored version row (pure). */
+export function versionFactsOf(row: { script?: unknown; spoken?: unknown }): VersionFacts {
+  const parsed = ScriptV1.safeParse(row.script);
+  const spoken = row.spoken !== null && typeof row.spoken === 'object' ? row.spoken as { role_name?: unknown } : null;
+  const role = typeof spoken?.role_name === 'string' && spoken.role_name.trim() !== '' ? spoken.role_name.trim() : null;
+  return { total_seconds: parsed.success ? estimateScript(parsed.data).total_seconds : null, role_name: role };
+}
+
+function rememberVersion(cache: Map<string, VersionFacts>, id: string, facts: VersionFacts): void {
+  if (cache.has(id)) cache.delete(id);
+  cache.set(id, facts);
+  while (cache.size > VERSION_FACTS_CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+/**
+ * The facts of these version ids, from the client's cache, reading only the ones it does not hold
+ * (`r1_bot_versions`, `id,script,spoken`, in pages of 25). A version that is not found is absent from
+ * the answer and not remembered. Throws `versions_read_failed` on a failed read (never a guess).
+ */
+export async function readVersionFacts(db: StructuredDb, ids: readonly string[]): Promise<Map<string, VersionFacts>> {
+  const cache = versionFactsCacheOf(db);
+  const out = new Map<string, VersionFacts>();
+  const missing: string[] = [];
+  for (const id of new Set(ids)) {
+    const cached = cache.get(id);
+    if (cached) out.set(id, cached);
+    else missing.push(id);
+  }
+  for (let start = 0; start < missing.length; start += VERSION_FACTS_PAGE) {
+    const { data, error } = await db.from('r1_bot_versions').select('id,script,spoken').in('id', missing.slice(start, start + VERSION_FACTS_PAGE));
+    if (error) throw new StructuredStoreError('versions_read_failed');
+    for (const row of (Array.isArray(data) ? data : []) as Array<{ id?: unknown; script?: unknown; spoken?: unknown }>) {
+      if (typeof row.id !== 'string') continue;
+      const facts = versionFactsOf(row);
+      rememberVersion(cache, row.id, facts);
+      out.set(row.id, facts);
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
 // What the builder answers about a bot
 // ---------------------------------------------------------------------------------------------
 
-/** The estimate the length bar shows (section 2.4), or null when the draft does not parse. */
+/**
+ * The draft's estimate (section 2.4), or null when the draft does not parse. No limit: the estimate is
+ * the only length; `over_safety_stop` when it is longer than the 60-minute safety stop.
+ */
 export interface BotEstimate {
   total_seconds: number;
   minutes: number;
-  max_minutes: number;
-  over_limit: boolean;
+  over_safety_stop: boolean;
   topics: Array<{ topic_id: string; seconds: number }>;
 }
 
@@ -365,33 +468,41 @@ export function publishContext(attachedJobs: number, publicSlotMinutes: number |
   };
 }
 
-export function estimateOf(script: unknown, maxMinutes: number): BotEstimate | null {
+export function estimateOf(script: unknown): BotEstimate | null {
   const parsed = validateDraft(script);
   if (!parsed.ok) return null;
   const estimate = estimateScript(parsed.script);
   return {
     total_seconds: estimate.total_seconds,
     minutes: estimateMinutes(estimate.total_seconds),
-    max_minutes: maxMinutes,
-    over_limit: estimateOverLimit(estimate.total_seconds, maxMinutes),
+    over_safety_stop: estimateOverSafetyStop(estimate.total_seconds),
     topics: estimate.topics.map((topic) => ({ topic_id: topic.topic_id, seconds: topic.seconds })),
   };
 }
 
-/** The draft's publish errors and warnings and its estimate. Never throws. */
+/**
+ * The draft's publish errors and warnings and its estimate. Never throws. The spoken settings are
+ * checked with the retired `max_minutes` (30), whatever the settings carry.
+ */
 export function draftReport(
-  input: { script: unknown; scorecard: unknown; settings: Pick<BotRow, 'max_minutes' | 'role_name' | 'job_description' | 'candidate_facts'> },
+  input: {
+    script: unknown;
+    scorecard: unknown;
+    settings: Pick<DraftSettings, 'max_minutes' | 'role_name' | 'job_description' | 'candidate_facts'>;
+  },
   context: PublishContext,
 ): DraftReport {
   let report: { errors: ScriptIssue[]; warnings: ScriptIssue[] };
   try {
-    report = validateForPublish({ script: input.script, scorecard: input.scorecard, spoken: spokenOf(input.settings), context });
+    report = validateForPublish({
+      script: input.script, scorecard: input.scorecard, spoken: spokenOf(retiredSettings(input.settings)), context,
+    });
   } catch {
     report = { errors: [{ path: 'script', code: 'shape_invalid' }], warnings: [] };
   }
   let estimate: BotEstimate | null = null;
   try {
-    estimate = estimateOf(input.script, input.settings.max_minutes);
+    estimate = estimateOf(input.script);
   } catch {
     estimate = null;
   }
@@ -425,6 +536,20 @@ export interface PresentContext {
   canEdit: boolean;
   latest: VersionSummaryRow | null;
   jobsCount: number;
+  /**
+   * The latest version's facts (`readVersionFacts`), read for a live bot: its estimate is what
+   * candidates get. Absent or null = the draft's estimate is shown.
+   */
+  latestFacts?: VersionFacts | null;
+}
+
+/**
+ * The estimate in seconds that the list and the job picker show (rulings R2.8): what candidates get,
+ * the published version's while the bot is live, the draft's otherwise. Null when not known.
+ */
+export function candidateEstimateSeconds(row: BotRow, ctx: Pick<PresentContext, 'latestFacts'>): number | null {
+  if (row.status === 'live' && ctx.latestFacts) return ctx.latestFacts.total_seconds;
+  return estimateOf(row.draft_script)?.total_seconds ?? null;
 }
 
 /** "You have changes that candidates do not get yet" (1.1 step 7): the draft differs from the latest version. */
@@ -434,9 +559,12 @@ export function hasUnpublishedChanges(row: BotRow, latest: VersionSummaryRow | n
   return sha === null || sha !== latest.content_sha;
 }
 
-/** One row of the bot list. */
+/**
+ * One row of the bot list. `max_minutes` is the retired 30 (kept for dashboards that still read it);
+ * `estimate_seconds` is what candidates get (`candidateEstimateSeconds`).
+ */
 export function presentListItem(row: BotRow, ctx: PresentContext) {
-  const estimate = estimateOf(row.draft_script, row.max_minutes);
+  const seconds = candidateEstimateSeconds(row, ctx);
   return {
     id: row.id,
     name: row.name,
@@ -445,9 +573,9 @@ export function presentListItem(row: BotRow, ctx: PresentContext) {
     owner_id: row.owner_id,
     can_edit: ctx.canEdit,
     role_name: row.role_name,
-    max_minutes: row.max_minutes,
-    estimate_seconds: estimate?.total_seconds ?? null,
-    over_limit: estimate?.over_limit ?? false,
+    max_minutes: R1_STRUCTURED_RETIRED_MINUTES,
+    estimate_seconds: seconds,
+    over_safety_stop: seconds !== null && estimateOverSafetyStop(seconds),
     jobs_count: ctx.jobsCount,
     latest_version: versionSummary(ctx.latest),
     has_unpublished_changes: hasUnpublishedChanges(row, ctx.latest),
@@ -462,7 +590,7 @@ export function presentBot(row: BotRow, ctx: PresentContext & { report: DraftRep
   const settings = {
     name: row.name,
     role_name: row.role_name,
-    max_minutes: row.max_minutes,
+    max_minutes: R1_STRUCTURED_RETIRED_MINUTES,
     job_description: row.job_description,
     candidate_facts: row.candidate_facts,
   };

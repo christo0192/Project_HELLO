@@ -5,8 +5,11 @@
  * through `r1_bot_attach_job`, and detached only through `r1_bot_detach_job`; this module calls
  * them and shapes their answers. Before an attach the API checks what the database cannot:
  *   - the interviews switch (`R1_STRUCTURED_INTERVIEWS`, section 8.1): off refuses `structured_off`;
- *   - the public slot rule (5.9 row 8): while public booking is on, a bot is attachable only when
- *     its published length is at most the public slot (`bot_longer_than_public_slot`).
+ *   - the public slot rule (no time pressure, rulings R2.3): while public booking is on, a bot whose
+ *     published estimate is longer than the public slot is STILL attached; the answer carries the
+ *     warning `public_slot_too_short` with `{estimate_minutes, slot_minutes}`.
+ * After a successful attach the answer also says how many booked Meet interviews of the job already
+ * have their Recall bot (`booked_before_attach`, rulings R2.5): those keep the 45-minute call timer.
  * A detach is always allowed (it is the safe direction) and names the expected bot, so a dialog
  * opened for one bot never detaches another (`bot_mismatch`).
  */
@@ -49,9 +52,83 @@ export function publicSlotMinutes(): number | null {
   return config.status === 'on' ? config.slot.slotMinutes : null;
 }
 
-/** 5.9 row 8: true when a bot of `maxMinutes` would not fit the public slot. */
-export function longerThanPublicSlot(maxMinutes: number, slotMinutes: number | null): boolean {
-  return slotMinutes !== null && maxMinutes > slotMinutes;
+/**
+ * Rulings R2.3: true when a bot whose estimate is `estimateMinutes` (whole minutes, rounded up) is
+ * longer than the public slot. A warning only, never a refusal.
+ */
+export function longerThanPublicSlot(estimateMinutes: number, slotMinutes: number | null): boolean {
+  return slotMinutes !== null && estimateMinutes > slotMinutes;
+}
+
+/** Booking statuses whose Recall bot already exists and has not finished its call (bookings-read.ts). */
+const BOOKING_STATUSES_WITH_BOT = ['bot_scheduled', 'bot_joining', 'human_present', 'in_call'] as const;
+/** At most this many tied rounds are looked at; the count is then a lower bound (never a guess upward). */
+export const BOOKED_BEFORE_ATTACH_MAX_ROUNDS = 1000;
+
+/**
+ * Rulings R2.5: the booked Meet interviews of `externalJobId` that run on `botId` through the job and
+ * whose Recall bot was already created (a live booking with a bot, slot not over). Their Recall bot keeps
+ * the 45-minute call timer it was created with: no path here updates or re-creates a scheduled bot.
+ * Reads (each bounded): the bot's unstarted, unpinned Meet rounds tied by a job (at most 1000), their
+ * live bookings with a bot (ids in pages of 100), and those bookings' Ashby application links (the job a
+ * round belongs to, as `r1_structured_round_job` reads it). Null when a read fails: the attach itself is
+ * done by then, so the count is reported unknown rather than failing the answer.
+ */
+export async function bookedBeforeAttach(
+  db: StructuredDb,
+  input: { botId: string; externalJobId: string; nowIso: string },
+): Promise<number | null> {
+  try {
+    const { data: roundRows, error: roundError } = await db
+      .from('interview_rounds')
+      .select('id')
+      .eq('r1_bot_id', input.botId)
+      .eq('r1_bot_tie_source', 'job')
+      .is('r1_bot_resolved_at', null)
+      .eq('channel', 'meet')
+      .eq('starts_used', 0)
+      .in('status', ['invited', 'in_progress'])
+      .gt('expires_at', input.nowIso)
+      .limit(BOOKED_BEFORE_ATTACH_MAX_ROUNDS);
+    if (roundError) return null;
+    const roundIds = ((Array.isArray(roundRows) ? roundRows : []) as Array<{ id?: unknown }>)
+      .map((row) => row.id)
+      .filter((id): id is string => typeof id === 'string');
+    const bookings: Array<{ id: string; application: string }> = [];
+    for (let start = 0; start < roundIds.length; start += 100) {
+      const { data, error } = await db
+        .from('r1_meet_bookings')
+        .select('id,ashby_application_id')
+        .in('round_id', roundIds.slice(start, start + 100))
+        .in('status', BOOKING_STATUSES_WITH_BOT)
+        .not('recall_bot_id', 'is', null)
+        .gt('end_at', input.nowIso);
+      if (error) return null;
+      for (const row of (Array.isArray(data) ? data : []) as Array<{ id?: unknown; ashby_application_id?: unknown }>) {
+        if (typeof row.id === 'string' && typeof row.ashby_application_id === 'string') {
+          bookings.push({ id: row.id, application: row.ashby_application_id });
+        }
+      }
+    }
+    const applications = [...new Set(bookings.map((booking) => booking.application))];
+    const jobOf = new Map<string, string>();
+    for (let start = 0; start < applications.length; start += 100) {
+      const { data, error } = await db
+        .from('ashby_application_links')
+        .select('external_application_id,external_job_id')
+        .eq('provider', 'ashby')
+        .in('external_application_id', applications.slice(start, start + 100));
+      if (error) return null;
+      for (const row of (Array.isArray(data) ? data : []) as Array<{ external_application_id?: unknown; external_job_id?: unknown }>) {
+        if (typeof row.external_application_id === 'string' && typeof row.external_job_id === 'string') {
+          jobOf.set(row.external_application_id, row.external_job_id);
+        }
+      }
+    }
+    return new Set(bookings.filter((booking) => jobOf.get(booking.application) === input.externalJobId).map((booking) => booking.id)).size;
+  } catch {
+    return null;
+  }
 }
 
 function mappingOf(row: Record<string, unknown> | undefined): JobMapping | null {
