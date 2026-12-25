@@ -293,13 +293,13 @@ describe('0245 accent scores: the functions', () => {
     const drift = readFileSync(path.resolve(here, '../../../../scripts/verify-prod-function-drift.sh'), 'utf8').replace(/\r\n/g, '\n');
     const list = drift.slice(drift.indexOf('CHECKS=(\n'), drift.indexOf('\n)\n', drift.indexOf('CHECKS=(\n')));
     const lines = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
-    // 0246 (WhatsApp call booking) appends its seven after these (whatsapp-book-migration.test.ts).
+    // 0246 (WhatsApp call booking) appends its eight after these (whatsapp-book-migration.test.ts).
     const start = lines.indexOf('"screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"');
     expect(start).toBeGreaterThan(0);
     const ours = lines.slice(start, start + 5);
     expect(lines.slice(start + 5).map((l) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(l)?.[1])).toEqual([
       'schedule_phone_appointment', 'whatsapp_apply_action', 'whatsapp_record_inbound', 'list_phone_wa_book_due', 'whatsapp_book_take',
-      'phone_whatsapp_gate', 'whatsapp_chat_settle',
+      'phone_whatsapp_gate', 'whatsapp_chat_settle', 'whatsapp_plan',
     ]);
     expect(ours).toEqual([
       '"screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"',

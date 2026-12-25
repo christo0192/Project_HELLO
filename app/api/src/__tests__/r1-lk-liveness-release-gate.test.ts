@@ -472,12 +472,13 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // (candidate-ta-priority-migration.test.ts), then 0245 (M060, the accent listening
     // result) appends five for new functions only: its gates, inputs, claim, store and read
     // (candidate-accent-scores-migration.test.ts), then 0246 (M063, WhatsApp call booking)
-    // appends seven: the five bodies it re-declares (the booking writer, the apply action,
-    // the inbound map, the WhatsApp gate, the chat settle), its booked-call due read and its take
+    // appends eight: the six bodies it re-declares (the booking writer, the apply action,
+    // the inbound map, the WhatsApp gate, the chat settle, the warm planner), its booked-call due
+    // read and its take
     // (whatsapp-book-migration.test.ts), and nothing else follows.
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 7);
+        + 8);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -578,6 +579,7 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'whatsapp_book_take',
       'phone_whatsapp_gate',
       'whatsapp_chat_settle',
+      'whatsapp_plan',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

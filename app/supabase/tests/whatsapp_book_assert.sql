@@ -10,8 +10,9 @@
 --
 -- B00  posture: every 0246 function security definer, search_path only, service_role only; constants, grid,
 --      the source CHECK, the switch ships off
--- B01  wb parity: schedule_phone_appointment for the three old sources and junk; the three re-declared
---      functions answer exactly as their hunk-stripped originals with no WhatsApp booking
+-- B01  wb parity: schedule_phone_appointment for the three old sources and junk; the six re-declared
+--      functions answer exactly as their hunk-stripped originals with no WhatsApp booking, the switch off and on
+--      (whatsapp_plan's planned / skipped counts and notices on a mixed set of warm and cold rows included)
 -- B02  wb X1 refusal writes nothing (full, full_day, not_yet, a forced schedule refusal)
 -- B03  wb X1 success (cold: the booking, then the Yes and the deferral clear; the gate and the dial at the slot)
 -- B04  wb X2 switch off (pk / at / times on an open cold question: no Yes, no tap, no call)
@@ -34,11 +35,22 @@
 --      booked dial is refused by the gate, the due read and admission; held, missed, the next call the next day;
 --      the line; a call-booked slot keeps today's answer
 -- B20  wb a slot that has ended is never dialled late (held through a halt); a call-booked one keeps today's answer
--- B21  wb a decline in words cancels the booking (a typed warm no, then Not interested or Call me; a chat No on a
---      cold booking)
+-- B21  wb a decline in words HOLDS the booking until a button (review2 M2): a typed warm no, then Not interested
+--      (cancelled, closed) or Call me (kept, dialled at its slot); a chat No on a cold booking (held, then Not
+--      interested); a chat Tomorrow keeps it
+-- B21b wb review2 M2 continued: an unanswered No confirmation is never dialled at the booked time and the slot
+--      expires as missed; a typed no on a cold booking holds (never closes); a bare "no" to the booking ask
+--      declines that time (the booked time stated again, or the list; no confirmation, no hold); switch off: today's
 -- B22  wb a WhatsApp booking that ended undialled (staff cancel, missed) defers the next ordinary call to 09:00
 --      IST + the wait of the next day, as Call me tomorrow; a newer staff booking ends it; a missed call-booked
 --      slot keeps today's answer
+-- B23  wb review2 M1: "Call me now" after a WhatsApp booking ended ends that wait exactly as after Call me tomorrow
+--      (staff cancel: stamped and dialled; missed, tapped at night: out of hours, dialled at 09:00); a tap while
+--      still booked does not; a new WhatsApp booking ends it; a cold lead too
+-- B24  wb review2 M3: a cycle held by the ended-booking wait is never in flight or stale for the warm planner and
+--      gets no notice while held (other candidates' notices are queued, not skipped as queue_slow)
+-- B25  wb review2 minor 1: an older typed no, Not interested or chat No turn never holds, cancels or closes a newer
+--      booking
 -- =====================================================================
 
 set client_min_messages = notice;
@@ -448,7 +460,8 @@ begin
       'screening_v2.whatsapp_apply_action(uuid,text,text,timestamptz,boolean,boolean,timestamptz)'::regprocedure,
       'screening_v2.whatsapp_record_inbound(jsonb,boolean,timestamptz)'::regprocedure,
       'screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)'::regprocedure,
-      'screening_v2.whatsapp_chat_settle(uuid,timestamptz,text,text,text,timestamptz)'::regprocedure] loop
+      'screening_v2.whatsapp_chat_settle(uuid,timestamptz,text,text,text,timestamptz)'::regprocedure,
+      'screening_v2.whatsapp_plan(timestamptz,integer,integer,integer,boolean,text[])'::regprocedure] loop
     d := pg_get_functiondef(f);
     s := _wb.strip(d);
     if s = d then
@@ -496,6 +509,52 @@ create function _wb.effect_sql(p_eng uuid, p_inbound text) returns text language
                   from screening_v2.phone_appointments ap where ap.engagement_id = %1$L))$q$, p_eng, p_inbound);
 $$;
 
+-- One planner run, then (a later statement, so its rows are visible) the notices it wrote for p_engs, by position.
+create function _wb.plan_effect(p_now timestamptz, p_engs uuid[]) returns jsonb language plpgsql as $$
+declare r jsonb;
+begin
+  r := screening_v2.whatsapp_plan(p_now, 200, 15, 25);
+  return jsonb_build_object('plan', r, 'notices', (
+    select jsonb_agg(jsonb_build_array(array_position(p_engs, m.engagement_id), m.purpose, m.status, m.failure_code)
+                     order by array_position(p_engs, m.engagement_id), m.purpose, m.status, m.failure_code)
+      from screening_v2.whatsapp_messages m
+     where m.engagement_id = any (p_engs) and m.purpose in ('warm_notice', 'cold_question')));
+end;
+$$;
+-- The "Call me now" button from the person behind p_eng (choice yes + tap), in reply to the newest message we sent.
+create function _wb.tapnow(p_eng uuid, p_at timestamptz) returns jsonb language plpgsql as $$
+declare v_ctx text;
+begin
+  select m.provider_sha256 into v_ctx from screening_v2.whatsapp_messages m
+    join screening_v2.whatsapp_threads t on t.id = m.thread_id
+   where t.application_link_id = _wb.link_of(p_eng) and m.provider_sha256 is not null
+   order by m.created_at desc, m.id desc limit 1;
+  return screening_v2.whatsapp_record_inbound(jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+    'mid_sha', screening_v2.sha256_hex('in.' || gen_random_uuid()::text),
+    'from_sha', _wb.digest_of(p_eng), 'context_sha', v_ctx,
+    'thread_hint', case when v_ctx is null then _wb.tid(p_eng)::text end,
+    'kind', 'button', 'choice', 'yes', 'label', 'Call me now', 'tap', true,
+    'at', to_char(p_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))), false, p_at);
+end;
+$$;
+-- A typed message / a today's-style button whose Meta time p_at is older than its delivery p_now.
+create function _wb.typed_late(p_eng uuid, p_class text, p_text text, p_at timestamptz, p_now timestamptz)
+returns jsonb language sql as $$
+  select screening_v2.whatsapp_record_inbound(jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+    'mid_sha', screening_v2.sha256_hex('in.' || gen_random_uuid()::text),
+    'from_sha', _wb.digest_of(p_eng), 'thread_hint', _wb.tid(p_eng)::text,
+    'kind', 'text', 'class', p_class, 'text', p_text,
+    'at', to_char(p_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))), false, p_now);
+$$;
+create function _wb.plain_late(p_eng uuid, p_choice text, p_at timestamptz, p_now timestamptz)
+returns jsonb language sql as $$
+  select screening_v2.whatsapp_record_inbound(jsonb_build_array(jsonb_strip_nulls(jsonb_build_object(
+    'mid_sha', screening_v2.sha256_hex('in.' || gen_random_uuid()::text),
+    'from_sha', _wb.digest_of(p_eng), 'thread_hint', _wb.tid(p_eng)::text,
+    'kind', 'button', 'choice', p_choice, 'label', p_choice,
+    'at', to_char(p_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')))), false, p_now);
+$$;
+
 insert into screening_v2.ashby_stage_catalog (stage_id, title, stage_type, order_in_plan)
 values ('wb-new-lead', 'New Lead', 'Lead', 0)
 on conflict (stage_id) do nothing;
@@ -523,7 +582,8 @@ begin
               and (p.proname like 'whatsapp\_book\_%' or p.proname in ('whatsapp_chat_settle_book', 'set_whatsapp_book_switch',
                                                                       'list_phone_wa_book_due', 'schedule_phone_appointment',
                                                                       'whatsapp_apply_action', 'whatsapp_record_inbound',
-                                                                      'phone_whatsapp_gate', 'whatsapp_chat_settle')) loop
+                                                                      'phone_whatsapp_gate', 'whatsapp_chat_settle',
+                                                                      'whatsapp_plan')) loop
     perform _wb.ok(s, 'definer ' || r.f, r.prosecdef);
     perform _wb.ok(s, 'search_path ' || r.f, r.proconfig = array['search_path=pg_catalog, screening_v2'], r.proconfig::text);
     perform _wb.ok(s, 'service_only ' || r.f,
@@ -533,8 +593,8 @@ begin
       and not has_function_privilege('public', r.f, 'execute'));
     n := n + 1;
   end loop;
-  -- 19 whatsapp_book_* (the dial-time read included) + the chat settle, the switch, the due read + the five re-declared.
-  perform _wb.ok(s, 'functions_counted', n = 27, n::text);
+  -- 19 whatsapp_book_* (the dial-time read included) + the chat settle, the switch, the due read + the six re-declared.
+  perform _wb.ok(s, 'functions_counted', n = 28, n::text);
   -- the source CHECK: the three old sources and candidate_whatsapp; junk refused
   perform _wb.ok(s, 'source_check', pg_get_constraintdef((select oid from pg_constraint where conname = 'chk_phone_appointments_source'))
     like '%candidate_whatsapp%'
@@ -657,6 +717,56 @@ begin
     $q$select jsonb_build_array(_wb.plain_btn(%1$L, 'yes', %2$L) -> 'actions',
                                 screening_v2.phone_whatsapp_gate(%1$L, 'initial', %2$L),
                                 screening_v2.phone_due_row_dialable(%1$L, %2$L))$q$, c, _wb.at(3, 3)));
+end;
+$$;
+
+-- With the switch ON (booking offered) and no WhatsApp booking anywhere: every re-declared path a decline or the
+-- planner takes answers exactly as its hunk-stripped original.
+do $$
+declare s constant text := 'B01_parity_book_on'; w uuid; c uuid; e0 uuid; e1 uuid; e2 uuid; e3 uuid; c1 uuid; c2 uuid;
+begin
+  w := _wb.warm('wb-b01bw', '00121', _wb.at(56, 1));
+  perform _wb.book(true);
+  perform _wb.parity(s, 'warm_typed_no_on', _wb.effect_sql(w, format(
+    $q$_wb.typed(%L, 'no', 'no', null, %L)$q$, w, _wb.at(56, 3))));
+  perform _wb.parity(s, 'warm_no_button_on', _wb.effect_sql(w, format(
+    $q$_wb.plain_btn(%L, 'no', %L)$q$, w, _wb.at(56, 3))));
+  perform _wb.parity(s, 'warm_chat_confirm_no_on', _wb.effect_sql(w, format(
+    $q$screening_v2.whatsapp_chat_settle(%L, %L, 'confirm', null, 'no', %L)$q$, _wb.tid(w), _wb.at(56, 2), _wb.at(56, 3))));
+  perform _wb.parity(s, 'warm_tap_on', _wb.effect_sql(w, format(
+    $q$_wb.tapnow(%L, %L)$q$, w, _wb.at(56, 3))));
+  c := _wb.cold('wb-b01bc', '00122', _wb.at(57, 1));
+  perform _wb.book(true);
+  perform _wb.parity(s, 'cold_typed_no_on', _wb.effect_sql(c, format(
+    $q$_wb.typed(%L, 'no', 'no', null, %L)$q$, c, _wb.at(57, 3))));
+  perform _wb.parity(s, 'cold_no_button_on', _wb.effect_sql(c, format(
+    $q$_wb.plain_btn(%L, 'no', %L)$q$, c, _wb.at(57, 3))));
+  perform _wb.parity(s, 'cold_chat_confirm_no_on', _wb.effect_sql(c, format(
+    $q$screening_v2.whatsapp_chat_settle(%L, %L, 'confirm', null, 'no', %L)$q$, _wb.tid(c), _wb.at(57, 2), _wb.at(57, 3))));
+  -- whatsapp_plan on a mixed set: warm and cold lanes on, one warm notice in flight and stale (sent 09:06, its row
+  -- still undialled at 10:00), three new warm rows, two new cold rows; then the same with the stale row dialled
+  perform _wb.quiet();
+  perform _wb.route(true, false);
+  perform _wb.wa(true, true);
+  perform _wb.beat(_wb.at(58, 1));
+  e0 := _wb.fx('wb-b01p0', '00130');
+  perform screening_v2.whatsapp_plan(_wb.at(58, 1), 200, 15, 25);
+  perform _wb.send_all(_wb.at(58, 1));
+  perform _wb.ok(s, 'plan_fixture', (select count(*) from screening_v2.whatsapp_messages m
+                                      where m.engagement_id = e0 and m.purpose = 'warm_notice' and m.status = 'sent') = 1);
+  e1 := _wb.fx('wb-b01p1', '00131');
+  e2 := _wb.fx('wb-b01p2', '00132');
+  e3 := _wb.fx('wb-b01p3', '00133');
+  c1 := _wb.fx('wb-b01p4', '00134', 'cold');
+  c2 := _wb.fx('wb-b01p5', '00135', 'cold');
+  perform _wb.beat(_wb.at(58, 55));
+  perform _wb.ok(s, 'plan_stale_skips', (_wb.parity(s, 'plan_mixed_stale', format(
+    $q$select _wb.plan_effect(%L, array[%L, %L, %L, %L, %L, %L]::uuid[])$q$,
+    _wb.at(58, 55), e0, e1, e2, e3, c1, c2)) -> 'plan' ->> 'warm_skipped')::integer = 3);
+  perform _wb.attempt(e0, _wb.at(58, 20), 'ended', 'no_answer', false);
+  perform _wb.ok(s, 'plan_fresh_queues', (_wb.parity(s, 'plan_mixed_fresh', format(
+    $q$select _wb.plan_effect(%L, array[%L, %L, %L, %L, %L, %L]::uuid[])$q$,
+    _wb.at(58, 55), e0, e1, e2, e3, c1, c2)) -> 'plan' ->> 'warm_queued')::integer = 3);
 end;
 $$;
 
@@ -1529,13 +1639,13 @@ end;
 $$;
 
 -- ═══════════════════════════════════════════════════════════════════════
--- B21 wb a decline in words cancels the booking.
+-- B21 wb a decline in words holds the booking until a button (review2 M2).
 -- ═══════════════════════════════════════════════════════════════════════
 do $$
 declare s constant text := 'B21_decline_in_words'; d integer := 69; e uuid; r jsonb; slot timestamptz;
   ap screening_v2.phone_appointments%rowtype; t screening_v2.whatsapp_threads%rowtype;
 begin
-  -- warm: a typed "no", then Not interested on the confirmation
+  -- warm: a typed "no" holds the booked call (the confirmation stored, the two buttons); Not interested cancels it
   e := _wb.warm('wb-b21', '02101', _wb.at(d, 1));
   perform _wb.book(true);
   slot := _wb.ist(d, '17:00');
@@ -1543,45 +1653,59 @@ begin
   perform _wb.ok(s, 'booked', _wb.act(r, 'book_take_ok') = 1, r::text);
   ap := _wb.live(e);
   r := _wb.typed(e, 'no', 'no', null, _wb.at(d, 10));
-  perform _wb.ok(s, 'typed_no_confirms', _wb.act(r, 'confirm_no') = 1 and _wb.replies(e, 'confirm_no') = 1, r::text);
-  perform _wb.ok(s, 'typed_no_cancels', (_wb.live(e)).id is null
-    and (select status = 'cancelled' and cancel_reason = 'candidate_request' from screening_v2.phone_appointments where id = ap.id)
-    and _wb.state(e) like 'eligible/%', _wb.state(e));
-  perform _wb.ok(s, 'not_called_at_slot', not _wb.listed(e, slot) and _wb.gate(e, slot) = 'wa_deferred'
-    and not screening_v2.phone_due_row_dialable(e, slot));
+  t := _wb.thread(e);
+  perform _wb.ok(s, 'typed_no_confirms', _wb.act(r, 'confirm_no') = 1 and _wb.replies(e, 'confirm_no') = 1
+    and t.pending_confirm = 'no' and t.pending_confirm_at = _wb.at(d, 10), r::text);
+  perform _wb.ok(s, 'typed_no_keeps_booking', (_wb.live(e)).id = ap.id and _wb.appts(e) = 1
+    and _wb.state(e) like 'scheduled/%', _wb.state(e));
+  perform _wb.ok(s, 'held_at_slot', _wb.gate(e, slot, 'scheduled') = 'wa_confirm'
+    and screening_v2.whatsapp_book_gate(e, 'scheduled', slot) = 'wa_confirm'
+    and not _wb.listed(e, slot) and not screening_v2.phone_due_row_dialable(e, slot), _wb.gate(e, slot, 'scheduled'));
+  r := screening_v2.admit_phone_attempt(e, 'scheduled', 'wb', 5, slot + interval '1 minute');
+  perform _wb.ok(s, 'held_admission', r->>'status' = 'mapping_not_enabled' and r->>'mapping_status' = 'wa_confirm'
+    and not exists (select 1 from screening_v2.phone_call_attempts x where x.engagement_id = e), r::text);
   r := _wb.plain_btn(e, 'no', _wb.at(d, 12));
-  perform _wb.ok(s, 'not_interested_closes', _wb.act(r, 'no') = 1
+  perform _wb.ok(s, 'not_interested_cancels', _wb.act(r, 'no') = 1 and (_wb.live(e)).id is null
+    and (select status = 'cancelled' and cancel_reason = 'candidate_request' from screening_v2.phone_appointments where id = ap.id)
     and (select terminal_at is not null from screening_v2.phone_engagements where id = e), r::text);
-  -- warm: a typed "no", then Call me on the confirmation: the booked time is gone, the next call is tomorrow
+  -- warm: a typed "no", then Call me on the confirmation: the booking stands as it was and is dialled at its slot
   e := _wb.warm('wb-b21k', '02102', _wb.at(d + 1, 1));
   perform _wb.book(true);
   slot := _wb.ist(d + 1, '17:00');
   r := _wb.btn(e, 'at', _wb.s12(slot), _wb.at(d + 1, 5));
   perform _wb.ok(s, 'keep_booked', _wb.act(r, 'book_take_ok') = 1, r::text);
+  ap := _wb.live(e);
   r := _wb.typed(e, 'no', 'no', null, _wb.at(d + 1, 10));
+  perform _wb.ok(s, 'keep_held_first', _wb.act(r, 'confirm_no') = 1 and _wb.gate(e, slot, 'scheduled') = 'wa_confirm', r::text);
   r := _wb.plain_btn(e, 'keep', _wb.at(d + 1, 12));
-  perform _wb.ok(s, 'keep_no_booking', _wb.act(r, 'keep') = 1 and (_wb.live(e)).id is null and _wb.appts(e) = 1, r::text);
-  perform _wb.ok(s, 'keep_not_at_slot', not _wb.listed(e, slot) and _wb.gate(e, slot) = 'wa_deferred');
-  perform _wb.ok(s, 'keep_next_day', _wb.gate(e, _wb.ist(d + 2, '09:09')) = 'wa_deferred'
-    and _wb.gate(e, _wb.ist(d + 2, '09:10')) = 'ok', _wb.gate(e, _wb.ist(d + 2, '09:10')));
-  -- cold: the chat turns a decline into the No confirmation: cancelled at once, the buttons as today
-  e := _wb.cold('wb-b21c', '02103', _wb.at(d + 3, 1));
+  perform _wb.ok(s, 'keep_keeps_booking', _wb.act(r, 'keep') = 1 and (_wb.live(e)).id = ap.id
+    and (_wb.live(e)).starts_at = slot and _wb.appts(e) = 1 and (_wb.thread(e)).pending_confirm is null, r::text);
+  perform _wb.ok(s, 'keep_dialled_at_slot', _wb.gate(e, slot, 'scheduled') = 'ok' and _wb.listed(e, slot)
+    and screening_v2.phone_due_row_dialable(e, slot), _wb.gate(e, slot, 'scheduled'));
+  -- cold: the chat turns a decline into the No confirmation: held, the buttons as today; Not interested cancels
+  e := _wb.cold('wb-b21c', '02103', _wb.at(d + 2, 1));
   perform _wb.book(true);
-  slot := _wb.ist(d + 3, '17:00');
-  r := _wb.btn(e, 'at', _wb.s12(slot), _wb.at(d + 3, 5));
+  slot := _wb.ist(d + 2, '17:00');
+  r := _wb.btn(e, 'at', _wb.s12(slot), _wb.at(d + 2, 5));
   perform _wb.ok(s, 'cold_booked', _wb.act(r, 'book_take_ok') = 1 and (_wb.thread(e)).answer = 'yes', r::text);
-  r := screening_v2.whatsapp_chat_settle(_wb.tid(e), _wb.at(d + 3, 9), 'confirm', null, 'no', _wb.at(d + 3, 10));
+  ap := _wb.live(e);
+  r := screening_v2.whatsapp_chat_settle(_wb.tid(e), _wb.at(d + 2, 9), 'confirm', null, 'no', _wb.at(d + 2, 10));
   t := _wb.thread(e);
   perform _wb.ok(s, 'chat_no_confirms', r->>'sent' = 'confirm_no' and t.pending_confirm = 'no'
     and _wb.replies(e, 'confirm_no') = 1, r::text);
-  perform _wb.ok(s, 'chat_no_cancels', (_wb.live(e)).id is null and _wb.state(e) like 'eligible/%'
-    and not _wb.listed(e, slot) and _wb.gate(e, slot) = 'wa_deferred');
-  -- a chat Tomorrow confirmation keeps the booking (only a No cancels)
-  e := _wb.cold('wb-b21t', '02104', _wb.at(d + 4, 1));
+  perform _wb.ok(s, 'chat_no_holds', (_wb.live(e)).id = ap.id and _wb.state(e) like 'scheduled/%'
+    and _wb.gate(e, slot, 'scheduled') = 'wa_confirm' and not _wb.listed(e, slot), _wb.gate(e, slot, 'scheduled'));
+  r := _wb.plain_btn(e, 'no', _wb.at(d + 2, 12));
+  perform _wb.ok(s, 'chat_no_then_not_interested', _wb.act(r, 'no') = 1 and (_wb.live(e)).id is null
+    and (_wb.thread(e)).answer = 'no'
+    and (select terminal_at is not null from screening_v2.phone_engagements where id = e), r::text);
+  -- a chat Tomorrow confirmation keeps the booking and holds nothing (only a No holds)
+  e := _wb.cold('wb-b21t', '02104', _wb.at(d + 3, 1));
   perform _wb.book(true);
-  r := _wb.btn(e, 'at', _wb.s12(_wb.ist(d + 4, '17:00')), _wb.at(d + 4, 5));
-  r := screening_v2.whatsapp_chat_settle(_wb.tid(e), _wb.at(d + 4, 9), 'confirm', null, 'tomorrow', _wb.at(d + 4, 10));
-  perform _wb.ok(s, 'chat_tomorrow_keeps', (_wb.live(e)).starts_at = _wb.ist(d + 4, '17:00'), r::text);
+  r := _wb.btn(e, 'at', _wb.s12(_wb.ist(d + 3, '17:00')), _wb.at(d + 3, 5));
+  r := screening_v2.whatsapp_chat_settle(_wb.tid(e), _wb.at(d + 3, 9), 'confirm', null, 'tomorrow', _wb.at(d + 3, 10));
+  perform _wb.ok(s, 'chat_tomorrow_keeps', (_wb.live(e)).starts_at = _wb.ist(d + 3, '17:00')
+    and _wb.gate(e, _wb.ist(d + 3, '17:00'), 'scheduled') = 'ok', r::text);
 end;
 $$;
 
@@ -1633,6 +1757,248 @@ begin
   -- the thread's own fields are untouched (no deferral count spent, no text)
   perform _wb.ok(s, 'thread_untouched', (_wb.thread(e)).deferred_until is null and coalesce((_wb.thread(e)).deferrals, 0) = 0
     and _wb.all_replies(e) = 1);
+end;
+$$;
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- B21b wb review2 M2 continued: the lapse, a cold typed no, a "no" to the ask.
+-- ═══════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'B21b_decline_more'; d integer := 80; e uuid; r jsonb; slot timestamptz;
+  ap screening_v2.phone_appointments%rowtype; t screening_v2.whatsapp_threads%rowtype;
+begin
+  -- the No confirmation is never answered: the booked call is not placed at its time (whatever the delay), the slot
+  -- expires as missed (nothing stays booked), and the next ordinary call waits for the next morning
+  e := _wb.warm('wb-b21l', '02105', _wb.at(d, 1));
+  perform _wb.book(true);
+  slot := _wb.ist(d + 3, '11:00');
+  r := _wb.btn(e, 'at', _wb.s12(slot), _wb.at(d, 5));
+  perform _wb.ok(s, 'lapse_booked', _wb.act(r, 'book_take_ok') = 1, r::text);
+  ap := _wb.live(e);
+  r := _wb.typed(e, 'no', 'no', null, _wb.at(d, 10));
+  perform _wb.ok(s, 'lapse_held', _wb.act(r, 'confirm_no') = 1 and (_wb.live(e)).id = ap.id, r::text);
+  perform _wb.ok(s, 'lapse_never_dialled', _wb.gate(e, slot, 'scheduled') = 'wa_confirm'
+    and _wb.gate(e, ap.ends_at - interval '1 minute', 'scheduled') = 'wa_confirm'
+    and not _wb.listed(e, slot) and not _wb.listed(e, ap.ends_at - interval '1 minute'));
+  perform screening_v2.expire_phone_appointments(900, 50, ap.ends_at + interval '20 minutes');
+  perform _wb.ok(s, 'lapse_missed', (select status from screening_v2.phone_appointments where id = ap.id) = 'missed'
+    and (_wb.live(e)).id is null and _wb.state(e) like 'eligible/%', _wb.state(e));
+  perform _wb.ok(s, 'lapse_next_morning', _wb.gate(e, _wb.ist(d + 3, '12:00')) = 'wa_deferred'
+    and _wb.gate(e, _wb.ist(d + 4, '09:09')) = 'wa_deferred'
+    and _wb.gate(e, _wb.ist(d + 4, '09:10')) = 'ok', _wb.gate(e, _wb.ist(d + 4, '09:10')));
+  -- cold: a typed "no" on a booked cold lead holds the booking and asks; it never closes the cycle
+  e := _wb.cold('wb-b21n', '02106', _wb.at(d + 5, 1));
+  perform _wb.book(true);
+  slot := _wb.ist(d + 5, '17:00');
+  r := _wb.btn(e, 'at', _wb.s12(slot), _wb.at(d + 5, 5));
+  ap := _wb.live(e);
+  r := _wb.typed(e, 'no', 'no', null, _wb.at(d + 5, 10));
+  t := _wb.thread(e);
+  perform _wb.ok(s, 'cold_typed_no_holds', _wb.act(r, 'confirm_no') = 1 and t.pending_confirm = 'no'
+    and t.answer = 'yes' and t.closed_reason is null and (_wb.live(e)).id = ap.id
+    and (select terminal_at is null from screening_v2.phone_engagements where id = e)
+    and _wb.gate(e, slot, 'scheduled') = 'wa_confirm', r::text);
+  r := _wb.plain_btn(e, 'keep', _wb.at(d + 5, 12));
+  perform _wb.ok(s, 'cold_call_me_keeps', _wb.act(r, 'keep') = 1 and (_wb.live(e)).id = ap.id
+    and _wb.gate(e, slot, 'scheduled') = 'ok', r::text);
+  -- warm, booked 17:00: the candidate types "6 pm", Christy asks, the candidate types "no": the 17:00 booking stands
+  -- and is stated again; no confirmation, nothing held, nothing cancelled
+  e := _wb.warm('wb-b21a', '02107', _wb.at(d + 6, 1));
+  perform _wb.book(true);
+  slot := _wb.ist(d + 6, '17:00');
+  r := _wb.btn(e, 'at', _wb.s12(slot), _wb.at(d + 6, 5));
+  ap := _wb.live(e);
+  r := _wb.typed(e, 'other', '6 pm', jsonb_build_object('kind', 'at', 'slot', _wb.s12(_wb.ist(d + 6, '18:00'))), _wb.at(d + 6, 10));
+  perform _wb.ok(s, 'move_ask', _wb.act(r, 'book_ask_ok') = 1 and _wb.last_reply(e) = 'bkask_' || _wb.s12(_wb.ist(d + 6, '18:00')), r::text);
+  r := _wb.typed(e, 'no', 'no', null, _wb.at(d + 6, 11));
+  t := _wb.thread(e);
+  perform _wb.ok(s, 'ask_no_keeps_time', _wb.act(r, 'book_decline_have') = 1
+    and _wb.last_reply(e) = 'bkhave_' || _wb.s12(slot) and _wb.replies(e, 'confirm_no') = 0
+    and t.pending_confirm is null and (_wb.live(e)).id = ap.id and (_wb.live(e)).starts_at = slot
+    and _wb.gate(e, slot, 'scheduled') = 'ok', r::text);
+  -- warm, not booked: a typed time, the ask, "no": the pick list again, never "are you not interested?"
+  e := _wb.warm('wb-b21u', '02108', _wb.at(d + 7, 1));
+  perform _wb.book(true);
+  r := _wb.typed(e, 'other', 'today 5 pm', jsonb_build_object('kind', 'at', 'slot', _wb.s12(_wb.ist(d + 7, '17:00'))), _wb.at(d + 7, 10));
+  perform _wb.ok(s, 'unbooked_ask', _wb.act(r, 'book_ask_ok') = 1, r::text);
+  r := _wb.typed(e, 'no', 'no', null, _wb.at(d + 7, 11));
+  perform _wb.ok(s, 'unbooked_ask_no_lists', _wb.act(r, 'book_decline_list') = 1 and _wb.last_reply(e) like 'bklist\_%'
+    and _wb.replies(e, 'confirm_no') = 0 and (_wb.thread(e)).pending_confirm is null and _wb.appts(e) = 0, r::text);
+  -- with the switch off the same "no" takes today's path (the two confirmation buttons)
+  r := _wb.typed(e, 'other', 'today 6 pm', jsonb_build_object('kind', 'at', 'slot', _wb.s12(_wb.ist(d + 7, '18:00'))), _wb.at(d + 7, 12));
+  perform _wb.book(false);
+  r := _wb.typed(e, 'no', 'no', null, _wb.at(d + 7, 13));
+  perform _wb.ok(s, 'switch_off_today', _wb.act(r, 'confirm_no') = 1 and _wb.last_reply(e) = 'confirm_no', r::text);
+  perform _wb.book(true);
+  -- cold, the question still open: a typed time, the ask, "no": the list; the cycle is NOT closed as not interested
+  e := _wb.cold('wb-b21o', '02109', _wb.at(d + 8, 1));
+  perform _wb.book(true);
+  r := _wb.typed(e, 'other', 'today 5 pm', jsonb_build_object('kind', 'at', 'slot', _wb.s12(_wb.ist(d + 8, '17:00'))), _wb.at(d + 8, 10));
+  perform _wb.ok(s, 'cold_open_ask', _wb.act(r, 'book_ask_ok') = 1, r::text);
+  r := _wb.typed(e, 'no', 'no', null, _wb.at(d + 8, 11));
+  t := _wb.thread(e);
+  perform _wb.ok(s, 'cold_open_ask_no_lists', _wb.act(r, 'book_decline_list') = 1 and _wb.last_reply(e) like 'bklist\_%'
+    and t.answer is null and t.closed_reason is null
+    and (select terminal_at is null from screening_v2.phone_engagements where id = e), r::text);
+  -- a "no" when the newest message from us is not the ask: today's path
+  r := _wb.typed(e, 'no', 'no', null, _wb.at(d + 8, 12));
+  perform _wb.ok(s, 'cold_no_after_list_today', _wb.act(r, 'no') = 1 and (_wb.thread(e)).answer = 'no', r::text);
+end;
+$$;
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- B23 wb review2 M1: "Call me now" ends the wait after a WhatsApp booking ended.
+-- ═══════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'B23_tap_ends_wait'; d integer := 90; e uuid; r jsonb; ap screening_v2.phone_appointments%rowtype;
+begin
+  -- warm, booked 17:00 at 09:20, cancelled by staff at 12:00, Call me now at 12:05: called at once
+  e := _wb.warm('wb-b23', '02301', _wb.ist(d, '09:10'));
+  perform _wb.book(true);
+  perform _wb.tap(true);
+  r := _wb.btn(e, 'at', _wb.s12(_wb.ist(d, '17:00')), _wb.ist(d, '09:20'));
+  perform _wb.ok(s, 'booked', _wb.act(r, 'book_take_ok') = 1, r::text);
+  ap := _wb.live(e);
+  r := screening_v2.cancel_phone_appointment(ap.id, 'hr_cancelled', _wb.actor(), null, _wb.ist(d, '12:00'));
+  perform _wb.ok(s, 'staff_cancelled', r->>'status' = 'ok' and _wb.gate(e, _wb.ist(d, '12:04')) = 'wa_deferred', r::text);
+  perform _wb.beat(_wb.ist(d, '12:05'));
+  r := _wb.tapnow(e, _wb.ist(d, '12:05'));
+  perform _wb.ok(s, 'tap_stamped', _wb.act(r, 'tap_stamped') = 1 and _wb.last_reply(e) = 'tap_calling', r::text);
+  perform _wb.ok(s, 'tap_dialled', screening_v2.whatsapp_book_gate(e, 'initial', _wb.ist(d, '12:06')) is null
+    and _wb.gate(e, _wb.ist(d, '12:06')) = 'ok' and screening_v2.phone_due_row_dialable(e, _wb.ist(d, '12:06')),
+    _wb.gate(e, _wb.ist(d, '12:06')));
+  -- warm, missed (expired at 21:05), Call me now at 21:30: out of hours; called from 09:00, not held to 09:10
+  e := _wb.warm('wb-b23m', '02302', _wb.ist(d + 1, '09:10'));
+  perform _wb.book(true);
+  r := _wb.btn(e, 'at', _wb.s12(_wb.ist(d + 1, '15:30')), _wb.ist(d + 1, '09:20'));
+  ap := _wb.live(e);
+  perform screening_v2.expire_phone_appointments(900, 50, _wb.ist(d + 1, '21:05'));
+  perform _wb.ok(s, 'missed', (select status from screening_v2.phone_appointments where id = ap.id) = 'missed'
+    and _wb.gate(e, _wb.ist(d + 2, '09:00')) = 'wa_deferred');
+  perform _wb.beat(_wb.ist(d + 1, '21:30'));
+  r := _wb.tapnow(e, _wb.ist(d + 1, '21:30'));
+  perform _wb.ok(s, 'night_tap', _wb.act(r, 'tap_out_of_hours') = 1, r::text);
+  perform _wb.ok(s, 'night_tap_ends_wait', screening_v2.whatsapp_book_gate(e, 'initial', _wb.ist(d + 2, '09:00')) is null
+    and _wb.gate(e, _wb.ist(d + 2, '09:00')) = 'ok', _wb.gate(e, _wb.ist(d + 2, '09:00')));
+  -- a tap while still booked (tap_booked) does not end the wait that follows a later staff cancel
+  e := _wb.warm('wb-b23b', '02303', _wb.ist(d + 2, '09:10'));
+  perform _wb.book(true);
+  r := _wb.btn(e, 'at', _wb.s12(_wb.ist(d + 2, '17:00')), _wb.ist(d + 2, '09:20'));
+  ap := _wb.live(e);
+  perform _wb.beat(_wb.ist(d + 2, '10:00'));
+  r := _wb.tapnow(e, _wb.ist(d + 2, '10:00'));
+  perform _wb.ok(s, 'tap_while_booked', _wb.act(r, 'tap_booked') = 1, r::text);
+  perform screening_v2.cancel_phone_appointment(ap.id, 'hr_cancelled', _wb.actor(), null, _wb.ist(d + 2, '12:00'));
+  perform _wb.ok(s, 'earlier_tap_keeps_wait', _wb.gate(e, _wb.ist(d + 2, '12:05')) = 'wa_deferred');
+  -- a new WhatsApp booking ends it too (that booking is dialled at its slot)
+  r := _wb.btn(e, 'at', _wb.s12(_wb.ist(d + 2, '18:00')), _wb.ist(d + 2, '12:10'));
+  perform _wb.ok(s, 'rebooked', _wb.act(r, 'book_take_ok') = 1
+    and screening_v2.whatsapp_book_gate(e, 'initial', _wb.ist(d + 2, '12:11')) is null
+    and _wb.gate(e, _wb.ist(d + 2, '18:00'), 'scheduled') = 'ok', r::text);
+  -- cold: booked (the Yes), cancelled by staff, Call me now: called at once
+  e := _wb.cold('wb-b23c', '02304', _wb.ist(d + 3, '09:10'));
+  perform _wb.book(true);
+  r := _wb.btn(e, 'at', _wb.s12(_wb.ist(d + 3, '17:00')), _wb.ist(d + 3, '09:20'));
+  ap := _wb.live(e);
+  perform screening_v2.cancel_phone_appointment(ap.id, 'hr_cancelled', _wb.actor(), null, _wb.ist(d + 3, '12:00'));
+  perform _wb.ok(s, 'cold_deferred', _wb.gate(e, _wb.ist(d + 3, '12:04')) = 'wa_deferred');
+  perform _wb.beat(_wb.ist(d + 3, '12:05'));
+  r := _wb.tapnow(e, _wb.ist(d + 3, '12:05'));
+  perform _wb.ok(s, 'cold_tap_stamped', _wb.act(r, 'tap_stamped') = 1
+    and _wb.gate(e, _wb.ist(d + 3, '12:06')) = 'ok', r::text);
+  perform _wb.tap(false);
+end;
+$$;
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- B24 wb review2 M3: the warm planner never counts a cycle the ended-booking wait holds.
+-- ═══════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'B24_planner'; d integer := 95; e1 uuid; e2 uuid; e3 uuid; e4 uuid; r jsonb;
+  ap screening_v2.phone_appointments%rowtype;
+begin
+  -- the review's sequence: E1's notice at 10:00, E1 books 17:00 at 10:05, staff cancel it at 10:30
+  e1 := _wb.warm('wb-b24a', '02401', _wb.ist(d, '10:00'));
+  perform _wb.book(true);
+  r := _wb.btn(e1, 'at', _wb.s12(_wb.ist(d, '17:00')), _wb.ist(d, '10:05'));
+  ap := _wb.live(e1);
+  perform screening_v2.cancel_phone_appointment(ap.id, 'hr_cancelled', _wb.actor(), null, _wb.ist(d, '10:30'));
+  perform _wb.ok(s, 'e1_held', _wb.gate(e1, _wb.ist(d, '11:00')) = 'wa_deferred'
+    and screening_v2.whatsapp_row_ready(e1, _wb.ist(d, '11:00'), false));
+  -- E2 at 11:00 and E3 at 16:00 get their notice, not skipped as queue_slow
+  e2 := _wb.fx('wb-b24b', '02402');
+  perform _wb.beat(_wb.ist(d, '11:00'));
+  r := screening_v2.whatsapp_plan(_wb.ist(d, '11:00'), 200, 15, 25);
+  perform _wb.ok(s, 'e2_queued', (r->>'warm_queued')::integer = 1 and (r->>'warm_skipped')::integer = 0
+    and (select jsonb_agg(jsonb_build_array(status, failure_code)) from screening_v2.whatsapp_messages where engagement_id = e2)
+        = '[["queued", null]]'::jsonb, r::text);
+  perform _wb.send_all(_wb.ist(d, '11:00'));
+  perform _wb.attempt(e2, _wb.ist(d, '11:15'), 'ended', 'no_answer', false);
+  e3 := _wb.fx('wb-b24c', '02403');
+  perform _wb.beat(_wb.ist(d, '16:00'));
+  r := screening_v2.whatsapp_plan(_wb.ist(d, '16:00'), 200, 15, 25);
+  perform _wb.ok(s, 'e3_queued', (select jsonb_agg(jsonb_build_array(status, failure_code)) from screening_v2.whatsapp_messages
+                                   where engagement_id = e3) = '[["queued", null]]'::jsonb, r::text);
+  -- a held cycle that never had a notice gets none while held (a booking made on a bare thread, cancelled by staff)
+  perform _wb.quiet();
+  e4 := _wb.fx('wb-b24d', '02404');
+  perform _wb.bare(e4, _wb.ist(d + 1, '09:00'));
+  r := _wb.btn(e4, 'at', _wb.s12(_wb.ist(d + 1, '17:00')), _wb.ist(d + 1, '09:05'));
+  perform _wb.ok(s, 'e4_booked', _wb.act(r, 'book_take_ok') = 1, r::text);
+  ap := _wb.live(e4);
+  perform screening_v2.cancel_phone_appointment(ap.id, 'hr_cancelled', _wb.actor(), null, _wb.ist(d + 1, '09:30'));
+  perform _wb.beat(_wb.ist(d + 1, '10:00'));
+  r := screening_v2.whatsapp_plan(_wb.ist(d + 1, '10:00'), 200, 15, 25);
+  perform _wb.ok(s, 'e4_no_notice_while_held', not exists (select 1 from screening_v2.whatsapp_messages m
+                                                            where m.engagement_id = e4 and m.purpose = 'warm_notice'), r::text);
+  -- once the wait ends (09:10 the next morning) the planner treats it as any other cycle
+  perform _wb.beat(_wb.ist(d + 2, '09:15'));
+  r := screening_v2.whatsapp_plan(_wb.ist(d + 2, '09:15'), 200, 15, 25);
+  perform _wb.ok(s, 'e4_notice_after_wait', exists (select 1 from screening_v2.whatsapp_messages m
+                                                     where m.engagement_id = e4 and m.purpose = 'warm_notice'), r::text);
+end;
+$$;
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- B25 wb review2 minor 1: an older decline never acts on a newer booking.
+-- ═══════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'B25_stale_decline'; d integer := 98; e uuid; r jsonb; slot timestamptz;
+  ap screening_v2.phone_appointments%rowtype; t screening_v2.whatsapp_threads%rowtype;
+begin
+  -- warm: a "no" typed at +6, delivered at +9 after a Yes at +8: today's buttons, nothing stored, the booking dialled
+  e := _wb.warm('wb-b25', '02501', _wb.at(d, 1));
+  perform _wb.book(true);
+  slot := _wb.ist(d, '17:00');
+  r := _wb.btn(e, 'at', _wb.s12(slot), _wb.at(d, 8));
+  ap := _wb.live(e);
+  r := _wb.typed_late(e, 'no', 'no', _wb.at(d, 6), _wb.at(d, 9));
+  t := _wb.thread(e);
+  perform _wb.ok(s, 'warm_old_no', _wb.act(r, 'confirm_no') = 1 and t.pending_confirm is null
+    and (_wb.live(e)).id = ap.id and _wb.gate(e, slot, 'scheduled') = 'ok', r::text);
+  -- warm: a Not interested tapped at +7, delivered at +10: stale, nothing cancelled or closed
+  r := _wb.plain_late(e, 'no', _wb.at(d, 7), _wb.at(d, 10));
+  perform _wb.ok(s, 'warm_old_not_interested', _wb.act(r, 'stale') = 1 and (_wb.live(e)).id = ap.id
+    and (_wb.thread(e)).answer is null
+    and (select terminal_at is null from screening_v2.phone_engagements where id = e), r::text);
+  -- a chat No turn claimed at +7 and settled at +11: the buttons, nothing stored, the booking dialled
+  r := screening_v2.whatsapp_chat_settle(_wb.tid(e), _wb.at(d, 7), 'confirm', null, 'no', _wb.at(d, 11));
+  perform _wb.ok(s, 'chat_old_no', r->>'sent' = 'confirm_no' and (_wb.thread(e)).pending_confirm is null
+    and (_wb.live(e)).id = ap.id and _wb.gate(e, slot, 'scheduled') = 'ok', r::text);
+  -- a newer Not interested still cancels and closes
+  r := _wb.plain_btn(e, 'no', _wb.at(d, 12));
+  perform _wb.ok(s, 'warm_new_not_interested', _wb.act(r, 'no') = 1 and (_wb.live(e)).id is null, r::text);
+  -- cold: a "no" typed before the Yes that booked it is stale; the cold lead is not closed
+  e := _wb.cold('wb-b25c', '02502', _wb.at(d + 1, 1));
+  perform _wb.book(true);
+  slot := _wb.ist(d + 1, '17:00');
+  r := _wb.btn(e, 'at', _wb.s12(_wb.ist(d + 1, '16:00')), _wb.at(d + 1, 5));
+  r := _wb.btn(e, 'at', _wb.s12(slot), _wb.at(d + 1, 8));
+  ap := _wb.live(e);
+  r := _wb.typed_late(e, 'no', 'no', _wb.at(d + 1, 6), _wb.at(d + 1, 9));
+  t := _wb.thread(e);
+  perform _wb.ok(s, 'cold_old_no', _wb.act(r, 'stale') = 1 and t.answer = 'yes' and t.closed_reason is null
+    and t.pending_confirm is null and (_wb.live(e)).id = ap.id and (_wb.live(e)).starts_at = slot, r::text);
 end;
 $$;
 
