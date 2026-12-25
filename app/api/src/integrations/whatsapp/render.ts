@@ -10,8 +10,28 @@
  * booking page URL, inserted by code from the public booking config (the model never writes a link);
  * without a usable URL it renders nothing and the sender fails the row `no_book_link`.
  */
+import { isQuarterSlot, listSlots, slotDayLabel, slotInstant, slotTimeLabel } from './book-time.js';
 import {
+  BUTTON_BOOK_YES,
   BUTTON_CALL_ME_NOW,
+  BUTTON_CANCEL_TIME,
+  BUTTON_CHANGE_TIME,
+  BUTTON_DONT_CALL_ME,
+  BUTTON_OTHER_TIMES,
+  BUTTON_SEE_TIMES,
+  REPLY_BOOK_ASK,
+  REPLY_BOOK_CANCELLED,
+  REPLY_BOOK_HAVE,
+  REPLY_BOOK_LIST,
+  REPLY_BOOK_LIST_FAR,
+  REPLY_BOOK_LIST_GONE,
+  REPLY_BOOK_LIST_HOURS,
+  REPLY_BOOK_LIST_NOT_FREE,
+  REPLY_BOOK_MOVED,
+  REPLY_BOOK_NONE,
+  REPLY_BOOK_OK,
+  REPLY_BOOK_TAKEN,
+  bookText,
   BUTTON_NOT_INTERESTED,
   BUTTON_YES_CALL_ME,
   REPLY_FALLBACK,
@@ -48,20 +68,41 @@ import {
   type WhatsappTemplateKey,
 } from './texts.js';
 
+/** M063: one row of a pick list (an interactive list message): the slot and the row's title. */
+export interface ListRow {
+  slot: string;
+  title: string;
+}
+
 export type OutgoingReply =
   | { kind: 'text'; body: string }
-  | { kind: 'buttons'; body: string; buttons: readonly WhatsappButton[] };
+  | { kind: 'buttons'; body: string; buttons: readonly WhatsappButton[] }
+  /** M063: the pick list. Meta limits (spec 5.3): button <= 20, <= 10 rows in all, titles <= 24. */
+  | { kind: 'list'; body: string; button: string; sections: readonly { title: string; rows: readonly ListRow[] }[] };
 
-const CHOICES: readonly WhatsappChoice[] = ['yes', 'no', 'tomorrow', 'stop', 'later', 'keep', 'now'];
+const CHOICES: readonly WhatsappChoice[] = ['yes', 'no', 'tomorrow', 'stop', 'later', 'keep', 'now', 'times', 'unbook'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export function buttonPayload(choice: WhatsappChoice, threadId: string): string {
   return `wa1:${choice}:${threadId}`;
 }
 
-/** The choice and thread a payload names; null when it is not ours. */
-export function parseButtonPayload(payload: unknown): { choice: WhatsappChoice; threadId: string } | null {
+/** M063: a pick-list row (`pk`) or a "Yes, call then" (`at`) payload: `wa1:<kind><YYYYMMDDHHMI>:<thread>`. */
+export function bookPayload(kind: 'pk' | 'at', slot: string, threadId: string): string {
+  return `wa1:${kind}${slot}:${threadId}`;
+}
+
+/**
+ * The choice and thread a payload names; null when it is not ours. M063: a booking payload also names
+ * its slot (a real IST date and time on a quarter hour); `pick` / `at` exist only with a slot.
+ */
+export function parseButtonPayload(payload: unknown): { choice: WhatsappChoice; threadId: string; slot?: string } | null {
   if (typeof payload !== 'string' || payload.length > 100) return null;
+  const b = /^wa1:(pk|at)([0-9]{12}):([0-9a-f-]{36})$/.exec(payload);
+  if (b !== null) {
+    if (!isQuarterSlot(b[2]) || !UUID.test(b[3]!)) return null;
+    return { choice: b[1] === 'pk' ? 'pick' : 'at', threadId: b[3]!, slot: b[2]! };
+  }
   const m = /^wa1:([a-z]{2,8}):([0-9a-f-]{36})$/.exec(payload);
   if (!m) return null;
   const choice = m[1] as WhatsappChoice;
@@ -78,6 +119,71 @@ const COLD_BUTTONS: readonly WhatsappButton[] = Object.freeze([
 const TAP_BUTTONS: readonly WhatsappButton[] = Object.freeze([
   Object.freeze({ label: BUTTON_CALL_ME_NOW, choice: 'now' as const }),
 ]);
+
+/** M063: the booked reply's two buttons. */
+const BOOKED_BUTTONS: readonly WhatsappButton[] = Object.freeze([
+  Object.freeze({ label: BUTTON_CHANGE_TIME, choice: 'times' as const }),
+  Object.freeze({ label: BUTTON_CANCEL_TIME, choice: 'unbook' as const }),
+]);
+
+const BOOK_LIST_BODIES: Readonly<Record<string, string>> = Object.freeze({
+  '': REPLY_BOOK_LIST,
+  x: REPLY_BOOK_LIST_NOT_FREE,
+  g: REPLY_BOOK_LIST_GONE,
+  h: REPLY_BOOK_LIST_HOURS,
+  f: REPLY_BOOK_LIST_FAR,
+});
+
+/** The pick list of a `bklist<r>_<d0>_<hex8>` code: one section per day, rows in time order. */
+function bookList(reason: string, d0: string, hex8: string): OutgoingReply | null {
+  const body = BOOK_LIST_BODIES[reason];
+  const slots = listSlots(d0, hex8);
+  if (body === undefined || slots === null) return null;
+  const sections: { title: string; rows: ListRow[] }[] = [];
+  for (const slot of slots) {
+    const title = slotDayLabel(slot);
+    const last = sections[sections.length - 1];
+    if (last !== undefined && last.title === title) last.rows.push({ slot, title: slotTimeLabel(slot) });
+    else sections.push({ title, rows: [{ slot, title: slotTimeLabel(slot) }] });
+  }
+  return { kind: 'list', body, button: BUTTON_SEE_TIMES, sections };
+}
+
+/** M063: the booking replies (codes `bk*`); null for an unknown code or a bad slot / list. */
+function bookReply(code: string): OutgoingReply | null {
+  if (code === 'bknone') return { kind: 'text', body: REPLY_BOOK_NONE };
+  if (code === 'bkcancelled') {
+    return {
+      kind: 'buttons',
+      body: REPLY_BOOK_CANCELLED,
+      buttons: [{ label: BUTTON_OTHER_TIMES, choice: 'times' }, { label: BUTTON_DONT_CALL_ME, choice: 'stop' }],
+    };
+  }
+  const l = /^bklist([xghf]?)_([0-9]{8})_([0-9a-f]{8})$/.exec(code);
+  if (l !== null) return bookList(l[1]!, l[2]!, l[3]!);
+  const m = /^(bkask|bkok|bkmoved|bkhave|bktaken)_([0-9]{12})$/.exec(code);
+  if (m === null) return null;
+  const kind = m[1]!;
+  const slot = m[2]!;
+  // bktaken names a slot someone else booked (any minute); every other code names a quarter slot.
+  if (kind === 'bktaken' ? slotInstant(slot) === null : !isQuarterSlot(slot)) return null;
+  switch (kind) {
+    case 'bkask':
+      return {
+        kind: 'buttons',
+        body: bookText(REPLY_BOOK_ASK, slot),
+        buttons: [{ label: BUTTON_BOOK_YES, choice: 'at', slot }, { label: BUTTON_OTHER_TIMES, choice: 'times' }],
+      };
+    case 'bkok':
+      return { kind: 'buttons', body: bookText(REPLY_BOOK_OK, slot), buttons: BOOKED_BUTTONS };
+    case 'bkmoved':
+      return { kind: 'buttons', body: bookText(REPLY_BOOK_MOVED, slot), buttons: BOOKED_BUTTONS };
+    case 'bkhave':
+      return { kind: 'buttons', body: bookText(REPLY_BOOK_HAVE, slot), buttons: BOOKED_BUTTONS };
+    default:
+      return { kind: 'text', body: bookText(REPLY_BOOK_TAKEN, slot) };
+  }
+}
 
 export interface RenderContext {
   /** The public booking page (`<first WEB_ORIGIN>/book`) while it is open; null otherwise. */
@@ -97,6 +203,8 @@ export function renderReply(
   if (typeof code === 'string' && code.startsWith('lexy_')) {
     return lexyReply(code, { bookUrl: ctx.bookUrl ?? null });
   }
+  // M063: booking codes (`bk*`) never collide with today's codes.
+  if (typeof code === 'string' && code.startsWith('bk')) return bookReply(code);
   switch (code) {
     case 'stop':
       return { kind: 'text', body: REPLY_STOP };
@@ -184,6 +292,11 @@ export function panelText(
   const r = renderReply(code, handoffContact, text, ctx);
   // The team still sees what the link message said while the booking page is closed.
   if (r === null && code === 'lexy_link') return `${LEXY_LINK_LINE_1} ${LEXY_BOOK_PATH}\n${LEXY_LINK_LINE_2}`;
+  // M063: the team reads the times a pick list offered.
+  if (r !== null && r.kind === 'list') {
+    const rows = r.sections.flatMap((sec) => sec.rows.map((row) => `${sec.title} ${row.title}`));
+    return `${r.body} Times offered: ${rows.join(', ')}`;
+  }
   return r === null ? '' : r.body;
 }
 

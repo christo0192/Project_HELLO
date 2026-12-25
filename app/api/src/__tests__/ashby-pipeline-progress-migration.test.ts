@@ -353,6 +353,9 @@ describe('0138 shape', () => {
       // 0245_candidate_accent_scores.sql (M060 accent listening) adds a NEW candidate_accent_scores table and its five
       // functions (no index); it alters none of these tables.
       '0245_candidate_accent_scores.sql',
+      // 0246_whatsapp_book_call.sql (M063, WhatsApp call booking) adds a source to phone_appointments, columns to the
+      // whatsapp_* tables and whatsapp_book_* functions, and re-declares three functions; it alters none of these tables.
+      '0246_whatsapp_book_call.sql',
     ]);
   });
 

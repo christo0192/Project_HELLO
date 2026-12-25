@@ -527,3 +527,65 @@ describe('M053 leftovers (M054 PR): the "Call me now" overview and switch', () =
     expect([r.status, r.body]).toEqual([503, { error: 'whatsapp_write_error' }]);
   });
 });
+
+describe('M063: the "book a call time" overview and switch', () => {
+  const ARMED = { WHATSAPP_BOOK_ENABLED: 'true' };
+
+  it('the overview carries book from whatsapp_book_switch_state, armed from the env', async () => {
+    const { store } = fakeStore({ bookSwitchState: () => ({ status: 'ok', book_on: true, version: 11 }) });
+    const off = await request(appAs(AS.viewer, store)).get('/api/whatsapp/overview');
+    expect(off.body.book).toEqual({ on: true, version: 11, armed: false });
+    const armed = await request(appAs(AS.viewer, store, ARMED)).get('/api/whatsapp/overview');
+    expect(armed.body.book).toEqual({ on: true, version: 11, armed: true });
+  });
+
+  it('book is null when the store has no read, when 0246 is missing, or when the read fails', async () => {
+    const { store } = fakeStore();
+    const r = await request(appAs(AS.admin, store, ARMED)).get('/api/whatsapp/overview');
+    expect([r.status, r.body.book]).toEqual([200, null]);
+    for (const status of ['not_deployed', 'db_error', 'control_missing']) {
+      const { store: s2 } = fakeStore({ bookSwitchState: () => ({ status }) });
+      const r2 = await request(appAs(AS.admin, s2, ARMED)).get('/api/whatsapp/overview');
+      expect([r2.status, r2.body.book], status).toEqual([200, null]);
+    }
+  });
+
+  it('switching book ON while the env arm is off answers 409 not_armed and writes nothing; OFF is allowed', async () => {
+    const { store, calls } = fakeStore({ setBookSwitch: () => ({ status: 'ok', version: 12 }) });
+    const r = await request(appAs(AS.admin, store)).post('/api/whatsapp/switches').send({ switch: 'book', on: true, expected_version: 11 });
+    expect([r.status, r.body]).toEqual([409, { error: 'refused', code: 'not_armed' }]);
+    expect(calls.filter((c) => c[0] === 'setBookSwitch')).toEqual([]);
+    const off = await request(appAs(AS.admin, store)).post('/api/whatsapp/switches').send({ switch: 'book', on: false, expected_version: 11 });
+    expect([off.status, off.body]).toEqual([200, { status: 'ok', version: 12 }]);
+    expect(calls.find((c) => c[0] === 'setBookSwitch')![1]).toEqual([false, 11, ADMIN, '2026-12-18T05:00:00.000Z']);
+  });
+
+  it('armed: ON goes to set_whatsapp_book_switch (never the Christy or Lexy switch); conflict is 409 with the version', async () => {
+    const { store, calls } = fakeStore({ setBookSwitch: () => ({ status: 'ok', version: 12 }) });
+    const r = await request(appAs(AS.admin, store, ARMED)).post('/api/whatsapp/switches').send({ switch: 'book', on: true, expected_version: 11 });
+    expect([r.status, r.body]).toEqual([200, { status: 'ok', version: 12 }]);
+    expect(calls.find((c) => c[0] === 'setBookSwitch')![1]).toEqual([true, 11, ADMIN, '2026-12-18T05:00:00.000Z']);
+    expect(calls.some((c) => c[0] === 'setChristySwitch' || c[0] === 'setLexySwitch' || c[0] === 'setTapSwitch')).toBe(false);
+    const { store: s2 } = fakeStore({ setBookSwitch: () => ({ status: 'version_conflict', version: 13 }) });
+    const c = await request(appAs(AS.admin, s2, ARMED)).post('/api/whatsapp/switches').send({ switch: 'book', on: true, expected_version: 11 });
+    expect([c.status, c.body]).toEqual([409, { error: 'version_conflict', version: 13 }]);
+    const { store: s3 } = fakeStore({ setBookSwitch: () => ({ status: 'not_deployed' }) });
+    const d = await request(appAs(AS.admin, s3, ARMED)).post('/api/whatsapp/switches').send({ switch: 'book', on: true, expected_version: 11 });
+    expect([d.status, d.body]).toEqual([503, { error: 'whatsapp_write_error' }]);
+  });
+
+  it('the body is checked (no wait_minutes for book); admin only; a store without the setter is 503', async () => {
+    const { store, calls } = fakeStore({ setBookSwitch: () => ({ status: 'ok', version: 12 }) });
+    const admin = appAs(AS.admin, store, ARMED);
+    for (const b of [{ switch: 'book', on: true, wait_minutes: 30, expected_version: 11 }, { switch: 'book', on: 'yes', expected_version: 11 },
+      { switch: 'book', on: true }, { switch: 'book', on: true, expected_version: -1 }]) {
+      expect((await request(admin).post('/api/whatsapp/switches').send(b)).status, JSON.stringify(b)).toBe(400);
+    }
+    expect((await request(appAs(AS.interviewer, store, ARMED)).post('/api/whatsapp/switches').send({ switch: 'book', on: true, expected_version: 11 })).status).toBe(403);
+    expect((await request(appAs(AS.viewer, store, ARMED)).post('/api/whatsapp/switches').send({ switch: 'book', on: false, expected_version: 11 })).status).toBe(403);
+    expect(calls).toEqual([]);
+    const { store: bare } = fakeStore();
+    const r = await request(appAs(AS.admin, bare, ARMED)).post('/api/whatsapp/switches').send({ switch: 'book', on: true, expected_version: 11 });
+    expect([r.status, r.body]).toEqual([503, { error: 'whatsapp_write_error' }]);
+  });
+});

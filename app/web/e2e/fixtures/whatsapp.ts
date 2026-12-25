@@ -7,6 +7,9 @@
  * M054: a TA's reply (reply-state, reply, hand back, the staff reply switch, by the shapes in
  * src/lib/whatsapp-staff-reply-types.ts) and M053's `tap` overview field and `{switch: 'tap'}`. The
  * reply checks seen_until like 0231 (a newer message answers 409 stale_view) and refuses a link (422).
+ *
+ * M063: the overview's `book` field and `{switch: 'book'}`. The fixture's server setting is off
+ * (`armed: false`, as in production until it is set), so switching it on answers 409 not_armed.
  */
 import type {
   LexyEligibleItem,
@@ -83,6 +86,7 @@ function stateOf(db: Dataset): WaState {
         jobs_without_r1: [{ job_mapping_id: '5a000000-0000-4000-8000-000000000301', job_title: 'Program Advisor' }],
         caller: { role: 'admin', can_switch: true, can_invite: true, can_edit_answers: true },
         tap: { on: false, wait_minutes: 120, version: 1, template_ready: false, today: { taps: 4, dialled_2min: 3, missed: 1, lapsed: 0 } },
+        book: { on: false, version: 1, armed: false },
       },
       questions: [
         {
@@ -248,6 +252,17 @@ export function whatsappRoutes(): Array<[string, string, Handler]> {
         s.overview.tap.on = body?.on === true;
         s.overview.switches.version += 1;
         s.overview.tap.version = s.overview.switches.version;
+        if (s.overview.book) s.overview.book.version = s.overview.switches.version;
+        return ok({ status: 'ok', version: s.overview.switches.version });
+      }
+      // M063: the book switch, the same one control row; on refused while the server setting is off.
+      if (body?.switch === 'book' && s.overview.book) {
+        if (body?.on === true && !s.overview.book.armed) return { status: 409, json: { error: 'refused', code: 'not_armed' } };
+        if (Number(body?.expected_version) !== s.overview.book.version) return { status: 409, json: { error: 'version_conflict', version: s.overview.book.version } };
+        s.overview.book.on = body?.on === true;
+        s.overview.switches.version += 1;
+        if (s.overview.tap) s.overview.tap.version = s.overview.switches.version;
+        s.overview.book.version = s.overview.switches.version;
         return ok({ status: 'ok', version: s.overview.switches.version });
       }
       if (Number(body?.expected_version) !== s.overview.switches.version) {
@@ -258,6 +273,7 @@ export function whatsappRoutes(): Array<[string, string, Handler]> {
       SWITCH_KEYS[name as keyof typeof SWITCH_KEYS](s.overview, body?.on === true);
       s.overview.switches.version += 1;
       if (s.overview.tap) s.overview.tap.version = s.overview.switches.version;
+      if (s.overview.book) s.overview.book.version = s.overview.switches.version;
       return ok({ status: 'ok', version: s.overview.switches.version });
     }],
     // ── M054: TAs reply from the chat panel ──
@@ -308,6 +324,7 @@ export function whatsappRoutes(): Array<[string, string, Handler]> {
       if (!s.staffReplyOn) s.quietUntil.clear();
       s.overview.switches.version += 1;
       if (s.overview.tap) s.overview.tap.version = s.overview.switches.version;
+      if (s.overview.book) s.overview.book.version = s.overview.switches.version;
       return ok({ status: 'ok', version: s.overview.switches.version });
     }],
     ['GET', '/api/whatsapp/conversations', ({ query }, db) => {

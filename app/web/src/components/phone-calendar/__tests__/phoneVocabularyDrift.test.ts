@@ -242,10 +242,12 @@ describe('the extractor reads the API document, and says so when it cannot', () 
     expect(API_ENGAGEMENT_STATE).toHaveLength(13);
     expect(API_ENGAGEMENT_STATE).toContain('pending_prereqs');
     expect(API_ENGAGEMENT_STATE).toContain('awaiting_retry');
+    // M063 (0246): `candidate_whatsapp`, a time the candidate booked with Christy on WhatsApp.
     expect(API_APPOINTMENT_SOURCE).toEqual([
       'candidate_voice',
       'hr_manual',
       'system_deferral',
+      'candidate_whatsapp',
     ]);
     expect(API_OPERATOR_CANCEL_REASON).toEqual([
       'candidate_request',

@@ -64,6 +64,14 @@ export interface PhoneDueRpcReader {
    */
   listWaTapDue?(input: PhoneDialableDueInput): Promise<readonly DuePhoneEngagement[]>;
   /**
+   * M063 WhatsApp-booked calls (0246): `list_phone_wa_book_due`, at most 5
+   * `scheduled` rows whose `candidate_whatsapp` appointment has started and not
+   * ended, earliest slot first. The same arguments and cap as `listWaTapDue`.
+   * The runtime joins it to the urgent read only while WHATSAPP_BOOK_ENABLED is
+   * on. Optional for the same reason.
+   */
+  listWaBookDue?(input: PhoneDialableDueInput): Promise<readonly DuePhoneEngagement[]>;
+  /**
    * `phone_due_stuck_sessions`: due engagements bound to a session that can
    * never resume, which the dialable read drops. A count only.
    */
@@ -198,6 +206,26 @@ export function createPhoneDueRpcReader(client: SupabaseClient): PhoneDueRpcRead
       // Sanitized, as the due read is: a PostgREST error can carry values.
       if (error) throw new Error('phone_runtime_wa_tap_read_error');
       if (!Array.isArray(data)) throw new Error('phone_runtime_wa_tap_read_error');
+      return projectDueRows(data).slice(0, limit);
+    },
+
+    // M063 WhatsApp-booked calls (0246): the tap read's twin, with its own RPC
+    // and its own fixed error code; the same arguments and the same cap of 5.
+    async listWaBookDue(input): Promise<readonly DuePhoneEngagement[]> {
+      const backoff = input.reconnectBackoffSeconds;
+      if (!Number.isFinite(backoff) || backoff < 0) throw new Error('phone_runtime_bad_backoff');
+      const limit = !Number.isFinite(input.limit) || input.limit < 1
+        ? 1
+        : Math.min(CALL_NOW_READ_MAX_ROWS, Math.floor(input.limit));
+      const { data, error } = await client.rpc('list_phone_wa_book_due', {
+        p_now: isoInstant(input.nowIso),
+        p_limit: limit,
+        p_reconnect_backoff_seconds: Math.floor(backoff),
+        p_exclude_phone_parsing: input.excludePhoneParsing === true,
+      });
+      // Sanitized, as the due read is: a PostgREST error can carry values.
+      if (error) throw new Error('phone_runtime_wa_book_read_error');
+      if (!Array.isArray(data)) throw new Error('phone_runtime_wa_book_read_error');
       return projectDueRows(data).slice(0, limit);
     },
 

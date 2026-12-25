@@ -140,6 +140,18 @@
 # recordings keeps an ok result) and the assistant's read on `candidate_accent_recordings` (a result is returned only
 # while the gates still give recordings). Appended at the end only.
 #
+# 0246 (M063, candidates book Christy's call time on WhatsApp) re-declares three functions: the booking writer
+# (0114 + the new source), pinned on `candidate_whatsapp`; the apply action (0235 + the STOP / Not interested
+# cancels), pinned on `whatsapp_book_drop_line`; the inbound map (0230 + the booking map), pinned on
+# `whatsapp_book_apply`. No earlier body contains any of the three. Two new functions fail the regprocedure cast
+# when missing: the booked-call due read, pinned on `phone_due_sibling_blocked` (the due read's own sibling
+# rule), and the take, pinned on `schedule_phone_appointment` (the one writer of a booking). Appended at the end only.
+# Its dial-time round re-declares two more WhatsApp functions: the WhatsApp gate (0230 + the booking rules at dial
+# time), pinned on `whatsapp_book_gate`, and the chat settle (0216 + a chat No holds the booking; a stale turn stores
+# no confirmation), pinned on `book_tap_at`. Its third round re-declares the warm planner (0230 + a cycle the booking
+# rules hold is never in flight, stale or noticed), pinned on `whatsapp_book_gate`. No earlier body contains its
+# token. Appended at the end only.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -243,6 +255,14 @@ CHECKS=(
   "screening_v2.candidate_accent_claim(uuid,text,text,integer)|claim_key"
   "screening_v2.candidate_accent_store(uuid,text,text,text,numeric,numeric,integer,text)|pending_error"
   "screening_v2.candidate_accent_scores_read(uuid[],text)|candidate_accent_recordings"
+  "screening_v2.schedule_phone_appointment(uuid,timestamptz,timestamptz,text,uuid,integer,timestamptz)|candidate_whatsapp"
+  "screening_v2.whatsapp_apply_action(uuid,text,text,timestamptz,boolean,boolean,timestamptz)|whatsapp_book_drop_line"
+  "screening_v2.whatsapp_record_inbound(jsonb,boolean,timestamptz)|whatsapp_book_apply"
+  "screening_v2.list_phone_wa_book_due(timestamptz,integer,integer,boolean)|phone_due_sibling_blocked"
+  "screening_v2.whatsapp_book_take(uuid,timestamptz,timestamptz,boolean,timestamptz)|schedule_phone_appointment"
+  "screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)|whatsapp_book_gate"
+  "screening_v2.whatsapp_chat_settle(uuid,timestamptz,text,text,text,timestamptz)|book_tap_at"
+  "screening_v2.whatsapp_plan(timestamptz,integer,integer,integer,boolean,text[])|whatsapp_book_gate"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

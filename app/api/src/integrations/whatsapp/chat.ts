@@ -127,6 +127,16 @@ export interface ChatInput {
    * nothing, FX-11) or `no_offer`; never the "I can't call you this minute" line, which would be untrue.
    */
   tapSwitch?: boolean;
+  /**
+   * M063 "book a call time": true only while WHATSAPP_BOOK_ENABLED is on and `whatsapp_book_status`
+   * answers `offerable`. Absent or false: prompt, actions, call status, buttons, filter and prompt version
+   * are byte for byte as before. True: the user json gains `call_time` (BOOK_RULE) and the model may answer
+   * `schedule`; code then reads the time from the candidate's own words (book-time.ts) and asks them to
+   * confirm. The model's words of a `schedule` turn are dropped whole.
+   */
+  book?: boolean;
+  /** M063: a WhatsApp-booked call is live on this thread (`whatsapp_book_status.booked`): `call_status` is BOOKED_STATUS. */
+  booked?: boolean;
 }
 
 export interface ApprovedAnswer {
@@ -152,7 +162,12 @@ export type ChatResult =
    * and the question is still listed for staff. No `text`: the fixed no-detail line.
    */
   | { kind: 'handoff'; code?: string; text?: string }
-  | { kind: 'fallback'; code: string };
+  | { kind: 'fallback'; code: string }
+  /**
+   * M063: the model answered `schedule` (book on). Its words are dropped whole; the worker reads the time
+   * from the candidate's own messages (book-time.ts) and settles through `whatsapp_chat_settle_book`.
+   */
+  | { kind: 'book' };
 
 export interface ChatDeps {
   /** Defaults to this module's own runner and breaker. Tests pass a stub. */
@@ -280,6 +295,21 @@ export const TAP_RULE =
   + 'them within calling hours whether or not they tap, unless they choose Call me tomorrow or Don\'t call me.';
 
 /**
+ * M063: the "book a call time" rule, sent only when booking is offerable (`book`). It travels in the USER
+ * message (field `call_time`), never the system prompt (3,997 of 4,000 characters). The model never names a
+ * time: code reads it from the candidate's own words and asks them to confirm with fixed words.
+ */
+export const BOOK_RULE =
+  'The candidate can choose the time of your call, today or within the next 3 days. When they want the call at a '
+  + 'certain time or day, or want to choose, change or cancel the time of the call, action "schedule": code reads '
+  + 'the time from their own words and asks them to confirm. This wins over rule 9 for choosing a time. Never write a '
+  + 'time, a day or a date yourself, never repeat theirs, and never say that a call is booked, moved or cancelled.';
+
+/** M063 (challenge M4): `call_status` while a WhatsApp-booked call is live on the thread. */
+export const BOOKED_STATUS =
+  'A call is booked at a time the candidate chose. Never state, guess or repeat that time, and never say the call is moved or cancelled.';
+
+/**
  * M054 (F7): a TA's reply from HIKU reaches the model as `from: "team"`. This note travels in the USER
  * message (like `call_now`), only when the chat holds such a line, so the system prompt (3,997 of 4,000
  * characters) and every message without one stay byte for byte as they were.
@@ -302,11 +332,12 @@ export function teamLineForModel(text: string): string {
 }
 
 /**
- * The prompt version recorded with a turn: `wa-chat-8`, `-tap3` when TAP_RULE was sent, `-k1` when knowledge
- * was sent (M057: the `knowledge` key, the `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json).
+ * The prompt version recorded with a turn: `wa-chat-8`, `-tap3` when TAP_RULE was sent, `-bk1` when BOOK_RULE
+ * or BOOKED_STATUS was sent (M063), `-k1` when knowledge was sent (M057: the `knowledge` key, the
+ * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json).
  */
-export function chatPromptVersionFor(tap: boolean, knowledge = false): string {
-  return `${tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION}${knowledge === true ? '-k1' : ''}`;
+export function chatPromptVersionFor(tap: boolean, knowledge = false, book = false): string {
+  return `${tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION}${book === true ? '-bk1' : ''}${knowledge === true ? '-k1' : ''}`;
 }
 
 /** The system prompt for one chat: the base prompt, plus the approved-answers rule when answers are sent. */
@@ -384,6 +415,9 @@ const PROPOSALS: readonly ChatConfirmAction[] = ['yes', 'no', 'stop', 'tomorrow'
 const ACTIONS = new Set(['reply', 'yes', 'no', 'stop', 'tomorrow', 'unknown', 'handoff']);
 /** M053: the actions the model may answer with when `tap` is on (`now` added, nothing else). */
 const TAP_ACTIONS = new Set([...ACTIONS, 'now']);
+/** M063: `schedule` is an action only with `book`. */
+const BOOK_ACTIONS = new Set([...ACTIONS, 'schedule']);
+const TAP_BOOK_ACTIONS = new Set([...TAP_ACTIONS, 'schedule']);
 const STATE_CODE = /^[a-z0-9_]{1,48}$/;
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
@@ -435,6 +469,10 @@ interface PreparedInput {
   kItems: TurnKnowledge['items'];
   /** M057 quality round: the knowledge items about the call and after it, sent as approved answers. */
   kAnswers: ApprovedAnswer[];
+  /** M063: booking can be offered (input.book === true): the `schedule` action and BOOK_RULE. */
+  book: boolean;
+  /** M063: a WhatsApp-booked call is live (input.booked === true): BOOKED_STATUS. */
+  booked: boolean;
 }
 
 /** At most 40 answers and 8,000 characters, each flattened and cut (the same limits as Lexy). */
@@ -499,6 +537,8 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
     tapSwitch: input.tapSwitch === true && input.tap !== true,
     kItems: split.items,
     kAnswers: split.answers,
+    book: input.book === true,
+    booked: input.booked === true,
   };
 }
 
@@ -695,11 +735,17 @@ function userPrompt(p: PreparedInput, withoutYes = false): string {
     ...(website !== null ? { website_rule: WEBSITE_RULE } : {}),
     ...(notes ? { notes } : {}),
     lane: p.lane,
-    call_status: callStatusFor(p.lane, p.state, p.tap),
+    // M063 (M4): a WhatsApp-booked call is live: the model is told one is booked, never when.
+    call_status: p.booked ? BOOKED_STATUS : callStatusFor(p.lane, p.state, p.tap),
     buttons: buttonLabelsFor(p.lane, p.state, p.tap),
     // M053: `now` (and its rule) only with tap, and not in the re-ask that wants an answer to a question.
-    actions: ['reply', 'unknown', ...p.allowed.filter((a) => !(withoutYes && a === 'yes')), ...(p.tap && !withoutYes ? ['now'] : []), ...(website !== null ? ['website'] : [])],
+    // M063: `schedule` (and BOOK_RULE) the same way, only with book.
+    actions: [
+      'reply', 'unknown', ...p.allowed.filter((a) => !(withoutYes && a === 'yes')), ...(p.tap && !withoutYes ? ['now'] : []),
+      ...(p.book && !withoutYes ? ['schedule'] : []), ...(website !== null ? ['website'] : []),
+    ],
     ...(p.tap && !withoutYes ? { call_now: TAP_RULE } : {}),
+    ...(p.book && !withoutYes ? { call_time: BOOK_RULE } : {}),
     ...(asksAboutTime(p.latest) ? { hours: `${formatHour(p.hours.open)} to ${formatHour(p.hours.close)} IST` } : {}),
     ...(answers.length > 0 ? { approved_answers: answers } : {}),
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
@@ -1495,7 +1541,7 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
     try {
       const p = turn.p;
       deps.trace({
-        promptVersion: chatPromptVersionFor(p.tap, knowledgeSent(p)),
+        promptVersion: chatPromptVersionFor(p.tap, knowledgeSent(p), p.book || p.booked),
         itemIds: knowledgeItemsOf(p.knowledge).map((i) => i.id),
         payItemId: result.kind === 'reply' && result.pay === true ? (p.knowledge?.payItemId ?? null) : null,
         website: result.kind === 'reply' && result.website === true,
@@ -1603,8 +1649,8 @@ function finishKnowledgeTurn(core: ChatResult, p: PreparedInput, askedWebsite = 
   const pay = p.payTurn && k.payText !== null;
   // Fix round (review M4): the line goes only when the candidate asked for it (code decides from their words).
   const site = p.websiteTurn && k.website !== null;
-  // A confirmation or a Call me now offer is a decision about the call: it is never replaced.
-  if (core.kind === 'confirm' || core.kind === 'offer_now') return core;
+  // A confirmation or a Call me now offer is a decision about the call: it is never replaced (M063: nor a booking turn).
+  if (core.kind === 'confirm' || core.kind === 'offer_now' || core.kind === 'book') return core;
   if (!pay && !site) {
     const again = askedWebsite && core.kind === 'reply' && k.website !== null ? websiteAgain(core.text, chatLanguageOf(p.latest), k.website) : null;
     return again !== null ? again : pointerTurn(core, p);
@@ -1698,11 +1744,12 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
       answer = { ...answer, action: 'reply' };
     }
     // M053: `now` is an action only with tap; without it the set (and so the answer) is as before.
-    const actions = p.tap ? TAP_ACTIONS : ACTIONS;
+    // M063: `schedule` only with book; without it the set (and so the answer) is as before.
+    const actions = p.book ? (p.tap ? TAP_BOOK_ACTIONS : BOOK_ACTIONS) : (p.tap ? TAP_ACTIONS : ACTIONS);
     if (!actions.has(answer.action)) return honest({ kind: 'fallback', code: 'model_bad_action' }, aiQuestion);
     // Final round (c): a question about the job is answered, not turned into a Yes. Ask once more with yes
-    // (and, M053, now) not among the actions; if that still gives no answer, the no-detail line (handoff) goes.
-    if (((answer.action === 'yes' && p.allowed.includes('yes')) || answer.action === 'now') && isQuestionNotCallAsk(p.latest)) {
+    // (and, M053, now; M063, schedule) not among the actions; if that still gives no answer, the no-detail line goes.
+    if (((answer.action === 'yes' && p.allowed.includes('yes')) || answer.action === 'now' || answer.action === 'schedule') && isQuestionNotCallAsk(p.latest)) {
       let again: { action: string; reply: string } | null = null;
       try {
         const raw2 = await runner.runDeepseek(userPrompt(p, true), {
@@ -1722,11 +1769,16 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
         again = null;
       }
       // Short round: still no answer (yes again, a bad answer, a failure): the no-detail line, never Yes buttons.
-      if (again === null || !actions.has(again.action) || again.action === 'yes' || again.action === 'now') {
+      if (again === null || !actions.has(again.action) || again.action === 'yes' || again.action === 'now' || again.action === 'schedule') {
         return honest({ kind: 'handoff', code: 'question_not_answered' }, aiQuestion);
       }
       answer = again;
     }
+
+    // M063: the candidate wants to choose, change or cancel the call time. The model's words are dropped
+    // whole (it never names a time); code reads the time from the candidate's own words and asks back.
+    // Only reachable with book (`schedule` is not an action otherwise).
+    if (answer.action === 'schedule') return { kind: 'book' };
 
     // M053 (rulings R-1): the candidate wants the call now. On an open cold question the Yes buttons go
     // (the Yes tap is the fast lane); otherwise code sends the fixed offer with the Call me now button.

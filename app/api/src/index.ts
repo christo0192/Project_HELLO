@@ -162,6 +162,8 @@ try {
     // M053: the WhatsApp "Call me now" taps join the urgent read while the
     // WhatsApp tap env switch is on (read per due pass; default off).
     waTapEnabled: () => loadWhatsappConfig(process.env).tapEnabled,
+    // M063: the WhatsApp booked-call urgent read, only while WHATSAPP_BOOK_ENABLED is on.
+    waBookEnabled: () => loadWhatsappConfig(process.env).bookEnabled,
   });
 } catch {
   // Sanitized: the error is not logged verbatim because it can carry config text.

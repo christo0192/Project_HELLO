@@ -156,8 +156,11 @@ export function newestSeen(messages: readonly { at: string }[]): string {
   return best ?? '1970-01-01T00:00:00Z';
 }
 
-/** The two Overview switches M054 adds, in the words of the other switch rows (lib/whatsapp.ts SWITCH_COPY). */
-export type ExtraSwitchName = 'staff_reply' | 'tap';
+/**
+ * The Overview switches added after M052, in the words of the other switch rows (lib/whatsapp.ts
+ * SWITCH_COPY): M054's two, and M063's "Book a call time".
+ */
+export type ExtraSwitchName = 'staff_reply' | 'tap' | 'book';
 
 export const EXTRA_SWITCH_COPY: Readonly<Record<ExtraSwitchName, SwitchCopy>> = Object.freeze({
   staff_reply: {
@@ -174,9 +177,20 @@ export const EXTRA_SWITCH_COPY: Readonly<Record<ExtraSwitchName, SwitchCopy>> = 
     off: "Christy's messages go without the Call me now button. A button already sent still works as a Yes.",
     whileOff: "Christy's messages have no Call me now button.",
   },
+  book: {
+    title: 'Book a call time',
+    bot: 'christy',
+    on: "Candidates can pick a time for Christy's call on WhatsApp, today or the next 3 days, between 9 AM and 9 PM. Christy asks them to confirm before she books it.",
+    off: 'Candidates can no longer book a call time on WhatsApp. Calls already booked still go ahead.',
+    whileOff: 'Candidates cannot book a call time on WhatsApp.',
+  },
 });
 
 export const TAP_NOT_ARMED_LINE = "This can't be switched on yet: the server setting for Call me now is off.";
+/** M063: under the "Book a call time" row while the server setting (env arm) is off. */
+export const BOOK_NOT_ARMED_HINT = "The server setting for booking a call time is off, so this switch can't be turned on yet.";
+/** M063: the "Book a call time" switch refused with 409 `not_armed`. */
+export const BOOK_NOT_ARMED_LINE = "This can't be switched on yet: the server setting for booking a call time is off.";
 export const TAP_TEMPLATE_HINT = "The new WhatsApp message isn't set up yet, so warm candidates still get today's message.";
 
 export function tapWaitLine(minutes: number): string {

@@ -193,6 +193,15 @@ export interface PhoneRuntimeOptions {
    * index.ts passes the WhatsApp tap env switch (`WHATSAPP_TAP_ENABLED`).
    */
   readonly waTapEnabled?: () => boolean;
+  /**
+   * M063 WhatsApp-booked calls (0246). Asked once per due pass, like
+   * `waTapEnabled`; true adds the booked-call read (`list_phone_wa_book_due`)
+   * to the urgent read (after taps, before Call now) and lets the urgent lane
+   * offer a `scheduled` row once its slot has started (`urgentScheduled`).
+   * Absent, false or a throw: no book read, the pass is today's. index.ts
+   * passes the WhatsApp book env arm (`WHATSAPP_BOOK_ENABLED`).
+   */
+  readonly waBookEnabled?: () => boolean;
 }
 
 export interface PhoneRuntimeSnapshot {
@@ -846,6 +855,14 @@ export function createPhoneRuntime(
       return false;
     }
   };
+  // M063: the WhatsApp book arm, read the same way (a throw reads as off).
+  const waBookOn = (): boolean => {
+    try {
+      return options.waBookEnabled?.() === true;
+    } catch {
+      return false;
+    }
+  };
   let callNowWarnedAtMs = 0;
   const onCallNowReadFailed = (): void => {
     const nowMs = Date.now();
@@ -1163,7 +1180,12 @@ export function createPhoneRuntime(
             // Call now (0214) and the WhatsApp tap (0230, M053): one urgent
             // read, each half only while its own switch is on. Both off (or no
             // reader for an on half): no urgent reader, the pass is today's.
+            // M063: the WhatsApp booked-call half only while WHATSAPP_BOOK_ENABLED;
+            // `urgentScheduled` is set only when that half is composed (challenge M5).
             ...(() => {
+              const waBook = waBookOn() && dueReader.listWaBookDue !== undefined
+                ? dueReader.listWaBookDue.bind(dueReader)
+                : undefined;
               const urgent = composeUrgentRead(
                 callNowOn() && dueReader.listCallNowDue !== undefined
                   ? dueReader.listCallNowDue.bind(dueReader)
@@ -1171,8 +1193,12 @@ export function createPhoneRuntime(
                 waTapOn() && dueReader.listWaTapDue !== undefined
                   ? dueReader.listWaTapDue.bind(dueReader)
                   : undefined,
+                waBook,
               );
-              return urgent === undefined ? {} : { listCallNowDue: urgent, onCallNowReadFailed };
+              if (urgent === undefined) return {};
+              return waBook === undefined
+                ? { listCallNowDue: urgent, onCallNowReadFailed }
+                : { listCallNowDue: urgent, onCallNowReadFailed, urgentScheduled: true };
             })(),
             dialer: {
               dial: async (input) => {

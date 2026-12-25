@@ -13,6 +13,8 @@
  * (Meta's limit for reply buttons); template quick-reply labels are at most 25.
  */
 
+import { slotDayLabel, slotTimeLabel } from './book-time.js';
+
 /** What a button or a confirmation means, as a code. The inbound code maps these to state changes. */
 export type WhatsappChoice =
   | 'yes'
@@ -27,12 +29,22 @@ export type WhatsappChoice =
    * M053 "Call me now" (tap to call). Only a button payload carries it: the inbound code turns it into
    * `{ choice: 'yes', tap: true }`, so the database never sees `now` as a choice.
    */
-  | 'now';
+  | 'now'
+  /** M063 "book a call time": a pick-list row (`wa1:pk<slot>:`); SQL only asks back, never books. */
+  | 'pick'
+  /** M063: "Yes, call then" (`wa1:at<slot>:`), the only tap that books (rulings X4). */
+  | 'at'
+  /** M063: "Other times" / "Change time" (`wa1:times:`): send the pick list. */
+  | 'times'
+  /** M063: "Cancel this time" (`wa1:unbook:`): cancel the WhatsApp booking, today's tomorrow deferral. */
+  | 'unbook';
 
 export interface WhatsappButton {
   /** The label the candidate sees. */
   label: string;
   choice: WhatsappChoice;
+  /** M063: the IST slot (YYYYMMDDHHMI) of an `at` button; absent on every other button (today's payload). */
+  slot?: string;
 }
 
 export type WhatsappLane = 'warm' | 'cold';
@@ -527,6 +539,75 @@ export const TAP_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
 ]);
 
 // ---------------------------------------------------------------------------------------------
+// M063 "book a call time": the candidate picks the time of Christy's call on WhatsApp (today or the next
+// 3 days, 9 AM to 9 PM). Christy always asks before she books; only "Yes, call then" books. English only
+// in v1. {day} and {time} are filled by code (bookText) from the slot code chose, never by the model.
+// Owner / Legal notes: the call can come a few minutes after the booked time; a slot held through a halt
+// may be dialled later in the normal order (today's behaviour for every booking).
+// ---------------------------------------------------------------------------------------------
+
+/** not yet confirmed (M063): the ask's button that books the asked time. */
+export const BUTTON_BOOK_YES = 'Yes, call then';
+/** not yet confirmed (M063): the ask's and the cancel reply's button that sends the pick list. */
+export const BUTTON_OTHER_TIMES = 'Other times';
+/** not yet confirmed (M063): the booked reply's button that sends the pick list. */
+export const BUTTON_CHANGE_TIME = 'Change time';
+/** not yet confirmed (M063): the booked reply's button that cancels the booked time. */
+export const BUTTON_CANCEL_TIME = 'Cancel this time';
+/** not yet confirmed (M063): the button that opens the pick list. */
+export const BUTTON_SEE_TIMES = 'See times';
+/** not yet confirmed (M063): the ask after a typed time or a list row, with Yes, call then and Other times. */
+export const REPLY_BOOK_ASK = 'Shall I call you on {day} at {time}? Please tap Yes, call then, or Other times to pick another time.';
+/** not yet confirmed (M063): the time was booked (Yes, call then), with Change time and Cancel this time. */
+export const REPLY_BOOK_OK = "Done. I'll call you on {day}, around {time}. To move it, tap Change time.";
+/** not yet confirmed (M063): the booked time was moved to a new one. */
+export const REPLY_BOOK_MOVED = "Done. I've moved your call to {day}, around {time}. To move it again, tap Change time.";
+/** not yet confirmed (M063): the candidate asks for the time that is already booked, or cancel is refused. */
+export const REPLY_BOOK_HAVE = 'Your call is booked for {day}, around {time}. To move it, tap Change time.';
+/** not yet confirmed (M063): a call booked on a call or by the team cannot be moved here; the team sees it. */
+export const REPLY_BOOK_TAKEN = "You already have a call booked for {day}, around {time}. I can't change it here. Our hiring team will see your message.";
+/** not yet confirmed (M063): the booked time was cancelled (Cancel this time); the call moves to tomorrow. */
+export const REPLY_BOOK_CANCELLED = "Done, I've cancelled that time. I'll call you tomorrow instead, between 9 AM and 9 PM. To pick a time yourself, tap Other times.";
+/** not yet confirmed (M063): the pick list (Other times, Change time, or a message the reader could not read). */
+export const REPLY_BOOK_LIST = 'Which time suits you? Tap See times to pick one, or type a time, for example: tomorrow 11 am.';
+/** not yet confirmed (M063): the pick list after a time that cannot be booked (past, too soon, full). */
+export const REPLY_BOOK_LIST_NOT_FREE = "Sorry, I can't book that time. Tap See times to pick another time.";
+/** not yet confirmed (M063): the pick list after Yes, call then on a time that was no longer free. */
+export const REPLY_BOOK_LIST_GONE = 'Sorry, that time is no longer free. Tap See times to pick another time.';
+/** not yet confirmed (M063): the pick list after a time outside calling hours. */
+export const REPLY_BOOK_LIST_HOURS = 'I can call only between 9 AM and 9 PM. Tap See times to pick a time.';
+/** not yet confirmed (M063): the pick list after a day more than 3 days ahead. */
+export const REPLY_BOOK_LIST_FAR = 'I can book a call only for today or the next 3 days. Tap See times to pick a time.';
+/** not yet confirmed (M063): the one no-promise refusal (cannot book now, or booking switched off); the team sees it. */
+export const REPLY_BOOK_NONE = "Sorry, I can't book a call time for you right now. Our hiring team will see your message.";
+
+/** Every M063 booking text a candidate can read, for tests and for the owner's review. */
+export const BOOK_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
+  BUTTON_BOOK_YES,
+  BUTTON_OTHER_TIMES,
+  BUTTON_CHANGE_TIME,
+  BUTTON_CANCEL_TIME,
+  BUTTON_SEE_TIMES,
+  REPLY_BOOK_ASK,
+  REPLY_BOOK_OK,
+  REPLY_BOOK_MOVED,
+  REPLY_BOOK_HAVE,
+  REPLY_BOOK_TAKEN,
+  REPLY_BOOK_CANCELLED,
+  REPLY_BOOK_LIST,
+  REPLY_BOOK_LIST_NOT_FREE,
+  REPLY_BOOK_LIST_GONE,
+  REPLY_BOOK_LIST_HOURS,
+  REPLY_BOOK_LIST_FAR,
+  REPLY_BOOK_NONE,
+]);
+
+/** A booking text with {day} and {time} filled by code from `slot` (IST YYYYMMDDHHMI), never by the model. */
+export function bookText(template: string, slot: string): string {
+  return template.split('{day}').join(slotDayLabel(slot)).split('{time}').join(slotTimeLabel(slot));
+}
+
+// ---------------------------------------------------------------------------------------------
 // Lexy (M052): the WhatsApp invite to the AI interview on Google Meet, and her fixed replies.
 // Interface for the sender and the inbound code: C:/tmp/m051-whatsapp-both/if-words.md.
 // ---------------------------------------------------------------------------------------------
@@ -916,6 +997,7 @@ export const ALL_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
   CONFIRM_NO.body,
   CONFIRM_TOMORROW.body,
   ...TAP_CANDIDATE_TEXTS,
+  ...BOOK_CANDIDATE_TEXTS,
   // Simulation 2026-12-22 fixes (not yet confirmed).
   REPLY_CHAT_LIMIT,
   REPLY_CHAT_LIMIT_HINGLISH,
