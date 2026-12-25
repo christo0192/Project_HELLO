@@ -113,15 +113,18 @@ export interface LexyScorecard {
 export interface LexyBotSettings {
   name: string;
   role_name: string;
+  /** Retired: always sent as `LEXY_RETIRED_MAX_MINUTES` (30). Not a limit; never shown. */
   max_minutes: number;
   job_description: string;
   candidate_facts: string;
 }
 
+/**
+ * `max_minutes` is retired in place: a bot has no maximum length (owner, 2026-12-25). The page always
+ * sends this value, which both the API before and after that change accept, and shows none.
+ */
+export const LEXY_RETIRED_MAX_MINUTES = 30;
 /** Release 1 bounds (owner decisions-3 A1). */
-export const LEXY_MIN_MINUTES = 10;
-export const LEXY_MAX_MINUTES = 30;
-export const LEXY_DEFAULT_MINUTES = 30;
 export const MAX_TOPICS = 30;
 export const MAX_SECTIONS = 8;
 export const MAX_TOPICS_PER_SECTION = 8;
@@ -374,7 +377,7 @@ function readSummary(value: unknown): LexyBotSummary {
     name: str(raw.name) ?? '',
     status: status(raw.status),
     owner_id: str(raw.owner_id),
-    max_minutes: num(raw.max_minutes) ?? num(obj(raw.settings).max_minutes) ?? LEXY_DEFAULT_MINUTES,
+    max_minutes: num(raw.max_minutes) ?? num(obj(raw.settings).max_minutes) ?? LEXY_RETIRED_MAX_MINUTES,
     estimate_seconds: num(raw.estimate_seconds) ?? num(raw.estimate) ?? num(obj(raw.estimate).total_seconds),
     jobs_count: num(raw.jobs_count) ?? num(raw.used_on_jobs) ?? 0,
     updated_at: str(raw.updated_at),
@@ -644,17 +647,71 @@ export async function listLexyBotJobs(id: string, signal?: AbortSignal): Promise
   return arr(raw.jobs).map(readJob).filter((job) => job.external_job_id !== '');
 }
 
+/** A warning the attach answer carried: attaching never fails on length, it only says so. */
+export interface LexyAttachWarning {
+  code: string;
+  /** `public_slot_too_short`: the bot's estimate and the public booking slot, in minutes, when sent. */
+  estimate_minutes: number | null;
+  slot_minutes: number | null;
+  /** `booked_before_attach`: how many booked interviews keep their earlier Google Meet time limit. */
+  count: number | null;
+}
+
+export interface LexyAttachAnswer {
+  tied: number;
+  unchanged: boolean;
+  warnings: LexyAttachWarning[];
+}
+
+/** The attach answer's warnings, from `warnings` (codes or objects) and the top-level numbers. */
+function readAttachWarnings(raw: Raw): LexyAttachWarning[] {
+  const out: LexyAttachWarning[] = [];
+  for (const entry of arr(raw.warnings ?? (raw.warning === undefined ? [] : [raw.warning]))) {
+    const w = typeof entry === 'string' ? { code: entry } : obj(entry);
+    const code = str(w.code);
+    if (!code) continue;
+    out.push({
+      code,
+      estimate_minutes: num(w.estimate_minutes) ?? num(raw.estimate_minutes),
+      slot_minutes: num(w.slot_minutes) ?? num(raw.slot_minutes),
+      count: num(w.count) ?? num(w.booked_before_attach) ?? (code === 'booked_before_attach' ? num(raw.booked_before_attach) : null),
+    });
+  }
+  const booked = num(raw.booked_before_attach);
+  if (booked !== null && booked > 0 && !out.some((w) => w.code === 'booked_before_attach')) {
+    out.push({ code: 'booked_before_attach', estimate_minutes: null, slot_minutes: null, count: booked });
+  }
+  return out;
+}
+
+/** One plain line per attach warning; a code this page does not know is left out. */
+export function attachWarningLines(warnings: readonly LexyAttachWarning[]): string[] {
+  const lines: string[] = [];
+  for (const w of warnings) {
+    if (w.code === 'public_slot_too_short') {
+      lines.push(w.estimate_minutes !== null && w.slot_minutes !== null
+        ? `The estimated length is longer than the public booking slot: about ${w.estimate_minutes} minutes, and the slot is ${w.slot_minutes} minutes. A long interview can run into the next slot.`
+        : 'The estimated length is longer than the public booking slot. A long interview can run into the next slot.');
+    } else if (w.code === 'estimate_over_safety_stop') {
+      lines.push('The estimated length is over 60 minutes. Lexy closes the interview at 60 minutes, and topics she did not reach are not rated.');
+    } else if (w.code === 'booked_before_attach' && w.count !== null && w.count > 0) {
+      lines.push(`${w.count} ${w.count === 1 ? 'interview' : 'interviews'} already booked can still be cut off on Google Meet after 45 minutes.`);
+    }
+  }
+  return lines;
+}
+
 /**
- * POST /api/r1-bots/:id/jobs `{external_job_id, replace?}` -> 201 `{tied, unchanged:false, replaced_bot_id}` or 200
- * `{tied:0, unchanged:true}`; 409 `job_has_bot`, `no_live_mapping`, `bot_not_live`, `bot_archived`, `structured_off`,
- * `bot_longer_than_public_slot`.
+ * POST /api/r1-bots/:id/jobs `{external_job_id, replace?}` -> 201 `{tied, unchanged:false, replaced_bot_id, warnings?,
+ * booked_before_attach?}` or 200 `{tied:0, unchanged:true}`; 409 `job_has_bot`, `no_live_mapping`, `bot_not_live`,
+ * `bot_archived`, `structured_off` (and, from the API before length stopped blocking, `bot_longer_than_public_slot`).
  */
-export async function attachLexyBotJob(id: string, externalJobId: string, replace: boolean): Promise<{ tied: number; unchanged: boolean }> {
+export async function attachLexyBotJob(id: string, externalJobId: string, replace: boolean): Promise<LexyAttachAnswer> {
   const raw = obj(await apiClient.request<unknown>(`${BASE}/${encodeURIComponent(id)}/jobs`, {
     method: 'POST',
     ...json(replace ? { external_job_id: externalJobId, replace: true } : { external_job_id: externalJobId }),
   }));
-  return { tied: num(raw.tied) ?? 0, unchanged: raw.unchanged === true };
+  return { tied: num(raw.tied) ?? 0, unchanged: raw.unchanged === true, warnings: readAttachWarnings(raw) };
 }
 
 /** GET /api/r1-bots/jobs/:externalJobId/booked -> `{booked}`: interviews booked and not started. */
@@ -796,7 +853,7 @@ const ERROR_COPY: Record<string, string> = {
   job_has_bot: 'This job already uses another interview bot.',
   no_live_mapping: 'This job has no live mapping in Ashby Live Jobs, so it cannot use an interview bot.',
   bot_not_live: 'Make the bot live before attaching it to a job.',
-  bot_longer_than_public_slot: 'This bot is longer than the public booking slot. Shorten its maximum length first.',
+  bot_longer_than_public_slot: "This bot's estimated length is longer than the public booking slot, so the job was not added.",
   generation_failed: 'Hiku could not write this. Try again, or type it yourself.',
   name_taken: 'Another bot already has this name. Choose a different one.',
   bot_archived: 'This bot is archived, so it cannot be attached to a job.',

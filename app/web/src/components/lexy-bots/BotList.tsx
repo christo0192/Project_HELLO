@@ -1,13 +1,13 @@
 /**
  * The Lexy bots on the Agents page's Lexy side (design 1.1 item 1): the built-in mock call role-play
- * first, then each structured bot with its status, its estimated length against its limit, how many jobs
- * use it, and when it last changed. One surface, rows split by hairlines, as the Agents list.
+ * first, then each structured bot with its status, its estimated length, how many jobs use it, and when
+ * it last changed. One surface, rows split by hairlines, as the Agents list.
  */
 import { Link } from 'react-router-dom';
 import { StatusBadge, cx } from '../design';
 import type { StatusTone } from '../design';
 import { formatDate } from '../../lib/datetime';
-import { estimateMinutes } from '../../lib/lexy-bots-estimate';
+import { estimateMinutes, estimateOverSafetyStop } from '../../lib/lexy-bots-estimate';
 import type { LexyBotStatus, LexyBotSummary } from '../../lib/lexy-bots';
 
 export const STATUS_WORDS: Record<LexyBotStatus, { label: string; tone: StatusTone }> = {
@@ -45,7 +45,7 @@ export function BotList({ roleplayName, bots, headingId }: { roleplayName: strin
       {bots.map((bot) => {
         const status = statusWordsFor(bot.status, bot.latest_version !== null);
         const minutes = bot.estimate_seconds === null ? null : estimateMinutes(bot.estimate_seconds);
-        const over = minutes !== null && bot.estimate_seconds !== null && bot.estimate_seconds > bot.max_minutes * 60;
+        const over = bot.estimate_seconds !== null && estimateOverSafetyStop(bot.estimate_seconds);
         return (
           <li key={bot.id} className={ROW} data-lexy-bot={bot.id}>
             <div className="min-w-0">
@@ -60,7 +60,7 @@ export function BotList({ roleplayName, bots, headingId }: { roleplayName: strin
             </div>
             <div className="col-span-2 row-start-2 flex flex-col text-label md:col-span-1 md:col-start-2 md:row-start-1">
               <p className={cx('tabular-nums', over ? 'font-medium text-warning-text' : 'text-ink-secondary')}>
-                {minutes === null ? `Up to ${bot.max_minutes} min` : `About ${minutes} min of ${bot.max_minutes} min${over ? ', over the limit' : ''}`}
+                {minutes === null ? 'Length not known yet' : over ? `About ${minutes} min. Lexy stops at 60.` : `About ${minutes} min`}
               </p>
               <p className="tabular-nums text-ink-secondary">
                 Used on {bot.jobs_count} {bot.jobs_count === 1 ? 'job' : 'jobs'}

@@ -27,7 +27,7 @@ import { BotScorecardEditor } from '../components/lexy-bots/BotScorecardEditor';
 import { BotSettingsForm } from '../components/lexy-bots/BotSettingsForm';
 import { statusWordsFor } from '../components/lexy-bots/BotList';
 import { IssueSummary } from '../components/lexy-bots/IssueSummary';
-import { LengthBar } from '../components/lexy-bots/LengthBar';
+import { EstimatedLength } from '../components/lexy-bots/LengthBar';
 import { PublishBanner } from '../components/lexy-bots/PublishBanner';
 import { SaveIndicator } from '../components/lexy-bots/SaveIndicator';
 import { ScriptEditor } from '../components/lexy-bots/ScriptEditor';
@@ -549,7 +549,6 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
       settings: {
         ...d.settings,
         ...(typeof spoken.role_name === 'string' ? { role_name: spoken.role_name } : {}),
-        ...(typeof spoken.max_minutes === 'number' ? { max_minutes: spoken.max_minutes } : {}),
         ...(typeof spoken.job_description === 'string' ? { job_description: spoken.job_description } : {}),
         ...(typeof spoken.candidate_facts === 'string' ? { candidate_facts: spoken.candidate_facts } : {}),
       },
@@ -659,7 +658,7 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
               // Only the selected tab's content is in the page: the draft lives here, not in the panels.
               panel: tab !== 'questions' ? null : (
                 <div className="flex flex-col gap-6">
-                  <LengthBar seconds={estimate.total_seconds} maxMinutes={draft.settings.max_minutes} />
+                  <EstimatedLength seconds={estimate.total_seconds} />
                   <ScriptEditor />
                 </div>
               ),

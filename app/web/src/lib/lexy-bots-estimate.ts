@@ -14,6 +14,9 @@
  *         + the table below for every topic of every block
  *
  * Integer seconds only. Shown minutes are rounded UP.
+ *
+ * The estimate is the only length a bot has: Lexy takes the time each topic needs, and one fixed
+ * 60-minute safety stop closes an interview that runs on (`LEXY_SAFETY_STOP_MINUTES`).
  */
 import type { LexyScript, TopicDepth, TopicKind } from './lexy-bots';
 
@@ -75,7 +78,15 @@ export function estimateMinutes(seconds: number): number {
   return Math.floor((Math.max(0, Math.trunc(seconds)) + 59) / 60);
 }
 
-/** True when the estimate is longer than the bot's maximum length. */
+/** The fixed safety stop: Lexy closes every structured interview at 60 minutes. */
+export const LEXY_SAFETY_STOP_MINUTES = 60;
+
+/** True when the estimate is over the 60-minute safety stop (compared in seconds). */
+export function estimateOverSafetyStop(totalSeconds: number): boolean {
+  return totalSeconds > LEXY_SAFETY_STOP_MINUTES * 60;
+}
+
+/** True when `totalSeconds` is longer than `maxMinutes` (compared in seconds). */
 export function estimateOverLimit(totalSeconds: number, maxMinutes: number): boolean {
   return totalSeconds > maxMinutes * 60;
 }

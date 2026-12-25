@@ -2,9 +2,9 @@
  * S8: the editor's Settings, Jobs and Changes tabs, and the bot actions (design v3 sections 1.1
  * items 6, 8, 9 and 10, 3.2, 7.2).
  *
- *   SETTINGS  "Bot name", "Role name Lexy says" (required), "Maximum length" 10 to 30 only (default
- *             30; nothing outside is ever saved), "Job description" (up to 6000), "Facts Lexy may
- *             share" (up to 2000), each with its help.
+ *   SETTINGS  "Bot name", "Role name Lexy says" (required), "Job description" (up to 6000), "Facts Lexy
+ *             may share" (up to 2000), each with its help. No maximum length: the retired
+ *             `max_minutes` is always sent as 30 and the length is shown only on the Questions tab.
  *   JOBS      attached jobs with "TA screening job" / "AI screening job" and Live / Paused / No live
  *             mapping; an admin or an interviewer adds a job (each option shows its current interview), replacing another
  *             bot asks first and sends `replace`; Remove asks what booked interviews get ("Keep …
@@ -116,7 +116,7 @@ beforeEach(() => {
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
 describe('settings', () => {
-  it('shows the bot name, role name, maximum length, job description and facts with their help', async () => {
+  it('shows the bot name, role name, job description and facts with their help', async () => {
     renderEditor();
     await openTab(/^Settings$/);
     expect(field(/^Bot name/)).toHaveValue('Applied AI screen');
@@ -170,54 +170,25 @@ describe('settings', () => {
     }
   });
 
-  it('the maximum length is 30 by default and accepts only 10 to 30; nothing outside is ever saved', async () => {
+  it('there is no maximum length on Settings, and no length read-out there', async () => {
     renderEditor();
     await openTab(/^Settings$/);
-    const select = screen.queryAllByRole('combobox', { name: /^Maximum length/ })[0] as HTMLSelectElement | undefined;
-    if (select instanceof HTMLSelectElement) {
-      const values = Array.from(select.options).map((o) => Number(o.value));
-      expect(Math.min(...values)).toBe(10);
-      expect(Math.max(...values)).toBe(30);
-      expect(Number(select.value)).toBe(30);
-      await userEvent.selectOptions(select, Array.from(select.options).find((o) => Number(o.value) === 20)!);
-    } else {
-      const box = field(/^Maximum length/) as HTMLInputElement;
-      expect(Number(box.value)).toBe(30);
-      for (const bad of ['31', '9', '60']) {
-        await userEvent.clear(box);
-        await userEvent.type(box, bad);
-        fireEvent.blur(box);
-        await waitFor(() => expect(box).toHaveAttribute('aria-invalid', 'true'));
-      }
-      await userEvent.clear(box);
-      await userEvent.type(box, '20');
-      fireEvent.blur(box);
-    }
-    await waitFor(() => expect(api.saves().some((c) => settingsValues(c.body).includes(20))).toBe(true), { timeout: 4000 });
-    for (const save of api.saves()) {
-      const max = (save.body?.settings ?? {}).max_minutes ?? settingsValues(save.body).find((v) => typeof v === 'number');
-      if (typeof max === 'number') {
-        expect(max).toBeGreaterThanOrEqual(10);
-        expect(max).toBeLessThanOrEqual(30);
-      }
-    }
-  }, 15000);
-
-  it('the length bar follows a new maximum', async () => {
-    renderEditor();
-    await openTab(/^Settings$/);
-    const select = screen.queryAllByRole('combobox', { name: /^Maximum length/ })[0];
-    if (select instanceof HTMLSelectElement) {
-      await userEvent.selectOptions(select, Array.from(select.options).find((o) => Number(o.value) === 10)!);
-    } else {
-      const box = field(/^Maximum length/);
-      await userEvent.clear(box);
-      await userEvent.type(box, '10');
-      fireEvent.blur(box);
-    }
-    // 620 seconds is 11 minutes: over a 10-minute limit, said as a warning.
-    expect(await screen.findByText(/longer than the 10-minute limit/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Maximum length/)).toBeNull();
+    expect(screen.queryByText(/Lexy paces the interview/)).toBeNull();
+    expect(screen.queryByText(/Estimated length/)).toBeNull();
   });
+
+  it('every save sends max_minutes 30, whatever the server last had', async () => {
+    serveBot(api, { maxMinutes: 20 });
+    renderEditor();
+    await openTab(/^Settings$/);
+    const role = field(/^Role name Lexy says/);
+    await userEvent.clear(role);
+    await userEvent.type(role, 'Sales Associate');
+    fireEvent.blur(role);
+    await waitFor(() => expect(api.saves().length).toBeGreaterThan(0), { timeout: 4000 });
+    for (const save of api.saves()) expect(save.body?.settings?.max_minutes).toBe(30);
+  }, 15000);
 
   it('every control on the Settings tab has a name and axe finds nothing', async () => {
     const { container } = renderEditor();
@@ -357,6 +328,51 @@ describe.each([['an admin', ADMIN_ME], ['an interviewer', INTERVIEWER_ME]] as co
     await userEvent.click(primary(confirmScope, /^(Switch|Yes|Replace|Confirm)/));
     await waitFor(() => expect(api.callsTo('POST', `/api/r1-bots/${BOT_ID}/jobs`)).toHaveLength(1));
     expect(api.callsTo('POST', `/api/r1-bots/${BOT_ID}/jobs`)[0].body).toEqual({ external_job_id: 'job_4', replace: true });
+  });
+
+  it('an attach with warnings goes through and says each in one plain line, then Done', async () => {
+    api.on('POST', '/api/r1-bots/:id/jobs', created({
+      tied: 0,
+      unchanged: false,
+      replaced_bot_id: null,
+      warnings: [{ code: 'public_slot_too_short', estimate_minutes: 50, slot_minutes: 45 }, { code: 'estimate_over_safety_stop' }],
+      booked_before_attach: 2,
+    }));
+    renderEditor();
+    await openTab(/^Jobs$/);
+    await screen.findByText('Inside Sales');
+    await userEvent.click(control(/^Add a job/));
+    const dialog = await screen.findByRole('dialog');
+    await pickerText(dialog);
+    await chooseJob(dialog, 'Account Executive');
+    await userEvent.click(primary(dialog));
+    expect(await within(dialog).findByText(
+      'The estimated length is longer than the public booking slot: about 50 minutes, and the slot is 45 minutes. A long interview can run into the next slot.',
+    )).toBeInTheDocument();
+    expect(within(dialog).getByText(
+      'The estimated length is over 60 minutes. Lexy closes the interview at 60 minutes, and topics she did not reach are not rated.',
+    )).toBeInTheDocument();
+    expect(within(dialog).getByText('2 interviews already booked can still be cut off on Google Meet after 45 minutes.')).toBeInTheDocument();
+    const done = within(dialog).getByRole('button', { name: 'Done' });
+    await waitFor(() => expect(done).toHaveFocus());
+    await userEvent.click(done);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText(/Account Executive now uses Applied AI screen\./)).toBeInTheDocument();
+  });
+
+  it('a slot warning without numbers still reads as one plain line', async () => {
+    api.on('POST', '/api/r1-bots/:id/jobs', created({ tied: 0, unchanged: false, replaced_bot_id: null, warnings: ['public_slot_too_short'] }));
+    renderEditor();
+    await openTab(/^Jobs$/);
+    await screen.findByText('Inside Sales');
+    await userEvent.click(control(/^Add a job/));
+    const dialog = await screen.findByRole('dialog');
+    await pickerText(dialog);
+    await chooseJob(dialog, 'Account Executive');
+    await userEvent.click(primary(dialog));
+    expect(await within(dialog).findByText(
+      'The estimated length is longer than the public booking slot. A long interview can run into the next slot.',
+    )).toBeInTheDocument();
   });
 
   it.each([

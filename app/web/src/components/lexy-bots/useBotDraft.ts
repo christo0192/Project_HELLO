@@ -18,6 +18,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError } from '../../lib/api-client';
 import {
   isRevisionConflict,
+  LEXY_RETIRED_MAX_MINUTES,
   lexyBotErrorCopy,
   saveLexyDraft,
 } from '../../lib/lexy-bots';
@@ -73,8 +74,15 @@ export interface BotDraftApi {
   saveCount: number;
 }
 
+/**
+ * The scorecard kept in step with the script, and the retired `max_minutes` held at 30: the page always
+ * sends 30, whatever the server last had (accepted by the API before and after it was retired).
+ */
 function normalise(draft: BotDraft): BotDraft {
-  return { ...draft, scorecard: syncScorecard(draft.script, draft.scorecard) };
+  const settings = draft.settings.max_minutes === LEXY_RETIRED_MAX_MINUTES
+    ? draft.settings
+    : { ...draft.settings, max_minutes: LEXY_RETIRED_MAX_MINUTES };
+  return { ...draft, settings, scorecard: syncScorecard(draft.script, draft.scorecard) };
 }
 
 export interface BotDraftOptions {

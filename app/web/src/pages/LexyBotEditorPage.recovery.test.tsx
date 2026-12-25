@@ -400,7 +400,6 @@ describe('no stale problem blocks publishing', () => {
   }
 
   it.each([
-    ['an out-of-range maximum length', /^Maximum length/, '45'],
     ['a blank bot name', /^Bot name/, ''],
   ])('%s, then a version is copied into the draft: the problem is gone and publishing goes out', async (_l, name, value) => {
     renderEditor();
@@ -414,7 +413,6 @@ describe('no stale problem blocks publishing', () => {
   });
 
   it.each([
-    ['an out-of-range maximum length', /^Maximum length/, '45'],
     ['a blank bot name', /^Bot name/, ''],
   ])('%s, then Discard changes: the problem is gone', async (_l, name, value) => {
     renderEditor();

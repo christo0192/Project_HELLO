@@ -236,8 +236,6 @@ const ISSUE_WORDS: Record<string, string> = {
   scorecard_nothing_rated: 'Rate at least one topic, or give a Yes/no criteria topic an effect when it is not met.',
   scorecard_out_of_sync: 'The scorecard does not match the questions yet. Wait for the save, then try again.',
   scorecard_unknown_topic: 'The scorecard names a topic that no longer exists. Wait for the save, then try again.',
-  max_minutes_over_limit: 'The maximum length is 30 minutes.',
-  public_slot_too_short: 'The maximum length is longer than the public booking slot.',
   too_many_topics: 'A bot can have at most 30 topics.',
   duplicate_id: 'Two items share an id. Reload the page.',
   shape_invalid: 'Part of this bot could not be read. Reload the page.',
@@ -246,7 +244,8 @@ const ISSUE_WORDS: Record<string, string> = {
   check_cannot_fail: 'This check has no pass rule, so it can never fail. Lexy only makes sure she gets an answer.',
   question_stale: 'The question was written before the topic last changed. Write it again if it no longer fits.',
   levels_stale: 'The rating levels were written before the topic last changed.',
-  estimate_over_limit: 'The estimated length is longer than the maximum. Lexy will use fewer follow-ups and may not reach the last topics.',
+  estimate_over_safety_stop: 'The estimated length is over 60 minutes. Lexy closes the interview at 60 minutes, and topics she did not reach are not rated.',
+  public_slot_too_short: 'The estimated length is longer than the public booking slot. A long interview can run into the next slot.',
   no_select_possible: 'This bot can give Borderline or Reject but never Select. Rate at least one Competency or Open-ended topic to allow Select.',
   jd_lines_dropped: 'Some job description sentences will never be read out: they have figures, dates, pay words or text Lexy cannot say.',
 };
@@ -279,6 +278,11 @@ export const fieldIds = {
   scorecardRated: 'lexy-scorecard-rated',
 };
 
+/** The id of the "Estimated length" read-out at the top of the Questions tab. */
+export const LENGTH_FIELD_ID = 'lexy-estimated-length';
+/** Issues about the bot's length; with the path `script` they point at the read-out. */
+const LENGTH_CODES: ReadonlySet<string> = new Set(['estimate_over_safety_stop', 'public_slot_too_short', 'estimate_over_limit']);
+
 /** Field names a topic's issue path ends in, mapped to the editor's field. */
 const TOPIC_FIELD: Record<string, string> = {
   title: 'title',
@@ -294,12 +298,15 @@ const TOPIC_FIELD: Record<string, string> = {
 /** Where an issue's `path` points, in the editor. */
 export function issueTarget(issue: LexyIssue, script: LexyScript): IssueTarget {
   const path = issue.path;
+  // The bot's length (the estimate; `max_minutes` is retired and never shown): the read-out on Questions.
+  if (path === 'spoken.max_minutes' || (path === 'script' && LENGTH_CODES.has(issue.code))) {
+    return { tab: 'questions', fieldId: LENGTH_FIELD_ID, where: 'Questions', open: [] };
+  }
   if (path.startsWith('spoken.')) {
     const field = path.slice('spoken.'.length).replace(/\[.*$/, '') as keyof LexyBotSettings;
-    const known = ['role_name', 'max_minutes', 'job_description', 'candidate_facts'].includes(field);
+    const known = ['role_name', 'job_description', 'candidate_facts'].includes(field);
     const names: Record<string, string> = {
-      role_name: 'Role name Lexy says', max_minutes: 'Maximum length',
-      job_description: 'Job description', candidate_facts: 'Facts Lexy may share',
+      role_name: 'Role name Lexy says', job_description: 'Job description', candidate_facts: 'Facts Lexy may share',
     };
     return {
       tab: 'settings',

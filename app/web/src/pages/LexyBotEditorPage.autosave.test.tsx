@@ -12,8 +12,8 @@
  *             `draft_invalid` errors in a summary at the top with focus and links to the fields;
  *             `structured_off` said, not swallowed; warnings never block; a live bot with draft
  *             changes says so, with "Publish changes" and "Discard changes".
- *   LENGTH    "Estimated length: N min of M min"; over the limit a warning, never a block; it
- *             follows the script as it is edited.
+ *   LENGTH    "Estimated length: about N minutes", one line, no maximum; over the 60-minute safety
+ *             stop a second line says so, never a block; it follows the script as it is edited.
  */
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -62,8 +62,8 @@ vi.mock('../lib/auth', async (importOriginal) =>
 
 const INTRO_FIELD = /^What Lexy says to introduce the role and the interview/;
 const CONFLICT = 'This bot was changed somewhere else. Reload to see the latest version.';
-const OVER_LIMIT =
-  'Estimated 36 min, longer than the 30-minute limit. Lexy will use fewer follow-ups and may not reach the last topics.';
+const OVER_SAFETY_STOP =
+  'The estimated length is over 60 minutes. Lexy closes the interview at 60 minutes, and topics she did not reach are not rated.';
 
 let api: LexyApi;
 
@@ -365,11 +365,11 @@ describe('go live and publish changes', () => {
     expect(control(/^Go live/)).toBeInTheDocument();
   });
 
-  it('warnings never block: with a check that cannot fail and an estimate over the limit, Go live still publishes', async () => {
+  it('warnings never block: with a check that cannot fail and an estimate over the safety stop, Go live still publishes', async () => {
     serveBot(api, {
       warnings: [
         { path: 'script.qualifications.topics[0].pass_rule', code: 'check_cannot_fail' },
-        { path: 'script', code: 'estimate_over_limit' },
+        { path: 'script', code: 'estimate_over_safety_stop' },
       ],
     });
     renderEditor();
@@ -423,13 +423,14 @@ describe('go live and publish changes', () => {
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
-describe('the length bar', () => {
-  it('shows the estimate against the limit', async () => {
+describe('the estimated length', () => {
+  it('is one line, an estimate with no maximum and no bar', async () => {
     renderEditor();
     await loaded();
     // 620 seconds (harness baseScript) is 11 minutes rounded up.
-    expect(screen.getByText(/Estimated length: 11 min of 30 min/)).toBeInTheDocument();
-    expect(screen.queryByText(/longer than the/)).toBeNull();
+    expect(screen.getByText('Estimated length: about 11 minutes')).toBeInTheDocument();
+    expect(screen.queryByText(/ of \d+ min/)).toBeNull();
+    expect(screen.queryByText(OVER_SAFETY_STOP)).toBeNull();
   });
 
   it('follows the script as it is edited (the web estimate mirror)', async () => {
@@ -437,17 +438,17 @@ describe('the length bar', () => {
     await loaded();
     await pick(/^Follow-up depth/, 'Deep', topicCard('Shipping work'));
     // 620 - 90 + 420 = 950 seconds: 16 minutes.
-    expect(await screen.findByText(/Estimated length: 16 min of 30 min/)).toBeInTheDocument();
+    expect(await screen.findByText('Estimated length: about 16 minutes')).toBeInTheDocument();
   });
 
-  it('measures against the bot\'s own limit', async () => {
+  it('ignores the retired maximum the server holds', async () => {
     serveBot(api, { maxMinutes: 20 });
     renderEditor();
     await loaded();
-    expect(screen.getByText(/Estimated length: 11 min of 20 min/)).toBeInTheDocument();
+    expect(screen.getByText('Estimated length: about 11 minutes')).toBeInTheDocument();
   });
 
-  it('a script of exactly 30 minutes fits a 30-minute bot (the shared fixture case)', async () => {
+  it('a script of exactly 30 minutes reads 30 (the shared fixture case)', async () => {
     const fixture = JSON.parse(
       readFileSync(resolve(__dirname, '../../../api/src/lib/r1/structured/__fixtures__/estimate-cases.json'), 'utf8'),
     ).cases.find((c: { name: string }) => c.name === 'exactly_thirty_minutes');
@@ -455,14 +456,13 @@ describe('the length bar', () => {
       ...fixture.script,
       intro: { ...fixture.script.intro, intro_text: "I'll be talking with you today about the Applied AI Engineer role." },
     } as ScriptFx;
-    serveBot(api, { script, maxMinutes: 30 });
+    serveBot(api, { script });
     renderEditor();
     await loaded();
-    expect(screen.getByText(/Estimated length: 30 min of 30 min/)).toBeInTheDocument();
-    expect(screen.queryByText(/longer than the/)).toBeNull();
+    expect(screen.getByText('Estimated length: about 30 minutes')).toBeInTheDocument();
   });
 
-  it('over the limit is a warning in plain words, and Go live is not blocked', async () => {
+  it('a long script is not refused: 36 minutes is just an estimate, with no warning', async () => {
     // Small talk on, one section: 60 + 60 + 10 + 30 + 4 x 420 + 180 + 90 = 2110 s, 36 min.
     const long = baseScript({
       core: {
@@ -478,10 +478,30 @@ describe('the length bar', () => {
       },
       wrapup: { topics: [YOUR_QUESTIONS], answer_candidate_questions: true, closing_note: '' },
     });
-    serveBot(api, { script: long, warnings: [{ path: 'script', code: 'estimate_over_limit' }] });
+    serveBot(api, { script: long });
     renderEditor();
     await loaded();
-    expect(screen.getByText(OVER_LIMIT)).toBeInTheDocument();
+    expect(screen.getByText('Estimated length: about 36 minutes')).toBeInTheDocument();
+    expect(screen.queryByText(OVER_SAFETY_STOP)).toBeNull();
+  });
+
+  it('over 60 minutes it says what the safety stop does, and Go live is not blocked', async () => {
+    // Small talk on, two sections: 60 + 60 + 20 + 30 + 9 x 420 + 90 = 4040 s, 68 min.
+    const deep = (n: number) => topic(`t_deep0000${String(n).padStart(2, '0')}`, { title: `Deep ${n}`, depth: 'deep_dive' });
+    const long = baseScript({
+      core: {
+        sections: [
+          section('s_deep000001', 'First', [1, 2, 3, 4, 5, 6, 7, 8].map(deep)),
+          section('s_deep000002', 'Second', [deep(9)]),
+        ],
+      },
+      wrapup: { topics: [YOUR_QUESTIONS], answer_candidate_questions: true, closing_note: '' },
+    });
+    serveBot(api, { script: long, warnings: [{ path: 'script', code: 'estimate_over_safety_stop' }] });
+    renderEditor();
+    await loaded();
+    expect(screen.getByText('Estimated length: about 68 minutes')).toBeInTheDocument();
+    expect(screen.getByText(OVER_SAFETY_STOP)).toBeInTheDocument();
     const goLive = control(/^Go live/);
     expect(goLive).toBeEnabled();
     await userEvent.click(goLive);
