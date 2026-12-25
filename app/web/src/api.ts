@@ -204,6 +204,7 @@ import type {
   WhatsappAnswerList,
   WhatsappAnswerWrite,
   WhatsappAnswerWriteResponse,
+  WhatsappBookSwitchRequest,
   WhatsappConversation,
   WhatsappConversationList,
   WhatsappOverview,
@@ -1105,6 +1106,12 @@ export const api = {
         ...(waitMinutes !== undefined ? { wait_minutes: waitMinutes } : {}),
         expected_version: expectedVersion,
       }),
+    }),
+  // M063: the "Book a call time" switch; 409 `not_armed` while the server setting is off.
+  setWhatsappBookSwitch: (on: boolean, expectedVersion: number) =>
+    request<WhatsappSwitchResponse>('/api/whatsapp/switches', {
+      method: 'POST',
+      body: JSON.stringify({ switch: 'book', on, expected_version: expectedVersion } satisfies WhatsappBookSwitchRequest),
     }),
   // M054: TAs reply to a candidate's WhatsApp chat (routes/whatsapp-staff-reply.ts).
   getWhatsappReplyState: (threadId: string, signal?: AbortSignal) =>

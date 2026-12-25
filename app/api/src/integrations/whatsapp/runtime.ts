@@ -146,6 +146,15 @@ export function withSenderWake(store: WhatsappStore, wakeSender: () => void): Wh
       return r;
     };
   }
+  // M063: a booking settle queues a reply (an ask, a list, or the no-booking line): wake the sender too.
+  if (typeof store.chatSettleBook === 'function') {
+    const settleBook = store.chatSettleBook.bind(store);
+    out.chatSettleBook = async (...a) => {
+      const r = await settleBook(...a);
+      wakeSenderAfterSettle(r, wakeSender);
+      return r;
+    };
+  }
   return out;
 }
 
@@ -255,6 +264,10 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
         dailyTurns: c.chatDailyTurns,
         tapEnabled: c.tapEnabled === true,
         ...(knowledgeOn ? { knowledgeFor: christyKnowledge } : {}),
+        // M063: "book a call time" only while WHATSAPP_BOOK_ENABLED (read per tick); off, no extra read.
+        ...(c.bookEnabled === true
+          ? { bookEnabled: true, bookExcludePhoneParsing: () => whatsappPlanScope(env).excludePhoneParsing }
+          : {}),
         clock,
         log,
       });

@@ -26,7 +26,14 @@
  * confirm, fallback) settles exactly as before, through `chatSettle`, as plain text. A store without
  * `chatSettleTap` settles the offer text as a plain reply. FX-11: when the call is already on its way the
  * database answers `calling` and queues nothing; then only her own checked words go, or nothing.
+ *
+ * M063 "book a call time", only while `bookEnabled` (WHATSAPP_BOOK_ENABLED) and the store has `bookStatus`:
+ * one `whatsapp_book_status` read per claimed thread (null = book false, booked false). With `offerable` the
+ * model may answer `schedule`; that result drops the model's words whole: code runs the strict reader
+ * (book-time.ts) over the candidate's trailing messages, newest first, and settles ONCE through
+ * `chatSettleBook` (kind at / refused / none). Without `chatSettleBook` the turn settles as a handoff.
  */
+import { readCallTime } from './book-time.js';
 import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
 import { mayAskForNoCalls, mentionsCallNow } from './classify.js';
 import { modelTemplateText, renderReply } from './render.js';
@@ -166,6 +173,10 @@ export async function runChatTick(deps: {
    * the turn is exactly today's.
    */
   knowledgeFor?: (threadId: string) => Promise<TurnKnowledge | undefined>;
+  /** M063: WHATSAPP_BOOK_ENABLED, read per tick by the runtime. Absent or false: no book read, today's chat. */
+  bookEnabled?: boolean;
+  /** M063: the dialler holds phone_parsing links (whatsappPlanScope().excludePhoneParsing); a throw = false. */
+  bookExcludePhoneParsing?: () => boolean;
   clock?: () => Date;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
 }): Promise<ChatTickResult> {
@@ -221,6 +232,19 @@ export async function runChatTick(deps: {
         tap = false;
       }
     }
+    // M063: can booking be offered, and is a WhatsApp booking live? Asked only while armed; never throws.
+    let book = false;
+    let booked = false;
+    if (deps.bookEnabled === true && typeof deps.store.bookStatus === 'function') {
+      try {
+        const st = await deps.store.bookStatus(item.thread_id, clock().toISOString());
+        book = st?.offerable === true;
+        booked = st?.booked === true;
+      } catch {
+        book = false;
+        booked = false;
+      }
+    }
     let knowledge: TurnKnowledge | undefined;
     if (typeof deps.knowledgeFor === 'function') {
       try {
@@ -244,9 +268,16 @@ export async function runChatTick(deps: {
         ...(tap ? { tap: true } : {}),
         ...(knowledge === undefined ? {} : { knowledge }),
         ...(tapSwitch ? { tapSwitch: true } : {}),
+        ...(book ? { book: true } : {}),
+        ...(booked ? { booked: true } : {}),
       },
       deps.chatDeps ?? {},
     );
+    if (proposal.kind === 'book') {
+      const key = await settleBook(deps, item, history, clock);
+      result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
+      continue;
+    }
     let kind: string = proposal.kind;
     let text: string | null = null;
     let action: string | null = null;
@@ -371,4 +402,50 @@ export async function runChatTick(deps: {
     result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
   }
   return result;
+}
+
+/**
+ * M063: settle a `schedule` turn. The model's words are never used: the strict reader reads the candidate's
+ * trailing messages, newest first; the first that is not `none` decides. One `chatSettleBook`; without it
+ * (or when it does not answer ok) the turn settles as a handoff, as today's no-detail path.
+ */
+async function settleBook(
+  deps: { store: WhatsappStore; bookExcludePhoneParsing?: () => boolean; log?: (event: string, fields: Record<string, string | number | boolean>) => void },
+  item: ClaimedChat,
+  history: readonly ChatMessage[],
+  clock: () => Date,
+): Promise<string> {
+  const now = clock().toISOString();
+  let kind: 'at' | 'refused' | 'none' = 'none';
+  let arg: string | null = null;
+  for (let i = history.length - 1; i >= 0 && history[i]!.from === 'candidate'; i -= 1) {
+    const read = readCallTime(history[i]!.text, now);
+    if (read.kind === 'at') {
+      kind = 'at';
+      arg = read.slot;
+      break;
+    }
+    if (read.kind === 'refused') {
+      kind = 'refused';
+      arg = read.why;
+      break;
+    }
+  }
+  deps.log?.('whatsapp_chat_book', { code: kind });
+  let xpp = false;
+  try {
+    xpp = deps.bookExcludePhoneParsing?.() === true;
+  } catch {
+    xpp = false;
+  }
+  if (typeof deps.store.chatSettleBook === 'function') {
+    const settled = await deps.store.chatSettleBook(item.thread_id, item.claimed_at, kind, arg, xpp, now);
+    if (settled.status === 'ok') {
+      const action = typeof settled.action === 'string' && /^[a-z0-9_]{1,48}$/.test(settled.action) ? settled.action : 'unknown';
+      return `book_${action}`;
+    }
+    deps.log?.('whatsapp_chat_book_unsettled', { code: typeof settled.status === 'string' ? settled.status : 'bad_answer' });
+  }
+  const fallback = await deps.store.chatSettle(item.thread_id, item.claimed_at, 'handoff', null, null, now);
+  return fallback.status === 'ok' ? String(fallback.sent) : `error_${String(fallback.status)}`;
 }

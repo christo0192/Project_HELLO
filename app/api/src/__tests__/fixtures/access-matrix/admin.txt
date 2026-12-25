@@ -2192,6 +2192,7 @@ nobody: 200, handler ran
 
 ## GET /api/whatsapp/overview
 own: 200, handler ran
+  > book = {"armed":false,"on":false,"version":1}
   > caller = {"can_edit_answers":true,"can_invite":true,"can_switch":true,"role":"admin"}
   > config = {"can_send":true,"chat_enabled":true,"lexy_reminder_on":true,"public_booking_on":false,"webhook":true}
   > jobs_without_r1 = []
@@ -2201,6 +2202,7 @@ own: 200, handler ran
   > switches = {"christy":{"cold":false,"cold_rule_in_force":false,"pause_reason":null,"paused":false,"tests":false,"warm":false},"lexy":{"auto":false,"auto_held":false,"auto_held_at":null,"auto_held_reason":null,"manual":false,"test_numbers_count":0},"version":1}
   > tap = {"on":false,"template_ready":true,"today":{"dialled_2min":0,"lapsed":0,"missed":0,"taps":0},"version":1,"wait_minutes":120}
   > today = {"christy":{"cold":0,"warm":0},"lexy":{"invites":0,"reminders":0},"lexy_cap":100,"reserve":100,"total_cap":200,"used":0}
+  function whatsapp_book_switch_state {}
   function whatsapp_overview_v2 {"p_now":"<time>"}
   function whatsapp_tap_overview {"p_now":"<time>"}
 

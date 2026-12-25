@@ -7,8 +7,14 @@
  * own payload (`wa1:<choice>:<thread>`). Only typed words and a button's label travel on, and only
  * into whatsapp_chat_messages (W14).
  *
+ * M063 "book a call time": a pick-list tap (`interactive.list_reply`) is read like a reply button. Only
+ * when the caller passes `book` (the env arm WHATSAPP_BOOK_ENABLED is on): a typed `other` / `yes` text
+ * that the strict reader (book-time.ts) reads as a time gets `book`, and every item gets `book_xpp` when
+ * the dialler holds phone-parsing links. Without `book` every item is today's, byte for byte.
+ *
  * Pure: no I/O, never throws.
  */
+import { readCallTime } from './book-time.js';
 import { asksForCall, asksForCallNow, classifyInbound } from './classify.js';
 import { parseButtonPayload } from './render.js';
 import { sha256Hex } from './sender.js';
@@ -41,7 +47,15 @@ export interface ParsedWebhook {
   foreign: number;
 }
 
-export function parseWebhook(body: unknown, ownPhoneNumberId: string | null): ParsedWebhook {
+/** M063: what the booking side of the webhook needs; null / absent = booking not armed (today's items). */
+export interface WebhookBookOptions {
+  /** The route's clock, the same instant later passed to SQL as `p_now`. */
+  nowIso: string;
+  /** The dialler holds phone-parsing links (whatsappPlanScope().excludePhoneParsing). */
+  excludePhoneParsing: boolean;
+}
+
+export function parseWebhook(body: unknown, ownPhoneNumberId: string | null, book?: WebhookBookOptions | null): ParsedWebhook {
   const out: ParsedWebhook = { messages: [], statuses: [], foreign: 0 };
   const root = obj(body);
   if (root === null || root.object !== 'whatsapp_business_account') return out;
@@ -59,7 +73,7 @@ export function parseWebhook(body: unknown, ownPhoneNumberId: string | null): Pa
       }
       for (const raw of arr(value.messages)) {
         const item = parseMessage(obj(raw));
-        if (item !== null) out.messages.push(item);
+        if (item !== null) out.messages.push(book ? withBook(item, book) : item);
       }
       for (const raw of arr(value.statuses)) {
         const item = parseStatus(obj(raw));
@@ -68,6 +82,17 @@ export function parseWebhook(body: unknown, ownPhoneNumberId: string | null): Pa
     }
   }
   return out;
+}
+
+/** M063: the booking fields of an item (only while booking is armed). */
+function withBook(item: InboundItem, book: WebhookBookOptions): InboundItem {
+  let out = item;
+  if (item.kind === 'text' && (item.class === 'other' || item.class === 'yes') && item.tap !== true && typeof item.text === 'string') {
+    const read = readCallTime(item.text, book.nowIso);
+    if (read.kind === 'at') out = { ...out, book: { kind: 'at', slot: read.slot } };
+    else if (read.kind === 'refused') out = { ...out, book: { kind: 'refused', why: read.why } };
+  }
+  return book.excludePhoneParsing ? { ...out, book_xpp: true } : out;
 }
 
 function parseMessage(m: Record<string, unknown> | null): InboundItem | null {
@@ -97,13 +122,17 @@ function parseMessage(m: Record<string, unknown> | null): InboundItem | null {
     };
   }
   if (type === 'button' || type === 'interactive') {
-    const button = type === 'button' ? obj(m.button) : obj(obj(m.interactive)?.button_reply);
+    // M063: a pick-list tap (list_reply) carries our payload in `id` and the row title, as a reply button.
+    const interactive = obj(m.interactive);
+    const button = type === 'button' ? obj(m.button) : (obj(interactive?.button_reply) ?? obj(interactive?.list_reply));
     const payload = type === 'button' ? button?.payload : button?.id;
     const label = str(type === 'button' ? button?.text : button?.title, 64) ?? '';
     const parsed = parseButtonPayload(payload);
     if (parsed === null) return { ...base, kind: 'button', label };
     // M053: "Call me now" is a yes with `tap: true`; the database never sees `now` as a choice.
     if (parsed.choice === 'now') return { ...base, kind: 'button', choice: 'yes', tap: true, thread_hint: parsed.threadId, label };
+    // M063: a booking row or "Yes, call then" names its slot; SQL decides what it does (never a Yes when off).
+    if (parsed.slot !== undefined) return { ...base, kind: 'button', choice: parsed.choice, book_slot: parsed.slot, thread_hint: parsed.threadId, label };
     return { ...base, kind: 'button', choice: parsed.choice, thread_hint: parsed.threadId, label };
   }
   if (type === 'reaction') return { ...base, kind: 'reaction' };

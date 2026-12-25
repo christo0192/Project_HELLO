@@ -39,6 +39,7 @@ import { createLogger } from '../lib/logger.js';
 import {
   MIGRATION_0114,
   MIGRATION_0114_PATH,
+  MIGRATION_0246,
   PHONE_MIGRATIONS,
   functionBody,
   functionStatuses,
@@ -64,27 +65,31 @@ describe('the migration registry', () => {
     // 0208 (cold / warm routing) re-lifts admit and ensure from 0199 / 0130, so it sits first.
     // 0212 (one person on a new job) re-lifts ensure from 0208, so it sits first.
     // 0215 (the 1,500-character job description) re-declares get_phone_assessment_state, so it sits first.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0215');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0212');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0208');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0199');
-    expect(PHONE_MIGRATIONS[4].name).toBe('0195');
-    expect(PHONE_MIGRATIONS[5].name).toBe('0168');
-    expect(PHONE_MIGRATIONS[6].name).toBe('0130');
-    expect(PHONE_MIGRATIONS[7].name).toBe('0125');
-    expect(PHONE_MIGRATIONS[8].name).toBe('0114');
-    expect(PHONE_MIGRATIONS[8].sql).toBe(MIGRATION_0114);
+    // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment and the appointment source CHECK, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0246');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0215');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0212');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0208');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0199');
+    expect(PHONE_MIGRATIONS[5].name).toBe('0195');
+    expect(PHONE_MIGRATIONS[6].name).toBe('0168');
+    expect(PHONE_MIGRATIONS[7].name).toBe('0130');
+    expect(PHONE_MIGRATIONS[8].name).toBe('0125');
+    expect(PHONE_MIGRATIONS[9].name).toBe('0114');
+    expect(PHONE_MIGRATIONS[9].sql).toBe(MIGRATION_0114);
     const names = PHONE_MIGRATIONS.map((m) => m.name);
     expect(names.indexOf('0114')).toBeLessThan(names.indexOf('0113'));
     expect(names.indexOf('0114')).toBeLessThan(names.indexOf('0112'));
     expect(MIGRATION_0114_PATH).toMatch(/0114_phone_outcome_integrity\.sql$/);
   });
 
-  it('resolves schedule_phone_appointment and expire_phone_appointments to their 0114 bodies', () => {
-    for (const name of ['schedule_phone_appointment', 'expire_phone_appointments']) {
-      const body = functionBody(name);
-      expect(MIGRATION_0114, `${name} is not the 0114 body`).toContain(body);
-    }
+  it('resolves schedule_phone_appointment to its 0246 body (0114 plus the source hunk) and expire_phone_appointments to its 0114 body', () => {
+    // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment from 0114 byte for byte plus one
+    // marked `0246 book source` hunk (whatsapp-book-migration.test.ts); the expiry stays 0114's.
+    expect(MIGRATION_0246, 'schedule_phone_appointment is not the 0246 body').toContain(functionBody('schedule_phone_appointment'));
+    expect(functionBody('schedule_phone_appointment')).toContain('-- ▼ 0246 book source');
+    expect(functionBody('schedule_phone_appointment')).toContain('-- ▼ 0114 C5-b booking refusals');
+    expect(MIGRATION_0114, 'expire_phone_appointments is not the 0114 body').toContain(functionBody('expire_phone_appointments'));
     expect(functionBody('schedule_phone_appointment')).toContain("'slot_not_yet_eligible'");
     expect(functionBody('expire_phone_appointments')).toContain("'held'");
   });

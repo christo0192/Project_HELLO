@@ -2362,8 +2362,11 @@ export type PhoneAppointmentStatus =
   | 'fulfilled'
   | 'missed';
 
-/** How an appointment came to exist. This UI only ever creates `hr_manual`. */
-export type PhoneAppointmentSource = 'candidate_voice' | 'hr_manual' | 'system_deferral';
+/**
+ * How an appointment came to exist. This UI only ever creates `hr_manual`. M063: `candidate_whatsapp`,
+ * a time the candidate booked with Christy on WhatsApp.
+ */
+export type PhoneAppointmentSource = 'candidate_voice' | 'hr_manual' | 'system_deferral' | 'candidate_whatsapp';
 
 /** Closed vocabulary of engagement states (0042). Six of these are terminal. */
 export type PhoneEngagementState =
