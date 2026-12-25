@@ -52,7 +52,12 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from r1_structured_estimate import DEPTH_ORDER, downgrade, topic_estimate_seconds
+from r1_structured_estimate import (
+    DEPTH_ORDER,
+    estimate_minutes,
+    estimate_structured,
+    topic_estimate_seconds,
+)
 from r1_structured_prompts import (
     answer_select_messages,
     judge_messages,
@@ -62,7 +67,25 @@ from r1_structured_script import StructuredScript, StructuredTopic
 
 # ---- constants (design 5.5, 5.7, 5.8, 5.9) ----------------------------------------------------
 
-RESIDENCY_SECONDS = 2160.0  # today's residency (r1_session.residency_seconds, legacy profile)
+# No time pressure (rulings 2026-12-25, R1.1): the one limit of a structured interview, on WALL time
+# since Lexy's first line (pauses and holds count).  The bot's own maximum is no longer read.
+SAFETY_STOP_SECONDS = 3600.0
+# The structured worker's residency (r1_structured_session.STRUCTURED_RESIDENCY_SECONDS passes the
+# same value; this default only serves pure tests and simulations).
+RESIDENCY_SECONDS = 4680.0
+# R1.9: the ledger's interview and topic seconds (the API accepts up to 4800 s).
+LEDGER_SECONDS_MAX = 4800.0
+# The previous API release's ledger limits (``interview_seconds`` <= 2200, topic ``seconds`` <= 1800).
+# A ledger that API refuses is posted once more clamped to them (``old_api_ledger``), so a rollback of
+# the API alone never costs a long interview its statuses or its verdict.  These two can go once no
+# API release with those limits can be rolled back to.
+OLD_API_INTERVIEW_SECONDS_MAX = 2200.0
+OLD_API_TOPIC_SECONDS_MAX = 1800.0
+# R1.9: ``pacing.effective_minutes`` is retired in place at this value (an older API requires it).
+RETIRED_EFFECTIVE_MINUTES = 30
+# R1.8: per topic, at most this many follow-ups (or rewordings) cut before they were heard give their
+# count back; the next one cut still counts.
+MAX_GIVE_BACKS = 2
 CLOSING_RESERVE_SECONDS = 45.0  # the closing line(s)
 EXIT_RESERVE_SECONDS = 150.0  # the closing and the exit, against the residency
 WRAP_MIN_SECONDS = 60.0
@@ -583,6 +606,7 @@ class TopicState:
     seconds: float = 0.0
     questions: list[str] = field(default_factory=list)  # what Lexy asked on this topic, in order
     lost: int = 0
+    given_back: dict[str, int] = field(default_factory=dict)  # R1.8: give-backs by move ("follow_up", "reword")
     readback_done: bool = False  # the one read-back of a must-have check was said
     model_question: bool = False  # the open question was worded by the model
     ask_heard: bool = False  # the candidate heard the first ask (delivered, or cut by their answer)
@@ -728,6 +752,14 @@ class Conductor:
     def session_elapsed(self) -> float:
         return max(0.0, self._clock() - self._session_started_at)
 
+    def wall_seconds(self) -> float:
+        """Wall time since Lexy's first line (``mark_first_line``; until then since the conductor
+        was built).  Unlike I it never stops: pauses, holds and disconnects count, so they cannot
+        stretch the interview past ``SAFETY_STOP_SECONDS`` (R1.1)."""
+        if self._started_at is None:
+            return 0.0
+        return max(0.0, self._clock() - self._started_at)
+
     def pause(self) -> None:
         """A hold or a disconnect began: the I clock and the topic's time stop (idempotent)."""
         if self._paused_at is None:
@@ -764,15 +796,16 @@ class Conductor:
             return float("inf")
 
     def remaining(self) -> float:
-        """Design 5.7: the time left for the questions before the wrap-up and the closing."""
+        """Design 5.7: the time left for the questions before the wrap-up and the closing, against
+        the 60-minute safety stop on the wall clock (R1.1), the residency and the forced close."""
         reserve = self._wrap_reserve()
-        by_interview = self.script.max_seconds - CLOSING_RESERVE_SECONDS - reserve - self.interview_seconds()
+        by_interview = SAFETY_STOP_SECONDS - CLOSING_RESERVE_SECONDS - reserve - self.wall_seconds()
         by_residency = self._residency - self.session_elapsed() - EXIT_RESERVE_SECONDS - reserve
         by_forced_close = self._forced_left() - CLOSING_RESERVE_SECONDS - reserve
         return min(by_interview, by_residency, by_forced_close)
 
     def _wrap_left(self) -> float:
-        by_interview = self.script.max_seconds - CLOSING_RESERVE_SECONDS - self.interview_seconds()
+        by_interview = SAFETY_STOP_SECONDS - CLOSING_RESERVE_SECONDS - self.wall_seconds()
         by_residency = self._residency - EXIT_RESERVE_SECONDS - self.session_elapsed()
         by_forced_close = self._forced_left() - CLOSING_RESERVE_SECONDS
         return min(by_interview, by_residency, by_forced_close)
@@ -794,8 +827,8 @@ class Conductor:
     def hard_deadline_left(self) -> float | None:
         """Seconds until the deadline may cut in even on a candidate who is still talking (None: no
         deadline).  The soft deadline (``deadline_left``) waits for the turn in flight to end; this
-        one does not.  Questions: until the closing must start (``C - 45 - I``, the overall wall
-        limit with it), so the wrap-up may be dropped but the interview still ends by its length.
+        one does not.  Questions: until the closing must start (``3600 - 45 - wall``, R1.1), so the
+        wrap-up may be dropped but the interview still ends by the safety stop.
         Wrap-up: 30 s after the closing should have started."""
         if self.finished or self._awaiting == "still_there":
             return None
@@ -806,10 +839,10 @@ class Conductor:
         return None
 
     def seconds_to_limit(self) -> float:
-        """Seconds until the interview's own limit (C on the I clock, the residency and the forced
-        close reserves too)."""
+        """Seconds until the interview's own limit (the safety stop on the wall clock, the residency
+        and the forced close reserves too)."""
         return min(
-            self.script.max_seconds - self.interview_seconds(),
+            SAFETY_STOP_SECONDS - self.wall_seconds(),
             self._residency - EXIT_RESERVE_SECONDS - self.session_elapsed() + CLOSING_RESERVE_SECONDS,
             self._forced_left(),
         )
@@ -1044,6 +1077,11 @@ class Conductor:
             state.lost += 1
         if id(move) in self._retracted:
             return
+        if state.given_back.get(move.move, 0) >= MAX_GIVE_BACKS:
+            # R1.8 (attack m1): a count bound, not a time bound.  The topic's budget used to end a
+            # loop of follow-ups cut before they were heard; now the third such cut still counts.
+            return
+        state.given_back[move.move] = state.given_back.get(move.move, 0) + 1
         self._retracted.add(id(move))
         if move.move == "follow_up":
             if state.topic.kind == "criteria" and state.clarifications > 0:
@@ -1061,6 +1099,8 @@ class Conductor:
         state = self._by_id.get(move.topic_id)
         if state is None:
             return
+        if state.given_back.get(move.move, 0) > 0:
+            state.given_back[move.move] -= 1  # the give-back did not stand (R1.8 counts those that do)
         if move.move == "follow_up":
             if state.topic.kind == "criteria":
                 state.clarifications += 1
@@ -1180,7 +1220,7 @@ class Conductor:
         actions: list[Action] = []
         if self.script.intro_text:
             actions.append(SayText(self.script.intro_text, "S-TA-INTRO", "ta", interruptible=True))
-        actions.append(SayLine("S-AGENDA", (("minutes", str(self.script.max_minutes)),)))
+        actions.append(SayLine("S-AGENDA", (("minutes", str(agenda_minutes(self.script))),)))
         actions.extend(self._advance())
         return actions
 
@@ -1520,9 +1560,19 @@ class Conductor:
             return []
         if self._track:
             self.disturbed()
-            if not self._prompt_delivered and self._prompt is not None:
-                return self.current_prompt()
+        if self._landing_due():
+            return self.on_deadline(hard=False)  # never the question again with no time to answer it
+        if self._track and not self._prompt_delivered and self._prompt is not None:
+            return self.current_prompt()
         return self._emit(self._unrecorded_moves(self._restate_now()))
+
+    def _landing_due(self) -> bool:
+        """The landing's soft deadline has already passed in the questions part (a hold or a
+        disconnect ran across it): the place to land is now, not after restating the question."""
+        if self.phase not in ("intro", "qualify", "core"):
+            return False
+        left = self.deadline_left()
+        return left is not None and left <= 0
 
     def _unrecorded_moves(self, moves: list[Action]) -> list[Action]:
         """Round 5 (Y2): a restate said after a hold or a rejoin never counts toward the loop
@@ -1630,6 +1680,9 @@ class Conductor:
             return []
         self.disturbed()
         self._hold_restate = []
+        if restate and self._landing_due():
+            # The hold ran across the landing: land once, now, instead of restating the question.
+            return self.on_deadline(hard=False)
         if restate and self._prompt_delivered and not self._staged:
             moves = self._emit(self._unrecorded_moves(self._restate_now()))
             self._hold_restate = list(self._staged)
@@ -1685,7 +1738,11 @@ class Conductor:
     def tick(self, *, candidate_speaking: bool = False) -> list[Action]:
         """The clock moved: the scheduled deadline of the current part, if it ran out.  While the
         candidate is mid-turn the deadline waits for the turn to end (the turn is recorded for the
-        topic first, then the time line replaces the follow-up), up to ``hard_deadline_left``."""
+        topic first, then the time line replaces the follow-up), up to ``hard_deadline_left``.
+        A hold in progress (``pause``) delays it until the hold ends, then it runs once: the wall
+        clock counts the hold, so the landing is not moved later (R1.1).  The session never calls
+        this: in a media, face or identity hold its driver is inside the hold, which gives the same
+        result; during a browser microphone mute it calls ``on_deadline`` itself (attack m10)."""
         left = self.deadline_left()
         if left is None or left > 0 or self.paused:
             return []
@@ -2019,8 +2076,10 @@ class Conductor:
         return max(TOPIC_BUDGET_MIN_SECONDS, TOPIC_BUDGET_FACTOR * float(planned or 0))
 
     def _over_budget(self, state: TopicState) -> bool:
-        return state.topic.block in ("intro", "qualify", "core") and \
-            self._topic_seconds(state) > self._budget_seconds(state)
+        """No time pressure (R1.3): a topic has no time budget, so this is never true (S-TOPIC-TIME
+        and ``_budget_spent`` are unreachable); the follow-up level alone bounds a topic."""
+        del state
+        return False
 
     def _budget_spent(self, state: TopicState, judge: JudgeResult | None) -> list[Action]:
         """R3-C, at a turn boundary: the topic is past its budget, so no further follow-up: one
@@ -2061,13 +2120,9 @@ class Conductor:
         return self._capped(state, MAX_FOLLOW_UPS[state.depth_used], backstop=backstop)
 
     def _capped(self, state: TopicState, value: int, *, backstop: bool = True) -> int:
-        if self._time_state == "tight":
-            value = min(value, 1)
-        elif self._time_state == "critical":
-            value = 0
-        estimate = state.topic.estimate_seconds or topic_estimate_seconds(state.topic.kind, state.depth_used)
-        if backstop and estimate and self._topic_seconds(state) > 2 * estimate:
-            value = min(value, state.follow_ups + state.clarifications)
+        """No time pressure (R1.3): nothing lowers the depth's own bound any more (no tight or
+        critical pacing state, no silent 2x-estimate backstop)."""
+        del state, backstop
         return value
 
     def _wants_follow_up(self, state: TopicState, judge: JudgeResult, *, backstop: bool = True) -> bool:
@@ -2353,12 +2408,13 @@ class Conductor:
         (the hard cap cut in on the candidate): no wrap-up question, only the closing."""
         state = self._current
         if state is not None and state.topic.block in ("intro", "qualify", "core"):
-            if state.status == "not_reached" and not state.answers and self._track and not state.ask_heard:
-                # Its first ask was never heard (round 4, X2): skipped for time, never unanswered.
+            if state.status == "not_reached" and not state.answers:
+                # No answer yet (its first ask never heard, round 4 X2, or the candidate had no time
+                # to answer it): our own stop never counts against the candidate (R1.6, attack M5).
                 state.status = "skipped_time"
                 self._skipped_for_time += 1
             if state.status == "not_reached":
-                state.status = "partial" if state.answers else "unanswered"
+                state.status = "partial"
             if state.status in ("partial", "unanswered", "skipped_time"):
                 state.flags.add("time_cut")  # cut for time: answered in part, or not at all
             self._close_topic(state)
@@ -2386,37 +2442,9 @@ class Conductor:
         return [SayLine("S-TIME-SHORT")] if follows else []
 
     def _plan(self) -> None:
-        """Design 5.7 steps 1 to 3 at a topic start: ok, tight (downgraded) or critical (skipped)."""
-        remaining = self.remaining()
-        pending = [
-            s for s in self._topics[self._cursor + 1:]
-            if s.topic.block in ("qualify", "core") and s.status == "not_reached" and not s.asked
-        ]
-
-        def planned() -> float:
-            return float(sum(topic_estimate_seconds(s.topic.kind, s.depth_used) for s in pending
-                             if s.status == "not_reached"))
-
-        if planned() <= remaining:
-            self._time_state = "ok" if self._downgrades == 0 and self._skipped_for_time == 0 else self._time_state
-            return
-        core = [s for s in pending if s.topic.block == "core"]
-        while planned() > remaining and any(s.depth_used != DEPTH_ORDER[0] for s in core):
-            for s in core:
-                lighter = downgrade(s.depth_used)
-                if lighter != s.depth_used:
-                    s.depth_used = lighter
-                    self._downgrades += 1
-        self._time_state = "tight"
-        if planned() <= remaining:
-            return
-        # Still over: skip main-interview topics from the end (never the next one, never a check).
-        for s in reversed(core[1:]):
-            if planned() <= remaining:
-                break
-            s.status = "skipped_time"
-            self._skipped_for_time += 1
-        self._time_state = "critical"
+        """No time pressure (R1.2): nothing is planned ahead.  No depth is lowered and no topic is
+        skipped before the safety stop's landing; ``_time_state`` stays "ok" and ``_downgrades`` 0."""
+        return
 
     def _closing(self) -> list[Action]:
         if self.finished:
@@ -2492,7 +2520,7 @@ class Conductor:
                     "holds": min(6, state.holds),
                     "first_turn": state.first_turn,
                     "last_turn": state.last_turn,
-                    "seconds": round(min(1800.0, self._topic_seconds(state)), 1),
+                    "seconds": round(min(LEDGER_SECONDS_MAX, self._topic_seconds(state)), 1),
                     "live_gate": state.live_gate if state.topic.block == "qualify" else None,
                     "flags": [flag for flag in LEDGER_FLAGS if flag in state.flags],
                 }
@@ -2511,7 +2539,7 @@ class Conductor:
             "content_sha": self.script.content_sha,
             # F7/F8: the interview clock when the end was decided (frozen in ``_end``), as the live API
             # contract reads it; the closing lines after that decision are not in it.
-            "interview_seconds": round(min(2200.0, self.interview_seconds()), 1),
+            "interview_seconds": round(min(LEDGER_SECONDS_MAX, self.interview_seconds()), 1),
             "end_reason": end_reason if (final or self.finished) else None,
             "rated_part_reached": bool(self.rated_part_reached),
             "gate": {
@@ -2522,10 +2550,12 @@ class Conductor:
             },
             "topics": topics,
             "lexy_model_turns": sorted(self._model_turns)[:400],
+            # R1.9 (attack M1): ``effective_minutes`` is retired in place at 30 so an older API, which
+            # requires it, still accepts the ledger; ``downgrades`` is always 0 now.
             "pacing": {
                 "downgrades": min(30, self._downgrades),
                 "skipped_for_time": min(30, self._skipped_for_time),
-                "effective_minutes": int(self.script.max_minutes),
+                "effective_minutes": RETIRED_EFFECTIVE_MINUTES,
             },
         }
 
@@ -3308,3 +3338,29 @@ def _clean_heard(heard: str | None) -> str | None:
 
 def depth_order() -> Sequence[str]:
     return DEPTH_ORDER
+
+
+def agenda_minutes(script: StructuredScript) -> int:
+    """The minutes S-AGENDA says (R1.11): the script's estimate rounded up, at most the safety stop's
+    60.  The same table and rounding as the API's ``estimateScript`` / ``estimateMinutes``, so the
+    join page, the dashboard and Lexy give one number for one script."""
+    minutes = estimate_minutes(estimate_structured(script).total_seconds)
+    return min(minutes, int(SAFETY_STOP_SECONDS // 60))
+
+
+def old_api_ledger(ledger: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The same ledger clamped to the previous API release's limits (``interview_seconds`` at
+    ``OLD_API_INTERVIEW_SECONDS_MAX``, every topic's ``seconds`` at ``OLD_API_TOPIC_SECONDS_MAX``);
+    statuses, flags, ``end_reason`` and ``pacing`` are unchanged.  None when the ledger is already
+    within those limits (nothing to retry: a refusal then has another cause)."""
+    topics = ledger.get("topics") or []
+    over = float(ledger.get("interview_seconds") or 0.0) > OLD_API_INTERVIEW_SECONDS_MAX or any(
+        float(topic.get("seconds") or 0.0) > OLD_API_TOPIC_SECONDS_MAX for topic in topics)
+    if not over:
+        return None
+    clamped = dict(ledger)
+    clamped["interview_seconds"] = min(OLD_API_INTERVIEW_SECONDS_MAX, float(ledger.get("interview_seconds") or 0.0))
+    clamped["topics"] = [
+        {**topic, "seconds": min(OLD_API_TOPIC_SECONDS_MAX, float(topic.get("seconds") or 0.0))} for topic in topics
+    ]
+    return clamped

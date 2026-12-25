@@ -93,12 +93,42 @@ SESSION_MODULE = "r1_structured_session"
 SESSION_CLASS = "R1StructuredInterview"
 LEDGER_METHOD_WORDS = ("ledger", "structured", "run")
 DESIGN_LINES = {
-    "S-AGENDA": "The interview takes up to {minutes} minutes.",
+    # No time pressure (rulings R1.11): the agenda says the script's estimate (``agenda_minutes_of``).
+    "S-AGENDA": "This interview usually takes about {minutes} minutes.",
     "S-ASK-TEAM": "That's a good question for the hiring team. I'll make sure it's noted.",
     "S-ANYTHING-ELSE": "Is there anything else you'd like to ask?",
     "S-THANKS-QUESTIONS": "Thanks for your questions.",
     "S-WRAP-START": "That's all my questions.",
 }
+
+
+# R1.11: S-AGENDA's minutes are the script's estimate rounded up, at most 60, by the API's table
+# (``estimateScript``): 60 + 60 with small talk + 10 per section + 30 + the topics below.
+_ESTIMATE_TABLE = {"competency": {"minimal": 90, "probing": 240, "deep_dive": 420},
+                   "criteria": {"minimal": 30, "probing": 60, "deep_dive": 90},
+                   "open_ended": {"minimal": 90, "probing": 180, "deep_dive": 300}}
+
+
+def agenda_minutes_of(context: dict[str, Any]) -> int:
+    s = context["structured"]
+    topics = [*s["intro"]["topics"], *s["qualifications"], *(t for sec in s["sections"] for t in sec["topics"]),
+              *s["wrapup"]["topics"]]
+    total = (60 + (60 if s["intro"]["small_talk"] else 0) + 10 * len(s["sections"]) + 30
+             + sum(_ESTIMATE_TABLE[t["kind"]][t["depth"]] for t in topics))
+    return min((total + 59) // 60, 60)
+
+
+# No time pressure (rulings R1.1): a structured interview's one limit is the 60-minute safety stop on
+# the WALL clock since Lexy's first line; the bot's max_minutes is no longer read.  The time-limit
+# tests start that clock 50 minutes ahead (as if 50 minutes of wall time had already passed), so the
+# limit falls 600 s after the first line on the test clock, as it did for the old 10-minute bots.
+WALL_AHEAD_SECONDS = 3000.0
+
+
+def start_wall_ahead(interview: Any, seconds: float = WALL_AHEAD_SECONDS) -> None:
+    conductor = interview._conductor
+    wall = conductor.wall_seconds
+    conductor.wall_seconds = lambda: wall() + seconds
 
 
 def structured_module() -> Any:
@@ -842,7 +872,7 @@ class TestTheOpening(SilentCandidate):
     async def test_the_intro_text_and_the_agenda_follow_the_hello_before_the_first_question(self) -> None:
         sim = await self.run_silent({})
         said = self.lexy(sim)
-        agenda = DESIGN_LINES["S-AGENDA"].format(minutes=30)
+        agenda = DESIGN_LINES["S-AGENDA"].format(minutes=agenda_minutes_of(sim.context))
         intro = next(i for i, t in enumerate(said) if INTRO_TEXT in t)
         agenda_at = next(i for i, t in enumerate(said) if agenda in t)
         ask = next(i for i, t in enumerate(said) if self.first["question"] in t)
@@ -889,7 +919,8 @@ class TestTheNeverHeardLadder(SilentCandidate):
 # 3. A whole interview with a candidate who answers (one hello, one goodbye, the ledger, B3).
 # =================================================================================================
 class TestAWholeInterview(StructuredSim):
-    async def run_whole(self, *, core_count: int = 2, max_minutes: int = 10) -> SimpleNamespace:
+    async def run_whole(self, *, core_count: int = 2, max_minutes: int = 10, wall_ahead: float = 0.0
+                        ) -> SimpleNamespace:
         patcher = mock.patch.dict(os.environ, {"R1_LEXY_SMALL_TALK": "off", "R1_LEXY_READ_ALOUD": "off"})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -897,6 +928,8 @@ class TestAWholeInterview(StructuredSim):
         self.ctx_structured = structured_context(core=self.core, max_minutes=max_minutes)
         self.watch = ForbiddenWatch()
         sim = await self.boot(meet=False)
+        if wall_ahead:
+            start_wall_ahead(sim.interview, wall_ahead)
         await self.converse(sim, answer_everything)
         self.watch.stop()
         return sim
@@ -961,15 +994,19 @@ class TestAWholeInterview(StructuredSim):
         self.assertIn("core", candidate_phases)
 
     async def test_at_the_time_limit_the_interview_closes_normally(self) -> None:
-        sim = await self.run_whole(core_count=8, max_minutes=10)
+        # R1.2: nothing is skipped ahead of time, so the landing must really be reached: the wall clock
+        # starts 3390 s ahead, leaving 3600 - 45 - 120 - 3390 = 45 s for questions (about 9 s a topic).
+        sim = await self.run_whole(core_count=8, max_minutes=10, wall_ahead=3390.0)
         self.assertEqual(await self.outcome(sim), "complete")
         said = self.lexy(sim)
         self.assertNotIn(self.render(sim, "L-SYSTEM-STOP"), said)
         self.assertEqual(said.count(self.render(sim, "L-CLOSE")), 1)
         self.assertFalse(sim.interview._forced_close_due, "the forced close fired before the closing")
-        self.assertLessEqual(ledger_of(sim.interview)["interview_seconds"], 600.0, "past max_minutes (round 3)")
+        self.assertLessEqual(ledger_of(sim.interview)["interview_seconds"], 3600.0 - 3390.0,
+                             "past the safety stop (R1.1)")
         core_rows = [row for row in ledger_of(sim.interview)["topics"] if row["block"] == "core"]
-        self.assertEqual(core_rows[-1]["status"], "skipped_time", "8 Light topics cannot fit in 10 minutes")
+        self.assertEqual(core_rows[0]["status"], "covered")
+        self.assertEqual(core_rows[-1]["status"], "skipped_time", "8 Light topics cannot fit in 45 s")
 
 
 # =================================================================================================
@@ -1220,13 +1257,16 @@ class ReviewSim(StructuredSim):
         self.addCleanup(patcher.stop)
 
     async def reach_first_topic(self, *, core=None, checks=(), max_minutes: int = 30, meet: bool = False,
-                                closing_note: str = CLOSING_NOTE, **boot: Any) -> SimpleNamespace:
+                                closing_note: str = CLOSING_NOTE, wall_ahead: float = 0.0,
+                                **boot: Any) -> SimpleNamespace:
         self.quiet()
         self.core = core if core is not None else [topic(), topic(), topic()]
         self.checks = list(checks)
         self.ctx_structured = structured_context(core=self.core, checks=self.checks, max_minutes=max_minutes,
                                                  closing_note=closing_note)
         sim = await self.boot(meet=meet, **boot)
+        if wall_ahead:
+            start_wall_ahead(sim.interview, wall_ahead)
         first = self.checks[0] if self.checks else self.core[0]
         await self.until_said(sim, lambda t: first["question"] in t)
         await self.tick(sim, 2)
@@ -1445,7 +1485,7 @@ class TestReviewM7NeverStops(ReviewSim):
             return original(chat_ctx)
 
         self.model.respond = respond  # type: ignore[method-assign]
-        sim = await self.reach_first_topic(core=[topic(), topic()], max_minutes=10)
+        sim = await self.reach_first_topic(core=[topic(), topic()], max_minutes=10, wall_ahead=WALL_AHEAD_SECONDS)
         before = len(self.lexy(sim))
         sim.session.emit("user_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))
         part = 0
@@ -2068,7 +2108,7 @@ class TestR5AFirstAskInLexysWords(R5ASim):
         await self.converse(sim, reply, seconds=1500)
         said = self.lexy(sim)
         self.assertTrue(any(INTRO_TEXT == t for t in said), "the introduction was not said as written")
-        self.assertIn(DESIGN_LINES["S-AGENDA"].format(minutes=30), said)
+        self.assertIn(DESIGN_LINES["S-AGENDA"].format(minutes=agenda_minutes_of(sim.context)), said)
         self.assertTrue(any(CLOSING_NOTE in t for t in said), "the closing note was not said as written")
         self.assertIn(FACT_LOCATION, said, "the answer line was not read as written")
 
@@ -2638,7 +2678,8 @@ class TestRound6Z7ClosingAfterTheHardCut(ReviewSim):
     async def hard_cut_case(self, *, spy: bool = False, closing_note: str = CLOSING_NOTE
                             ) -> tuple[SimpleNamespace, float, float, list[tuple[str, bool]]]:
         minutes = 10
-        sim = await self.reach_first_topic(core=[topic(), topic()], max_minutes=minutes, closing_note=closing_note)
+        sim = await self.reach_first_topic(core=[topic(), topic()], max_minutes=minutes, closing_note=closing_note,
+                                           wall_ahead=WALL_AHEAD_SECONDS)
         says: list[tuple[str, bool]] = []
         if spy:
             original = sim.session.say
@@ -2913,7 +2954,7 @@ class TestRound8N1ClosingWithAttentionDue(ReviewSim):
 
     async def test_n1_camera_off_at_the_hard_cap(self) -> None:
         sim = await self.reach_first_topic(core=[topic(), topic()], max_minutes=10, meet=True, mode="on", mic="on",
-                                           cam="on")
+                                           cam="on", wall_ahead=WALL_AHEAD_SECONDS)
         before = len(self.lexy(sim))
         mark = len(sim.transcript)
         sim.session.emit("user_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))

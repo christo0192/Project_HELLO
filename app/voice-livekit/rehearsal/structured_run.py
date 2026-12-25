@@ -42,6 +42,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
+from r1_structured_conductor import CLOSING_RESERVE_SECONDS, SAFETY_STOP_SECONDS, agenda_minutes
 from rehearsal import vloop
 from rehearsal.llm import Ledger, RecordingProvider
 from rehearsal.sim import Runtime, SdkDriver, build_context, build_session, build_writer, capture_logs
@@ -50,7 +51,7 @@ from rehearsal.structured_fake import FakeLexyModel
 from rehearsal.structured_personas import CORE_PERSONAS, PERSONAS, CandidateState, Persona, TopicView, View, classify
 
 HARNESS = "structured-rehearsal-1"
-MAX_SESSION_SEC = 2600.0  # past the residency (2160 s): the session ends first
+MAX_SESSION_SEC = 5000.0  # past the structured residency (4680 s): the session ends first
 FLOOR_POLL_SEC = 0.1
 REACTION_SEC = (0.8, 1.6)
 FIRST_NAME = "Asha"
@@ -90,6 +91,8 @@ async def run_interview(
             "harness": HARNESS, "run_id": spec.run_id, "bot": bot.key, "bot_name": bot.name,
             "persona": persona.key, "persona_title": persona.title, "expect": persona.expect,
             "max_minutes": int(bot.spoken["max_minutes"]), "meet": persona.meet, "seed": spec.seed,
+            # R1.13: the round-2 gate is the safety stop plus the closing (the bot's maximum is retired).
+            "limit_seconds": int(SAFETY_STOP_SECONDS + CLOSING_RESERVE_SECONDS),
             "model": model_label or "offline stand-in (rehearsal.structured_fake)",
             "real_model": model_label is not None,
         },
@@ -179,6 +182,8 @@ async def _drive(
         driver = SdkDriver(runtime, session, ctx, recorders)
         state = persona.fresh()
         conductor = interview._conductor
+        if conductor is not None:
+            record["header"]["agenda_minutes"] = agenda_minutes(conductor.script)
         if conductor is not None and persona.quit_after is not None:
             rated = sum(1 for t in conductor.script.all_topics() if t.block in ("qualify", "core"))
             state.quit_after = max(1, min(persona.quit_after, rated - 1))
@@ -457,7 +462,8 @@ def _clock(seconds: Any) -> str:
 def transcript_text(record: dict[str, Any]) -> str:
     head = record["header"]
     lines = [
-        f"# {head['run_id']}  bot={head['bot_name']} ({head['max_minutes']} min)  persona={head['persona_title']}",
+        f"# {head['run_id']}  bot={head['bot_name']} (about {head.get('agenda_minutes', '?')} min)  "
+        f"persona={head['persona_title']}",
         f"# model: {head['model']}  meet={head['meet']}",
         f"# outcome={record.get('outcome')}  end_reason={record.get('end_reason')}  "
         f"I={_clock(record.get('interview_seconds'))}  S={_clock(record.get('session_seconds'))}  error={record.get('error')}",

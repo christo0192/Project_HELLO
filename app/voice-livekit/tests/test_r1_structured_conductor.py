@@ -509,13 +509,16 @@ class TestFollowUpsPerDepth(ConductorCase):
         self.assertEqual(len(run.worded("follow_up")), 2)
         self.assertEqual(len([m for m in run.moves if m.text and t["question"] in m.text]), 1)
 
-    def test_a_topic_past_twice_its_estimate_gets_no_more_follow_ups(self) -> None:
+    def test_a_topic_past_twice_its_estimate_still_gets_its_follow_ups(self) -> None:
+        # No time pressure (rulings R1.3): the silent 2x-estimate backstop is gone; the depth alone
+        # bounds the topic.
         t = topic("competency", "deep_dive")  # 420 s
         run = self.run_of(context(sections=[section(t, topic())]))
         run.turn(LONG_ANSWER, PARTIAL, after=30)
         before = run.row(t["id"])["follow_ups"]
-        run.turn(LONG_ANSWER, PARTIAL, after=2 * 420)  # past twice its estimate
-        self.assertEqual(run.row(t["id"])["follow_ups"], before)
+        got = run.turn(LONG_ANSWER, PARTIAL, after=2 * 420)  # past twice its estimate
+        self.assertEqual(run.row(t["id"])["follow_ups"], before + 1)
+        self.assertNotIn("S-TOPIC-TIME", run.lines(got))
 
 
 class TestAnswerObtained(ConductorCase):
@@ -1069,28 +1072,35 @@ def light_core(n: int) -> list[dict[str, Any]]:
 
 
 class TestPacing(ConductorCase):
-    def test_follow_ups_are_cut_first_topics_are_downgraded_before_any_skip(self) -> None:
-        core = [topic("competency", "probing") for _ in range(3)]  # 720 s planned, 10-minute bot
+    # No time pressure (rulings 2026-12-25, R1): nothing is lowered or skipped ahead of time; the one
+    # limit is the 60-minute safety stop on the WALL clock since Lexy's first line (pauses count, the
+    # bot's max_minutes is not read).  With one closing topic (open-ended Light, 90 s) the wrap-up
+    # reserve is max(60, 90) + 30 = 120 s, so at a turn or topic boundary
+    #   remaining = 3600 - 45 - 120 - wall = 3435 - wall   (the landing when it reaches 0),
+    # and the soft deadline of a waiting conductor is remaining + 45 = 3480 - wall.
+    def test_nothing_is_downgraded_on_a_slow_interview(self) -> None:
+        # Was: follow-ups cut first, topics downgraded before any skip (R1.2: no downgrade).
+        core = [topic("competency", "probing") for _ in range(3)]  # 720 s planned, a 10-minute bot
         run = self.run_of(context(sections=[section(*core)], max_minutes=10))
         run.drive(lambda t: COVERED, after=30)
         ledger = run.ledger()
-        self.assertGreater(ledger["pacing"]["downgrades"], 0)
+        self.assertEqual(ledger["pacing"]["downgrades"], 0)
         self.assertEqual(ledger["pacing"]["skipped_for_time"], 0)
-        self.assertTrue(any(run.row(t["id"])["depth_used"] == "minimal" for t in core))
         for t in core:
-            self.assertEqual(run.row(t["id"])["depth_planned"], "probing")
-            self.assertNotEqual(run.row(t["id"])["status"], "skipped_time")
+            row = run.row(t["id"])
+            self.assertEqual(row["depth_planned"], "probing")
+            self.assertEqual(row["depth_used"], "probing")
+            self.assertEqual(row["follow_ups"], 1, "probing asks at least one follow-up at any minute")
+            self.assertNotEqual(row["status"], "skipped_time")
 
-    def test_topics_are_skipped_from_the_end_when_downgrading_is_not_enough(self) -> None:
-        core = light_core(8)  # 720 s at Light, 10-minute bot
+    def test_no_topic_is_skipped_before_the_safety_stop(self) -> None:
+        # Was: topics skipped from the end when downgrading was not enough (R1.2: no skip ahead).
+        core = light_core(8)  # 720 s at Light, a 10-minute bot
         run = self.run_of(context(sections=[section(*core)], max_minutes=10))
         run.drive(lambda t: COVERED, after=85)
-        statuses = [run.row(t["id"])["status"] for t in core]
-        self.assertEqual(statuses[-1], "skipped_time")
-        first_skip = statuses.index("skipped_time")
-        self.assertTrue(all(s == "skipped_time" for s in statuses[first_skip:]), statuses)
-        self.assertGreater(first_skip, 0, "every topic was skipped")
-        self.assertEqual(run.ledger()["pacing"]["skipped_for_time"], len(statuses) - first_skip)
+        self.assertEqual([run.row(t["id"])["status"] for t in core], ["covered"] * len(core))
+        self.assertEqual(run.ledger()["pacing"]["skipped_for_time"], 0)
+        self.assertNotIn("S-TIME-SHORT", run.lines())
 
     def test_must_have_checks_are_never_skipped_or_downgraded_for_time(self) -> None:
         checks = [topic("criteria", "probing", pass_rule="Says yes.") for _ in range(5)]
@@ -1104,20 +1114,22 @@ class TestPacing(ConductorCase):
                 self.assertEqual(row["depth_used"], row["depth_planned"])
                 self.assertTrue(run.asked(check))
 
-    def test_the_wrapup_is_always_reached_and_the_interview_ends_by_its_length(self) -> None:
+    def test_the_wrapup_is_always_reached_and_the_interview_ends_by_the_safety_stop(self) -> None:
+        # Was: ends by its length (I = C); R1.5: the landing near 60 minutes.
         wrap = topic("open_ended", title="Your questions", question="What would you like to ask me?")
         run = self.run_of(context(sections=[section(*light_core(8))], wrap=[wrap], max_minutes=10))
-        run.drive(lambda t: COVERED, after=85)
+        run.drive(lambda t: COVERED, after=600)  # ten minutes an answer: past the safety stop
         self.assertTrue(run.asked(wrap), "the wrap-up was not reached")
         self.assertEqual(run.ended, "complete")
-        self.assertLessEqual(run.clock.value, 600 + 5, "the closing ended after I = C")
+        self.assertEqual(run.ledger()["end_reason"], "time")
+        self.assertLessEqual(run.clock.value, 3600 + 5, "the closing ended after the safety stop")
 
     def test_time_running_out_inside_a_topic_ends_it_after_the_answer(self) -> None:
         core = light_core(4)
         wrap = topic("open_ended", title="Your questions", question="What would you like to ask me?")
         run = self.run_of(context(sections=[section(*core)], wrap=[wrap], max_minutes=10))
-        # C - 45 - R_wrap = 600 - 45 - (90 + 30) = 435: just past it, inside the 45 s grace.
-        run.clock.advance(440)
+        # 3600 - 45 - R_wrap = 3600 - 45 - (90 + 30) = 3435: just past it, inside the 45 s grace.
+        run.clock.advance(3440)
         got = run.tick()
         self.assertNotIn("S-TIME-SHORT", run.lines(got), "the answer in flight was cut")
         got = run.turn(LONG_ANSWER, COVERED, after=20)
@@ -1128,13 +1140,11 @@ class TestPacing(ConductorCase):
         self.assertTrue(run.asked(wrap))
         self.assertEqual(run.ended, "complete")
 
-    # Design 5.7 with C = 1800 and R_wrap = max(60, 90) + 30 = 120:
-    #   remaining = min(1800 - 45 - 120 - I, 2160 - session_elapsed - 150 - 120)
-    #             = min(1635 - I, 1890 - session_elapsed),  session_elapsed = join wait + I + pauses.
-    # The script below plans 17 * 90 + 30 = 1560 s of topics (1590 s with the three section bridges).
-    # With no wait the I term (1635) holds all of it.  With a 2-minute join wait and a 4-minute camera
-    # pause before her first question the wall term is 1890 - 120 - 240 = 1530 < 1560, so the last
-    # topics must go.  Every answer takes 85 s (under its estimate), so neither margin closes later.
+    # 17 Light topics and one criteria topic plan 17 * 90 + 30 = 1560 s; every answer below takes
+    # 190 s (no follow-ups: covered, not thin).  With no pause the last answer ends at 18 * 190 =
+    # 3420 s < 3435: nothing is skipped.  A two-minute join wait (before her first line) does not
+    # count, but a four-minute camera pause before her first question does: the answer of topic 17
+    # ends at 240 + 17 * 190 = 3470 s > 3435, so that boundary is the landing and the last topic goes.
     @staticmethod
     def overrun_script() -> tuple[list[dict[str, Any]], dict[str, Any]]:
         core = [*light_core(8), topic("criteria"), *light_core(9)]
@@ -1153,22 +1163,28 @@ class TestPacing(ConductorCase):
         self.assertEqual([run.row(t["id"])["status"] for t in core], ["covered"] * len(core))
         self.assertEqual(run.ended, "complete")
 
-    def test_a_join_wait_and_a_long_camera_pause_skip_the_last_topics_and_still_end_normally(self) -> None:
+    def test_a_long_camera_pause_counts_on_the_wall_clock_and_the_interview_still_ends_normally(self) -> None:
+        # Was: a join wait and a camera pause skip the last topics against the residency.  R1.1: the
+        # safety stop runs on the wall clock since her first line, so a pause counts and a join wait
+        # before the first line does not.
+        core, ctx = self.overrun_script()
+        control = self.run_of(ctx, worker_started_at=-120.0)
+        control.drive(self.reading, after=190)
+        self.assertEqual(control.ledger()["pacing"]["skipped_for_time"], 0, "the join wait counted")
         core, ctx = self.overrun_script()
         run = Run(ctx, worker_started_at=-120.0)  # two minutes of join wait before her first line
         run.event("hold_started")
         run.clock.advance(240)  # a four-minute camera pause before her first question
         run.event("hold_ended")
         run.start()
-        run.drive(self.reading, after=85)
+        run.drive(self.reading, after=190)
         statuses = [run.row(t["id"])["status"] for t in core]
         self.assertIn("skipped_time", statuses)
         first_skip = statuses.index("skipped_time")
         self.assertTrue(all(s == "skipped_time" for s in statuses[first_skip:]), statuses)
         self.assertGreater(first_skip, 10, statuses)
         self.assertEqual(run.ended, "complete")
-        wall_end = run.clock.value + 120.0
-        self.assertLessEqual(wall_end, 2160 - 105, "the closing ran into the residency deadline")
+        self.assertLessEqual(run.clock.value, 3600.0, "the closing ran past the safety stop")
 
 
 # =================================================================================================
@@ -1532,7 +1548,7 @@ class TestReviewM7Deadlines(ConductorCase):
         core = light_core(4)
         wrap = topic("open_ended", title="Your questions", question="What would you like to ask me?")
         run = self.run_of(context(sections=[section(*core)], wrap=[wrap], max_minutes=10))
-        run.clock.advance(500)  # past C - 45 - R_wrap and past the 45 s grace
+        run.clock.advance(3500)  # past 3600 - 45 - R_wrap (R1.1: the safety stop) and past the 45 s grace
         got = run._keep(run.c.tick(candidate_speaking=True))
         self.assertEqual([m for m in got if m.kind in ("line", "ta", "worded", "end")], [], "talked over the candidate")
         got = run.turn(LONG_ANSWER, COVERED, after=20)
@@ -1546,13 +1562,14 @@ class TestReviewM7Deadlines(ConductorCase):
     def test_the_hard_cap_still_ends_a_candidate_who_never_stops(self) -> None:
         run = self.run_of(context(sections=[section(*light_core(4))], max_minutes=10))
         said: list[M] = []
-        for _ in range(700):
+        for _ in range(3700):
             run.clock.advance(1)
             said += run._keep(run.c.tick(candidate_speaking=True))
             if run.ended or any(m.kind in ("line", "end") for m in said):
                 break
         self.assertTrue([m for m in said if m.kind in ("line", "end")], "the hard cap never ended it")
-        self.assertLessEqual(run.clock.value, 600.0, "past the bot's maximum length")
+        # R1.1/R1.5: the hard cut-in comes at 3600 - 45 - 10 = 3545 s on the wall clock.
+        self.assertLessEqual(run.clock.value, 3600.0, "past the safety stop")
 
 
 class TestReviewMinors(ConductorCase):
@@ -1704,11 +1721,11 @@ class TestRound3ConductorOutcomes(ConductorCase):
         self.assertLess(consecutive_runs(said_ids(run)), 3, said_ids(run))
         self.assertTrue(run.asked(a2), "the interview never moved on")
 
-    def test_r3_the_interview_clock_ends_by_max_minutes_for_a_rambler(self) -> None:
-        """Round 3, rambler: the clock ends at or before max_minutes."""
+    def test_r3_the_interview_clock_ends_by_the_safety_stop_for_a_rambler(self) -> None:
+        """Round 3, rambler: the clock ends at or before the safety stop (R1.13: it was max_minutes)."""
         run = self.run_of(context(sections=[section(*light_core(6))], max_minutes=10))
         start = len(run.moves)
-        for _ in range(1200):  # the candidate talks without a break until Lexy cuts in
+        for _ in range(3700):  # the candidate talks without a break until Lexy cuts in
             if run.ended or any(m.kind in ("line", "end") for m in run.moves[start:]):
                 break
             run.clock.advance(1)
@@ -1716,8 +1733,8 @@ class TestRound3ConductorOutcomes(ConductorCase):
         if not run.ended:
             run.turn(LONG_ANSWER, COVERED, after=0)  # the answer in progress commits at the cut
             run.drive()
-        self.assertLessEqual(run.ledger()["interview_seconds"], 600.0)
-        self.assertLessEqual(run.clock.value, 600.0)
+        self.assertLessEqual(run.ledger()["interview_seconds"], 3600.0)
+        self.assertLessEqual(run.clock.value, 3600.0)
 
 
 # =================================================================================================
@@ -1762,7 +1779,9 @@ class TestRound3AAcknowledgements(ConductorCase):
 
 
 class TestRound3CTopicBudget(ConductorCase):
-    """R3-C: budget = 1.5 x planned seconds (minimum 45 s), warm-ups and must-have checks included."""
+    """R3-C was: budget = 1.5 x planned seconds (minimum 45 s), warm-ups and must-have checks included.
+    No time pressure (rulings R1.3): a topic has no time budget any more; S-TOPIC-TIME is never said
+    and the follow-up level alone bounds a topic, at any minute."""
 
     def time_lines(self, moves: list[M]) -> list[M]:
         return [m for m in moves if m.text and TIME_LINE_WORDS in m.text]
@@ -1774,15 +1793,16 @@ class TestRound3CTopicBudget(ConductorCase):
         self.assertEqual(len(run.worded("follow_up", got)), 1)
         self.assertEqual(self.time_lines(got), [])
 
-    def test_r3c_past_the_budget_one_time_line_then_the_next_topic(self) -> None:
+    def test_r3c_past_the_old_budget_the_follow_up_still_comes_and_no_time_line(self) -> None:
+        # Was: past the budget, one time line then the next topic.
         t, nxt = topic("competency", "probing"), topic()
         run = self.run_of(context(sections=[section(t, nxt)]))
         got = run.turn(LONG_ANSWER, PARTIAL, after=380)
-        self.assertEqual(run.worded("follow_up", got), [], "a follow-up past the topic's budget")
-        self.assertEqual(len(self.time_lines(got)), 1, got)
-        self.assertTrue(run.asked(nxt, got))
+        self.assertEqual(len(run.worded("follow_up", got)), 1, "no follow-up past the old budget")
+        self.assertEqual(self.time_lines(got), [], got)
+        self.assertNotIn("S-TOPIC-TIME", run.lines(got))
+        self.assertFalse(run.asked(nxt, got))
         row = run.row(t["id"])
-        self.assertIn(row["status"], ("covered", "partial"))
         self.assertIsNotNone(row["first_turn"])
 
     def test_r3c_the_budget_has_a_minimum_of_45_seconds(self) -> None:
@@ -1792,22 +1812,30 @@ class TestRound3CTopicBudget(ConductorCase):
                        after=40)
         self.assertEqual(self.time_lines(got), [], "the budget was shorter than 45 s")
 
-    def test_r3c_a_warm_up_past_its_budget_moves_on(self) -> None:
-        warm = topic("open_ended", title="Warm-up")  # 90 s planned, budget 135 s
+    def test_r3c_a_warm_up_past_the_old_budget_still_gets_its_follow_up(self) -> None:
+        # Was: a warm-up past its budget moves on.  R1.4: one follow-up for a thin answer, at any minute.
+        warm = topic("open_ended", title="Warm-up")  # 90 s planned, old budget 135 s
         core = topic()
         run = self.run_of(context(warmups=[warm], sections=[section(core)]))
         got = run.turn("Not much.", judge(thin=True), after=150)
-        self.assertEqual(run.worded("follow_up", got), [])
+        self.assertEqual(len(run.worded("follow_up", got)), 1)
+        self.assertEqual(self.time_lines(got), [])
+        self.assertFalse(run.asked(core, got))
+        got = run.turn("Not much really.", judge(thin=True), after=150)
         self.assertTrue(run.asked(core, got))
         self.assertIsNotNone(run.row(warm["id"])["first_turn"])
 
-    def test_r3c_a_must_have_past_its_budget_with_no_clear_reading_is_unclear_and_the_interview_goes_on(self) -> None:
-        check = topic("criteria", pass_rule="Can join within 30 days.")  # budget 45 s
+    def test_r3c_a_must_have_past_the_old_budget_with_no_clear_reading_gets_its_clarification(self) -> None:
+        # Was: past its budget with no clear reading, unclear and the interview goes on at once.
+        check = topic("criteria", pass_rule="Can join within 30 days.")  # old budget 45 s
         core = topic()
         run = self.run_of(context(checks=[check], sections=[section(core)]))
-        got = run.turn("It really depends on a few things at my end.", judge(coverage="partial", criteria="unclear",
-                                                                             gate="unclear"), after=60)
-        self.assertEqual(run.worded("follow_up", got), [])
+        unclear = judge(coverage="partial", criteria="unclear", gate="unclear")
+        got = run.turn("It really depends on a few things at my end.", unclear, after=60)
+        self.assertEqual(len(run.worded("follow_up", got)), 1, "no clarification past the old budget")
+        self.assertEqual(self.time_lines(got), [])
+        self.assertFalse(run.asked(core, got))
+        got = run.turn("It still depends on a few things.", unclear, after=60)
         self.assertEqual(run.row(check["id"])["live_gate"], "unclear")
         self.assertNotIn("S-GATE-END", run.lines())
         self.assertTrue(run.asked(core, got))
@@ -2056,7 +2084,7 @@ class TestRound4Minors(ConductorCase):
         wrap = topic("open_ended", title="Your questions", question="What would you like to ask me?")
         run = self.run_of(context(sections=[section(*light_core(4))], wrap=[wrap], max_minutes=10))
         start = len(run.moves)
-        for _ in range(800):
+        for _ in range(3700):  # R1.1: the hard cut-in is at 3545 s on the wall clock
             if run.ended or any(m.kind in ("line", "end") for m in run.moves[start:]):
                 break
             run.clock.advance(1)
@@ -2332,8 +2360,9 @@ class TestRound6Z6AnswerWithAnAside(ConductorCase):
 
 
 class TestRound6Z8TopicTimeLineReachable(ConductorCase):
-    """Z8: past 1.5x its planned seconds at a turn boundary, a topic gets S-TOPIC-TIME once and the
-    next topic, also when it is already past 2x (the budget is checked first)."""
+    """Z8 was: past 1.5x its planned seconds at a turn boundary, a topic gets S-TOPIC-TIME once and the
+    next topic.  No time pressure (rulings R1.3): S-TOPIC-TIME is never said; past 1.5x and past 2x the
+    estimate the depth still asks its follow-up."""
 
     def test_z8_past_one_and_a_half_and_past_twice_the_estimate(self) -> None:
         for depth, planned in (("probing", 240), ("deep_dive", 420)):
@@ -2342,10 +2371,10 @@ class TestRound6Z8TopicTimeLineReachable(ConductorCase):
                     t, nxt = topic("competency", depth), topic()
                     run = self.run_of(context(sections=[section(t, nxt)]))
                     got = run.turn(LONG_ANSWER, PARTIAL, after=planned * factor)
-                    self.assertEqual(run.lines(got).count("S-TOPIC-TIME"), 1, run.lines(got))
-                    self.assertEqual(run.worded("follow_up", got), [])
-                    self.assertTrue(run.asked(nxt, got), f"the next topic was not asked: {run.lines(got)}")
-                    self.assertEqual(run.lines().count("S-TOPIC-TIME"), 1)
+                    self.assertNotIn("S-TOPIC-TIME", run.lines(got))
+                    self.assertEqual(len(run.worded("follow_up", got)), 1, run.lines(got))
+                    self.assertFalse(run.asked(nxt, got), f"the next topic was asked: {run.lines(got)}")
+                    self.assertNotIn("S-TOPIC-TIME", run.lines())
 
 
 class TestRound6Z10(ConductorCase):
@@ -2354,13 +2383,13 @@ class TestRound6Z10(ConductorCase):
     def test_z10_no_last_part_line_when_nothing_follows_it(self) -> None:
         run = self.run_of(context(sections=[section(*light_core(6))], wrap=[], answer_questions=False,
                                   max_minutes=10))
-        run.drive(after=300)
+        run.drive(after=700)  # slow answers: the landing near the 60-minute safety stop (R1.5)
         self.assertTrue(run.ended)
         said = [m.text for m in run.moves if m.text and self.LAST_PART in m.text]
         self.assertEqual(said, [], "the last-part line was said with nothing after it")
         # The same pace with a closing topic after it does reach the line (the case is meaningful).
         control = self.run_of(context(sections=[section(*light_core(6))], max_minutes=10))
-        control.drive(after=300)
+        control.drive(after=700)
         self.assertTrue([m for m in control.moves if m.text and self.LAST_PART in m.text],
                         "the time ran out without the last-part line even with a closing topic")
 
@@ -2393,7 +2422,7 @@ class TestRound6TimeUpLine(ConductorCase):
     def test_time_up_the_hard_cut_says_why_once_then_the_note_then_the_goodbye(self) -> None:
         run = self.run_of(context(sections=[section(*light_core(6))], max_minutes=10, closing_note=self.NOTE))
         start = len(run.moves)
-        for _ in range(1500):  # the candidate talks without a break until Lexy cuts in, and on after
+        for _ in range(3700):  # the candidate talks without a break until Lexy cuts in (3545 s), and on after
             if run.ended:
                 break
             run.clock.advance(1)

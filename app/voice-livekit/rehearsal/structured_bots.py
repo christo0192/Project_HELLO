@@ -302,7 +302,7 @@ def sales_bot() -> Bot:
         },
     }
     spoken = {
-        "max_minutes": 20,
+        "max_minutes": 30,  # retired in place at 30 (rulings R2.1); not a limit
         "role_name": "Inside Sales Executive",
         "job_description": (
             "You will call people who have shown interest in our courses and help them choose the right "
@@ -356,7 +356,7 @@ def support_bot() -> Bot:
         },
     }
     spoken = {
-        "max_minutes": 10,
+        "max_minutes": 30,  # retired in place at 30 (rulings R2.1); not a limit
         "role_name": "Customer Support Associate",
         "job_description": (
             "You will answer customer questions by chat and email. You will work with a friendly team of "

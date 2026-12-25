@@ -97,6 +97,8 @@ class AnswerLine:
 class StructuredScript:
     bot_version_id: str
     content_sha: str
+    # Retired in place (no time pressure, rulings 2026-12-25 R1.1 / R2.1): still parsed and checked
+    # as before (the API always sends 30), but nothing paces, limits or speaks on it any more.
     max_minutes: int
     role_name: str
     intro_text: str
