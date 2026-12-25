@@ -54,6 +54,7 @@ import { hikuRoutes } from './hiku';
 import { whatsappRoutes } from './whatsapp';
 import { bucketRoutes } from './buckets';
 import { botKnowledgeRoutes } from './bot-knowledge';
+import { lexyBotRoutes } from './lexy-bots';
 import { priorityAssistantRoutes } from './ta-pending-agent';
 
 export interface MockRequest {
@@ -1034,6 +1035,9 @@ const ROUTES: Array<[string, string, Handler]> = [
   // M057: Bot knowledge. `GET /api/bot-knowledge/overview` answers `{armed: false}` by default (the admin
   // shell reads it), so every existing spec keeps today's sidebar; bot-knowledge.e2e.ts arms it per page.
   ...botKnowledgeRoutes(),
+  // Structured Lexy interview bots: every `/api/r1-bots` row answers 404 `not_enabled` and `/api/me` has no
+  // `lexy_bots` until a spec arms it per page (lexy-bots.ts), so every existing spec keeps today's pages.
+  ...lexyBotRoutes(),
 
   // ── Scorecards: metric library ("Scorebar") + role scorecards ──────
   ['GET', '/api/scorecards/metrics', (_r, db) => ok(db.metrics)],
