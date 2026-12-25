@@ -161,7 +161,9 @@ export function PhoneAppointmentDetail({
             ? 'HR, manually'
             : appointment.source === 'candidate_voice'
               ? 'The candidate, during a call'
-              : 'A system deferral'}
+              : appointment.source === 'candidate_whatsapp'
+                ? 'The candidate, on WhatsApp'
+                : 'A system deferral'}
         </Fact>
         {appointment.cancel_reason && (
           <Fact label="Cancellation reason">

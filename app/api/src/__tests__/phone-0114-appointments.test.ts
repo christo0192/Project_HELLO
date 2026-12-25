@@ -103,16 +103,41 @@ describe('0114 §5 — ownership and lift source', () => {
     const files = readdirSync(MIGRATIONS_DIR)
       .filter((f) => /^\d{4}_.*\.sql$/.test(f))
       .sort();
+    // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment from 0114 plus one marked source
+    // hunk (pinned below and in whatsapp-book-migration.test.ts); nothing re-declares the expiry.
+    const declaringExpected: Record<string, string[]> = {
+      schedule_phone_appointment: ['0042_phone_screening.sql', '0114_phone_outcome_integrity.sql', '0246_whatsapp_book_call.sql'],
+      expire_phone_appointments: ['0042_phone_screening.sql', '0114_phone_outcome_integrity.sql'],
+    };
     for (const name of ['schedule_phone_appointment', 'expire_phone_appointments']) {
       const re = new RegExp(`function screening_v2\\.${name}\\b`);
       const declaring = files.filter((f) => re.test(readFileSync(MIGRATIONS_DIR + f, 'utf8')));
-      expect(declaring, name).toEqual(['0042_phone_screening.sql', '0114_phone_outcome_integrity.sql']);
+      expect(declaring, name).toEqual(declaringExpected[name]);
     }
   });
 
-  it('the newest-first extractors now read the 0114 bodies', () => {
+  it('the newest-first extractors read the 0114 hunks (schedule through its 0246 body)', () => {
     expect(functionBody('schedule_phone_appointment')).toContain('-- ▼ 0114 C5-b booking refusals');
+    expect(functionBody('schedule_phone_appointment')).toContain('-- ▼ 0246 book source');
     expect(functionBody('expire_phone_appointments')).toContain('-- ▼ 0114 C5-c wedge release');
+  });
+
+  it('0246 schedule_phone_appointment = the 0114 body with the one 0246 source hunk stripped', () => {
+    const M0246 = lf(readFileSync(MIGRATIONS_DIR + '0246_whatsapp_book_call.sql', 'utf8'));
+    const body = bodyIn(M0246, 'schedule_phone_appointment');
+    const tags: string[] = [];
+    const residue = body.replace(
+      /^[ \t]*-- ▼ 0246 book ([^\n]+)\n([\s\S]*?)^[ \t]*-- ▲ 0246 book ([^\n]+)\n/gm,
+      (_m, open: string, inner: string, close: string) => {
+        if (open !== close) throw new Error(`hunk ${open} closed as ${close}`);
+        tags.push(open);
+        const was = inner.split('\n').filter((l) => /^ *-- was: /.test(l)).map((l) => l.replace(/^ *-- was: /, ''));
+        return was.length > 0 ? `${was.join('\n')}\n` : '';
+      },
+    );
+    expect(tags).toEqual(['source']);
+    expect(residue).toBe(SCHED_0114);
+    expect(body).toContain("p_source not in ('candidate_voice','hr_manual','system_deferral','candidate_whatsapp') then");
   });
 });
 

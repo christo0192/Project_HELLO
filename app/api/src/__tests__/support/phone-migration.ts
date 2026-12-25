@@ -71,6 +71,19 @@ import { fileURLToPath } from 'node:url';
 // get_phone_assessment_state from 0070 BYTE FOR BYTE apart from one marked line
 // (`left(v_role.jd, 1500)`; phone-jd-1500-migration.test.ts strips it back to
 // 0070). It is the newest body of that read, so it sits FIRST.
+// 0246 (M063, candidates book Christy's call time on WhatsApp) re-declares
+// schedule_phone_appointment from 0114 BYTE FOR BYTE plus one marked `0246 book
+// source` hunk (the allowlist gains 'candidate_whatsapp'; the old line kept as
+// `-- was:`), re-declares chk_phone_appointments_source with the fourth source,
+// and adds the whatsapp_book_* functions and the booked-call due read
+// list_phone_wa_book_due (whatsapp-book-migration.test.ts). It is the newest
+// schedule body and the newest source CHECK, so it sits FIRST.
+export const MIGRATION_0246_PATH = fileURLToPath(
+  new URL('../../../../supabase/migrations/0246_whatsapp_book_call.sql', import.meta.url),
+);
+
+export const MIGRATION_0246 = readFileSync(MIGRATION_0246_PATH, 'utf8');
+
 export const MIGRATION_0215_PATH = fileURLToPath(
   new URL('../../../../supabase/migrations/0215_phone_jd_1500.sql', import.meta.url),
 );
@@ -485,6 +498,10 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0246 — WhatsApp call booking: schedule_phone_appointment (0114 + one
+    // marked source hunk) and chk_phone_appointments_source, so it precedes 0114
+    // and everything else.
+    { name: '0246', sql: MIGRATION_0246 },
     // 0215 — the 1,500-character job description: get_phone_assessment_state
     // (0070 + one marked line), so it precedes 0070 and everything else.
     { name: '0215', sql: MIGRATION_0215 },

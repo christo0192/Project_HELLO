@@ -127,6 +127,101 @@ describe('composeUrgentRead: both halves', () => {
   });
 });
 
+describe('M063 composeUrgentRead: the booked half (taps, booked, Call now)', () => {
+  it('three halves: taps first, then booked calls, then Call now, each read once with the same input', async () => {
+    const calls: Record<string, PhoneDialableDueInput[]> = { tap: [], book: [], now: [] };
+    const read = composeUrgentRead(reader(['n1', 'n2'], calls.now), reader(['t1'], calls.tap), reader(['b1', 'b2'], calls.book))!;
+    expect(ids(await read(INPUT))).toEqual(['t1', 'b1', 'b2', 'n1', 'n2']);
+    expect(calls).toEqual({ tap: [INPUT], book: [INPUT], now: [INPUT] });
+  });
+
+  it('dedupe across the three halves (first place kept), and the limit', async () => {
+    const read = composeUrgentRead(reader(['x', 'n1']), reader(['t1', 'y']), reader(['y', 'x', 'b1']))!;
+    expect(ids(await read(INPUT))).toEqual(['t1', 'y', 'x', 'b1', 'n1']);
+    expect(ids(await read({ ...INPUT, limit: 3 }))).toEqual(['t1', 'y', 'x']);
+  });
+
+  it('only the booked half: that reader itself; booked with one other half: merged in order', async () => {
+    const waBook = reader(['b1']);
+    expect(composeUrgentRead(undefined, undefined, waBook)).toBe(waBook);
+    expect(ids(await composeUrgentRead(reader(['n1']), undefined, reader(['b1']))!(INPUT))).toEqual(['b1', 'n1']);
+    expect(ids(await composeUrgentRead(undefined, reader(['t1']), reader(['b1']))!(INPUT))).toEqual(['t1', 'b1']);
+  });
+
+  it('one failing half never hides the others; all failing is the one bare code', async () => {
+    expect(ids(await composeUrgentRead(reader(['n1']), reader(['t1']), failing)!(INPUT))).toEqual(['t1', 'n1']);
+    expect(ids(await composeUrgentRead(failing, failing, reader(['b1']))!(INPUT))).toEqual(['b1']);
+    await expect(composeUrgentRead(failing, failing, failing)!(INPUT)).rejects.toThrow(/^phone_runtime_urgent_read_error$/);
+  });
+
+  it("waBook undefined: the composite is today's (same reader identity, same calls, same rows, same error)", async () => {
+    const callNow = reader(['a']);
+    const waTap = reader(['t']);
+    expect(composeUrgentRead(callNow, undefined, undefined)).toBe(callNow);
+    expect(composeUrgentRead(undefined, waTap, undefined)).toBe(waTap);
+    expect(composeUrgentRead(undefined, undefined, undefined)).toBeUndefined();
+    for (const [n, t] of [[reader(['n1', 'shared']), reader(['shared', 't1'])], [failing, reader(['t1'])], [reader(['n1']), failing]] as const) {
+      const a: PhoneDialableDueInput[] = [];
+      const b: PhoneDialableDueInput[] = [];
+      const spy = (f: UrgentReadFn, log: PhoneDialableDueInput[]): UrgentReadFn => async (i) => { log.push(i); return f(i); };
+      const today = await composeUrgentRead(spy(n, a), spy(t, a))!(INPUT);
+      const now = await composeUrgentRead(spy(n, b), spy(t, b), undefined)!(INPUT);
+      expect(ids(now)).toEqual(ids(today));
+      expect(b).toEqual(a);
+    }
+    const both = composeUrgentRead(failing, failing, undefined)!;
+    await expect(both(INPUT)).rejects.toThrow(/^phone_runtime_urgent_read_error$/);
+  });
+});
+
+describe('M063 listWaBookDue: the RPC reader', () => {
+  type Call = { name: string; args: Record<string, unknown> };
+  const fakeClient = (answer: { data: unknown; error: unknown }, calls: Call[]) =>
+    ({
+      rpc: async (name: string, args: Record<string, unknown>) => {
+        calls.push({ name, args });
+        return answer;
+      },
+    }) as unknown as SupabaseClient;
+  const dbRow = (id: string) => ({
+    id, state: 'scheduled', candidate_id: `c-${id}`, role_id: null, session_id: null,
+    next_eligible_at: null, no_answer_attempts: 0, updated_at: '2026-09-01T00:00:00.000Z',
+  });
+
+  it('calls list_phone_wa_book_due with the tap arguments and the cap of 5', async () => {
+    const calls: Call[] = [];
+    const r = createPhoneDueRpcReader(fakeClient({ data: Array.from({ length: 7 }, (_, i) => dbRow(`e${i}`)), error: null }, calls));
+    const rows = await r.listWaBookDue!({ ...INPUT, limit: 50, excludePhoneParsing: true });
+    expect(calls).toEqual([{
+      name: 'list_phone_wa_book_due',
+      args: { p_now: '2026-09-01T06:00:00.000Z', p_limit: 5, p_reconnect_backoff_seconds: 120, p_exclude_phone_parsing: true },
+    }]);
+    expect(ids(rows)).toEqual(['e0', 'e1', 'e2', 'e3', 'e4']);
+    expect(rows[0]!.state).toBe('scheduled');
+    await r.listWaBookDue!({ ...INPUT, limit: 0 });
+    expect(calls[1]!.args.p_limit).toBe(1);
+    expect(calls[1]!.args.p_exclude_phone_parsing).toBe(false);
+  });
+
+  it('an error or an answer that is not a list throws its own fixed code (never values)', async () => {
+    for (const answer of [
+      { data: null, error: { message: 'secret detail +919800000000' } },
+      { data: { not: 'a list' }, error: null },
+    ]) {
+      const r = createPhoneDueRpcReader(fakeClient(answer, []));
+      await expect(r.listWaBookDue!(INPUT)).rejects.toThrow(/^phone_runtime_wa_book_read_error$/);
+    }
+  });
+
+  it('a bad clock or backoff is refused before any call', async () => {
+    const calls: Call[] = [];
+    const r = createPhoneDueRpcReader(fakeClient({ data: [], error: null }, calls));
+    await expect(r.listWaBookDue!({ ...INPUT, nowIso: 'yesterday' })).rejects.toThrow('phone_runtime_bad_now');
+    await expect(r.listWaBookDue!({ ...INPUT, reconnectBackoffSeconds: -1 })).rejects.toThrow('phone_runtime_bad_backoff');
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('listWaTapDue: the RPC reader', () => {
   type Call = { name: string; args: Record<string, unknown> };
   const fakeClient = (answer: { data: unknown; error: unknown }, calls: Call[]) =>
@@ -194,10 +289,15 @@ describe('the runtime wires the composed reader (structure)', () => {
     const src = readFileSync(path.resolve(here, '../lib/phone-runtime/runtime.ts'), 'utf8');
     expect(src).toMatch(/composeUrgentRead\(\s*callNowOn\(\) && dueReader\.listCallNowDue !== undefined/);
     expect(src).toMatch(/waTapOn\(\) && dueReader\.listWaTapDue !== undefined/);
-    expect(src).toMatch(/urgent === undefined \? \{\} : \{ listCallNowDue: urgent, onCallNowReadFailed \}/);
+    // M063: no urgent reader is still no key at all; urgentScheduled only with the booked half.
+    expect(src).toMatch(/if \(urgent === undefined\) return \{\};/);
+    expect(src).toMatch(/waBook === undefined\s*\? \{ listCallNowDue: urgent, onCallNowReadFailed \}\s*: \{ listCallNowDue: urgent, onCallNowReadFailed, urgentScheduled: true \}/);
+    expect(src).toMatch(/waBookOn\(\) && dueReader\.listWaBookDue !== undefined/);
     expect(src).toContain('readonly waTapEnabled?: () => boolean;');
+    expect(src).toContain('readonly waBookEnabled?: () => boolean;');
     const index = readFileSync(path.resolve(here, '../index.ts'), 'utf8');
     expect(index).toMatch(/waTapEnabled: \(\) => loadWhatsappConfig\(process\.env\)\.tapEnabled/);
+    expect(index).toMatch(/waBookEnabled: \(\) => loadWhatsappConfig\(process\.env\)\.bookEnabled/);
   });
 
   it('runPhoneDuePass is the unchanged consumer (it takes listCallNowDue only)', () => {

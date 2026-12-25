@@ -7520,6 +7520,17 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+                properties:
+                  book:
+                    description: 'M063 the book a call time switch; null when the read is not there (migration not applied, or a failed read). armed = WHATSAPP_BOOK_ENABLED is on.'
+                    type: object
+                    nullable: true
+                    additionalProperties: false
+                    required: [on, version, armed]
+                    properties:
+                      on: { type: boolean }
+                      version: { type: integer }
+                      armed: { type: boolean }
         '401':
           description: Missing or invalid token (the global auth middleware).
           content:
@@ -7560,7 +7571,7 @@ paths:
               additionalProperties: false
               required: [switch, on, expected_version]
               properties:
-                switch: { type: string, enum: [warm, cold, tests, pause, cold_rule, lexy_manual, lexy_auto, tap] }
+                switch: { type: string, enum: [warm, cold, tests, pause, cold_rule, lexy_manual, lexy_auto, tap, book], description: 'M063 book: Christy books a call time on WhatsApp; turning it on answers 409 refused not_armed while WHATSAPP_BOOK_ENABLED is off.' }
                 on: { type: boolean }
                 wait_minutes: { type: integer, minimum: 10, maximum: 480, description: 'M053, only with switch tap: the no-tap wait; absent keeps the stored wait.' }
                 expected_version: { type: integer, minimum: 0 }
@@ -31371,7 +31382,7 @@ components:
           enum: [scheduled, confirmed, cancelled, superseded, fulfilled, missed]
         source:
           type: string
-          enum: [candidate_voice, hr_manual, system_deferral]
+          enum: [candidate_voice, hr_manual, system_deferral, candidate_whatsapp]
         confirmed_at:
           description: ALWAYS null today. Nothing in migration 0042 writes it — an appointment is confirmed when the bot reads the slot back to the candidate, which is a voice event owned by a later phase. Reported rather than dropped so the residual stays visible; see the appointment_confirmed_has_no_writer entry on the health surface.
           type: string
@@ -31421,7 +31432,7 @@ components:
           enum: [scheduled, confirmed, cancelled, superseded, fulfilled, missed]
         source:
           type: string
-          enum: [candidate_voice, hr_manual, system_deferral]
+          enum: [candidate_voice, hr_manual, system_deferral, candidate_whatsapp]
         confirmed_at:
           type: string
           format: date-time

@@ -367,6 +367,15 @@ export interface PhoneDueDeps {
   readonly listCallNowDue?: PhoneRuntimeReader['listDueEngagements'];
   /** Call now (0214): told once per pass when an urgent read failed. Diagnostics only. */
   readonly onCallNowReadFailed?: () => void;
+  /**
+   * M063 (challenge M5): true only when the urgent read carries the WhatsApp
+   * booked-call half (`list_phone_wa_book_due`, WHATSAPP_BOOK_ENABLED on).
+   * Then an urgent `scheduled` row is offered once its live appointment has
+   * started (`liveAppointmentStart`, the queue path's check, kept in TS: kind
+   * `scheduled` admission does not check the start). Absent or false: an
+   * urgent `scheduled` row is skipped `unknown_state`, exactly today's branch.
+   */
+  readonly urgentScheduled?: boolean;
 }
 
 /** Which switched-on read failed and was replaced by today's for one pass. */
@@ -914,7 +923,16 @@ export async function runPhoneDuePass(
       callNowTried.add(row.engagementId);
       const kind = dueAttemptKind(row);
       // The read returns `eligible` rows only; anything else is not offered.
-      if (kind === null || kind === 'reconnect' || kind === 'scheduled') { bump(callNowSkipped, 'unknown_state'); continue; }
+      // M063: a `scheduled` row only with the booked half (urgentScheduled), and only once its slot started.
+      if (kind === null || kind === 'reconnect' || (kind === 'scheduled' && deps.urgentScheduled !== true)) {
+        bump(callNowSkipped, 'unknown_state');
+        continue;
+      }
+      if (kind === 'scheduled') {
+        const startsAt = await deps.liveAppointmentStart(row.engagementId);
+        const at = startsAt === null ? Number.NaN : Date.parse(startsAt);
+        if (!Number.isFinite(at) || clock().getTime() < at) { bump(callNowSkipped, 'appointment_not_due'); continue; }
+      }
       const numbers = await deps.reader.listDialableNumbers({ candidateIds: [row.candidateId] });
       const skip = await offer(row, kind, numbers.get(row.candidateId), 'urgent');
       if (skip !== null) bump(callNowSkipped, skip);

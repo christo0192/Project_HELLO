@@ -26,7 +26,7 @@
  * setting) is never sent: `no_template`.
  */
 import type { WhatsappConfig } from './config.js';
-import { buttonPayload, type OutgoingReply } from './render.js';
+import { bookPayload, buttonPayload, type OutgoingReply } from './render.js';
 import { templateParameters, templateSpec, type WhatsappTemplateKey } from './texts.js';
 
 export type FailureKind = 'recipient' | 'later' | 'account' | 'transient' | 'unknown' | 'other';
@@ -135,6 +135,28 @@ export function buildReplyBody(to: string, threadId: string, reply: OutgoingRepl
   if (reply.kind === 'text') {
     return { messaging_product: 'whatsapp', recipient_type: 'individual', to, type: 'text', text: { preview_url: false, body: reply.body } };
   }
+  if (reply.kind === 'list') {
+    // M063 pick list (Meta "Interactive list messages", checked 2026-12-24: action button <= 20, <= 10
+    // sections and <= 10 rows in all, section and row titles <= 24, row id <= 200, body <= 4096). No header,
+    // no footer, no row description. Every row id is our `wa1:pk<slot>:<thread>` payload (55 characters).
+    return {
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      to,
+      type: 'interactive',
+      interactive: {
+        type: 'list',
+        body: { text: reply.body },
+        action: {
+          button: reply.button.slice(0, 20),
+          sections: reply.sections.map((sec) => ({
+            title: sec.title.slice(0, 24),
+            rows: sec.rows.map((r) => ({ id: bookPayload('pk', r.slot, threadId), title: r.title.slice(0, 24) })),
+          })),
+        },
+      },
+    };
+  }
   return {
     messaging_product: 'whatsapp',
     recipient_type: 'individual',
@@ -146,7 +168,11 @@ export function buildReplyBody(to: string, threadId: string, reply: OutgoingRepl
       action: {
         buttons: reply.buttons.map((b) => ({
           type: 'reply',
-          reply: { id: buttonPayload(b.choice, threadId), title: b.label.slice(0, 20) },
+          // M063: "Yes, call then" carries its slot; every other button is today's payload byte for byte.
+          reply: {
+            id: b.choice === 'at' && typeof b.slot === 'string' ? bookPayload('at', b.slot, threadId) : buttonPayload(b.choice, threadId),
+            title: b.label.slice(0, 20),
+          },
         })),
       },
     },

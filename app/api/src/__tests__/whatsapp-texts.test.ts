@@ -20,6 +20,7 @@ import {
   templateBodyForModelFor,
   templateSpec,
   ALL_CANDIDATE_TEXTS,
+  BOOK_CANDIDATE_TEXTS,
   COLD_TEMPLATE_BODY,
   CONFIRM_NO,
   CONFIRM_STOP,
@@ -245,6 +246,11 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
       'REPLY_CHAT_LIMIT_CALL_HINGLISH', 'REPLY_CHAT_LIMIT_CALL_HINDI', 'REPLY_CHAT_LIMIT_ASK', 'REPLY_CHAT_LIMIT_ASK_HINGLISH',
       'REPLY_CHAT_LIMIT_ASK_HINDI', 'REPLY_CALL_SOON_HINGLISH', 'REPLY_CALL_SOON_HINDI', 'REPLY_TAP_JUST_WORDS',
       'REPLY_TAP_JUST_WORDS_HINGLISH', 'REPLY_TAP_JUST_WORDS_HINDI',
+      // M063 "book a call time": every booking text is a proposal the owner and Legal have not read (X5).
+      'BUTTON_BOOK_YES', 'BUTTON_OTHER_TIMES', 'BUTTON_CHANGE_TIME', 'BUTTON_CANCEL_TIME', 'BUTTON_SEE_TIMES',
+      'REPLY_BOOK_ASK', 'REPLY_BOOK_OK', 'REPLY_BOOK_MOVED', 'REPLY_BOOK_HAVE', 'REPLY_BOOK_TAKEN', 'REPLY_BOOK_CANCELLED',
+      'REPLY_BOOK_LIST', 'REPLY_BOOK_LIST_NOT_FREE', 'REPLY_BOOK_LIST_GONE', 'REPLY_BOOK_LIST_HOURS', 'REPLY_BOOK_LIST_FAR',
+      'REPLY_BOOK_NONE',
     ]);
     const lines = src.split('\n');
     const declared = [...src.matchAll(/^export const ((?:REPLY|BUTTON|CONFIRM)_[A-Z_]+)\b/gm)].map((m) => m[1]);
@@ -255,6 +261,28 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
       const before = lines.slice(Math.max(0, at - 4), at).join('\n');
       expect(before, name).toContain(unconfirmed.has(name) ? 'not yet confirmed' : 'owner confirmed 2026-12-17');
     }
+  });
+
+  it('M063: the 17 booking texts each say "not yet confirmed (M063)" directly above, ASCII only, labels within 20', () => {
+    const src = readFileSync(resolve(__dirname, '../integrations/whatsapp/texts.ts'), 'utf8');
+    const lines = src.split('\n');
+    const names = [
+      'BUTTON_BOOK_YES', 'BUTTON_OTHER_TIMES', 'BUTTON_CHANGE_TIME', 'BUTTON_CANCEL_TIME', 'BUTTON_SEE_TIMES',
+      'REPLY_BOOK_ASK', 'REPLY_BOOK_OK', 'REPLY_BOOK_MOVED', 'REPLY_BOOK_HAVE', 'REPLY_BOOK_TAKEN', 'REPLY_BOOK_CANCELLED',
+      'REPLY_BOOK_LIST', 'REPLY_BOOK_LIST_NOT_FREE', 'REPLY_BOOK_LIST_GONE', 'REPLY_BOOK_LIST_HOURS', 'REPLY_BOOK_LIST_FAR',
+      'REPLY_BOOK_NONE',
+    ];
+    for (const name of names) {
+      const at = lines.findIndex((l) => l.startsWith(`export const ${name} =`));
+      expect(at, name).toBeGreaterThan(0);
+      expect(lines[at - 1], name).toMatch(/^\/\*\* not yet confirmed \(M063\): .+\. \*\/$/);
+    }
+    for (const t of BOOK_CANDIDATE_TEXTS) {
+      expect(/^[\x20-\x7e]+$/.test(t), t).toBe(true);
+      expect(t).not.toMatch(new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`));
+    }
+    expect(BOOK_CANDIDATE_TEXTS).toHaveLength(17);
+    for (const b of BOOK_CANDIDATE_TEXTS.slice(0, 5)) expect(b.length).toBeLessThanOrEqual(20);
   });
 });
 
