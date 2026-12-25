@@ -352,7 +352,7 @@ describe.each([['an admin', ADMIN_ME], ['an interviewer', INTERVIEWER_ME]] as co
     expect(within(dialog).getByText(
       'The estimated length is over 60 minutes. Lexy closes the interview at 60 minutes, and topics she did not reach are not rated.',
     )).toBeInTheDocument();
-    expect(within(dialog).getByText('2 interviews already booked can still be cut off on Google Meet after 45 minutes.')).toBeInTheDocument();
+    expect(within(dialog).getByText('2 interviews already booked for this job were scheduled before the bot was attached. Their Meet calls end 45 minutes after the candidate joins.')).toBeInTheDocument();
     const done = within(dialog).getByRole('button', { name: 'Done' });
     await waitFor(() => expect(done).toHaveFocus());
     await userEvent.click(done);
@@ -517,6 +517,23 @@ describe('bot actions', () => {
     await waitFor(() => expect(api.callsTo('POST', `/api/r1-bots/${BOT_ID}/status`)).toHaveLength(1));
     expect(api.callsTo('POST', `/api/r1-bots/${BOT_ID}/status`)[0].body).toEqual({ status: 'draft' });
     expect(await screen.findByText(/Remove it from its jobs first\./)).toBeInTheDocument();
+  });
+
+  it('while the bot is on a job, Archive and Take offline say why and do nothing', async () => {
+    serveBot(api, { status: 'live', latestVersion: 1, jobCount: 1 });
+    api.on('GET', '/api/r1-bots/:id/jobs', ok({ jobs: ATTACHED }));
+    renderEditor();
+    await loaded();
+    await waitFor(() => expect(api.callsTo('GET', `/api/r1-bots/${BOT_ID}/jobs`).length).toBeGreaterThan(0));
+    await userEvent.click(control(/^More/));
+    for (const name of [/^Archive/, /^Take offline/]) {
+      const item = await screen.findByRole('menuitem', { name });
+      await waitFor(() => expect(item).toHaveAttribute('aria-disabled', 'true'));
+      expect(item).toHaveAccessibleDescription('Remove it from its jobs first');
+    }
+    await userEvent.click(screen.getByRole('menuitem', { name: /^Archive/ }));
+    expect(screen.queryByRole('dialog', { name: 'Archive this bot?' })).toBeNull();
+    expect(api.callsTo('POST', `/api/r1-bots/${BOT_ID}/archive`)).toHaveLength(0);
   });
 
   it('Duplicate makes a copy and opens it', async () => {

@@ -333,6 +333,33 @@ describe('go live and publish changes', () => {
     expect(screen.queryByText(/^Live$/)).toBeNull();
   });
 
+  it('the list of things to fix is in page order, not the validator\'s', async () => {
+    serveBot(api, {
+      errors: [
+        { path: 'spoken.role_name', code: 'role_name_required' },
+        { path: 'scorecard.items', code: 'scorecard_weights_total' },
+        { path: 'script.wrapup.topics[0].question.text', code: 'question_required' },
+        { path: 'script.core.sections[1].topics[0].requirements', code: 'requirements_required' },
+        { path: 'script.core.sections[0].topics[0].title', code: 'title_required' },
+        { path: 'script.intro.intro_text', code: 'intro_text_required' },
+      ],
+    });
+    renderEditor();
+    await loaded();
+    await userEvent.click(control(/^Go live/));
+    const heading = await screen.findByRole('heading', { name: '6 things to fix before publishing' });
+    const links = within(heading.parentElement as HTMLElement).getAllByRole('link').map((a) => (a.textContent ?? '').split(':')[0]);
+    expect(links).toEqual([
+      'Introduction',
+      'Main interview, Python, Python depth',
+      'Main interview, Delivery, Shipping work',
+      'Closing, Your questions',
+      'Scorecard',
+      'Settings, Role name Lexy says',
+    ]);
+    expect(api.callsTo('POST', /\/publish$/)).toHaveLength(0);
+  });
+
   it('a link to an error on another tab opens that tab and focuses the field', async () => {
     api.on(
       'POST',

@@ -47,6 +47,7 @@ import {
   getLexyBot,
   getLexyBotHistory,
   issuesFromError,
+  listLexyBotJobs,
   lexyBotErrorCopy,
   LEXY_HISTORY_STALE_MS,
   lexyBotKeys,
@@ -295,9 +296,29 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
     }
     return map;
   }, [issues.errors]);
+  /**
+   * Fields typed in since the save whose answer gave them an error: that error is stale (the text it was
+   * about is gone), so it is not shown until a save that holds the new text answers. The line no longer
+   * flashes under a field already put right, and the page does not move under the pointer.
+   */
+  const editedAt = useRef(new Map<string, number>());
+  const [staleFields, setStaleFields] = useState<ReadonlySet<string>>(() => new Set());
+  const markEdited = (fieldId: string) => {
+    if (!fieldId || !errorByField.has(fieldId)) return;
+    editedAt.current.set(fieldId, editor.changeCount() + 1);
+    setStaleFields((prev) => (prev.has(fieldId) ? prev : new Set(prev).add(fieldId)));
+  };
+  useEffect(() => {
+    const saved = editor.savedChangeCount();
+    setStaleFields((prev) => {
+      const next = new Set([...prev].filter((id) => (editedAt.current.get(id) ?? 0) > saved));
+      return next.size === prev.size ? prev : next;
+    });
+    // After every render: a landed save may hold the newer text (`editor` is new on each render).
+  }, [editor]);
   const fieldError = useCallback(
-    (fieldId: string) => (publishAttempt > 0 || touched.has(fieldId) ? errorByField.get(fieldId) : undefined),
-    [errorByField, publishAttempt, touched],
+    (fieldId: string) => ((publishAttempt > 0 || touched.has(fieldId)) && !staleFields.has(fieldId) ? errorByField.get(fieldId) : undefined),
+    [errorByField, publishAttempt, touched, staleFields],
   );
   const warningsByTopic = useMemo(() => {
     const map = new Map<string, Set<string>>();
@@ -350,9 +371,12 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const getDraft = useCallback(() => draftRef.current, []);
+  // The role details as loaded: a change to them makes a question Hiku wrote out of date.
+  const [loadedRole] = useState(() => ({ role_name: bot.settings.role_name, job_description: bot.settings.job_description }));
+  const roleDetailsChanged = draft.settings.role_name !== loadedRole.role_name || draft.settings.job_description !== loadedRole.job_description;
   const stable = useMemo<EditorStableValue>(
-    () => ({ botId: bot.id, canEdit, getDraft, updateScript, updateTopic, fieldError, topicWarnings, announce, isOpen, setOpen, focusLater, confirm }),
-    [bot.id, canEdit, getDraft, updateScript, updateTopic, fieldError, topicWarnings, announce, isOpen, setOpen, focusLater, confirm],
+    () => ({ botId: bot.id, canEdit, getDraft, updateScript, updateTopic, fieldError, topicWarnings, announce, isOpen, setOpen, focusLater, confirm, roleDetailsChanged }),
+    [bot.id, canEdit, getDraft, updateScript, updateTopic, fieldError, topicWarnings, announce, isOpen, setOpen, focusLater, confirm, roleDetailsChanged],
   );
 
   const context = useMemo<EditorContextValue>(
@@ -446,8 +470,8 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
         : goLive
           ? `${draft.settings.name || 'The bot'} is live${answer.version ? `, as version ${answer.version}` : ''}.`
           : `Changes published${answer.version ? ` as version ${answer.version}` : ''}. Interviews that have not started yet get them.`;
+      // Said once: the success notice sits in a status region (not also in the editor's live region).
       setActionDone(message);
-      announce(message);
       void cache.client.invalidateQueries({ queryKey: lexyBotKeys.all(prefix) });
       onRefetch();
       void cache.client.invalidateQueries({ queryKey: lexyBotKeys.history(prefix, bot.id) });
@@ -564,12 +588,22 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
     );
   }
 
+  // The jobs this bot runs on (the Jobs tab reads the same key): a bot attached to a job cannot be taken
+  // offline or archived, so those actions say why instead of failing after the press.
+  const jobsQuery = useAppQuery(
+    { queryKey: lexyBotKeys.jobs(prefix, bot.id), queryFn: ({ signal }) => listLexyBotJobs(bot.id, signal), staleTime: 0, enabled: canEdit },
+    cache,
+  );
+  const attached = jobsQuery.data ? jobsQuery.data.length > 0 : bot.jobs_count > 0;
+  const attachedReason = attached ? 'Remove it from its jobs first' : undefined;
   const menu: OverflowMenuItem[] = [
     { key: 'duplicate', label: 'Duplicate', onSelect: () => void duplicate(), disabled: !canChange },
     ...(canEdit && status === 'live'
-      ? [{ key: 'offline', label: 'Take offline', haspopup: 'dialog' as const, onSelect: () => setConfirming('offline') }]
+      ? [{ key: 'offline', label: 'Take offline', haspopup: 'dialog' as const, disabled: attached, disabledReason: attachedReason, onSelect: () => setConfirming('offline') }]
       : []),
-    ...(canEdit ? [{ key: 'archive', label: 'Archive', tone: 'danger' as const, haspopup: 'dialog' as const, onSelect: () => setConfirming('archive') }] : []),
+    ...(canEdit
+      ? [{ key: 'archive', label: 'Archive', tone: 'danger' as const, haspopup: 'dialog' as const, disabled: attached, disabledReason: attachedReason, onSelect: () => setConfirming('archive') }]
+      : []),
   ];
 
   const estimate = estimateScript(draft.script);
@@ -581,6 +615,7 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
     <EditorContext.Provider value={context}>
       <div
         className="space-y-6"
+        onChangeCapture={(event) => markEdited((event.target as HTMLElement).id)}
         onBlurCapture={(event) => {
           const id = (event.target as HTMLElement).id;
           if (id) setTouched((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));

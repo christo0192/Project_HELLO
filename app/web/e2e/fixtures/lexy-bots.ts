@@ -527,7 +527,8 @@ export function lexyPublishReport(script: LexyScript, settings: LexyBotSettings)
       warnings.push({ path: `${path}.levels`, code: 'levels_stale' });
     }
   }
-  if (lexyEstimateSeconds(script) > settings.max_minutes * 60) warnings.push({ path: 'script', code: 'estimate_over_limit' });
+  // No maximum length (owner, 2026-12-25): only the 60-minute safety stop is said, as a warning.
+  if (lexyEstimateSeconds(script) > 3600) warnings.push({ path: 'script', code: 'estimate_over_safety_stop' });
   return { errors, warnings };
 }
 
@@ -933,7 +934,8 @@ export function lexyBotRoutes(): Array<[string, string, Handler]> {
       if (s.bots.some((other) => other.id !== b.id && other.name.toLowerCase() === settings.name.trim().toLowerCase())) return refuse(409, 'name_taken');
       b.script = clone(body?.script as LexyScript);
       b.scorecard = clone(body?.scorecard as LexyScorecard);
-      b.settings = clone(settings);
+      // `max_minutes` is retired at 30: the API writes 30 whatever is sent.
+      b.settings = { ...clone(settings), max_minutes: 30 };
       b.name = settings.name;
       b.revision += 1;
       touch(b);
@@ -1038,7 +1040,9 @@ export function lexyBotRoutes(): Array<[string, string, Handler]> {
       job.bot_id = b.id;
       job.attached_at = new Date(FROZEN_NOW_MS).toISOString();
       b.events.unshift({ at: job.attached_at, actor_name: ADMIN_NAME, text: `Attached to ${job.job_label}.` });
-      return created({ tied: LB_BOOKED.job_tied, unchanged: false, replaced_bot_id: replaced });
+      // Interviews booked before the attach keep the Google Meet bot they already have (its 45-minute
+      // timer): the API counts them so the dialog can say so. Length never refuses an attach.
+      return created({ tied: LB_BOOKED.job_tied, unchanged: false, replaced_bot_id: replaced, booked_before_attach: LB_BOOKED.job_tied });
     })],
     ['DELETE', '/api/r1-bots/:id/jobs/:externalJobId', withBot(({ params, query }, s, b) => {
       const job = s.jobs.find((j) => j.external_job_id === params.externalJobId && j.bot_id === b.id);

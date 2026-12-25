@@ -11,14 +11,14 @@
  * Move up / Move down and Delete sit in the card's header; the card can be folded. Errors show under
  * their field after it lost focus once, or after a publish attempt.
  */
-import { memo, useState } from 'react';
+import { Fragment, memo, useState } from 'react';
 import { Button, Field, SegmentedControl, Switch, TextArea, TextField, cx } from '../design';
 import { generateLexyQuestion, lexyBotErrorCopy, LIMITS } from '../../lib/lexy-bots';
 import type { LexyTopic, ScriptBlock, TopicDepth } from '../../lib/lexy-bots';
-import { estimateMinutes, topicEstimateSeconds, topicTimeLabel } from '../../lib/lexy-bots-estimate';
+import { topicEstimateSeconds, topicTimeLabel } from '../../lib/lexy-bots-estimate';
 import { LevelsPreview } from './LevelsPreview';
 import { useEditorStable } from './editor-context';
-import { DEPTH_HELP, DEPTH_LABEL, KIND_LABEL, fieldIds } from './script-model';
+import { DEPTH_LABEL, KIND_LABEL, depthHelp, fieldIds } from './script-model';
 
 /** 44 px under a finger or at phone width, 36 at a desk. */
 export const TOUCH = 'max-sm:h-11 [@media(pointer:coarse)]:h-11';
@@ -48,7 +48,7 @@ export const TopicCard = memo(TopicCardView, (prev, next) =>
   && prev.index === next.index && prev.count === next.count && prev.noun === next.noun);
 
 function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, onDelete }: TopicCardProps) {
-  const { botId, canEdit, getDraft, updateTopic, fieldError, topicWarnings, isOpen, setOpen, announce, confirm } = useEditorStable();
+  const { botId, canEdit, getDraft, updateTopic, fieldError, topicWarnings, isOpen, setOpen, announce, confirm, roleDetailsChanged } = useEditorStable();
   const open = isOpen(`topic:${topic.id}`);
   const n = index + 1;
   const name = topic.title.trim() || `New ${noun}`;
@@ -109,6 +109,12 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
     }
   }
 
+  // Kind, follow-up level and time, with a separator only between parts that are shown.
+  const summary = [
+    ...(fixedKind ? [] : [KIND_LABEL[topic.kind]]),
+    ...(core || check ? [`${DEPTH_LABEL[topic.depth]} follow-ups`] : []),
+    topicTimeLabel(seconds),
+  ];
   const depthOptions: TopicDepth[] = check ? ['minimal', 'probing'] : ['minimal', 'probing', 'deep_dive'];
 
   return (
@@ -120,11 +126,12 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
             {name}
           </p>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-ink-secondary">
-            {!fixedKind && <span>{KIND_LABEL[topic.kind]}</span>}
-            {(core || check) && <span aria-hidden="true">·</span>}
-            {(core || check) && <span>{DEPTH_LABEL[topic.depth]} follow-ups</span>}
-            <span aria-hidden="true">·</span>
-            <span className="tabular-nums">{topicTimeLabel(seconds)}</span>
+            {summary.map((part, i) => (
+              <Fragment key={part}>
+                {i > 0 && <span aria-hidden="true">·</span>}
+                <span className={i === summary.length - 1 ? 'tabular-nums' : undefined}>{part}</span>
+              </Fragment>
+            ))}
             {warnings.has('question_stale') && (
               <span className="rounded-chip bg-warning-soft px-1.5 text-warning-text">Question out of date</span>
             )}
@@ -284,6 +291,9 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
               </Button>
             </div>
           )}
+          {generated && roleDetailsChanged && warnings.has('question_stale') && (
+            <p className="text-xs leading-5 text-warning-text">Written before the role details changed. Write again?</p>
+          )}
           {core && (
             <div className="flex flex-col gap-2">
               <Switch
@@ -364,13 +374,8 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
               onChange={(next) => { if (canEdit) set((t) => ({ ...t, depth: next })); }}
               options={depthOptions.map((depth) => ({ value: depth, label: DEPTH_LABEL[depth], disabled: !canEdit }))}
             />
-            <ul className="space-y-0.5 text-xs leading-5 text-ink-tertiary">
-              {depthOptions.map((depth) => (
-                <li key={depth}>
-                  <span className="font-medium text-ink-secondary">{DEPTH_LABEL[depth]}:</span> {DEPTH_HELP[depth]} Takes about {estimateMinutes(topicEstimateSeconds(topic.kind, depth))} min.
-                </li>
-              ))}
-            </ul>
+            {/* Only the selected level's sentence; it changes with the choice. */}
+            <p className="text-xs leading-5 text-ink-secondary">{depthHelp(topic.kind, topic.depth)}</p>
           </div>
         )}
 

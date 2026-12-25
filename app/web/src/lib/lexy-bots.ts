@@ -695,7 +695,9 @@ export function attachWarningLines(warnings: readonly LexyAttachWarning[]): stri
     } else if (w.code === 'estimate_over_safety_stop') {
       lines.push('The estimated length is over 60 minutes. Lexy closes the interview at 60 minutes, and topics she did not reach are not rated.');
     } else if (w.code === 'booked_before_attach' && w.count !== null && w.count > 0) {
-      lines.push(`${w.count} ${w.count === 1 ? 'interview' : 'interviews'} already booked can still be cut off on Google Meet after 45 minutes.`);
+      lines.push(w.count === 1
+        ? '1 interview already booked for this job was scheduled before the bot was attached. Its Meet call ends 45 minutes after the candidate joins.'
+        : `${w.count} interviews already booked for this job were scheduled before the bot was attached. Their Meet calls end 45 minutes after the candidate joins.`);
     }
   }
   return lines;

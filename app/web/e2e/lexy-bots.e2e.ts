@@ -2,8 +2,8 @@
  * Structured Lexy interview bots in a real browser, the way a recruiter works through them: the Agents
  * page's Christy / Lexy switch, the list (with Show archived), "New interview bot", every block of the
  * editor (introduction and warm-up, must-have checks, main interview sections and topics of each kind and
- * depth, a requirement box, a question written by Hiku, the closing), the length estimate against the
- * maximum length, Settings, the Scorecard with Calibrate, Go live, a draft that cannot go live and what it
+ * depth, a requirement box, a question written by Hiku, the closing), the estimated length (no maximum),
+ * Settings, the Scorecard with Calibrate, Go live, a draft that cannot go live and what it
  * says, attaching to a job (and the switch question for a job on another bot), a live bot's Jobs and
  * Changes tabs, the send dialog offering the job's bot, the R1 interviews list and the R1 settings note.
  *
@@ -87,12 +87,13 @@ test.describe('structured Lexy interview bots', () => {
     await expect(row('Mock call role-play')).toContainText('Used on every job that has no interview bot');
     await expect(row('Mock call role-play').getByText('Built in', { exact: true })).toBeVisible();
     await expect(row(LB_NAME_LIVE).getByText('Live', { exact: true })).toBeVisible();
-    await expect(row(LB_NAME_LIVE)).toContainText('About 25 min of 30 min');
+    await expect(row(LB_NAME_LIVE)).toContainText('About 25 min');
+    await expect(row(LB_NAME_LIVE)).not.toContainText(' of ');
     await expect(row(LB_NAME_LIVE)).toContainText('Used on 1 job');
     await expect(row(LB_NAME_READY).getByText('Draft', { exact: true })).toBeVisible();
-    await expect(row(LB_NAME_READY)).toContainText('About 11 min of 20 min');
+    await expect(row(LB_NAME_READY)).toContainText('About 11 min');
     await expect(row(LB_NAME_READY)).toContainText('Used on 0 jobs');
-    await expect(row(LB_NAME_INVALID)).toContainText('About 7 min of 30 min');
+    await expect(row(LB_NAME_INVALID)).toContainText('About 7 min');
     await expect(row(LB_NAME_ARCHIVED)).toHaveCount(0);
     await screen(app, testInfo, '02-bot-list');
 
@@ -138,7 +139,7 @@ test.describe('structured Lexy interview bots', () => {
     await expect(page.getByText('Draft. Candidates never get a draft. Go live when the questions are ready.')).toBeVisible();
     await expect(page.getByRole('tab', { name: 'Questions' })).toHaveAttribute('aria-selected', 'true');
     // Starter: hello 60 + small talk 60 + one section 10 + closing line 30 + a Light Competency 90 + "Your questions" 90.
-    await expect(page.getByText('Estimated length: 6 min of 30 min')).toBeVisible();
+    await expect(page.getByText('Estimated length: about 6 minutes', { exact: true })).toBeVisible();
     await expect(page.getByText('All changes saved')).toBeVisible();
     await screen(app, testInfo, '06-editor-starter');
 
@@ -246,7 +247,7 @@ test.describe('structured Lexy interview bots', () => {
 
     // The estimate: 170 s fixed (two sections) + warm-up 90 + checks 60 and 90 + section 1 240 and 300 +
     // section 2 90 and 30 + closing 90 = 1160 s, shown rounded up.
-    await expect(page.getByText('Estimated length: 20 min of 30 min')).toBeVisible();
+    await expect(page.getByText('Estimated length: about 20 minutes', { exact: true })).toBeVisible();
     await expect(s1).toContainText('2 topics, about 9 min');
     await expect(main).toContainText('About 12 min');
     // Saved: the fake API holds every block as typed.
@@ -264,21 +265,21 @@ test.describe('structured Lexy interview bots', () => {
     ]);
     await screen(app, testInfo, '10-editor-filled-with-estimate');
 
-    // ── Settings: the maximum length moves the estimate line ──────────
+    // ── Settings: no maximum length; the estimate is shown once, on Questions ──
     await saved();
     await page.getByRole('tab', { name: 'Settings' }).click();
     await app.settle();
+    await expect(page.getByLabel(/Maximum length/)).toHaveCount(0);
+    await expect(page.getByText(/Estimated length/)).toHaveCount(0);
+    await expect(page.getByText(/Lexy paces the interview/)).toHaveCount(0);
+    await screen(app, testInfo, '11-settings-no-maximum');
     await page.getByLabel('Role name Lexy says').fill('Inside Sales Associate');
-    const minutes = page.getByLabel('Maximum length, in minutes');
-    await minutes.fill('15');
-    await expect(page.getByText('Estimated 20 min, longer than the 15-minute limit. Lexy will use fewer follow-ups and may not reach the last topics.')).toBeVisible();
-    await screen(app, testInfo, '11-settings-over-the-limit');
-    await minutes.fill('25');
-    await expect(page.getByText('Estimated length: 20 min of 25 min')).toBeVisible();
     await page.getByLabel('Job description (optional)').fill('The Inside Sales Associate calls people who asked about our programmes and helps them choose one.');
     await page.getByLabel('Facts Lexy may share (optional)').fill('The role is based in our Pune office.\nThe shift is 11 am to 8 pm, Monday to Saturday.');
     await expect.poll(() => lexyBotState(app.db, botId)?.settings.candidate_facts, { timeout: 15_000 }).toContain('Pune office');
-    expect(lexyBotState(app.db, botId)!.settings).toMatchObject({ name: NEW_NAME, role_name: 'Inside Sales Associate', max_minutes: 25 });
+    expect(lexyBotState(app.db, botId)!.settings).toMatchObject({ name: NEW_NAME, role_name: 'Inside Sales Associate', max_minutes: 30 });
+    // Every save the page sent held the retired max_minutes at 30.
+    expect(writesTo(app, 'PUT', /\/draft$/).every((w) => (w.body?.settings as { max_minutes?: unknown } | undefined)?.max_minutes === 30)).toBe(true);
     await screen(app, testInfo, '12-settings-filled');
 
     // ── Scorecard: the rateable topics, equal weights ─────────────────
@@ -305,7 +306,7 @@ test.describe('structured Lexy interview bots', () => {
     armLexyBots(app.db);
     await app.goto(`/roles/lexy/${LB_BOT_INVALID}`);
     await expect(page.getByRole('heading', { level: 1 })).toContainText(LB_NAME_INVALID);
-    await expect(page.getByText('Estimated length: 7 min of 30 min')).toBeVisible();
+    await expect(page.getByText('Estimated length: about 7 minutes', { exact: true })).toBeVisible();
     // Nothing is called an error before a publish attempt (or before a field loses focus).
     await expect(page.getByText('Write the introduction: 20 to 600 characters.')).toHaveCount(0);
 
@@ -313,14 +314,15 @@ test.describe('structured Lexy interview bots', () => {
     const heading = page.getByRole('heading', { name: '7 things to fix before publishing' });
     await expect(heading).toBeFocused();
     await expect(page.getByRole('heading', { name: '1 thing to check (it does not block publishing)' })).toBeVisible();
+    // In page order: Introduction, Must-have checks, Main interview by section and topic, then Settings.
     await expect(page.locator('[data-lexy-issues]').getByRole('link')).toHaveText([
-      'Settings, Role name Lexy says: Add the role name Lexy says (Settings).',
       'Introduction: Write the introduction: 20 to 600 characters.',
-      'Main interview, Section 2: Add at least one topic to this section.',
-      'Main interview, Section 2: Give this section a name.',
       'Must-have checks, Notice period: Write the question, up to 400 characters.',
       'Main interview, Sales skills, Topic 1: Give this topic a name.',
       'Main interview, Sales skills, Topic 1: Say what you are looking for: 10 to 1,500 characters.',
+      'Main interview, Section 2: Give this section a name.',
+      'Main interview, Section 2: Add at least one topic to this section.',
+      'Settings, Role name Lexy says: Add the role name Lexy says (Settings).',
       'Must-have checks, Notice period: This check has no pass rule, so it can never fail. Lexy only makes sure she gets an answer.',
     ]);
     // The page refused before asking the API: nothing was published, the bot is still a draft.
@@ -354,7 +356,7 @@ test.describe('structured Lexy interview bots', () => {
     armLexyBots(app.db);
     await app.goto(`/roles/lexy/${LB_BOT_READY}`);
     await expect(page.getByRole('heading', { level: 1 })).toContainText(LB_NAME_READY);
-    await expect(page.getByText('Estimated length: 11 min of 20 min')).toBeVisible();
+    await expect(page.getByText('Estimated length: about 11 minutes', { exact: true })).toBeVisible();
     await expect(page.getByText('Draft. Candidates never get a draft. Go live when the questions are ready.')).toBeVisible();
     await screen(app, testInfo, '18-ready-draft');
 
@@ -390,8 +392,14 @@ test.describe('structured Lexy interview bots', () => {
     await attach.getByRole('button', { name: /^Job/ }).click();
     await jobs.getByRole('option', { name: new RegExp(`^${LB_JOB_TITLES.midMarket}`) }).click();
     await attach.getByRole('button', { name: 'Add job' }).click();
-    await expect(page.getByText(`${LB_JOB_TITLES.midMarket} now uses ${LB_NAME_READY}. 2 booked interviews will use it too.`)).toBeVisible();
+    // Attached; the API's warning stays in the dialog as one plain line until Done.
+    await expect(attach.getByText(`${LB_JOB_TITLES.midMarket} now uses ${LB_NAME_READY}. 2 booked interviews will use it too.`)).toBeVisible();
+    await expect(attach.getByText('2 interviews already booked for this job were scheduled before the bot was attached. Their Meet calls end 45 minutes after the candidate joins.')).toBeVisible();
+    await expect(attach.getByRole('button', { name: 'Done' })).toBeFocused();
+    await screen(app, testInfo, '21b-attach-job-result');
+    await attach.getByRole('button', { name: 'Done' }).click();
     await expect(attach).toBeHidden();
+    await expect(page.getByText(`${LB_JOB_TITLES.midMarket} now uses ${LB_NAME_READY}. 2 booked interviews will use it too.`)).toBeVisible();
     const attached = page.getByRole('list', { name: 'Jobs that use this bot' }).getByRole('listitem');
     await expect(attached).toHaveCount(1);
     await expect(attached).toContainText(LB_JOB_TITLES.midMarket);
@@ -410,7 +418,7 @@ test.describe('structured Lexy interview bots', () => {
     await expect(page.getByRole('heading', { level: 1 })).toContainText(LB_NAME_LIVE);
     await expect(page.getByRole('heading', { level: 1 }).getByText('Live', { exact: true })).toBeVisible();
     await expect(page.getByText(/^Live\. Candidates get version 2, published at /)).toBeVisible();
-    await expect(page.getByText('Estimated length: 25 min of 30 min')).toBeVisible();
+    await expect(page.getByText('Estimated length: about 25 minutes', { exact: true })).toBeVisible();
     const main = page.getByRole('region', { name: 'Main interview' });
     const consultative = main.getByRole('listitem', { name: /^Topic 1 of 3: Consultative selling$/ });
     await expect(consultative).toContainText('Competency');
@@ -456,19 +464,18 @@ test.describe('structured Lexy interview bots', () => {
     await expect(remove).toBeHidden();
     expect(writesTo(app, 'DELETE', /\/jobs\//)).toEqual([]);
 
-    // ── Archive while attached: refused, with the reason ──────────────
+    // ── Archive while attached: not offered, with the reason (it would fail after the press) ──
     await page.getByRole('button', { name: `More actions for ${LB_NAME_LIVE}` }).click();
-    await page.getByRole('menuitem', { name: 'Archive' }).click();
-    const archive = page.getByRole('dialog', { name: 'Archive this bot?' });
-    await expect(archive).toContainText('A bot that is attached to a job has to be removed from its jobs first.');
-    await archive.getByRole('button', { name: 'Archive', exact: true }).click();
-    await expect(page.getByRole('alert').filter({ hasText: 'Remove it from its jobs first.' })).toBeVisible();
+    const archiveItem = page.getByRole('menuitem', { name: /^Archive/ });
+    await expect(archiveItem).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.getByRole('menuitem', { name: /^Take offline/ })).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.getByRole('menu').getByText('Remove it from its jobs first').first()).toBeVisible();
+    await screen(app, testInfo, '26-live-bot-archive-not-offered');
+    await archiveItem.click({ force: true });
+    await expect(page.getByRole('dialog', { name: 'Archive this bot?' })).toHaveCount(0);
+    expect(writesTo(app, 'POST', /\/archive$/)).toEqual([]);
     expect(lexyBotState(app.db, LB_BOT_LIVE)?.status).toBe('live');
-    // The refusal is the API's 409, which Chromium logs as a failed resource: that one line is expected.
-    const refusedLines = app.consoleErrors.filter((line) => /status of 409 \(Conflict\)/.test(line));
-    expect(refusedLines).toHaveLength(1);
-    app.consoleErrors.splice(app.consoleErrors.indexOf(refusedLines[0]!), 1);
-    await screen(app, testInfo, '26-live-bot-archive-refused');
+    await page.keyboard.press('Escape');
 
     // ── Changes ───────────────────────────────────────────────────────
     await page.getByRole('tab', { name: 'Changes' }).click();
@@ -497,7 +504,7 @@ test.describe('structured Lexy interview bots', () => {
     await expect(well.getByText('Loading the interviews you can send…')).toHaveCount(0);
     const picker = well.getByRole('button', { name: /^Interview/ });
     await expect(picker).toContainText(`${LB_NAME_LIVE} (suggested)`);
-    await expect(well.getByText('Structured interview, up to 30 min. Lexy asks its questions and rates each topic. Suggested: it is set for this candidate’s job.')).toBeVisible();
+    await expect(well.getByText('Structured interview, about 25 min. Lexy asks its questions and rates each topic. Suggested: it is set for this candidate’s job.')).toBeVisible();
     await expect(well).toContainText(`This creates a one-time link to the “${LB_NAME_LIVE}” interview with Lexy.`);
     await expect(well.getByRole('button', { name: 'Create link' })).toBeDisabled();
     await well.getByRole('checkbox', { name: 'I confirm this candidate is located in India.' }).check();

@@ -59,9 +59,11 @@ export function BotList({ roleplayName, bots, headingId }: { roleplayName: strin
               </p>
             </div>
             <div className="col-span-2 row-start-2 flex flex-col text-label md:col-span-1 md:col-start-2 md:row-start-1">
-              <p className={cx('tabular-nums', over ? 'font-medium text-warning-text' : 'text-ink-secondary')}>
-                {minutes === null ? 'Length not known yet' : over ? `About ${minutes} min. Lexy stops at 60.` : `About ${minutes} min`}
-              </p>
+              {minutes !== null && (
+                <p className={cx('tabular-nums', over ? 'font-medium text-warning-text' : 'text-ink-secondary')}>
+                  {over ? `About ${minutes} min. Lexy stops at 60.` : `About ${minutes} min`}
+                </p>
+              )}
               <p className="tabular-nums text-ink-secondary">
                 Used on {bot.jobs_count} {bot.jobs_count === 1 ? 'job' : 'jobs'}
               </p>

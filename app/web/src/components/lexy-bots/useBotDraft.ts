@@ -70,6 +70,10 @@ export interface BotDraftApi {
   currentSaveCount: () => number;
   /** True while a change is not yet on the server. */
   hasUnsaved: () => boolean;
+  /** How many changes were made, read now (the next change is this plus one). */
+  changeCount: () => number;
+  /** The change the server holds, read now: changes after it are not in the last save's answer. */
+  savedChangeCount: () => number;
   /** How many saves landed since the page loaded (each one may make the draft differ from the published version). */
   saveCount: number;
 }
@@ -277,5 +281,7 @@ export function useBotDraft(bot: LexyBot, canEdit: boolean, options: BotDraftOpt
     },
     currentSaveCount: () => saveCountRef.current,
     hasUnsaved: () => seq.current !== savedSeq.current,
+    changeCount: () => seq.current,
+    savedChangeCount: () => savedSeq.current,
   };
 }

@@ -140,20 +140,6 @@ export function SectionCard({ section, index, count, onMove, onDelete }: Section
               />
             )}
           </Field>
-          {canEdit && (
-            <AddTopicMenu
-              id={addId}
-              label="Add topic"
-              kinds={['competency', 'criteria', 'open_ended']}
-              limitReason={limitReason}
-              onAdd={(kind) => actions.add(kind, MAX_TOPICS_PER_SECTION)}
-            />
-          )}
-          {fieldError(addId) && (
-            <p role="alert" className="text-xs leading-5 text-error-text">
-              {fieldError(addId)}
-            </p>
-          )}
         </div>
       )}
 
@@ -170,6 +156,23 @@ export function SectionCard({ section, index, count, onMove, onDelete }: Section
           emptyText="No topics yet. A section needs at least one before the bot can go live."
           showAdd={false}
         />
+        {/* Below the topics, where a new one is added, as in the other blocks. */}
+        {canEdit && (
+          <div className="mt-3">
+            <AddTopicMenu
+              id={addId}
+              label="Add topic"
+              kinds={['competency', 'criteria', 'open_ended']}
+              limitReason={limitReason}
+              onAdd={(kind) => actions.add(kind, MAX_TOPICS_PER_SECTION)}
+            />
+          </div>
+        )}
+        {fieldError(addId) && (
+          <p role="alert" className="mt-2 text-xs leading-5 text-error-text">
+            {fieldError(addId)}
+          </p>
+        )}
       </div>
     </li>
   );

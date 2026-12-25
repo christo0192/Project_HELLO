@@ -62,11 +62,27 @@ export const DEPTH_LABEL: Record<TopicDepth, string> = {
   deep_dive: 'Deep',
 };
 
+/**
+ * What each follow-up level does, said under the control for the selected level only: what Lexy does
+ * and how many follow-ups to expect, never a time (the level alone bounds a topic, at any minute).
+ */
 export const DEPTH_HELP: Record<TopicDepth, string> = {
-  minimal: 'Follows up only when an answer is vague or missing a part.',
-  probing: 'One or two follow-ups to go further, even after a clear answer.',
-  deep_dive: 'Several follow-ups that build on each other. Use it for the topics that matter most.',
+  minimal: 'Follows up only when an answer is vague or misses something. 0 to 1 follow-ups.',
+  probing: 'Always goes one level deeper, and asks again if something is still missing. 1 to 2 follow-ups.',
+  deep_dive: 'Keeps digging, each question building on the last answer. 2 to 4 follow-ups.',
 };
+
+/** The same for a Yes/no criteria topic: Lexy asks again only while the answer is not a clear yes or no. */
+export const CRITERIA_DEPTH_HELP: Record<TopicDepth, string> = {
+  minimal: 'Light: asks once more if the answer is not a clear yes or no.',
+  probing: 'Probing: asks up to twice more if the answer is not a clear yes or no.',
+  deep_dive: 'Deep: asks up to twice more if the answer is not a clear yes or no.',
+};
+
+/** The one help line under a topic's follow-up control. */
+export function depthHelp(kind: TopicKind, depth: TopicDepth): string {
+  return kind === 'criteria' ? CRITERIA_DEPTH_HELP[depth] : DEPTH_HELP[depth];
+}
 
 export const SIGNALS = [
   { key: 'strong_no', label: 'Strong no' },
@@ -371,6 +387,58 @@ export function issueTarget(issue: LexyIssue, script: LexyScript): IssueTarget {
     }
   }
   return { tab: 'questions', fieldId: fieldIds.introText, where: 'Questions', open: [] };
+}
+
+/** A topic's fields in the order the card shows them. */
+const TOPIC_FIELD_ORDER = ['kind', 'title', 'requirements', 'question', 'pass_rule', 'depth', 'levels'];
+
+function topicFieldRank(rest: string | undefined): number {
+  const field = TOPIC_FIELD[rest ?? ''] ?? (rest ? 'title' : '');
+  const at = TOPIC_FIELD_ORDER.indexOf(field);
+  return at < 0 ? 0 : at;
+}
+
+/** Where a tab's issues fall in page order (Questions, then Scorecard, then Settings). */
+export function tabRank(tab: EditorTab): number {
+  return tab === 'scorecard' ? 5 : tab === 'settings' ? 6 : tab === 'questions' ? 0 : 7;
+}
+
+/**
+ * An issue's place in page order, to compare as a list of numbers: the length read-out, Introduction,
+ * Must-have checks, Main interview (by section, then topic, then field), Closing, then Scorecard and
+ * Settings. The validator's own order is not the page's.
+ */
+export function issueOrder(issue: LexyIssue): number[] {
+  const path = issue.path;
+  if (path === 'spoken.max_minutes' || (path === 'script' && LENGTH_CODES.has(issue.code))) return [0];
+  if (path.startsWith('scorecard')) return [5];
+  if (path.startsWith('spoken.')) return [6];
+  if (path === 'script.intro.intro_text') return [1, 0];
+  let m = /^script\.intro\.topics\[(\d+)\](?:\.(.*))?$/.exec(path);
+  if (m) return [1, 1, Number(m[1]), topicFieldRank(m[2])];
+  m = /^script\.qualifications\.topics\[(\d+)\](?:\.(.*))?$/.exec(path);
+  if (m) return [2, Number(m[1]), topicFieldRank(m[2])];
+  if (path === 'script.core' || path === 'script.core.sections') return [3, -1];
+  m = /^script\.core\.sections\[(\d+)\](?:\.(.*))?$/.exec(path);
+  if (m) {
+    const rest = m[2] ?? '';
+    const t = /^topics\[(\d+)\](?:\.(.*))?$/.exec(rest);
+    if (t) return [3, Number(m[1]), 2, Number(t[1]), topicFieldRank(t[2])];
+    return [3, Number(m[1]), rest === 'title' || rest === '' ? 0 : rest === 'goal' ? 1 : 3];
+  }
+  m = /^script\.wrapup\.topics\[(\d+)\](?:\.(.*))?$/.exec(path);
+  if (m) return [4, 0, Number(m[1]), topicFieldRank(m[2])];
+  if (path === 'script.wrapup.closing_note') return [4, 1];
+  return [7];
+}
+
+/** Compare two page-order keys. */
+export function compareOrder(a: readonly number[], b: readonly number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const d = (a[i] ?? -1) - (b[i] ?? -1);
+    if (d !== 0) return d;
+  }
+  return 0;
 }
 
 /** The topic id an issue belongs to, or null (for badges such as "Out of date"). */

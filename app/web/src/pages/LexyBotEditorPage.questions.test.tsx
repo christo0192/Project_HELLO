@@ -36,6 +36,7 @@ import {
   choicesOf,
   chooseFromMenu,
   control,
+  deferred,
   fail,
   field,
   fields,
@@ -739,6 +740,83 @@ describe('the closing', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
+
+describe('follow-up help, one line', () => {
+  it('only the selected level\'s sentence is shown, with no time claim, and it follows the choice', async () => {
+    renderEditor();
+    await loaded();
+    const card = topicCard('Shipping work');
+    const light = 'Follows up only when an answer is vague or misses something. 0 to 1 follow-ups.';
+    const deep = 'Keeps digging, each question building on the last answer. 2 to 4 follow-ups.';
+    expect(within(card).getByText(light)).toBeInTheDocument();
+    expect(within(card).queryByText(deep)).toBeNull();
+    expect(within(card).queryByText(/Always goes one level deeper/)).toBeNull();
+    expect(within(card).queryByText(/Takes about/)).toBeNull();
+    await pick(DEPTH, 'Deep', card);
+    expect(await within(card).findByText(deep)).toBeInTheDocument();
+    expect(within(card).queryByText(light)).toBeNull();
+    expect(within(topicCard('Python depth')).getByText(
+      'Always goes one level deeper, and asks again if something is still missing. 1 to 2 follow-ups.',
+    )).toBeInTheDocument();
+  });
+
+  it('a Yes/no criteria topic says Lexy asks again only while the answer is not a clear yes or no', async () => {
+    renderEditor();
+    await loaded();
+    const card = topicCard('Can work from Bengaluru');
+    expect(within(card).getByText('Light: asks once more if the answer is not a clear yes or no.')).toBeInTheDocument();
+    await pick(DEPTH, 'Probing', card);
+    expect(await within(card).findByText('Probing: asks up to twice more if the answer is not a clear yes or no.')).toBeInTheDocument();
+  });
+});
+
+describe('small fixes', () => {
+  it('a closing card\'s summary starts with its time, not a stray separator', async () => {
+    renderEditor();
+    await loaded();
+    const time = within(topicCard('Your questions')).getByText('About 2 min');
+    expect((time.closest('p')?.textContent ?? '').trim()).toBe('About 2 min');
+  });
+
+  it('"Add topic" sits below the section\'s topics', async () => {
+    renderEditor();
+    await loaded();
+    const card = sectionCard('Delivery');
+    const add = within(card).getAllByRole('button').find((b) => /^Add topic/.test(b.textContent ?? ''))!;
+    const lastTopic = topicCard('Can work from Bengaluru');
+    expect(lastTopic.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('an error from an earlier save is not shown under a field typed in since', async () => {
+    const later = deferred();
+    let first = true;
+    api.on('PUT', '/api/r1-bots/:id/draft', (call) => {
+      const answer = {
+        revision: Number(call.body.revision) + 1,
+        valid: false,
+        errors: first ? [{ path: 'script.core.sections[1].topics[0].requirements', code: 'requirements_required' }] : [],
+        warnings: [],
+        estimate_seconds: 620,
+      };
+      if (first) {
+        first = false;
+        return ok(answer);
+      }
+      return later.promise.then(() => ok(answer));
+    });
+    renderEditor();
+    await loaded();
+    const lookingFor = field(LOOKING_FOR, topicCard('Shipping work'));
+    await userEvent.clear(lookingFor);
+    fireEvent.blur(lookingFor);
+    await waitFor(() => expect(lookingFor).toHaveAttribute('aria-invalid', 'true'), { timeout: 4000 });
+    await userEvent.type(lookingFor, 'Has shipped work to users and can explain the trade-offs.');
+    // The next save has not answered yet: the old error is already gone.
+    expect(lookingFor).not.toHaveAttribute('aria-invalid', 'true');
+    expect(within(topicCard('Shipping work')).queryByText('Say what you are looking for: 10 to 1,500 characters.')).toBeNull();
+    later.resolve(ok({}));
+  });
+});
 
 describe('accessibility of the Questions tab', () => {
   it('every control has a name and axe finds nothing', async () => {
