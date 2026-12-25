@@ -155,11 +155,23 @@ _AFFIRM_WORDS = frozenset((
 ))
 
 
+#: Round 6: a spoken stutter ("you can you can move on", "go go ahead"):
+#: an immediately repeated run of one to three words is said once.
+_REPEAT_RUN_RE = re.compile(r"\b((?:[A-Za-z']+\s+){0,2}[A-Za-z']+)(?:[\s,]+\1\b)+", re.I)
+
+
+def _collapse_repeats(clean: str) -> str:
+    previous = None
+    while previous != clean:
+        previous, clean = clean, _REPEAT_RUN_RE.sub(r"\1", clean)
+    return clean
+
+
 def go_ahead(text: Any) -> bool:
     """The WHOLE turn is a go-ahead (okay / yes / sure / no / nothing else /
     that's all / I'm good / go ahead / carry on and the like, fillers
     allowed), with no question and no other content. Pure."""
-    clean = _clean(text)
+    clean = _collapse_repeats(_clean(text))
     if not clean or len(clean.split()) > _GO_AHEAD_MAX_WORDS:
         return False
     if _FILLER_ONLY_RE.match(clean):
@@ -235,9 +247,169 @@ def candidate_question(text: Any, route: Any = None, question_back: Any = None) 
         return True
     if wants_info(clean):
         return True
+    return asks_the_bot(clean)
+
+
+# ── round 6: does a sentence ask the bot something? ─────────────────────
+#
+# ``phone_doubt_ask.real_question`` counts ANY sentence ending in "?" that is
+# not a courtesy tail, so a spoken answer with a rhetorical tag ("one of our
+# customers had an issue with his subscription, right?") counted as a
+# candidate question and two such answers in a row entered HOLD (live call
+# 2026-12-25). HOLD reads the question SENTENCE instead: it must ask the bot
+# something (an interrogative lead, Hinglish question word, second person or
+# a role / pay / company / process topic), not tell a first-person story.
+# ``real_question`` keeps its other callers unchanged.
+
+_Q_SENTENCE_RE = re.compile(r"[^.?!]+[.?!]*")
+_Q_CLAUSE_SPLIT_RE = re.compile(r"\s*(?:[,;:]|\s-\s|\u2014)\s*")
+#: A tag or confirmation tail on a statement ("..., right?", "you know?",
+#: "isn't it?", "na?", "haina?").
+_Q_TAG_RE = re.compile(
+    r"[\s,]*\b(?:right|you\s+know|okay|ok|no|isn'?t\s+it|is\s+it\s+not|correct|na+|haina|hai\s+na|na\s+ji|"
+    r"yeah|yes|see|you\s+see|innit|don'?t\s+you\s+think|isn'?t\s+that\s+(?:so|right)|am\s+i\s+right|"
+    r"got\s+it|get\s+it|understand|sir|ma'?am|madam)\W*\?+\s*$",
+    re.I,
+)
+_Q_PREFACE = (
+    r"(?:okay|ok|and|so|also|but|sir|ma'?am|madam|actually|then|well|yes|yeah|no|alright|just|like|hmm+|um+|uh+|"
+    r"one\s+more\s+thing|one\s+more\s+question|another\s+thing|my\s+question\s+is|i\s+(?:want|wanted|would\s+like)"
+    r"\s+to\s+(?:ask|know)(?:\s+(?:that|whether|if))?|i\s+have\s+(?:a|one)\s+(?:question|doubt)|tell\s+me|"
+    r"may\s+i\s+know|can\s+i\s+know|could\s+you\s+tell\s+me)"
+)
+_Q_AUX = (
+    r"(?:is|are|am|was|were|do|does|did|can|could|will|would|shall|should|may|might|have|has|had|isn'?t|aren'?t|"
+    r"don'?t|doesn'?t|didn'?t|can'?t|won'?t|wouldn'?t|shouldn'?t)"
+)
+_Q_LEAD_RE = re.compile(
+    r"^(?:" + _Q_PREFACE + r"\W+)*(?:(?P<wh>"
+    # what / which / who: a question unless a subject pronoun follows ("what
+    # I did was ..."). when / where / why / how open a subordinate clause
+    # ("when it comes to that", "when a ticket stays open") unless an aux or
+    # a how-word follows ("when is", "how many", "how long").
+    r"(?:what|which|who|whom|whose)\b(?!\s+(?:i|i'm|he|she|it|it's|they|we|you)\b)"
+    r"|(?:when|where|why|how)(?=\s+(?:" + _Q_AUX + r"|much|many|long|often|far|soon|big|about|come|"
+    r"exactly)\b)"
+    r")|(?P<aux>" + _Q_AUX + r")\b)",
+    re.I,
+)
+#: "can I / do we ...": the first person as the inverted subject of a real
+#: question ("Can I work from home?", "Will we get training?").
+_Q_INVERTED_FIRST_RE = re.compile(
+    r"^(?:" + _Q_PREFACE + r"\W+)*" + _Q_AUX + r"\s+(?:i|we)\b", re.I)
+_Q_HINGLISH_RE = re.compile(
+    r"\b(?:kya|kitna|kitni|kitne|kab|kahan|kaha|kidhar|kaise|kaisa|kaun|kaunsa|kaunsi|kyun|kyon|kis|kisko)\b", re.I)
+_Q_FIRST_PERSON_RE = re.compile(
+    r"\b(?:i|i'm|im|i've|i'd|i'll|me|my|mine|myself|we|we're|we've|our|ours|us|main|mera|meri|mere|hum|humara|"
+    r"hamara)\b", re.I)
+#: A question about a third person in a story ("how can he upgrade?") is
+#: not asked of the bot ("they" stays: "will they give a cab?").
+_Q_THIRD_PERSON_RE = re.compile(r"\b(?:he|she|him|her|his|hers|himself|herself)\b", re.I)
+#: First person as a SUBJECT ("I can help him with"); "my" / "me" in a
+#: question to the bot are fine ("What would be my working hours?").
+_Q_FIRST_SUBJECT_RE = re.compile(r"\b(?:i|i'm|im|i've|i'd|i'll|we|we're|we've|main|hum)\b", re.I)
+#: "what would I / when do we": the first person inverted after the aux.
+_Q_WH_INVERTED_RE = re.compile(
+    r"\b(?:what|which|who|whom|whose|when|where|why|how)(?:\s+\w+){0,3}?\s+" + _Q_AUX + r"\s+(?:i|we)\b", re.I)
+#: An aux-led question this short is the candidate's own question even with
+#: an "I" later in it ("Is it okay if I join next month?"); a longer aux-led
+#: clause needs the inverted first person ("can I ...").
+_Q_AUX_SHORT_WORDS = 12
+_Q_SECOND_PERSON_RE = re.compile(r"\b(?:you|your|yours|u|aap|aapka|aapki|aapke)\b", re.I)
+_Q_TOPIC_RE = re.compile(
+    r"\b(?:salary|salaries|pay|paid|ctc|package|stipend|in-?hand|incentives?|bonus|benefits?|insurance|"
+    r"shifts?|timings?|hours|night|rotational|weekends?|week\s+offs?|holidays?|leaves?|office|location|remote|"
+    r"home|wfh|hybrid|onsite|cab|transport|pickup|drop|training|role|job|position|opening|vacancy|company|"
+    r"team|manager|process|interview|rounds?|joining|join|start\s+date|contract|bond|probation|laptop|"
+    r"client|account|project|appraisal|growth|promotion)\b", re.I)
+#: Reported speech inside a story ("so I asked him, what is your account
+#: number?"): the question is the customer's, not the candidate's.
+_Q_REPORTED_RE = re.compile(
+    r"\b(?:asked|told|said|says|tells|asks|was\s+like|were\s+like|is\s+like)\b(?:\s+(?:him|her|them|me|the\s+\w+))?",
+    re.I)
+#: A short "?" sentence with no interrogative lead reads as an elliptical
+#: question ("Work from home or office?", "And the salary?"). Longer ones with
+#: no lead are statements STT closed with "?". 8 words covers every elliptical
+#: question in the HOLD tests; the shortest live false trigger was 26 words.
+_Q_ELLIPTICAL_MAX_WORDS = 8
+
+
+def _q_words(text: str) -> int:
+    return len(re.findall(r"[A-Za-z']+", text))
+
+
+def _clause_asks(clause: str, *, before: str) -> bool:
+    """One clause reads as a question TO THE BOT."""
+    clause = clause.strip(" ,;:-")
+    if not clause:
+        return False
+    if _Q_REPORTED_RE.search(before):
+        return False  # reported speech in a story
+    second = _Q_SECOND_PERSON_RE.search(clause) is not None
+    first = _Q_FIRST_PERSON_RE.search(clause) is not None
+    if not second and _Q_THIRD_PERSON_RE.search(clause) is not None:
+        return False
+    lead = _Q_LEAD_RE.match(clause)
+    if lead is not None:
+        if second or _Q_FIRST_SUBJECT_RE.search(clause) is None:
+            return True
+        if lead.group("aux"):
+            return _Q_INVERTED_FIRST_RE.match(clause) is not None or _q_words(clause) <= _Q_AUX_SHORT_WORDS
+        return _Q_WH_INVERTED_RE.search(clause) is not None
+    if _Q_HINGLISH_RE.search(clause) is not None:
+        return not first or second
+    return False
+
+
+def _sentence_asks(sentence: str) -> bool:
     import phone_doubt_ask  # noqa: PLC0415 - lazy: phone_doubt_ask imports slot tables
 
-    return phone_doubt_ask.real_question(clean)
+    sentence = sentence.strip()
+    if not sentence:
+        return False
+    courtesy = phone_doubt_ask._COURTESY_Q_RE.search(sentence)  # noqa: SLF001
+    if courtesy is not None and _q_words(sentence[courtesy.end():]) <= 1:
+        return False  # "Is that okay?", "Shall I continue?" (not "Is it work from home?")
+    if not sentence.endswith("?"):
+        # A directed question with no "?" and no first-person statement
+        # (today's ``real_question`` rule), or a short wh-question STT left
+        # without its "?" ("What is the in-hand salary").
+        if phone.phone_candidate_question_directed(sentence) \
+                and phone_doubt_ask._FIRST_PERSON_RE.search(sentence) is None:  # noqa: SLF001
+            return True
+        lead = _Q_LEAD_RE.match(sentence)
+        return bool(lead is not None and lead.group("wh") and _q_words(sentence) <= _Q_AUX_SHORT_WORDS
+                    and _clause_asks(sentence.rstrip(" .!"), before=""))
+    tag = _Q_TAG_RE.search(sentence)
+    body = (sentence[:tag.start()] if tag is not None else sentence).rstrip(" ?,")
+    clauses = [c for c in _Q_CLAUSE_SPLIT_RE.split(body) if c.strip()]
+    if not clauses:
+        return False
+    for index, clause in enumerate(clauses):
+        if _clause_asks(clause, before=" ".join(clauses[:index])):
+            return True
+    if tag is not None:
+        # A confirmation tag asks the bot only about the role ("The salary is
+        # fixed, right?"), never on a first-person / third-person story.
+        return bool(
+            _Q_FIRST_PERSON_RE.search(body) is None
+            and (_Q_SECOND_PERSON_RE.search(body) is not None or _Q_TOPIC_RE.search(body) is not None)
+            and _Q_REPORTED_RE.search(body) is None
+        )
+    return (
+        _q_words(body) <= _Q_ELLIPTICAL_MAX_WORDS
+        and _Q_LEAD_RE.match(body) is None  # a lead already read (and refused) above
+        and _Q_FIRST_PERSON_RE.search(body) is None
+        and _Q_THIRD_PERSON_RE.search(body) is None
+    )
+
+
+def asks_the_bot(text: Any) -> bool:
+    """Round 6: some sentence of the turn asks the bot something. A spoken
+    answer whose sentences merely end in a tag ("right?", "you know?",
+    "na?") or that STT closed with "?" does not. Pure."""
+    clean = _clean(text)
+    return any(_sentence_asks(s) for s in _Q_SENTENCE_RE.findall(clean))
 
 
 def carries_question(text: Any) -> bool:

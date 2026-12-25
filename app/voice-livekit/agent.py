@@ -8586,8 +8586,13 @@ async def _run_native_phone_screening(
         # An open question: a first-person statement of some length beside
         # the question is the answer; the normal flow (and the coverage judge)
         # reads the whole turn.
+        # Round 6: a shorter one counts when it shares a content word with the
+        # pending question ("Is it WFH? I have used Freshdesk for tickets.").
         return (
-            len(rest.split()) >= 8
+            (len(rest.split()) >= 8 or (
+                len(rest.split()) >= 5
+                and phone_doubt_ask._shares(question.objective_text, rest)  # noqa: SLF001
+            ))
             and re.match(r"(?i)\s*(?:i|i'm|i've|i am|my|we|currently|right now)\b", rest) is not None
             and phone.phone_turn_substance(rest) == phone.PHONE_SUBSTANCE_SUBSTANTIVE
             and not phone_candidate_qna_hold.refusal(rest)

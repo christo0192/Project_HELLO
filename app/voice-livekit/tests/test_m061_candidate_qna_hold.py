@@ -467,6 +467,105 @@ class TestRound3ThroughTheCoordinator(_HoldCall):
         self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[4]["instructions"])
 
 
+# Round 6 (live call 2026-12-25, shape only, invented words): spoken answers
+# with rhetorical tag questions were counted as candidate questions.
+TAG_ANSWER_A = (
+    "Sure, so this was at my last job in a broadband support team where I handled mostly chat and some "
+    "calls every shift. One of our older customers was having trouble with his monthly plan, right? So he "
+    "could only open a few channels and he had already called twice before he reached me, and he was quite "
+    "upset about it. I listened to the whole story first, then I checked his account on the billing screen "
+    "and saw that an old discount code had blocked the upgrade. I explained that to him in simple words, I "
+    "raised a ticket with the billing team, I followed up with them the same afternoon and I called him back "
+    "myself to confirm that everything was working again before I closed the case."
+)
+TAG_ANSWER_B = (
+    "Yeah, so on the result side, I closed that ticket in under two days because once I understood what "
+    "exactly was blocking him, I went to the back office team, found out what kind of fault it was and what "
+    "the real fix was that I could offer him, like to really solve the problem, right? How could he move to "
+    "the bigger plan and still keep his discount? That was the question I had to answer for him. In the end "
+    "he got the bigger plan at the old price, he gave us a full five star rating on the survey, and my team "
+    "lead shared the case in our weekly meeting as a good example of owning an issue from start to finish, "
+    "so I was really happy with how it ended for him and for the team as well."
+)
+
+
+class TestRound6TagQuestions(unittest.TestCase):
+    """Round 6: a spoken answer whose sentences end in a tag is not a candidate
+    question; real questions still are."""
+
+    REAL = (
+        "What are the shift timings?", "Is it work from home or office?", "Work from home or office?",
+        "And the salary?", "Okay, what would be the work timing?", "Can I work from home?",
+        "Do you provide a cab?", "The salary is fixed, right?", "Salary kitni hai?",
+        "Kya ye work from home hai?", "So my question is, what is the location?", "Will they provide a laptop?",
+        "What would be my working hours?", "Is it okay if I join next month?", "What is the in-hand salary",
+        "I wanted to ask, what are the timings?", "Where is the office?", "How many rounds are there?",
+        "When is the joining date?", "Who will be my manager?",
+        "Is there a cab facility? I have used Salesforce and Zendesk.",
+    )
+    TAGGED = (
+        TAG_ANSWER_A, TAG_ANSWER_B,
+        "I solved it in two days, you know? The customer was happy.",
+        "I handled it end to end, okay?", "We closed it the same day, isn't it?", "I worked on Zendesk, na?",
+        "Mera notice period thirty days hai, haina?", "I have used Zendesk and Freshdesk for two years?",
+        "So I asked him, what is your account number? He told me.",
+        "When it comes to that, I closed the ticket in a day, right?",
+        "How can he upgrade and get that benefit?", "Right?", "No?", "Is that okay?",
+        "What I did was I called the customer back the same day.",
+        "Like when a ticket stays open too long, what is the next step I can take for the customer, right?",
+    )
+
+    def test_tagged_answers_are_not_questions(self):
+        for text in self.TAGGED:
+            self.assertFalse(h.candidate_question(text), text)
+            self.assertNotEqual(h.hold_turn_kind(text), h.QUESTION, text)
+
+    def test_real_questions_still_count(self):
+        for text in self.REAL:
+            self.assertTrue(h.candidate_question(text), text)
+
+    def test_move_on_after_the_check_is_a_go_ahead(self):
+        for text in ("No, you can you can move on.", "No, you can move on.", "No, carry on.", "No, go ahead.",
+                     "Nothing else, continue."):
+            self.assertEqual(h.hold_turn_kind(text), h.GO_AHEAD, text)
+        self.assertNotEqual(h.hold_turn_kind("No, stop calling me."), h.GO_AHEAD)
+
+    def test_the_shared_reader_is_unchanged(self):
+        import phone_doubt_ask
+
+        self.assertTrue(phone_doubt_ask.real_question(TAG_ANSWER_A))  # its other callers keep today's reading
+
+
+class TestRound6ThroughTheCoordinator(_HoldCall):
+    """Round 6 at the coordinator: two tagged answers in a row never enter
+    HOLD; "No, you can you can move on." after the check resumes."""
+
+    cut_call = TestInterruptedHoldReply.cut_call
+    OPEN = TestRound3ThroughTheCoordinator.OPEN
+
+    def run_turns(self, rows):
+        return self.run_virtual(lambda clock: self.cut_call(clock, tuple(rows)), ON)
+
+    def test_two_tagged_answers_do_not_enter_hold(self):
+        out = self.run_turns([
+            ("crm", "I have used Salesforce and Zendesk for tickets and calls every day.", False),
+            ("esc", TAG_ANSWER_A, False),
+            ("sheets", TAG_ANSWER_B, False),
+        ])
+        self.assertNotIn("enter", out["log"])
+        for step in out["trace"]:
+            self.assertNotIn(h.HOLD_ANSWER_INSTRUCTION, step["instructions"])
+            self.assertNotEqual(step["fallback"], h.CHECK_LINE)
+        self.assertIn("esc", out["trace"][1]["keys"])  # the tagged answer is credited as today
+
+    def test_move_on_after_the_check_asks_the_held_question_again(self):
+        out = self.run_turns(self.OPEN + (("crm", "No, you can you can move on.", False),))
+        trace = out["trace"]
+        self.assertIn(h.HOLD_RESUME_LEAD.strip()[:40], trace[2]["instructions"])
+        self.assertNotIn("crm", trace[2]["keys"])
+        self.assertIn("exit_go_ahead", out["log"])
+
+
 class TestRound4CallbackInHold(_HoldCall):
     """Round 4 (g1): a callback request in HOLD goes to today's callback route,
     and the time reply belongs to the callback exchange, never to HOLD."""
