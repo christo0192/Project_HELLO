@@ -156,12 +156,28 @@ export function createR1BotsRouter(deps: R1BotsRouterDeps = {}): Router {
     return (await readVersionSummaries(db, [row.latest_version_id])).get(row.latest_version_id) ?? null;
   }
 
-  /** The latest version's facts of the live bots among `rows` (what candidates get, rulings R2.8). */
+  /**
+   * The latest version's facts of the live bots among `rows` (what candidates get, rulings R2.8). Never
+   * fails the answer: a failed read gives no facts, and a version whose script does not parse gives no
+   * estimate; those rows show the draft's estimate (`candidateEstimateSeconds`), as before versions were
+   * read. Either case is logged once per call, closed words only.
+   */
   async function liveFacts(rows: readonly BotRow[]): Promise<Map<string, VersionFacts>> {
     const ids = rows
       .filter((row) => row.status === 'live' && typeof row.latest_version_id === 'string')
       .map((row) => row.latest_version_id as string);
-    return ids.length === 0 ? new Map() : readVersionFacts(db, ids);
+    if (ids.length === 0) return new Map();
+    let facts: Map<string, VersionFacts>;
+    try {
+      facts = await readVersionFacts(db, ids);
+    } catch {
+      logger.warn('unknown_event', { error_category: 'r1_bots_live_estimate_unreadable', error_type: 'read_failed' });
+      return new Map();
+    }
+    if (ids.some((id) => facts.get(id)?.total_seconds === null)) {
+      logger.warn('unknown_event', { error_category: 'r1_bots_live_estimate_unreadable', error_type: 'script_unparsable' });
+    }
+    return facts;
   }
 
   async function answerBot(req: Request, res: Response, row: BotRow, status = 200): Promise<void> {

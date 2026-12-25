@@ -538,17 +538,20 @@ export interface PresentContext {
   jobsCount: number;
   /**
    * The latest version's facts (`readVersionFacts`), read for a live bot: its estimate is what
-   * candidates get. Absent or null = the draft's estimate is shown.
+   * candidates get. Absent or null (or a version whose script does not parse) = the draft's estimate is
+   * shown.
    */
   latestFacts?: VersionFacts | null;
 }
 
 /**
  * The estimate in seconds that the list and the job picker show (rulings R2.8): what candidates get,
- * the published version's while the bot is live, the draft's otherwise. Null when not known.
+ * the published version's while the bot is live, the draft's otherwise. A live bot whose version could
+ * not be read, or whose stored script does not parse, falls back to the draft's estimate, as the list
+ * showed before it read versions. Null when not known.
  */
 export function candidateEstimateSeconds(row: BotRow, ctx: Pick<PresentContext, 'latestFacts'>): number | null {
-  if (row.status === 'live' && ctx.latestFacts) return ctx.latestFacts.total_seconds;
+  if (row.status === 'live' && ctx.latestFacts && ctx.latestFacts.total_seconds !== null) return ctx.latestFacts.total_seconds;
   return estimateOf(row.draft_script)?.total_seconds ?? null;
 }
 
