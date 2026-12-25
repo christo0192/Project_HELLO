@@ -75,6 +75,12 @@ SAFETY_STOP_SECONDS = 3600.0
 RESIDENCY_SECONDS = 4680.0
 # R1.9: the ledger's interview and topic seconds (the API accepts up to 4800 s).
 LEDGER_SECONDS_MAX = 4800.0
+# The previous API release's ledger limits (``interview_seconds`` <= 2200, topic ``seconds`` <= 1800).
+# A ledger that API refuses is posted once more clamped to them (``old_api_ledger``), so a rollback of
+# the API alone never costs a long interview its statuses or its verdict.  These two can go once no
+# API release with those limits can be rolled back to.
+OLD_API_INTERVIEW_SECONDS_MAX = 2200.0
+OLD_API_TOPIC_SECONDS_MAX = 1800.0
 # R1.9: ``pacing.effective_minutes`` is retired in place at this value (an older API requires it).
 RETIRED_EFFECTIVE_MINUTES = 30
 # R1.8: per topic, at most this many follow-ups (or rewordings) cut before they were heard give their
@@ -1554,9 +1560,19 @@ class Conductor:
             return []
         if self._track:
             self.disturbed()
-            if not self._prompt_delivered and self._prompt is not None:
-                return self.current_prompt()
+        if self._landing_due():
+            return self.on_deadline(hard=False)  # never the question again with no time to answer it
+        if self._track and not self._prompt_delivered and self._prompt is not None:
+            return self.current_prompt()
         return self._emit(self._unrecorded_moves(self._restate_now()))
+
+    def _landing_due(self) -> bool:
+        """The landing's soft deadline has already passed in the questions part (a hold or a
+        disconnect ran across it): the place to land is now, not after restating the question."""
+        if self.phase not in ("intro", "qualify", "core"):
+            return False
+        left = self.deadline_left()
+        return left is not None and left <= 0
 
     def _unrecorded_moves(self, moves: list[Action]) -> list[Action]:
         """Round 5 (Y2): a restate said after a hold or a rejoin never counts toward the loop
@@ -1664,6 +1680,9 @@ class Conductor:
             return []
         self.disturbed()
         self._hold_restate = []
+        if restate and self._landing_due():
+            # The hold ran across the landing: land once, now, instead of restating the question.
+            return self.on_deadline(hard=False)
         if restate and self._prompt_delivered and not self._staged:
             moves = self._emit(self._unrecorded_moves(self._restate_now()))
             self._hold_restate = list(self._staged)
@@ -3327,3 +3346,21 @@ def agenda_minutes(script: StructuredScript) -> int:
     join page, the dashboard and Lexy give one number for one script."""
     minutes = estimate_minutes(estimate_structured(script).total_seconds)
     return min(minutes, int(SAFETY_STOP_SECONDS // 60))
+
+
+def old_api_ledger(ledger: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The same ledger clamped to the previous API release's limits (``interview_seconds`` at
+    ``OLD_API_INTERVIEW_SECONDS_MAX``, every topic's ``seconds`` at ``OLD_API_TOPIC_SECONDS_MAX``);
+    statuses, flags, ``end_reason`` and ``pacing`` are unchanged.  None when the ledger is already
+    within those limits (nothing to retry: a refusal then has another cause)."""
+    topics = ledger.get("topics") or []
+    over = float(ledger.get("interview_seconds") or 0.0) > OLD_API_INTERVIEW_SECONDS_MAX or any(
+        float(topic.get("seconds") or 0.0) > OLD_API_TOPIC_SECONDS_MAX for topic in topics)
+    if not over:
+        return None
+    clamped = dict(ledger)
+    clamped["interview_seconds"] = min(OLD_API_INTERVIEW_SECONDS_MAX, float(ledger.get("interview_seconds") or 0.0))
+    clamped["topics"] = [
+        {**topic, "seconds": min(OLD_API_TOPIC_SECONDS_MAX, float(topic.get("seconds") or 0.0))} for topic in topics
+    ]
+    return clamped

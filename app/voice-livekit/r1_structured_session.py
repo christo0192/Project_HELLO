@@ -73,6 +73,7 @@ from r1_structured_conductor import (
     reask_keeps_meaning,
     is_strict_yes,
     judge_key,
+    old_api_ledger,
 )
 from r1_structured_estimate import estimate_structured
 from r1_structured_guard import speakable_remainder, speech_guard
@@ -93,8 +94,6 @@ STRUCTURED_TIMING = dataclasses.replace(
     LEGACY_TIMING,
     forced_close_sec=STRUCTURED_FORCED_CLOSE_SECONDS,
     residency_sec=int(STRUCTURED_RESIDENCY_SECONDS),
-    usage_bound_sec=4710,
-    interview_minutes=60,
 )
 
 # The phases a structured topic is asked in: committed turns there go to the driver.
@@ -1750,27 +1749,39 @@ class R1StructuredInterview(_base.R1Interview):
             return
         async with self._st_ledger_lock:
             seq = conductor.next_seq()
-            payload = {
-                "room": _base._room_name(self.ctx),
-                "seq": seq,
-                "final": bool(final),
-                "ledger": conductor.ledger(final=final),
-            }
-            try:
+            room = _base._room_name(self.ctx)
+            ledger = conductor.ledger(final=final)
+
+            async def send(body: dict[str, Any]) -> Any:
                 poster = getattr(self.writer, "structured_ledger", None)
                 if callable(poster):
                     # A writer that carries the post itself (``R1TurnWriter`` does not, yet).
-                    await asyncio.wait_for(
-                        poster(payload["ledger"], seq=seq, final=bool(final), room=payload["room"]),
+                    return await asyncio.wait_for(
+                        poster(body, seq=seq, final=bool(final), room=room),
                         LEDGER_POST_SECONDS + 1.0,
                     )
-                else:
-                    from r1_context import _request_json
+                from r1_context import _request_json
 
-                    await asyncio.wait_for(
-                        asyncio.to_thread(_request_json, LEDGER_PATH, payload, LEDGER_POST_SECONDS),
-                        LEDGER_POST_SECONDS + 1.0,
-                    )
+                payload = {"room": room, "seq": seq, "final": bool(final), "ledger": body}
+                return await asyncio.wait_for(
+                    asyncio.to_thread(_request_json, LEDGER_PATH, payload, LEDGER_POST_SECONDS),
+                    LEDGER_POST_SECONDS + 1.0,
+                )
+
+            try:
+                try:
+                    if _bad_request(await send(ledger)):
+                        raise _LedgerRefused()
+                except Exception as exc:  # noqa: BLE001 - a 400 gets one retry below, all else is logged
+                    older = old_api_ledger(ledger) if _bad_request(exc) else None
+                    if older is None:
+                        raise
+                    # Fail-safe for an API rolled back to the old ledger limits: the same ledger, its
+                    # seconds clamped to them, posted ONCE more (statuses and the verdict survive).
+                    _log.warn("unknown_event", error_type="r1_structured_ledger_old_bounds", option_count=seq,
+                              status=1 if final else 0)
+                    if _bad_request(await send(older)):
+                        raise _LedgerRefused() from None
             except Exception as exc:  # noqa: BLE001 - the ledger never blocks the interview
                 _log.warn(
                     "unknown_event", error_type="r1_structured_ledger_failed",
@@ -1780,6 +1791,17 @@ class R1StructuredInterview(_base.R1Interview):
                 return
             _log.info("unknown_event", error_type="r1_structured_ledger", option_count=seq,
                       status=1 if final else 0)
+
+
+class _LedgerRefused(Exception):
+    """The API answered a ledger post with 400 (a writer that returns the status instead of raising)."""
+
+    status = 400
+
+
+def _bad_request(answer: object) -> bool:
+    """A 400 from the ledger route: an ``HTTPError`` (``code``) or an answer / error with ``status``."""
+    return getattr(answer, "code", None) == 400 or getattr(answer, "status", None) == 400
 
 
 # Fixed fallbacks that ask something: once spoken they are the open question.
