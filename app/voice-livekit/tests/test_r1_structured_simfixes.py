@@ -4,10 +4,16 @@ S1  A clarification on a Yes/no criteria topic (main interview or must-have chec
     the no: the model's line is spoken only when it is yes/no-shaped (an auxiliary first, or "So," /
     "Just to be clear," and an auxiliary) or asks what the answer depends on / means; anything else is
     refused and the fixed "Just so I have it right: " + the recruiter's question is spoken.  The caps
-    1 / 2 / 2 hold; a competency topic's follow-ups are not touched by this rule.
+    1 / 2 / 2 hold; a competency topic's follow-ups are not touched by this rule.  (A clarification is
+    triggered here by a HEDGED answer, "It's okay, I guess." / "Mostly, I think so.": under the S2
+    addendum "Yeah, my English is okay for that." is a clear yes and wants none.)
 S2  A clear yes or no at the start of a long answer settles EVERY Yes/no topic, whatever the judge
-    said (``off_topic``, ``unclear``, coverage none): no clarification.  "Yeah, I think I can manage
-    that." is not clear.  A must-have check's clear no is still read back and must be confirmed.
+    said (``off_topic``, ``unclear``, coverage none): no clarification.  Addendum (orchestrator,
+    2026-12-26): an opening clause with a hedge (think, guess, suppose, probably, maybe, mostly, more
+    or less, depends, sometimes, ...) is NOT clear and the judge's reading stands; one with none is
+    ("Yeah, my English is okay for that." is a clear yes).  A must-have check's clear no is still read
+    back and must be confirmed; a hedged "Yes, I think I can." follows the judge (pass passes, unclear
+    gets a clarification and no fail).
 S3  The judge is shown the START of a long turn (not only its newest 1,200 characters); a long
     (40+ words) first answer the judge calls ``off_topic`` is never met with "Let's come back to the
     question." and the question again, but with a follow-up on a missing point.  A short off-topic
@@ -116,6 +122,10 @@ OTHER_TALK_400 = words_of(400, _OTHER, _SHOP)
 RAMBLE_YES = "Yes, absolutely, I can work rotating shifts with some weekends. " + OTHER_TALK_400
 RAMBLE_NO = "No, I can't work rotating shifts that include weekends. " + OTHER_TALK_400
 UNCLEAR_YES = "Yeah, I think I can manage that."
+# Ruling S2 (addendum): an opening with a hedge is not clear; one with none is.
+PLAIN_OKAY = "Yeah, my English is okay for that."  # no hedge: a clear yes
+HEDGED_OKAY = "It's okay, I guess."  # hedged: a clarification can be wanted
+HEDGED_MOSTLY = "Mostly, I think so."
 GATE_NO = "No, I'm not able to work weekends at all."
 GATE_NO_RAMBLE = GATE_NO + " I look after my father on weekends. " + OTHER_TALK_400
 
@@ -227,7 +237,7 @@ class TestS1ClarificationFallbackAndCaps(SimFixCase):
         t, nxt = cb.topic("criteria", "deep_dive", question=ENGLISH_Q), cb.topic()
         run = self.run_of(cb.context(sections=[cb.section(t, nxt)]))
         expected = CLARIFY_FRAME + ENGLISH_Q
-        for n, answer in enumerate(("Yeah, my English is okay for that.", "It's fine, I suppose."), start=1):
+        for n, answer in enumerate((HEDGED_OKAY, HEDGED_MOSTLY), start=1):
             with self.subTest(clarification=n):
                 _got, raw = run.keep_turn(answer, UNCLEAR_YES_NO)
                 worded = run.worded_on(t, raw)
@@ -297,6 +307,52 @@ class TestS2ClearOpeningSettlesEveryYesNoTopic(SimFixCase):
             for name, reading in (("off_topic", OFF_TOPIC_YES_NO), ("unclear", UNCLEAR_YES_NO)):
                 with self.subTest(depth=depth, reading=name):
                     self.settle(depth, RAMBLE_NO, reading)
+
+    def test_a_plain_yeah_with_no_hedge_read_unclear_ends_the_topic_with_no_clarification(self) -> None:
+        """S2 addendum: "Yeah, my English is okay for that." has no hedge: a clear yes, whatever the
+        judge said."""
+        for depth in self.DEPTHS:
+            with self.subTest(depth=depth):
+                self.settle(depth, PLAIN_OKAY, UNCLEAR_YES_NO)
+
+    def assertClarified(self, depth: str, text: str, reading: dict[str, Any]) -> None:
+        t, nxt = cb.topic("criteria", depth, question=SHIFTS_Q), cb.topic()
+        run = self.run_of(cb.context(sections=[cb.section(t, nxt)]))
+        run.turn(text, reading)
+        self.assertEqual(len(run.worded_on(t)), 1, f"no clarification after {text!r}: {run.lines()}")
+        self.assertFalse(run.ask_times(nxt), f"the topic was left on the hedged answer {text!r}")
+
+    def test_control_a_hedged_opening_read_unclear_gets_a_clarification(self) -> None:
+        """S2 addendum: a hedge in the opening clause ("think", "probably") is not clear: the judge's
+        unclear reading stands."""
+        for text in ("Yes, I think so.", "Probably, yes.", "No, not really, I think."):
+            for depth in self.DEPTHS:
+                with self.subTest(text=text, depth=depth):
+                    self.assertClarified(depth, text, UNCLEAR_YES_NO)
+
+    def check_run(self) -> tuple[SRun, dict[str, Any], dict[str, Any]]:
+        check = cb.topic("criteria", "minimal", question=WEEKEND_Q, pass_rule="Works two weekend days a month.")
+        nxt = cb.topic()
+        return self.run_of(cb.context(checks=[check], sections=[cb.section(nxt)])), check, nxt
+
+    def test_control_a_must_have_checks_hedged_yes_read_pass_still_passes(self) -> None:
+        run, check, nxt = self.check_run()
+        got = run.turn("Yes, I think I can.", cb.judge("answer", "covered", criteria="yes", gate="pass"))
+        self.assertEqual(run.worded_on(check), [], f"a clarification after a pass reading: {got}")
+        self.assertNotIn("S-CONFIRM-HEARD", run.lines(got))
+        self.assertNotIn("S-GATE-END", run.lines(got))
+        self.assertAsked(run, nxt)
+        self.assertEqual(run.row(check["id"])["live_gate"], "pass")
+
+    def test_control_a_must_have_checks_hedged_yes_read_unclear_gets_a_clarification_and_no_fail(self) -> None:
+        run, check, nxt = self.check_run()
+        got = run.turn("Yes, I think I can.", cb.judge("answer", "partial", criteria="unclear", gate="unclear"))
+        self.assertEqual(len(run.worded_on(check)), 1, f"no clarification on the must-have check: {got}")
+        self.assertNotIn("S-CONFIRM-HEARD", run.lines(got))
+        self.assertNotIn("S-GATE-END", run.lines(got))
+        self.assertIsNone(run.ended)
+        self.assertFalse(run.ask_times(nxt))
+        self.assertNotEqual(run.row(check["id"])["live_gate"], "fail")
 
     def test_control_yeah_i_think_i_can_manage_that_still_gets_a_clarification(self) -> None:
         for depth in self.DEPTHS:
@@ -448,13 +504,13 @@ class SpokenSim(ReviewSim):
 class TestS1YesNoClarificationWording(SpokenSim):
     async def test_a_clarification_that_digs_for_depth_is_refused_and_the_fixed_frame_is_spoken(self) -> None:
         core = [session_topic("criteria", "deep_dive", question=ENGLISH_Q), session_topic()]
-        spoken = await self.spoken_after(core=core, answer="Yeah, my English is okay for that.",
+        spoken = await self.spoken_after(core=core, answer=HEDGED_OKAY,
                                          reading=UNCLEAR_YES_NO, line=DIG_LINE)
         self.assertEqual(spoken, CLARIFY_FRAME + ENGLISH_Q)
 
     async def test_a_yes_no_shaped_clarification_is_accepted(self) -> None:
         core = [session_topic("criteria", "deep_dive", question=ENGLISH_Q), session_topic()]
-        spoken = await self.spoken_after(core=core, answer="Yeah, my English is okay for that.",
+        spoken = await self.spoken_after(core=core, answer=HEDGED_OKAY,
                                          reading=UNCLEAR_YES_NO, line=YES_NO_LINE)
         self.assertEqual(spoken, YES_NO_LINE)
 
