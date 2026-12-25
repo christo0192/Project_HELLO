@@ -46,6 +46,8 @@ LINES: dict[str, tuple[str, ...]] = {
     "S-PROBE-MORE": ("Could you tell me a little more about that?",),
     "S-PROBE-EXAMPLE": ("Can you give me a specific example?",),
     "S-AS-I-WAS-ASKING": ("I was asking: {question}",),
+    # Sim fixes S1: a yes/no clarification the model could not give: the TA's question as written.
+    "S-CLARIFY-YES-NO": ("Just so I have it right: {question}",),
     # The candidate's questions in the wrap-up.
     "S-ANYTHING-ELSE": ("Is there anything else you'd like to ask?",),
     "S-THANKS-QUESTIONS": ("Thanks for your questions.",),
@@ -124,4 +126,4 @@ def lines_digest() -> str:
 
 # The pin: a change to any spoken line changes the digest, and the pin test fails until this is
 # updated on purpose.
-STRUCTURED_LINES_SHA256 = "062a4dabde9c5deab8f02e2b23f612f7eba068660ff5c85200bc44db2881cfff"
+STRUCTURED_LINES_SHA256 = "3c19bf010b57728dbbf4e170dc12a3ec62ce835d97a2713d9eb59a632f67e20a"

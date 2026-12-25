@@ -2595,7 +2595,8 @@ class TestRound7Pins(unittest.TestCase):
 
     def test_pins_the_prompts_digest_matches_the_notes_in_use(self) -> None:
         prompts = _import("r1_structured_prompts")
-        names = ("JUDGE", "ANSWER_SELECT", "FOLLOW_UP", "REWORD", "REASK", "REASK_STRICT", "MEANING")  # round 9
+        # Sim fixes S1: the CLARIFY note joins the pinned notes.
+        names = ("JUDGE", "ANSWER_SELECT", "FOLLOW_UP", "REWORD", "CLARIFY", "REASK", "REASK_STRICT", "MEANING")
         notes = {name: getattr(prompts, name) for name in names}
         self.assertEqual(self.digest(notes), prompts.STRUCTURED_PROMPTS_SHA256, "a prompt changed without its pin")
 

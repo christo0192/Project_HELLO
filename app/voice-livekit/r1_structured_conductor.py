@@ -125,6 +125,8 @@ TOPIC_BUDGET_MIN_SECONDS = 45.0
 UNDELIVERED_WAIT_SECONDS = 2.0
 THIN_WORDS = 12  # Light: a follow-up only for an answer under 12 substantive words
 OPEN_ENDED_MIN_WORDS = 8
+# Sim fixes S3: a first answer this long that the judge calls off topic is a partial answer.
+LONG_ANSWER_WORDS = 40
 HEARD_MAX_WORDS = 12
 HEARD_MAX_CHARS = 120
 
@@ -514,12 +516,18 @@ class SayText:
 
 @dataclass(frozen=True)
 class WordMove:
-    """A model-worded follow-up or rewording (question mode), else ``fallback`` as written."""
+    """A model-worded follow-up or rewording (question mode), else ``fallback`` as written.
+
+    Sim fixes S1: ``clarify`` marks a follow-up on a yes/no criteria topic (a clarification): it is
+    worded with the ``CLARIFY`` note, must pass ``clarification_refusal`` as well, and falls back to
+    ``S-CLARIFY-YES-NO``; it is counted, given back, audited and spoken as a follow-up."""
 
     move: str  # follow_up | reword
     topic_id: str
     focus: tuple[int, ...]
     fallback: SayLine | SayText
+    clarify: bool = False
+    seq: int = 0  # review R7: the clarification's sequence number in the interview (its log key)
 
     kind = "worded"
     line_id = None
@@ -675,6 +683,7 @@ class Conductor:
         self._recent_lines: list[str] = []
         self.loop_breaks = 0
         self._model_turns: list[int] = []
+        self._clarify_seq = 0  # review R7: clarifications issued so far (each move's log key)
         self._forced_close_left: Callable[[], float] | None = None
         self._paused_at: float | None = None
         self._paused_total = 0.0
@@ -1915,10 +1924,28 @@ class Conductor:
             return [SayLine("S-CONFIRM-END")]
         if kind == "off_topic" and not judge.fallback:
             opening = self._opening_yes_no(state, text)
-            if opening is not None:
+            if opening == "unclear":
+                # Review R1: a hedged "Yes, ..." / "No, ..." is an answer, never a clear one: criteria
+                # (and a must-have's gate) unclear, so a clarification follows; no read-back, no gate
+                # move and no redirect.
+                coverage = judge.coverage if judge.coverage in ("partial", "covered") else "partial"
+                judge = replace(
+                    judge, kind="answer", coverage=coverage,
+                    criteria="unclear" if topic.kind == "criteria" else judge.criteria,
+                    gate="unclear" if topic.block == "qualify" else judge.gate,
+                )
+                kind = "answer"
+            elif opening is not None:
                 # Z11 (b): a yes/no question answered by the turn's opening "Yes, ..." / "No, ..."
                 # is answered, whatever the rest wanders into: kept, never redirected or asked again.
                 judge = self._clear_opening_reading(state, text, judge, opening)
+                kind = "answer"
+            elif self._long_first_answer(state, text):
+                # Sim fixes S3: a long first answer to a competency or open-ended question is never
+                # redirected and asked again: a partial answer with nothing covered, so the missing
+                # points are followed up instead.
+                points = len(requirement_points(topic.requirements))
+                judge = replace(judge, kind="answer", coverage="partial", missing=tuple(range(1, points + 1)))
                 kind = "answer"
         if kind == "clarify":
             if judge.coverage != "none" and not judge.fallback:
@@ -1994,6 +2021,7 @@ class Conductor:
                 return [*lead, *plain, *after]
             return [SayLine(line), *self._restate(as_i_was_asking=False)]
         # An answer.
+        judge = self._settled_yes_no(state, text, judge)
         self._keep_answer(state, text)
         state.coverage = judge.coverage
         state.missing = judge.missing
@@ -2005,7 +2033,8 @@ class Conductor:
 
     def _opening_yes_no(self, state: TopicState, text: str) -> str | None:
         """Z11 (b): "yes" / "no" when the open question asks for a yes or a no and the turn's first
-        sentence opens with a clear yes or a clear no; None otherwise."""
+        sentence opens with a clear yes or a clear no; "unclear" when that yes or no is hedged (review
+        R1); None otherwise."""
         question = state.open_question or state.topic.question
         if not _is_yes_no_question(shape_sentence(question)):
             return None
@@ -2026,6 +2055,39 @@ class Conductor:
             return replace(reading, gate="pass", criteria="yes")
         heard = _opening_sentence(text)
         return replace(reading, gate="fail", criteria="no", heard=" ".join(heard.split()[:HEARD_MAX_WORDS]))
+
+    def _settled_yes_no(self, state: TopicState, text: str, judge: JudgeResult) -> JudgeResult:
+        """Sim fixes S2: on a yes/no criteria topic of the main interview (not a must-have check,
+        whose gate rules stay as they are), an answer whose opening clause is a clear yes or a clear
+        no (Z11's reading; a hedge makes it unclear) settles the topic's criteria reading, whatever
+        the judge said (``unclear`` or null, coverage none, a late judge).  A reading the judge already
+        gave as yes or no is kept; an instruction turn never settles it (round 7, F4).  Review R2: a
+        take-back word early in the turn (``_takes_back``) leaves the judge's reading; review R7: so does
+        a recruiter question with a negation in it (the must-have path's own guard)."""
+        topic = state.topic
+        if (
+            topic.kind != "criteria" or topic.block == "qualify" or self._instruction_turn
+            or judge.criteria in ("yes", "no")
+            or _REASK_NEGATION_RE.search(topic.question.lower()) is not None
+        ):
+            return judge
+        opening = self._opening_yes_no(state, text)
+        if opening not in ("yes", "no") or _takes_back(text):
+            return judge
+        coverage = judge.coverage if judge.coverage in ("partial", "covered") else "partial"
+        return replace(judge, kind="answer", criteria=opening, coverage=coverage)
+
+    def _long_first_answer(self, state: TopicState, text: str) -> bool:
+        """Sim fixes S3: the turn is the first answer to a competency or open-ended question of the
+        main interview (a warm-up included; never a must-have check or a wrap-up topic) that has at
+        least one requirement point (review R6: without points today's redirect stays), and it is long
+        (at least ``LONG_ANSWER_WORDS`` words)."""
+        topic = state.topic
+        return (
+            topic.kind in ("competency", "open_ended") and topic.block not in ("qualify", "wrapup")
+            and bool(requirement_points(topic.requirements)) and not state.answers
+            and len(_WORD_RE.findall(text)) >= LONG_ANSWER_WORDS
+        )
 
     def _questions_time_promised(self) -> bool:
         """S-LATER promises time for questions only when the closing really has it (ruling P4)."""
@@ -2145,11 +2207,17 @@ class Conductor:
         return judge.coverage != "covered" or bool(judge.missing)
 
     def _follow_up(self, state: TopicState, judge: JudgeResult) -> list[Action]:
-        if state.topic.kind == "criteria":
-            state.clarifications += 1
-        else:
-            state.follow_ups += 1
         focus = judge.missing[:1]
+        if state.topic.kind == "criteria":
+            # Sim fixes S1: a yes/no clarification asks for the yes or the no (the CLARIFY note and
+            # ``clarification_refusal``); refused, unavailable or late: the TA's question, as written,
+            # after a fixed frame.  It counts once either way.
+            state.clarifications += 1
+            self._clarify_seq += 1
+            fallback = SayLine("S-CLARIFY-YES-NO", (("question", state.topic.question),), interruptible=True,
+                               topic_id=state.id)
+            return [WordMove("follow_up", state.id, tuple(focus), fallback, clarify=True, seq=self._clarify_seq)]
+        state.follow_ups += 1
         # A refused or late follow-up falls back to a neutral probe (never the topic title, as if
         # nothing had been answered): more of the same while points are missing or the answer was
         # thin, an example when the depth asks for one more layer.
@@ -2571,7 +2639,7 @@ class Conductor:
 # Lines that ask something: the prompt of a decision (round 3).
 _PROMPT_LINES = frozenset({
     "S-CONFIRM-HEARD", "S-CONFIRM-END", "S-ANYTHING-ELSE", "S-STILL-THERE", "S-AS-I-WAS-ASKING", "S-OFFER-REPEAT",
-    "S-REWORD-FALLBACK", "S-PROBE-MORE", "S-PROBE-EXAMPLE",
+    "S-REWORD-FALLBACK", "S-PROBE-MORE", "S-PROBE-EXAMPLE", "S-CLARIFY-YES-NO",
 })
 # Transition lines: owed until said (a cut one is said again before the prompt).
 _BRIDGE_LINES = frozenset({
@@ -2674,13 +2742,44 @@ _TERMS_ASIDE_RE = re.compile(
 
 _CLEAR_YES_LEADS = frozenset({"yes", "yeah", "yep", "yup", "haan", "absolutely", "definitely", "certainly"})
 _CLEAR_YES_DOUBT = frozenset({"not", "no", "never", "but", "although", "though", "except", "maybe", "partly"})
+# Sim fixes S2 (orchestrator's rulings, with review R3): hedges.  A yes or a no whose reply (or opening
+# clause) holds one of these whole words or phrases is never a CLEAR yes or no ("Yeah, I think I can
+# manage that.", "More or less."): the opening reader calls it "unclear".  One list, used by
+# ``_clear_yes`` and ``_opening_clear_reply`` alike (must-have checks included).  "kind of" and "sort of"
+# count only when nothing but punctuation or the end of the clause follows them ("Yeah, kind of." is
+# hedged; "this kind of work" is not).
+_HEDGE_WORDS = frozenset({
+    "think", "guess", "suppose", "probably", "maybe", "perhaps", "possibly", "mostly", "mainly", "hopefully",
+    "might", "unsure", "depends", "try", "trying", "sometimes", "usually", "generally",
+})
+_HEDGE_PHRASES = ("should be", "more or less", "not sure", "in most cases")
+_HEDGE_TAIL_RE = re.compile(r"\b(?:kind|sort)\s+of\s*(?:[.,!?;:\u2026]|$)")
+
+
+def _has_hedge(text: object) -> bool:
+    """Sim fixes S2: ``text`` (a reply or a clause after its reply word) holds a hedge."""
+    low = str(text or "").lower().replace("\u2019", "'").strip()
+    words = fold_reply(low.replace("n't", " not")).split()
+    if set(words) & _HEDGE_WORDS:
+        return True
+    padded = " " + " ".join(words) + " "
+    if any(" " + phrase + " " in padded for phrase in _HEDGE_PHRASES):
+        return True
+    return _HEDGE_TAIL_RE.search(low) is not None
+
+
+def _after_first_word(text: object) -> str:
+    """The text after its first word (the reply word of "Yes, ..." / "No, ...")."""
+    parts = str(text or "").strip().split(None, 1)
+    return parts[1] if len(parts) > 1 else ""
 
 
 def _clear_yes(text: object) -> bool:
     """Round 6 (Z10): the reply opens with a yes and says nothing that hedges or negates it."""
     raw = str(text or "")
     words = fold_reply(raw.lower().replace("’", "'").replace("n't", " not")).split()
-    return "?" not in raw and bool(words) and words[0] in _CLEAR_YES_LEADS and not set(words[1:]) & _CLEAR_YES_DOUBT
+    return "?" not in raw and bool(words) and words[0] in _CLEAR_YES_LEADS \
+        and not set(words[1:]) & _CLEAR_YES_DOUBT and not _has_hedge(_after_first_word(raw))
 
 
 _OPENING_SENTENCE_RE = re.compile(r"^(.+?[.!?])(?:\s|$)", re.DOTALL)
@@ -2713,10 +2812,16 @@ def _opening_clause(text: object) -> str:
     return " ".join(clause.split()[:OPENING_CLAUSE_WORDS]).strip()
 
 
+# Review R1 (extended): the yes and no words a hedged opening clause may hold anywhere.
+_YES_NO_WORDS = frozenset({"yes", "yeah", "yep", "yup", "haan", "no", "nope", "nah"})
+
+
 def _opening_clear_reply(text: object) -> str | None:
     """Z11 (b): "yes" when the turn's opening clause is a clear yes (``_clear_yes``), "no" when it
     opens with a plain no that the clause itself does not turn round; None otherwise ("Yes, but ...",
-    "No, but ...", "Yes?" and anything else go to the judge's own reading)."""
+    "No, but ...", "Yes?" and anything else go to the judge's own reading).  Review R1: "unclear" for a
+    yes or a no whose clause holds a hedge ("Yeah, I think I can manage that.", "No, I don't think
+    so."): an answer, but never a clear one (it settles nothing and moves no gate)."""
     raw = str(text or "")
     words_all = fold_reply(raw.lower().replace("\u2019", "'")).split()
     if len(words_all) > 1 and words_all[1] in _TURN_ROUND_WORDS:
@@ -2724,13 +2829,112 @@ def _opening_clear_reply(text: object) -> str | None:
     clause = _opening_clause(raw)
     if "?" in clause:
         return None
-    if _clear_yes(clause):
-        return "yes"
-    words = fold_reply(clause.lower().replace("\u2019", "'")).split()
-    if words and words[0] in ("no", "nope", "nah") \
-            and not set(words[1:]) & {"but", "although", "though", "except", "however", "yes", "actually"}:
-        return "no"
+    words = fold_reply(clause.lower().replace("\u2019", "'").replace("n't", " not")).split()
+    if not words:
+        return None
+    if words[0] in _CLEAR_YES_LEADS:
+        if _has_hedge(_after_first_word(clause)):
+            return "unclear"
+        return "yes" if _clear_yes(clause) else None
+    if words[0] in ("no", "nope", "nah"):
+        if set(words[1:]) & {"but", "although", "though", "except", "however", "yes", "actually"}:
+            return None
+        return "unclear" if _has_hedge(_after_first_word(clause)) else "no"
+    if set(words) & _YES_NO_WORDS and _has_hedge(clause):
+        # Review R1 (extended): a hedge first and a yes or no after it ("Sort of, yes.", "Probably not,
+        # no.", "I think so, yes."): an answer, not yet clear.  A hedge with no yes or no word is left
+        # to the judge, as before.
+        return "unclear"
     return None
+
+
+# Review R2: words that take back an opening yes or no ("Yes, I can work weekends. But not Sundays.").
+# Looked for in the turn's first two sentences, at most its first ``TAKE_BACK_WORDS`` words.
+_TAKE_BACK_WORDS = frozenset({"but", "except", "although", "though", "however", "unless", "only", "provided", "if"})
+_TAKE_BACK_PHRASES = ("apart from", "as long as")
+TAKE_BACK_WORDS = 30
+_SENTENCE_END_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _takes_back(text: object) -> bool:
+    """Review R2: a take-back word or phrase in the turn's first two sentences, within its first
+    ``TAKE_BACK_WORDS`` words (whichever ends first)."""
+    raw = " ".join(str(text or "").split())
+    window = " ".join(_SENTENCE_END_SPLIT_RE.split(raw)[:2]).split()[:TAKE_BACK_WORDS]
+    words = fold_reply(" ".join(window).lower().replace("\u2019", "'")).split()
+    if set(words) & _TAKE_BACK_WORDS:
+        return True
+    padded = " " + " ".join(words) + " "
+    return any(" " + phrase + " " in padded for phrase in _TAKE_BACK_PHRASES)
+
+
+# Sim fixes S1: the hard check of a model-worded yes/no clarification.  Accepted only when it is a
+# yes/no-shaped question (it opens with an auxiliary, after an optional "so," or "just to be clear,")
+# or it asks what the answer depends on or what the candidate's own (quoted) words mean; never a
+# question that digs for an account, an example or depth.  Review R4: a yes/no-shaped line may add no
+# content word and no condition word to the recruiter's question; "depend" must be "depend(s|ing) on".
+_CLARIFY_LEAD_RE = re.compile(r"^(?:so|just to be clear|just to be sure|just to check|to be clear)\s*,?\s+")
+_CLARIFY_DIG_RE = re.compile(
+    r"\b(?:tell me|describe|walk me through|talk me through|what experience|how did you|give me an example"
+    r"|an example of|explain"
+    # Review R4.
+    r"|say more|tell us|shar(?:e|es|ing)|elaborate|expand on|examples?|experiences?|in detail|what kind of"
+    r"|what sort of|how often|how long|how many|how much|why)\b"
+)
+_CLARIFY_DEPEND_RE = re.compile(r"\bdepend(?:s|ing)?\s+on\b")
+_CLARIFY_QUOTED_RE = re.compile(
+    r"(?:^|[\s(])['\"‘“]([^'\"‘’“”]{2,60})['\"’”](?=[\s,.?!;:)]|$)"
+)
+
+
+def clarification_refusal(text: object, answers: Sequence[str] = (), question: str = "") -> str | None:
+    """Sim fixes S1: None when ``text`` may be spoken as a yes/no clarification, else the reason
+    (``empty``, ``not_a_question``, ``digs``, ``adds_content``, ``not_yes_no``).  ``answers`` are the
+    candidate's answers on the topic (a quoted hedge must be their own words); ``question`` is the
+    recruiter's question (review R4: a yes/no-shaped line adds no content or condition word to it)."""
+    raw = " ".join(str(text or "").split())
+    if not raw:
+        return "empty"
+    if not raw.endswith(("?", "？")):
+        return "not_a_question"
+    low = raw.lower().replace("’", "'").replace("‘", "'")
+    if _CLARIFY_DIG_RE.search(low):
+        return "digs"
+    body = _CLARIFY_LEAD_RE.sub("", low)
+    if _is_yes_no_question(body):
+        if question and not _keeps_to_question(question, body):
+            return "adds_content"
+        return None
+    if _CLARIFY_DEPEND_RE.search(low):
+        return None
+    said = fold_reply(" ".join(str(a or "") for a in answers))
+    for match in _CLARIFY_QUOTED_RE.finditer(raw):
+        quoted = fold_reply(match.group(1))
+        if quoted and _whole_words_in(quoted, said):
+            return None
+    return "not_yes_no"
+
+
+def _keeps_to_question(question: str, line: str) -> bool:
+    """Review R4: ``line`` adds no content word (``adds_no_content_word``, the first-ask content-word
+    rule) and no condition word (H4: "before", "last", "ever", "only", ...) to ``question``."""
+    if not adds_no_content_word(question, line):
+        return False
+    counts_q = _h4_counts(question)
+    return all(count <= counts_q.get(word, 0) for word, count in _h4_counts(line).items())
+
+
+# Sim fixes S4: a model-worded follow-up, rewording or clarification that joins a second ask with
+# ", and" and a question word or phrase ("..., and in what way?", "..., and how ...?") is refused.
+_SECOND_ASK_RE = re.compile(
+    r",\s*and\s+(?:(?:in|on|at|with|to|for|from|by)\s+)?(?:what|how|why|when|where|which|who|whom|whose)\b",
+    re.IGNORECASE,
+)
+
+
+def joins_second_ask(text: object) -> bool:
+    """Sim fixes S4: ``text`` joins a second ask with ", and" followed by a question word or phrase."""
+    return _SECOND_ASK_RE.search(" ".join(str(text or "").split())) is not None
 
 
 def _asks_about_terms(text: object) -> bool:
@@ -2923,8 +3127,14 @@ def _without_shape_frame(text: str) -> str:
     return str(text or "")
 
 
+# Sim fixes S1: the fixed frame of S-CLARIFY-YES-NO before the TA's question.
+_CLARIFY_FRAME_RE = re.compile(r"^\s*just so i have it right\s*:\s*", re.IGNORECASE)
+
+
 def _is_yes_no_question(text: str) -> bool:
-    # A leading frame clause ("First, do you ...?") does not change the question's shape.
+    # A leading frame clause ("First, do you ...?") does not change the question's shape, nor does the
+    # clarification's fixed frame ("Just so I have it right: Are you ...?").
+    text = _CLARIFY_FRAME_RE.sub("", str(text))
     folded = _REASK_LEAD_RE.sub("", _without_shape_frame(str(text)).strip().lower().replace("\u2019", "'"))
     first = folded.split(" ", 1)[0] if folded else ""
     return first in _REASK_AUX and _REASK_POLITE_OPEN_RE.match(folded) is None
@@ -3322,15 +3532,22 @@ def _whole_words_in(needle: str, haystack: str) -> bool:
     return re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", haystack) is not None
 
 
+_HEARD_END_MARKS = ".?!…？！"
+
+
 def _clean_heard(heard: str | None) -> str | None:
     if not heard:
         return None
     from r1_structured_guard import text_unsafe
 
-    words = heard.strip().strip("'\"").split()
+    # Sim fixes S5: the read-back quotes the words without their own final full stop, question mark or
+    # exclamation mark ("...: 'No, I can't work weekends'. Is that correct?", never "weekends.'.").
+    words = heard.strip().strip("'\"").rstrip(_HEARD_END_MARKS).strip().strip("'\"").split()
     if not words or len(words) > HEARD_MAX_WORDS:
         return None
-    text = " ".join(words)[:HEARD_MAX_CHARS]
+    text = " ".join(words)[:HEARD_MAX_CHARS].rstrip(_HEARD_END_MARKS + " ")
+    if not text:
+        return None
     if text_unsafe(text) is not None:
         return None
     return text
