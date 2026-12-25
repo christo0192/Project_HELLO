@@ -76,6 +76,12 @@
  * `r1_meet_recall_variant_refused`, and every later body of the run is web_4_core: at once when the
  * refusal names `variant`, otherwise only for the last body the fallbacks above would send. At most
  * one extra create per run; never on a 5xx, 429, timeout or a refusal of the key, credit or WAF.
+ *
+ * THE CALL TIMER (no time pressure, rulings R2.5). When the flow has the `structuredRound` port (the lane
+ * wires it) and the booking's round runs a structured Lexy bot at this moment (tied, pinned, or its job
+ * has one attached), every body of the run carries `in_call_recording_timeout` 5400 instead of 2700.
+ * Without the port, or for any other round, the body is today's byte for byte. A bot created before a
+ * bot was attached to its job keeps 2700: nothing here updates or re-creates a scheduled bot.
  */
 
 import type { RecallCreateBotRequest } from '../../../integrations/recall/types.js';
@@ -314,6 +320,12 @@ export async function ensureBot(
   // The size every body of this run is built with: the switch's, until Recall refuses a body of another
   // size (sendSized below); from then on web_4_core, today's size, for the rest of this run's creates.
   let sizeVariant = variantSwitch.variant;
+  // No time pressure (rulings R2.5): a round that runs a structured Lexy bot now (tied, pinned, or its
+  // job has one attached) gets the 90-minute call timer; every other bot keeps today's body exactly.
+  // Read now, for good: a bot already created keeps its timer.
+  const structuredInterview = deps.structuredRound !== undefined && booking.roundId !== null
+    ? await deps.structuredRound({ roundId: booking.roundId, applicationId: booking.applicationId })
+    : false;
   const build =(meetVideo: boolean, source: R1MeetVideoSource, integrity: IntegrityPlan | null = null) => buildR1MeetCreateBotRequest(
     profile.id,
     { bookingId: booking.id, meetingUrl: booking.meetUrl, slotStart: booking.startAt },
@@ -327,6 +339,7 @@ export async function ensureBot(
       ...(meetVideo && source === 'candidate' ? { videoSource: 'candidate' as const, screenshareLayout } : {}),
       ...(integrity === null ? {} : { integrity: { wssBase: integrity.wssBase } }),
       variant: sizeVariant,
+      ...(structuredInterview ? { structuredInterview: true } : {}),
     },
   );
   /** The body to send: built, then without `join_at` when the bot must join now. */

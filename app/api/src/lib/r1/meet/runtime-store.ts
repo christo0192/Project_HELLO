@@ -1480,3 +1480,41 @@ export function createR1MeetStore(db: Db): R1MeetStore {
     },
   });
 }
+
+/**
+ * Does a booking's round run a structured Lexy bot now (no time pressure, rulings R2.5)? True when the
+ * round is tied or pinned to a bot, or the job of the booking's Ashby application has a live bot
+ * attachment (a new round is tied to it by the structured sweep later; the job is read as
+ * `r1_structured_round_job` reads it, through the application's link). Read once when the Recall bot is
+ * created, to pick its call timer (`R1_MEET_STRUCTURED_CALL`). Up to three small keyed reads, each
+ * stopping as soon as the answer is known; a failed read throws `r1_meet_db_error` (the create job is
+ * retried, as for `roundLive`), never a guess either way. Kept outside the store object so the store's
+ * method list, and every flow built without it, stay exactly as before.
+ */
+export function createR1MeetStructuredRoundReader(
+  db: Db,
+): (input: { readonly roundId: string; readonly applicationId: string }) => Promise<boolean> {
+  return async (input) => {
+    const round = rowOf(
+      await run(() =>
+        db.from('interview_rounds').select('id, r1_bot_id, r1_bot_version_id').eq('id', input.roundId).maybeSingle(),
+      ),
+    ) as { r1_bot_id?: unknown; r1_bot_version_id?: unknown } | null;
+    if (round !== null && (round.r1_bot_id != null || round.r1_bot_version_id != null)) return true;
+    const links = rowsOf(
+      await run(() =>
+        db.from('ashby_application_links').select('external_job_id')
+          .eq('provider', 'ashby').eq('external_application_id', input.applicationId).limit(1),
+      ),
+    ) as ReadonlyArray<{ external_job_id?: unknown } | null>;
+    const job = links[0]?.external_job_id;
+    if (typeof job !== 'string' || job === '') return false;
+    const attached = rowsOf(
+      await run(() =>
+        db.from('r1_bot_job_attachments').select('id')
+          .eq('provider', 'ashby').eq('external_job_id', job).is('detached_at', null).limit(1),
+      ),
+    );
+    return attached.length > 0;
+  };
+}

@@ -23,7 +23,8 @@
  *    `join_at` is at least `RECALL_SCHEDULED_BOT_MIN_LEAD_MS` away (a scheduled bot, which never gets
  *    507) or not (an ad-hoc bot, which may get 507 and is retried by the durable queue);
  *  - the `web_4_core` Google Meet variant (or the caller's `variant`, `R1_MEET_RECALL_VARIANT`) and
- *    the profile's automatic-leave timers;
+ *    the profile's automatic-leave timers (`in_call_recording_timeout` 5400 instead of 2700 only with
+ *    `structuredInterview: true`, profiles.ts `R1_MEET_STRUCTURED_CALL`);
  *  - explicit bot detection from the profile (M035 S09): the participant-name heuristic activates
  *    only after the longest stay the other timers allow, so a candidate whose Meet name contains
  *    "assistant", "recorder" or "notetaker" never makes the bot leave; the no-speech heuristic keeps
@@ -63,7 +64,7 @@ import {
   type R1MeetScreenshareLayout,
   type R1MeetVideoSource,
 } from './video-config.js';
-import { getR1MeetProfile } from './profiles.js';
+import { R1_MEET_STRUCTURED_CALL, getR1MeetProfile } from './profiles.js';
 
 /** The Google Meet bot machine size R1 uses by default. */
 export const R1_MEET_RECALL_VARIANT: RecallGoogleMeetVariant = 'web_4_core';
@@ -198,6 +199,12 @@ export interface R1MeetBotSettings {
    * variants = `web_4_core`, the body that shipped before the switch, byte for byte. Never a failure.
    */
   readonly variant?: RecallGoogleMeetVariant;
+  /**
+   * The booking's round runs a structured Lexy bot (no time pressure, rulings R2.5; decided by the
+   * caller when the bot is created): `in_call_recording_timeout` is `R1_MEET_STRUCTURED_CALL`'s 5400 s.
+   * Absent or anything but `true` = the profile's timer, the body that shipped before, byte for byte.
+   */
+  readonly structuredInterview?: boolean;
 }
 
 /** The longest join lead the builder accepts, in seconds. */
@@ -387,7 +394,9 @@ export function buildR1MeetCreateBotRequest(
       noone_joined_timeout: leave.nooneJoinedTimeoutSec,
       everyone_left_timeout: { timeout: leave.everyoneLeftTimeoutSec },
       in_call_not_recording_timeout: leave.inCallNotRecordingTimeoutSec,
-      in_call_recording_timeout: leave.inCallRecordingTimeoutSec,
+      in_call_recording_timeout: settings.structuredInterview === true
+        ? R1_MEET_STRUCTURED_CALL.inCallRecordingTimeoutSec
+        : leave.inCallRecordingTimeoutSec,
       bot_detection: {
         using_participant_events: {
           timeout: detection.participantEvents.timeoutSec,
