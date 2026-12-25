@@ -169,20 +169,20 @@ describe('the hunks', () => {
     expect(b.indexOf('-- ▲ 0246 book no\n')).toBeLessThan(b.indexOf("set answer = 'no', answer_at = p_at"));
   });
 
-  it('apply action (review2 M2): a typed no with a live WhatsApp booking holds it (the No confirmation), never drops it', () => {
+  it('apply action (review2 M2, review3 B): a typed warm no with a live WhatsApp booking holds it, never drops it; cold keeps today', () => {
     const b = bodyIn(SQL, 'whatsapp_apply_action');
     const h = code(hunk(b, 'typed_no'));
-    // either lane, any typed source, only with a live candidate_whatsapp booking on the link
-    expect(h).toContain("if p_source is distinct from 'button' and exists (");
+    // a warm (not cold) thread, any typed source, only with a live candidate_whatsapp booking on the link
+    expect(h).toContain("if v_thr.lane <> 'cold' and p_source is distinct from 'button'");
     expect(h).toContain("ap.source = 'candidate_whatsapp'");
     expect(h).toContain("ap.status in ('scheduled', 'confirmed')");
     // the confirmation is stored (the gate reads it) and the buttons go; nothing is cancelled here
     expect(h).toContain("set pending_confirm = 'no', pending_confirm_at = p_now");
     expect(h).toContain("perform screening_v2.whatsapp_queue_reply(v_thr.id, 'confirm_no', p_now);");
     expect(h).not.toContain('whatsapp_book_drop');
-    // review2 minor 1: an older "no" never holds the newer booking; a cold one is stale (never closes the cycle)
-    expect(h).toContain('if v_thr.book_tap_at is not null and p_at is not null and p_at < v_thr.book_tap_at then');
-    expect(h).toContain("if v_thr.lane = 'cold' then\n          return 'stale';");
+    // review2 minor 1: an older "no" never holds the newer booking (today's buttons follow)
+    expect(h).toContain('and (v_thr.book_tap_at is null or p_at is null or p_at >= v_thr.book_tap_at)');
+    expect(h).not.toContain("return 'stale';");
     // after the no_again answer, before today's warm typed-no branch (which is 0235's again)
     expect(b.indexOf("return 'no_again';\n    end if;\n    -- ▼ 0246 book typed_no\n")).toBeGreaterThan(-1);
     expect(b.indexOf('-- ▲ 0246 book typed_no\n')).toBeLessThan(b.indexOf("if v_thr.lane <> 'cold' and p_source is distinct from 'button' then"));
@@ -224,7 +224,7 @@ describe('the hunks', () => {
     expect(b).toContain("(t.tap_outcome in ('stamped', 'soon', 'out_of_hours', 'tomorrow') and t.tap_outcome_at > v_end)");
     expect(b).toContain('(t.tap_asked_engagement_id = p_engagement_id and t.tap_asked_at > v_end)');
     // review2 M2: a booked dial is held while the link's No confirmation is pending, after the slot-passed answer
-    expect(b).toContain("where e.id = p_engagement_id and t.pending_confirm = 'no') then\n      return 'wa_confirm';");
+    expect(b).toContain("where e.id = p_engagement_id and t.pending_confirm = 'no' and t.lane = 'warm') then\n      return 'wa_confirm';");
     expect(b.indexOf("return 'wa_book_passed';")).toBeLessThan(b.indexOf("return 'wa_confirm';"));
     expect(b.indexOf("return 'wa_confirm';")).toBeLessThan(b.indexOf("return 'wa_book_day_full';"));
     expect(bodyIn(SQL, 'whatsapp_apply_action')).toContain(
@@ -282,7 +282,20 @@ describe('the hunks', () => {
     expect(apply).toContain("if p_kind in ('book_ask', 'book_refused', 'book_decline')");
     expect(apply).toContain("return 'book_decline_have';");
     expect(apply).toContain("return 'book_decline_list';");
-    expect(code(apply)).not.toMatch(/pending_confirm|whatsapp_book_drop|cancel_phone_appointment/);
+    // review3 A: while a warm No confirmation is pending, a "no" to the ask asks it again (no "your call is booked")
+    expect(apply).toContain("if v_at is not null and v_thr.lane = 'warm' and v_thr.pending_confirm = 'no' then");
+    expect(apply).toContain("return 'book_decline_confirm';");
+    expect(code(apply)).not.toMatch(/set pending_confirm|whatsapp_book_drop|cancel_phone_appointment/);
+    // review3 A: keeping the booking ends the hold: the same time asked again, [Yes, call then] for it, a chat schedule turn
+    const clear = "set pending_confirm = null, pending_confirm_at = null, updated_at = p_now";
+    const ans = bodyIn(SQL, 'whatsapp_book_answer');
+    expect(ans.indexOf("if p_mode = 'ask' then")).toBeGreaterThan(ans.indexOf("if p_code = 'have' and p_slot is not null then"));
+    expect(ans).toContain(clear);
+    const take = bodyIn(SQL, 'whatsapp_book_take');
+    expect(take.indexOf(clear)).toBeLessThan(take.indexOf("return 'book_take_again';"));
+    expect(take.indexOf("if v_code = 'have' then")).toBeLessThan(take.indexOf(clear));
+    const cs = bodyIn(SQL, 'whatsapp_chat_settle_book');
+    expect(cs.indexOf(clear)).toBeLessThan(cs.indexOf("v_out := 'book_have';"));
     // the 0216 choice whitelist is untouched
     expect(b).toContain("v_choice := case when v_item ->> 'choice' in ('yes', 'no', 'tomorrow', 'stop', 'later', 'keep')");
   });
@@ -414,7 +427,7 @@ describe('the docker harness (scripts/test-whatsapp-book.sh), its CI job and the
     for (const s of ['B02_x1_refusal', 'B03_x1_success', 'B04_x2_switch_off', 'B05_x3_stop_maybe', 'B06_x3_stop_and_no', 'B07_x4_ask_only',
       'B08_slot_edges', 'B09_two_a_day', 'B10_capacity', 'B11_change_and_cancel', 'B12_taken', 'B13_phone_parsing', 'B14_due_read',
       'B15_duplicate', 'B16_quiet_and_cap', 'B17_switch', 'B18_stale_cancel',
-      'B19_dial_two_a_day', 'B20_slot_passed', 'B21_decline_in_words', 'B21b_decline_more', 'B22_ended_defers',
+      'B19_dial_two_a_day', 'B20_slot_passed', 'B21_decline_in_words', 'B21b_decline_more', 'B21c_keep_releases', 'B22_ended_defers',
       'B23_tap_ends_wait', 'B24_planner', 'B25_stale_decline', 'B01_parity_book_on']) {
       expect(ASSERT, s).toContain(`'${s}'`);
     }

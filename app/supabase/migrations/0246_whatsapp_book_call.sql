@@ -30,15 +30,16 @@
 --      one changed line keeps its old text as `-- was: <line>`):
 --        schedule_phone_appointment (0114) source: accepts 'candidate_whatsapp';
 --        whatsapp_apply_action (0235) stop, stop_maybe, typed_no, no: STOP, a STOP phrase and Not interested
---          cancel the WhatsApp booking at once (X3); a typed "no" holds it until a button (review2 M2); an older
---          "no" or Not interested never acts on a newer booking (review2 minor 1);
+--          cancel the WhatsApp booking at once (X3); a typed warm "no" holds it until the candidate answers
+--          (review2 M2; a cold lead's typed "no" stays Not interested, review3 B); an older "no" or Not interested
+--          never acts on a newer booking (review2 minor 1);
 --        whatsapp_record_inbound (0230) declare, map: a booking button, a typed whole-message time (the API's
 --          item `book`) or a typed "no" to the open ask on a Christy thread is booking code's; switch off: a
 --          booking button never writes a Yes and never calls (X2), a typed time or "no" takes today's path;
 --        phone_whatsapp_gate (0230) declare, gate: whatsapp_book_gate after the STOP confirmation, so admission
 --          (through phone_route_admit) and phone_due_row_dialable apply the dial-time rules (review M2, minor 7);
---        whatsapp_chat_settle (0216) chat_no: a chat No confirmation holds the WhatsApp booking until a button
---          (review2 M2), never one booked after the turn was claimed (review2 minor 1);
+--        whatsapp_chat_settle (0216) chat_no: a chat No confirmation holds a warm WhatsApp booking until the
+--          candidate answers (review2 M2), never one booked after the turn was claimed (review2 minor 1);
 --        whatsapp_plan (0230) flight, stale, warm: a cycle the booking rules hold for an ordinary call is never
 --          in flight or stale and gets no notice while held (review2 M3).
 --      With no candidate_whatsapp row and the switch off every hunk answers exactly as before. The dial-time
@@ -478,11 +479,15 @@ $$;
 --   kind scheduled, the cycle has a live candidate_whatsapp booking:
 --     wa_book_passed    its slot has ended: a slot held through a halt is never dialled late; it expires as missed
 --                       (expire_phone_appointments) and the rule below applies
---     wa_confirm        a decline in words (a typed "no", a chat No) left the No confirmation pending on the thread
---                       (review2 M2): nothing changes until a button. [Not interested] cancels the booking
---                       (whatsapp_apply_action), [Call me] clears the confirmation and the dial goes ahead. The hold
---                       does not lapse, so an unanswered confirmation is never dialled at the booked time: the slot
---                       expires as missed and the rule below applies
+--     wa_confirm        on a WARM thread a decline in words (a typed "no", a chat No) left the No confirmation
+--                       pending (review2 M2): nothing changes until the candidate answers. [Not interested] cancels
+--                       the booking (whatsapp_apply_action); anything that keeps the booking clears the confirmation
+--                       and the dial goes ahead (review3 A: [Call me], a warm "yes", Call me now, the same time
+--                       typed or picked again, [Yes, call then] for any slot, a chat schedule turn). The hold does
+--                       not lapse, so an unanswered confirmation is never dialled at the booked time: the slot
+--                       expires as missed and the rule below applies. A cold lead keeps today's meaning (review3
+--                       B): a typed "no" is Not interested (cancel + close); a chat No sends the buttons and holds
+--                       nothing, as for a cold lead's Yes before this feature
 --     wa_book_day_full  the person or the line already has 2 counted call attempts this IST day across all their
 --                       applications, this one included (admission's day-count predicate). The dial is not placed;
 --                       the booking is held until it expires as missed, and the rule below applies (review M2)
@@ -526,7 +531,7 @@ begin
     end if;
     if exists (select 1 from screening_v2.phone_engagements e
                  join screening_v2.whatsapp_threads t on t.application_link_id = e.application_link_id
-                where e.id = p_engagement_id and t.pending_confirm = 'no') then
+                where e.id = p_engagement_id and t.pending_confirm = 'no' and t.lane = 'warm') then
       return 'wa_confirm';
     end if;
     select e.candidate_id, c.phone_e164 into v_cand, v_phone
@@ -640,6 +645,12 @@ begin
     return;
   end if;
   if p_code = 'have' and p_slot is not null then
+    -- review3 A: the candidate named their booked time again (typed, or its list row): that keeps the booking, so
+    -- a pending No confirmation ends and the booked call goes ahead.
+    if p_mode = 'ask' then
+      update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null, updated_at = p_now
+       where id = p_thread_id and pending_confirm = 'no';
+    end if;
     perform screening_v2.whatsapp_book_say(
       p_thread_id, 'bkhave_' || to_char(p_slot at time zone 'Asia/Kolkata', 'YYYYMMDDHH24MI'), p_now);
     return;
@@ -792,6 +803,10 @@ begin
 
   v_code := screening_v2.whatsapp_book_check(p_thread_id, p_slot, v_xpp, p_now);
   if v_code = 'have' then
+    -- review3 A: [Yes, call then] for the time already booked keeps it: a pending No confirmation ends (as a
+    -- booking of another slot clears it below).
+    update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null, updated_at = p_now
+     where id = v_thr.id and pending_confirm = 'no';
     return 'book_take_again';
   end if;
   if v_eng.id is not null then
@@ -1045,6 +1060,12 @@ begin
                     limit 1)
        and ap.status in ('scheduled', 'confirmed') and ap.source = 'candidate_whatsapp'
      limit 1;
+    if v_at is not null and v_thr.lane = 'warm' and v_thr.pending_confirm = 'no' then
+      -- review3 A: a "no" is no acceptance: a pending decline-of-the-role confirmation stands (the call stays held),
+      -- so its two buttons go again rather than a "your call is booked" that would not be kept.
+      perform screening_v2.whatsapp_book_say(v_thr.id, 'confirm_no', p_now);
+      return 'book_decline_confirm';
+    end if;
     if v_at is not null then
       perform screening_v2.whatsapp_book_say(
         v_thr.id, 'bkhave_' || to_char(v_at at time zone 'Asia/Kolkata', 'YYYYMMDDHH24MI'), p_now);
@@ -1123,6 +1144,9 @@ begin
        limit 1;
     end if;
     if v_own.id is not null then
+      -- review3 A: a chat schedule turn is the candidate asking for the call: a pending No confirmation ends.
+      update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null, updated_at = p_now
+       where id = v_thr.id and pending_confirm = 'no';
       perform screening_v2.whatsapp_book_say(
         v_thr.id, 'bkhave_' || to_char(v_own.starts_at at time zone 'Asia/Kolkata', 'YYYYMMDDHH24MI'), p_now);
       v_out := 'book_have';
@@ -1571,28 +1595,25 @@ begin
       return 'no_again';
     end if;
     -- ▼ 0246 book typed_no
-    -- review2 M2: a typed "no" while the link has a live WhatsApp booking (either lane; on a cold lead the booking
-    -- was its Yes) is a decline in words: nothing changes until a button (F6). The booking is HELD, not cancelled:
-    -- the No confirmation is stored (whatsapp_book_gate answers wa_confirm for the booked dial while it is pending)
-    -- and the two buttons go. [Not interested] cancels it and closes the cycle (below), [Call me] keeps it.
-    -- Stale guard (review2 minor 1): a "no" older than the tap that made the newest booking never holds it; on a
-    -- warm thread today's buttons follow with nothing stored, on a cold one it is stale (it never closes the cycle).
-    if p_source is distinct from 'button' and exists (
+    -- review2 M2 / review3 B: a typed "no" on a WARM thread while the link has a live WhatsApp booking is a decline
+    -- in words: nothing changes until the candidate answers (F6). The booking is HELD, not cancelled: the No
+    -- confirmation is stored (whatsapp_book_gate answers wa_confirm for the booked dial while it is pending) and the
+    -- two buttons go. [Not interested] cancels it and closes the cycle (below); keeping it clears the hold. A cold
+    -- lead's typed "no" keeps today's meaning: Not interested (the `no` hunk cancels the booking, the cycle closes).
+    -- Stale guard (review2 minor 1): a "no" older than the tap that made the newest booking never holds it (today's
+    -- buttons follow with nothing stored).
+    if v_thr.lane <> 'cold' and p_source is distinct from 'button'
+       and (v_thr.book_tap_at is null or p_at is null or p_at >= v_thr.book_tap_at)
+       and exists (
          select 1 from screening_v2.phone_appointments ap
            join screening_v2.phone_engagements e on e.id = ap.engagement_id
           where e.application_link_id = v_thr.application_link_id and ap.source = 'candidate_whatsapp'
             and ap.status in ('scheduled', 'confirmed')) then
-      if v_thr.book_tap_at is not null and p_at is not null and p_at < v_thr.book_tap_at then
-        if v_thr.lane = 'cold' then
-          return 'stale';
-        end if;
-      else
-        update screening_v2.whatsapp_threads
-           set pending_confirm = 'no', pending_confirm_at = p_now, last_activity_at = p_now, updated_at = p_now
-         where id = v_thr.id;
-        perform screening_v2.whatsapp_queue_reply(v_thr.id, 'confirm_no', p_now);
-        return 'confirm_no';
-      end if;
+      update screening_v2.whatsapp_threads
+         set pending_confirm = 'no', pending_confirm_at = p_now, last_activity_at = p_now, updated_at = p_now
+       where id = v_thr.id;
+      perform screening_v2.whatsapp_queue_reply(v_thr.id, 'confirm_no', p_now);
+      return 'confirm_no';
     end if;
     -- ▲ 0246 book typed_no
     -- A typed "no" on a warm notice may not mean "do not call me" (F6): the two confirmation buttons,
@@ -2178,9 +2199,10 @@ begin
     -- A model-proposed STOP sends the two buttons and nothing else (F2): no hold, no expiry, no
     -- state. Either tap acts as it does for the code's own confirmation.
     -- ▼ 0246 book chat_no
-    -- A decline in words that the chat turns into the No confirmation HOLDS this thread's WhatsApp-booked call
+    -- A decline in words that the chat turns into the No confirmation HOLDS a warm thread's WhatsApp-booked call
     -- (review2 M2): the confirmation stored below makes whatsapp_book_gate answer wa_confirm for the booked dial
-    -- until a button; [Not interested] cancels it, [Call me] keeps it. Stale guard (review2 minor 1): a turn
+    -- until the candidate answers; [Not interested] cancels it, keeping it clears the hold. On a cold thread it is
+    -- today's two buttons and holds nothing (review3 B). Stale guard (review2 minor 1): a turn
     -- claimed before the tap that made the newest booking sends today's two buttons but stores no confirmation,
     -- so it never holds that newer booking.
     if p_action = 'no' and v_thr.book_tap_at is not null and v_thr.book_tap_at > p_claimed_at then
