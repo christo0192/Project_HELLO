@@ -176,7 +176,8 @@ describe('the structured body (3.4, OpenAPI R1StructuredContext)', () => {
     const script = version.script as ScriptJson;
     const { structured } = (await ask(app)).body;
     expect(structured).toMatchObject({
-      schema: 1, bot_version_id: V1, content_sha: version.content_sha, max_minutes: 20, role_name: ROLE_NAME,
+      // max_minutes retired in place (rulings R2.7): always 30, whatever the version stored (here 20).
+      schema: 1, bot_version_id: V1, content_sha: version.content_sha, max_minutes: 30, role_name: ROLE_NAME,
       intro: { intro_text: script.intro.intro_text, small_talk: script.intro.small_talk },
       wrapup: { answer_candidate_questions: script.wrapup.answer_candidate_questions, closing_note: script.wrapup.closing_note },
     });
@@ -311,7 +312,7 @@ describe('a pinned round keeps its version (ruling Q6)', () => {
       const response = await ask(app);
       expect(response.status).toBe(200);
       const v1 = tables.r1_bot_versions!.find((v) => v.id === V1)!;
-      expect(response.body.structured).toMatchObject({ bot_version_id: V1, content_sha: v1.content_sha, role_name: ROLE_NAME, max_minutes: 20 });
+      expect(response.body.structured).toMatchObject({ bot_version_id: V1, content_sha: v1.content_sha, role_name: ROLE_NAME, max_minutes: 30 });
       expect(round(tables)).toMatchObject({ r1_bot_version_id: V1 });
     });
   }

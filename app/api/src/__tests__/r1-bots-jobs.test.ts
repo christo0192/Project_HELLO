@@ -1,7 +1,7 @@
 /**
  * Structured Lexy bots, slice S4: bots on Ashby jobs (design v3 sections 1.1 step 8, 2.6, 3.2, 5.9
- * row 8, 8.1; acceptance 9.1 S4 "attach refused for a bot longer than the public slot; publish of
- * an attached bot to a length above the slot refused; replace and keep-booked detach").
+ * row 8, 8.1; acceptance 9.1 S4 "replace and keep-booked detach"). No time pressure (rulings R2.3):
+ * a bot whose estimate is longer than the public slot is attached and published with a warning.
  *
  * The attach and detach themselves are r1_bot_attach_job / r1_bot_detach_job (0233); the fake
  * database ties and unties rounds exactly as the SQL does, so these tests pin what the API asks the
@@ -15,9 +15,9 @@ vi.mock('../lib/supabase.js', async () => {
   return { supabase: botsDb.client, RESUME_BUCKET: 'resumes_v2' };
 });
 
-// The public booking slot (lib/r1/meet/config.ts, 30..60 minutes) can never be shorter than a
-// release-1 bot (at most 30 minutes) with a valid configuration, so the slot rule is driven by
-// replacing the public config readers with a fixed "on" config for the tests that need it.
+// The public booking slot (lib/r1/meet/config.ts, 30..60 minutes) is longer than the seeded bot's
+// 9-minute estimate with a valid configuration, so the slot rule is driven by replacing the public
+// config readers with a fixed "on" config for the tests that need it.
 const publicSlot = vi.hoisted(() => ({ minutes: null as number | null }));
 vi.mock('../lib/r1/meet/config.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../lib/r1/meet/config.js')>();
@@ -61,7 +61,8 @@ import {
 //      /job-options lists live jobs of both kinds with their current interview. Read leniently:
 //      the job ids, kinds and the attached bot id appear in the answer.
 //  J5. The public slot is read through getR1MeetPublicConfig() and r1MeetPublicActive(); the slot
-//      length is `slot.slotMinutes`. The attach refusal code is bot_longer_than_public_slot.
+//      length is `slot.slotMinutes`. Longer than the slot is a warning (public_slot_too_short), never a
+//      refusal (no time pressure, rulings R2.3).
 //  J6. Error answers carry their code as `error` or `error.code` (`errorCode`).
 // ═════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -295,29 +296,36 @@ describe('reading the jobs (design 1.1 step 8, 3.2)', () => {
   });
 });
 
-describe('the public booking slot (design 5.9 row 8, 2.3.2 public_slot_too_short)', () => {
-  it('attach is refused for a bot longer than the public slot, before the database is asked', async () => {
-    publicSlot.minutes = 25;
-    const res = await attach(BOT_A, { external_job_id: JOB_1 }); // a 30-minute bot
-    expect(res.status).toBe(409);
-    expect(errorCode(res.body)).toBe('bot_longer_than_public_slot');
-    expect(botsDb.rpcCalls.map((c) => c.fn)).not.toContain('r1_bot_attach_job');
-    expect(liveAttachments(JOB_1)).toEqual([]);
+// No time pressure (rulings R2.3, R2.5): the slot rule compares the published ESTIMATE (the seeded
+// script: 490 s = 9 minutes, rounded up) with the public slot and is a WARNING, never a refusal; the
+// attach answer counts the job's booked Meet interviews whose Recall bot already exists.
+describe('the public booking slot (rulings R2.3: a warning) and booked_before_attach (R2.5)', () => {
+  it('a bot whose estimate is longer than the public slot is attached, with the warning and its numbers', async () => {
+    publicSlot.minutes = 8;
+    const res = await attach(BOT_A, { external_job_id: JOB_1 });
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({ tied: 2, unchanged: false, replaced_bot_id: null });
+    expect(res.body.warnings).toEqual([{ path: 'script', code: 'public_slot_too_short', estimate_minutes: 9, slot_minutes: 8 }]);
+    expect(botsDb.rpcCalls.map((c) => c.fn)).toContain('r1_bot_attach_job');
+    expect(liveAttachments(JOB_1).map((a) => a.bot_id)).toEqual([BOT_A]);
+    expect(errorCode(res.body)).toBeUndefined();
   });
 
-  it('a bot that fits the slot attaches', async () => {
-    publicSlot.minutes = 25;
-    const res = await attach(BOT_C, { external_job_id: JOB_1 }); // 20 minutes
+  it('a bot that fits the slot attaches with no warning', async () => {
+    publicSlot.minutes = 9;
+    const res = await attach(BOT_C, { external_job_id: JOB_1 });
     expect(res.status).toBe(201);
+    expect(res.body.warnings).toEqual([]);
   });
 
   it('with public booking off the slot does not matter', async () => {
     const res = await attach(BOT_A, { external_job_id: JOB_1 });
     expect(res.status).toBe(201);
+    expect(res.body.warnings).toEqual([]);
   });
 
-  it('an attached bot cannot be published to a length above the slot (public_slot_too_short)', async () => {
-    publicSlot.minutes = 25;
+  it('an attached bot whose estimate is longer than the slot still publishes; the warning is in the answer', async () => {
+    publicSlot.minutes = 8;
     expect((await attach(BOT_C, { external_job_id: JOB_1 })).status).toBe(201);
     const current = bot(BOT_C);
     const script = current.draft_script as ScriptV1Value;
@@ -326,12 +334,27 @@ describe('the public booking slot (design 5.9 row 8, 2.3.2 public_slot_too_short
       settings: validSettings({ name: 'Short screen', max_minutes: 30 }),
     });
     expect(saved.status).toBe(200);
-    expect((saved.body.errors as Row[]).map((e) => e.code)).toContain('public_slot_too_short');
+    expect((saved.body.errors as Row[]).map((e) => e.code)).not.toContain('public_slot_too_short');
+    expect((saved.body.warnings as Row[]).map((e) => e.code)).toContain('public_slot_too_short');
     const versionsBefore = botsDb.rows('r1_bot_versions').filter((v) => v.bot_id === BOT_C).length;
     const res = await request(appFor(INT1)).post(`/api/r1-bots/${BOT_C}/publish`).set(AUTH).send({ revision: bot(BOT_C).draft_revision, go_live: false });
-    expect(res.status).toBe(409);
-    expect(errorCode(res.body)).toBe('draft_invalid');
-    expect((res.body.errors as Row[]).map((e) => e.code)).toContain('public_slot_too_short');
-    expect(botsDb.rows('r1_bot_versions').filter((v) => v.bot_id === BOT_C)).toHaveLength(versionsBefore);
+    expect(res.status).toBe(200);
+    expect((res.body.warnings as Row[]).map((e) => e.code)).toContain('public_slot_too_short');
+    expect(botsDb.rows('r1_bot_versions').filter((v) => v.bot_id === BOT_C).length).toBeGreaterThanOrEqual(versionsBefore);
+  });
+
+  it('booked_before_attach counts the job\'s booked Meet interviews whose Recall bot already exists; 0 when unchanged', async () => {
+    const booking = (roundId: string) => botsDb.rows('r1_meet_bookings').find((b) => b.round_id === roundId) as Row;
+    for (const id of [ROUND_J1_UNTIED, ROUND_J1_UNTIED_2, ROUND_J2_UNTIED]) round(id).channel = 'meet';
+    Object.assign(booking(ROUND_J1_UNTIED), { status: 'bot_scheduled', recall_bot_id: 'recall-bot-1', end_at: '2099-01-01T01:00:00.000Z' });
+    // Job 1 but no bot yet (it will be created with the longer timer): not counted.
+    Object.assign(booking(ROUND_J1_UNTIED_2), { status: 'pending', recall_bot_id: null, end_at: '2099-01-01T01:00:00.000Z' });
+    // Another job's booking with a bot: not counted.
+    Object.assign(booking(ROUND_J2_UNTIED), { status: 'bot_scheduled', recall_bot_id: 'recall-bot-2', end_at: '2099-01-01T01:00:00.000Z' });
+    const res = await attach(BOT_A, { external_job_id: JOB_1 });
+    expect(res.status).toBe(201);
+    expect(res.body.booked_before_attach).toBe(1);
+    const again = await attach(BOT_A, { external_job_id: JOB_1 });
+    expect(again.body).toMatchObject({ unchanged: true, booked_before_attach: 0, warnings: [] });
   });
 });

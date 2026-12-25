@@ -187,8 +187,10 @@ describe('the body is checked before the database (LedgerV1, design 3.3)', () =>
     ['a ledger version that is not a uuid', { room: ROOM, seq: 1, final: false, ledger: validLedger('version-1') }],
     ['a bad topic status', { room: ROOM, seq: 1, final: false, ledger: validLedger(VERSION_A, { topics: [{ ...validLedger(VERSION_A).topics[0], status: 'great' }] }) }],
     ['31 topics', { room: ROOM, seq: 1, final: false, ledger: validLedger(VERSION_A, { topics: Array.from({ length: 31 }, (_, i) => ({ ...validLedger(VERSION_A).topics[0], topic_id: `t_x${String(i).padStart(9, '0')}` })) }) }],
-    ['interview seconds over 2200', { room: ROOM, seq: 1, final: false, ledger: validLedger(VERSION_A, { interview_seconds: 2201 }) }],
-    ['effective minutes over 30', { room: ROOM, seq: 1, final: false, ledger: validLedger(VERSION_A, { pacing: { downgrades: 0, skipped_for_time: 0, effective_minutes: 31 } }) }],
+    // No time pressure (rulings R2.2): the bounds are 4800 s and an optional effective_minutes up to 60.
+    ['interview seconds over 4800', { room: ROOM, seq: 1, final: false, ledger: validLedger(VERSION_A, { interview_seconds: 4801 }) }],
+    ['topic seconds over 4800', { room: ROOM, seq: 1, final: false, ledger: validLedger(VERSION_A, { topics: [{ ...validLedger(VERSION_A).topics[0], seconds: 4801 }] }) }],
+    ['effective minutes over 60', { room: ROOM, seq: 1, final: false, ledger: validLedger(VERSION_A, { pacing: { downgrades: 0, skipped_for_time: 0, effective_minutes: 61 } }) }],
     ['a ledger over 49152 bytes', { room: ROOM, seq: 1, final: false, ledger: { ...validLedger(VERSION_A), gate: { status: 'not_run', failed_topic_id: null, confirmed: false, heard: 'h'.repeat(50_000) } } }],
   ])('400 for %s, and nothing is called or stored', async (_label, body) => {
     const res = await post(body);
@@ -201,6 +203,16 @@ describe('the body is checked before the database (LedgerV1, design 3.3)', () =>
     const res = await post({ room: ROOM, seq: 1, final: false, ledger: validLedger(VERSION_A), padding: 'p'.repeat(70_000) });
     expect([400, 413]).toContain(res.status);
     expect(recordCalls()).toEqual([]);
+  });
+
+  it.each([
+    ['a 70-minute interview (4200 s, a 2100 s topic, effective_minutes 30)', { interview_seconds: 4200, topics: [{ ...validLedger(VERSION_A).topics[0], seconds: 2100 }] }],
+    ['the bounds themselves (4800 s)', { interview_seconds: 4800, topics: [{ ...validLedger(VERSION_A).topics[0], seconds: 4800 }] }],
+    ['no effective_minutes', { pacing: { downgrades: 0, skipped_for_time: 2 } }],
+    ['an older worker\'s pacing (effective_minutes 30, 3 downgrades)', { pacing: { downgrades: 3, skipped_for_time: 1, effective_minutes: 30 } }],
+  ])('%s is stored (no time pressure, rulings R2.2)', async (_label, over) => {
+    const res = await post({ room: ROOM, seq: 1, final: true, ledger: validLedger(VERSION_A, over) });
+    expect(res.status).toBe(201);
   });
 
   it('a full 30-topic ledger (the largest valid one) is stored', async () => {
