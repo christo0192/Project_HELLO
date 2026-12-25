@@ -32,6 +32,7 @@ import {
   namelessControls,
   ok,
   pick,
+  confirmPublish,
   queryControl,
   serveBot,
   toggle,
@@ -204,6 +205,7 @@ describe('weights', () => {
         json: { error: 'draft_invalid', errors: [{ path: 'scorecard.items', code: 'scorecard_weights_total' }], warnings: [] },
       });
       await userEvent.click(goLive);
+      await confirmPublish();
       await waitFor(() => expect(screen.getAllByRole('alert').length).toBeGreaterThan(0));
       expect(screen.queryByText(/^Live$/)).toBeNull();
     }

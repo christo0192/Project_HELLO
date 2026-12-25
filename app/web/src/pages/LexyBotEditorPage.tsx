@@ -34,7 +34,7 @@ import { ScriptEditor } from '../components/lexy-bots/ScriptEditor';
 import { TOUCH } from '../components/lexy-bots/TopicCard';
 import { EditorContext, EditorStableContext, mapTopic } from '../components/lexy-bots/editor-context';
 import type { EditorContextValue, EditorStableValue, TypedIssue } from '../components/lexy-bots/editor-context';
-import { draftContent, issueTarget, issueTopicId, issueWords } from '../components/lexy-bots/script-model';
+import { compareOrder, draftContent, issueOrder, issueSentence, issueTarget, issueTopicId, issueWords, placedTopics } from '../components/lexy-bots/script-model';
 import type { EditorTab, IssueTarget } from '../components/lexy-bots/script-model';
 import { useBotDraft } from '../components/lexy-bots/useBotDraft';
 import { useConfirm } from '../components/lexy-bots/ConfirmDialog';
@@ -56,8 +56,8 @@ import {
   publishLexyBot,
   takeLexyBotOffline,
 } from '../lib/lexy-bots';
-import type { LexyBot, LexyScorecard, LexyScript, LexyVersion } from '../lib/lexy-bots';
-import { estimateScript } from '../lib/lexy-bots-estimate';
+import type { LexyBot, LexyBotJob, LexyIssue, LexyScorecard, LexyScript, LexyVersion } from '../lib/lexy-bots';
+import { estimateMinutes, estimateScript } from '../lib/lexy-bots-estimate';
 import { useAppQuery, useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
 import type { AppQueryClient } from '../lib/query/scope';
 
@@ -242,7 +242,15 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
   );
 
   // ── Open parts, focus after render, the live region ───────────────────
-  const [closed, setClosed] = useState<ReadonlySet<string>>(() => new Set());
+  /**
+   * Folded parts. An opened bot shows its topics as a compact outline: every topic card starts folded,
+   * except one with a problem to fix. Blocks and sections stay open. A topic added on this visit is
+   * open (it is not in the set). Nothing is stored: the next visit starts folded again.
+   */
+  const [closed, setClosed] = useState<ReadonlySet<string>>(() => {
+    const withProblem = new Set(bot.issues.errors.map((issue) => issueTopicId(issue, bot.script)));
+    return new Set(placedTopics(bot.script).filter((p) => !withProblem.has(p.topic.id)).map((p) => `topic:${p.topic.id}`));
+  });
   const isOpen = useCallback((key: string) => !closed.has(key), [closed]);
   const setOpen = useCallback((key: string, open: boolean) => {
     setClosed((prev) => {
@@ -332,6 +340,18 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
   }, [issues.warnings]);
   const empty = useMemo(() => new Set<string>(), []);
   const topicWarnings = useCallback((topicId: string) => warningsByTopic.get(topicId) ?? empty, [warningsByTopic, empty]);
+
+  // A publish attempt that found problems opens every topic card that has one.
+  useEffect(() => {
+    if (publishAttempt === 0) return;
+    const ids = editorRef.current.currentIssues().errors.map((issue) => issueTopicId(issue, scriptNow.current)).filter((id): id is string => id !== null);
+    if (ids.length === 0) return;
+    setClosed((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.delete(`topic:${id}`);
+      return next.size === prev.size ? prev : next;
+    });
+  }, [publishAttempt]);
 
   const reveal = useCallback(
     (target: IssueTarget) => {
@@ -442,8 +462,19 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
       : editor.saveCount > publishedAtSave;
 
 
+  /**
+   * The short confirmation before going live or publishing changes (it was one press before): the bot,
+   * its topics and estimated length, the jobs it runs on, and the warnings, if any. Only when nothing
+   * stops the publish: problems to fix show their list instead, as before.
+   */
+  // "N topics" counts the main interview's topics (warm-ups, checks and closing questions are not counted).
+  const mainTopics = draft.script.core.sections.reduce((sum, section) => sum + section.topics.length, 0);
+  const [confirmPublish, setConfirmPublish] = useState<{ goLive: boolean; warnings: LexyIssue[]; jobs: LexyBotJob[] | null } | null>(null);
+  const publishButtonRef = useRef<HTMLElement | null>(null);
+
   async function publish() {
     if (busy || !canEdit) return;
+    publishButtonRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setBusy('publish');
     setActionError(null);
     setActionDone(null);
@@ -458,7 +489,20 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
         setPublishAttempt((n) => n + 1);
         return;
       }
-      const goLive = status !== 'live';
+      // The jobs as they are now; when they cannot be read the dialog leaves that line out.
+      const jobs = await jobsQuery.refetch().then((result) => result.data ?? null, () => null);
+      setConfirmPublish({ goLive: status !== 'live', warnings: editor.currentIssues().warnings, jobs });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function confirmAndPublish() {
+    if (!confirmPublish || busy || !canEdit) return;
+    const goLive = confirmPublish.goLive;
+    setBusy('publish');
+    setActionError(null);
+    try {
       const answer = await publishLexyBot(bot.id, editor.revision(), goLive);
       setPublishedAtSave(editor.currentSaveCount());
       setPublishedStatus(answer.status ?? 'live');
@@ -472,10 +516,12 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
           : `Changes published${answer.version ? ` as version ${answer.version}` : ''}. Interviews that have not started yet get them.`;
       // Said once: the success notice sits in a status region (not also in the editor's live region).
       setActionDone(message);
+      setConfirmPublish(null);
       void cache.client.invalidateQueries({ queryKey: lexyBotKeys.all(prefix) });
       onRefetch();
       void cache.client.invalidateQueries({ queryKey: lexyBotKeys.history(prefix, bot.id) });
     } catch (e) {
+      setConfirmPublish(null);
       if (lexyErrorCode(e) === 'draft_invalid') {
         const refused = issuesFromError(e);
         if (refused) editor.replaceIssues(refused);
@@ -607,6 +653,18 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
   ];
 
   const estimate = estimateScript(draft.script);
+  // "Open all" / "Fold all": every topic card at once (sections and blocks are not touched).
+  const topicKeys = placedTopics(draft.script).map((p) => `topic:${p.topic.id}`);
+  const allTopicsOpen = topicKeys.every((key) => !closed.has(key));
+  const setAllTopics = (open: boolean) =>
+    setClosed((prev) => {
+      const next = new Set(prev);
+      for (const key of topicKeys) {
+        if (open) next.delete(key);
+        else next.add(key);
+      }
+      return next;
+    });
   const statusWords = statusWordsFor(status, bot.latest_version !== null || publishedStatus !== null);
   const conflict = editor.saveState === 'conflict';
 
@@ -693,7 +751,14 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
               // Only the selected tab's content is in the page: the draft lives here, not in the panels.
               panel: tab !== 'questions' ? null : (
                 <div className="flex flex-col gap-6">
-                  <EstimatedLength seconds={estimate.total_seconds} />
+                  <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+                    <EstimatedLength seconds={estimate.total_seconds} />
+                    {topicKeys.length > 0 && (
+                      <Button type="button" variant="ghost" size="sm" className={TOUCH} onClick={() => setAllTopics(!allTopicsOpen)}>
+                        {allTopicsOpen ? 'Fold all' : 'Open all'}
+                      </Button>
+                    )}
+                  </div>
                   <ScriptEditor />
                 </div>
               ),
@@ -708,6 +773,51 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
             { id: 'changes', label: 'Changes', panel: tab !== 'changes' ? null : <BotHistoryTab botId={bot.id} canEdit={canEdit} onCopy={(version) => void copyIntoDraft(version)} /> },
           ]}
         />
+
+        <Dialog
+          open={confirmPublish !== null}
+          onClose={() => setConfirmPublish(null)}
+          idPrefix="lexy-bot-publish"
+          title={confirmPublish?.goLive === false
+            ? `Publish changes to ${draft.settings.name || 'this bot'}?`
+            : `Go live with ${draft.settings.name || 'this bot'}?`}
+          description={`${mainTopics} ${mainTopics === 1 ? 'topic' : 'topics'}, estimated length about ${estimateMinutes(estimate.total_seconds)} minutes`}
+          returnFocusRef={publishButtonRef}
+          busy={busy === 'publish'}
+        >
+          {confirmPublish && (
+            <div className="flex flex-col gap-3">
+              {confirmPublish.jobs !== null && (
+                <p className="text-label text-ink-secondary">
+                  {confirmPublish.jobs.length === 0
+                    ? 'Not on any job yet'
+                    : `Runs on ${confirmPublish.jobs.map((job) => job.job_label || 'Untitled job').join(', ')}`}
+                </p>
+              )}
+              {confirmPublish.warnings.length > 0 && (
+                <InlineNotice tone="warning" role="none">
+                  <ul className="flex flex-col gap-1" aria-label="Things to check">
+                    {[...confirmPublish.warnings]
+                      .sort((a, b) => compareOrder(issueOrder(a), issueOrder(b)))
+                      .map((warning, index) => {
+                        const where = issueTarget(warning, draft.script).where;
+                        const sentence = issueSentence(warning);
+                        return <li key={`${warning.path}-${warning.code}-${index}`}>{where === 'Questions' ? sentence : `${where}: ${sentence}`}</li>;
+                      })}
+                  </ul>
+                </InlineNotice>
+              )}
+              <div className="mt-1 flex flex-wrap justify-end gap-2">
+                <Button type="button" variant="ghost" className={TOUCH} disabled={busy === 'publish'} onClick={() => setConfirmPublish(null)}>
+                  Not yet
+                </Button>
+                <Button type="button" variant="primary" className={TOUCH} loading={busy === 'publish'} onClick={() => void confirmAndPublish()}>
+                  {confirmPublish.goLive ? 'Go live' : 'Publish changes'}
+                </Button>
+              </div>
+            </div>
+          )}
+        </Dialog>
 
         <Dialog
           open={confirming !== null}

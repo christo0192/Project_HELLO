@@ -35,6 +35,7 @@ import {
   blockPanel,
   choicesOf,
   chooseFromMenu,
+  confirmPublish,
   control,
   deferred,
   fail,
@@ -45,6 +46,7 @@ import {
   lexyAuth,
   liveText,
   namelessControls,
+  openAllTopics,
   ok,
   pick,
   queryControl,
@@ -92,13 +94,14 @@ function renderEditor() {
   );
 }
 
-/** Wait for the draft, then open every block, so every field is on screen. */
+/** Wait for the draft, then open every block and every topic card ("Open all"), so every field is on screen. */
 async function loaded(): Promise<void> {
   await screen.findByDisplayValue(/talking with you today about the Applied AI Engineer role/, {}, { timeout: 4000 });
   for (const name of BLOCKS) {
     const t = screen.getAllByRole('button', { name: new RegExp(`^${name}`) }).find((b) => b.hasAttribute('aria-expanded'));
     if (t && t.getAttribute('aria-expanded') === 'false') await userEvent.click(t);
   }
+  await openAllTopics();
 }
 
 /** The newest save's script, once a save that satisfies `check` has gone out (debounce or blur). */
@@ -741,6 +744,140 @@ describe('the closing', () => {
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
+describe('topic cards open as a compact outline', () => {
+  async function loadedFolded(): Promise<void> {
+    await screen.findByDisplayValue(/talking with you today about the Applied AI Engineer role/, {}, { timeout: 4000 });
+  }
+  const foldButton = (name: string) => screen.getByRole('button', { name: new RegExp(`^(Open|Fold): .*${name}$`) });
+
+  it('an opened bot shows every topic folded to one row: name, kind, level, time and the question\'s first line', async () => {
+    renderEditor();
+    await loadedFolded();
+    expect(screen.queryAllByRole('textbox', { name: /^Topic name/ })).toEqual([]);
+    const toggle = foldButton('Python depth');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    const row = toggle.closest('li') as HTMLElement;
+    expect(row.textContent).toContain('Python depth');
+    expect(row.textContent).toContain('Competency');
+    expect(row.textContent).toContain('Probing follow-ups');
+    expect(row.textContent).toContain('About 4 min');
+    expect(within(row).getAllByText('Can you tell me about your recent work?').find((el) => el.tagName === 'P')).toBeVisible();
+    // Sections stay open, so the outline shows.
+    expect(screen.getAllByRole('textbox', { name: /^Section name/ })).toHaveLength(2);
+  });
+
+  it('a card opens on its own control, and "Open all" / "Fold all" move every card', async () => {
+    renderEditor();
+    await loadedFolded();
+    await userEvent.click(foldButton('Shipping work'));
+    expect(foldButton('Shipping work')).toHaveAttribute('aria-expanded', 'true');
+    expect(fields(/^Topic name/).map((f) => f.value)).toEqual(['Shipping work']);
+    await userEvent.click(screen.getByRole('button', { name: 'Open all' }));
+    expect(fields(/^Topic name/)).toHaveLength(4);
+    const foldAll = screen.getByRole('button', { name: 'Fold all' });
+    await userEvent.click(foldAll);
+    expect(screen.queryAllByRole('textbox', { name: /^Topic name/ })).toEqual([]);
+    expect(screen.getByRole('button', { name: 'Open all' })).toHaveFocus();
+  });
+
+  it('a newly added topic is open, with focus in its name', async () => {
+    renderEditor();
+    await loadedFolded();
+    const add = within(sectionCard('Python')).getAllByRole('button').find((b) => /^Add topic/.test(b.textContent ?? ''))!;
+    await chooseFromMenu(add, 'Competency');
+    const names = fields(/^Topic name/);
+    expect(names).toHaveLength(1);
+    await waitFor(() => expect(names[0]).toHaveFocus());
+  });
+
+  it('a card with a problem in the bot as it loads is open', async () => {
+    serveBot(api, { errors: [{ path: 'script.core.sections[1].topics[0].requirements', code: 'requirements_required' }] });
+    renderEditor();
+    await loadedFolded();
+    expect(foldButton('Shipping work')).toHaveAttribute('aria-expanded', 'true');
+    expect(foldButton('Python depth')).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('a "things to fix" line opens its folded card and focuses the field', async () => {
+    api.on('POST', '/api/r1-bots/:id/publish', fail(409, {
+      error: 'draft_invalid',
+      errors: [{ path: 'script.core.sections[0].topics[0].requirements', code: 'requirements_required' }],
+      warnings: [],
+    }));
+    renderEditor();
+    await loadedFolded();
+    await userEvent.click(foldButton('Python depth'));
+    await userEvent.click(foldButton('Python depth'));
+    expect(foldButton('Python depth')).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(control(/^Go live/));
+    await confirmPublish();
+    const link = await screen.findByRole('link', { name: /^Main interview, Python, Python depth:/ });
+    await userEvent.click(foldButton('Python depth'));
+    expect(foldButton('Python depth')).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(link);
+    await waitFor(() => expect(field(LOOKING_FOR, topicCard('Python depth'))).toHaveFocus());
+  });
+});
+
+describe("a topic's kind in the card", () => {
+  it('a main-interview topic offers the three kinds; a change keeps the name, question, requirements and level', async () => {
+    renderEditor();
+    await loaded();
+    const card = topicCard('Shipping work');
+    expect(await choicesOf(/^Kind/, card)).toEqual(['Competency', 'Yes/no criteria', 'Open-ended']);
+    await pick(/^Kind/, 'Open-ended', card);
+    const script = await savedScript((sc) => sc.core.sections[1].topics[0].kind === 'open_ended');
+    const t = script.core.sections[1].topics[0];
+    expect(t).toMatchObject({
+      id: 't_deliver001',
+      title: 'Shipping work',
+      requirements: 'Has done this work and can explain the choices made.',
+      depth: 'minimal',
+      question: { mode: 'typed', text: 'Can you tell me about your recent work?', from_sha: null },
+    });
+  });
+
+  it('becoming Yes/no criteria says the rating levels are removed first, then saves levels: null', async () => {
+    renderEditor();
+    await loaded();
+    const card = topicCard('Python depth');
+    await pick(/^Kind/, 'Yes/no criteria', card);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).toMatch(/rating levels are removed/);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Change kind' }));
+    const script = await savedScript((sc) => sc.core.sections[0].topics[0].kind === 'criteria');
+    const t = script.core.sections[0].topics[0];
+    expect(t.levels).toBeNull();
+    expect(t).toMatchObject({ title: 'Python depth', depth: 'probing' });
+  });
+
+  it('cancelling keeps the kind and the levels', async () => {
+    renderEditor();
+    await loaded();
+    const card = topicCard('Python depth');
+    await pick(/^Kind/, 'Yes/no criteria', card);
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getAllByRole('button').find((b) => /^(Cancel|Keep|No)/.test(b.textContent ?? ''))!);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const kind = within(topicCard('Python depth')).getByRole('group', { name: /^Kind/ });
+    expect(within(kind).getByRole('button', { name: 'Competency' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(topicCard('Python depth')).getByRole('radiogroup', { name: /^How answers are rated/ })).toBeInTheDocument();
+    expect(api.saves().some((c) => c.body?.script?.core?.sections?.[0]?.topics?.[0]?.kind === 'criteria')).toBe(false);
+  });
+
+  it('a must-have check offers Yes/no criteria and Open-ended only; warm-ups and closing questions have no kind control', async () => {
+    serveBot(api, {
+      script: baseScript({
+        qualifications: { topics: [topic('t_check00001', { kind: 'criteria', title: 'Notice period', requirements: '', depth: 'minimal' })] },
+      }),
+    });
+    renderEditor();
+    await loaded();
+    expect(await choicesOf(/^Kind/, topicCard('Notice period'))).toEqual(['Yes/no criteria', 'Open-ended']);
+    expect(within(topicCard('Your questions')).queryByRole('group', { name: /^Kind/ })).toBeNull();
+  });
+});
+
 describe('follow-up help, one line', () => {
   it('only the selected level\'s sentence is shown, with no time claim, and it follows the choice', async () => {
     renderEditor();
@@ -774,8 +911,9 @@ describe('small fixes', () => {
   it('a closing card\'s summary starts with its time, not a stray separator', async () => {
     renderEditor();
     await loaded();
+    // The summary line holds only the time: no separator before it.
     const time = within(topicCard('Your questions')).getByText('About 2 min');
-    expect((time.closest('p')?.textContent ?? '').trim()).toBe('About 2 min');
+    expect((time.parentElement?.textContent ?? '').trim()).toBe('About 2 min');
   });
 
   it('"Add topic" sits below the section\'s topics', async () => {

@@ -241,7 +241,12 @@ test.describe('structured Lexy interview bots', () => {
 
     // ── Closing ───────────────────────────────────────────────────────
     const closing = page.getByRole('region', { name: 'Closing' });
-    await expect(closing.getByRole('list', { name: 'Closing questions' }).getByLabel('Topic name')).toHaveValue('Your questions');
+    // The starter's closing question is complete, so it opens folded: one row with its name, time and question.
+    const yourQuestions = closing.getByRole('list', { name: 'Closing questions' }).getByRole('listitem', { name: /Your questions$/ });
+    await expect(yourQuestions.getByRole('button', { name: /^Open: closing question 1, Your questions$/ })).toHaveAttribute('aria-expanded', 'false');
+    await expect(yourQuestions).toContainText('About 2 min');
+    await expect(yourQuestions).toContainText('What would you like to ask me about the role or the team?');
+    await expect(yourQuestions.getByLabel('Topic name')).toBeHidden();
     await expect(closing.getByRole('switch', { name: "Answer the candidate's questions" })).toHaveAttribute('aria-checked', 'true');
     await closing.getByLabel('What Lexy says at the end (optional)').fill(CLOSING_NOTE);
 
@@ -282,6 +287,13 @@ test.describe('structured Lexy interview bots', () => {
     expect(writesTo(app, 'PUT', /\/draft$/).every((w) => (w.body?.settings as { max_minutes?: unknown } | undefined)?.max_minutes === 30)).toBe(true);
     await screen(app, testInfo, '12-settings-filled');
 
+    // Back on Questions: the question Hiku wrote says the role details changed since.
+    await page.getByRole('tab', { name: 'Questions' }).click();
+    await app.settle();
+    const objectionAgain = page.getByRole('region', { name: 'Main interview' }).getByRole('listitem', { name: /^Topic 2 of 2: Handling a price objection$/ });
+    await expect(objectionAgain.getByText('Written before the role details changed. Write again?')).toBeVisible({ timeout: 15_000 });
+    await screen(app, testInfo, '12b-questions-role-details-changed');
+
     // ── Scorecard: the rateable topics, equal weights ─────────────────
     await page.getByRole('tab', { name: 'Scorecard' }).click();
     await app.settle();
@@ -290,10 +302,18 @@ test.describe('structured Lexy interview bots', () => {
     await expect(page.getByRole('heading', { name: 'Yes/no criteria' })).toBeVisible();
     await screen(app, testInfo, '13-scorecard-new-bot');
 
-    // ── Go live: straight from the banner ─────────────────────────────
+    // ── Go live: a short confirmation first ───────────────────────────
     await page.getByRole('button', { name: 'Go live' }).click();
-    // The same sentence is in the success notice and in the editor's own live region: the notice is first.
-    await expect(page.getByText(`${NEW_NAME} is live, as version 1.`).first()).toBeVisible();
+    const confirmLive = page.getByRole('dialog', { name: `Go live with ${NEW_NAME}?` });
+    await expect(confirmLive.getByText('4 topics, estimated length about 20 minutes')).toBeVisible();
+    await expect(confirmLive.getByText('Not on any job yet')).toBeVisible();
+    await expect(confirmLive.getByText('Must-have checks, Shift timings: This check has no pass rule, so it can never fail. Lexy only makes sure she gets an answer.')).toBeVisible();
+    expect(writesTo(app, 'POST', /\/publish$/)).toEqual([]);
+    await screen(app, testInfo, '13b-go-live-confirm');
+    await confirmLive.getByRole('button', { name: 'Go live' }).click();
+    // Said once, in the success notice.
+    await expect(page.getByText(`${NEW_NAME} is live, as version 1.`)).toHaveCount(1);
+    await expect(page.getByText(`${NEW_NAME} is live, as version 1.`)).toBeVisible();
     await expect(page.getByRole('heading', { level: 1 }).getByText('Live', { exact: true })).toBeVisible();
     expect(writesTo(app, 'POST', /\/publish$/).map((w) => w.body?.go_live)).toEqual([true]);
     expect(lexyBotState(app.db, botId)?.status).toBe('live');
@@ -361,7 +381,10 @@ test.describe('structured Lexy interview bots', () => {
     await screen(app, testInfo, '18-ready-draft');
 
     await page.getByRole('button', { name: 'Go live' }).click();
-    await expect(page.getByText(`${LB_NAME_READY} is live, as version 1.`).first()).toBeVisible();
+    const confirmReady = page.getByRole('dialog', { name: `Go live with ${LB_NAME_READY}?` });
+    await expect(confirmReady.getByText('Not on any job yet')).toBeVisible();
+    await confirmReady.getByRole('button', { name: 'Go live' }).click();
+    await expect(page.getByText(`${LB_NAME_READY} is live, as version 1.`)).toHaveCount(1);
     await expect(page.getByText(/^Live\. Candidates get version 1, published at /)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Go live' })).toHaveCount(0);
     await screen(app, testInfo, '19-ready-bot-live');
@@ -421,9 +444,15 @@ test.describe('structured Lexy interview bots', () => {
     await expect(page.getByText('Estimated length: about 25 minutes', { exact: true })).toBeVisible();
     const main = page.getByRole('region', { name: 'Main interview' });
     const consultative = main.getByRole('listitem', { name: /^Topic 1 of 3: Consultative selling$/ });
+    // Opened, the bot is a compact outline: every topic is one folded row.
     await expect(consultative).toContainText('Competency');
     await expect(consultative).toContainText('Deep follow-ups');
     await expect(consultative).toContainText('About 7 min');
+    await expect(consultative.getByRole('button', { name: /^Open: topic 1, Consultative selling$/ })).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByRole('textbox', { name: 'Topic name' })).toHaveCount(0);
+    await screen(app, testInfo, '23-live-bot-questions');
+    await page.getByRole('button', { name: 'Open all' }).click();
+    await expect(page.getByRole('button', { name: 'Fold all' })).toBeFocused();
     await expect(consultative.getByRole('switch', { name: "Fit it to each candidate's resume" })).toHaveAttribute('aria-checked', 'true');
     await expect(consultative.getByRole('radiogroup', { name: 'How answers are rated' }).getByRole('radio')).toHaveText(['Strong no', 'No', 'Mixed', 'Yes', 'Strong yes']);
     const objections = main.getByRole('listitem', { name: /^Topic 2 of 3: Handling objections$/ });
@@ -432,7 +461,7 @@ test.describe('structured Lexy interview bots', () => {
     await expect(objections.getByText('Question out of date')).toHaveCount(0);
     await expect(main.getByRole('listitem', { name: /^Topic 3 of 3: Has carried a monthly target$/ })).toContainText('Yes/no criteria');
     await expect(main.getByRole('listitem', { name: /^Topic 1 of 3: A day of calls$/ })).toContainText('Open-ended');
-    await screen(app, testInfo, '23-live-bot-questions');
+    await screen(app, testInfo, '23b-live-bot-questions-open');
 
     // ── Scorecard and Calibrate ───────────────────────────────────────
     await page.getByRole('tab', { name: 'Scorecard' }).click();

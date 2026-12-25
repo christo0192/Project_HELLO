@@ -270,6 +270,14 @@ export function issueWords(code: string): string {
   return ISSUE_WORDS[code] ?? 'Something here needs a change before publishing.';
 }
 
+/** An issue's sentence, with the two numbers of a public slot warning when the API sent them. */
+export function issueSentence(issue: LexyIssue): string {
+  if (issue.code === 'public_slot_too_short' && issue.estimate_minutes !== undefined && issue.slot_minutes !== undefined) {
+    return `The estimated length is longer than the public booking slot: about ${issue.estimate_minutes} minutes, and the slot is ${issue.slot_minutes} minutes. A long interview can run into the next slot.`;
+  }
+  return issueWords(issue.code);
+}
+
 export type EditorTab = 'questions' | 'scorecard' | 'settings' | 'jobs' | 'changes';
 
 export interface IssueTarget {

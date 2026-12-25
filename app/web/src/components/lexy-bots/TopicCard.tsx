@@ -14,7 +14,7 @@
 import { Fragment, memo, useState } from 'react';
 import { Button, Field, SegmentedControl, Switch, TextArea, TextField, cx } from '../design';
 import { generateLexyQuestion, lexyBotErrorCopy, LIMITS } from '../../lib/lexy-bots';
-import type { LexyTopic, ScriptBlock, TopicDepth } from '../../lib/lexy-bots';
+import type { LexyTopic, ScriptBlock, TopicDepth, TopicKind } from '../../lib/lexy-bots';
 import { topicEstimateSeconds, topicTimeLabel } from '../../lib/lexy-bots-estimate';
 import { LevelsPreview } from './LevelsPreview';
 import { useEditorStable } from './editor-context';
@@ -109,12 +109,35 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
     }
   }
 
+  // Folded, the card is one row: the question's first line, muted, under the summary.
+  const questionLine = (topic.question.text.split(/\r?\n/)[0] ?? '').trim();
   // Kind, follow-up level and time, with a separator only between parts that are shown.
   const summary = [
     ...(fixedKind ? [] : [KIND_LABEL[topic.kind]]),
     ...(core || check ? [`${DEPTH_LABEL[topic.depth]} follow-ups`] : []),
     topicTimeLabel(seconds),
   ];
+  // The kind can be changed in the card (main interview: all three; must-have check: Yes/no criteria or
+  // Open-ended). Name, question, what you are looking for and the follow-up level stay; only written
+  // rating levels go when the topic becomes Yes/no criteria, and the card says so first.
+  const kindOptions: TopicKind[] = core
+    ? ['competency', 'criteria', 'open_ended']
+    : check
+      ? (topic.kind === 'competency' ? ['competency', 'criteria', 'open_ended'] : ['criteria', 'open_ended'])
+      : [];
+  async function changeKind(next: TopicKind) {
+    if (!canEdit || next === topic.kind) return;
+    if (next === 'criteria' && topic.levels !== null) {
+      const yes = await confirm({
+        title: `Change ${name} to Yes/no criteria?`,
+        description: 'Its written rating levels are removed: a Yes/no criteria topic is rated as met or not met.',
+        confirmLabel: 'Change kind',
+      });
+      if (!yes) return;
+    }
+    set((t) => ({ ...t, kind: next, levels: next === 'criteria' ? null : t.levels }));
+    announce(`${name} is now ${KIND_LABEL[next]}.`);
+  }
   const depthOptions: TopicDepth[] = check ? ['minimal', 'probing'] : ['minimal', 'probing', 'deep_dive'];
 
   return (
@@ -136,6 +159,9 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
               <span className="rounded-chip bg-warning-soft px-1.5 text-warning-text">Question out of date</span>
             )}
           </p>
+          {!open && questionLine !== '' && (
+            <p className="mt-0.5 truncate text-meta text-ink-tertiary" title={questionLine}>{questionLine}</p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-1">
           {canEdit && (
@@ -192,8 +218,7 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
         </div>
       </div>
 
-      {/* The name stays on screen when the card is folded, beside its actions. */}
-      <div className="mt-3">
+      <div id={bodyId} hidden={!open} className={cx('mt-3 flex flex-col gap-4', open && 'disclosure-body')}>
         <Field label="Topic name" id={fieldIds.topic(topic.id, 'title')} error={fieldError(fieldIds.topic(topic.id, 'title'))}>
           {({ id, describedBy, invalid }) => (
             <TextField
@@ -209,9 +234,22 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
             />
           )}
         </Field>
-      </div>
 
-      <div id={bodyId} hidden={!open} className={cx('mt-3 flex flex-col gap-4', open && 'disclosure-body')}>
+        {kindOptions.length > 0 && (
+          <div className="flex flex-col gap-1.5" id={fieldIds.topic(topic.id, 'kind')} tabIndex={-1}>
+            <p className="form-label">Kind</p>
+            <SegmentedControl<TopicKind>
+              ariaLabel={`Kind for ${name}`}
+              value={topic.kind}
+              onChange={(next) => void changeKind(next)}
+              options={kindOptions.map((kind) => ({ value: kind, label: KIND_LABEL[kind], disabled: !canEdit }))}
+            />
+            {topic.levels !== null && topic.kind !== 'criteria' && (
+              <p className="text-xs leading-5 text-ink-secondary">Changing it to Yes/no criteria removes the written rating levels.</p>
+            )}
+          </div>
+        )}
+
         {core && (
           <Field
             label={requirementsRequired ? 'What you are looking for' : 'What you are looking for (optional)'}

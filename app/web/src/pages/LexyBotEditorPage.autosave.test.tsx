@@ -31,6 +31,7 @@ import {
   PUBLISHED_AT,
   INTERVIEWER_ME,
   baseScript,
+  confirmPublish,
   control,
   deferred,
   fail,
@@ -44,6 +45,7 @@ import {
   section,
   serveBot,
   topic,
+  openAllTopics,
   topicCard,
   withFlag,
   YOUR_QUESTIONS,
@@ -278,11 +280,55 @@ describe('go live and publish changes', () => {
     renderEditor();
     await loaded();
     await userEvent.click(control(/^Go live/));
+    await confirmPublish();
     await waitFor(() => expect(api.callsTo('POST', /\/publish$/)).toHaveLength(1));
     const call = api.callsTo('POST', /\/publish$/)[0];
     expect(call.path).toBe(`/api/r1-bots/${BOT_ID}/publish`);
     expect(call.body).toEqual({ revision: 3, go_live: true });
     expect(await screen.findAllByText('Live')).not.toHaveLength(0);
+    // Said once: the success notice, not also the editor's live region.
+    expect(await screen.findAllByText('Applied AI screen is live, as version 1.')).toHaveLength(1);
+  });
+
+  it('Go live asks first: the bot, its topics and length, its jobs and warnings; "Not yet" publishes nothing', async () => {
+    serveBot(api, {
+      warnings: [
+        { path: 'script', code: 'estimate_over_safety_stop' },
+        { path: 'script.qualifications.topics[0].pass_rule', code: 'check_cannot_fail' },
+      ],
+    });
+    renderEditor();
+    await loaded();
+    const goLive = control(/^Go live/);
+    await userEvent.click(goLive);
+    const dialog = await screen.findByRole('dialog', { name: 'Go live with Applied AI screen?' });
+    expect(dialog).toHaveAccessibleDescription('3 topics, estimated length about 11 minutes');
+    expect(within(dialog).getByText('Not on any job yet')).toBeInTheDocument();
+    expect(within(dialog).getByText(
+      'The estimated length is over 60 minutes. Lexy closes the interview at 60 minutes, and topics she did not reach are not rated.',
+    )).toBeInTheDocument();
+    expect(within(dialog).getByText(/This check has no pass rule, so it can never fail/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Not yet' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.callsTo('POST', /\/publish$/)).toHaveLength(0);
+    await waitFor(() => expect(goLive).toHaveFocus());
+  });
+
+  it('the confirmation names the jobs the bot runs on, and confirming publishes exactly once', async () => {
+    serveBot(api, { status: 'live', changes: true, latestVersion: 2, jobCount: 2 });
+    api.on('GET', '/api/r1-bots/:id/jobs', ok({ jobs: [
+      { external_job_id: 'job_3', job_label: 'Inside Sales', mapping_kind: 'r1_interview', mapping_status: 'enabled', attached_at: null },
+      { external_job_id: 'job_1', job_label: 'Sales Advisor', mapping_kind: 'screening', mapping_status: 'paused', attached_at: null },
+    ] }));
+    renderEditor();
+    await loaded();
+    await userEvent.click(control(/^Publish changes/));
+    const dialog = await screen.findByRole('dialog', { name: 'Publish changes to Applied AI screen?' });
+    expect(within(dialog).getByText('Runs on Inside Sales, Sales Advisor')).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Publish changes' }));
+    await waitFor(() => expect(api.callsTo('POST', /\/publish$/)).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(api.callsTo('POST', /\/publish$/)[0].body).toEqual({ revision: 3, go_live: false });
   });
 
   it('never publishes an older revision than the newest save', async () => {
@@ -293,6 +339,7 @@ describe('go live and publish changes', () => {
     await waitFor(() => expect(api.saves()).toHaveLength(1));
     await screen.findByText(/All changes saved/, {}, { timeout: 4000 });
     await userEvent.click(control(/^Go live/));
+    await confirmPublish();
     await waitFor(() => expect(api.callsTo('POST', /\/publish$/)).toHaveLength(1));
     expect(api.callsTo('POST', /\/publish$/)[0].body.revision).toBe(4);
   });
@@ -313,6 +360,7 @@ describe('go live and publish changes', () => {
     renderEditor();
     const intro = await loaded();
     await userEvent.click(control(/^Go live/));
+    await confirmPublish();
     await waitFor(() => expect(api.callsTo('POST', /\/publish$/)).toHaveLength(1));
     // Focus moves to the summary, which holds a link per error.
     await waitFor(() => {
@@ -358,6 +406,8 @@ describe('go live and publish changes', () => {
       'Settings, Role name Lexy says',
     ]);
     expect(api.callsTo('POST', /\/publish$/)).toHaveLength(0);
+    // Problems to fix show their list, not the confirmation.
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('a link to an error on another tab opens that tab and focuses the field', async () => {
@@ -369,6 +419,7 @@ describe('go live and publish changes', () => {
     renderEditor();
     await loaded();
     await userEvent.click(control(/^Go live/));
+    await confirmPublish();
     const link = await waitFor(() => {
       const links = screen.getAllByRole('link').filter((l) => /role name/i.test(l.textContent ?? ''));
       if (!links.length) throw new Error('no link to the role name');
@@ -385,6 +436,7 @@ describe('go live and publish changes', () => {
     renderEditor();
     await loaded();
     await userEvent.click(control(/^Go live/));
+    await confirmPublish();
     await waitFor(() => expect(api.callsTo('POST', /\/publish$/)).toHaveLength(1));
     const alerts = await screen.findAllByRole('alert');
     expect(alerts.some((a) => /\S/.test(a.textContent ?? ''))).toBe(true);
@@ -405,6 +457,7 @@ describe('go live and publish changes', () => {
     expect(goLive).toBeEnabled();
     expect(goLive).not.toHaveAttribute('aria-disabled', 'true');
     await userEvent.click(goLive);
+    await confirmPublish();
     await waitFor(() => expect(api.callsTo('POST', /\/publish$/)).toHaveLength(1));
   });
 
@@ -421,6 +474,7 @@ describe('go live and publish changes', () => {
     expect(screen.getByText(said)).toBeInTheDocument();
     expect(queryControl(/^Go live/)).toBeNull();
     await userEvent.click(control(/^Publish changes/));
+    await confirmPublish();
     await waitFor(() => expect(api.callsTo('POST', /\/publish$/)).toHaveLength(1));
     expect(api.callsTo('POST', /\/publish$/)[0].body.revision).toBe(3);
   });
@@ -463,6 +517,7 @@ describe('the estimated length', () => {
   it('follows the script as it is edited (the web estimate mirror)', async () => {
     renderEditor();
     await loaded();
+    await openAllTopics();
     await pick(/^Follow-up depth/, 'Deep', topicCard('Shipping work'));
     // 620 - 90 + 420 = 950 seconds: 16 minutes.
     expect(await screen.findByText('Estimated length: about 16 minutes')).toBeInTheDocument();
@@ -532,6 +587,7 @@ describe('the estimated length', () => {
     const goLive = control(/^Go live/);
     expect(goLive).toBeEnabled();
     await userEvent.click(goLive);
+    await confirmPublish();
     await waitFor(() => expect(api.callsTo('POST', /\/publish$/)).toHaveLength(1));
   });
 });

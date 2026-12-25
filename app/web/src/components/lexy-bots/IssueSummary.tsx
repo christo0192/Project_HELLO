@@ -7,7 +7,7 @@
 import { useEffect, useRef } from 'react';
 import { InlineNotice } from '../design';
 import type { LexyIssue, LexyScript } from '../../lib/lexy-bots';
-import { compareOrder, issueOrder, issueTarget, issueWords, tabRank } from './script-model';
+import { compareOrder, issueOrder, issueSentence, issueTarget, tabRank } from './script-model';
 import type { IssueTarget } from './script-model';
 
 export interface IssueSummaryProps {
@@ -31,7 +31,7 @@ interface Entry {
 function entriesOf(issues: LexyIssue[], script: LexyScript): Entry[] {
   return issues.map((issue, index) => {
     const target = issueTarget(issue, script);
-    return { key: `${issue.path}-${issue.code}-${index}`, target, text: `${target.where}: ${issueWords(issue.code)}`, order: issueOrder(issue) };
+    return { key: `${issue.path}-${issue.code}-${index}`, target, text: `${target.where}: ${issueSentence(issue)}`, order: issueOrder(issue) };
   });
 }
 

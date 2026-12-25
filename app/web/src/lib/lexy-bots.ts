@@ -151,6 +151,9 @@ export const LIMITS = {
 export interface LexyIssue {
   path: string;
   code: string;
+  /** `public_slot_too_short`: the estimate and the public booking slot, in minutes, when the API sends them. */
+  estimate_minutes?: number;
+  slot_minutes?: number;
 }
 
 export interface LexyIssues {
@@ -359,7 +362,16 @@ function status(value: unknown): LexyBotStatus {
 
 function readIssues(value: unknown): LexyIssue[] {
   return arr(value)
-    .map((entry) => ({ path: str(obj(entry).path) ?? '', code: str(obj(entry).code) ?? '' }))
+    .map((entry): LexyIssue => {
+      const raw = obj(entry);
+      const estimate = num(raw.estimate_minutes);
+      const slot = num(raw.slot_minutes);
+      return {
+        path: str(raw.path) ?? '',
+        code: str(raw.code) ?? '',
+        ...(estimate !== null && slot !== null ? { estimate_minutes: estimate, slot_minutes: slot } : {}),
+      };
+    })
     .filter((issue) => issue.code !== '');
 }
 
