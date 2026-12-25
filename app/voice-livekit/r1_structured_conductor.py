@@ -2812,6 +2812,10 @@ def _opening_clause(text: object) -> str:
     return " ".join(clause.split()[:OPENING_CLAUSE_WORDS]).strip()
 
 
+# Review R1 (extended): the yes and no words a hedged opening clause may hold anywhere.
+_YES_NO_WORDS = frozenset({"yes", "yeah", "yep", "yup", "haan", "no", "nope", "nah"})
+
+
 def _opening_clear_reply(text: object) -> str | None:
     """Z11 (b): "yes" when the turn's opening clause is a clear yes (``_clear_yes``), "no" when it
     opens with a plain no that the clause itself does not turn round; None otherwise ("Yes, but ...",
@@ -2836,6 +2840,11 @@ def _opening_clear_reply(text: object) -> str | None:
         if set(words[1:]) & {"but", "although", "though", "except", "however", "yes", "actually"}:
             return None
         return "unclear" if _has_hedge(_after_first_word(clause)) else "no"
+    if set(words) & _YES_NO_WORDS and _has_hedge(clause):
+        # Review R1 (extended): a hedge first and a yes or no after it ("Sort of, yes.", "Probably not,
+        # no.", "I think so, yes."): an answer, not yet clear.  A hedge with no yes or no word is left
+        # to the judge, as before.
+        return "unclear"
     return None
 
 
