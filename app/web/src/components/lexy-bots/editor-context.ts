@@ -64,6 +64,8 @@ export interface EditorStableValue {
   botId: string;
   canEdit: boolean;
   getDraft: () => BotDraft;
+  /** Change the whole draft at once (a topic's kind and its scorecard entry together). */
+  update: EditorContextValue['update'];
   updateScript: EditorContextValue['updateScript'];
   updateTopic: EditorContextValue['updateTopic'];
   fieldError: EditorContextValue['fieldError'];

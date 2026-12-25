@@ -901,9 +901,9 @@ describe('follow-up help, one line', () => {
     renderEditor();
     await loaded();
     const card = topicCard('Can work from Bengaluru');
-    expect(within(card).getByText('Light: asks once more if the answer is not a clear yes or no.')).toBeInTheDocument();
+    expect(within(card).getByText('Asks once more if the answer is not a clear yes or no.')).toBeInTheDocument();
     await pick(DEPTH, 'Probing', card);
-    expect(await within(card).findByText('Probing: asks up to twice more if the answer is not a clear yes or no.')).toBeInTheDocument();
+    expect(await within(card).findByText('Asks up to twice more if the answer is not a clear yes or no.')).toBeInTheDocument();
   });
 });
 

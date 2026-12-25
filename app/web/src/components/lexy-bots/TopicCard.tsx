@@ -11,14 +11,14 @@
  * Move up / Move down and Delete sit in the card's header; the card can be folded. Errors show under
  * their field after it lost focus once, or after a publish attempt.
  */
-import { Fragment, memo, useState } from 'react';
+import { memo, useState } from 'react';
 import { Button, Field, SegmentedControl, Switch, TextArea, TextField, cx } from '../design';
 import { generateLexyQuestion, lexyBotErrorCopy, LIMITS } from '../../lib/lexy-bots';
 import type { LexyTopic, ScriptBlock, TopicDepth, TopicKind } from '../../lib/lexy-bots';
 import { topicEstimateSeconds, topicTimeLabel } from '../../lib/lexy-bots-estimate';
 import { LevelsPreview } from './LevelsPreview';
-import { useEditorStable } from './editor-context';
-import { DEPTH_LABEL, KIND_LABEL, depthHelp, fieldIds } from './script-model';
+import { mapTopic, useEditorStable } from './editor-context';
+import { DEPTH_LABEL, KIND_LABEL, depthHelp, fieldIds, kindChangeScoringLine, scorecardForKindChange } from './script-model';
 
 /** 44 px under a finger or at phone width, 36 at a desk. */
 export const TOUCH = 'max-sm:h-11 [@media(pointer:coarse)]:h-11';
@@ -48,7 +48,7 @@ export const TopicCard = memo(TopicCardView, (prev, next) =>
   && prev.index === next.index && prev.count === next.count && prev.noun === next.noun);
 
 function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, onDelete }: TopicCardProps) {
-  const { botId, canEdit, getDraft, updateTopic, fieldError, topicWarnings, isOpen, setOpen, announce, confirm, roleDetailsChanged } = useEditorStable();
+  const { botId, canEdit, getDraft, update, updateTopic, fieldError, topicWarnings, isOpen, setOpen, announce, confirm, roleDetailsChanged } = useEditorStable();
   const open = isOpen(`topic:${topic.id}`);
   const n = index + 1;
   const name = topic.title.trim() || `New ${noun}`;
@@ -118,8 +118,9 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
     topicTimeLabel(seconds),
   ];
   // The kind can be changed in the card (main interview: all three; must-have check: Yes/no criteria or
-  // Open-ended). Name, question, what you are looking for and the follow-up level stay; only written
-  // rating levels go when the topic becomes Yes/no criteria, and the card says so first.
+  // Open-ended). Name, question, what you are looking for and the follow-up level stay; written rating
+  // levels go when the topic becomes Yes/no criteria. Its scorecard entry becomes what a newly added
+  // topic of the new kind gets. The card asks first when levels go or the scoring changes.
   const kindOptions: TopicKind[] = core
     ? ['competency', 'criteria', 'open_ended']
     : check
@@ -127,15 +128,27 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
       : [];
   async function changeKind(next: TopicKind) {
     if (!canEdit || next === topic.kind) return;
-    if (next === 'criteria' && topic.levels !== null) {
+    const withKind = (t: LexyTopic): LexyTopic => ({ ...t, kind: next, levels: next === 'criteria' ? null : t.levels });
+    const now = getDraft();
+    const nextScript = mapTopic(now.script, topic.id, withKind);
+    const scoring = kindChangeScoringLine(now.scorecard, scorecardForKindChange(nextScript, now.scorecard, topic.id), topic.id);
+    const dropsLevels = next === 'criteria' && topic.levels !== null;
+    if (dropsLevels || scoring !== null) {
       const yes = await confirm({
-        title: `Change ${name} to Yes/no criteria?`,
-        description: 'Its written rating levels are removed: a Yes/no criteria topic is rated as met or not met.',
+        title: `Change ${name} to ${KIND_LABEL[next]}?`,
+        description: [
+          dropsLevels ? 'Its written rating levels are removed: a Yes/no criteria topic is rated as met or not met.' : null,
+          scoring,
+        ].filter(Boolean).join(' '),
         confirmLabel: 'Change kind',
       });
       if (!yes) return;
     }
-    set((t) => ({ ...t, kind: next, levels: next === 'criteria' ? null : t.levels }));
+    // Read again: the draft may have changed while the question was open.
+    update((d) => {
+      const script = mapTopic(d.script, topic.id, withKind);
+      return { ...d, script, scorecard: scorecardForKindChange(script, d.scorecard, topic.id) };
+    });
     announce(`${name} is now ${KIND_LABEL[next]}.`);
   }
   const depthOptions: TopicDepth[] = check ? ['minimal', 'probing'] : ['minimal', 'probing', 'deep_dive'];
@@ -149,11 +162,12 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
             {name}
           </p>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-ink-secondary">
+            {/* Each "·" ends the part before it (no break between them), so a wrapped line never starts with one. */}
             {summary.map((part, i) => (
-              <Fragment key={part}>
-                {i > 0 && <span aria-hidden="true">·</span>}
-                <span className={i === summary.length - 1 ? 'tabular-nums' : undefined}>{part}</span>
-              </Fragment>
+              <span key={part} className={cx('whitespace-nowrap', i === summary.length - 1 && 'tabular-nums')}>
+                {part}
+                {i < summary.length - 1 && <span aria-hidden="true" className="ml-2">·</span>}
+              </span>
             ))}
             {warnings.has('question_stale') && (
               <span className="rounded-chip bg-warning-soft px-1.5 text-warning-text">Question out of date</span>
@@ -165,7 +179,8 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
         </div>
         <div className="flex flex-wrap items-center gap-1">
           {canEdit && (
-            <>
+            // At phone width a folded row keeps only Open: Move and Delete are there once the card is open.
+            <span className={cx('flex flex-wrap items-center gap-1', !open && 'max-sm:hidden')}>
               <Button
                 id={fieldIds.topic(topic.id, 'up')}
                 type="button"
@@ -200,7 +215,7 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
               >
                 Delete
               </Button>
-            </>
+            </span>
           )}
           <Button
             id={fieldIds.topic(topic.id, 'toggle')}

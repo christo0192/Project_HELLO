@@ -11,7 +11,8 @@ import { attachLexyBotJob, attachWarningLines, bookedWords, countLexyJobBooked, 
 import type { JobBookedCounts } from '../../lib/lexy-bots';
 import type { LexyBotSummary } from '../../lib/lexy-bots';
 import { estimateMinutes } from '../../lib/lexy-bots-estimate';
-import { AttachResult } from './AttachJobDialog';
+import { AttachResultDone, AttachResultStatus } from './AttachJobDialog';
+import type { AttachOutcome } from './AttachJobDialog';
 import { TOUCH } from './TopicCard';
 
 export const MOCK_CALL_LABEL = 'Mock call role-play';
@@ -43,7 +44,7 @@ export function ChangeJobInterviewDialog({ open, externalJobId, jobName, current
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** A switch to a bot that went through with warnings: shown here until Done. */
-  const [result, setResult] = useState<{ message: string; lines: string[] } | null>(null);
+  const [result, setResult] = useState<AttachOutcome | null>(null);
   const options = useMemo(() => interviewOptions(bots), [bots]);
   const chosenBot = bots.find((bot) => bot.id === choice) ?? null;
   const toMockCall = choice === '' && current !== null;
@@ -89,7 +90,7 @@ export function ChangeJobInterviewDialog({ open, externalJobId, jobName, current
         const message = answer.unchanged
           ? `${jobName} already uses ${chosenBot.name}.`
           : `${jobName} now uses ${chosenBot.name}.${answer.tied > 0 ? ` ${answer.tied} booked ${answer.tied === 1 ? 'interview' : 'interviews'} will use it too.` : ''}`;
-        const lines = attachWarningLines(answer.warnings);
+        const lines = attachWarningLines(answer.warnings, chosenBot.estimate_seconds);
         if (lines.length === 0) onDone(message);
         else setResult({ message, lines });
       }
@@ -108,12 +109,13 @@ export function ChangeJobInterviewDialog({ open, externalJobId, jobName, current
       onClose={() => (result ? onDone(result.message) : onClose())}
       idPrefix="lexy-job-interview"
       title={`Interview for ${jobName}`}
-      description="Interviews for this job that have not started yet use the interview chosen here."
+      description={result ? undefined : 'Interviews for this job that have not started yet use the interview chosen here.'}
       returnFocusRef={returnFocusRef}
       busy={busy}
     >
+      <AttachResultStatus result={result} />
       {result ? (
-        <AttachResult message={result.message} lines={result.lines} onDone={() => onDone(result.message)} />
+        <AttachResultDone onDone={() => onDone(result.message)} />
       ) : (
       <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void save(); }}>
         <div className="flex flex-col gap-1.5">

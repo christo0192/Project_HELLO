@@ -665,7 +665,7 @@ export interface LexyAttachWarning {
   /** `public_slot_too_short`: the bot's estimate and the public booking slot, in minutes, when sent. */
   estimate_minutes: number | null;
   slot_minutes: number | null;
-  /** `booked_before_attach`: how many booked interviews keep their earlier Google Meet time limit. */
+  /** `booked_before_attach`: how many booked interviews keep the 45-minute Google Meet call limit. */
   count: number | null;
 }
 
@@ -696,20 +696,38 @@ function readAttachWarnings(raw: Raw): LexyAttachWarning[] {
   return out;
 }
 
-/** One plain line per attach warning; a code this page does not know is left out. */
-export function attachWarningLines(warnings: readonly LexyAttachWarning[]): string[] {
+/** The one sentence for an estimate over the 60-minute safety stop (the list row has a short form). */
+export const SAFETY_STOP_SENTENCE =
+  'The estimated length is over 60 minutes. Lexy closes the interview at 60 minutes, and topics she did not reach are not rated.';
+
+/** The public booking slot warning, with both numbers when the API sent them. */
+export function publicSlotSentence(estimateMinutes: number | null, slotMinutes: number | null): string {
+  return estimateMinutes !== null && slotMinutes !== null
+    ? `The estimated length is longer than the public booking slot: about ${estimateMinutes} minutes, and the slot is ${slotMinutes} minutes. A long interview can run into the next slot.`
+    : 'The estimated length is longer than the public booking slot. A long interview can run into the next slot.';
+}
+
+/** Interviews booked before the attach keep the 45-minute Meet call limit (said only when it can matter). */
+const BOOKED_BEFORE_LIMIT_SECONDS = 30 * 60;
+
+/**
+ * One plain line per attach warning; a code this page does not know is left out. The "booked before"
+ * line is said only when the bot's estimated length is over 30 minutes (`estimateSeconds`, or the
+ * estimate the answer itself carries): a shorter interview never meets the 45-minute Meet call limit.
+ */
+export function attachWarningLines(warnings: readonly LexyAttachWarning[], estimateSeconds: number | null = null): string[] {
+  const long = (estimateSeconds !== null && estimateSeconds > BOOKED_BEFORE_LIMIT_SECONDS)
+    || warnings.some((w) => w.code === 'estimate_over_safety_stop' || (w.estimate_minutes !== null && w.estimate_minutes * 60 > BOOKED_BEFORE_LIMIT_SECONDS));
   const lines: string[] = [];
   for (const w of warnings) {
     if (w.code === 'public_slot_too_short') {
-      lines.push(w.estimate_minutes !== null && w.slot_minutes !== null
-        ? `The estimated length is longer than the public booking slot: about ${w.estimate_minutes} minutes, and the slot is ${w.slot_minutes} minutes. A long interview can run into the next slot.`
-        : 'The estimated length is longer than the public booking slot. A long interview can run into the next slot.');
+      lines.push(publicSlotSentence(w.estimate_minutes, w.slot_minutes));
     } else if (w.code === 'estimate_over_safety_stop') {
-      lines.push('The estimated length is over 60 minutes. Lexy closes the interview at 60 minutes, and topics she did not reach are not rated.');
-    } else if (w.code === 'booked_before_attach' && w.count !== null && w.count > 0) {
+      lines.push(SAFETY_STOP_SENTENCE);
+    } else if (w.code === 'booked_before_attach' && long && w.count !== null && w.count > 0) {
       lines.push(w.count === 1
-        ? '1 interview already booked for this job was scheduled before the bot was attached. Its Meet call ends 45 minutes after the candidate joins.'
-        : `${w.count} interviews already booked for this job were scheduled before the bot was attached. Their Meet calls end 45 minutes after the candidate joins.`);
+        ? '1 interview already booked for this job keeps the 45-minute Meet call limit. A longer interview would be cut off there.'
+        : `${w.count} interviews already booked for this job keep the 45-minute Meet call limit. A longer interview would be cut off there.`);
     }
   }
   return lines;

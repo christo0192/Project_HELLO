@@ -7,7 +7,7 @@
 import { useEffect, useRef } from 'react';
 import { InlineNotice } from '../design';
 import type { LexyIssue, LexyScript } from '../../lib/lexy-bots';
-import { compareOrder, issueOrder, issueSentence, issueTarget, tabRank } from './script-model';
+import { compareOrder, issueLine, issueOrder, issueTarget, tabRank } from './script-model';
 import type { IssueTarget } from './script-model';
 
 export interface IssueSummaryProps {
@@ -28,11 +28,13 @@ interface Entry {
   order: number[];
 }
 
-function entriesOf(issues: LexyIssue[], script: LexyScript): Entry[] {
-  return issues.map((issue, index) => {
-    const target = issueTarget(issue, script);
-    return { key: `${issue.path}-${issue.code}-${index}`, target, text: `${target.where}: ${issueSentence(issue)}`, order: issueOrder(issue) };
-  });
+function entriesOf(issues: LexyIssue[], script: LexyScript, kind: 'error' | 'warning'): Entry[] {
+  return issues.map((issue, index) => ({
+    key: `${issue.path}-${issue.code}-${index}`,
+    target: issueTarget(issue, script),
+    text: issueLine(issue, script, kind),
+    order: issueOrder(issue),
+  }));
 }
 
 function IssueLinks({ entries, onGo }: { entries: Entry[]; onGo: (target: IssueTarget) => void }) {
@@ -80,7 +82,7 @@ export function IssueSummary({ errors, warnings, typed = [], script, attempt, on
                 text: `${issue.where}: ${issue.message}`,
                 order: [tabRank(issue.tab)],
               })),
-              ...entriesOf(errors, script),
+              ...entriesOf(errors, script, 'error'),
             ]}
             onGo={onGo}
           />
@@ -91,7 +93,7 @@ export function IssueSummary({ errors, warnings, typed = [], script, attempt, on
           <h2 className="text-label font-semibold text-ink">
             {warnings.length === 1 ? '1 thing to check (it does not block publishing)' : `${warnings.length} things to check (they do not block publishing)`}
           </h2>
-          <IssueLinks entries={entriesOf(warnings, script)} onGo={onGo} />
+          <IssueLinks entries={entriesOf(warnings, script, 'warning')} onGo={onGo} />
         </InlineNotice>
       )}
     </div>

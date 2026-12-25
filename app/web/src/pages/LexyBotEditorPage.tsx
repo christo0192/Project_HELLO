@@ -34,7 +34,7 @@ import { ScriptEditor } from '../components/lexy-bots/ScriptEditor';
 import { TOUCH } from '../components/lexy-bots/TopicCard';
 import { EditorContext, EditorStableContext, mapTopic } from '../components/lexy-bots/editor-context';
 import type { EditorContextValue, EditorStableValue, TypedIssue } from '../components/lexy-bots/editor-context';
-import { compareOrder, draftContent, issueOrder, issueSentence, issueTarget, issueTopicId, issueWords, placedTopics } from '../components/lexy-bots/script-model';
+import { compareOrder, draftContent, issueLine, issueOrder, issueTarget, issueTopicId, issueWords, placedTopics } from '../components/lexy-bots/script-model';
 import type { EditorTab, IssueTarget } from '../components/lexy-bots/script-model';
 import { useBotDraft } from '../components/lexy-bots/useBotDraft';
 import { useConfirm } from '../components/lexy-bots/ConfirmDialog';
@@ -47,6 +47,7 @@ import {
   getLexyBot,
   getLexyBotHistory,
   issuesFromError,
+  LEXY_RETIRED_MAX_MINUTES,
   listLexyBotJobs,
   lexyBotErrorCopy,
   LEXY_HISTORY_STALE_MS,
@@ -56,7 +57,9 @@ import {
   publishLexyBot,
   takeLexyBotOffline,
 } from '../lib/lexy-bots';
-import type { LexyBot, LexyBotJob, LexyIssue, LexyScorecard, LexyScript, LexyVersion } from '../lib/lexy-bots';
+import type { LexyBot, LexyScorecard, LexyScript, LexyVersion } from '../lib/lexy-bots';
+import { namesForJobs, readLiveJobNames } from '../lib/ashby-job-names';
+import { useAdminCache } from '../lib/query/admin';
 import { estimateMinutes, estimateScript } from '../lib/lexy-bots-estimate';
 import { useAppQuery, useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
 import type { AppQueryClient } from '../lib/query/scope';
@@ -395,8 +398,8 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
   const [loadedRole] = useState(() => ({ role_name: bot.settings.role_name, job_description: bot.settings.job_description }));
   const roleDetailsChanged = draft.settings.role_name !== loadedRole.role_name || draft.settings.job_description !== loadedRole.job_description;
   const stable = useMemo<EditorStableValue>(
-    () => ({ botId: bot.id, canEdit, getDraft, updateScript, updateTopic, fieldError, topicWarnings, announce, isOpen, setOpen, focusLater, confirm, roleDetailsChanged }),
-    [bot.id, canEdit, getDraft, updateScript, updateTopic, fieldError, topicWarnings, announce, isOpen, setOpen, focusLater, confirm, roleDetailsChanged],
+    () => ({ botId: bot.id, canEdit, getDraft, update, updateScript, updateTopic, fieldError, topicWarnings, announce, isOpen, setOpen, focusLater, confirm, roleDetailsChanged }),
+    [bot.id, canEdit, getDraft, update, updateScript, updateTopic, fieldError, topicWarnings, announce, isOpen, setOpen, focusLater, confirm, roleDetailsChanged],
   );
 
   const context = useMemo<EditorContextValue>(
@@ -437,9 +440,17 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
     },
     cache,
   );
-  const latestContent = useMemo(() => {
+  const latestVersion = useMemo(() => {
     const versions = history.data?.versions ?? [];
-    const latest = versions.reduce<LexyVersion | null>((best, v) => (best === null || v.version > best.version ? v : best), null);
+    return versions.reduce<LexyVersion | null>((best, v) => (best === null || v.version > best.version ? v : best), null);
+  }, [history.data]);
+  // What candidates get: the published version's estimate (the attach dialog's "booked before" line).
+  const publishedEstimateSeconds = useMemo(
+    () => (latestVersion?.script ? estimateScript(latestVersion.script).total_seconds : null),
+    [latestVersion],
+  );
+  const latestContent = useMemo(() => {
+    const latest = latestVersion;
     if (!latest || !latest.script || !latest.scorecard || !latest.spoken) return null;
     const spoken = latest.spoken;
     return draftContent({
@@ -453,7 +464,7 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
         candidate_facts: spoken.candidate_facts ?? '',
       },
     });
-  }, [history.data]);
+  }, [latestVersion]);
   const draftNow = useMemo(() => draftContent(draft), [draft]);
   const hasChanges = latestContent !== null
     ? draftNow !== latestContent
@@ -469,16 +480,22 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
    */
   // "N topics" counts the main interview's topics (warm-ups, checks and closing questions are not counted).
   const mainTopics = draft.script.core.sections.reduce((sum, section) => sum + section.topics.length, 0);
-  const [confirmPublish, setConfirmPublish] = useState<{ goLive: boolean; warnings: LexyIssue[]; jobs: LexyBotJob[] | null } | null>(null);
-  const publishButtonRef = useRef<HTMLElement | null>(null);
+  // The jobs it runs on, named as the Jobs tab names them; null when they could not be read (no line).
+  const [confirmPublish, setConfirmPublish] = useState<{ goLive: boolean; jobNames: string[] | null } | null>(null);
+  // The banner's Go live / Publish changes button: focus goes back to it when the dialog closes.
+  const publishButtonRef = useRef<HTMLButtonElement>(null);
+  const admin = useAdminCache();
+  const isAdmin = useAuthRole() === 'admin';
 
   async function publish() {
     if (busy || !canEdit) return;
-    publishButtonRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setBusy('publish');
     setActionError(null);
     setActionDone(null);
     try {
+      // The draft the server holds may still carry an older maximum (20, say), and the API before it was
+      // retired publishes what it holds: save it once with 30 first. Only here, never for opening the page.
+      if (editor.serverMaxMinutes() !== LEXY_RETIRED_MAX_MINUTES) update((d) => d);
       const saved = await editor.flush();
       if (!saved) {
         setActionError('The latest changes are not saved yet, so nothing was published. Retry the save first.');
@@ -490,8 +507,15 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
         return;
       }
       // The jobs as they are now; when they cannot be read the dialog leaves that line out.
-      const jobs = await jobsQuery.refetch().then((result) => result.data ?? null, () => null);
-      setConfirmPublish({ goLive: status !== 'live', warnings: editor.currentIssues().warnings, jobs });
+      const [jobs, liveNames] = await Promise.all([
+        jobsQuery.refetch().then((result) => result.data ?? null, () => null),
+        isAdmin ? readLiveJobNames(admin) : Promise.resolve(null),
+      ]);
+      const names = jobs === null ? null : namesForJobs(jobs, liveNames);
+      setConfirmPublish({
+        goLive: status !== 'live',
+        jobNames: jobs === null || names === null ? null : jobs.map((job) => names.get(job.external_job_id) ?? 'Untitled job'),
+      });
     } finally {
       setBusy(null);
     }
@@ -503,6 +527,18 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
     setBusy('publish');
     setActionError(null);
     try {
+      // Anything typed since the dialog opened is saved first: what goes out is the draft the dialog shows.
+      const saved = await editor.flush();
+      if (!saved) {
+        setConfirmPublish(null);
+        setActionError('The latest changes are not saved yet, so nothing was published. Retry the save first.');
+        return;
+      }
+      if (typedIssues.size > 0 || editor.currentIssues().errors.length > 0) {
+        setConfirmPublish(null);
+        setPublishAttempt((n) => n + 1);
+        return;
+      }
       const answer = await publishLexyBot(bot.id, editor.revision(), goLive);
       setPublishedAtSave(editor.currentSaveCount());
       setPublishedStatus(answer.status ?? 'live');
@@ -719,6 +755,7 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
           hasChanges={hasChanges}
           canEdit={canEdit && !conflict}
           busy={busy}
+          publishRef={publishButtonRef}
           onPublish={() => void publish()}
           onDiscard={() => void discard()}
         />
@@ -768,7 +805,7 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
             {
               id: 'jobs',
               label: 'Jobs',
-              panel: tab !== 'jobs' ? null : <BotJobsTab botId={bot.id} botName={draft.settings.name || 'this bot'} status={status} canChange={canChange} />,
+              panel: tab !== 'jobs' ? null : <BotJobsTab botId={bot.id} botName={draft.settings.name || 'this bot'} status={status} canChange={canChange} estimateSeconds={publishedEstimateSeconds ?? estimate.total_seconds} />,
             },
             { id: 'changes', label: 'Changes', panel: tab !== 'changes' ? null : <BotHistoryTab botId={bot.id} canEdit={canEdit} onCopy={(version) => void copyIntoDraft(version)} /> },
           ]}
@@ -787,23 +824,20 @@ function BotEditor({ bot, smallTalkOn, cache, onReload, onRefetch }: BotEditorPr
         >
           {confirmPublish && (
             <div className="flex flex-col gap-3">
-              {confirmPublish.jobs !== null && (
+              {confirmPublish.jobNames !== null && (
                 <p className="text-label text-ink-secondary">
-                  {confirmPublish.jobs.length === 0
-                    ? 'Not on any job yet'
-                    : `Runs on ${confirmPublish.jobs.map((job) => job.job_label || 'Untitled job').join(', ')}`}
+                  {confirmPublish.jobNames.length === 0 ? 'Not on any job yet' : `Runs on ${confirmPublish.jobNames.join(', ')}`}
                 </p>
               )}
-              {confirmPublish.warnings.length > 0 && (
+              {/* The newest save's warnings: the draft that is published, not a copy from when the dialog opened. */}
+              {issues.warnings.length > 0 && (
                 <InlineNotice tone="warning" role="none">
                   <ul className="flex flex-col gap-1" aria-label="Things to check">
-                    {[...confirmPublish.warnings]
+                    {[...issues.warnings]
                       .sort((a, b) => compareOrder(issueOrder(a), issueOrder(b)))
-                      .map((warning, index) => {
-                        const where = issueTarget(warning, draft.script).where;
-                        const sentence = issueSentence(warning);
-                        return <li key={`${warning.path}-${warning.code}-${index}`}>{where === 'Questions' ? sentence : `${where}: ${sentence}`}</li>;
-                      })}
+                      .map((warning, index) => (
+                        <li key={`${warning.path}-${warning.code}-${index}`}>{issueLine(warning, draft.script, 'warning')}</li>
+                      ))}
                   </ul>
                 </InlineNotice>
               )}

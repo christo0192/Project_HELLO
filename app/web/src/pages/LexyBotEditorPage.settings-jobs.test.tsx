@@ -352,7 +352,7 @@ describe.each([['an admin', ADMIN_ME], ['an interviewer', INTERVIEWER_ME]] as co
     expect(within(dialog).getByText(
       'The estimated length is over 60 minutes. Lexy closes the interview at 60 minutes, and topics she did not reach are not rated.',
     )).toBeInTheDocument();
-    expect(within(dialog).getByText('2 interviews already booked for this job were scheduled before the bot was attached. Their Meet calls end 45 minutes after the candidate joins.')).toBeInTheDocument();
+    expect(within(dialog).getByText('2 interviews already booked for this job keep the 45-minute Meet call limit. A longer interview would be cut off there.')).toBeInTheDocument();
     const done = within(dialog).getByRole('button', { name: 'Done' });
     await waitFor(() => expect(done).toHaveFocus());
     await userEvent.click(done);

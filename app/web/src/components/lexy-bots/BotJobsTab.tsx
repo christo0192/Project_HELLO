@@ -27,7 +27,14 @@ function mappingWords(job: LexyBotJob): { label: string; tone: 'success' | 'neut
   return { label: 'No live mapping', tone: 'warning' };
 }
 
-export function BotJobsTab({ botId, botName, status, canChange }: { botId: string; botName: string; status: LexyBotStatus; canChange: boolean }) {
+export function BotJobsTab({ botId, botName, status, canChange, estimateSeconds = null }: {
+  botId: string;
+  botName: string;
+  status: LexyBotStatus;
+  canChange: boolean;
+  /** The bot's estimated length, in seconds (what candidates get), for the attach result's lines. */
+  estimateSeconds?: number | null;
+}) {
   const prefix = useQueryPrefix();
   const cache = useAppQueryClient();
   const admin = useAdminCache();
@@ -153,6 +160,7 @@ export function BotJobsTab({ botId, botName, status, canChange }: { botId: strin
         open={attachOpen}
         botId={botId}
         botName={botName}
+        estimateSeconds={estimateSeconds}
         returnFocusRef={addRef}
         onClose={() => setAttachOpen(false)}
         onDone={finished}
