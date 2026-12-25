@@ -282,6 +282,13 @@ def _valid_segment(seconds: float) -> bool:
     return math.isfinite(seconds) and 0.0 <= seconds <= _MAX_SEGMENT_SEC
 
 
+# The closed set of turn kinds the headline carries as its category: the role-play engine's modes,
+# ``reply`` (the default) and ``structured`` (every turn of a structured interview: a Lexy bot with
+# the TA's questions, ``r1_structured_session``; a role-play session never sets it).
+STRUCTURED_TURN_KIND = "structured"
+TURN_KINDS = frozenset({"llm_reply", "intent", "say_only", "reply", STRUCTURED_TURN_KIND})
+
+
 @dataclass
 class _Turn:
     index: int | None
@@ -326,7 +333,8 @@ class LatencyTracker:
         To the first audio frame the TTS node produced, and its time from the first text.
     ``eou_to_first_audio``
         The headline: end of speech to the agent's audio starting.  Its category is the turn
-        kind (``llm_reply``, ``intent``, ``say_only`` or ``reply``).  Every valid value
+        kind (``llm_reply``, ``intent``, ``say_only`` or ``reply``; ``structured`` for every turn of a
+        structured interview, ``r1_structured_session``).  Every valid value
         is also kept, with its phase, for ``first_audio_p95_ms`` (see below).
     ``eou_to_reply_lost``
         A reply the SDK cancelled before the candidate heard any of it: end of speech to the

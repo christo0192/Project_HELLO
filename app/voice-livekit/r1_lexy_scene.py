@@ -884,7 +884,7 @@ class SceneMixin:
 
     def _scene_block(self, rt: _SceneRuntime | None = None) -> str | None:
         """None when a compliment may be said NOW, else the closed reason (read per sentence)."""
-        from r1_phases import R1Phase
+        from r1_phases import SCENE_PHASES
 
         rt = rt or self._scene
         if rt is None or not rt.compliments.enabled:
@@ -906,7 +906,7 @@ class SceneMixin:
         if getattr(self, "_ident", None) is not None and self._ident_blocks_scene():  # type: ignore[attr-defined]
             return "identity"  # IDENTITY hook (design v2 V11, O5)
         phase = self.machine.phase  # type: ignore[attr-defined]
-        if phase not in (R1Phase.OPENING, R1Phase.ICEBREAKER, R1Phase.TRANSITION, R1Phase.WRAPUP):
+        if phase not in SCENE_PHASES:  # ``r1_phases.SCENE_PHASES`` (the structured phases too)
             return "phase"
         if self._stop_outcome() is not None:  # type: ignore[attr-defined]
             return "stopping"
@@ -1353,7 +1353,7 @@ class SceneMixin:
     def _scene_ask_state(self, rt: _SceneRuntime) -> str:
         """``due``, ``wait`` (not yet, keep it), ``defer`` (the mock call) or ``stale``/``expired``
         (drop it)."""
-        from r1_phases import R1Phase
+        from r1_phases import SCENE_PHASES, R1Phase
 
         ask = rt.ask
         if ask is None:
@@ -1370,7 +1370,7 @@ class SceneMixin:
         crowd = state is not None and state.face == "present" and int(state.faces or 0) >= 2
         if not crowd:
             return "stale" if ask.deferred else "wait"
-        if phase not in (R1Phase.OPENING, R1Phase.ICEBREAKER, R1Phase.TRANSITION, R1Phase.WRAPUP):
+        if phase not in SCENE_PHASES:  # ``r1_phases.SCENE_PHASES`` (the structured phases too)
             return "wait"
         if self._face_busy():  # type: ignore[attr-defined]
             return "wait"
