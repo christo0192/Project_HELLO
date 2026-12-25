@@ -218,7 +218,8 @@ function TopicCardView({ topic, block, sectionGoal, index, count, noun, onMove, 
         </div>
       </div>
 
-      <div id={bodyId} hidden={!open} className={cx('mt-3 flex flex-col gap-4', open && 'disclosure-body')}>
+      {/* Folded: `hidden`, and no display utility of its own (a `flex` class would outrank the attribute). */}
+      <div id={bodyId} hidden={!open} className={cx('mt-3', open ? 'disclosure-body flex flex-col gap-4' : 'hidden')}>
         <Field label="Topic name" id={fieldIds.topic(topic.id, 'title')} error={fieldError(fieldIds.topic(topic.id, 'title'))}>
           {({ id, describedBy, invalid }) => (
             <TextField

@@ -468,8 +468,12 @@ export function stableJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/** The draft's content as a published version holds it: script, scorecard and the spoken settings. */
+/**
+ * The draft's content as a published version holds it: script, scorecard and the spoken settings. The
+ * retired `max_minutes` is left out: it is always 30 now, and an older version's value is no change
+ * anybody can see or make.
+ */
 export function draftContent(draft: { script: unknown; scorecard: unknown; settings: LexyBotSettings }): string {
-  const { role_name, max_minutes, job_description, candidate_facts } = draft.settings;
-  return stableJson({ script: draft.script, scorecard: draft.scorecard, spoken: { role_name, max_minutes, job_description, candidate_facts } });
+  const { role_name, job_description, candidate_facts } = draft.settings;
+  return stableJson({ script: draft.script, scorecard: draft.scorecard, spoken: { role_name, job_description, candidate_facts } });
 }

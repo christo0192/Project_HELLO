@@ -610,9 +610,10 @@ function mintStructuredId(s: LbState, prefix: 't_' | 's_'): string {
 
 const ADMIN_NAME = 'Sample Admin';
 
+/** The spoken settings a version holds: the API writes the retired `max_minutes` as 30 on every publish. */
 function spokenOf(settings: LexyBotSettings): Omit<LexyBotSettings, 'name'> {
-  const { role_name, max_minutes, job_description, candidate_facts } = settings;
-  return { role_name, max_minutes, job_description, candidate_facts };
+  const { role_name, job_description, candidate_facts } = settings;
+  return { role_name, max_minutes: 30, job_description, candidate_facts };
 }
 
 /** Sorted-key JSON, so equal content prints the same (the API compares content hashes). */
