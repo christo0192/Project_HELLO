@@ -212,8 +212,8 @@ class R1StructuredInterview(_base.R1Interview):
         self._st_reask_reasons: dict[str, str] = {}
         self._st_reask_logged: set[str] = set()
         self._st_meaning_failures = 0
-        # Sim fixes S1: the clarifications already logged (one event each, by the move's id).
-        self._st_clarify_logged: set[int] = set()
+        # Sim fixes S1: the clarifications already logged (one event each, by topic and move sequence).
+        self._st_clarify_logged: set[tuple[str, int]] = set()
         self._st_spec: _Spec | None = None
         self._st_spec_starts: dict[int, int] = {}
         self._st_commit_at: float | None = None
@@ -404,18 +404,22 @@ class R1StructuredInterview(_base.R1Interview):
         else:
             conductor = self._conductor
             state = None if conductor is None else conductor.current_topic
-            answers = state.answers if state is not None and state.id == move.topic_id else []
-            reason = clarification_refusal(spoken, answers) or "accepted"
+            current = state is not None and state.id == move.topic_id
+            answers = state.answers if current else []
+            question = state.topic.question if current else ""
+            reason = clarification_refusal(spoken, answers, question) or "accepted"
             if reason != "accepted":
                 spoken = ""
         self._st_log_clarify(move, reason)
         return spoken
 
     def _st_log_clarify(self, move: WordMove, reason: str) -> None:
-        """Sim fixes S1: one event per clarification: the path (``model`` / ``fallback``) and why."""
-        if id(move) in self._st_clarify_logged:
+        """Sim fixes S1: one event per clarification: the path (``model`` / ``fallback``) and why.  Review
+        R7: keyed by the move's own sequence number (never ``id()``, which a later move can reuse)."""
+        key = (move.topic_id, move.seq)
+        if key in self._st_clarify_logged:
             return
-        self._st_clarify_logged.add(id(move))
+        self._st_clarify_logged.add(key)
         _log.info("unknown_event", error_type="r1_structured_clarify",
                   schema="model" if reason == "accepted" else "fallback", error_category=reason)
 
@@ -1742,10 +1746,10 @@ class R1StructuredInterview(_base.R1Interview):
                 self._failures = 0  # review M3: a model reply arrived
             spoken = self._st_checked_words(move, raw)
             model = bool(spoken)
-        elif move.clarify:
-            self._st_log_clarify(move, "unavailable")
         if not conductor.is_current(move):
             return None
+        if messages is None and move.clarify:
+            self._st_log_clarify(move, "unavailable")  # only a clarification that is still spoken (review)
         if not spoken:
             spoken = _fallback_text(move.fallback)
         heard = await self._st_play(spoken, interruptible=True,

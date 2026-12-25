@@ -33,7 +33,9 @@ from typing import Any, Sequence
 ANSWERS_TAIL_CHARS = 1200
 # Sim fixes S3: the judge sees the START and the END of a long text (a five-minute answer often
 # answers in its first sentences and then wanders): at most this many characters from each end,
-# with ``JUDGE_GAP_MARK`` between them; a text up to their sum is shown whole.
+# with ``JUDGE_GAP_MARK`` between them; a text up to their sum is shown whole (``last_answer``).
+# Review R5: ``answers_so_far`` is the first answer's first ``JUDGE_HEAD_CHARS`` and the newest
+# ``ANSWERS_TAIL_CHARS`` of all the answers joined, so a follow-up answer in that tail is never lost.
 JUDGE_HEAD_CHARS = 700
 JUDGE_TAIL_CHARS = 700
 JUDGE_GAP_MARK = " [middle left out] "
@@ -222,6 +224,25 @@ def head_and_tail(text: str, head: int = JUDGE_HEAD_CHARS, tail: int = JUDGE_TAI
     return start.rstrip() + JUDGE_GAP_MARK + end.lstrip()
 
 
+def judge_answers_view(answers: Sequence[str]) -> str:
+    """Review R5: the judge's ``answers_so_far``: all the topic's answers joined, whole when at most
+    ``JUDGE_HEAD_CHARS + ANSWERS_TAIL_CHARS`` characters; otherwise the FIRST answer's first
+    ``JUDGE_HEAD_CHARS`` characters and the newest ``ANSWERS_TAIL_CHARS`` characters of the joined
+    answers (each cut back to a whole word where one fits), with ``JUDGE_GAP_MARK`` between them."""
+    kept = [str(a) for a in answers if a]
+    joined = " ".join(kept)
+    if len(joined) <= JUDGE_HEAD_CHARS + ANSWERS_TAIL_CHARS:
+        return joined
+    first = kept[0]
+    start = first if len(first) <= JUDGE_HEAD_CHARS else first[:JUDGE_HEAD_CHARS]
+    if len(first) > JUDGE_HEAD_CHARS and not first[JUDGE_HEAD_CHARS].isspace() and " " in start:
+        start = start.rsplit(" ", 1)[0]
+    end = joined[-ANSWERS_TAIL_CHARS:]
+    if not joined[-ANSWERS_TAIL_CHARS - 1].isspace() and " " in end:
+        end = end.split(" ", 1)[1]
+    return start.rstrip() + JUDGE_GAP_MARK + end.lstrip()
+
+
 def _numbered(points: Sequence[str]) -> list[dict[str, Any]]:
     return [{"n": index + 1, "point": point} for index, point in enumerate(points)]
 
@@ -255,8 +276,9 @@ def judge_messages(
         "pass_rule": pass_rule or "",
         "question": _head(question, QUESTION_CHARS),
         "question_as_asked": _head(asked or question, QUESTION_CHARS),
-        # Sim fixes S3: the start and the end of a long text (was the newest 1,200 characters only).
-        "answers_so_far": head_and_tail(" ".join(a for a in answers if a)),
+        # Sim fixes S3 / review R5: the first answer's start and the newest answers (was the newest
+        # 1,200 characters only); the last answer's start and end.
+        "answers_so_far": judge_answers_view(answers),
         "last_answer": head_and_tail(last_answer),
     }
     return [{"role": "system", "content": JUDGE}, _user(payload)]
