@@ -379,11 +379,20 @@ test.describe('structured Lexy interview bots', () => {
     await expect(page.getByText('Estimated length: about 11 minutes', { exact: true })).toBeVisible();
     await expect(page.getByText('Draft. Candidates never get a draft. Go live when the questions are ready.')).toBeVisible();
     await screen(app, testInfo, '18-ready-draft');
+    // Today's API shape: this draft is held at the old maximum of 20 minutes, and that API publishes the
+    // draft it holds. Opening the page saves nothing; Go live saves it once with 30 before publishing.
+    expect(lexyBotState(app.db, LB_BOT_READY)?.settings.max_minutes).toBe(20);
+    expect(writesTo(app, 'PUT', /\/draft$/)).toEqual([]);
 
     await page.getByRole('button', { name: 'Go live' }).click();
     const confirmReady = page.getByRole('dialog', { name: `Go live with ${LB_NAME_READY}?` });
     await expect(confirmReady.getByText('Not on any job yet')).toBeVisible();
+    const draftAndPublish = () => lexyWrites(app.db)
+      .filter((w) => /\/draft$|\/publish$/.test(w.path))
+      .map((w) => [w.method, (w.body?.settings as { max_minutes?: unknown } | undefined)?.max_minutes ?? null]);
+    expect(draftAndPublish()).toEqual([['PUT', 30]]);
     await confirmReady.getByRole('button', { name: 'Go live' }).click();
+    await expect.poll(draftAndPublish).toEqual([['PUT', 30], ['POST', null]]);
     await expect(page.getByText(`${LB_NAME_READY} is live, as version 1.`)).toHaveCount(1);
     await expect(page.getByText(/^Live\. Candidates get version 1, published at /)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Go live' })).toHaveCount(0);
@@ -415,14 +424,11 @@ test.describe('structured Lexy interview bots', () => {
     await attach.getByRole('button', { name: /^Job/ }).click();
     await jobs.getByRole('option', { name: new RegExp(`^${LB_JOB_TITLES.midMarket}`) }).click();
     await attach.getByRole('button', { name: 'Add job' }).click();
-    // Attached; the API's warning stays in the dialog as one plain line until Done.
-    await expect(attach.getByText(`${LB_JOB_TITLES.midMarket} now uses ${LB_NAME_READY}. 2 booked interviews will use it too.`)).toBeVisible();
-    await expect(attach.getByText('2 interviews already booked for this job were scheduled before the bot was attached. Their Meet calls end 45 minutes after the candidate joins.')).toBeVisible();
-    await expect(attach.getByRole('button', { name: 'Done' })).toBeFocused();
-    await screen(app, testInfo, '21b-attach-job-result');
-    await attach.getByRole('button', { name: 'Done' }).click();
+    // Attached in one step. The API says 2 interviews were booked before the attach, but this bot's
+    // estimate (about 11 minutes) is far under their 45-minute Meet call limit, so nothing more is said.
     await expect(attach).toBeHidden();
     await expect(page.getByText(`${LB_JOB_TITLES.midMarket} now uses ${LB_NAME_READY}. 2 booked interviews will use it too.`)).toBeVisible();
+    await expect(page.getByText(/Meet call limit/)).toHaveCount(0);
     const attached = page.getByRole('list', { name: 'Jobs that use this bot' }).getByRole('listitem');
     await expect(attached).toHaveCount(1);
     await expect(attached).toContainText(LB_JOB_TITLES.midMarket);
