@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Isolated real-Postgres behavioural test for 0246 (M063, candidates book Christy's call time on WhatsApp).
 #
-# WHY THIS EXISTS: 0246 re-declares three functions every WhatsApp message and every booked call runs through
-# (schedule_phone_appointment, whatsapp_apply_action, whatsapp_record_inbound) and adds the booking ladder, the
+# WHY THIS EXISTS: 0246 re-declares five functions every WhatsApp message and every booked call runs through
+# (schedule_phone_appointment, whatsapp_apply_action, whatsapp_record_inbound, the WhatsApp gate phone_whatsapp_gate
+# that admission and the due read consult, whatsapp_chat_settle), adds the dial-time booking rules, the booking ladder, the
 # ask / take / cancel writers, the pick list, the chat settle, the switch and the booked-call due read. Every
 # vitest suite mocks Supabase, so only a real Postgres running the production RPCs proves that Christy's, Lexy's,
 # the tap's, the staff replies', the simulation fixes' and Bot knowledge's rules still hold with 0246 applied (the

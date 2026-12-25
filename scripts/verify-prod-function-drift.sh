@@ -146,6 +146,9 @@
 # `whatsapp_book_apply`. No earlier body contains any of the three. Two new functions fail the regprocedure cast
 # when missing: the booked-call due read, pinned on `phone_due_sibling_blocked` (the due read's own sibling
 # rule), and the take, pinned on `schedule_phone_appointment` (the one writer of a booking). Appended at the end only.
+# Its dial-time round re-declares two more WhatsApp functions: the WhatsApp gate (0230 + the booking rules at dial
+# time), pinned on `whatsapp_book_gate`, and the chat settle (0216 + a chat No cancels the booking), pinned on
+# `whatsapp_book_drop`. Neither earlier body contains its token. Appended at the end only.
 #
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
@@ -255,6 +258,8 @@ CHECKS=(
   "screening_v2.whatsapp_record_inbound(jsonb,boolean,timestamptz)|whatsapp_book_apply"
   "screening_v2.list_phone_wa_book_due(timestamptz,integer,integer,boolean)|phone_due_sibling_blocked"
   "screening_v2.whatsapp_book_take(uuid,timestamptz,timestamptz,boolean,timestamptz)|schedule_phone_appointment"
+  "screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)|whatsapp_book_gate"
+  "screening_v2.whatsapp_chat_settle(uuid,timestamptz,text,text,text,timestamptz)|whatsapp_book_drop"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

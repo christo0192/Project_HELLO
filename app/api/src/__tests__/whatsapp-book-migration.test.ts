@@ -1,7 +1,7 @@
 /**
  * 0246 "Book a call time" on WhatsApp (M063): the migration text.
  *
- * The three earlier functions 0246 re-declares are each their NEWEST earlier body byte for byte plus hunks
+ * The five earlier functions 0246 re-declares are each their NEWEST earlier body byte for byte plus hunks
  * marked `-- ▼ 0246 book <tag>` / `-- ▲ 0246 book <tag>`. The one hunk that changes a line (the source
  * allowlist of schedule_phone_appointment) keeps the old line as `-- was: <line>`: stripping a hunk puts those
  * lines back, so the residue must equal the earlier body exactly. The behaviour on rows is proven by
@@ -67,8 +67,12 @@ function newestBefore(name: string): { file: string; body: string } {
 
 const REDECLARED: [string, string, string[], string[]][] = [
   ['schedule_phone_appointment', '0114_phone_outcome_integrity.sql', ['source'], ['source']],
-  ['whatsapp_apply_action', '0235_whatsapp_sim_fixes.sql', ['stop', 'stop_maybe', 'no'], []],
+  ['whatsapp_apply_action', '0235_whatsapp_sim_fixes.sql', ['stop', 'stop_maybe', 'typed_no', 'no'], []],
   ['whatsapp_record_inbound', '0230_whatsapp_tap_to_call.sql', ['declare', 'map'], []],
+  // The dial-time round (review M2 and minors 6 / 7): the WhatsApp gate that admission and the due read consult,
+  // and the chat settle (a chat No confirmation cancels the booking).
+  ['phone_whatsapp_gate', '0230_whatsapp_tap_to_call.sql', ['declare', 'gate'], []],
+  ['whatsapp_chat_settle', '0216_whatsapp.sql', ['chat_no'], []],
 ];
 
 const NEW_FUNCTIONS = [
@@ -76,7 +80,7 @@ const NEW_FUNCTIONS = [
   'whatsapp_book_on', 'whatsapp_book_slot', 'whatsapp_book_check', 'whatsapp_book_status', 'whatsapp_book_switch_state',
   'whatsapp_book_say', 'whatsapp_book_answer', 'whatsapp_book_list', 'whatsapp_book_ask', 'whatsapp_book_take',
   'whatsapp_book_cancel', 'whatsapp_book_drop', 'whatsapp_book_drop_line', 'whatsapp_book_apply',
-  'whatsapp_chat_settle_book', 'set_whatsapp_book_switch', 'list_phone_wa_book_due',
+  'whatsapp_chat_settle_book', 'set_whatsapp_book_switch', 'list_phone_wa_book_due', 'whatsapp_book_gate',
 ];
 
 /** The SQL with every comment line removed (statements only). */
@@ -98,7 +102,7 @@ describe('0246 placement', () => {
   });
 });
 
-describe('the three re-declared functions: the newest body byte for byte plus marked hunks', () => {
+describe('the five re-declared functions: the newest body byte for byte plus marked hunks', () => {
   for (const [name, from, tags, changed] of REDECLARED) {
     it(`${name} (newest in ${from})`, () => {
       const prior = newestBefore(name);
@@ -113,12 +117,12 @@ describe('the three re-declared functions: the newest body byte for byte plus ma
   it('every marker pair is balanced and tagged 0246 book', () => {
     const opens = [...SQL.matchAll(/^[ \t]*-- ▼ (\S+) (\S+) /gm)].filter((m) => m[1] === '0246');
     const closes = [...SQL.matchAll(/^[ \t]*-- ▲ (\S+) (\S+) /gm)].filter((m) => m[1] === '0246');
-    expect(opens.length).toBe(6);
-    expect(closes.length).toBe(6);
+    expect(opens.length).toBe(10);
+    expect(closes.length).toBe(10);
     expect(opens.every((m) => m[2] === 'book') && closes.every((m) => m[2] === 'book')).toBe(true);
   });
 
-  it('declares exactly the new functions plus the three re-declared, each once', () => {
+  it('declares exactly the new functions plus the five re-declared, each once', () => {
     const names = declared(SQL);
     expect(new Set(names).size).toBe(names.length);
     expect(names.sort()).toEqual([...NEW_FUNCTIONS, ...REDECLARED.map((r) => r[0])].sort());
@@ -156,6 +160,57 @@ describe('the hunks', () => {
     expect(b.indexOf("if v_action = 'stop_maybe' then\n    -- ▼ 0246 book stop_maybe\n")).toBeGreaterThan(-1);
     expect(b.indexOf("return 'confirm_no';")).toBeLessThan(b.indexOf('-- ▼ 0246 book no\n'));
     expect(b.indexOf('-- ▲ 0246 book no\n')).toBeLessThan(b.indexOf("set answer = 'no', answer_at = p_at"));
+    // a typed warm "no" drops the booking inside the confirmation branch, before its buttons are queued
+    expect(code(hunk(b, 'typed_no')).trim()).toBe('perform screening_v2.whatsapp_book_drop(v_thr.id, p_now);');
+    const typed = b.indexOf("if v_thr.lane <> 'cold' and p_source is distinct from 'button' then");
+    expect(typed).toBeGreaterThan(-1);
+    expect(b.indexOf('-- ▼ 0246 book typed_no\n')).toBeGreaterThan(typed);
+    expect(b.indexOf('-- ▲ 0246 book typed_no\n')).toBeLessThan(b.indexOf("perform screening_v2.whatsapp_queue_reply(v_thr.id, 'confirm_no', p_now);"));
+    expect(b.indexOf("perform screening_v2.whatsapp_queue_reply(v_thr.id, 'confirm_no', p_now);")).toBeLessThan(b.indexOf("return 'confirm_no';"));
+  });
+
+  it('gate: the dial-time read right after the STOP confirmation, before the deferral and both lane rules', () => {
+    const b = bodyIn(SQL, 'phone_whatsapp_gate');
+    expect(hunk(b, 'declare')).toBe('  v_book text;\n  ');
+    expect(code(hunk(b, 'gate')).trim()).toBe(
+      'v_book := screening_v2.whatsapp_book_gate(v_eng.id, p_kind, p_now);\n'
+      + '  if v_book is not null then\n    return v_book;\n  end if;',
+    );
+    expect(b.indexOf("return 'wa_confirm';")).toBeLessThan(b.indexOf('-- ▼ 0246 book gate'));
+    expect(b.indexOf('-- ▲ 0246 book gate')).toBeLessThan(b.indexOf('if v_thr.id is not null and v_thr.deferred_until is not null'));
+    // after the reconnect, bypass and never-on answers, so those stay exactly 0230's
+    expect(b.indexOf("if coalesce(current_setting('hiku.whatsapp_gate', true), '') = 'bypass' then")).toBeLessThan(b.indexOf('-- ▼ 0246 book gate'));
+    expect(b.indexOf('if not found or v_ctl.ever_on_at is null then')).toBeLessThan(b.indexOf('-- ▼ 0246 book gate'));
+  });
+
+  it('the dial-time read: read only, the codes, the day-count predicate and the Call me tomorrow formula', () => {
+    const b = bodyIn(SQL, 'whatsapp_book_gate');
+    expect(b).toContain('\nstable\n');
+    expect(code(b)).not.toMatch(/\b(insert\s+into|update\s+screening_v2\.|delete\s+from|perform)\b/i);
+    for (const c of ["return 'wa_book_passed';", "return 'wa_book_day_full';", "return 'wa_deferred';"]) expect(b).toContain(c);
+    // only WhatsApp bookings: a live one for a booked dial, the newest (superseded skipped) for an ordinary call
+    expect(b).toContain("and ap.source = 'candidate_whatsapp'");
+    expect(b).toContain("v_ap.source = 'candidate_whatsapp' and v_ap.status in ('missed', 'cancelled')");
+    expect(b).toContain("ap.status <> 'superseded'");
+    // the person and the line, today, admission's counted kinds
+    expect(b).toContain("a.kind = any (array['initial', 'no_answer_retry', 'scheduled'])");
+    expect(b).toContain("(a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred')");
+    expect(b).toContain('where c2.phone_e164 = v_phone');
+    expect(b).toContain('if v_n >= 2 then');
+    // whatsapp_apply_action's "tomorrow": the next IST day at the window open plus the wait
+    expect(b).toContain('screening_v2.phone_ist_window_open_at())\n                   + make_interval(mins => screening_v2.whatsapp_wait_minutes())');
+    expect(bodyIn(SQL, 'whatsapp_apply_action')).toContain(
+      'deferred_until = screening_v2.whatsapp_ist_at(p_now, 1, screening_v2.phone_ist_window_open_at())\n'
+      + '                              + make_interval(mins => screening_v2.whatsapp_wait_minutes())');
+  });
+
+  it('chat settle: a No confirmation drops the booking before the confirmation is stored and sent', () => {
+    const b = bodyIn(SQL, 'whatsapp_chat_settle');
+    expect(code(hunk(b, 'chat_no')).trim()).toBe(
+      "if p_action = 'no' then\n      perform screening_v2.whatsapp_book_drop(v_thr.id, p_now);\n    end if;",
+    );
+    expect(b.indexOf("if v_kind = 'confirm' then")).toBeLessThan(b.indexOf('-- ▼ 0246 book chat_no'));
+    expect(b.indexOf('-- ▲ 0246 book chat_no')).toBeLessThan(b.indexOf("perform screening_v2.whatsapp_queue_reply(v_thr.id, 'confirm_' || p_action, p_now);"));
   });
 
   it('record inbound: the map sits after the 0230 tap map, before the apply action; X2 and X4 in its text', () => {
@@ -258,14 +313,15 @@ describe('posture', () => {
 describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => {
   const DRIFT = readFileSync(fileURLToPath(new URL('../../../../scripts/verify-prod-function-drift.sh', import.meta.url)), 'utf8');
   const checks = (/CHECKS=\(\n([\s\S]*?)\n\)/.exec(DRIFT)?.[1] ?? '').split('\n').map((l) => l.trim());
-  it('appends five 0246 checks at the end, each token in the 0246 body and in no earlier body', () => {
+  it('appends seven 0246 checks at the end, each token in the 0246 body and in no earlier body', () => {
     const start = checks.indexOf('"screening_v2.schedule_phone_appointment(uuid,timestamptz,timestamptz,text,uuid,integer,timestamptz)|candidate_whatsapp"');
     expect(start).toBeGreaterThan(0);
-    const ours = checks.slice(start, start + 5);
+    const ours = checks.slice(start, start + 7);
     expect(ours.map((c) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(c)?.[1])).toEqual([
       'schedule_phone_appointment', 'whatsapp_apply_action', 'whatsapp_record_inbound', 'list_phone_wa_book_due', 'whatsapp_book_take',
+      'phone_whatsapp_gate', 'whatsapp_chat_settle',
     ]);
-    expect(checks.length).toBe(start + 5);
+    expect(checks.length).toBe(start + 7);
     for (const c of ours) {
       const [, name, token] = /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c) ?? [];
       expect(bodyIn(SQL, name!), c).toContain(token!);
@@ -303,7 +359,8 @@ describe('the docker harness (scripts/test-whatsapp-book.sh), its CI job and the
     expect(ASSERT).toContain("raise exception 'wb FAIL %/%: %'");
     for (const s of ['B02_x1_refusal', 'B03_x1_success', 'B04_x2_switch_off', 'B05_x3_stop_maybe', 'B06_x3_stop_and_no', 'B07_x4_ask_only',
       'B08_slot_edges', 'B09_two_a_day', 'B10_capacity', 'B11_change_and_cancel', 'B12_taken', 'B13_phone_parsing', 'B14_due_read',
-      'B15_duplicate', 'B16_quiet_and_cap', 'B17_switch', 'B18_stale_cancel']) {
+      'B15_duplicate', 'B16_quiet_and_cap', 'B17_switch', 'B18_stale_cancel',
+      'B19_dial_two_a_day', 'B20_slot_passed', 'B21_decline_in_words', 'B22_ended_defers']) {
       expect(ASSERT, s).toContain(`'${s}'`);
     }
   });
