@@ -550,5 +550,216 @@ class TestS4NoFollowUpWithTwoAsks(SpokenSim):
         self.assertEqual(spoken, ONE_ASK_LINE)
 
 
+# =================================================================================================
+# The adversarial review's rulings (``review-simfixes.md``), R1 to R6.
+# =================================================================================================
+OTHER_TALK_70 = words_of(70, _OTHER, _SHOP)
+RELOCATE_Q = "Are you able to relocate to Bengaluru for this role?"
+JOIN_Q = "Can you join within the next two months?"
+GATE_OFF_TOPIC = cb.judge("off_topic", "none", missing=[1], criteria="unclear", gate="unclear")
+# R2 control: the clear yes, then other talk in which "but" first appears at word 66 (after word 60).
+RAMBLE_YES_LATE_BUT = ("Yes, absolutely, I can work rotating shifts with some weekends. " + words_of(55, _OTHER, _SHOP)
+                       + " But the parking there was hard to find most days. " + words_of(330, _SHOP, _OTHER))
+
+
+class ReviewRulingCase(SimFixCase):
+    def yes_no_run(self, depth: str = "minimal", question: str = SHIFTS_Q) -> tuple[SRun, dict[str, Any], dict[str, Any]]:
+        t, nxt = cb.topic("criteria", depth, question=question), cb.topic()
+        return self.run_of(cb.context(sections=[cb.section(t, nxt)])), t, nxt
+
+    def check_run(self, question: str) -> tuple[SRun, dict[str, Any], dict[str, Any]]:
+        check = cb.topic("criteria", "minimal", question=question, pass_rule="Must meet this to go on.")
+        nxt = cb.topic()
+        return self.run_of(cb.context(checks=[check], sections=[cb.section(nxt)])), check, nxt
+
+    def assertOneClarification(self, run: SRun, t: dict[str, Any], nxt: dict[str, Any], got: list[cb.M],
+                               said: str) -> None:
+        self.assertEqual(len(run.worded_on(t)), 1, f"not one clarification after {said[:40]!r}: {run.lines()}")
+        self.assertNotIn(REDIRECT, run.lines(got), f"'Let's come back to the question.' after {said[:40]!r}")
+        self.assertFalse(run.ask_times(nxt), f"the topic was left after {said[:40]!r}")
+
+    def assertSettled(self, depth: str, text: str, reading: dict[str, Any]) -> None:
+        run, t, nxt = self.yes_no_run(depth)
+        got = run.turn(text, reading)
+        self.assertEqual(run.worded_on(t), [], f"a clarification after the clear {text[:40]!r}: {got}")
+        self.assertNotIn(REDIRECT, run.lines(got))
+        self.assertAsked(run, nxt)
+        self.assertEqual(run.row(t["id"])["status"], "covered")
+        self.assertEqual(run.row(t["id"])["follow_ups"], 0)
+
+
+class TestR1HedgedLeadReadOffTopic(ReviewRulingCase):
+    def test_a_hedged_yes_read_off_topic_on_a_main_topic_gets_a_clarification_not_a_redirect(self) -> None:
+        text = UNCLEAR_YES + " " + OTHER_TALK_70
+        for depth in ("minimal", "deep_dive"):
+            with self.subTest(depth=depth):
+                run, t, nxt = self.yes_no_run(depth)
+                got = run.turn(text, OFF_TOPIC_YES_NO)
+                self.assertOneClarification(run, t, nxt, got, text)
+
+    def test_a_hedged_yes_read_off_topic_on_a_must_have_gets_a_clarification_and_no_gate(self) -> None:
+        text = UNCLEAR_YES + " " + OTHER_TALK_70
+        run, check, nxt = self.check_run(WEEKEND_Q)
+        got = run.turn(text, GATE_OFF_TOPIC)
+        self.assertOneClarification(run, check, nxt, got, text)
+        self.assertNotIn("S-CONFIRM-HEARD", run.lines(got))
+        self.assertNotIn("S-GATE-END", run.lines(got))
+        self.assertNotIn(run.row(check["id"])["live_gate"], ("pass", "fail"))
+
+    def test_a_hedged_no_read_off_topic_on_a_must_have_gets_a_clarification_and_no_read_back_yet(self) -> None:
+        text = "No, I don't think so. " + OTHER_TALK_70
+        run, check, nxt = self.check_run(WEEKEND_Q)
+        got = run.turn(text, GATE_OFF_TOPIC)
+        self.assertOneClarification(run, check, nxt, got, text)
+        self.assertNotIn("S-CONFIRM-HEARD", run.lines(got))
+        self.assertNotIn("S-GATE-END", run.lines(got))
+
+    def test_control_couldnt_is_no_hedge_a_clear_no_read_off_topic_is_read_back(self) -> None:
+        run, check, _nxt = self.check_run(RELOCATE_Q)
+        got, raw = run.keep_turn("No, I couldn't relocate. " + OTHER_TALK_70, GATE_OFF_TOPIC)
+        self.assertEqual(run.lines(got).count("S-CONFIRM-HEARD"), 1, f"no read-back: {run.lines(got)}")
+        self.assertEqual(run.worded_on(check), [])
+        heard = next(m for m in raw if cb._attr(m, "line_id", "line") == "S-CONFIRM-HEARD")
+        self.assertIn("No, I couldn't relocate", spoken_of(heard))
+
+    def test_control_may_is_no_hedge_a_clear_yes_read_off_topic_passes(self) -> None:
+        run, check, nxt = self.check_run(JOIN_Q)
+        got = run.turn("Yes, I can join in May. " + OTHER_TALK_70, GATE_OFF_TOPIC)
+        self.assertEqual(run.worded_on(check), [], f"a clarification after a clear yes: {got}")
+        self.assertNotIn("S-CONFIRM-HEARD", run.lines(got))
+        self.assertNotIn(REDIRECT, run.lines(got))
+        self.assertAsked(run, nxt)
+        self.assertEqual(run.row(check["id"])["live_gate"], "pass")
+
+
+class TestR2TakenBackYes(ReviewRulingCase):
+    def test_a_yes_the_next_sentence_takes_back_gets_one_clarification(self) -> None:
+        """Pass on main by nature (main never settles an answer reading by its opening); they keep the
+        S2 opening rule from settling a yes that is taken back."""
+        for text in ("Yes, I can work weekends. But not Sundays, I look after my mother then.",
+                     "Yes, I can. Although not on Sundays, my family needs me."):
+            for depth in ("minimal", "deep_dive"):
+                with self.subTest(text=text, depth=depth):
+                    run, t, nxt = self.yes_no_run(depth)
+                    got = run.turn(text, UNCLEAR_YES_NO)
+                    self.assertOneClarification(run, t, nxt, got, text)
+
+    def test_a_but_after_word_60_does_not_take_back_the_clear_yes(self) -> None:
+        words = RAMBLE_YES_LATE_BUT.split()
+        first_but = next(i for i, w in enumerate(words, start=1) if w.strip(".,").lower() == "but")
+        self.assertGreater(first_but, 60, "the scenario needs its first 'but' after word 60")
+        for name, reading in (("off_topic", OFF_TOPIC_YES_NO), ("unclear", UNCLEAR_YES_NO)):
+            for depth in ("minimal", "deep_dive"):
+                with self.subTest(reading=name, depth=depth):
+                    self.assertSettled(depth, RAMBLE_YES_LATE_BUT, reading)
+
+
+class TestR3Hedges(ReviewRulingCase):
+    def test_kind_of_and_sort_of_as_the_answer_are_not_clear(self) -> None:
+        for text in ("Yeah, kind of.", "Sort of, yes."):
+            for name, reading, said in (("unclear", UNCLEAR_YES_NO, text),
+                                        ("off_topic", OFF_TOPIC_YES_NO, text + " " + OTHER_TALK_70)):
+                with self.subTest(text=text, reading=name):
+                    run, t, nxt = self.yes_no_run()
+                    got = run.turn(said, reading)
+                    self.assertOneClarification(run, t, nxt, got, said)
+
+    def test_kind_of_and_sort_of_inside_a_plain_yes_are_a_clear_yes(self) -> None:
+        for text in ("Yes, I have done this kind of work for two years.", "Yes, any sort of shift is fine."):
+            for depth in ("minimal", "deep_dive"):
+                with self.subTest(text=text, depth=depth):
+                    self.assertSettled(depth, text, UNCLEAR_YES_NO)
+
+    def test_usually_is_a_hedge(self) -> None:
+        text = "Yes, I usually work Saturdays already."
+        for name, reading, said in (("unclear", UNCLEAR_YES_NO, text),
+                                    ("off_topic", OFF_TOPIC_YES_NO, text + " " + OTHER_TALK_70)):
+            with self.subTest(reading=name):
+                run, t, nxt = self.yes_no_run()
+                got = run.turn(said, reading)
+                self.assertOneClarification(run, t, nxt, got, said)
+
+
+class TestR5TheJudgeSeesEveryAnswerOfALongTopic(ReviewRulingCase):
+    @staticmethod
+    def chars_of(n: int, lead: str, *parts: str) -> str:
+        """``lead`` and then words from ``parts`` until the text is about ``n`` characters."""
+        pool = " ".join(parts).split()
+        out = lead.split()
+        i = 0
+        while len(" ".join(out)) < n:
+            out.append(pool[i % len(pool)])
+            i += 1
+        return " ".join(out).rstrip(",") + "."
+
+    def test_the_first_words_of_the_first_answer_and_the_whole_later_answers_are_shown(self) -> None:
+        first = self.chars_of(2000, HEAD_60, _TAIL_A, _TAIL_B)
+        second = self.chars_of(500, "After that I called her back the next morning to make sure the wallet refund "
+                                    "had arrived and she had nothing else open with us.", _SHOP)
+        third = self.chars_of(400, "We then added a note to the help page so that other customers with the same "
+                                   "bank could ask for the wallet refund straight away.", _OTHER)
+        self.assertGreater(len(first), 1950)
+        t = cb.topic("competency", "deep_dive", question=FIRST_CONTACT_Q, requirements=FIRST_CONTACT_POINTS)
+        run = self.run_of(cb.context(sections=[cb.section(t, cb.topic())]))
+        for answer in (first, second):
+            got, raw = run.keep_turn(answer, cb.judge(coverage="partial", missing=[3]))
+            self.assertEqual(len(run.worded_on(t, raw)), 1, f"the topic did not stay open: {run.lines(got)}")
+        request = run.c.call_for(third)
+        shown = strings_in(request.messages)
+        self.assertTrue(any(FIRST_WORDS in s for s in shown), "the judge lost the start of the first answer")
+        for name, answer in (("second", second), ("third", third)):
+            with self.subTest(answer=name):
+                self.assertTrue(any(answer in s for s in shown), f"the judge was not shown the whole {name} answer")
+
+
+OFF_TOPIC_50 = words_of(50, _TAIL_A, _TAIL_B)
+OPEN_POINTS = "1. Names the kind of team. 2. Says why it suits them. 3. Gives an example."
+
+
+class TestR6OpenEndedWithoutPoints(ReviewRulingCase):
+    def test_the_off_topic_answer_is_long(self) -> None:
+        self.assertEqual(len(OFF_TOPIC_50.split()), 50)
+
+    def test_control_an_open_ended_topic_with_no_points_still_redirects_a_long_off_topic_first_answer(self) -> None:
+        t = cb.topic("open_ended", "probing", question="What kind of team do you do your best work in?")
+        self.assertEqual(t["requirements"], "")
+        run = self.run_of(cb.context(sections=[cb.section(t, cb.topic())]))
+        got = run.turn(OFF_TOPIC_50, cb.judge("off_topic", "none"))
+        self.assertEqual(run.lines(got)[:1], [REDIRECT], f"today's redirect is gone: {run.lines(got)}")
+        self.assertEqual(run.worded_on(t), [])
+
+    def test_the_same_answer_on_a_topic_with_points_gets_a_follow_up(self) -> None:
+        for kind in ("open_ended", "competency"):
+            with self.subTest(kind=kind):
+                t = cb.topic(kind, "probing", question="What kind of team do you do your best work in?",
+                             requirements=OPEN_POINTS)
+                run = self.run_of(cb.context(sections=[cb.section(t, cb.topic())]))
+                got, raw = run.keep_turn(OFF_TOPIC_50, OFF_TOPIC_3)
+                self.assertNotIn(REDIRECT, run.lines(got), f"redirected: {run.lines(got)}")
+                self.assertEqual(len(run.worded_on(t, raw)), 1, f"no follow-up: {run.lines(got)}")
+
+
+class TestR4ClarificationWordingAfterReview(SpokenSim):
+    REFUSED = ("Do you have experience working weekends?", "Have you worked weekend shifts before?",
+               "Could you say more about that?", "Is there an example you can share?",
+               "Are you independent enough to manage weekends?")
+    ACCEPTED = ("So, can you work rotating shifts that include some weekends?",
+                "What does your availability for weekends depend on?")
+
+    async def spoken_for(self, line: str) -> str:
+        core = [session_topic("criteria", question=SHIFTS_Q), session_topic()]
+        return await self.spoken_after(core=core, answer="It depends.", reading=UNCLEAR_YES_NO, line=line)
+
+    async def test_lines_that_ask_for_experience_detail_or_a_new_condition_are_refused(self) -> None:
+        for line in self.REFUSED:
+            with self.subTest(line=line):
+                self.assertEqual(await self.spoken_for(line), CLARIFY_FRAME + SHIFTS_Q)
+
+    async def test_the_same_question_again_and_what_it_depends_on_are_accepted(self) -> None:
+        for line in self.ACCEPTED:
+            with self.subTest(line=line):
+                self.assertEqual(await self.spoken_for(line), line)
+
+
 if __name__ == "__main__":
     unittest.main()
