@@ -1484,11 +1484,12 @@ paths:
                   format:
                     type: object
                     additionalProperties: false
-                    description: 'For a round with an explicit or pinned structured bot (slice S6): duration_minutes is the bot''s length (10 to 30), includes_role_play false and interview_mode structured_v1, and role_title is the bot''s role name. A role-play round has no interview_mode.'
+                    description: 'For a round with an explicit or pinned structured bot (slice S6): duration_minutes is the estimate of the version the round is pinned or tied to, rounded up and capped at 60 (no time pressure: an estimate, not a limit), or null while the bot has no version (the page shows its text without a number); includes_role_play false and interview_mode structured_v1, and role_title is the bot''s role name. A role-play round has no interview_mode and always an integer duration_minutes.'
                     required: [duration_minutes, camera_required, microphone_required, interviewer, includes_role_play]
                     properties:
                       duration_minutes:
                         type: integer
+                        nullable: true
                       camera_required:
                         type: boolean
                       microphone_required:
@@ -14129,7 +14130,7 @@ paths:
       tags: [r1]
       operationId: listR1Bots
       summary: 'The Lexy interview bots in scope, with the built-in mock call (viewer+)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Archived bots only with archived=1. Each row: status, estimated length against its limit (estimate_seconds, over_limit), Used on N jobs (jobs_count), the latest published version, whether the draft has changes candidates do not get yet, and can_edit (true for an admin and an interviewer). roleplay is the built-in Mock call role-play (no row, never editable). small_talk_on is null: small talk is switched by the voice app''s own setting (R1_LEXY_SMALL_TALK), which the API does not read. Cache-Control: no-store.'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Archived bots only with archived=1. Each row: status, estimated length (estimate_seconds: what candidates get, the latest published version's estimate while the bot is live, the draft's otherwise; over_safety_stop when it is over the 60-minute safety stop; no limit), Used on N jobs (jobs_count), the latest published version, whether the draft has changes candidates do not get yet, and can_edit (true for an admin and an interviewer). roleplay is the built-in Mock call role-play (no row, never editable). small_talk_on is null: small talk is switched by the voice app''s own setting (R1_LEXY_SMALL_TALK), which the API does not read. Cache-Control: no-store.'
       parameters:
         - name: archived
           in: query
@@ -14599,7 +14600,7 @@ paths:
       tags: [r1]
       operationId: saveR1BotDraft
       summary: 'Autosave the draft (interviewer+)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Conditional on revision: a stale revision is 409 revision_conflict with the stored revision (another tab or person changed the bot). The script and scorecard must pass the draft rules (design 2.3.1: shapes, unique ids, at most 30 topics, scorecard topics exist), else 400 draft_invalid_shape with errors; the scorecard is then kept in step with the script (a new rateable topic rated, a deleted one dropped, equal weights recomputed) and returned. max_minutes is 10 to 30 in release 1. Saves only the draft and settings columns; never status, the latest version or archiving. valid, errors and warnings are the publish rules over what was saved. An archived bot is 409 archived; a name another live or draft bot has is 409 name_taken. Not audited: drafts never reach a candidate; versions are the audited unit.'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Conditional on revision: a stale revision is 409 revision_conflict with the stored revision (another tab or person changed the bot). The script and scorecard must pass the draft rules (design 2.3.1: shapes, unique ids, at most 30 topics, scorecard topics exist), else 400 draft_invalid_shape with errors; the scorecard is then kept in step with the script (a new rateable topic rated, a deleted one dropped, equal weights recomputed) and returned. settings.max_minutes is retired: optional, an integer 1 to 60 when sent, and ignored (the API stores 30). Saves only the draft and settings columns; never status, the latest version or archiving. valid, errors and warnings are the publish rules over what was saved. An archived bot is 409 archived; a name another live or draft bot has is 409 name_taken. Not audited: drafts never reach a candidate; versions are the audited unit.'
       parameters:
         - name: id
           in: path
@@ -14706,7 +14707,7 @@ paths:
       tags: [r1]
       operationId: publishR1Bot
       summary: 'Publish the draft as a new version, and go live (interviewer+)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Validates with the publish rules (design 2.3.2, including public_slot_too_short for a bot attached to a job while public booking is on and its length exceeds the public slot): any error is 409 draft_invalid with errors and warnings; warnings never block. Then r1_bot_publish with the content and scorecard shas: an identical draft makes no new version (created false); otherwise version = max + 1. go_live true makes a draft bot live, and is refused with 409 structured_off while R1_STRUCTURED_INTERVIEWS is off (a live bot publishing its changes is not refused). Publishing applies to interviews booked and not started; a started interview keeps its version. Audited by the database function.'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Validates with the publish rules (design 2.3.2): any error is 409 draft_invalid with errors and warnings; warnings never block. Nothing about length is an error: estimate_over_safety_stop (the estimate is over 60 minutes) and public_slot_too_short (attached to a job while public booking is on, and the estimate in whole minutes is longer than the public slot) are warnings at path script. Every version is published with spoken.max_minutes 30 (retired). Then r1_bot_publish with the content and scorecard shas: an identical draft makes no new version (created false); otherwise version = max + 1. go_live true makes a draft bot live, and is refused with 409 structured_off while R1_STRUCTURED_INTERVIEWS is off (a live bot publishing its changes is not refused). Publishing applies to interviews booked and not started; a started interview keeps its version. Audited by the database function.'
       parameters:
         - name: id
           in: path
@@ -14797,7 +14798,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/R1BotError'
         '409':
-          description: 'revision_conflict, draft_invalid (with errors and warnings), structured_off, archived or max_minutes_over_limit.'
+          description: 'revision_conflict, draft_invalid (with errors and warnings), structured_off or archived.'
           content:
             application/json:
               schema:
@@ -15573,7 +15574,7 @@ paths:
       tags: [r1]
       operationId: attachR1BotJob
       summary: 'Attach a live bot to an Ashby job (interviewer+)'
-      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Refused with 409 structured_off while R1_STRUCTURED_INTERVIEWS is off; bot_not_live for a draft bot; bot_archived; bot_longer_than_public_slot while public booking is on and the bot''s published length exceeds the public slot (with max_minutes and slot_minutes); no_live_mapping unless the job has a live mapping of either kind; job_has_bot (with bot_id and bot_name) when another bot is attached and replace is not true. With replace the other bot is detached and its job-tied rounds move to this bot. Attaching ties every booked, unstarted interview of the job to the bot (tied). 200 unchanged when this bot is already attached. Audited by the database function.'
+      description: 'Dark behind R1_STRUCTURED_BUILDER: off (the default), every /api/r1-bots route answers 404 not_enabled after sign-in, having read nothing. Who mirrors Christy''s agents (routes/roles.ts): an admin and an interviewer every bot, whoever owns it; a viewer reads every bot and changes nothing. Refused with 409 structured_off while R1_STRUCTURED_INTERVIEWS is off; bot_not_live for a draft bot; bot_archived; no_live_mapping unless the job has a live mapping of either kind; job_has_bot (with bot_id and bot_name) when another bot is attached and replace is not true. With replace the other bot is detached and its job-tied rounds move to this bot. Attaching ties every booked, unstarted interview of the job to the bot (tied). 200 unchanged when this bot is already attached. Audited by the database function. Length never refuses an attach (no time pressure): while public booking is on and the latest published version''s estimate in whole minutes is longer than the public slot, the bot is attached and warnings carries public_slot_too_short with estimate_minutes and slot_minutes. booked_before_attach: booked Meet interviews of the job, now on this bot, whose Recall bot was already created (they keep its 45-minute call timer; a Recall bot created from now on for a structured round gets 90 minutes); 0 on unchanged, null when it could not be counted (the attach is done either way).'
       parameters:
         - name: id
           in: path
@@ -15664,7 +15665,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/R1BotError'
         '409':
-          description: 'structured_off, bot_not_live, bot_archived, bot_longer_than_public_slot, no_live_mapping or job_has_bot.'
+          description: 'structured_off, bot_not_live, bot_archived, no_live_mapping or job_has_bot.'
           content:
             application/json:
               schema:
@@ -28830,11 +28831,6 @@ components:
         bot_name:
           type: string
           nullable: true
-        max_minutes:
-          type: integer
-        slot_minutes:
-          type: integer
-          nullable: true
     R1BotIssue:
       type: object
       required: [path, code]
@@ -28844,7 +28840,7 @@ components:
           description: 'The JSON path of the field, e.g. script.core.sections[0].topics[1].question.text.'
         code:
           type: string
-          description: 'A rule code of design 2.3.1 / 2.3.2 (errors) or a warning code (check_cannot_fail, question_stale, levels_stale, estimate_over_limit, no_select_possible, jd_lines_dropped).'
+          description: 'A rule code of design 2.3.1 / 2.3.2 (errors) or a warning code (check_cannot_fail, question_stale, levels_stale, estimate_over_safety_stop, public_slot_too_short, no_select_possible, jd_lines_dropped). Length is never an error.'
       additionalProperties: false
     R1BotVersionSummary:
       type: object
@@ -28870,16 +28866,14 @@ components:
       additionalProperties: false
     R1BotEstimate:
       type: object
-      description: 'The length bar (design 2.4): seconds, minutes rounded up, the limit, and each topic.'
-      required: [total_seconds, minutes, max_minutes, over_limit, topics]
+      description: 'The draft''s estimated length (design 2.4): seconds, minutes rounded up, over_safety_stop when over the 60-minute safety stop, and each topic. An estimate, never a limit.'
+      required: [total_seconds, minutes, over_safety_stop, topics]
       properties:
         total_seconds:
           type: integer
         minutes:
           type: integer
-        max_minutes:
-          type: integer
-        over_limit:
+        over_safety_stop:
           type: boolean
         topics:
           type: array
@@ -28895,7 +28889,7 @@ components:
       additionalProperties: false
     R1BotListItem:
       type: object
-      required: [id, name, bot_type, status, owner_id, can_edit, role_name, max_minutes, estimate_seconds, over_limit, jobs_count, latest_version, has_unpublished_changes, created_at, updated_at, archived_at]
+      required: [id, name, bot_type, status, owner_id, can_edit, role_name, max_minutes, estimate_seconds, over_safety_stop, jobs_count, latest_version, has_unpublished_changes, created_at, updated_at, archived_at]
       properties:
         id:
           type: string
@@ -28916,11 +28910,14 @@ components:
           type: string
         max_minutes:
           type: integer
+          description: 'Retired: always 30. Not a limit.'
         estimate_seconds:
           type: integer
           nullable: true
-        over_limit:
+          description: 'What candidates get: the latest published version''s estimate while the bot is live, the draft''s otherwise.'
+        over_safety_stop:
           type: boolean
+          description: 'estimate_seconds is over the 60-minute safety stop (a warning, never a limit).'
         jobs_count:
           type: integer
         latest_version:
@@ -28968,8 +28965,8 @@ components:
       additionalProperties: false
     R1BotSettings:
       type: object
-      description: 'The Settings tab. Release 1 accepts 10 to 30 minutes.'
-      required: [name, role_name, max_minutes, job_description, candidate_facts]
+      description: 'The Settings tab. max_minutes is retired: optional on a save (an integer 1 to 60 when sent, ignored; the API stores 30) and always 30 in an answer.'
+      required: [name, role_name, job_description, candidate_facts]
       properties:
         name:
           type: string
@@ -28980,8 +28977,9 @@ components:
           maxLength: 120
         max_minutes:
           type: integer
-          minimum: 10
-          maximum: 30
+          minimum: 1
+          maximum: 60
+          description: 'Retired: ignored on a save, always 30 in an answer.'
         job_description:
           type: string
           maxLength: 6000
@@ -29211,7 +29209,7 @@ components:
     R1Bot:
       type: object
       description: 'One bot as the editor reads it: the list row plus the revision, validity and current publish issues, settings, the draft (with its settings) and the estimate.'
-      required: [id, name, bot_type, status, owner_id, can_edit, role_name, max_minutes, estimate_seconds, over_limit, jobs_count, latest_version, has_unpublished_changes, created_at, updated_at, archived_at, revision, valid, issues, small_talk_on, settings, draft, estimate]
+      required: [id, name, bot_type, status, owner_id, can_edit, role_name, max_minutes, estimate_seconds, over_safety_stop, jobs_count, latest_version, has_unpublished_changes, created_at, updated_at, archived_at, revision, valid, issues, small_talk_on, settings, draft, estimate]
       properties:
         id:
           type: string
@@ -29232,11 +29230,14 @@ components:
           type: string
         max_minutes:
           type: integer
+          description: 'Retired: always 30. Not a limit.'
         estimate_seconds:
           type: integer
           nullable: true
-        over_limit:
+          description: 'What candidates get: the latest published version''s estimate while the bot is live, the draft''s otherwise.'
+        over_safety_stop:
           type: boolean
+          description: 'estimate_seconds is over the 60-minute safety stop (a warning, never a limit).'
         jobs_count:
           type: integer
         latest_version:
@@ -29522,7 +29523,7 @@ components:
       additionalProperties: false
     R1BotAttachResponse:
       type: object
-      required: [tied, unchanged, replaced_bot_id]
+      required: [tied, unchanged, replaced_bot_id, warnings, booked_before_attach]
       properties:
         tied:
           type: integer
@@ -29532,6 +29533,32 @@ components:
           type: string
           format: uuid
           nullable: true
+        warnings:
+          type: array
+          maxItems: 1
+          description: 'At most one warning, public_slot_too_short: the published estimate (whole minutes, rounded up) is longer than the public booking slot. Never a refusal.'
+          items:
+            type: object
+            required: [path, code, estimate_minutes, slot_minutes]
+            properties:
+              path:
+                type: string
+                enum: [script]
+              code:
+                type: string
+                enum: [public_slot_too_short]
+              estimate_minutes:
+                type: integer
+                minimum: 0
+              slot_minutes:
+                type: integer
+                minimum: 1
+            additionalProperties: false
+        booked_before_attach:
+          type: integer
+          minimum: 0
+          nullable: true
+          description: 'Booked Meet interviews of the job, now on this bot, whose Recall bot already exists (they keep the 45-minute call timer). 0 when unchanged; null when it could not be counted.'
       additionalProperties: false
     R1BotDetachResponse:
       type: object
@@ -29614,7 +29641,7 @@ components:
           type: array
           items:
             type: string
-            enum: [max_minutes, role_name, job_description, candidate_facts]
+            enum: [role_name, job_description, candidate_facts]
         intro_or_closing_changed:
           type: boolean
       additionalProperties: false
@@ -29655,6 +29682,7 @@ components:
           properties:
             max_minutes:
               type: integer
+              description: 'Retired: 30 in every version published from now on; never a limit.'
             role_name:
               type: string
             job_description:
@@ -29945,7 +29973,7 @@ components:
         seconds:
           type: number
           minimum: 0
-          maximum: 1800
+          maximum: 4800
         live_gate:
           type: string
           enum: [pass, fail, unclear]
@@ -29974,7 +30002,8 @@ components:
         interview_seconds:
           type: number
           minimum: 0
-          maximum: 2200
+          maximum: 4800
+          description: 'Pauses excluded. Up to 4800 (above the structured worker''s 4680 s residency): no time pressure, a 60-minute safety stop.'
         end_reason:
           type: string
           enum: [completed, time, gate_failed, candidate_end, candidate_left, silence, system]
@@ -30005,7 +30034,7 @@ components:
             $ref: '#/components/schemas/R1StructuredLedgerTopic'
         pacing:
           type: object
-          required: [downgrades, skipped_for_time, effective_minutes]
+          required: [downgrades, skipped_for_time]
           properties:
             downgrades:
               type: integer
@@ -30014,7 +30043,8 @@ components:
             effective_minutes:
               type: integer
               minimum: 10
-              maximum: 30
+              maximum: 60
+              description: 'Retired in place: optional (the new worker sends 30, an older one 10 to 30); read by nothing.'
           additionalProperties: false
         lexy_model_turns:
           type: array
@@ -30108,8 +30138,8 @@ components:
           pattern: '^[a-f0-9]{64}$'
         max_minutes:
           type: integer
-          minimum: 10
-          maximum: 30
+          enum: [30]
+          description: 'Retired in place: always 30, whatever the version stored. The structured worker ignores it (no time pressure); an older worker paces to it.'
         role_name:
           type: string
         intro:
