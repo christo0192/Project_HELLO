@@ -70,7 +70,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from r1_phases import R1Phase
+from r1_phases import LIVE_PHASES, R1Phase
 from r1_tts import INTERVIEWER, LEARNER
 
 MEDIA_SWITCH = "R1_MEET_MEDIA_REQUIRED"
@@ -412,15 +412,9 @@ class MeetMediaMixin:
     def _media_in_live_phase(self) -> bool:
         if self._exiting or not self._candidate_present:  # type: ignore[attr-defined]
             return False
-        return self.machine.phase in (  # type: ignore[attr-defined]
-            R1Phase.OPENING,
-            R1Phase.ICEBREAKER,
-            R1Phase.TRANSITION,
-            R1Phase.ROLEPLAY,
-            R1Phase.ASIDE,
-            R1Phase.ROLEPLAY_EXIT,
-            R1Phase.WRAPUP,
-        )
+        # The one live-phase set (``r1_phases.LIVE_PHASES``): the structured phases never occur in a
+        # role-play session, so for it this is exactly the old seven.
+        return self.machine.phase in LIVE_PHASES  # type: ignore[attr-defined]
 
     def _media_note_agent_state(self) -> None:
         """From ``_on_agent_state_changed``: her line (or the learner's) is over, or a new one begun.

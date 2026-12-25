@@ -304,7 +304,7 @@ from r1_lexy_scene import (  # SCENE hook: None unless R1_LEXY_SCENE=on
     SCENE_TOPIC, SceneMixin, closed_guard_for,
 )
 from r1_persistence import R1TurnWriter
-from r1_phases import ICEBREAKER_HARD_SEC, R1Phase, R1PhaseMachine
+from r1_phases import ICEBREAKER_HARD_SEC, LIVE_PHASES, R1Phase, R1PhaseMachine
 from r1_replies import (
     PersonaChoice,
     Reply,
@@ -834,17 +834,9 @@ _REPLY_PHASES = frozenset(
 )
 # The agent is "quiet" in these states; thinking and speaking are agent activity.
 _QUIET_AGENT_STATES = frozenset({"listening", "idle"})
-_LIVE_PHASES = frozenset(
-    {
-        R1Phase.OPENING,
-        R1Phase.ICEBREAKER,
-        R1Phase.TRANSITION,
-        R1Phase.ROLEPLAY,
-        R1Phase.ASIDE,
-        R1Phase.ROLEPLAY_EXIT,
-        R1Phase.WRAPUP,
-    }
-)
+# The one live-phase set (``r1_phases.LIVE_PHASES``, design B1): the role-play's seven phases and the
+# structured interview's three (which a role-play session never enters).
+_LIVE_PHASES = LIVE_PHASES
 
 # The scripted lines worth warming, in the order an interview first needs them.  Only a line that
 # reaches ``session.say`` can play cached audio, so three kinds are absent on purpose: L-OPEN
@@ -13618,6 +13610,29 @@ async def run_r1_session(
         )
     # A browser round is constructed exactly as before (no ``meet`` keyword at all).
     channel_seams: dict[str, Any] = {"meet": meet} if meet is not None else {}
-    return await R1Interview(
-        ctx, context, session, writer, line_cache=line_cache, **channel_seams, **recorder_seams
-    ).run()
+    if "interview_mode" not in context:
+        return await R1Interview(
+            ctx, context, session, writer, line_cache=line_cache, **channel_seams, **recorder_seams
+        ).run()
+    # Design v3 5.1: a round pinned to a structured Lexy bot (the API sends this mode only to a worker
+    # that declared the capability).  Function-local: a role-play session never loads it.  A mode
+    # this worker does not know, a failed import or a failed construction settles the session as
+    # ``configuration_failed``: never the mock call.
+    try:
+        if context.get("interview_mode") != "structured_v1":
+            raise R1ContextError("r1_interview_mode_unknown")
+        from r1_structured_session import R1StructuredInterview
+
+        structured = R1StructuredInterview(
+            ctx, context, session, writer, line_cache=line_cache, **channel_seams, **recorder_seams
+        )
+    except Exception as exc:  # noqa: BLE001
+        _log.error(
+            "unknown_event",
+            error_type="r1_structured_unavailable",
+            error_category=_error_type_of(exc),
+        )
+        interview = R1Interview(ctx, context, _NoopSession(), writer)
+        await interview._exit("configuration_failed")
+        return "configuration_failed"
+    return await structured.run()

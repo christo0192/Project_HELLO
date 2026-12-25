@@ -96,7 +96,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable
 
 from r1_latency import endpoint_max_delay_sec
-from r1_phases import R1Phase
+from r1_phases import INTEGRITY_SPEAK_EXTRA, R1Phase
 from r1_tts import INTERVIEWER
 
 INTEGRITY_SWITCH = "R1_MEET_INTEGRITY"
@@ -223,6 +223,9 @@ SPEAK_PHASES: dict[R1Phase, frozenset[str]] = {
     R1Phase.TRANSITION: SPOKEN_RULES - FACE_READING_RULES,
     R1Phase.ROLEPLAY: MOCK_CALL_RULES,
     R1Phase.WRAPUP: SPOKEN_RULES,
+    # Structured interviews (``r1_phases.INTEGRITY_SPEAK_EXTRA``): every spoken rule, as in the
+    # icebreaker and the wrap-up.  A role-play session never enters these phases.
+    **{phase: SPOKEN_RULES for phase in INTEGRITY_SPEAK_EXTRA},
 }
 # Where an ask waits (bounded by ``ASK_TTL_SECONDS``) for the phase that follows; a rule the next
 # phase forbids is blocked at once.
