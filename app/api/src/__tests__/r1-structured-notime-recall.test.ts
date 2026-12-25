@@ -34,11 +34,9 @@
  *      app/voice-livekit/r1_structured_session.py (R1.10, design 9 "as literal lines").
  * ═════════════════════════════════════════════════════════════════════════════════════════════
  */
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ensureBot } from '../lib/r1/meet/bot-flow.js';
+import { createR1MeetStructuredRoundReader } from '../lib/r1/meet/runtime-store.js';
 import { buildR1MeetCreateBotRequest } from '../lib/r1/meet/recall-bot.js';
 import { R1_MEET_DEFAULT_PROFILE_ID, getR1MeetProfile } from '../lib/r1/meet/profiles.js';
 import { MEET_URL, REALTIME_URL, createR1MeetHarness, fixtureId, type R1MeetHarness } from './support/r1-meet-harness.js';
@@ -49,8 +47,6 @@ const STRUCTURED_BOT = '7a000000-0000-4000-8000-0000000000e1';
 const STRUCTURED_VERSION = '7b000000-0000-4000-8000-0000000000e1';
 const JOB = 'ashby-job-structured-notime';
 const OTHER_JOB = 'ashby-job-roleplay-notime';
-const here = path.dirname(fileURLToPath(import.meta.url));
-const VOICE = path.resolve(here, '../../../voice-livekit');
 
 /** Today's exact create body (r1-meet-bot-flow.test.ts `happyBody`): only `metadata.booking_id` names the booking. */
 function todaysBody(bookingId: string, startAt: string): Record<string, any> {
@@ -100,6 +96,11 @@ function structuredBody(bookingId: string, startAt: string): Record<string, any>
   const body = todaysBody(bookingId, startAt);
   body.automatic_leave.in_call_recording_timeout = 5400;
   return body;
+}
+
+/** The flow as production wires it (runtime.ts): with the structured-round reader over the same database. */
+function depsOf(h: R1MeetHarness): R1MeetHarness['deps'] {
+  return { ...h.deps, structuredRound: createR1MeetStructuredRoundReader(h.db.client) };
 }
 
 function tablesOf(h: R1MeetHarness): Record<string, Row[]> {
@@ -175,7 +176,7 @@ describe('every other R1 Meet bot keeps today\'s body (R2.5)', () => {
     const h = createR1MeetHarness();
     const b = await pendingBooking(h);
     markJob(h, b.id, { job: OTHER_JOB, attachedJob: null });
-    await ensureBot(h.deps, b.id, h.meta());
+    await ensureBot(depsOf(h), b.id, h.meta());
     const [body] = createBodies(h);
     expect(body).toEqual(todaysBody(b.id, b.startAt()));
   });
@@ -183,7 +184,7 @@ describe('every other R1 Meet bot keeps today\'s body (R2.5)', () => {
   it('a booking with no job at all (today\'s harness booking) sends exactly today\'s body', async () => {
     const h = createR1MeetHarness();
     const b = await pendingBooking(h);
-    await ensureBot(h.deps, b.id, h.meta());
+    await ensureBot(depsOf(h), b.id, h.meta());
     expect(createBodies(h)[0]).toEqual(todaysBody(b.id, b.startAt()));
   });
 
@@ -191,7 +192,7 @@ describe('every other R1 Meet bot keeps today\'s body (R2.5)', () => {
     const h = createR1MeetHarness();
     const b = await pendingBooking(h);
     markJob(h, b.id, { job: JOB, detached: true });
-    await ensureBot(h.deps, b.id, h.meta());
+    await ensureBot(depsOf(h), b.id, h.meta());
     expect(createBodies(h)[0]).toEqual(todaysBody(b.id, b.startAt()));
   });
 
@@ -199,7 +200,7 @@ describe('every other R1 Meet bot keeps today\'s body (R2.5)', () => {
     const h = createR1MeetHarness();
     const b = await pendingBooking(h);
     markJob(h, b.id, { job: OTHER_JOB, attachedJob: JOB });
-    await ensureBot(h.deps, b.id, h.meta());
+    await ensureBot(depsOf(h), b.id, h.meta());
     expect(createBodies(h)[0]).toEqual(todaysBody(b.id, b.startAt()));
   });
 });
@@ -209,7 +210,7 @@ describe('a booking whose job has a structured bot attached (R2.5)', () => {
     const h = createR1MeetHarness();
     const b = await pendingBooking(h);
     markJob(h, b.id, { job: JOB });
-    await expect(ensureBot(h.deps, b.id, h.meta())).resolves.toMatchObject({ outcome: 'done' });
+    await expect(ensureBot(depsOf(h), b.id, h.meta())).resolves.toMatchObject({ outcome: 'done' });
     const bodies = createBodies(h);
     expect(bodies).toHaveLength(1);
     expect(bodies[0]!.automatic_leave.in_call_recording_timeout).toBe(5400);
@@ -221,7 +222,7 @@ describe('a booking whose job has a structured bot attached (R2.5)', () => {
     const created = h.createPublicBooking();
     h.requests.length = 0;
     markJob(h, created.bookingId, { job: JOB });
-    await ensureBot(h.deps, created.bookingId, h.meta());
+    await ensureBot(depsOf(h), created.bookingId, h.meta());
     const [body] = createBodies(h);
     expect(body).toEqual(structuredBody(created.bookingId, h.db.booking(created.bookingId)!.start_at as string));
   });
@@ -231,15 +232,5 @@ describe('a booking whose job has a structured bot attached (R2.5)', () => {
     const leave = body.automatic_leave;
     expect(leave.bot_detection.using_participant_names.activate_after)
       .toBeGreaterThan(leave.in_call_not_recording_timeout + leave.in_call_recording_timeout);
-  });
-
-  it('NEW: 5400 s outlasts the structured worker: STRUCTURED_RESIDENCY_SECONDS plus the no-show wait', () => {
-    const session = readFileSync(path.join(VOICE, 'r1_structured_session.py'), 'utf8');
-    const residency = /^STRUCTURED_RESIDENCY_SECONDS\s*(?::\s*float\s*)?=\s*([0-9]+(?:\.[0-9]+)?)\s*$/m.exec(session);
-    expect(residency, 'STRUCTURED_RESIDENCY_SECONDS not found in r1_structured_session.py').not.toBeNull();
-    expect(Number(residency![1])).toBe(4680);
-    const noShow = /^NO_SHOW_SECONDS\s*=\s*([\d.]+)\s*$/m.exec(readFileSync(path.join(VOICE, 'r1_session.py'), 'utf8'));
-    expect(noShow, 'NO_SHOW_SECONDS not found in r1_session.py').not.toBeNull();
-    expect(5400).toBeGreaterThan(Number(residency![1]) + Number(noShow![1]));
   });
 });

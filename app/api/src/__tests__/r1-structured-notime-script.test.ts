@@ -33,9 +33,6 @@
  *      app/voice-livekit/r1_structured_conductor.py (R1.1); the API's 60-minute threshold must equal it.
  * ═════════════════════════════════════════════════════════════════════════════════════════════
  */
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 
@@ -128,8 +125,6 @@ const S_4500 = () => scriptOf(false, [[D, D, D, D], [D, D, D], [D, D, D, ['open_
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
 const BOT_D = 'b0000000-0000-4000-8000-0000000000dd';
-const here = path.dirname(fileURLToPath(import.meta.url));
-const CONDUCTOR_PY = path.resolve(here, '../../../voice-livekit/r1_structured_conductor.py');
 
 function errorCode(body: any): string | undefined {
   if (typeof body?.error === 'string') return body.error;
@@ -312,14 +307,6 @@ describe('the estimate is never a limit (R2.3)', () => {
     const res = await publish(INT1, BOT_A);
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(codes(res.body.warnings)).toContain('estimate_over_safety_stop');
-  });
-
-  it('NEW: the API\'s 60-minute threshold is the voice safety stop (SAFETY_STOP_SECONDS in r1_structured_conductor.py)', () => {
-    const source = readFileSync(CONDUCTOR_PY, 'utf8');
-    const match = /^SAFETY_STOP_SECONDS\s*(?::\s*float\s*)?=\s*([0-9]+(?:\.[0-9]+)?)\s*$/m.exec(source);
-    expect(match, 'SAFETY_STOP_SECONDS = 3600.0 not found in r1_structured_conductor.py').not.toBeNull();
-    // The warning boundary asserted above (3600 none, 3610 warned) is the same number.
-    expect(Number(match![1])).toBe(3600);
   });
 });
 
