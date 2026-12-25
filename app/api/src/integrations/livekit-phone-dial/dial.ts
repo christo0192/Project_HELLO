@@ -75,6 +75,14 @@ import {
   type PhoneDialConfig,
 } from './config.js';
 import { isReportedAgentNameFor } from './agent-name.js';
+// M064: TYPE-ONLY. The pool and the stamp live outside this directory (they
+// need a cache clock and a bounded timer, both banned here) and arrive as two
+// optional deps; the type import erases at compile time.
+import type {
+  PhoneCallerLinePick,
+  PhoneCallerLinePool,
+  PhoneDialStamp,
+} from '../phone-caller-lines/pool.js';
 
 /**
  * Safety margin between the worst-case originate and the lease. Not a round
@@ -220,6 +228,11 @@ export const PHONE_DIAL_REFUSALS = [
   // no `workerGate` dep is injected, which is the default.
   'worker_not_ready',
   'originate_failed',
+  // M064: the caller-line pool is wired and has no active line to dial from
+  // (none registered, or every read failed for longer than its stale bound).
+  // Refused BEFORE admission, so no attempt exists. Inert (never returned) when
+  // no `callerLines` dep is injected, which is the default.
+  'no_caller_line',
 ] as const;
 
 export type PhoneDialRefusal = (typeof PHONE_DIAL_REFUSALS)[number];
@@ -364,6 +377,19 @@ export interface PhoneDialDeps {
    * never changes the dial.
    */
   readonly onAgentJoinObservation?: (code: string, elapsedSec: number, machineId: string) => void;
+  /**
+   * M064: the caller-line pool. ABSENT by default ⇒ the trunk is
+   * `dialConfig.sipTrunkId` exactly as before. Present ONLY when the runtime
+   * wires it (`PHONE_CALLER_POOL=on`, which needs the stamp on and bounce off).
+   * Never consulted in bounce mode.
+   */
+  readonly callerLines?: PhoneCallerLinePool;
+  /**
+   * M064: the dial stamp, called once just before Gate 5. ABSENT by default ⇒
+   * no call. Bounded and never throwing, so it cannot change the dial; Gate 5
+   * measures the lease AFTER it.
+   */
+  readonly dialStamp?: PhoneDialStamp;
 }
 
 /** The wall-clock seam the agent-join barrier polls on. */
@@ -463,6 +489,19 @@ export async function dialPhoneAttempt(
   // armed dialer with no trunk is misconfigured, not permitted.
   if (!isPhoneTransportReady(dialConfig)) {
     return { status: 'refused', refusal: 'transport_not_configured', providerContacted: false };
+  }
+
+  // ── Gate 1c (M064): a caller line to dial from ──────────────────────
+  // Only when the pool is wired and bounce is off. The pick is by the number's
+  // DIGEST, so a candidate keeps seeing the same line. No line (none active,
+  // or the pool cannot read them) refuses here, before admission: no attempt
+  // exists yet, so the refusal leaves no row. Absent pool ⇒ skipped entirely.
+  let poolPick: PhoneCallerLinePick | null = null;
+  if (deps.callerLines !== undefined && !dialConfig.bounceMode) {
+    poolPick = await deps.callerLines.pick(request.number.digest);
+    if (poolPick === null) {
+      return { status: 'refused', refusal: 'no_caller_line', providerContacted: false };
+    }
   }
 
   // ── Gate 2: admission ───────────────────────────────────────────────
@@ -833,6 +872,14 @@ export async function dialPhoneAttempt(
   // join the lease may be far shorter than `request.now` suggests, and this is
   // the last point at which it can be renewed — or found already lapsed
   // (`lease_lost` ⇒ refuse) — before a carrier is reached.
+  //
+  // M064: the dial stamp runs FIRST, directly above the lease measurement, so
+  // Gate 5 measures (and renews) the lease after it at `currentNow()`: a slow
+  // stamp (bounded to 1.5 s, never throwing) can never send an originate on a
+  // lapsed lease. Absent dep, or no lease token, ⇒ no stamp call at all.
+  if (deps.dialStamp !== undefined && leaseToken !== undefined) {
+    await deps.dialStamp.stamp({ attemptId, leaseToken, lineId: poolPick?.lineId ?? null, now: currentNow() });
+  }
   const required = dialConfig.originateTimeoutSeconds + LEASE_MARGIN_SECONDS;
   if (!(await leaseOutlivesOriginate(
     { attemptId, leaseToken, leaseExpiresAt, required, now: currentNow() },
@@ -862,7 +909,7 @@ export async function dialPhoneAttempt(
   let originated: PhoneOriginateResult;
   try {
     originated = await deps.sip.createSipParticipant({
-      trunkId: bounce ? dialConfig.bounceTrunkId : dialConfig.sipTrunkId,
+      trunkId: bounce ? dialConfig.bounceTrunkId : (poolPick?.trunkId ?? dialConfig.sipTrunkId),
       target: bounce
         ? { kind: 'bounce', bounceUser: dialConfig.bounceSipUser }
         : { kind: 'number', number: request.number },

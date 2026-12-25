@@ -1129,6 +1129,8 @@ export const PHONE_DUE_CODE_CLASS = Object.freeze({
   lease_too_short: 'starving',
   worker_not_ready: 'starving',
   originate_failed: 'starving',
+  // M064: no active caller line: the machinery cannot dial.
+  no_caller_line: 'starving',
   // `result.refusal ?? 'unknown'`: a refusal that carried no code at all.
   unknown: 'starving',
   // ── admission refusals, by admission's own status ────────────────────

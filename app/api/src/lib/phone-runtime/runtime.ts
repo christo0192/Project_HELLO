@@ -122,6 +122,16 @@ import {
 } from './config.js';
 import { createPhoneDueRpcReader, type PhoneDueRpcReader } from './due-read.js';
 import { composeUrgentRead } from './urgent-read.js';
+// M064: the caller-line pool and the dial stamp (both off unless their env
+// switch is `on`), and the re-dial slot applied to the legacy read when it is
+// the fallback of a failed dialable read.
+import {
+  createPhoneCallerLinePool,
+  createPhoneDialStamp,
+  type PhoneCallerLinePool,
+  type PhoneDialStamp,
+} from '../../integrations/phone-caller-lines/pool.js';
+import { createRetrySlotHeldRead, withRetrySlotFallback } from './retry-slot-fallback.js';
 import { createPhoneDialHandler, type PhoneDialJobOutcome } from './dial-handler.js';
 import { createPhoneAssessmentHandler } from './assessment-handler.js';
 import {
@@ -202,6 +212,23 @@ export interface PhoneRuntimeOptions {
    * passes the WhatsApp book env arm (`WHATSAPP_BOOK_ENABLED`).
    */
   readonly waBookEnabled?: () => boolean;
+  /**
+   * M064 call-back line (0253). Asked once per due pass, like
+   * `waBookEnabled`; true adds the call-back read (`list_phone_callback_due`)
+   * to the urgent read as its FIRST half (press 1 on the call-back line).
+   * Absent, false or a throw: no call-back read, the pass is today's. index.ts
+   * passes the call-back config's `active` (`PLIVO_CALLBACK_ENABLED` plus a
+   * valid key and base URL).
+   */
+  readonly callbackEnabled?: () => boolean;
+  /**
+   * M064. The caller-line pool and the dial stamp, injected by tests. Used
+   * only while `dialConfig.callerPoolEnabled` / `dialConfig.dialStampEnabled`
+   * is true (otherwise ignored, and the dial gets neither dep); built from
+   * `client` when absent.
+   */
+  readonly callerLines?: PhoneCallerLinePool;
+  readonly dialStamp?: PhoneDialStamp;
 }
 
 export interface PhoneRuntimeSnapshot {
@@ -779,6 +806,25 @@ export function createPhoneRuntime(
       error_category: `gate.${dueModes.gate}:read.${dueModes.read}`,
     });
   }
+  // ── M064: THE CALLER-LINE POOL AND THE DIAL STAMP, BUILT ONCE ──────────
+  // Each only while its switch is on (`PHONE_CALLER_POOL`, `PHONE_DIAL_STAMP`,
+  // read by `loadPhoneDialConfig`); off, nothing is built and the dial is
+  // handed neither dep below, so its deps are today's exactly. Neither factory
+  // reads anything at construction. A stamp that does not answer `stamped` is
+  // one warning with a closed code; it never changes the dial.
+  const callerLines = dialConfig.callerPoolEnabled === true
+    ? (options.callerLines ?? createPhoneCallerLinePool(client)) : undefined;
+  const dialStamp = dialConfig.dialStampEnabled === true
+    ? (options.dialStamp ?? createPhoneDialStamp(client, { onAnswer: (code) =>
+      logger.warn('unknown_event', { error_type: code, error_category: 'phone_dial_stamp' }) }))
+    : undefined;
+  if (process.env.PHONE_CALLER_POOL === 'on' && dialConfig.bounceMode) {
+    // Once, at boot: bounce mode dials its own trunk, so the pool is ignored.
+    logger.warn('unknown_event', {
+      error_type: 'phone_caller_pool_ignored',
+      error_category: 'phone_caller_pool_ignored_bounce',
+    });
+  }
   // ── M045 S5b: THE PHONE LOOPS UNDER THE WORK PROBE (PHONE_PROBE) ─────
   // Off (the default): `probe.wrap` hands back the very loops below, nothing
   // is tracked and nothing is read — today's runtime, byte for byte. On: see
@@ -863,6 +909,14 @@ export function createPhoneRuntime(
       return false;
     }
   };
+  // M064: the call-back line's switch, read the same way (a throw reads as off).
+  const callbackOn = (): boolean => {
+    try {
+      return options.callbackEnabled?.() === true;
+    } catch {
+      return false;
+    }
+  };
   let callNowWarnedAtMs = 0;
   const onCallNowReadFailed = (): void => {
     const nowMs = Date.now();
@@ -883,6 +937,34 @@ export function createPhoneRuntime(
       error_category: 'phone_due_fallback',
     });
   };
+  // ── M064 (0251): THE RE-DIAL SLOT ON THE FALLBACK READ ─────────────────
+  // Only in `dialable` mode, where the legacy read runs only as the fallback
+  // of a failed `list_phone_due` read (and under a test gate, which the
+  // wrapper leaves alone): the wrapper drops the eligible rows the slot holds
+  // now (`phone_retry_slot_held_ids`), so one failed pass cannot bring the
+  // 09:00 re-dial burst back. A normal pass never calls it. Built ONCE here,
+  // never inside the pass, because it remembers the last switch value it read
+  // across passes (a wrapper built per pass would forget it and fail open).
+  // Legacy mode: no wrapper, the pass gets `passReader` itself. Its two
+  // warnings are throttled like the fallback warnings above (a fixed code; the
+  // count rides in the category, as the stuck-session warning does).
+  const slotFallbackWarnedAtMs = { held: 0, failed: 0 };
+  const warnSlotFallback = (kind: 'held' | 'failed', category: string): void => {
+    const nowMs = Date.now();
+    if (slotFallbackWarnedAtMs[kind] !== 0
+      && nowMs - slotFallbackWarnedAtMs[kind] < PHONE_DUE_FALLBACK_WARN_MS) return;
+    slotFallbackWarnedAtMs[kind] = nowMs;
+    logger.warn('unknown_event', {
+      error_type: kind === 'held' ? 'phone_due_fallback_redials_held' : 'phone_due_fallback_slot_unreadable',
+      error_category: category,
+    });
+  };
+  const slotReader: PhoneRuntimeReader = dueModes.read === 'dialable'
+    ? withRetrySlotFallback(passReader, createRetrySlotHeldRead(client), {
+      onHeld: (count) => warnSlotFallback('held', `held.${Math.min(999_999, Math.trunc(count))}`),
+      onFailed: () => warnSlotFallback('failed', 'phone_due_fallback'),
+    })
+    : passReader;
   // M045 S5a. In `dialable` mode a due engagement bound to a dead session is
   // dropped by the read instead of being refused (and logged) every pass, so
   // its count is read and warned about here: at most once every 10 minutes,
@@ -1153,8 +1235,9 @@ export function createPhoneRuntime(
           {
             config,
             // M045 S5b: `reader` itself unless PHONE_PROBE is on (then a view of it
-            // that remembers the test gate it returns).
-            reader: passReader,
+            // that remembers the test gate it returns). M064: in `dialable` mode,
+            // that reader with the re-dial slot on its fallback read (built once).
+            reader: slotReader,
             stores,
             sessions,
             liveAppointmentStart: async (engagementId: string) => {
@@ -1182,6 +1265,9 @@ export function createPhoneRuntime(
             // reader for an on half): no urgent reader, the pass is today's.
             // M063: the WhatsApp booked-call half only while WHATSAPP_BOOK_ENABLED;
             // `urgentScheduled` is set only when that half is composed (challenge M5).
+            // M064: the call-back half (press 1 on the call-back line), FIRST when
+            // composed, only while the call-back line is active; it never sets
+            // `urgentScheduled`.
             ...(() => {
               const waBook = waBookOn() && dueReader.listWaBookDue !== undefined
                 ? dueReader.listWaBookDue.bind(dueReader)
@@ -1194,6 +1280,7 @@ export function createPhoneRuntime(
                   ? dueReader.listWaTapDue.bind(dueReader)
                   : undefined,
                 waBook,
+                callbackOn() && dueReader.listCallbackDue !== undefined ? dueReader.listCallbackDue.bind(dueReader) : undefined,
               );
               if (urgent === undefined) return {};
               return waBook === undefined
@@ -1231,6 +1318,10 @@ export function createPhoneRuntime(
                   // seconds, and the leased Fly machine id as a correlator to
                   // the worker's own lines (see lib/phone-join-observation-log.ts).
                   onAgentJoinObservation: agentJoinObservationSink,
+                  // M064: present only while their switch is on (built once above);
+                  // off, the deps object is exactly the one above.
+                  ...(callerLines === undefined ? {} : { callerLines }),
+                  ...(dialStamp === undefined ? {} : { dialStamp }),
                 });
                 // `detail` is carried, not dropped. It is admission's
                 // stable sub-code, and dropping it here is precisely how

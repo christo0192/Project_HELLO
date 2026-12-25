@@ -417,6 +417,64 @@ select _pp.scenario('due gate due', $s$
 $s$, $c$ select _pp.ok('due: under a test gate the gate''s due engagement counts (legacy read, as the pass reads it)',
       (_pp.probe() ->> 'due_exists')::boolean and (_pp.probe('{"phone_due_dialable": 1}') ->> 'due_exists')::boolean); $c$);
 
+-- 0251 (M064 P1): with the retry slot on, a re-dial (newest counted attempt yesterday) held at 09:30 IST
+-- before its slot is not due in dialable mode (list_phone_due through phone_due_any); one second after
+-- its slot it is. Probed at explicit instants of the pinned IST day (09:30 = T - 2 h 30 min).
+select _pp.scenario('due retry slot held', $s$
+  update screening_v2.phone_dial_rules set retry_slot_on = true where id;
+  select _pp.chain(1, 'eligible', format('next_eligible_at = %L, last_attempt_at = %L, no_answer_attempts = 1',
+                                         _pp.ago(3 * 3600), _pp.ago(86400 + 7200)));
+  select _pp.attempt(1, 1, 'ended', format('ist_date = %L, ist_day_seq = 1, admitted_at = %L, ended_at = %L',
+                                           screening_v2.phone_ist_date(_pp.t()) - 1, _pp.ago(86400 + 7300), _pp.ago(86400 + 7200)));
+$s$, $c$
+  select _pp.ok('due (0251 P1): the slot is after 09:30 IST and inside 10:00-19:59 IST',
+    screening_v2.phone_retry_slot_at(_pp.id(25, 1), _pp.ago(9000)) > _pp.ago(9000)
+    and screening_v2.phone_retry_slot_at(_pp.id(25, 1), _pp.ago(9000)) + interval '1 second' < _pp.ago(-8 * 3600 + 60),
+    screening_v2.phone_retry_slot_at(_pp.id(25, 1), _pp.ago(9000))::text);
+  select _pp.ok('due (0251 P1): at 09:30 the held re-dial is the only due row, and dialable mode is not due',
+    _pp.expect(array['due_exists'], false) is null
+    or not (screening_v2.work_probe_phone(_pp.ago(9000), '{"phone_due_dialable": 1}') ->> 'due_exists')::boolean,
+    (screening_v2.work_probe_phone(_pp.ago(9000), '{"phone_due_dialable": 1}'))::text);
+  select _pp.ok('due (0251 P1): one second after its slot dialable mode is due',
+    (screening_v2.work_probe_phone(screening_v2.phone_retry_slot_at(_pp.id(25, 1), _pp.ago(9000)) + interval '1 second',
+                                   '{"phone_due_dialable": 1}') ->> 'due_exists')::boolean,
+    (screening_v2.work_probe_phone(screening_v2.phone_retry_slot_at(_pp.id(25, 1), _pp.ago(9000)) + interval '1 second',
+                                   '{"phone_due_dialable": 1}'))::text);
+$c$);
+
+-- 0252 (M064 P2): with the rejection rule on (limit 2), a first decline at 11:00 IST leaves the row
+-- awaiting_retry with next_eligible_at = tomorrow's opening. At 16:05 (11:00 + the 5 h retry delay + 5
+-- min) the full probe sees the same-day sweep's work and no due row; after that sweep runs at 16:05 the
+-- row is eligible with tomorrow's opening kept, and still nothing is due.
+select _pp.scenario('due first decline', $s$
+  update screening_v2.phone_dial_rules set reject_limit = 2 where id;
+  select _pp.chain(1, 'awaiting_retry', format('last_attempt_at = %L, no_answer_attempts = 1, next_eligible_at = %L',
+    _pp.ago(3600),
+    screening_v2.phone_next_window_open((screening_v2.phone_ist_date(_pp.t()) + 1)::timestamp at time zone 'Asia/Kolkata')));
+  select _pp.attempt(1, 1, 'ended', format('ist_date = %L, ist_day_seq = 1, admitted_at = %L, dial_started_at = %L, ended_at = %L, outcome_class = %L, rejection = %L',
+    screening_v2.phone_ist_date(_pp.t()), _pp.ago(3610), _pp.ago(3605), _pp.ago(3600), 'busy', 'declined'));
+$s$, $c$
+  select _pp.ok('due (0252 P2): at 16:05 the full probe answers due_exists false',
+    _pp.expect(array['due_exists'], false) is null
+    or not (screening_v2.work_probe_phone(_pp.ago(-4 * 3600 - 300), '{"full": true}') ->> 'due_exists')::boolean,
+    (screening_v2.work_probe_phone(_pp.ago(-4 * 3600 - 300), '{"full": true}'))::text);
+  select _pp.ok('due (0252 P2): at 16:05 the full probe answers sweeps.sameday true',
+    (screening_v2.work_probe_phone(_pp.ago(-4 * 3600 - 300), '{"full": true}') #>> '{sweeps,sameday}')::boolean,
+    (screening_v2.work_probe_phone(_pp.ago(-4 * 3600 - 300), '{"full": true}'))::text);
+  select screening_v2.sweep_phone_same_day_retry(25, _pp.ago(-4 * 3600 - 300));
+  select _pp.ok('due (0252 P2): after the 16:05 sweep the row is eligible with tomorrow''s opening kept',
+    (select e.state = 'eligible'
+            and e.next_eligible_at = screening_v2.phone_next_window_open(
+                  (screening_v2.phone_ist_date(_pp.t()) + 1)::timestamp at time zone 'Asia/Kolkata')
+       from screening_v2.phone_engagements e where e.id = _pp.id(25, 1)),
+    (select row(e.state, e.state_reason, e.next_eligible_at)::text from screening_v2.phone_engagements e where e.id = _pp.id(25, 1)));
+  select _pp.ok('due (0252 P2): after the 16:05 sweep due_exists is still false (both modes)',
+    _pp.expect(array['due_exists'], false) is null
+    or (not (screening_v2.work_probe_phone(_pp.ago(-4 * 3600 - 300), '{}') ->> 'due_exists')::boolean
+        and not (screening_v2.work_probe_phone(_pp.ago(-4 * 3600 - 300), '{"phone_due_dialable": 1}') ->> 'due_exists')::boolean),
+    (screening_v2.work_probe_phone(_pp.ago(-4 * 3600 - 300), '{}'))::text);
+$c$);
+
 -- ═══════════════════════════════════════════════════════════════════════
 -- 5. Parity against the real functions
 -- ═══════════════════════════════════════════════════════════════════════

@@ -65,6 +65,9 @@ import { createWhatsappRuntime, type WhatsappRuntimeHandle } from './integration
 import { loadWhatsappConfig, whatsappWebhookMissingNumberId } from './integrations/whatsapp/config.js';
 // Call now (0214): the due loop reads the urgent queue only while this switch is on.
 import { loadAshbyPartnerCallNowEnabled } from './integrations/ashby-partner/config.js';
+// M064: the call-back line's press-1 urgent read runs only while the call-back line is active.
+import { loadPlivoCallbackConfig } from './integrations/plivo-callback/config.js';
+import { primePlivoCallbackAudio } from './integrations/plivo-callback/router.js';
 import { questionPartsEnabled } from './lib/question-parts-jobs.js';
 import { warmQuestionPartsCache } from './lib/question-parts-attach.js';
 // M045 S4: the work probe (every *_PROBE switch off by default: nothing is built).
@@ -164,6 +167,8 @@ try {
     waTapEnabled: () => loadWhatsappConfig(process.env).tapEnabled,
     // M063: the WhatsApp booked-call urgent read, only while WHATSAPP_BOOK_ENABLED is on.
     waBookEnabled: () => loadWhatsappConfig(process.env).bookEnabled,
+    // M064: the call-back line's press-1 urgent read, only while the call-back line is active.
+    callbackEnabled: () => loadPlivoCallbackConfig(process.env).active,
   });
 } catch {
   // Sanitized: the error is not logged verbatim because it can carry config text.
@@ -351,6 +356,15 @@ server.listen(env.port, () => {
   // so a call start serves the parts from memory. No-op with the switch off;
   // never throws; one `question_parts_cache_warm` line.
   void warmQuestionPartsCache();
+  // M064 O3: start the call-back line's clip probe and its 4-minute refresh
+  // now, so the first caller after a deploy hears the recorded voice. Off:
+  // one config read, no log, no timer, no fetch. It never throws; the guard
+  // is belt and braces so start-up can never be affected.
+  try {
+    primePlivoCallbackAudio();
+  } catch {
+    // nothing: the routes still start a probe round on first use
+  }
   if (recordingRuntime) {
     recordingRuntime.scheduler.start();
     // Register the LIVE scheduler so /api/recordings/health reports real tick

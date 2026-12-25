@@ -265,6 +265,7 @@ describe('engagementReasonLabel', () => {
       'callback_deferral_limit', 'late_score_after_stranded_abort', 'screening_abandoned',
       'identity_unconfirmed', 'pre_consent_hangup_limit', 'cancelled_in_ashby',
       'whatsapp_not_interested', 'whatsapp_no_reply', 'whatsapp_undeliverable', 'whatsapp_opt_out',
+      'rejected_twice',
     ]) {
       const label = engagementReasonLabel(reason);
       expect(label, reason).not.toMatch(/_/);

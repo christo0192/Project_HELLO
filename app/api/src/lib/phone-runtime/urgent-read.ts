@@ -4,8 +4,10 @@
  *
  *   * WhatsApp "Call me now" taps (0230, `list_phone_wa_tap_due`),
  *   * M063 WhatsApp-booked calls at their slot (0246, `list_phone_wa_book_due`),
- *     present only while WHATSAPP_BOOK_ENABLED is on, and
- *   * Ashby partner Call now (0214, `list_phone_call_now_due`).
+ *     present only while WHATSAPP_BOOK_ENABLED is on,
+ *   * Ashby partner Call now (0214, `list_phone_call_now_due`), and
+ *   * M064 call-back presses (0253, `list_phone_callback_due`), the FOURTH
+ *     argument, read first when present (only while PLIVO_CALLBACK_ENABLED is on).
  *
  * The due pass (`due-loop.ts`) takes a single `listCallNowDue` reader and is
  * NOT edited: its urgent lane, its cap of 5 offers a pass, and its halt, test
@@ -37,9 +39,10 @@ export function composeUrgentRead(
   callNow?: UrgentReadFn,
   waTap?: UrgentReadFn,
   waBook?: UrgentReadFn,
+  callBack?: UrgentReadFn,
 ): UrgentReadFn | undefined {
-  // Rule 2: the present halves in their order (taps, booked, Call now).
-  const halves = [waTap, waBook, callNow].filter((h): h is UrgentReadFn => h !== undefined);
+  // Rule 2: the present halves in their order (call-back, taps, booked, Call now).
+  const halves = [callBack, waTap, waBook, callNow].filter((h): h is UrgentReadFn => h !== undefined);
   // Rule 1. No half: no reader. A single half is passed through untouched
   // (today's reader when only Call now is on: the same calls, the same rows,
   // the same errors).

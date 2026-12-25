@@ -1361,6 +1361,79 @@ fi
 log '0240: PASS - interviewers read company-wide ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0250 (M064): the caller-number pool schema - phone_caller_lines, the dial stamp columns and CHECKs on
+# phone_call_attempts, the phone_dial_rules knobs, phone_inbound_calls, the new functions and their posture.
+# Self-contained, one rolled-back transaction.
+# =====================================================================
+log '0250: M064 caller-number pool schema assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < app/supabase/tests/m064_0250_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0250 M064 caller-number pool schema assertions FAILED.'
+  exit 1
+fi
+log '0250: PASS — the caller-number pool schema assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0251 (M064): the re-dial spread - the 10:00-19:59 IST slot per engagement and IST day, what it holds and
+# never holds, list_phone_due with the switch off (the 0186 read exactly) and on, phone_retry_slot_held_ids.
+# Self-contained, one rolled-back transaction.
+# =====================================================================
+log '0251: M064 re-dial spread (retry slot) assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < app/supabase/tests/m064_slot_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0251 M064 re-dial spread (retry slot) assertions FAILED.'
+  exit 1
+fi
+log '0251: PASS — the re-dial spread assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0252 (M064): the rejection rule - a decline within the ring threshold or a hang-up within the talk threshold
+# marks the attempt; the first defers to tomorrow's opening, the second closes as rejected_twice; off = 0195.
+# Self-contained, one rolled-back transaction.
+# =====================================================================
+log '0252: M064 rejection rule assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < app/supabase/tests/m064_reject_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0252 M064 rejection rule assertions FAILED.'
+  exit 1
+fi
+log '0252: PASS — the rejection rule assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0253 (M064): the call-back line - answer, digits (press 1 brings the call forward, press 9 then 9 stops
+# calls), hang-up, retention and the call-back due read. Self-contained, one rolled-back transaction.
+# =====================================================================
+log '0253: M064 call-back line assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < app/supabase/tests/m064_callback_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0253 M064 call-back line assertions FAILED.'
+  exit 1
+fi
+log '0253: PASS — the call-back line assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# M064 independent assertions (written from the design alone, without the code): 0250 to 0253 criterion by
+# criterion; failures are collected and raised once at the end. Self-contained, one rolled-back transaction.
+# =====================================================================
+log 'M064: M064 independent assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < app/supabase/tests/m064_indep_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: M064 M064 independent assertions FAILED.'
+  exit 1
+fi
+log 'M064: PASS — the independent 0250-0253 assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the

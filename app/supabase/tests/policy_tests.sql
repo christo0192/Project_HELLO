@@ -8984,7 +8984,13 @@ begin
                              -- would decide who is rung.
                              'apply_ashby_candidate_profile',
                              'claim_ashby_profile_due',
-                             'release_ashby_number_after_identity_mismatch'))
+                             'release_ashby_number_after_identity_mismatch',
+                             -- M064: verb-first or list_ names that do not match
+                             -- `phone\_%`: the dial stamp (0250), the caller-line
+                             -- read (0250) and the call-back due read (0253).
+                             'stamp_phone_attempt_dial',
+                             'list_phone_caller_lines',
+                             'list_phone_callback_due'))
   loop
     if not v_fn.prosecdef and v_fn.proname not in ('phone_ist_date','phone_ist_window_open',
                                                    'phone_ist_window_open_at',
@@ -9135,7 +9141,13 @@ begin
                              -- is also the column holding an out-of-hours
                              -- candidate until the IST window opens — so an
                              -- unchecked posture here is a 2am phone call.
-                             'defer_phone_dial_for_questions'))
+                             'defer_phone_dial_for_questions',
+                             -- M064: verb-first or list_ names that do not match
+                             -- `phone\_%`: the dial stamp (0250), the caller-line
+                             -- read (0250) and the call-back due read (0253).
+                             'stamp_phone_attempt_dial',
+                             'list_phone_caller_lines',
+                             'list_phone_callback_due'))
   loop
     -- Everything after the opening dollar-quote is the body; the
     -- signature (and therefore `p_now timestamptz default now()`) is

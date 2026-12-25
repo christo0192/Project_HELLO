@@ -385,6 +385,10 @@ describe('the env contract holds in BOTH directions', () => {
     'PHONE_BOUNCE_TRUNK_ID',
     'PHONE_BOUNCE_SIP_USER',
     'PHONE_BOUNCE_CALLER_ID',
+    // M064: the dial stamp and the caller-line pool, both OFF unless exactly
+    // `on`, read in `livekit-phone-dial/config.ts`.
+    'PHONE_DIAL_STAMP',
+    'PHONE_CALLER_POOL',
     // P5 runtime cadence and batch knobs, read in `lib/phone-runtime/config.ts`.
     // Every one of them is a BOUND, not a switch: the two switches that decide
     // whether the loops run at all are PHONE_SCREENING_ENABLED and
