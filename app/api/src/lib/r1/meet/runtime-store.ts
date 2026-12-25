@@ -57,6 +57,7 @@ import {
 } from './jobs.js';
 import { parseR1MeetInstant } from './ticket.js';
 import type { R1MeetVideoSource } from './video-config.js';
+import { r1StructuredInterviewsEnabled } from '../config.js';
 
 type Db = typeof supabase;
 
@@ -1481,26 +1482,49 @@ export function createR1MeetStore(db: Db): R1MeetStore {
   });
 }
 
+/** A non-empty string, as `lib/r1/structured/resolve.ts` reads the pin columns. */
+const presentText = (value: unknown): value is string => typeof value === 'string' && value !== '';
+
 /**
- * Does a booking's round run a structured Lexy bot now (no time pressure, rulings R2.5)? True when the
- * round is tied or pinned to a bot, or the job of the booking's Ashby application has a live bot
- * attachment (a new round is tied to it by the structured sweep later; the job is read as
- * `r1_structured_round_job` reads it, through the application's link). Read once when the Recall bot is
- * created, to pick its call timer (`R1_MEET_STRUCTURED_CALL`). Up to three small keyed reads, each
- * stopping as soon as the answer is known; a failed read throws `r1_meet_db_error` (the create job is
- * retried, as for `roundLive`), never a guess either way. Kept outside the store object so the store's
- * method list, and every flow built without it, stay exactly as before.
+ * Will a booking's round run as a structured Lexy interview (no time pressure, rulings R2.5)? Read once
+ * when the Recall bot is created, to pick its call timer (`R1_MEET_STRUCTURED_CALL`): true gives 5400 s,
+ * false keeps today's body exactly.
+ *
+ * MIRRORS `pinBeforeAdmission` (`lib/r1/structured/resolve.ts`), the decision the start itself makes,
+ * so a round that will run as the mock call never gets the longer timer. In order:
+ *   1. pinned (`r1_bot_version_id` or `r1_bot_resolved_at` set): true;
+ *   2. unpinned with `starts_used > 0`: false (it already ran as the mock call and stays one);
+ *   3. tied (`r1_bot_id` set): true, whatever the interviews switch says;
+ *   4. untied and `R1_STRUCTURED_INTERVIEWS` off: false (attachments made while it was on stay, but an
+ *      untied round runs as the mock call);
+ *   5. untied and the switch on: true when the job of the booking's Ashby application has a live bot
+ *      attachment, the answer `r1_structured_bot_for_round` would give. The job is read through THIS
+ *      booking's application link (the SQL reads the round's newest booking's, which this booking is
+ *      when its bot is created), with two keyed reads instead of the RPC so the Meet fake needs no
+ *      double of it.
+ * A round that is not found: false (the start would refuse it). Up to three small keyed reads, each
+ * stopping as soon as the answer is known; a failed read throws `r1_meet_db_error` (the caller,
+ * `ensureBot`, falls back to the longer timer). Kept outside the store object so the store's method
+ * list, and every flow built without it, stay exactly as before. `interviewsOn` is a test seam.
  */
 export function createR1MeetStructuredRoundReader(
   db: Db,
+  options: { readonly interviewsOn?: () => boolean } = {},
 ): (input: { readonly roundId: string; readonly applicationId: string }) => Promise<boolean> {
+  const interviewsOn = options.interviewsOn ?? (() => r1StructuredInterviewsEnabled());
   return async (input) => {
     const round = rowOf(
       await run(() =>
-        db.from('interview_rounds').select('id, r1_bot_id, r1_bot_version_id').eq('id', input.roundId).maybeSingle(),
+        db.from('interview_rounds')
+          .select('id, starts_used, r1_bot_id, r1_bot_version_id, r1_bot_resolved_at')
+          .eq('id', input.roundId).maybeSingle(),
       ),
-    ) as { r1_bot_id?: unknown; r1_bot_version_id?: unknown } | null;
-    if (round !== null && (round.r1_bot_id != null || round.r1_bot_version_id != null)) return true;
+    ) as { starts_used?: unknown; r1_bot_id?: unknown; r1_bot_version_id?: unknown; r1_bot_resolved_at?: unknown } | null;
+    if (round === null) return false;
+    if (presentText(round.r1_bot_version_id) || presentText(round.r1_bot_resolved_at)) return true;
+    if (Number(round.starts_used) > 0) return false;
+    if (presentText(round.r1_bot_id)) return true;
+    if (!interviewsOn()) return false;
     const links = rowsOf(
       await run(() =>
         db.from('ashby_application_links').select('external_job_id')

@@ -15,8 +15,8 @@
  *  - everyone-left 90 s = the worker's rejoin grace (R1_REJOIN_GRACE_SEC), so a candidate whose
  *    connection blips can come back before the bot leaves;
  *  - in-call-recording 2700 s = the 45-minute call cap, longer than the worker's maximum session
- *    residency plus its no-show wait. A booking whose round runs a STRUCTURED Lexy bot when its Recall
- *    bot is created (tied or pinned to one, or its job has one attached) gets
+ *    residency plus its no-show wait. A booking whose round will run a STRUCTURED Lexy interview when its
+ *    Recall bot is created (runtime-store.ts `createR1MeetStructuredRoundReader`) gets
  *    `R1_MEET_STRUCTURED_CALL` instead: 5400 s / 90 minutes, longer than the structured worker's
  *    residency (4680 s) plus the no-show wait (no time pressure, rulings R2.5). Every other bot's body
  *    is today's, byte for byte;

@@ -155,10 +155,11 @@ export interface R1MeetFlowDeps {
    */
   readonly integrity?: R1IntegrityMeetDeps;
   /**
-   * Does the booking's round run a structured Lexy bot now (runtime-store.ts
+   * Will the booking's round run as a structured Lexy interview (runtime-store.ts
    * `createR1MeetStructuredRoundReader`; no time pressure, rulings R2.5)? Read once when a Recall bot is
-   * created: true gives the 90-minute call timer. Optional so the older flows and harnesses compile and
-   * behave unchanged: absent = false, today's body exactly.
+   * created: true gives the 90-minute call timer; a rejection is caught by `ensureBot` (one alert, the
+   * 90-minute timer). Optional so the older flows and harnesses compile and behave unchanged: absent =
+   * false, today's body exactly.
    */
   readonly structuredRound?: (input: { readonly roundId: string; readonly applicationId: string }) => Promise<boolean>;
 }

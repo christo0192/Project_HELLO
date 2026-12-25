@@ -78,10 +78,12 @@
  * one extra create per run; never on a 5xx, 429, timeout or a refusal of the key, credit or WAF.
  *
  * THE CALL TIMER (no time pressure, rulings R2.5). When the flow has the `structuredRound` port (the lane
- * wires it) and the booking's round runs a structured Lexy bot at this moment (tied, pinned, or its job
- * has one attached), every body of the run carries `in_call_recording_timeout` 5400 instead of 2700.
- * Without the port, or for any other round, the body is today's byte for byte. A bot created before a
- * bot was attached to its job keeps 2700: nothing here updates or re-creates a scheduled bot.
+ * wires it) and the booking's round will run as a structured Lexy interview at this moment (the port
+ * mirrors the start's own decision, `lib/r1/structured/resolve.ts`), every body of the run carries
+ * `in_call_recording_timeout` 5400 instead of 2700. Without the port, or for any other round, the body
+ * is today's byte for byte. A bot created before a bot was attached to its job keeps 2700: nothing here
+ * updates or re-creates a scheduled bot. A failed read of the port never fails or delays the create: one
+ * alert `r1_meet_structured_round_unread` (closed words only) and the longer timer.
  */
 
 import type { RecallCreateBotRequest } from '../../../integrations/recall/types.js';
@@ -320,12 +322,21 @@ export async function ensureBot(
   // The size every body of this run is built with: the switch's, until Recall refuses a body of another
   // size (sendSized below); from then on web_4_core, today's size, for the rest of this run's creates.
   let sizeVariant = variantSwitch.variant;
-  // No time pressure (rulings R2.5): a round that runs a structured Lexy bot now (tied, pinned, or its
-  // job has one attached) gets the 90-minute call timer; every other bot keeps today's body exactly.
-  // Read now, for good: a bot already created keeps its timer.
-  const structuredInterview = deps.structuredRound !== undefined && booking.roundId !== null
-    ? await deps.structuredRound({ roundId: booking.roundId, applicationId: booking.applicationId })
-    : false;
+  // No time pressure (rulings R2.5): a round that will run as a structured Lexy interview gets the
+  // 90-minute call timer; every other bot keeps today's body exactly. Read now, for good: a bot already
+  // created keeps its timer.
+  let structuredInterview = false;
+  if (deps.structuredRound !== undefined && booking.roundId !== null) {
+    try {
+      structuredInterview = await deps.structuredRound({ roundId: booking.roundId, applicationId: booking.applicationId });
+    } catch {
+      // A failed read never fails or delays the create. The fallback is the LONGER timer: 5400 s never
+      // cuts a structured interview short, while for a role-play call it only lets an unsettled call's
+      // bot stay longer (the attempt-end job still makes the bot leave when the attempt ends).
+      deps.log.error({ error_category: R1_MEET_STRUCTURED_ROUND_UNREAD });
+      structuredInterview = true;
+    }
+  }
   const build =(meetVideo: boolean, source: R1MeetVideoSource, integrity: IntegrityPlan | null = null) => buildR1MeetCreateBotRequest(
     profile.id,
     { bookingId: booking.id, meetingUrl: booking.meetUrl, slotStart: booking.startAt },
@@ -566,6 +577,12 @@ export function r1MeetBaseIdempotencyKey(key: string): string {
  * Closed metadata only (Recall's category and HTTP status), never the size or any value.
  */
 export const R1_MEET_RECALL_VARIANT_REFUSED = 'r1_meet_recall_variant_refused';
+
+/**
+ * The one alert of a create whose structured-round read (`structuredRound`, rulings R2.5) failed: the
+ * bot is created anyway, with the 90-minute call timer. No metadata, never an id.
+ */
+export const R1_MEET_STRUCTURED_ROUND_UNREAD = 'r1_meet_structured_round_unread';
 
 /** The Idempotency-Key of the web_4_core retry of one refused create: its own space, `<key>-v4`. */
 export function r1MeetSizeFallbackIdempotencyKey(key: string): string {
