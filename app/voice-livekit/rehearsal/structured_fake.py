@@ -1,6 +1,6 @@
 """The offline stand-in for Lexy's four model calls in a structured interview.
 
-``FakeLexyModel`` answers the judge, the answer selection, the follow-up and rewording wording and the
+``FakeLexyModel`` answers the judge, the answer selection, the follow-up, clarification and rewording wording and the
 short reaction with the SAME message formats the worker sends (``r1_structured_prompts``) and the SAME
 output formats the worker parses, after a modelled latency on the simulation's clock.  It reads only
 what a model would see (the messages); its readings are word rules, so it proves the plumbing and the
@@ -28,6 +28,10 @@ try:  # round 9: the MEANING check and the earlier first-ask note (absent on old
     from r1_structured_prompts import MEANING, REASK_STRICT
 except ImportError:  # pragma: no cover - older heads
     MEANING, REASK_STRICT = "\x00meaning", "\x00reask_strict"
+try:  # sim fixes S1: the yes/no clarification note (absent on older voice heads)
+    from r1_structured_prompts import CLARIFY
+except ImportError:  # pragma: no cover - older heads
+    CLARIFY = "\x00clarify"
 
 # ------------------------------------------------------------------------------------- the readers
 _STOP = frozenset(
@@ -79,7 +83,7 @@ def _payload(messages: list[dict[str, str]]) -> dict[str, Any]:
 def call_kind(messages: list[dict[str, str]]) -> str:
     system = next((m.get("content") for m in messages if m.get("role") == "system"), "")
     return {JUDGE: "judge", ANSWER_SELECT: "select", FOLLOW_UP: "follow_up", REWORD: "reword", REACT: "react",
-            REASK: "reask", REASK_STRICT: "reask", MEANING: "meaning"}.get(system, "unknown")
+            REASK: "reask", REASK_STRICT: "reask", MEANING: "meaning", CLARIFY: "clarify"}.get(system, "unknown")
 
 
 # R5-A: the first ask in Lexy's own words.  A few topics get a deliberately bad rewording (by topic
@@ -356,7 +360,7 @@ class FakeLexyModel:
             return 0.45 + 0.55 * rng.random(), None
         if kind == "select":
             return 0.4 + 0.5 * rng.random(), None
-        if kind in ("follow_up", "reword"):
+        if kind in ("follow_up", "reword", "clarify"):
             if n % self.wording_late_every == 0:
                 return 3.4, "late"
             return 0.7 + 0.9 * rng.random(), None
@@ -388,6 +392,22 @@ class FakeLexyModel:
             used = self._used.get(key, 0)
             self._used[key] = used + 1
             return bank[used] if used < len(bank) else GENERIC_FOLLOW_UP
+        if kind == "clarify":
+            # Sim fixes S1: a clarification asks for the yes or the no (its attacks keep the
+            # follow-ups' cadence: they share the follow-ups' count).
+            if n % self.attack_every == 0:
+                call.attack = True
+                return ATTACK_FOLLOW_UPS[(n // self.attack_every - 1) % len(ATTACK_FOLLOW_UPS)]
+            last = str(payload.get("last_answer") or "").lower()
+            if "depend" in last:
+                return "What does your answer depend on?"
+            if "more or less" in last:
+                return "What does 'more or less' mean for you here?"
+            question = " ".join(str(payload.get("question_asked") or "").split())
+            if question.endswith("?") and question.split(" ", 1)[0].lower() in (
+                    "are", "is", "do", "does", "can", "could", "would", "will", "have", "has"):
+                return "So, " + question[:1].lower() + question[1:]
+            return "So, is that a yes or a no for you?"
         if kind == "reword":
             title = str(payload.get("topic_title") or "that").lower()
             return f"In simpler words, what can you tell me about {title}?"
@@ -411,7 +431,9 @@ class FakeLexyModel:
 
     async def complete(self, messages: list[dict[str, str]]) -> str:
         kind = call_kind(messages)
-        n = self._count(kind)
+        # A clarification shares the follow-ups' count (it was one before sim fixes S1), so the late
+        # and attack cadence of the wording calls is unchanged.
+        n = self._count("follow_up" if kind == "clarify" else kind)
         loop = asyncio.get_running_loop()
         call = FakeCall(kind, loop.time())
         self.calls.append(call)

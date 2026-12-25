@@ -66,7 +66,9 @@ from r1_structured_conductor import (
     WordMove,
     adds_no_content_word,
     agenda_minutes,
+    clarification_refusal,
     first_ask_refusal,
+    joins_second_ask,
     spoken_sentences,
     is_backchannel,
     is_sensitive_question,
@@ -210,6 +212,8 @@ class R1StructuredInterview(_base.R1Interview):
         self._st_reask_reasons: dict[str, str] = {}
         self._st_reask_logged: set[str] = set()
         self._st_meaning_failures = 0
+        # Sim fixes S1: the clarifications already logged (one event each, by the move's id).
+        self._st_clarify_logged: set[int] = set()
         self._st_spec: _Spec | None = None
         self._st_spec_starts: dict[int, int] = {}
         self._st_commit_at: float | None = None
@@ -328,7 +332,7 @@ class R1StructuredInterview(_base.R1Interview):
                 _log.warn("unknown_event", error_type="r1_structured_wording_failed",
                           error_category=_base._error_type_of(exc), schema=move.move)
                 raw = ""
-        spoken = self._st_not_said_before(move, self._st_guarded(raw, move.move))
+        spoken = self._st_checked_words(move, raw)
         if raw:
             self._failures = 0  # review M3: a model reply came back
         model = bool(spoken)
@@ -369,6 +373,12 @@ class R1StructuredInterview(_base.R1Interview):
             _log.info("unknown_event", error_type="r1_structured_guard_refused", schema=move,
                       error_category="two_questions", option_count=0)
             return ""
+        if joins_second_ask(candidate_text):
+            # Sim fixes S4: a second ask joined with ", and" and a question word or phrase that the Z9
+            # trim left ("Which software did you use, and in what way?"): refused to the fixed line.
+            _log.info("unknown_event", error_type="r1_structured_guard_refused", schema=move,
+                      error_category="two_asks", option_count=0)
+            return ""
         verdict = speech_guard(candidate_text, "question")
         if verdict.ok:
             return verdict.kept or ""
@@ -377,6 +387,37 @@ class R1StructuredInterview(_base.R1Interview):
                   error_category=verdict.reasons[0] if verdict.reasons else "refused",
                   option_count=1 if spoken else 0)
         return spoken
+
+    def _st_checked_words(self, move: WordMove, raw: Any) -> str:
+        """The model's words for ``move`` once every check has passed ('' : the fixed line): the
+        shape check and the guard (``_st_guarded``), a rewording's own checks (``_st_not_said_before``)
+        and, for a yes/no clarification (sim fixes S1), ``clarification_refusal``.  A clarification
+        logs one event with the path taken and why (never any candidate text)."""
+        guarded = self._st_guarded(raw, move.move)
+        spoken = self._st_not_said_before(move, guarded)
+        if not move.clarify:
+            return spoken
+        if not _clean_model_text(raw):
+            reason = "unavailable"
+        elif not spoken:
+            reason = "refused"
+        else:
+            conductor = self._conductor
+            state = None if conductor is None else conductor.current_topic
+            answers = state.answers if state is not None and state.id == move.topic_id else []
+            reason = clarification_refusal(spoken, answers) or "accepted"
+            if reason != "accepted":
+                spoken = ""
+        self._st_log_clarify(move, reason)
+        return spoken
+
+    def _st_log_clarify(self, move: WordMove, reason: str) -> None:
+        """Sim fixes S1: one event per clarification: the path (``model`` / ``fallback``) and why."""
+        if id(move) in self._st_clarify_logged:
+            return
+        self._st_clarify_logged.add(id(move))
+        _log.info("unknown_event", error_type="r1_structured_clarify",
+                  schema="model" if reason == "accepted" else "fallback", error_category=reason)
 
     def _st_not_said_before(self, move: WordMove, spoken: str) -> str:
         """R5-A point 5: a rewording is a DIFFERENT wording; one that repeats a question already
@@ -405,14 +446,16 @@ class R1StructuredInterview(_base.R1Interview):
             return None
         topic = state.topic
         return wording_messages(
-            move.move,
+            # Sim fixes S1: a yes/no clarification is worded with its own note (CLARIFY).
+            "clarify" if move.clarify else move.move,
             role_name=conductor.script.role_name,
             title=topic.title,
             kind=topic.kind,
             requirements=topic.requirements,
             section_goal=topic.section_goal,
-            # A rewording ("I didn't understand") is built from the TA's own text (R5-A point 5).
-            question=topic.question if move.move == "reword" else state.open_question,
+            # A rewording ("I didn't understand") and a clarification are built from the TA's own text
+            # (R5-A point 5; sim fixes S1: the same yes/no question asked again).
+            question=topic.question if move.move == "reword" or move.clarify else state.open_question,
             asked=state.questions or [topic.question],
             answers=state.answers,
             last_answer=state.answers[-1] if state.answers else "",
@@ -1697,8 +1740,10 @@ class R1StructuredInterview(_base.R1Interview):
                           error_category=_base._error_type_of(exc), schema=move.move)
             if raw:
                 self._failures = 0  # review M3: a model reply arrived
-            spoken = self._st_not_said_before(move, self._st_guarded(raw, move.move))
+            spoken = self._st_checked_words(move, raw)
             model = bool(spoken)
+        elif move.clarify:
+            self._st_log_clarify(move, "unavailable")
         if not conductor.is_current(move):
             return None
         if not spoken:
@@ -1805,7 +1850,7 @@ def _bad_request(answer: object) -> bool:
 
 
 # Fixed fallbacks that ask something: once spoken they are the open question.
-_QUESTION_FALLBACKS = frozenset({"S-REWORD-FALLBACK", "S-PROBE-MORE", "S-PROBE-EXAMPLE"})
+_QUESTION_FALLBACKS = frozenset({"S-REWORD-FALLBACK", "S-PROBE-MORE", "S-PROBE-EXAMPLE", "S-CLARIFY-YES-NO"})
 # An uninterruptible line waits at most this long for a candidate who is mid-turn (the SDK drops a
 # turn that ends over such a line).
 UNINTERRUPTIBLE_WAIT_SECONDS = 8.0
