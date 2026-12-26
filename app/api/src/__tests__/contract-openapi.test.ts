@@ -2477,6 +2477,7 @@ describe('live handler shapes match documented schemas', () => {
       phone_rescreen_requests: ok([]),
       phone_test_gates: ok([]),
       reconciliation_log: ok([]),
+      erasure_exceptions: ok([]),
       // R71 (0203): the erasure reads the person's Ashby candidate ids for the Ask Hiku change log.
       ashby_application_links: ok([]),
       governance_audit: ok({ data: null, error: null }),
@@ -2569,7 +2570,7 @@ describe('live handler shapes match documented schemas', () => {
       data_subject_requests: ok({ ...mockDsarRow, request_type: 'delete' }),
       legal_holds: ok([]), call_sessions: ok([]), assessments: ok([]), candidates: ok({ resume_id: null }),
       phone_engagements: ok([{ id: UUID_2 }]),
-      phone_number_verifications: ok([]), phone_rescreen_requests: ok([]), phone_test_gates: ok([]), reconciliation_log: ok([]),
+      phone_number_verifications: ok([]), phone_rescreen_requests: ok([]), phone_test_gates: ok([]), reconciliation_log: ok([]), erasure_exceptions: ok([]),
       governance_audit: ok({ data: null, error: null }),
     });
     const res = await request(createContractApp()).post(`/api/dsar/${UUID_3}/delete`).set('Authorization', AUTH_HEADER);

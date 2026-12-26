@@ -2328,7 +2328,7 @@ nobody: same as other
 
 ## POST /api/dsar/:dsarId/delete
 mine: 200, handler ran
-  > data = {"deleted_entities":["text with <session:target>","text with <r1session:target>","text with <candidate:target>","text with <candidate:target>","text with <candidate:target>","text with <candidate:target>","text with <candidate:target>","ashby_link_terminated:1","ashby_link_erasure_listed:1","hiku_change_log_erased:0","hiku_sessions_erased:0","hiku_pictures_erased:0","text with <candidate:target>"],"success":true}
+  > data = {"deleted_entities":["ashby_link_terminated:1","text with <candidate:target>","text with <candidate:target>","text with <candidate:target>","text with <candidate:target>","text with <candidate:target>","ashby_link_erasure_listed:1","hiku_change_log_erased:0","hiku_sessions_erased:0","hiku_pictures_erased:0","text with <candidate:target>"],"success":true}
   audit resource.delete 200 as interviewer
   delete assessments where candidate_id eq <candidate:target>
   delete call_sessions where candidate_id eq <candidate:target>
@@ -2341,18 +2341,20 @@ mine: 200, handler ran
   function hiku_pictures_erase_all {}
   function hiku_sessions_erase_all {}
   function mark_ashby_application_links_erased {"p_candidate_id":"<candidate:target>"}
-  insert governance_audit {"action":"data_deleted","actor_id":"<user:interviewer>","actor_type":"recruiter","correlation_id":"<id>","details":{"cascade_count":13,"deleted_entities":["recording:<session:target>","recording:<r1session:target>","transcript:<candidate:target>","assessment:<candidate:target>","invite:<candidate:target>","session:<candidate:target>","resume:<candidate:target>","ashby_link_terminated:1","ashby_link_erasure_listed:1","hiku_change_log_erased:0","hiku_sessions_erased:0","hiku_pictures_erased:0","candidate:<candidate:target>"],"dsar_id":"<dsar:target>"},"entity_id":"<candidate:target>","entity_type":"candidate","outcome":"success"}
+  insert governance_audit {"action":"data_deleted","actor_id":"<user:interviewer>","actor_type":"recruiter","correlation_id":"<id>","details":{"cascade_count":11,"deleted_entities":["ashby_link_terminated:1","transcript:<candidate:target>","assessment:<candidate:target>","invite:<candidate:target>","session:<candidate:target>","resume:<candidate:target>","ashby_link_erasure_listed:1","hiku_change_log_erased:0","hiku_sessions_erased:0","hiku_pictures_erased:0","candidate:<candidate:target>"],"dsar_id":"<dsar:target>"},"entity_id":"<candidate:target>","entity_type":"candidate","outcome":"success"}
   insert governance_audit {"action":"dsar_fulfilled","actor_id":"<user:interviewer>","actor_type":"recruiter","correlation_id":null,"details":{"dsar_id":"<dsar:target>","rejection_reason":null,"status":"fulfilled"},"entity_id":"<candidate:target>","entity_type":"candidate","outcome":"success"}
   read ashby_application_links where candidate_id eq <candidate:target>
   read assessments where candidate_id eq <candidate:target>
   read call_sessions where candidate_id eq <candidate:target>
   read candidates where id eq <candidate:target>
   read data_subject_requests where id eq <dsar:target>
+  read erasure_exceptions where entity_id in ["<candidate:target>","<session:target>","<r1session:target>","<assessment:target>","<r1assessment:target>","<resume:target>"] and revoked_at is null
   read interview_round_recordings where deleted_at is null and round_id in ["<round:target>"]
   read interview_rounds where candidate_id eq <candidate:target>
   read legal_holds where entity_id eq <assessment:target> and entity_type eq assessment and released_at is null
   read legal_holds where entity_id eq <candidate:target> and entity_type eq candidate and released_at is null
   read legal_holds where entity_id eq <r1assessment:target> and entity_type eq assessment and released_at is null
+  read legal_holds where entity_id eq <r1session:target> and entity_type eq recording and released_at is null
   read legal_holds where entity_id eq <r1session:target> and entity_type eq session and released_at is null
   read legal_holds where entity_id eq <r1session:target> and entity_type eq transcript and released_at is null
   read legal_holds where entity_id eq <resume:target> and entity_type eq resume and released_at is null
@@ -2366,9 +2368,8 @@ mine: 200, handler ran
   read r1_recording_purge where done_at is null
   read reconciliation_log where candidate_id in ["<candidate:target>"]
   read reconciliation_log where session_id in ["<session:target>","<r1session:target>"]
+  read resumes where id eq <resume:target>
   update ashby_application_links {"terminal_reason":"subject_erasure","terminal_state":"deleted","updated_at":"<time>"} where candidate_id eq <candidate:target> and terminal_state is null
-  update call_sessions {"recording_object_key":null} where id eq <r1session:target>
-  update call_sessions {"recording_object_key":null} where id eq <session:target>
   update data_subject_requests {"fulfilled_at":"<time>","request_status":"fulfilled","reviewed_at":"<time>","reviewed_by":"<user:interviewer>"} where id eq <dsar:target>
 other: 403, handler ran
   > error = {"message":"Insufficient permissions","type":"authorization_error"}

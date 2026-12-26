@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { deleteDSAR } from '../lib/dsar.js';
+import { deleteDSAR, UNDELETABLE_TABLES } from '../lib/dsar.js';
 import { getActiveLegalHolds, isErasureBlocked, isUnderLegalHold } from '../lib/retention.js';
 
 const PGLITE_DIR = process.env.WHATSAPP_E2E_PGLITE;
@@ -175,12 +175,14 @@ describe.skipIf(!PGLITE_DIR)('candidate deletion on real SQL (PGlite, every migr
   const hold = (type: string, entity: string) => db.query(
     `insert into screening_v2.legal_holds (entity_type, entity_id, hold_reason, hold_source, placed_by) values ($1, $2, 'case', 'litigation_hold', $3)`, [type, entity, STAFF]);
   const run = (p: Person) => deleteDSAR(p.dsar, STAFF, client);
+  const ashbyLink = (p: Person) => id(
+    `insert into screening_v2.ashby_application_links (external_application_id, external_candidate_id, external_job_id, candidate_id) values ($1, $2, 'job', $3) returning id`,
+    [`app-${p.candidate}`, `cand-${p.candidate}`, p.candidate]);
+  const linkState = async (link: string) => (await rows(`select terminal_state, terminal_reason from screening_v2.ashby_application_links where id = $1`, [link]))[0];
   /** A phone engagement with its Ashby link: the rows nearly every imported person has. */
   const phoneEngagement = async (p: Person) => {
     const role = await id(`insert into screening_v2.roles (title) values ('Role') returning id`);
-    const link = await id(
-      `insert into screening_v2.ashby_application_links (external_application_id, external_candidate_id, external_job_id, candidate_id) values ($1, $2, 'job', $3) returning id`,
-      [`app-${p.candidate}`, `cand-${p.candidate}`, p.candidate]);
+    const link = await ashbyLink(p);
     await db.query(`insert into screening_v2.phone_engagements (application_link_id, candidate_id, role_id) values ($1, $2, $3)`, [link, p.candidate, role]);
     return link;
   };
@@ -229,6 +231,10 @@ describe.skipIf(!PGLITE_DIR)('candidate deletion on real SQL (PGlite, every migr
     ['one hold on the candidate', async (p: Person) => { await hold('candidate', p.candidate); }, 1],
     ['two holds on the candidate', async (p: Person) => { await hold('candidate', p.candidate); await hold('candidate', p.candidate); }, 2],
     ['two holds on one session', async (p: Person) => { await hold('session', p.sessions[1]!); await hold('session', p.sessions[1]!); }, 2],
+    ['a hold on a transcript', async (p: Person) => { await hold('transcript', p.sessions[0]!); }, 1],
+    ['a hold on a recording whose session has no file stored', async (p: Person) => { await hold('recording', p.sessions[0]!); }, 1],
+    ['a hold on an assessment', async (p: Person) => { await hold('assessment', p.first); }, 1],
+    ['a hold on the resume', async (p: Person) => { await hold('resume', p.resume); }, 1],
   ])('%s: nothing is deleted and the request says it is blocked', async (_name, place, count) => {
     const p = await person();
     await place(p);
@@ -266,6 +272,71 @@ describe.skipIf(!PGLITE_DIR)('candidate deletion on real SQL (PGlite, every migr
     expect(await audits(p)).toEqual([expect.objectContaining({
       action: 'data_deleted', outcome: 'failure', details: { dsar_id: p.dsar, stage: 'undeletable_records', code: 'undeletable_records_present', tables: ['phone_engagements'] },
     })]);
+  });
+
+  it.each<[string, (p: Person) => Promise<unknown>, Row]>([
+    ['an uploaded resume', (p) => db.query(`update screening_v2.resumes set file_path = 'u/cv.pdf' where id = $1`, [p.resume]), { resume_file: true, recordings: 0 }],
+    ['a call recording', (p) => db.query(`update screening_v2.call_sessions set recording_object_key = 'r/a.mp3' where id = $1`, [p.sessions[1]]), { resume_file: false, recordings: 1 }],
+  ])('%s that is still in storage stops the deletion, so its only pointer is kept', async (_name, store, details) => {
+    const p = await person();
+    const link = await ashbyLink(p);
+    await store(p);
+    expect(await run(p)).toMatchObject({ success: false, deletedEntities: [], failure: { stage: 'stored_files', code: 'stored_files_present' } });
+    expect(await left(p)).toEqual(ALL);
+    expect(await linkState(link)).toEqual({ terminal_state: null, terminal_reason: null });
+    expect(await audits(p)).toEqual([expect.objectContaining({ outcome: 'failure', details: expect.objectContaining(details) })]);
+  });
+
+  it('an active erasure exception stops the deletion; a withdrawn one does not', async () => {
+    const p = await person();
+    await db.query(`insert into screening_v2.erasure_exceptions (entity_type, entity_id, exception_type, reason, granted_by) values ('session', $1, 'regulatory', 'r', $2)`, [p.sessions[0], STAFF]);
+    expect(await run(p)).toMatchObject({ success: false, failure: { code: 'erasure_exception_active' } });
+    expect(await left(p)).toEqual(ALL);
+    await db.query(`update screening_v2.erasure_exceptions set revoked_at = now(), revoked_by = $2 where entity_id = $1`, [p.sessions[0], STAFF]);
+    expect(await run(p)).toMatchObject({ success: true });
+  });
+
+  it.each(['rejected', 'cancelled'])('a %s request deletes nothing and keeps its status', async (status) => {
+    const p = await person();
+    await db.query(`update screening_v2.data_subject_requests set request_status = $2, rejection_reason = $3 where id = $1`, [p.dsar, status, status === 'rejected' ? 'r' : null]);
+    expect(await run(p)).toMatchObject({ success: false, failure: { code: 'request_closed' } });
+    expect(await left(p)).toEqual(ALL);
+    expect(await request(p)).toMatchObject({ request_status: status });
+  });
+
+  it('a run that stops halfway has already closed the Ashby link, so nothing new can start for the person', async () => {
+    const p = await person();
+    const link = await ashbyLink(p);
+    failOnce = { target: 'transcript_turns', op: 'delete' };
+    expect(await run(p)).toMatchObject({ success: false, failure: { stage: 'transcripts' } });
+    expect(await linkState(link)).toEqual({ terminal_state: 'deleted', terminal_reason: 'subject_erasure' });
+    expect(await run(p)).toMatchObject({ success: true });
+    expect(await left(p)).toEqual(NONE);
+  });
+
+  it('a run that stops after the hold is gone no longer says it is blocked by a hold', async () => {
+    const p = await person();
+    await hold('candidate', p.candidate);
+    await run(p);
+    await db.query(`update screening_v2.legal_holds set released_at = now(), released_by = $2 where entity_id = $1`, [p.candidate, STAFF]);
+    failOnce = { target: 'transcript_turns', op: 'delete' };
+    await run(p);
+    expect(await request(p)).toMatchObject({ request_status: 'in_progress', legal_hold_blocked: false });
+  });
+
+  // A new table that points at a person's rows without a cascade would stop the deletion halfway. It must be
+  // added to UNDELETABLE_TABLES, or deleted by the routine, before this test passes again.
+  it('knows every table whose foreign key can refuse the deletion', async () => {
+    const blocking = await rows(
+      `with recursive gone(t) as (
+         select ('screening_v2.' || x)::regclass::oid from unnest(array['candidates', 'call_sessions', 'assessments', 'resumes', 'transcript_turns', 'candidate_invites']) x
+         union
+         select c.conrelid from pg_constraint c join gone g on c.confrelid = g.t where c.contype = 'f' and c.confdeltype = 'c')
+       select distinct k.relname as t from pg_constraint c join gone g on c.confrelid = g.t join pg_class k on k.oid = c.conrelid
+        where c.contype = 'f' and c.confdeltype in ('a', 'r') and c.conrelid <> c.confrelid order by 1`);
+    // (A rescore points at the assessment before it in the same table; one statement deletes both.) The
+    // reconciliation log refuses by its append-only trigger, not by a foreign key.
+    expect(blocking.map((b) => b.t)).toEqual(UNDELETABLE_TABLES.filter((x) => x !== 'reconciliation_log'));
   });
 
   it('a reconciliation log row about the person (append-only) stops the deletion before anything is deleted', async () => {

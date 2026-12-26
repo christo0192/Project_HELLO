@@ -162,8 +162,8 @@ export const CASES: Record<string, RouteCase> = {
   'POST /api/consent/withdraw': { owners: OWNED, body: (id) => ({ candidate_id: id('candidate'), reason: 'Asked' }) },
   'POST /api/dsar': { owners: OWNED, body: (id) => ({ candidate_id: id('candidate'), request_type: 'export' }) },
   'POST /api/dsar/:dsarId/correct': { owners: OWNED, world: requestIs('correct'), body: { corrections: [{ field: 'name', value: 'New Name' }] } },
-  // A person with phone records cannot be deleted yet, and one with a legal hold not at all (409): this case asks who
-  // may delete, so its person has neither.
+  // A person with phone records or a stored file cannot be deleted yet, and one with a legal hold not at all (409):
+  // this case asks who may delete, so its person has none of them.
   'POST /api/dsar/:dsarId/delete': {
     owners: OWNED,
     world: (t, id, owner) => {
@@ -171,6 +171,7 @@ export const CASES: Record<string, RouteCase> = {
       t.interview_round_recordings = [];
       t.phone_engagements = [];
       t.legal_holds = [];
+      for (const s of t.call_sessions!) s.recording_object_key = null;
     },
   },
   'POST /api/dsar/:dsarId/fulfill': { owners: OWNED, body: { status: 'cancelled' } },

@@ -535,6 +535,21 @@ describe('GOV-05: DSAR — Create and Status', () => {
     expect(fulfillRes.body.data.requestStatus).toBe('fulfilled');
   });
 
+  it('a deletion request cannot be marked fulfilled by hand, but can be cancelled', async () => {
+    const { app } = createGovApp(makeInterviewer());
+    const made = await request(app).post('/api/dsar').set('Authorization', VALID_TOKEN).send({
+      candidate_id: '11111111-1111-4111-8111-111111111111', request_type: 'delete',
+    });
+    expect(made.status).toBe(201);
+    const send = (status: string) => request(app).post(`/api/dsar/${made.body.data.id}/fulfill`).set('Authorization', VALID_TOKEN).send({ status });
+    const byHand = await send('fulfilled');
+    expect(byHand.status).toBe(409);
+    expect(byHand.body.error.code).toBe('deletion_not_run');
+    const cancelled = await send('cancelled');
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.body.data.requestStatus).toBe('cancelled');
+  });
+
   it('should reject a DSAR request with reason', async () => {
     const { app } = createGovApp(makeInterviewer());
     const crate = await request(app).post('/api/dsar').set('Authorization', VALID_TOKEN).send({
@@ -973,9 +988,10 @@ describe('GOV-05: DSAR Delete stops safely', () => {
     setAuditSink(async () => {});
   });
 
-  /** An open deletion request for a person with a session, a transcript, an assessment and a resume. */
+  /** An open deletion request for a person with a session, a transcript, an assessment and a resume, no file stored. */
   async function openRequest() {
     const ctx = createGovApp(makeInterviewer());
+    ctx.tables.callSessions.find(c => c.id === session)!.recording_object_key = null;
     const created = await request(ctx.app).post('/api/dsar').set('Authorization', VALID_TOKEN).send({ candidate_id: alice, request_type: 'delete' });
     expect(created.status).toBe(201);
     const dsarId = created.body.data.id as string;
@@ -991,14 +1007,13 @@ describe('GOV-05: DSAR Delete stops safely', () => {
         sessions: ctx.tables.callSessions.filter(c => c.candidate_id === alice).length,
         resume: ctx.tables.resumes.filter(r => r.id === resume).length,
         candidate: ctx.tables.candidates.filter(c => c.id === alice).length,
-        recordingKey: ctx.tables.callSessions.find(c => c.id === session)?.recording_object_key ?? null,
       }),
       failures: () => ctx.tables.governanceAudits.filter(a => a.action === 'data_deleted' && a.outcome === 'failure'),
       successes: () => ctx.tables.governanceAudits.filter(a => a.action === 'data_deleted' && a.outcome === 'success'),
     };
   }
-  const WHOLE = { turns: 1, assessments: 1, sessions: 1, resume: 1, candidate: 1, recordingKey: 'recordings/session-001.webm' };
-  const GONE = { turns: 0, assessments: 0, sessions: 0, resume: 0, candidate: 0, recordingKey: null };
+  const WHOLE = { turns: 1, assessments: 1, sessions: 1, resume: 1, candidate: 1 };
+  const GONE = { turns: 0, assessments: 0, sessions: 0, resume: 0, candidate: 0 };
   const hold = (entityType: string, entityId: string) => ({
     id: nextId(), entity_type: entityType, entity_id: entityId, hold_reason: 'case', hold_source: 'litigation_hold',
     placed_by: 'admin', placed_at: ts(), released_at: null, released_by: null, release_reason: null,
@@ -1019,6 +1034,8 @@ describe('GOV-05: DSAR Delete stops safely', () => {
     ['the assessment list', { table: 'assessments', op: 'select' }, 'assessment_list', 'assessment_list_read_error'],
     ['the legal holds of the candidate', { table: 'legal_holds', op: 'select' }, 'legal_holds', 'legal_hold_check_error'],
     ['the legal holds of a session', { table: 'legal_holds', op: 'select', skip: 1 }, 'legal_holds', 'legal_hold_check_error'],
+    ['the resume row', { table: 'resumes', op: 'select' }, 'resume_read', 'resume_read_error'],
+    ['the erasure exceptions', { table: 'erasure_exceptions', op: 'select' }, 'erasure_exceptions', 'erasure_exception_check_error'],
     ['the phone records', { table: 'phone_engagements', op: 'select' }, 'undeletable_records', 'undeletable_records_check_error'],
     ['the reconciliation log of the sessions', { table: 'reconciliation_log', op: 'select', skip: 1 }, 'undeletable_records', 'undeletable_records_check_error'],
   ])('a failed read of %s stops before anything is deleted; a second run completes', async (_name, fail, stage, code) => {
@@ -1047,7 +1064,7 @@ describe('GOV-05: DSAR Delete stops safely', () => {
   });
 
   it.each<[string, NonNullable<typeof failNext>, string, Partial<typeof WHOLE>]>([
-    ['recording', { table: 'call_sessions', op: 'update' }, 'recording_key_clear_error', WHOLE],
+    ['Ashby link', { table: 'ashby_application_links', op: 'update' }, 'ashby_link_terminate_error', WHOLE],
     ['transcript', { table: 'transcript_turns', op: 'delete' }, 'transcript_delete_error', { turns: 1, assessments: 1, candidate: 1 }],
     ['assessment', { table: 'assessments', op: 'delete' }, 'assessment_delete_error', { assessments: 1, sessions: 1, candidate: 1 }],
     ['invite', { table: 'candidate_invites', op: 'delete' }, 'invite_delete_error', { sessions: 1, resume: 1, candidate: 1 }],
@@ -1083,6 +1100,21 @@ describe('GOV-05: DSAR Delete stops safely', () => {
         details: { dsar_id: t.dsarId, stage: 'undeletable_records', code: 'undeletable_records_present', tables: [table] },
       })]);
     });
+
+  it.each<[string, 'callSessions' | 'resumes', string, Record<string, unknown>]>([
+    ['call recording', 'callSessions', session, { recording_object_key: 'recordings/session-001.webm' }],
+    ['uploaded resume', 'resumes', resume, { file_path: 'uploads/cv.pdf' }],
+  ])('a stored %s: 409 with a clear answer, nothing deleted, the pointer to the file stays', async (_name, table, id, file) => {
+    const t = await openRequest();
+    const row = t.tables[table].find(r => r.id === id)!;
+    Object.assign(row, file);
+    const res = await t.run();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatchObject({ code: 'stored_files_present', message: expect.stringContaining('must be removed first') });
+    expect(t.left()).toEqual(WHOLE);
+    expect(row).toMatchObject(file);
+    expect(t.dsar()).toMatchObject({ request_status: 'in_progress' });
+  });
 
   it.each([
     ['two holds on the candidate', [['candidate', alice], ['candidate', alice]]],
