@@ -2290,12 +2290,17 @@ begin
     end if;
     perform _m5i.same(p_label || ', late ' || w || ': nothing changes', g, _m5i.ei(p_eng) || jsonb_build_object('live attempt', to_jsonb(_m5i.a(p_live)), 'old attempt', to_jsonb(_m5i.a(p_old))));
   end loop;
-  -- the one late word that always counts
+  -- The one late word that counts, if there was somebody on that line to say it.
   r := _m5i.ev(p_old, 'candidate.opt_out', p_at + interval '1 second');
-  perform _m5i.eq(p_label || ', late stop request: one row on the do-not-call list', '1', _m5i.sups((_m5i.e(p_eng)).candidate_id)::text);
-  r := _m5i.ev(p_old, 'candidate.opt_out', p_at + interval '2 seconds');
-  perform _m5i.eq(p_label || ', stop request again: still one', '1', _m5i.sups((_m5i.e(p_eng)).candidate_id)::text);
-  perform _m5i.eq(p_label || ', after the stop request: never dialled again', 'none', _m5i.lists(p_eng, p_at + interval '1 day'));
+  if (_m5i.a(p_old)).answered_at is not null then
+    perform _m5i.eq(p_label || ', late stop request, it had been answered: one row on the do-not-call list', '1', _m5i.sups((_m5i.e(p_eng)).candidate_id)::text);
+    r := _m5i.ev(p_old, 'candidate.opt_out', p_at + interval '2 seconds');
+    perform _m5i.eq(p_label || ', stop request again: still one', '1', _m5i.sups((_m5i.e(p_eng)).candidate_id)::text);
+    perform _m5i.eq(p_label || ', after the stop request: never dialled again', 'none', _m5i.lists(p_eng, p_at + interval '1 day'));
+  else
+    perform _m5i.eq(p_label || ', late stop request, nobody had ever answered: ignored, no row', 'ignored/0', (r ->> 'status') || '/' || _m5i.sups((_m5i.e(p_eng)).candidate_id));
+    perform _m5i.same(p_label || ', late stop request, nobody had ever answered: nothing changes', g, _m5i.ei(p_eng) || jsonb_build_object('live attempt', to_jsonb(_m5i.a(p_live)), 'old attempt', to_jsonb(_m5i.a(p_old))));
+  end if;
 end $f$;
 
 select _m5i.crit('G6-late_hangup', 'a late hang-up, end or event of an inbound call after our next dial has started', $q$
