@@ -21,8 +21,8 @@
 #     adjacent disguises: the modules shipping outside /app, and the modules
 #     landing in /app while the interpreter starts somewhere else.
 #
-# Optional bounded Docker execution (NOT run in CI; run locally by the owner
-# or verifier) — `--docker` requires Docker and a bounded build:
+# Optional bounded Docker execution (run by the owner or a verifier, and by
+# voice-image.yml) — `--docker` requires Docker and a bounded build:
 #   - docker build app/voice-livekit
 #   - non-root identity check (uid != 0)
 #   - import/entrypoint shape check (`start --help`: never connects)
