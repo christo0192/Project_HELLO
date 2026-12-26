@@ -78,7 +78,7 @@ from r1_structured_conductor import (
     old_api_ledger,
 )
 from r1_structured_estimate import estimate_structured
-from r1_structured_guard import speakable_remainder, speech_guard
+from r1_structured_guard import speakable_remainder, speech_guard, speech_word_count
 from r1_structured_lines import LINES, UNINTERRUPTIBLE, placeholders, render
 from r1_structured_prompts import meaning_messages, reask_messages, wording_messages
 from r1_structured_script import StructuredScript, parse_structured_context
@@ -111,6 +111,9 @@ REUSED_SCRIPT_LINES = frozenset(
 )
 # The whole wording call (non-streamed: the guard needs the whole question first).
 WORDING_TOTAL_SECONDS = WORDING_FIRST_TOKEN_SECONDS + 1.0
+# Polish P3: a model-worded follow-up, rewording or clarification of more than this many words (the
+# speech guard's count) is refused to the fixed line; the prompts still ask for at most 25.
+WORDED_MAX_WORDS = 30
 LEDGER_PATH = "/api/internal/r1/structured/ledger"
 LEDGER_POST_SECONDS = 5.0
 # Model clients: (temperature, max_tokens) per call kind ("react" is retired, R3-A).
@@ -357,8 +360,8 @@ class R1StructuredInterview(_base.R1Interview):
 
     def _st_guarded(self, raw: Any, move: str) -> str:
         """R3-B, then the guard: a leading acknowledgement ("Got it.", "Okay,") is stripped; a second
-        question joined to the first is cut off (round 6, Z9); more than one question is refused to
-        the fixed line; then question mode."""
+        question joined to the first is cut off (round 6, Z9); more than one question, or more than
+        ``WORDED_MAX_WORDS`` words (polish P3), is refused to the fixed line; then question mode."""
         candidate_text = _strip_lead_ack(_clean_model_text(raw))
         if not candidate_text:
             return ""
@@ -378,6 +381,11 @@ class R1StructuredInterview(_base.R1Interview):
             # trim left ("Which software did you use, and in what way?"): refused to the fixed line.
             _log.info("unknown_event", error_type="r1_structured_guard_refused", schema=move,
                       error_category="two_asks", option_count=0)
+            return ""
+        if speech_word_count(candidate_text) > WORDED_MAX_WORDS:
+            # Polish P3: the prompts ask for at most 25 words; past the hard limit the fixed line.
+            _log.info("unknown_event", error_type="r1_structured_guard_refused", schema=move,
+                      error_category="too_long", option_count=0)
             return ""
         verdict = speech_guard(candidate_text, "question")
         if verdict.ok:
