@@ -556,7 +556,7 @@ begin
       not has_function_privilege('anon', r.oid, 'execute') and not has_function_privilege('authenticated', r.oid, 'execute')
       and has_function_privilege('service_role', r.oid, 'execute'));
   end loop;
-  perform _wn.ok(s, 'count', n = 47, n::text);
+  perform _wn.ok(s, 'count', n >= 47, n::text);   -- 47 of 0260; the rest is 0261 (its own file)
 end;
 $$;
 do $$
@@ -568,7 +568,7 @@ begin
   perform _wn.ok(s, 'conflict', v ->> 'status' = 'version_conflict' and not screening_v2.whatsapp_natural_on(), v::text);
   v := screening_v2.set_whatsapp_natural_switch(true, c.version, _wn.actor(), _wn.at(0));
   perform _wn.ok(s, 'on', v ->> 'status' = 'ok' and screening_v2.whatsapp_natural_on()
-    and screening_v2.whatsapp_natural_switch_state() = jsonb_build_object('status', 'ok', 'natural_on', true, 'version', c.version + 1), v::text);
+    and screening_v2.whatsapp_natural_switch_state() - 'times_on' - 'natural_hinglish_on' = jsonb_build_object('status', 'ok', 'natural_on', true, 'version', c.version + 1), v::text);
   select count(*) into n from screening_v2.whatsapp_control_events where switch_name = 'natural' and turned_on and version = c.version + 1;
   perform _wn.ok(s, 'audit', n = 1);
   v := screening_v2.set_whatsapp_natural_switch(false, c.version + 1, _wn.actor(), _wn.at(0));

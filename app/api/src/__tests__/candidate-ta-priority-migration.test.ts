@@ -247,7 +247,12 @@ describe('0244 TA priority: the table, the reads and the store', () => {
         'whatsapp_plan', 'confirm_candidate_voice_callback', 'phone_inbound_mark_bridged', 'phone_inbound_bot_lost', 'phone_inbound_guard_hold',
         // 0260 (M066, a natural WhatsApp chat): whatsapp-natural-migration.test.ts
         'whatsapp_record_inbound', 'whatsapp_natural_open_ask', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim', 'whatsapp_natural_settle',
-        'whatsapp_book_gate']);
+        'whatsapp_book_gate',
+        // 0261 (M066, everyday times): whatsapp-natural-times-migration.test.ts
+        'whatsapp_natural_pick', 'whatsapp_natural_route', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim',
+        'whatsapp_natural_settle', 'whatsapp_natural_hold_until', 'set_whatsapp_natural_part', 'set_whatsapp_natural_hinglish_switch',
+        'whatsapp_natural_settle_led', 'whatsapp_chat_claim', 'whatsapp_lexy_chat_claim',
+      ]);
   });
 
   it('grants: the helper and the builders to no API role; the job and the legacy read to service_role only', () => {

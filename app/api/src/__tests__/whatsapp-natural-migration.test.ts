@@ -222,8 +222,10 @@ describe('N14: posture', () => {
 describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => {
   const list = /CHECKS=\(\n([\s\S]*?)\n\)/.exec(repoFile('scripts/verify-prod-function-drift.sh'))?.[1] ?? '';
   const checks = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
-  it('appends six checks at the end, each token in the new body and in no earlier body', () => {
-    const ours = checks.slice(-6).map((c) => /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c)!);
+  it('appends six checks, each token in the new body and in no earlier body; only those of 0261 follow', () => {
+    const start = checks.indexOf('"screening_v2.whatsapp_record_inbound(jsonb,boolean,timestamptz)|whatsapp_natural_route"');
+    expect(start).toBeGreaterThan(0);
+    const ours = checks.slice(start, start + 6).map((c) => /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c)!);
     expect(ours.map((m) => m[1])).toEqual(['whatsapp_record_inbound', 'whatsapp_natural_open_ask', 'whatsapp_natural_claim',
       'whatsapp_natural_lexy_claim', 'whatsapp_natural_settle', 'whatsapp_book_gate']);
     for (const m of ours) {
@@ -257,7 +259,7 @@ describe('the docker harness, its CI job, the assert files and the counts', () =
     expect(RACE).toContain('/really_at_the_same_time');
     expect(HARNESS).toContain('for bot in christy lexy; do');
     expect(HARNESS).toContain('[ "$n" -eq 24 ]');
-    expect(HARNESS).toContain("_wn.race_check('$k', true)");
+    expect(HARNESS).toContain("_wn.${pre}race_check('$k', true)");
   });
 
   it('N46: every end-to-end file of natural chat runs in that job, and one that skips itself fails it', () => {

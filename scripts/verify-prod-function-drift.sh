@@ -179,6 +179,9 @@
 # are new (a missing one fails the regprocedure cast), pinned on the number they read by, on the claim each one wraps
 # and on the answer that stops a second reply. It also re-declares the booking rules at dial time (0246 + one marked
 # hunk), pinned on `whatsapp_natural_hold`; no earlier body contains it. Appended at the end only.
+# 0261 (M066, everyday times). It re-declares functions of 0260 and both chat claims (0231, 0235) with marked hunks,
+# each pinned on a word its earlier bodies do not have; the new functions a missing one of which would let a call go
+# out too early, or a switch fail, are pinned too. Appended at the end only.
 #
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
@@ -357,6 +360,17 @@ CHECKS=(
   "screening_v2.whatsapp_natural_lexy_claim(timestamptz,integer,integer)|whatsapp_lexy_chat_claim"
   "screening_v2.whatsapp_natural_settle(uuid,timestamptz,text,jsonb,timestamptz)|superseded"
   "screening_v2.whatsapp_book_gate(uuid,text,timestamptz)|whatsapp_natural_hold"
+  "screening_v2.whatsapp_natural_pick(text,uuid,text,jsonb,text,timestamptz,boolean,boolean,timestamptz)|whatsapp_natural_time_of"
+  "screening_v2.whatsapp_natural_route(uuid,jsonb,text,text,text,timestamptz,boolean,boolean,timestamptz)|whatsapp_natural_time_route"
+  "screening_v2.whatsapp_natural_claim(timestamptz,integer,integer)|times_hold_until"
+  "screening_v2.whatsapp_natural_lexy_claim(timestamptz,integer,integer)|whatsapp_natural_hinglish_on"
+  "screening_v2.whatsapp_natural_settle(uuid,timestamptz,text,jsonb,timestamptz)|whatsapp_natural_when_time"
+  "screening_v2.whatsapp_natural_hold_until(uuid,timestamptz,boolean,timestamptz)|times_hold_until"
+  "screening_v2.set_whatsapp_natural_part(text,boolean,integer,uuid,timestamptz)|natural_times_on"
+  "screening_v2.set_whatsapp_natural_hinglish_switch(boolean,integer,uuid,timestamptz)|natural_hinglish_on"
+  "screening_v2.whatsapp_natural_settle_led(uuid,timestamptz,text,jsonb,text,timestamptz)|whatsapp_natural_settle("
+  "screening_v2.whatsapp_chat_claim(timestamptz,integer,integer)|wm.led"
+  "screening_v2.whatsapp_lexy_chat_claim(timestamptz,integer,integer)|wm.led"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

@@ -374,6 +374,8 @@ describe('0138 shape', () => {
       '0257_phone_inbound_requests.sql',
       // 0260_whatsapp_natural_chat.sql (M066, a natural WhatsApp chat) adds whatsapp_natural_* functions and columns on the WhatsApp tables and re-declares whatsapp_record_inbound; it alters none of these tables.
       '0260_whatsapp_natural_chat.sql',
+      // 0261_whatsapp_natural_times.sql (M066, everyday times) adds whatsapp_natural_* functions and columns on the WhatsApp tables and re-declares WhatsApp functions only
+      '0261_whatsapp_natural_times.sql',
     ]);
   });
 
