@@ -66,6 +66,7 @@ All lines are fixed codes in `error_category`.
 | `phone_inbound_too_many_here` | 20 calls were being answered already. |
 | `phone_inbound_bot_lost` | The bot was gone after the hand-over; the caller got the recorded message. |
 | `phone_inbound_keys_failed` | As above, but the database could not make keys 1 and 9 count again: the caller heard the closing line. |
+| `phone_inbound_orphan_room_deleted` | The look every minute found a caller or our bot alone in the room of a call that was over, and closed it. |
 | `phone_inbound_orphan_sip_leg` | A caller's leg in a room without a live call. Kept, look at it. |
 
 Never write a participant's name, identity or attributes to a log: they can hold the caller's number.
