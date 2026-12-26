@@ -13,6 +13,7 @@
 --   U   an attempt that never reached the bot.
 --   C   counters. L never dialled. W sweeps. X wrong person. J crossed calls. R reclaim. V reads.
 --   N   the do-not-call list. Q a stop request that arrives after the hang-up.
+--   T   a late event of an ended attempt while a newer call is on the line.
 -- No phone number appears here: numbers are built from parts ('+91' || '9' || nine digits).
 -- =====================================================================
 \set ON_ERROR_STOP on
@@ -308,7 +309,7 @@ declare
   v_def text;
 begin
   v_def := pg_get_functiondef('screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)'::regprocedure);
-  perform _m065.chk('I hunks present', (select count(*) from regexp_matches(v_def, '-- ▼ M065 inbound', 'g')) = 6);
+  perform _m065.chk('I hunks present', (select count(*) from regexp_matches(v_def, '-- ▼ M065 inbound', 'g')) = 7);
   v_def := regexp_replace(v_def, '[ ]*?-- ▼ M065 inbound.*?-- ▲ M065 inbound[^\n]*\n', '', 'g');
   perform _m065.chk('I hunks cut', position('M065' in v_def) = 0 and position('v_inbound' in v_def) = 0);
   execute replace(v_def, 'FUNCTION screening_v2.apply_phone_event(', 'FUNCTION _m065.apply_base(');
@@ -1264,6 +1265,175 @@ begin
       perform _m065.undo();
     exception when sqlstate 'M0650' then null; end;
   end loop;
+end;
+$$;
+
+-- T. A late event of an ENDED attempt while a newer call is on the line. Both attempts carry the same epoch.
+create function _m065.late_events() returns text[] language sql immutable as $$
+  select array['disclosure.delivered','disclosure.refused','classify.human','classify.machine','sip.participant_joined',
+               'candidate.wrong_number','consent.failed','sip.originate_timeout','sip.originate_rejected_busy',
+               'sip.originate_rejected_transport']; $$;
+
+-- One late post through the live body or the one without the marked blocks. The index that allows one live
+-- attempt per screening refuses to bring an ended attempt back; that error is an answer here.
+create function _m065.late_post(p_fn text, p_event text, p_att uuid, p_key text, p_now timestamptz) returns jsonb language plpgsql as $$
+declare r jsonb;
+begin
+  execute format('select %s($1, $2, $3, null, $4, null, null, $5)', p_fn)
+    into r using case when p_event like 'sip.%' then 'reconciliation' else 'internal' end, p_event, p_att, p_key, p_now;
+  return r;
+exception when unique_violation then
+  return jsonb_build_object('status', 'unique_violation');
+end;
+$$;
+
+-- Every late event of p_old, and the consent route, leave the engagement and both attempts as they are.
+create function _m065.late(p_tag text, p_eng uuid, p_old uuid, p_now timestamptz) returns void language plpgsql as $$
+declare v text; r jsonb; b jsonb := _m065.img(p_eng) - 'ev';
+begin
+  perform _m065.chk('T dialling ' || p_tag, (_m065.eng(p_eng)).state = 'dialing' and (_m065.att(p_old)).state in ('ended','abandoned')
+                    and (_m065.att(p_old)).epoch = (_m065.eng(p_eng)).epoch, _m065.st(p_eng));
+  -- The consent route first: the ids of its two events are the ones the worker's single posts would carry.
+  begin
+    r := screening_v2.consent_and_start_phone_assessment(p_old, md5('m065:nosession')::uuid, (_m065.att(p_old)).epoch, p_now);
+  exception when unique_violation then
+    r := jsonb_build_object('status', 'unique_violation');
+  end;
+  perform _m065.chk('T consent route ' || p_tag, r->>'status' = 'consent_start_failed', r::text);
+  foreach v in array _m065.late_events() loop
+    begin  -- each event alone
+      r := _m065.late_post('screening_v2.apply_phone_event', v, p_old, 'm065-late-' || p_old::text || '-' || v, p_now);
+      perform _m065.chk('T ' || p_tag || ' ' || v, r->>'status' = 'ignored' and r->>'ignored_reason' = 'unexpected_event', r::text);
+      perform _m065.chk('T ' || p_tag || ' ' || v || ' rows', _m065.img(p_eng) - 'ev' = b, _m065.st(p_eng));
+      perform _m065.undo();
+    exception when sqlstate 'M0650' then null; end;
+  end loop;
+end;
+$$;
+
+-- The newer call is a normal call afterwards: consent, then a drop that is recorded on it.
+create function _m065.goes_on(p_tag text, p_eng uuid, p_att uuid, p_now timestamptz) returns void language plpgsql as $$
+begin
+  perform _m065.must('T consent ' || p_tag, _m065.post(p_att, 'disclosure.delivered', p_now));
+  perform _m065.chk('T in call ' || p_tag, (_m065.eng(p_eng)).state = 'in_call' and (_m065.att(p_att)).epoch = (_m065.eng(p_eng)).epoch, _m065.st(p_eng));
+  perform _m065.must('T drop ' || p_tag, _m065.post(p_att, 'sip.participant_left', p_now + interval '60 seconds'));
+  perform _m065.chk('T ended ' || p_tag, (_m065.att(p_att)).state = 'ended' and (_m065.att(p_att)).outcome_class = 'disconnected');
+end;
+$$;
+
+do $$
+declare l text; v text; e uuid; a uuid; b uuid; r jsonb; t timestamptz; i integer; n bigint; v_r jsonb[]; v_i jsonb[]; k integer := 0;
+begin
+  -- 1. Their call is over, our dial is on the line.
+  foreach l in array array['unbridged','hung up'] loop
+    begin
+      e := _m065.prior('E', 80); a := _m065.ring('E', 80, l = 'hung up');
+      if l = 'unbridged' then
+        perform screening_v2.end_phone_inbound_attempt_unbridged(a, 'caller_left', _m065.at(0, 10));
+      else
+        perform _m065.must('T left', _m065.post(a, 'sip.participant_left', _m065.at(0, 30)));
+      end if;
+      t := greatest((_m065.eng(e)).next_eligible_at, _m065.at(0, 200)) + interval '1 minute';
+      b := _m065.dial(e, 'initial', t);
+      perform _m065.must('T our call answered', _m065.post(b, 'call.answered', t + interval '10 seconds'));
+      perform _m065.late('our dial, ' || l, e, a, t + interval '12 seconds');
+      perform _m065.goes_on('our dial, ' || l, e, b, t + interval '20 seconds');
+      perform _m065.undo();
+    exception when sqlstate 'M0650' then null; end;
+  end loop;
+
+  -- 2. Our dial is over, they ring us: nothing is charged and the call goes on.
+  foreach l in array array['no answer','hung up'] loop
+    begin
+      e := _m065.fx('late', 'eligible', 81);
+      a := _m065.dial(e, 'initial', _m065.at(0, -90));
+      if l = 'no answer' then
+        perform _m065.must('T no answer', _m065.post(a, 'call.no_answer', _m065.at(0, -60)));
+      else
+        perform _m065.must('T answered', _m065.post(a, 'call.answered', _m065.at(0, -80)));
+        perform _m065.must('T hung up', _m065.post(a, 'sip.participant_left', _m065.at(0, -40)));
+      end if;
+      b := _m065.ring('E', 81, true);
+      perform _m065.chk('T same screening', (_m065.att(b)).engagement_id = e);
+      perform _m065.late('their call, ' || l, e, a, _m065.at(0, 8));
+      perform _m065.goes_on('their call, ' || l, e, b, _m065.at(0, 20));
+      perform _m065.undo();
+    exception when sqlstate 'M0650' then null; end;
+  end loop;
+
+  -- 3. A second call right after the first.
+  foreach l in array array['unbridged','hung up'] loop
+    begin
+      e := _m065.prior('E', 82); a := _m065.ring('E', 82, l = 'hung up');
+      if l = 'unbridged' then
+        perform screening_v2.end_phone_inbound_attempt_unbridged(a, 'caller_left', _m065.at(0, 10));
+      else
+        perform _m065.must('T left', _m065.post(a, 'sip.participant_left', _m065.at(0, 10)));
+      end if;
+      r := _m065.ans('T82again', _m065.phone(82), _m065.at(0, 20));
+      perform _m065.chk('T second call taken ' || l, r->>'route' = 'bot' and (_m065.att((r->>'attempt_id')::uuid)).engagement_id = e, r::text);
+      b := (r->>'attempt_id')::uuid;
+      perform _m065.late('second call before the answer, ' || l, e, a, _m065.at(0, 22));
+      perform _m065.must('T second answered', _m065.post(b, 'call.answered', _m065.at(0, 25)));
+      perform _m065.goes_on('second call, ' || l, e, b, _m065.at(0, 40));
+      perform _m065.undo();
+    exception when sqlstate 'M0650' then null; end;
+  end loop;
+
+  -- 4. A late "do not call me" is kept: one do-not-call row, and the live call is not touched.
+  foreach l in array array['their earlier call','our earlier call'] loop
+    begin
+      if l = 'their earlier call' then
+        e := _m065.prior('E', 83); a := _m065.ring('E', 83, true);
+        perform _m065.must('T left', _m065.post(a, 'sip.participant_left', _m065.at(0, 10)));
+      else
+        e := _m065.fx('late', 'eligible', 83); a := _m065.dial(e, 'initial', _m065.at(0, -90));
+        perform _m065.must('T answered', _m065.post(a, 'call.answered', _m065.at(0, -80)));
+        perform _m065.must('T hung up', _m065.post(a, 'sip.participant_left', _m065.at(0, -40)));
+      end if;
+      r := _m065.ans('T83again', _m065.phone(83), _m065.at(0, 20));
+      b := (r->>'attempt_id')::uuid;
+      perform _m065.chk('T opt-out second call ' || l, b is not null, r::text);
+      perform _m065.must('T opt-out answered', _m065.post(b, 'call.answered', _m065.at(0, 25)));
+      n := _m065.listed();
+      perform _m065.post(a, 'candidate.opt_out', _m065.at(0, 30));
+      perform _m065.post(a, 'candidate.opt_out', _m065.at(0, 31));
+      r := screening_v2.apply_phone_event('internal', 'candidate.opt_out', a, null, 'm065-late-stop', null, null, _m065.at(0, 32));
+      perform _m065.chk('T opt-out one row ' || l, _m065.listed() = n + 1 and r->>'status' = 'ignored', r::text);
+      perform _m065.chk('T opt-out live call ' || l, (_m065.eng(e)).state = 'dialing' and (_m065.att(b)).state = 'answered_unclassified', _m065.st(e));
+      perform _m065.undo();
+    exception when sqlstate 'M0650' then null; end;
+  end loop;
+
+  -- 5. The opposite: with no inbound attempt on the screening the answer and the rows are 0254's.
+  foreach l in array array['no answer','hung up'] loop
+    foreach v in array _m065.late_events() loop
+      v_r := '{}'; v_i := '{}';
+      for i in 1..2 loop
+        begin
+          e := _m065.fx('late', 'eligible', 84);
+          a := _m065.dial(e, 'initial', _m065.at(-1));
+          if l = 'no answer' then
+            perform _m065.must('T no answer', _m065.post(a, 'call.no_answer', _m065.at(-1, 30)));
+            perform _m065.must('T day', screening_v2.apply_phone_event('internal', 'day.rolled', null, e, 'm065-late-day', null, null, _m065.at(0, -60)));
+          else
+            perform _m065.must('T answered', _m065.post(a, 'call.answered', _m065.at(-1, 10)));
+            perform _m065.must('T hung up', _m065.post(a, 'sip.participant_left', _m065.at(-1, 40)));
+          end if;
+          b := _m065.dial(e, case l when 'no answer' then 'no_answer_retry' else 'initial' end, _m065.at(0));
+          perform _m065.must('T answered', _m065.post(b, 'call.answered', _m065.at(0, 10)));
+          r := _m065.late_post(case i when 1 then '_m065.apply_base' else 'screening_v2.apply_phone_event' end, v, a, null, _m065.at(0, 12));
+          v_r := v_r || (r - 'event_id'); v_i := v_i || _m065.img(e);
+          perform _m065.undo();
+        exception when sqlstate 'M0650' then null; end;
+      end loop;
+      perform _m065.chk('T outbound only, ' || l || ' ' || v, v_r[1] = v_r[2] and v_i[1] = v_i[2] and v_r[1] is not null, v_r[1]::text || ' / ' || v_r[2]::text);
+      if v_r[2]->>'status' = 'applied' then k := k + 1; end if;
+    end loop;
+  end loop;
+  -- The case is real only if today's body does take such events.
+  perform _m065.chk('T outbound only is not empty', k > 0, k::text);
+  raise notice 'm065 late outbound events unchanged: % of them applied as before', k;
 end;
 $$;
 

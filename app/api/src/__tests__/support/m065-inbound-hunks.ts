@@ -78,6 +78,25 @@ export const M065_HUNKS: Readonly<Record<string, readonly string[]>> = {
   v_inbound_note           text;
   -- ▲ M065 inbound declare
 `,
+    `  -- ▼ M065 inbound late event
+  -- A late event of an attempt that has ENDED, while the engagement is \`dialing\` again. The epoch moves only
+  -- at consent, so the ended attempt and the newer one carry the same value and the fence above cannot tell
+  -- them apart. Two of our own dials are hours apart; a person who rings us is back within seconds, so the
+  -- event would land on the newer call: consent it never gave, or a charge for a call still up. It applies
+  -- when the ended attempt is inbound, or an inbound one is live now; with neither, nothing changes.
+  -- \`candidate.opt_out\` is not named: its do-not-call row must still be written (0254, below).
+  elsif v_eng.state = 'dialing'
+        and v_att.state in ('ended','abandoned')
+        and (p_event_type in ('disclosure.delivered','disclosure.refused','classify.human','classify.machine',
+                              'sip.participant_joined','candidate.wrong_number','consent.failed')
+             or left(p_event_type, 14) = 'sip.originate_')
+        and (v_att.kind = 'inbound'
+             or exists (select 1 from screening_v2.phone_call_attempts a
+                         where a.engagement_id = v_eng.id and a.id <> v_att.id and a.kind = 'inbound'
+                           and a.state in ('admitted','ringing','answered_unclassified','human','machine'))) then
+    v_ignored := 'unexpected_event';
+  -- ▲ M065 inbound late event
+`,
     `      -- ▼ M065 inbound before consent
       -- An INBOUND attempt before consent: the caller rang us, so an end here charges nobody and closes
       -- nothing; the engagement goes back to the state it was admitted from. Placed before every
