@@ -152,6 +152,26 @@
           "secretSource": "managed-infisical-runtime"
         },
         {
+          "name": "RATE_LIMIT_PER_CALLER",
+          "secret": false,
+          "secretSource": "managed-infisical-runtime"
+        },
+        {
+          "name": "RATE_LIMIT_USER",
+          "secret": false,
+          "secretSource": "managed-infisical-runtime"
+        },
+        {
+          "name": "RATE_LIMIT_WORKER",
+          "secret": false,
+          "secretSource": "managed-infisical-runtime"
+        },
+        {
+          "name": "RATE_LIMIT_WEBHOOK",
+          "secret": false,
+          "secretSource": "managed-infisical-runtime"
+        },
+        {
           "name": "TRUSTED_PROXY",
           "secret": false,
           "secretSource": "managed-infisical-runtime"
