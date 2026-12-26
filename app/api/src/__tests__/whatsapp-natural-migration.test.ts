@@ -67,7 +67,7 @@ const NEW_FUNCTIONS = [
   'whatsapp_natural_not_stop', 'whatsapp_natural_chosen', 'whatsapp_natural_elsewhere', 'whatsapp_natural_later_word',
   'whatsapp_natural_seen', 'whatsapp_natural_once', 'whatsapp_natural_tap',
   'whatsapp_natural_rang_in', 'whatsapp_natural_rang', 'whatsapp_natural_ringing', 'whatsapp_natural_talking',
-  'whatsapp_natural_not_today',
+  'whatsapp_natural_not_today', 'whatsapp_natural_yes_held',
 ];
 
 describe('placement', () => {
@@ -94,7 +94,7 @@ describe('N13: the two re-declared functions are 0246 byte for byte plus marked 
 
   it('strips back exactly; the hunks only add', () => {
     const s = stripHunks(bodyIn(SQL, 'whatsapp_record_inbound'));
-    expect(s.tags).toEqual(['declare', 'react', 'pick', 'route', 'book', 'after']);
+    expect(s.tags).toEqual(['declare', 'react', 'pick', 'route', 'held', 'book', 'after']);
     expect(s.residue).toBe(bodyIn(prior, 'whatsapp_record_inbound'));
   });
 
@@ -128,6 +128,8 @@ describe('N13: the two re-declared functions are 0246 byte for byte plus marked 
       "v_nat := coalesce(jsonb_typeof(v_item -> 'nat') = 'object', false) and screening_v2.whatsapp_natural_on();");
     expect(hunk(b, 'react')).toContain("if v_nat and v_kind = 'reaction' then");
     for (const t of ['pick', 'route', 'book', 'after']) expect(code(hunk(b, t)).trim().startsWith('if v_nat then'), t).toBe(true);
+    // N76: the one hunk that acts while natural chat is off, only where our own question still holds a warm call
+    expect(code(hunk(b, 'held')).trim().startsWith("if not v_nat and v_kind = 'text' and v_action = 'yes'\n       and screening_v2.whatsapp_natural_yes_held(")).toBe(true);
     // set for every item before any use, before a reaction is skipped
     expect(b.indexOf(`-- ▲ ${N} natural react`)).toBeLessThan(b.indexOf("continue when v_kind = 'reaction';"));
   });

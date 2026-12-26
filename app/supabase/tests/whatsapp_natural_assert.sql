@@ -506,7 +506,7 @@ begin
       not has_function_privilege('anon', r.oid, 'execute') and not has_function_privilege('authenticated', r.oid, 'execute')
       and has_function_privilege('service_role', r.oid, 'execute'));
   end loop;
-  perform _wn.ok(s, 'count', n = 46, n::text);
+  perform _wn.ok(s, 'count', n = 47, n::text);
 end;
 $$;
 do $$
@@ -3046,6 +3046,61 @@ begin
       perform _wn.quiet();
     end loop;
   end loop;
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- S36 (N76) switched off while "Are you not interested?" is open: a typed yes frees no warm call
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'S36_N76_yes_while_off'; e uuid; d integer := 2600; n integer := 0; q jsonb; m text; w text; f text; v integer; x integer; it jsonb;
+begin
+  -- off: the switch of the database; api: the API sends no `nat` any more, our own switch still on
+  foreach m in array array['off', 'off_no_nat', 'api'] loop
+    foreach w in array array['yes', 'haan', 'ok', 'interested'] loop
+      d := d + 4; n := n + 1; f := m || '/' || w;
+      e := _wn.warm('wn-s36a' || n, '36' || (100 + n), _wn.at(d, 0)); perform _wn.on(true); perform _wn.tap(true);
+      perform _wn.say(e, 'no', _wn.at(d, 2)); perform _wn.send_all(_wn.at(d, 2));
+      if m <> 'api' then
+        select version into v from screening_v2.whatsapp_control where control_key = 'default';
+        perform screening_v2.set_whatsapp_natural_switch(false, v, _wn.actor(), _wn.at(d, 4));
+      end if;
+      perform _wn.ok(s, f || '/held_before', _wn.gate(e, _wn.at(d, 5)) = 'wa_confirm', _wn.gate(e, _wn.at(d, 5)));
+      x := _wn.all_replies(e);
+      it := case w when 'interested' then '{"text":"I am interested","class":"yes","nat":{"v":1,"ans":"want"}}'::jsonb else _wn.word(w) end;
+      q := _wn.item(e, case m when 'off' then it else it - 'nat' end, _wn.at(d, 5));
+      perform _wn.ok(s, f || '/still_held', _wn.gate(e, _wn.at(d, 65)) = 'wa_confirm' and _wn.dial(e, 'initial', _wn.at(d, 65)) = 'wa_confirm'
+        and not screening_v2.phone_due_row_dialable(e, _wn.at(d + 3, 65)) and (_wn.thread(e)).pending_confirm = 'no', q::text || _wn.gate(e, _wn.at(d, 65)));
+      perform _wn.ok(s, f || '/the_team_sees_it', (_wn.thread(e)).needs_team and _wn.all_replies(e) = x and (_wn.cyc(e)).terminal_at is null);
+      -- "Call me" frees it: in words, or the button
+      begin
+        q := _wn.item(e, case m when 'off' then _wn.word('want') else _wn.word('want') - 'nat' end, _wn.at(d, 70));
+        perform _wn.ok(s, f || '/call_me_in_words', _wn.gate(e, _wn.at(d, 135)) = 'ok' and (_wn.thread(e)).pending_confirm is null, q::text || _wn.gate(e, _wn.at(d, 135)));
+        raise exception using errcode = 'WN036';
+      exception when sqlstate 'WN036' then null; end;
+      begin
+        q := _wn.item(e, _wn.word('now') - 'nat', _wn.at(d, 70));
+        perform _wn.ok(s, f || '/call_me_now_in_words', _wn.dial(e, 'initial', _wn.at(d, 71)) = 'ok', q::text || _wn.dial(e, 'initial', _wn.at(d, 71)));
+        raise exception using errcode = 'WN036';
+      exception when sqlstate 'WN036' then null; end;
+      begin
+        q := _wn.item(e, jsonb_build_object('kind', 'button', 'choice', 'keep', 'label', 'Call me', 'thread_hint', _wn.tid(e)), _wn.at(d, 70));
+        perform _wn.ok(s, f || '/call_me_button', _wn.gate(e, _wn.at(d, 135)) = 'ok', q::text || _wn.gate(e, _wn.at(d, 135)));
+        raise exception using errcode = 'WN036';
+      exception when sqlstate 'WN036' then null; end;
+      begin
+        q := _wn.item(e, jsonb_build_object('kind', 'button', 'choice', 'no', 'label', 'Not interested', 'thread_hint', _wn.tid(e)), _wn.at(d, 70));
+        perform _wn.ok(s, f || '/not_interested_button_closes', (_wn.thread(e)).answer = 'no' and (_wn.cyc(e)).terminal_at is not null, q::text);
+        raise exception using errcode = 'WN036';
+      exception when sqlstate 'WN036' then null; end;
+      perform _wn.quiet();
+    end loop;
+  end loop;
+  -- nothing of ours holds it: a typed yes is as today
+  d := d + 4; e := _wn.warm('wn-s36b', '36200', _wn.at(d, 0)); perform _wn.on(false);
+  q := _wn.item(e, _wn.word('yes') - 'nat', _wn.at(d, 5));
+  perform _wn.ok(s, 'not_held/as_today', q -> 'actions' ? 'ack' and not (_wn.thread(e)).needs_team and _wn.gate(e, _wn.at(d, 65)) = 'ok', q::text);
+  perform _wn.quiet();
 end;
 $$;
 

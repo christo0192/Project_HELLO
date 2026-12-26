@@ -16,7 +16,8 @@
 --      role?", cold or warm, until it is answered (after 48 hours, or when the switch goes off,
 --      whatsapp_natural_settle_held: a cold one ends as a cold "no" only if they had said Yes and wrote nothing since;
 --      every other one is never closed, and a warm one stays held); and every application of a number asked "Do you
---      want us to stop all calls and messages?", at most 48 hours.
+--      want us to stop all calls and messages?", at most 48 hours. Answered "no": no unbooked call to that number before
+--      the next calling day (N65).
 --
 -- WHAT IT RE-DECLARES: whatsapp_record_inbound and whatsapp_book_gate, their newest bodies (0246) byte for byte plus hunks marked
 -- `-- ▼ 0260 natural <tag>` / `-- ▲ 0260 natural <tag>`. Every other rule stays in the functions that own it:
@@ -28,7 +29,9 @@
 --
 -- DEPLOY: additive. Nullable or constant-default columns, NOT VALID then validated checks, new functions; a
 -- short lock on whatsapp_messages and whatsapp_chat_messages, so lock_timeout is set first. No custom SET clause.
--- Forward only, re-runnable. With natural_on false every hunk is skipped and the trigger writes nothing.
+-- Forward only, re-runnable. With natural_on false the trigger writes nothing and every hunk is skipped, except for a
+-- call that was held or moved while it was on: the hold and the next calling day are kept (`hold`), and a typed yes
+-- does not free that call (`held`, N76).
 -- ROLLBACK: natural_on off (at once), then unset the env arm. To take it out: a forward migration re-declares
 -- both functions from 0246 (these bodies with their hunks stripped) and drops the trigger. Switching off
 -- settles the holds of item 8 in the same call: nobody who typed "no" is dialled because of it. The warm ones
@@ -2539,6 +2542,33 @@ begin
 end;
 $$;
 
+-- N76: natural chat is off (either arm) and "Are you not interested in this role?" still holds a warm call. A typed "yes",
+-- "haan" or "ok" may be the answer to that question, so it frees nothing: the call stays held and the team sees it. Free
+-- it "Call me" (a button, or the words: the API marks them `call_ask` or `tap`), a time or "tomorrow", as before. True:
+-- held, nothing else to do. With our own arm on and only the API's off, a question of the booking code (0246, a live
+-- WhatsApp booking) is left to that code.
+create or replace function screening_v2.whatsapp_natural_yes_held(p_thread_id uuid, p_item jsonb, p_now timestamptz)
+returns boolean
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+begin
+  if p_item ->> 'call_ask' = 'true' or p_item ->> 'tap' = 'true' or not exists (
+       select 1 from screening_v2.whatsapp_threads t
+         join screening_v2.phone_engagements e on e.application_link_id = t.application_link_id
+        where t.id = p_thread_id and t.lane = 'warm' and t.pending_confirm = 'no' and e.terminal_at is null
+          and screening_v2.whatsapp_natural_hold(e.id, p_now) ->> 'ask' = 'no'
+          and (not screening_v2.whatsapp_natural_on() or not exists (
+                 select 1 from screening_v2.phone_appointments ap
+                  where ap.engagement_id = e.id and ap.source = 'candidate_whatsapp' and ap.status in ('scheduled', 'confirmed')))) then
+    return false;
+  end if;
+  update screening_v2.whatsapp_threads set needs_team = true, updated_at = p_now where id = p_thread_id;
+  return true;
+end;
+$$;
+
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 -- §8. Re-declared: the inbound record, 0246 byte for byte plus the 0260 hunks.
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
@@ -2778,6 +2808,13 @@ begin
       end if;
     end if;
     -- ▲ 0260 natural route
+    -- ▼ 0260 natural held
+    if not v_nat and v_kind = 'text' and v_action = 'yes'
+       and screening_v2.whatsapp_natural_yes_held(v_thr, v_item, p_now) then   -- N76
+      v_actions := v_actions || jsonb_build_object('nat_held', coalesce((v_actions ->> 'nat_held')::integer, 0) + 1);
+      continue;
+    end if;
+    -- ▲ 0260 natural held
     -- ▼ 0246 book map
     -- M063: a booking button (a list row, Yes call then, Other times / Change time, Cancel this time), or a
     -- typed whole-message time the API read (item `book`), is booking code's on a Christy thread. Switch off:
@@ -2953,6 +2990,8 @@ comment on function screening_v2.whatsapp_natural_else_form(text) is
   '0260 "Natural chat": true when the last question of a chat reply is an "anything else?" form.';
 comment on function screening_v2.whatsapp_natural_call_state(uuid) is
   '0260 "Natural chat": live, done, ended or none for the newest cycle of an application.';
+comment on function screening_v2.whatsapp_natural_yes_held(uuid, jsonb, timestamptz) is
+  '0260 "Natural chat": while it is off, a typed yes never frees a warm call held by "are you not interested?" (N76).';
 comment on function screening_v2.whatsapp_natural_ringing(uuid, timestamptz) is
   '0260 "Natural chat": talking, calling, waiting (a press that cannot go out now) or null (N63).';
 comment on function screening_v2.whatsapp_natural_talking(uuid, timestamptz) is
