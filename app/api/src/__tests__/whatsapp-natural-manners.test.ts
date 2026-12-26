@@ -13,6 +13,7 @@ import { CHAT_RULE, chatVoiceOf, christyCanDo, lexyCanDo, mayAskWhoSheIs, natura
 import { BOOK_LIST_BODIES, panelText, renderReply } from '../integrations/whatsapp/render.js';
 import { NATURAL_DRAFT_TEXTS, HINGLISH_TEXT_CODES, NATURAL_NO_DETAIL_CONFIRMED, NATURAL_WHICH_ROLE_HI } from '../integrations/whatsapp/texts-natural-draft.js';
 import { NATURAL_TEXT_CODES } from '../integrations/whatsapp/texts-natural.js';
+import { classifyInbound } from '../integrations/whatsapp/classify.js';
 import { LEXY_REPLY_AI_DISCLOSURE, NO_DETAIL_VARIANTS, REPLY_AI_DISCLOSURE } from '../integrations/whatsapp/texts.js';
 
 type Bot = 'christy' | 'lexy';
@@ -221,6 +222,25 @@ describe('N8, N50: the Hinglish texts', () => {
       if (code.includes(SLOT)) for (const w of ['Wed 4 Nov', '3:30 PM']) expect([code, b.includes(w)]).toEqual([code, true]);
     }
     expect(n).toBeGreaterThan(35);
+  });
+  it('N71: no Hinglish line promises more than its English line', () => {
+    const line = (code: string) => words(code, 'hi')!.body;
+    expect(line('tap_calling')).toBe('Abhi call kar rahi hoon. Aapka phone do-teen minute mein bajna chahiye.');
+    expect(line('tap_lapsed')).toMatch(/main phir koshish karungi\.$/);
+    expect(line(`bkmoved_${SLOT}`)).toMatch(/aas-paas book hai\./);
+    // "abhi" (not yet) would announce news that nobody promised.
+    expect(line('nat_done')).not.toContain('abhi');
+    // A call, a ring or a reply that surely comes is said only where the English says "I'll call you".
+    for (const code of CODES) {
+      const hi = words(code, 'hi')?.body ?? '';
+      expect([code, /bajega|zaroor|pakka|guarantee/i.test(hi)]).toEqual([code, false]);
+      if (/call karungi/.test(hi)) expect([code, /I'll call you|Otherwise I'll call/.test(words(code, 'en')!.body)]).toEqual([code, true]);
+    }
+  });
+  it('N75: the question has no "band": those words are a STOP, here as everywhere', () => {
+    expect(words('confirm_no', 'hi')!.body).not.toMatch(/\bband\b/i);
+    for (const t of ['band kar do', 'band karo', 'Band kar do.', 'बंद कर दो']) expect([t, classifyInbound(t)]).toEqual([t, 'stop']);
+    for (const t of ['close kar do', 'haan close kar do', 'close kar dijiye']) expect([t, /stop/.test(classifyInbound(t))]).toEqual([t, false]);
   });
   it('every Hinglish text belongs to a code that exists, and the list texts are complete', () => {
     for (const key of Object.keys(HINGLISH_TEXT_CODES)) {
