@@ -465,6 +465,25 @@ describe('candidateDisplayStatus (stored status + phone progress)', () => {
     expect(candidateDisplayStatus({ status: 'new' }).title).toBe('Status: new');
   });
 
+  it('says what the queue does next only while the row waits for a call', () => {
+    const words = (phone_state: string | null, phone_state_reason: string) => candidateDisplayStatus({ status: 'queued', phone_state, phone_state_reason }).title;
+    for (const [reason, text] of [
+      ['same_day_retry_due', 'another try is due'], ['call_now', 'Brought forward'], ['appointment_missed', 'back in the queue'],
+      ['appointment_lost', 'back in the queue'], ['appointment_window_restored', 'back in the queue'], ['callback_deferred_in_call', 'redial next day'],
+    ]) {
+      expect(words('eligible', reason), reason).toContain(text);
+      expect(words('awaiting_retry', reason), reason).toContain(text);
+      for (const over of ['completed', 'in_call', 'dialing', 'scheduled']) expect(words(over, reason), `${over} ${reason}`).not.toContain(text);
+    }
+    // A reason about what happened stays.
+    expect(words('completed', 'late_score_after_stranded_abort')).toContain('score arrived late');
+  });
+
+  it('a booked call that was not made is not put on the candidate, and a missing date is not called missing consent', () => {
+    expect(engagementReasonLabel('appointment_missed')).toBe('The booked call was not made in time; back in the queue');
+    expect(engagementReasonLabel('consent_evidence_missing')).not.toMatch(/consent/i);
+  });
+
   it('puts the same phone facts in VISIBLE detail text (not hover-only), and none on a decided status', () => {
     const ds = candidateDisplayStatus({
       status: 'queued',

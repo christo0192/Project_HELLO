@@ -19,14 +19,18 @@ function clientReturning(result: { data?: unknown; error?: unknown }): {
 }
 
 describe('createFunnelRuntime', () => {
-  it('an idle loop rests for the configured interval, not for a minute', async () => {
+  it.each([
+    ['diff', { status: 'ok', rows: 0, changed: 0 }, 890_000, 900_000],
+    // No refresh on view in this mode: an idle pass is repeated after a minute.
+    ['rebuild', { status: 'ok', rows: 0 }, 1_000, 60_000],
+  ] as const)('an idle loop in %s mode rests for the right time', async (mode, answer, least, most) => {
     vi.stubEnv('SCHEDULER_INTERVAL_MODE', 'honor');
     try {
-      const { client } = clientReturning({ data: { status: 'ok', rows: 0 } });
+      const { client } = clientReturning({ data: answer });
       const delays: number[] = [];
       let fire: () => void = () => undefined;
       const handle = createFunnelRuntime({
-        config: ENABLED,
+        config: { ...ENABLED, mode },
         client,
         scheduler: {
           setTimer: (fn, ms) => { delays.push(ms); fire = fn; return {}; },
@@ -40,8 +44,8 @@ describe('createFunnelRuntime', () => {
         await vi.waitFor(() => expect(delays).toHaveLength(i + 1));
       }
       for (const ms of delays.slice(1)) {
-        expect(ms).toBeGreaterThan(890_000);
-        expect(ms).toBeLessThanOrEqual(900_000);
+        expect(ms).toBeGreaterThan(least);
+        expect(ms).toBeLessThanOrEqual(most);
       }
       await handle.scheduler.stop();
     } finally {

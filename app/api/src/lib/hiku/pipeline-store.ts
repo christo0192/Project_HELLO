@@ -62,6 +62,8 @@ export interface HikuPipelinePerson {
     noAnswerLimit?: number | null;
     /** When the row was last written (a Call now or a call back of today is never held by the slot: 0251). */
     updatedAt?: string | null;
+    /** phone_engagements.call_now_at (0214): a recruiter asked in Ashby for a call now. */
+    callNowAt?: string | null;
   } | null;
   /** The newest dial of that row: its outcome class and whether it was answered. */
   lastAttempt: { outcome: string | null; answered: boolean } | null;
@@ -177,8 +179,11 @@ const NO_ANSWER_OUTCOMES = new Set(['no_answer', 'busy', 'voicemail']);
 //      the last dial and fewer than two were made (0095 sweep_phone_same_day_retry, phone_same_day_retry_delay
 //      = 5 hours; edge #27b), else when the IST day rolls (0045 sweep_phone_day_rolled, edge #27).
 //   6. a re-dial on a later IST day than the last dial waits for its own minute of that day, 10:00 to 19:59 IST
-//      (0251 phone_retry_slot_holds, while phone_dial_rules.retry_slot_on), unless it was brought forward today
-//      (Call now 0214, the person rang back 0253) or a booked slot is still owed a dial.
+//      (0251 phone_retry_slot_holds, while phone_dial_rules.retry_slot_on), unless it was brought forward today or
+//      a booked slot is still owed a dial. A row that was already due keeps its reason when a call is asked for:
+//      only a stamp is written, and the urgent reads offer the row without looking at the slot. The stamp of Call
+//      now (0214) is on the row and read here; a call back (0253) and a WhatsApp tap (0230) are kept elsewhere,
+//      so the words of `retry_slot` leave room for them.
 // Also read: the routing block (0208 phone_route_verdict `stage_conflict`: never called) and the no-answer budget
 // (0208 admit `no_answer_budget_exhausted`). What these reads cannot see, so never stated as the cause and never
 // "will be called" for a row that is due now: the fleet's daily dial cap and the calls already running (0208 admit
@@ -195,6 +200,8 @@ export const DIALLER_SAME_DAY_RETRY_DELAY_MS = 5 * 60 * 60 * 1000;
 /** 0042 calling window, IST minutes of the day: 09:00 inclusive to 21:00 exclusive. */
 const WINDOW_OPEN_MIN = 9 * 60;
 const WINDOW_CLOSE_MIN = 21 * 60;
+/** 0214 list_phone_call_now_due: how long a recruiter's Call now counts. */
+export const CALL_NOW_COUNTS_MS = 30 * 60 * 1000;
 const IST_MS = 330 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -226,6 +233,8 @@ export function retrySlotAt(engagementId: string, ms: number): number {
 function retrySlotHolding(p: HikuPipelinePerson, ms: number): number | null {
   const e = p.engagement;
   if (!e?.id || p.callbackOwed === true) return null;
+  const asked = e.callNowAt ? Date.parse(e.callNowAt) : NaN;
+  if (asked <= ms && ms - asked < CALL_NOW_COUNTS_MS) return null;
   const day = istDayOf(ms);
   const updated = e.updatedAt ? Date.parse(e.updatedAt) : NaN;
   if (e.reason === 'call_now' && Number.isFinite(updated) && istDayOf(updated) === day) return null;
@@ -247,7 +256,7 @@ export const NEXT_TRY_WORDS: Readonly<Record<HikuNextTryRule, string>> = Object.
   not_before_next_eligible: 'not before the time the dialler set for the next try',
   same_day_retry: 'one more try today, no sooner than 5 hours after the last try',
   next_calling_day: 'no more tries today; the next try is on the next calling day',
-  retry_slot: 'a try on a later day than the last call: the dialler spreads these between 10:00 and 20:00 IST, each person at their own time of the day, and does not call sooner',
+  retry_slot: 'a try on a later day than the last call: the dialler spreads these between 10:00 and 20:00 IST, each person at their own time of the day, unless the person or a recruiter asks for a call now',
   calling_hours: 'not before the calling hours open (calls go out only from 09:00 to 21:00 IST)',
   due_now: 'due now but not dialled yet, and what holds it is not in these reads: the dialler\'s daily cap, calls already running, the routing lane switches (cold / warm), the WhatsApp step before a cold call, consent, a resume not yet ready, or another application of the same person dialled today',
   dial_limit: 'three dials used in this cycle: the dialler closes it instead of calling again',
@@ -538,7 +547,7 @@ export function createSupabasePipelineReader(client: SupabaseClient): HikuPipeli
 
     const engagements = await byChunks(ids, (chunk) => client
       .from('phone_engagements')
-      .select('id, candidate_id, application_link_id, state, state_reason, next_eligible_at, no_answer_attempts, no_answer_limit, cycle_number, session_id, created_at, updated_at')
+      .select('id, candidate_id, application_link_id, state, state_reason, next_eligible_at, no_answer_attempts, no_answer_limit, cycle_number, session_id, created_at, updated_at, call_now_at')
       .in('candidate_id', chunk));
     const linkIds = [...new Set(engagements.map((e) => str(e.application_link_id)).filter((id): id is string => id !== null))];
     const links = await byChunks(linkIds, (chunk) => client.from('ashby_application_links').select('id, job_mapping_id, terminal_state, routing_block').in('id', chunk));
@@ -611,7 +620,7 @@ export function createSupabasePipelineReader(client: SupabaseClient): HikuPipeli
       return {
         candidateId: cid,
         name: str(c.name),
-        engagement: e ? { ...(eid ? { id: eid } : {}), updatedAt: str(e.updated_at), state: str(e.state) ?? 'unknown', reason: str(e.state_reason), nextEligibleAt: str(e.next_eligible_at), noAnswerAttempts: int(e.no_answer_attempts), noAnswerLimit: int(e.no_answer_limit), sessionBound: str(e.session_id) !== null } : null,
+        engagement: e ? { ...(eid ? { id: eid } : {}), updatedAt: str(e.updated_at), callNowAt: str(e.call_now_at), state: str(e.state) ?? 'unknown', reason: str(e.state_reason), nextEligibleAt: str(e.next_eligible_at), noAnswerAttempts: int(e.no_answer_attempts), noAnswerLimit: int(e.no_answer_limit), sessionBound: str(e.session_id) !== null } : null,
         lastAttempt: a ? { outcome: str(a.outcome_class), answered: typeof a.answered_at === 'string' } : null,
         ...(eid && !attemptRead.capped.has(eid) ? { dials: dialsFromRows(dialsOf.get(eid) ?? []) } : {}),
         ...(eid && !attemptRead.capped.has(eid) && !slotRead.capped.has(eid) ? { callbackOwed: callbackOwed(spentSlots.get(eid) ?? [], dialsOf.get(eid) ?? []) } : {}),

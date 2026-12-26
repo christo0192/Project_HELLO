@@ -207,6 +207,17 @@ const PHONE_IN_PROGRESS_DETAIL: Readonly<Record<string, string>> = {
   completed: 'Call completed, awaiting score',
 };
 
+/**
+ * Reasons that say what the queue does next. The reason stays on the row until the next dial, so they are true
+ * only while the row waits for one: a finished call never reads as "another try is due".
+ */
+const QUEUE_REASONS: ReadonlySet<string> = new Set([
+  'same_day_retry_due', 'call_now', 'callback_deferred_in_call', 'appointment_missed', 'appointment_lost', 'appointment_window_restored',
+]);
+function queueReasonIsOver(state: string | null, reason: string | null | undefined): boolean {
+  return typeof reason === 'string' && QUEUE_REASONS.has(reason) && state !== null && state !== 'eligible' && state !== 'awaiting_retry';
+}
+
 /** Reached dials, or null when unknown (absent, null or malformed). */
 function knownDialCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
@@ -245,7 +256,7 @@ export function candidateDisplayStatus(c: CandidateDisplayInput): CandidateDispl
   // reason instead, when the caller has it.
   const reason = abandoned
     ? screeningAbandonedEvidenceWords(c.evidence_reason)
-    : engagementReasonLabel(c.phone_state_reason);
+    : queueReasonIsOver(phoneState, c.phone_state_reason) ? '' : engagementReasonLabel(c.phone_state_reason);
   // The phone cycle's own words, unless the badge already says them.
   const phoneStateWords = phoneState && !phoneKey
     ? PHONE_IN_PROGRESS_DETAIL[phoneState] ?? `Phone cycle – ${engagementStateTerm(phoneState).label}`
@@ -463,10 +474,10 @@ const ENGAGEMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   // 0199: abandoned_no_answer, the most dials a cycle gets.
   dial_limit_reached: 'Called 3 times, the most we call',
   // Back in the queue, or moved in it.
-  same_day_retry_due: 'No answer; due for a second try the same day',
-  call_now: 'Moved to the front of the queue',
+  same_day_retry_due: 'No answer last time; another try is due',
+  call_now: 'Brought forward: a call was asked for',
   candidate_callback_confirmed: 'Asked to be called back; time booked',
-  appointment_missed: 'Missed a booked call; back in the queue',
+  appointment_missed: 'The booked call was not made in time; back in the queue',
   appointment_lost: 'The booked call was lost on our side; back in the queue',
   appointment_window_restored: 'Booked call cancelled when the calling hours changed; back in the queue',
   infra_deferred: 'Call put off by a fault on our side',
@@ -475,13 +486,13 @@ const ENGAGEMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   phone_invalid: 'No usable phone number',
   duplicate_application: 'Held: the same person has another application',
   ingestion_not_ready: 'The resume is not ready yet',
-  mapping_not_enabled: 'The job is not switched on in HIKU',
-  application_terminal: 'The application was closed in Ashby',
+  mapping_not_enabled: 'The job or its agent is not switched on in HIKU',
+  application_terminal: 'The application is closed',
   identity_mismatch: 'The candidate or the agent does not match the application',
-  consent_evidence_missing: 'No consent on record',
+  consent_evidence_missing: 'The application date is missing or not valid',
   consent_not_granted: 'Consent was not given',
   consent_expired: 'Consent has expired',
-  consent_subset_missing: 'Consent does not cover everything the call needs',
+  consent_subset_missing: 'Consent does not match the current consent text',
   consent_template_inactive: 'The consent text is no longer in use',
 };
 

@@ -96,8 +96,11 @@ export function createFunnelRuntime(
         // The configured interval is the real one under SCHEDULER_INTERVAL_MODE=honor.
         // Whoever looks at the figures brings them up to date first (`ensureFresh()`
         // in lib/funnel/refresh.ts), so this timer only keeps the roll-up moving
-        // while nobody looks.
+        // while nobody looks. Only `diff` refreshes on view: in `rebuild` a pass that
+        // changed nothing is repeated after a minute, or the figures could be a whole
+        // interval old.
         intervalMs: config.refreshIntervalMs,
+        ...(refresher.mode === 'diff' ? {} : { idleCeilingMs: 60_000 }),
         tick,
       },
     ],

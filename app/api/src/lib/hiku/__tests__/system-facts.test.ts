@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { PHONE_OUTCOME_CLASSES } from '../../phone-screening/index.js';
-import { classifyInProcess, createSupabasePipelineReader, NEXT_TRY_WORDS, retrySlotAt, type HikuPipelineDial, type HikuPipelinePerson } from '../pipeline-store.js';
+import { CALL_NOW_COUNTS_MS, classifyInProcess, createSupabasePipelineReader, NEXT_TRY_WORDS, retrySlotAt, type HikuPipelineDial, type HikuPipelinePerson } from '../pipeline-store.js';
 import { HIKU_REPORT_ROW_LABELS } from '../report-messages.js';
 import { VERDICT_WORDS } from '../tools/candidate-shapers.js';
 import { DIAL_OUTCOME_WORDS } from '../tools/pipeline-tools.js';
@@ -72,12 +72,25 @@ describe('the re-dial spread (0251)', () => {
     expect(classifyInProcess(redial(), { ...on(NINE), retrySlotOn: false })).toMatchObject(due);
     expect(classifyInProcess(redial({ dials: [], lastAttempt: null }), on(NINE))).toMatchObject(due);
     expect(classifyInProcess(redial({ callbackOwed: true }), on(NINE))).toMatchObject(due);
-    // Brought forward today (Call now, or the person rang back: 0214, 0253); a day later it is ordinary again.
+    // Brought forward today; a day later it is ordinary again.
     expect(classifyInProcess(redial({}, { reason: 'call_now', updatedAt: '2026-12-18T03:30:30.000Z' }), on(NINE))).toMatchObject(due);
     expect(classifyInProcess(redial({}, { reason: 'call_now', updatedAt: '2026-12-17T12:00:00.000Z' }), on(NINE))).toMatchObject({ nextTry: 'retry_slot' });
     // A second try on the same day keeps the five hours.
     const second = redial({ dials: [dial('2026-12-18T03:31:00.000Z')] }, { state: 'awaiting_retry' });
     expect(classifyInProcess(second, on('2026-12-18T04:00:00.000Z'))).toMatchObject({ nextTry: 'same_day_retry', nextCallAt: '2026-12-18T08:31:00.000Z' });
+  });
+
+  it('a row that was already due and is asked for now: only the stamp says so, for as long as the dialler counts it', () => {
+    const asked = (iso: string) => classifyInProcess(redial({}, { callNowAt: iso }), on(NINE));
+    expect(asked('2026-12-18T03:30:30.000Z')).toMatchObject({ nextTry: 'due_now', nextCallAt: null });
+    expect(asked('2026-12-18T03:01:00.000Z')).toMatchObject({ nextTry: 'retry_slot' });
+    expect(asked('2026-12-18T03:32:00.000Z')).toMatchObject({ nextTry: 'retry_slot' });
+    // The same half hour as the read that offers these rows.
+    const read = sql.map((s) => /create or replace function screening_v2\.list_phone_call_now_due\([\s\S]*?\$\$;/.exec(s)?.[0]).filter(Boolean).pop() ?? '';
+    expect(read).toContain(`call_now_at > p_now - interval '${CALL_NOW_COUNTS_MS / 60_000} minutes'`);
+    // A call back and a WhatsApp tap are not on the row, so the words never promise that nothing goes out sooner.
+    expect(NEXT_TRY_WORDS.retry_slot).toMatch(/unless the person or a recruiter asks for a call now/);
+    expect(NEXT_TRY_WORDS.retry_slot).not.toMatch(/sooner/);
   });
 
   it('the reader brings the switch and the row the time is worked out from', async () => {
@@ -86,7 +99,7 @@ describe('the re-dial spread (0251)', () => {
       ashby_job_mappings: [{ id: JOB, status: 'enabled', archived_at: null }],
       candidate_list_facts: [{ candidate_id: 'c1', ashby_job_mapping_id: JOB, candidate_group: 'in_process' }],
       candidates: [{ id: 'c1', name: null, owner_id: 'o1', phone_e164: null }],
-      phone_engagements: [{ id: ENG, candidate_id: 'c1', application_link_id: 'l1', state: 'eligible', state_reason: 'call_now', updated_at: NINE }],
+      phone_engagements: [{ id: ENG, candidate_id: 'c1', application_link_id: 'l1', state: 'eligible', state_reason: 'call_now', updated_at: NINE, call_now_at: NINE }],
       phone_dial_rules: [{ id: true, retry_slot_on: true }],
     };
     const client = { from: (table: string) => {
@@ -96,7 +109,7 @@ describe('the re-dial spread (0251)', () => {
     } };
     const facts = await createSupabasePipelineReader(client as never)({ jobId: JOB, ownerId: null });
     expect(facts.retrySlotOn).toBe(true);
-    expect(facts.inProcess[0].engagement).toMatchObject({ id: ENG, reason: 'call_now', updatedAt: NINE });
+    expect(facts.inProcess[0].engagement).toMatchObject({ id: ENG, reason: 'call_now', updatedAt: NINE, callNowAt: NINE });
   });
 });
 
