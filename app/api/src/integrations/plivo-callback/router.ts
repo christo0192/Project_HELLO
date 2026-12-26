@@ -15,8 +15,8 @@
  * With inbound calls switched on (`PHONE_INBOUND_BOT_ENABLED` and its settings)
  * a known caller is put through to the bot instead: inbound.ts decides, and
  * everybody else, and every fault, still gets the greeting. Switched off,
- * /answer, /digits and /hangup do exactly what they did before: one comparison
- * of a setting is all that is added. /inbound-dial-result works whatever that
+ * /answer, /digits and /hangup do exactly what they did before: reading the
+ * settings is all that is added. /inbound-dial-result works whatever that
  * switch says, so a call that was bridged before it was turned off still ends well.
  *
  * ── THE GATES, IN ORDER (design §5.2) ─────────────────────────────────
@@ -165,8 +165,10 @@ export interface PlivoCallbackAudioHolder {
   stop(): void;
 }
 
+const wantsInboundClips = (c: PhoneInboundConfig): boolean => c.enabled && c.unknownClips;
+
 export function createPlivoCallbackAudioHolder(make: (baseUrl: string) => RefreshingCallbackAudio =
-  (baseUrl) => createCallbackAudio({ baseUrl, inboundClips: loadPhoneInboundConfig().unknownClips })): PlivoCallbackAudioHolder {
+  (baseUrl) => createCallbackAudio({ baseUrl, inboundClips: wantsInboundClips(loadPhoneInboundConfig()) })): PlivoCallbackAudioHolder {
   let current: { readonly baseUrl: string; readonly audio: RefreshingCallbackAudio } | undefined;
   return {
     get(audioBaseUrl: string): RefreshingCallbackAudio {
@@ -433,9 +435,10 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
       }
       if (route === 'inbound-dial-result') {
         const said = readParam(body, 'dialstatus')?.toLowerCase() ?? '';
+        const cause = readParam(body, 'dialhangupcause') ?? 'none';
         logger.info('unknown_event', {
           error_type: 'plivo_callback_inbound_dial', error_category: DIAL_STATUSES.includes(said) ? said : 'other',
-          phase: (readParam(body, 'dialhangupcause') ?? 'none').toLowerCase().replace(/[^a-z]+/g, '_').slice(0, 40),
+          phase: /^[A-Za-z_]{1,40}$/.test(cause) ? cause.toLowerCase() : 'other',
         });
         // What counts is whether they talked, not Plivo's word: the far side picks up before the bot speaks.
         const result = await (await inboundCalls()).dialResult(callUuid);

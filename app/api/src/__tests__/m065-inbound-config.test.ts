@@ -26,7 +26,7 @@ it('a switch is on for exactly on or true', () => {
 });
 
 describe('the times', () => {
-  const of = (env: Record<string, string>) => { const c = inboundConfig(env); return [c.on, c.deadlineMs]; };
+  const of = (env: Record<string, string | undefined>) => { const c = inboundConfig(env); return [c.on, c.deadlineMs]; };
   it('unset, the reply gets 5,500 or what the bridge leaves', () => {
     expect(of({})).toEqual([true, 5_500]);
     expect(of({ PHONE_INBOUND_BRIDGE_ALLOWANCE_MS: '3500' })).toEqual([true, 4_500]);

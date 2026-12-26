@@ -106,6 +106,17 @@ describe('switched off', () => {
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect([out.loaded, out.sdk, out.server, out.lookups, out.from, network.mock.calls]).toEqual([0, [], [], 0, [], []]);
   });
+  it('the clips for unknown callers are looked for only with both switches on', async () => {
+    const network = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', network);
+    for (const [bot, clips, files] of [['off', 'on', 6], ['on', 'off', 6], ['on', 'on', 8]] as const) {
+      network.mockClear();
+      const t = await app({ PHONE_INBOUND_BOT_ENABLED: bot, PHONE_INBOUND_UNKNOWN_CLIPS: clips, PLIVO_CALLBACK_AUDIO_BASE_URL: 'https://audio.example.test' });
+      if (bot === 'on') await t.load();
+      t.prime();
+      await vi.waitFor(() => expect(network).toHaveBeenCalledTimes(files), 20_000);
+    }
+  });
   it('the end of a bridge still works', async () => {
     const t = await app({ PHONE_INBOUND_BOT_ENABLED: 'off' });
     await t.load();

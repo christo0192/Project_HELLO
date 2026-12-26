@@ -172,6 +172,12 @@ describe('/inbound-dial-result', () => {
       }
     }
   });
+  it('the cause of a hang-up is logged only when it looks like one of Plivo\'s', async () => {
+    for (const [cause, logged] of [['NORMAL_CLEARING', 'normal_clearing'], [`Mr ${FROM}`, 'other'], ['x@y.test', 'other'], ['A'.repeat(41), 'other']]) {
+      const { lines } = await withLogs(() => setup().post('inbound-dial-result', { DialStatus: 'failed', DialHangupCause: cause! }));
+      expect(lines.join('\n')).toContain(`"phase":"${logged}"`);
+    }
+  });
   it('a fault, or a bad call id: goodbye', async () => {
     expect((await setup({ result: new Error('x') }).post('inbound-dial-result')).text).toBe(GOODBYE);
     const t = setup();

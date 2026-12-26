@@ -34,9 +34,9 @@ export function createInboundWiring(config: PhoneInboundConfig): InboundWiring {
   const clients = createPhoneRoomClients(credentials, agentName);
   const missing = async (): Promise<never> => { throw new Error('livekit_not_configured'); };
   const admin = createRoomAdmin(credentials);
-  const store = createInboundCallStore(supabase);
+  const store = createInboundCallStore(supabase as never);
   const rooms = createInboundRooms({
-    sessions: createPhoneSessionPort(createPhoneRuntimeReader(supabase)),
+    sessions: createPhoneSessionPort(createPhoneRuntimeReader(supabase as never)),
     calls: store,
     rooms: clients?.rooms ?? { createRoom: missing, updateRoomMetadata: missing, listParticipants: missing },
     dispatch: clients?.dispatch ?? { createDispatch: missing },
