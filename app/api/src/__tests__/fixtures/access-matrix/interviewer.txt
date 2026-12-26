@@ -2815,7 +2815,7 @@ mine: 200, handler ran
   function resolve_allowlist_access {"p_email":"interviewer.person@dexity.com","p_user_id":"<user:interviewer>"}
   read call_sessions where id eq <session:target>
   storage upload recordings_v2
-other: 403, handler ran
+other: 403, stopped before the handler
   > error = access_denied
   function resolve_allowlist_access {"p_email":"interviewer.person@dexity.com","p_user_id":"<user:interviewer>"}
   read call_sessions where id eq <session:target>

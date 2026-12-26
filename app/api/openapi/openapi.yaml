@@ -13081,6 +13081,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CandidateCompleteResponse'
+        '410':
+          description: Legacy browser screening is retired (LEGACY_BROWSER_SCREENING_ENABLED=false). Stable code `browser_screening_retired`; answered before the body is read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleError'
         '400':
           description: Request validation failed.
           content:
@@ -13123,7 +13129,7 @@ paths:
     post:
       tags: [livekit]
       operationId: uploadRecording
-      summary: Upload a recording bound to a session (grant-token or recruiter auth)
+      summary: Upload a recording bound to a session (grant-token or recruiter auth; the caller and the session are checked before the file is read)
       security:
         - grantToken: []
       requestBody:
@@ -13170,6 +13176,12 @@ paths:
                 $ref: '#/components/schemas/SimpleError'
         '409':
           description: Recording rejected — either recording_already_exists (one recording per session; replay) or authoritative_recording_pending (a LiveKit room-composite egress is active or completing and must be authoritative; browser upload is not accepted while a non-failed egress exists).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimpleError'
+        '410':
+          description: Legacy browser screening is retired (LEGACY_BROWSER_SCREENING_ENABLED=false). Stable code `browser_screening_retired`; answered before the body is read.
           content:
             application/json:
               schema:

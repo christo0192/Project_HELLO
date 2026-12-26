@@ -109,6 +109,7 @@ import {
   type SharedAccessResolver,
 } from './lib/shared-viewer.js';
 import { sharedViewerGate } from './lib/shared-viewer-routes.js';
+import { retiredSessionRoutesGuard } from './lib/legacy-browser-screening.js';
 import { createRateLimitMiddleware, type RateLimitConfig } from './lib/rate-limit.js';
 import {
   createR1MeetExchangeRateLimit,
@@ -627,6 +628,9 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.use('/api/assess', createRateLimitMiddleware({ config: strictRateLimit, prefix: 'assess:', useUserKey: true }));
   app.use('/api/resumes', createRateLimitMiddleware({ config: strictRateLimit, prefix: 'resumes:', useUserKey: true }));
   app.use('/api/livekit', createRateLimitMiddleware({ config: strictRateLimit, prefix: 'livekit:', useUserKey: true }));
+  // The two retired browser-interview session routes need no login, so their 410 is answered here,
+  // ahead of the shared JSON parser below. The router carries the same guard for every other mount.
+  app.use(retiredSessionRoutesGuard);
   // Recordings: the download/revoke paths keep the STRICT bucket, but the
   // 0038 operator health surface must not sit behind it. An ops poller on a
   // tight interval would exhaust 20 requests/window, and a throttled read is

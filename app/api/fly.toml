@@ -192,9 +192,9 @@ primary_region = "sin"
   # "false" makes POST /api/livekit/start|invite|preflight|exchange, POST
   # /api/candidate-consent/status|submit (and the Ashby Mission Control manual
   # invite) answer 410 browser_screening_retired, and the web hides the
-  # "Browser voice screening" card. Sessions that already
-  # started keep running to completion (worker-context, /complete, recording and
-  # scoring are not gated). The code default when unset is "true", so removing
+  # "Browser voice screening" card. Since the drain ended, POST
+  # /api/livekit/:id/complete and /:id/recording answer the same 410 before the
+  # body is read. worker-context, /grant/recording and scoring are not gated. The code default when unset is "true", so removing
   # this line or setting "true" restores the lane. Merging this IS the
   # retirement: the owner's Q1/Q3/Q4/Q5 usage evidence is a hard merge
   # precondition. Fast flip or rollback without a PR cycle:
