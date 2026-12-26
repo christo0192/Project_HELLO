@@ -146,7 +146,8 @@ class NotAStop(unittest.TestCase):
                      "दोबारा कॉल मत करना, अभी बोलिए.", "फिर कॉल मत करना, अभी बात करते हैं."):
             with self.subTest(text=text):
                 self.assertNotIn(read(text), (phone.CLASSIFY_OPT_OUT, phone.CLASSIFY_REFUSED, phone.CLASSIFY_HUMAN))
-                self.assertTrue(inbound.takes_the_call_now(text))
+                # An order behind the "now" is no yes either: the judge decides.
+                self.assertEqual(inbound.takes_the_call_now(text), not text.startswith("Main free"))
         for text in ("Abhi busy hoon, call mat karo.", "Abhi baat nahi kar sakta, dobara call mat karna.",
                      "Main free nahi hoon, call mat karo.", "Dobara call mat karna."):
             with self.subTest(text=text):
