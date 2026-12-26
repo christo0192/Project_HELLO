@@ -1,8 +1,8 @@
 /**
  * whatsapp/texts-times.ts: every new fixed text of M066 "Everyday times" (release B), in one place (ruling N22).
  *
- * EVERY TEXT HERE IS not yet confirmed: the owner has to read it before `natural_times_on` is switched on. English
- * only (the Hinglish wordings belong to release C); no dashes, no curly quotes, no emoji. The codes are written by 0261
+ * EVERY TEXT HERE IS not yet confirmed: the owner has to read it before `natural_times_on` is switched on. English and,
+ * for a chat in Hinglish, the same in Hinglish (N90); the Hinglish one never promises more. No dashes, no curly quotes, no emoji. The codes are written by 0261
  * and only while that switch and natural chat are both on.
  */
 import { slotDayLabel, slotInstant, slotOf, slotTimeLabel } from './book-time.js';
@@ -18,9 +18,24 @@ export const TIMES_SOFT = "No problem. I'll still call you within calling hours,
 /** not yet confirmed (T5, cold question not answered); with Yes, call me / Not interested. */
 export const TIMES_SOFT_COLD = 'No problem. Tap a button whenever you decide.';
 
+/** not yet confirmed (T3 in Hinglish). */
+export const TIMES_OFFER_HINGLISH = 'Kaunsa time aapko theek rahega? Ek time tap kijiye, main tab call karungi.';
+/** not yet confirmed (T4 in Hinglish). {when} = "aaj 6 PM". */
+export const TIMES_OFFER_HOLD_HINGLISH = 'Theek hai, {when} se pehle nahi. Kaunsa time aapko theek rahega?';
+/** not yet confirmed (T4b in Hinglish). */
+export const TIMES_OFFER_MOVE_HINGLISH = 'Aapki call {day} ko {time} par booked hai. Time badalna ho to naya time tap kijiye.';
+/** not yet confirmed (T5 in Hinglish). */
+export const TIMES_SOFT_HINGLISH = 'Koi baat nahi. Main aapko calling hours mein call karungi, ya aap ek time chun sakte hain.';
+/** not yet confirmed (T5, cold, in Hinglish). */
+export const TIMES_SOFT_COLD_HINGLISH = 'Koi baat nahi. Jab aap decide kar lein, tab ek button tap kijiye.';
+
 export const TIMES_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
   TIMES_OFFER, TIMES_OFFER_HOLD, TIMES_OFFER_MOVE, TIMES_SOFT, TIMES_SOFT_COLD,
+  TIMES_OFFER_HINGLISH, TIMES_OFFER_HOLD_HINGLISH, TIMES_OFFER_MOVE_HINGLISH, TIMES_SOFT_HINGLISH, TIMES_SOFT_COLD_HINGLISH,
 ]);
+
+/** The language of the chat, where the caller knows it. */
+export type TimesLanguage = 'en' | 'hinglish';
 
 /** `<days after d0>` and the clock time ("01800" = 18:00 on d0) as an IST slot; null when it is no real time. */
 function slotAfter(d0: string, code: string): string | null {
@@ -30,15 +45,16 @@ function slotAfter(d0: string, code: string): string | null {
   return slotInstant(slot) === null ? null : slot;
 }
 
-/** "6 PM today", "9 AM tomorrow", "2:30 PM on Mon 28 Dec", seen from the day the text goes out. */
-export function whenLabel(slot: string, d0: string): string {
+/** "6 PM today", "9 AM tomorrow", "2:30 PM on Mon 28 Dec", seen from the day the text goes out; "aaj 6 PM" in Hinglish. */
+export function whenLabel(slot: string, d0: string, language: TimesLanguage = 'en'): string {
   const days = Math.round(((slotInstant(`${slot.slice(0, 8)}0000`)?.getTime() ?? 0) - (slotInstant(`${d0}0000`)?.getTime() ?? 0)) / 86_400_000);
   const time = slotTimeLabel(slot);
+  if (language === 'hinglish') return `${days === 0 ? 'aaj' : days === 1 ? 'kal' : slotDayLabel(slot)} ${time}`;
   return days === 0 ? `${time} today` : days === 1 ? `${time} tomorrow` : `${time} on ${slotDayLabel(slot)}`;
 }
 
 /** What a `bkopt*` code of 0261 says: the text and the one to three slots of its buttons. Null when it is malformed. */
-export function readTimesCode(code: string): { body: string; slots: string[] } | null {
+export function readTimesCode(code: string, language: TimesLanguage = 'en'): { body: string; slots: string[] } | null {
   const m = /^(?:bkopt|bkopt([hm])_([0-9]{5}))_([0-9]{8})((?:_[0-9]{5}){1,3})$/.exec(code);
   if (m === null) return null;
   const d0 = m[3]!;
@@ -46,9 +62,11 @@ export function readTimesCode(code: string): { body: string; slots: string[] } |
   if (slots.some((s) => s === null)) return null;
   const at = m[2] === undefined ? null : slotAfter(d0, m[2]);
   if (m[1] !== undefined && at === null) return null;
-  const body = m[1] === 'h' ? TIMES_OFFER_HOLD.replace('{when}', whenLabel(at!, d0))
-    : m[1] === 'm' ? TIMES_OFFER_MOVE.replace('{day}', slotDayLabel(at!)).replace('{time}', slotTimeLabel(at!))
-      : TIMES_OFFER;
+  const [offer, hold, move] = language === 'hinglish' ? [TIMES_OFFER_HINGLISH, TIMES_OFFER_HOLD_HINGLISH, TIMES_OFFER_MOVE_HINGLISH]
+    : [TIMES_OFFER, TIMES_OFFER_HOLD, TIMES_OFFER_MOVE];
+  const body = m[1] === 'h' ? hold.replace('{when}', whenLabel(at!, d0, language))
+    : m[1] === 'm' ? move.replace('{day}', slotDayLabel(at!)).replace('{time}', slotTimeLabel(at!))
+      : offer;
   return { body, slots: slots as string[] };
 }
 

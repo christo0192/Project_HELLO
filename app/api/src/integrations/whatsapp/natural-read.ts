@@ -133,6 +133,10 @@ export function readNatural(text: string): NaturalRead {
  * Release B (T5): the WHOLE message only puts the decision off. No yes, no no: nothing is booked, held or closed by it.
  * A longer sentence with the same words is the chat's.
  */
+/** The words without politeness; "sorry, not sure yet" and "maybe later ok" are the same message. */
+function softWords(text: string): string {
+  return normaliseInbound(text).filter((w) => !POLITE_WORDS.has(w) && !/^(?:ok|okay|sorry|bro|bhai|yaar|ji)$/.test(w)).join(' ');
+}
 const SOFT_NO: ReadonlySet<string> = new Set([
   'dekhte hain', 'dekhte hai', 'dekhte h', 'dekhta hoon', 'dekhta hu', 'dekhti hoon', 'dekhti hu', 'dekhunga', 'dekhungi', 'dekhenge',
   'will try', 'i will try', 'ill try', "i'll try", 'let me see', 'let me think', 'let me check', 'let me check and tell you',
@@ -140,13 +144,36 @@ const SOFT_NO: ReadonlySet<string> = new Set([
   'will tell you', 'i will tell you', 'i will think about it', 'will think about it', 'i need to think', 'i need some time to think',
   'bata dunga', 'bata dungi', 'bata doonga', 'bata doongi', 'bataunga', 'bataungi', 'main bata dunga', 'main bata dungi', 'baad mein bata dunga',
   'baad mein bata dungi', 'baad me bata dunga', 'baad me bata dungi', 'soch ke bata dunga', 'soch ke bata dungi', 'soch ke bataunga', 'soch ke bataungi',
+  // N90: the same in other words; talking it over at home is TALK_IT_OVER below
+  'maybe later', 'may be later', 'not sure yet', 'i am not sure yet', "i'm not sure yet", 'im not sure yet', 'still not sure', 'not decided yet', 'i have not decided yet', "i haven't decided yet", 'havent decided yet',
+  'thinking about it', 'i am thinking about it', "i'm thinking about it", 'im thinking about it', 'still thinking', 'still thinking about it', 'i am still thinking', "i'm still thinking", 'im still thinking',
+  'give me some time to think', 'give me time to think', 'need time to think', 'i need time to think', 'need some time to think',
+  'shayad baad mein', 'shayad baad me', 'baad mein dekhte hain', 'baad me dekhte hain', 'baad mein dekhenge', 'baad me dekhenge', 'abhi sure nahi hoon', 'abhi sure nahi hu', 'abhi sure nahi hun', 'abhi pakka nahi hai', 'abhi pakka nahi',
+  'abhi decide nahi kiya', 'abhi decide nahi kiya hai', 'abhi socha nahi', 'abhi socha nahi hai', 'sochna padega', 'sochna hai', 'soch raha hoon', 'soch raha hu', 'soch raha hun', 'soch rahi hoon', 'soch rahi hu', 'soch rahi hun',
+  'abhi soch raha hoon', 'abhi soch raha hu', 'abhi soch rahi hoon', 'abhi soch rahi hu', 'सोच रहा हूँ', 'सोच रहा हूं', 'सोच रही हूँ', 'सोच रही हूं', 'शायद बाद में', 'बाद में देखते हैं', 'सोचना पड़ेगा',
   'sochta hoon', 'sochta hu', 'sochti hoon', 'sochti hu', 'देखते हैं', 'बता दूंगा', 'बता दूंगी', 'सोचकर बताऊंगा', 'सोचकर बताऊंगी',
-].map((x) => normaliseInbound(x).filter((w) => !POLITE_WORDS.has(w)).join(' ')).filter((x) => x !== ''));
+].map((x) => softWords(x)).filter((x) => x !== ''));
+
+/** "Let me discuss with my family", "ghar pe baat karke bataunga": the whole message, with who and nothing else. */
+const HOME = 'family|parents|husband|wife|father|mother|dad|mom|mum|papa|mummy|brother|sister';
+const TALK_IT_OVER = new RegExp('^(?:'
+  + `(?:(?:i|we) )?(?:let me|will|need to|have to|want to|ill|i'll) (?:first )?(?:discuss|talk|speak|ask|check|consult)(?: (?:this|it|about it))?(?: once)? ?(?:with |to |at )?(?:my |the )?(?:${HOME}|home)(?: members)?(?: (?:first|once))*(?: and (?:then )?(?:(?:i )?(?:will )?(?:let you know|tell you|confirm|get back(?: to you)?)))?`
+  + `|(?:main )?(?:pehle )?(?:ghar (?:pe|par|mein|me)|(?:apni |apne )?(?:(?:${HOME})(?: (?:${HOME}))?|ghar ?walo(?:n)?|mummy papa|मम्मी पापा) (?:se|ko|mein|me)) (?:ek baar )?(?:(?:baat|discuss|pooch|puch|poch) (?:(?:karke|kar ke|kar|ke) )*|(?:pooch|puch|poch) ?(?:ke|kar) )(?:bataunga|bataungi|bataenge|batata|batati|bata dunga|bata dungi|bolunga|bolungi|dekhta|dekhti)(?: (?:hoon|hu|hun))?`
+  + '|(?:घर पर|घर पे|घर में|घर वालों से|परिवार से|फैमिली से) (?:बात|पूछ|डिस्कस) ?(?:(?:करके|कर के|कर|के) )*(?:बताऊंगा|बताऊँगा|बताऊंगी|बताऊँगी|बता दूंगा|बता दूंगी)'
+  + ')$');
+/** "I will think and tell you", "sochke batata hoon", "baad mein batata hoon", "thoda time do sochne ke liye". */
+const THINK_IT_OVER = new RegExp('^(?:(?:abhi|main|mujhe|i|we|just) )*(?:'
+  + "(?:will|ill|i'll|need to|have to|want to|let me) think(?: (?:about (?:it|this)|over it|once|first))*(?: and (?:then )?(?:(?:i )?will )?(?:tell|let you know|confirm|get back|reply|inform)(?: (?:you|u|to you))?)?"
+  + '|(?:thoda )?(?:soch(?:ke|kar| ke| kar| karke)|baad (?:mein|me)|dekh(?:ke|kar| ke| kar)) (?:batata|batati|batate|bataunga|bataungi|bataenge|bata dunga|bata dungi)(?: (?:hoon|hu|hun|hain))?'
+  + '|(?:thoda |kuch )*(?:time|waqt) (?:do|dijiye|chahiye) sochne ke liye|sochne ke liye (?:thoda |kuch )*(?:time|waqt) (?:do|dijiye|chahiye)'
+  + '|(?:अभी )?(?:मैं )?सोच (?:रहा|रही) (?:हूँ|हूं)|(?:मैं )?सोच ?(?:कर|के) (?:बताऊंगा|बताऊँगा|बताऊंगी|बताऊँगी|बताता हूँ|बताती हूँ|बता दूंगा|बता दूंगी)'
+  + ')$');
 
 export function isSoftNo(text: string): boolean {
   try {
     if (typeof text !== 'string' || text.length > 100 || /[?？]/.test(text)) return false;
-    return SOFT_NO.has(normaliseInbound(text).filter((w) => !POLITE_WORDS.has(w)).join(' '));
+    const said = softWords(text);
+    return SOFT_NO.has(said) || TALK_IT_OVER.test(said) || THINK_IT_OVER.test(said);
   } catch {
     return false;
   }
