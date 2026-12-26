@@ -290,6 +290,6 @@ for bot in christy lexy; do
     n=$((n + 1))
   done
 done
-[ "$n" -eq 22 ] || { log "ERROR: expected 22 two-connection cases, ran $n."; exit 1; }
+[ "$n" -eq 24 ] || { log "ERROR: expected 24 two-connection cases, ran $n."; exit 1; }
 
 log 'PASS'

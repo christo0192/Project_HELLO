@@ -251,10 +251,10 @@ describe('the docker harness, its CI job, the assert files and the counts', () =
   it('N20: eleven two-connection cases, both bots, each proven to overlap', () => {
     const RACE = repoFile('app/supabase/tests/whatsapp_natural_race.sql');
     for (const c of ['claim_then_message', 'message_then_claim', 'settle_then_message', 'message_then_settle', 'two_claims',
-      'two_settles', 'claim_then_stop', 'stop_then_claim', 'settle_then_stop', 'stop_then_settle', 'two_roles']) expect(RACE, c).toContain(`'${c}'`);
+      'two_settles', 'claim_then_stop', 'stop_then_claim', 'settle_then_stop', 'stop_then_settle', 'two_roles', 'two_alike']) expect(RACE, c).toContain(`'${c}'`);
     expect(RACE).toContain('/really_at_the_same_time');
     expect(HARNESS).toContain('for bot in christy lexy; do');
-    expect(HARNESS).toContain('[ "$n" -eq 22 ]');
+    expect(HARNESS).toContain('[ "$n" -eq 24 ]');
     expect(HARNESS).toContain("_wn.race_check('$k', true)");
   });
 
