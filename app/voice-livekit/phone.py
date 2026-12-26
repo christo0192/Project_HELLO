@@ -12640,7 +12640,8 @@ def phone_qna_incomplete(text: Any) -> bool:
 
 #: Honorifics stripped before the decline grammar runs ("No ma'am, thanks").
 _QNA_HONORIFIC_RE = re.compile(
-    r"\b(?:ma'?a?m|maam|mam|madam|sir|ji|mister)\b", re.IGNORECASE,
+    r"\b(?:ma'?a?m|maam|mam|madam|sir|ji|mister|sister|(?<!my )brother|bro|didi|bhaiy?ya|bhaiyaa|bhai)\b",
+    re.IGNORECASE,
 )
 #: "for now", "as of now", "right now", "at the moment" after a decline core.
 _QNA_FOR_NOW = r"(?:\s+(?:for\s+now|as\s+of\s+now|right\s+now|at\s+the\s+moment))"
