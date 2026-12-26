@@ -31,7 +31,7 @@ const P = { expectedVersion: 3, actorId: 'person', now: T };
 const EVERY: Array<[string, (s: SourceStore) => Promise<{ ok: boolean }>]> = [
   ['whatsapp_source_list', (s) => s.list(true, T)],
   ['whatsapp_source_get', (s) => s.get(SRC, T)],
-  ['whatsapp_source_overview', (s) => s.overview()],
+  ['whatsapp_source_overview', (s) => s.overview(T)],
   ['whatsapp_source_add', (s) => s.add({ kind: 'link', label: 'About us', url: 'https://about.example/', fileLabel: null, bot: 'both', jobMappingId: null }, 'person', T)],
   ['whatsapp_source_read_again', (s) => s.readAgain(SRC, 'person', T)],
   ['whatsapp_source_section_use', (s) => s.sectionUse(SRC, SECTION, false, WAITING, P)],

@@ -511,6 +511,9 @@ begin
       'attempt', s.read_attempt, 'queued_at', s.read_queued_at, 'started_at', s.read_started_at),
     'last_read_at', s.last_read_at,
     'check_failed_since', s.check_failed_since,
+    -- Why, from the last check (ruling S33). Kept while the next check runs.
+    'check_failed_code', case when s.check_failed_since is not null then s.read_code end,
+    'check_failed_host', case when s.check_failed_since is not null then s.read_host end,
     'live', screening_v2.whatsapp_source_version_json(v_live.id, p_with_sections),
     'waiting', screening_v2.whatsapp_source_version_json(v_wait.id, p_with_sections)
                || jsonb_build_object('same_text_as_live', coalesce(v_wait.body_sha256 = v_live.body_sha256, false)),
@@ -614,8 +617,10 @@ begin
 end;
 $$;
 
--- The count for the tab and the side menu.
-create or replace function screening_v2.whatsapp_source_overview(p_actor_role text)
+-- The count for the tab and the side menu: what waits for a person. A live link that could not be read for three
+-- days is one of these (ruling S33): its text stays in use, but nobody knows whether it is still true. Each source
+-- counts once.
+create or replace function screening_v2.whatsapp_source_overview(p_actor_role text, p_now timestamptz)
 returns jsonb
 language plpgsql
 stable
@@ -625,18 +630,29 @@ as $$
 declare
   v_review  integer;
   v_changed integer;
+  v_stuck   integer;
 begin
   if p_actor_role is distinct from 'admin' then
     return jsonb_build_object('status', 'forbidden', 'needs', 'admin');
   end if;
-  select count(*) filter (where l.id is null), count(*) filter (where l.id is not null and l.body_sha256 <> w.body_sha256)
-    into v_review, v_changed
-    from screening_v2.whatsapp_sources s
-    join screening_v2.whatsapp_source_versions w on w.source_id = s.id and w.state = 'waiting'
-    left join screening_v2.whatsapp_source_versions l on l.source_id = s.id and l.state = 'live'
-   where s.archived_at is null;
+  if p_now is null or not isfinite(p_now) then
+    return jsonb_build_object('status', 'invalid_request');
+  end if;
+  select count(*) filter (where x.review), count(*) filter (where x.changed),
+         count(*) filter (where x.stuck and not x.changed)
+    into v_review, v_changed, v_stuck
+    from (select w.id is not null and l.id is null as review,
+                 w.id is not null and l.id is not null and l.body_sha256 <> w.body_sha256 as changed,
+                 l.id is not null and s.kind = 'link'
+                   and coalesce(s.check_failed_since < p_now - interval '3 days', false)
+                   and not screening_v2.whatsapp_source_job_removed(s.all_jobs, s.job_mapping_id) as stuck
+            from screening_v2.whatsapp_sources s
+            left join screening_v2.whatsapp_source_versions w on w.source_id = s.id and w.state = 'waiting'
+            left join screening_v2.whatsapp_source_versions l on l.source_id = s.id and l.state = 'live'
+           where s.archived_at is null) x;
   return jsonb_build_object('status', 'ok', 'switches', screening_v2.whatsapp_source_switches(),
-                            'waiting', v_review + v_changed, 'needs_review', v_review, 'page_changed', v_changed);
+                            'waiting', v_review + v_changed + v_stuck, 'needs_review', v_review,
+                            'page_changed', v_changed, 'cannot_check', v_stuck);
 end;
 $$;
 
@@ -1242,6 +1258,7 @@ declare
   v_outcome text;
   v_drop    boolean := false;
   v_keep    boolean := true;
+  v_copy    boolean := false;
   v_rows    jsonb;
   v_new     uuid;
 begin
@@ -1269,19 +1286,29 @@ begin
   select * into v_live from screening_v2.whatsapp_source_versions where source_id = p_id and state = 'live';
   select * into v_wait from screening_v2.whatsapp_source_versions where source_id = p_id and state = 'waiting';
 
+  -- While staff edit a copy of the live text, a section they switched on there counts as on (ruling S36): when the
+  -- page no longer says it, that is news, or Make live would publish the old text.
+  v_copy := v_wait.id is not null and v_wait.body_sha256 = v_live.body_sha256 and exists (
+    select 1 from screening_v2.whatsapp_source_sections x
+     where x.version_id = v_wait.id and x.use and not exists (
+       select 1 from jsonb_array_elements(v_clean) a(e)
+        where lower(btrim(a.e ->> 'title')) = lower(btrim(x.title))
+          and screening_v2.whatsapp_source_section_key(a.e ->> 'body', a.e -> 'held', (a.e ->> 'hidden')::boolean)
+              = screening_v2.whatsapp_source_section_key(x.use_body, x.held, x.hidden)));
+
   if v_wait.id is not null and v_wait.body_sha256 = v_sha then
     v_outcome := 'same';
   elsif v_live.id is not null and v_live.body_sha256 = v_sha then
     v_outcome := 'same';
     v_keep := false;
     v_drop := v_wait.id is not null;
-  elsif s.read_by_check and v_live.id is not null
+  elsif s.read_by_check and v_live.id is not null and v_copy is not true
         and not screening_v2.whatsapp_source_is_news(v_live.id, v_clean) then
     -- Only sections staff had switched off are different. A copy staff are editing stays.
     v_outcome := 'same';
     v_keep := false;
     v_drop := v_wait.id is not null and v_wait.body_sha256 <> v_live.body_sha256;
-  elsif s.read_by_check and v_live.id is not null
+  elsif s.read_by_check and v_live.id is not null and v_copy is not true
         and s.kept_sha256 = screening_v2.whatsapp_source_news_fingerprint(v_live.id, v_clean) then
     v_outcome := 'kept';
     v_drop := v_wait.id is not null and v_wait.body_sha256 <> v_live.body_sha256;
@@ -1411,7 +1438,12 @@ begin
        set check_failed_since = case when s.read_by_check and s.read_state = 'reading'
                                      then coalesce(s.check_failed_since, s.read_started_at) else s.check_failed_since end,
            read_state = 'reading', read_by_check = true, read_attempt = s.read_attempt + 1, read_queued_at = p_now,
-           read_started_at = p_now, read_code = null, read_host = null,
+           read_started_at = p_now,
+           -- The reason of the last failed check stays until this one answers (ruling S33).
+           read_code = case when s.read_by_check and s.read_state = 'reading' then 'interrupted'
+                            when s.check_failed_since is not null then s.read_code end,
+           read_host = case when s.check_failed_since is not null and not (s.read_by_check and s.read_state = 'reading')
+                            then s.read_host end,
            next_check_at = screening_v2.whatsapp_source_next_check(p_now)
       from due where s.id = due.id
     returning s.id, s.kind, s.url, s.all_jobs, s.read_attempt

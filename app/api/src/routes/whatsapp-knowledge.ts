@@ -401,15 +401,15 @@ export function createWhatsappKnowledgeRouter(deps: WhatsappKnowledgeRouterDeps 
    */
   const sourcesPart = async (req: Request): Promise<{ sources?: SourcesSummary }> => {
     if (config().sourcesEnabled !== true || !hasRoleAtLeast(req.authUser?.appRole, 'admin')) return {};
-    const r = await sources().overview();
+    const r = await sources().overview(nowIso());
     if (r.ok) {
       return { sources: {
         armed: true, deployed: true, enabled: r.switches.enabled, in_use: r.switches.in_use,
-        waiting: r.waiting, needs_review: r.needs_review, page_changed: r.page_changed,
+        waiting: r.waiting, needs_review: r.needs_review, page_changed: r.page_changed, cannot_check: r.cannot_check,
       } };
     }
     return { sources: {
-      armed: true, deployed: r.status !== 'not_deployed', enabled: false, in_use: false, waiting: null, needs_review: null, page_changed: null,
+      armed: true, deployed: r.status !== 'not_deployed', enabled: false, in_use: false, waiting: null, needs_review: null, page_changed: null, cannot_check: null,
     } };
   };
 

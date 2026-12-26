@@ -413,7 +413,7 @@ begin
   before := _so.show(i)::text || (select count(*) from screening_v2.whatsapp_source_events);
   foreach role in array array['interviewer', 'viewer', null] loop
     foreach q in array array[
-      'whatsapp_source_list(true, $6, $5)', 'whatsapp_source_get($1, $6, $5)', 'whatsapp_source_overview($6)',
+      'whatsapp_source_list(true, $6, $5)', 'whatsapp_source_get($1, $6, $5)', 'whatsapp_source_overview($6, $5)',
       'whatsapp_source_add(''pdf'', ''x'', null, ''x.pdf'', ''both'', null, $4, $6, $5)',
       'whatsapp_source_read_again($1, $4, $6, $5)', 'whatsapp_source_section_use($1, $3, false, $2, 2, $4, $6, $5)',
       'whatsapp_source_make_live($1, $2, 2, $4, $6, $5)', 'whatsapp_source_edit_live($1, 2, $4, $6, $5)',
@@ -823,7 +823,7 @@ begin
   perform _so.ok(s, 'changed', v ->> 'outcome' = 'changed' and _so.status(i) = 'page_changed' and _so.marks(i) = 'changed,changed,same'
                  and _so.on(i) = 'About,Team', v::text || _so.marks(i));
   perform _so.ok('S22', 'bots_keep_old_text', screening_v2.whatsapp_source_for_thread(_so.k('T')) #>> '{pages,0,text}' = 'Since 2014.');
-  v := screening_v2.whatsapp_source_overview('admin');
+  v := screening_v2.whatsapp_source_overview('admin', _so.ist(4, 10));
   perform _so.ok('S20', 'count', v ->> 'waiting' = '1' and v ->> 'page_changed' = '1' and v ->> 'needs_review' = '0', v::text);
   perform _so.ok('S19', 'change_recorded', (select count(*) from screening_v2.whatsapp_source_events where source_id = i
                  and action = 'page_changed' and actor_id is null and sections_on = 2) = 1);
@@ -894,7 +894,7 @@ begin
   v := screening_v2.whatsapp_source_edit_live(i, _so.ver(i), _so.ta(1), 'admin', _so.at(0, 2));
   perform _so.ok(s, 'copy', _so.st(v) = 'ok' and v -> 'source' ->> 'status' = 'live' and (v #>> '{source,waiting,same_text_as_live}')::boolean
                  and _so.on(i) = 'Leaders,Work' and _so.marks(i) = 'same,same', v::text);
-  perform _so.ok(s, 'no_page_changed_count', screening_v2.whatsapp_source_overview('admin') ->> 'waiting' = '0');
+  perform _so.ok(s, 'no_page_changed_count', screening_v2.whatsapp_source_overview('admin', _so.at(0, 3)) ->> 'waiting' = '0');
   perform _so.ok(s, 'one_copy', screening_v2.whatsapp_source_edit_live(i, _so.ver(i), _so.ta(1), 'admin', _so.at(0, 2)) ->> 'reason' = 'waiting');
   perform _so.use(i, 'Leaders', false);
   perform _so.ok(s, 'bots_keep_live', _so.christy_reads(_so.k('T')) = 'Leaders,Work');
@@ -908,6 +908,74 @@ begin
   perform _so.use(i, 'Leaders', true);
   v := screening_v2.whatsapp_source_keep_old(i, _so.vid(i, 'waiting'), _so.ver(i), _so.ta(1), 'admin', _so.at(1));
   perform _so.ok(s, 'copy_dropped', _so.st(v) = 'ok' and _so.christy_reads(_so.k('T')) = 'Work' and (_so.src(i)).kept_sha256 is null, v::text);
+  perform _so.wipe();
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- S33: a live link nobody could read for three days counts, and says why.
+-- S36: a section switched on in the edit copy counts as on for the night's check.
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s text := 'S33_cannot_check'; i uuid; v jsonb; n integer; w uuid;
+        p constant jsonb := jsonb_build_array(_so.sec('About', 'Since 2014.'), _so.sec('Team', 'A small team.'));
+begin
+  i := _so.add('L9'); perform _so.read(i, p); perform _so.live(i);
+  v := screening_v2.whatsapp_source_check_claim(_so.ist(1, 1), 2);
+  perform screening_v2.whatsapp_source_read_failed(i, (v #>> '{items,0,attempt}')::integer, 'redirect_host', 'www.elsewhere.example', _so.ist(1, 1, 1));
+  v := _so.show(i, _so.ist(1, 9));
+  perform _so.ok(s, 'says_why', v ->> 'check_failed_code' = 'redirect_host' and v ->> 'check_failed_host' = 'www.elsewhere.example'
+                 and v #>> '{read,state}' = 'idle' and v #> '{read,code}' = 'null'::jsonb and v ->> 'status' = 'live', v::text);
+  perform _so.ok(s, 'not_yet', screening_v2.whatsapp_source_overview('admin', _so.ist(4, 1, 1)) ->> 'waiting' = '0');
+  v := screening_v2.whatsapp_source_overview('admin', _so.ist(4, 1, 2));
+  perform _so.ok(s, 'after_three_days', v ->> 'waiting' = '1' and v ->> 'cannot_check' = '1' and v ->> 'page_changed' = '0' and v ->> 'needs_review' = '0', v::text);
+  perform _so.ok(s, 'the_bots_keep_it', _so.christy_reads(_so.k('T')) = 'About,Team');
+  perform _so.ok(s, 'needs_a_time', _so.st(screening_v2.whatsapp_source_overview('admin', null)) = 'invalid_request'
+                 and _so.st(screening_v2.whatsapp_source_overview('interviewer', _so.at(4))) = 'forbidden');
+  -- While the next check runs the reason stays; the next answer replaces it.
+  v := screening_v2.whatsapp_source_check_claim(_so.ist(2, 1), 2);
+  perform _so.ok(s, 'kept_while_checking', _so.show(i, _so.ist(2, 1, 1)) ->> 'check_failed_code' = 'redirect_host');
+  perform screening_v2.whatsapp_source_read_failed(i, (v #>> '{items,0,attempt}')::integer, 'site_error', null, _so.ist(2, 1, 1));
+  v := _so.show(i, _so.ist(2, 9));
+  perform _so.ok(s, 'newest_reason', v ->> 'check_failed_code' = 'site_error' and v -> 'check_failed_host' = 'null'::jsonb
+                 and (v ->> 'check_failed_since')::timestamptz = _so.ist(1, 1, 1), v::text);
+  -- A check that was lost has a reason of its own.
+  perform screening_v2.whatsapp_source_check_claim(_so.ist(3, 1), 2);
+  v := screening_v2.whatsapp_source_check_claim(_so.ist(4, 1), 2);
+  perform _so.ok(s, 'lost', _so.show(i, _so.ist(4, 1, 1)) ->> 'check_failed_code' = 'interrupted');
+  -- The page changed after all that: one source, counted once, and the warning is gone.
+  perform screening_v2.whatsapp_source_read_done(i, (v #>> '{items,0,attempt}')::integer, 'link', null,
+    jsonb_set(p, '{0,body}', '"Since 2015."'), false, _so.ist(4, 1, 2));
+  v := _so.show(i, _so.ist(4, 9));
+  perform _so.ok(s, 'read_clears', v -> 'check_failed_since' = 'null'::jsonb and v -> 'check_failed_code' = 'null'::jsonb and v ->> 'status' = 'page_changed', v::text);
+  update screening_v2.whatsapp_sources set check_failed_since = _so.ist(5, 1) where id = i;
+  v := screening_v2.whatsapp_source_overview('admin', _so.ist(9, 1));
+  perform _so.ok(s, 'counted_once', v ->> 'waiting' = '1' and v ->> 'page_changed' = '1' and v ->> 'cannot_check' = '0', v::text);
+  -- Archived, or its job gone: nobody can act on it.
+  perform screening_v2.whatsapp_source_archive(i, _so.ver(i), _so.ta(1), 'admin', _so.at(9));
+  perform _so.ok(s, 'archived_is_out', screening_v2.whatsapp_source_overview('admin', _so.ist(12, 1)) ->> 'waiting' = '0');
+  perform _so.wipe();
+
+  s := 'S36_edit_copy';
+  i := _so.add('L10'); perform _so.read(i, p); perform _so.use(i, 'Team', false); perform _so.live(i);
+  perform screening_v2.whatsapp_source_edit_live(i, _so.ver(i), _so.ta(1), 'admin', _so.at(0, 5));
+  perform _so.use(i, 'Team', true);
+  w := _so.vid(i, 'waiting'); n := _so.ver(i);
+  -- Unchanged page: the copy stays as it is.
+  perform _so.ok(s, 'unchanged', _so.check(i, 1, p) ->> 'outcome' = 'same' and _so.vid(i, 'waiting') = w and _so.on(i) = 'About,Team');
+  v := _so.check(i, 2, jsonb_set(p, '{1,body}', '"A team of 300."'));
+  perform _so.ok(s, 'changed_text_of_a_section_on_in_the_copy', v ->> 'outcome' = 'changed' and _so.vid(i, 'waiting') <> w
+                 and _so.on(i) = 'About,Team' and _so.status(i) = 'page_changed', v::text);
+  perform _so.ok(s, 'the_old_copy_cannot_go_live', _so.st(screening_v2.whatsapp_source_make_live(i, w, n, _so.ta(1), 'admin', _so.at(2))) = 'waiting_changed');
+  perform _so.ok(s, 'the_new_text_goes_live', _so.st(_so.live(i)) = 'ok'
+                 and exists (select 1 from screening_v2.whatsapp_source_versions o join screening_v2.whatsapp_source_sections x on x.version_id = o.id
+                              where o.source_id = i and o.state = 'live' and x.use and x.use_body = 'A team of 300.'));
+  -- A section that is off in the copy too stays quiet.
+  perform _so.wipe();
+  i := _so.add('L11'); perform _so.read(i, p); perform _so.use(i, 'Team', false); perform _so.live(i);
+  perform screening_v2.whatsapp_source_edit_live(i, _so.ver(i), _so.ta(1), 'admin', _so.at(0, 5));
+  w := _so.vid(i, 'waiting');
+  perform _so.ok(s, 'off_in_both_is_quiet', _so.check(i, 1, jsonb_set(p, '{1,body}', '"A team of 300."')) ->> 'outcome' = 'same' and _so.vid(i, 'waiting') = w);
   perform _so.wipe();
 end;
 $$;

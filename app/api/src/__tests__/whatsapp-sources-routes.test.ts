@@ -3,6 +3,7 @@
  * behind the shared-viewer gate and the read-only gate. The database is a recording fake (0259's own rules are
  * proven by app/supabase/tests/whatsapp_sources_assert.sql) and the reader is a fake. Everything is invented.
  */
+import { readFileSync } from 'node:fs';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
@@ -13,6 +14,7 @@ import { createSupabaseSourceStore } from '../integrations/whatsapp/source-store
 import { loadWhatsappConfig } from '../integrations/whatsapp/config.js';
 import type { KnowledgeStore } from '../integrations/whatsapp/knowledge-store.js';
 import { sharedViewerGate } from '../lib/shared-viewer-routes.js';
+import { MemoryRateLimitStore, createRateLimitMiddleware, setRateLimitStore } from '../lib/rate-limit.js';
 import { viewerReadOnly } from '../lib/rbac.js';
 import { createWhatsappKnowledgeRouter } from '../routes/whatsapp-knowledge.js';
 import { createWhatsappSourcesRouter } from '../routes/whatsapp-sources.js';
@@ -144,7 +146,7 @@ describe('the overview count', () => {
   };
   it('an admin gets it while the switch is on', async () => {
     const r = await overview({});
-    expect(r.body.sources).toEqual({ armed: true, deployed: true, enabled: false, in_use: false, waiting: 2, needs_review: 1, page_changed: 1 });
+    expect(r.body.sources).toEqual({ armed: true, deployed: true, enabled: false, in_use: false, waiting: 3, needs_review: 1, page_changed: 1, cannot_check: 1 });
   });
   it('S20, S28: with the switch off, or for an interviewer, there is no such key and no extra call', async () => {
     for (const o of [{ env: {} }, { who: 'interviewer' as const }]) {
@@ -156,7 +158,7 @@ describe('the overview count', () => {
   });
   it('a count that cannot be read never costs the page its overview', async () => {
     const down = await overview({ answers: { whatsapp_source_overview: Object.assign(new Error('x'), { code: '57014' }) } });
-    expect([down.status, down.body.sources]).toEqual([200, { armed: true, deployed: true, enabled: false, in_use: false, waiting: null, needs_review: null, page_changed: null }]);
+    expect([down.status, down.body.sources]).toEqual([200, { armed: true, deployed: true, enabled: false, in_use: false, waiting: null, needs_review: null, page_changed: null, cannot_check: null }]);
     const missing = await overview({ answers: { whatsapp_source_overview: Object.assign(new Error('x'), { code: '42883' }) } });
     expect(missing.body.sources).toMatchObject({ deployed: false, waiting: null });
   });
@@ -336,5 +338,28 @@ describe('the presses', () => {
     ];
     for (const [m, path, body] of bad) expect([path, (await send(s.app, m, path, body)).status]).toEqual([path, 400]);
     expect(s.calls).toEqual([]);
+  });
+});
+
+describe('S37: only an accepted reading counts towards the hourly limit', () => {
+  const limited = (answers: number[]) => {
+    setRateLimitStore(new MemoryRateLimitStore());
+    const app = express();
+    app.use((req: Request, _res: Response, next: NextFunction) => { (req as unknown as { authUser: unknown }).authUser = { id: ADMIN }; next(); });
+    app.post('/read', createRateLimitMiddleware({ config: { limit: 3, windowSec: 3_600, maxKeys: 100 }, prefix: 't:', useUserKey: true, countsOnly: 202 }), (_req, res) => { res.status(answers.shift() ?? 202).json({}); });
+    return async (n: number) => { const seen: number[] = []; for (let i = 0; i < n; i += 1) seen.push((await request(app).post('/read')).status); return seen; };
+  };
+  it('refused, full and failed requests are given back; accepted ones are not', async () => {
+    const send = limited([422, 409, 503, 422, 409, 400, 202, 422, 202, 202]);
+    expect(await send(12)).toEqual([422, 409, 503, 422, 409, 400, 202, 422, 202, 202, 429, 429]);
+  });
+  it('a 429 of the limit itself gives nothing back', async () => {
+    const send = limited([]);
+    expect(await send(6)).toEqual([202, 202, 202, 429, 429, 429]);
+  });
+  it('app.ts uses it for the three routes that read', () => {
+    const app = readFileSync(new URL('../app.ts', import.meta.url), 'utf8');
+    expect(app).toMatch(/limit: SOURCE_READS_PER_HOUR[^\n]{0,160}countsOnly: 202/);
+    expect(app.match(/app\.post\('\/api\/bot-knowledge\/sources\/[^']+', sourceReads\);/g)).toHaveLength(3);
   });
 });

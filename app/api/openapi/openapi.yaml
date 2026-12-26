@@ -20319,7 +20319,7 @@ paths:
                     type: object
                     description: "M067: admins only, and only while WHATSAPP_SOURCES_ENABLED is on. The counts are null when they could not be read."
                     additionalProperties: false
-                    required: [armed, deployed, enabled, in_use, waiting, needs_review, page_changed]
+                    required: [armed, deployed, enabled, in_use, waiting, needs_review, page_changed, cannot_check]
                     properties:
                       armed: { type: boolean }
                       deployed: { type: boolean }
@@ -20328,6 +20328,7 @@ paths:
                       waiting: { type: integer, nullable: true }
                       needs_review: { type: integer, nullable: true }
                       page_changed: { type: integer, nullable: true }
+                      cannot_check: { type: integer, nullable: true, description: 'Live links that could not be read for three days and are not counted as changed (ruling S33).' }
         '401':
           description: Missing or invalid token (the global auth middleware).
           content:
@@ -23787,7 +23788,7 @@ components:
       description: 'A web page or a file the bots may answer from once an admin made it live.'
       type: object
       additionalProperties: false
-      required: [id, kind, label, url, file_label, bot, all_jobs, job_mapping_id, job_title, job_removed, status, in_use, version, read, last_read_at, check_failed_since, live, waiting, archived_at, created_at, created_by_name, updated_at, updated_by_name]
+      required: [id, kind, label, url, file_label, bot, all_jobs, job_mapping_id, job_title, job_removed, status, in_use, version, read, last_read_at, check_failed_since, check_failed_code, check_failed_host, live, waiting, archived_at, created_at, created_by_name, updated_at, updated_by_name]
       properties:
         id: { type: string }
         kind: { type: string, enum: [link, pdf, word, html] }
@@ -23815,6 +23816,8 @@ components:
             started_at: { type: string, nullable: true }
         last_read_at: { type: string, nullable: true }
         check_failed_since: { type: string, nullable: true }
+        check_failed_code: { type: string, nullable: true, description: 'Why the last check of the live page failed (ruling S33).' }
+        check_failed_host: { type: string, nullable: true }
         live:
           allOf: [{ $ref: '#/components/schemas/WhatsappSourceVersion' }]
           nullable: true

@@ -42,7 +42,7 @@ export interface SourceList {
   switches: SourceSwitches; sources: SourceRow[]; open: number; archived: number; pools: SourcePool[];
   limits: { max_open: number; max_sections: number; max_live_chars: number };
 }
-export interface SourceCountsAnswer { switches: SourceSwitches; waiting: number; needs_review: number; page_changed: number }
+export interface SourceCountsAnswer { switches: SourceSwitches; waiting: number; needs_review: number; page_changed: number; cannot_check: number }
 
 /** What the reading queue may use: three calls that no person makes. */
 export interface SourceReadStore {
@@ -58,7 +58,7 @@ export interface SourceCheckItem { id: string; attempt: number; url: string | nu
 export interface SourceStore extends SourceReadStore {
   list(includeArchived: boolean, now: string): Promise<SourceAnswer<SourceList>>;
   get(id: string, now: string): Promise<SourceAnswer<{ switches: SourceSwitches; source: Source; events: SourceEvent[] }>>;
-  overview(): Promise<SourceAnswer<SourceCountsAnswer>>;
+  overview(now: string): Promise<SourceAnswer<SourceCountsAnswer>>;
   add(a: SourceAdd, actorId: string, now: string): Promise<SourceAnswer<{ source: SourceRow; attempt: number }>>;
   readAgain(id: string, actorId: string, now: string): Promise<SourceAnswer<{ source: SourceRow; attempt: number }>>;
   sectionUse(id: string, sectionId: string, use: boolean, waitingVersionId: string, p: SourcePress): Promise<SourceAnswer<{ source: SourceRow }>>;
@@ -108,7 +108,7 @@ const base = {
   read: z.object({
     state: z.enum(['idle', 'waiting', 'reading', 'failed']), code: maybe, host: maybe, attempt: count, queued_at: maybe, started_at: maybe,
   }),
-  last_read_at: maybe, check_failed_since: maybe, archived_at: maybe, created_at: text, created_by_name: maybe,
+  last_read_at: maybe, check_failed_since: maybe, check_failed_code: maybe, check_failed_host: maybe, archived_at: maybe, created_at: text, created_by_name: maybe,
   updated_at: text, updated_by_name: maybe,
 };
 const row = z.object({ ...base, live: version.nullable(), waiting: version.nullable() });
@@ -124,7 +124,7 @@ const SHAPES = {
     switches, source: full,
     events: z.array(z.object({ at: text, action: text, by_name: maybe, code: maybe, sections_on: count.nullable(), chars: count.nullable() })),
   }),
-  overview: z.object({ switches, waiting: count, needs_review: count, page_changed: count }),
+  overview: z.object({ switches, waiting: count, needs_review: count, page_changed: count, cannot_check: count }),
   started: z.object({ source: row, attempt: count }),
   source: z.object({ source: row }),
   switches: z.object({ switches }),
@@ -158,7 +158,7 @@ export function createSupabaseSourceStore(client: SupabaseClient): SourceStore {
   return {
     list: (includeArchived, now) => call('whatsapp_source_list', { p_include_archived: includeArchived, ...role, p_now: now }, SHAPES.list),
     get: (id, now) => call('whatsapp_source_get', { p_id: id, ...role, p_now: now }, SHAPES.get),
-    overview: () => call('whatsapp_source_overview', { ...role }, SHAPES.overview),
+    overview: (now) => call('whatsapp_source_overview', { ...role, p_now: now }, SHAPES.overview),
     add: (a, actorId, now) => call('whatsapp_source_add', {
       p_kind: a.kind, p_label: a.label, p_url: a.url, p_file_label: a.fileLabel, p_bot: a.bot, p_job_mapping_id: a.jobMappingId,
       p_actor: actorId, ...role, p_now: now,
