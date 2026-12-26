@@ -5915,6 +5915,10 @@ def classify_answer_text(
         return phone.CLASSIFY_CALLBACK_REQUESTED
     if _REFUSED_RE.search(value):
         return phone.CLASSIFY_REFUSED
+    # "Yes, no wait, I don't want calls": a no about calls that no rule above
+    # could place is neither a yes nor a call-back. The judge reads it.
+    if phone.may_refuse_calls(value, but_later=True):
+        return None
     # Before the affirmative, deliberately: an `^`-anchored affirmative would
     # otherwise accept "Right, can I call you back?" on its first word.
     if _BUSY_RE.search(value) and not _BUSY_VETO_RE.search(value):
