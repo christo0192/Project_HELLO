@@ -9,17 +9,21 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  checkInventory,
   countTestsBySpec,
   evaluateE2eReport,
+  listTests,
   mergeE2eReports,
+  parseArguments,
   REQUIRED_E2E_COVERAGE,
 } from './check-e2e-results.mjs';
+import { PARTS, partName } from './web-e2e-parts.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const stats = (overrides = {}) => ({ stats: { expected: 12, unexpected: 0, flaky: 0, skipped: 0, ...overrides } });
@@ -257,6 +261,104 @@ check('the CLI exits non-zero for a failing report and zero for a clean one', ()
   }
 });
 
+// ── The suite runs in parts: every listed test must have run in exactly one of them ─────────
+
+/** One test as Playwright lists it, and as it reports it after running. */
+const listed = (title, projectName) => ({ title, tests: [{ projectName, status: 'skipped', expectedStatus: 'passed', results: [] }] });
+const done = (title, projectName, status = 'expected', expectedStatus = 'passed') =>
+  ({ title, tests: [{ projectName, status, expectedStatus, results: [{ status: 'passed' }] }] });
+const file = (name, specs) => ({ title: name, file: name, specs: [], suites: [{ title: 'group', file: name, specs }] });
+const LISTED = { errors: [], suites: [file('a.e2e.ts', [listed('one', 'desktop'), listed('two', 'desktop'), listed('one', 'mobile')]), file('b.e2e.ts', [listed('one', 'desktop')])] };
+const PART_A = { suites: [file('a.e2e.ts', [done('one', 'desktop'), done('two', 'desktop', 'skipped', 'skipped')])] };
+const PART_B = { suites: [file('b.e2e.ts', [done('one', 'desktop')])] };
+const PART_M = { suites: [file('a.e2e.ts', [done('one', 'mobile')])] };
+
+check('parts that ran every listed test once are complete, a test that skipped itself included', () => {
+  assert.deepEqual(checkInventory(LISTED, [PART_A, PART_B, PART_M]), []);
+  assert.deepEqual(listTests(PART_A).map(({ name }) => name), ['a.e2e.ts > group > one [desktop]', 'a.e2e.ts > group > two [desktop]']);
+});
+
+check('a missing part and a single missing test are named', () => {
+  assert.match(checkInventory(LISTED, [PART_A, PART_M]).join('\n'), /^1 test\(s\) of the suite are in no part: b\.e2e\.ts > group > one \[desktop\]$/);
+  assert.match(checkInventory(LISTED, [PART_A, PART_B]).join('\n'), /in no part: a\.e2e\.ts > group > one \[mobile\]/);
+  const lost = { suites: [file('a.e2e.ts', [done('one', 'desktop')])] };
+  assert.match(checkInventory(LISTED, [lost, PART_B, PART_M]).join('\n'), /in no part: a\.e2e\.ts > group > two \[desktop\]/);
+  assert.match(checkInventory(LISTED, []).join('\n'), /^4 test\(s\) of the suite are in no part/);
+});
+
+check('a test in two parts, and one the list does not know, are refused', () => {
+  assert.match(checkInventory(LISTED, [PART_A, PART_B, PART_M, PART_B]).join('\n'), /1 test\(s\) are in more than one part: b\.e2e\.ts/);
+  const extra = { suites: [file('c.e2e.ts', [done('one', 'desktop')])] };
+  assert.match(checkInventory(LISTED, [PART_A, PART_B, PART_M, extra]).join('\n'), /1 test\(s\) are not on the list of the suite: c\.e2e\.ts/);
+});
+
+check('a test that was collected but never started is not a test that ran', () => {
+  const never = { suites: [file('b.e2e.ts', [listed('one', 'desktop')])] };
+  assert.match(checkInventory(LISTED, [PART_A, never, PART_M]).join('\n'), /1 test\(s\) were collected but never ran: b\.e2e\.ts/);
+  const skippedUnseen = { suites: [file('b.e2e.ts', [{ title: 'one', tests: [{ projectName: 'desktop', status: 'skipped', expectedStatus: 'skipped', results: [] }] }])] };
+  assert.match(checkInventory(LISTED, [PART_A, skippedUnseen, PART_M]).join('\n'), /never ran/);
+  // A worker that stopped early leaves "skipped" on a test that did not ask to be skipped.
+  const cut = { suites: [file('b.e2e.ts', [done('one', 'desktop', 'skipped', 'passed')])] };
+  assert.match(checkInventory(LISTED, [PART_A, cut, PART_M]).join('\n'), /never ran/);
+});
+
+check('an empty or broken list is refused, whatever the parts say', () => {
+  for (const bad of [null, {}, { suites: [] }, { errors: [], suites: [file('a.e2e.ts', [])] }]) {
+    assert.match(checkInventory(bad, [PART_A, PART_B, PART_M]).join('\n'), /list of the suite is empty/, JSON.stringify(bad));
+  }
+  assert.match(checkInventory({ ...LISTED, errors: [{ message: 'x' }] }, [PART_A, PART_B, PART_M]).join('\n'), /1 runner error/);
+});
+
+check('the list and the parts are only read together, and nothing half-given falls back to the old form', () => {
+  const files = parseArguments(['--inventory', 'list.json', '--parts', 'reports']).files.map((name) => name.replace(/\\/g, '/'));
+  assert.deepEqual(files, PARTS.map((entry) => `reports/web-e2e-artifacts-${partName(entry)}/results.json`));
+  for (const bad of [[], ['--inventory', 'list.json'], ['--parts', 'reports'], ['--inventory', 'list.json', 'a.json'], ['a.json', '--parts', 'x', 'y'],
+    ['--inventory', '', '--parts', 'reports'], ['--parts', 'reports', '--inventory', 'list.json'], ['--inventory', 'l', '--parts', 'r', '5']]) {
+    assert.equal(parseArguments(bad), null, bad.join(' '));
+  }
+});
+
+check('the CLI reads the list and every part, and is red when one part or one test is missing', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'e2e-gate-'));
+  const gate = path.join(HERE, 'check-e2e-results.mjs');
+  const list = path.join(dir, 'list.json');
+  // The two specs the coverage rule names, dealt over the parts of each project one test at a time.
+  const titles = (project) => [...Array.from({ length: 6 }, (_, i) => [APP, `t${i}`, project]), ...Array.from({ length: 30 }, (_, i) => [R1, `t${i}`, project])];
+  const asSuites = (make, tests) => [APP, R1].map((name) => file(name, tests.filter(([of]) => of === name).map(([, title, project]) => make(title, project))));
+  const parts = PARTS.map((entry) => {
+    const peers = PARTS.filter(({ project }) => project === entry.project);
+    return titles(entry.project).filter((_, i) => i % peers.length === peers.indexOf(entry));
+  });
+  const files = PARTS.map((entry) => path.join(dir, `web-e2e-artifacts-${partName(entry)}`, 'results.json'));
+  const write = (index, tests) => writeFileSync(files[index], JSON.stringify({ ...stats({ expected: tests.length }), suites: asSuites(done, tests) }));
+  const run = () => spawnSync(process.execPath, [gate, '--inventory', list, '--parts', dir], { encoding: 'utf8' });
+  try {
+    for (const name of files) mkdirSync(path.dirname(name));
+    writeFileSync(list, JSON.stringify({ errors: [], suites: asSuites(listed, [...titles('desktop'), ...titles('mobile')]) }));
+    parts.forEach((tests, index) => write(index, tests));
+    const good = run();
+    assert.equal(good.status, 0, good.stderr);
+    assert.match(good.stdout, new RegExp(`every listed test is in exactly one of the ${PARTS.length} parts`));
+    write(0, parts[0].slice(1));
+    const lost = run();
+    assert.equal(lost.status, 1);
+    assert.match(lost.stderr, /1 test\(s\) of the suite are in no part/);
+    for (let index = 0; index < PARTS.length; index += 1) {
+      parts.forEach((tests, other) => write(other, tests));
+      unlinkSync(files[index]);
+      assert.equal(run().status, 1, `without the report of ${partName(PARTS[index])}`);
+    }
+    parts.forEach((tests, index) => write(index, tests));
+    unlinkSync(list);
+    assert.equal(run().status, 1, 'without the list');
+  } finally {
+    // Remove exactly what this check created.
+    for (const name of [...files, list]) if (existsSync(name)) unlinkSync(name);
+    for (const name of files) if (existsSync(path.dirname(name))) rmdirSync(path.dirname(name));
+    rmdirSync(dir);
+  }
+});
+
 const workflowText = await readFile(path.join(HERE, '..', '.github', 'workflows', 'web-e2e.yml'), 'utf8');
 // Comments may NAME a forbidden construct (the header explains the policy); only code counts.
 const workflow = workflowText.replace(/^\s*#.*$/gm, '');
@@ -264,6 +366,7 @@ const workflow = workflowText.replace(/^\s*#.*$/gm, '');
 check('the web-e2e workflow runs on Linux with the zero-tolerance gate and no escape hatches', () => {
   assert.match(workflow, /runs-on: ubuntu-latest/);
   assert.match(workflow, /npm run e2e(\s|$)/);
+  assert.doesNotMatch(workflow, /--(?:grep|pass-with-no-tests|max-failures|last-failed|only-changed|shard|ignore-snapshots)\b/);
   assert.match(workflow, /node scripts\/check-e2e-results\.mjs/);
   assert.doesNotMatch(workflow, /continue-on-error/);
   assert.doesNotMatch(workflow, /--retries/);
@@ -283,24 +386,44 @@ check('the web-e2e workflow is least-privilege and bounded', () => {
   assert.equal(workflow.match(/timeout-minutes: \d+/g).length, 2, 'both jobs must be bounded');
 });
 
-check('both projects run, each one finishes, and each one reports', () => {
-  assert.match(workflow, /project: \[desktop, mobile\]/);
-  assert.match(workflow, /fail-fast: false/);
-  assert.match(workflow, /npm run e2e -- --project=\$\{\{ matrix\.project \}\}/);
-  assert.match(workflow, /name: web-e2e-artifacts-\$\{\{ matrix\.project \}\}/);
+const [partJob, verdictJob] = (() => {
+  const at = workflow.indexOf('\n  web-e2e:\n');
+  assert.ok(at > 0, 'no web-e2e job');
+  return [workflow.slice(workflow.indexOf('\n  e2e-project:\n'), at), workflow.slice(at)];
+})();
+
+check('every part runs, each one finishes, and each one reports', () => {
+  const matrix = [...partJob.matchAll(/^ {10}- \{ project: ([\w-]+), part: '?([\w-]+)'? \}$/gm)].map(([, project, part]) => partName({ project, part }));
+  assert.deepEqual(matrix, PARTS.map(partName), 'the matrix and PARTS must be the same list');
+  assert.match(partJob, /fail-fast: false/);
+  assert.doesNotMatch(partJob, /^\s+(?:if: (?!always\(\))|exclude:)/m);
+  assert.match(partJob, /id: part\n\s+run: node scripts\/web-e2e-parts\.mjs \$\{\{ matrix\.project \}\} \$\{\{ matrix\.part \}\}\n/);
+  assert.match(partJob, /PART_ARGS: \$\{\{ steps\.part\.outputs\.args \}\}/);
+  assert.match(partJob, /test -n "\$PART_ARGS"\n\s+npm run e2e -- --project=\$\{\{ matrix\.project \}\} \$PART_ARGS\n/);
+  assert.match(partJob, /name: web-e2e-artifacts-\$\{\{ matrix\.project \}\}-\$\{\{ matrix\.part \}\}\n/);
   // `.artifacts` is hidden: without this the upload finds nothing and only warns.
   assert.match(workflow, /path: app\/web\/e2e\/\.artifacts\n\s+include-hidden-files: true/);
 });
 
-check('the web-e2e job is the verdict, reads both reports and runs even after a failure', () => {
-  const verdictJob = workflow.slice(workflow.indexOf('\n  web-e2e:'));
-  assert.ok(verdictJob.length > 1, 'no web-e2e job');
+check('the web-e2e job is the verdict, reads every report and runs even after a failure', () => {
   assert.match(verdictJob, /name: web-e2e\n/);
   assert.match(verdictJob, /needs: e2e-project/);
   assert.match(verdictJob, /^ {4}if: always\(\)/m);
   assert.match(verdictJob, /node scripts\/check-e2e-results\.test\.mjs/);
-  assert.match(verdictJob, /test "\$PROJECTS_RESULT" = success/);
-  assert.match(verdictJob, /PROJECTS_RESULT: \$\{\{ needs\.e2e-project\.result \}\}/);
+  assert.match(verdictJob, /node scripts\/web-e2e-parts\.test\.mjs/);
+  assert.match(verdictJob, /if: always\(\)\n\s+env:\n\s+PARTS_RESULT: \$\{\{ needs\.e2e-project\.result \}\}\n\s+run: test "\$PARTS_RESULT" = success/);
+});
+
+check('the verdict job lists the whole suite itself, with no project and no file named', () => {
+  assert.match(verdictJob, /run: npm run --silent e2e -- --list --reporter=json > "\$RUNNER_TEMP\/e2e-inventory\.json"\n/);
+  assert.match(verdictJob, /if: always\(\)\n\s+run: node scripts\/check-e2e-results\.mjs --inventory "\$RUNNER_TEMP\/e2e-inventory\.json" --parts e2e-reports\n/);
+  assert.match(verdictJob, /pattern: web-e2e-artifacts-\*\n\s+path: e2e-reports\n/);
+});
+
+check('the browser cache is keyed on the pinned Playwright version, and the install still runs', () => {
+  assert.match(partJob, /path: ~\/\.cache\/ms-playwright\n\s+key: playwright-chromium-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ steps\.playwright\.outputs\.version \}\}\n/);
+  assert.doesNotMatch(partJob, /restore-keys/, 'a browser of another version is of no use');
+  assert.match(partJob, /working-directory: app\/web\n\s+run: npx --no-install playwright install --with-deps chromium\n/);
 });
 
 const playwrightConfig = await readFile(path.join(HERE, '..', 'app', 'web', 'e2e', 'playwright.config.ts'), 'utf8');
@@ -313,12 +436,8 @@ check('the browser gets a fake camera and microphone, with permissions, from the
   assert.match(playwrightConfig, /forbidOnly: Boolean\(process\.env\.CI\)/);
 });
 
-check('the gate reads the report the config writes, from both projects', () => {
+check('the gate reads the report the config writes', () => {
   assert.match(playwrightConfig, /outputFile: path\.join\(ARTIFACTS, 'results\.json'\)/);
-  assert.match(workflow, /path: e2e-reports\n/);
-  for (const project of ['desktop', 'mobile']) {
-    assert.match(workflow, new RegExp(`e2e-reports/web-e2e-artifacts-${project}/results\\.json`));
-  }
 });
 
 check('every spec and project the gate requires exists in the config, and `npm run e2e` collects it', () => {

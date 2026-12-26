@@ -25,10 +25,13 @@ name: Web E2E
 #     the recruiter tests to carry a green gate with no R1 coverage.
 # The workflow's own policy is pinned by scripts/check-e2e-results.test.mjs.
 #
-# The two projects run as parallel jobs, because the suite is the slowest check on
-# a web pull request. Each uploads its report, and the `web-e2e` job reads both
-# through the one gate, so the rule above still sees both projects together: a
-# project that never reported leaves its report missing, and the gate goes red.
+# The suite is the slowest check on a web pull request, so it runs in parts, each a
+# job of its own: scripts/web-e2e-parts.mjs deals the spec files by their recorded
+# times. Each part uploads its report, and the `web-e2e` job reads all of them
+# through the one gate, so the rule above still sees the whole run. A part that never
+# reported leaves its report missing, and the gate goes red. The `web-e2e` job also
+# lists every test of the suite itself, without any filter, and the gate requires each
+# of them exactly once over all parts, so no test can fall between two of them.
 # `.artifacts` is a hidden folder, which upload-artifact leaves out unless told.
 #
 # Every action SHA is pinned (no @vN tags), like deploy-fly.yml and the Phase 12
@@ -43,6 +46,9 @@ on:
       - 'app/web/**'
       - 'scripts/check-e2e-results.mjs'
       - 'scripts/check-e2e-results.test.mjs'
+      - 'scripts/web-e2e-parts.mjs'
+      - 'scripts/web-e2e-parts.test.mjs'
+      - 'scripts/web-e2e-times.json'
       - '.github/workflows/web-e2e.yml'
   push:
     branches: [main]
@@ -50,6 +56,9 @@ on:
       - 'app/web/**'
       - 'scripts/check-e2e-results.mjs'
       - 'scripts/check-e2e-results.test.mjs'
+      - 'scripts/web-e2e-parts.mjs'
+      - 'scripts/web-e2e-parts.test.mjs'
+      - 'scripts/web-e2e-times.json'
       - '.github/workflows/web-e2e.yml'
   workflow_dispatch:
 
@@ -65,15 +74,22 @@ concurrency:
 
 jobs:
   e2e-project:
-    name: web-e2e (${{ matrix.project }})
+    name: web-e2e (${{ matrix.project }} ${{ matrix.part }})
     runs-on: ubuntu-latest
-    # The desktop project ran 24 minutes of tests on 2026-12-16 and was cut off at 25 with every test passed.
-    timeout-minutes: 40
+    # A part takes about 12 minutes. A limit close to that would cut off a slow machine with every test passed.
+    timeout-minutes: 30
     strategy:
-      # Both projects always finish, so one failure does not hide the other's.
+      # Every part always finishes, so one failure does not hide another's.
       fail-fast: false
       matrix:
-        project: [desktop, mobile]
+        # The same list as PARTS in scripts/web-e2e-parts.mjs; the self-test compares them.
+        include:
+          - { project: desktop, part: '1' }
+          - { project: desktop, part: '2' }
+          - { project: desktop, part: '3' }
+          - { project: desktop, part: glow }
+          - { project: mobile, part: '1' }
+          - { project: mobile, part: '2' }
     env:
       CI: 'true'
     steps:
@@ -91,19 +107,39 @@ jobs:
       - name: Typecheck the e2e harness
         working-directory: app/web
         run: npm run e2e:typecheck
+      - name: Choose this part's spec files
+        id: part
+        run: node scripts/web-e2e-parts.mjs ${{ matrix.project }} ${{ matrix.part }}
+      - name: Read the pinned Playwright version
+        id: playwright
+        working-directory: app/web
+        run: >-
+          node -p "'version=' + require('./package-lock.json').packages['node_modules/@playwright/test'].version" >> "$GITHUB_OUTPUT"
+      # The browser build belongs to the Playwright version. The install step below still runs: it checks the
+      # folder, downloads what is missing and installs the system libraries, which are not cached.
+      - name: Cache the Playwright browser
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
       # `--no-install`: use the Playwright pinned in package-lock.json or FAIL;
       # never let npx fetch whatever version the registry serves today.
       - name: Install Chromium for Playwright
         working-directory: app/web
         run: npx --no-install playwright install --with-deps chromium
-      - name: Run the offline e2e suite (${{ matrix.project }} project)
+      # PART_ARGS is a list of arguments made of letters, digits and `.-_/=`, so it is split into words on purpose.
+      - name: Run the offline e2e suite (${{ matrix.project }}, part ${{ matrix.part }})
         working-directory: app/web
-        run: npm run e2e -- --project=${{ matrix.project }}
+        env:
+          PART_ARGS: ${{ steps.part.outputs.args }}
+        run: |
+          test -n "$PART_ARGS"
+          npm run e2e -- --project=${{ matrix.project }} $PART_ARGS
       - name: Upload the report, traces and axe records
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: web-e2e-artifacts-${{ matrix.project }}
+          name: web-e2e-artifacts-${{ matrix.project }}-${{ matrix.part }}
           path: app/web/e2e/.artifacts
           include-hidden-files: true
           retention-days: 14
@@ -112,7 +148,7 @@ jobs:
   web-e2e:
     name: web-e2e
     needs: e2e-project
-    # Also after a failed project: this job is the verdict, and it must go red.
+    # Also after a failed part: this job is the verdict, and it must go red.
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -123,21 +159,29 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: app/web/package-lock.json
       - name: Self-test the zero-tolerance gate and this workflow's policy
         run: node scripts/check-e2e-results.test.mjs
-      - name: Download both projects' reports
+      - name: Self-test the parts
+        run: node scripts/web-e2e-parts.test.mjs
+      - name: Install web dependencies
+        working-directory: app/web
+        run: npm ci
+      # The same npm script as the parts, so the same tests are left out, but with no project and no file named.
+      - name: List every test of the suite
+        working-directory: app/web
+        run: npm run --silent e2e -- --list --reporter=json > "$RUNNER_TEMP/e2e-inventory.json"
+      - name: Download every part's report
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: web-e2e-artifacts-*
           path: e2e-reports
-      - name: Zero-tolerance gate over both reports
+      - name: Zero-tolerance gate over all parts
         if: always()
-        run: >-
-          node scripts/check-e2e-results.mjs
-          e2e-reports/web-e2e-artifacts-desktop/results.json
-          e2e-reports/web-e2e-artifacts-mobile/results.json
-      - name: Both project jobs must have passed
+        run: node scripts/check-e2e-results.mjs --inventory "$RUNNER_TEMP/e2e-inventory.json" --parts e2e-reports
+      - name: Every part must have passed
         if: always()
         env:
-          PROJECTS_RESULT: ${{ needs.e2e-project.result }}
-        run: test "$PROJECTS_RESULT" = success
+          PARTS_RESULT: ${{ needs.e2e-project.result }}
+        run: test "$PARTS_RESULT" = success

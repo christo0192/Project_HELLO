@@ -169,7 +169,7 @@ runners gives an estimated critical path of 12–17 minutes including scope,
 collection, union verification and the final verdict. File costs vary, and queueing
 and cold dependency downloads can exceed this estimate. Verify it on Actions.
 
-`web-e2e.yml` runs the desktop and mobile projects as parallel jobs. The `web-e2e` job reads both reports through the one zero-tolerance gate, so the check still means both projects passed.
+`web-e2e.yml` runs the suite in parts, each a job of its own: three for desktop, one for desktop's Meet glow tile alone on one worker, and two for mobile. `scripts/web-e2e-parts.mjs` deals the spec files by the times in `scripts/web-e2e-times.json`; a new file needs no entry there. To refresh the times, download the reports of a good run and call `node scripts/web-e2e-parts.mjs times <results.json> ... > scripts/web-e2e-times.json`. The `web-e2e` job reads every report through the one zero-tolerance gate. It also lists every test of the suite itself, and each listed test must have run in exactly one part, so the check still means that every test of both projects passed.
 
 ---
 
