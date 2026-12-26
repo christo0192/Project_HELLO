@@ -13,6 +13,14 @@ P4  ``clarification_refusal``: a line that quotes the candidate's own hedge and 
     depends on is accepted even with a dig-list phrase such as "how many", provided it holds none of
     tell me, describe, walk me through, talk me through, explain, example, experience, elaborate, say
     more, share.  A line with no quote is refused as before.
+Q1  (review ruling, adds to P2) A soft decline fires only when the phrase OPENS the turn (after at most
+    3 lead words: "I think", "honestly", "no", "yeah", "um", "well", "sorry"), at most 4 words (or 2
+    content words) follow it, no take-back word follows (but, except, though, although, however, apart
+    from, other than), and the judge's reading is not ``clarify`` with coverage none.  Anything else is
+    judged as the answer it is.
+Q2  (review ruling, adds to P4) The quoted-hedge acceptance stays strict: a quoted hedge followed by a
+    second ask that digs (how long, expand on, in detail, why, how did you, how much) is refused, and a
+    quote of "can" or "yes" does not let a line about something else through.
 
 Conductor level (P2) with the neighbouring manual-clock driver (``test_r1_structured_simfixes.SRun``,
 built on ``test_r1_structured_notime.NRun``) and hand-written judge readings.  Session level (P3, P4)
@@ -54,6 +62,16 @@ ASSUMPTIONS.  Align with the builder here; the assertions stay.
   check there); its fixed line is "S-REWORD-FALLBACK" ("Let me ask that again. " + the question).
 * P4: the candidate's answer is "More or less." on a Yes/no criteria topic (main interview, and a
   must-have check for the accepted line); the judge reads it unclear.
+* Q1 cases run on a Probing competency topic after its one follow-up.  "Not a soft decline" is
+  observed as: the judge's reading (partial, point 2 missing) gets a further worded follow-up, the next
+  topic is not asked, and the row is not ``declined`` (main behaves so for every such turn: these pass
+  there as controls).  The ``clarify`` / coverage none turn gets the conductor's rewording move
+  (``WordMove.move == "reword"``), no decline.  "Honestly, that's all I know about it." is a soft
+  decline (new rule: fails on main).
+* Q2: "Yes, I can." is settled as a clear yes on main (S2 addendum: no hedge), so no clarification is
+  wanted after it (a control pins this); the two quoted 'can' / 'yes' lines are offered after "Yes, I
+  can, I think." read unclear instead, as the ruling allows.  Whatever main does with a line, the
+  assertion is the ruling's.
 =====================================================================================================
 """
 from __future__ import annotations
@@ -223,6 +241,56 @@ class TestP2Controls(SoftDeclineCase):
 
 
 # =================================================================================================
+# Q1 (review ruling).  A soft decline must not swallow a real answer.
+# =================================================================================================
+NOT_SOFT_DECLINES = (
+    "That's all I know about Zendesk, but for Freshdesk I built the macros myself.",
+    "I don't have anything else to add except that the customer renewed.",
+    "Nothing more to add, the outcome was a full refund within a day.",
+    "I've said everything I can about that customer, the second case was different: she wanted a refund.",
+    "The customer kept saying she had nothing more to add, so I closed the ticket.",
+    "The customer had nothing else to say, so I closed the ticket with a survey.",
+    "I wouldn't say that's all I know, I also trained two new agents on it.",
+)
+STILL_SOFT_DECLINES = (
+    "Honestly, that's all I know about it.",
+    "I think I've covered what I know about that.",
+    "Nothing more to add.",
+)
+ASKS_TO_REPHRASE = "That's all I know, could you rephrase what you mean by outcome?"
+CLARIFY_NONE = cb.judge("clarify", "none")
+
+
+class TestQ1SoftDeclineMustNotSwallowAnAnswer(SoftDeclineCase):
+    def test_control_a_turn_that_goes_on_with_an_answer_is_judged_as_that_answer(self) -> None:
+        for said in NOT_SOFT_DECLINES:
+            with self.subTest(said=said):
+                run, t, nxt = self.after_one_follow_up("probing")
+                got, raw = run.keep_turn(said, cb.PARTIAL)
+                self.assertEqual(len(run.worded_on(t, raw)), 1, f"no further follow-up after {said!r}: {got}")
+                self.assertNotIn("S-ACCEPT-DECLINE", run.lines(got))
+                self.assertFalse(run.ask_times(nxt), f"the topic was left after {said!r}")
+                row = run.row(t["id"])
+                self.assertNotEqual(row["status"], "declined")
+                self.assertEqual(row["follow_ups"], 2)
+
+    def test_control_a_soft_phrase_with_a_rephrase_request_read_clarify_gets_the_rewording(self) -> None:
+        run, t, nxt = self.after_one_follow_up("probing")
+        got, raw = run.keep_turn(ASKS_TO_REPHRASE, CLARIFY_NONE)
+        worded = run.worded_on(t, raw)
+        self.assertEqual([cb._attr(m, "move") for m in worded], ["reword"], f"not the rewording path: {raw}")
+        self.assertNotIn("S-ACCEPT-DECLINE", run.lines(got))
+        self.assertFalse(run.ask_times(nxt), "the topic was left on a request to rephrase")
+        self.assertNotEqual(run.row(t["id"])["status"], "declined")
+
+    def test_a_short_soft_phrase_after_a_lead_word_still_ends_the_topic(self) -> None:
+        for said in STILL_SOFT_DECLINES:
+            for name, reading in SOFT_READINGS:
+                with self.subTest(said=said, reading=name):
+                    self.assertSoftDeclineEnds("probing", said, reading)
+
+
+# =================================================================================================
 # P3 and P4 (session level): the model's line offered through the session's own seam.
 # =================================================================================================
 FOLLOW_UP_30 = ("What did you say to her in the first few moments of that conversation to calm her down before "
@@ -339,6 +407,55 @@ class TestP4QuotedHedgeBeforeTheDigList(PolishSim):
 
     async def test_control_how_many_weekend_days_with_no_quote_is_still_refused(self) -> None:
         self.assertEqual(await self.main_topic(NO_QUOTE_LINE), CLARIFY_FRAME + WEEKEND_Q)
+
+
+# =================================================================================================
+# Q2 (review ruling).  The quoted-hedge acceptance stays strict.
+# =================================================================================================
+HEDGE_SECOND_ASKS = (
+    "What does 'more or less' mean, how long have you worked weekends before?",
+    "What does 'more or less' mean, can you expand on it in detail?",
+    "What does 'more or less' mean, why would you not work some weekends?",
+    "What does 'more or less' mean, how did you manage weekends at your last job?",
+    "What does 'more or less' mean, how much salary would you need for weekends?",
+)
+PLAIN_YES = "Yes, I can."
+HEDGED_YES = "Yes, I can, I think."
+QUOTED_WORD_LINES = (
+    "What does 'can' mean for how many years you have worked in sales?",
+    "What does 'yes' mean, are you agreeing to waive the notice period?",
+)
+
+
+class TestQ2QuotedHedgeStaysStrict(PolishSim):
+    async def test_the_quoted_hedge_line_of_the_ruling_is_still_accepted(self) -> None:
+        self.assertEqual(await self.main_topic(HEDGE_QUOTED_LINE), HEDGE_QUOTED_LINE)
+
+    async def main_topic(self, line: str, answer: str = HEDGE) -> str:
+        core = [session_topic("criteria", question=WEEKEND_Q), session_topic()]
+        return await self.spoken_after(core=core, answer=answer, reading=UNCLEAR_YES_NO, line=line)
+
+    async def test_a_quoted_hedge_with_a_second_ask_that_digs_is_refused(self) -> None:
+        for line in HEDGE_SECOND_ASKS:
+            with self.subTest(line=line):
+                self.assertEqual(await self.main_topic(line), CLARIFY_FRAME + WEEKEND_Q)
+
+    async def test_quoting_can_or_yes_does_not_let_another_question_through(self) -> None:
+        for line in QUOTED_WORD_LINES:
+            with self.subTest(line=line):
+                self.assertEqual(await self.main_topic(line, answer=HEDGED_YES), CLARIFY_FRAME + WEEKEND_Q)
+
+
+class TestQ2PlainYesIsSettled(SimFixCase):
+    def test_control_yes_i_can_read_unclear_wants_no_clarification(self) -> None:
+        """Why the 'can' / 'yes' lines follow "Yes, I can, I think.": a plain "Yes, I can." is a clear
+        yes (S2 addendum) and no clarification is wanted after it; the hedged one gets one."""
+        for answer, wanted in ((PLAIN_YES, 0), (HEDGED_YES, 1)):
+            with self.subTest(answer=answer):
+                t, nxt = cb.topic("criteria", "minimal", question=WEEKEND_Q), cb.topic()
+                run = self.run_of(cb.context(sections=[cb.section(t, nxt)]))
+                _got, raw = run.keep_turn(answer, UNCLEAR_YES_NO)
+                self.assertEqual(len(run.worded_on(t, raw)), wanted)
 
 
 if __name__ == "__main__":
