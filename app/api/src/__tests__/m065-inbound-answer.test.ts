@@ -48,7 +48,8 @@
  *   D4   a call nobody knows                                        goodbye                nothing
  *   D5   the database does not answer                               goodbye                end again later
  *   L1   the bot is lost before its first word                      message, by 20 s       room taken away
- *   L2   the bot is lost during the conversation                    message, by 20 s       room taken away
+ *   L2   the bot is lost during the conversation                    message, by 20 s       room taken away, keys count again
+ *   L8   as L2, but the keys cannot be made to count                goodbye                not marked bridged
  *   L3   the bot is back within 15 s                                the call goes on       nothing
  *   L6   the conversation was over, the bot left the caller behind   hang-up                room taken away
  *   L7   the empty room cannot be deleted                           message                tried again every 5 s
@@ -571,9 +572,34 @@ describe('L: the bot is lost after the hand-over', () => {
       await vi.advanceTimersByTimeAsync(6_500);
       expect(t.did('delete').map((l) => l.with)).toEqual([ROOM]);
       expect(t.notes).toContain('phone_inbound_bot_lost');
+      const before = t.did('end').length;
       expect(await end(t)).toBe('fallback');
-      // Plivo asks again when our reply got lost: the same answer.
+      expect(t.did('end')).toHaveLength(before + 1);
+      // Plivo asks again when our reply got lost: the same answer. The keys were made to count once.
       expect(await end(t)).toBe('fallback');
+      const keys = t.did('keys').map((l) => (l.with as string[])[0]);
+      expect(keys).toEqual(status === 'answered' ? [CALL_UUID] : []);
+      expect(t.did('bridged')).toEqual([]);
+    }
+  });
+  it('L8 the keys cannot be made to count, or not in time: goodbye, no key is offered, within two seconds', async () => {
+    const answered = { value: { status: 'answered' as const, roomName: null } };
+    for (const [keys, first] of [
+      [{ value: false }, 0], [{ value: FAIL }, 0], [{ value: NEVER }, 0], [{ ms: 2_001, value: true }, 0],
+      // One limit for both questions together.
+      [{ ms: 600, value: true }, 1_500],
+    ] as const) {
+      const t = await lost({ end: [{ ...answered, ms: first }], keys });
+      await vi.advanceTimersByTimeAsync(20_500);
+      const start = Date.now();
+      let got: [string, number] | undefined;
+      void t.calls.dialResult(CALL_UUID).then((r) => { got = [r, Date.now() - start]; });
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(got?.[0]).toBe('goodbye');
+      expect(got![1]).toBeLessThanOrEqual(2_000);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(t.did('bridged')).toEqual([]);
+      expect(t.notes).toContain('phone_inbound_keys_failed');
     }
   });
   it('L3 the bot is back in time: the call goes on', async () => {

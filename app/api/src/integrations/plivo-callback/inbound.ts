@@ -129,8 +129,8 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
   /** Calls this process sent into a room that held nobody but our bot. */
   const sentIn = createRecent<true>(3_600_000);
   let workedOn = 0;
-  /** Calls whose bot was lost after the hand-over: they hear the message, also after a first word. */
-  const lostBot = createRecent<true>(3_600_000);
+  /** Calls whose bot was lost after the hand-over: they hear the message, also after a first word. `keys` = and its keys count. */
+  const lostBot = createRecent<'lost' | 'keys'>(3_600_000);
   /** Bridged by this process and not known to be over. The looks run only while there is one. */
   const open = new Map<string, { readonly sessionId: string; readonly until: number }>();
   let looks: ReturnType<typeof setInterval> | undefined;
@@ -147,7 +147,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
     looking = true;
     try {
       await Promise.all([...open].map(async ([callUuid, { sessionId, until }]) => {
-        if (Date.now() > until || await d.rooms.takeAwayIfAlone(sessionId, () => lostBot.set(callUuid, true))) over(callUuid);
+        if (Date.now() > until || await d.rooms.takeAwayIfAlone(sessionId, () => lostBot.set(callUuid, 'lost'))) over(callUuid);
       }));
     } catch {
       d.note('phone_inbound_cleanup_failed');
@@ -360,6 +360,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
 
     async dialResult(callUuid) {
       over(callUuid);
+      const until = Date.now() + DIAL_RESULT_WAIT_MS;
       const nothing = Promise.resolve();
       const asked = (async () => d.store.end(callUuid, 'dial_failed', new Date()))();
       const r = await within(() => asked, DIAL_RESULT_WAIT_MS);
@@ -374,11 +375,23 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       }
       const { status } = r.value;
       if (status === 'answered') {
+        const lost = lostBot.get(callUuid);
+        if (lost === 'lost') {
+          // The keys of the message stopped counting long ago. They are offered only when the database has said
+          // that they count again: a 9 that is pressed and lost would be a promise broken.
+          const again = await within(() => d.store.botLost(callUuid, new Date()), until - Date.now());
+          if (again.state !== 'ok' || !again.value) {
+            d.note('phone_inbound_keys_failed');
+            return 'goodbye';
+          }
+          lostBot.set(callUuid, 'keys');
+        }
+        if (lost !== undefined) return 'fallback';
         beside(async () => {
           const marked = await within(() => d.store.markBridged(callUuid), ANSWER_GIVE_UP_MS);
           if (marked.state !== 'ok') d.note('phone_inbound_mark_bridged_failed');
         });
-        return lostBot.get(callUuid) === true ? 'fallback' : 'answered';
+        return 'answered';
       }
       if (status === 'not_found' || status === 'invalid') return 'goodbye';
       beside(() => putBack(callUuid, 'dial_failed', nothing, nothing, justEnded, r.value));

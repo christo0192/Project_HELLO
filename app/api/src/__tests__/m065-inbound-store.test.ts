@@ -1,5 +1,5 @@
 /** The database calls of an inbound call: the names and arguments the SQL has, every answer, every fault. */
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createInboundCallStore, type InboundCallStore } from '../integrations/plivo-callback/inbound-store.js';
@@ -48,6 +48,21 @@ describe('against the SQL', () => {
       expect(Object.keys(t.calls[0]![1]).sort()).toEqual([...declared![1]!.matchAll(/\bp_[a-z_]+/g)].map((m) => m[0]).sort());
     });
   }
+  // These two come with the next migration; the check starts by itself as soon as it is in the tree.
+  const folder = new URL('../../../supabase/migrations/', import.meta.url);
+  const later = readdirSync(folder).filter((f) => f > '0256_z').map((f) => readFileSync(new URL(f, folder), 'utf8')).join('\n');
+  for (const [name, run] of [
+    ['phone_inbound_mark_bridged', (s) => s.markBridged(CALL_UUID)],
+    ['phone_inbound_bot_lost', (s) => s.botLost(CALL_UUID, NOW)],
+  ] as typeof each) {
+    const declared = new RegExp(`create or replace function screening_v2\\.${name}\\(([^)]*)\\)`, 'i').exec(later);
+    it.skipIf(declared === null)(`${name}: is called with exactly its arguments`, async () => {
+      const t = setup(null);
+      await run(t.store).catch(() => undefined);
+      expect(t.calls.map(([n]) => n)).toEqual([name]);
+      expect(Object.keys(t.calls[0]![1]).sort()).toEqual([...declared![1]!.matchAll(/\bp_[a-z_]+/g)].map((m) => m[0]).sort());
+    });
+  }
   it('every reason this side gives is one the SQL accepts', () => {
     for (const reason of ['caller_left', 'deadline', 'barrier', 'room_error', 'session_error', 'dial_failed', 'replay', 'worker_no_join']) {
       expect(SQL).toContain(`'${reason}'`);
@@ -86,6 +101,11 @@ describe('answers', () => {
       expect(await setup({ status }).store.setSession(CALL_UUID, SESSION)).toBe(value);
       expect(await setup({ status }).store.markBarrier(CALL_UUID, NOW)).toBe(value);
     }
+    const lost = setup({ status: 'ok' });
+    expect(await lost.store.botLost(CALL_UUID, NOW)).toBe(true);
+    expect(lost.calls).toEqual([['phone_inbound_bot_lost', { p_call_uuid: CALL_UUID, p_now: NOW.toISOString() }]]);
+    expect(await setup({ status: 'not_found' }).store.botLost(CALL_UUID, NOW)).toBe(false);
+    for (const bad of [null, {}, { status: 'yes' }]) await expect(setup(bad).store.botLost(CALL_UUID, NOW)).rejects.toThrow(ERROR);
     await expect(setup({ status: 'invalid' }).store.setSession(CALL_UUID, SESSION)).rejects.toThrow(ERROR);
     expect(await setup({ status: 'ended', room_name: ROOM }).store.end(CALL_UUID, 'deadline', NOW)).toEqual({ status: 'ended', roomName: ROOM });
     expect(await setup({ status: 'not_found' }).store.end(CALL_UUID, 'deadline', NOW)).toEqual({ status: 'not_found', roomName: null });
@@ -99,7 +119,7 @@ describe('answers', () => {
 
 describe('faults', () => {
   it('one bare code, whatever the driver says', async () => {
-    for (const [, run] of [...each, ['', (s: InboundCallStore) => s.markBridged(CALL_UUID)] as const]) {
+    for (const [, run] of [...each, ['', (s: InboundCallStore) => s.markBridged(CALL_UUID)] as const, ['', (s: InboundCallStore) => s.botLost(CALL_UUID, NOW)] as const]) {
       for (const how of ['error', 'throw'] as const) {
         const error = await run(setup(null, how).store).then(() => null, (e: Error) => e);
         expect(error?.message).toBe(ERROR);

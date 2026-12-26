@@ -1,6 +1,8 @@
 # Runbook: calls to our line that are put through to the voice bot (M065)
 
 **Off by default.** Without `PHONE_INBOUND_BOT_ENABLED=on` the call-back line answers exactly as before.
+Do not switch it on before the database has `phone_inbound_bot_lost`: without it a caller whose bot was lost in the
+middle of a conversation hears only the closing line and cannot press 9.
 
 ## 1. The addresses in the Plivo application
 
@@ -29,7 +31,9 @@ One change, at night, with no call on the line. Write down the four old values f
 
 1. Open `<web host>/phone-callback/fallback.xml` in a browser: one `Speak`, one `Hangup`.
 2. Set `fallback_answer_url` to that address and `fallback_method` to `GET`.
-3. Set `answer_url` to the same address as before plus `#ct=2000&rt=8000&rc=0`. Do step 2 first: without a
+3. **Only when the version with this runbook is live on the API** (steps 3 and 4). An older version accepts only
+   signatures without the part after `#`; if Plivo signs it, every caller would hear nothing but the end of the call.
+   Set `answer_url` to the same address as before plus `#ct=2000&rt=8000&rc=0`. Do step 2 first: without a
    fallback, `rc=0` only takes away the second try.
 4. Set `hangup_url` to the same address as before plus `#ct=2000&rt=5000&rc=1&rp=all`.
 5. Read the application back and compare all four values. Never print them: they hold the key.
@@ -61,6 +65,7 @@ All lines are fixed codes in `error_category`.
 | `phone_inbound_unbridged_occupied` | Somebody was in the room already. The room was left alone. |
 | `phone_inbound_too_many_here` | 20 calls were being answered already. |
 | `phone_inbound_bot_lost` | The bot was gone after the hand-over; the caller got the recorded message. |
+| `phone_inbound_keys_failed` | As above, but the database could not make keys 1 and 9 count again: the caller heard the closing line. |
 | `phone_inbound_orphan_sip_leg` | A caller's leg in a room without a live call. Kept, look at it. |
 
 Never write a participant's name, identity or attributes to a log: they can hold the caller's number.
@@ -72,4 +77,5 @@ Never write a participant's name, identity or attributes to a log: they can hold
 2. When no inbound call is running: unset `PHONE_INBOUND_BOT_ENABLED` and restart the API. The looks at the rooms
    stop with it, so a call that is still running would no longer be rescued if its bot is lost.
 
-Do step 1 before the API goes back to a version without the inbound database functions.
+Before the API goes back to an older version: do step 1, and if the version does not know the part after `#` yet,
+take it off the answer and the hang-up address in the Plivo application first.

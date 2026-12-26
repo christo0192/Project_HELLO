@@ -5,6 +5,7 @@
  *   phone_inbound_set_session             the session of the call
  *   phone_inbound_mark_barrier            the bot is in the room
  *   phone_inbound_mark_bridged            the conversation took place
+ *   phone_inbound_bot_lost                its bot was lost: the keys of the recorded message count again
  *   end_phone_inbound_attempt_for_call    the call never reached the bot: put everything back
  *   phone_inbound_orphan_read             what the newest attempt of a room's session is
  *
@@ -35,6 +36,8 @@ export interface InboundCallStore {
   setSession(callUuid: string, sessionId: string): Promise<boolean>;
   markBarrier(callUuid: string, now: Date): Promise<boolean>;
   markBridged(callUuid: string): Promise<void>;
+  /** True: both keys count from now on. False: the database has no such call. */
+  botLost(callUuid: string, now: Date): Promise<boolean>;
   end(callUuid: string, reason: UnbridgedReason, now: Date): Promise<{ readonly status: EndStatus; readonly roomName: string | null }>;
   orphanRead(sessionIds: readonly string[]): Promise<readonly OrphanRow[]>;
 }
@@ -126,6 +129,11 @@ export function createInboundCallStore(client: SupabaseClient): InboundCallStore
     },
     async markBridged(callUuid) {
       await call('phone_inbound_mark_bridged', { p_call_uuid: callUuid });
+    },
+    async botLost(callUuid, now) {
+      const { status } = asRow(await call('phone_inbound_bot_lost', { p_call_uuid: callUuid, p_now: now.toISOString() }));
+      if (status !== 'ok' && status !== 'not_found') throw new Error(ERROR);
+      return status === 'ok';
     },
     async end(callUuid, reason, now) {
       const row = asRow(await call('end_phone_inbound_attempt_for_call', {

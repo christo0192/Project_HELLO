@@ -73,19 +73,21 @@ export interface World {
   mark: Step<boolean>;
   end: Array<Step<{ status: 'ended' | 'already_ended' | 'answered' | 'not_found' | 'invalid'; roomName: string | null }>>;
   bridged: Step<void>;
+  keys: Step<boolean>;
   orphans: Step<OrphanRow[]>;
   rooms: ListedRoom[];
   deleting: Step<void>;
 }
 
-export function world(over: Partial<World> = {}) {
+/** `real`: database calls that go to a database of the test instead of the steps. */
+export function world(over: Partial<World> = {}, real: Partial<InboundCallStore> = {}) {
   const w: World = {
     configured: true, pilot: [DIGEST],
     take: { ms: 100, value: { claimed: true } }, sql: { ms: 200, value: BOT },
     registered: { ms: 1_300, value: 'registered' }, recheck: { ms: 20, value: 'registered' },
     session: { ms: 300, value: SESSION }, setSession: { ms: 50, value: true }, room: { ms: 100 }, list: { ms: 30 },
     dispatch: { ms: 150 }, joinMs: 1_500, joins: agent('agent-new'), inRoom: [], mark: { ms: 50, value: true },
-    end: [{ ms: 80, value: { status: 'ended', roomName: ROOM } }], bridged: { ms: 20 },
+    end: [{ ms: 80, value: { status: 'ended', roomName: ROOM } }], bridged: { ms: 20 }, keys: { ms: 40, value: true },
     orphans: { ms: 40, value: [{ sessionId: SESSION, found: true, kind: 'inbound', state: 'abandoned', endedAt: NOW.toISOString() }] },
     rooms: [], deleting: { ms: 60 }, ...over,
   };
@@ -123,8 +125,10 @@ export function world(over: Partial<World> = {}) {
     setSession: (...a) => run('setSession', w.setSession, a),
     markBarrier: (callUuid) => run('mark', w.mark, [callUuid]),
     markBridged: (callUuid) => run('bridged', w.bridged, [callUuid]),
+    botLost: (callUuid, now) => run('keys', w.keys, [callUuid, now.toISOString()]),
     end: (callUuid, reason) => run('end', w.end[Math.min(ends++, w.end.length - 1)]!, [callUuid, reason]),
     orphanRead: (ids) => run('orphans', w.orphans, ids),
+    ...real,
   };
   const rooms = createInboundRooms({
     sessions: { ensureSession: (i) => run('session', w.session, i) },
