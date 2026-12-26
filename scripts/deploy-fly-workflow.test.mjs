@@ -1054,7 +1054,7 @@ const posixPath = (p) => p.replace(/\\/g, "/");
   ok(asleep.code === 0 && /machine start m1 -a stub-app/.test(asleep.calls), `a machine that was asleep must be started and proven, got ${asleep.code}: ${asleep.out}`);
   // Fly can refuse a start (412, "machine still active"): it is sent again until the machine is up, and then no more.
   for (const first of ["suspended", "stopped"]) {
-    const refused = prove({ first, after: "suspended", log: parkedLine, refuses: 2, wait: "30" });
+    const refused = prove({ first, after: "suspended", log: parkedLine, refuses: 2 });
     ok(refused.code === 0 && (refused.calls.match(/machine start/g) || []).length === 3, `a refused start of a ${first} machine must be sent again, got ${refused.code}: ${refused.calls} ${refused.out}`);
   }
   const awake = prove({ first: "started", after: "suspended", log: parkedLine });
