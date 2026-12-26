@@ -2,7 +2,7 @@
  * Static guarantees for migration 0143 (M035 S01: public R1 Meet bookings, one public booking
  * link). The behavioural SQL assertions run in supabase-ci
  * (app/supabase/tests/r1_meet_public_bookings_assert.sql, wired by scripts/test-r1-meet-public.sh),
- * and the two-session races of the create and the move in its own job r1-meet-public-race-test
+ * and the two-session races of the create and the move in the job isolated-sql-phone-r1
  * (scripts/test-r1-meet-public-concurrency.sh, fixtures r1_meet_public_concurrency_setup.sql);
  * these text-level checks keep the file additive and dark, keep the one sanctioned DROP NOT NULL
  * exact, and keep the swapped CHECKs in step with 0142 (the reasons and their pairing) and with
@@ -2219,12 +2219,10 @@ describe('migration 0143: T5 two-session race harness (CI)', () => {
     expect(script).not.toMatch(/[a-f0-9]{40,}/i);
   });
 
-  it('is its own supabase-ci job right after r1-concurrency-test, triggered on its script', () => {
-    const jobs = [...ci.matchAll(/^ {2}([a-z0-9-]+):$/gm)].map((m) => m[1]!);
-    expect(jobs[jobs.indexOf('r1-concurrency-test') + 1]).toBe('r1-meet-public-race-test');
-    const body = through(ci, '  r1-meet-public-race-test:\n', '\n\n');
+  it('runs in the supabase-ci job isolated-sql-phone-r1, triggered on its script', () => {
+    const body = through(ci, '  isolated-sql-phone-r1:\n', '\n\n');
     expect(body).toContain('    runs-on: ubuntu-latest\n');
-    expect(body).toContain('    timeout-minutes: 15\n');
+    expect(body).toContain('    timeout-minutes: 20\n');
     expect(body).toContain('      - uses: actions/checkout@v4\n');
     expect(body).toContain('        run: bash scripts/test-r1-meet-public-concurrency.sh');
     expect(body).toMatch(/ {6}# 0143 \(M035 S01\)/);

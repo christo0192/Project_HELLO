@@ -7,7 +7,7 @@
  * CASE word for word; only rows that will close are locked; eligible rows go
  * eligible -> dialing -> abandoned_no_answer inside the block. The behaviour
  * runs on real Postgres: app/supabase/tests/phone_hangup_close_{setup,stage,
- * assert}.sql (supabase-ci job phone-hangup-close-test,
+ * assert}.sql (supabase-ci job isolated-sql-phone-r1,
  * scripts/test-phone-hangup-close.sh).
  */
 import { readFileSync, readdirSync } from 'node:fs';
@@ -180,8 +180,7 @@ describe('0197: the real-Postgres test is wired', () => {
     expect(script).toContain('run_sql phone_hangup_close_assert.sql');
   });
 
-  it('CI runs it in its own job and watches its path', () => {
-    expect(ci).toContain('phone-hangup-close-test:');
+  it('CI runs it and watches its path', () => {
     expect(ci).toContain('run: bash scripts/test-phone-hangup-close.sh');
     expect(ci.split("- 'scripts/test-phone-hangup-close.sh'").length - 1).toBe(2);
   });
