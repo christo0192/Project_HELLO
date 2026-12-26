@@ -24409,7 +24409,7 @@ components:
           type: string
           enum: [clamav, test, fail-closed]
         ready:
-          description: True only when this scanner can currently accept a file on production evidence. The development test scanner is never ready.
+          description: True only with fresh signatures and production evidence, at most 3 hours old, that this scanner works. The development test scanner is never ready.
           type: boolean
         signatureAgeSec:
           description: Age of the signature database in seconds; null when it could not be read.
