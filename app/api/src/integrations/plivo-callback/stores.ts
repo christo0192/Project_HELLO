@@ -29,11 +29,11 @@ export interface PlivoCallbackStore {
   hangup(i: { callUuid: string; billSeconds: number | null; now: Date }): Promise<void>;
 }
 
-/** Every outcome code of `chk_phone_inbound_outcome` (0250, design §1.4). */
+/** Every outcome code of `chk_phone_inbound_outcome` (0250, widened by 0257: the bot talked, or the caller left first). */
 export const CALLBACK_OUTCOMES = Object.freeze([
   'stamped', 'again', 'in_call', 'closed', 'booked', 'soon', 'out_of_hours', 'tomorrow',
   'unmatched', 'opted_out', 'opt_out_no_candidate', 'opt_out_failed', 'opt_out_cancelled',
-  'no_key', 'rate_limited',
+  'no_key', 'rate_limited', 'bridged', 'caller_left',
 ] as const);
 export type CallbackOutcome = (typeof CALLBACK_OUTCOMES)[number];
 

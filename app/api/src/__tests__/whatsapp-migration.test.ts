@@ -96,6 +96,7 @@ describe('0216 / 0217 placement', () => {
     // 0256 (a candidate calls in) re-declares these two, the 0216 body byte for byte plus one marked block each;
     // m065-inbound-migration.test.ts pins that.
     const inbound = new Set(['phone_due_row_dialable', 'phone_due_sibling_blocked']);
+    // 0257 (requests on an inbound screening) re-declares whatsapp_plan the same way (m065-requests-migration.test.ts).
     const all = files();
     for (const later of all.slice(all.indexOf(FILE_0217) + 1)) {
       const text = read(later);
@@ -106,6 +107,7 @@ describe('0216 / 0217 placement', () => {
         if (later === '0235_whatsapp_sim_fixes.sql' && sim.has(name)) continue;
         if (later === '0246_whatsapp_book_call.sql' && book.has(name)) continue;
         if (later === '0256_phone_inbound_screening.sql' && inbound.has(name)) continue;
+        if (later === '0257_phone_inbound_requests.sql' && name === 'whatsapp_plan') continue;
         expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
       }
     }
