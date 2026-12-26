@@ -10819,6 +10819,40 @@ paths:
               schema:
                 $ref: '#/components/schemas/PhoneWorkerError'
 
+  /api/integrations/plivo-callback/{key}/inbound-dial-result:
+    post:
+      tags: [phone]
+      operationId: receivePlivoCallbackInboundDialResult
+      summary: The end of the bridge between a caller and the voice bot — return the next XML (M065)
+      description: The Dial action of the call-back line's bridge to the voice bot. Same gates as the answer callback (path key, then the V3 signature while a Plivo auth token is configured), and it works whether or not inbound calls are still switched on. While no token is configured nothing is asked and every request gets the recorded message. Uses CallUUID; DialStatus is only counted. A caller who talked to the bot gets a bare Hangup; a caller who never reached it gets the recorded message; an unknown call or a fault gets the closing line. Never 500.
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: The call-back line's secret path key (PLIVO_CALLBACK_URL_KEY). Never logged or echoed.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Plivo XML — a bare Hangup, the recorded message, or the closing line with Hangup.
+          content:
+            text/xml:
+              schema: { type: string }
+        '404':
+          description: Wrong key (or any other path or method under this prefix). Empty body.
+        '503':
+          description: The call-back line is disabled (PLIVO_CALLBACK_ENABLED off, or the key or base URL is not valid). Error code plivo_callback_disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+
   /api/integrations/ashby/webhook:
     post:
       tags: [ashby]

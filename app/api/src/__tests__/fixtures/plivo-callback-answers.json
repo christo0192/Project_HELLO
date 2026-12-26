@@ -1,0 +1,1374 @@
+{
+ "answer open": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer open clips": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Play>https://web.example.test/phone-callback/cb-greet-open-v1.wav</Play></GetDigits><Play>https://web.example.test/phone-callback/cb-goodbye-v1.wav</Play><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer open replay": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer open replay clips": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Play>https://web.example.test/phone-callback/cb-greet-open-v1.wav</Play></GetDigits><Play>https://web.example.test/phone-callback/cb-goodbye-v1.wav</Play><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer closed": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"9\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. Our calling hours are 9 AM to 9 PM, India time. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer closed clips": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"9\" redirect=\"true\" log=\"false\"><Play>https://web.example.test/phone-callback/cb-greet-closed-v1.wav</Play></GetDigits><Play>https://web.example.test/phone-callback/cb-goodbye-v1.wav</Play><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer closed replay": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"9\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. Our calling hours are 9 AM to 9 PM, India time. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer closed replay clips": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"9\" redirect=\"true\" log=\"false\"><Play>https://web.example.test/phone-callback/cb-greet-closed-v1.wav</Play></GetDigits><Play>https://web.example.test/phone-callback/cb-goodbye-v1.wav</Play><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer limited": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Hangup reason=\"busy\"/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer limited clips": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Hangup reason=\"busy\"/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer limited replay": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Hangup reason=\"busy\"/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer limited replay clips": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Hangup reason=\"busy\"/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer From with +": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer From absent": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": null,
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer From empty": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": null,
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer From withheld": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": null,
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer From foreign": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": null,
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer From too short": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": null,
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer From too long": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": null,
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer From leading 0": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": null,
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer From landline shape": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{line}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer From twice": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": null,
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer From spaces": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": null,
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer To absent": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": null,
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer upper-case id and lower-case names": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer invalid": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_bad_params"
+   }
+  ]
+ },
+ "answer store error": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "error",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_store_error"
+   }
+  ]
+ },
+ "answer no parameters": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_bad_params"
+   }
+  ]
+ },
+ "answer JSON body": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_bad_params"
+   }
+  ]
+ },
+ "answer oversize body": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_bad_params"
+   }
+  ]
+ },
+ "answer call id bad": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_bad_params"
+   }
+  ]
+ },
+ "digits call id bad": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_bad_params"
+   }
+  ]
+ },
+ "hangup call id bad": {
+  "status": 200,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":true}",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_bad_params"
+   }
+  ]
+ },
+ "answer call id no dashes": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_bad_params"
+   }
+  ]
+ },
+ "digits call id no dashes": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_bad_params"
+   }
+  ]
+ },
+ "hangup call id no dashes": {
+  "status": 200,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":true}",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_bad_params"
+   }
+  ]
+ },
+ "answer call id quoted": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_bad_params"
+   }
+  ]
+ },
+ "digits call id quoted": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_bad_params"
+   }
+  ]
+ },
+ "hangup call id quoted": {
+  "status": 200,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":true}",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_bad_params"
+   }
+  ]
+ },
+ "digits press1": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you. If a call back is possible right now, you will get a call from us within a couple of minutes. Please keep your phone nearby.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "1",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "stamped"
+   }
+  ]
+ },
+ "digits press1 clips": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Play>https://web.example.test/phone-callback/cb-press1-v1.wav</Play><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "1",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "stamped"
+   }
+  ]
+ },
+ "digits confirm9": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"0123456789*#\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">You pressed 9. To confirm that you do not want any more calls from us, press 9 again. To cancel, press any other key.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "1",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "digits confirm9 clips": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"0123456789*#\" redirect=\"true\" log=\"false\"><Play>https://web.example.test/phone-callback/cb-confirm9-v1.wav</Play></GetDigits><Play>https://web.example.test/phone-callback/cb-goodbye-v1.wav</Play><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "1",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "digits optout_done": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you. Your request is noted. You will not get any more calls from us on this number. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "1",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "stamped"
+   }
+  ]
+ },
+ "digits optout_done clips": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Play>https://web.example.test/phone-callback/cb-optout-done-v1.wav</Play><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "1",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "stamped"
+   }
+  ]
+ },
+ "digits goodbye": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "1",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "stamped"
+   }
+  ]
+ },
+ "digits goodbye clips": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Play>https://web.example.test/phone-callback/cb-goodbye-v1.wav</Play><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "1",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "stamped"
+   }
+  ]
+ },
+ "digits key \"9\"": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you. If a call back is possible right now, you will get a call from us within a couple of minutes. Please keep your phone nearby.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "9",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "unmatched"
+   }
+  ]
+ },
+ "digits key \"12\"": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you. If a call back is possible right now, you will get a call from us within a couple of minutes. Please keep your phone nearby.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "12",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "unmatched"
+   }
+  ]
+ },
+ "digits key \"*\"": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you. If a call back is possible right now, you will get a call from us within a couple of minutes. Please keep your phone nearby.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "*",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "unmatched"
+   }
+  ]
+ },
+ "digits key \"#\"": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you. If a call back is possible right now, you will get a call from us within a couple of minutes. Please keep your phone nearby.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "#",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "unmatched"
+   }
+  ]
+ },
+ "digits key \"x\"": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you. If a call back is possible right now, you will get a call from us within a couple of minutes. Please keep your phone nearby.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "unmatched"
+   }
+  ]
+ },
+ "digits key \"\"": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you. If a call back is possible right now, you will get a call from us within a couple of minutes. Please keep your phone nearby.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "unmatched"
+   }
+  ]
+ },
+ "digits stale": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "1",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "digits opt-out failed": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "9",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_opt_out_failed"
+   },
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "opt_out_failed"
+   }
+  ]
+ },
+ "digits store error": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "9",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "error",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_store_error"
+   }
+  ]
+ },
+ "hangup": {
+  "status": 200,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":true}",
+  "store": [
+   [
+    "hangup",
+    {
+     "callUuid": "{call}",
+     "billSeconds": 37,
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "hangup no duration": {
+  "status": 200,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":true}",
+  "store": [
+   [
+    "hangup",
+    {
+     "callUuid": "{call}",
+     "billSeconds": null,
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "hangup bad duration": {
+  "status": 200,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":true}",
+  "store": [
+   [
+    "hangup",
+    {
+     "callUuid": "{call}",
+     "billSeconds": null,
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "hangup store error": {
+  "status": 200,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":true}",
+  "store": [
+   [
+    "hangup",
+    {
+     "callUuid": "{call}",
+     "billSeconds": null,
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "error",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_store_error"
+   }
+  ]
+ },
+ "answer disabled": {
+  "status": 503,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":false,\"error\":\"plivo_callback_disabled\"}",
+  "store": [],
+  "logs": []
+ },
+ "answer no base URL": {
+  "status": 503,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":false,\"error\":\"plivo_callback_disabled\"}",
+  "store": [],
+  "logs": []
+ },
+ "answer wrong key": {
+  "status": 404,
+  "type": "",
+  "body": "",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_key_rejected"
+   }
+  ]
+ },
+ "answer signature good": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><GetDigits action=\"https://api.example.test/api/integrations/plivo-callback/{key}/digits\" method=\"POST\" timeout=\"8\" digitTimeout=\"2\" numDigits=\"1\" retries=\"1\" validDigits=\"19\" redirect=\"true\" log=\"false\"><Speak voice=\"WOMAN\" language=\"en-US\">Hello! This is Christy, from the hiring team at {company}. You may have missed our call about a job opportunity. For a call back now, press 1. To stop calls from us, press 9.</Speak></GetDigits><Speak voice=\"WOMAN\" language=\"en-US\">Thank you for calling. Goodbye.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "answer",
+    {
+     "callUuid": "{call}",
+     "from": "+{from}",
+     "to": "+{line}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "answer signature bad": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Hangup/></Response>",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_signature_rejected"
+   }
+  ]
+ },
+ "answer signature missing": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Hangup/></Response>",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_signature_rejected"
+   }
+  ]
+ },
+ "answer GET": {
+  "status": 404,
+  "type": "",
+  "body": "",
+  "store": [],
+  "logs": []
+ },
+ "digits disabled": {
+  "status": 503,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":false,\"error\":\"plivo_callback_disabled\"}",
+  "store": [],
+  "logs": []
+ },
+ "digits no base URL": {
+  "status": 503,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":false,\"error\":\"plivo_callback_disabled\"}",
+  "store": [],
+  "logs": []
+ },
+ "digits wrong key": {
+  "status": 404,
+  "type": "",
+  "body": "",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_key_rejected"
+   }
+  ]
+ },
+ "digits signature good": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Speak voice=\"WOMAN\" language=\"en-US\">Thank you. If a call back is possible right now, you will get a call from us within a couple of minutes. Please keep your phone nearby.</Speak><Hangup/></Response>",
+  "store": [
+   [
+    "digits",
+    {
+     "callUuid": "{call}",
+     "digits": "",
+     "from": "+{from}",
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": [
+   {
+    "level": "info",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_type": "plivo_callback_outcome",
+    "error_category": "unmatched"
+   }
+  ]
+ },
+ "digits signature bad": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Hangup/></Response>",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_signature_rejected"
+   }
+  ]
+ },
+ "digits signature missing": {
+  "status": 200,
+  "type": "text/xml; charset=utf-8",
+  "body": "<Response><Hangup/></Response>",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_signature_rejected"
+   }
+  ]
+ },
+ "digits GET": {
+  "status": 404,
+  "type": "",
+  "body": "",
+  "store": [],
+  "logs": []
+ },
+ "hangup disabled": {
+  "status": 503,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":false,\"error\":\"plivo_callback_disabled\"}",
+  "store": [],
+  "logs": []
+ },
+ "hangup no base URL": {
+  "status": 503,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":false,\"error\":\"plivo_callback_disabled\"}",
+  "store": [],
+  "logs": []
+ },
+ "hangup wrong key": {
+  "status": 404,
+  "type": "",
+  "body": "",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_key_rejected"
+   }
+  ]
+ },
+ "hangup signature good": {
+  "status": 200,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":true}",
+  "store": [
+   [
+    "hangup",
+    {
+     "callUuid": "{call}",
+     "billSeconds": null,
+     "now": "2026-12-26T06:00:00.000Z"
+    }
+   ]
+  ],
+  "logs": []
+ },
+ "hangup signature bad": {
+  "status": 200,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":true}",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_signature_rejected"
+   }
+  ]
+ },
+ "hangup signature missing": {
+  "status": 200,
+  "type": "application/json; charset=utf-8",
+  "body": "{\"ok\":true}",
+  "store": [],
+  "logs": [
+   {
+    "level": "warn",
+    "component": "plivo-callback",
+    "event": "unknown_event",
+    "error_category": "plivo_callback_signature_rejected"
+   }
+  ]
+ },
+ "hangup GET": {
+  "status": 404,
+  "type": "",
+  "body": "",
+  "store": [],
+  "logs": []
+ },
+ "unknown sub-path": {
+  "status": 404,
+  "type": "",
+  "body": "",
+  "store": [],
+  "logs": []
+ }
+}
