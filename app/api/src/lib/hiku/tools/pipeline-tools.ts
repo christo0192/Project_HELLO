@@ -85,7 +85,7 @@ export const PIPELINE_CANNOT_TELL = Object.freeze({
 });
 
 /** Calibration slice 3: the outcome of a dial in plain words (the code itself when it has none). */
-const DIAL_OUTCOME_WORDS: Readonly<Record<string, string>> = Object.freeze({
+export const DIAL_OUTCOME_WORDS: Readonly<Record<string, string>> = Object.freeze({
   no_answer: 'no answer',
   busy: 'busy',
   voicemail: 'voicemail',
@@ -95,6 +95,7 @@ const DIAL_OUTCOME_WORDS: Readonly<Record<string, string>> = Object.freeze({
   completed: 'screening finished',
   consent_failed: 'consent step failed on our side',
   callback_deferred: 'asked to be called later',
+  window_closed: 'the calling hours closed first',
   provider_error: 'the call did not go through (provider)',
   cancelled: 'cancelled',
   opt_out: 'opted out',
@@ -257,7 +258,7 @@ export function shapeJobPipeline(raw: unknown): HikuShapedResult {
     };
     const buckets = new Map<HikuPipelineReason, Bucket>();
     for (const p of facts.inProcess) {
-      const v = classifyInProcess(p, { live, halted, ...(nowMs !== undefined ? { now: nowMs } : {}) });
+      const v = classifyInProcess(p, { live, halted, retrySlotOn: facts.retrySlotOn === true, ...(nowMs !== undefined ? { now: nowMs } : {}) });
       verdicts.set(p.candidateId, v);
       const b = buckets.get(v.reason) ?? { count: 0, will: 0, unsure: 0, paused: 0, haltedN: 0, first: null, last: null, codes: new Set<string>(), lastDialFirst: null, lastDialLast: null, triedToday: 0, tries: new Map() };
       const dialAt = v.lastDial?.at ?? null;
@@ -370,7 +371,7 @@ export function shapeJobPipeline(raw: unknown): HikuShapedResult {
     calling_halted: halted,
     in_process: inProcess,
     ...(inProcess && nowMs !== undefined ? {
-      next_call_is: 'next_call_ist is the booked time for a callback; otherwise it is the EARLIEST time the dialler\'s own rules that these reads see allow (calling hours 09:00 to 21:00 IST, at most two tries a day, a same-day second try no sooner than 5 hours after the last, three dials a cycle); gates these reads cannot see (cannot_tell) can still hold it. null with next_try "due now" means due already but not dialled: whether it will be called is then not known. last_dial_ist says when they were last tried.',
+      next_call_is: 'next_call_ist is the booked time for a callback; otherwise it is the EARLIEST time the dialler\'s own rules that these reads see allow (calling hours 09:00 to 21:00 IST, at most two tries a day, a same-day second try no sooner than 5 hours after the last, a re-dial on a later day at the person\'s own time between 10:00 and 20:00 IST, three dials a cycle); gates these reads cannot see (cannot_tell) can still hold it. null with next_try "due now" means due already but not dialled: whether it will be called is then not known. last_dial_ist says when they were last tried.',
     } : {}),
     ...(people ? { group_list: people } : {}),
     // Only what could not be read this time; the standing limits are in cannot_tell (say them only when

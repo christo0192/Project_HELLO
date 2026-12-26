@@ -460,6 +460,29 @@ const ENGAGEMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   whatsapp_undeliverable: 'The WhatsApp message could not be delivered, so Christy did not call.',
   whatsapp_opt_out: 'Stopped on WhatsApp',
   rejected_twice: 'Declined our calls twice',
+  // 0199: abandoned_no_answer, the most dials a cycle gets.
+  dial_limit_reached: 'Called 3 times, the most we call',
+  // Back in the queue, or moved in it.
+  same_day_retry_due: 'No answer; due for a second try the same day',
+  call_now: 'Moved to the front of the queue',
+  candidate_callback_confirmed: 'Asked to be called back; time booked',
+  appointment_missed: 'Missed a booked call; back in the queue',
+  appointment_lost: 'The booked call was lost on our side; back in the queue',
+  appointment_window_restored: 'Booked call cancelled when the calling hours changed; back in the queue',
+  infra_deferred: 'Call put off by a fault on our side',
+  lease_reclaimed: 'Call cut short by a fault on our side',
+  // Held before the first call: what is still missing.
+  phone_invalid: 'No usable phone number',
+  duplicate_application: 'Held: the same person has another application',
+  ingestion_not_ready: 'The resume is not ready yet',
+  mapping_not_enabled: 'The job is not switched on in HIKU',
+  application_terminal: 'The application was closed in Ashby',
+  identity_mismatch: 'The candidate or the agent does not match the application',
+  consent_evidence_missing: 'No consent on record',
+  consent_not_granted: 'Consent was not given',
+  consent_expired: 'Consent has expired',
+  consent_subset_missing: 'Consent does not cover everything the call needs',
+  consent_template_inactive: 'The consent text is no longer in use',
 };
 
 /** Why a screening cycle is in its state, in a recruiter's words. */
