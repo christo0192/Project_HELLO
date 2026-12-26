@@ -478,10 +478,12 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // (whatsapp-book-migration.test.ts), then 0250 (M064) appends one: the dial stamp; 0251 one:
     // the due read it re-declares; 0252 one: the event apply it re-declares; 0253 two: the
     // call-back digits and press; then 0254 (the opt-out said before consent) one: the event
-    // apply it re-declares (m0254-opt-out-migration.test.ts), and nothing else follows.
+    // apply it re-declares (m0254-opt-out-migration.test.ts); then 0256 (a candidate calls in)
+    // thirty: the eight bodies it re-declares and its new functions
+    // (m065-inbound-migration.test.ts), and nothing else follows.
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 30);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -589,6 +591,36 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'phone_callback_digits',
       'phone_callback_press',
       'apply_phone_event',
+      'admit_phone_attempt',
+      'apply_phone_event',
+      'ensure_ashby_phone_engagement',
+      'phone_due_row_dialable',
+      'phone_due_sibling_blocked',
+      'phone_engagement_reached_dials',
+      'reclaim_phone_attempt_leases',
+      'release_ashby_number_after_identity_mismatch',
+      'phone_inbound_max_live',
+      'phone_inbound_postcall_hold',
+      'phone_inbound_unbridged_guard',
+      'phone_inbound_refusal_is_opt_out',
+      'phone_inbound_reopen_closed',
+      'phone_inbound_mismatch_releases_number',
+      'phone_inbound_preconsent_next_at',
+      'phone_inbound_server_take',
+      'phone_inbound_server_release',
+      'phone_inbound_pick_engagement',
+      'phone_inbound_capacity_full',
+      'phone_inbound_marker_hold',
+      'phone_inbound_clear_marker',
+      'end_phone_inbound_attempt_unbridged',
+      'end_phone_inbound_attempt_for_call',
+      'open_phone_inbound_cycle',
+      'phone_inbound_admit',
+      'phone_inbound_answer',
+      'phone_inbound_set_session',
+      'phone_inbound_mark_barrier',
+      'phone_session_inbound_context',
+      'phone_inbound_orphan_read',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

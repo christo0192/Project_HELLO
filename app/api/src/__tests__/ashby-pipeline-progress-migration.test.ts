@@ -366,6 +366,8 @@ describe('0138 shape', () => {
       '0253_phone_callback_line.sql',
       // 0254_phone_opt_out_before_consent.sql (the opt-out said before consent) re-declares apply_phone_event plus marked hunks; it alters none of these tables.
       '0254_phone_opt_out_before_consent.sql',
+      // 0256_phone_inbound_screening.sql (M065, a candidate calls in) adds columns to the phone tables and re-declares eight phone functions plus marked blocks; it alters none of these tables.
+      '0256_phone_inbound_screening.sql',
     ]);
   });
 

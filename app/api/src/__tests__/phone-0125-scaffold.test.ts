@@ -68,20 +68,22 @@ describe(`${N} registration`, () => {
     // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment and the appointment source CHECK, so it sits first.
     // 0252 (M064, the rejection rule) re-declares apply_phone_event, so it sits first.
     // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits first.
-    expect(names[0]).toBe('0254');
-    expect(names[1]).toBe('0252');
-    expect(names[2]).toBe('0246');
-    expect(names[3]).toBe('0215');
-    expect(names[4]).toBe('0212');
-    expect(names[5]).toBe('0208');
-    expect(names[6]).toBe('0199');
-    expect(names[7]).toBe('0195');
-    expect(names[8]).toBe('0168');
-    expect(names[9]).toBe('0130');
-    expect(names[10]).toBe(N);
-    expect(names[11]).toBe('0114');
+    // 0256 (a candidate calls in) re-declares eight phone bodies plus marked blocks, so it sits first.
+    expect(names[0]).toBe('0256');
+    expect(names[1]).toBe('0254');
+    expect(names[2]).toBe('0252');
+    expect(names[3]).toBe('0246');
+    expect(names[4]).toBe('0215');
+    expect(names[5]).toBe('0212');
+    expect(names[6]).toBe('0208');
+    expect(names[7]).toBe('0199');
+    expect(names[8]).toBe('0195');
+    expect(names[9]).toBe('0168');
+    expect(names[10]).toBe('0130');
+    expect(names[11]).toBe(N);
+    expect(names[12]).toBe('0114');
     expect(names.filter((n) => n === N)).toHaveLength(1);
-    expect(PHONE_MIGRATIONS[10].sql).toBe(MIGRATION_0125);
+    expect(PHONE_MIGRATIONS[11].sql).toBe(MIGRATION_0125);
   });
 
   it('is the one CI-legal 0125 file and the newest NON-R1 migration file before 0130 (M017)', () => {
@@ -145,7 +147,8 @@ describe(`${N} registration`, () => {
     // 0250_phone_caller_lines.sql (M064) adds two NEW tables, columns and one CHECK on phone_call_attempts and new functions; 0251_phone_retry_slot.sql (M064) re-declares list_phone_due, which no extractor here reads; 0253_phone_callback_line.sql (M064) adds new functions: exempt by exact name.
     // 0252_phone_rejections.sql (M064, the rejection rule) re-lifts apply_phone_event (0195) plus three marked hunks (m064-rejections-migration.test.ts).
     // 0254_phone_opt_out_before_consent.sql (the opt-out said before consent) re-lifts apply_phone_event (0252) plus four marked hunks (m0254-opt-out-migration.test.ts).
-    expect(after.every((f) => /_r1_|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|_phone_interest_check\.sql$|_phone_pre_consent_hangup_cap\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0190_impact_application_facts\.sql$|^0183_candidates_rubric_filter\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0201_hiku_read_access\.sql$|^0202_hiku_memory_and_agents\.sql$|^0203_hiku_change_log\.sql$|^0204_ashby_thin_scorecard_backfill\.sql$|^0205_ashby_ta_feedback\.sql$|^0206_calibration_reads\.sql$|^0207_candidate_list_groups\.sql$|_ashby_tag_new_application\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$|_phone_dial_limit\.sql$|^0200_phone_dial_limit_close\.sql$|_phone_routing_lanes\.sql$|^0209_impact_routing_lane\.sql$|^0210_hiku_ashby_updates\.sql$|^0211_hiku_invite_mail_by\.sql$|^0213_hiku_ashby_christy\.sql$|^0214_hiku_ashby_call_now\.sql$|^0215_phone_jd_1500\.sql$|^0216_whatsapp\.sql$|^0217_whatsapp_partner_facts\.sql$|^0218_candidate_lead_lane\.sql$|^0220_hiku_sessions\.sql$|^0222_whatsapp_lexy\.sql$|^0223_hiku_read_ta_reasons\.sql$|^0225_candidate_buckets\.sql$|^0227_candidate_bucket_filter\.sql$|^0228_candidate_buckets_auto\.sql$|^0229_hiku_candidate_reviews\.sql$|^0230_whatsapp_tap_to_call\.sql$|^0231_whatsapp_staff_reply\.sql$|^0232_livekit_cloud_usage_warning\.sql$|^0235_whatsapp_sim_fixes\.sql$|^0236_hiku_read_ta_decisions\.sql$|^0241_hiku_pictures\.sql$|^0242_hiku_documents\.sql$|^0237_hiku_reply_ratings\.sql$|^0238_whatsapp_bot_knowledge\.sql$|^0240_interviewer_company_wide\.sql$|^0244_candidate_ta_priority\.sql$|^0245_candidate_accent_scores\.sql$|^0246_whatsapp_book_call\.sql$|^0250_phone_caller_lines\.sql$|^0251_phone_retry_slot\.sql$|^0253_phone_callback_line\.sql$|_phone_rejections\.sql$|_phone_opt_out_before_consent\.sql$/.test(f))).toBe(true);
+    // 0256_phone_inbound_screening.sql (a candidate calls in) adds inbound columns and functions and re-lifts eight phone bodies plus marked blocks (m065-inbound-migration.test.ts).
+    expect(after.every((f) => /_r1_|_ashby_phone_parsing_intake\.sql$|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|_phone_interest_check\.sql$|_phone_pre_consent_hangup_cap\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0190_impact_application_facts\.sql$|^0183_candidates_rubric_filter\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0201_hiku_read_access\.sql$|^0202_hiku_memory_and_agents\.sql$|^0203_hiku_change_log\.sql$|^0204_ashby_thin_scorecard_backfill\.sql$|^0205_ashby_ta_feedback\.sql$|^0206_calibration_reads\.sql$|^0207_candidate_list_groups\.sql$|_ashby_tag_new_application\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$|_phone_dial_limit\.sql$|^0200_phone_dial_limit_close\.sql$|_phone_routing_lanes\.sql$|^0209_impact_routing_lane\.sql$|^0210_hiku_ashby_updates\.sql$|^0211_hiku_invite_mail_by\.sql$|^0213_hiku_ashby_christy\.sql$|^0214_hiku_ashby_call_now\.sql$|^0215_phone_jd_1500\.sql$|^0216_whatsapp\.sql$|^0217_whatsapp_partner_facts\.sql$|^0218_candidate_lead_lane\.sql$|^0220_hiku_sessions\.sql$|^0222_whatsapp_lexy\.sql$|^0223_hiku_read_ta_reasons\.sql$|^0225_candidate_buckets\.sql$|^0227_candidate_bucket_filter\.sql$|^0228_candidate_buckets_auto\.sql$|^0229_hiku_candidate_reviews\.sql$|^0230_whatsapp_tap_to_call\.sql$|^0231_whatsapp_staff_reply\.sql$|^0232_livekit_cloud_usage_warning\.sql$|^0235_whatsapp_sim_fixes\.sql$|^0236_hiku_read_ta_decisions\.sql$|^0241_hiku_pictures\.sql$|^0242_hiku_documents\.sql$|^0237_hiku_reply_ratings\.sql$|^0238_whatsapp_bot_knowledge\.sql$|^0240_interviewer_company_wide\.sql$|^0244_candidate_ta_priority\.sql$|^0245_candidate_accent_scores\.sql$|^0246_whatsapp_book_call\.sql$|^0250_phone_caller_lines\.sql$|^0251_phone_retry_slot\.sql$|^0253_phone_callback_line\.sql$|_phone_rejections\.sql$|_phone_opt_out_before_consent\.sql$|_phone_inbound_screening\.sql$/.test(f))).toBe(true);
     // 0216_whatsapp.sql (M050, WhatsApp before the call) redeclares phone_route_admit, phone_due_row_dialable and phone_due_sibling_blocked plus marked hunks (whatsapp-migration.test.ts), none of them a body these extractors read, and 0217_whatsapp_partner_facts.sql redeclares only partner_phone_facts: exempt by exact name.
     // 0222_whatsapp_lexy.sql (M052, Lexy on WhatsApp) re-declares four 0216 whatsapp_* functions plus marked hunks (whatsapp-lexy-migration.test.ts) and no phone function: exempt by exact name.
     // 0223_hiku_read_ta_reasons.sql (Ask Hiku calibration slice 3) replaces one hiku_read view and adds three more over the TA feedback copy and the archive reasons: no phone table, row or function.
@@ -159,20 +162,22 @@ describe(`${N} registration`, () => {
     // 0240_interviewer_company_wide.sql (M056, interviewers read company-wide) re-declares candidate_bucket_rule_eval (one line) and changes the row test of the call_sessions read policy; no phone table, row or function: exempt by exact name.
     // 0250_phone_caller_lines.sql (M064) adds two NEW tables, columns and one CHECK on phone_call_attempts and new functions; 0251_phone_retry_slot.sql (M064) re-declares list_phone_due, which no extractor here reads; 0253_phone_callback_line.sql (M064) adds new functions: exempt by exact name.
     const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0190_impact_application_facts\.sql$|^0183_candidates_rubric_filter\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0201_hiku_read_access\.sql$|^0202_hiku_memory_and_agents\.sql$|^0203_hiku_change_log\.sql$|^0204_ashby_thin_scorecard_backfill\.sql$|^0205_ashby_ta_feedback\.sql$|^0206_calibration_reads\.sql$|^0207_candidate_list_groups\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$|^0200_phone_dial_limit_close\.sql$|^0209_impact_routing_lane\.sql$|^0210_hiku_ashby_updates\.sql$|^0211_hiku_invite_mail_by\.sql$|^0213_hiku_ashby_christy\.sql$|^0214_hiku_ashby_call_now\.sql$|^0215_phone_jd_1500\.sql$|^0216_whatsapp\.sql$|^0217_whatsapp_partner_facts\.sql$|^0218_candidate_lead_lane\.sql$|^0220_hiku_sessions\.sql$|^0222_whatsapp_lexy\.sql$|^0223_hiku_read_ta_reasons\.sql$|^0225_candidate_buckets\.sql$|^0227_candidate_bucket_filter\.sql$|^0228_candidate_buckets_auto\.sql$|^0229_hiku_candidate_reviews\.sql$|^0230_whatsapp_tap_to_call\.sql$|^0231_whatsapp_staff_reply\.sql$|^0232_livekit_cloud_usage_warning\.sql$|^0235_whatsapp_sim_fixes\.sql$|^0236_hiku_read_ta_decisions\.sql$|^0241_hiku_pictures\.sql$|^0242_hiku_documents\.sql$|^0237_hiku_reply_ratings\.sql$|^0238_whatsapp_bot_knowledge\.sql$|^0240_interviewer_company_wide\.sql$|^0244_candidate_ta_priority\.sql$|^0245_candidate_accent_scores\.sql$|^0246_whatsapp_book_call\.sql$|^0250_phone_caller_lines\.sql$|^0251_phone_retry_slot\.sql$|^0253_phone_callback_line\.sql$/.test(f));
-    expect(nonR1[nonR1.length - 9]).toBe(base);
-    expect(nonR1[nonR1.length - 8]).toMatch(/^0130_ashby_phone_parsing_intake\.sql$/);
-    expect(nonR1[nonR1.length - 7]).toMatch(/^0168_phone_interest_check\.sql$/);
-    expect(nonR1[nonR1.length - 6]).toMatch(/^0195_phone_pre_consent_hangup_cap\.sql$/);
+    expect(nonR1[nonR1.length - 10]).toBe(base);
+    expect(nonR1[nonR1.length - 9]).toMatch(/^0130_ashby_phone_parsing_intake\.sql$/);
+    expect(nonR1[nonR1.length - 8]).toMatch(/^0168_phone_interest_check\.sql$/);
+    expect(nonR1[nonR1.length - 7]).toMatch(/^0195_phone_pre_consent_hangup_cap\.sql$/);
     // 0199 re-lifts admit_phone_attempt from 0130 (phone-dial-limit-migration.test.ts); 0200 is exempt above.
-    expect(nonR1[nonR1.length - 5]).toMatch(/^0199_phone_dial_limit\.sql$/);
+    expect(nonR1[nonR1.length - 6]).toMatch(/^0199_phone_dial_limit\.sql$/);
     // 0208 re-lifts admit (0199), ensure (0130) and the due read (0186) plus marked hunks (phone-routing-migration.test.ts).
-    expect(nonR1[nonR1.length - 4]).toMatch(/^0208_phone_routing_lanes\.sql$/);
+    expect(nonR1[nonR1.length - 5]).toMatch(/^0208_phone_routing_lanes\.sql$/);
     // 0212 re-lifts ensure (0208) plus two marked hunks (ashby-tag-new-application-migration.test.ts).
-    expect(nonR1[nonR1.length - 3]).toMatch(/^0212_ashby_tag_new_application\.sql$/);
+    expect(nonR1[nonR1.length - 4]).toMatch(/^0212_ashby_tag_new_application\.sql$/);
     // 0252 (M064, the rejection rule) re-lifts apply_phone_event (0195) plus three marked hunks (m064-rejections-migration.test.ts).
-    expect(nonR1[nonR1.length - 2]).toMatch(/^0252_phone_rejections\.sql$/);
+    expect(nonR1[nonR1.length - 3]).toMatch(/^0252_phone_rejections\.sql$/);
     // 0254 (the opt-out said before consent) re-lifts apply_phone_event (0252) plus four marked hunks (m0254-opt-out-migration.test.ts).
-    expect(nonR1[nonR1.length - 1]).toMatch(/^0254_phone_opt_out_before_consent\.sql$/);
+    expect(nonR1[nonR1.length - 2]).toMatch(/^0254_phone_opt_out_before_consent\.sql$/);
+    // 0256 (a candidate calls in) re-lifts eight phone bodies plus marked blocks (m065-inbound-migration.test.ts).
+    expect(nonR1[nonR1.length - 1]).toMatch(/^0256_phone_inbound_screening\.sql$/);
   });
 });
 

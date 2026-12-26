@@ -235,12 +235,14 @@ describe('0208: admit_phone_attempt is the 0199 body plus two marked hunks', () 
     // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment and the appointment source CHECK, so it sits first.
     // 0252 (M064, the rejection rule) re-declares apply_phone_event, so it sits first.
     // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits first.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0254');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0252');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0246');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0215');
-    expect(PHONE_MIGRATIONS[4].name).toBe('0212');
-    expect(PHONE_MIGRATIONS[5].name).toBe('0208');
+    // 0256 (a candidate calls in) re-declares eight phone bodies plus marked blocks, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0256');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0254');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0252');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0246');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0215');
+    expect(PHONE_MIGRATIONS[5].name).toBe('0212');
+    expect(PHONE_MIGRATIONS[6].name).toBe('0208');
   });
 
   it('re-issues the 0199 revoke and grant', () => {
