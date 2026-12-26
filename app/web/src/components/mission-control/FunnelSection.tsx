@@ -47,7 +47,7 @@ function convTone(r: number | null): 'success' | 'neutral' | 'warning' {
   return 'warning';
 }
 
-/** The two funnel reads (`GET /api/admin/funnel/summary` and `/failures`, both write nothing). */
+/** The two funnel reads (`GET /api/admin/funnel/summary`, which may refresh the roll-up first, and `/failures`). */
 const readSummary = () => api.getFunnelSummary();
 const readFailures = () => api.listFunnelFailures();
 
@@ -167,6 +167,9 @@ export function FunnelSection() {
   const totalMinutes = Math.round(t.total_call_seconds / 60);
   const avgMinsPerConnect = t.connects_total > 0 ? (t.total_call_seconds / t.connects_total / 60).toFixed(1) : '—';
   const isEmpty = t.entered_parse === 0 && summary.series.length === 0;
+  // When the figures were last checked. `refreshed_at` only moves when a figure changed, so it is the
+  // fallback for an API that does not say (or could not read) the check's own time.
+  const refreshedAt = (summary.meta?.rollup_freshness_known ? summary.meta.rollup_refreshed_at : null) ?? summary.refreshed_at;
 
   return (
     <div className="space-y-5">
@@ -292,7 +295,7 @@ export function FunnelSection() {
           )}
 
           <p className="px-1 pt-1 text-xs text-ink-tertiary" role="status">
-            Rollup last refreshed: {summary.refreshed_at ? formatDateTime(summary.refreshed_at) : 'never'} · {summary.series.length} day(s) in window.
+            Rollup last refreshed: {refreshedAt ? formatDateTime(refreshedAt) : 'never'} · {summary.series.length} day(s) in window.
           </p>
         </>
       )}
