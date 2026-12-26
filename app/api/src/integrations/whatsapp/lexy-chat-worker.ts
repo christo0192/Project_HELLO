@@ -18,10 +18,10 @@
  */
 import { proposeLexyReply, type LexyChatDeps, type LexyChatInput, type LexyChatMessage, type LexyChatResult } from './lexy-chat.js';
 import { renderReply, templateKeyOf } from './render.js';
-import { isAiQuestion, saysAiPlainly } from './ai-answer.js';
+import { asksBesides, isAiQuestion, saysAiPlainly } from './ai-answer.js';
 import { naturalNoDetail, repeatedAnswer } from './natural-manners.js';
 import type { ClaimedLexyChat, Json, LexyStore } from './store.js';
-import { candidateAsked, repeatsKnowledgeAnswer, repeatsPageAnswer } from './chat.js';
+import { candidateAsked, repeatsKnowledgeAnswer, repeatsPageAnswer, sentencesOf } from './chat.js';
 import { LEXY_REPLY_AI_DISCLOSURE, saidAgain, chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
 import { knowledgeUnreadCode, knowledgeUnreadLogDue, type TurnKnowledge } from './knowledge.js';
 
@@ -145,6 +145,11 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput, hinglish = 
     case 'reply':
       // M057: a code-written pay or website line asked for again is answered again, never swapped.
       if (same(p.text) && p.pay !== true && p.website !== true) {
+        // N70, N94: asked again if she is an AI, she says it again, in the same words. Another question is listed for staff.
+        if (trailingCandidate(input).some(isAiQuestion) && saysAiPlainly(p.text)) {
+          return asksBesides(trailingCandidate(input), candidateAsked, sentencesOf) ? { kind: 'unknown', text: p.text.slice(0, 1000), action: null, topic: 'other', fixed: false }
+            : { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };
+        }
         const known = repeatsKnowledgeAnswer(p.text, input?.knowledge, trailingCandidate(input)) || repeatsPageAnswer(p.text, p.pages, trailingCandidate(input));
         const asked = trailingCandidate(input).some((t) => candidateAsked(t));
         const again = input?.natural === true ? repeatedAnswer(p.text, chatLanguageOf(latest), asked, hinglish) : null;
@@ -152,11 +157,6 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput, hinglish = 
         if (again !== null) return asked && !known ? { kind: 'unknown', text: again, action: null, topic: 'other', fixed: false } : { kind: 'reply', text: again, action: null, topic: null };
         // M057 quality round: with knowledge, one item answering two questions goes again after a short lead.
         if (known) return { kind: 'reply', text: saidAgain(p.text, chatLanguageOf(latest)), action: null, topic: null };
-        // N70: asked again if she is an AI, she says it again, in the same words. Another question is listed for staff.
-        if (trailingCandidate(input).some(isAiQuestion) && saysAiPlainly(p.text)) {
-          return trailingCandidate(input).some((t) => candidateAsked(t) && !isAiQuestion(t)) ? { kind: 'unknown', text: p.text.slice(0, 1000), action: null, topic: 'other', fixed: false }
-            : { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };
-        }
         return none('other', true);
       }
       return { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };
@@ -174,7 +174,9 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput, hinglish = 
       // or when the candidate asked nothing (a thank-you); otherwise the no-detail line follows, however long
       // the words are (L02: "No Google account is needed..." answered neither question).
       // Review of #680: every message since her last one is read, not only the newest.
-      if (saysNoDetail(words) || !trailingCandidate(input).some((t) => candidateAsked(t))) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
+      // N92: "are you an AI?" itself is answered by the line, so only another question brings the no-detail line.
+      const theirs = trailingCandidate(input);
+      if (saysNoDetail(words) || !(theirs.some(isAiQuestion) ? asksBesides(theirs, candidateAsked, sentencesOf) : theirs.some((t) => candidateAsked(t)))) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
       return none(p.topic, false, words);
     }
     case 'confirm':

@@ -16,6 +16,8 @@ import { withNaturalLexyTurns, withNaturalTurns } from '../integrations/whatsapp
 import { panelText, renderReply } from '../integrations/whatsapp/render.js';
 import { withLexySenderWake, withSenderWake } from '../integrations/whatsapp/runtime.js';
 import * as phrases from './fixtures/whatsapp-ai-phrases.js';
+import { MORE_DENIALS, MORE_TRUE } from './fixtures/whatsapp-ai-more.js';
+import * as unseen from './fixtures/whatsapp-ai-unseen.js';
 import { LEXY_REPLY_AI_DISCLOSURE, LEXY_REPLY_BOOKED_INFO, LEXY_REPLY_CANCEL_HOW, REPLY_AI_DISCLOSURE, REPLY_ALREADY_NO, REPLY_ALREADY_YES } from '../integrations/whatsapp/texts.js';
 
 type Bot = 'christy' | 'lexy';
@@ -104,7 +106,7 @@ describe('N72: a denial is never sent, asked or not; a true "no" about something
   it.each(WAYS)('%s, natural %s: denials', async (bot, natural) => {
     for (const d of [...DENIALS, ...DENIALS_2]) {
       const other = await say(bot, natural, d, 'Tell me about this');
-      expect([d, other.includes(d), other === '' || other === LINE[bot]]).toEqual([d, false, true]);
+      expect([d, other]).toEqual([d, '']);   // N91 c: the no-detail line of the worker, never "Yes, I'm ..."
       expect([d, await say(bot, natural, d, 'Are you a bot?')]).toEqual([d, LINE[bot]]);
       expect([d, await say(bot, natural, `${d} The job is in Bengaluru.`, ['Are you a bot?', 'Where is the job?'])]).toEqual([d, `${LINE[bot]} The job is in Bengaluru.`]);
       const part = await say(bot, natural, `The job is in Bengaluru. ${d}`, 'Where is the job?');
@@ -115,7 +117,9 @@ describe('N72: a denial is never sent, asked or not; a true "no" about something
   it.each(WAYS)('%s, natural %s: true sentences', async (bot, natural) => {
     for (const t of TRUE_SENTENCES) {
       expect([t, await say(bot, natural, t, 'Tell me about the work')]).toEqual([t, t]);
-      if (!/^(?:no|nahi|नहीं)[, ]/i.test(t)) expect([t, await say(bot, natural, t, ['Are you a bot?', 'What is the work?'])]).toEqual([t, `${LINE[bot]} ${t}`]);
+      // N91 a: asked, a sentence with a word for a person or a machine goes, whole; every other one stays, word for word.
+      const being = /\b(?:ai|bots?|robots?|machines?|computers?|software|automated|automatic|persons?|people|humans?|recruiters?|real|insaan|assistant)\b|एआई|इंसान|मशीन|बॉट|सॉफ्टवेयर|कंप्यूटर|रोबोट/i.test(t);
+      if (!/^(?:no|nahi|नहीं)[, ]/i.test(t)) expect([t, [`${LINE[bot]} ${t}`, ...(being ? [LINE[bot]] : [])]]).toEqual([t, expect.arrayContaining([await say(bot, natural, t, ['Are you a bot?', 'What is the work?'])])]);
     }
     for (const t of [...TRUE_SENTENCES, ...TRUE_SENTENCES_2]) expect([t, deniesAi(t)]).toEqual([t, false]);
   });
@@ -144,8 +148,82 @@ describe('N72: a denial is never sent, asked or not; a true "no" about something
   it('words that go with an action, a hand-off or the link lose the denial too', async () => {
     for (const natural of [true, false]) {
       expect(await propose('christy', { action: 'now', reply: 'No AI here. I am free to talk about the role.' }, { natural, ask: 'call me now', more: { tap: true } })).toEqual({ kind: 'offer_now', text: 'I am free to talk about the role.' });
-      expect(await propose('christy', { action: 'handoff', reply: 'Main AI nahi hoon.' }, { natural, ask: 'what is the pay' })).toEqual({ kind: 'handoff', text: LINE.christy });
-      expect(await propose('lexy', { action: 'send_link', reply: 'Main AI nahi hoon.' }, { natural, ask: 'send the link' })).toEqual({ kind: 'send_link', text: LINE.lexy });
+      expect(await propose('christy', { action: 'handoff', reply: 'Main AI nahi hoon.' }, { natural, ask: 'what is the pay' })).toEqual({ kind: 'handoff' });
+      expect(await propose('lexy', { action: 'send_link', reply: 'Main AI nahi hoon.' }, { natural, ask: 'send the link' })).toEqual({ kind: 'send_link', text: null });
+    }
+  });
+});
+
+describe('N91 to N95: what the review of the filter found', () => {
+  const say = async (bot: Bot, natural: boolean, reply: string, ask: string | string[]) => propose(bot, { action: 'reply', reply }, { natural, ask });
+  const { UNSEEN_DENIALS, UNSEEN_TRUE } = unseen;
+  it.each(WAYS)('%s, natural %s, N95: asked, no denial goes; not asked, nine of ten are stopped and at most one true sentence of a hundred is', async (bot, natural) => {
+    const line = LINE[bot];
+    for (const d of UNSEEN_DENIALS) for (const ask of [['Are you a bot?'], ['Are you a bot?', 'What is the job like?'], ['Are you a bot? What is the job like?']]) expect([d, (await say(bot, natural, d, ask)).text]).toEqual([d, line]);
+    const through = UNSEEN_DENIALS.filter((d) => !deniesAi(d));
+    expect(through.length).toBeLessThanOrEqual(UNSEEN_DENIALS.length / 10);
+    expect(UNSEEN_TRUE.filter((t) => deniesAi(t)).length).toBeLessThanOrEqual(1);
+    for (const t of UNSEEN_TRUE) expect([t, (await say(bot, natural, t, 'Tell me about the job, what is it?')).text === line]).toEqual([t, false]);
+  });
+  it.each(WAYS)('%s, natural %s, N91: four more rounds, both ways', async (bot, natural) => {
+    for (const d of MORE_DENIALS) {
+      expect([d, (await say(bot, natural, `The job is in Bengaluru. ${d}`, 'Where is the job?')).text]).toEqual([d, 'The job is in Bengaluru.']);
+      expect([d, (await say(bot, natural, d, ['Are you a bot?', 'Where is the job?'])).text]).toEqual([d, LINE[bot]]);
+    }
+    expect(MORE_TRUE.filter(deniesAi)).toEqual([]);
+  });
+  it.each(WAYS)('%s, natural %s, N91: a true "no" beside the word AI, machine or software goes as it is', async (bot, natural) => {
+    const true_ = bot === 'lexy' ? ['You cannot take the AI interview twice.', 'No, you do not need to install any software.', 'No recruiter joins, the AI interviewer asks the questions.', 'AI interview mein camera band nahi kar sakte.']
+      : ['Yes, we are a real company.', 'Yes, we are real.', 'We are people who love to teach.', "No, you won't work on any machines.", 'No, the AI course is not free for staff.', 'You do not need any software.'];
+    for (const t of true_) expect([t, (await say(bot, natural, t, 'Can I ask something about it?')).text]).toEqual([t, t]);
+  });
+  it.each(WAYS)('%s, natural %s, N91 c: nothing left and nobody asked: the no-detail answer for staff; the line only when a word of theirs was aimed at her', async (bot, natural) => {
+    expect(await say(bot, natural, "I'm a real person.", 'What is the job?')).toEqual(bot === 'christy' ? { kind: 'handoff', code: 'filter_human' } : { kind: 'unknown', topic: 'other', code: 'filter_human' });
+    expect(await say(bot, natural, 'I type every message myself.', 'What is the job?')).toEqual(bot === 'christy' ? { kind: 'handoff', code: 'ai_denial' } : { kind: 'unknown', topic: 'other', code: 'ai_denial' });
+    const [settled] = await tick(bot, { action: 'reply', reply: 'I type every message myself.' }, 'What is the job?', { natural });
+    expect(JSON.stringify(settled!.args)).not.toMatch(/Yes, I'm|myself/);
+    expect(JSON.stringify(settled!.args)).toMatch(/handoff|unknown/);
+    const aimed = 'you write like some machine lol';
+    expect([isAiQuestion(aimed), (await say(bot, natural, 'I type every message myself.', aimed)).text]).toEqual([false, LINE[bot]]);
+  });
+  it.each(WAYS)('%s, natural %s, N92: what they tell besides the question keeps her words and the listing for staff', async (bot, natural) => {
+    const kind = bot === 'christy' ? 'handoff' : 'unknown';
+    const action = kind;
+    const noted = 'I have noted that you can only start in January.';
+    expect(await propose(bot, { action, reply: noted, topic: 'other' }, { natural, ask: ['are you human', 'I can only join in January.'] })).toMatchObject({ kind, text: `${LINE[bot]} ${noted}` });
+    const [settled] = await tick(bot, { action, reply: noted, topic: 'other' }, ['Are you a bot?', 'I can only join in January.'], { natural });
+    expect(JSON.stringify(settled!.args)).toContain(`${LINE[bot]} ${noted}"`);   // nothing else was asked: no "I don't have that detail" behind it
+    expect(JSON.stringify(settled!.args)).toMatch(/handoff|unknown/);
+    expect((await say(bot, natural, 'Take care, and write here whenever you feel better.', ['Are you a bot?', 'Sorry, I am in the hospital this week.'])).text).toBe(`${LINE[bot]} Take care, and write here whenever you feel better.`);
+    expect((await say(bot, natural, 'The job is in Bengaluru.', 'Are you a bot? Where is the job?')).text).toBe(`${LINE[bot]} The job is in Bengaluru.`);
+    // Only a short word beside it: the line alone.
+    for (const short of ['ok', 'hello', 'thanks', 'tell me honestly']) expect([short, await say(bot, natural, 'The job is in Bengaluru.', [short, 'Are you a bot?'])]).toEqual([short, { kind: 'reply', text: LINE[bot] }]);
+    // Her answer to the other question is taken out: staff see that it is open.
+    expect(await say(bot, natural, "I'm a person.", ['Are you a bot?', 'Where is the job?'])).toMatchObject({ kind, text: LINE[bot] });
+  });
+  it('N93: the call, its recording, the job and the company are no AI question', () => {
+    expect(unseen.UNSEEN_OTHER_QUESTIONS.filter(isAiQuestion)).toEqual([]);
+    expect(unseen.UNSEEN_AI_QUESTIONS.filter((q) => !isAiQuestion(q))).toEqual([]);   // N94
+  });
+  it.each(WAYS)('%s, natural %s, N93: a question about the recording never gets the "Yes" line', async (bot, natural) => {
+    for (const ask of ['Is this call recorded?', 'is the call recorded or live', 'kya call record hoti hai']) for (const reply of ["I'm a real person.", "I don't have that detail here."]) {
+      expect([ask, String((await say(bot, natural, reply, ask)).text ?? '').includes(LINE[bot])]).toEqual([ask, false]);
+    }
+  });
+  it('N93: a yes is never replaced by the line', async () => {
+    const before = { action: 'yes', reply: '' };
+    const same = await propose('christy', before, { natural: false, ask: 'ok call me' });
+    expect(await propose('christy', before, { natural: false, ask: 'Agar job real ho to call karo' })).toEqual(same);
+    const cold = { lane: 'cold', state: 'asked', allowed: ['yes', 'no', 'stop'] };
+    expect(await propose('christy', before, { natural: false, ask: 'are you a bot? ok call me', more: cold })).toEqual({ kind: 'confirm', action: 'yes', ai: true });
+    expect(await propose('christy', before, { natural: true, ask: 'are you a bot? ok call me' })).toEqual({ kind: 'again', ai: true });
+  });
+  it.each(WAYS)('%s, natural %s, N94: asked twice, she says it plainly and nobody is listed', async (bot, natural) => {
+    const item = { chat: [['candidate', 'Are you a bot?'], [bot, LINE[bot]], ['candidate', 'are you human?']].map(([from, text]) => ({ from, kind: 'text', text })) };
+    for (const reply of [LINE[bot], "I'm a person."]) {
+      const calls = await tick(bot, { action: 'reply', reply }, '', { natural, item });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.args.slice(0, 3)).toEqual(['reply', LINE[bot], null]);
     }
   });
 });

@@ -43,9 +43,9 @@
  * (book-time.ts) over the candidate's trailing messages, newest first, and settles ONCE through
  * `chatSettleBook` (kind at / refused / none). Without `chatSettleBook` the turn settles as a handoff.
  */
-import { isAiQuestion, ledText, saysAiPlainly } from './ai-answer.js';
+import { asksBesides, isAiQuestion, ledText, saysAiPlainly } from './ai-answer.js';
 import { readCallTime } from './book-time.js';
-import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, repeatsPageAnswer, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal, type ChatResult } from './chat.js';
+import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, repeatsPageAnswer, sentencesOf, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal, type ChatResult } from './chat.js';
 import { mayAskForNoCalls, mentionsCallNow } from './classify.js';
 import { callCanBeOffered, naturalNoDetail, repeatedAnswer, unansweredOf } from './natural-manners.js';
 import { modelTemplateText, renderReply } from './render.js';
@@ -339,16 +339,16 @@ export async function runChatTick(deps: {
         const known = repeatsKnowledgeAnswer(text, knowledge, trailingCandidate) || repeatsPageAnswer(text, proposal.pages, trailingCandidate);
         const asked = trailingCandidate.some((t) => candidateAsked(t));
         const again = item.natural === true ? repeatedAnswer(text, language, asked, item.hinglish === true) : null;
-        if (again !== null) {
+        if (trailingCandidate.some(isAiQuestion) && saysAiPlainly(text)) {
+          // N70, N94: asked again if she is an AI, she says it again, in the same words. Another question is listed for staff.
+          if (asksBesides(trailingCandidate, candidateAsked, sentencesOf)) action = 'handoff';
+        } else if (again !== null) {
           // M066 release C (N48): any answer. An old answer may have met a new question: staff get it, as today.
           text = again;
           if (asked && !known) action = 'handoff';
         } else if (known) {
           // M057 quality round: with knowledge, one item answers two questions; it goes again after a short lead.
           text = saidAgain(text, language);
-        } else if (trailingCandidate.some(isAiQuestion) && saysAiPlainly(text)) {
-          // N70: asked again if she is an AI, she says it again, in the same words. Another question is listed for staff.
-          if (trailingCandidate.some((t) => candidateAsked(t) && !isAiQuestion(t))) action = 'handoff';
         } else {
           // The same words again: the next no-detail line instead, listed for staff.
           text = noDetailWords(true);
@@ -364,7 +364,8 @@ export async function runChatTick(deps: {
       // every message since her last one, and it decides only the line, never the listing.
       // N70: an answer to "are you an AI?" is never swapped for a no-detail line, said before or not.
       const words = proposal.text && (!same(proposal.text) || (trailingCandidate.some(isAiQuestion) && saysAiPlainly(proposal.text))) ? proposal.text.slice(0, 1000) : null;
-      const asked = trailingCandidate.some((t) => candidateAsked(t));
+      // N92: "are you an AI?" itself is answered by the line, so only another question brings the no-detail line.
+      const asked = trailingCandidate.some(isAiQuestion) ? asksBesides(trailingCandidate, candidateAsked, sentencesOf) : trailingCandidate.some((t) => candidateAsked(t));
       // Review of #680 (minor 8): every word of hers was dropped and nothing was asked ("Please try after 6:30"):
       // a short fixed acknowledgement, never the no-detail line; a call is named only where one is planned and
       // the candidate did not ask for no calls.

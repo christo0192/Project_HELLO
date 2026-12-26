@@ -787,7 +787,7 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     if ('code' in p) return { kind: 'fallback', code: p.code };
     turn.p = p;
     // N70: as Christy's, with Lexy's own approved line.
-    honest = (result, act) => withAiAnswer(result, { unanswered: p.unanswered, line: LEXY_REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf }, act);
+    honest = (result, act) => withAiAnswer(result, { unanswered: p.unanswered, line: LEXY_REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'unknown', topic: 'other', code: 'ai_denial' } }, act);
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;

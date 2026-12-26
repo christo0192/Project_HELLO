@@ -1765,7 +1765,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     turn.p = p;
     aiQuestion = isAiQuestion(p.latest);
     // N70: asked in any message without an answer, in both chats; `act` when the words are what this turn does.
-    honest = (result, act) => withAiAnswer(result, { unanswered: p.unanswered, line: REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf }, act);
+    honest = (result, act) => withAiAnswer(result, { unanswered: p.unanswered, line: REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'handoff', code: 'ai_denial' } }, act);
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;
