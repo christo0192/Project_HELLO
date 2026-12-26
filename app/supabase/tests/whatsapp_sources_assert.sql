@@ -1065,6 +1065,7 @@ begin
   perform _so.read(i, jsonb_set(p, '{1,judged}', 'null'));
   perform _so.ok(s, 'never_freed', _so.part(i, 'Desk') -> 'judged' = '["place"]'::jsonb);
   foreach q in array array['["fine"]'::jsonb, '"place"'::jsonb, '[1]'::jsonb, '{"place": true}'::jsonb] loop
+    i := _so.add('J4' || md5(q::text));
     perform _so.ok(s, 'unknown_codes_refused', _so.read(i, jsonb_set(p, '{0,judged}', q)) ->> 'field' = 'sections', q::text);
   end loop;
   -- A judge that answers for a section the word checks held changes nothing.
