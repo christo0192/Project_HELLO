@@ -86,7 +86,8 @@ test.describe('Sources', () => {
     await app.goto(LIST);
     await expect(page.getByRole('article')).toHaveCount(7);
     if ((page.viewportSize()?.width ?? 1440) >= 1024) {
-      await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: /^Bot knowledge\s*, 2 sources to review$/ })).toBeVisible();
+      // Two with text to review, and the live link that could not be read for days (S33).
+      await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: /^Bot knowledge\s*, 3 sources to review$/ })).toBeVisible();
     }
     await auditA11y(page, testInfo, 'bot-sources-list', { strict: true });
     await noSideways(app);
