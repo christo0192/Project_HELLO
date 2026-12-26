@@ -27,6 +27,8 @@ import {
   functionBody,
   functionStatuses,
 } from './support/phone-migration.js';
+import { columnChanges, functionChanges, harmless, namedChanges } from './support/migration-touch-cases.js';
+import { declaredFunctions, unregisteredRedeclarations, unreviewedTouches } from './support/migration-touches.js';
 
 const lf = (s: string) => s.replace(/\r\n/g, '\n');
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -119,6 +121,31 @@ const DECLARED = [
 ] as const;
 const LIFTED = DECLARED.slice(0, 2);
 
+const FILE = path.basename(MIGRATION_0130_PATH);
+const FUNCTIONS = DECLARED.map((d) => d.name);
+const COLUMNS = [
+  'ashby_application_links.intake_type', 'ashby_application_links.identity_mismatch_attempt_id',
+  'ashby_application_links.profile_checked_at', 'ashby_application_links.profile_attempts',
+  'ashby_application_links.profile_outcome', 'candidates.ashby_phone_applied_at',
+];
+const NAMES = [
+  'chk_ashby_application_links_intake_type', 'chk_ashby_application_links_profile_attempts',
+  'chk_ashby_application_links_profile_outcome',
+];
+/**
+ * Later migrations that really touch what 0130 declares, each with the reason why its claims still
+ * hold. Any other later migration needs no entry: support/migration-touches.ts reads it and finds nothing.
+ */
+const PROTECTED = { functions: FUNCTIONS, columns: COLUMNS, names: NAMES };
+const REVIEWED: Record<string, string> = {
+  '0144_r1_meet_public_import.sql': 'widens the intake_type CHECK by one value and lifts the profile claim plus one marked hunk (r1-meet-public-import-migration.test.ts)',
+  '0152_ashby_ai_interview_mappings.sql': 'lifts the profile claim plus one marked hunk',
+  '0190_impact_application_facts.sql': 'its functions, run by an operator and not by the migration, put dirty-mark triggers on the tables impact_facts_sources() lists; they change no column, row or function (impact-facts-migration.test.ts)',
+  '0199_phone_dial_limit.sql': 'registered: lifts admit from 0130 plus marked hunks; the 0130 body survives byte for byte (phone-dial-limit-migration.test.ts)',
+  '0208_phone_routing_lanes.sql': 'registered: lifts admit (0199) and ensure (0130) plus marked hunks (phone-routing-migration.test.ts)',
+  '0212_ashby_tag_new_application.sql': 'registered: lifts ensure from 0208 plus two marked hunks (ashby-tag-new-application-migration.test.ts)',
+};
+
 /** The `CHECKS=( ... )` entries of the drift script: `<regprocedure>|<token>`. */
 function driftChecks(): Array<{ signature: string; token: string }> {
   const block = /CHECKS=\(\n([\s\S]*?)\n\)/.exec(DRIFT_SCRIPT);
@@ -131,87 +158,32 @@ function driftChecks(): Array<{ signature: string; token: string }> {
 }
 
 describe('0130 registration and frame', () => {
-  it('is the one CI-legal 0130 file and the newest NON-R1 migration file', () => {
-    const base = path.basename(MIGRATION_0130_PATH);
-    expect(base).toMatch(/^0130_[a-z0-9_]+\.sql$/);
-    const files = readdirSync(MIGRATIONS_DIR).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
-    expect(files.filter((f) => f.startsWith('0130_'))).toEqual([base]);
-    // 0132-style fleet-cap migrations (`_phone_fleet_daily_cap_<n>.sql`) are set aside like R1
-    // ones: they redeclare only phone_max_daily_dials(), which no extractor reads
-    // (phone-0132-daily-cap.test.ts pins that), so 0130 stays the newest body for everything here.
-    // 0133_dexity_access_domain.sql (company domain switch) redefines only the dashboard
-    // access-allowlist RPCs — no phone body — so, like the R1 lane, it is exempt by exact name.
-    // 0134_ashby_recommendation_tags.sql (Christy verdict tags) redefines only Ashby outbox RPCs
-    // (enqueue/claim_ashby_operation plus two new ones) — no phone body — so it is exempt by exact name too.
-    // 0137_recruiter_notes_moment.sql (R1 notes at a moment) only adds columns to recruiter_notes — no phone body — so it is exempt by exact name too.
-    // 0138_ashby_pipeline_progress.sql (M031 Ashby stage catalogue and progress) only creates five new Ashby tables and one catalogue function — no phone body — so it is exempt by exact name too.
-    // 0139_ashby_progress_worker.sql (M031 S3, the Ashby progress worker) only creates six functions over the 0138 tables — no phone body — so it is exempt by exact name too.
-    // 0140_ashby_business_impact.sql (M031 S5, the business-impact read model) only adds two Ashby tables, one view and six functions — no phone body — so it is exempt by exact name too.
-    // 0141_ashby_progress_nudge.sql (M031 S4, the webhook nudge) only creates one function over the progress table — no phone body — so it is exempt by exact name too.
-    // 0150_scorecard_communication_rubric.sql (new communication rubric, 2026-12-01) only rewrites the communication library row and inserts scorecard versions — no phone body — so it is exempt by exact name too.
-    // 0152_ashby_ai_interview_mappings.sql (AI Interview job mappings) adds a mapping kind and lifts only Ashby screening functions (profile claim, snapshot import, operation claim, tag, invite reopen, mapping writers) — no phone body — so it is exempt by exact name too.
-    // 0162_funnel_job_rollup.sql (the funnel rollup by Ashby job) adds one table, one view and one function and lifts refresh_funnel_rollup — no phone body — so it is exempt by exact name too.
-    // 0164_question_parts.sql (the phone bot's auto question parts) adds one service-role table and no function or phone body, so it is exempt by exact name too.
-    // 0165_ashby_partner_foundation.sql (Ashby partner API, M042 part A) adds five partner_* tables and one R1 start function over r1_send_round — no phone body — so it is exempt by exact name too.
-    // 0166_hiku_partner_invitations.sql (Ashby partner API, M042 part B S1) adds partner_* columns, two mail tables and partner functions only — no phone body — so it is exempt by exact name too.
-    // 0167_hiku_book_start.sql (Ashby partner API, M042 part B S3) revokes the retired partner browser start and adds one partner mail function — no phone body — so it is exempt by exact name too.
-    // 0169_phone_bot_types.sql (phone bot types) adds roles.bot_type, two checks and one trigger on roles — no phone body — so it is exempt by exact name too.
-    // 0171_review_marks.sql (review marks) adds two service-role mark tables and drops one recruiter_notes CHECK — no phone body — so it is exempt by exact name too.
-    // 0181_m045_reap_and_backfill_indexes.sql (M045 S2) adds two partial indexes (job_queue reap, Ashby open backfill): no phone body, so it is exempt by exact name too.
-    // 0182_staff_access_check.sql (M045 S7, the sign-in check) adds one read-only access function: no phone body, so it is exempt by exact name too.
-    // 0180_ashby_reconcile_recovery.sql (M045 S1) adds the Ashby reconcile's recovery state and receipt lookup: no phone body, so it is exempt by exact name too.
-    // 0183_candidates_rubric_filter.sql (rubric filter) adds read-only functions that map an assessment's rubric ratings and a role's rubric metrics: no phone body, so it is exempt by exact name too.
-    // 0188_candidate_list_facts.sql (M045 S9) adds the Candidates list read model (facts, dirty marks, counts): no phone body, so it is exempt by exact name too.
-    // 0189_candidate_list_search.sql (M045 S9) adds pg_trgm, unaccent, one fold function and two trigram indexes on candidates for the server-side list search: no phone body, so it is exempt by exact name too.
-    // 0184_m045_funnel_rollup_diff.sql (M045 S6) adds the funnel rollup's diff refresh (two new functions): no phone body, so it is exempt by exact name too.
-    // 0185_m045_r1_list_and_detail_reads.sql (M045 S13) adds an R1 list index, the R1 search function and the word-count function: no phone body.
-    // 0186_m045_phone_due_read.sql (M045 S5a) adds NEW read-only phone functions (due gate, dialable due read, any-due flag, stuck-session count) and redeclares nothing: exempt by exact name.
-    // 0191_candidate_list_reads.sql (M045 S10) adds the read-only server-side Candidates list functions, a search table kept by a trigger on candidates and indexes on the list read model: no phone body, so it is exempt by exact name too.
-    // 0190_impact_application_facts.sql (M045 S12) adds the Business impact read model's two tables and functions; it creates no trigger and no index on an existing table (arming is an operator step): no phone body, so it is exempt by exact name too.
-    // 0192_m045_work_probe.sql (M045 S4) adds the read-only work probe function and indexes its reads use (one partial index on phone_call_attempts for the recording sweep's attempt-link read): no phone body, so it is exempt by exact name too.
-    // 0194_candidate_list_rubric.sql (M045 S10b) stores the rubric in the 0188 read model and replaces the 0191 list reads to filter and count by it: no phone body, so it is exempt by exact name too.
-    // 0193_m045_phone_probe.sql (M045 S5b) adds NEW phone functions (the work probe's phone keys, the sweep-lease release), refills work_probe's reserved phone key and adds five partial indexes; it redeclares no phone function these extractors read: exempt by exact name.
-    // 0196_hiku_chat_tables.sql (M047 S2, Ask Hiku) adds ten NEW hiku_* tables, their functions and a guard trigger on one of them, with no key to and no lock on any existing table: no phone body, so it is exempt by exact name too.
-    // 0203_hiku_change_log.sql (M047 writes) adds Hiku's own change log table: no phone table, row or function.
-    // 0201_hiku_read_access.sql (M047 reads) adds a NOLOGIN role, a schema of views and one function owned by that role: no phone table, row or function.
-    // 0202_hiku_memory_and_agents.sql (M047 slice M) adds three NEW hiku_* tables and their guard triggers, with no key to and no lock on any existing table: no phone body, so it is exempt by exact name too.
-    // 0198_candidate_ta_decision.sql (the TA decision on the Candidates list) adds a column to the 0188 read model, a read-only rule function and dirty-mark triggers on the Ashby progress table, and replaces the 0194 list reads to filter and count by it: no phone body, so it is exempt by exact name too.
-    // 0200_phone_dial_limit_close.sql (the one-time dial-limit close) is one inline do block that closes waiting rows at apply time and declares no function: no phone body, so it is exempt by exact name too.
-    // 0204_ashby_thin_scorecard_backfill.sql (request 2A) adds one read-only list function over the Ashby links and their newest assessments: no phone body, so it is exempt by exact name too.
-    // 0205_ashby_ta_feedback.sql (the TA feedback store) and 0206_calibration_reads.sql (the Calibration reads) add new service-role tables and functions with no phone body: exempt by exact name too. 0207_candidate_list_groups.sql (the Candidates page's groups) has no phone body either.
-    // 0208_phone_routing_lanes.sql (cold / warm routing) lifts admit_phone_attempt (0199), ensure_ashby_phone_engagement (0130) and phone_due_row_dialable (0186) plus marked hunks (phone-routing-migration.test.ts): the newest phone file. 0209_impact_routing_lane.sql (Business impact leaves New Lead leads out) has no phone body: exempt by exact name.
-    // 0216_whatsapp.sql (M050, WhatsApp before the call) redeclares phone_route_admit, phone_due_row_dialable and phone_due_sibling_blocked plus marked hunks (whatsapp-migration.test.ts), none of them a body these extractors read, and 0217_whatsapp_partner_facts.sql redeclares only partner_phone_facts: exempt by exact name.
-    // 0222_whatsapp_lexy.sql (M052, Lexy on WhatsApp) re-declares four 0216 whatsapp_* functions plus marked hunks (whatsapp-lexy-migration.test.ts) and no phone function: exempt by exact name.
-    // 0223_hiku_read_ta_reasons.sql (Ask Hiku calibration slice 3) replaces one hiku_read view and adds three more over the TA feedback copy and the archive reasons: no phone table, row or function.
-    // 0225_candidate_buckets.sql (candidate buckets) adds NEW candidate_bucket_* tables and functions: no phone table, row or function.
-    // 0227_candidate_bucket_filter.sql (bucket as a Candidates filter) re-declares the list reads with marked hunks and adds one read: no phone table, row or function.
-    // 0228_candidate_buckets_auto.sql (buckets that fill themselves) adds rule_params and candidate_bucket_* functions: no phone table, row or function.
-    // 0229_hiku_candidate_reviews.sql (Ask Hiku own reviews, storage slice S1) adds three NEW hiku_* tables and two hiku_read views: no phone table, row or function.
-    // 0230_whatsapp_tap_to_call.sql (M053, "Call me now" on WhatsApp) re-declares phone_whatsapp_gate (0216's WhatsApp gate) and four whatsapp_* functions plus marked hunks (whatsapp-tap-migration.test.ts), none of them a body these extractors read, and adds a NEW urgent read list_phone_wa_tap_due: exempt by exact name.
-    // 0231_whatsapp_staff_reply.sql (M054, TA replies to WhatsApp chats from HIKU) re-declares two whatsapp_* chat claims and whatsapp_thread_messages plus marked hunks (whatsapp-staff-reply-migration.test.ts) and adds whatsapp_staff_* functions; no phone function: exempt by exact name.
-    // 0232_livekit_cloud_usage_warning.sql (LiveKit Cloud usage warning, PR-1 of the self-hosted phone server) adds one nullable column and one CHECK to phone_call_attempts (no writer), the livekit_usage_settings table and a NEW read-only meter function; it re-declares no phone function: exempt by exact name.
-    // 0237_hiku_reply_ratings.sql (Ask Hiku reply feedback) adds ONE new hiku_reply_ratings table, its guard function and one key to hiku_messages: no phone table, row or function.
-    // 0235_whatsapp_sim_fixes.sql (WhatsApp simulation fixes) re-declares two whatsapp_* chat functions (the chat claim and the apply action) plus marked hunks (whatsapp-sim-fixes-migration.test.ts); no phone function: exempt by exact name.
-    // 0238_whatsapp_bot_knowledge.sql (M057, Bot knowledge) adds four NEW whatsapp_knowledge_* tables and NEW whatsapp_knowledge_* functions; 0238 re-declares no function, phone or other (whatsapp-knowledge-migration.test.ts): exempt by exact name.
-    // 0240_interviewer_company_wide.sql (M056, interviewers read company-wide) re-declares candidate_bucket_rule_eval (one line) and changes the row test of the call_sessions read policy; no phone table, row or function: exempt by exact name.
-    // 0244_candidate_ta_priority.sql (M058 review priority) adds a NEW candidate_ta_priorities table and its read and store functions and re-declares three candidate list helpers plus marked hunks (candidate-ta-priority-migration.test.ts); no phone table, row or function: exempt by exact name.
-    // 0245_candidate_accent_scores.sql (M060 accent listening) adds a NEW candidate_accent_scores table, its gates, inputs, claim, store and read functions (no index); it only READS phone legs, sessions, events and suppressions, and writes no phone table, row or function: exempt by exact name.
-    // 0246_whatsapp_book_call.sql (M063, WhatsApp call booking) re-declares schedule_phone_appointment from 0114 plus one marked source hunk (phone-0114-appointments.test.ts, whatsapp-book-migration.test.ts), widens chk_phone_appointments_source, adds a partial index on phone_appointments and NEW whatsapp_book_* functions and the booked-call due read; it re-declares no body these extractors read (admit, ensure, apply_phone_event, finalize): exempt by exact name.
-    // 0250_phone_caller_lines.sql (M064) adds two NEW tables, columns and one CHECK on phone_call_attempts and new functions; 0251_phone_retry_slot.sql (M064) re-declares list_phone_due, which no extractor here reads; 0253_phone_callback_line.sql (M064) adds new functions: exempt by exact name.
-    const nonR1 = files.filter((f) => !/_r1_|_phone_fleet_daily_cap_\d+\.sql$|^0133_dexity_access_domain\.sql$|^0134_ashby_recommendation_tags\.sql$|^0137_recruiter_notes_moment\.sql$|^0138_ashby_pipeline_progress\.sql$|^0139_ashby_progress_worker\.sql$|^0140_ashby_business_impact\.sql$|^0141_ashby_progress_nudge\.sql$|^0150_scorecard_communication_rubric\.sql$|^0152_ashby_ai_interview_mappings\.sql$|^0157_shared_scorecard_view\.sql$|^0162_funnel_job_rollup\.sql$|^0164_question_parts\.sql$|^0165_ashby_partner_foundation\.sql$|^0166_hiku_partner_invitations\.sql$|^0167_hiku_book_start\.sql$|^0169_phone_bot_types\.sql$|^0171_review_marks\.sql$|^0181_m045_reap_and_backfill_indexes\.sql$|^0182_staff_access_check\.sql$|^0180_ashby_reconcile_recovery\.sql$|^0183_candidates_rubric_filter\.sql$|^0188_candidate_list_facts\.sql$|^0189_candidate_list_search\.sql$|^0184_m045_funnel_rollup_diff\.sql$|^0185_m045_r1_list_and_detail_reads\.sql$|^0186_m045_phone_due_read\.sql$|^0191_candidate_list_reads\.sql$|^0190_impact_application_facts\.sql$|^0192_m045_work_probe\.sql$|^0194_candidate_list_rubric\.sql$|^0193_m045_phone_probe\.sql$|^0196_hiku_chat_tables\.sql$|^0201_hiku_read_access\.sql$|^0202_hiku_memory_and_agents\.sql$|^0203_hiku_change_log\.sql$|^0204_ashby_thin_scorecard_backfill\.sql$|^0205_ashby_ta_feedback\.sql$|^0206_calibration_reads\.sql$|^0207_candidate_list_groups\.sql$|^0210_hiku_ashby_updates\.sql$|^0211_hiku_invite_mail_by\.sql$|^0213_hiku_ashby_christy\.sql$|^0214_hiku_ashby_call_now\.sql$|^0215_phone_jd_1500\.sql$|^0216_whatsapp\.sql$|^0217_whatsapp_partner_facts\.sql$|^0218_candidate_lead_lane\.sql$|^0220_hiku_sessions\.sql$|^0222_whatsapp_lexy\.sql$|^0223_hiku_read_ta_reasons\.sql$|^0225_candidate_buckets\.sql$|^0227_candidate_bucket_filter\.sql$|^0228_candidate_buckets_auto\.sql$|^0229_hiku_candidate_reviews\.sql$|^0230_whatsapp_tap_to_call\.sql$|^0231_whatsapp_staff_reply\.sql$|^0232_livekit_cloud_usage_warning\.sql$|^0235_whatsapp_sim_fixes\.sql$|^0236_hiku_read_ta_decisions\.sql$|^0241_hiku_pictures\.sql$|^0242_hiku_documents\.sql$|^0237_hiku_reply_ratings\.sql$|^0238_whatsapp_bot_knowledge\.sql$|^0240_interviewer_company_wide\.sql$|^0244_candidate_ta_priority\.sql$|^0245_candidate_accent_scores\.sql$|^0246_whatsapp_book_call\.sql$|^0250_phone_caller_lines\.sql$|^0251_phone_retry_slot\.sql$|^0253_phone_callback_line\.sql$|^0197_phone_pre_consent_hangup_close\.sql$|^0198_candidate_ta_decision\.sql$|^0200_phone_dial_limit_close\.sql$|^0209_impact_routing_lane\.sql$/.test(f));
-    // 0168 (the interest check) and 0195 (the hang-up cap) re-lift apply_phone_event only; 0199 (the
-    // dial limit) re-lifts admit_phone_attempt from 0130 plus marked hunks (phone-dial-limit-migration.test.ts
-    // pins that the 0130 body survives byte for byte); they are the newer phone files.
-    expect(nonR1[nonR1.length - 7]).toBe(base);
-    expect(nonR1[nonR1.length - 6]).toMatch(/^0168_phone_interest_check\.sql$/);
-    expect(nonR1[nonR1.length - 5]).toMatch(/^0195_phone_pre_consent_hangup_cap\.sql$/);
-    expect(nonR1[nonR1.length - 4]).toMatch(/^0199_phone_dial_limit\.sql$/);
-    // 0208 (cold / warm routing) re-lifts admit (0199) and ensure (0130) plus marked hunks.
-    expect(nonR1[nonR1.length - 3]).toMatch(/^0208_phone_routing_lanes\.sql$/);
-    // 0212 (one person on a new job) re-lifts ensure (0208) plus two marked hunks.
-    expect(nonR1[nonR1.length - 2]).toMatch(/^0212_ashby_tag_new_application\.sql$/);
-    // 0252 (M064, the rejection rule) re-lifts apply_phone_event (0195) plus three marked hunks (m064-rejections-migration.test.ts).
-    expect(nonR1[nonR1.length - 1]).toMatch(/^0252_phone_rejections\.sql$/);
+  it('is the one CI-legal 0130 file, and every later migration that touches what it declares is reviewed', () => {
+    expect(FILE).toMatch(/^0130_[a-z0-9_]+\.sql$/);
+    expect(readdirSync(MIGRATIONS_DIR).filter((f) => f.startsWith('0130_'))).toEqual([FILE]);
+    expect(declaredFunctions(M0130)).toEqual(FUNCTIONS);
+    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED)).toEqual({});
+  });
+
+  it('a later migration that re-declares one of its functions is registered in PHONE_MIGRATIONS, so the extractors read it', () => {
+    // The profile claim of 0144 and 0152 is read by their own tests and never through the extractors.
+    const registered = PHONE_MIGRATIONS.map((m) => m.name);
+    expect(unregisteredRedeclarations(FILE, FUNCTIONS, registered)).toEqual([
+      '0144_r1_meet_public_import.sql', '0152_ashby_ai_interview_mappings.sql',
+    ]);
+  });
+
+  it.each([
+    ...FUNCTIONS.flatMap((f) => functionChanges(f).map(([form, sql]) => [f, form, sql])),
+    ...NAMES.flatMap((n) => namedChanges(n, 'ashby_application_links').map(([form, sql]) => [n, form, sql])),
+    ...COLUMNS.flatMap((c) => columnChanges(c).map(([form, sql]) => [c, form, sql])),
+  ])('a new migration that changes %s is reported: %s', (_object, _form, sql) => {
+    expect(Object.keys(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql }))).toEqual(['9999_made_up.sql']);
+  });
+
+  it('a new migration that only reads and calls them needs no entry', () => {
+    const sql = harmless({ tables: ['ashby_application_links', 'candidates'], functions: FUNCTIONS });
+    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql })).toEqual({});
   });
 
   it('is the FIRST (newest) entry of PHONE_MIGRATIONS, so the extractors read the 0130 bodies', () => {

@@ -34,7 +34,7 @@ describe('0221: the file', () => {
   it('is the one 0221 (never renumbered; 0220 belongs to another team)', () => {
     const files = readdirSync(path.join(repo, MIGRATIONS)).filter((name) => name.endsWith('.sql')).sort();
     expect(files.filter((name) => name.startsWith('0221_'))).toEqual([FILE]);
-    expect(FILE).toMatch(/_r1_/); // the phone scaffold tests accept any `_r1_` file
+    expect(FILE).toMatch(/_r1_/);
   });
 
   it('sets a lock timeout first and reloads the schema cache last', () => {

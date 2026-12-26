@@ -36,15 +36,10 @@ const ALLOWED: readonly string[] = [
   'app/supabase/migrations/0229_hiku_candidate_reviews.sql',
   'app/supabase/tests/hiku_tables_assert.sql',
   'app/supabase/tests/hiku_read_assert.sql',
-  // The tests of this slice (the five migration lists name the file; the other three are about these objects).
+  // The tests of this slice (all three are about these objects).
   'app/api/src/__tests__/hiku-review-readers.test.ts',
   'app/api/src/__tests__/hiku-review-dsar.test.ts',
   'app/api/src/lib/hiku/__tests__/reads.test.ts',
-  'app/api/src/__tests__/ashby-business-impact-migration.test.ts',
-  'app/api/src/__tests__/ashby-pipeline-progress-migration.test.ts',
-  'app/api/src/__tests__/phone-0114-scaffold.test.ts',
-  'app/api/src/__tests__/phone-0125-scaffold.test.ts',
-  'app/api/src/__tests__/phone-0130-intake.test.ts',
   // The offline evaluation and the replay of later slices.
   'app/api/scripts/hiku-eval/',
   'app/api/scripts/hiku-review-replay/',
