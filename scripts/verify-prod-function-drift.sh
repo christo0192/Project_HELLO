@@ -164,16 +164,15 @@
 # the do-not-call row), pinned on `v_optout_pre_consent`. No earlier body contains it. The 0252 line stays: 0254
 # still carries the rejection rule. Appended at the end only.
 #
-# It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
-# database does not have is a row that says so and does not hide the others: that is what "fails the
-# regprocedure cast" means in the notes above. No PII is queried or printed.
 # 0256 (M065, a candidate calls in) re-declares eight functions, each its newest body plus blocks marked
 # `M065 inbound`, all pinned on that marker: no earlier body contains it, and a later re-declaration that starts
 # from an older body loses it. Its new functions fail the regprocedure cast when missing; each is pinned on a word
 # of its own body, the rule constants on their value. A migration that changes such a value, or gives one of the
 # two server hooks a body, changes its line here. Appended at the end only.
 #
-# It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
+# It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
+# database does not have is a row that says so and does not hide the others: that is what "fails the
+# regprocedure cast" means in the notes above. No PII is queried or printed.
 #
 # Target:
 #   SUPABASE_DB_URL set  -> `supabase db query --db-url "$SUPABASE_DB_URL"` (CI)
