@@ -153,7 +153,7 @@ export const PIPELINE_REASON_WORDS: Readonly<Record<HikuPipelineReason, string>>
 const AUTO_CALL: ReadonlySet<HikuPipelineReason> = new Set(['callback_booked', 'missed_callback_retry_due', 'first_call_due', 'no_answer_retry_due', 'hung_up_retry_due']);
 /**
  * Terminal rows whose dial budget ran out (checked against production states, slice 1 review), or that the
- * caps on hang-ups (0195) and declined calls (0252) closed. system-facts.test.ts holds this against the SQL.
+ * caps on hang-ups (0195) and declined calls (0252) closed. hiku-system-facts.test.ts holds this against the SQL.
  */
 const USED_UP_REASONS = /^(?:[a-z_]+_budget_exhausted|dial_limit_reached|pre_consent_hangup_limit|rejected_twice)$/;
 const USED_UP_STATES = new Set(['abandoned_no_answer', 'failed', 'completed']);
@@ -475,10 +475,11 @@ async function byChunks(ids: readonly string[], read: (chunk: string[]) => Promi
   return out;
 }
 
-/** 0199 phone_engagement_reached_dials, for one attempt row. */
-function reachedDial(a: Row): boolean {
+/** 0256 phone_engagement_reached_dials, for one attempt row. */
+export function reachedDial(a: Row): boolean {
   const answered = typeof a.answered_at === 'string';
-  return !(a.state === 'abandoned' && a.abandon_reason === 'infra_deferred')
+  return a.kind !== 'inbound'
+    && !(a.state === 'abandoned' && a.abandon_reason === 'infra_deferred')
     && a.outcome_class !== 'provider_error'
     && !((a.outcome_class === 'cancelled' || a.outcome_class === 'window_closed') && !answered);
 }

@@ -14,7 +14,7 @@
  *
  * Behaviour runs on real Postgres: app/supabase/tests/phone_dial_limit_assert.sql
  * and phone_dial_limit_close_{setup,stage,assert}.sql (supabase-ci job
- * phone-dial-limit-test, scripts/test-phone-dial-limit.sh).
+ * isolated-sql-phone-r1, scripts/test-phone-dial-limit.sh).
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -354,8 +354,7 @@ describe('0199/0200: the real-Postgres test and the drift check are wired', () =
     expect(script).toContain('run_sql phone_dial_limit_close_assert.sql');
   });
 
-  it('CI runs it in its own job and watches its path', () => {
-    expect(ci).toContain('phone-dial-limit-test:');
+  it('CI runs it and watches its path', () => {
     expect(ci).toContain('run: bash scripts/test-phone-dial-limit.sh');
     expect(ci.split("- 'scripts/test-phone-dial-limit.sh'").length - 1).toBe(2);
   });
