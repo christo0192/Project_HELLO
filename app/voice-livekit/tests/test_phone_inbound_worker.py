@@ -451,6 +451,11 @@ class FileTest(unittest.TestCase):
         copies = [line for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines() if line.startswith("COPY ")]
         self.assertTrue(any(" phone_inbound_worker.py " in f"{line} " for line in copies))
 
+    def test_ci_compiles_it(self) -> None:
+        workflow = (ROOT.parents[1] / ".github" / "workflows" / "quality.yml").read_text(encoding="utf-8")
+        line = next(line for line in workflow.splitlines() if "python3 -m py_compile" in line)
+        self.assertIn("app/voice-livekit/phone_inbound_worker.py", line.split())
+
 
 class SdkContractTest(unittest.IsolatedAsyncioTestCase):
     """The real AgentServer: the parking place is where the SDK connects, and leaving ends run()."""
