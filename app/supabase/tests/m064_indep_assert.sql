@@ -1780,11 +1780,14 @@ declare
 begin
   select array_agg(column_name::text order by column_name) into v_cols
     from information_schema.columns where table_schema = 'screening_v2' and table_name = 'phone_inbound_calls';
-  perform _mi.ok('S-16: phone_inbound_calls has exactly the 18 designed columns (no place for From or To)',
+  perform _mi.ok('S-16: phone_inbound_calls has exactly the designed columns, 18 plus the 8 of 0256 (no place for From or To)',
     v_cols = (select array_agg(x order by x) from unnest(array[
       'id','plivo_call_uuid','caller_line_id','greeting','caller_sha256','caller_valid','matched_candidate_id',
       'matched_engagement_id','step','key_pressed','outcome','callback_at','callback_engagement_id',
-      'identifiers_cleared_at','ended_at','bill_seconds','created_at','updated_at']) x), v_cols::text);
+      'identifiers_cleared_at','ended_at','bill_seconds','created_at','updated_at',
+      -- 0256 (a candidate calls in)
+      'route','inbound_attempt_id','inbound_session_id','barrier_started_at','barrier_passed_at','greeted_at',
+      'bot_fallback','inbound_agent_snapshot']) x), v_cols::text);
   select array_agg(column_name::text order by column_name) into v_cols
     from information_schema.columns where table_schema = 'screening_v2' and table_name = 'phone_caller_lines';
   perform _mi.ok('S-17: phone_caller_lines has exactly the 11 designed columns (a digest and a 4-digit label)',

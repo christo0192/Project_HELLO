@@ -317,7 +317,7 @@ CHECKS=(
   "screening_v2.phone_inbound_admit(uuid,text,boolean,timestamptz)|consent_subset_missing"
   "screening_v2.phone_inbound_answer(text,text,text,timestamptz,text,boolean,text,text[],boolean,boolean)|phone_callback_answer"
   "screening_v2.phone_inbound_set_session(text,uuid)|inbound_attempt_id"
-  "screening_v2.phone_inbound_mark_barrier(text,timestamptz)|barrier_passed_at"
+  "screening_v2.phone_inbound_mark_barrier(text,timestamptz)|not_live"
   "screening_v2.phone_session_inbound_context(uuid)|inbound_dialled_before"
   "screening_v2.phone_inbound_orphan_read(uuid[])|unnest"
 )

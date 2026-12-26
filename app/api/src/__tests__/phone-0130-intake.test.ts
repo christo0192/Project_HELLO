@@ -488,8 +488,10 @@ describe('0130 — the drift check names the 0130 text', () => {
       // 0208 (cold / warm routing) adds one line each on admit and ensure, on the routing call its
       // hunk makes (phone-routing-migration.test.ts).
       const later: Record<string, string[]> = {
-        admit_phone_attempt: ['dial_limit_reached', 'phone_route_admit'],
-        ensure_ashby_phone_engagement: ['phone_route_sync_agent', 'ashby_links_same_job'],
+        admit_phone_attempt: ['dial_limit_reached', 'phone_route_admit', 'M065 inbound'],
+        ensure_ashby_phone_engagement: ['phone_route_sync_agent', 'ashby_links_same_job', 'M065 inbound'],
+        // 0256 (a candidate calls in): one line for each body it re-declares, on its block marker.
+        release_ashby_number_after_identity_mismatch: ['M065 inbound'],
       };
       const checks = driftChecks().filter((c) => c.signature.startsWith(`screening_v2.${name}(`)
         && !(later[name] ?? []).includes(c.token));

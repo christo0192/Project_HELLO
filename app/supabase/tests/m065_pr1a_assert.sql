@@ -1270,6 +1270,7 @@ begin
   exception when sqlstate 'M0650' then null; end;
 
   begin
+    perform _m065.prior('E', 7002);
     a := _m065.ring('E', 7002);
     begin
       execute v_sql;
@@ -1303,7 +1304,8 @@ begin
   a := _m065.dial(e, 'initial', _m065.at(0, -30));
   perform _m065.must('B answered', _m065.post(a, 'call.answered', _m065.at(0, -10)));
   perform _m065.must('B left', _m065.post(a, 'sip.participant_left', _m065.at(0)));
-  perform _m065.chk('B outbound', (_m065.eng(e)).state = 'awaiting_retry', _m065.st(e));
+  perform _m065.chk('B outbound', (_m065.eng(e)).state = 'eligible' and (_m065.eng(e)).state_reason = 'abandoned_pre_disclosure'
+                    and (_m065.att(a)).state = 'ended', _m065.st(e));
   raise notice 'm065 pr1a assertions: PASS';
 end;
 $$;
