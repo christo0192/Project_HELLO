@@ -322,8 +322,19 @@ export async function releaseLegalHold(
 }
 
 /**
- * Check if a legal hold is active for a given entity.
- * Optionally filters by hold source.
+ * A legal-hold (or erasure-exception) read failed, so nobody knows whether the entity is held.
+ * Never the same as "no hold": the caller must not erase anything.
+ */
+export class LegalHoldCheckError extends Error {
+  constructor() {
+    super('legal_hold_check_failed');
+    this.name = 'LegalHoldCheckError';
+  }
+}
+
+/**
+ * Check if a legal hold is active for a given entity (one or more).
+ * Optionally filters by hold source. Throws {@link LegalHoldCheckError} when the read fails.
  */
 export async function isUnderLegalHold(
   entityType: LegalHold['entityType'],
@@ -344,13 +355,14 @@ export async function isUnderLegalHold(
     query = query.eq('hold_source', holdSource);
   }
 
-  const { data, error } = await query.maybeSingle();
-  if (error || !data) return false;
-  return true;
+  // Several holds on one entity are allowed (0012), so this never asks for "at most one row".
+  const { data, error } = await query.limit(1);
+  if (error || !data) throw new LegalHoldCheckError();
+  return data.length > 0;
 }
 
 /**
- * Get all active legal holds for an entity.
+ * Get all active legal holds for an entity. Throws {@link LegalHoldCheckError} when the read fails.
  */
 export async function getActiveLegalHolds(
   entityType: LegalHold['entityType'],
@@ -367,7 +379,7 @@ export async function getActiveLegalHolds(
     .is('released_at', null)
     .order('placed_at', { ascending: false });
 
-  if (error || !data) return [];
+  if (error || !data) throw new LegalHoldCheckError();
   return data.map(mapRowToLegalHold);
 }
 
@@ -511,7 +523,8 @@ export async function revokeErasureException(
 }
 
 /**
- * Check if erasure is blocked by any active exception or legal hold.
+ * Check if erasure is blocked by any active exception or legal hold (one or more).
+ * Throws {@link LegalHoldCheckError} when either read fails.
  */
 export async function isErasureBlocked(
   entityType: string,
@@ -521,28 +534,19 @@ export async function isErasureBlocked(
   const client = getClient(clientOverride);
 
   // Check legal holds
-  const { data: holds } = await client
-    .from('legal_holds')
-    .select('id')
-    .eq('entity_type', entityType)
-    .eq('entity_id', entityId)
-    .is('released_at', null)
-    .maybeSingle();
-
-  if (holds) return true;
+  if (await isUnderLegalHold(entityType as LegalHold['entityType'], entityId, undefined, client)) return true;
 
   // Check erasure exceptions
-  const { data: exceptions } = await client
+  const { data: exceptions, error } = await client
     .from('erasure_exceptions')
     .select('id')
     .eq('entity_type', entityType)
     .eq('entity_id', entityId)
     .is('revoked_at', null)
-    .maybeSingle();
+    .limit(1);
+  if (error || !exceptions) throw new LegalHoldCheckError();
 
-  if (exceptions) return true;
-
-  return false;
+  return exceptions.length > 0;
 }
 
 // ── Governance audit trail ───────────────────────────────────────────
@@ -765,6 +769,8 @@ export function supabaseStorageRecordingStorage(
  *                          no second delete, no duplicate completion audit.
  *   blocked_legal_hold   → fail-closed block; object untouched; audited.
  *   blocked_exception    → fail-closed block (erasure exception); untouched.
+ *   failed_hold_check    → the hold/exception read failed; untouched, audited
+ *                          as a failure, safe to retry.
  *   not_found            → no such session; nothing deleted.
  *   failed_*             → partial-failure boundary; completion NOT claimed;
  *                          a failure-outcome audit is recorded. Retrying is
@@ -777,6 +783,7 @@ export type EraseRecordingStatus =
   | 'blocked_legal_hold'
   | 'blocked_exception'
   | 'not_found'
+  | 'failed_hold_check'
   | 'failed_storage_delete'
   | 'failed_tombstone'
   | 'failed_integrity_event';
@@ -785,7 +792,7 @@ export interface EraseRecordingResult {
   status: EraseRecordingStatus;
   correlationId: string;
   blockedBy?: 'legal_hold' | 'erasure_exception';
-  failure?: 'storage_delete' | 'tombstone_write' | 'integrity_event_write';
+  failure?: 'hold_check' | 'storage_delete' | 'tombstone_write' | 'integrity_event_write';
   /** Object key that was (or should have been) removed, when known. */
   objectKey?: string | null;
   /** True when completion was reached via evidence backfill on a retry (F3). */
@@ -834,9 +841,27 @@ export async function eraseRecording(
   const storage = opts.storage ?? supabaseStorageRecordingStorage(env.recordingsBucket, client);
   const corrId = opts.correlationId ?? governanceCorrelationId();
 
+  // Both precedence checks are read first: a check that fails blocks like a hold does.
+  let activeHolds: LegalHold[];
+  let excepted: boolean;
+  try {
+    activeHolds = await getActiveLegalHolds('recording', sessionId, client);
+    excepted = activeHolds.length === 0 && await isErasureBlocked('recording', sessionId, client);
+  } catch {
+    await recordGovernanceAudit({
+      action: 'erasure_completed',
+      actorId,
+      entityType: 'recording',
+      entityId: sessionId,
+      details: { strategy: 'delete', failure: 'hold_check', object_key_removed: false },
+      outcome: 'failure',
+      correlationId: corrId,
+    }, client);
+    return { status: 'failed_hold_check', failure: 'hold_check', correlationId: corrId };
+  }
+
   // 1. Legal-hold precedence (fail-closed; reuse existing functions).
-  if (await isUnderLegalHold('recording', sessionId, undefined, client)) {
-    const activeHolds = await getActiveLegalHolds('recording', sessionId, client);
+  if (activeHolds.length > 0) {
     await recordGovernanceAudit({
       action: 'erasure_blocked_legal_hold',
       actorId,
@@ -854,7 +879,7 @@ export async function eraseRecording(
 
   // 2. Erasure-exception precedence. isErasureBlocked already re-checks holds,
   //    so reaching this point with true implies an active exception.
-  if (await isErasureBlocked('recording', sessionId, client)) {
+  if (excepted) {
     await recordGovernanceAudit({
       action: 'erasure_blocked_legal_hold',
       actorId,

@@ -37,7 +37,8 @@ log() { printf '[hiku-read] %s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 fail() { log "FAIL: $*"; exit 1; }
 psql_q() { docker exec -i "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 "$@"; }
 psql_v() { docker exec "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -t -A -v ON_ERROR_STOP=1 -c "$1"; }
-now_ms() { date +%s%3N; }
+# The time since the machine started: the clock of a CI machine is sometimes set back while a check runs.
+now_ms() { awk '{ printf "%d\n", $1 * 1000 }' /proc/uptime; }
 
 docker inspect "$SUPABASE_DB_CONTAINER" >/dev/null \
   || { log "ERROR: expected Supabase database container $SUPABASE_DB_CONTAINER"; exit 1; }

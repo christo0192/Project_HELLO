@@ -473,6 +473,19 @@ describe('assessment decision-use block + notification intent (invariants 8/9)',
     return createAuthedApp();
   }
 
+  /** The candidate updates that reach a row with this block: an `is null` filter in the write leaves other rows alone. */
+  function candidateRewrites(decisionBlocked: boolean): number {
+    const writes: CallRecord[][] = [];
+    let open = false;
+    for (const call of callsFor('candidates')) {
+      if (call.method === 'from') open = false;
+      if (call.method === 'update') { writes.push([]); open = true; }
+      if (open) writes[writes.length - 1]!.push(call);
+    }
+    return writes.filter((write) => !decisionBlocked || !write.some((call) =>
+      call.method === 'is' && call.args[0] === 'decision_use_blocked_at' && call.args[1] === null)).length;
+  }
+
   it('returns 200 and skips candidate status rewrite when decision use is blocked', async () => {
     const app = assessmentApp(true);
     const res = await request(app).post(`/api/assess/${SESSION_ID}`).set('Authorization', AUTH_HEADER);
@@ -480,8 +493,8 @@ describe('assessment decision-use block + notification intent (invariants 8/9)',
     expect(res.body.id).toBe(ASSESSMENT_ID);
     // Assessment row persisted.
     expect(callsFor('assessments', 'insert')).toHaveLength(1);
-    // No candidates.update (block honored).
-    expect(callsFor('candidates', 'update')).toHaveLength(0);
+    // No candidate row rewritten (block honored).
+    expect(candidateRewrites(true)).toBe(0);
   });
 
   it('updates candidate status when decision use is NOT blocked (existing behavior preserved)', async () => {
@@ -489,6 +502,7 @@ describe('assessment decision-use block + notification intent (invariants 8/9)',
     const res = await request(app).post(`/api/assess/${SESSION_ID}`).set('Authorization', AUTH_HEADER);
     expect(res.status).toBe(200);
     expect(callsFor('candidates', 'update')).toHaveLength(1);
+    expect(candidateRewrites(false)).toBe(1);
   });
 });
 

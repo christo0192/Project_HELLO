@@ -22,7 +22,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { functionBody } from './support/phone-migration.js';
+import { functionBody, withoutInboundBlocks } from './support/phone-migration.js';
 import {
   PHONE_DUE_STATES,
   PHONE_SESSION_MODE,
@@ -227,8 +227,10 @@ describe('0186: coupled to the admission function (0130)', () => {
     // routing gate); the due read mirrors that gate in its own marked hunk of phone_due_row_dialable
     // (lane refusals leave the read, stage_conflict stays so admission closes it), and
     // phone-routing-migration.test.ts strips both back to 0199 / 0186 byte for byte.
+    // 0256 (a candidate calls in) re-declares it as the 0208 body plus one marked block: a cycle opened by an
+    // inbound call is refused, and phone_due_row_dialable leaves it out in its own marked block.
     expect(redeclaring, 'admit_phone_attempt changed: re-derive list_phone_due')
-      .toEqual(['0199_phone_dial_limit.sql', '0208_phone_routing_lanes.sql']);
+      .toEqual(['0199_phone_dial_limit.sql', '0208_phone_routing_lanes.sql', '0256_phone_inbound_screening.sql']);
     const body = (sql: string): string => {
       const start = sql.indexOf('create or replace function screening_v2.admit_phone_attempt(');
       return sql.slice(start, sql.indexOf('\n$$;\n', start));
@@ -241,6 +243,11 @@ describe('0186: coupled to the admission function (0130)', () => {
       .replace(/^[ \t]*-- ▼ 0208 ([^\n]+)\n[\s\S]*?^[ \t]*-- ▲ 0208 \1\n/gm, '');
     expect(stripped0208, '0208 changed admit beyond its marked hunks: re-derive list_phone_due')
       .toBe(body(read('0199_phone_dial_limit.sql')));
+    const m0256 = read('0256_phone_inbound_screening.sql');
+    expect(withoutInboundBlocks(body(m0256)), '0256 changed admit beyond its marked block: re-derive list_phone_due')
+      .toBe(body(read('0208_phone_routing_lanes.sql')));
+    expect(body(m0256)).toContain('if v_eng.inbound_only then');
+    expect(functionBody('phone_due_row_dialable')).toContain('and not e.inbound_only');
   });
 
   const admit = functionBody('admit_phone_attempt').replace(/--[^\n]*/g, '').replace(/\s+/g, ' ').toLowerCase();

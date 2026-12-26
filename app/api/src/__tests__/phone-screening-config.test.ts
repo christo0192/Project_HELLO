@@ -410,6 +410,9 @@ describe('the env contract holds in BOTH directions', () => {
     // read in `lib/phone-runtime/config.ts`. Both default to today's reads.
     'PHONE_DUE_GATE_MODE',
     'PHONE_DUE_READ_MODE',
+    // The minimum gap between ordinary dials (default 0 = off), read in
+    // `lib/phone-runtime/config.ts`.
+    'PHONE_DIAL_MIN_GAP_SEC',
     // M045 S5b: the phone loops under the work probe (default off), read in
     // `lib/phone-runtime/config.ts` (and functionally through the work probe's
     // `probeSwitch('phone')`).

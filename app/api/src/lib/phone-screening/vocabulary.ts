@@ -98,8 +98,11 @@ export function isLiveAttemptState(state: string): state is PhoneLiveAttemptStat
   return LIVE_ATTEMPT_SET.has(state);
 }
 
-/** `chk_phone_call_attempts_kind` — the four admissible attempt kinds. */
-export const PHONE_ATTEMPT_KINDS = ['initial', 'no_answer_retry', 'reconnect', 'scheduled'] as const;
+/**
+ * `chk_phone_call_attempts_kind` — the attempt kinds. `inbound` (0256) is a call the CANDIDATE placed: it
+ * is never a dial, and `admit_phone_attempt` refuses it as `invalid_kind`.
+ */
+export const PHONE_ATTEMPT_KINDS = ['initial', 'no_answer_retry', 'reconnect', 'scheduled', 'inbound'] as const;
 
 export type PhoneAttemptKind = (typeof PHONE_ATTEMPT_KINDS)[number];
 

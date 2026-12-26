@@ -41,6 +41,7 @@ import {
   isUnderLegalHold,
   getActiveLegalHolds,
   isErasureBlocked,
+  LegalHoldCheckError,
 } from '../lib/retention.js';
 import {
   dsarIdParamSchema,
@@ -149,6 +150,19 @@ function conflictBody(message: string): Record<string, unknown> {
     error: { type: 'conflict', message },
   };
 }
+
+/** Why a deletion was refused, by failure code (409). Every other failure answers 500 and can be run again. */
+const DELETE_REFUSALS: Record<string, string | undefined> = {
+  undeletable_records_present:
+    'Deletion is not possible yet: this person has records that HIKU cannot delete, such as phone screening records. '
+    + 'Nothing was deleted in this run and the request stays in progress.',
+  stored_files_present:
+    'Deletion is not possible yet: this person has a stored file (an uploaded resume or a call recording) that must be removed first. '
+    + 'Nothing was deleted in this run and the request stays in progress.',
+  erasure_exception_active:
+    'An active erasure exception protects this data. Nothing was deleted in this run and the request stays in progress.',
+  request_closed: 'This request was rejected or cancelled. Nothing was deleted in this run.',
+};
 
 // ── Ownership check helper ───────────────────────────────────────────
 
@@ -341,6 +355,18 @@ dsarRouter.post(
       const authorized = await checkCandidateOwnership(dsar.candidateId, req, res);
       if (!authorized) return;
 
+      // Only the deletion itself can say that a deletion is done. (Rejecting or cancelling one is fine.)
+      if (dsar.requestType === 'delete' && body.status === 'fulfilled') {
+        res.status(409).json({
+          error: {
+            type: 'conflict',
+            message: 'A deletion request is fulfilled by running the deletion, not by hand.',
+            code: 'deletion_not_run',
+          },
+        });
+        return;
+      }
+
       const updated = await updateDSARStatus(
         dsarId,
         body.status as any,
@@ -502,9 +528,25 @@ dsarRouter.post(
         return;
       }
 
+      // Not a fault to retry: the request is closed, or the person has records HIKU cannot delete yet.
+      const refusal = result.success ? undefined : DELETE_REFUSALS[result.failure?.code ?? ''];
+      if (refusal) {
+        await recordAudit(req, 'resource.delete', 409, {
+          metadata: { dsar_id: dsarId, candidate_id: dsar.candidateId, code: result.failure!.code },
+        }).catch(() => {});
+        res.status(409).json({
+          error: { type: 'conflict', message: refusal, code: result.failure!.code, holds: [] },
+        });
+        return;
+      }
+
       if (!result.success) {
         res.status(500).json({
-          error: { type: 'internal_error', message: 'Failed to execute DSAR deletion' },
+          error: {
+            type: 'internal_error',
+            message: 'Deletion stopped before it was complete. The request stays in progress and can be run again.',
+            ...(result.failure ? { code: result.failure.code } : {}),
+          },
         });
         return;
       }
@@ -720,6 +762,13 @@ dsarRouter.get(
         },
       });
     } catch (error) {
+      if (error instanceof LegalHoldCheckError) {
+        // Never answer "no hold" for a check that did not run.
+        res.status(503).json({
+          error: { type: 'service_unavailable', message: 'Legal hold status could not be read. Treat it as unknown and try again.' },
+        });
+        return;
+      }
       next(error);
     }
   },

@@ -64,6 +64,7 @@ type TableName =
 let mem: Record<TableName, Row[]> = {} as Record<TableName, Row[]>;
 const storageObjects = new Map<string, Buffer>();
 let failUpdateTable: TableName | null = null;
+let failSelectTable: TableName | null = null;
 let failInsertTable: TableName | null = null;
 let storageRemoveError: string | null = null;
 let createSignedUrlCalls: unknown[] = [];
@@ -88,6 +89,7 @@ function freshState() {
     recruiter_memberships: [],
   };
   storageObjects.clear();
+  failSelectTable = null;
   failUpdateTable = null;
   failInsertTable = null;
   storageRemoveError = null;
@@ -204,6 +206,7 @@ function makeFrom(table: string) {
       };
     }
     // SELECT
+    if (failSelectTable === table) return { data: null, error: { message: 'select failed' } };
     let matched = rows.filter((r) => filters.every((f) => f(r)));
     if (matched.length === 0) {
       if (single) return { data: null, error: { message: 'not found', code: 'PGRST116' } };
@@ -452,6 +455,19 @@ describe('REC-06 eraseRecording — legal hold / erasure exception precedence', 
 });
 
 describe('REC-06 eraseRecording — failure boundaries (partial-failure behavior)', () => {
+  it.each(['legal_holds', 'erasure_exceptions'] as const)('an unreadable %s check leaves the recording untouched, audits a failure, and is retryable', async (table) => {
+    seedSessionWithRecording();
+    failSelectTable = table;
+    const result = await eraseRecording(SESSION_ID, ACTOR_ID, { storage: syntheticStorage });
+    failSelectTable = null;
+    expect(result).toMatchObject({ status: 'failed_hold_check', failure: 'hold_check' });
+    expect(storageObjects.has(OBJECT_KEY)).toBe(true);
+    expect(sessionRow()!.recording_object_key).toBe(OBJECT_KEY);
+    expect(successCompletions()).toHaveLength(0);
+    expect(failureCompletions()).toHaveLength(1);
+    expect((await eraseRecording(SESSION_ID, ACTOR_ID, { storage: syntheticStorage })).status).toBe('completed');
+  });
+
   it('storage delete failure leaves the row untouched and is fully retryable', async () => {
     seedSessionWithRecording();
     const failingStorage: RecordingStorage = {

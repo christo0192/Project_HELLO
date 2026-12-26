@@ -8,10 +8,12 @@
  *  - Bounded memory with idle bucket expiry
  *  - Trusted proxy configuration (default: no trust)
  *  - No caller-controlled X-Forwarded-For trust by default
+ *  - Own allowances per kind of caller: lib/caller-rate-limit.ts
  *
  * Dependency-injectable store for testability.
  */
 
+import { isIPv4, isIPv6 } from 'node:net';
 import type { NextFunction, Request, Response } from 'express';
 
 // ── Types ────────────────────────────────────────────────────────────
@@ -43,33 +45,34 @@ export interface RateLimitStore {
 
 // ── In-memory store with idle expiry ────────────────────────────────
 
-const IDLE_EXPIRY_MS = 10 * 60 * 1000; // 10 minutes
+/** The longest refill window the settings allow: a key idle for longer has a full bucket again. */
+const IDLE_EXPIRY_MS = 60 * 60 * 1000;
+const SWEEP_INTERVAL_MS = 60 * 1000;
 
+/**
+ * At most `maxSize` keys, kept in order of last use (a Map keeps insertion order, and every use moves
+ * the key to the end). Once a minute the keys idle for over an hour are dropped; when the store is
+ * full, the hundredth part unused for longest is. Both walk from the front and in batches, so a new
+ * key stays cheap however many there are. A dropped key starts again with a full bucket.
+ */
 export class MemoryRateLimitStore implements RateLimitStore {
   private readonly store = new Map<string, { entry: BucketEntry; lastAccess: number }>();
-  private maxSize: number;
 
-  constructor(maxSize = 100_000) {
-    this.maxSize = maxSize;
-  }
+  private sweptAt = 0;
+
+  constructor(private readonly maxSize = 100_000) {}
 
   get(key: string): BucketEntry | undefined {
     const item = this.store.get(key);
     if (!item) return undefined;
-    item.lastAccess = Date.now();
+    this.set(key, item.entry);
     return item.entry;
   }
 
   set(key: string, entry: BucketEntry): void {
-    // Evict stale entries if at capacity
-    if (this.store.size >= this.maxSize) {
-      this.evictStale();
-    }
-    // If still over capacity, evict oldest
-    if (this.store.size >= this.maxSize) {
-      this.evictOldest();
-    }
-    this.store.set(key, { entry, lastAccess: Date.now() });
+    const now = Date.now();
+    if (!this.store.delete(key)) this.makeRoom(now);
+    this.store.set(key, { entry, lastAccess: now });
   }
 
   delete(key: string): void {
@@ -89,28 +92,14 @@ export class MemoryRateLimitStore implements RateLimitStore {
     return this.store.size;
   }
 
-  private evictStale(): void {
-    const cutoff = Date.now() - IDLE_EXPIRY_MS;
-    const entries = Array.from(this.store.entries());
-    for (const [key, item] of entries) {
-      if (item.lastAccess < cutoff) {
-        this.store.delete(key);
-      }
-    }
-  }
-
-  private evictOldest(): void {
-    let oldestKey: string | null = null;
-    let oldestTime = Infinity;
-    const entries = Array.from(this.store.entries());
-    for (const [key, item] of entries) {
-      if (item.lastAccess < oldestTime) {
-        oldestTime = item.lastAccess;
-        oldestKey = key;
-      }
-    }
-    if (oldestKey) {
-      this.store.delete(oldestKey);
+  private makeRoom(now: number): void {
+    const full = this.store.size >= this.maxSize;
+    if (!full && now - this.sweptAt < SWEEP_INTERVAL_MS) return;
+    this.sweptAt = now;
+    const keep = full ? this.maxSize - Math.max(1, Math.floor(this.maxSize / 100)) : this.maxSize;
+    for (const [key, item] of this.store) {
+      if (this.store.size <= keep && item.lastAccess >= now - IDLE_EXPIRY_MS) return;
+      this.store.delete(key);
     }
   }
 }
@@ -129,21 +118,52 @@ export function getRateLimitStore(): RateLimitStore {
 
 // ── IP resolution ───────────────────────────────────────────────────
 
+/** `RATE_LIMIT_PER_CALLER=true`: every kind of caller has its own allowance. Anything else = off. */
+export function perCallerRateLimits(): boolean {
+  return process.env.RATE_LIMIT_PER_CALLER?.trim().toLowerCase() === 'true';
+}
+
+function plainIp(raw: string): string {
+  return raw.startsWith('::ffff:') ? raw.slice(7) : raw;
+}
+
+/** The network a home or office IPv6 user gets (/64), as an address: one caller is one key. */
+function ipv6Network(address: string): string {
+  const [head, tail] = address.split('%')[0].split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  // An embedded dotted IPv4 tail fills two groups; it is never among the first four that are kept.
+  const width = right.length + (right.at(-1)?.includes('.') ? 1 : 0);
+  const zeros = tail === undefined ? 0 : Math.max(0, 8 - left.length - width);
+  const groups = [...left, ...Array<string>(zeros).fill('0'), ...right].slice(0, 4);
+  return `${groups.map((group) => parseInt(group, 16).toString(16)).join(':')}::`;
+}
+
 /**
- * Resolve client IP from request.
+ * The address a request is limited by.
  *
- * By default, uses `req.ip` (Express' direct socket address). When
- * trustProxy is true and the app has `app.set('trust proxy', ...)`,
- * Express resolves X-Forwarded-For via the configured proxy trust.
+ * With RATE_LIMIT_PER_CALLER on, a request that came through Fly's proxy is counted by the client
+ * address the proxy reports in Fly-Client-IP. The proxy replaces whatever the client sent there. It
+ * reaches a machine over IPv4 only, and other machines on the private network only over IPv6, so the
+ * header is read only on a Fly machine and only from a peer that is IPv4 and not loopback. Everywhere
+ * else it is ignored.
  *
- * We NEVER read X-Forwarded-For directly — that would allow caller
- * spoofing. Instead, we rely on Express' built-in proxy trust.
+ * Otherwise Express's `req.ip`: the socket peer, or, from a peer TRUSTED_PROXY names (loopback: the
+ * API's own calls to itself), the address that peer passed on. X-Forwarded-For is never read here.
  */
 export function getClientIp(req: Request): string {
-  // Use Express' built-in proxy-aware req.ip. Normalize IPv4-mapped IPv6 so
-  // one client cannot obtain two buckets by address representation alone.
-  const raw = req.ip ?? req.socket.remoteAddress ?? 'unknown';
-  return raw.startsWith('::ffff:') ? raw.slice(7) : raw;
+  if (perCallerRateLimits() && process.env.FLY_MACHINE_ID) {
+    const peer = plainIp(req.socket.remoteAddress ?? '');
+    const reported = req.headers['fly-client-ip'];
+    if (isIPv4(peer) && !peer.startsWith('127.') && typeof reported === 'string') {
+      const address = plainIp(reported.trim());
+      if (isIPv4(address)) return address;
+      if (isIPv6(address)) return ipv6Network(address);
+    }
+  }
+  // Normalize IPv4-mapped IPv6 so one client cannot obtain two buckets by
+  // address representation alone.
+  return plainIp(req.ip ?? req.socket.remoteAddress ?? 'unknown');
 }
 
 export function getUserKey(req: Request): string | null {
@@ -200,6 +220,25 @@ export function consumeToken(
   return { allowed: false, remaining: 0, retryAfterSec };
 }
 
+/** Spend one request from `key`. Over the limit: answer 429 with Retry-After and return false. */
+export function spendOrRefuse(res: Response, key: string, config: RateLimitConfig): boolean {
+  const result = consumeToken(key, config);
+  res.setHeader('X-RateLimit-Limit', config.limit);
+  res.setHeader('X-RateLimit-Remaining', Math.max(0, result.remaining));
+  if (result.allowed) return true;
+  // Integer Retry-After per spec
+  const retryAfter = Math.ceil(result.retryAfterSec);
+  res.setHeader('Retry-After', String(retryAfter));
+  res.status(429).json({
+    error: {
+      type: 'rate_limit_exceeded',
+      message: 'Too many requests. Please try again later.',
+      retry_after_seconds: retryAfter,
+    },
+  });
+  return false;
+}
+
 // ── Middleware factory ──────────────────────────────────────────────
 
 export interface RateLimitMiddlewareOptions {
@@ -230,24 +269,6 @@ export function createRateLimitMiddleware(opts: RateLimitMiddlewareOptions) {
       key = `${prefix}${ip}`;
     }
 
-    const result = consumeToken(key, config);
-    res.setHeader('X-RateLimit-Limit', config.limit);
-    res.setHeader('X-RateLimit-Remaining', Math.max(0, result.remaining));
-
-    if (!result.allowed) {
-      // Integer Retry-After per spec
-      const retryAfter = Math.ceil(result.retryAfterSec);
-      res.setHeader('Retry-After', String(retryAfter));
-      res.status(429).json({
-        error: {
-          type: 'rate_limit_exceeded',
-          message: 'Too many requests. Please try again later.',
-          retry_after_seconds: retryAfter,
-        },
-      });
-      return;
-    }
-
-    next();
+    if (spendOrRefuse(res, key, config)) next();
   };
 }
