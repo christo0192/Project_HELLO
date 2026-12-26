@@ -68,6 +68,7 @@ const REVIEWED: Record<string, string> = {
   '0192_m045_work_probe.sql': 'one partial index on phone_call_attempts for the recording sweep',
   '0232_livekit_cloud_usage_warning.sql': 'one nullable column and one CHECK on phone_call_attempts, no writer',
   '0250_phone_caller_lines.sql': 'new columns, CHECKs and one index on phone_call_attempts; no column of 0125 changes',
+  '0256_phone_inbound_screening.sql': 'the attempt kind CHECK plus five nullable inbound_* columns on phone_call_attempts; no column of 0125 changes',
 };
 
 /** Section numbers present, in file order, each with its BEGIN/END pair. */
@@ -97,19 +98,25 @@ describe(`${N} registration`, () => {
     // 0215 (the 1,500-character job description) re-declares get_phone_assessment_state, so it sits first.
     // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment and the appointment source CHECK, so it sits first.
     // 0252 (M064, the rejection rule) re-declares apply_phone_event, so it sits first.
-    expect(names[0]).toBe('0252');
-    expect(names[1]).toBe('0246');
-    expect(names[2]).toBe('0215');
-    expect(names[3]).toBe('0212');
-    expect(names[4]).toBe('0208');
-    expect(names[5]).toBe('0199');
-    expect(names[6]).toBe('0195');
-    expect(names[7]).toBe('0168');
-    expect(names[8]).toBe('0130');
-    expect(names[9]).toBe(N);
-    expect(names[10]).toBe('0114');
+    // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits third.
+    // 0255 (the put-back of a booked call) re-declares abandon_phone_attempt_infra, so it sits second.
+    // 0256 (a candidate calls in) re-declares eight phone bodies plus marked blocks, so it sits first.
+    expect(names[0]).toBe('0256');
+    expect(names[1]).toBe('0255');
+    expect(names[2]).toBe('0254');
+    expect(names[3]).toBe('0252');
+    expect(names[4]).toBe('0246');
+    expect(names[5]).toBe('0215');
+    expect(names[6]).toBe('0212');
+    expect(names[7]).toBe('0208');
+    expect(names[8]).toBe('0199');
+    expect(names[9]).toBe('0195');
+    expect(names[10]).toBe('0168');
+    expect(names[11]).toBe('0130');
+    expect(names[12]).toBe(N);
+    expect(names[13]).toBe('0114');
     expect(names.filter((n) => n === N)).toHaveLength(1);
-    expect(PHONE_MIGRATIONS[9].sql).toBe(MIGRATION_0125);
+    expect(PHONE_MIGRATIONS[12].sql).toBe(MIGRATION_0125);
   });
 
   it('is the one CI-legal 0125 file, and every later migration that touches what it declares is reviewed', () => {

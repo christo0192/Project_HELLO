@@ -149,9 +149,11 @@ describe('verify-prod-function-drift.sh covers the functions 0130 declares', () 
   // line beside the 0130 one (0199: admit_phone_attempt on `dial_limit_reached`,
   // pinned in phone-dial-limit-migration.test.ts); the 0130 line stays.
   const LATER_LINES: Readonly<Record<string, readonly string[]>> = {
-    admit_phone_attempt: ['dial_limit_reached', 'phone_route_admit'],
+    admit_phone_attempt: ['dial_limit_reached', 'phone_route_admit', 'M065 inbound'],
     // 0208 (cold / warm routing): one line each on the routing call its hunk makes.
-    ensure_ashby_phone_engagement: ['phone_route_sync_agent', 'ashby_links_same_job'],
+    ensure_ashby_phone_engagement: ['phone_route_sync_agent', 'ashby_links_same_job', 'M065 inbound'],
+    // 0256 (a candidate calls in): one line for each body it re-declares, on its block marker.
+    release_ashby_number_after_identity_mismatch: ['M065 inbound'],
   };
 
   it.each(NAMES)('%s: exactly one check carries its 0130 token, beside only the listed later ones', (name) => {
@@ -180,8 +182,8 @@ describe('verify-prod-function-drift.sh covers the functions 0130 declares', () 
       const { token, lastEarlier } = byName(name);
       const earlier = earlierDeclarations(name);
       if (lastEarlier === null) {
-        // New in 0130: an old prod has no such function, so the regprocedure
-        // cast fails and the script counts the unreadable answer as a failure.
+        // New in 0130: an old prod has no such function, so its row says
+        // `missing` and the script counts that as a failure.
         expect(earlier).toEqual([]);
       } else {
         // The latest pre-0130 definition exists, so the comparison is real.
@@ -194,7 +196,8 @@ describe('verify-prod-function-drift.sh covers the functions 0130 declares', () 
     },
   );
 
-  it('fails closed on a function the database does not have', () => {
+  it('fails closed on a function the database does not have, and on a query that fails', () => {
+    expect(DRIFT_SCRIPT).toMatch(/elif \[ "\$pos" = "missing" \]; then\n[^\n]*does not exist[^\n]*\n\s+failures=\$\(\(failures \+ 1\)\)/);
     expect(DRIFT_SCRIPT).toMatch(
       /if ! out=\$\([\s\S]*?\); then\n\s+echo "::error::drift check could not query[^\n]*\n\s+failures=\$\(\(failures \+ 1\)\)/,
     );

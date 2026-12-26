@@ -55,7 +55,7 @@ vi.mock('../lib/claude.js', () => ({
 
 const CHAIN_METHODS = [
   'select', 'insert', 'update', 'upsert', 'delete',
-  'eq', 'neq', 'order', 'limit', 'single', 'maybeSingle', 'execute',
+  'eq', 'neq', 'is', 'order', 'limit', 'single', 'maybeSingle', 'execute',
 ] as const;
 
 interface CallRecord {
@@ -508,8 +508,10 @@ describe('VOI-08 assessment eligibility preflight', () => {
     expect(callsFor('assessments', 'insert')).toHaveLength(1);
     // Notification intent still logged (truthful completion signal).
     expect(callsFor('notification_intents', 'insert')).toHaveLength(1);
-    // NO candidate status rewrite while the appeal blocks decision use.
-    expect(callsFor('candidates', 'update')).toHaveLength(0);
+    // NO candidate status rewrite while the appeal blocks decision use: the only write carries the condition
+    // that the block is not set, which this row does not meet.
+    expect(callsFor('candidates', 'update')).toHaveLength(1);
+    expect(callsFor('candidates', 'is').map((c) => c.args)).toEqual([['decision_use_blocked_at', null]]);
     // Existing assessment_done behavior preserved.
     expect(callsFor('call_sessions', 'update')).toHaveLength(1);
   });

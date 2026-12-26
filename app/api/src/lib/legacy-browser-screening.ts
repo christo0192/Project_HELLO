@@ -6,6 +6,7 @@
  *   POST /api/livekit/invite     mints the one-time candidate invite
  *   POST /api/livekit/preflight  candidate microphone check for that invite
  *   POST /api/livekit/exchange   candidate invite -> grant + join token
+ *   POST /api/livekit/:id/complete and /:id/recording   the join page's hang-up and upload
  *   POST /api/candidate-consent/status and /submit   the join page's consent step
  * plus the Ashby Mission Control manual invite delivery, which mints the same
  * kind of invite, and the Ashby invite_delivery operation worker, which would
@@ -26,12 +27,14 @@
  *  - A malformed value FAILS CLOSED (retired). The legacy lane bills the shared
  *    LiveKit Cloud minute pool that phone also uses; when in doubt it must not
  *    keep spending that pool.
- *  - Only the entry points above are gated. Everything an already-started
- *    legacy session needs to FINISH is deliberately left open: POST
- *    /api/livekit/worker-context, /:id/complete, /:id/recording and
- *    /grant/recording, GET /api/candidate-consent/template, the agent worker
- *    itself, scoring and recording finalization. That is the drain. Its one
- *    join-path step is the same-bearer re-exchange (allowDrain on /exchange).
+ *  - Only the entry points above are gated. Left open: POST
+ *    /api/livekit/worker-context and /grant/recording, GET
+ *    /api/candidate-consent/template, the agent worker itself, scoring and
+ *    recording finalization, and the same-bearer re-exchange (allowDrain on
+ *    /exchange).
+ *  - /:id/complete and /:id/recording were open during the drain and are gated
+ *    since it ended (2026-12-26). Both need a grant, a grant comes only from
+ *    /exchange and lives at most 15 minutes, and only the join page calls them.
  *  - The candidate-consent status and submit routes are NOT part of the drain.
  *    Both call validateInvite, which rejects a consumed invite, so they can
  *    only serve a link whose session never started. They are gated because an
@@ -137,4 +140,18 @@ export function legacyBrowserScreeningGuard(options: RetirementGuardOptions): Re
       () => rejectRetired(res, options),
     );
   };
+}
+
+const RETIRED_SESSION_PATH = /^\/api\/livekit\/[0-9a-f-]{36}\/(?:recording|complete)\/?$/i;
+
+/**
+ * The same 410 for POST /api/livekit/:id/recording and /complete, mounted in app.ts ahead of the
+ * shared body parser, so nothing of the body is read. Middleware, not a route: it registers no path.
+ */
+export function retiredSessionRoutesGuard(req: Request, res: Response, next: NextFunction): void {
+  if (req.method === 'POST' && RETIRED_SESSION_PATH.test(req.path)) {
+    legacyBrowserScreeningGuard({ route: 'session' })(req, res, next);
+    return;
+  }
+  next();
 }
