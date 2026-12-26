@@ -96,7 +96,8 @@ import type { IstDate } from "../lib/ist-datetime";
 import type { PhoneSlot } from "../types";
 import { isAccessRefusal } from "../lib/query/client";
 import { queryKeys } from "../lib/query/keys";
-import { useAppQueryClient, useQueryPrefix } from "../lib/query/scope";
+import { r1Keys } from "../lib/query/r1";
+import { markOld, useAppQueryClient, useQueryPrefix } from "../lib/query/scope";
 import { useRolesQuery } from "../lib/query/candidate-roles";
 import {
   markCandidateWritten,
@@ -344,12 +345,14 @@ export function CandidateDetailPage() {
   // Retry: the held record goes (the loading state shows) and it is read again, the tab decided afresh.
   // A move to another candidate mounts a new page (CandidateDetailRoute). The R1 tab only reports a read
   // that worked: another person's verdict must not wait here for it. Dropping the record unmounts the
-  // tab, so it always reads again.
+  // tab, and what it holds is marked old, so it always reads again.
   const load = useCallback(() => {
     if (!id) return;
     setR1Rounds([]);
     setR1RoundsRead(false);
     setDecidedTab(null);
+    markOld(appQueryClient.client, queryKeys.candidateSub(queryPrefix, id, "r1"));
+    markOld(appQueryClient.client, r1Keys.availability(queryPrefix));
     void appQueryClient.client.resetQueries({ queryKey: queryKeys.candidate(queryPrefix, id), exact: true });
   }, [id, appQueryClient, queryPrefix]);
 
@@ -414,7 +417,7 @@ export function CandidateDetailPage() {
   if (error)
     return (
       <CandidateShell variant="inset">
-        <CandidateErrorState message={error} onRetry={load} />
+        <CandidateErrorState message={error} onRetry={() => { load(); phoneAttempts.reload(); }} />
       </CandidateShell>
     );
   if (!detail)

@@ -34,7 +34,7 @@ import { r1MeetBookingsPath } from '../r1-meet-bookings';
 import type { R1QueueQuery, R1QueueResponse, R1ReviewMark, R1ReviewResponse, R1SettingsResponse } from '../r1-types';
 import { areaKeys, FRESH, queryKeys } from './keys';
 import type { QueryPrefix } from './keys';
-import { cachedAnswer, cancelRead, fetchThroughCache, useAppQuery, useAppQueryClient, useQueryPrefix } from './scope';
+import { cachedAnswer, fetchThroughCache, markOld, useAppQuery, useAppQueryClient, useQueryPrefix } from './scope';
 import type { AppQueryClient } from './scope';
 
 /* ── Reading through the cache, imperatively ───────────────────────────── */
@@ -49,9 +49,12 @@ export function readOnVisit<T>(app: AppQueryClient, key: QueryKey, read: () => P
   return fetchThroughCache(app, key, () => read(), { staleTime });
 }
 
-/** Read again now (a Retry, after a write): always one request; a read of the key still on its way is dropped. */
+/**
+ * Read again now (a Retry, after a write): always one request; a read of the key still on its way is dropped.
+ * `silent`: whoever waits for the dropped read gets this read's answer, not the old one held before it.
+ */
 export function readAgain<T>(app: AppQueryClient, key: QueryKey, read: () => Promise<T>, staleTime: number): Promise<T> {
-  cancelRead(app, key);
+  void app.client.cancelQueries({ queryKey: key, exact: true }, { silent: true });
   return fetchThroughCache(app, key, () => read(), { staleTime, fresh: true });
 }
 
@@ -226,5 +229,5 @@ export function r1SettingsSaved({ client, caching }: AppQueryClient, prefix: Que
   client.setQueryData<R1SettingsResponse>(key, saved);
   void client.invalidateQueries({ queryKey: areaKeys.admin(prefix), predicate: (query) => !sameKey(query.queryKey, key) });
   // A pause, a limit or the switch decides whether R1 can be sent.
-  void client.invalidateQueries({ queryKey: r1Keys.availability(prefix) });
+  markOld(client, r1Keys.availability(prefix));
 }

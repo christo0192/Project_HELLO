@@ -37,6 +37,7 @@ const mockApi = {
   exportReportAudit: vi.fn(),
   startLiveKitScreening: vi.fn(),
   cancelR1Round: vi.fn(),
+  sendR1Round: vi.fn(),
   issueLiveKitInvite: vi.fn(),
   getSession: vi.fn(),
   getCandidateAshbyWorkflow: vi.fn(),
@@ -77,10 +78,10 @@ vi.mock('../lib/supabase', () => {
 
 let client: QueryClient;
 
-function renderPage(search = '') {
+function renderPage(search = '', id = 'candidate-1') {
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[`/candidates/candidate-1${search}`]}>
+      <MemoryRouter initialEntries={[`/candidates/${id}${search}`]}>
         <Routes>
           <Route path="/candidates/:id" element={<CandidateDetailPage />} />
         </Routes>
@@ -271,6 +272,173 @@ describe('the candidate page and the data cache', () => {
       await settle();
       expect(screen.getByText('Loading candidate…')).toBeInTheDocument();
       expect(mockApi.getCandidatePhoneAttempts).toHaveBeenCalledWith('candidate-1', undefined);
+    });
+
+    const other = { ...mockCandidateDetail, candidate: { ...mockCandidateDetail.candidate, id: 'candidate-2' } };
+    const call = (n: number) => ({ ...CALL, id: `call-${n}`, attempt_seq: n });
+
+    it('another candidate gets their own rounds and calls, never the held ones', async () => {
+      mockApi.listR1Rounds.mockImplementation(async (id: string) => ({ rounds: id === 'candidate-1' ? [ROUND] : [] }));
+      mockApi.getCandidatePhoneAttempts.mockImplementation(async (id: string) => ({ attempts: [call(id === 'candidate-1' ? 1 : 7)], next_cursor: null }));
+      const first = renderPage('?tab=r1');
+      await screen.findByRole('button', { name: 'Cancel round' });
+      await settle();
+      first.unmount();
+
+      mockApi.getCandidate.mockResolvedValue(other);
+      const second = renderPage('?tab=r1', 'candidate-2');
+      expect(await screen.findByRole('button', { name: 'Send R1' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Cancel round' })).toBeNull();
+      expect(mockApi.listR1Rounds).toHaveBeenLastCalledWith('candidate-2');
+      second.unmount();
+
+      renderPage('?tab=profile', 'candidate-2');
+      expect(await screen.findByText('Attempt 7')).toBeInTheDocument();
+      expect(screen.queryByText('Attempt 1')).toBeNull();
+    });
+
+    it('a send reads both again, the next candidate sees what is left, and the link is never held', async () => {
+      const first = renderPage('?tab=r1');
+      await userEvent.click(await screen.findByRole('button', { name: 'Send R1' }));
+      await userEvent.click(screen.getByRole('checkbox', { name: /located in India/ }));
+      mockApi.sendR1Round.mockResolvedValue({ id: 'round-1', status: 'invited', expires_at: ROUND.expires_at, join_url: 'https://join.test/#ONE-TIME' });
+      mockApi.listR1Rounds.mockResolvedValue({ rounds: [ROUND] });
+      mockApi.getR1Availability.mockResolvedValue({ state: 'capacity_exhausted', hold_minutes: 55 });
+      await userEvent.click(screen.getByRole('button', { name: 'Create link' }));
+      expect(await screen.findByRole('button', { name: 'Cancel round' })).toBeInTheDocument();
+      expect(readsOfTheTwo()).toEqual([1, 2, 2]);
+      expect(JSON.stringify(client.getQueryCache().getAll().map((held) => held.state.data))).not.toContain('ONE-TIME');
+      first.unmount();
+
+      mockApi.listR1Rounds.mockResolvedValue({ rounds: [] });
+      mockApi.getCandidate.mockResolvedValue(other);
+      renderPage('?tab=r1', 'candidate-2');
+      expect(await screen.findByRole('button', { name: 'Send R1' })).toHaveAttribute('aria-disabled', 'true');
+    });
+
+    it('Retry on the page asks for the call list and the R1 tab again too', async () => {
+      const first = renderPage('?tab=r1');
+      await screen.findByRole('button', { name: 'Send R1' });
+      await settle();
+      first.unmount();
+      await client.invalidateQueries({ queryKey: RECORD_KEY(), exact: true, refetchType: 'none' });
+      client.removeQueries({ queryKey: queryKeys.candidateSub(queryPrefix(null, INTERVIEWER.role), 'candidate-1', 'phone-attempts') });
+      const down = new Error('Could not reach the server');
+      mockApi.getCandidate.mockRejectedValue(new ApiError('candidate_not_found', 404));
+      mockApi.getCandidatePhoneAttempts.mockRejectedValue(down);
+      renderPage('?tab=r1');
+      const retry = await screen.findByRole('button', { name: /retry|try again/i });
+      await settle();
+      mockApi.getCandidate.mockResolvedValue(mockCandidateDetail);
+      mockApi.getCandidatePhoneAttempts.mockResolvedValue({ attempts: [CALL], next_cursor: null });
+      const before = readsOfTheTwo();
+      await userEvent.click(retry);
+      await screen.findByRole('button', { name: 'Send R1' });
+      await settle();
+      expect(readsOfTheTwo()).toEqual(before.map((reads) => reads + 1));
+      await userEvent.click(screen.getByRole('tab', { name: /profile/i }));
+      expect(await screen.findByText('Attempt 1')).toBeInTheDocument();
+      expect(screen.queryByText('Attempt history unavailable.')).toBeNull();
+    });
+
+    it('a cancel that landed but whose answer was lost shows as cancelled on coming back', async () => {
+      mockApi.listR1Rounds.mockResolvedValue({ rounds: [ROUND] });
+      const first = renderPage('?tab=r1');
+      await screen.findByRole('button', { name: 'Cancel round' });
+      mockApi.cancelR1Round.mockImplementation(async () => {
+        mockApi.listR1Rounds.mockResolvedValue({ rounds: [{ ...ROUND, status: 'cancelled' }] });
+        throw new Error('Could not reach the server');
+      });
+      await cancelTheRound();
+      await settle();
+      first.unmount();
+      renderPage('?tab=r1');
+      expect(await screen.findByRole('button', { name: 'Send R1' })).toBeInTheDocument();
+    });
+
+    it('a send that landed but whose answer was lost shows its round on coming back', async () => {
+      const first = renderPage('?tab=r1');
+      await userEvent.click(await screen.findByRole('button', { name: 'Send R1' }));
+      await userEvent.click(screen.getByRole('checkbox', { name: /located in India/ }));
+      mockApi.sendR1Round.mockImplementation(async () => {
+        mockApi.listR1Rounds.mockResolvedValue({ rounds: [ROUND] });
+        throw new Error('Could not reach the server');
+      });
+      await userEvent.click(screen.getByRole('button', { name: 'Create link' }));
+      await settle();
+      first.unmount();
+      renderPage('?tab=r1');
+      expect(await screen.findByRole('button', { name: 'Cancel round' })).toBeInTheDocument();
+    });
+
+    it.each(['fresh', 'old'])('leaving while a cancel is on its way and coming back (held answer %s) ends on the new state', async (held) => {
+      mockApi.listR1Rounds.mockResolvedValue({ rounds: [ROUND] });
+      const first = renderPage('?tab=r1');
+      await screen.findByRole('button', { name: 'Cancel round' });
+      let answer: (value: unknown) => void = () => {};
+      let landed = false;
+      mockApi.listR1Rounds.mockImplementation(() => {
+        const status = landed ? 'cancelled' : 'invited';
+        return new Promise((resolve) => { setTimeout(() => resolve({ rounds: [{ ...ROUND, status }] }), 20); });
+      });
+      mockApi.cancelR1Round.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+      await cancelTheRound();
+      first.unmount();
+      if (held === 'old') await client.invalidateQueries({ refetchType: 'none' });
+      renderPage('?tab=r1');
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        landed = true;
+        answer({ ok: true });
+      });
+      await settle();
+      await settle();
+      expect(sendR1()).toBeInTheDocument();
+    });
+
+    it('a call list from before the call request that arrives after it is not held as fresh', async () => {
+      let answer: (value: unknown) => void = () => {};
+      mockApi.getCandidatePhoneAttempts.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+      const first = renderPage('?tab=profile');
+      await screen.findByRole('heading', { level: 1, name: NAME });
+      await settle();
+      markCandidateWritten(client, queryPrefix(null, INTERVIEWER.role), 'candidate-1');
+      await act(async () => { answer({ attempts: [], next_cursor: null }); });
+      await settle();
+      first.unmount();
+      renderPage('?tab=profile');
+      expect(await screen.findByText('Attempt 1')).toBeInTheDocument();
+    });
+
+    it('older calls cannot be added while the first page is read again, so a new call is not lost', async () => {
+      mockApi.getCandidatePhoneAttempts.mockResolvedValue({ attempts: [call(2)], next_cursor: 'older' });
+      const first = renderPage('?tab=profile');
+      expect(await screen.findByRole('button', { name: 'Load older attempts' })).toBeInTheDocument();
+      first.unmount();
+      await client.invalidateQueries({ refetchType: 'none' });
+      let answer: (value: unknown) => void = () => {};
+      mockApi.getCandidatePhoneAttempts.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+      renderPage('?tab=profile');
+      expect(screen.getByText('Attempt 2')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Load older attempts' })).toBeNull();
+      await act(async () => { answer({ attempts: [call(3), call(2)], next_cursor: 'older' }); });
+      expect(await screen.findByText('Attempt 3')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Load older attempts' })).toBeInTheDocument();
+    });
+
+    it('a call list refused with a 404 is not shown on the next visit', async () => {
+      const first = renderPage('?tab=profile');
+      await screen.findByText('Attempt 1');
+      first.unmount();
+      await client.invalidateQueries({ refetchType: 'none' });
+      mockApi.getCandidatePhoneAttempts.mockRejectedValue(new ApiError('Candidate not found', 404));
+      const second = renderPage('?tab=profile');
+      await screen.findByText('Attempt history unavailable.');
+      second.unmount();
+      mockApi.getCandidatePhoneAttempts.mockReturnValue(new Promise(() => {}));
+      renderPage('?tab=profile');
+      await settle();
+      expect(screen.queryByText('Attempt 1')).toBeNull();
     });
   });
 

@@ -28,7 +28,7 @@ import { api } from '../../api';
 import type { AppealListResponse, AshbyCandidateWorkflowResponse, CandidateDetail, HikuReviewResponse, NoteListResponse, PhoneScreeningsResponse } from '../../types';
 import { areaKeys, FRESH, queryKeys } from './keys';
 import type { QueryPrefix } from './keys';
-import { useAppQuery, useQueryPrefix } from './scope';
+import { markOld, useAppQuery, useQueryPrefix } from './scope';
 import type { AppQueryClient } from './scope';
 
 /** `GET /api/candidates/:id`, as the page and the row prefetch both read it (one key, one shape). */
@@ -125,8 +125,8 @@ export function useCandidatePhoneCyclesQuery(candidateId: string) {
  * the header keeps what it shows until the next visit, as before the cache.
  */
 export function markCandidateWritten(client: QueryClient, prefix: QueryPrefix, candidateId: string): void {
-  void client.invalidateQueries({ queryKey: queryKeys.candidate(prefix, candidateId), exact: true, refetchType: 'none' });
-  void client.invalidateQueries({ queryKey: queryKeys.candidateSub(prefix, candidateId, 'phone-attempts'), refetchType: 'none' });
+  markOld(client, queryKeys.candidate(prefix, candidateId));
+  markOld(client, queryKeys.candidateSub(prefix, candidateId, 'phone-attempts'));
   void client.invalidateQueries({ queryKey: areaKeys.candidates(prefix), refetchType: 'none' });
   void client.invalidateQueries({ queryKey: areaKeys.dashboard(prefix), refetchType: 'none' });
 }

@@ -10,7 +10,8 @@
  * a failed availability read must not hide the rounds, so availability then
  * reads as unknown and the server's refusal codes carry the explanation.
  * Both go through the tab's data cache (15 s; neither writes an audit row), so
- * coming back shows the tab at once; after a write or a Retry both always ask.
+ * coming back shows the tab at once; after a write or a Retry both always ask, and both
+ * are held as old from the moment a write is sent, so a lost answer never leaves the state before it.
  * Nothing is drawn until both reads have settled, so a server that does not
  * run R1 (`not_deployed`, production today) never flashes a card.
  *
@@ -46,7 +47,7 @@ import type { IssuedLinkValue } from './SendR1Controls';
 import { R1_LINK_VALID_HOURS, sendGate, sendGateNotice } from '../../lib/r1';
 import { FRESH, queryKeys } from '../../lib/query/keys';
 import { heldAnswer, r1Keys, readThroughCache } from '../../lib/query/r1';
-import { useAppQueryClient, useQueryPrefix } from '../../lib/query/scope';
+import { markOld, useAppQueryClient, useQueryPrefix } from '../../lib/query/scope';
 import { hasFullAccess } from '../../lib/roles';
 import type { R1AvailabilityResponse, R1Round } from '../../lib/r1-types';
 import type { MeResponse } from '../../types';
@@ -159,6 +160,12 @@ export function R1Section({
       });
   }, [app, availabilityKey, canManage]);
 
+  /** A write is on its way, or failed and may have landed all the same: the next visit asks again. */
+  const markBothOld = () => {
+    markOld(app.client, roundsKey);
+    markOld(app.client, availabilityKey);
+  };
+
   /** After a write, a refusal that says this card is out of date, or a Retry. */
   const readBothAgain = () => {
     loadRounds(true);
@@ -262,7 +269,8 @@ export function R1Section({
                 holdMinutes={availability?.hold_minutes ?? 65}
                 isAdmin={isAdmin}
                 onIssued={setIssued}
-                onSent={() => loadRounds(true)}
+                onWriting={markBothOld}
+                onSent={readBothAgain}
                 onAvailabilityRefused={() => loadAvailability(true)}
                 onMessage={setMessage}
               />
@@ -288,6 +296,7 @@ export function R1Section({
                 role={role}
                 userId={userId}
                 onIssued={setIssued}
+                onWriting={markBothOld}
                 onChanged={readBothAgain}
                 onMessage={setMessage}
                 onSettled={settle}

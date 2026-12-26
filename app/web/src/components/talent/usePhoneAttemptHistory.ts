@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
 import { FRESH, queryKeys } from '../../lib/query/keys';
-import { heldAnswer, readThroughCache } from '../../lib/query/r1';
+import { forgetAnswer, heldAnswer, readThroughCache } from '../../lib/query/r1';
 import { useAppQueryClient, useQueryPrefix } from '../../lib/query/scope';
 import type { CandidatePhoneAttempt } from '../../types';
 
@@ -41,7 +41,8 @@ export function usePhoneAttemptHistory(candidateId: string, enabled = true): Pho
   const key = useMemo(() => queryKeys.candidateSub(prefix, candidateId, 'phone-attempts'), [prefix, candidateId]);
   const held = useCallback(() => (enabled ? heldAnswer<AttemptPage>(app, key) : undefined), [app, key, enabled]);
   const [attempts, setAttempts] = useState<CandidatePhoneAttempt[] | null>(() => held()?.attempts ?? null);
-  const [nextCursor, setNextCursor] = useState<string | null>(() => held()?.next_cursor ?? null);
+  // Set by an answer only: older pages added while the first page is being read would drop its new calls.
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [error, setError] = useState(false);
   // A response for a previous candidate (or a superseded reload) is ignored.
   const generation = useRef(0);
@@ -50,6 +51,7 @@ export function usePhoneAttemptHistory(candidateId: string, enabled = true): Pho
     if (!enabled) return;
     const gen = ++generation.current;
     setError(false);
+    if (before === undefined) setNextCursor(null);
     // Candidate-scoped embedded hosts can provide a reduced API adapter. The
     // production adapter always has this method; absence is a truthful empty
     // state for those legacy hosts rather than a render failure.
@@ -68,7 +70,9 @@ export function usePhoneAttemptHistory(candidateId: string, enabled = true): Pho
         setAttempts((current) => before !== undefined && current ? [...current, ...result.attempts] : result.attempts);
         setNextCursor(result.next_cursor);
       })
-      .catch(() => {
+      .catch((cause: unknown) => {
+        // This list is refused with a 404 (not this person's candidate): never paint it on the next visit.
+        if ((cause as { status?: unknown } | null)?.status === 404) forgetAnswer(app, key);
         if (gen !== generation.current) return;
         setAttempts(null);
         setError(true);
@@ -79,9 +83,7 @@ export function usePhoneAttemptHistory(candidateId: string, enabled = true): Pho
   // held for them, or nothing: never render, or offer to play, the previous
   // candidate's attempts while the next one's fetch is in flight.
   useEffect(() => {
-    const page = held();
-    setAttempts(page?.attempts ?? null);
-    setNextCursor(page?.next_cursor ?? null);
+    setAttempts(held()?.attempts ?? null);
     setError(false);
     load();
     return () => { generation.current += 1; };
