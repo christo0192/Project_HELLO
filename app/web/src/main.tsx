@@ -19,6 +19,7 @@ import '@fontsource/ibm-plex-mono/500.css';
 import './index.css';
 import App from './App.tsx';
 import { AuthProvider } from './lib/auth.tsx';
+import { loadFirstPage } from './lib/first-page.ts';
 import { createAppQueryClient } from './lib/query/client.ts';
 
 /**
@@ -29,7 +30,7 @@ const queryClient = createAppQueryClient();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <AuthProvider queryClient={queryClient}>
+    <AuthProvider queryClient={queryClient} onSession={loadFirstPage}>
       <App />
     </AuthProvider>
   </StrictMode>,

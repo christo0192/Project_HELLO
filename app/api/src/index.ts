@@ -49,6 +49,7 @@ import {
   createAccentAudioRuntime,
   type AccentAudioRuntimeHandle,
 } from './lib/accent-audio/runtime.js';
+import { inboundServerRuntime } from './integrations/livekit-phone-inbound/server/runtime.js';
 import {
   createR1Runtime,
   createR1StorageRuntime,
@@ -63,6 +64,7 @@ import {
 } from './integrations/ashby-partner/runtime.js';
 import { createWhatsappRuntime, type WhatsappRuntimeHandle } from './integrations/whatsapp/runtime.js';
 import { loadWhatsappConfig, whatsappWebhookMissingNumberId } from './integrations/whatsapp/config.js';
+import { stopSharedSourceQueue } from './integrations/whatsapp/source-queue.js';
 // Call now (0214): the due loop reads the urgent queue only while this switch is on.
 import { loadAshbyPartnerCallNowEnabled } from './integrations/ashby-partner/config.js';
 // M064: the call-back line's press-1 urgent read runs only while the call-back line is active.
@@ -448,6 +450,13 @@ server.listen(env.port, () => {
     // expired cards) every 30 s.
     hikuRuntime.scheduler.start();
   }
+  try {
+    // M065: the inbound call server's sweep and pilot list. No loop at all without PHONE_INBOUND_SERVER_APP.
+    // Not tied to the dialler: a machine left awake must be seen whatever else is switched on or off.
+    inboundServerRuntime().start();
+  } catch {
+    startupLogger.warn('unknown_event', { error_category: 'inbound_server_start_failed' });
+  }
   if (workProbe) {
     // M045 S4: only present when a probe switch is on. Started after the runtimes it wakes, and
     // registered for the staff health surface (Ashby Mission Control health, `workProbe`).
@@ -471,6 +480,13 @@ server.listen(env.port, () => {
 // `lib/shutdown.ts` exposes no drain hook, so the sequencing lives here rather
 // than widening that module (and its dedicated suite).
 shutdown.boot(server).then(async (code) => {
+  try {
+    // M067 Sources: first and quick (at most 5 s), before the slower stops can use up the time a deploy allows.
+    // What waits or is being read is marked "interrupted", so staff see it at once and can add it again.
+    await stopSharedSourceQueue();
+  } catch {
+    // Never let a stop failure change the process exit code.
+  }
   if (workProbe) {
     try {
       // M045 S4: FIRST, so no probe wake reaches a runtime once its stop has begun. It holds no
@@ -540,6 +556,13 @@ shutdown.boot(server).then(async (code) => {
     } catch {
       // Never let a worker-stop failure change the process exit code.
     }
+  }
+  try {
+    // Stopped in its own try, like the others. A sweep cut short is taken up from the row by the next pass
+    // on any machine.
+    await inboundServerRuntime().stop();
+  } catch {
+    // Never let a stop failure change the process exit code.
   }
   if (taPriorityRuntime) {
     try {

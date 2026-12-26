@@ -38,6 +38,10 @@ export interface NavLinkItemProps {
   icon: ReactNode;
   /** True when this item must be reachable but currently out of scope. */
   end?: boolean;
+  /** Things waiting behind this link (M067). 0 or absent: nothing is drawn and the name stays the label. */
+  count?: number;
+  /** What the count means, for somebody who hears it: "2 sources to review". */
+  countLabel?: string;
   onNavigate?: () => void;
   /** Warm the route before it is opened (see above). */
   onIntent?: () => Promise<unknown> | void;
@@ -48,6 +52,8 @@ export function NavLinkItem({
   label,
   icon,
   end,
+  count = 0,
+  countLabel,
   onNavigate,
   onIntent,
 }: NavLinkItemProps) {
@@ -80,6 +86,17 @@ export function NavLinkItem({
             {icon}
           </span>
           <span className="truncate">{label}</span>
+          {count > 0 && (
+            <>
+              <span
+                aria-hidden="true"
+                className="ml-auto min-w-5 shrink-0 rounded-chip border border-line-strong bg-surface px-1.5 text-center text-meta font-medium tabular-nums text-ink"
+              >
+                {count > 99 ? '99+' : count}
+              </span>
+              <span className="sr-only">{`, ${countLabel ?? count}`}</span>
+            </>
+          )}
         </>
       )}
     </NavLink>

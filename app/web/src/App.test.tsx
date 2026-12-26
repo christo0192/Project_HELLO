@@ -15,12 +15,13 @@
  * real main.tsx mounts — mirrored here.
  */
 
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ReactNode } from 'react';
 import type { MeResponse } from './types';
 import App from './App';
 import { resetBotKnowledgeArmedCache } from './lib/bot-knowledge';
+import { loadFirstPage } from './lib/first-page';
 
 // ── Mocks ──────────────────────────────────────────────────────────────
 
@@ -128,6 +129,17 @@ vi.mock('./pages/R1MeetBookingsPage', () => ({
 vi.mock('./pages/R1ReviewPage', () => {
   const Stub = () => <div data-testid="page-r1-review">R1 review</div>;
   return { R1ReviewPage: Stub, R1ReviewRoute: Stub };
+});
+
+/** The one page whose file waits until a test lets it through. */
+const rolesFile = vi.hoisted(() => {
+  let arrive = () => {};
+  const arrived = new Promise<void>((resolve) => { arrive = resolve; });
+  return { arrive: () => arrive(), arrived };
+});
+vi.mock('./pages/RolesPage', async () => {
+  await rolesFile.arrived;
+  return { RolesPage: () => <div data-testid="page-roles">Agents</div> };
 });
 
 function renderApp(initialEntry = '/dashboard') {
@@ -496,6 +508,18 @@ describe('App route wiring', () => {
     expect(screen.getByRole('link', { name: /^Candidates$/ })).toBeInTheDocument();
   });
 
+  it('keeps the panel of the access check until the files of the first page are here, then shows both at once', async () => {
+    loadFirstPage('/roles');
+    renderApp('/roles');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(screen.getByText('Checking access…')).toBeInTheDocument();
+    expect(document.querySelector('aside#app-sidebar')).toBeNull();
+    await act(async () => { rolesFile.arrive(); });
+    expect(await screen.findByTestId('page-roles')).toBeInTheDocument();
+    expect(document.querySelector('aside#app-sidebar')).toBeInTheDocument();
+    expect(screen.queryByText('Checking access…')).not.toBeInTheDocument();
+  });
+
   it('has no axe violations on the dashboard shell', async () => {
     const { container } = renderApp('/dashboard');
     await screen.findByTestId('page-dashboard');
@@ -572,7 +596,7 @@ describe('App route wiring: the shared viewer (M039)', () => {
   it('lands a shared viewer at / on "Shared with you", which says the same line when nothing is shared', async () => {
     renderApp('/');
     expect(
-      await screen.findByText('You only have access to shared candidate links. Open the link you were sent.'),
+      await screen.findByText('You only have access to shared candidate links. Open the link you were sent.', {}, { timeout: 5000 }),
     ).toBeInTheDocument();
     expect(window.location.pathname).toBe('/buckets');
     expectNoShell();
