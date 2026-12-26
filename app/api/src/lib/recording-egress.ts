@@ -10,6 +10,7 @@ import {
 import { env } from './env.js';
 import { supabase } from './supabase.js';
 import { createLogger } from './logger.js';
+import { tryWrite } from './db-checked.js';
 import { phoneAttemptRecordingObjectKey } from './phone-screening/index.js';
 import {
   planAttemptLegTimingStamp,
@@ -159,6 +160,22 @@ async function recordFinalizeDeferral(
   } catch {
     return { attempts: null, exhausted: false };
   }
+}
+
+/**
+ * Mark the session's recording `failed`, trying twice. Answers whether the mark is on the row: until it is, the
+ * recording still reads as "being processed", so a caller that is told `false` must not say the matter is closed.
+ */
+async function latchRecordingFailed(
+  db: typeof supabase,
+  sessionId: string,
+  onlyWhenUnlinked = false,
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const write = db.from('call_sessions').update({ recording_egress_status: 'failed' }).eq('id', sessionId);
+    if (await tryWrite('recording_failed_mark', onlyWhenUnlinked ? write.is('recording_object_key', null) : write)) return true;
+  }
+  return false;
 }
 
 /**
@@ -945,12 +962,7 @@ export async function finalizeWorkerInbandRecording(
     // recording that will never arrive (live 2026-09-03, EG_worker_a6cc612d).
     // Latch to `failed` so the surface is truthful; the audited
     // `reopen_recording_finalize` RPC remains the reset lifecycle.
-    if (record.exhausted) {
-      await db.from('call_sessions')
-        .update({ recording_egress_status: 'failed' })
-        .eq('id', sessionId)
-        .is('recording_object_key', null);
-    }
+    if (record.exhausted) await latchRecordingFailed(db, sessionId, true);
     return 'pending';
   };
 
@@ -1014,10 +1026,7 @@ export async function finalizeWorkerInbandRecording(
   // that the MP3 transcode failed but the audio was retained.
   const contentType = sniffRecordingContentType(bytes);
   if (bytes.length > env.recordingMaxBytes) {
-    await db.from('call_sessions')
-      .update({ recording_egress_status: 'failed' })
-      .eq('id', sessionId);
-    return 'fallback_required';
+    return (await latchRecordingFailed(db, sessionId)) ? 'fallback_required' : defer('rpc_unknown');
   }
 
   const sha256 = createHash('sha256').update(bytes).digest('hex');
@@ -1293,9 +1302,9 @@ export async function finalizeAuthoritativeRecording(
   if (info.status !== EgressStatus.EGRESS_COMPLETE) {
     // Genuine PROVIDER evidence about OUR egress (FAILED / ABORTED /
     // LIMIT_REACHED). This may latch: the provider has spoken about this
-    // egress and retrying cannot change its answer.
-    await db.from('call_sessions').update({ recording_egress_status: 'failed' }).eq('id', sessionId);
-    return 'fallback_required';
+    // egress and retrying cannot change its answer. Only the mark itself is
+    // worth retrying: without it the row would wait for a recording for ever.
+    return (await latchRecordingFailed(db, sessionId)) ? 'fallback_required' : defer('rpc_unknown');
   }
 
   const { data: object, error: downloadError } = await db.storage
@@ -1322,8 +1331,7 @@ export async function finalizeAuthoritativeRecording(
   // audited way back for anything that did latch.
   if (bytes.length === 0) return defer('object_unreadable');
   if (bytes.length > env.recordingMaxBytes) {
-    await db.from('call_sessions').update({ recording_egress_status: 'failed' }).eq('id', sessionId);
-    return 'fallback_required';
+    return (await latchRecordingFailed(db, sessionId)) ? 'fallback_required' : defer('rpc_unknown');
   }
 
   const sha256 = createHash('sha256').update(bytes).digest('hex');
@@ -1398,11 +1406,13 @@ export async function finalizeAuthoritativeRecording(
   if (rpcStatus === 'provenance_conflict') {
     // Row has provenance that cannot be upgraded to livekit_egress.
     // If a key exists, it stays as-is (ready); otherwise pending.
-    const { data: current } = await db
+    // Unread is not "no key": ask again on the next pass.
+    const { data: current, error: currentErr } = await db
       .from('call_sessions')
       .select('recording_object_key')
       .eq('id', sessionId)
       .single();
+    if (currentErr) return defer('rpc_unknown');
     if (current?.recording_object_key) {
       if (session.mode === 'live' && phoneAttemptId !== null && manifestKey !== null) {
         await persistPhoneAttemptEvidence(db, phoneAttemptId, sessionId, objectKey, manifestKey, sha256, bytes.length, contentType as 'audio/ogg' | 'audio/mpeg');
@@ -1415,11 +1425,12 @@ export async function finalizeAuthoritativeRecording(
     if (rpcStatus === 'terminal_state') {
       // Session is in a terminal recording state — cannot be repointed.
       // If a key exists, it stays as-is (ready); otherwise pending.
-      const { data: current } = await db
+      const { data: current, error: currentErr } = await db
         .from('call_sessions')
         .select('recording_object_key')
         .eq('id', sessionId)
         .single();
+      if (currentErr) return defer('rpc_unknown');
       if (current?.recording_object_key) return 'ready';
       return defer('terminal_state');
     }
@@ -1436,12 +1447,13 @@ export async function finalizeAuthoritativeRecording(
   // recruiter play path — would otherwise keep counting toward
   // `exhausted_count` forever, and `reopen_recording_finalize` cannot clear it
   // for such a row because it refuses an already-linked key (`already_linked`).
-  // A converged recording is not waiting on a human.
-  await db.from('call_sessions').update({
+  // A converged recording is not waiting on a human. The recording is linked
+  // by now and plays, so a failed write is only logged.
+  await tryWrite('recording_complete_mark', db.from('call_sessions').update({
     recording_egress_status: 'complete',
     recording_finalize_defer_reason: null,
     recording_finalize_exhausted_at: null,
-  }).eq('id', sessionId);
+  }).eq('id', sessionId));
   if (session.mode === 'live' && phoneAttemptId !== null && manifestKey !== null) {
     await persistPhoneAttemptEvidence(db, phoneAttemptId, sessionId, objectKey, manifestKey, sha256, bytes.length, contentType as 'audio/ogg' | 'audio/mpeg');
   }

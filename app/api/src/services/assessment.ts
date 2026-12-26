@@ -38,6 +38,7 @@ import {
   type SchedulePhoneAppointmentStatus,
 } from '../lib/phone-screening/index.js';
 import { createLogger } from '../lib/logger.js';
+import { mustRead, tryWrite } from '../lib/db-checked.js';
 
 const assessmentLog = createLogger('assessment');
 
@@ -76,6 +77,9 @@ export const ERR_RESCORE_REVISION_CONFLICT = 'rescore_revision_conflict';
  * empty one. Nothing was written, so the caller's retry scores the call normally.
  */
 export const ERR_TRANSCRIPT_READ = 'transcript_read_failed';
+/** The same for the role (its required skills) and the candidate (their resume): an unread one is not an empty one. */
+export const ERR_ROLE_READ = 'assessment_role_read_failed';
+export const ERR_CANDIDATE_READ = 'assessment_candidate_read_failed';
 
 // ── Runner abstraction for testability ──────────────────────────────────
 
@@ -298,22 +302,22 @@ async function runAssessmentImpl(
   let roleTitle = 'the role';
   let requiredSkills: string[] = [];
   if (session.role_id) {
-    const { data: role } = await supabase
+    const role = await mustRead(ERR_ROLE_READ, supabase
       .from('roles')
       .select('title,required_skills')
       .eq('id', session.role_id)
-      .single();
+      .single());
     if (role) {
       roleTitle = role.title;
       requiredSkills = (role.required_skills as string[]) ?? [];
     }
   }
 
-  const { data: candidate } = await supabase
+  const candidate = await mustRead(ERR_CANDIDATE_READ, supabase
     .from('candidates')
     .select('name,parsed,resume_id')
     .eq('id', session.candidate_id)
-    .single();
+    .single());
 
   // Shared candidate context for whichever scoring path runs.
   const candidateName = candidate?.name ?? null;
@@ -836,11 +840,12 @@ async function runAssessmentImpl(
   // (no DB-level unique constraint on session_id in the assessments table),
   // but all non-concurrent repeat calls are now rejected by the preflight.
   // This is a bounded safe fix — no destructive migration required.
-  await supabase
+  // The card is saved, so a failed write is only logged: failing here would score the call a second time.
+  await tryWrite('assessment_done_mark', supabase
     .from('call_sessions')
     .update({ terminal_reason: 'assessment_done' })
     .eq('id', sessionId)
-    .eq('terminal_reason', 'conversation_complete');
+    .eq('terminal_reason', 'conversation_complete'));
 
   // ── Ashby completion observer ─────────────────────────────────────────
   // This is the authoritative terminal path: we only reach here after the
@@ -986,7 +991,7 @@ async function bookPostCallCallbackBestEffort(
         // own `next_eligible_at`, or on an IST day whose dials are spent.
         // Losing the candidate's explicit request in a transient log would be
         // worse, so each leaves a recovery record naming the refusal.
-        await supabase.from('audit_events').insert({
+        await tryWrite('callback_recovery_audit', supabase.from('audit_events').insert({
           actor_id: PHONE_SYSTEM_ACTOR,
           actor_type: 'system',
           action: 'phone_callback_recovery_required',
@@ -994,7 +999,7 @@ async function bookPostCallCallbackBestEffort(
           target_id: sessionId,
           result: 'failure',
           metadata: { reason: result.status, engagement_id: engagementId },
-        });
+        }));
       }
     }
   } catch {
