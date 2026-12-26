@@ -167,7 +167,14 @@
 # `stale_attempt`), Make live (`waiting_guard`), the daily check's claim (`skip locked`), the page read
 # (`max_live_chars`) and the two bot reads (`in_use`, both switches). Appended at the end only.
 #
-# 0260 (M066 release A, a natural WhatsApp chat). It re-declares the inbound record (0246 + five marked hunks), pinned
+# 0255 re-declares the put-back (0083 + one marked hunk: the booked slot goes back too), pinned on
+# `phone_slot_not_put_back` (its warning). The 0083 body does not contain it. Appended at the end only.
+# 0256 (M065, a candidate calls in) re-declares eight functions, each its newest body plus blocks marked
+# `M065 inbound`, all pinned on that marker: no earlier body contains it, and a later re-declaration that starts
+# from an older body loses it. Its new functions fail the regprocedure cast when missing; each is pinned on a word
+# of its own body, the rule constants on their value. A migration that changes such a value, or gives one of the
+# two server hooks a body, changes its line here. Appended at the end only.
+# 0260 (M066 release A, a natural WhatsApp chat). It re-declares the inbound record (0246 + six marked hunks), pinned
 # on `whatsapp_natural_route`; no earlier body contains it. The open question of a number, both claims and the settle
 # are new (a missing one fails the regprocedure cast), pinned on the number they read by, on the claim each one wraps
 # and on the answer that stops a second reply. It also re-declares the booking rules at dial time (0246 + one marked
@@ -293,6 +300,38 @@ CHECKS=(
   "screening_v2.phone_callback_digits(text,text,text,timestamptz)|suppress_candidate_phone"
   "screening_v2.phone_callback_press(uuid,timestamptz)|PCB01"
   "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|v_optout_pre_consent"
+  "screening_v2.abandon_phone_attempt_infra(uuid,integer,timestamptz)|phone_slot_not_put_back"
+  "screening_v2.admit_phone_attempt(uuid,text,text,integer,timestamptz)|M065 inbound"
+  "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|M065 inbound"
+  "screening_v2.ensure_ashby_phone_engagement(uuid,timestamptz)|M065 inbound"
+  "screening_v2.phone_due_row_dialable(uuid,timestamptz)|M065 inbound"
+  "screening_v2.phone_due_sibling_blocked(uuid,timestamptz,integer,boolean)|M065 inbound"
+  "screening_v2.phone_engagement_reached_dials(uuid)|M065 inbound"
+  "screening_v2.reclaim_phone_attempt_leases(integer,timestamptz)|M065 inbound"
+  "screening_v2.release_ashby_number_after_identity_mismatch(uuid,timestamptz)|M065 inbound"
+  "screening_v2.phone_inbound_max_live()|select 1"
+  "screening_v2.phone_inbound_postcall_hold()|0 seconds"
+  "screening_v2.phone_inbound_unbridged_guard()|120 seconds"
+  "screening_v2.phone_inbound_refusal_is_opt_out()|select true"
+  "screening_v2.phone_inbound_reopen_closed()|select true"
+  "screening_v2.phone_inbound_mismatch_releases_number()|select false"
+  "screening_v2.phone_inbound_preconsent_next_at(text,timestamptz,timestamptz)|phone_next_window_open"
+  "screening_v2.phone_inbound_server_take(text,timestamptz)|select true"
+  "screening_v2.phone_inbound_server_release(text)|RETURNS void"
+  "screening_v2.phone_inbound_pick_engagement(text,timestamptz)|closed_out"
+  "screening_v2.phone_inbound_capacity_full(timestamptz)|phone_inbound_max_live"
+  "screening_v2.phone_inbound_hour_full(text,timestamptz)|least(c.calls, 6)"
+  "screening_v2.phone_inbound_marker_hold(uuid,boolean)|held_wrong_person"
+  "screening_v2.phone_inbound_clear_marker(uuid,timestamptz,boolean)|not_marked"
+  "screening_v2.end_phone_inbound_attempt_unbridged(uuid,text,timestamptz)|worker_no_join"
+  "screening_v2.end_phone_inbound_attempt_for_call(text,text,timestamptz)|end_phone_inbound_attempt_unbridged"
+  "screening_v2.open_phone_inbound_cycle(uuid,timestamptz)|application_not_live"
+  "screening_v2.phone_inbound_admit(uuid,text,boolean,timestamptz)|consent_subset_missing"
+  "screening_v2.phone_inbound_answer(text,text,text,timestamptz,text,boolean,text,text[],boolean,boolean)|phone_callback_answer"
+  "screening_v2.phone_inbound_set_session(text,uuid)|inbound_attempt_id"
+  "screening_v2.phone_inbound_mark_barrier(text,timestamptz)|not_live"
+  "screening_v2.phone_session_inbound_context(uuid)|inbound_dialled_before"
+  "screening_v2.phone_inbound_orphan_read(uuid[])|unnest"
   "screening_v2.whatsapp_source_read_done(uuid,integer,text,text,jsonb,boolean,timestamptz)|stale_attempt"
   "screening_v2.whatsapp_source_make_live(uuid,uuid,integer,uuid,text,timestamptz)|waiting_guard"
   "screening_v2.whatsapp_source_check_claim(timestamptz,integer)|skip locked"

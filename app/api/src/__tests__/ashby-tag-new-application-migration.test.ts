@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { functionBody } from './support/phone-migration.js';
+import { functionBody, withoutInboundBlocks } from './support/phone-migration.js';
 
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
 const M0168 = read('../../../supabase/migrations/0168_phone_interest_check.sql');
@@ -52,7 +52,8 @@ describe('0212 ensure_ashby_phone_engagement: the duplicate hold needs the SAME 
   });
 
   it('is the body the support extractors resolve, with the 0130 grants', () => {
-    expect(functionBody('ensure_ashby_phone_engagement')).toBe(lifted.slice(0, lifted.lastIndexOf('\n$$;')));
+    // 0256 (a candidate calls in) re-declares it from here plus two marked blocks.
+    expect(withoutInboundBlocks(functionBody('ensure_ashby_phone_engagement'))).toBe(lifted.slice(0, lifted.lastIndexOf('\n$$;')));
     expect(M0212).toContain('revoke all on function screening_v2.ensure_ashby_phone_engagement(uuid, timestamptz)\n  from public, anon, authenticated;');
     expect(M0212).toContain('grant execute on function screening_v2.ensure_ashby_phone_engagement(uuid, timestamptz)\n  to service_role;');
   });

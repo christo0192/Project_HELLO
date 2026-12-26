@@ -28,6 +28,7 @@ interface AttemptRow {
   room_name?: unknown;
   session_id?: unknown;
   state?: unknown;
+  kind?: unknown;
   phone_engagements?: { state?: unknown } | Array<{ state?: unknown }> | null;
 }
 
@@ -57,6 +58,7 @@ function toDueAttempt(row: AttemptRow): DuePhoneAttempt | null {
     sessionId: typeof row.session_id === 'string' && row.session_id.length > 0 ? row.session_id : null,
     attemptState,
     engagementState,
+    ...(typeof row.kind === 'string' ? { kind: row.kind } : {}),
   };
 }
 
@@ -71,7 +73,7 @@ export function createDuePhoneAttemptReader(client: SupabaseClient): DuePhoneAtt
         .from('phone_call_attempts')
         // `session_id` (M013 S02): a bound reconnect leg with no `room_name`
         // is checked in its session's room (see `reconcileRoomName`).
-        .select('id, engagement_id, epoch, room_name, session_id, state, phone_engagements!inner(state)')
+        .select('id, engagement_id, epoch, room_name, session_id, state, kind, phone_engagements!inner(state)')
         .in('state', [...PHONE_LIVE_ATTEMPT_STATES])
         .lte('admitted_at', admittedBefore.toISOString())
         .gte('admitted_at', admittedAfter.toISOString())
@@ -97,20 +99,24 @@ export function createDuePhoneAttemptReader(client: SupabaseClient): DuePhoneAtt
 }
 
 /**
- * Read room membership. Projects each participant to its IDENTITY ALONE at the
- * boundary, so the `sip.phoneNumber` / `sip.trunkPhoneNumber` attributes
+ * Read room membership. Projects each participant to its IDENTITY and its numeric
+ * KIND at the boundary, so the `sip.phoneNumber` / `sip.trunkPhoneNumber` attributes
  * LiveKit populates on a SIP participant are discarded here and never enter
  * this process's reachable state.
  */
 export function createLiveKitRoomReader(client: {
-  listParticipants(room: string): Promise<Array<{ identity?: string }>>;
+  listParticipants(room: string): Promise<Array<{ identity?: string; kind?: unknown }>>;
 }): LiveKitRoomReader {
   return {
     async listParticipants(room: string): Promise<ReadonlyArray<LiveKitParticipantSnapshot>> {
       const participants = await client.listParticipants(room);
       const out: LiveKitParticipantSnapshot[] = [];
       for (const participant of participants) {
-        if (typeof participant?.identity === 'string') out.push({ identity: participant.identity });
+        if (typeof participant?.identity !== 'string') continue;
+        out.push({
+          identity: participant.identity,
+          ...(typeof participant.kind === 'number' ? { kind: participant.kind } : {}),
+        });
       }
       return out;
     },

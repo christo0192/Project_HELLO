@@ -397,6 +397,8 @@ declare
   v_b     integer;
   v_k     integer;
 begin
+  -- 0256 (a candidate calls in) re-declares it once more, plus blocks marked `M065 inbound`: cut first.
+  v_def := regexp_replace(v_def, '[ ]*?-- ▼ M065 inbound.*?-- ▲ M065 inbound[^\n]*\n', '', 'g');
   -- 0254 re-declares apply_phone_event as this body plus four blocks marked `0254 opt-out` (the
   -- opt-out before consent, phone_optout_pre_consent_assert.sql). They are cut first, whole lines
   -- at any indent, so what remains is the 0252 body and the cut below gives 0195 as before.

@@ -46,6 +46,8 @@ vi.mock('../lib/supabase.js', () => ({
   supabase: {
     from: (table: string) => query(table),
     rpc: async (fn: string) => {
+      // Every phone call asks this one (0256, m065-inbound-api.test.ts); this file is about the callback read.
+      if (fn === 'phone_session_inbound_context') return { data: {}, error: null };
       rpcCalls.push(fn);
       return { data: state.callback, error: null };
     },
