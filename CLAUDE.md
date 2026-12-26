@@ -21,9 +21,10 @@ browser-only prototype of August 2026. Runbooks can be old too, so check the dat
   outside services in `src/integrations` (Ashby, LiveKit, Plivo, Google, Recall,
   WhatsApp), scoring in `src/services`.
 - `app/web`: React and Vite. Pages in `src/pages`, shared code in `src/lib`.
-- `app/voice-livekit`: the Python voice worker. `agent.py` and `phone*.py` are the
-  phone bot (Christy); `r1_*.py` are the interview bot (Lexy). One image, two Fly
-  apps: `fly.phone.toml` and `fly.toml`.
+- `app/voice-livekit`: the Python voice worker. `agent.py` starts both bots and also
+  holds the phone conversation, so an edit there can stop either one. `phone*.py`
+  are the phone bot (Christy); `r1_*.py` are the interview bot (Lexy). One image,
+  two Fly apps: `fly.phone.toml` and `fly.toml`.
 - `app/supabase`: migrations and SQL tests. All tables are in `screening_v2`.
 - `app/r1-watch`, `app/hiku-brain`, `app/accent-scorer`: small private services,
   each with a README and its own manual deploy workflow.
@@ -53,7 +54,9 @@ Some rules are written in more than one place: calling rules are repeated in
 Search for the others before you change one.
 
 To find what a SQL function does today, search the migrations for its name and
-read the highest-numbered file that declares it. Older bodies are history.
+read the highest-numbered file that declares it. Older bodies are history. Also
+search for `pg_get_functiondef`: a few migrations edit a live body in place, as
+0020 and 0022 did with the provenance checks.
 
 ## Before you push
 
@@ -87,8 +90,9 @@ Run the parts you changed. CI runs everything.
 - Guard tests in `app/api/src/__tests__` refuse a later migration they have not
   reviewed. Read the message, make sure your file does not break what that test
   protects, and only then add the entry it asks for. Never loosen the test.
-- A phone migration that declares a function must be listed in `PHONE_MIGRATIONS`
-  (`app/api/src/__tests__/support/phone-migration.ts`), newest first.
+- A migration that declares again a function from a file listed in `PHONE_MIGRATIONS`
+  (`app/api/src/__tests__/support/phone-migration.ts`) belongs in that list too,
+  newest first. Otherwise the tests go on reading the old body.
 - When you change a function production depends on, add or update its line in
   `scripts/verify-prod-function-drift.sh`. Keep the format: many tests read it.
 - The production migration role is not a superuser, but a local test database
@@ -108,8 +112,10 @@ Run the parts you changed. CI runs everything.
 **Code**
 - `supabase-js` returns errors, it does not throw. Check `error` on every read and
   write: an ignored failed read looks like "no data".
-- Switches are off unless spelled exactly right, and some want `on` while others
-  want `true`. Read the config file of that feature.
+- Switches do not all work the same way. Many are off unless spelled exactly right,
+  some with `on` and others with `true`. Many phone safety switches are the
+  opposite: on unless the value is exactly `off`, so removing one or writing
+  `false` leaves it on. Read the code that parses the switch before you change it.
 - A new voice module needs its line in `app/voice-livekit/Dockerfile` and in the
   compile step of `quality.yml`.
 - A changed API route also changes `app/api/openapi/openapi.yaml`, which is kept by hand.
