@@ -11173,6 +11173,23 @@ _ASK_BESIDE_NOT_RE = re.compile(r"\bchanged my number\b|\band i will (?:complain
 _ASK_NO_REASON = frozenset("or and but so no yes please i you want am should must would now immediately".split())
 
 
+_ASK_BARE_RE = re.compile(r"(?:(?:no|please)[ ,.]*){0,3}do not (?:ever )?(?:call|contact) me(?:[ ,]*please)?[ .]*")
+
+
+def takes_back_dont_call_me(before: Any, words: Any) -> bool:
+    """The rest of a turn whose first part was a bare "don't call me".
+
+    True when the two together are no request: "... now, I'm driving", "...
+    Priya, it's Priyanka", "... that is what customers say".
+    """
+    if not _ASK_BARE_RE.fullmatch(_ask_clean(before)):
+        return False
+    joined = str(before).rstrip(" .!?,;:") + " " + str(words or "")
+    clean = _ask_clean(joined)
+    return not gate_reply_is_a_stop(joined) or any(
+        _wd_is_a_story(clean, match.start(), match.end()) for match in _ask_hits(clean, during=True))
+
+
 def _only_a_stop(text: Any) -> bool:
     """Inside the screening: the turn is a request to us and nothing else."""
     if str(text).count(" ") > 40:
@@ -11217,8 +11234,9 @@ def _ask_stands(match: "re.Match[str]", clean: str, reason: bool) -> bool:
     if got.get("stop") and (" me" not in words or words.endswith(" me") and clean[match.end():].startswith(" now")):
         return reason or "please" in clean and " now" not in clean  # "stop calling | old leads"
     if got.get("no") and "number" not in got["thing"]:
-        # Bare, "don't call me" is often the start of "don't call me now".
-        return (reason or clean[match.end():].startswith((" again", " any more", " ever", " here"))
+        # Bare, it counts only as the whole turn; `takes_back_dont_call_me`
+        # reads what a later part of the same turn adds.
+        return (reason or _ASK_BARE_RE.fullmatch(clean) is not None or clean[match.end():].startswith((" again", " any more", " ever", " here"))
                 or re.search(r" (?:from \w+|next time)\b", words) is not None)
     return True
 
@@ -11398,6 +11416,11 @@ class CallerWords:
         return bool(words) and (
             classify_midcall_withdrawal(self._joined(words, continued)) == MIDCALL_OPT_OUT
         )
+
+    def takes_back_a_stop(self, words: str | None = None, *, continued: bool) -> bool:
+        """``words`` finish a bare "don't call me" as something else."""
+        words = self.text if words is None else words
+        return bool(continued and words) and takes_back_dont_call_me(self._last_turn, words)
 
     def _joined(self, words: str, continued: bool) -> str:
         if not (continued and self._last_turn):

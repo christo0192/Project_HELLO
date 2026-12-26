@@ -14645,6 +14645,22 @@ async def _run_native_phone_screening(
             )
             or _native_turn_predates_question(message, latest_assistant_anchor[0])
         )
+        if (
+            pending_terminal_reason.get("value") == phone.HALT_CANDIDATE_OPTED_OUT
+            and not prior_speech_first_audio
+            and phone.takes_back_dont_call_me(withdrawal["last_text"], text)
+        ):
+            # "Don't call me." / "Now, I'm driving.": one turn, cut in two by
+            # the transcriber, and nothing of the goodbye was heard yet. The
+            # whole turn is read again as the ordinary turn it is.
+            _interrupt_stale_reply()
+            pending_terminal_reason["value"] = None
+            pending_terminal_speech_seq["value"] = None
+            _m036_arm_fixed_line("")
+            text = str(withdrawal["last_text"]).rstrip(" .!?,;:") + " " + str(text).strip()
+            withdrawal["last_text"] = ""
+            prior_reply_started = False
+            _withdrawal_log("bare_stop_taken_back")
         # M013 S01 T07: THE POST-CONSENT REVOCATION WINDOW (consent leg only,
         # until the first answer is accepted). The judge's `post_consent`
         # verdict, started on the STT final, is read here BEFORE the C7
@@ -19860,6 +19876,8 @@ async def _run_native_phone_screening(
         all_asked = state.question_at(cursor) is None
 
         def acted() -> None:
+            if caller_words.takes_back_a_stop(text, continued=continued):
+                caller_words.stop_noted = False
             if (
                 all_asked and phone.phone_midcall_opt_out_enabled()
                 and caller_words.is_midcall_stop(text, continued=continued)
@@ -20413,6 +20431,7 @@ async def _run_native_phone_screening(
     # an opt-out closing that was ARMED but had not finished playing.
     opt_out_armed = (
         pending_terminal_reason.get("value") == phone.HALT_CANDIDATE_OPTED_OUT
+        and not caller_words.takes_back_a_stop(continued=not speech_first_audio.is_set())
     )
 
     def _note_unread_stop() -> None:

@@ -134,6 +134,17 @@ class TestStopThenHangUpDuringTheQuestions(_ScreeningCase):
         self._assert_opted_out(c)
         self.assertEqual(self._codes(c), ["screening"])
 
+    async def test_the_rest_of_a_bare_dont_call_me_counts_when_the_line_drops(self):
+        for rest, expected in (("Now, I'm driving.", []), ("Please.", ["candidate.opt_out"])):
+            with self.subTest(rest):
+                c = await self._start()
+                self.words.on_final("Don't call me.")
+                await self._turn(c, "Don't call me.")
+                c.speech_first_audio.clear()  # nothing of the goodbye was heard
+                self.words.on_final(rest)
+                await self._hang_up(c)
+                self.assertEqual(c.client.event_types, expected)
+
     async def test_no_words_from_the_call_reach_a_log(self):
         c = await self._start()
         self.words.on_final(_STOP)
@@ -529,7 +540,8 @@ class TestStopThenHangUpAtTheGate(_GateCase):
     async def test_after_durable_consent_the_questions_rule_reads(self):
         for text, expected in (
             (_STOP, ["candidate.opt_out"]),
-            ("Don't call me.", []),  # the gate's wider rule, not the questions'
+            ("Don't call me.", ["candidate.opt_out"]),
+            ("Don't call me now.", []),
             ("Yes, go ahead.", []),
         ):
             with self.subTest(text):

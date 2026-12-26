@@ -68,7 +68,16 @@ _ANSWERS = (
 )
 
 #: Left out on purpose: often the start of "don't call me now".
-_LEFT_OUT = ("Don't call me.", "Please don't call me.")
+#: The whole turn, and nothing else. These were left out until 2026-12-26 as a
+#: possible start of "don't call me now"; whoever says it asks not to be called.
+_BARE = ("Don't call me.", "Please don't call me.", "Do not call me please", "No, don't call me.",
+         "Don't call me yaar.", "Sir, don't call me.")
+#: What follows decides, in the same turn or in the one joined to it.
+_BARE_WITH_MORE = (
+    ("Don't call me", "now, I'm driving."), ("Don't call me.", "Now."), ("Don't call me", "before six."),
+    ("Don't call me.", "Priya, it's Priyanka."), ("Don't call me", "sir."),
+    ("Don't call me.", "That is what customers say."), ("Don't call me", "on this one, use my other number."),
+)
 
 
 class TestMoreStopWordings(unittest.TestCase):
@@ -85,10 +94,22 @@ class TestMoreStopWordings(unittest.TestCase):
                 self.assertNotEqual(
                     phone.classify_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
 
-    def test_a_bare_dont_call_me_is_left_out(self):
-        for text in _LEFT_OUT:
+    def test_a_bare_dont_call_me_is_a_request(self):
+        for text in _BARE:
             with self.subTest(text):
-                self.assertIsNone(phone.classify_midcall_withdrawal(text))
+                self.assertEqual(phone.classify_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
+
+    def test_what_follows_a_bare_dont_call_me_decides(self):
+        for first, rest in _BARE_WITH_MORE:
+            with self.subTest(first=first, rest=rest):
+                self.assertNotEqual(
+                    phone.classify_midcall_withdrawal(f"{first.rstrip('.')} {rest}"), phone.MIDCALL_OPT_OUT)
+                self.assertTrue(phone.takes_back_dont_call_me(first, rest))
+        for first, rest in (("Don't call me.", "Please."), ("Don't call me", "again."), ("Don't call me.", "Bye."),
+                            ("Don't call me.", "I am fed up with this."), ("Don't call me again.", "Now."),
+                            ("Stop calling me.", "Now."), ("", "now.")):
+            with self.subTest(first=first, rest=rest):
+                self.assertFalse(phone.takes_back_dont_call_me(first, rest))
 
     def test_the_whole_reply_rule_reads_the_joined_turn(self):
         words = phone.CallerWords()
