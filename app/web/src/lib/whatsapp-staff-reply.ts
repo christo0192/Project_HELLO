@@ -160,7 +160,7 @@ export function newestSeen(messages: readonly { at: string }[]): string {
  * The Overview switches added after M052, in the words of the other switch rows (lib/whatsapp.ts
  * SWITCH_COPY): M054's two, M063's "Book a call time" and M066's "Natural chat".
  */
-export type ExtraSwitchName = 'staff_reply' | 'tap' | 'book' | 'natural';
+export type ExtraSwitchName = 'staff_reply' | 'tap' | 'book' | 'natural' | 'natural_hinglish';
 
 export const EXTRA_SWITCH_COPY: Readonly<Record<ExtraSwitchName, SwitchCopy>> = Object.freeze({
   staff_reply: {
@@ -190,6 +190,13 @@ export const EXTRA_SWITCH_COPY: Readonly<Record<ExtraSwitchName, SwitchCopy>> = 
     on: 'Christy and Lexy understand a typed yes or no, answer several quick messages together, and show blue ticks and typing. Christy still calls or books only after a clear yes.',
     off: 'Both bots go back to the way they chatted before. Calls already booked still go ahead.',
     whileOff: 'A typed yes to a question may get no answer. Buttons work as always.',
+  },
+  natural_hinglish: {
+    title: 'Hinglish replies',
+    bot: 'both',
+    on: 'Candidates who write in Hindi or Hinglish get the fixed replies in Hinglish. Buttons stay in English. This works only while Natural chat is on.',
+    off: 'Every candidate gets the fixed replies in English again.',
+    whileOff: 'The fixed replies are in English for everyone.',
   },
 });
 

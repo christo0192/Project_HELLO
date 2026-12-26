@@ -33,6 +33,7 @@ import {
 import type { KnowledgeTryStore } from './knowledge-store.js';
 import { proposeLexyReply, type LexyChatResult } from './lexy-chat.js';
 import { runLexyChatTick } from './lexy-chat-worker.js';
+import { chatVoiceOf } from './natural-manners.js';
 import { renderReply } from './render.js';
 import { sanitizePages, type SourcePage } from './source-pages.js';
 import type { ChatHistoryItem, ClaimedChat, ClaimedLexyChat, Json, LexyChatHistoryItem, LexyStore, WhatsappStore } from './store.js';
@@ -124,6 +125,8 @@ export interface KnowledgeTryDeps {
   answers?: () => Promise<Json>;
   /** M066: natural chat is on for candidates, so the fallback lines show the words they would get. */
   natural?: boolean;
+  /** M066 release C: Hinglish replies are on for candidates too: the fixed lines show the words of this chat's language. */
+  hinglish?: boolean;
   /**
    * M067 "Sources", given only for an admin and only while Sources is on for this server (S20, S25): one read of the
    * live sections, or with drafts of a source's waiting version instead. Absent: Try it is as before.
@@ -301,6 +304,11 @@ export async function runKnowledgeTry(
     }
   }
   const now = new Date().toISOString();
+  // M066: the words a fixed line would go in, as the database sets a reply's `voice`; and the marks of a natural claim.
+  const natural = deps.natural === true;
+  const hinglish = natural && deps.hinglish === true;
+  const voice = !natural ? null : hinglish ? chatVoiceOf(req.chat.filter((m) => m.from === 'candidate').map((m) => m.text).reverse()) : 'en';
+  const marks = natural ? { natural: true, ...(hinglish ? { hinglish: true } : {}) } : {};
 
   let trace: KnowledgeTrace | null = null;
   const onTrace = (t: KnowledgeTrace) => { trace = t; };
@@ -321,7 +329,7 @@ export async function runKnowledgeTry(
     ];
     const claim: ClaimedChat = {
       thread_id: TRY_THREAD, lane: situation.lane, state: situation.state, claimed_at: now,
-      job_title: title, job_description: description, deferrals_left: 1, chat,
+      job_title: title, job_description: description, deferrals_left: 1, chat, ...marks,
     };
     // In memory: hands over the one claim and records the settle; nothing is written anywhere.
     const store = {
@@ -372,18 +380,18 @@ export async function runKnowledgeTry(
     } else if (s.kind === 'handoff') {
       outcome = 'no_detail';
       wouldList = true;
-      const m = fixedMessage(renderReply('handoff', handoffContact), 'no_detail');
+      const m = fixedMessage(renderReply('handoff', handoffContact, null, { voice }), 'no_detail');
       if (m) messages.push(m);
     } else if (s.kind === 'confirm' && s.action !== null && !(s.action === 'yes' && !(situation.lane === 'cold' && situation.answer === null))
       && !(s.action === 'tomorrow' && situation.lane === 'cold' && situation.answer !== 'yes')) {
       outcome = 'buttons';
-      const m = fixedMessage(renderReply(`confirm_${s.action}`, handoffContact), 'confirm');
+      const m = fixedMessage(renderReply(`confirm_${s.action}`, handoffContact, null, { voice }), 'confirm');
       if (m) messages.push(m);
     } else {
       // A fallback, or a confirmation the thread cannot take (0216 settles it as the fallback).
       outcome = 'fallback';
       const open = situation.lane === 'cold' && situation.answer === null;
-      const m = fixedMessage(renderReply(open ? 'fallback_buttons' : 'fallback', handoffContact, null, { voice: deps.natural === true ? 'en' : null }), 'fallback');
+      const m = fixedMessage(renderReply(open ? 'fallback_buttons' : 'fallback', handoffContact, null, { voice }), 'fallback');
       if (m) messages.push({ ...m, note: fallbackReasonMessage(fallbackCode ?? (p !== null && p.kind === 'fallback' ? p.code : 'internal')) });
     }
   } else {
@@ -398,7 +406,7 @@ export async function runKnowledgeTry(
     const claim: ClaimedLexyChat = {
       thread_id: TRY_THREAD, invite_id: TRY_INVITE, claimed_at: now, job_title: title, job_description: description,
       // 0222's claim gives Lexy's answers: bot lexy or both, this job or all jobs.
-      invite_status: status, chat,
+      invite_status: status, chat, ...marks,
       approved_answers: (answerRows ?? [])
         .filter((r) => (r.bot === 'lexy' || r.bot === 'both') && (r.job_mapping_id === null || r.job_mapping_id === req.job_mapping_id))
         .map((r) => ({ question: r.question, answer: r.answer })),
@@ -453,7 +461,7 @@ export async function runKnowledgeTry(
       if (m) messages.push(m);
     } else {
       outcome = 'fallback';
-      const m = fixedMessage(renderReply('lexy_fallback', null, null, { voice: deps.natural === true ? 'en' : null }), 'fallback');
+      const m = fixedMessage(renderReply('lexy_fallback', null, null, { voice }), 'fallback');
       if (m) messages.push({ ...m, note: fallbackReasonMessage(fallbackCode ?? (p !== null && p.kind === 'fallback' ? p.code : 'internal')) });
     }
   }

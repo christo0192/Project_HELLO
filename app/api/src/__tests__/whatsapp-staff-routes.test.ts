@@ -636,6 +636,21 @@ describe('M066: the "Natural chat" overview and switch', () => {
     expect([d.status, d.body]).toEqual([503, { error: 'whatsapp_write_error' }]);
   });
 
+  it('N47: the "Hinglish replies" switch: its own store call, the same arm, and the overview says it only when the database does', async () => {
+    const { store, calls } = fakeStore({ naturalSwitchState: () => ({ status: 'ok', natural_on: true, version: 11, natural_hinglish_on: false }), setNaturalHinglishSwitch: () => ({ status: 'ok', version: 12 }) });
+    expect((await request(appAs(AS.admin, store, ARMED)).get('/api/whatsapp/overview')).body.natural).toEqual({ on: true, version: 11, armed: true, hinglish: false });
+    const body = { switch: 'natural_hinglish', on: true, expected_version: 11 };
+    const no = await request(appAs(AS.admin, store)).post('/api/whatsapp/switches').send(body);
+    expect([no.status, no.body.code]).toEqual([409, 'not_armed']);
+    expect(calls.some((c) => c[0] === 'setNaturalHinglishSwitch')).toBe(false);
+    expect((await request(appAs(AS.interviewer, store, ARMED)).post('/api/whatsapp/switches').send(body)).status).toBe(403);
+    expect((await request(appAs(AS.admin, store, ARMED)).post('/api/whatsapp/switches').send(body)).body).toEqual({ status: 'ok', version: 12 });
+    expect(calls.find((c) => c[0] === 'setNaturalHinglishSwitch')![1]).toEqual([true, 11, ADMIN, '2026-12-18T05:00:00.000Z']);
+    expect(calls.some((c) => c[0] === 'setNaturalSwitch')).toBe(false);
+    const { store: bare } = fakeStore({});
+    expect((await request(appAs(AS.admin, bare, ARMED)).post('/api/whatsapp/switches').send(body)).status).toBe(503);
+  });
+
   it('the body is checked (no wait_minutes for natural); admin only; a store without the setter is 503', async () => {
     const { store, calls } = fakeStore({ setNaturalSwitch: () => ({ status: 'ok', version: 12 }) });
     const admin = appAs(AS.admin, store, ARMED);

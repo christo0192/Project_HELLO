@@ -1121,6 +1121,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ switch: 'natural', on, expected_version: expectedVersion } satisfies WhatsappNaturalSwitchRequest),
     }),
+  // M066 release C: "Hinglish replies", under natural chat; the same refusals.
+  setWhatsappHinglishSwitch: (on: boolean, expectedVersion: number) =>
+    request<WhatsappSwitchResponse>('/api/whatsapp/switches', {
+      method: 'POST',
+      body: JSON.stringify({ switch: 'natural_hinglish', on, expected_version: expectedVersion } satisfies WhatsappNaturalSwitchRequest),
+    }),
   // M054: TAs reply to a candidate's WhatsApp chat (routes/whatsapp-staff-reply.ts).
   getWhatsappReplyState: (threadId: string, signal?: AbortSignal) =>
     request<WhatsappStaffReplyState>(`/api/whatsapp/conversations/${encodeURIComponent(threadId)}/reply-state`, { signal }),

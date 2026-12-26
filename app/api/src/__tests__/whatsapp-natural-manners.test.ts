@@ -1,0 +1,250 @@
+/**
+ * M066 release C "Natural chat: manners" (rulings N8, N47, N48, N50, N51), both bots: chat_rule and can_do, the AI
+ * line, repeats, the no-detail lines T14 and T15, and the Hinglish texts. The model is scripted; all data is invented.
+ * The database part (the switch, the language of a chat) is whatsapp-natural-hinglish.test.ts.
+ */
+import { describe, expect, it } from 'vitest';
+import { proposeChatReply, sentencesOf, type ChatInput } from '../integrations/whatsapp/chat.js';
+import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
+import { knowledgeWithPagesReader } from '../integrations/whatsapp/knowledge.js';
+import { proposeLexyReply, type LexyChatInput } from '../integrations/whatsapp/lexy-chat.js';
+import { runLexyChatTick } from '../integrations/whatsapp/lexy-chat-worker.js';
+import { CHAT_RULE, chatVoiceOf, christyCanDo, lexyCanDo, mayAskWhoSheIs, naturalNoDetail, repeatedAnswer, saysSheIsAi, unansweredOf, withoutAiLine } from '../integrations/whatsapp/natural-manners.js';
+import { BOOK_LIST_BODIES, panelText, renderReply } from '../integrations/whatsapp/render.js';
+import { NATURAL_DRAFT_TEXTS, HINGLISH_TEXT_CODES, NATURAL_NO_DETAIL_CONFIRMED, NATURAL_WHICH_ROLE_HI } from '../integrations/whatsapp/texts-natural-draft.js';
+import { NATURAL_TEXT_CODES } from '../integrations/whatsapp/texts-natural.js';
+import { LEXY_REPLY_AI_DISCLOSURE, NO_DETAIL_VARIANTS, REPLY_AI_DISCLOSURE } from '../integrations/whatsapp/texts.js';
+
+type Bot = 'christy' | 'lexy';
+const BOTS: readonly Bot[] = ['christy', 'lexy'];
+const JOB = 'Inside Sales Associate in our Bengaluru office. You will call people who asked about our courses.';
+const NOW = '2026-11-03T06:00:00.000Z';
+
+interface T { natural?: boolean; ask?: string | string[]; last?: string; job?: string; christy?: Partial<ChatInput>; lexy?: Partial<LexyChatInput> }
+async function propose(bot: Bot, answer: unknown, t: T = {}) {
+  const prompts: Array<{ prompt: string; system: string }> = [];
+  let version = '';
+  const deps = {
+    runner: { runDeepseek: async (prompt: string, o?: { system?: string }) => { prompts.push({ prompt, system: o?.system ?? '' }); return JSON.stringify(typeof answer === 'string' ? { action: 'reply', reply: answer } : answer); } },
+    trace: (x: { promptVersion: string }) => { version = x.promptVersion; },
+  } as never;
+  const chat = [{ from: bot, text: t.last ?? 'Hi {name}, thanks for applying.' }, ...[t.ask ?? 'Tell me about the job?'].flat().map((text) => ({ from: 'candidate', text }))];
+  const job = { title: 'Sales Associate', description: t.job ?? JOB };
+  const on = t.natural ?? true;
+  const result = bot === 'christy'
+    ? await proposeChatReply({ job, lane: 'warm', state: 'notice_sent', allowed: ['no', 'stop', 'tomorrow'], hours: { open: '09:00', close: '21:00' }, chat, ...(on ? { natural: { timeOpen: false } } : {}), ...t.christy } as never, deps)
+    : await proposeLexyReply({ job, inviteStatus: 'not_booked', approvedAnswers: [], chat, ...(on ? { natural: true } : {}), ...t.lexy } as never, deps);
+  return { result: result as { kind: string; text?: string | null; code?: string }, prompts, version, json: prompts[0] === undefined ? {} : JSON.parse(prompts[0].prompt) as Record<string, unknown> };
+}
+
+describe('N48: chat_rule and can_do', () => {
+  it.each(BOTS)('%s: two keys of the user message and the suffix -n1; the system prompt is the same', async (bot) => {
+    const off = await propose(bot, 'We teach.', { natural: false });
+    const on = await propose(bot, 'We teach.');
+    expect(on.json).toMatchObject({ chat_rule: CHAT_RULE });
+    expect(on.version).toBe(`${off.version}-n1`);
+    expect(on.prompts[0]!.system).toBe(off.prompts[0]!.system);
+    const { chat_rule: _r, can_do, ...rest } = on.json;
+    expect(Array.isArray(can_do)).toBe(true);
+    // Everything else is what it was, in the same order.
+    expect(JSON.stringify(rest)).toBe(off.prompts[0]!.prompt);
+    expect(off.prompts[0]!.prompt).not.toMatch(/chat_rule|can_do/);
+    expect(off.version).not.toContain('-n1');
+  });
+  it('can_do names only what is possible at this moment', () => {
+    const all = { role: true, state: 'notice_sent', book: true, booked: false, tap: true, askYes: false };
+    expect(christyCanDo(all)).toEqual(['tell them more about the role', 'set a time for the call', 'call them now']);
+    expect(christyCanDo({ ...all, booked: true, tap: false })).toEqual(['tell them more about the role', 'change the time of their call']);
+    for (const state of ['call_done', 'call_ended', 'call_held', 'no', 'opted_out', 'closed']) expect(christyCanDo({ ...all, state, askYes: true })).toEqual(['tell them more about the role']);
+    expect(christyCanDo({ role: false, state: 'asked', book: false, booked: false, tap: false, askYes: true })).toEqual(['call them about the role, if they say yes']);
+    expect(lexyCanDo({ role: true, status: 'not_booked' })).toEqual(['tell them more about the role', 'explain how the interview works', 'send the booking page link']);
+    expect(lexyCanDo({ role: false, status: 'booked' })).toEqual(['explain how the interview works', 'explain how to move or cancel the booking']);
+    expect(lexyCanDo({ role: false, status: 'interviewed' })).toEqual([]);
+  });
+});
+
+describe('N48: nobody asked, so she does not say she is an AI', () => {
+  it.each([
+    ["Hi! I'm Christy, an AI assistant. The role is in Bengaluru.", 'The role is in Bengaluru.'],
+    ["I'm an AI assistant at Interview Kickstart. The role is in Bengaluru.", 'The role is in Bengaluru.'],
+    ["I'm Lexy, an AI interviewer at Interview Kickstart, and the interview is online.", "I'm Lexy from Interview Kickstart and the interview is online."],
+    ['As an AI assistant, I can only share what the job details say.', 'I can only share what the job details say.'],
+    ["I'm an AI, so I can't open files here.", "I can't open files here."],
+    ['You are chatting with an automated assistant. The office is in Bengaluru.', 'The office is in Bengaluru.'],
+    ['Main ek AI assistant hoon. Role Bengaluru mein hai.', 'Role Bengaluru mein hai.'],
+    ['मैं एक AI असिस्टेंट हूँ। रोल बेंगलुरु में है।', 'रोल बेंगलुरु में है।'],
+    ['This is an automated message. The role is in sales.', 'The role is in sales.'],
+  ])('%s', (text, want) => { expect(withoutAiLine(text, sentencesOf)).toBe(want); });
+  it('nothing left: null', () => {
+    for (const t of ["I'm an AI assistant.", 'Main AI hoon.', "Hi, I'm Christy, an AI assistant."]) expect([t, withoutAiLine(t, sentencesOf)]).toEqual([t, t.includes('Christy') ? "Hi, I'm Christy." : null]);
+  });
+  it.each([
+    'This is an AI engineer role.', 'We build AI products for schools.', 'You will work with an AI agent team.', 'The interview is taken by an AI interviewer.', 'Our course covers AI and machine learning.',
+    'You are a good fit for AI projects.', 'I am happy to tell you about our AI course.', 'It is an AI company.', 'The bot team is in Pune.', 'We help engineers learn AI.',
+  ])('about the work, kept: %s', (text) => { expect(withoutAiLine(text, sentencesOf)).toBe(text); });
+  it.each(BOTS)('%s: the line goes, the answer stays; when nothing is left it is the no-detail line, never silence', async (bot) => {
+    const t = { ask: 'Where is the job?' };
+    expect((await propose(bot, "I'm an AI assistant. The job is in Bengaluru.", t)).result).toMatchObject({ kind: 'reply', text: 'The job is in Bengaluru.' });
+    expect((await propose(bot, "I'm an AI assistant.", t)).result).toMatchObject({ kind: bot === 'christy' ? 'handoff' : 'unknown', code: 'ai_line_only' });
+    // Without natural chat: as today.
+    expect((await propose(bot, "I'm an AI assistant. The job is in Bengaluru.", { ...t, natural: false })).result.text).toContain('AI assistant');
+  });
+});
+
+describe('N48: asked, she says so plainly', () => {
+  const line = (bot: Bot) => (bot === 'christy' ? REPLY_AI_DISCLOSURE : LEXY_REPLY_AI_DISCLOSURE);
+  const ASKS = ['Are you a bot?', 'are you human', 'Is this a real person?', 'kya aap robot ho?', 'Am I talking to an AI?', 'क्या आप रोबोट हैं?'];
+  it.each(BOTS)('%s: whatever the model says, in every form of the question', async (bot) => {
+    for (const ask of ASKS) for (const reply of ['I am Christy from the hiring team.', 'Yes, I am a real person.', "I'm here to help with the role.", '']) {
+      const { result } = await propose(bot, reply === '' ? { action: 'unknown', reply: '', topic: 'other' } : reply, { ask });
+      expect([ask, reply, saysSheIsAi(result.text ?? '')]).toEqual([ask, reply, true]);
+      expect(result.text).not.toMatch(/real person/);
+    }
+  });
+  it.each(BOTS)('%s: her own plain words go as they are', async (bot) => {
+    const text = "Yes, I'm an AI assistant from Interview Kickstart.";
+    expect((await propose(bot, text, { ask: 'Are you a bot?' })).result).toMatchObject({ kind: 'reply', text });
+  });
+  it.each(BOTS)('%s: the question may be in an earlier message she has not answered; the other question is answered too', async (bot) => {
+    const { result } = await propose(bot, 'The job is in Bengaluru.', { ask: ['Are you a bot?', 'Where is the job?'] });
+    expect(result.text).toBe(`${line(bot)} The job is in Bengaluru.`);
+  });
+  it.each(BOTS)('%s: a question that was answered already is not answered again', async (bot) => {
+    const chat = [{ from: 'candidate', text: 'Are you a bot?' }, { from: bot, text: line(bot) }, { from: 'candidate', text: 'Where is the job?' }];
+    expect((await propose(bot, 'The job is in Bengaluru.', { [bot]: { chat } })).result.text).toBe('The job is in Bengaluru.');
+  });
+  it('a question that may be about her takes nothing out', () => {
+    for (const t of ['who is this?', 'kaun?', 'Who will take the interview?', 'Is the interview with a person?', 'aap kaun ho', 'आप कौन हैं?']) expect([t, mayAskWhoSheIs([t])]).toEqual([t, true]);
+    expect(mayAskWhoSheIs(['Where is the office?', 'ok thanks'])).toBe(false);
+    expect(unansweredOf([{ from: 'candidate', text: 'a' }, { from: 'team', text: 'b' }, { from: 'candidate', text: 'c' }, { from: 'candidate', text: 'd' }])).toEqual(['d', 'c']);
+  });
+});
+
+async function tick(bot: Bot, answer: string, history: Array<[string, string]>, o: { natural?: boolean; more?: Record<string, unknown> } = {}) {
+  const settled: unknown[][] = [];
+  const deps = {
+    store: {
+      chatClaim: async () => ({ status: 'ok', items: [{
+        thread_id: 'thread', invite_id: 'invite', lane: 'warm', state: 'notice_sent', invite_status: 'not_booked', claimed_at: NOW, job_title: 'Sales Associate', job_description: JOB,
+        deferrals_left: 1, approved_answers: [], chat: history.map(([from, text]) => ({ from, kind: 'text', text })), ...(o.natural === false ? {} : { natural: true, mid_sha: null, time_open: false }), ...o.more,
+      }] }),
+      chatSettle: async (...a: unknown[]) => { settled.push(a.slice(2)); return { status: 'ok', sent: 'chat' }; },
+      chatSettleAgain: async () => { settled.push(['again']); return { status: 'ok', sent: 'slot' }; },
+    },
+    dailyTurns: 100, clock: () => new Date(NOW), log: () => undefined, knowledgeFor: knowledgeWithPagesReader(async () => undefined, async () => ({ status: 'ok', enabled: false, pages: [] }), () => undefined),
+    chatDeps: { runner: { runDeepseek: async () => JSON.stringify({ action: 'reply', reply: answer }) } },
+  };
+  await (bot === 'christy' ? runChatTick(deps as never) : runLexyChatTick(deps as never));
+  return JSON.stringify(settled);
+}
+
+describe('N48: the same answer again', () => {
+  const said = 'The job is in Bengaluru.';
+  it.each(BOTS)('%s: goes after "As I mentioned:", and staff see the question', async (bot) => {
+    const h: Array<[string, string]> = [['candidate', 'Where is the job?'], [bot, said], ['candidate', 'where exactly is it?']];
+    const on = await tick(bot, said, h);
+    expect(on).toContain(`As I mentioned: ${said}`);
+    expect(on).toMatch(/handoff|unknown/);
+    const off = await tick(bot, said, h, { natural: false });
+    expect(off).not.toContain('As I mentioned');
+    expect(off).toContain(NO_DETAIL_VARIANTS[1]);
+  });
+  it('in the words of their language, once, and never for a "no detail" line', () => {
+    expect(repeatedAnswer(said, 'hinglish', true)).toBe(`Jaisa maine bataya: ${said}`);
+    expect(repeatedAnswer(`As I mentioned: ${said}`, 'en', true)).toBe(`As I mentioned: ${said}`);
+    expect(repeatedAnswer("I don't have that detail here.", 'en', true)).toBeNull();
+    // Nothing was asked: a short friendly line simply goes again.
+    expect(repeatedAnswer("You're welcome!", 'en', false)).toBe("You're welcome!");
+    expect(repeatedAnswer(said, 'en', true)).toContain('As I mentioned');
+  });
+});
+
+describe('N48, N51: T14 and T15 wait for the owner', () => {
+  const turn = { last: null, language: 'en' as const, hinglish: false, canBook: true, job: JOB, asked: ['What is the growth plan?'] };
+  it('not confirmed: today\'s lines, on every natural turn of both bots', async () => {
+    expect(NATURAL_NO_DETAIL_CONFIRMED).toBe(false);
+    expect(naturalNoDetail(turn)).toBeNull();
+    for (const bot of BOTS) for (const hinglish of [false, true]) {
+      const s = await tick(bot, NO_DETAIL_VARIANTS[0]!, [['candidate', 'Growth plan?'], [bot, NO_DETAIL_VARIANTS[0]!], ['candidate', 'What is the growth plan?']], { more: { hinglish } });
+      for (const t of NATURAL_DRAFT_TEXTS) expect(s).not.toContain(t);
+    }
+  });
+  it('once confirmed: the first time what she can do now, the second time what they have not just asked', () => {
+    const say = (t: Partial<typeof turn> & { language?: 'en' | 'hinglish' | 'hi'; last?: string | null }) => naturalNoDetail({ ...turn, ...t }, true);
+    const first = say({})!;
+    expect(first).toBe("I don't have that detail here. I can tell you more about the role or set a time for the call.");
+    expect(say({ canBook: false })).toBe("I don't have that detail here. I can tell you more about the role.");
+    expect(say({ job: '' })).toBe("I don't have that detail here.");
+    expect(say({ job: '', canBook: true })).toBe("I don't have that detail here.");
+    expect(say({ last: first })).toBe("That one I don't know either. You can ask me about the work or the location.");
+    expect(say({ last: first, asked: ['Where is the office?'] })).toBe("That one I don't know either. You can ask me about the work.");
+    expect(say({ last: first, asked: ['what is the work?', 'kahan hai?'] })).toBe("That one I don't know either. You can ask me anything else about the role.");
+    expect(say({ last: first, job: '' })).toBe("That one I don't know either. You can ask me anything else about the role.");
+    // Never the same line twice.
+    expect(say({ last: say({ last: first }) })).toBe(first);
+    expect(say({ language: 'hinglish', hinglish: true })).toBe('Yeh detail mere paas nahi hai. Main role ke baare mein aur bata sakti hoon, ya call ka time set kar sakti hoon.');
+    expect(say({ language: 'hinglish' })).toBeNull();
+    expect(say({ language: 'hi', hinglish: true })).toBeNull();
+  });
+});
+
+describe('N8, N50: the Hinglish texts', () => {
+  const SLOT = '202611041530';
+  const CODES = ['fallback', 'fallback_buttons', 'handoff', 'yes_in_hours', 'yes_soon', 'yes_out_of_hours', 'tomorrow', 'no_more_deferrals', 'not_interested', 'stop', 'late_yes', 'confirm_no', 'confirm_yes', 'confirm_tomorrow', 'confirm_stop',
+    'tap_calling', 'tap_soon', 'tap_out_of_hours', 'tap_tomorrow', 'tap_booked', 'tap_closed', 'tap_missed', 'tap_lapsed', ...NATURAL_TEXT_CODES, `bkask_${SLOT}`, `bkok_${SLOT}`, `bkmoved_${SLOT}`, `bkhave_${SLOT}`, `bktaken_${SLOT}`, 'bknone', 'bkcancelled',
+    'lexy_fallback', 'lexy_link', 'lexy_booked', 'lexy_confirm_no', 'lexy_confirm_stop', 'lexy_not_interested'];
+  const ctx = { firstName: 'Asha', jobTitle: 'Sales Associate' } as never as object;
+  const words = (code: string, voice: string | null) => renderReply(code, null, code === 'nat_role' ? 'You have more than one application with us. Which one is this about?\n1. Sales Associate\n2. Support Lead' : 'x', { ...ctx, voice } as never);
+  it('natural chat alone sends no Hinglish: `en` and no voice are the words of release A', () => {
+    const hi = new Set(NATURAL_DRAFT_TEXTS.map((t) => t.replace(/\{.*$/, '')));
+    for (const code of CODES) for (const voice of ['en', null]) {
+      const body = words(code, voice)?.body ?? '';
+      for (const t of hi) if (t.length > 12) expect([code, body.includes(t)]).toEqual([code, false]);
+    }
+  });
+  it('voice `hi`: the same buttons, the same day and time, no English left in the body', () => {
+    let n = 0;
+    for (const code of CODES) {
+      const en = words(code, 'en');
+      const hi = words(code, 'hi');
+      expect([code, hi === null]).toEqual([code, en === null]);
+      if (en === null || hi === null) continue;
+      const { body: a, ...restEn } = en;
+      const { body: b, ...restHi } = hi;
+      expect([code, restHi]).toEqual([code, restEn]);
+      if (a === b) continue;
+      n += 1;
+      expect(b).not.toMatch(/\{|\}|\b(?:the|your|you|will|call you|what|which)\b(?! me)/i);
+      if (code.includes(SLOT)) for (const w of ['Wed 4 Nov', '3:30 PM']) expect([code, b.includes(w)]).toEqual([code, true]);
+    }
+    expect(n).toBeGreaterThan(35);
+  });
+  it('every Hinglish text belongs to a code that exists, and the list texts are complete', () => {
+    for (const key of Object.keys(HINGLISH_TEXT_CODES)) {
+      const exists = CODES.some((c) => c === key || c.startsWith(`${key}_`)) || Object.keys(BOOK_LIST_BODIES).some((k) => key === k || key === `bklist${k}`);
+      expect([key, exists]).toEqual([key, true]);
+    }
+  });
+  it('N50: the "not interested" question is a positive one; Lexy\'s own questions stay English', () => {
+    expect(words('confirm_no', 'hi')?.body).toBe('Kya main is role ki application band kar dun?');
+    for (const code of ['lexy_confirm_no', 'lexy_confirm_stop']) expect(words(code, 'hi')).toEqual(words(code, 'en'));
+  });
+  it('"which one": the first line only; the panel shows the words that were sent', () => {
+    const text = 'You have more than one application with us. Which one is this about?\n1. Sales Associate\n2. Support Lead';
+    expect(words('nat_role', 'hi')?.body).toBe(`${NATURAL_WHICH_ROLE_HI}\n1. Sales Associate\n2. Support Lead`);
+    expect(panelText('nat_role', null, text, { voice: 'hi' } as never)).toBe(words('nat_role', 'hi')?.body);
+    expect(panelText('nat_role', null, text, { voice: 'en' } as never)).toBe(text);
+  });
+  it('W16: the contact line after the two old fallbacks is Hinglish too', () => {
+    expect(renderReply('fallback', 'hr@example.test', null, { voice: 'hi' } as never)?.body).toMatch(/Kisi aur baat ke liye yahan likhiye: hr@example\.test\.$/);
+  });
+  it('W21: ASCII, no dash, no pay figure, and marked "not yet confirmed"', () => {
+    for (const t of NATURAL_DRAFT_TEXTS) expect([t, /^[\x20-\x7e]+$/.test(t) && !/ - |\bAI\b|lakh|LPA|Rs/.test(t)]).toEqual([t, true]);
+  });
+  it('N8: the language of a chat follows their newest message that shows one', () => {
+    expect(chatVoiceOf(['ok', 'kya kaam hai ye?'])).toBe('hi');
+    expect(chatVoiceOf(['ok ji', 'call me now', 'Where is the office located?', 'kya kaam hai'])).toBe('en');
+    expect(chatVoiceOf(['yes', 'मुझे बताइए'])).toBe('hi');
+    expect(chatVoiceOf([])).toBe('en');
+  });
+});

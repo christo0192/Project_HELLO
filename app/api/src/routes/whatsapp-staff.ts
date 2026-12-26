@@ -110,7 +110,7 @@ const TEXT_OK = (max: number) => z.string().trim().min(1).max(max).refine((t) =>
 
 const switchBody = z.object({
   // M063: `book` (Christy books a call time on WhatsApp). M066: `natural` (natural chat, both bots).
-  switch: z.enum(['warm', 'cold', 'tests', 'pause', 'cold_rule', 'lexy_manual', 'lexy_auto', 'tap', 'book', 'natural']),
+  switch: z.enum(['warm', 'cold', 'tests', 'pause', 'cold_rule', 'lexy_manual', 'lexy_auto', 'tap', 'book', 'natural', 'natural_hinglish']),
   on: z.boolean(),
   // M053: only for `tap` (Christy's no-tap wait, 10 to 480 minutes; absent keeps the stored wait).
   wait_minutes: z.number().int().min(10).max(480).optional(),
@@ -237,7 +237,7 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
     let natural: WhatsappOverviewNatural | null = null;
     if (typeof s.naturalSwitchState === 'function') {
       const nt = await s.naturalSwitchState();
-      if (nt.status === 'ok') natural = { on: bool(nt.natural_on), version: num(nt.version), armed: c.naturalEnabled };
+      if (nt.status === 'ok') natural = { on: bool(nt.natural_on), version: num(nt.version), armed: c.naturalEnabled, ...(typeof nt.natural_hinglish_on === 'boolean' ? { hinglish: nt.natural_hinglish_on } : {}) };
     }
     const today = obj(j.today);
     const christy = obj(today.christy);
@@ -321,11 +321,12 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
       if (bookFailed) return bookFailed;
       return res.json({ status: 'ok', version: num(k.version) } satisfies WhatsappSwitchResponse);
     }
-    if (b.switch === 'natural') {
+    if (b.switch === 'natural' || b.switch === 'natural_hinglish') {
       // M066: as tap and book: the env arm WHATSAPP_NATURAL_ENABLED must be on before the database switch can be.
       if (b.on && !config().naturalEnabled) return fail(res, 409, 'refused', { code: 'not_armed' });
-      if (typeof s.setNaturalSwitch !== 'function') return fail(res, 503, 'whatsapp_write_error');
-      const k = await s.setNaturalSwitch(b.on, b.expected_version, actor.id, nowIso());
+      const set = b.switch === 'natural' ? s.setNaturalSwitch : s.setNaturalHinglishSwitch;
+      if (typeof set !== 'function') return fail(res, 503, 'whatsapp_write_error');
+      const k = await set.call(s, b.on, b.expected_version, actor.id, nowIso());
       const naturalFailed = writeFailure(res, k);
       if (naturalFailed) return naturalFailed;
       return res.json({ status: 'ok', version: num(k.version) } satisfies WhatsappSwitchResponse);
