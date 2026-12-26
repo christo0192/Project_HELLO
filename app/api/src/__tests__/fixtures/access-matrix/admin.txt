@@ -2511,6 +2511,7 @@ own: 202, handler ran
 
 ## POST /api/bot-knowledge/try
 own: 200, handler ran
+  > answer_from = []
   > dropped = []
   > enabled = true
   > fallback_reason = text
@@ -2522,12 +2523,13 @@ own: 200, handler ran
   > pay_code = off
   > pay_item_id = null
   > pay_reason = text
-  > prompt_version = wa-chat-8-k1
+  > prompt_version = wa-chat-8-k1-s1
   > website_reason = text
   > website_sent = false
   > would_list_question = false
   function whatsapp_answers_list {"p_include_archived":false}
   function whatsapp_knowledge_try_items {"p_bot":"christy","p_job_mapping_id":null,"p_use_drafts":false}
+  function whatsapp_source_try {"p_actor_role":"admin","p_bot":"christy","p_job_mapping_id":null,"p_use_drafts":false}
 
 ## POST /api/bucket-notifications/seen
 own: 200, handler ran

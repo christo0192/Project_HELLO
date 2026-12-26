@@ -413,6 +413,8 @@ export const RPC: RpcAnswers = {
   whatsapp_knowledge_try_items: { status: 'ok', job: null, enabled: true, pay_allowed: false, website: null, items: [{ id: idOf('thing', 'own'), heading: 'other', question: null, text: 'The office has a canteen.', is_pay: false }] },
   // Sources: the answers of 0259. A reading never starts here (the attempt is always an old one), so no address is fetched.
   ...sourceSqlAnswers,
+  // M067: Try it's read of the sources, for an admin only.
+  whatsapp_source_try: { status: 'ok', switches: { sources: true, knowledge: true }, pages: [{ id: idOf('thing', 'own'), title: 'Who we are', text: 'We started in 2014.', one_job: false, source_id: idOf('thing', 'own'), source_label: 'About us' }] },
   whatsapp_source_read_start: { status: 'stale_attempt' },
   whatsapp_staff_reply_settings: { status: 'ok', on: true, version: 1 },
   // Structured Lexy bots. None of these is told whose bot it is: who may call them is the route's check alone.
