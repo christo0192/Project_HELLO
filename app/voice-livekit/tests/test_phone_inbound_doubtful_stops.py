@@ -230,12 +230,24 @@ class TheirRecording(_Gate):
 
     async def test_a_complaint_about_a_wrong_number_with_a_bare_stop(self):
         for text in ("You keep calling the wrong person, stop it.", "Wrong number, stop this.", "Galat number hai, band karo.",
+                     "You've got the wrong number again. Please just stop it!", "Stop it, this is the wrong number.",
+                     "You are calling the wrong number every day, stop.",
+                     "Aap galat number par call kar rahe ho, band karo.",
                      "गलत नंबर है, बंद करो."):
             with self.subTest(text=text):
                 self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT)
                 await self.ends([text], "candidate.opt_out")
                 await self.ends(["Hello?", text], "candidate.opt_out")
-        for text in ("Stop it.", "Wrong number.", "Is this a wrong number? Don't stop it.", "Don't call this a wrong number, stop it."):
+        for text in ("Stop it.", "Wrong number.", "Is this a wrong number? Don't stop it.", "Don't call this a wrong number, stop it.",
+                     # Said to somebody else in the room, or by a candidate who goes on.
+                     "Yes, I thought this was a wrong number. Stop it, Rohan.",
+                     "I thought this was a wrong number. Stop it, Rohan! Sorry, yes, go ahead.",
+                     "Sorry, I thought it was a wrong number. Beta, band karo!", "It's not a wrong number. Stop it, Rohan.",
+                     "It's not a wrong number, stop it.", "It's no wrong number, stop it.", "Yes, wrong number, stop it.", "Wrong number? Stop it.",
+                     "Wrong number? No, no, stop that noise. Yes, this is Asha.",
+                     "I was about to stop it, I thought wrong number.",
+                     "No no, this is not a wrong number, one second, stop it kids.", "Wrong number nahi hai, band karo.",
+                     "I thought it was a wrong number, that's why I wanted to stop it. This is Priya."):
             with self.subTest(text=text):
                 self.assertNotEqual(read(text), phone.CLASSIFY_OPT_OUT)
 
@@ -290,7 +302,7 @@ for _name in [n for n in dir(_Gate) if n.startswith("test_")]:
     for _cls in (TheirRecording, NameWithARelation):
         if _name not in vars(_cls):
             setattr(_cls, _name, None)
-del _Gate
+del _Gate, _cls, _name  # a second name for a class would collect it twice
 
 if __name__ == "__main__":
     unittest.main()

@@ -1183,17 +1183,31 @@ def wants_another_time(text: Any, *, read_as_callback: bool, judged_busy: bool) 
     return not about_our_call or bool(_STILL_BUSY_RE.search(rest))
 
 
-#: "You keep calling the wrong person, stop it": no full order, and yet one.
-_WRONG_ONE_RE = re.compile(
-    r"\b(?:wrong|rong|worng|galat|ghalat) (?:number|no|num|nambar|person|banda|aadmi)\b|(?:\u0917\u0932\u0924|\u0917\u093c\u0932\u0924|\u0930\u0949\u0928\u094d\u0917|\u0930\u0949\u0902\u0917|\u0930\u093e\u0902\u0917) (?:\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930|\u0906\u0926\u092e\u0940|\u0907\u0902\u0938\u093e\u0928)", re.IGNORECASE)
-_BARE_STOP_RE = re.compile(
-    r"(?<!don't )(?<!do not )(?<!not )\bstop (?:it|this|that|doing (?:it|this|that))\b|\bband (?:karo|kar do|kijiye|kar dijiye|karein)\b|"
-    "(?:\u092c\u0902\u0926|\u092c\u0928\u094d\u0926) (?:\u0915\u0930\u094b|\u0915\u0930\u093f\u090f|\u0915\u0940\u091c\u093f\u090f|\u0915\u0940\u091c\u093f\u092f\u0947|\u0915\u0930\u0947\u0902|\u0915\u0930 (?:\u0926\u094b|\u0926\u0947\u0902|\u0926\u0940\u091c\u093f\u090f|\u0926\u0940\u091c\u093f\u092f\u0947))", re.IGNORECASE)
+#: "You keep calling the wrong person, stop it": no full order, and yet one,
+#: when the whole turn is the complaint said as a fact and a bare stop. With any
+#: other word in it (a yes, a name, "I thought", "not a wrong number") it is
+#: none: an opt-out is for good.
+_WRONG_ONE = (
+    r"(?:(?:(?:this|it|that) is|its|thats|it s|that s|you have|you ve|youve|you)(?: got| reached)?(?: again)? (?:(?:a|the) )?"
+    r"|(?:you|you are|you re|youre)(?: always| again)?(?: keep| kept)?(?: on)? (?:call|calling|called|dialing|dialling|dialed|dialled) (?:(?:me|us) )?(?:(?:a|the) )?)?"
+    r"wrong (?:number|person)(?: again| always| every day| every time| all the time)*"
+    r"|(?:(?:ye|yeh|yah|aap|aap ne) )?(?:(?:baar baar|roz|phir se) )?(?:wrong|galat|ghalat) (?:number|nambar|person|aadmi)(?: (?:par|pe|ko))?"
+    r"(?: (?:baar baar|roz|phir se))?(?: hai| (?:call|phone) (?:kar rahe|kar rahi|karte|karti) (?:ho|hain))?"
+    "|(?:(?:\u092f\u0939|\u092f\u0947|\u0906\u092a) )?(?:(?:\u092c\u093e\u0930 \u092c\u093e\u0930|\u0930\u094b\u091c\u093c|\u0930\u094b\u091c|\u092b\u093f\u0930 \u0938\u0947) )?(?:\u0917\u0932\u0924|\u0917\u093c\u0932\u0924|\u0930\u0949\u0928\u094d\u0917|\u0930\u0949\u0902\u0917|\u0930\u093e\u0902\u0917) (?:\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930|\u0906\u0926\u092e\u0940)(?: (?:\u092a\u0930|\u0915\u094b))?"
+    "(?: (?:\u092c\u093e\u0930 \u092c\u093e\u0930|\u0930\u094b\u091c\u093c|\u0930\u094b\u091c|\u092b\u093f\u0930 \u0938\u0947))?(?: \u0939\u0948| (?:\u0915\u0949\u0932|\u092b\u094b\u0928|\u092b\u093c\u094b\u0928) (?:\u0915\u0930 \u0930\u0939\u0947|\u0915\u0930 \u0930\u0939\u0940|\u0915\u0930\u0924\u0947|\u0915\u0930\u0924\u0940) (?:\u0939\u094b|\u0939\u0948\u0902))?")
+_BARE_STOP = (
+    r"(?:stop(?: it| this)?|(?:(?:ye|yeh|yah|isko|ise) )?band (?:karo|kar do|kijiye|kar dijiye|karein)"
+    "|(?:(?:\u092f\u0939|\u092f\u0947|\u0907\u0938\u0947|\u0907\u0938\u0915\u094b) )?(?:\u092c\u0902\u0926|\u092c\u0928\u094d\u0926) (?:\u0915\u0930\u094b|\u0915\u0930\u093f\u090f|\u0915\u0940\u091c\u093f\u090f|\u0915\u0940\u091c\u093f\u092f\u0947|\u0915\u0930\u0947\u0902|\u0915\u0930 \u0926\u094b|\u0915\u0930 \u0926\u0947\u0902|\u0915\u0930 \u0926\u0940\u091c\u093f\u090f|\u0915\u0930 \u0926\u0940\u091c\u093f\u092f\u0947))")
+_POLITE = "(?:(?:please|kindly|just|now|and|so|sir|madam|hello|bhai|yaar|ji|\u092a\u094d\u0932\u0940\u091c\u093c|\u092a\u094d\u0932\u0940\u091c|\u0915\u0943\u092a\u092f\u093e|\u092d\u093e\u0908|\u091c\u0940) )*"
+_WRONG_ONE_AND_STOP_RE = re.compile(
+    f"{_POLITE}(?:(?:{_WRONG_ONE}) {_POLITE}{_BARE_STOP}|{_BARE_STOP} {_POLITE}(?:{_WRONG_ONE})) {_POLITE}")
 
 
 def _complains_of_a_wrong_number(text: Any) -> bool:
-    said = str(text or "").replace("\u2019", "'")
-    return _WRONG_ONE_RE.search(said) is not None and _BARE_STOP_RE.search(said) is not None
+    said = str(text or "").lower()
+    if "?" in said or len(said) > 200:
+        return False
+    return _WRONG_ONE_AND_STOP_RE.fullmatch(" ".join(re.split(r"[\s,.!;:'\u2019\u0964\u2026-]+", said)).strip() + " ") is not None
 
 
 #: "Don't call this a wrong number": to call is to name something here.
