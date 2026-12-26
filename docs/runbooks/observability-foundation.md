@@ -83,6 +83,12 @@ characters.
 | `db_error`         | `persistence`      | `warn` | DB or dependency error; category only    |
 | `unknown_event`    | *any*              | *any* | Catch-all for unregistered event names   |
 
+**Background loops.** A loop whose tick throws writes an `unknown_event` line at
+level `warn`, component `metrics`: `error_category` is
+`<runtime>_scheduler_tick_error` and `error_type` is the loop's name. It repeats
+while the loop goes on failing, at most once in 5 minutes per loop. A tick that
+went well writes nothing.
+
 > **Extending the catalogue:** add a row here and add the event name to `EventName`
 > in `app/api/src/lib/logger.ts` (TypeScript) and `_ALLOWED_EVENTS` in
 > `app/voice-livekit/observability.py` before use.
