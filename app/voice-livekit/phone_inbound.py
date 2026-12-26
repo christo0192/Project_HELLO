@@ -1350,6 +1350,7 @@ def would_rather_talk_now(text: Any) -> bool:
 
 _REMOVE_OR_REFUSE_RE = re.compile(
     r"\b(?:remove|delete|block|erase|unsubscribe|hata\w*|take me off|never|ever|stop|quit|band karo|not interested|"
+    r"after (?:today|tomorrow|this)|from (?:now|today|tomorrow)|"
     r"nahi chahiye|interest nahi|interested nahi)\b|\u0939\u091f\u093e|\u0928\u0939\u0940\u0902 \u091a\u093e\u0939\u093f\u090f", re.IGNORECASE)
 
 
@@ -1430,6 +1431,7 @@ _HINDI_REMOVES_RE = re.compile(
 def orders_a_removal(text: Any) -> bool:
     """An order to us to take them off our list, whatever else is in the turn."""
     said = " ".join(without_keep_requests(text).replace("\u2019", "'").split())
+    said = re.sub(r"\b(?:i'm|i am) not (?:saying|telling you)(?: (?:it|this|that))? again\b", ". ", said, flags=re.IGNORECASE)
     for part in re.split(r"[.,!?;:\u0964]|\b(?:but|lekin|because)\b|\u0932\u0947\u0915\u093f\u0928", said, flags=re.IGNORECASE):
         part = " ".join(part.split())
         if _OTHERS_RE.search(part) or _OTHERS_HINDI_RE.search(part):
@@ -1488,6 +1490,12 @@ _ABOUT_THE_MOMENT = (without_a_passing_no, _unless_another_time)
 
 def refuses_the_job(text: Any) -> bool:
     return _NOT_INTERESTED_RE.search(str(text or "")) is not None
+
+
+def without_will_you(text: Any) -> str:
+    """The text without "will you delete my number"; "will you stop calling me"
+    asks us to."""
+    return _WILL_YOU_RE.sub(lambda found: found[0] if " stop" in found[0].lower() else " ", str(text or ""))
 
 
 def asks_if_we_will(text: Any) -> bool:

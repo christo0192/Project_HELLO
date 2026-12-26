@@ -11,6 +11,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
+from tests import test_phone_inbound_doubtful_stops as inbound_lists
 from tests import test_phone_inbound_unsure_stop as inbound_case
 from tests import test_phone_midcall_opt_out as mid
 
@@ -158,6 +159,21 @@ class TestKeepMyNumber(unittest.TestCase):
                     # Nor is it a yes to the recording.
                     self.assertNotEqual(agent_mod.classify_answer_text(text), phone.CLASSIFY_HUMAN)
 
+    def test_off_the_speaker_or_hold_is_about_this_call(self):
+        for inbound in (False, True):
+            read = agent_mod._midcall_withdrawal_reader(inbound=inbound)
+            for text in ("Can you take me off speaker?", "Please take me off hold.", "Take me off mute.",
+                         "Please take me off loudspeaker, I can't hear you.", "You put me on hold, take me off.",
+                         "Take me off the call.", "Mera number hatao mat.", "Number delete karo mat.", "नंबर हटाओ मत"):
+                with self.subTest(text, inbound=inbound):
+                    self.assertIsNone(read(text))
+                    self.assertFalse(agent_mod._gate_words_are_a_stop(text, inbound=inbound))
+            for text in ("Take me off hold and take me off your list.", "Take me off your list.", "Mera number hata do na.",
+                         "Mera number delete karo, mat call karo.", "You put me on hold, take me off your list."):
+                with self.subTest(text, inbound=inbound):
+                    self.assertIsNotNone(read(text))
+                    self.assertTrue(agent_mod._gate_words_are_a_stop(text, inbound=inbound))
+
     def test_rather_now_than_another_call_is_no_stop_at_the_gate(self):
         for text in ("Dobara call mat karna, abhi baat karo.", "Main free hoon, dobara call mat karna.",
                      "No need to call back, now is fine.", "No need to call again, we can talk now.",
@@ -179,6 +195,38 @@ class TestKeepMyNumber(unittest.TestCase):
                     self.assertTrue(agent_mod._gate_words_are_a_stop(text, inbound=inbound))
         self.assertEqual(phone.classify_outbound_midcall_withdrawal(
             "Why don't you delete my number?"), phone.MIDCALL_UNSURE)
+
+
+class TestTheInboundLists(unittest.TestCase):
+    """What the inbound tests say about removals and times, on a call we make."""
+
+    LISTS = inbound_lists.HeardByTheSharedReader
+    #: Not heard during the questions (`main` hears none of them either).
+    PASSED = (
+        "I am free now, but don't call me again after today.", "I am not interested, please don't call me later.",
+        "I'm not asking you, I'm telling you, delete my number.", "I am not saying anything, delete my number.",
+        "I'm not saying it again, remove my number.")
+
+    def test_a_removal_is_heard_whatever_the_time(self):
+        for text in self.LISTS.WHATEVER_THE_TIME:
+            with self.subTest(text):
+                self.assertTrue(agent_mod._gate_words_are_a_stop(text))
+                self.assertEqual(phone.classify_outbound_midcall_withdrawal(text) in (
+                    phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE), text not in self.PASSED)
+
+    def test_what_is_no_order_is_none_here_either(self):
+        keep = inbound_lists.KeepMyNumber
+        for text in self.LISTS.NOT_ORDERED + self.LISTS.NOT_US + keep.KEEP + keep.NEVER_ASKED:
+            with self.subTest(text):
+                self.assertFalse(agent_mod._gate_words_are_a_stop(text))
+                self.assertNotIn(phone.classify_outbound_midcall_withdrawal(text), (
+                    phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE))
+
+    def test_will_you_delete_it_is_a_question(self):
+        for text in self.LISTS.WILL_YOU:
+            with self.subTest(text):
+                self.assertFalse(agent_mod._gate_words_are_a_stop(text))
+                self.assertEqual(phone.classify_outbound_midcall_withdrawal(text), phone.MIDCALL_UNSURE)
 
 
 class TestWhoLosesTheRecording(unittest.TestCase):

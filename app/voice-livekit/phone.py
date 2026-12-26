@@ -11869,6 +11869,11 @@ def takes_back_dont_call_me(before: Any, words: Any) -> bool:
 _DEVANAGARI_RE = re.compile("[\u0900-\u097f]")
 
 
+_ORDER_TIME_RE = re.compile(
+    r"\b(?:now|later|today|tomorrow|yesterday|after|until|till|busy|driving|meeting|abhi|baad|kal|aaj)\b|"
+    "अभी|बाद|कल|आज", re.IGNORECASE)
+
+
 def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     """`classify_midcall_withdrawal` on a call we made, with a stop split in two.
 
@@ -11879,7 +11884,10 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     """
     value = _wd_normalise(text)
     found = classify_midcall_withdrawal(value)
-    if _a_decline_with_a_request(found, value):
+    if _a_decline_with_a_request(found, value) or phone_inbound.without_will_you(value) != value or (
+            # Without a time it was passed over for another reason: a story.
+            found is None and _ORDER_TIME_RE.search(value)
+            and phone_inbound.orders_a_removal(value)):
         return MIDCALL_UNSURE
     if found != MIDCALL_OPT_OUT or _only_a_stop(_without_keep_number(value), sure=True):
         return found
@@ -11969,12 +11977,17 @@ def gate_reply_is_a_stop(text: Any) -> bool:
     alone when the judge is down.
     """
     text = _without_keep_number(_wd_normalise(text))
-    if opt_out_is_not_now(text) or phone_inbound.would_rather_talk_now(text):
+    if phone_inbound.orders_a_removal(text):
+        return True  # a time beside "remove my number" changes nothing
+    text = phone_inbound.without_will_you(text)
+    if phone_inbound.would_rather_talk_now(text) or (
+            opt_out_is_not_now(text) and not phone_inbound.refuses_the_job(text)):
         return False
     if classify_midcall_withdrawal(text) == MIDCALL_OPT_OUT:
         return True
     clean = re.sub(r" {2,}", " ", _ASK_SAID_RE.sub(" ", _ask_clean(text))).strip()
-    never = _NOT_NOW_NEVER_RE.search(_NOT_NOW_REFUSAL_RE.sub(" | ", clean)) is not None
+    never = phone_inbound.refuses_the_job(text) or (
+        _NOT_NOW_NEVER_RE.search(_NOT_NOW_REFUSAL_RE.sub(" | ", clean)) is not None)
     for match in _ask_hits(clean, during=False):
         begin, end, is_question = _wd_clause_bounds(clean, match.start(), match.end())
         # "Tell them not to call me again" is said to us.
@@ -11997,8 +12010,8 @@ def gate_reply_is_a_stop(text: Any) -> bool:
 
 #: "Don't call me now", read only beside a clear "never" ("I am not interested").
 _GATE_TIMED_RE = re.compile(
-    r"(?<!\bi )(?<!\bwe )(?<!\bthey )(?<!\byou )(?<!\bto )\b(?:do not call|stop calling)(?: me)?(?: please)? "
-    + _NOT_NOW_TIME)
+    r"(?<!\bi )(?<!\bwe )(?<!\bthey )(?<!\byou )(?<!\bto )\b(?:do not call|stop calling)(?: me)?(?: please)? (?:"
+    + _NOT_NOW_TIME + r"|later\b)")
 
 #: Another time asked for at the gate: "call after four", "can we talk on
 #: Monday", "shaam ko phone karo", "abhi baat nahi kar sakta".
