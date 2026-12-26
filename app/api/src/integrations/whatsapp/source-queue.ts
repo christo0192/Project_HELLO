@@ -199,22 +199,25 @@ export function createSourceQueue(deps: SourceQueueDeps): SourceQueue {
     await store.readFailed(job.id, job.attempt, SOURCE_READ_INTERRUPTED, null, now()).catch(() => undefined);
   };
 
-  /** The claimed link, or null. A link that comes back after `stop` has begun is marked and not read. */
-  async function claimed(claim: () => Promise<SourceCheckItem | null>): Promise<SourceCheckItem | null> {
-    const item = await claim().catch(() => null);
-    if (item === null || !stopped) return item;
-    await interrupt({ id: item.id, attempt: item.attempt, file: null, fileLabel: null });
-    return null;
+  /** Claim a link and put it in the one place, or null. One that comes back after `stop` has begun is marked, not read. */
+  async function take(claim: () => Promise<SourceCheckItem | null>): Promise<{ job: Reading; item: SourceCheckItem } | null> {
+    const item = await within(claim().catch(() => null), deps.claimLimitMs ?? SOURCE_CLAIM_LIMIT_MS, null);
+    if (item === null) return null;
+    const job: Reading = { id: item.id, attempt: item.attempt, file: null, fileLabel: null, check: true };
+    if (stopped) {
+      await interrupt(job);
+      return null;
+    }
+    running = job;
+    return { job, item };
   }
 
   async function checkOne(claim: () => Promise<SourceCheckItem | null>): Promise<boolean> {
-    const asked = claimed(claim);
-    claiming = asked;
-    const item = await within(asked, deps.claimLimitMs ?? SOURCE_CLAIM_LIMIT_MS, null);
-    if (item === null || stopped) return false;
-    const job: Reading = { id: item.id, attempt: item.attempt, file: null, fileLabel: null, check: true };
-    running = job;
-    await readText(job, item.url, item.all_jobs);
+    const taking = take(claim);
+    claiming = taking;
+    const taken = await taking;
+    if (taken === null || stopped) return false;
+    await readText(taken.job, taken.item.url, taken.item.all_jobs);
     return true;
   }
 

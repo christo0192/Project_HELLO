@@ -219,10 +219,10 @@ describe('two servers and a shutdown', () => {
     const db = database([], { checkClaim: () => new Promise((done) => { give = done; }) });
     const s = server(db);
     const tick = s.tick();
-    const stop = s.queue.stop();
-    give({ ok: true, items: [link(1)] });
-    await Promise.all([tick, stop]);
+    setTimeout(() => give({ ok: true, items: [link(1)] }), 10);
+    await s.queue.stop(); // not before the mark: the process ends after this
     expect(db.calls).toEqual([['failed', 's1', 5, 'interrupted', null]]);
+    expect(await tick).toBe(false);
     expect(s.read).not.toHaveBeenCalled();
   });
 
