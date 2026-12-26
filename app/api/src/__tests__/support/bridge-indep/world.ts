@@ -279,6 +279,8 @@ export class World {
   env: NodeJS.ProcessEnv;
   private http: Server | undefined;
   private requests = 0;
+  private sent = 0;
+  private readonly read = new Set<string>();
 
   constructor(env: Record<string, string | undefined> = {}, readonly audio = { usable: (): boolean => false }, shared?: World) {
     this.faults = shared?.faults ?? new Faults();
@@ -304,6 +306,10 @@ export class World {
     const app = express();
     app.use((req, res, next) => {
       this.requests += 1;
+      // Read to its end, or answered without being read.
+      const read = (): void => { this.read.add(String(req.headers['x-test-request'])); };
+      req.once('end', read);
+      res.once('finish', read);
       const at = Date.now();
       const write = res.writeHead.bind(res) as (...a: unknown[]) => unknown;
       (res as { writeHead: unknown }).writeHead = (...a: unknown[]) => { res.setHeader('x-after-ms', String(Date.now() - at)); return write(...a); };
@@ -323,12 +329,22 @@ export class World {
     this.http?.closeAllConnections();
     await new Promise((r) => { this.http ? this.http.close(r as never) : r(null); });
   }
-  /** Sends one signed request; resolves with the reply. The fake clock must be moved on by `run`. */
+  /** Waits in real time, however busy this computer is, at most ten seconds. */
+  async until(what: () => boolean): Promise<void> {
+    for (const from = performance.now(); !what();) {
+      if (performance.now() - from > 10_000) throw new Error('it did not happen');
+      await realTick();
+    }
+  }
+  /**
+   * Sends one signed request; resolves when THIS request is with the router, whatever else is on its way: only
+   * then may the fake clock move, or be compared with anything. The clock must be moved on by `run`.
+   */
   async post(route: string, fields: Record<string, string>, o: Send = {}): Promise<{ readonly reply: Promise<Reply>; readonly done: () => Reply | undefined }> {
     const key = o.key ?? KEY;
     const nonce = `n${this.requests}`;
     const sign = o.sign ?? 'good';
-    const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded', connection: 'close' };
+    const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded', connection: 'close', 'x-test-request': String(this.sent += 1) };
     if (sign !== 'none') {
       const s = typeof sign === 'object' ? sign : {};
       headers['x-plivo-signature-v3-nonce'] = nonce;
@@ -336,7 +352,6 @@ export class World {
         : plivoV3Signature(s.token ?? TOKEN, s.address ?? `${BASE}/${key}/${route}`, fields, nonce);
     }
     const body = o.raw ?? new URLSearchParams(fields).toString();
-    const before = this.requests;
     let got: Reply | undefined;
     const reply = new Promise<Reply>((resolve, reject) => {
       const req = httpRequest({ port: (this.http!.address() as AddressInfo).port, host: '127.0.0.1', method: o.method ?? 'POST',
@@ -352,7 +367,7 @@ export class World {
       req.end(body);
     });
     reply.catch(() => {});
-    while (this.requests === before) await realTick();
+    await this.until(() => this.read.has(headers['x-test-request']!));
     await realTick(4);
     return { reply, done: () => got };
   }

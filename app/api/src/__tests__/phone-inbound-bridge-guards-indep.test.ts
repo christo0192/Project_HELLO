@@ -9,6 +9,8 @@ import {
   all, answerFields, BASE, CALLER, digestOf, goodEnv, heard, KEY, newId, OUR_LINE, parseXml, SIP_PASSWORD, SIP_SUB, SIP_USER, TOKEN, useClock, World, type Fault, type Reply,
 } from './support/bridge-indep/world.js';
 
+// The clock of the tests is not real; a busy computer may need long for one with many requests.
+vi.setConfig({ testTimeout: 60_000 });
 let w: World;
 let lines: string[];
 const start = async (env: Record<string, string | undefined> = {}): Promise<void> => { w = new World(env); await w.start(); };

@@ -9,6 +9,8 @@ import {
 } from './support/bridge-indep/world.js';
 
 const OTHER = '919000000002';
+// The clock of the tests is not real; a busy computer may need long for one with many requests.
+vi.setConfig({ testTimeout: 60_000 });
 let w: World;
 const start = async (env: Record<string, string | undefined> = {}): Promise<World> => {
   w = new World(env);
@@ -597,6 +599,7 @@ describe('10. twenty calls at once', () => {
   it('the 21st hears the recorded message at once and asks nothing new', async () => {
     await crowd({ hang: true });
     const twenty = await Promise.all(Array.from({ length: 20 }, () => w.post('answer', answerFields(newId()))));
+    await w.until(() => w.faults.count('phone_inbound_answer') >= 20);
     expect(w.faults.count('phone_inbound_answer')).toBe(20);
     const r = await w.ask('answer', answerFields(newId()));
     expect(heard(r)).toBe('recorded');

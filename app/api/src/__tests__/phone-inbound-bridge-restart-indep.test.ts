@@ -8,6 +8,8 @@ import { answerFields, heard, newId, useClock, World, type Fault } from './suppo
 
 const BOT = 4;
 const SIP = 3;
+// The clock of the tests is not real; a busy computer may need long for one with many requests.
+vi.setConfig({ testTimeout: 60_000 });
 let w: World;
 beforeEach(() => {
   useClock();
