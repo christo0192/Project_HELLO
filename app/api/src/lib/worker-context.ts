@@ -8,7 +8,10 @@
  * and resolves context server-side via the API.
  */
 
+import { createLogger } from './logger.js';
 import { supabase } from './supabase.js';
+
+const workerContextLog = createLogger('worker-context');
 
 // ── Stable error codes ───────────────────────────────────────────────
 
@@ -211,6 +214,9 @@ export async function resolveWorkerContext(
   // Read only for an agent with an opener, so every other call is unchanged.
   const callbackLeg = openerRuns ? await readCallbackLeg(data.id as string) : false;
 
+  // 0256: a call the candidate placed. Empty for every other call.
+  const inbound = PHONE_ROOM_RE.test(roomName) ? await readInboundContext(data.id as string) : {};
+
   return {
     ok: true,
     context: {
@@ -229,6 +235,7 @@ export async function resolveWorkerContext(
       ...(PHONE_ROOM_RE.test(roomName) ? { interest_check: interestCheck } : {}),
       ...(openerRuns ? { interest_callback_leg: callbackLeg } : {}),
       ...(botType ? { bot_type: botType } : {}),
+      ...inbound,
     },
   };
 }
@@ -242,6 +249,54 @@ async function readCallbackLeg(sessionId: string): Promise<boolean> {
     return !error && data === true;
   } catch {
     return false;
+  }
+}
+
+/** The worker-context fields of an inbound call (0256). Each is true, or not sent at all. */
+export interface InboundWorkerContext {
+  /** Sent only on a call the candidate placed. */
+  call_direction?: 'inbound';
+  /** We have dialled this application before. */
+  inbound_dialled_before?: true;
+  /** The person is on the do-not-call list: this call must not offer or book a call-back. */
+  inbound_no_dial?: true;
+}
+
+/** The longest the call waits for its inbound facts: every phone room asks, outbound ones too. */
+export const INBOUND_CONTEXT_TIMEOUT_MS = 800;
+
+/**
+ * 0256: the inbound facts of a session's live call. A database without the
+ * function, a failed or slow read and every outbound call answer {}. Never throws.
+ */
+async function readInboundContext(sessionId: string): Promise<InboundWorkerContext> {
+  const failed = (errorType: string): InboundWorkerContext => {
+    workerContextLog.warn('unknown_event', { error_category: 'phone_inbound', error_type: errorType });
+    return {};
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const answer = await Promise.race([
+      (supabase as unknown as {
+        rpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: unknown }>;
+      }).rpc('phone_session_inbound_context', { p_session_id: sessionId }),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), INBOUND_CONTEXT_TIMEOUT_MS); }),
+    ]);
+    if (answer === null) return failed('inbound_context_timeout');
+    const { data, error } = answer;
+    if (error) return failed('inbound_context_failed');
+    if (data === null || typeof data !== 'object') return {};
+    const row = data as Record<string, unknown>;
+    if (row.call_direction !== 'inbound') return {};
+    return {
+      call_direction: 'inbound',
+      ...(row.inbound_dialled_before === true ? { inbound_dialled_before: true as const } : {}),
+      ...(row.inbound_no_dial === true ? { inbound_no_dial: true as const } : {}),
+    };
+  } catch {
+    return failed('inbound_context_failed');
+  } finally {
+    clearTimeout(timer);
   }
 }
 

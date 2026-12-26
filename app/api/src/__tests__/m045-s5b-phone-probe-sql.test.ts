@@ -180,7 +180,8 @@ const SOURCES: Array<{ fn: string; file: string; drives: string }> = [
   { fn: 'phone_due_gate', file: '0186_m045_phone_due_read.sql', drives: 'control_present, halted, halt_reason, test_gate' },
   { fn: 'phone_due_any', file: '0186_m045_phone_due_read.sql', drives: 'due_exists (dialable mode)' },
   { fn: 'list_phone_due', file: '0251_phone_retry_slot.sql', drives: 'due_exists (the legacy copy mirrors its due CTE, unchanged by 0251; dialable mode reaches 0251 through phone_due_any)' },
-  { fn: 'reclaim_phone_attempt_leases', file: '0112_phone_dial_orchestration_hardening.sql', drives: 'expired_attempt_leases' },
+  // 0256 (a candidate calls in) re-declares it from 0112 plus two marked blocks in the loop; the scan copied here is unchanged.
+  { fn: 'reclaim_phone_attempt_leases', file: '0256_phone_inbound_screening.sql', drives: 'expired_attempt_leases' },
   { fn: 'phone_answered_reclaim_grace', file: '0096_phone_live_call_protection.sql', drives: 'expired_attempt_leases (the grace)' },
   { fn: 'expire_phone_appointments', file: '0114_phone_outcome_integrity.sql', drives: 'appointments_overdue' },
   { fn: 'sweep_phone_day_rolled', file: '0045_phone_runtime_liveness.sql', drives: 'sweeps.dayroll' },
@@ -219,7 +220,7 @@ describe('0193: the copies', () => {
   };
 
   it('reclaim_phone_attempt_leases: its scan (plus the implied lease_expires_at <= p_now bound)', () => {
-    copy('reclaim', '0112_phone_dial_orchestration_hardening.sql', 'reclaim_phone_attempt_leases',
+    copy('reclaim', '0256_phone_inbound_screening.sql', 'reclaim_phone_attempt_leases',
       "from screening_v2.phone_call_attempts where state in", ' order by lease_expires_at asc',
       "from screening_v2.phone_call_attempts where state in", ');',
       [['and lease_expires_at is not null and', 'and lease_expires_at is not null and lease_expires_at <= v_now and'], ['p_now', 'v_now']]);

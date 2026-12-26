@@ -1456,6 +1456,8 @@ log 'M064: PASS — the independent 0250-0253 assertions ran against the complet
 # 0254: the opt-out said before consent - an internal candidate.opt_out on an answered attempt of a dialing
 # engagement is applied (opted_out, do-not-call row) with or without a consented-live session, and an answered
 # opt-out no branch applies still writes the do-not-call row. Self-contained, one rolled-back transaction.
+# ==============================================================
+
 # =====================================================================
 log '0254: opt-out before consent assertions...'
 docker exec -i "$SUPABASE_DB_CONTAINER" \
@@ -1481,6 +1483,48 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0254: PASS — the independent opt-out assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0255: a put-back (no free call server) gives the booked slot back too - book, admit, put back, listed again
+# after the wait, dialled, spent once; and when it must stay spent. Self-contained, one rolled-back transaction.
+# =====================================================================
+log '0255: put-back of a booked call assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < app/supabase/tests/phone_put_back_slot_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0255 put-back of a booked call assertions FAILED.'
+  exit 1
+fi
+log '0255: PASS — the put-back assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0256 (M065): a candidate calls in - with inbound off every outbound event gives the same answer and the same
+# rows as without the new lines; who is calling, the decision, the admission, every way an inbound call can end,
+# the counters and the sweeps; then the rollback file itself. Self-contained, one rolled-back transaction.
+# =====================================================================
+log '0256: inbound screening assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m065-inbound.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0256 inbound screening assertions FAILED.'
+  exit 1
+fi
+log '0256: PASS — the inbound screening assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0256 (M065), independent assertions, written from the promise and not from the migration: scripted outbound
+# calls compared line by line with a recording from 0254, do-not-call, the state table, who is screened, races
+# and defaults. Self-contained, one rolled-back transaction.
+# =====================================================================
+log '0256: independent inbound screening assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < app/supabase/tests/m065_pr1a_indep_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0256 independent inbound screening assertions FAILED.'
+  exit 1
+fi
+log '0256: PASS — the independent inbound screening assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
