@@ -967,7 +967,8 @@ begin
   perform _so.ok(s, 'changed_text_of_a_section_on_in_the_copy', v ->> 'outcome' = 'changed' and _so.vid(i, 'waiting') <> w
                  and _so.on(i) = 'About,Team' and _so.status(i) = 'page_changed', v::text);
   perform _so.ok(s, 'the_old_copy_cannot_go_live', _so.st(screening_v2.whatsapp_source_make_live(i, w, n, _so.ta(1), 'admin', _so.at(2))) = 'waiting_changed');
-  perform _so.ok(s, 'the_new_text_goes_live', _so.st(_so.live(i)) = 'ok'
+  v := _so.live(i);
+  perform _so.ok(s, 'the_new_text_goes_live', _so.st(v) = 'ok'
                  and exists (select 1 from screening_v2.whatsapp_source_versions o join screening_v2.whatsapp_source_sections x on x.version_id = o.id
                               where o.source_id = i and o.state = 'live' and x.use and x.use_body = 'A team of 300.'));
   -- A section that is off in the copy too stays quiet.
