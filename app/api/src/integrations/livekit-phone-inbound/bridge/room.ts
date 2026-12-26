@@ -151,13 +151,19 @@ export function createInboundRooms(d: InboundRoomDeps) {
     return { result, work: result.then(() => Promise.all(sent)) };
   }
 
-  async function dispatch(call: AdmittedCall, room: PreparedRoom): Promise<boolean> {
+  /** Sends the bot. `work` settles with the request itself: one that arrives late makes the room again. */
+  function dispatch(call: AdmittedCall, room: PreparedRoom): { readonly result: Promise<boolean>; readonly work: Promise<unknown> } {
     const start = Date.now();
-    const sent = await within(() => d.dispatch.createDispatch(room.roomName, d.agentName, {
+    const request = (async () => d.dispatch.createDispatch(room.roomName, d.agentName, {
       metadata: buildPhoneDispatchMetadata(room.sessionId, call.attemptId, call.epoch),
-    }), DISPATCH_WAIT_MS);
-    d.step('dispatch', Date.now() - start);
-    return sent.state === 'ok';
+    }))();
+    return {
+      result: within(() => request, DISPATCH_WAIT_MS).then((sent) => {
+        d.step('dispatch', Date.now() - start);
+        return sent.state === 'ok';
+      }),
+      work: request.catch(() => undefined),
+    };
   }
 
   /** `joined`: a new bot of ours is in the room and the caller has a place. */

@@ -148,7 +148,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
 
   /** From "bot" to the bridge. Gives the reason when it does not get there. */
   async function toTheBot(
-    call: AdmittedCall, config: PhoneInboundConfig, deadlineAt: number, over: { is: boolean },
+    call: AdmittedCall, config: PhoneInboundConfig, deadlineAt: number, over: { is: boolean; sent?: Promise<unknown> },
     room: Promise<PreparedRoom | UnbridgedReason>,
   ): Promise<{ readonly sessionId: string } | UnbridgedReason> {
     const start = Date.now();
@@ -180,7 +180,9 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       if (failed !== null) return failed;
     }
     if (over.is) return 'deadline';
-    if (!(await d.rooms.dispatch(call, ready))) return 'room_error';
+    const bot = d.rooms.dispatch(call, ready);
+    over.sent = bot.work;
+    if (!(await bot.result)) return 'room_error';
     const joined = await d.rooms.waitForBot(ready, Math.min(Date.now() + config.barrierMs, deadlineAt), () => over.is);
     if (joined !== 'joined') return joined;
     if (over.is) return 'deadline';
@@ -200,7 +202,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       candidateId: route.candidateId, roleId: route.roleId, existingSessionId: route.existingSessionId,
     };
     const deadlineAt = i.startedAt + i.config.deadlineMs;
-    const over = { is: false };
+    const over: { is: boolean; sent?: Promise<unknown> } = { is: false };
     const made = d.rooms.prepare(call, () => over.is);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const outcome = await Promise.race([
@@ -218,7 +220,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       return { kind: 'bridge', sessionId: outcome.sessionId, attemptId: route.attemptId };
     }
     d.note(`phone_inbound_unbridged_${outcome}`);
-    beside(() => putBack(i.callUuid, outcome, taken, made.work));
+    beside(() => putBack(i.callUuid, outcome, taken, Promise.all([made.work, over.sent])));
     return { kind: 'greeting', greeting: 'open' };
   }
 

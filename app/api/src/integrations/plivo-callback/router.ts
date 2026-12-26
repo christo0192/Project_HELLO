@@ -206,7 +206,7 @@ export interface PlivoCallbackRouterDeps {
   /** Where the router keeps its probe; a fresh holder per router when absent. */
   audioHolder?: PlivoCallbackAudioHolder;
   /** Inbound calls (tests): the settings, and what stands in for the real parts. */
-  inbound?: { readonly config?: PhoneInboundConfig; readonly calls?: InboundCalls };
+  inbound?: { readonly config?: PhoneInboundConfig; readonly calls?: InboundCalls; readonly load?: () => Promise<InboundCalls> };
 }
 
 /** The process's one set of real parts for inbound calls, loaded on first need. A failed load is tried again. */
@@ -255,7 +255,13 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
     };
   }
 
-  const inboundCalls = async (): Promise<InboundCalls> => d.inbound?.calls ?? (await loadInboundWiring()).calls;
+  /** Loaded at the start already; a caller who comes sooner waits a second for it, not longer. */
+  const inboundCalls = async (): Promise<InboundCalls> => {
+    const ready = await withLimit(async () => d.inbound?.calls ?? await (d.inbound?.load?.()
+      ?? loadInboundWiring().then((w) => w.calls)));
+    if (ready === null) throw new Error('plivo_callback_inbound_not_loaded');
+    return ready.value;
+  };
 
   /**
    * The XML for a caller while inbound calls are on; null for today's path. A fault here never decides
