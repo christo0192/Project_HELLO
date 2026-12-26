@@ -147,8 +147,9 @@ describe('voice workers', () => {
 });
 
 describe('webhooks', () => {
+  const hook = (address: string, name: string) => post(address, `/api/integrations/${name}`);
+
   it('are limited by service and address', async () => {
-    const hook = (address: string, name: string) => post(address, `/api/integrations/${name}`);
     for (let i = 0; i < 20; i += 1) expect((await hook(OTHER, 'recall/webhook')).status).toBe(200);
     expect((await hook(OTHER, 'recall/webhook')).status).toBe(429);
     expect((await hook(OTHER, 'whatsapp/webhook')).status).not.toBe(429);
@@ -161,6 +162,28 @@ describe('webhooks', () => {
     for (let i = 0; i < LIMIT; i += 1) expect((await refused(STRANGER)).status).toBe(404);
     expect((await refused(STRANGER)).status).toBe(429);
     expect((await refused(OTHER)).status).toBe(404);
+  });
+
+  it('refused ones of one service do not close the others, from the same address', async () => {
+    for (let i = 0; i < LIMIT; i += 1) await post(STRANGER, '/api/integrations/ashby-partner/assessment.list');
+    expect((await post(STRANGER, '/api/integrations/ashby-partner/assessment.list')).status).toBe(429);
+    expect((await hook(STRANGER, 'whatsapp/webhook')).status).not.toBe(429);
+    expect((await hook(STRANGER, 'recall/webhook')).status).not.toBe(429);
+  });
+
+  it('Recall reaches the API through the website, so refused calls there never close it early', async () => {
+    const wrong = () => via(STRANGER, '/api/integrations/recall/realtime');
+    for (let i = 0; i < 2 * LIMIT; i += 1) {
+      const { status } = await wrong();
+      expect(status).toBeGreaterThanOrEqual(400);
+      expect(status).not.toBe(429);
+    }
+    expect((await hook(STRANGER, 'recall/realtime')).status).toBe(200);
+  });
+
+  it.each(['recall/webhook/', 'Recall/Webhook'])('a webhook URL spelled %s is still a webhook', async (path) => {
+    await drain(STRANGER);
+    expect((await hook(STRANGER, path)).status).not.toBe(429);
   });
 
   it('staff routes under the same prefix are not webhooks', async () => {

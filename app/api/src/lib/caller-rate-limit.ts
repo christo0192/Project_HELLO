@@ -6,7 +6,8 @@
  *             the Lexy workers, the interview watcher and the rest (RATE_LIMIT_WORKER)
  *   webhook   a webhook of an outside service: per service and address (RATE_LIMIT_WEBHOOK). The
  *             signature is checked later, over the body, so the refused ones are counted when they are
- *             answered: an address may have at most RATE_LIMIT_IP refused calls
+ *             answered: an address may have at most RATE_LIMIT_IP refused calls per service. Not for
+ *             Recall: its calls come through the website and share an address with its visitors
  *   user      a bearer token this project signed: per account (RATE_LIMIT_USER). The signature is
  *             checked here with the published key, without asking the sign-in service
  *   address   everything else, wrong secrets and tokens included: per address (RATE_LIMIT_IP)
@@ -31,7 +32,7 @@ export interface CallerRateLimits {
 type Lane = 'address' | 'user' | 'worker' | 'webhook' | 'webhook_refused';
 
 const MIN_SECRET_LENGTH = 32;
-const WEBHOOK_PATH = /^\/api\/integrations\/(?:(ashby|livekit-phone|whatsapp)\/webhook|(recall)\/(?:webhook|realtime)|(plivo|plivo-callback|ashby-partner)\/.+)$/;
+const WEBHOOK_PATH = /^\/api\/integrations\/(?:(ashby|livekit-phone|whatsapp)\/webhook|(recall)\/(?:webhook|realtime)|(plivo|plivo-callback|ashby-partner)\/.+?)\/?$/i;
 
 const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
 
@@ -80,8 +81,8 @@ export function createCallerRateLimit(limits: CallerRateLimits): RequestHandler 
 
   const webhook = (req: Request, res: Response, next: NextFunction, service: string): void => {
     const address = getClientIp(req);
-    const refusedKey = `caller:webhook-refused:${address}`;
-    const refused = getRateLimitStore().get(refusedKey);
+    const refusedKey = `caller:webhook-refused:${service}:${address}`;
+    const refused = service === 'recall' ? undefined : getRateLimitStore().get(refusedKey);
     if (refused && refillBucket(refused, Date.now(), limits.address).tokens < 1) {
       spend(res, next, 'webhook_refused', refusedKey, limits.address);
       return;
@@ -109,7 +110,7 @@ export function createCallerRateLimit(limits: CallerRateLimits): RequestHandler 
       spend(res, next, 'worker', `caller:worker:${group}`, limits.worker);
       return;
     }
-    const service = WEBHOOK_PATH.exec(req.path)?.slice(1).find(Boolean);
+    const service = WEBHOOK_PATH.exec(req.path)?.slice(1).find(Boolean)?.toLowerCase();
     if (service) {
       webhook(req, res, next, service);
       return;
