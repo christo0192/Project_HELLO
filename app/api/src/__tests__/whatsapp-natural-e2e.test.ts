@@ -84,10 +84,12 @@ function rpcClient(db: Db): SupabaseClient {
       const keys = Object.keys(args);
       const params = keys.map((k) => {
         const v = args[k];
+        if (k === 'p_ids') return `{${(v as string[]).join(',')}}`;
         return v !== null && typeof v === 'object' ? JSON.stringify(v) : v;
       });
       const list = keys.map((k, i) => {
         const v = args[k];
+        if (k === 'p_ids') return `${k} => $${i + 1}::uuid[]`;
         return `${k} => $${i + 1}${v !== null && typeof v === 'object' ? '::jsonb' : ''}`;
       });
       try {
@@ -130,8 +132,10 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
   const isTick = (b: Record<string, unknown>) => b.status === 'read';
   const requests = () => meta.requests.filter((q) => !isTick(q.body));
   const ticksSent = () => meta.requests.filter((q) => isTick(q.body));
+  /** Everything sent since the last look to the person the walk is with (others of the same day are not in it). */
+  let current = '';
   const fresh = (): string[] => {
-    const got = requests().slice(shown).map((q) => wire(q.body));
+    const got = requests().slice(shown).filter((q) => q.body.to === current).map((q) => wire(q.body));
     shown = requests().length;
     return got;
   };
@@ -187,6 +191,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
   // ── the candidate ──
   let seq = 0;
   const post = async (p: P, message: Record<string, unknown>, delayMs = 500) => {
+    current = p.phone;
     const timestamp = String(Math.floor(now.getTime() / 1000));
     ms(delayMs);
     const app = express();
@@ -205,7 +210,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       const b = meta.requests[i]!.body;
       if (b.to !== p.phone) continue;
       const it = (b.interactive as { action?: { buttons?: { reply: { id: string; title: string } }[] } } | undefined)?.action?.buttons?.find((x) => x.reply.title.startsWith(title));
-      if (it) return post(p, { type: 'interactive', interactive: { type: 'button_reply', button_reply: it.reply } });
+      if (it) return post(p, { type: 'interactive', interactive: { type: 'button_reply', button_reply: it.reply }, context: { id: meta.ids[i] } });
       if (b.type === 'template') {
         const comps = (b.template as { components: { type: string; parameters: { payload?: string }[] }[] }).components.filter((c) => c.type === 'button');
         return post(p, { type: 'button', button: { payload: comps[title === 'Not interested' ? 1 : 0]!.parameters[0]!.payload, text: title }, context: { id: meta.ids[i] } });
@@ -228,6 +233,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
     n += 1;
     const d5 = `08${String(100 + n)}`;
     const eng = String((await one(`select _wa.fx($1, $2, $3) as id`, [`nc-${n}`, d5, lane === 'cold' ? 'cold' : null])).id);
+    current = `9199992${d5}`;
     expect(await send()).toEqual([lane === 'cold' ? '[template christy_cold_interest_v1]' : '[template christy_warm_tap_v1]']);
     min(3);
     return { eng, phone: `9199992${d5}` };
@@ -236,6 +242,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
     n += 1;
     const c = lane === 'cold';
     const r = await one(`select _wa.eng(_wa.link($1, 'b', _wa.mapping($1, _wa.r('legacy'), ${c ? `_wa.r('cold')` : 'null'}), _wa.cand_of($2), ${c ? `'cold'` : 'null'})) as id`, [`nc-${n}`, p.eng]);
+    await db.query(`update screening_v2.ashby_job_mappings set label = 'Sales Advisor' where external_job_id = $1`, [`nc-${n}-job`]);
     await send();
     return { eng: String(r.id), phone: p.phone };
   };
@@ -369,33 +376,33 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await answerOf()).toEqual([]);
     });
 
-    it('B1: "yes" to "Shall I call you on Friday at 5 PM?": off nothing happens, on it is booked once', async () => {
+    it('B1: "yes" to "Shall I call you tomorrow at 5 PM?": off nothing happens, on it is booked once', async () => {
       await natural(false);
       const p = await person('warm');
-      await say(p, 'friday 5 pm'); expect((await send())[0]).toMatch(/^Shall I call you on Fri .* at 5 PM\?/);
+      await say(p, 'tomorrow 5 pm'); expect((await send())[0]).toMatch(/^Shall I call you on \w{3} .* at 5 PM\?/);
       expect(await talk(p, 'yes')).toEqual([]);
       expect(await state(p)).toMatchObject({ booked: null });
       await natural(true);
       const q = await person('warm');
-      await say(q, 'friday 5 pm'); await send();
+      await say(q, 'tomorrow 5 pm'); await send();
       const out = await talk(q, 'yes');
       expect(out).toHaveLength(1);
-      expect(out[0]).toMatch(/^Done\. I'll call you on Fri .*5 PM/);
-      expect((await state(q)).booked).toMatch(/^Fri .* 17:00$/);
+      expect(out[0]).toMatch(/^Done\. I'll call you on \w{3} .*5 PM/);
+      expect((await state(q)).booked).toMatch(/ 17:00$/);
       expect(await talk(q, 'yes')).not.toContain(out[0]);
-      expect((await state(q)).booked).toMatch(/^Fri .* 17:00$/);
+      expect((await state(q)).booked).toMatch(/ 17:00$/);
     });
 
     it('B1 cold: before any Yes, the typed yes books that time; it no longer means "call me now"', async () => {
       await natural(false);
       const p = await person('cold');
-      await say(p, 'friday 5 pm'); await send();
+      await say(p, 'tomorrow 5 pm'); await send();
       expect(await talk(p, 'yes')).toEqual([REPLY_YES_IN_HOURS]);
       expect(await state(p)).toMatchObject({ booked: null, dialable: true });
       await natural(true);
       const q = await person('cold');
-      await say(q, 'friday 5 pm'); await send();
-      expect((await talk(q, 'yes'))[0]).toMatch(/^Done\. I'll call you on Fri /);
+      await say(q, 'tomorrow 5 pm'); expect((await send())[0]).toMatch(/^Shall I call you on \w{3} .* at 5 PM/);
+      expect((await talk(q, 'yes'))[0]).toMatch(/^Done\. I'll call you on /);
       expect(await state(q)).toMatchObject({ answer: 'yes', dialable: false });
       expect((await state(q)).booked).toMatch(/17:00$/);
     });
@@ -414,26 +421,24 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await state(q)).toMatchObject({ tapped: true });
     });
 
-    it('B3, N6: "are you not interested?": off a yes is silent, on a plain yes closes and "ok" asks again', async () => {
+    it('B3, N6: "are you not interested?": off a yes is silent, on a plain yes closes, "ok" asks again and "no" keeps it open', async () => {
+      const decline = async (p: P) => {
+        const out = await talk(p, 'I have taken another job so I will not go ahead', { action: 'no', reply: '' });
+        expect(out).toHaveLength(1);
+        expect(out[0]).toContain('not interested in this role?');
+      };
       await natural(false);
-      const p = await person('warm');
-      await say(p, 'no'); await send();
+      const p = await person('warm'); await decline(p);
       expect(await talk(p, 'yes')).toEqual([]);
-      expect(await state(p)).toMatchObject({ closed_reason: null });
+      expect(await state(p)).toMatchObject({ closed_reason: null, closed: false });
       await natural(true);
-      const q = await person('warm');
-      await say(q, 'no'); const ask = await send();
-      expect(ask[0]).toContain('not interested in this role?');
-      const okAnswer = await talk(q, 'ok');
-      expect(okAnswer).toHaveLength(1);
+      const q = await person('warm'); await decline(q);
+      expect((await talk(q, 'ok'))[0]).toContain('not interested in this role?');
       expect(await state(q)).toMatchObject({ closed_reason: null, closed: false });
-      const r = await person('warm');
-      await say(r, 'no'); await send();
+      const r = await person('warm'); await decline(r);
       expect(await talk(r, 'yes')).toHaveLength(1);
-      expect(await state(r)).toMatchObject({ closed: true });
-      expect((await state(r)).closed_reason).not.toBeNull();
-      const s = await person('warm');
-      await say(s, 'no'); await send();
+      expect(await state(r)).toMatchObject({ closed_reason: 'whatsapp_not_interested', closed: true });
+      const s = await person('warm'); await decline(s);
       expect(await talk(s, 'no')).toEqual([NATURAL_STILL]);
       expect(await state(s)).toMatchObject({ closed_reason: null, closed: false, pending_confirm: null });
     });
@@ -477,9 +482,11 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       const q = await person('warm'); min(125); await completeCall(q); await send();
       await say(q, 'what happens next?'); await answerOf({ action: 'unknown', reply: '' });
       expect(given.at(-1)!.call_status).toContain('Your screening call with this candidate is done.');
+      expect(await talk(q, 'ok')).toEqual([NATURAL_CALL_DONE]);
       expect(await talk(q, 'call me now')).toEqual([NATURAL_CALL_DONE]);
-      expect(await talk(q, 'yes')).toHaveLength(1);
-      expect(await state(q)).toMatchObject({ calls: 1, dialable: false, booked: null, tapped: false });
+      // After our own closing line a closing word gets no reply, as between people.
+      expect(await talk(q, 'yes')).toEqual([]);
+      expect(await state(q)).toMatchObject({ calls: 1, closed: true, booked: null, tapped: false });
     });
 
     it('E, walk 16: the first application is finished, one is open: off the fixed line, on an answer for the open one', async () => {
@@ -615,7 +622,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
 
     it('N11: a thumbs up on a time question repeats it once and books nothing', async () => {
       const p = await person('warm');
-      await say(p, 'friday 5 pm'); const [ask] = await send(); min(1);
+      await say(p, 'tomorrow 5 pm'); const [ask] = await send(); min(1);
       await thumb(p);
       expect(await answerOf()).toEqual([ask]);
       await thumb(p);
@@ -643,7 +650,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
 
     it('"yes", then "but after 6" two seconds later: only the first agreed time can stand, and the second message is answered', async () => {
       const p = await person('warm');
-      await say(p, 'friday 5 pm'); await send(); min(1);
+      await say(p, 'tomorrow 5 pm'); await send(); min(1);
       await say(p, 'yes'); ms(2000); await say(p, 'but after 6');
       const out = await answerOf({ action: 'reply', reply: 'Sure. You can send me another time, for example: tomorrow 6:30 pm.' });
       expect(out.length).toBeGreaterThanOrEqual(1);
@@ -658,9 +665,11 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await state(p)).toMatchObject({ booked: null });
     });
 
-    it('N5: "ok" to our notice that we will call gets the notice once more, and no second call', async () => {
+    it('T16: "ok" while a call is planned: silence right after our own line, else one true line; no second call', async () => {
       const p = await person('cold');
       await talk(p, 'yes');
+      expect(await talk(p, 'ok')).toEqual([]);
+      await talk(p, 'what are the working hours?', HOURS);
       expect(await talk(p, 'ok')).toEqual([NATURAL_ACK]);
       expect(await state(p)).toMatchObject({ answer: 'yes', calls: 0 });
     });
