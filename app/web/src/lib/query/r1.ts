@@ -99,6 +99,8 @@ export const r1Keys = {
     r1MeetBookingsPath({ ...query, cursor: null }),
   ],
   settings: (p: QueryPrefix): QueryKey => queryKeys.admin(p, 'r1-settings'),
+  /** Whether R1 can be sent now (`GET /api/interview-rounds/availability`, writes nothing), for `R1Section`. */
+  availability: (p: QueryPrefix): QueryKey => [...areaKeys.r1(p), 'availability'],
 } as const;
 
 /* ── The R1 list ────────────────────────────────────────────────────────── */
@@ -223,4 +225,6 @@ export function r1SettingsSaved({ client, caching }: AppQueryClient, prefix: Que
   const key = r1Keys.settings(prefix);
   client.setQueryData<R1SettingsResponse>(key, saved);
   void client.invalidateQueries({ queryKey: areaKeys.admin(prefix), predicate: (query) => !sameKey(query.queryKey, key) });
+  // A pause, a limit or the switch decides whether R1 can be sent.
+  void client.invalidateQueries({ queryKey: r1Keys.availability(prefix) });
 }

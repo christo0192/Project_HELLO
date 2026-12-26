@@ -399,9 +399,9 @@ export function CandidateDetailPage() {
   // ONE attempt list for the page, shared by the Profile rail and the Phone
   // screening tab's call recordings. Each copy is mounted only while its tab is
   // open (one player at a time), so self-loading copies would refetch on every
-  // tab switch. Loaded once the page itself has loaded, as the Profile copy
-  // always was; reset whenever the candidate changes.
-  const phoneAttempts = usePhoneAttemptHistory(id ?? "", Boolean(id && detail));
+  // tab switch. Asked for together with the record, so it is there one answer
+  // sooner; reset whenever the candidate changes.
+  const phoneAttempts = usePhoneAttemptHistory(id ?? "", Boolean(id));
 
   // Silent refresh: re-read the candidate (its session list feeds the Phone
   // screening tab) without unmounting the page. Used when a live call completes.

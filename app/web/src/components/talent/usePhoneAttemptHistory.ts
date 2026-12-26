@@ -3,11 +3,19 @@
  *
  * Its own module (not CandidateOverviewSections.tsx) so that component file
  * keeps exporting only components (react-refresh/only-export-components).
+ *
+ * The first page goes through the tab's data cache (15 s, like the record; the read writes no audit row):
+ * coming back shows the held calls at once. Older pages and `reload` always ask.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
+import { FRESH, queryKeys } from '../../lib/query/keys';
+import { heldAnswer, readThroughCache } from '../../lib/query/r1';
+import { useAppQueryClient, useQueryPrefix } from '../../lib/query/scope';
 import type { CandidatePhoneAttempt } from '../../types';
+
+type AttemptPage = Awaited<ReturnType<typeof api.getCandidatePhoneAttempts>>;
 
 /**
  * The attempt list for one candidate, loaded once and shareable.
@@ -28,13 +36,17 @@ export interface PhoneAttemptHistorySource {
 }
 
 export function usePhoneAttemptHistory(candidateId: string, enabled = true): PhoneAttemptHistorySource {
-  const [attempts, setAttempts] = useState<CandidatePhoneAttempt[] | null>(null);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const app = useAppQueryClient();
+  const prefix = useQueryPrefix();
+  const key = useMemo(() => queryKeys.candidateSub(prefix, candidateId, 'phone-attempts'), [prefix, candidateId]);
+  const held = useCallback(() => (enabled ? heldAnswer<AttemptPage>(app, key) : undefined), [app, key, enabled]);
+  const [attempts, setAttempts] = useState<CandidatePhoneAttempt[] | null>(() => held()?.attempts ?? null);
+  const [nextCursor, setNextCursor] = useState<string | null>(() => held()?.next_cursor ?? null);
   const [error, setError] = useState(false);
   // A response for a previous candidate (or a superseded reload) is ignored.
   const generation = useRef(0);
 
-  const load = useCallback((before?: string, append = false) => {
+  const load = useCallback((before?: string, again = false) => {
     if (!enabled) return;
     const gen = ++generation.current;
     setError(false);
@@ -47,10 +59,13 @@ export function usePhoneAttemptHistory(candidateId: string, enabled = true): Pho
       return;
     }
     Promise.resolve()
-      .then(() => api.getCandidatePhoneAttempts(candidateId, before))
+      .then(() => {
+        const read = () => api.getCandidatePhoneAttempts(candidateId, before);
+        return before === undefined ? readThroughCache(app, key, read, FRESH.candidate, again) : read();
+      })
       .then((result) => {
         if (gen !== generation.current) return;
-        setAttempts((current) => append && current ? [...current, ...result.attempts] : result.attempts);
+        setAttempts((current) => before !== undefined && current ? [...current, ...result.attempts] : result.attempts);
         setNextCursor(result.next_cursor);
       })
       .catch(() => {
@@ -58,24 +73,25 @@ export function usePhoneAttemptHistory(candidateId: string, enabled = true): Pho
         setAttempts(null);
         setError(true);
       });
-  }, [candidateId, enabled]);
+  }, [app, key, candidateId, enabled]);
 
-  // A different candidate (or the list being switched off) starts from
-  // nothing: never render, or offer to play, the previous candidate's
-  // attempts while the next one's fetch is in flight.
+  // A different candidate (or the list being switched off) starts from what is
+  // held for them, or nothing: never render, or offer to play, the previous
+  // candidate's attempts while the next one's fetch is in flight.
   useEffect(() => {
-    setAttempts(null);
-    setNextCursor(null);
+    const page = held();
+    setAttempts(page?.attempts ?? null);
+    setNextCursor(page?.next_cursor ?? null);
     setError(false);
     load();
     return () => { generation.current += 1; };
-  }, [load]);
+  }, [held, load]);
 
   return {
     attempts,
     nextCursor,
     error,
-    reload: () => load(),
-    loadOlder: () => { if (nextCursor) load(nextCursor, true); },
+    reload: () => load(undefined, true),
+    loadOlder: () => { if (nextCursor) load(nextCursor); },
   };
 }
