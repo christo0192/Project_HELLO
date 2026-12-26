@@ -11366,9 +11366,11 @@ class CallerWords:
     is not lost. In memory only: the words are never logged and never stored.
     """
 
-    __slots__ = ("_finals", "_last_turn", "stop_noted")
+    __slots__ = ("_finals", "_last_turn", "_reader", "stop_noted")
 
-    def __init__(self) -> None:
+    def __init__(self, reader: "Callable[[Any], str | None] | None" = None) -> None:
+        #: The questions' rule; an inbound call brings its own.
+        self._reader = reader or classify_midcall_withdrawal
         self._finals: deque[str] = deque(maxlen=40)
         self._last_turn = ""
         #: A stop said after the last question: it is posted only once the
@@ -11414,7 +11416,7 @@ class CallerWords:
         """
         words = self.text if words is None else " ".join(str(words).split())
         return bool(words) and (
-            classify_midcall_withdrawal(self._joined(words, continued)) == MIDCALL_OPT_OUT
+            self._reader(self._joined(words, continued)) == MIDCALL_OPT_OUT
         )
 
     def takes_back_a_stop(self, words: str | None = None, *, continued: bool) -> bool:

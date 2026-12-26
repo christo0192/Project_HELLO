@@ -597,6 +597,19 @@ class TestAnsweredIsRepeatedBeforeTheOptOut(_GateCase):
 
 
 class TestCallerWords(unittest.TestCase):
+    def test_a_call_may_bring_its_own_reader(self):
+        read = []
+
+        def never(text):
+            read.append(text)
+
+        own, usual = phone.CallerWords(never), phone.CallerWords()
+        for words in (own, usual):
+            words.on_final(_STOP)
+        self.assertFalse(own.is_midcall_stop(continued=False))
+        self.assertEqual(read, [_STOP])
+        self.assertTrue(usual.is_midcall_stop(continued=False))
+
     def test_a_turn_takes_its_own_finals_and_what_came_before(self):
         w = phone.CallerWords()
         for text in ("Yes.", "I know him.", "Stop calling me."):
