@@ -120,6 +120,14 @@ export const PHONE_PROGRESS_REASON_ALLOWLIST = [
   'whatsapp_no_reply',
   'whatsapp_undeliverable',
   'whatsapp_opt_out',
+  // 0256: an open cycle the candidate opened by calling us after an earlier one was closed. Nobody dials
+  // it until they consent or ask for a call; the second never, the person is on the do-not-call list.
+  'inbound_waiting',
+  'inbound_opted_out',
+  // 0256, from the newest attempt's `inbound_note` (not a stored state_reason): what was said on a call
+  // the candidate placed. Staff only, all four.
+  'inbound_wrong_person',
+  'inbound_opt_out',
   // 0252 (M064): abandoned_no_answer — the candidate declined our call or hung up
   // within seconds twice in this cycle ("Declined our calls twice"). Staff only.
   'rejected_twice',
@@ -129,7 +137,7 @@ const REASON_SET: ReadonlySet<string> = new Set(PHONE_PROGRESS_REASON_ALLOWLIST)
 
 /** The exact embed this module reads. Named columns only. */
 export const PHONE_PROGRESS_SELECT =
-  'candidate_id, cycle_number, created_at, state, state_reason, phone_call_attempts ( state, abandon_reason, outcome_class, admitted_at, answered_at )';
+  'candidate_id, cycle_number, created_at, state, state_reason, phone_call_attempts ( state, abandon_reason, outcome_class, admitted_at, answered_at, kind, inbound_note )';
 
 export interface PhoneProgress {
   /** Dials that reached the phone, across every cycle. null = unknown. */
@@ -164,6 +172,8 @@ export interface RawAttemptRow {
   outcome_class?: unknown;
   admitted_at?: unknown;
   answered_at?: unknown;
+  kind?: unknown;
+  inbound_note?: unknown;
 }
 
 export interface RawEngagementRow {
@@ -196,7 +206,9 @@ export interface RawEngagementRow {
  *   separate call that rang the candidate), including an in-flight `admitted`
  *   attempt. COUNTED.
  *
- * SQL equivalent: `(state <> 'abandoned' OR abandon_reason IS DISTINCT FROM
+ * - `inbound` (0256): the candidate rang US. Never a dial. NOT counted.
+ *
+ * SQL equivalent: `kind <> 'inbound' AND (state <> 'abandoned' OR abandon_reason IS DISTINCT FROM
  * 'infra_deferred') AND outcome_class IS DISTINCT FROM 'provider_error' AND
  * NOT (outcome_class IN ('cancelled','window_closed') AND answered_at IS NULL)`.
  */
@@ -205,7 +217,9 @@ export function isReachedDial(a: {
   abandon_reason?: unknown;
   outcome_class?: unknown;
   answered_at?: unknown;
+  kind?: unknown;
 }): boolean {
+  if (a.kind === 'inbound') return false;
   if (a.state === 'abandoned' && a.abandon_reason === 'infra_deferred') return false;
   if (a.outcome_class === 'provider_error') return false;
   if ((a.outcome_class === 'cancelled' || a.outcome_class === 'window_closed')
@@ -277,6 +291,23 @@ function isLater(a: RawEngagementRow, b: RawEngagementRow): boolean {
   return cycleOf(a) > cycleOf(b);
 }
 
+/**
+ * What was said on the newest call of a cycle, when the candidate placed it: "wrong person" while the
+ * cycle is still open, an opt-out when it closed the cycle. Null = the stored reason stands. A later
+ * call of either direction replaces it.
+ */
+function inboundNoteReason(row: RawEngagementRow): string | null {
+  if (!Array.isArray(row.phone_call_attempts)) return null;
+  let newest: RawAttemptRow | null = null;
+  for (const a of row.phone_call_attempts as RawAttemptRow[]) {
+    if (a && typeof a === 'object' && (newest === null || timeOf(a.admitted_at) > timeOf(newest.admitted_at))) newest = a;
+  }
+  if (newest?.kind !== 'inbound') return null;
+  if (newest.inbound_note === 'wrong_person' && isLiveCycle(row)) return 'inbound_wrong_person';
+  if (newest.inbound_note === 'opt_out_inbound' && row.state === 'opted_out') return 'inbound_opt_out';
+  return null;
+}
+
 interface Accumulator {
   dials: number;
   lastDialedMs: number;
@@ -332,7 +363,9 @@ export function reducePhoneProgress(rows: readonly RawEngagementRow[]): Map<stri
     out.set(candidateId, {
       dial_count: a.dials,
       phone_state: projectState(a.latest?.state),
-      phone_state_reason: projectPhoneStateReason(a.latest?.state_reason),
+      phone_state_reason: projectPhoneStateReason(
+        (a.latest ? inboundNoteReason(a.latest) : null) ?? a.latest?.state_reason,
+      ),
       last_dialed_at: a.lastDialedAt,
     });
   }

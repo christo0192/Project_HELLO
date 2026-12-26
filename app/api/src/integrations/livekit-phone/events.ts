@@ -205,7 +205,9 @@ export function resolvePhoneEvent(envelope: LiveKitPhoneEnvelope): PhoneEventRes
   if (eventType === undefined) return { kind: 'not_phone_event', event };
 
   // A phone-shaped LiveKit event whose participant is NOT one of ours is
-  // another feature's room. Accepted and ignored — never recorded.
+  // another feature's room. Accepted and ignored — never recorded. An INBOUND
+  // caller's leg (0256) has an identity LiveKit chose, so its joins and leaves
+  // land here too: the worker's posts, the lease sweep and reconciliation end it.
   const attemptId = attemptIdFromIdentity(envelope.participantIdentity);
   if (attemptId === undefined) return { kind: 'not_phone_event', event };
 

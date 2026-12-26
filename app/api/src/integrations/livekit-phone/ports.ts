@@ -18,6 +18,11 @@
  */
 export interface LiveKitParticipantSnapshot {
   readonly identity: string;
+  /**
+   * LiveKit's participant kind (3 = SIP), absent when the reader did not get a number. An inbound
+   * caller's leg does not carry our `phone-<attempt>` identity, so presence is judged by this instead.
+   */
+  readonly kind?: number;
 }
 
 /** A bounded, read-only view of LiveKit room state. */
@@ -49,6 +54,8 @@ export interface DuePhoneAttempt {
   readonly sessionId?: string | null;
   readonly attemptState: string;
   readonly engagementState: string;
+  /** The attempt kind. Only `inbound` is read; absent = an outbound attempt. */
+  readonly kind?: string;
 }
 
 /** A bounded, read-only view of the attempts a sweep may consider. */
