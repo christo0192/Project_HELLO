@@ -360,6 +360,7 @@ class AStopDuringTheQuestions(unittest.TestCase):
     OWN = (
         "A customer got angry once. He was rude. Anyway, I am not interested in this job. Please stop calling me.",
         "I handled customers for five years. Please stop calling me.",
+        "I handled customers for five years. I am settled. Please don't call me again.",
         "One customer complained about me. You people keep calling me at work. Stop calling me.",
         "My wife is upset with these calls. She gets angry. Please stop calling me.",
         "Ek customer gussa ho gaya tha. Aap log roz phone karte ho. Mujhe call mat karo.",
