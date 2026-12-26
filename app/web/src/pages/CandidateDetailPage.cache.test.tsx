@@ -27,6 +27,7 @@ const mockApi = {
   getMe: vi.fn(),
   listRoles: vi.fn(),
   getCandidatePhoneScreenings: vi.fn(),
+  requestCandidatePhoneCall: vi.fn(),
   getPhoneSlots: vi.fn(),
   listSessionNotes: vi.fn(),
   getRecordingDownloadUrl: vi.fn(),
@@ -264,6 +265,25 @@ describe('the candidate page and the data cache', () => {
       expect(state()?.isInvalidated).toBe(false);
       markCandidateWritten(client, prefix, 'candidate-1');
       expect(state()?.isInvalidated).toBe(true);
+    });
+
+    it('a call request whose answer was lost marks the held record and the call list as out of date', async () => {
+      mockApi.requestCandidatePhoneCall.mockRejectedValue(new Error('no answer'));
+      renderPage('?tab=profile');
+      await screen.findByRole('heading', { level: 1, name: NAME });
+      await settle();
+      const prefix = queryPrefix(null, INTERVIEWER.role);
+      const old = () => [
+        client.getQueryState(queryKeys.candidate(prefix, 'candidate-1'))?.isInvalidated,
+        client.getQueryState(queryKeys.candidateSub(prefix, 'candidate-1', 'phone-attempts'))?.isInvalidated,
+      ];
+      expect(old()).toEqual([false, false]);
+      await userEvent.click(screen.getAllByRole('button', { name: /call candidate/i })[0]);
+      const dialog = await screen.findByRole('dialog');
+      const go = within(dialog).getAllByRole('button').find((b) => !/cancel|not now|keep|close/i.test(b.textContent || b.getAttribute('aria-label') || ''));
+      await userEvent.click(go!);
+      expect(await screen.findByText('The phone screening could not be requested.')).toBeInTheDocument();
+      expect(old()).toEqual([true, true]);
     });
 
     it('the call list is asked for together with the record, not after it', async () => {

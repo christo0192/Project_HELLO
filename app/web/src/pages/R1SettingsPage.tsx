@@ -92,7 +92,7 @@ import { useAuthMe } from '../lib/auth';
 import { lexyBotsEnabledFor } from '../lib/lexy-bots';
 import { FRESH } from '../lib/query/keys';
 import { heldAnswer, r1Keys, r1SettingsSaved, readThroughCache } from '../lib/query/r1';
-import { useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
+import { markOld, useAppQueryClient, useQueryPrefix } from '../lib/query/scope';
 
 type Load =
   | { status: 'loading' }
@@ -349,6 +349,14 @@ export function R1SettingsPage() {
     });
   }
 
+  // A save is over, answered or not, and also when the person has left the page meanwhile: what is held
+  // about the settings and about "can R1 be sent" may be behind the server. A save that landed puts the
+  // new settings in right after this (r1SettingsSaved).
+  function saveOver() {
+    markOld(cache.client, r1Keys.settings(prefix));
+    markOld(cache.client, r1Keys.availability(prefix));
+  }
+
   async function persist() {
     if (!saved || !draft) return;
     const patch = settingsPatch(draft, saved);
@@ -389,6 +397,7 @@ export function R1SettingsPage() {
             : 'The settings could not be saved. Nothing was changed; try again.',
       );
     } finally {
+      saveOver();
       setSaving(false);
     }
   }
@@ -487,6 +496,7 @@ export function R1SettingsPage() {
     } catch {
       setReadingError('The reading could not be saved. Nothing was changed; try again.');
     } finally {
+      saveOver();
       setReadingSaving(false);
     }
   }
