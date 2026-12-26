@@ -455,7 +455,8 @@ def _order_after_now(said: str) -> bool:
 
 def without_wrong_number(text: Any) -> str:
     """The reply without its "wrong number", which hides a stop from the classifier."""
-    return _WRONG_WORDS_RE.sub(" ", str(text or ""))
+    said = re.sub(r"\b(call(?:ing)? (?:this|the) )wrong (?=number\b)", r"\1", str(text or ""), flags=re.IGNORECASE)
+    return _WRONG_WORDS_RE.sub(" ", said)
 
 
 def asks_to_stop_calls(text: Any) -> bool:

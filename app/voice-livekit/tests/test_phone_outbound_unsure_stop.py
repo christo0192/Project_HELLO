@@ -105,6 +105,22 @@ class TestTheReaderOfTheLeg(unittest.TestCase):
         self.assertIs(phone.midcall_withdrawal_reader(inbound=False), phone.classify_outbound_midcall_withdrawal)
         self.assertIs(phone.midcall_withdrawal_reader(inbound=True), phone.classify_inbound_midcall_withdrawal)
 
+    def test_a_request_beside_not_interested_is_no_plain_decline(self):
+        for inbound in (False, True):
+            read = phone.midcall_withdrawal_reader(inbound=inbound)
+            for text in ("Not interested, don't call me again. That is what I hear every day.",
+                         "Not interested in this. Stop calling me. I hear it all day."):
+                with self.subTest(text, inbound=inbound):
+                    self.assertEqual(read(text), phone.MIDCALL_UNSURE)
+            self.assertEqual(read("I'm not interested in this role."), phone.MIDCALL_DECLINE)
+
+    def test_and_hang_up_is_one_more_order(self):
+        for text in ("Stop calling me and hang up.", "Don't call me again and please cut the call."):
+            with self.subTest(text):
+                self.assertEqual(phone.classify_outbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
+        self.assertNotEqual(phone.classify_outbound_midcall_withdrawal(
+            "Stop calling me and hang up. I hear that daily."), phone.MIDCALL_OPT_OUT)
+
     def test_a_decline_and_a_withdrawal_keep_their_ways(self):
         for text in ("I'm not interested in this role.", "I want to withdraw my application.", "I sold courses."):
             with self.subTest(text):

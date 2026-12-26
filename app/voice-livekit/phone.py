@@ -11306,7 +11306,7 @@ def classify_inbound_midcall_withdrawal(text: Any) -> str | None:
     if ours and phone_inbound.nothing_but_the_order(value):
         return MIDCALL_OPT_OUT
     found = classify_midcall_withdrawal(value)
-    if ours or found in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT):
+    if ours or found in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) or _a_decline_with_a_request(found, value):
         return MIDCALL_UNSURE
     if found is None and phone_inbound.sounds_like_a_stop(value) and not (
             is_callback_request(value) or phone_inbound.time_in_the_same_turn(value)):
@@ -11828,9 +11828,11 @@ _ASK_BESIDE_NOT_RE = re.compile(r"\bchanged my number\b|\band i will (?:complain
 #: directions share, word for word. Single allowed words are not enough: "I am
 #: okay with that" is what a caller says about somebody else's stop.
 _ASK_BESIDE_HI_RE = re.compile(r"\b(?:mujhe|hume|humein|dobara|phir se|kabhi|ab|aage se)(?: |$)")
+#: "... and hang up" is one more order to us.
+_ASK_OWN_CLAUSE = r"(?:" + phone_inbound.OWN_CLAUSE + r"|(?:hang up|disconnect|(?:cut|end) (?:the|this) call)(?: now)?)"
 _ASK_OWN_REASON_RE = re.compile(
-    r" ?(?:(?:and|so|because|but|or|again|otherwise|please|no|yes) ?){0,3}(?:" + phone_inbound.OWN_CLAUSE
-    + r"(?: (?:(?:and|so|because|but|or|please) ){0,2}" + phone_inbound.OWN_CLAUSE + r"){0,2})?"
+    r" ?(?:(?:and|so|because|but|or|again|otherwise|please|no|yes) ?){0,3}(?:" + _ASK_OWN_CLAUSE
+    + r"(?: (?:(?:and|so|because|but|or|please) ){0,2}" + _ASK_OWN_CLAUSE + r"){0,2})?"
     r"(?: (?:and|so|because|but|or|please)){0,2} ?")
 _ASK_NO_REASON = frozenset("or and but so no yes please i you want am should must would now immediately".split())
 
@@ -11865,12 +11867,22 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     """
     value = _wd_normalise(text)
     found = classify_midcall_withdrawal(value)
+    if _a_decline_with_a_request(found, value):
+        return MIDCALL_UNSURE
     if found != MIDCALL_OPT_OUT or _only_a_stop(_GATE_KEEP_NUMBER_RE.sub(" ", value), sure=True):
         return found
     if (_DEVANAGARI_RE.search(value) or phone_inbound.asks_for_the_list(value)) and (
             phone_inbound.nothing_but_the_order(value)):
         return found
     return MIDCALL_UNSURE
+
+
+def _a_decline_with_a_request(found: str | None, value: str) -> bool:
+    """"Not interested, don't call me again. I hear that every day": the request
+    was read as somebody else's, so the "not interested" beside it is no surer.
+    A decline counts silence as a stop; an unsure stop does not."""
+    return found == MIDCALL_DECLINE and not opt_out_is_not_now(value) and bool(
+        _ask_hits(_ask_clean(value), during=True))
 
 
 def midcall_withdrawal_reader(*, inbound: bool) -> Callable[[Any], str | None]:
