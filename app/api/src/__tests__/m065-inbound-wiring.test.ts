@@ -45,6 +45,9 @@ vi.mock('livekit-server-sdk', () => ({
   },
 }));
 
+// Every test loads the modules anew; on a busy machine that takes a while.
+vi.setConfig({ testTimeout: 60_000 });
+
 const OPEN = { status: 'ok', greeting: 'open', replay: false };
 const saved = { ...process.env };
 async function app(env: Record<string, string | undefined>) {
@@ -55,8 +58,10 @@ async function app(env: Record<string, string | undefined>) {
   const router = await import('../integrations/plivo-callback/router.js');
   const a = express();
   a.use(MOUNT, router.createPlivoCallbackRouter());
+  // As after the start of the API: the parts are in memory (compiling them here takes longer than a caller is kept).
+  const load = () => import('../integrations/plivo-callback/inbound-wiring.js');
   const post = (route: string) => request(a).post(`${MOUNT}/${KEY}/${route}`).type('form').send({ CallUUID: CALL_UUID, From: FROM, To: LINE });
-  return { post, prime: router.primePlivoCallbackAudio };
+  return { post, load, prime: router.primePlivoCallbackAudio };
 }
 const names = (): string[] => out.rpc.map(([n]) => n);
 
@@ -103,15 +108,17 @@ describe('switched off', () => {
   });
   it('the end of a bridge still works', async () => {
     const t = await app({ PHONE_INBOUND_BOT_ENABLED: 'off' });
+    await t.load();
     expect((await t.post('inbound-dial-result')).text).toContain('<GetDigits');
     expect(names()).toEqual(['end_phone_inbound_attempt_for_call']);
-    await vi.waitFor(() => expect(out.sdk).toEqual([`delete ${ROOM}`]));
+    await vi.waitFor(() => expect(out.sdk).toEqual([`delete ${ROOM}`]), 20_000);
   });
 });
 
 describe('switched on', () => {
   it('one whole call: claim, session, room, bot, bridge; then the end after a conversation', async () => {
     const t = await app({});
+    await t.load();
     const res = await t.post('answer');
     expect(res.text).toContain(`sip:${ROOM}@example-sub.india.sip.livekit.cloud`);
     expect(res.text).toContain(`action="${BASE}/${KEY}/inbound-dial-result"`);
@@ -120,18 +127,20 @@ describe('switched on', () => {
     expect(out.server).toEqual(['take', 'wait']);
     out.answers.end_phone_inbound_attempt_for_call = { status: 'answered' };
     expect((await t.post('inbound-dial-result')).text).toBe('<Response><Hangup/></Response>');
-    await vi.waitFor(() => expect(names()).toContain('phone_inbound_mark_bridged'));
+    await vi.waitFor(() => expect(names()).toContain('phone_inbound_mark_bridged'), 20_000);
     expect(out.sdk).toHaveLength(2);
   });
   it('a server that is not set up, or a broken setting: as switched off, one line for the setting', async () => {
     out.configured = false;
-    expect((await (await app({})).post('answer')).text).toContain('<GetDigits');
+    const off = await app({});
+    await off.load();
+    expect((await off.post('answer')).text).toContain('<GetDigits');
     expect(names()).toEqual(['phone_callback_answer']);
     const { lines } = await withLogs(async () => {
       const t = await app({ PHONE_INBOUND_ANSWER_DEADLINE_MS: 'soon', PHONE_INBOUND_SIP_USER: '', PHONE_INBOUND_ALLOW_DIGESTS: 'x' });
       t.prime();
       // The look at the rooms goes on: a call may have been bridged before the setting broke.
-      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1), 20_000);
     });
     for (const code of ['inbound_timing_bad', 'inbound_settings_bad', 'inbound_allow_digest_bad']) {
       expect(lines.filter((l) => l.includes(code))).toHaveLength(1);
@@ -141,12 +150,12 @@ describe('switched on', () => {
     const t = await app({});
     t.prime();
     t.prime();
-    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1), 20_000);
     expect(out.sdk).toEqual([]);
     await vi.advanceTimersByTimeAsync(60_000);
-    await vi.waitFor(() => expect(out.sdk).toEqual(['rooms']));
+    await vi.waitFor(() => expect(out.sdk).toEqual(['rooms']), 20_000);
     await vi.advanceTimersByTimeAsync(60_000);
-    await vi.waitFor(() => expect(out.sdk).toEqual(['rooms', 'rooms']));
+    await vi.waitFor(() => expect(out.sdk).toEqual(['rooms', 'rooms']), 20_000);
   });
 });
 

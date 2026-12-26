@@ -55,7 +55,7 @@ function setup(over: {
   app.use(MOUNT, createPlivoCallbackRouter(deps));
   const post = (route: string, params: Record<string, string> = {}) => request(app).post(`${MOUNT}/${KEY}/${route}`).type('form')
     .send({ CallUUID: CALL_UUID, From: FROM, To: LINE, ...params });
-  return { post, asked, app, names: () => asked.map(([n]) => n) };
+  return { post, asked, app, deps, names: () => asked.map(([n]) => n) };
 }
 
 describe('/answer with inbound calls on', () => {
@@ -141,6 +141,17 @@ describe('/answer with inbound calls on', () => {
       expect(bad, c.name).toEqual(await runCase(c, createPlivoCallbackRouter));
     }
   });
+});
+
+it('B14 the real parts take too long to load: today\'s path for a call, goodbye for the end of a bridge', async () => {
+  const t = setup();
+  const app = express();
+  app.use(MOUNT, createPlivoCallbackRouter({ ...t.deps, inbound: { config: inboundConfig(), load: () => new Promise(() => undefined) } }));
+  const post = (route: string) => request(app).post(`${MOUNT}/${KEY}/${route}`).type('form').send({ CallUUID: CALL_UUID, From: FROM, To: LINE });
+  const start = Date.now();
+  expect((await post('answer')).text).toMatch(GREETING);
+  expect((await post('inbound-dial-result')).text).toBe(GOODBYE);
+  expect(Date.now() - start).toBeLessThan(4_500);
 });
 
 describe('/inbound-dial-result', () => {

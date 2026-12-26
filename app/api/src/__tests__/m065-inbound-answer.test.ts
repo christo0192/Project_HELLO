@@ -33,6 +33,7 @@
  *   B11  the attempt ended while the bot was coming, or no answer   message                end, room, release
  *   B12  the deadline passes in any step                            message at 5.5 s       end, room, release
  *   B13  the claim is lost between "registered" and the dispatch    message, no dispatch   end, room, release
+ *   B14  the real parts are not loaded within a second           today                  (route test)
  *   R1   the same request again, first one not through              message                room, release
  *   R2   the same request again, bot already in the room            the same bridge        nothing
  *   R3   the same request again, no session known                   message                end, release
@@ -276,6 +277,10 @@ describe('B: the way to the bot', () => {
   it('B7 the bot cannot be sent', async () => {
     await expectMessage({ dispatch: { ms: 100, value: FAIL } }, 'room_error', { dispatched: true });
     await expectMessage({ dispatch: { value: NEVER } }, 'room_error', { dispatched: true, by: 2_600 });
+  });
+  it('B7 the bot was sent too slowly: the room goes only after that request is over, which could make it again', async () => {
+    const t = await expectMessage({ dispatch: { ms: 4_000 } }, 'room_error', { dispatched: true, by: 2_600 });
+    expect(t.when('delete')!).toBeGreaterThanOrEqual(t.when('dispatch.done')!);
   });
   it('B8 the bot does not arrive: after the join wait, not later', async () => {
     const t = await expectMessage({ joinMs: 60_000 }, 'barrier', { dispatched: true, by: 4_700 });
