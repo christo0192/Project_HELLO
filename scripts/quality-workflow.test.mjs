@@ -141,11 +141,17 @@ check('both apps run the identical coverage CLI once with unchanged config', () 
     assert.equal(pkg.scripts['test:coverage'], 'vitest run --coverage');
     const step = graph.node.match(new RegExp(`working-directory: app/${app}\\n        run: ([^\\n]+)`))?.[1];
     assert.ok(step?.includes('npm test -- --coverage'));
+    assert.ok(step?.includes('npm run lint'));
     assert.ok(read(`app/${app}/vitest.config.ts`).includes("reporter: ['text', 'json-summary']"));
   }
   assert.equal(graph.node.match(/npm test -- --coverage/g)?.length, 2);
   assert.equal(graph.node.match(/run: node \.\.\/\.\.\/scripts\/report-ci-coverage\.mjs/g)?.length, 2);
   assert.doesNotMatch(graph.node, /run: npm run test:coverage/);
+});
+check('the API linter refuses files that import each other', () => {
+  const { rules } = JSON.parse(read('app/api/.oxlintrc.json'));
+  assert.equal(rules['import/no-cycle'], 'error');
+  assert.equal(JSON.parse(read('app/api/package.json')).scripts.lint, 'oxlint src');
 });
 check('caches contain only dependency downloads and are keyed on dependency files', () => {
   assert.ok(graph.node.includes('cache: npm'));

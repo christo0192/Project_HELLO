@@ -128,9 +128,11 @@ jobs:
       #    gate growing both fail here. ──
       - name: Phone Canary-0 evidence-count agreement (ADR-0013)
         run: node scripts/check-phone-canary-evidence.test.mjs
-      - name: Install, typecheck, and test API
+      # The linter has fault rules only (app/api/.oxlintrc.json), first of all: no two files import each other. The
+      # tests cannot see such a circle, and the built server can fail to start on it.
+      - name: Install, lint, typecheck, and test API
         working-directory: app/api
-        run: npm ci && npm run typecheck && npm test -- --coverage
+        run: npm ci && npm run lint && npm run typecheck && npm test -- --coverage
       # ── Phase 6 lane L4 — TST-01 coverage ratchet (L1 snippet; floors
       #    committed in app/api/vitest.config.ts; fail-closed below floor) ──
       - name: API coverage ratchet (TST-01)
