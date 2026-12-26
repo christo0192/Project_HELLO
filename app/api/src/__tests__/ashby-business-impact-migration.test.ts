@@ -351,6 +351,8 @@ describe('0140 shape', () => {
       '0255_phone_put_back_slot.sql',
       // 0256_phone_inbound_screening.sql (M065, a candidate calls in) adds columns to the phone tables and re-declares eight phone functions plus marked blocks; it alters none of these tables.
       '0256_phone_inbound_screening.sql',
+      // 0257_phone_inbound_requests.sql (M065, requests on an inbound screening) re-declares twelve functions plus marked blocks; it alters none of these tables.
+      '0257_phone_inbound_requests.sql',
       // 0260_whatsapp_natural_chat.sql (M066, a natural WhatsApp chat) adds whatsapp_natural_* functions and columns on the WhatsApp tables and re-declares whatsapp_record_inbound; it alters none of these tables.
       '0260_whatsapp_natural_chat.sql',
     ]);

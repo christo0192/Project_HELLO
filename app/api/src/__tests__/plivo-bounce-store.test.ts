@@ -61,6 +61,21 @@ describe('resolveForAnswer — bridges a live, awaiting-answer leg', () => {
     expect(String(r.candidateNumber)).toBe('[redacted]');
   });
 
+  it('never bridges an inbound attempt: that caller is already on the line', async () => {
+    for (const state of ['admitted', 'answered_unclassified']) {
+      const store = createPlivoBounceStore(
+        fakeClient({
+          attempt: { ...liveAttempt, state, kind: 'inbound' },
+          engagement: liveEngagement,
+          candidate: goodCandidate,
+        }) as never,
+      );
+      expect(await store.resolveForAnswer(ATTEMPT), state).toEqual({
+        bridgeable: false, terminal: false, answered: state !== 'admitted',
+      });
+    }
+  });
+
   it('bridges from admitted and ringing too', async () => {
     for (const state of ['admitted', 'ringing']) {
       const store = createPlivoBounceStore(

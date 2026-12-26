@@ -22,6 +22,7 @@ import {
   funnelDayBefore,
   FUNNEL_MAX_SPAN_DAYS,
 } from '../lib/funnel/summary.js';
+import { getFunnelRefresher } from '../lib/funnel/refresh.js';
 import { validateBody, validateParams, validateQuery } from '../lib/validation.js';
 import {
   adminAllowlistAddSchema,
@@ -630,9 +631,15 @@ adminRouter.get('/livekit-usage', async (_req, res, next) => {
  * conversion ratios, and the per-day series (with timing percentiles) for
  * trend charts. Empty when the rollup has not been refreshed yet — POST
  * /funnel/refresh (or the refresh loop) populates it.
+ *
+ * Like the interviewer route it brings the rollup up to date first (diff mode;
+ * lib/funnel/refresh.ts: at most 2 s waited, never an error), and reports when
+ * the figures were last checked.
  */
 adminRouter.get('/funnel/summary', validateQuery(funnelSummaryQuerySchema), async (req, res, next) => {
   try {
+    const refresher = getFunnelRefresher();
+    await refresher.ensureFresh();
     const summary = await loadFunnelSummary(supabase, {
       from: req.query.from as string | undefined,
       to: req.query.to as string | undefined,
@@ -642,6 +649,7 @@ adminRouter.get('/funnel/summary', validateQuery(funnelSummaryQuerySchema), asyn
       // this endpoint claim the default 30 regardless of how the loop is
       // actually configured — a wrong stated fact, which is worse than none.
       refreshWindowDays: env.funnelRollupWindowDays,
+      verifiedAt: refresher.verifiedAt(),
     });
     res.json(summary);
   } catch (error) {

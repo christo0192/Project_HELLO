@@ -10,6 +10,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { withoutBlocks } from './support/m065-migration.js';
 
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations/', import.meta.url));
 const FILE = '0253_phone_callback_line.sql';
@@ -149,8 +150,12 @@ describe('phone_callback_press: 0230 whatsapp_tap_press with marked hunks', () =
     expect(fromReturns(r.text)).toBe(fromReturns(tap));
   });
 
-  it('0230 itself is still the newest whatsapp_tap_press (0246 did not re-declare it)', () => {
-    const after = files().filter((f) => f > '0230_whatsapp_tap_to_call.sql');
+  it('0230 itself is still the newest whatsapp_tap_press, apart from the marked blocks of 0257', () => {
+    for (const [fn, base] of [['whatsapp_tap_press', '0230_whatsapp_tap_to_call.sql'], ['phone_callback_press', FILE]] as const) {
+      const relift = withoutBlocks('0257_phone_inbound_requests.sql', base, fn);
+      expect(relift.stripped, fn).toBe(relift.source);
+    }
+    const after = files().filter((f) => f > '0230_whatsapp_tap_to_call.sql' && f !== '0257_phone_inbound_requests.sql');
     for (const f of after) expect(read(f).includes('function screening_v2.whatsapp_tap_press('), f).toBe(false);
   });
 

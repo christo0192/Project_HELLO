@@ -30,6 +30,7 @@ vi.mock('../../../api', () => ({
 }));
 
 import { FunnelSection } from '../FunnelSection';
+import { formatDateTime } from '../statusMeta';
 
 const SUMMARY: FunnelSummaryResponse = {
   range: { from: '2026-09-01', to: '2026-09-09' },
@@ -79,6 +80,25 @@ describe('FunnelSection', () => {
     api.getFunnelSummary.mockResolvedValue(SUMMARY);
     api.listFunnelFailures.mockResolvedValue(FAILURES);
     api.refreshFunnel.mockResolvedValue({ ok: true, result: { status: 'ok', rows: 1 } });
+  });
+
+  it('says when the figures were last checked, not when one of them last changed', async () => {
+    const meta = { hr_tracking_configured: false, schema_current: true, refresh_window_days: 30 };
+    const line = () => screen.getByText(/Rollup last refreshed:/).textContent;
+    api.getFunnelSummary.mockResolvedValue({
+      ...SUMMARY, meta: { ...meta, rollup_freshness_known: true, rollup_refreshed_at: '2026-09-12T10:00:00Z' },
+    });
+    const { unmount } = render(<FunnelSection />);
+    await screen.findByText('Entered parser');
+    expect(line()).toContain(formatDateTime('2026-09-12T10:00:00Z'));
+    unmount();
+    // The check itself could not be read: the newest stored figure's own time is the honest answer.
+    api.getFunnelSummary.mockResolvedValue({
+      ...SUMMARY, meta: { ...meta, rollup_freshness_known: false, rollup_refreshed_at: null },
+    });
+    render(<FunnelSection />);
+    await screen.findByText('Entered parser');
+    expect(line()).toContain(formatDateTime('2026-09-09T10:00:00Z'));
   });
 
   it('renders the funnel stages and failure taxonomy from the endpoints', async () => {

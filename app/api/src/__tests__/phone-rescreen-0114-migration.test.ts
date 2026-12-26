@@ -16,6 +16,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { withoutBlocks } from './support/m065-migration.js';
 
 import {
   MIGRATION_0057,
@@ -114,8 +115,12 @@ describe('0114 §7 — ownership and lift source', () => {
   });
 
   it('the lift source is the newest prior declaration (0057)', () => {
+    // 0257 (requests on an inbound screening) comes after 0114: exactly this body plus marked blocks.
+    const relift = withoutBlocks('0257_phone_inbound_requests.sql', '0114_phone_outcome_integrity.sql', 'request_phone_rescreen');
+    expect(relift.stripped).toBe(relift.source);
     const declaring = readdirSync(MIGRATIONS_DIR)
-      .filter((f) => /^\d{4}_.*\.sql$/.test(f) && f !== '0114_phone_outcome_integrity.sql')
+      .filter((f) => /^\d{4}_.*\.sql$/.test(f)
+        && f !== '0114_phone_outcome_integrity.sql' && f !== '0257_phone_inbound_requests.sql')
       .sort()
       .filter((f) =>
         /function screening_v2\.request_phone_rescreen\b/.test(readFileSync(MIGRATIONS_DIR + f, 'utf8')),
