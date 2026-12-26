@@ -311,12 +311,12 @@ begin
     return jsonb_build_object('status', 'refused');
   end if;
   -- The two limits of phone_inbound_answer, so that nobody can keep the machine awake by calling again and
-  -- again. Only calls of numbers we know count for the hour, or one stranger could shut the line for everybody.
-  -- The answer writes this call's own row at the same time, so that row is never counted. As there, a
+  -- again. The hour is counted in one place for both (0256): only calls of numbers we know, each at most six
+  -- times, or one caller could shut the line for everybody. The answer writes this call's own row at the same
+  -- time, so that row is never counted. As there, a
   -- phone on the pilot list is ours and only the limit for all callers holds it.
   v_sha := screening_v2.sha256_hex(p_from);
-  if (select count(*) from screening_v2.phone_inbound_calls i
-       where i.created_at > p_now - interval '1 hour' and i.caller_sha256 is not null and i.plivo_call_uuid <> p_call_uuid) >= 120
+  if screening_v2.phone_inbound_hour_full(p_call_uuid, p_now)
      or (not exists (select 1 from screening_v2.phone_inbound_pilot l
                       where l.caller_sha256 = v_sha and l.expires_at > p_now)
          and (select count(*) from screening_v2.phone_inbound_calls i

@@ -498,6 +498,13 @@ begin
   update screening_v2.phone_inbound_pilot set expires_at = _m065s.at(10) where caller_sha256 is not null;
   perform _m065s.ok('S18 an ended entry is no entry', screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(1), _m065s.at(10))->>'status' = 'refused');
   perform screening_v2.phone_inbound_pilot_add(v_ids[1], _m065s.at(0));
+  -- One number we know that rings 130 times counts as six (phone_inbound_hour_full, 0256).
+  insert into screening_v2.phone_inbound_calls (plivo_call_uuid, greeting, caller_sha256, matched_engagement_id, created_at, updated_at)
+  select md5('m065s:one:' || i)::uuid::text, 'open', screening_v2.sha256_hex('m065s:one'), v_eng, _m065s.at(3), _m065s.at(3)
+    from generate_series(1, 130) i;
+  perform _m065s.fresh();
+  perform _m065s.ok('S18 130 calls of one number we know hold nobody else', screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(2), _m065s.at(10))->>'status' = 'claimed');
+  delete from screening_v2.phone_inbound_calls where caller_sha256 = screening_v2.sha256_hex('m065s:one');
   -- A stranger who rings 120 times holds nobody up: only calls of numbers we know are counted.
   insert into screening_v2.phone_inbound_calls (plivo_call_uuid, greeting, created_at, updated_at)
   select md5('m065s:stranger:' || i)::uuid::text, 'open', _m065s.at(3), _m065s.at(3) from generate_series(1, 130) i;
