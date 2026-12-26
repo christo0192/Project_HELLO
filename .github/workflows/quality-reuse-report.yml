@@ -1,0 +1,34 @@
+name: Quality reuse report
+
+# A report, not a check. For each merge to main it writes to the run summary whether the pull request had already
+# passed Quality with exactly the same files ("could have been reused: yes/no" and why). Nothing reads the answer:
+# main's Quality run tests everything, and the deploy waits for that run, not for this one. It is a workflow of its
+# own so that it cannot touch Quality's result, its duration or its permissions.
+#
+# Least privilege: read only. `actions: read` and `pull-requests: read` are for looking up the pull request and its runs.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Report only: whatever goes wrong here never makes the run red.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: scripts/quality-reuse-report.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Look for a pull request that tested the same files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/quality-reuse-report.mjs

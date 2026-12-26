@@ -186,6 +186,10 @@ What this means for the operator:
 - Re-running a finished deploy run deploys nothing, because its commit is already live. Use the manual run of `Deploy (Fly)` to deploy again.
 - A release made with `flyctl` alone leaves no trace in the workflow, so it is not seen.
 
+## 7c. Could main have used the pull request's result?
+
+Main's Quality run often tests files that a pull request has already tested. `quality-reuse-report.yml` writes for each merge "could have been reused: yes/no" and why to its own run summary. Yes needs a pull request with exactly the same files, which contained main's previous commit, and whose newest Quality run passed; steps that it skipped are named. It is a report: nothing reads it, main still tests everything, and it never fails.
+
 ---
 
 ## 8. Non-goals honoured

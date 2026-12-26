@@ -75,6 +75,8 @@ jobs:
         run: node scripts/check-env-contract.mjs && node scripts/check-env-contract.test.mjs
       - name: Validate Fly deploy workflow contract
         run: node scripts/deploy-fly-workflow.test.mjs
+      - name: Validate the report on whether main's run could have been reused
+        run: node scripts/quality-reuse-report.test.mjs
       - name: Validate what an automatic deploy deploys
         run: node scripts/deploy-scope.test.mjs
       - name: Validate voice worker app configs (browser vs phone isolation)
