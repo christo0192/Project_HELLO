@@ -73,6 +73,7 @@ export function lexyChatInput(item: ClaimedLexyChat, knowledge?: TurnKnowledge):
     chat: lexyHistoryForModel(item),
     // M057: only when knowledge applies; absent, the input is exactly as before.
     ...(knowledge === undefined ? {} : { knowledge }),
+    ...(item.natural === true ? { natural: true as const } : {}),
   };
 }
 

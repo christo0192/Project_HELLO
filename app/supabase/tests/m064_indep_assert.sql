@@ -2686,7 +2686,12 @@ $$;
 select _mi.crit('AC-D1', 'limit 0: nothing marked, every column as the 0195 body; hunk-strip; no new status', $c$
 declare
   x jsonb; y jsonb;
-  v_live text := (select prosrc from pg_proc where oid = 'screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)'::regprocedure);
+  -- 0254 re-declares apply_phone_event as the 0252 body plus four blocks marked `0254 opt-out` (the
+  -- opt-out before consent, phone_optout_pre_consent_assert.sql); they are cut first, so the 0252
+  -- hunk-strip below still compares the 0252 body with 0195.
+  v_live text := _mi.strip_hunks(
+                   (select prosrc from pg_proc where oid = 'screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)'::regprocedure),
+                   '-- ▼ 0254 opt-out', '-- ▲ 0254 opt-out');
   v_copy text := (select prosrc from pg_proc where oid = '_mi.apply_0195(text,text,uuid,uuid,text,integer,jsonb,timestamptz)'::regprocedure);
 begin
   x := _mi.ring('d1-busy', 'screening_v2.apply_phone_event', 0, 7, 9, 'call.busy', interval '6 seconds');

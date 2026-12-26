@@ -61,6 +61,7 @@ export function withNaturalTurns(store: WhatsappStore, onAgain: () => void): Wha
     chatSettle: (threadId, claimedAt, kind, text, action, now) =>
       settle('chat', threadId, claimedAt, { kind, text, action }, now, () => store.chatSettle(threadId, claimedAt, kind, text, action, now)),
     chatFinish: (threadId, claimedAt, now) => naturalSettle(threadId, claimedAt, 'finish', {}, now),
+    chatSettleAgain: async (threadId, claimedAt, xpp, now) => again(await naturalSettle(threadId, claimedAt, 'again', { xpp }, now), onAgain),
   };
   const { chatSettleTap, chatSettleBook } = store;
   if (typeof chatSettleTap === 'function') {

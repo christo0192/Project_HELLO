@@ -15,7 +15,9 @@ import { DROPPED_REASON_MESSAGES, runKnowledgeTry, type KnowledgeTryDeps, type K
 import type { KnowledgeStore } from '../integrations/whatsapp/knowledge-store.js';
 import { runLexyChatTick } from '../integrations/whatsapp/lexy-chat-worker.js';
 import { createSupabaseSourceStore, type SourceTurnStore } from '../integrations/whatsapp/source-store.js';
+import type { ClaimedChat, WhatsappStore } from '../integrations/whatsapp/store.js';
 import { createWhatsappKnowledgeRouter } from '../routes/whatsapp-knowledge.js';
+import { page } from './support/whatsapp-pages.js';
 
 const id = (n: number) => `0a100000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const NOW = '2026-12-23T05:00:00.000Z';
@@ -208,5 +210,56 @@ describe('S2, S20: Try it', () => {
     expect(body.messages).toHaveLength(1);
     expect(body).not.toHaveProperty('answer_from');
     expect(off.tryPages).not.toHaveBeenCalled();
+  });
+});
+
+describe('S2 to S6 with N44: a time question is open, natural chat is on, and the answer is on a page', () => {
+  const slot = 'bkask_202611041700';
+  const run = async (text: string, answers: readonly unknown[], earlier: unknown[] = []) => {
+    const asked: Record<string, unknown>[] = [];
+    const sent: unknown[][] = [];
+    let i = 0;
+    const r = await runChatTick({
+      store: {
+        chatClaim: async () => ({ status: 'ok', items: [{
+          thread_id: '11111111-1111-4111-8111-111111111111', claimed_at: '2026-11-03T06:00:00.000Z', lane: 'warm', state: 'notice_sent', job_title: 'Sales Associate',
+          job_description: '', deferrals_left: 1, natural: true, time_open: true, mid_sha: null,
+          chat: [...earlier, { from: 'christy', kind: 'reply', code: slot, voice: 'en' }, { from: 'candidate', kind: 'text', text }],
+        } as unknown as ClaimedChat] }),
+        chatSettle: async (_t: string, _c: string, kind: string, words: string | null, action: string | null) => { sent.push([kind, words, action]); return { status: 'ok', sent: 'chat' }; },
+        chatSettleAgain: async () => { sent.push(['again']); return { status: 'ok', sent: slot }; },
+      } as unknown as WhatsappStore,
+      dailyTurns: 300,
+      knowledgeFor: async () => ({ items: [], payText: null, payItemId: null, website: null, pages: [page('Perks', 'We give free health insurance to employees and their family.')] }),
+      chatDeps: { runner: { runDeepseek: async (prompt: string) => {
+        asked.push(JSON.parse(prompt) as Record<string, unknown>);
+        const a = answers[Math.min(i, answers.length - 1)];
+        i += 1;
+        return JSON.stringify(a);
+      } } as never },
+      clock: () => new Date('2026-11-03T06:00:00.000Z'),
+    });
+    return { asked, sent, outcomes: r.outcomes };
+  };
+  const fact = 'You get free health insurance for you and your family.';
+  it('a question gets the page\'s answer, once, and nothing says the time is agreed', async () => {
+    const r = await run('insurance milta hai kya?', [{ action: 'reply', reply: fact, from: ['p1'] }]);
+    expect(r.asked[0]!.pages).toMatchObject([{ title: 'Perks' }]);
+    expect(r.sent).toEqual([['reply', fact, null]]);
+    // A word about the call with it is not said: a page grounds nothing about the call (S6).
+    const both = await run('insurance milta hai kya?', [{ action: 'reply', reply: `${fact} Your call is booked for 5 PM.`, from: ['p1'] }]);
+    expect(JSON.stringify(both.sent)).toContain('health insurance');
+    expect(JSON.stringify(both.sent)).not.toMatch(/booked|5 PM/);
+  });
+  it('a "yes" the model gives for a question is asked again without yes (N44), with the page still there', async () => {
+    const r = await run('insurance milta hai kya?', [{ action: 'yes', reply: 'Great.' }, { action: 'reply', reply: fact, from: ['p1'] }]);
+    expect(r.asked).toHaveLength(2);
+    expect(r.asked[1]!.pages).toEqual(r.asked[0]!.pages);
+    expect(r.sent).toEqual([['reply', fact, null]]);
+  });
+  it('a message that asked nothing: the open time goes again, never her words from a page', async () => {
+    const r = await run('haan bilkul', [{ action: 'reply', reply: fact, from: ['p1'] }]);
+    expect(r.sent).toEqual([['again']]);
+    expect(r.outcomes).toEqual({ again_bkask_202611041700: 1 });
   });
 });

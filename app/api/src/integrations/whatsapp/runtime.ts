@@ -271,7 +271,21 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
     }
   };
 
-  const reconcileTick = async (): Promise<boolean> => {
+  // M066 (0260): "Are you not interested in this role?" that nobody answered. It runs here, not in the chat, and never
+  // asks WHATSAPP_NATURAL_ENABLED: the database switch alone holds those calls, so it alone decides (0 while it is off).
+  const naturalExpireTick = async (): Promise<boolean> => {
+    if (store.naturalExpire === undefined) return false;
+    try {
+      const r = await store.naturalExpire(clock().toISOString());
+      if (r.status !== 'ok' && r.status !== 'not_deployed') log('whatsapp_natural_expire_error', { code: r.status });
+      return r.settled > 0;
+    } catch {
+      log('whatsapp_natural_expire_throw', {});
+      return false;
+    }
+  };
+
+  const reconcileOnce = async (): Promise<boolean> => {
     try {
       const r = await store.reconcile(clock().toISOString(), WHATSAPP_RUNTIME_BOUNDS.reconcileBatch);
       if (r.status !== 'ok') {
@@ -290,6 +304,12 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
       log('whatsapp_reconcile_throw', {});
       return false;
     }
+  };
+
+  // Its own step: an error of the reconcile never keeps it from running, nor the other way round.
+  const reconcileTick = async (): Promise<boolean> => {
+    const expired = await naturalExpireTick();
+    return (await reconcileOnce()) || expired;
   };
 
   const wakeSender = options.wakeSender ?? (() => { wake('whatsapp:sender'); });

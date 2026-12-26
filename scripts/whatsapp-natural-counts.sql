@@ -6,10 +6,11 @@
 --   chats_*            WhatsApp chats in the window: all, with a booking the candidate made there, and ended (quiet
 --                      for 24 hours) right after a message the bot could not answer
 --   reply_*            how often each fixed text went out; `*_en` = with the natural words (whatsapp_messages.voice)
---   calls_held_*       questions open now that hold calls (switch on): `no` = "Are you not interested?" on a cold
---                      application, `stop` = "Do you want us to stop?". Switching off frees their calls: look first.
---                      `no` stays until the chat worker has ended it after 48 hours: a number that only grows means
---                      the chat worker is off
+--   calls_held_*       questions open now that hold calls: `no_cold` and `no_warm` = "Are you not interested?" on a cold
+--                      or a warm application, `stop` = "Do you want us to stop?" (while the switch is on). After 48
+--                      hours, or when the switch goes off, a cold `no` is settled; the cold ones that wrote again since
+--                      and every warm one are never closed: they stay held, flagged for the team. A warm one stays
+--                      held with the switch off too (nobody who typed "no" is called because of it), until they answer
 --   waiting_now        messages that wait for an answer now (more than a few means the chat worker is behind)
 with w as (select now() - interval '7 days' as since),
 msgs as (
@@ -46,10 +47,11 @@ union all select 'chats_all', count(*)::text from chats
 union all select 'chats_with_a_booking', count(*)::text from booked
 union all select 'chats_ended_after_no_answer', count(*)::text from ended
 union all select 'waiting_now', count(*)::text from screening_v2.whatsapp_chat_messages where awaiting and created_at > now() - interval '24 hours'
-union all select 'calls_held_no', count(*)::text from screening_v2.whatsapp_threads
- where lane = 'cold' and pending_confirm = 'no'
-   and exists (select 1 from screening_v2.whatsapp_messages m where m.thread_id = whatsapp_threads.id
-                and m.reply_code = 'confirm_no' and m.voice is not null and m.created_at >= whatsapp_threads.pending_confirm_at)
+union all select 'calls_held_no_' || l.lane, count(w.id)::text
+  from (values ('cold'), ('warm')) as l(lane) left join screening_v2.whatsapp_threads w on w.lane = l.lane and w.pending_confirm = 'no'
+   and exists (select 1 from screening_v2.whatsapp_messages m where m.thread_id = w.id
+                and m.reply_code = 'confirm_no' and m.voice is not null and m.created_at >= w.pending_confirm_at)
+ group by l.lane
 union all select 'calls_held_stop', count(*)::text from screening_v2.whatsapp_threads
  where pending_confirm = 'stop' and pending_confirm_at > now() - interval '48 hours'
 union all select 'reply_' || reply_code || coalesce('_' || voice, ''), count(*)::text from replies group by reply_code, voice

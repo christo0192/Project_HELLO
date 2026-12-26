@@ -159,6 +159,10 @@
 # No earlier body contains either token. 0253's call-back digits and press are new, pinned on
 # `suppress_candidate_phone` (press 9 stops calls) and `PCB01` (the press's own refusal code). Appended at the end only.
 #
+# 0254 (the opt-out said before consent) re-declares the event apply (0252 + four marked hunks: a dialing
+# opt-out on an answered attempt is applied without a consented-live session, and a lost opt-out still writes
+# the do-not-call row), pinned on `v_optout_pre_consent`. No earlier body contains it. The 0252 line stays: 0254
+# still carries the rejection rule. Appended at the end only.
 # Sources (0259, M067) adds new functions only (a missing one answers `missing`): the reading result (pinned on
 # `stale_attempt`), Make live (`waiting_guard`), the daily check's claim (`skip locked`), the page read
 # (`max_live_chars`) and the two bot reads (`in_use`, both switches). Appended at the end only.
@@ -288,6 +292,7 @@ CHECKS=(
   "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|phone_max_rejections_per_cycle"
   "screening_v2.phone_callback_digits(text,text,text,timestamptz)|suppress_candidate_phone"
   "screening_v2.phone_callback_press(uuid,timestamptz)|PCB01"
+  "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|v_optout_pre_consent"
   "screening_v2.whatsapp_source_read_done(uuid,integer,text,text,jsonb,boolean,timestamptz)|stale_attempt"
   "screening_v2.whatsapp_source_make_live(uuid,uuid,integer,uuid,text,timestamptz)|waiting_guard"
   "screening_v2.whatsapp_source_check_claim(timestamptz,integer)|skip locked"

@@ -130,6 +130,8 @@ export interface LexyChatInput {
    * message and the filter are byte for byte as before. Pay items never reach the model.
    */
   knowledge?: TurnKnowledge;
+  /** M066 (N44), a turn of natural chat: words after an action she was not offered are dropped. Absent: as before. */
+  natural?: true;
 }
 
 export type LexyChatResult =
@@ -844,7 +846,7 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
       // Interviewed (F7): nothing to cancel and nothing is "booked": her own checked words, else the
       // approved no-detail line.
       if (p.status === 'interviewed') {
-        const refusedWords = text === '' ? 'filter_empty' : filter(text, filterCtx);
+        const refusedWords = text === '' || input.natural === true ? 'filter_empty' : filter(text, filterCtx);
         return honest(refusedWords === null ? { kind: 'reply', text } : { kind: 'unknown', topic: 'process' }, aiQuestion);
       }
       return { kind: 'confirm', action: 'no' };
