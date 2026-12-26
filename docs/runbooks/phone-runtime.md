@@ -131,12 +131,12 @@ believe the two answers you will find.
 **`phone-due`** is the only loop that can reach a carrier. Its shape is: the three
 switches and then the halt gate (§4) → `listDueEngagements` → the **IST window
 preflight** (§8) → one filter pass that resolves the attempt kind, applies the runtime
-clock, allows each candidate at most one offer per pass and, for `scheduled` rows,
-applies the appointment gate → **then** fetch numbers, once, for the survivors only →
+clock, allows each candidate at most one offer per pass, for `scheduled` rows
+applies the appointment gate, and for first calls and re-dials the dial gap → **then** fetch numbers, once, for the survivors only →
 ensure a session → `dialPhoneAttempt`. The skip codes, in the order they can be emitted:
 `outside_ist_window`, `unknown_state`, `not_yet_due`, `candidate_already_offered`,
-`appointment_not_due`, `no_dialable_number`, `no_session` — the seven members of
-`PHONE_DUE_SKIPS` (`due-loop.ts`), which is the type's single source: `PhoneDueSkip` is
+`appointment_not_due`, `dial_gap_held`, `no_dialable_number`, `line_already_offered`,
+`no_session` — the members of `PHONE_DUE_SKIPS` (`due-loop.ts`), which is the type's single source: `PhoneDueSkip` is
 `typeof PHONE_DUE_SKIPS[number]`, so a code that is not in that array will not compile.
 
 It is no longer the only loop consulting the halt: `phone-dial` now refuses to *claim*
@@ -167,6 +167,34 @@ mapping, a reconnect whose session already ended) cannot be filtered in SQL, and
 refusals do not spend it, and a pass whose first read leaves it unspent reads once more,
 at most 4 × the limit (≤ 100) rows. See "HEAD BLOCKING" in `due-loop.ts` and the
 dialing SOP, section 6, for how it shows in `phone_due_diag`.
+
+**Due call-backs are read on their own (2026-12-26).** The due list is one bounded list,
+oldest `updated_at` first, so a call-back booked after a large import sat behind the whole
+import. Every pass now also asks which live appointments have started
+(`listDueCallbacks`), reads those engagements through the same `readDueBatch`, and puts
+them ahead of first calls and re-dials, behind urgent rows and reconnects. They share the
+pass's budget and every gate. With `PHONE_DUE_READ_MODE=dialable` each one is also asked of
+`list_phone_due` when its turn comes, so one that cannot be dialled is passed over. This
+read has no switch. If it fails the pass runs without it and logs
+`phone_due_callback_read_failed`, at most once a minute.
+
+**The dial gap (`PHONE_DIAL_MIN_GAP_SEC`, off at 0).** A first call or a re-dial starts only
+when that many seconds have passed since the *start* of the last real dial, so faster server
+starts do not speed the calling up. Call-backs, reconnects and urgent dials never wait, but
+they restart the clock; a put-back (`worker_not_ready`) or an admission refusal does not.
+The clock is `admitted_at` of the newest outbound attempt carrying a `dial_started_at`, read
+every pass, so it survives a restart. **It needs `PHONE_DIAL_STAMP=on`:** without the stamp
+only the process's own memory of its last dial is left. While the gap is on:
+
+* A pass that held rows logs one line, `phone_due_held` with `gap.G:held.H:ofO:diD`. That is
+  normal between two dials. It counts rows seen in the pass, not people waiting.
+* A pass that held rows, dialled nobody and saw no fault is not shown to the starvation
+  tracker, so it neither starts nor ends a `phone_due_starved` episode.
+* The first `worker_not_ready` of a pass ends the ordinary queue for that pass.
+* `phone_dial_gap_read_failed` means the clock could not be read. The process's own last dial
+  is used; just after a restart, ordinary dials wait one gap from the first failure, then go on.
+* `phone_dial_gap` with `gap.G` is logged once at boot. To turn the gap off, set 0 or remove
+  the variable and restart the API.
 
 **The `reconnecting` disjunct is the part that looks like a mistake and is not.** A
 `reconnecting` row's due time does not live in `next_eligible_at` at all — `0042` leaves
@@ -234,6 +262,12 @@ reclaiming leases, and a stuck lease holds a fleet slot until a human notices.
 | `PHONE_RUNTIME_DUE_LIMIT` | 3 | 1 | 25 | One engagement offered per pass. Safe; the lane drains slowly. | 25 per pass against a **10-slot** fleet cap: a burst exhausts the cap and every further admission answers `at_capacity`. Each row here is a call to a person, which is why the default is 3. |
 | `PHONE_RUNTIME_RECLAIM_LIMIT` | 25 | 1 | 200 | One lease reclaimed and one appointment expired per pass — a backlog of leaked slots drains one per `RECLAIM_MS`. | 200 rows per pass; the RPC itself clamps to 500, so this is within its envelope, but it is a longer lock-holding transaction. |
 | `PHONE_RUNTIME_JOB_LEASE_SECONDS` | 60 | 5 | 900 | A 5 s **queue** lease with a heartbeat every ~1.7 s. A GC pause longer than the lease loses the claim and the job is re-claimed elsewhere. | 15 minutes. A process that dies holding a claim leaves that job unavailable for up to 15 min — harmless here, because the handler does no work (§5). |
+
+One more knob is kept outside that table's `PHONE_RUNTIME_BOUNDS`, because it is not a loop
+cadence or a batch size: `PHONE_DIAL_MIN_GAP_SEC`, default 0 (off), clamped 0 to 600. The
+time between two ordinary dials is the gap **plus** the wait for the next due pass (7.5 to
+15 s apart at the default `DUE_MS`), so for a target of N dials an hour set it about 6 s
+below 3600 / N. See "The dial gap" in §2.
 
 Independently, `lib/phone-screening/config.ts` owns `PHONE_SLOT_SECONDS`,
 `PHONE_RECONNECT_BACKOFF_SECONDS`, `PHONE_RING_TIMEOUT_SECONDS`, `PHONE_LEASE_SECONDS`
@@ -859,13 +893,14 @@ has run in this process yet".
 `last_due` carries `status` (`ok` / `halted` / `disabled`), `examined`, `offered`,
 `dialing`, and `skipped` / `refusals` keyed by **stable code only** — never by row
 identity. An operator learns how many were skipped and for which reason, never which
-candidate. The seven skip codes are `outside_ist_window`, `not_yet_due`,
-`candidate_already_offered`, `appointment_not_due`, `no_dialable_number`, `no_session`
-and `unknown_state`; the refusal codes come from the dial controller and from
+candidate. The skip codes are `outside_ist_window`, `not_yet_due`,
+`candidate_already_offered`, `line_already_offered`, `appointment_not_due`,
+`dial_gap_held`, `no_dialable_number`, `no_session` and `unknown_state`; the refusal codes come from the dial controller and from
 `admit_phone_attempt` (`at_capacity`, `phone_invalid`, `kind_not_admissible`,
 `room_unavailable`, …).
 
-Two of those seven read as normal operation rather than as trouble.
+Three of those read as normal operation rather than as trouble. `dial_gap_held` is the dial
+gap doing its job (§2).
 `outside_ist_window` equal to `examined` with `offered: 0` is simply the closed hours
 (§8) — expect it on every pass between 21:00 and 09:00 IST, and expect it to be the ONLY
 skip code present, because the window preflight returns before the per-row filter runs.
