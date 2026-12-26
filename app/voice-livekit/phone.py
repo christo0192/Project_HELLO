@@ -10455,13 +10455,18 @@ _WD_OPT_OUT_RE = re.compile(
 
 #: Wordings too open to read inside an answer ("the customer said please stop
 #: calling"): an opt-out only when they are the WHOLE reply, with nothing but
-#: courtesies around them. "Stop calling" needs its "please"; "don't call me"
-#: is left out (it is often the start of "don't call me now").
+#: courtesies around them (so also "block my number": "I block my number" and
+#: "customers say block my number" are answers). "Stop calling" needs its
+#: "please"; "don't call me" is left out (it is often the start of "don't call
+#: me now").
 _WD_COURTESY = r"(?:sorry|ok|okay|hello|hi|sir|ma'?am|madam|thanks|thank\s+you|please)"
 _WD_OPT_OUT_WHOLE_RE = re.compile(
     r"(?:" + _WD_COURTESY + r"[\s,.]+){0,3}(?:"
     r"(?:(?:can|could|will|would)\s+you\s+)?(?:please|kindly)\s+stop\s+calling|"
     r"stop\s+calling[\s,]+please|"
+    r"(?:(?:no|yes|yeah)[\s,.]+)?(?:(?:(?:can|could|will|would)\s+you|i\s+want\s+you\s+to|just)\s+)?"
+    r"(?:(?:please|kindly)\s+)?block\s+my\s+(?:phone\s+|mobile\s+)?number|"
+    r"i\s+want\s+my\s+(?:phone\s+|mobile\s+)?number\s+(?:to\s+be\s+)?(?:removed|deleted|blocked)|"
     r"(?:can|could|will|would)\s+you\s+(?:please\s+|kindly\s+)?not\s+call\s+me\s+again"
     r")(?:[\s,.]+" + _WD_COURTESY + r"){0,3}[\s.!?]*",
     re.IGNORECASE,
@@ -10569,11 +10574,38 @@ def _wd_vetoed(value: str, match: "re.Match[str]", *, now_scope: bool) -> bool:
     return False
 
 
+#: "I just delete this number", "remove this number and call the next one": the
+#: caller's own work with a customer's number, not a request about theirs.
+_WD_NUMBER_HIT_RE = re.compile(r"(?:remove|delete)\s+(my|this)\b", re.IGNORECASE)
+_WD_OWN_WORK_RE = re.compile(
+    r"\b(?:i|we|you|they|he|she|will|would)\b|^\s*(?:and|then)\b", re.IGNORECASE)
+_WD_ASKS_YOU_RE = re.compile(
+    r"\b(?:please|kindly|you\s+to|(?:can|could|will|would)\s+you|"
+    r"you\s+(?:can|could|may|should|must)|(?:want|like)\s+to|so)\s*$|\b(?:please|kindly)\b", re.IGNORECASE)
+_WD_NEXT_STEP_RE = re.compile(
+    r"[^.!?,;]*?\band\s+(?!(?:do|don'?t|stop|never|please|kindly|thanks?)\b)", re.IGNORECASE)
+
+
+def _wd_own_work(value: str, match: "re.Match[str]") -> bool:
+    hit = _WD_NUMBER_HIT_RE.match(match.group())
+    if hit is None:
+        return False
+    clause = re.split(r"[,.!?;:]", value[:match.start()])[-1]
+    subject = clause
+    if hit.group(1).lower() == "my":
+        subject = " ".join(clause.split()[-1:])  # only "I remove my number" itself
+    elif _WD_NEXT_STEP_RE.match(value, match.end()):
+        return True
+    return bool(
+        _WD_OWN_WORK_RE.search(subject) and not _WD_ASKS_YOU_RE.search(clause)
+        and not _NOT_NOW_NEVER_RE.search(clause))
+
+
 def _wd_first_unvetoed(
     pattern: "re.Pattern[str]", value: str, *, now_scope: bool,
 ) -> "re.Match[str] | None":
     for match in pattern.finditer(value):
-        if not _wd_vetoed(value, match, now_scope=now_scope):
+        if not _wd_vetoed(value, match, now_scope=now_scope) and not _wd_own_work(value, match):
             return match
     return None
 
@@ -10592,8 +10624,10 @@ def classify_midcall_withdrawal(text: Any) -> str | None:
     if not value:
         return None
     if (
-        _wd_first_unvetoed(_WD_OPT_OUT_RE, value, now_scope=False) is not None
+        _wd_first_unvetoed(
+            _WD_OPT_OUT_RE, _GATE_KEEP_NUMBER_RE.sub(" ", value), now_scope=False) is not None
         or _WD_OPT_OUT_WHOLE_RE.fullmatch(value) is not None
+        or _hindi_stop_alone(value)
     ):
         return MIDCALL_OPT_OUT
     withdraw = _wd_first_unvetoed(_WD_WITHDRAW_RE, value, now_scope=True)
@@ -10846,6 +10880,32 @@ def _hindi_stop(value: str) -> bool:
                 or _HI_NEVER_AFTER_RE.match(value, match.end())):
             return True
     return False
+
+
+#: What may stand beside a Hindi request that is the whole turn. Any other word
+#: ("customer", "bolte", "raat", "log", "main") makes it an answer.
+_HI_BESIDE = frozenset(
+    "please plz kindly kripya sorry ok okay hello hi sir madam ma'am ji bhai yaar haan han nahi no aap mujhe mujhko "
+    "mereko humein hume hamein is number par pe mera mere ko dobara dubara phir fir se kabhi bhi aage aaj ke baad ab "
+    "thank you thanks कृपया प्लीज सॉरी हेलो सर मैडम जी भाई यार हां हाँ नहीं आप मुझे मुझको हमें इस नंबर पर मेरा मेरे को "
+    "दोबारा दुबारा फिर से कभी भी आगे आज के इसके बाद अब".split())
+_HI_STRICT_RE = re.compile(
+    r"(?:^|\s)(?:mat|मत|(?:karna|करना)\s+\S+|hata\w*|nikal\w*|"
+    r"हटा\S*|निकाल\S*|delete|remove|block|डिलीट|रिमूव|ब्लॉक)(?=\s|$)",
+    re.IGNORECASE)
+
+
+def _hindi_stop_alone(value: str) -> bool:
+    """The Hindi rule for the questions: at most ten words, and nothing but it.
+
+    "Call band karo" (hang up) and "number hata do" (whose?) are left out here.
+    """
+    if len(value.split()) > 10 or "?" in value or not _hindi_stop(value):
+        return False
+    stop = _HI_STOP_RE.search(value).group()
+    beside = {word.lower() for word in re.split(r"[\s,.!।]+", _HI_STOP_RE.sub(" ", value)) if word}
+    return bool(_HI_STRICT_RE.search(stop)) and beside <= _HI_BESIDE and (
+        re.match(_HI_NUMBER, stop, re.IGNORECASE) is None or bool(beside & {"mera", "mere", "मेरा", "मेरे"}))
 
 
 def gate_reply_is_a_stop(text: Any) -> bool:
