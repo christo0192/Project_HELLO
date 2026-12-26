@@ -44,7 +44,7 @@ describe('Sources migration: placement', () => {
 
 describe('S18: nothing earlier is touched', () => {
   it('declares whatsapp_source_ functions only, each once, none of them known to an earlier migration', () => {
-    expect(declared).toHaveLength(47);
+    expect(declared).toHaveLength(50);
     expect(new Set(declared).size).toBe(declared.length);
     expect(declared.every((f) => f.startsWith('whatsapp_source_'))).toBe(true);
     const before = files.filter((f) => f < FILE).map((f) => readFileSync(path.join(MIGRATIONS, f), 'utf8')).join('\n');
@@ -117,7 +117,7 @@ describe('S27: the wiring', () => {
   });
   it('the assert file names the rulings it holds', () => {
     const sql = repoFile('app/supabase/tests/whatsapp_sources_assert.sql');
-    for (const s of ['S1_', 'S4_', 'S10', 'S13_', 'S14_', 'S16_', 'S17_', 'S18_', 'S19_', 'S20_', 'S21_', 'S22', 'S25_']) {
+    for (const s of ['S1_', 'S4_', 'S10', 'S13_', 'S14_', 'S16_', 'S17_', 'S18_', 'S19_', 'S20_', 'S21_', 'S22', 'S25_', 'S33_', 'S36_', 'S39_', 'S46_']) {
       expect(sql, s).toContain(`'${s}`);
     }
     expect(sql.trimEnd().endsWith('rollback;')).toBe(true);

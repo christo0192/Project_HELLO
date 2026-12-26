@@ -37,12 +37,13 @@ describe('0215 placement and shape', () => {
     // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits third.
     // 0255 (the put-back of a booked call) re-declares abandon_phone_attempt_infra, so it sits second.
     // 0256 (a candidate calls in) re-declares eight phone bodies plus marked blocks, so it sits first.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0256');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0255');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0254');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0252');
-    expect(PHONE_MIGRATIONS[4].name).toBe('0246');
-    expect(PHONE_MIGRATIONS[5].name).toBe('0215');
+    expect(PHONE_MIGRATIONS[0].name).toBe('0257');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0256');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0255');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0254');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0252');
+    expect(PHONE_MIGRATIONS[5].name).toBe('0246');
+    expect(PHONE_MIGRATIONS[6].name).toBe('0215');
     expect(functionBody('get_phone_assessment_state')).toContain('left(v_role.jd, 1500)');
   });
 

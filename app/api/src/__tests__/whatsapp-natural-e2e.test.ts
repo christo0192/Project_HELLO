@@ -30,7 +30,7 @@ import { runSenderTick } from '../integrations/whatsapp/sender.js';
 import { createSupabaseLexyStore, createSupabaseWhatsappStore, type LexyStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
 import { LEXY_REPLY_FALLBACK, REPLY_FALLBACK, REPLY_NO_DETAIL_V2, REPLY_YES_IN_HOURS } from '../integrations/whatsapp/texts.js';
 import {
-  NATURAL_ACK, NATURAL_ASK_CALL, NATURAL_ASK_NOW, NATURAL_BYE, NATURAL_CALL_DONE, NATURAL_FALLBACK, NATURAL_STILL, NATURAL_VOICE_NOTE, NATURAL_WHICH_ROLE,
+  NATURAL_ACK, NATURAL_ASK_CALL, NATURAL_ASK_NOW, NATURAL_BYE, NATURAL_CALL_DONE, NATURAL_FALLBACK, NATURAL_NO_CALL, NATURAL_STILL, NATURAL_VOICE_NOTE, NATURAL_WHICH_ROLE,
 } from '../integrations/whatsapp/texts-natural.js';
 import { createWhatsappWebhookRouter } from '../routes/whatsapp-webhook.js';
 import { metaInboundBody, signMetaWebhook, startFakeMetaServer, type FakeMetaServer } from './support/fake-meta-whatsapp.js';
@@ -229,10 +229,13 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       from screening_v2.phone_engagements e left join screening_v2.whatsapp_threads t on t.application_link_id = e.application_link_id
      where e.id = $1`, [p.eng, now.toISOString()]);
   let n = 0;
+  /** The cycle is as old as the scene, not as the wall clock (N53 compares it with the time of our question). */
+  const born = (eng: string) => db.query('update screening_v2.phone_engagements set created_at = $2 where id = $1', [eng, now.toISOString()]);
   const person = async (lane: 'warm' | 'cold'): Promise<P> => {
     n += 1;
     const d5 = `08${String(100 + n)}`;
     const eng = String((await one(`select _wa.fx($1, $2, $3) as id`, [`nc-${n}`, d5, lane === 'cold' ? 'cold' : null])).id);
+    await born(eng);
     current = `9199992${d5}`;
     expect(await send()).toEqual([lane === 'cold' ? '[template christy_cold_interest_v1]' : '[template christy_warm_tap_v1]']);
     min(3);
@@ -243,7 +246,19 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
     const c = lane === 'cold';
     const r = await one(`select _wa.eng(_wa.link($1, 'b', _wa.mapping($1, _wa.r('legacy'), ${c ? `_wa.r('cold')` : 'null'}), _wa.cand_of($2), ${c ? `'cold'` : 'null'})) as id`, [`nc-${n}`, p.eng]);
     await db.query(`update screening_v2.ashby_job_mappings set label = 'Sales Advisor' where external_job_id = $1`, [`nc-${n}-job`]);
+    await born(String(r.id));
     await send();
+    return { eng: String(r.id), phone: p.phone };
+  };
+  /** The cycle ended with no answer and the person rang in: the open cycle nobody dials (0256). */
+  const rangIn = async (p: P): Promise<P> => {
+    await db.query(`update screening_v2.phone_engagements set state = 'dialing' where id = $1`, [p.eng]);
+    await db.query(`update screening_v2.phone_engagements set state = 'abandoned_no_answer', terminal_at = $2 where id = $1`, [p.eng, now.toISOString()]);
+    const r = await one(`insert into screening_v2.phone_engagements
+        (application_link_id, candidate_id, role_id, state, state_reason, cycle_number, no_answer_limit, inbound_only, created_at, updated_at)
+      select application_link_id, candidate_id, role_id, 'eligible', 'inbound_waiting', cycle_number + 1, 1, true, $2, $2
+        from screening_v2.phone_engagements where id = $1 returning id`, [p.eng, now.toISOString()]);
+    min(2);
     return { eng: String(r.id), phone: p.phone };
   };
   let lexyPeople = 0;
@@ -467,6 +482,64 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       min(15); expect(await send()).toEqual([]);
       await tap(p, 'Call me');
       expect(await state(p)).toMatchObject({ answer: 'yes', pending_confirm: null, closed: false, dialable: true });
+    });
+
+    it('N54, N55, N56: "na" never closes at once, "yes call" never stops the number, and a wish for a person is seen though the time goes again', async () => {
+      await natural(true);
+      for (const word of ['na', 'mat karo', 'ok not interested']) {
+        const p = await person('cold');
+        expect((await talk(p, word))[0], word).toContain('not interested in this role?');
+        expect(await state(p), word).toMatchObject({ closed_reason: null, closed: false, pending_confirm: 'no', dialable: false });
+      }
+      const q = await person('warm');
+      const asked = await talk(q, 'dont call me for Sales Advisor');
+      expect(asked).toHaveLength(1); expect(asked[0]).toContain('stop all calls');
+      expect(await talk(q, 'yes call')).toEqual(asked);
+      expect(await state(q)).toMatchObject({ pending_confirm: 'stop', closed: false, dialable: false });
+      await talk(q, 'yes');
+      expect(await state(q)).toMatchObject({ dialable: false, closed: true });
+      const r = await person('warm');
+      const time = await talk(r, 'tomorrow 5 pm');
+      await db.query("update screening_v2.whatsapp_threads set needs_team = false where id = (select id from screening_v2.whatsapp_threads order by created_at desc limit 1)");
+      expect(await talk(r, 'I want to talk to a human', { action: 'handoff', reply: '' })).toEqual(time);
+      expect(await state(r)).toMatchObject({ needs_team: true, booked: null });
+    });
+
+    it('N27: a closed-out person who rang in is promised a call only when one is planned', async () => {
+      await natural(true);
+      const marked = async (p: P) => (await one('select inbound_only and terminal_at is null as m from screening_v2.phone_engagements where id = $1', [p.eng])).m;
+      const planned = async (p: P) => { const s = await state(p); return s.dialable === true || s.booked !== null; };
+      const seen: string[] = [];
+      for (const lane of ['warm', 'cold'] as const) {
+        for (const words of ['yes', 'tomorrow 5 pm', 'call me now']) {
+          const first = await person(lane);
+          if (lane === 'cold') await talk(first, 'yes');
+          const p = await rangIn(first);
+          const said = await talk(p, words);
+          const honoured = !(await marked(p));
+          seen.push(`${lane}, ${words}: ${honoured ? 'honoured' : 'no call'}`);
+          // honoured by the phone side (0257): a real call is planned. Otherwise: one true answer, nothing moved
+          if (honoured) expect(await planned(p), `${lane}: ${words}`).toBe(true);
+          else {
+            expect(said, `${lane}: ${words}`).toEqual([NATURAL_NO_CALL]);
+            expect(await state(p), `${lane}: ${words}`).toMatchObject({ booked: null, tapped: false, dialable: false, needs_team: true });
+          }
+          const out = await talk(p, 'when will you call', { action: 'reply', reply: "I'll call you soon." });
+          expect(out, `${lane}: ${words}`).toHaveLength(1);
+          const told = JSON.stringify(given[given.length - 1]);
+          if (await planned(p)) expect(told, `${lane}: ${words}`).not.toContain('No call is planned');
+          else {
+            expect(told, `${lane}: ${words}`).toContain('No call is planned');
+            expect(out[0], `${lane}: ${words}`).not.toMatch(/\bI'?ll call|\bcalling you|\bI will call/i);
+            min(2); await tap(p, 'Call me');
+            const answer = await answerOf();
+            if (await marked(p)) expect(answer, lane).toEqual([NATURAL_NO_CALL]);
+            else expect(await planned(p), `${lane}: the button`).toBe(true);
+          }
+        }
+      }
+      // only a press ever takes the mark away
+      expect(seen).toEqual(['warm', 'cold'].flatMap((l) => [`${l}, yes: no call`, `${l}, tomorrow 5 pm: no call`, `${l}, call me now: honoured`]));
     });
 
     it('N26: an unsure stop on one application holds the calls of the other one until it is answered', async () => {

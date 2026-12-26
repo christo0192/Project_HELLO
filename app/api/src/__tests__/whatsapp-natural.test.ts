@@ -38,7 +38,7 @@ describe('N6, N7, N11: what a short typed answer says', () => {
   const table: Array<[string, ReturnType<typeof readNatural>]> = [
     ['yes', { ans: 'yes', plain: true }], ['Yes!', { ans: 'yes', plain: true }], ['yeah', { ans: 'yes', plain: true }], ['yep', { ans: 'yes', plain: true }],
     ['yes please', { ans: 'yes', plain: true }],
-    ['haan', { ans: 'yes' }], ['haan call then', { ans: 'yes' }], ['sure', { ans: 'yes' }],
+    ['haan', { ans: 'yes' }], ['haan call then', { ans: 'yes', call: true }], ['sure', { ans: 'yes' }],
     ['ok', { ans: 'ok' }], ['okay', { ans: 'ok' }], ['ok done', { ans: 'ok' }], ['ok thanks', { ans: 'ok' }], ['theek hai', { ans: 'ok' }],
     ['call me', { ans: 'want' }], ['call me now', { ans: 'want' }], ['I am interested', { ans: 'want' }],
     ['no', { ans: 'no' }], ['nahi', { ans: 'no' }], ['no thanks', { ans: 'no' }], ['no no', { ans: 'no' }],
@@ -115,7 +115,7 @@ describe('N8, N22: the words of each code', () => {
   });
   it('every nat_ code of the database has words; an unknown one renders nothing', () => {
     const sql = readFileSync(resolve(__dirname, '../../../supabase/migrations/0260_whatsapp_natural_chat.sql'), 'utf8');
-    const codes = [...new Set([...sql.matchAll(/'(nat_[a-z_]+)'/g)].map((m) => m[1]!))].filter((c) => !['nat_quiet', 'nat_media_again', 'nat_role', 'nat_role_act', 'nat_chat'].includes(c));
+    const codes = [...new Set([...sql.matchAll(/'(nat_[a-z_]+)'/g)].map((m) => m[1]!))].filter((c) => !['nat_quiet', 'nat_held', 'nat_media_again', 'nat_role', 'nat_role_act', 'nat_chat'].includes(c));
     expect(codes.length).toBeGreaterThanOrEqual(12);
     for (const code of codes) expect(renderReply(code, null), `0260 sends ${code}`).not.toBeNull();
     expect(renderReply('nat_unknown', null)).toBeNull();
@@ -331,6 +331,26 @@ describe('N4: the workers on `superseded`', () => {
     expect(callStatusFor('warm', 'call_done')).toBe(texts.NATURAL_CALL_DONE_STATUS);
     expect(callStatusFor('warm', 'call_ended')).toBe('No call is planned. Never say or hint that you will call.');
   });
+  it('N27: with no planned call neither a call nor a time is offered, whatever the two reads would say', async () => {
+    const run = async (over: Partial<ClaimedChat>) => {
+      const asked: string[] = [];
+      const seen: ChatInput[] = [];
+      await runChatTick({
+        store: {
+          chatClaim: async () => ({ status: 'ok', items: [chatItem(over)] }), chatSettle: async () => ({ status: 'ok' }), chatSettleTap: async () => ({ status: 'ok' }),
+          chatSettleBook: async () => ({ status: 'ok' }), tapOfferable: async () => { asked.push('tap'); return true; },
+          bookStatus: async () => { asked.push('book'); return { offerable: true, booked: false }; },
+        } as unknown as WhatsappStore,
+        dailyTurns: 300, tapEnabled: true, bookEnabled: true, propose: async (i: ChatInput) => { seen.push(i); return { kind: 'reply', text: 'Ten to seven.' } as never; }, clock: () => new Date(AT),
+      });
+      return { asked, tap: seen[0]?.tap, book: seen[0]?.book, asks: seen.length };
+    };
+    const ended = await run({ call: 'ended' } as Partial<ClaimedChat>);
+    expect(ended).toEqual({ asked: [], tap: undefined, book: undefined, asks: 1 });
+    expect(await run({})).toEqual({ asked: ['tap', 'book'], tap: true, book: true, asks: 1 });
+    // without `natural` both reads are made, as today
+    expect((await run({ call: 'ended', natural: false } as Partial<ClaimedChat>)).asked).toEqual(['tap', 'book']);
+  });
   it('N25, N26: while an open question holds the call, neither bot text nor the model may promise one', () => {
     for (const lane of ['warm', 'cold'] as const) {
       for (const tap of [true, false]) expect(callStatusFor(lane, 'call_held', tap)).toBe(texts.NATURAL_CALL_HELD_STATUS);
@@ -342,7 +362,7 @@ describe('N4: the workers on `superseded`', () => {
 
 describe('N43: the short answers of everyday chat', () => {
   const ANS: Record<string, string[]> = {
-    yes: ['hanji', 'haanji', 'ha', 'jee haan', 'bilkul', 'zaroor', 'haan kar dijiye', 'ys', 'yes that works', 'yes you can', 'yes confirm', 'confirm', 'confirmed', 'Hanji sir', 'Confirmed.'],
+    yes: ['hanji', 'haanji', 'ha', 'jee haan', 'bilkul', 'zaroor', 'haan kar dijiye', 'ys', 'yes that works', 'yes confirm', 'confirm', 'confirmed', 'Hanji sir', 'Confirmed.'],
     ok: ['done', 'fine', 'k', 'chalega', 'alright', 'cool', 'thik h', 'Done sir'],
     no: ['na', 'noo', 'mat karo'],
     not_int: ['ok not interested'],
@@ -354,6 +374,27 @@ describe('N43: the short answers of everyday chat', () => {
       for (const t of all) expect(readNatural(t), t).toEqual({ ans });
     });
   }
+  it('N64: a thumbs up next to a sound of thinking counts as the thumbs up', () => {
+    for (const t of ['hmm \u{1F44D}', '\u{1F44D} hmm', 'umm \u{1F44D}\u{1F3FD}']) expect(readNatural(t), t).toEqual({ ans: 'thumb' });
+  });
+
+  it('N59: a sound of thinking or dots alone is a filler, never an answer; anything with a meaning is not one', () => {
+    for (const t of ['hmm', 'Hmm', 'hmmmm', 'hm', 'umm', 'um', 'uhh', 'er', 'erm', 'mmm', 'hmm hmm', 'hmm...', 'hmm sir', '...', '..', '.', '\u2026', ' . . . ', '\u0939\u092e\u094d\u092e']) {
+      expect(readNatural(t), t).toEqual({ filler: true });
+    }
+    for (const t of ['hmm?', '?', 'hmm ok', 'hmm yes', 'hmm no', 'hmm tomorrow', 'hmm what is the salary', 'mhm', 'uh huh', 'me', 'hum', 'm', 'ok', 'yes', 'no', 'stop', 'hmm stop', 'accha', '']) {
+      expect(readNatural(t).filler, t).toBeUndefined();
+    }
+  });
+
+  it('N56: a yes that speaks of a call is marked, so it is never a yes to "stop all calls?"', () => {
+    for (const t of ['yes you can', 'yes call', 'haan call', 'sure call', 'haan phone karo', 'yes call karo', 'Yes you can sir']) {
+      expect(readNatural(t), t).toEqual({ ans: 'yes', call: true });
+    }
+    for (const t of ['haan', 'ji haan', 'yes please', 'sure', 'haan kar do', 'bilkul']) expect(readNatural(t).call, t).toBeUndefined();
+    const item = parseWebhook(body({ id: wam(8), type: 'text', text: { body: 'yes call' } }), PHONE_ID, null, true).messages[0];
+    expect(item).toMatchObject({ nat: { ans: 'yes', call: true } });
+  });
   it('only as the whole message; "y" and "accha" go to the chat', () => {
     for (const t of ['y', 'accha', 'confirm the salary', 'is it done?', 'fine but after 6', 'bilkul nahi', 'you can call me an idiot', 'na bhai kal', 'cool what is the pay', 'yes you can ask', 'call', 'done?', 'confirm?']) {
       expect(readNatural(t).ans, t).toBeUndefined();
@@ -396,7 +437,7 @@ describe('N44: an action she was not offered, and a time that is still open', ()
     const r = await runChatTick({
       store: {
         chatClaim: async () => ({ status: 'ok', items: [item] }), chatSettle: settle('chat'), chatSettleTap: settle('tap'), chatSettleBook: settle('book'),
-        chatSettleAgain: async (_t: string, _c: string, xpp: boolean) => { calls.push(`again:${xpp}`); return again; },
+        chatSettleAgain: async (_t: string, _c: string, xpp: boolean, _n: string, team?: boolean) => { calls.push(`again:${xpp}${team === true ? ':team' : ''}`); return again; },
       } as unknown as WhatsappStore,
       dailyTurns: 300, tapEnabled: true, bookEnabled: true, propose: async () => proposal as never, clock: () => new Date(AT),
     });
@@ -404,7 +445,9 @@ describe('N44: an action she was not offered, and a time that is still open', ()
   };
   it('a message that asked nothing: the open time is asked again, whatever she wrote', async () => {
     for (const p of [{ kind: 'reply', text: 'Great.' }, { kind: 'handoff' }, { kind: 'confirm', action: 'yes' }, { kind: 'fallback', code: 'x' }, { kind: 'again' }]) {
-      expect(await tick('haan bilkul', p), JSON.stringify(p)).toEqual({ calls: ['again:false'], outcomes: { again_bkask_202611041700: 1 } });
+      // N54: a turn that would have been handed over is still flagged for the team
+      const team = p.kind === 'handoff' || p.kind === 'fallback' ? ':team' : '';
+      expect(await tick('haan bilkul', p), JSON.stringify(p)).toEqual({ calls: [`again:false${team}`], outcomes: { again_bkask_202611041700: 1 } });
     }
   });
   it('a real question gets its answer, "stop" and "no" their question, another time the booking', async () => {

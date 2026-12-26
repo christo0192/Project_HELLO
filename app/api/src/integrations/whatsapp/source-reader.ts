@@ -7,7 +7,7 @@ import type { SourceKind } from '../../routes/whatsapp-sources-types.js';
 import {
   normaliseSourceUrl, readSourceFile, readSourceLink, sourceFileKind, sourceFileLabel, type SourceReadDeps, type SourceReadResult,
 } from './source-read.js';
-import { buildSourceText } from './source-sections.js';
+import { buildSourceTextInSteps } from './source-sections.js';
 import type { SourceReader, SourceReading } from './source-queue.js';
 
 /** What the routes ask before anything is saved: no network, no parsing. */
@@ -24,9 +24,9 @@ export const sourceIntake: SourceIntake = {
   fileLabel: sourceFileLabel,
 };
 
-function reading(r: SourceReadResult, link: boolean, allJobs: boolean): SourceReading {
+async function reading(r: SourceReadResult, link: boolean, allJobs: boolean): Promise<SourceReading> {
   if (!r.ok) return { ok: false, code: r.code, host: r.host ?? null };
-  const { sections, cut } = buildSourceText(r.extracted, { allJobs, truncated: r.truncated });
+  const { sections, cut } = await buildSourceTextInSteps(r.extracted, { allJobs, truncated: r.truncated });
   if (sections.length === 0) return { ok: false, code: 'no_text' };
   // A link keeps the kind "link", also when it led to a PDF.
   return { ok: true, kind: link ? 'link' : r.kind, sections, cut };

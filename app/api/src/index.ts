@@ -49,6 +49,7 @@ import {
   createAccentAudioRuntime,
   type AccentAudioRuntimeHandle,
 } from './lib/accent-audio/runtime.js';
+import { inboundServerRuntime } from './integrations/livekit-phone-inbound/server/runtime.js';
 import {
   createR1Runtime,
   createR1StorageRuntime,
@@ -449,6 +450,13 @@ server.listen(env.port, () => {
     // expired cards) every 30 s.
     hikuRuntime.scheduler.start();
   }
+  try {
+    // M065: the inbound call server's sweep and pilot list. No loop at all without PHONE_INBOUND_SERVER_APP.
+    // Not tied to the dialler: a machine left awake must be seen whatever else is switched on or off.
+    inboundServerRuntime().start();
+  } catch {
+    startupLogger.warn('unknown_event', { error_category: 'inbound_server_start_failed' });
+  }
   if (workProbe) {
     // M045 S4: only present when a probe switch is on. Started after the runtimes it wakes, and
     // registered for the staff health surface (Ashby Mission Control health, `workProbe`).
@@ -548,6 +556,13 @@ shutdown.boot(server).then(async (code) => {
     } catch {
       // Never let a worker-stop failure change the process exit code.
     }
+  }
+  try {
+    // Stopped in its own try, like the others. A sweep cut short is taken up from the row by the next pass
+    // on any machine.
+    await inboundServerRuntime().stop();
+  } catch {
+    // Never let a stop failure change the process exit code.
   }
   if (taPriorityRuntime) {
     try {

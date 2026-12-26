@@ -53,7 +53,11 @@ describe.skipIf(!PGLITE_DIR)('natural chat off is the chat of before', () => {
           for (const [table, before] of Object.entries(g.rows)) {
             const now = t.rows[table]!;
             if (before.length === 0) { expect(now, table).toEqual([]); continue; }
-            expect(now.map((r) => onlyOld(r, before)).sort(), table).toEqual([...before].sort());
+            // The recording was made with cycles created on the wall clock (masked 'T'); the test world now writes that
+            // one value itself, on the scene's clock (N53). Every other column is compared as it is.
+            const old = (r: string): string => (table === 'phone_engagements'
+              ? onlyOld(r, before).replace(/"created_at":"[^"]*"/, '"created_at":"T"') : onlyOld(r, before));
+            expect(now.map(old).sort(), table).toEqual([...before].sort());
             for (const r of now) {
               const { seq: _seq, ...rest } = added(r, before);
               // Only the database switch on: the trigger marks the row, the words sent are still the old ones (checked above).

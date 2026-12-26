@@ -31,7 +31,7 @@ const P = { expectedVersion: 3, actorId: 'person', now: T };
 const EVERY: Array<[string, (s: SourceStore) => Promise<{ ok: boolean }>]> = [
   ['whatsapp_source_list', (s) => s.list(true, T)],
   ['whatsapp_source_get', (s) => s.get(SRC, T)],
-  ['whatsapp_source_overview', (s) => s.overview()],
+  ['whatsapp_source_overview', (s) => s.overview(T)],
   ['whatsapp_source_add', (s) => s.add({ kind: 'link', label: 'About us', url: 'https://about.example/', fileLabel: null, bot: 'both', jobMappingId: null }, 'person', T)],
   ['whatsapp_source_read_again', (s) => s.readAgain(SRC, 'person', T)],
   ['whatsapp_source_section_use', (s) => s.sectionUse(SRC, SECTION, false, WAITING, P)],
@@ -44,6 +44,7 @@ const EVERY: Array<[string, (s: SourceStore) => Promise<{ ok: boolean }>]> = [
   ['whatsapp_source_delete', (s) => s.remove(SRC, P)],
   ['whatsapp_source_settings_write', (s) => s.settingsWrite(true, P)],
   ['whatsapp_source_read_start', (s) => s.readStart(SRC, 1, T)],
+  ['whatsapp_source_judged', (s) => s.judged(SRC, [{ title: 'Benefits', body: 'Health cover.' }])],
   ['whatsapp_source_read_done', (s) => s.readDone({ id: SRC, attempt: 1, kind: 'link', fileLabel: null, sections: [], cut: false, now: T })],
   ['whatsapp_source_read_failed', (s) => s.readFailed(SRC, 1, 'not_found', null, T)],
   ['whatsapp_source_check_claim', (s) => s.checkClaim(1, T)],

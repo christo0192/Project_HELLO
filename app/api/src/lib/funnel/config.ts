@@ -16,7 +16,7 @@ import { env } from '../env.js';
  *            the heartbeat on every pass); a summary read never refreshes.
  *   diff     the timer loop calls `refresh_funnel_rollup_diff` (0184), which
  *            writes only the rows that changed and NOTHING when nothing did;
- *            and `GET /api/funnel/summary` refreshes first (the same diff,
+ *            and every read of the figures refreshes first (the same diff,
  *            single-flight per process, at most 2 s waited) when this process
  *            has not checked the roll-up for `freshMs`.
  *

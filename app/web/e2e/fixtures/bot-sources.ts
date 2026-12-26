@@ -29,6 +29,9 @@ export function careersPage(): Source {
         ],
       }),
       on('Offer and joining', '', { body: null, use: false, locked: true, held: [{ text: 'You will get your offer letter within two days.', reason: 'promise' }] }),
+      on('Where we sit', 'Nobody here has a fixed desk.', { use: false, locked: true, lock_reason: 'jobs_differ', judged: ['place'] }),
+      on('Meeting the team', 'You talk to two people from the team, and then to the manager.', { use: false, judged: ['interview'] }),
+      on('Our book club', 'We read one book a month and talk about it over tea.', { use: false, locked: true, lock_reason: 'not_judged', judged: null }),
       on('Do I need a laptop?', 'No. You get a laptop on your first day.', { use: false, hidden: true }),
       on('Call us on 00000 00000', 'Our team is happy to talk to you about life at the company.', { use: false, locked: true, lock_reason: 'contact' }),
     ]),
@@ -56,7 +59,7 @@ export function manySources(): Source[] {
     makeSource({ label: 'Sales handbook 2026.pdf', kind: 'pdf', url: null, file_label: 'Sales handbook 2026.pdf', bot: 'lexy', all_jobs: false, job_mapping_id: BK_JOB_SALES, job_title: BK_LONG_JOB, live: makeLive(about()) }),
     makeSource({ label: 'Training plan', kind: 'word', url: null, file_label: 'Training plan.docx', bot: 'christy', all_jobs: false, job_mapping_id: BK_JOB_BDA, job_title: 'Business Development Associate', read: { ...IDLE, state: 'reading' }, last_read_at: null }),
     makeSource({ label: 'Benefits', url: 'https://www.example.com/benefits', read: { ...IDLE, state: 'failed', code: 'login_needed' }, last_read_at: null }),
-    makeSource({ label: 'Life at the company', url: 'https://www.example.com/life', live: makeLive(about()), check_failed_since: '2026-09-12T06:00:00.000Z' }),
+    makeSource({ label: 'Life at the company', url: 'https://www.example.com/life', live: makeLive(about()), check_failed_since: '2026-09-12T06:00:00.000Z', check_failed_code: 'site_refused' }),
     makeSource({ label: 'Campus brochure.pdf', kind: 'pdf', url: null, file_label: 'Campus brochure.pdf', all_jobs: false, job_mapping_id: '5b000000-0000-4000-8000-0000000000ff', job_title: 'Campus Ambassador', job_removed: true, live: makeLive(about()) }),
   ];
 }

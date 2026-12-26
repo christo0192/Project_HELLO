@@ -236,9 +236,12 @@ export async function runChatTick(deps: {
     let tap = false;
     // Simulation 2026-12-22 (problem 6): the switch is on, the read answered, and this thread is not offerable.
     let tapSwitch = false;
+    // N27: a natural turn on an application with no planned call offers neither a call nor a time, whatever the
+    // open cycle of somebody who rang in looks like to the two reads below.
+    const noCall = item.natural === true && item.call === 'ended';
     if (deps.tapEnabled === true && typeof deps.store.tapOfferable === 'function') {
       try {
-        tap = (await deps.store.tapOfferable(item.thread_id, clock().toISOString())) === true;
+        tap = !noCall && (await deps.store.tapOfferable(item.thread_id, clock().toISOString())) === true;
         tapSwitch = !tap && typeof deps.store.chatSettleTap === 'function';
       } catch {
         tap = false;
@@ -247,7 +250,7 @@ export async function runChatTick(deps: {
     // M063: can booking be offered, and is a WhatsApp booking live? Asked only while armed; never throws.
     let book = false;
     let booked = false;
-    if (deps.bookEnabled === true && typeof deps.store.bookStatus === 'function') {
+    if (!noCall && deps.bookEnabled === true && typeof deps.store.bookStatus === 'function') {
       try {
         const st = await deps.store.bookStatus(item.thread_id, clock().toISOString());
         book = st?.offerable === true;
@@ -293,7 +296,8 @@ export async function runChatTick(deps: {
       continue;
     }
     if (item.natural === true && asksAgain(proposal, item, history)) {
-      const key = await settleAgain(deps, item, clock);
+      // N54: what the fixed line would have flagged for the team is flagged all the same
+      const key = await settleAgain(deps, item, clock, proposal.kind === 'handoff' || proposal.kind === 'fallback');
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
       continue;
     }
@@ -448,10 +452,11 @@ async function settleAgain(
   deps: { store: WhatsappStore; bookExcludePhoneParsing?: () => boolean; log?: (event: string, fields: Record<string, string | number | boolean>) => void },
   item: ClaimedChat,
   clock: () => Date,
+  team: boolean,
 ): Promise<string> {
   const now = clock().toISOString();
   if (typeof deps.store.chatSettleAgain === 'function') {
-    const settled = await deps.store.chatSettleAgain(item.thread_id, item.claimed_at, phoneParsingHeld(deps), now);
+    const settled = await deps.store.chatSettleAgain(item.thread_id, item.claimed_at, phoneParsingHeld(deps), now, team);
     if (settled.status === 'ok') return `again_${typeof settled.sent === 'string' && /^[a-z0-9_]{1,40}$/.test(settled.sent) ? settled.sent : 'unknown'}`;
     if (settled.status === 'superseded') return 'superseded';
     deps.log?.('whatsapp_chat_again_unsettled', { code: typeof settled.status === 'string' ? settled.status : 'bad_answer' });

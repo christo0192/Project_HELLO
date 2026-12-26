@@ -205,6 +205,7 @@ export function SourceAddDialog({ mode, row, jobs, limits, returnFocusRef, onClo
             ) : (
               <p id="bk-source-file-hint" className="text-xs leading-5 text-ink-tertiary">
                 {SOURCES_COPY.fileHint} {SOURCES_COPY.fileNotKept}
+                <span className="mt-1 block">{SOURCES_COPY.fileColumns}</span>
               </p>
             )}
           </div>

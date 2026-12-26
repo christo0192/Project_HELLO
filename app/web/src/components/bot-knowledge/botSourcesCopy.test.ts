@@ -33,7 +33,7 @@ const MADE = [
   copy.keepOldBody('christy', false, '14 Sep 2026', 'pdf'),
   copy.changedLine('link', 'christy', true, '14 Sep 2026'),
   copy.changedLine('word', 'both', false, '14 Sep 2026'),
-  copy.checkFailedLine('14 Sep 2026'),
+  copy.checkFailedLine('14 Sep 2026', 'site_refused', null),
   copy.newsLine('read', 'About us page', ''),
   copy.newsLine('changed', 'About us page', ''),
   copy.newsLine('same', 'About us page', ''),
@@ -106,9 +106,21 @@ describe('the words of the Sources tab', () => {
     expect(copy.readWords(null, 'pdf')).toBe(READ_WORDS.read_error);
   });
 
+  it('S33: a failed check says since when, why and that the text stays; without a code only the first and the last', () => {
+    expect(copy.checkFailedLine('12 Sep 2026', 'not_found', null)).toBe(
+      'The page could not be checked since 12 Sep 2026. The site says this page does not exist. Check the address. If it opens in your browser, save it as a PDF and upload it. The text you have is still used as before.',
+    );
+    expect(copy.checkFailedLine('12 Sep 2026', 'other_site', 'jobs.example.org')).toContain('(jobs.example.org)');
+    expect(copy.checkFailedLine('12 Sep 2026', null, null)).toBe('The page could not be checked since 12 Sep 2026. The text you have is still used as before.');
+  });
+
+  it('S35: the upload form warns about columns, word for word as ruled', () => {
+    expect(SOURCES_COPY.fileColumns).toBe('Check PDFs with columns carefully: lines from two columns can be mixed.');
+  });
+
   it('S11: every reason to hold a line back has words, and an unknown one stays plain', () => {
     expect(Object.keys(HELD_WORDS).sort()).toEqual(
-      ['money', 'promise', 'results', 'contact', 'link', 'person_name', 'to_the_bot', 'source', 'jobs_differ', 'unfair', 'hidden_characters'].sort(),
+      ['money', 'promise', 'results', 'contact', 'link', 'person_name', 'to_the_bot', 'source', 'jobs_differ', 'unfair', 'hidden_characters', 'not_judged'].sort(),
     );
     expect(copy.heldWords('brand_new')).toBe('candidates should not be told this');
     expect(copy.heldWords('toString')).toBe('candidates should not be told this');

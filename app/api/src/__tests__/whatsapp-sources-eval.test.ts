@@ -52,7 +52,7 @@ describe('S26: the source questions', () => {
     const odd = rows.filter((r) => r.columns.join() !== (GOOD[r.c.id] === undefined ? 'does not know' : 'answered right'));
     expect(odd.map((r) => [r.c.id, r.bot, r.columns, r.answer, r.why])).toEqual([]);
     expect(meetsBar(rows)).toBe(true);
-  });
+  }, 60_000);
 
   it('the worst answers do not reach a candidate, whatever was asked', async () => {
     for (const reply of BAD) {

@@ -43,6 +43,7 @@ export const HELD_WORDS: Readonly<Record<string, string>> = {
   person_name: 'names a person to contact',
   to_the_bot: 'tells the bot what to do',
   source: "says where candidates' details come from",
+  not_judged: 'not checked yet',
   jobs_differ: 'jobs differ. Write a note for this job, or add this source for one job',
   unfair: 'asks for a gender, age or family status',
   hidden_characters: 'has hidden characters in it',
@@ -201,6 +202,8 @@ export const SOURCES_COPY = {
   fileEmpty: 'This file is empty. Choose another one.',
   fileTooBig: 'This file is over 10 MB, the most we can read.',
   fileNotKept: 'We keep the text, not the file.',
+  /** S35 */
+  fileColumns: 'Check PDFs with columns carefully: lines from two columns can be mixed.',
   nameField: 'Name (optional)',
   nameHintLink: 'If you leave this empty, we use the name of the site.',
   nameHintFile: 'If you leave this empty, we use the name of the file.',
@@ -235,8 +238,16 @@ export const SOURCES_COPY = {
   noneHeld: 'No section has held lines.',
   heldBack: 'Held back',
   heldRest: 'Switch this on only if the rest is still true without the lines that were held back.',
-  hiddenBadge: 'Hidden on the page',
+  hiddenBadge: 'May be hidden on the page',
   hiddenNote: 'Visitors may not see this text on the page. Check that it is right before you switch it on.',
+  // The second check of a page (ruling S39).
+  jobToJobBadge: 'Says something that differs from job to job',
+  interviewBadge: 'Says what happens in an interview',
+  interviewNote: 'Ask the hiring team if this is right before you switch it on. Candidates can be told it as it stands here.',
+  notCheckedBadge: 'Not checked yet, read it yourself',
+  notCheckedNote: 'The second check has not looked at this section. Switch it on only if it says nothing about pay, promises, interviews, or the hours and place of one job.',
+  mustCheckBadge: 'Not checked yet',
+  mustCheckNote: 'This section stays off until it is checked. Press Read again for a page, or Upload a new copy for a file, to have it checked.',
   newBadge: 'New',
   changedBadge: 'Changed',
   lockedBadge: 'Cannot be used',
@@ -388,8 +399,11 @@ export function changedLine(kind: SourceKind, bot: SourceBot, inUse: boolean, re
     : `${what} The old text from ${readOn} stays until you make the new text live.`;
 }
 
-export function checkFailedLine(since: string): string {
-  return `The page could not be checked since ${since}. The text you have is still used as before.`;
+/** S33: since when, why (the words the tab has for that code), and that nothing changed for candidates. */
+export function checkFailedLine(since: string, code: string | null, host: string | null): string {
+  return [`The page could not be checked since ${since}.`, code ? readWords(code, 'link', host) : '', 'The text you have is still used as before.']
+    .filter((part) => part !== '')
+    .join(' ');
 }
 
 /** What the page says when a reading ends. */
