@@ -32,7 +32,9 @@ export interface KnowledgeLimits { max_items: number; max_chars: number; body_ma
 export type KnowledgeOverview =
   | { armed: false }
   | { armed: true; deployed: boolean; role: 'admin' | 'interviewer'; settings: KnowledgeSettings; counts: { draft: number; live: number; live_with_changes: number; archived: number };
-      jobs: KnowledgeJob[]; pools: KnowledgePool[]; limits: KnowledgeLimits; open_questions: number };
+      jobs: KnowledgeJob[]; pools: KnowledgePool[]; limits: KnowledgeLimits; open_questions: number;
+      /** M067: admins only, and only while WHATSAPP_SOURCES_ENABLED is on. No key = no Sources tab. The same as `SourcesSummary` (whatsapp-sources-types.ts). */
+      sources?: { armed: true; deployed: boolean; enabled: boolean; in_use: boolean; waiting: number | null; needs_review: number | null; page_changed: number | null } };
 
 export interface KnowledgeRevision {
   id: string; item_id: string; item_version: number; action: 'create' | 'edit' | 'make_live' | 'archive' | 'restore'; at: string;
