@@ -1226,6 +1226,84 @@ begin
   end loop;
   perform _m065.chk('G limits', (select proconfig @> array['statement_timeout=1500ms','lock_timeout=800ms'] from pg_proc where proname = 'phone_inbound_answer'));
   perform _m065.chk('G off by default', (select column_default = 'false' from information_schema.columns where table_schema = 'screening_v2' and table_name = 'phone_dial_rules' and column_name = 'inbound_bot_on'));
+end;
+$$;
+
+-- ═══ B. The rollback file ═══════════════════════════════════════════════════════════════════
+-- app/supabase/rollback/m065_pr1a_rollback.sql, run on this database: it refuses while a marked cycle is open or
+-- an inbound attempt is live, and otherwise puts back seven bodies and touches nothing else.
+-- scripts/test-m065-inbound.sh loads its text into the temporary table first.
+do $$
+declare
+  v_names constant text[] := array['admit_phone_attempt','apply_phone_event','ensure_ashby_phone_engagement',
+    'phone_due_row_dialable','phone_due_sibling_blocked','reclaim_phone_attempt_leases',
+    'release_ashby_number_after_identity_mismatch'];
+  v_sql    text;
+  v_before jsonb;
+  v_after  jsonb;
+  v_want   text;
+  v_name   text;
+  e        uuid;
+  a        uuid;
+begin
+  if to_regclass('pg_temp._m065_rollback') is null then
+    raise exception 'm065: B: run this file through scripts/test-m065-inbound.sh, which loads the rollback file';
+  end if;
+  select t.body into strict v_sql from pg_temp._m065_rollback t;
+  select jsonb_object_agg(x.proname, jsonb_build_object('src', x.prosrc, 'acl', x.proacl::text, 'def', x.prosecdef, 'cfg', x.proconfig))
+    into v_before
+    from pg_proc x join pg_namespace n on n.oid = x.pronamespace where n.nspname = 'screening_v2';
+
+  begin
+    e := _m065.fx('back1', 'eligible', 7001);
+    update screening_v2.phone_engagements set inbound_only = true where id = e;
+    begin
+      execute v_sql;
+      raise exception 'm065: B guard: an open inbound-only cycle did not stop the rollback';
+    exception when raise_exception then
+      perform _m065.chk('B guard cycle', sqlerrm = 'm065 rollback refused: an inbound-only cycle is open', sqlerrm);
+    end;
+    -- A closed one does not matter.
+    update screening_v2.phone_engagements set state = 'cancelled', terminal_at = _m065.at(0) where id = e;
+    execute v_sql;
+    perform _m065.undo();
+  exception when sqlstate 'M0650' then null; end;
+
+  begin
+    a := _m065.ring('E', 7002);
+    begin
+      execute v_sql;
+      raise exception 'm065: B guard: a live inbound attempt did not stop the rollback';
+    exception when raise_exception then
+      perform _m065.chk('B guard attempt', sqlerrm = 'm065 rollback refused: an inbound attempt is live', sqlerrm);
+    end;
+    perform screening_v2.end_phone_inbound_attempt_unbridged(a, 'worker_no_join', _m065.at(0, 20));
+    execute v_sql;
+    -- The dial count keeps leaving the past inbound call out.
+    perform _m065.chk('B count', screening_v2.phone_engagement_reached_dials((_m065.att(a)).engagement_id) = 0);
+    perform _m065.undo();
+  exception when sqlstate 'M0650' then null; end;
+
+  execute v_sql;
+  select jsonb_object_agg(x.proname, jsonb_build_object('src', x.prosrc, 'acl', x.proacl::text, 'def', x.prosecdef, 'cfg', x.proconfig))
+    into v_after
+    from pg_proc x join pg_namespace n on n.oid = x.pronamespace where n.nspname = 'screening_v2';
+  for v_name in select jsonb_object_keys(v_after) loop
+    v_want := v_before->v_name->>'src';
+    if v_name = any (v_names) then
+      perform _m065.chk('B had blocks ' || v_name, v_want like '%M065 inbound%');
+      v_want := regexp_replace(v_want, '[ ]*?-- ▼ M065 inbound.*?-- ▲ M065 inbound[^\n]*\n', '', 'g');
+    end if;
+    perform _m065.chk('B body ' || v_name, v_after->v_name->>'src' = v_want);
+    perform _m065.chk('B posture ' || v_name, (v_after->v_name) - 'src' = (v_before->v_name) - 'src');
+  end loop;
+  perform _m065.chk('B same functions', (select count(*) from jsonb_object_keys(v_before)) = (select count(*) from jsonb_object_keys(v_after)));
+  -- Outbound still works on the bodies that came back.
+  e := _m065.fx('back2', 'eligible', 7003);
+  a := _m065.dial(e, 'initial', _m065.at(0, -30));
+  perform _m065.must('B answered', _m065.post(a, 'call.answered', _m065.at(0, -10)));
+  perform _m065.must('B left', _m065.post(a, 'sip.participant_left', _m065.at(0)));
+  perform _m065.chk('B outbound', (_m065.eng(e)).state = 'awaiting_retry', _m065.st(e));
   raise notice 'm065 pr1a assertions: PASS';
 end;
 $$;
