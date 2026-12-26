@@ -25,6 +25,12 @@ const BRIDGE_XML = `<Response><Dial action="${BASE}/${KEY}/inbound-dial-result" 
   + `sip:phone-${SESSION}@example-sub.india.sip.livekit.cloud;transport=tcp</User></Dial></Response>`;
 
 type Result = 'answered' | 'fallback' | 'goodbye';
+/** As Plivo sends it: with its signature. */
+function signedPost(app: express.Express, route: string, params: Record<string, string> = {}) {
+  const all = { CallUUID: CALL_UUID, From: FROM, To: LINE, ...params };
+  return request(app).post(`${MOUNT}/${KEY}/${route}`).type('form').send(all)
+    .set('X-Plivo-Signature-V3', plivoV3Signature(SIGNING_TOKEN, `${BASE}/${KEY}/${route}`, all, 'n')).set('X-Plivo-Signature-V3-Nonce', 'n');
+}
 function setup(over: {
   answer?: InboundAnswer | Error; result?: Result | Error; today?: unknown; todayMs?: number; env?: Record<string, string>;
   inbound?: Record<string, string | undefined>; usable?: (k: string) => boolean;
@@ -34,11 +40,11 @@ function setup(over: {
   const calls: InboundCalls = {
     answer: async (i) => { asked.push(['inbound.answer', i]); return give(over.answer ?? { kind: 'today' }); },
     dialResult: async (c) => { asked.push(['inbound.result', c]); return give(over.result ?? 'answered'); },
-    hungUp: (c) => { asked.push(['inbound.hangup', c]); },
+    hungUp: (c, today) => { asked.push(['inbound.hangup', today === true ? 'said today' : c]); },
     idle: async () => {},
   };
   const deps: PlivoCallbackRouterDeps = {
-    config: loadPlivoCallbackConfig({ ...ON_ENV, ...over.env } as NodeJS.ProcessEnv), clock: () => NOW,
+    config: loadPlivoCallbackConfig({ ...ON_ENV, PLIVO_AUTH_TOKEN: SIGNING_TOKEN, ...over.env } as NodeJS.ProcessEnv), clock: () => NOW,
     audio: { usable: over.usable ?? (() => false) },
     inbound: { config: inboundConfig(over.inbound), calls },
     store: {
@@ -53,8 +59,7 @@ function setup(over: {
   };
   const app = express();
   app.use(MOUNT, createPlivoCallbackRouter(deps));
-  const post = (route: string, params: Record<string, string> = {}) => request(app).post(`${MOUNT}/${KEY}/${route}`).type('form')
-    .send({ CallUUID: CALL_UUID, From: FROM, To: LINE, ...params });
+  const post = (route: string, params: Record<string, string> = {}) => signedPost(app, route, params);
   return { post, asked, app, deps, names: () => asked.map(([n]) => n) };
 }
 
@@ -147,7 +152,7 @@ it('B14 the real parts take too long to load: today\'s path for a call, goodbye 
   const t = setup();
   const app = express();
   app.use(MOUNT, createPlivoCallbackRouter({ ...t.deps, inbound: { config: inboundConfig(), load: () => new Promise(() => undefined) } }));
-  const post = (route: string) => request(app).post(`${MOUNT}/${KEY}/${route}`).type('form').send({ CallUUID: CALL_UUID, From: FROM, To: LINE });
+  const post = (route: string) => signedPost(app, route);
   const start = Date.now();
   expect((await post('answer')).text).toMatch(GREETING);
   expect((await post('inbound-dial-result')).text).toBe(GOODBYE);
@@ -189,15 +194,67 @@ describe('/inbound-dial-result', () => {
     expect([wrong.status, wrong.text]).toEqual([404, '']);
     const off = setup({ env: { PLIVO_CALLBACK_ENABLED: 'off' } });
     expect((await off.post('inbound-dial-result')).status).toBe(503);
-    const signed = setup({ env: { PLIVO_AUTH_TOKEN: SIGNING_TOKEN }, result: 'fallback' });
-    expect((await signed.post('inbound-dial-result')).text).toBe(CLOSING);
-    expect(signed.asked).toEqual([]);
-    const params = { CallUUID: CALL_UUID, From: FROM, To: LINE };
-    const ok = await signed.post('inbound-dial-result')
-      .set('X-Plivo-Signature-V3', plivoV3Signature(SIGNING_TOKEN, `${BASE}/${KEY}/inbound-dial-result`, params, 'n'))
-      .set('X-Plivo-Signature-V3-Nonce', 'n');
-    expect(ok.text).toMatch(GREETING);
-    expect((await request(signed.app).get(`${MOUNT}/${KEY}/inbound-dial-result`)).status).toBe(404);
+    const t = setup({ result: 'fallback' });
+    expect((await t.post('inbound-dial-result').set('X-Plivo-Signature-V3', 'x')).text).toBe(CLOSING);
+    expect(t.asked).toEqual([]);
+    expect((await t.post('inbound-dial-result')).text).toMatch(GREETING);
+    expect((await request(t.app).get(`${MOUNT}/${KEY}/inbound-dial-result`)).status).toBe(404);
+  });
+});
+
+describe('without Plivo\'s token nothing is signed, so nothing of the bridge is reachable', () => {
+  // The settings say ready here: the router's own check has to hold too.
+  const bridge = { kind: 'bridge', sessionId: SESSION, attemptId: ATTEMPT } as const;
+  it('the bot is never given out: today\'s greeting, today\'s one question, no password in the reply', async () => {
+    for (const PLIVO_AUTH_TOKEN of ['', 'short']) {
+      const t = setup({ answer: bridge, env: { PLIVO_AUTH_TOKEN } });
+      const res = await t.post('answer');
+      expect(res.text).toMatch(GREETING);
+      expect(res.text).not.toContain(PASSWORD);
+      expect(t.names()).toEqual(['today.answer']);
+    }
+  });
+  it('the end of a bridge: today\'s greeting, nothing asked, nothing ended; a hang-up ends nothing either', async () => {
+    const t = setup({ result: 'answered', env: { PLIVO_AUTH_TOKEN: '' } });
+    expect((await t.post('inbound-dial-result')).text).toMatch(GREETING);
+    await t.post('hangup');
+    await new Promise((r) => { setTimeout(r, 20); });
+    expect(t.names()).toEqual(['today.hangup']);
+  });
+});
+
+describe('what this process remembers of a call', () => {
+  const heard = (t: ReturnType<typeof setup>) => vi.waitFor(() => {
+    expect(t.names().at(-1)).toBe('inbound.hangup');
+    return t.asked.at(-1)![1];
+  });
+  it('answered with today\'s path: a retry stays there, and its hang-up needs no question', async () => {
+    const t = setup({ answer: { kind: 'today' } });
+    await t.post('answer');
+    await t.post('answer');
+    expect(t.names()).toEqual(['inbound.answer', 'today.answer', 'today.answer']);
+    await t.post('hangup');
+    expect(await heard(t)).toBe('said today');
+    // Settings that do not work yet: the same.
+    const bad = setup({ inbound: { PHONE_INBOUND_SIP_USER: '' } });
+    await bad.post('answer');
+    await bad.post('hangup');
+    expect(await heard(bad)).toBe('said today');
+  });
+  it('unknown here, or asked: the hang-up is passed on in full, also when a retry got today\'s path', async () => {
+    const other = setup();
+    await other.post('hangup');
+    expect(await heard(other)).toBe(CALL_UUID);
+    for (const answer of [{ kind: 'greeting', greeting: 'open' }, { kind: 'today_bounded' }, { kind: 'bridge', sessionId: SESSION, attemptId: ATTEMPT }] as const) {
+      const over: { answer: InboundAnswer } = { answer };
+      const t = setup(over);
+      await t.post('answer');
+      over.answer = { kind: 'today' };
+      await t.post('answer');
+      expect(t.asked.filter(([n]) => n === 'inbound.answer').map(([, i]) => (i as { askedBefore: boolean }).askedBefore)).toEqual([false, true]);
+      await t.post('hangup');
+      expect(await heard(t)).toBe(CALL_UUID);
+    }
   });
 });
 

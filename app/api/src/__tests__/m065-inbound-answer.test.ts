@@ -11,6 +11,7 @@
  *   G4   before 09:00 or from 21:00 in India                        today                  server not woken
  *   G5   no number, or not a mobile number                          today, or the clips    server not woken
  *   G6   pilot: a caller who is not on the list                     today                  server not woken
+ *   G8   20 calls are being answered here already                   today                  nothing asked
  *   G7   no inbound server is set up                                today                  nothing asked
  *   S1   the database says "recorded"                               its greeting           release, after both answers
  *   S2   the database says "invalid"                                goodbye                release
@@ -24,12 +25,12 @@
  *   B2   no session (none, error, too slow)                         message                end, release
  *   B3   the attempt is over when the session is written            message                end, release
  *   B4   the room cannot be made, or too slowly                     message                end, room, release
- *   B5   the room is full already                                   message                end, room, release
+ *   B5   somebody is in the room already                            message                end, release; the room stays
  *   B6   the server does not come, or the claim is lost             message, no dispatch   end, room, release
  *   B7   the bot cannot be sent                                     message                end, room, release
  *   B8   the bot does not arrive                                    message                end, room, release
- *   B9   the room cannot be read                                    message                end, room, release
- *   B10  only an old bot, another bot, or no free place             message                end, room, release
+ *   B9   the room cannot be read                                    message                end, release; the room stays
+ *   B10  another bot comes; or only an old bot is there             message                as B8; as B5
  *   B11  the attempt ended while the bot was coming, or no answer   message                end, room, release
  *   B12  the deadline passes in any step                            message at 5.5 s       end, room, release
  *   B13  the claim is lost between "registered" and the dispatch    message, no dispatch   end, room, release
@@ -38,7 +39,8 @@
  *   R2   the same request again, bot already in the room            the same bridge        nothing
  *   R3   the same request again, no session known                   message                end, release
  *   H1-3 the caller hangs up at any moment before the bridge        (gone)                 end, room, release
- *   H4   hang-up of a call another machine is working on            (gone)                 end, room, release
+ *   H4   hang-up of a call another machine is working on            (gone)                 end, release; room if empty
+ *   H6   hang-up of a call this process gave today's message        (gone)                 nothing asked
  *   H5   hang-up after a real conversation                          (gone)                 nothing
  *   D1   the bridge is over, they talked                            hang-up                marked bridged
  *   D2   the bridge failed                                          message                end, room, release
@@ -95,7 +97,7 @@ describe('G: the gate in memory', () => {
       ['PHONE_INBOUND_SIP_USER', undefined], ['PHONE_INBOUND_SIP_USER', 'a b'], ['PHONE_INBOUND_SIP_PASSWORD', ''],
       ['PHONE_INBOUND_SIP_PASSWORD', 'short'], ['PHONE_INBOUND_SIP_PASSWORD', `${'x'.repeat(20)}"`],
       ['LIVEKIT_SIP_SUBDOMAIN', undefined], ['LIVEKIT_SIP_SUBDOMAIN', 'a.b/c'], ['LIVEKIT_URL', ''], ['LIVEKIT_API_KEY', ''],
-      ['LIVEKIT_API_SECRET', ''], ['PHONE_INBOUND_AGENT_NAME', 'no spaces allowed'],
+      ['LIVEKIT_API_SECRET', ''], ['PLIVO_AUTH_TOKEN', undefined], ['PLIVO_AUTH_TOKEN', 'short'], ['PHONE_INBOUND_AGENT_NAME', 'no spaces allowed'],
     ] as const) {
       await expectToday(world(), { config: inboundConfig({ [name]: value }) });
     }
@@ -145,6 +147,32 @@ describe('G: the gate in memory', () => {
   });
   it('G7 no inbound server is set up', async () => {
     await expectToday(world({ configured: false }), {});
+  });
+});
+
+describe('G8: the most calls answered at once', () => {
+  it('twenty; the next one hears today\'s message at once; a retry of one of the twenty is not counted; then there is room again', async () => {
+    const t = world({ registered: { value: NEVER }, recheck: { value: NEVER }, end: [{ value: { status: 'ended', roomName: null } }] });
+    const got: Record<number, string> = {};
+    const ring = (n: number) => void t.calls.answer({
+      callUuid: CALL_UUID.replace(/^.{8}/, String(10_000_000 + n)), from: CALLER, to: null, now: NOW, startedAt: Date.now(),
+      config: inboundConfig(), clipsUsable: false,
+    }).then((a) => { got[n] = a.kind; });
+    for (let n = 0; n < 20; n += 1) ring(n);
+    ring(20);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(got).toEqual({ 20: 'today' });
+    expect(t.did('take')).toHaveLength(20);
+    expect(t.did('sql')).toHaveLength(20);
+    expect(t.notes).toEqual(['phone_inbound_too_many_here']);
+    ring(3);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.did('sql')).toHaveLength(21);
+    await vi.advanceTimersByTimeAsync(DEADLINE);
+    expect(Object.values(got).filter((k) => k === 'greeting')).toHaveLength(20);
+    ring(21);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.did('sql')).toHaveLength(22);
   });
 });
 
@@ -266,8 +294,32 @@ describe('B: the way to the bot', () => {
     // It was made after the caller had the message; it is still taken away, once it is there.
     expect(late.when('delete')!).toBeGreaterThanOrEqual(3_550);
   });
-  it('B5 the room is full already', async () => {
-    await expectMessage({ inRoom: [agent('agent-old'), callerLeg] }, 'room_error');
+  it('B5 somebody is in the room already: the message at once, and nobody in it is thrown out', async () => {
+    for (const inRoom of [[agent('agent-old'), callerLeg], [callerLeg], [agent('a'), agent('b')]]) {
+      const t = await expectMessage({ inRoom, end: [{ value: { status: 'ended', roomName: ROOM } }, { value: { status: 'already_ended', roomName: ROOM } }] },
+        'room_error', { room: false, by: 700 });
+      expect(t.notes).toContain('phone_inbound_unbridged_occupied');
+      // Nor when this caller hangs up after the message, or Plivo sends the request again.
+      t.calls.hungUp(CALL_UUID);
+      await t.after();
+      t.w.sql = { value: recorded('open', ROOM) };
+      await t.answer();
+      await t.after();
+      expect(t.did('delete')).toEqual([]);
+    }
+  });
+  it('B5 a bot of an earlier leg that does not leave keeps its room, whether ours comes or not', async () => {
+    const stays = await expectMessage({ inRoom: [agent('agent-old')] }, 'room_error', { room: false, dispatched: true });
+    expect(stays.notes).toContain('phone_inbound_unbridged_occupied');
+    await expectMessage({ inRoom: [agent('agent-old')], joinMs: 60_000 }, 'barrier', { room: false, dispatched: true });
+  });
+  it('B5 a caller who comes in while our bot is on its way keeps the room too', async () => {
+    const t = world({ joinMs: 60_000 });
+    const { answer } = await t.answer({ at: { 2_500: () => { t.w.inRoom = [callerLeg]; } } });
+    expect(answer).toEqual(MESSAGE);
+    await t.after();
+    expect(t.did('dispatch')).toHaveLength(1);
+    expect(t.did('delete')).toEqual([]);
   });
   it('B6 the server does not come, or the claim is lost', async () => {
     await expectMessage({ registered: { ms: 900, value: 'lost' } }, 'worker_no_join', { by: 1_150 });
@@ -287,12 +339,10 @@ describe('B: the way to the bot', () => {
     expect(t.when('end')!).toBeGreaterThanOrEqual(4_650);
   });
   it('B9 the room cannot be read', async () => {
-    await expectMessage({ list: { ms: 20, value: FAIL } }, 'room_error');
+    await expectMessage({ list: { ms: 20, value: FAIL } }, 'room_error', { room: false });
   });
-  it('B10 only a bot that was there before, a bot of another name, or no free place', async () => {
-    await expectMessage({ inRoom: [agent('agent-old')], joinMs: 60_000 }, 'barrier', { dispatched: true });
+  it('B10 a bot of another name', async () => {
     await expectMessage({ joins: agent('agent-new', 'phone-other') }, 'barrier', { dispatched: true });
-    await expectMessage({ inRoom: [callerLeg] }, 'barrier', { dispatched: true });
     // A bot without a name on it counts: the name is a mark of the SDK, not of ours.
     expect((await world({ joins: agent('agent-new', null) }).answer()).answer).toEqual(BRIDGE);
   });
@@ -385,8 +435,15 @@ describe('H: the caller hangs up', () => {
     const t = world();
     t.calls.hungUp(CALL_UUID);
     await t.after();
-    expect(t.order()).toEqual(['end', 'release', 'delete']);
+    expect(t.order()).toEqual(['end', 'release', 'orphans', 'delete']);
     expect(t.did('end')[0]!.with).toEqual([CALL_UUID, 'caller_left']);
+    // Another machine may have found somebody in that room.
+    for (const inRoom of [[agent('a')], [callerLeg]]) {
+      const kept = world({ inRoom });
+      kept.calls.hungUp(CALL_UUID);
+      await kept.after();
+      expect(kept.did('delete')).toEqual([]);
+    }
     const message = world({ end: [{ value: { status: 'not_found', roomName: null } }] });
     message.calls.hungUp(CALL_UUID);
     await message.after();
@@ -404,6 +461,27 @@ describe('H: the caller hangs up', () => {
     const { answer } = await t.answer();
     expect(answer).toEqual(MESSAGE);
     expect(t.did('dispatch')).toEqual([]);
+  });
+  it('H4 after the bridge and before a word: our own bot does not stay behind', async () => {
+    const t = world();
+    expect((await t.answer()).answer).toEqual(BRIDGE);
+    t.calls.hungUp(CALL_UUID);
+    await t.after();
+    expect(t.order().slice(-3)).toEqual(['end', 'release', 'delete']);
+    // Over already: a later call of theirs may be closing in that room.
+    const later = world({ end: [{ value: { status: 'already_ended', roomName: ROOM } }] });
+    await later.answer();
+    later.calls.hungUp(CALL_UUID);
+    await later.after();
+    expect(later.did('delete')).toEqual([]);
+  });
+  it('H6 this process said today\'s message: nothing is asked; but a call still being answered is stopped', async () => {
+    const t = world();
+    t.calls.hungUp(CALL_UUID, true);
+    await t.after();
+    expect(t.log).toEqual([]);
+    const busy = world();
+    expect((await busy.answer({ at: { 600: () => busy.calls.hungUp(CALL_UUID, true) } })).ms).toBe(600);
   });
   it('H5 after a real conversation nothing is touched', async () => {
     const t = world({ end: [{ value: { status: 'answered', roomName: null } }] });
@@ -440,6 +518,8 @@ describe('D: the bridge is over', () => {
     const { t, got } = await result({ end: [{ value: { status: 'already_ended', roomName: ROOM } }] });
     expect(got).toBe('fallback');
     expect(t.order()).toEqual(['end', 'release', 'orphans', 'delete']);
+    const inside = await result({ end: [{ value: { status: 'already_ended', roomName: ROOM } }], inRoom: [callerLeg, agent('a')] });
+    expect(inside.t.did('delete')).toEqual([]);
   });
   it('D4 a call nobody knows', async () => {
     for (const status of ['not_found', 'invalid'] as const) {
