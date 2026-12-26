@@ -6,17 +6,20 @@
 Used by the Dockerfile (image build) and by CI; ``export_voice_models.py`` uses ``fetch_entry`` for
 the export sources. Fails (exit 1) on any mismatch and leaves no partial file behind. Only https
 URLs from models.json are fetched; redirects are followed only to https. Files already present
-with the right hash are kept.
+with the right hash are kept. A busy server or a broken line is tried again; a refusal or a wrong
+checksum is not.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -29,6 +32,9 @@ SLACK_BYTES = 1024 * 1024
 # is "permission denied" for every engine at start (first deploy, 2026-12-13). Model files are
 # public downloads: world-readable, owner-writable.
 MODEL_FILE_MODE = 0o644
+ATTEMPTS = 4
+FIRST_WAIT_SEC = 5.0  # then 10 and 20
+BUSY_STATUS = frozenset({408, 429, 500, 502, 503, 504})
 
 
 class _HttpsOnly(urllib.request.HTTPRedirectHandler):
@@ -50,6 +56,13 @@ def load_lock() -> dict[str, Any]:
     return json.loads(LOCK.read_text(encoding="utf-8"))
 
 
+def _may_pass(exc: Exception) -> bool:
+    """True for a fault that may be gone in a moment: a busy server or a broken line."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in BUSY_STATUS
+    return isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException))
+
+
 def fetch_entry(entry: dict[str, Any], dest: Path, opener: urllib.request.OpenerDirector | None = None) -> bool:
     """Fetch one ``{file, url, sha256, bytes}`` entry into ``dest / file``. True when verified."""
     opener = opener or urllib.request.build_opener(_HttpsOnly)
@@ -65,6 +78,19 @@ def fetch_entry(entry: dict[str, Any], dest: Path, opener: urllib.request.Opener
     if not entry["url"].startswith("https://"):
         print(f"refused non-https url for {entry['file']}", file=sys.stderr)
         return False
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return _fetch_once(entry, target, opener)
+        except Exception as exc:
+            if attempt == ATTEMPTS or not _may_pass(exc):
+                raise
+            wait = FIRST_WAIT_SEC * 2 ** (attempt - 1)
+            print(f"{entry['file']}: {exc}; again in {wait:.0f} s", file=sys.stderr)
+            time.sleep(wait)
+    return False
+
+
+def _fetch_once(entry: dict[str, Any], target: Path, opener: urllib.request.OpenerDirector) -> bool:
     limit = int(entry["bytes"]) + SLACK_BYTES
     fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".partial-")
     tmp = Path(tmp_name)
@@ -79,6 +105,8 @@ def fetch_entry(entry: dict[str, Any], dest: Path, opener: urllib.request.Opener
                 if total > limit:
                     raise ValueError("model too large")
                 out.write(chunk)
+        if total < int(entry["bytes"]):
+            raise ConnectionError(f"cut off after {total} of {entry['bytes']} bytes")
         digest = sha256_of(tmp)
         if digest != entry["sha256"] or tmp.stat().st_size != entry["bytes"]:
             print(f"checksum mismatch for {entry['file']}", file=sys.stderr)

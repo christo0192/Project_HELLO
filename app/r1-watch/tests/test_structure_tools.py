@@ -10,8 +10,10 @@ import os
 import stat
 import subprocess
 import sys
+import urllib.error
 from pathlib import Path
 
+import pytest
 from conftest import ROOT
 
 NATIVE = ("mediapipe", "onnxruntime", "av", "cv2")
@@ -149,6 +151,57 @@ def test_fetched_model_files_are_readable_by_the_runtime_user(tmp_path: Path) ->
     assert target.read_bytes() == body
     if os.name == "posix":
         assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+class _FlakyOpener(_OneFileOpener):
+    """Fails with each of ``faults`` in turn, then serves the file. A ``bytes`` fault is a cut-off body."""
+
+    def __init__(self, body: bytes, *faults: Exception | bytes) -> None:
+        super().__init__(body)
+        self._faults = list(faults)
+        self.calls = 0
+
+    def open(self, url: str, timeout: float = 0) -> _OneFileOpener:
+        self.calls += 1
+        if not self._faults:
+            return super().open(url, timeout)
+        fault = self._faults.pop(0)
+        if isinstance(fault, bytes):
+            self._left = [fault, b""]
+            return self
+        raise fault
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://example.invalid/m.onnx", code, "fault", None, None)  # type: ignore[arg-type]
+
+
+def test_a_model_download_tries_again_only_when_that_can_help(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = _fetch_models_tool()
+    waits: list[float] = []
+    monkeypatch.setattr(tool.time, "sleep", waits.append)
+    body = b"model bytes for the retry test"
+    entry = {"file": "m.onnx", "url": "https://example.invalid/m.onnx", "sha256": hashlib.sha256(body).hexdigest(), "bytes": len(body)}
+
+    # A busy server, a broken line and a cut-off file, then the whole file.
+    flaky = _FlakyOpener(body, _http_error(503), urllib.error.URLError("reset"), body[:5])
+    assert tool.fetch_entry(entry, tmp_path, opener=flaky) is True
+    assert (tmp_path / "m.onnx").read_bytes() == body
+    assert (flaky.calls, waits) == (4, [5.0, 10.0, 20.0])
+    (tmp_path / "m.onnx").unlink()
+
+    # Still busy at the last try: the build fails. Gone, or a refused redirect: no second try.
+    for faults, calls in (((503, 503, 503, 503, 503), 4), ((404,), 1), ((302,), 1)):
+        failing = _FlakyOpener(body, *(_http_error(code) for code in faults))
+        with pytest.raises(urllib.error.HTTPError):
+            tool.fetch_entry(entry, tmp_path, opener=failing)
+        assert failing.calls == calls
+
+    # The right size with other content is never taken, and not asked for again.
+    changed = _FlakyOpener(b"X" * len(body))
+    assert tool.fetch_entry(entry, tmp_path, opener=changed) is False
+    assert changed.calls == 1
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_the_image_build_fails_when_the_runtime_user_cannot_read_a_model() -> None:
