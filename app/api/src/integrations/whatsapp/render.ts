@@ -77,7 +77,9 @@ import {
   roleLines,
   type NaturalVoice,
 } from './texts-natural.js';
-import { readTimesCode, timeButtonLabel, TIMES_SOFT, TIMES_SOFT_COLD } from './texts-times.js';
+import {
+  readTimesCode, timeButtonLabel, TIMES_SOFT, TIMES_SOFT_COLD, TIMES_SOFT_COLD_HINGLISH, TIMES_SOFT_HINGLISH, type TimesLanguage,
+} from './texts-times.js';
 
 /** M063: one row of a pick list (an interactive list message): the slot and the row's title. */
 export interface ListRow {
@@ -167,7 +169,7 @@ function bookList(reason: string, d0: string, hex8: string): OutgoingReply | nul
 }
 
 /** M063: the booking replies (codes `bk*`); null for an unknown code or a bad slot / list. */
-function bookReply(code: string): OutgoingReply | null {
+function bookReply(code: string, language: TimesLanguage): OutgoingReply | null {
   if (code === 'bknone') return { kind: 'text', body: REPLY_BOOK_NONE };
   if (code === 'bkcancelled') {
     return {
@@ -178,7 +180,7 @@ function bookReply(code: string): OutgoingReply | null {
   }
   // M066 release B (0261): up to three free times as buttons; the tap books, like the button of "Shall I call you on ...?".
   if (code.startsWith('bkopt')) {
-    const o = readTimesCode(code);
+    const o = readTimesCode(code, language);
     if (o === null || o.slots.some((s) => !isQuarterSlot(s))) return null;
     return { kind: 'buttons', body: o.body, buttons: o.slots.map((slot): WhatsappButton => ({ label: timeButtonLabel(slot), choice: 'at', slot })) };
   }
@@ -233,9 +235,9 @@ function naturalReply(code: string, voice: NaturalVoice | null, handoffContact: 
   if (code === 'nat_fb_b') return { kind: 'buttons', body: NATURAL_FALLBACK_COLD, buttons: COLD_BUTTONS };
   if (code === 'nat_call') return { kind: 'buttons', body: NATURAL_ASK_CALL, buttons: COLD_BUTTONS };
   if (code === 'nat_soft') {
-    return { kind: 'buttons', body: TIMES_SOFT, buttons: [{ label: BUTTON_OTHER_TIMES, choice: 'times' }, { label: BUTTON_NOT_INTERESTED, choice: 'no' }] };
+    return { kind: 'buttons', body: voice === 'hi' ? TIMES_SOFT_HINGLISH : TIMES_SOFT, buttons: [{ label: BUTTON_OTHER_TIMES, choice: 'times' }, { label: BUTTON_NOT_INTERESTED, choice: 'no' }] };
   }
-  if (code === 'nat_soft_cold') return { kind: 'buttons', body: TIMES_SOFT_COLD, buttons: COLD_BUTTONS };
+  if (code === 'nat_soft_cold') return { kind: 'buttons', body: voice === 'hi' ? TIMES_SOFT_COLD_HINGLISH : TIMES_SOFT_COLD, buttons: COLD_BUTTONS };
   if (code === 'nat_now') return { kind: 'buttons', body: NATURAL_ASK_NOW, buttons: TAP_BUTTONS };
   if (code === 'nat_role') {
     // The finished text (question and numbered titles) is stored like a chat reply; one button per title.
@@ -268,7 +270,7 @@ export function renderReply(
     return lexyReply(code, { bookUrl: ctx.bookUrl ?? null });
   }
   // M063: booking codes (`bk*`) never collide with today's codes.
-  if (typeof code === 'string' && code.startsWith('bk')) return bookReply(code);
+  if (typeof code === 'string' && code.startsWith('bk')) return bookReply(code, naturalVoiceOf(ctx.voice) === 'hi' ? 'hinglish' : 'en');
   switch (code) {
     case 'stop':
       return { kind: 'text', body: REPLY_STOP };

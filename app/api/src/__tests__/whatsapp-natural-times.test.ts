@@ -101,6 +101,18 @@ describe('N18, N22: the words and buttons of each code', () => {
     expect(buttons('nat_soft_cold').buttons.map((b) => b.label)).toEqual(['Yes, call me', 'Not interested']);
   });
 
+  it('N90: a row in Hinglish has the Hinglish words and the same buttons; any other row is English', () => {
+    for (const [code, hinglish] of [
+      ['bkopt_20271104_01800_01830', texts.TIMES_OFFER_HINGLISH],
+      ['bkopth_01800_20271104_01800_01830', texts.TIMES_OFFER_HOLD_HINGLISH.replace('{when}', 'aaj 6 PM')],
+      ['nat_soft', texts.TIMES_SOFT_HINGLISH], ['nat_soft_cold', texts.TIMES_SOFT_COLD_HINGLISH],
+    ] as const) {
+      const hi = renderReply(code, null, null, { voice: 'hi' });
+      expect(hi, code).toEqual({ ...buttons(code), kind: 'buttons', body: hinglish });
+      for (const voice of ['en', null, 'xx']) expect(renderReply(code, null, null, { voice }), code).toEqual({ kind: 'buttons', ...buttons(code) });
+    }
+  });
+
   it('a damaged code sends nothing', () => {
     for (const c of ['bkopt_', 'bkopt_20261226', 'bkopt_20261226_01810', 'bkopt_20260230_01800', 'bkopt_20261226_02560',
       'bkopt_20261226_01800_01900_02000_02030', 'bkopth_20261226_01800', 'bkoptx_01800_20261226_01800']) {
