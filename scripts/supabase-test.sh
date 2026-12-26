@@ -1477,6 +1477,21 @@ fi
 log '0256: PASS — the inbound screening assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0256 (M065), independent assertions, written from the promise and not from the migration: scripted outbound
+# calls compared line by line with a recording from 0254, do-not-call, the state table, who is screened, races
+# and defaults. Self-contained, one rolled-back transaction.
+# =====================================================================
+log '0256: independent inbound screening assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < app/supabase/tests/m065_pr1a_indep_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0256 independent inbound screening assertions FAILED.'
+  exit 1
+fi
+log '0256: PASS — the independent inbound screening assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
