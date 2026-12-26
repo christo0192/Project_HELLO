@@ -279,6 +279,8 @@ export interface PhoneApiDeps {
   stuckSessions?: () => Promise<number>;
   /** M065. Injected health of the inbound call server. Production asks the process's own runtime. */
   inboundServerHealth?: () => Promise<Record<string, unknown> | null>;
+  /** M065. The settings of the inbound bridge, as booleans and counts. Null until the bridge is in this build. */
+  inboundBridgeHealth?: () => Record<string, unknown> | null;
 }
 
 export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
@@ -314,6 +316,9 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
 
   const inboundServerHealth = deps.inboundServerHealth
     ?? (deps.stores ? async () => null : () => inboundServerRuntime().health());
+  const inboundBridgeHealth = (): Record<string, unknown> | null => {
+    try { return deps.inboundBridgeHealth?.() ?? null; } catch { return null; }
+  };
   const config = () => loadPhoneScreeningConfig(deps.configSource ?? process.env);
   const now = (): Date => deps.now?.() ?? new Date();
 
@@ -667,7 +672,7 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
     const runtimeBlock = phoneRuntimeView(now());
     // M065: the inbound call server. In all three answers, like the block above: it has its own switches. It
     // reports a failed read inside itself (`readable: false`), waits at most 1.5 s and never throws.
-    const inboundBlock = { server: await inboundServerHealth() };
+    const inboundBlock = { server: await inboundServerHealth(), bridge: inboundBridgeHealth() };
     if (!cfg.screeningEnabled) {
       res.json({
         ok: true,

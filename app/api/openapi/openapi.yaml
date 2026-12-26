@@ -32200,10 +32200,15 @@ components:
           description: M065, the calls that candidates make to us.
           type: object
           additionalProperties: false
-          required: [server]
+          required: [server, bridge]
           properties:
             server:
               description: 'The inbound call server as this API process and the database see it. Codes, times and counts: settings (ok, off, bad_app, no_token, bad_mode), mode, fly_auth_failing, loop_running, pilot_list_age_seconds, and once a server is configured readable, servers (phase, last wake, last daily check, awake seconds today, longest time today without a machine that can take a call, alarm), pilot (rows, nearest_end) and turned_away_today (callers who got the recorded message because of the server). Never a machine id, call id, caller or digest. An alarm here reaches nobody by itself. Not a degradation reason. Null when it could not be read.'
+              type: object
+              nullable: true
+              additionalProperties: true
+            bridge:
+              description: 'Whether the settings of the bridge allow an inbound call to reach the bot, as booleans, counts and milliseconds; never a value. Null when this build has no bridge.'
               type: object
               nullable: true
               additionalProperties: true

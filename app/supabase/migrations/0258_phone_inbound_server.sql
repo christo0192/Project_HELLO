@@ -297,6 +297,8 @@ security definer
 set search_path = pg_catalog, screening_v2
 set statement_timeout = '1000ms'
 as $$
+declare
+  v_sha text;
 begin
   if p_call_uuid is null or p_now is null or not isfinite(p_now)
      or p_call_uuid !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
@@ -308,6 +310,19 @@ begin
      or not exists (select 1 from screening_v2.candidates c where c.phone_e164 = p_from) then
     return jsonb_build_object('status', 'refused');
   end if;
+  -- The two limits of phone_inbound_answer, so that nobody can keep the machine awake by calling again and
+  -- again. The answer writes this call's own row at the same time, so that row is never counted. As there, a
+  -- phone on the pilot list is ours and only the limit for all callers holds it.
+  v_sha := screening_v2.sha256_hex(p_from);
+  if (select count(*) from screening_v2.phone_inbound_calls i
+       where i.created_at > p_now - interval '1 hour' and i.plivo_call_uuid <> p_call_uuid) >= 120
+     or (not exists (select 1 from screening_v2.phone_inbound_pilot l
+                      where l.caller_sha256 = v_sha and l.expires_at > p_now)
+         and (select count(*) from screening_v2.phone_inbound_calls i
+               where i.caller_sha256 = v_sha and i.created_at > p_now - interval '24 hours'
+                 and i.plivo_call_uuid <> p_call_uuid) >= 6) then
+    return jsonb_build_object('status', 'refused');
+  end if;
   if not screening_v2.phone_inbound_server_take(p_call_uuid, p_now) then
     return jsonb_build_object('status', 'busy');
   end if;
@@ -316,7 +331,7 @@ begin
 end;
 $$;
 comment on function screening_v2.phone_inbound_wake(text, text, timestamptz) is
-  '0258: takes the inbound server early for a caller a candidate record knows. The number is an argument '
+  '0258: takes the inbound server early for a caller a candidate record knows and no limit holds. The number is an argument '
   'only: not stored, not returned.';
 
 -- The machines and phase this call holds; null when it holds none.

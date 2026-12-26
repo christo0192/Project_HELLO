@@ -34,7 +34,7 @@ export type TakeOutcome =
         | 'off'
         /** Another call holds it, or it is loading, falling asleep or stopped. The caller hears the message. */
         | 'busy'
-        /** The database says no: bot off, outside calling hours, or no candidate has this number. */
+        /** The database says no: bot off, outside calling hours, no candidate has this number, or a call limit. */
         | 'refused'
         /** The question failed or took too long. (b) may still hold the claim: see step 3. */
         | 'error';

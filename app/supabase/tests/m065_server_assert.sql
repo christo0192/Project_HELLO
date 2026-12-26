@@ -429,6 +429,38 @@ begin
   perform _m065s.ok('S18 says why', s = 'server', r::text);
   perform _m065s.ok('S18 and the first keeps it', screening_v2.phone_inbound_server_claim(_m065s.cu('w')) is not null);
 
+  -- The two limits, counted on the rows the answer itself writes. One call of this number is there (from above).
+  for i in 1..4 loop
+    perform screening_v2.phone_inbound_answer(_m065s.cu('d' || i), _m065s.num(1), _m065s.num(999999), _m065s.at(2 + i), 'm065s', false, 'all', null, false, false);
+  end loop;
+  perform _m065s.ok('S18 the answer keeps the digest', (select count(*) from screening_v2.phone_inbound_calls
+                       where caller_sha256 = screening_v2.sha256_hex(_m065s.num(1))) = 5);
+  perform _m065s.fresh();
+  perform _m065s.ok('S18 the sixth call of a day', screening_v2.phone_inbound_wake(_m065s.cu('d6'), _m065s.num(1), _m065s.at(9))->>'status' = 'claimed');
+  perform screening_v2.phone_inbound_answer(_m065s.cu('d5'), _m065s.num(1), _m065s.num(999999), _m065s.at(8), 'm065s', false, 'all', null, false, false);
+  perform _m065s.fresh();
+  perform _m065s.ok('S18 the seventh call of a day', screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(1), _m065s.at(10))->>'status' = 'refused'
+                    and (_m065s.r()).phase = 'suspended' and (_m065s.r()).last_start_at is null);
+  perform _m065s.ok('S18 its own row is not counted', screening_v2.phone_inbound_wake(_m065s.cu('d5'), _m065s.num(1), _m065s.at(10))->>'status' = 'claimed');
+  perform _m065s.fresh();
+  perform _m065s.ok('S18 another caller is not held', screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(2), _m065s.at(10))->>'status' = 'claimed');
+  perform _m065s.fresh();
+  perform _m065s.ok('S18 a day later', screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(1), _m065s.at(86409))->>'status' = 'claimed');
+  perform _m065s.fresh();
+  perform screening_v2.phone_inbound_pilot_add(v_ids[1], _m065s.at(0));
+  perform _m065s.ok('S18 a listed phone is ours', screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(1), _m065s.at(10))->>'status' = 'claimed');
+  perform _m065s.fresh();
+  update screening_v2.phone_inbound_pilot set expires_at = _m065s.at(10) where caller_sha256 is not null;
+  perform _m065s.ok('S18 an ended entry is no entry', screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(1), _m065s.at(10))->>'status' = 'refused');
+  perform screening_v2.phone_inbound_pilot_add(v_ids[1], _m065s.at(0));
+  insert into screening_v2.phone_inbound_calls (plivo_call_uuid, greeting, created_at, updated_at)
+  select md5('m065s:hour:' || i)::uuid::text, 'open', _m065s.at(3), _m065s.at(3)
+    from generate_series(1, 120 - (select count(*)::integer from screening_v2.phone_inbound_calls where created_at > _m065s.at(10) - interval '1 hour')) i;
+  perform _m065s.ok('S18 120 calls in an hour hold everybody', screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(1), _m065s.at(10))->>'status' = 'refused'
+                    and screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(2), _m065s.at(10))->>'status' = 'refused');
+  perform _m065s.ok('S18 an hour later', screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(2), _m065s.at(3610))->>'status' = 'claimed');
+  perform screening_v2.phone_inbound_pilot_clear();
+
   -- S19
   r := screening_v2.phone_inbound_server_health(_m065s.at(100));
   perform _m065s.ok('S19 callers turned away', (r->>'turned_away_today')::integer = (select count(*) from screening_v2.phone_inbound_calls

@@ -2,6 +2,7 @@
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createPhoneApiRouter } from '../routes/phone.js';
 import { createPhoneInboundServerRouter } from '../routes/phone-inbound-server.js';
 
 const SECRET = 's'.repeat(40);
@@ -19,6 +20,26 @@ const post = (a: express.Express, body: unknown = BODY, auth: string | null = `B
 };
 
 afterEach(() => { vi.unstubAllEnvs(); });
+
+describe('the inbound block of GET /api/phone/health', () => {
+  const health = async (bridge: () => Record<string, unknown> | null) => {
+    const a = express();
+    a.use((req, _res, next) => { (req as unknown as { authUser: unknown }).authUser = { id: 'u', appRole: 'admin' }; next(); });
+    a.use('/p', createPhoneApiRouter({ configSource: {}, stores: {} as never, inboundServerHealth: async () => ({ settings: 'ok' }), inboundBridgeHealth: bridge }));
+    const res = await request(a).get('/p/health');
+    return [res.status, res.body.inbound];
+  };
+
+  it('shows the server, and the settings of the bridge as they are given', async () => {
+    expect(await health(() => null)).toEqual([200, { server: { settings: 'ok' }, bridge: null }]);
+    expect(await health(() => ({ on: false, signature_ready: false })))
+      .toEqual([200, { server: { settings: 'ok' }, bridge: { on: false, signature_ready: false } }]);
+  });
+
+  it('settings that cannot be read do not take the page down', async () => {
+    expect(await health(() => { throw new Error('x'); })).toEqual([200, { server: { settings: 'ok' }, bridge: null }]);
+  });
+});
 
 describe('the worker route of the inbound server', () => {
   it('needs the worker secret', async () => {
