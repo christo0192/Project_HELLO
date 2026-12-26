@@ -133,7 +133,7 @@ describe('take', () => {
     await expect(server({ store: { wake: reject } }).s.take(CALL, FROM)).resolves.toEqual({ claimed: false, reason: 'error' });
     vi.useFakeTimers();
     const store = createInboundServerStore(() => new Promise(() => {}));
-    const s = createInboundServer({ store, fly: fakeFly().fly, digests: () => [], log: fakeLog() });
+    const s = createInboundServer({ store, starter: { forCall: async () => {}, once: async () => true }, digests: () => [], log: fakeLog() });
     const pending = s.take(CALL, FROM);
     await vi.advanceTimersByTimeAsync(1_200);
     await expect(pending).resolves.toEqual({ claimed: false, reason: 'error' });
@@ -183,7 +183,7 @@ describe('waitRegistered', () => {
 
   it('a hanging read does not outlive the deadline', async () => {
     vi.useFakeTimers();
-    const s = createInboundServer({ store: createInboundServerStore(() => new Promise(() => {})), fly: fakeFly().fly, digests: () => [], log: fakeLog() });
+    const s = createInboundServer({ store: createInboundServerStore(() => new Promise(() => {})), starter: { forCall: async () => {}, once: async () => true }, digests: () => [], log: fakeLog() });
     const pending = s.waitRegistered(CALL, Date.now() + 700);
     await vi.advanceTimersByTimeAsync(710);
     await expect(pending).resolves.toBe('timeout');
@@ -374,9 +374,9 @@ describe('a start that Fly refuses', () => {
     expect(w.state).toBe('suspended');
     expect(w.sweeps).toBe(1);
     // What phone_inbound_server_sweep answers here is S21 of m065_server_assert.sql.
-    const sweep: InboundServerStore['sweep'] = async ({ machines }) => machines.flatMap((m) =>
-      (m.state === 'suspended' ? [{ machineId: m.id, action: 'stop' as const }]
-        : m.state === 'stopped' ? [{ machineId: m.id, action: 'start' as const }] : []));
+    const sweep: InboundServerStore['sweep'] = async ({ machines }) => machines.flatMap((m): Array<{ machineId: string; action: 'start' | 'stop' }> =>
+      (m.state === 'suspended' ? [{ machineId: m.id, action: 'stop' }]
+        : m.state === 'stopped' ? [{ machineId: m.id, action: 'start' }] : []));
     await runInboundSweep({ store: { ...w.store, sweep }, fly: w.fly, starter: w.starter, log: w.log, mode: 'suspend', owner: 't',
       now: w.c.now, sleep: w.c.sleep, stopping: () => false }, { authTold: false });
     expect(w.state).toBe('started');
@@ -389,7 +389,7 @@ describe('a start that Fly refuses', () => {
     const w = world(Number.POSITIVE_INFINITY);
     const lease = vi.fn(async () => false);
     const rt = createInboundServerRuntime({ config: { state: 'ok', app: APP, token: TOKEN, mode: 'suspend' }, fly: w.fly, log: w.log,
-      store: { ...w.store, sweepLease: lease } });
+      store: { ...w.store, sweepLease: lease }, scheduler: { random: () => 0 } });
     rt.start();
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(rt.server.take(CALL, FROM)).resolves.toEqual({ claimed: true });
@@ -441,6 +441,14 @@ describe('a start that Fly refuses', () => {
     await expect(w.starter.forCall('aaaaaa1', CALL)).resolves.toBeUndefined();
     expect(w.starts.map(([at]) => at)).toEqual([0, 500]);
     expect(w.sweeps).toBe(1);
+  });
+
+  it('a slow database does not take the second try away from the caller', async () => {
+    let done = (): void => {};
+    const w = world(1, { startRefused: () => new Promise<void>((resolve) => { done = resolve; }) });
+    await w.starter.forCall('aaaaaa1', CALL);
+    expect(w.starts).toEqual([[0, 412], [500, 200]]);
+    done();
   });
 
   it('of what Fly says only letters reach the log', () => {
