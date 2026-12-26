@@ -64,7 +64,8 @@ const NEW_FUNCTIONS = [
   'whatsapp_natural_choose', 'whatsapp_natural_pick', 'whatsapp_natural_thumb', 'whatsapp_natural_react',
   'whatsapp_natural_route', 'whatsapp_natural_history', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim',
   'whatsapp_natural_settle', 'whatsapp_natural_hold', 'whatsapp_natural_expire', 'whatsapp_natural_settle_held', 'whatsapp_natural_wish',
-  'whatsapp_natural_not_stop', 'whatsapp_natural_chosen', 'whatsapp_natural_elsewhere',
+  'whatsapp_natural_not_stop', 'whatsapp_natural_chosen', 'whatsapp_natural_elsewhere', 'whatsapp_natural_later_word',
+  'whatsapp_natural_seen', 'whatsapp_natural_once', 'whatsapp_natural_tap',
 ];
 
 describe('placement', () => {
@@ -91,7 +92,7 @@ describe('N13: the two re-declared functions are 0246 byte for byte plus marked 
 
   it('strips back exactly; the hunks only add', () => {
     const s = stripHunks(bodyIn(SQL, 'whatsapp_record_inbound'));
-    expect(s.tags).toEqual(['declare', 'react', 'pick', 'route', 'after']);
+    expect(s.tags).toEqual(['declare', 'react', 'pick', 'route', 'book', 'after']);
     expect(s.residue).toBe(bodyIn(prior, 'whatsapp_record_inbound'));
   });
 
@@ -111,7 +112,12 @@ describe('N13: the two re-declared functions are 0246 byte for byte plus marked 
     const hold = code(bodyIn(SQL, 'whatsapp_natural_hold')).replace(/\s+/g, ' ');
     const off = hold.slice(hold.indexOf('if not screening_v2.whatsapp_natural_on() then'), hold.indexOf('select e.application_link_id'));
     expect(off).toContain('return (select');
-    for (const only of ["t.lane = 'warm'", "t.pending_confirm = 'no'", 't.confirm_team_at = t.pending_confirm_at']) expect(off, only).toContain(only);
+    for (const only of ["t.lane = 'warm'", "t.pending_confirm = 'no'", 't.confirm_team_at <= t.pending_confirm_at',
+      'whatsapp_natural_later_word(e.id, t.pending_confirm_at) is null']) expect(off, only).toContain(only);
+    // N53: a later booking or cycle ends the "no" hold, never the STOP hold
+    const stop = hold.slice(hold.indexOf('if v_phone is not null then'), hold.indexOf('if v_res is null then'));
+    expect(stop).toContain("t.pending_confirm = 'stop'");
+    expect(stop).not.toContain('later_word');
   });
 
   it('every hunk that acts is behind both arms (the item has `nat`, natural_on is true)', () => {
@@ -119,7 +125,7 @@ describe('N13: the two re-declared functions are 0246 byte for byte plus marked 
     expect(hunk(b, 'react')).toContain(
       "v_nat := coalesce(jsonb_typeof(v_item -> 'nat') = 'object', false) and screening_v2.whatsapp_natural_on();");
     expect(hunk(b, 'react')).toContain("if v_nat and v_kind = 'reaction' then");
-    for (const t of ['pick', 'route', 'after']) expect(code(hunk(b, t)).trim().startsWith('if v_nat then'), t).toBe(true);
+    for (const t of ['pick', 'route', 'book', 'after']) expect(code(hunk(b, t)).trim().startsWith('if v_nat then'), t).toBe(true);
     // set for every item before any use, before a reaction is skipped
     expect(b.indexOf(`-- ▲ ${N} natural react`)).toBeLessThan(b.indexOf("continue when v_kind = 'reaction';"));
   });

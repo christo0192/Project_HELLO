@@ -164,7 +164,7 @@
 # the do-not-call row), pinned on `v_optout_pre_consent`. No earlier body contains it. The 0252 line stays: 0254
 # still carries the rejection rule. Appended at the end only.
 #
-# 0260 (M066 release A, a natural WhatsApp chat). It re-declares the inbound record (0246 + five marked hunks), pinned
+# 0260 (M066 release A, a natural WhatsApp chat). It re-declares the inbound record (0246 + six marked hunks), pinned
 # on `whatsapp_natural_route`; no earlier body contains it. The open question of a number, both claims and the settle
 # are new (a missing one fails the regprocedure cast), pinned on the number they read by, on the claim each one wraps
 # and on the answer that stops a second reply. It also re-declares the booking rules at dial time (0246 + one marked
