@@ -193,6 +193,24 @@ class ReaderTest(unittest.TestCase):
         for text in ("Yes, but I'm driving", "Yeah call me later", "Priya", "No"):
             self.assertFalse(inbound.is_plain_yes(text, "Priya"), text)
 
+    def test_a_yes_with_a_question_counts_when_it_was_asked_again(self) -> None:
+        for text in ("Yes, and I am very annoyed. What do you want?", "Yes, what is this about?",
+                     "Yes, who is this?", "Yes speaking, who are you?", "Haan, kaun bol raha hai?"):
+            with self.subTest(text=text):
+                self.assertEqual(inbound.read_identity_reply(text, "Priya"), inbound.IDENTITY_UNCLEAR)
+                self.assertEqual(
+                    inbound.read_identity_reply(text, "Priya", asked_again=True), inbound.IDENTITY_YES)
+        for text in ("Yes?", "Yes, who should I say is calling?", "Yes, do you want to speak to her?",
+                     "Yes, what do you want from Priya?", "Yes, can I take a message?", "Yes, this is her brother, why?",
+                     "Yes, wrong number, right?", "Who is this?", "What do you want?", "Yes, no, who is this?",
+                     "Yes, this is Vikram, who is this?", "Yes, shall I give her the phone?",
+                     "Yes, which Priya?", "Yes, who are you looking for?", "Haan, kaun chahiye?",
+                     "Yes, are you sure you have the right number?", "Yes, but who is Priya?",
+                     "Yes, do you want Priya?", "Haan ji, kisse baat karni hai?"):
+            with self.subTest(text=text):
+                self.assertNotEqual(
+                    inbound.read_identity_reply(text, "Priya", asked_again=True), inbound.IDENTITY_YES)
+
     def test_with_no_name_on_record_only_a_yes_counts(self) -> None:
         for record in ("", None):
             self.assertEqual(inbound.read_identity_reply("Yes", record), inbound.IDENTITY_YES)

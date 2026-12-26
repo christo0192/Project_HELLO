@@ -50,6 +50,17 @@ class RepeatLine(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.assessment_allowed)
         self.assertNotIn(ROLE, " ".join(self.case.h.spoken))
 
+    async def test_a_yes_with_a_question_after_the_repeat_is_a_yes(self):
+        """Asked by name twice, an annoyed candidate is not sent away while the
+        judge is down; a judge that is not sure still needs a plain yes."""
+        reply = "Yes, and I am very annoyed. What do you want?"
+        for judge, passes in ((None, True), ({reply: gate_judge.INTENT_QUESTION}, True),
+                              ({reply: gate_judge.INTENT_UNCLEAR}, False),
+                              ({reply: gate_judge.INTENT_WRONG_PERSON}, False)):
+            with self.subTest(judge=judge):
+                await self.run_gate("Who is this?", reply, judge=judge)
+                self.assertEqual(self.after_closed()[:2], [REPEAT, YES_LINE if passes else BYE])
+
     async def test_silence_is_as_before(self):
         await self.run_gate("")
         self.assertEqual(self.after_closed(), [BYE])

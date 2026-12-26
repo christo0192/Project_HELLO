@@ -10018,11 +10018,11 @@ async def run_phone_gate(
                 break
         return None
 
-    async def _inbound_name_verdict(answer: str) -> "PhoneGateResult | str":
+    async def _inbound_name_verdict(answer: str, *, asked_again: bool) -> "PhoneGateResult | str":
         """Who answered the closed question: a terminal result, or self /
         other_person / unclear, or `unavailable` (another time, asked by
         somebody who did not say who they are)."""
-        reading = phone_inbound.read_identity_reply(answer, inbound_names)
+        reading = phone_inbound.read_identity_reply(answer, inbound_names, asked_again=asked_again)
         inbound_judged[0] = None
         routed = await _identity_route(answer, stage="reask")
         if isinstance(routed, PhoneGateResult):
@@ -10128,7 +10128,7 @@ async def run_phone_gate(
                     return ended
                 routed = PHONE_IDENTITY_UNCLEAR
             else:
-                routed = await _inbound_name_verdict(answer)
+                routed = await _inbound_name_verdict(answer, asked_again=asked == 2)
             if isinstance(routed, PhoneGateResult):
                 return routed
             if routed == PHONE_IDENTITY_OTHER:
@@ -11049,17 +11049,14 @@ def _wd_first_unvetoed(
 
 def classify_inbound_midcall_withdrawal(text: Any) -> str | None:
     """M065: `classify_midcall_withdrawal` on a call they made, where every
-    plain order to stop the calls counts ("quit calling me", "don't call me").
+    plain order to stop the calls counts ("quit calling me", "don't call me"),
+    also with a reason or a "not interested" next to it.
 
-    Only a short turn that reports nobody else's words: an answer about sales
-    calls ("the customer said, lose my number") is an answer."""
+    An answer about sales calls ("the customer said, lose my number", "I stop
+    calling after five tries") is an answer (`phone_inbound.orders_a_stop`)."""
     found = classify_midcall_withdrawal(text)
-    value = _wd_normalise(text)
-    if (
-        found != MIDCALL_OPT_OUT and value and len(value.split()) <= 8
-        and not _WD_REPORTED_VETO_RE.search(value) and not _WD_NEGATED_VETO_RE.search(value)
-        and phone_inbound.asks_to_stop_calls(value)
-    ):
+    if found != MIDCALL_OPT_OUT and phone_inbound.orders_a_stop(
+            _wd_normalise(text), vetoes=(_WD_REPORTED_VETO_RE, _WD_NEGATED_VETO_RE)):
         return MIDCALL_OPT_OUT
     return found
 

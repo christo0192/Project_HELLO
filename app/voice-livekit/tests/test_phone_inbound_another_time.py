@@ -249,6 +249,87 @@ class Consent(unittest.IsolatedAsyncioTestCase):
                          phone.CLASSIFY_CALLBACK_REQUESTED)
 
 
+class AStopOrAName(unittest.IsolatedAsyncioTestCase):
+    """A name correction is never a stop; a clear stop wins over any judge."""
+
+    NAMES = ("Don't call me Priya, it's Priyanka.", "Please don't call me madam, I'm Priya.",
+             "Don't call me ma'am, just Priya.", "Do not call me Mrs Priya, call me Priya.")
+    STOPS = ("Stop calling me.", "No, this isn't Priya. Please stop calling this number.",
+             "Wrong number, don't call here again.", "Don't call me Priya, just stop calling me.")
+    JUDGES = (None, gate_judge.INTENT_UNCLEAR, gate_judge.INTENT_IDENTITY_CONFIRMED, gate_judge.INTENT_WRONG_PERSON,
+              gate_judge.INTENT_QUESTION, BUSY)
+
+    async def test_at_the_name_step(self):
+        for replies, stop in [(s, False) for s in self.NAMES] + [(s, True) for s in self.STOPS]:
+            for before in ([], ["Hello?"]):
+                for judge in self.JUDGES:
+                    with self.subTest(reply=replies, before=before, judge=judge):
+                        case = gate_case.InboundGate()
+                        await case.gate([*before, replies], judge={replies: judge}, verdicts=["unclear"] * 3)
+                        self.assertEqual("candidate.opt_out" in case.client.names(), stop)
+
+    def test_in_the_reader_of_the_other_steps(self):
+        for text in self.NAMES:
+            self.assertNotEqual(read(text), phone.CLASSIFY_OPT_OUT, text)
+            self.assertNotEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT, text)
+        for text in self.STOPS:
+            self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT, text)
+
+
+class AStopDuringTheQuestions(unittest.TestCase):
+    """An order to stop counts in an answer of any length, with a reason or a
+    "not interested" next to it; an answer about other people's stops does not."""
+
+    STOPS = (
+        "Actually, please don't call me again on this number. I'm not interested anymore, so stop calling.",
+        "Look, I have told your people before, stop calling me on this number.",
+        "Main interested nahi hoon, mujhe dobara call mat karna.",
+        "Sorry, I have changed my mind, please do not call me again on this number.",
+        "I don't want this job, and I don't want any more calls from you.",
+        "Please don't call me again. I have a job now and my customers are waiting, I'm busy.",
+        "They keep calling me every day. Stop calling me.",
+        "Can you please stop calling me?",
+        "Please tell your team to stop calling me, I am not interested.",
+        "You people call me every day, stop calling me.",
+        "If you call me again I will complain. Don't call me again.",
+        "Mera number hata do, main interested nahi hoon.",
+        "I told you to remove my number.",
+        "How many times do I have to tell you, stop calling me.",
+        "They are my employer now and they don't allow it, so please don't call me again.",
+        "I have ten years in sales and I am happy where I am, so please stop calling me.",
+    )
+    ANSWERS = (
+        "When a customer says stop calling me, I take them off my list.",
+        "The customer said stop calling me, so I noted it down.",
+        "I stop calling a lead after five tries.",
+        "If there is no answer I don't call back.",
+        "I do not call again after three tries.",
+        "Then I block that number.",
+        "Customer ko call mat karo, that was the rule.",
+        "Unko dobara call mat karna, manager ne bola tha.",
+        "I usually stop the calls at six.",
+        "We don't want any more calls than eighty a day.",
+        "My manager told me to stop calling on Sundays.",
+        "Someone told me, don't call here again, and I apologised.",
+        "Do you want me to stop calling?",
+        "My last boss kept calling me at night, so I told him stop calling me.",
+        "I told them to stop calling me and then I reported the number.",
+        "I asked the vendor to stop calling me.",
+        "He was rude. Do not call me, that was his answer.",
+        "Woh bolte the ki dobara call mat karna.",
+    )
+
+    def test_an_order_counts(self):
+        for text in self.STOPS:
+            with self.subTest(text=text):
+                self.assertEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
+
+    def test_an_answer_stays_an_answer(self):
+        for text in self.ANSWERS:
+            with self.subTest(text=text):
+                self.assertNotEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
+
+
 class WordsOnTheWay(unittest.IsolatedAsyncioTestCase):
     """The window stays open between the end of speech and its transcript."""
 

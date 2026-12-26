@@ -331,7 +331,7 @@ _NOT_JUST_NOW = (r"(?! (?:back|now|right now|today|tonight|tomorrow|after|before
 _STOP_CALLS_RE = re.compile(
     r"(?<!you )(?<!they )(?<!who )\b(?:do not|don't|dont|never) (?:ever )?(?:call|phone|ring|contact|text|message) "
     rf"(?:(?:to )?(?:me|us|her|him|here|on this number|this number)|again|back)\b{_NOT_JUST_NOW}|"
-    r"\b(?:do not|don't|dont) want (?:(?:any|more|these|such|your|further) )+(?:phone )?calls?\b|"
+    r"\b(?:do not|don't|dont) want (?:(?:any|more|these|such|your|further) )+(?:phone )?calls?\b(?! than)|"
     r"\b(?:do not|don't|dont) want (?:you|you people|you guys|anyone) (?:to (?:call|contact)|calling|contacting)\b|"
     r"\b(?:do not|don't|dont) want to be (?:called|contacted)\b|\bstop (?:ringing|phoning|contacting|texting|"
     r"messaging|bothering|disturbing|harassing)\b|\b(?:remove|take) (?:me|my name|my number|us) (?:from|off)\b|"
@@ -347,7 +347,9 @@ _STOP_CALLS_RE = re.compile(
     r"\bquit calling(?! from| about)\b|\blose (?:my|this) number\b|\b(?:delete|erase) (?:my|this) number\b|"
     r"\btake (?:my|this) number off\b|^(?:(?:please|no|yes|sorry|just) )*no more (?:phone )?calls(?: please| to me| from you)*$|"
     r"^(?:(?:please|no|yes|sorry|just) )*no calls(?: please)?$|"
-    r"^(?:(?:please|no|yes|sorry|just|and|but|you|can|i said) )*(?:stop calling|don't (?:ever )?call|do not (?:ever )?call)"
+    r"\bstop calling (?:me|us|here|this number|on this number)\b(?! names)|"
+    r"^(?:please |just )*(?:remove|delete|erase) (?:my|this) (?:phone |mobile )?number\b|"
+    r"^(?:(?:please|no|yes|sorry|just|and|but|so|then|okay|ok|look|listen|you|can|could|i said) )*(?:stop calling|don't (?:ever )?call|do not (?:ever )?call)"
     r"(?: (?:me|us|here|this number))?(?: (?:again|please|anymore|any more|ever))*$")
 #: The same in Devanagari ("do not call", not "do not call now").
 _STOP_CALLS_HINDI_RE = re.compile(
@@ -408,6 +410,60 @@ def _segments(text: Any) -> list[tuple[list[str], bool]]:
         if tokens:
             out.append((tokens, "?" in part))
     return out
+
+
+#: What a caller says about telling US ("I have told your people before"): it
+#: reports nobody else's words.
+_TOLD_US_RE = re.compile(
+    r"\b(?:i|we)(?:'ve|'m| have| had| am)? (?:(?:already|just|clearly|repeatedly) )*"
+    r"(?:told|said|asked|informed|requested|telling|saying|asking|requesting)\b"
+    r"(?! (?:to )?(?:him|her|them|my|the|a|an|one|some|someone|every|each|another|our|people|customers?|clients?)\b)"
+    r"(?: (?:to )?(?:you|your|this|that|it)\b)?(?: (?:people|guys|team|company|colleagues?|office|hr|recruiters?)\b)?"
+    r"(?: to\b)?|\bhow many times (?:do|must|should|have) i (?:have to |need to )?(?:tell|told|say|said|ask|asked)\b(?: you\b)?|"
+    r"\b(?:tell|ask|inform) (?:your|the) (?:people|team|company|colleagues?|office|hr|recruiters?)\b|"
+    r"\b(?:you|your) (?:people|guys)\b|\bif you (?:people |guys )?(?:call|ring|phone|contact)\b", re.IGNORECASE)
+#: Other people the caller may be quoting, also in the sentence before.
+_OTHERS_RE = re.compile(
+    r"\b(?:customers?|clients?|prospects?|leads?|parents?|students?|buyers?|learners?|callers?|someone|somebody)\b",
+    re.IGNORECASE)
+_OTHERS_HINDI_RE = re.compile(
+    r"\b(?:unko|unhe|unhein|usko|usne|unhone|log|logon|grahak|bolte|bolta|bolti|kehte|kehta|kehti)\b",
+    re.IGNORECASE)
+#: What the speaker does or did, which orders nothing: "then I stop calling".
+_MY_OWN_HABIT_RE = re.compile(
+    r"\b(?:i|we)(?:'ll|'d)?(?: (?:will|would|should|could|can|usually|always|never|just|then|simply|also|generally|"
+    r"normally|might|must|may|have to|had to|used to))* "
+    r"(?:stop|stopped|block|blocked|delete|deleted|remove|removed|erase|take|took|lose|do not call|don't call|call)\b",
+    re.IGNORECASE)
+_THEIR_WORDS_RE = re.compile(r"\b(?:his|her|their) (?:answer|reply|response|words)\b", re.IGNORECASE)
+#: The caller's own plea after a reason about others: "they don't allow it, so
+#: please don't call me again".
+_SO_PLEASE_RE = re.compile(r"\bso please (?=stop\b|do not\b|don't\b|remove\b|take\b)", re.IGNORECASE)
+_SAID_RE = re.compile(
+    r"\b(?:say|says|said|saying|tell|tells|told|telling|ask|asks|asked|repl(?:y|ies|ied)|shout(?:s|ed)?|if|when)\b",
+    re.IGNORECASE)
+_ASKS_US_RE = re.compile(
+    r"\b(?:can|could|will|would) you (?:(?:please|just|kindly|people|guys|all) )*(?:stop|remove|take|delete|block|not)\b",
+    re.IGNORECASE)
+
+
+def orders_a_stop(text: str, *, vetoes: tuple[re.Pattern[str], ...]) -> bool:
+    """An order to stop the calls in an answer of any length, read sentence by
+    sentence. ``vetoes``: the screening's own signs of reported speech."""
+    before = ""
+    for sentence in re.findall(r"[^.!?;]+[.!?;]*", str(text or "").replace("\u2019", "'")):
+        order = _TOLD_US_RE.sub(" ", sentence)
+        if _ASKS_US_RE.search(order):
+            order = order.replace("?", ".")
+        plea = _SO_PLEASE_RE.search(order)
+        if plea and not _SAID_RE.search(order) and not _OTHERS_RE.search(order):
+            order = order[plea.start():]
+        if asks_to_stop_calls(order) and not (
+                any(veto.search(order) for veto in vetoes) or _OTHERS_HINDI_RE.search(order)
+                or _MY_OWN_HABIT_RE.search(order) or _THEIR_WORDS_RE.search(order) or _OTHERS_RE.search(before)):
+            return True
+        before = sentence
+    return False
 
 
 # ── the name on record ───────────────────────────────────────────────
@@ -834,7 +890,21 @@ def _says_own_name(part: str, names: tuple[str, ...]) -> bool:
         re.fullmatch(rf"(?:{_YES_WORD} )*(?:main|mai) {_any_name(names)} (?:hi )?(?:hoon|hun|hu)", part))
 
 
-def read_identity_reply(text: Any, record_first_name: Any) -> str:
+#: Questions about this call itself. Any other question ("which Priya?", "who
+#: are you looking for?") may come from somebody else who picked up.
+_ABOUT_THE_CALL_RE = re.compile(
+    r"(?:(?:and|but|so|speaking|tell me|sorry|please) )*(?:"
+    r"(?:(?:may|can|could) i (?:know|ask) )?(?:who is this|who's this|who are you|who (?:is|am i) (?:calling|speaking)|"
+    r"who's (?:calling|speaking)|who am i (?:speaking|talking) (?:to|with))|"
+    r"(?:(?:may|can|could) i (?:know|ask) )?(?:what is|what's|what was) (?:this|it)(?: (?:all )?(?:about|regarding|for))?|"
+    r"what do you want|why (?:are you calling|did you call|are you calling me|did you call me)|why|"
+    r"(?:where|which company|what company)(?: are you)?(?: calling)?(?: from)?|"
+    r"is (?:this|it) (?:about|regarding|for) (?:the|a|my) (?:job|interview|application|role)|"
+    r"(?:aap )?kaun(?: (?:bol|baat) (?:raha|rahe|rahi)(?: kar (?:raha|rahe|rahi))?)?(?: (?:hai|hain|ho))?|"
+    r"kya (?:hai|baat hai|kaam hai))(?: please)?")
+
+
+def read_identity_reply(text: Any, record_first_name: Any, *, asked_again: bool = False) -> str:
     """The reply to the closed question, read without a model.
 
     A yes needs a clear yes, or the name given as the speaker's own, and
@@ -842,7 +912,9 @@ def read_identity_reply(text: Any, record_first_name: Any) -> str:
     A question next to a bare yes makes it unclear; next to their own name it
     is only a question ("Yes, this is Priya. You called me?"). A question is
     never a no, and "wrong number" is one only when it is stated. A bare repeat
-    of the name is neither."""
+    of the name is neither. ``asked_again``: the reply to the repeated question;
+    a leading yes then counts with a question behind it ("Yes, what is this
+    about?"), or an annoyed candidate is sent away."""
     first = _names(record_first_name)
     parts = _identity_parts(text)
     if not parts:
@@ -860,6 +932,9 @@ def read_identity_reply(text: Any, record_first_name: Any) -> str:
     other_name = any(name and not _is_named(name, first) for name in (_name_in(_after_yes(part)) for part in said))
     saying_no = [i for i, (part, _) in enumerate(parts) if re.fullmatch(rf"{_NO_WORD}(?: (?:{_NO_WORD}|wait))*", part)]
 
+    yes_first = asked_again and all(
+        not asks or _ABOUT_THE_CALL_RE.fullmatch(_after_yes(part)) for part, asks in parts)
+
     if start or _WHOLE_YES_RE.fullmatch(opening) or own_at is not None:
         rest = opening[start.end():].strip() if start else ""
         if re.match(rf"{_NO_WORD}\b(?! (?:problem|issue|issues|worries)\b)", rest):
@@ -868,10 +943,10 @@ def read_identity_reply(text: Any, record_first_name: Any) -> str:
             return IDENTITY_UNCLEAR
         if (
             wrong_number or _WRONG_NUMBER_RE.fullmatch(rest) or other_name
-            or tagged or (own_at is None and any(asks for _, asks in parts))
+            or tagged or (own_at is None and not yes_first and any(asks for _, asks in parts))
             or any(i > (-1 if own_at is None else own_at) for i in saying_no)
             or _THIRD_PERSON_RE.search(clean) or _MY_RELATIVE_RE.search(clean) or _FETCHING_RE.search(clean)
-            or (own_at is None and _WONDERS_RE.search(clean)) or re.search(r"\bnot (?:me|my|mine)\b", clean)
+            or (own_at is None and not yes_first and _WONDERS_RE.search(clean)) or re.search(r"\bnot (?:me|my|mine)\b", clean)
             or re.search(r"\b(?:wrong|galat)\b", re.sub(r"\bthought .*?\bwrong\b", "", clean))
             or _name_is_somebody(clean, first)
             or (own_at is not None and re.search(rf"\b{_RELATIVE}\b", parts[own_at][0]))
