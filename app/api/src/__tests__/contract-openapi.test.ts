@@ -877,7 +877,9 @@ describe('OpenAPI document integrity', () => {
     // M064 call-back line (dark) adds THREE public Plivo callbacks under
     //   /api/integrations/plivo-callback/{key}: answer, digits and hangup. Inline bodies, no new
     //   schema (the 503 reuses PhoneWorkerError). 326 + 3 = 329.
-    expect(Object.keys(paths).length).toBe(329);
+    // 0256 (a candidate calls in) adds ONE worker path: POST
+    //   /api/internal/phone/attempt/{attemptId}/inbound-unbridged (inline bodies, no new schema). 329 + 1 = 330.
+    expect(Object.keys(paths).length).toBe(330);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1440,6 +1442,8 @@ describe('auth boundary vs spec security model', () => {
     // 401 `authentication_required` rather than the recruiter middleware's
     // `authentication_error`.
     'GET /api/internal/phone/attempt/{attemptId}/answered',
+    // 0256, same boundary: the worker ends an inbound attempt that never became a conversation.
+    'POST /api/internal/phone/attempt/{attemptId}/inbound-unbridged',
     // PR B, same surface and same boundary: the on-demand voice worker's
     // readiness ping. Mounted pre-auth behind WORKER_CONTEXT_SECRET, so it
     // answers the worker's 401 `authentication_required` rather than the

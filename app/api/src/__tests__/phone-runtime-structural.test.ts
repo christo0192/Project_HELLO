@@ -96,6 +96,10 @@ describe('1. file inventory', () => {
     'assessment-handler.ts',
     'config.ts',
     'dial-handler.ts',
+    // The minimum gap between ordinary dials (PHONE_DIAL_MIN_GAP_SEC): the rule
+    // and its clock. No number, no id, no logger, no timer, no read of its own
+    // (the read is handed in).
+    'dial-pace.ts',
     'due-loop.ts',
     // M045 S5a (0186): the two read-only due RPCs (`phone_due_gate`,
     // `list_phone_due`). Kept out of read.ts, which section 10 pins to call
@@ -478,8 +482,8 @@ describe('11. CONTROLS — the extractors above are not vacuous', () => {
     // asserting nothing. This is the assertion that would fail instead.
     // 10 since M045 S5a added due-read.ts, 11 since M045 S5b added probe.ts,
     // 12 since M053 added urgent-read.ts, 13 since M064 added
-    // retry-slot-fallback.ts (section 1 pins the inventory).
-    expect(MODULE_FILES.length).toBe(13);
+    // retry-slot-fallback.ts, 14 since dial-pace.ts (section 1 pins the inventory).
+    expect(MODULE_FILES.length).toBe(14);
     expect(MODULE_FILES.every((f) => f.source.length > 0)).toBe(true);
   });
 
