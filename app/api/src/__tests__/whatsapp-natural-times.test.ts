@@ -14,6 +14,7 @@ import { renderReply } from '../integrations/whatsapp/render.js';
 import { withNaturalTurns } from '../integrations/whatsapp/natural-turns.js';
 import type { ClaimedChat, WhatsappStore } from '../integrations/whatsapp/store.js';
 import * as texts from '../integrations/whatsapp/texts-times.js';
+import * as n90 from './fixtures/whatsapp-times-n90.js';
 import { metaInboundBody } from './support/fake-meta-whatsapp.js';
 
 const PHONE_ID = '1234500077';
@@ -53,6 +54,8 @@ describe('N16, N17: what an inbound message carries', () => {
     for (const t of ['will you let me know the salary?', 'let me know the location', 'i will let you know after i talk to my family about the shift', 'no', 'not interested', 'try calling now', 'maybe', 'later', 'not sure what the role is', 'thinking about it, what is the salary', '']) {
       expect(isSoftNo(t), t).toBe(false);
     }
+    for (const t of [...n90.N90_SOFT, ...n90.N90_MORE_SOFT]) expect([t, isSoftNo(t)]).toEqual([t, true]);
+    for (const t of [...n90.N90_NOT_SOFT, ...n90.N90_MORE_NOT_SOFT]) expect([t, isSoftNo(t)]).toEqual([t, false]);
   });
 });
 
@@ -80,6 +83,16 @@ describe('N18, N22: the words and buttons of each code', () => {
     expect(buttons('bkopth_11100_20261226_11100_12030').body).toBe('Okay, not before 11 AM tomorrow. Which time suits you?');
     expect(buttons('bkopth_21430_20261226_21430').body).toBe('Okay, not before 2:30 PM on Mon 28 Dec. Which time suits you?');
     expect(buttons('bkoptm_01700_20261226_01800').body).toBe('Your call is booked for Sat 26 Dec at 5 PM. To move it, tap a new time.');
+  });
+
+  it('N90: the same in Hinglish, for a chat in Hinglish; English stays the default', () => {
+    const body = (code: string): string | undefined => texts.readTimesCode(code, 'hinglish')?.body;
+    expect(body('bkopt_20261226_01800')).toBe('Kaunsa time aapko theek rahega? Ek time tap kijiye, main tab call karungi.');
+    expect(body('bkopth_01800_20261226_01800_02030')).toBe('Theek hai, aaj 6 PM se pehle nahi. Kaunsa time aapko theek rahega?');
+    expect(body('bkopth_11100_20261226_11100')).toBe('Theek hai, kal 11 AM se pehle nahi. Kaunsa time aapko theek rahega?');
+    expect(body('bkopth_21430_20261226_21430')).toBe('Theek hai, Mon 28 Dec 2:30 PM se pehle nahi. Kaunsa time aapko theek rahega?');
+    expect(body('bkoptm_01700_20261226_01800')).toBe('Aapki call Sat 26 Dec ko 5 PM par booked hai. Time badalna ho to naya time tap kijiye.');
+    expect(texts.readTimesCode('bkopt_20261226_01800', 'hinglish')?.slots).toEqual(texts.readTimesCode('bkopt_20261226_01800')?.slots);
   });
 
   it('T5: the soft no', () => {
