@@ -26,7 +26,7 @@ import { chunkIds } from './id-batches.js';
 import { createLogger } from './logger.js';
 import type { EventName } from './logger.js';
 import {
-  isUnderLegalHold,
+  getActiveLegalHolds,
   attemptErasure,
   recordGovernanceAudit,
   governanceCorrelationId,
@@ -102,7 +102,27 @@ export interface DSARDeleteResult {
   deletedEntities: string[];
   blockedByLegalHolds: LegalHold[];
   auditEntryId: string | null;
+  /** Set when the deletion stopped at a step: the same stable codes as the failure audit entry. */
+  failure?: { stage: string; code: string };
 }
+
+/** The request was rejected or cancelled: nothing may be deleted for it. */
+export const ERASURE_REQUEST_CLOSED = 'request_closed';
+/** The person has rows in {@link UNDELETABLE_TABLES}: deletion is not possible yet. */
+export const ERASURE_UNDELETABLE_RECORDS = 'undeletable_records_present';
+
+/**
+ * Tables that keep the candidate row, or a session row, from being deleted: the four phone tables refer to
+ * the candidate with ON DELETE RESTRICT, and the reconciliation log is append-only, so its ON DELETE SET NULL
+ * is refused too. This routine does not delete them, so it stops before it deletes anything else.
+ */
+export const UNDELETABLE_TABLES = [
+  'phone_engagements',
+  'phone_number_verifications',
+  'phone_rescreen_requests',
+  'phone_test_gates',
+  'reconciliation_log',
+] as const;
 
 export interface DSARCorrectResult {
   success: boolean;
@@ -658,6 +678,10 @@ export async function exportDSAR(
  * Checks legal holds before proceeding. If any active hold exists,
  * deletion is blocked and the attempt is audited.
  *
+ * Fails closed: a check that cannot be read, a record this routine cannot delete, or a step that fails
+ * stops the deletion. The request then stays in progress with a failure audit entry (stage and code),
+ * is never marked fulfilled, and can be run again: every step is safe to repeat.
+ *
  * Negative: legal hold refuses deletion with audit trail.
  */
 export async function deleteDSAR(
@@ -688,49 +712,95 @@ export async function deleteDSAR(
     };
   }
 
-  const candidateId = dsar.candidateId;
-
-  // Step 1: Check legal holds on the candidate
-  const candidateBlocked = await isUnderLegalHold('candidate', candidateId, undefined, client);
-
-  // Step 2: Check legal holds on related sessions
-  const { data: sessions } = await client
-    .from('call_sessions')
-    .select('id')
-    .eq('candidate_id', candidateId);
-
-  const sessionIds = (sessions ?? []).map((s: any) => s.id);
-  const sessionBlocks: Array<{ entityType: string; entityId: string }> = [];
-
-  for (const sessionId of sessionIds) {
-    const blocked = await isUnderLegalHold('session', sessionId, undefined, client);
-    if (blocked) {
-      sessionBlocks.push({ entityType: 'session', entityId: sessionId });
-    }
+  // A closed request deletes nobody (the Ashby erasure list below refuses it too, but only after other steps ran).
+  if (dsar.requestStatus === 'rejected' || dsar.requestStatus === 'cancelled') {
+    return {
+      success: false,
+      deletedEntities: [],
+      blockedByLegalHolds: [],
+      auditEntryId: null,
+      failure: { stage: 'request', code: ERASURE_REQUEST_CLOSED },
+    };
   }
 
-  if (candidateBlocked || sessionBlocks.length > 0) {
-    // Gather all blocking holds
-    const allHolds: LegalHold[] = [];
-    if (candidateBlocked) {
-      const holds = await (await import('./retention.js')).getActiveLegalHolds('candidate', candidateId, client);
-      allHolds.push(...holds);
-    }
-    for (const sb of sessionBlocks) {
-      const holds = await (await import('./retention.js')).getActiveLegalHolds(
-        sb.entityType as any,
-        sb.entityId,
-        client,
-      );
-      allHolds.push(...holds);
-    }
+  const candidateId = dsar.candidateId;
+  const deletedEntities: string[] = [];
 
+  /** The one way to stop: the request stays in progress, the failure is audited, nothing after it runs. */
+  const stopErasure = async (
+    stage: string,
+    code: string,
+    note: string,
+    extra: Record<string, unknown> = {},
+  ): Promise<DSARDeleteResult> => {
+    const { error } = await client
+      .from('data_subject_requests')
+      // fulfilled_at goes too: the table refuses it on any status but 'fulfilled'.
+      .update({ request_status: 'in_progress', fulfilled_at: null, notes: `${note} (${code})` })
+      .eq('id', dsarId);
+    if (error) dsarLogger.error('error_unhandled' as EventName, { error_type: 'dsar_status_update_failed' });
+    await recordGovernanceAudit({
+      action: 'data_deleted',
+      actorId,
+      entityType: 'candidate',
+      entityId: candidateId,
+      details: { dsar_id: dsarId, stage, code, ...extra },
+      outcome: 'failure',
+      correlationId: corrId,
+    }, clientOverride);
+    return { success: false, deletedEntities, blockedByLegalHolds: [], auditEntryId: null, failure: { stage, code } };
+  };
+
+  // Step 1: Read what the holds below can name, and the resume (it hangs on candidates.resume_id only).
+  const { data: sessions, error: sessionListErr } = await client
+    .from('call_sessions')
+    .select('id, recording_object_key')
+    .eq('candidate_id', candidateId);
+  if (sessionListErr || !sessions) return stopErasure('session_list', 'session_list_read_error', 'Deletion not started');
+  const sessionIds = sessions.map((s: any) => s.id as string);
+
+  const { data: assessmentRows, error: assessmentListErr } = await client
+    .from('assessments')
+    .select('id')
+    .eq('candidate_id', candidateId);
+  if (assessmentListErr || !assessmentRows) return stopErasure('assessment_list', 'assessment_list_read_error', 'Deletion not started');
+
+  const { data: candidateRow, error: candidateReadErr } = await client
+    .from('candidates')
+    .select('resume_id')
+    .eq('id', candidateId)
+    .maybeSingle();
+  if (candidateReadErr) return stopErasure('candidate_read', 'candidate_read_error', 'Deletion not started');
+  const resumeId = (candidateRow as { resume_id?: string | null } | null)?.resume_id ?? null;
+
+  // Step 2: Check legal holds on everything this routine deletes. A transcript is held under its session's id.
+  // Holds on R1 recordings are checked by the R1 step below.
+  const holdable: Array<[LegalHold['entityType'], string]> = [
+    ['candidate', candidateId],
+    ...sessions.flatMap((s: any): Array<[LegalHold['entityType'], string]> => [
+      ['session', s.id],
+      ['transcript', s.id],
+      ...(s.recording_object_key ? [['recording', s.id] as [LegalHold['entityType'], string]] : []),
+    ]),
+    ...assessmentRows.map((a: any): [LegalHold['entityType'], string] => ['assessment', a.id]),
+    ...(resumeId ? [['resume', resumeId] as [LegalHold['entityType'], string]] : []),
+  ];
+  const allHolds: LegalHold[] = [];
+  try {
+    for (const [entityType, entityId] of holdable) allHolds.push(...await getActiveLegalHolds(entityType, entityId, client));
+  } catch {
+    // Not knowing is not "no hold".
+    return stopErasure('legal_holds', 'legal_hold_check_error', 'Deletion not started');
+  }
+
+  if (allHolds.length > 0) {
     // Mark DSAR as blocked
     await client
       .from('data_subject_requests')
       .update({
         legal_hold_blocked: true,
         request_status: 'pending',
+        fulfilled_at: null,
         notes: `Deletion blocked by ${allHolds.length} active legal hold(s)`,
       })
       .eq('id', dsarId);
@@ -745,7 +815,7 @@ export async function deleteDSAR(
         dsar_id: dsarId,
         hold_ids: allHolds.map(h => h.id),
         hold_reasons: allHolds.map(h => h.holdReason),
-        session_blocks: sessionBlocks.map(sb => sb.entityId),
+        session_blocks: [...new Set(allHolds.filter(h => h.entityType === 'session').map(h => h.entityId))],
       },
       outcome: 'blocked',
       correlationId: corrId,
@@ -759,8 +829,22 @@ export async function deleteDSAR(
     };
   }
 
+  // Step 3: Records this routine cannot delete. Found now, not by a foreign key after half the person is gone.
+  const undeletable: string[] = [];
+  for (const table of UNDELETABLE_TABLES) {
+    const filters: Array<[string, string[]]> = [['candidate_id', [candidateId]]];
+    if (table === 'reconciliation_log') filters.push(...chunkIds(sessionIds).map((chunk): [string, string[]] => ['session_id', chunk]));
+    for (const [column, chunk] of filters) {
+      const { data, error } = await client.from(table).select('id').in(column, chunk).limit(1);
+      if (error || !data) return stopErasure('undeletable_records', 'undeletable_records_check_error', 'Deletion not started');
+      if (data.length > 0 && !undeletable.includes(table)) undeletable.push(table);
+    }
+  }
+  if (undeletable.length > 0) {
+    return stopErasure('undeletable_records', ERASURE_UNDELETABLE_RECORDS, 'Deletion not possible yet, nothing was deleted', { tables: undeletable });
+  }
+
   // No blocks — proceed with cascade deletion
-  const deletedEntities: string[] = [];
 
   // R1 interview recordings (R1-REC). The objects in R2 are erased and VERIFIED gone before any row
   // below is deleted, because the rows are the only index of those objects. A legal hold on a recording
@@ -773,6 +857,7 @@ export async function deleteDSAR(
       .update({
         legal_hold_blocked: true,
         request_status: 'pending',
+        fulfilled_at: null,
         notes: `Deletion blocked by ${r1Erase.holds.length} active legal hold(s)`,
       })
       .eq('id', dsarId);
@@ -792,27 +877,7 @@ export async function deleteDSAR(
       auditEntryId: null,
     };
   }
-  if (!r1Erase.ok) {
-    await client
-      .from('data_subject_requests')
-      .update({ request_status: 'in_progress', notes: `R1 recording erasure incomplete (${r1Erase.code})` })
-      .eq('id', dsarId);
-    await recordGovernanceAudit({
-      action: 'data_deleted',
-      actorId,
-      entityType: 'candidate',
-      entityId: candidateId,
-      details: { dsar_id: dsarId, stage: 'r1_recordings', code: r1Erase.code },
-      outcome: 'failure',
-      correlationId: corrId,
-    }, clientOverride);
-    return {
-      success: false,
-      deletedEntities: [],
-      blockedByLegalHolds: [],
-      auditEntryId: null,
-    };
-  }
+  if (!r1Erase.ok) return stopErasure('r1_recordings', r1Erase.code, 'R1 recording erasure incomplete');
   for (const r1SessionId of r1Erase.erased) deletedEntities.push(`r1_recording:${r1SessionId}`);
 
   // Delete recordings (if any)
@@ -821,43 +886,53 @@ export async function deleteDSAR(
       .from('call_sessions')
       .update({ recording_object_key: null })
       .eq('id', sessionId);
-    if (!recordingErr) deletedEntities.push(`recording:${sessionId}`);
+    if (recordingErr) return stopErasure('recordings', 'recording_key_clear_error', 'Recording step incomplete');
+    deletedEntities.push(`recording:${sessionId}`);
   }
 
-  // Delete transcripts
-  const { error: transcriptErr } = await client
-    .from('transcript_turns')
-    .delete()
-    .eq('candidate_id', candidateId);
-  if (!transcriptErr) deletedEntities.push(`transcript:${candidateId}`);
+  // Delete transcripts (a turn belongs to a session, not to the candidate)
+  for (const chunk of chunkIds(sessionIds)) {
+    const { error: transcriptErr } = await client
+      .from('transcript_turns')
+      .delete()
+      .in('session_id', chunk);
+    if (transcriptErr) return stopErasure('transcripts', 'transcript_delete_error', 'Transcript step incomplete');
+  }
+  deletedEntities.push(`transcript:${candidateId}`);
 
   // Delete assessments
   const { error: assessmentErr } = await client
     .from('assessments')
     .delete()
     .eq('candidate_id', candidateId);
-  if (!assessmentErr) deletedEntities.push(`assessment:${candidateId}`);
+  if (assessmentErr) return stopErasure('assessments', 'assessment_delete_error', 'Assessment step incomplete');
+  deletedEntities.push(`assessment:${candidateId}`);
 
   // Delete invites
   const { error: inviteErr } = await client
     .from('candidate_invites')
     .delete()
     .eq('candidate_id', candidateId);
-  if (!inviteErr) deletedEntities.push(`invite:${candidateId}`);
+  if (inviteErr) return stopErasure('invites', 'invite_delete_error', 'Invite step incomplete');
+  deletedEntities.push(`invite:${candidateId}`);
 
   // Delete sessions
   const { error: sessionErr } = await client
     .from('call_sessions')
     .delete()
     .eq('candidate_id', candidateId);
-  if (!sessionErr) deletedEntities.push(`session:${candidateId}`);
+  if (sessionErr) return stopErasure('sessions', 'session_delete_error', 'Session step incomplete');
+  deletedEntities.push(`session:${candidateId}`);
 
-  // Delete resume
-  const { error: resumeErr } = await client
-    .from('resumes')
-    .delete()
-    .eq('candidate_id', candidateId);
-  if (!resumeErr) deletedEntities.push(`resume:${candidateId}`);
+  // Delete resume (the id was read above; deleting the row sets candidates.resume_id to null)
+  if (resumeId) {
+    const { error: resumeErr } = await client
+      .from('resumes')
+      .delete()
+      .eq('id', resumeId);
+    if (resumeErr) return stopErasure('resume', 'resume_delete_error', 'Resume step incomplete');
+  }
+  deletedEntities.push(`resume:${candidateId}`);
 
   // Terminate the candidate's live Ashby links (ADR-0018). A live link is what `runImport` and
   // the phone-parsing profile sweep act on, so without this the Ashby record would re-create the
@@ -875,27 +950,7 @@ export async function deleteDSAR(
     .eq('candidate_id', candidateId)
     .is('terminal_state', null)
     .select('id');
-  if (linkErr) {
-    await client
-      .from('data_subject_requests')
-      .update({ request_status: 'in_progress', notes: 'Ashby link termination incomplete (ashby_link_terminate_error)' })
-      .eq('id', dsarId);
-    await recordGovernanceAudit({
-      action: 'data_deleted',
-      actorId,
-      entityType: 'candidate',
-      entityId: candidateId,
-      details: { dsar_id: dsarId, stage: 'ashby_links', code: 'ashby_link_terminate_error' },
-      outcome: 'failure',
-      correlationId: corrId,
-    }, clientOverride);
-    return {
-      success: false,
-      deletedEntities,
-      blockedByLegalHolds: [],
-      auditEntryId: null,
-    };
-  }
+  if (linkErr) return stopErasure('ashby_links', 'ashby_link_terminate_error', 'Ashby link termination incomplete');
   deletedEntities.push(`ashby_link_terminated:${(terminatedLinks ?? []).length}`);
 
   // List EVERY Ashby link of the person, live or already terminal (M031, migration 0140). After the
@@ -911,25 +966,7 @@ export async function deleteDSAR(
   const listAnswer = listedLinks as { status?: unknown; listed?: unknown } | null;
   if (listErr || listAnswer?.status !== 'ok') {
     const code = listErr ? 'ashby_erasure_list_error' : 'ashby_erasure_list_refused';
-    await client
-      .from('data_subject_requests')
-      .update({ request_status: 'in_progress', notes: `Ashby erasure list incomplete (${code})` })
-      .eq('id', dsarId);
-    await recordGovernanceAudit({
-      action: 'data_deleted',
-      actorId,
-      entityType: 'candidate',
-      entityId: candidateId,
-      details: { dsar_id: dsarId, stage: 'ashby_erasure_list', code },
-      outcome: 'failure',
-      correlationId: corrId,
-    }, clientOverride);
-    return {
-      success: false,
-      deletedEntities,
-      blockedByLegalHolds: [],
-      auditEntryId: null,
-    };
+    return stopErasure('ashby_erasure_list', code, 'Ashby erasure list incomplete');
   }
   const listedCount = typeof listAnswer.listed === 'number' ? listAnswer.listed : 0;
   deletedEntities.push(`ashby_link_erasure_listed:${listedCount}`);
@@ -938,22 +975,8 @@ export async function deleteDSAR(
   // candidate id, and by each Ashby candidate id this person was imported under. Before the candidate delete,
   // while the links still name them. Fail-closed like the steps above: the request stays in progress with a
   // failure audit, and the erasure stops here until a retry succeeds (the blanking is idempotent).
-  const changeLogFailed = async (code: string): Promise<DSARDeleteResult> => {
-    await client
-      .from('data_subject_requests')
-      .update({ request_status: 'in_progress', notes: `Ask Hiku change log erasure incomplete (${code})` })
-      .eq('id', dsarId);
-    await recordGovernanceAudit({
-      action: 'data_deleted',
-      actorId,
-      entityType: 'candidate',
-      entityId: candidateId,
-      details: { dsar_id: dsarId, stage: 'hiku_change_log_erasure', code },
-      outcome: 'failure',
-      correlationId: corrId,
-    }, clientOverride);
-    return { success: false, deletedEntities, blockedByLegalHolds: [], auditEntryId: null };
-  };
+  const changeLogFailed = (code: string): Promise<DSARDeleteResult> =>
+    stopErasure('hiku_change_log_erasure', code, 'Ask Hiku change log erasure incomplete');
   const { data: ashbyRows, error: ashbyErr } = await client
     .from('ashby_application_links')
     .select('external_candidate_id')
@@ -991,7 +1014,8 @@ export async function deleteDSAR(
     .from('candidates')
     .delete()
     .eq('id', candidateId);
-  if (!candidateErr) deletedEntities.push(`candidate:${candidateId}`);
+  if (candidateErr) return stopErasure('candidate', 'candidate_delete_error', 'Candidate step incomplete');
+  deletedEntities.push(`candidate:${candidateId}`);
 
   // Mark DSAR as fulfilled
   await updateDSARStatus(dsarId, 'fulfilled', actorId, undefined, client);

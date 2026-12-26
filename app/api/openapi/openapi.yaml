@@ -13900,7 +13900,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DSARNotFound'
         '409':
-          description: Deletion blocked by active legal hold(s).
+          description: Nothing was deleted. Active legal hold(s), or (with `code`) a closed request or records that cannot be deleted yet.
           content:
             application/json:
               schema:
@@ -14064,6 +14064,12 @@ paths:
                 $ref: '#/components/schemas/LegalHoldCheck'
         '400':
           description: Missing or invalid query parameters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '503':
+          description: The hold status could not be read; it is unknown, not "no hold".
           content:
             application/json:
               schema:
@@ -28298,6 +28304,9 @@ components:
               type: string
             message:
               type: string
+            code:
+              type: string
+              enum: [undeletable_records_present, request_closed]
             holds:
               type: array
               items:

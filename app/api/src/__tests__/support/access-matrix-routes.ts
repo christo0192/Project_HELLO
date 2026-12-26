@@ -162,7 +162,17 @@ export const CASES: Record<string, RouteCase> = {
   'POST /api/consent/withdraw': { owners: OWNED, body: (id) => ({ candidate_id: id('candidate'), reason: 'Asked' }) },
   'POST /api/dsar': { owners: OWNED, body: (id) => ({ candidate_id: id('candidate'), request_type: 'export' }) },
   'POST /api/dsar/:dsarId/correct': { owners: OWNED, world: requestIs('correct'), body: { corrections: [{ field: 'name', value: 'New Name' }] } },
-  'POST /api/dsar/:dsarId/delete': { owners: OWNED, world: (t, id, owner) => { requestIs('delete')(t, id, owner); t.interview_round_recordings = []; } },
+  // A person with phone records cannot be deleted yet, and one with a legal hold not at all (409): this case asks who
+  // may delete, so its person has neither.
+  'POST /api/dsar/:dsarId/delete': {
+    owners: OWNED,
+    world: (t, id, owner) => {
+      requestIs('delete')(t, id, owner);
+      t.interview_round_recordings = [];
+      t.phone_engagements = [];
+      t.legal_holds = [];
+    },
+  },
   'POST /api/dsar/:dsarId/fulfill': { owners: OWNED, body: { status: 'cancelled' } },
   'POST /api/dsar/legal-holds': { owners: OWNED, body: (id) => ({ entity_type: 'candidate', entity_id: id('candidate'), hold_reason: 'Case', hold_source: 'other' }) },
   'POST /api/dsar/legal-holds/:holdId/release': { owners: OWNED, body: { release_reason: 'Closed' } },
