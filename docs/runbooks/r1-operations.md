@@ -7143,8 +7143,9 @@ per process. The commands never use the cache: a booking or move always checks a
 a booking, move or cancel the process answers clears its cached grid. A new notice shows within 30 s
 (at once on the process that answered a `consent_stale`).
 
-The IP is `getClientIp(req)` under the existing `TRUSTED_PROXY` (Fly: `loopback`). No forwarded
-header is trusted beyond that. Behind the Vercel `/api` rewrite, the address Fly sees may be a Vercel
+The IP is `getClientIp(req)`: with `RATE_LIMIT_PER_CALLER=true` the client address Fly's proxy reports,
+otherwise the socket address under `TRUSTED_PROXY` (Fly: `loopback`). `X-Forwarded-For` as sent is
+never trusted. Behind the Vercel `/api` rewrite, the address Fly sees may be a Vercel
 egress shared by many candidates, so the IP bucket is best effort: if it is shared, 20 lookups in an
 hour from that egress refuse the rest of the hour. The email, phone and global buckets carry the load
 either way. Before go-live the owner checks which address reaches the API through the real chain. Do

@@ -107,6 +107,14 @@ primary_region = "sin"
   RATE_LIMIT_STRICT = "20"
   RATE_LIMIT_IP = "300"
   RATE_LIMIT_WINDOW_SEC = "60"
+  # Voice workers, webhooks, signed-in people and everyone else each have their
+  # own allowance per window, and an address is the caller's own
+  # (lib/caller-rate-limit.ts). Any value but "true" = one limit by address,
+  # RATE_LIMIT_IP, for all. As Fly secrets these win over the values here.
+  RATE_LIMIT_PER_CALLER = "true"
+  RATE_LIMIT_USER = "600"
+  RATE_LIMIT_WORKER = "3000"
+  RATE_LIMIT_WEBHOOK = "3000"
   TRUSTED_PROXY = "loopback"
   # Ashby runtime: OFF. Flipping this to "true" additionally requires the
   # ASHBY_API_KEY and ASHBY_WEBHOOK_SECRET Fly SECRETS (never [env], never the
