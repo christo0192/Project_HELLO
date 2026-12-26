@@ -3,10 +3,11 @@
  * Plivo can say, faults of ours, and that no secret and no number is ever logged. The decisions behind the
  * answers are tested in m065-inbound-answer.test.ts; here they are given.
  */
+import { readFileSync } from 'node:fs';
 import express from 'express';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import { loadPlivoCallbackConfig } from '../integrations/plivo-callback/config.js';
+import { loadPlivoCallbackConfig, PLIVO_WAITS } from '../integrations/plivo-callback/config.js';
 import type { InboundAnswer, InboundCalls } from '../integrations/plivo-callback/inbound.js';
 import { createPlivoCallbackRouter, type PlivoCallbackRouterDeps } from '../integrations/plivo-callback/router.js';
 import { buildInboundBridgeXml } from '../integrations/plivo-callback/xml.js';
@@ -20,7 +21,7 @@ const GREETING = /^<Response><GetDigits action="[^"]+\/digits" .*You may have mi
 const GOODBYE = '<Response><Speak voice="WOMAN" language="en-US">Thank you for calling. Goodbye.</Speak><Hangup/></Response>';
 const CLOSING = '<Response><Hangup/></Response>';
 const PASSWORD = INBOUND_ENV.PHONE_INBOUND_SIP_PASSWORD!;
-const BRIDGE_XML = `<Response><Dial action="${BASE}/${KEY}/inbound-dial-result" method="POST" redirect="true" timeout="10" timeLimit="1800">`
+const BRIDGE_XML = `<Response><Dial action="${BASE}/${KEY}/inbound-dial-result#ct=2000&amp;rt=5000&amp;rc=1&amp;rp=all" method="POST" redirect="true" timeout="10" timeLimit="1800">`
   + `<User sipHeaders="HikuAttempt=${ATTEMPT.replace(/-/g, '')}" sipAuthUsername="trunkuser" sipAuthPassword="${PASSWORD}">`
   + `sip:phone-${SESSION}@example-sub.india.sip.livekit.cloud;transport=tcp</User></Dial></Response>`;
 
@@ -202,6 +203,35 @@ describe('/inbound-dial-result', () => {
   });
 });
 
+describe('how long Plivo waits, after a # at the end of an address', () => {
+  const signedAs = (url: string) => {
+    const t = setup({ answer: { kind: 'bridge', sessionId: SESSION, attemptId: ATTEMPT }, result: 'fallback' });
+    const params = { CallUUID: CALL_UUID, From: FROM, To: LINE };
+    return (route: string) => request(t.app).post(`${MOUNT}/${KEY}/${route}`).type('form').send(params)
+      .set('X-Plivo-Signature-V3', plivoV3Signature(SIGNING_TOKEN, url, params, 'n')).set('X-Plivo-Signature-V3-Nonce', 'n');
+  };
+  it('a signature over the address passes with that part and without it, and with nothing else', async () => {
+    for (const [route, good] of [['answer', BRIDGE_XML], ['inbound-dial-result', GREETING]] as const) {
+      const address = `${BASE}/${KEY}/${route}`;
+      for (const url of [address, `${address}${PLIVO_WAITS[route]}`]) {
+        expect((await signedAs(url)(route)).text, url.slice(address.length)).toMatch(good);
+      }
+      for (const url of [`${address}#`, `${address}#ct=1`, `${address}?a=b`, `${BASE}/${KEY}/hangup`, `${BASE}/${KEY}/digits${PLIVO_WAITS.answer}`]) {
+        expect((await signedAs(url)(route)).text, url.slice(BASE.length + KEY.length)).toBe(CLOSING);
+      }
+    }
+    expect((await signedAs(`${BASE}/${KEY}/digits#ct=2000&rt=8000&rc=0`)('digits')).text).toBe(CLOSING);
+  });
+  it('the answer is given longer than our own deadline, and the runbook says the same as the code', () => {
+    const wait = Number(/rt=([0-9]+)/.exec(PLIVO_WAITS.answer)![1]);
+    expect(wait).toBeGreaterThanOrEqual(inboundConfig().deadlineMs + 2_000);
+    const runbook = readFileSync(new URL('../../../../docs/runbooks/phone-inbound-bridge.md', import.meta.url), 'utf8');
+    for (const [name, part] of [['Answer', PLIVO_WAITS.answer], ['Hang-up', PLIVO_WAITS.hangup], ['Dial action', PLIVO_WAITS['inbound-dial-result']]]) {
+      expect(runbook).toContain(`| ${name} | \`${part}\` |`);
+    }
+  });
+});
+
 describe('without Plivo\'s token nothing is signed, so nothing of the bridge is reachable', () => {
   // The settings say ready here: the router's own check has to hold too.
   const bridge = { kind: 'bridge', sessionId: SESSION, attemptId: ATTEMPT } as const;
@@ -299,7 +329,7 @@ it('the bridge XML escapes what comes from settings', () => {
     baseUrl: 'https://a.test/x&y', key: 'k', sipUser: 'u"', sipPassword: '<p>', sipSubdomain: 's', sessionId: SESSION, attemptId: ATTEMPT,
     ourLine: '+1"',
   })!;
-  expect(xml).toContain('action="https://a.test/x&amp;y/k/inbound-dial-result"');
+  expect(xml).toContain('action="https://a.test/x&amp;y/k/inbound-dial-result#ct=2000&amp;');
   expect(xml).toContain('sipAuthUsername="u&quot;" sipAuthPassword="&lt;p&gt;"');
   expect(xml).not.toContain('callerId');
 });

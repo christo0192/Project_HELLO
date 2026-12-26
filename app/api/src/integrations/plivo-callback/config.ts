@@ -42,6 +42,17 @@ const _contractVisibleEnvReads = [
 ];
 void _contractVisibleEnvReads;
 
+/**
+ * How long Plivo waits for each address, written after a `#` at its end. Plivo keeps that part to itself. The
+ * answer address and the hang-up address are set in the Plivo application (docs/runbooks/phone-inbound-bridge.md),
+ * the Dial action by our XML. The answer must stay longer than our own deadline (at most 5.6 s of work).
+ */
+export const PLIVO_WAITS = {
+  answer: '#ct=2000&rt=8000&rc=0',
+  hangup: '#ct=2000&rt=5000&rc=1&rp=all',
+  'inbound-dial-result': '#ct=2000&rt=5000&rc=1&rp=all',
+} as const;
+
 /** The path key grammar: URL-safe base64 alphabet, 43 to 128 characters. */
 const URL_KEY_RE = /^[A-Za-z0-9_-]{43,128}$/;
 

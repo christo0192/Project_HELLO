@@ -135,7 +135,7 @@ describe('switched on', () => {
     await t.load();
     const res = await t.post('answer');
     expect(res.text).toContain(`sip:${ROOM}@example-sub.india.sip.livekit.cloud`);
-    expect(res.text).toContain(`action="${BASE}/${KEY}/inbound-dial-result"`);
+    expect(res.text).toContain(`action="${BASE}/${KEY}/inbound-dial-result#ct=2000`);
     expect(names()).toEqual(['phone_inbound_answer', 'phone_inbound_set_session', 'phone_inbound_mark_barrier']);
     expect(out.sdk).toEqual([`create ${ROOM}`, `dispatch phone-inbound ${ROOM}`]);
     expect(out.server).toEqual(['take', 'wait']);
