@@ -52,6 +52,9 @@ const _contractVisibleEnvReads = [
   // today's reads; see `loadPhoneDueModes`.
   process.env.PHONE_DUE_GATE_MODE,
   process.env.PHONE_DUE_READ_MODE,
+  // The minimum gap between ordinary dials, in seconds; 0 (default) is off.
+  // See `loadPhoneDialMinGapSec`.
+  process.env.PHONE_DIAL_MIN_GAP_SEC,
   // M045 S5b (0193): the phone runtime under the work probe, exactly `on` or `off` (default).
   // Read functionally through lib/work-probe/config.ts `probeSwitch('phone', source)`, with the
   // other runtimes' probe switches (lib/phone-runtime/probe.ts).
@@ -216,6 +219,25 @@ export function loadPhoneDueStarvationAlertSec(
   source: NodeJS.ProcessEnv = process.env,
 ): number {
   return boundedInt(source.PHONE_DUE_STARVATION_ALERT_SEC, PHONE_DUE_STARVATION_ALERT_BOUNDS);
+}
+
+/**
+ * The minimum gap between ordinary dials (first calls and re-dials), in
+ * SECONDS, measured from the start of one real dial to the start of the next.
+ * 0, missing or malformed is OFF: no read, no hold, today's pass. See
+ * `dial-pace.ts` for the rule. The ceiling of ten minutes keeps a mistyped
+ * value from all but stopping the lane. Kept out of `PhoneRuntimeConfig` for
+ * the same reason as the threshold above.
+ */
+export const PHONE_DIAL_MIN_GAP_BOUNDS: PhoneRuntimeBound = Object.freeze({
+  def: 0,
+  min: 0,
+  max: 600,
+});
+
+/** Parse and clamp `PHONE_DIAL_MIN_GAP_SEC`. Never throws. */
+export function loadPhoneDialMinGapSec(source: NodeJS.ProcessEnv = process.env): number {
+  return boundedInt(source.PHONE_DIAL_MIN_GAP_SEC, PHONE_DIAL_MIN_GAP_BOUNDS);
 }
 
 /**
