@@ -10503,7 +10503,7 @@ _WD_REPORTED_VETO_RE = re.compile(
     r"clients|prospect|prospects|lead|leads|parent|parents|student|students|"
     r"caller|callers|buyer|buyers|people|someone|somebody|they|he|she|"
     r"what\s+if|even\s+if|if|suppose|supposing|hypothetically|in\s+case|"
-    r"imagine|example|shout\w*|yell\w*|scream\w*|lady|gentleman|everyone|everybody|(?:be|was|were|are|is|they'?re|he'?s|she'?s)\s+like)\b",
+    r"imagine|example|shout\w*|yell\w*|scream\w*|(?:lady|gentleman)(?!\s+from\s+you)|everyone|everybody|(?:be|was|were|are|is|they'?re|he'?s|she'?s)\s+like)\b",
     re.IGNORECASE,
 )
 #: VETO 2 — a negated negation: "not that I'm not interested", "I never said
@@ -11154,7 +11154,7 @@ _ASK_BESIDE = frozenset(
     "i am is are was have had has not no yes never do does did you your people guys all me my it this that these a an the "
     "and or but so please thank thanks bye good day already want need interested interest looking for in to any more job jobs "
     "role position offer opportunity profile interview screening process call calls calling question questions answer "
-    "answers talk speak talking speaking continue proceed go ahead waste wasting of time enough done finished over stop end cut "
+    "answers talk speak talking speaking continue proceed go ahead waste wasting of time enough done finished stop end cut "
     "close hang up disconnect leave alone with here robot bot ai machine computer recorded recording automated voice real "
     "human person again any ever now on from future next got get joined another new company placed working somewhere elsewhere "
     "else disturbing irritating harassing harassment annoying annoyed fed tired sick nonsense rubbish useless stupid "
@@ -11167,9 +11167,44 @@ _ASK_BESIDE = frozenset(
     "taraf naam number is मुझे रहने".split())
 #: "I changed my mind" is a reason; "I changed my number, so please don't call"
 #: (the old one) is not.
-_ASK_BESIDE_NOT_RE = re.compile(r"\bchanged my number\b|\band i will (?:complain|report)\b|\bthe number\b|\bno one (?:is|was)\b")
+_ASK_BESIDE_NOT_RE = re.compile(r"\bchanged my number\b|\band i will (?:complain|report)\b|\bin (?:that|this|such) case\b|\bthe number\b|\bno one (?:is|was)\b")
 
 
+#: A SURE stop: every clause beside the request is one of these, word for word.
+#: Single allowed words are not enough: "I am okay with that" and "I do it
+#: immediately" are what a caller says about somebody else's stop.
+_ASK_JOB = r"(?:job|jobs|role|position|offer|interview|company|call|calls|screening|change)"
+_ASK_OWN_CLAUSE = (
+    r"(?:hello|bye|good bye|goodbye|good day|thanks?(?: you)?|no|yes|please|immediately|right now|leave me alone|if possible|"
+    r"(?:can|could|will|would) you(?: please)?|mujhe|from (?:your|the) (?:list|system|records|database)|"
+    r"(?:i am |we are )?(?:not (?:at all |very |really |so )?|no longer )(?:interested|looking)"
+    r"(?: (?:in|for) (?:(?:this|the|your|any|a|new) ){0,2}" + _ASK_JOB + r")?(?: (?:any more|now|at all))?|"
+    r"i (?:do not|no longer) (?:want|need) (?:(?:this|the|your|any|a) ){1,2}" + _ASK_JOB + r"|"
+    r"i do not want to (?:continue|talk|proceed|do this|speak)(?: to you| with you| any more)?|"
+    r"i (?:have )?(?:already )?(?:have|got|found|joined|taken) (?:a|an|another|some|something)"
+    r"(?: (?:new|better|other))?(?: (?:job|company|offer))?|i (?:have )?(?:already )?joined somewhere|"
+    r"i am (?:already )?(?:placed|employed|working (?:somewhere|elsewhere))|i (?:have )?changed my mind|"
+    r"i am (?:(?:very|so|really) )?(?:fed up|sick|tired)(?: (?:of|with) (?:this|you|it|these calls|your calls))?|"
+    r"i am (?:(?:very|so|really) )?(?:serious|busy|eating|driving|working|sleeping|travelling|unwell|at work|"
+    r"in (?:a|the) (?:meeting|hospital)|having (?:my )?(?:lunch|dinner)|cutting the call|going to cut the call|"
+    r"not (?:comfortable|happy)(?: with this)?)(?: about this| now)?|"
+    r"(?:this|it) is (?:just |a |an )?(?:harassment|harassing|spam|fake|scam|fraud|waste of (?:my )?time|irritating|annoying|disturbing|"
+    r"ridiculous)|(?:you|you people|you guys) are (?:harassing|disturbing|irritating|annoying|troubling|wasting)(?: (?:me|us|my time))?|"
+    r"(?:that|this) (?:is|was) my (?:final|last) (?:word|answer|decision|warning)|(?:that|this) is all|"
+    r"(?:this|it) is the (?:second|third|fourth|fifth|sixth|tenth|last) (?:time|call)(?: today| this week| i got today)?|"
+    r"(?:this|it) is my number|(?:this|it) is not (?:her|his) number|i am not (?:her|him)|wrong (?:number|person)|"
+    r"(?:clearly|already|again|once|many times|last week|last time)|(?:that|this) is what|"
+    r"my (?:father|mother|wife|husband|son|daughter) is (?:not|(?:very )?(?:sick|unwell))|my shift is starting|"
+    r"i (?:did not|never) (?:apply|applied)(?: for this| anywhere| to you)?|you are not listening|"
+    r"i do not like (?:this|robots|talking to (?:a |this )?(?:robot|machine|bot)s?)(?: robot| call)?|the salary is (?:too |very )?low|"
+    r"i will (?:complain|report|block)(?: (?:you|this|it|this number|to the police|to trai))?|i have had enough|enough|"
+    r"(?:main |mujhe )?(?:interested|interest) nahi(?: (?:hoon|hai))?|(?:mujhe )?(?:job|naukri|ye job) nahi chahiye|"
+    r"(?:mujhe )?(?:job|naukri) (?:mil|lag) gayi(?: hai)?|main (?:already )?(?:bata|bola) (?:chuka|chuki|diya|di) (?:hoon|hai))"
+)
+_ASK_OWN_REASON_RE = re.compile(
+    r" ?(?:(?:and|so|because|but|or|again|otherwise|please|no|yes) ?){0,3}(?:" + _ASK_OWN_CLAUSE
+    + r"(?: (?:(?:and|so|because|but|or|please) ){0,2}" + _ASK_OWN_CLAUSE + r"){0,2})?"
+    r"(?: (?:and|so|because|but|or|please)){0,2} ?")
 _ASK_NO_REASON = frozenset("or and but so no yes please i you want am should must would now immediately".split())
 
 
@@ -11190,11 +11225,40 @@ def takes_back_dont_call_me(before: Any, words: Any) -> bool:
         _wd_is_a_story(clean, match.start(), match.end()) for match in _ask_hits(clean, during=True))
 
 
-def _only_a_stop(text: Any) -> bool:
-    """Inside the screening: the turn is a request to us and nothing else."""
+#: How sure the questions' rule is of a stop.
+MIDCALL_STOP_SURE = "sure"
+MIDCALL_STOP_UNSURE = "unsure"
+
+
+def midcall_stop(text: Any) -> str | None:
+    """``sure``, ``unsure`` or None for one turn during the questions.
+
+    Sure: the turn holds the request to us, a reason of the caller's own, and
+    nothing else. Unsure: a request stands in it, beside words that may as well
+    belong to a customer the caller tells us about; these people sell on the
+    phone. Only a sure one may end a call or block a number by itself.
+    """
+    value = _wd_normalise(text)
+    if not value or classify_midcall_withdrawal(value) != MIDCALL_OPT_OUT:
+        return None
+    return MIDCALL_STOP_SURE if _only_a_stop(
+        _GATE_KEEP_NUMBER_RE.sub(" ", value), sure=True) else MIDCALL_STOP_UNSURE
+
+
+def _sure_stop(text: Any) -> str | None:
+    return MIDCALL_OPT_OUT if midcall_stop(text) == MIDCALL_STOP_SURE else None
+
+
+def _only_a_stop(text: Any, *, sure: bool = False) -> bool:
+    """Inside the screening: the turn is a request to us and nothing else.
+
+    ``sure``: and every clause beside it is a reason or a courtesy we know.
+    """
     if str(text).count(" ") > 40:
         return False
     clean = _ask_clean(text)
+    if re.search(r"\bsa(?:id|y) sorry\b", str(text), re.IGNORECASE):
+        return False
     if "?" in clean and not re.search(r"\b(?:(?:can|could|will|would) you|please)\b", clean):
         return False
     clean, said = _ASK_SAID_RE.subn(" ", clean)
@@ -11207,8 +11271,12 @@ def _only_a_stop(text: Any) -> bool:
         return False
     if any(_wd_is_a_story(clean, match.start(), match.end()) for match in hits):
         return False
+    if sure and not all(
+        _ASK_OWN_REASON_RE.fullmatch(clause) for clause in re.split(r"[|,.?]", rest)
+    ):
+        return False
     beside = set(re.sub(r"[|,.?]", " ", rest).split())
-    if not beside <= _ASK_BESIDE:
+    if not sure and not beside <= _ASK_BESIDE:
         return False
     reason = said or bool(beside - _ASK_NO_REASON)
     return any(_ask_stands(match, clean, reason) for match in hits)
@@ -11369,8 +11437,9 @@ class CallerWords:
     __slots__ = ("_finals", "_last_turn", "_reader", "stop_noted")
 
     def __init__(self, reader: "Callable[[Any], str | None] | None" = None) -> None:
-        #: The questions' rule; an inbound call brings its own.
-        self._reader = reader or classify_midcall_withdrawal
+        #: Says `MIDCALL_OPT_OUT` for a stop. The line is gone, so nobody can be
+        #: asked: only a sure one counts. An inbound call brings its own rule.
+        self._reader = reader or _sure_stop
         self._finals: deque[str] = deque(maxlen=40)
         self._last_turn = ""
         #: A stop said after the last question: it is posted only once the
