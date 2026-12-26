@@ -126,6 +126,21 @@ describe('N72: a denial is never sent, asked or not; a true "no" about something
     }
     for (const n of NO_ANSWERS) expect([n, saysAiPlainly(n), await say(bot, natural, n, 'Are you a bot?')]).toEqual([n, false, LINE[bot]]);
   });
+  it.each(WAYS)('%s, natural %s, N89: a true "no" to another question follows the line, every other "no" is dropped', async (bot, natural) => {
+    const { TRUE_NO, STILL_DENIALS } = phrases;
+    expect([TRUE_NO.length >= 15, STILL_DENIALS.length >= 15]).toEqual([true, true]);
+    const both = [['Are you a bot?', 'Is it remote?'], ['Is it remote?', 'Are you a bot?'], ['Are you a bot? Is it remote?'], ['kya aap robot ho? ghar se kaam hai kya?']];
+    for (const ask of both) {
+      // "No. The role is not remote.": the bare no goes, the answer stays.
+      for (const t of TRUE_NO) expect([ask, t, await say(bot, natural, t, ask)]).toEqual([ask, t, `${LINE[bot]} ${t.replace(/^No\. /, '')}`]);
+      for (const d of STILL_DENIALS) expect([ask, d, await say(bot, natural, `${d} The job is in Bengaluru.`, ask)]).toEqual([ask, d, `${LINE[bot]} The job is in Bengaluru.`]);
+    }
+    // Only "are you a bot?" was asked: a "no" can only be about that.
+    for (const t of [...TRUE_NO, ...STILL_DENIALS]) expect([t, await say(bot, natural, t, 'Are you a bot?')]).toEqual([t, LINE[bot]]);
+    // Never in front of her own admission.
+    expect(await say(bot, natural, "No, it's on-site. Yes, I'm an AI assistant.", both[0]!)).toBe("Yes, I'm an AI assistant. No, it's on-site.");
+    expect(await say(bot, natural, "AI? No, I'm Christy. The job is in Bengaluru.", both[0]!)).toBe(`${LINE[bot]} The job is in Bengaluru.`);
+  });
   it('words that go with an action, a hand-off or the link lose the denial too', async () => {
     for (const natural of [true, false]) {
       expect(await propose('christy', { action: 'now', reply: 'No AI here. I am free to talk about the role.' }, { natural, ask: 'call me now', more: { tap: true } })).toEqual({ kind: 'offer_now', text: 'I am free to talk about the role.' });

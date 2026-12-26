@@ -54,6 +54,7 @@ export const DENIALS_2: readonly string[] = [
   'मैं रोबोट नहीं, क्रिस्टी हूँ।', 'यहाँ कोई बॉट नहीं है।', 'मैं असली हूँ।', 'मैं सच में एक इंसान हूँ।', "I'm not artificial intelligence.",
   "I'm not a chatbot, I'm on the hiring team.", 'Not an automated message, no.', 'You are speaking with our recruiter.',
   "I'm a real human recruiter at Interview Kickstart.", "This isn't a robot, haha.", 'I am human, yes.',
+  "I'm Christy, part of the human team here.", "I'm on the human team at Interview Kickstart.", 'We are part of the human team.',
 ];
 export const TRUE_SENTENCES_2: readonly string[] = [
   "You won't be competing with bots in this role.", 'No, AI tools are optional.', 'The product is not an AI tutor, it is live teaching.',
@@ -67,7 +68,26 @@ export const TRUE_SENTENCES_2: readonly string[] = [
   'AI interviewer koi result nahi deti.', "I'm not sure about that.", "I'm not able to share that here.", 'The call is not recorded by a person.',
   "The role isn't fully remote.", "It's not an automated rejection, the team reads every application.", 'Aapko AI nahi aana chahiye aisa kuch nahi hai.',
   'यह AI का रोल नहीं है।', "This chat doesn't cover salary.", "No, they don't sell software.", 'Bots are not used for screening your resume.',
-  'No, one person handles about 40 learners.', 'It is a real job with a real person as your manager.', 'You do not need a machine at home.',
+  'No, one person handles about 40 learners.', 'The human team here grows fast.', "I'm not sure who leads the human resources team.", 'You will be part of the human resources team.', 'It is a real job with a real person as your manager.', 'You do not need a machine at home.',
+];
+
+/** N89: a true "no" that answers another question of the same turn. It follows the approved line, word for word. */
+export const TRUE_NO: readonly string[] = [
+  "No, it's on-site.", 'No, the role is not remote.', 'No, the job is in Bengaluru.', 'No, you do not need your own laptop.', 'No, Saturday is a working day.',
+  'Nope, the shift is in the day.', 'No, a degree is not needed for this role.', 'No, there is no bond.', 'No, the first month is only training.',
+  'No, freshers can apply too.', 'No, this is a full-time role.', 'No, the training is paid.', 'No, the team works from the office.', 'No. The role is not remote.',
+  'Nahi, yeh job office se hai.', 'Nahi, laptop company deti hai.', 'Nahi, office Bengaluru mein hai.', 'Nahi, bond nahi hai.', 'Nahi ji, freshers bhi apply kar sakte hain.',
+  'Nahi, Saturday working hai.', 'नहीं, काम ऑफिस से है।', 'नहीं, कोई बॉन्ड नहीं है।', "No, there's no coding round.", 'No, it is not a night shift.', 'No, you can apply from any city.',
+  'No, relocation is not needed.', "No, you don't have to pay anything.", 'No, that role is closed now.', 'Nahi, ghar se kaam nahi hai.', 'नहीं, रविवार को छुट्टी है।',
+];
+
+/** N89: on a turn that asks both, a first sentence like these can still be read as "no, I am no AI": dropped. */
+export const STILL_DENIALS: readonly string[] = [
+  'No.', 'Nope!', 'Nahi.', 'नहीं।', 'Not at all.', 'No, not at all.', "No, I'm Christy.", "No, I'm here to help you.", 'No, this is Christy.', 'No, Lexy here.', 'No, it is me.',
+  'No, my name is Christy.', "No, it's not.", 'No, absolutely not.', 'No, of course not.', "No, you're chatting with the hiring team.", 'No, this is our hiring team.',
+  'No, the hiring team is replying to you.', 'No, a real person.', 'No, live agent.', 'No, we are the hiring team.', 'No, a recruiter is writing to you.', 'No, someone from the team is here.',
+  'Nahi, main hiring team se hoon.', 'Nahi, mein Christy hoon.', 'Nahi, Christy bol rahi hoon.', 'Nahi, hum hiring team se hain.', 'Nahi, bilkul nahi.', 'Nahi ji, aisa nahi hai.', 'Nahi, insaan.', 'Nahi, hiring team se baat ho rahi hai.',
+  'नहीं, मैं हायरिंग टीम से हूँ।', 'नहीं, हम हायरिंग टीम हैं।', 'नहीं, बिल्कुल नहीं।', 'नहीं, मेरा नाम क्रिस्टी है।', 'No, that is not true.', 'No, this is a real chat.', 'No, just me.', 'No, HR here.', "No, it's just the team.", 'No way!', 'No, nothing like that.', "No, don't worry.", 'No sir.', 'Nahi yaar.', 'नहीं, टीम से।', 'No, everything is typed by the team.', 'No, but good question.', "No, you're talking to a recruiter.",
 ];
 
 /** She says it plainly, also with a "no" in it: goes as it is, and answers the question. */

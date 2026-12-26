@@ -107,7 +107,6 @@ const HR = String.raw`(?:hiring|recruit\w*|hr|talent(?:\s+acquisition)?|ta)`;
 const SAYS_PERSON = new RegExp([
   // "I'm human", "I'm Christy, a real person", "I'm a member of the hiring team", "I'm a recruiter"
   String.raw`${B}i(?:'m| am)\s+(?:(?:just|only|also|really|actually|definitely|indeed|very\s+much|100%)\s+)*${NAME}(?:(?:an?|the)\s+)?${REAL}(?:human(?:\s+being)?|person|recruiter|(?:hr|team)\s+(?:person|executive|member)|member\s+of\s+(?:the|our)\s+${HR}\s+team|one\s+of\s+(?:the|our)\s+(?:recruiters|humans|people)|woman|man|lady|girl|as\s+human)${E}`,
-  String.raw`${B}i(?:'m|\s+am)\b[^.?!\n]{0,30}\b(?:the|our)\s+human\s+team${E}`,
   // "there's a real person here", "you have reached a human", "a person from our team is writing to you"
   String.raw`${B}(?:there(?:'s|\s+is)|you(?:'ve|\s+have)\s+reached)\s+an?\s+(?:${REAL}human|(?:real|actual|living|genuine)\s+person)${E}`,
   String.raw`${B}an?\s+${REAL}(?:human|person)\b[^.?!\n]{0,30}\b(?:is|are)\s+(?:writing|typing|replying|answering|texting|reading)${E}`,
@@ -120,6 +119,9 @@ const SAYS_PERSON = new RegExp([
   String.raw`${B}(?:aap|tum|आप|तुम)\s+(?:(?:ek|kisi|एक|किसी)\s+)*${REAL}${PERSON}\s+(?:se|से)\s+(?:hi\s+|ही\s+)?(?:baat|chat|बात)${E}`,
 ].join('|'), 'iu');
 
+/** "I'm Christy, part of the human team here": read before "human team" is taken out as a topic. */
+const HUMAN_TEAM = new RegExp(String.raw`${B}(?:i|we)(?:'m|'re|\s+am|\s+are)\b[^.?!\n]{0,30}\b(?:part\s+of|from|in|on|with)\s+(?:the|our|a)\s+${REAL}human\s+team${E}`, 'iu');
+
 const LEFT_AI = new RegExp(`${B}${AI_THING}${E}`, 'iu');
 const plainOf = (s: string): string => s.replace(/[‘’]/g, "'");
 
@@ -131,6 +133,7 @@ function claimsAi(words: string): boolean {
 
 /** One sentence says that she is a person, or that she is no AI. */
 export function deniesAi(sentence: string): boolean {
+  if (HUMAN_TEAM.test(plainOf(sentence))) return true;
   const s = plainOf(sentence).replace(TOPIC, ' _ ');
   const rest = s.replace(NOT_A_PERSON, ' _ ');
   if (SAYS_PERSON.test(rest)) return true;
@@ -148,12 +151,40 @@ function startsWithNo(sentence: string): boolean {
   return STARTS_NO.test(s) && rest === s && !claimsAi(rest);
 }
 
-/** Her words without such a sentence; null when nothing is left. */
-function withoutDenial(text: string, sentencesOf: (t: string) => string[], asked: boolean): string | null {
+/** She, her team or the chat itself in the sentence: such a "no" can be the answer to "are you an AI?". */
+const ABOUT_HERSELF = new RegExp([
+  String.raw`${B}(?:i|me|my|myself|mine|we|us|our|ours|christy|lexy|main|mai|mera|meri|mere|mujh\w*|hum|hamar\w*|hoon|hun|hu|मैं|मेर\S*|मुझ\S*|हम|हमार\S*|हूँ|हूं|क्रिस्टी|लेक्सी)${E}`,
+  // "mein" is "I" right after the no, and "in" behind a word: "office Bengaluru mein hai"
+  String.raw`^\s*\S+(?:\s+ji)?[,\s]+mein${E}`,
+  String.raw`${B}(?:${AI_THING}|${PERSON}|computers?|assistants?|agents?|operator|someone|somebody|recruiters|रिक्रूटर|असिस्टेंट)${E}`,
+  String.raw`${B}(?:real|asli|genuine|असली)${E}(?!\s+(?:jobs?|roles?|opening|offer|compan\w+|estate|time)${E})`,
+  String.raw`${B}(?:chat\w*|talking|speaking|texting|typing|writing|repl(?:y|ies|ying)|messag\w*|baat|bol|bata|likh|बात|बोल|लिख)${E}`,
+  String.raw`${B}(?:${HR}|हायरिंग)${E}(?!\s+(?:roles?|jobs?|positions?|courses?|experience)${E})`,
+  String.raw`${B}(?:just|from|by|with)\s+(?:the|our)\s+team${E}|${B}(?:team|टीम)\s+(?:se|से)\s*[.!।]*$|${B}this\s+is\s+interview\s+kickstart${E}`,
+  String.raw`${B}(?:manual\w*|typed|by\s+hand)${E}`,
+].join('|'), 'iu');
+/** Words that answer nothing: "No, it's not.", "Nahi, bilkul nahi.", "No, that is not true." */
+const EMPTY_WORD = new RegExp(String.raw`${B}(?:no|not|nope|nah|nahi|nahin|nhi|never|at|all|it|this|that|s|is|isn't|are|aren't|was|do|don't|does|doesn't|of|course|absolutely|definitely|certainly|really|sure|true|right|correct|the|case|so|sorry|just|haha|ji|a|an|you|but|way|chance|wrong|nothing|like|good|great|question|worry|safe|sir|ma'am|mam|madam|for|confusion|promise|please|ok|okay|thanks|yaar|galat|bilkul|aisa|kuch|koi|baat|hai|hain|sach|to|yeh|ye|नहीं|जी|बिल्कुल|ऐसा|कुछ|है|हैं|यह|ये|सच)${E}`, 'giu');
+
+/** N89: a "no" that answers something else: more than the bare no, and nothing about herself in it. */
+function noAboutAnother(sentence: string): boolean {
+  const s = plainOf(sentence);
+  return !deniesAi(s) && !ABOUT_HERSELF.test(s) && /[\p{L}\p{N}]/u.test(s.replace(EMPTY_WORD, ' '));
+}
+
+/**
+ * Her words without such a sentence; null when nothing is left. `more`: something else was asked too, so a first "no" that
+ * says nothing about herself stays (N89), and her own "I'm an AI assistant" further on moves in front of it.
+ */
+function withoutDenial(text: string, sentencesOf: (t: string) => string[], asked: boolean, more: boolean): string | null {
   const all = sentencesOf(text.trim()).map((s) => s.trim()).filter((s) => s !== '');
   // "AI? No, I'm Christy.": their question said back, and the no belongs to it.
   const echo = (i: number): boolean => i >= 0 && i + 1 < all.length && ECHO.test(all[i]!) && startsWithNo(all[i + 1]!);
-  const kept = all.filter((s, i) => !deniesAi(s) && !(asked && i === 0 && startsWithNo(s)) && !echo(i) && !echo(i - 1));
+  const kept = all.filter((s, i) => !deniesAi(s) && !(asked && i === 0 && startsWithNo(s) && !(more && noAboutAnother(s))) && !echo(i) && !echo(i - 1));
+  if (asked && kept.length > 1 && startsWithNo(kept[0]!)) {
+    const said = kept.findIndex((s) => saysAiPlainly(s));
+    if (said > 0) return [kept[said], ...kept.filter((_, i) => i !== said)].join(' ');
+  }
   if (kept.length === all.length) return text;
   return kept.length === 0 ? null : kept.join(' ');
 }
@@ -192,7 +223,10 @@ function withoutText<R extends { text?: string | null }>(result: R): R {
 export function withAiAnswer<R extends { kind: string; text?: string | null }>(result: R, turn: AiTurn, act = false): R {
   const asked = turn.unanswered.some(isAiQuestion);
   const words = typeof result.text === 'string' ? result.text : null;
-  const said = words === null ? null : withoutDenial(words, turn.sentencesOf, asked);
+  // Something else asked too: in another message, or (an ordinary reply only) in another sentence of the same one.
+  const other = asked && turn.unanswered.some((t) => !isAiQuestion(t) && turn.asks(t));
+  const more = other || (asked && result.kind === 'reply' && turn.unanswered.some((t) => turn.sentencesOf(t).some((s) => !isAiQuestion(s) && turn.asks(s))));
+  const said = words === null ? null : withoutDenial(words, turn.sentencesOf, asked, more);
   if (!asked) {
     if (said === words) return result;
     // Not asked, or asked in words nobody foresaw. Nothing else left: the approved line, which is true.
@@ -203,8 +237,7 @@ export function withAiAnswer<R extends { kind: string; text?: string | null }>(r
     return { ...withoutText(result), ...(said === null ? {} : { text: said }), ai: true } as unknown as R;
   }
   if (said !== null && saysAiPlainly(said)) return said === result.text ? result : { ...result, text: said };
-  const more = (act && result.kind === 'reply') || turn.unanswered.some((t) => !isAiQuestion(t) && turn.asks(t));
-  if (more && result.kind !== 'fallback') return { ...result, text: said === null ? turn.line : `${turn.line} ${said}` };
+  if ((more || (act && result.kind === 'reply')) && result.kind !== 'fallback') return { ...result, text: said === null ? turn.line : `${turn.line} ${said}` };
   return { kind: result.kind === 'send_link' ? 'send_link' : 'reply', text: turn.line } as unknown as R;
 }
 
