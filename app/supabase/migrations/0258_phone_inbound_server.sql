@@ -62,6 +62,7 @@ create table if not exists screening_v2.phone_inbound_server (
   restarts_hour           integer     not null default 0,
   restart_at              timestamptz null,
   awake_since             timestamptz null,
+  idle_since              timestamptz null,
   awake_day               date        null,
   awake_seconds           integer     not null default 0,
   claim_seen_ms           integer     null,
@@ -104,6 +105,8 @@ comment on column screening_v2.phone_inbound_server.claim_prev_phase is
 comment on column screening_v2.phone_inbound_server.last_wake_ms is
   '0258: from the claim to the worker being connected, for the last call. claim_seen_ms is the part up to '
   'the first message of the woken worker.';
+comment on column screening_v2.phone_inbound_server.idle_since is
+  '0258: awake since then with no call and no sleep, whatever the phase was in between.';
 comment on column screening_v2.phone_inbound_server.unclaimable_max_seconds is
   '0258: the longest stretch of unclaimable_day (IST, 09:00 to 21:00) in which the machine was loading, '
   'falling asleep, finishing or stopped. Time spent on a call is not counted.';
@@ -172,8 +175,12 @@ begin
         + greatest(0, extract(epoch from new.updated_at - new.awake_since))::integer;
       new.awake_since := null;
     end if;
+    new.idle_since := null;
   elsif new.awake_since is null then
     new.awake_since := new.updated_at;
+  end if;
+  if new.phase not in ('suspended','stopped') then
+    new.idle_since := coalesce(new.idle_since, new.updated_at);
   end if;
 
   if new.phase in ('loading','suspending','finishing','stopped') then
@@ -413,8 +420,8 @@ begin
 
   case v_event
     when 'loading' then
-      -- A new process: whatever the old one held is gone. A process that starts over and over keeps its
-      -- first time, so the sweep sees how long the machine has been at it.
+      -- A new process: whatever the old one held is gone. idle_since keeps its first time, so the sweep sees
+      -- how long a machine that starts over and over has been at it, also when it parks in between.
       if v.claim_kind = 'check' then
         v.last_check_ok := null; v.last_check_code := 'cold_boot';
       end if;
@@ -430,7 +437,8 @@ begin
       if v.last_check_ok is null and v.last_check_at is not null and v.last_check_code = 'cold_boot' then
         v.last_check_ok := true; v.alarm := null; v.alarm_at := null;
       end if;
-      v.want_start := false; v.start_tries := 0;
+      -- start_tries stays: only a sleep or a call shows that a start was worth it.
+      v.want_start := false;
     when 'poll' then
       -- The row said asleep and a worker is asking: it is awake.
       if v.phase = 'suspended' then
@@ -447,6 +455,7 @@ begin
     when 'registered' then
       if v.phase = 'claimed' and v.claim_kind = 'call' then
         v.phase := 'registered'; v.phase_at := p_now;
+        v.idle_since := p_now; v.start_tries := 0;
         v.last_wake_ms := greatest(0, extract(epoch from p_now - v.claimed_at) * 1000)::integer;
       elsif v.phase <> 'registered' then
         -- Connected for a call that is gone. Once connected a process cannot sleep again, so it leaves,
@@ -472,6 +481,9 @@ begin
         v.alarm := 'phone_inbound_check_failed'; v.alarm_at := p_now;
       end if;
       v.claim_call_uuid := null; v.claim_kind := null; v.claimed_at := null;
+      if v.phase = 'registered' then
+        v.idle_since := p_now;
+      end if;
       if v.phase <> 'finishing' then
         v.phase := 'finishing'; v.phase_at := p_now;
       end if;
@@ -486,7 +498,7 @@ begin
          claim_seen_ms = v.claim_seen_ms, last_wake_ms = v.last_wake_ms, last_leave_code = v.last_leave_code,
          last_check_ok = v.last_check_ok, last_check_code = v.last_check_code,
          alarm = v.alarm, alarm_at = v.alarm_at,
-         want_start = v.want_start, start_tries = v.start_tries,
+         want_start = v.want_start, start_tries = v.start_tries, idle_since = v.idle_since,
          last_post_at = p_now, updated_at = p_now
    where s.machine_id = p_machine_id;
 
@@ -605,6 +617,12 @@ begin
     v_quiet := greatest(v.phase_at, v.claimed_at, v.last_start_at, v.last_post_at)
                  <= p_fly_read_at - interval '30 seconds' or v_new;
     if v_asleep and v_quiet and v.phase in ('loading','parked','suspending','registered','finishing') then
+      if m.state = 'suspended' then
+        v.start_tries := 0;
+      elsif v.phase = 'finishing' then
+        -- The worker left and none came after it: its parent has given up. last_leave_code says why.
+        v.alarm := 'phone_inbound_server_gave_up'; v.alarm_at := p_now;
+      end if;
       v.phase := 'suspended'; v.phase_at := p_now;
       v.claim_call_uuid := null; v.claim_kind := null; v.claimed_at := null;
     end if;
@@ -626,6 +644,9 @@ begin
         when 'stopped' then false
         else v.phase_at <= p_now - interval '10 minutes'
       end;
+      -- Awake for ten minutes with no call and no sleep, through however many processes.
+      v_left := v_left or (p_mode is distinct from 'running' and v.phase in ('loading','parked','suspending','finishing')
+                           and v.idle_since <= p_now - interval '10 minutes');
       if v_live then
         null;
       elsif v_left then
@@ -651,9 +672,11 @@ begin
     end if;
 
     -- 4. Fly says stopped (not suspended): its memory is gone. Start it, so that it loads and sleeps again.
-    --    Each try without a parked worker doubles the wait, up to 15 minutes.
+    --    Each try without a sleep or a call doubles the wait, up to 15 minutes. After four of them, when the
+    --    start does bring a worker, it is left for the next morning: such a start costs money and serves nobody.
     if v_act is null and m.state = 'stopped' and v.claim_call_uuid is null
        and v.phase = 'stopped' and v.want_start
+       and (v.start_tries < 4 or v.last_post_at is null or v.last_post_at < v.last_start_at)
        and (v.last_start_at is null
             or v.last_start_at <= p_now - least(interval '1 minute' * power(2, least(v.start_tries, 4)), interval '15 minutes')) then
       v_act := 'start';

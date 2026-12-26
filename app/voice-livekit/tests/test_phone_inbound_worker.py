@@ -230,6 +230,19 @@ class DeskTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.api.events.count("ask_sleep"), w.SUSPEND_TRIES)
         self.assertEqual(self.api.codes[-1], ("finishing", "suspend_failed", None))
         self.assertEqual(self.server.log, ["drain timeout=None", "aclose"])
+        self.assertEqual(self.desk.exit_code, w.FAULT_EXIT)
+
+    async def test_a_fault_is_counted_only_when_the_machine_has_not_slept(self) -> None:
+        self.make()
+        for code in ("no_warm_process", "park_failed", "suspend_failed", "clock_bad", "no_register"):
+            self.assertEqual(self.desk.code_for(code), w.FAULT_EXIT, code)
+        for code in ("job_done", "no_job", "claim_gone", "mode_changed"):
+            self.assertEqual(self.desk.code_for(code), w.RESTART_EXIT, code)
+        await asyncio.sleep(0.05)
+        self.clock.offset += 60
+        await self.until(lambda: self.desk.slept)
+        self.assertEqual(self.desk.code_for("no_register"), w.RESTART_EXIT)
+        self.assertEqual(self.desk.code_for("refused"), 0)
 
     async def test_an_unknown_or_replaced_machine_introduces_itself_again(self) -> None:
         for status in ("unknown", "stale"):
@@ -381,7 +394,7 @@ class DeskTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((self.desk.leaving, self.desk.exit_code), ("refused", 0))
 
     async def test_the_process_ends_with_the_code_the_parent_acts_on(self) -> None:
-        self.assertNotIn(w.RESTART_EXIT, (0, 1, 2))
+        self.assertEqual(len({w.RESTART_EXIT, w.FAULT_EXIT, 0, 1, 2}), 5)
         for leave, sdk_ends_with, expected in (
             ("job_done", None, w.RESTART_EXIT), ("job_done", 0, w.RESTART_EXIT), ("refused", 0, 0), (None, 0, 1), (None, None, 1), (None, 3, 3),
         ):
@@ -643,7 +656,7 @@ class ParentTest(unittest.TestCase):
         for sig in (signal.SIGINT, signal.SIGTERM):
             self.addCleanup(signal.signal, sig, signal.getsignal(sig))
 
-    def supervise(self, codes: list[int], *, life: float = 60.0, on_wait=None) -> tuple[int, list]:
+    def supervise(self, codes: list[int], *, on_clear=None, life: float = 60.0, on_wait=None) -> tuple[int, list]:
         now = [0.0]
         born: list = []
 
@@ -661,28 +674,38 @@ class ParentTest(unittest.TestCase):
                     on_wait(self, len(born))
                 return codes[len(born) - 1]
 
-        with contextlib.redirect_stdout(self.out), mock.patch.object(w, "clear_group") as self.cleared:
+        with contextlib.redirect_stdout(self.out), mock.patch.object(w, "clear_group", side_effect=on_clear) as self.cleared, mock.patch.object(
+            w, "clear_recordings"
+        ) as self.emptied:
             return w.supervise(["worker"], spawn=Child, mono=lambda: now[0]), born
 
     def test_every_call_gets_a_fresh_worker_and_fly_sees_no_exit(self) -> None:
         code, born = self.supervise([w.RESTART_EXIT] * 30 + [0])
         self.assertEqual((code, len(born)), (0, 31))
         self.assertTrue(all(child.options == {"start_new_session": True} for child in born))
-        self.assertEqual(self.cleared.call_count, 30)
+        self.assertEqual(self.cleared.call_count, 31)
+        # Before the first worker and after each one: no caller's audio waits for the next caller.
+        self.assertEqual(self.emptied.call_count, 32)
 
     def test_a_refused_worker_leaves_the_machine_stopped(self) -> None:
         self.assertEqual(self.supervise([0])[0], 0)
 
-    def test_a_crash_is_given_to_fly(self) -> None:
-        for ended, expected in ((1, 1), (3, 3), (-9, 137), (-11, 139)):
-            with self.subTest(ended):
-                code, born = self.supervise([w.RESTART_EXIT, ended])
-                self.assertEqual((code, len(born)), (expected, 2))
+    def test_faults_in_a_row_end_in_a_stopped_machine(self) -> None:
+        # Exit 0, whatever the fault was: Fly's count of restarts is never reset by a start, so it is not used.
+        for fault in (w.FAULT_EXIT, 1, 3, -9, -11):
+            with self.subTest(fault):
+                code, born = self.supervise([fault] * 50)
+                self.assertEqual((code, len(born)), (0, w.FAULTS_MAX))
+                self.assertIn(f"inbound_gave_up faults={w.FAULTS_MAX}", self.out.getvalue())
 
-    def test_reloads_without_a_pause_are_a_crash(self) -> None:
-        code, born = self.supervise([w.RESTART_EXIT] * 5, life=1.0)
-        self.assertEqual((code, len(born)), (1, 1))
-        self.assertIn("inbound_reload_too_fast", self.out.getvalue())
+    def test_a_good_end_starts_the_count_again(self) -> None:
+        almost = [w.FAULT_EXIT] * (w.FAULTS_MAX - 1)
+        code, born = self.supervise((almost + [w.RESTART_EXIT]) * 6 + [w.FAULT_EXIT] * 50)
+        self.assertEqual((code, len(born)), (0, w.FAULTS_MAX * 7))
+
+    def test_good_ends_without_a_pause_are_faults(self) -> None:
+        code, born = self.supervise([w.RESTART_EXIT] * 50, life=1.0)
+        self.assertEqual((code, len(born)), (0, w.FAULTS_MAX))
 
     def test_a_signal_is_passed_on_once_and_nothing_is_started_after_it(self) -> None:
         # The SDK drains on the first signal and ends at once on the second: that would cut a call.
@@ -710,29 +733,31 @@ class ParentTest(unittest.TestCase):
             def wait(self) -> int:
                 return -15
 
-        with contextlib.redirect_stdout(self.out):
+        with contextlib.redirect_stdout(self.out), mock.patch.object(w, "clear_group"), mock.patch.object(w, "clear_recordings"):
             self.assertEqual(w.supervise(["worker"], spawn=Child), 0)
         self.assertEqual(seen, [signal.SIGTERM])
 
     def test_a_signal_between_two_workers_starts_no_other(self) -> None:
-        born: list = []
+        code, born = self.supervise([w.RESTART_EXIT] * 5, on_clear=lambda *_a, **_k: signal.raise_signal(signal.SIGINT))
+        self.assertEqual((code, len(born)), (0, 1))
 
-        class Child:
-            pid = 4_000_000
+    def test_a_crash_leaves_the_last_upload_its_time(self) -> None:
+        # A worker that crashed has not waited for its call; one that ended by itself has.
+        self.supervise([-9, w.RESTART_EXIT, w.FAULT_EXIT, 0])
+        self.assertEqual([call.kwargs.get("wait", 0.0) for call in self.cleared.call_args_list], [w.LEFTOVER_WAIT_SEC, 0.0, 0.0, 0.0])
 
-            def __init__(self, *_a, **_k) -> None:
-                born.append(self)
-
-            def send_signal(self, _sig: int) -> None:
-                pass
-
-            def wait(self) -> int:
-                return w.RESTART_EXIT if len(born) < 3 else 9
-
-        now = iter(range(0, 1000, 60))
-        with contextlib.redirect_stdout(self.out), mock.patch.object(w, "clear_group", side_effect=lambda _pid: signal.raise_signal(signal.SIGINT)):
-            self.assertEqual(w.supervise(["worker"], spawn=Child, mono=lambda: next(now)), 0)
-        self.assertEqual(len(born), 1)
+    def test_no_audio_stays_on_the_machine(self) -> None:
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(tempfile, "gettempdir", return_value=folder):
+            w.clear_recordings()  # nothing there yet
+            audio = Path(folder) / "inworker-recordings"
+            audio.mkdir()
+            (audio / "a.ogg").write_bytes(b"x")
+            (Path(folder) / "other").write_bytes(b"x")
+            w.clear_recordings()
+            self.assertEqual([p.name for p in Path(folder).iterdir()], ["other"])
+        # The folder is the recorder's own.
+        source = (ROOT / "recording.py").read_text(encoding="utf-8")
+        self.assertIn('self._work_dir or Path(tempfile.gettempdir()) / "inworker-recordings"', source)
 
     def test_real_processes(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -743,10 +768,10 @@ class ParentTest(unittest.TestCase):
                     "import os, sys\n"
                     "n = os.path.getsize(sys.argv[1]) if os.path.exists(sys.argv[1]) else 0\n"
                     "open(sys.argv[1], 'a').write('x')\n"
-                    f"sys.exit({w.RESTART_EXIT} if n < 3 else 7)\n"
+                    f"sys.exit({w.RESTART_EXIT} if n < 3 else 0)\n"
                 )
-            with contextlib.redirect_stdout(self.out), mock.patch.object(w, "RELOAD_MIN_SEC", 0.0):
-                self.assertEqual(w.supervise([sys.executable, script, count]), 7)
+            with contextlib.redirect_stdout(self.out), mock.patch.object(w, "RELOAD_MIN_SEC", 0.0), mock.patch.object(w, "clear_recordings"):
+                self.assertEqual(w.supervise([sys.executable, script, count]), 0)
             self.assertEqual(os.path.getsize(count), 4)
 
     @unittest.skipIf(sys.platform == "win32", "needs POSIX signals")
@@ -767,7 +792,38 @@ class ParentTest(unittest.TestCase):
         left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
         w.clear_group(left.pid)
         self.assertEqual(left.wait(timeout=10), -9)
+        # After a crash the group gets its time first, and no more than that.
+        left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        began = time.monotonic()
+        w.clear_group(left.pid, wait=1.0)
+        self.assertEqual(left.wait(timeout=10), -9)
+        self.assertGreaterEqual(time.monotonic() - began, 1.0)
         w.clear_group(left.pid)
+
+    def test_another_agent_name_ends_before_anything_loads(self) -> None:
+        # A secret beats the file: with the outbound name this machine would be given outbound calls.
+        for name in ("phone-screener", "", None, "x-phone-inbound"):
+            posts: list = []
+            env = {} if name is None else {"PHONE_AGENT_NAME": name}
+            with self.subTest(name), mock.patch.dict(os.environ, env), contextlib.redirect_stdout(self.out), mock.patch.object(
+                w, "http_post", side_effect=lambda body, **_k: posts.append(body) or {"ok": True}
+            ), mock.patch.dict(sys.modules, {"agent": None}):  # an import of agent would raise
+                if name is None:
+                    os.environ.pop("PHONE_AGENT_NAME", None)
+                with self.assertRaises(SystemExit) as end:
+                    w.worker()
+                self.assertEqual(end.exception.code, 0)
+                self.assertEqual([(p["event"], p.get("code")) for p in posts], [("loading", None), ("finishing", "wrong_agent_name")])
+                self.assertEqual(len({p["boot_id"] for p in posts}), 1)
+        self.assertIn("inbound_wrong_agent_name", self.out.getvalue())
+        self.assertNotIn("phone-screener", self.out.getvalue())
+        for name in ("phone-inbound", "phone-inbound-test"):
+            with self.subTest(name), mock.patch.dict(os.environ, {"PHONE_AGENT_NAME": name}), mock.patch.object(
+                w, "http_post", return_value={"ok": True}
+            ), mock.patch.dict(sys.modules, {"agent": None}), self.assertRaises(ImportError):
+                w.worker()
+        toml = (ROOT / "fly.phone-inbound.toml").read_text(encoding="utf-8")
+        self.assertIn('PHONE_AGENT_NAME = "phone-inbound"', toml)
 
     def test_the_parent_imports_nothing_heavy_and_starts_this_file(self) -> None:
         with mock.patch.object(w, "supervise", return_value=0) as supervise, mock.patch.object(sys, "argv", ["x", "start"]):

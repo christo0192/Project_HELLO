@@ -9,15 +9,18 @@ start of the machine continues this very process in under a second.
 
 LEAVE AND RELOAD. A process that has connected once cannot park again, so after its call it ends and a fresh
 one is started by its parent, a few lines of this file that import nothing heavy and never end between two
-calls. Fly must not see these ends: it counts them, waits longer after each and gives up. The worker ends
+calls. Fly must not see these ends: it counts them, waits longer after each, gives up, and never forgets the
+count until the next deploy, not even when the API starts the machine again. The worker ends
 through the SDK's own drain() and aclose(), never by a signal to itself, and drain() waits for a running call
 however long it takes. Only a close that hangs with no job left is ended by os._exit.
 
-THE EXIT CODE decides what follows. RESTART_EXIT: the parent starts a fresh worker. 0: the parent ends with 0
-and Fly (restart policy on-failure) leaves the machine stopped. Anything else is a crash: the parent ends with
-it and Fly restarts the machine. Only a worker that has had no good answer from the API for ten minutes ends
-with 0, because nobody could put it to sleep or give it a caller, and it would stay awake for nothing. When the API is
-back, its sweep finds the stopped machine and starts it.
+THE EXIT CODE decides what follows. RESTART_EXIT: the parent starts a fresh worker. FAULT_EXIT, or any code of
+a crash: the same, but FAULTS_MAX of these in a row, with no call and no sleep between them, and the parent
+ends with 0. 0: the parent ends with 0 too. A worker ends with 0 when it has had no good answer from the API
+for ten minutes (nobody could put it to sleep or give it a caller), or when it carries another agent's name.
+After exit 0 Fly (restart policy on-failure)
+leaves the machine stopped, so nothing stays awake for nobody. The API's sweep finds the stopped machine,
+starts it a few times and then waits for the next morning.
 
 THE CLOCKS. The monotonic clock stands still during a pause and the wall clock jumps, which is how a wake is
 seen at once. Should the wall clock lag, the plain questions to the API still find the caller.
@@ -34,19 +37,23 @@ import asyncio
 import http.client
 import json
 import os
+import shutil
 import signal
 import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+AGENT_NAME_START = "phone-inbound"
 ASK_EVERY_SEC = 0.25
 STANDBY_ASK_EVERY_SEC = 0.5
 UNKNOWN_ASK_EVERY_SEC = 2.0
@@ -67,8 +74,14 @@ CLOSE_WAIT_SEC = 30.0
 REFUSED_AFTER_SEC = 600.0
 #: The worker's normal end: its parent starts a fresh one. Not used by Python or the SDK.
 RESTART_EXIT = 75
+#: Something was wrong and the machine has not slept since this worker started.
+FAULT_EXIT = 76
+FAULT_REASONS = frozenset({"no_warm_process", "park_failed", "suspend_failed", "clock_bad", "no_register"})
+FAULTS_MAX = 5
 #: A worker needs longer than this only to load. A normal end before it is a fault, not a call.
 RELOAD_MIN_SEC = 5.0
+#: After a crash: a call's own process may still be uploading its recording.
+LEFTOVER_WAIT_SEC = 60.0
 #: A dead connection costs this much; a slow answer may take longer, and the next question does not wait for it.
 CONNECT_TIMEOUT_SEC = 0.3
 ANSWER_TIMEOUT_SEC = 1.0
@@ -212,6 +225,7 @@ class Desk:
         self.registered_at: float | None = None
         self.leaving: str | None = None
         self.exit_code = RESTART_EXIT
+        self.slept = False
         self.refused_since = mono()
         self._tasks: set[asyncio.Task[Any]] = set()
         self._server_time: tuple[float, float] | None = None
@@ -255,6 +269,7 @@ class Desk:
             wall, mono = now_wall, now_mono
             if gap > WAKE_GAP_SEC:
                 say("inbound_woke", asleep_s=round(gap, 1))
+                self.slept = True
                 self.woken.set()
 
     def _warm_processes(self) -> int:
@@ -487,8 +502,14 @@ class Desk:
         """Ends this process, once, from a task of its own. A call that is still on is waited for."""
         if self.leaving is None:
             self.leaving = code
-            self.exit_code = 0 if code == "refused" else RESTART_EXIT
+            self.exit_code = self.code_for(code)
             self._spawn(self._leave(code))
+
+    def code_for(self, code: str) -> int:
+        if code == "refused":
+            return 0
+        # A machine that slept is not awake for nobody, whatever went wrong after its wake.
+        return FAULT_EXIT if code in FAULT_REASONS and not self.slept else RESTART_EXIT
 
     async def _leave(self, code: str) -> None:
         # Whatever fails on the way, the last step is taken: a process that stays is a server nobody can use.
@@ -526,14 +547,24 @@ def run(run_app: Callable[[Any], None], desk: Desk) -> int:
 # --- the parent -------------------------------------------------------------------------------------------
 
 
-def clear_group(pid: int) -> None:
-    """Ends what a worker left behind in its own session. A call is never among it: the worker ends only after
-    the last job process has ended, the recording upload included."""
-    if hasattr(os, "killpg"):
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+def clear_group(pid: int, *, wait: float = 0.0) -> None:
+    """Ends what a worker left behind in its own session. After an end of its own no call is among it: the
+    worker waits for the last job process, the recording upload included. After a crash it gets `wait` seconds."""
+    if not hasattr(os, "killpg"):
+        return
+    until = time.monotonic() + wait
+    try:
+        while time.monotonic() < until:
+            os.killpg(pid, 0)
+            time.sleep(0.2)
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def clear_recordings() -> None:
+    """A call whose process was killed leaves its audio here (recording.py). Nobody uploads it any more."""
+    shutil.rmtree(Path(tempfile.gettempdir()) / "inworker-recordings", ignore_errors=True)
 
 
 def supervise(
@@ -542,7 +573,9 @@ def supervise(
     spawn: Callable[..., Any] = subprocess.Popen,
     mono: Callable[[], float] = time.monotonic,
 ) -> int:
-    """Starts a worker, and a fresh one after every normal end. Returns the exit code for Fly."""
+    """Starts a worker, and a fresh one after each end, until told to stop or until it is no use.
+
+    Returns 0, always: Fly leaves the machine stopped. Its restarts are for a parent that crashes."""
     child: Any = None
     asked: int | None = None
     told = False
@@ -563,7 +596,8 @@ def supervise(
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, on_signal)
 
-    reloads = 0
+    clear_recordings()
+    reloads = faults = 0
     while asked is None:
         born = mono()
         # A session of its own: a signal to the parent's group must not reach the worker a second time.
@@ -571,17 +605,18 @@ def supervise(
         tell()
         code, pid = child.wait(), child.pid
         child = None
-        if asked is not None:
+        crashed = code not in (0, RESTART_EXIT, FAULT_EXIT)
+        clear_group(pid, wait=LEFTOVER_WAIT_SEC if crashed else 0.0)
+        clear_recordings()
+        if code == 0:
             break
-        if code != RESTART_EXIT:
-            return code if code >= 0 else 128 - code
-        if mono() - born < RELOAD_MIN_SEC:
-            say("inbound_reload_too_fast")
-            return 1
-        clear_group(pid)
+        good = code == RESTART_EXIT and mono() - born >= RELOAD_MIN_SEC
+        faults = 0 if good else faults + 1
+        if faults >= FAULTS_MAX:
+            say("inbound_gave_up", faults=faults)
+            break
         reloads += 1
-        say("inbound_reload", n=reloads)
-    # Fly was told to stop this machine: whatever the worker ended with, it is no crash.
+        say("inbound_reload", n=reloads, code=code, faults=faults)
     return 0
 
 
@@ -607,8 +642,18 @@ def worker() -> None:
             if http_post(body, connect_timeout=2.0, answer_timeout=2.0) is not None:
                 return
 
-    # Beside the slow import, so that nobody is sent to a machine that is still loading.
+    if not os.environ.get("PHONE_AGENT_NAME", "").strip().startswith(AGENT_NAME_START):
+        # A secret beats the file. Under the outbound name LiveKit would give this machine outbound calls.
+        say("inbound_wrong_agent_name")
+        report_loading()
+        http_post(
+            {"machine_id": machine_id, "boot_id": boot_id, "event": "finishing", "code": "wrong_agent_name"},
+            connect_timeout=2.0,
+            answer_timeout=2.0,
+        )
+        sys.exit(0)
     loading = threading.Thread(target=report_loading, name="inbound-loading", daemon=True)
+    # Beside the slow import, so that nobody is sent to a machine that is still loading.
     loading.start()
 
     import agent  # noqa: PLC0415 - about nine seconds

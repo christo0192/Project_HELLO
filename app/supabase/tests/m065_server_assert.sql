@@ -181,8 +181,8 @@ begin
 
   -- ── S07 left awake ─────────────────────────────────────────────────
   perform _m065s.parked();
-  perform _m065s.ok('S07 10 minutes less a second', _m065s.sweep('started', 599) = '-');
-  perform _m065s.ok('S07 10 minutes', _m065s.sweep('started', 600) = 'stop');
+  perform _m065s.ok('S07 10 minutes less a second, loading counts', _m065s.sweep('started', 569) = '-');
+  perform _m065s.ok('S07 10 minutes', _m065s.sweep('started', 570) = 'stop');
   v := _m065s.r();
   perform _m065s.ok('S07 out of reach before the stop', v.phase = 'stopped' and v.want_start and v.alarm = 'phone_inbound_server_awake'
                     and not _m065s.take('a', 600));
@@ -256,12 +256,54 @@ begin
   perform _m065s.ok('S10 down is not ready', not _m065s.take('a', 61));
   perform _m065s.post('loading', 63, 'b0000002');
   perform _m065s.post('parked', 80, 'b0000002');
-  perform _m065s.ok('S10 ready once it has parked', _m065s.take('a', 81) and (_m065s.r()).start_tries = 0);
+  perform _m065s.ok('S10 ready once it has parked', _m065s.take('a', 81) and (_m065s.r()).start_tries = 1);
+  -- It parks, never sleeps, and starts over: from outside it looks alive at every moment. The first time counts.
+  perform _m065s.parked();
+  k := 0;
+  for i in 1..12 loop
+    if _m065s.sweep('started', i * 85 - 10) = 'stop' then k := i; exit; end if;
+    perform _m065s.post('ask_sleep', i * 85 - 5, case when i = 1 then 'b0000001' else 'd00000' || (9 + i) end);
+    perform _m065s.post('finishing', i * 85, case when i = 1 then 'b0000001' else 'd00000' || (9 + i) end, 'suspend_failed');
+    perform _m065s.post('loading', i * 85 + 1, 'd00000' || (10 + i));
+    perform _m065s.post('parked', i * 85 + 15, 'd00000' || (10 + i));
+  end loop;
+  perform _m065s.ok('S10 awake without a call or a sleep: stopped after ten minutes', k = 7 and (_m065s.r()).alarm = 'phone_inbound_server_awake', k::text);
+  -- The worker's parent gives up after five faults and the machine is down. Started a few times, then left for the
+  -- morning: a start that brings a worker which cannot sleep costs money and serves nobody.
+  perform _m065s.fresh();
+  perform _m065s.sweep('stopped', 60);
+  k := 1;
+  for i in 2..720 loop
+    if _m065s.sweep(case when (_m065s.r()).phase = 'stopped' then 'stopped' else 'started' end, i * 60) = 'start' then
+      k := k + 1;
+      perform _m065s.post('loading', i * 60 + 9, 'e0000' || (1000 + i));
+      perform _m065s.post('parked', i * 60 + 20, 'e0000' || (1000 + i));
+      perform _m065s.post('finishing', i * 60 + 50, 'e0000' || (1000 + i), 'suspend_failed');
+      perform _m065s.sweep('stopped', i * 60 + 110);
+      if (_m065s.r()).phase <> 'stopped' then raise exception 'm065_server FAIL S10 gave up, but the row says %', (_m065s.r()).phase; end if;
+    end if;
+  end loop;
+  perform _m065s.ok('S10 twelve hours of a machine that cannot sleep: four starts', k = 4 and (_m065s.r()).alarm = 'phone_inbound_server_gave_up', k::text);
+  perform _m065s.ok('S10 the next morning it gets its chance', _m065s.sweep('stopped', 78300) = 'start');
+  perform _m065s.post('loading', 78310, 'f0000001');
+  perform _m065s.post('parked', 78320, 'f0000001');
+  perform _m065s.post('ask_sleep', 78335, 'f0000001');
+  perform screening_v2.phone_inbound_server_suspended('aaaaaa1', _m065s.at(78340));
+  perform _m065s.ok('S10 it slept: all is forgotten', (_m065s.r()).start_tries = 0 and _m065s.take('a', 78400));
+  -- Seen from the health block: the parent gave up.
+  perform _m065s.parked();
+  perform _m065s.post('finishing', 60, 'b0000001', 'suspend_failed');
+  perform _m065s.sweep('stopped', 100);
+  perform _m065s.ok('S10 health says it gave up', (_m065s.r()).alarm = 'phone_inbound_server_gave_up' and (_m065s.r()).last_leave_code = 'suspend_failed'
+                    and (screening_v2.phone_inbound_server_health(_m065s.at(101)))->'servers'->0->>'alarm' = 'phone_inbound_server_gave_up');
 
   -- ── S11 awake for 45 minutes: told, never cut ──────────────────────
   perform _m065s.parked();
   for i in 1..30 loop
-    perform _m065s.post('finishing', i * 100);
+    -- A call each time: awake for long, but not for nobody.
+    perform _m065s.take('w' || i, i * 100 - 20);
+    perform _m065s.post('registered', i * 100 - 18, case when i = 1 then 'b0000001' else 'b00000' || (9 + i) end);
+    perform _m065s.post('finishing', i * 100, case when i = 1 then 'b0000001' else 'b00000' || (9 + i) end);
     perform _m065s.post('loading', i * 100 + 5, 'b00000' || (10 + i));
     perform _m065s.post('parked', i * 100 + 30, 'b00000' || (10 + i));
     exit when i = 26;

@@ -40,6 +40,7 @@ kill_timeout = 300
 [env]
   # ── Inbound only ──
   PHONE_AGENT_NAME = "phone-inbound"
+  # Read by phone_inbound.py: without it the worker refuses every inbound call.
   PHONE_INBOUND_MODE = "true"
   PHONE_INBOUND_TIME_GREETING = "off"
   # The caller is already on the line when the job starts.
