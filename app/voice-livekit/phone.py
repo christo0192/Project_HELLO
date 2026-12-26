@@ -6888,8 +6888,9 @@ CALLBACK_DEFERRAL_SUB_REASONS: frozenset[str] = frozenset({
     "retime_spent",           # refused again (or unparseable) after the one re-ask
     "confirm_refusal_spent",  # confirm refused a candidate-fixable status, re-ask spent
     "alt_unpicked",           # no clear pick from the offered alternatives
-    "inbound_no_dial",        # M065: they opted out, so no call may be arranged
 })
+#: M065, inbound calls only: they opted out, so no call may be arranged.
+INBOUND_NO_DIAL_SUB_REASON = "inbound_no_dial"
 _PROPOSE_STATUS_PREFIX = "propose_status_"
 _SUB_REASON_CODE_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 
@@ -6904,7 +6905,7 @@ def _bounded_deferral_sub_reason(raw: Any) -> str:
     """
     if isinstance(raw, str):
         value = raw.strip().lower()
-        if value in CALLBACK_DEFERRAL_SUB_REASONS:
+        if value in CALLBACK_DEFERRAL_SUB_REASONS or value == INBOUND_NO_DIAL_SUB_REASON:
             return value
         if value.startswith(_PROPOSE_STATUS_PREFIX):
             code = value[len(_PROPOSE_STATUS_PREFIX):]
@@ -7431,7 +7432,7 @@ async def run_callback_turn(
     """
     if flow.inbound is not None:
         if flow.inbound.no_dial:
-            return _deferral_decision("inbound_no_dial", phone_inbound.BUSY_NO_DIAL_TEXT)
+            return _deferral_decision(INBOUND_NO_DIAL_SUB_REASON, phone_inbound.BUSY_NO_DIAL_TEXT)
         decision = await _run_callback_phase(
             flow, client, attempt_id, candidate_text, now,
             judged if flow.conversational else None)

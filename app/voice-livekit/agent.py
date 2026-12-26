@@ -22096,7 +22096,11 @@ async def _run_phone_session(
         # T05: the line the candidate is hearing, for the gate judge prompt.
         gate_last_line[0] = text if isinstance(text, str) else ""
         try:
-            speech = session.say(text, allow_interruptions=False, **_pickup_audio(text))
+            ready_audio = _pickup_audio(text)
+            if ready_audio:  # M065: the inbound pick-up line only
+                speech = session.say(text, allow_interruptions=False, **ready_audio)
+            else:
+                speech = session.say(text, allow_interruptions=False)
             gate_speech_holder[0] = speech
         except RuntimeError as exc:
             # The leg dropped while the gate was mid-await. Translate the SDK's
