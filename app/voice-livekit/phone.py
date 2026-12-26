@@ -9793,6 +9793,8 @@ async def run_phone_gate(
     inbound_names = phone_inbound.record_names(candidate_name) if inbound is not None else ()
     #: The judge's own word on the closed question, None when it gave none.
     inbound_judged: list[Optional[str]] = [None]
+    #: The judge heard a yes that the words speak against: asked once more.
+    inbound_yes_doubted: list[bool] = [False]
     if inbound is not None and classify_gate_reply is not None:
         # M065: read as what somebody who rang US says (`inbound_reader`).
         classify_gate_reply = phone_inbound.inbound_reader(classify_gate_reply)
@@ -10122,18 +10124,20 @@ async def run_phone_gate(
         """Who answered the closed question: a terminal result, or self /
         other_person / unclear, or `unavailable` (another time, asked by
         somebody who did not say who they are)."""
-        in_doubt = phone_inbound.name_in_doubt(answer, inbound_names)
+        in_doubt = phone_inbound.doubts_the_yes(answer, inbound_names, asked_again=asked_again)
+        inbound_yes_doubted[0] = False
         reading = phone_inbound.read_identity_reply(answer, inbound_names, asked_again=asked_again)
         inbound_judged[0] = None
         routed = await _identity_route(answer, stage="reask")
         if isinstance(routed, PhoneGateResult):
             return routed
         if in_doubt and routed == PHONE_IDENTITY_SELF:
-            return PHONE_IDENTITY_UNCLEAR  # "Priya aunty speaking"
+            inbound_yes_doubted[0] = True
+            return PHONE_IDENTITY_UNCLEAR  # "Priya aunty speaking", "yes, father speaking"
         if reading == phone_inbound.IDENTITY_UNCLEAR and routed != PHONE_IDENTITY_SELF and (
                 _inbound_another_time(answer, None)):
             return PHONE_IDENTITY_UNAVAILABLE
-        said_yes = reading == phone_inbound.IDENTITY_YES
+        said_yes = reading == phone_inbound.IDENTITY_YES and not in_doubt
         if routed == PHONE_IDENTITY_UNAVAILABLE:
             # Busy says nothing about who they are: the words decide that.
             if said_yes:
@@ -10143,7 +10147,8 @@ async def run_phone_gate(
             return PHONE_IDENTITY_UNCLEAR
         if routed == PHONE_IDENTITY_UNCLEAR:
             if inbound_judged[0] not in (None, gate_judge.INTENT_QUESTION):
-                said_yes = phone_inbound.is_plain_yes(answer, inbound_names)  # the judge was not sure
+                said_yes = said_yes and phone_inbound.is_plain_yes(
+                    answer, inbound_names, asked_again=asked_again)  # the judge was not sure
             if said_yes:
                 return PHONE_IDENTITY_SELF
             return PHONE_IDENTITY_OTHER if reading == phone_inbound.IDENTITY_NO else PHONE_IDENTITY_UNCLEAR
@@ -10247,7 +10252,8 @@ async def run_phone_gate(
                 # Another time, from somebody we do not know: nothing is
                 # arranged with them, and they are not kept on the line.
                 return await _defer_with_goodbye("inbound_busy_unidentified")
-            if asked == 2 or not first_name or phone_inbound.gives_another_name(answer, inbound_names):
+            if asked == 2 or not first_name or (
+                    phone_inbound.gives_another_name(answer, inbound_names) and not inbound_yes_doubted[0]):
                 # Still nobody identified (or no name on record to ask for once
                 # more): nothing about the screening may be said, so the call
                 # ends kindly.
@@ -11304,6 +11310,7 @@ def classify_inbound_midcall_withdrawal(
     else that sounds like a stop or a withdrawal, to us or to the shared
     reader, is ``unsure`` and gets the confirmation question. ``shared``: the
     reply reader of the gate; a stop it hears is never passed over here."""
+    text = phone_inbound.mat_in_front(text)
     value = phone_inbound.in_plain_words(phone_inbound.without_keep_requests(_wd_normalise(text)))
     ours = _inbound_order(value) or phone_inbound.asks_for_the_list(value)
     if ours and phone_inbound.nothing_but_the_order(value) and not phone_inbound.asks_if_we_will(value):
@@ -11316,6 +11323,8 @@ def classify_inbound_midcall_withdrawal(
         return MIDCALL_UNSURE  # another time has its own road
     if found is None and (phone_inbound.orders_a_removal(text) or phone_inbound.asks_if_we_will(value)):
         return MIDCALL_UNSURE  # a time beside "remove my number" changes nothing
+    if found is None and phone_inbound.wants_no_contact(value) and not is_callback_request(value):
+        return MIDCALL_UNSURE
     if found is None and shared is not None and phone_inbound.heard_as_a_stop(
             text, shared, during=True) and (
             phone_inbound.refuses_the_job(value) or not is_callback_request(value)):

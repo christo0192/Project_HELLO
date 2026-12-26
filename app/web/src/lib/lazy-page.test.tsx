@@ -1,10 +1,10 @@
 import { Suspense, type ComponentType, type LazyExoticComponent } from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { lazyPage, RELOAD_GRACE_MS, routeOf, watchTypedText } from './lazy-page';
+import { lazyPage, pageFile, RELOAD_GRACE_MS, routeOf, watchTypedText } from './lazy-page';
 
 const ID = '3b0c1b52-0000-4000-8000-000000000001';
 const gone = () => Promise.reject(new TypeError(`Failed to fetch dynamically imported module: https://app.example/assets/Page-a1b2.js?x=${ID}`));
@@ -31,6 +31,39 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   at('/');
+});
+
+describe('a page whose file is here already', () => {
+  it('is drawn at once, without the loading state React would keep for 300 ms', async () => {
+    const waited = vi.fn(() => <p>Loading</p>);
+    const Waiting = waited as ComponentType;
+    const show = (file: ReturnType<typeof pageFile>) => {
+      const Page = lazyPage(file as () => Promise<Record<string, unknown>>, 'Page', reload);
+      return render(<Suspense fallback={<Waiting />}><Page /></Suspense>);
+    };
+    const early = pageFile(fine);
+    await early();
+    show(early).unmount();
+    expect(waited).not.toHaveBeenCalled();
+
+    show(early);
+    expect(screen.getByRole('heading', { name: 'The page' })).toBeInTheDocument();
+    cleanup();
+
+    show(pageFile(fine));
+    expect(screen.getByText('Loading')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'The page' })).toBeInTheDocument();
+  });
+
+  it('gives the page its reload back, as any load does', async () => {
+    (await open(gone)).unmount();
+    expect(reload).toHaveBeenCalledTimes(1);
+    const early = pageFile(fine);
+    await early();
+    (await open(early)).unmount();
+    (await open(gone)).unmount();
+    expect(reload).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('a page whose file is gone after a release', () => {

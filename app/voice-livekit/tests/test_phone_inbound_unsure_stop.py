@@ -93,6 +93,64 @@ class Unsure(mid._OrchestratorCase):
             with self.subTest(text=text):
                 self.assertNotEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
 
+    async def test_plain_orders_in_other_words_get_the_question(self):
+        shared = agent_mod.classify_answer_text
+        for text in ("I don't want calls from you.", "I want to be removed from your list.", "Please opt me out of this.",
+                     "Do not reach out to me again.", "Opt me out.", "I'd like to be taken off your list.",
+                     "Never reach out again.", "I need my name removed from your database.",
+                     "Don't get in touch with me again."):
+            with self.subTest(text=text):
+                self.assertEqual(phone.classify_inbound_midcall_withdrawal(text, shared=shared), phone.MIDCALL_UNSURE)
+                self.assertEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_UNSURE)
+        for text in ("I don't want to be removed from your list.", "Please don't opt me out.", "I never opted out.",
+                     "Did I ask to be removed from your list?", "I asked to be removed from the project.",
+                     "Customers say I don't want calls from you.", "They don't reach out to me again.",
+                     "Why did you not reach out to me again?", "I don't want calls to drop.",
+                     "I don't want to miss calls from you.", "I don't want calls from you to stop.",
+                     "I want to be removed from the night shift.", "Don't contact me tomorrow, call on Monday."):
+            with self.subTest(text=text):
+                self.assertIsNone(phone.classify_inbound_midcall_withdrawal(text, shared=shared))
+        c = await self.call()
+        await self.says(c, "I want to be removed from your list.", ASK)
+        await self._hang_up(c)
+
+    def test_the_hindi_not_behind_the_verb(self):
+        shared = agent_mod.classify_answer_text
+        read = inbound.inbound_reader(shared)
+        for behind, front in (
+                ("Mujhe call karna mat.", "Mujhe call mat karna."), ("Dobara phone karna mat.", "Dobara phone mat karna."),
+                ("Mujhe call karo mat.", "Mujhe call mat karo."), ("Is number pe call karna mat please.", "Is number pe call mat karna please."),
+                ("मुझे कॉल करना मत।", "मुझे कॉल मत करना।"), ("दोबारा फोन करना मत।", "दोबारा फोन मत करना।"),
+                ("Kal call karna mat.", "Kal call mat karna."), ("Abhi call karna mat.", "Abhi call mat karna.")):
+            with self.subTest(text=behind):
+                self.assertEqual(read(behind), read(front))
+                self.assertEqual(phone.classify_inbound_midcall_withdrawal(behind, shared=shared),
+                                 phone.classify_inbound_midcall_withdrawal(front, shared=shared))
+        for text in ("Mujhe call karna mat.", "मुझे कॉल करना मत।", "Mera number rakhna mat, delete karo.",
+                     "Mera number rakho mat.", "मेरा नंबर रखना मत।"):
+            with self.subTest(text=text):
+                self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT)
+                self.assertIn(phone.classify_inbound_midcall_withdrawal(text, shared=shared),
+                              (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE))
+        for text in ("Mujhe call karna mat bhoolna.", "Kal mujhe phone karna mat bhulna.", "Call karna mat bhooliye.",
+                     "मुझे कॉल करना मत भूलना।", "Call cut karna mat.", "Call kaatna mat, main sun rahi hoon.",
+                     "Abhi call rakhna mat, ek minute.", "Phone rakhna mat.", "Call karna mat band karo.",
+                     "Number delete karna mat."):
+            with self.subTest(text=text):
+                self.assertNotEqual(read(text), phone.CLASSIFY_OPT_OUT)
+                self.assertIsNone(phone.classify_inbound_midcall_withdrawal(text, shared=shared))
+
+    def test_a_reply_that_was_reordered_never_counts_as_consent(self):
+        read = inbound.inbound_reader(lambda text, **_: phone.CLASSIFY_HUMAN if "mat karna" in text else None)
+        self.assertIsNone(read("Abhi phone karna mat."))
+
+    def test_a_bare_opt_me_out_is_an_order_before_the_questions(self):
+        read = inbound.inbound_reader(agent_mod.classify_answer_text)
+        for text in ("Opt me out.", "opt me out", "Please opt me out.", "Hello, opt me out please."):
+            self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT, text)
+        for text in ("Don't opt me out.", "Can you opt me out?", "They opt me out."):
+            self.assertNotEqual(read(text), phone.CLASSIFY_OPT_OUT, text)
+
     async def test_a_sure_stop_ends_the_call_at_once(self):
         c = await self.call()
         await self.says(c, SURE[3], BYE)

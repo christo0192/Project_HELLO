@@ -228,7 +228,7 @@ describe('the Meet staff surfaces keep to their boundary', () => {
 
 describe('the Meet bookings route', () => {
   const ROUTE = 'path="/interviews/meet-bookings"';
-  const LAZY = "lazyPage(() => import('./pages/R1MeetBookingsPage'), 'R1MeetBookingsPage')";
+  const LAZY = "lazyPage(loadR1MeetBookingsPage, 'R1MeetBookingsPage')";
 
   /** Why the route is not where it must be, or null: lazy, once, behind sign-in, inside the shell, for every role. */
   function misplacement(app: string): string | null {
@@ -238,7 +238,8 @@ describe('the Meet bookings route', () => {
     if (/import \{[^}]*\bR1MeetBookingsPage\b[^}]*\} from/.test(source)) return 'the page is imported eagerly';
     const route = source.indexOf(ROUTE);
     const signedIn = source.indexOf('<ProtectedRoute />');
-    const shell = source.indexOf('<Layout />', signedIn);
+    if (!/function StaffFrame\(\) \{(?:(?!\nfunction )[\s\S])*<Layout \/>/.test(source)) return 'the staff frame does not draw the shell';
+    const shell = source.indexOf('<StaffFrame />', signedIn);
     // The second sign-in block is the scoped Ashby review, outside the shell; then the admin block.
     const outsideShell = source.indexOf('<ProtectedRoute />', signedIn + 1);
     const adminOnly = source.indexOf('requireRole="admin"');
@@ -252,6 +253,7 @@ describe('the Meet bookings route', () => {
 
   it('is lazy, routed once, behind sign-in and inside the shell, for every staff role', () => {
     expect(misplacement(read('src/App.tsx'))).toBeNull();
+    expect(code(read('src/lib/first-page.ts'))).toContain("export const loadR1MeetBookingsPage = pageFile(() => import('../pages/R1MeetBookingsPage'));");
   });
 
   it('strips App.tsx comments without touching a route that names a wildcard', () => {
@@ -288,6 +290,9 @@ describe('the Meet bookings route', () => {
       .replace(`${routeLine}\n`, '')
       .replace('<Route path="/admin/r1" element={<R1SettingsPage />} />', `<Route path="/admin/r1" element={<R1SettingsPage />} />\n${routeLine}`);
     expect(misplacement(adminOnly)).toBe('the route is outside the staff block');
+
+    const noShell = app.replace('<Layout />', '<Outlet />');
+    expect(misplacement(noShell)).toBe('the staff frame does not draw the shell');
 
     const oneRole = app.replace(ROUTE, `${ROUTE} requireRole="viewer"`);
     expect(misplacement(oneRole)).toBe('the route is held to one role');
