@@ -122,8 +122,7 @@ verified by the owner/reviewer in a real browser (Vercel preview or local
 
 - No screenshots: the environment has no browser binary; deterministic
   DOM/axe/keyboard/responsive assertions replace them (see §7).
-- `/admin` redirects to `/mission-control`; the legacy `AdminDashboardPage`
-  module remains in the repo (its tests still pass) but is no longer routed.
+- `/admin` redirects to `/mission-control`.
 - ECharts renders to Canvas — not keyboard-accessible by itself; every
   chart pairs with a sr-only data table and an `aria-label` summary
   (no Canvas keyboard claims anywhere).

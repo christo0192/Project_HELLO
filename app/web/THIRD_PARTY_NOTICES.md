@@ -12,14 +12,6 @@ tree-shaken core (`src/components/charts/echarts.ts`).
 - Project: https://echarts.apache.org
 - License: Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
 
-## echarts-for-react — MIT License
-
-echarts-for-react (package `echarts-for-react`, v3) is the React binding
-used by `src/components/charts/EChart.tsx`.
-
-- Project: https://github.com/hustcc/echarts-for-react
-- License: MIT — Copyright (c) 2017 hustcc
-
 ## bklit-ui — MIT License (patterns adapted)
 
 A small chart interaction pattern was adapted from the MIT-covered

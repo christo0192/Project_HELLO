@@ -65,9 +65,11 @@ sessions. (implemented in PR-6/PR-7)
 
 The automated zero-live pre-step named in the plan (section 9) covers live R1
 only (PR #378): `migrate-production` counts live R1 sessions read-only, and
-`deploy-browser-voice` refuses unless that count is 0 and fresh. Nothing in CI
-checks live phone calls or screenings, so the operator still runs the gate above
-by hand and records the result on the PR before squashing.
+`deploy-browser-voice` refuses unless that count is 0 and fresh. Since M065 a
+second count covers calls that came in, for the deploy of the `phone-inbound`
+app only. Nothing in CI checks live outbound phone calls or screenings, so the
+operator still runs the gate above by hand and records the result on the PR
+before squashing.
 
 One merge of this PR does all of the following:
 

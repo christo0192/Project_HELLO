@@ -483,13 +483,15 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // thirty-one: the eight bodies it re-declares and its new functions
     // (m065-inbound-migration.test.ts); then 0257 (requests on an inbound screening)
     // thirteen: ten bodies and three new functions (m065-requests-migration.test.ts; its
-    // other two bodies are 0256's hold and clear, which keep their lines); then 0260 (M066, a
-    // natural WhatsApp chat) six: the inbound record and the booking gate it re-declares, the
+    // other two bodies are 0256's hold and clear, which keep their lines); then Sources (M067) six
+    // new functions: the reading result, Make live, the daily claim, the page read and the two bot
+    // reads (whatsapp-sources-migration.test.ts); then 0260 (M066, a natural
+    // WhatsApp chat) six: the inbound record and the booking gate it re-declares, the
     // open question, both chat claims and the settle (whatsapp-natural-migration.test.ts), and
     // nothing else follows.
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 6);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 6 + 6);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -641,6 +643,8 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'phone_inbound_mark_bridged',
       'phone_inbound_bot_lost',
       'phone_inbound_guard_hold',
+      'whatsapp_source_read_done', 'whatsapp_source_make_live', 'whatsapp_source_check_claim',
+      'whatsapp_source_pages', 'whatsapp_source_for_thread', 'whatsapp_source_for_invite',
       'whatsapp_record_inbound',
       'whatsapp_natural_open_ask',
       'whatsapp_natural_claim',
@@ -656,7 +660,9 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     expect(GATE_SECTION).toContain('PROD FUNCTION DRIFT');
     expect(DEPLOY).toMatch(/^name: Deploy \(Fly\)$/m);
     expectFlatContains(GATE_SECTION, '`Deploy (Fly)` with service `all`');
-    expect(DEPLOY).toMatch(/options: \[api, browser-voice, phone-voice, both, all\]/);
+    expect(DEPLOY).toMatch(
+      /options: \[api, browser-voice, phone-voice, phone-inbound, both, all\]/,
+    );
     expect(DEPLOY).toContain('--include-all');
   });
 
@@ -669,7 +675,11 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     );
     expect(DEPLOY).toContain('where interview_round_id is not null');
     expect(DEPLOY.match(/call_sessions/g) ?? []).toHaveLength(1);
-    for (const table of ['phone_call_attempts', 'job_queue', 'phone_appointments']) {
+    // M065: one count of calls that came in, for the phone-inbound app alone.
+    expect(DEPLOY.match(/phone_call_attempts/g)).toHaveLength(1);
+    expect(DEPLOY).toContain("phone_call_attempts where kind = 'inbound' and (state in (");
+    expectFlatContains(GATE_SECTION, 'for the deploy of the `phone-inbound` app only');
+    for (const table of ['job_queue', 'phone_appointments']) {
       expect(DEPLOY, `deploy-fly.yml mentions ${table}`).not.toContain(table);
     }
   });

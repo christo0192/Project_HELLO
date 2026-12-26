@@ -14,6 +14,7 @@
  * reads warms nothing for them: a missed warm, never a wrong one.
  */
 import { hasFullAccess } from '../../roles';
+import { loadDashboardPage } from '../../first-page';
 import { registerRoutePrefetch } from '../route-registry';
 import type { PrefetchableRead } from '../route-registry';
 import { dashboardIntentsQuery, legacySummaryQuery } from '../dashboard';
@@ -27,7 +28,7 @@ const READS: readonly PrefetchableRead[] = [
 ];
 
 registerRoutePrefetch('/dashboard', {
-  chunk: () => import('../../../pages/DashboardPage'),
+  chunk: loadDashboardPage,
   reads: READS,
   data: ({ client, prefix, me }) => {
     // A shared viewer never opens the Dashboard (their route guard sends them to their own page).
