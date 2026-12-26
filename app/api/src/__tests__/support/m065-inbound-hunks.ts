@@ -226,6 +226,36 @@ export const M065_HUNKS: Readonly<Record<string, readonly string[]>> = {
 
 /** The hunks of 0257, the same way. See m065-requests-migration.test.ts. */
 export const M065_REQUEST_HUNKS: Readonly<Record<string, readonly string[]>> = {
+  phone_inbound_marker_hold: [
+    `  -- ▼ M065 inbound hold
+  -- The test above reads the last call only. A later call that told us nothing (it never reached the bot, nobody
+  -- spoke, or the bot was lost) does not show that the right person is there: one such note on any inbound call of
+  -- this cycle holds it. Not held while the last call is answered and going on, so consent and a booking on that
+  -- call count, or when it ended because the person asked to be called another time.
+  if not coalesce(p_by_ta, false)
+     and exists (select 1 from screening_v2.phone_call_attempts a
+                  where a.engagement_id = v_eng.id and a.kind = 'inbound' and a.inbound_note = 'wrong_person')
+     and not exists (
+       select 1
+         from (select a.id, a.inbound_note, a.answered_at, a.ended_at from screening_v2.phone_call_attempts a
+                where a.engagement_id = v_eng.id and a.kind = 'inbound'
+                order by a.admitted_at desc, a.attempt_seq desc
+                limit 1) l
+        where l.inbound_note is null and l.answered_at is not null
+          and ((l.ended_at is null
+                and (v_eng.state = 'in_call'
+                     or not exists (select 1 from screening_v2.phone_inbound_calls i
+                                     where i.inbound_attempt_id = l.id and i.bot_fallback is not null)))
+               -- The end of that call is already written when the marker is cleared, so its event is read.
+               or exists (select 1 from screening_v2.phone_call_events ev
+                           where ev.attempt_id = l.id and ev.applied
+                             and ev.event_type = 'candidate.deferred_pre_disclosure'
+                             and ev.metadata ->> 'inbound_deferral' = 'busy'))) then
+    return 'held_wrong_person';
+  end if;
+  -- ▲ M065 inbound hold
+`,
+  ],
   phone_callback_hangup: [
     `-- ▼ M065 inbound declare
 declare
@@ -237,21 +267,28 @@ declare
   -- 1 and hangs up at once must not make the two wait for each other. Answered: a conversation took place,
   -- whatever order the callbacks came in. Not answered: the caller left before the bridge and everything goes
   -- back. An outcome another path wrote is never changed.
-  perform 1 from screening_v2.phone_inbound_calls i
-    where i.plivo_call_uuid = p_call_uuid and i.outcome is null and i.step <> 'confirm_9'
-      and i.inbound_attempt_id is not null
-      and (i.route = 'bot' or i.bot_fallback = 'caller_left')
-    for update;
-  if found then
-    v_end := screening_v2.end_phone_inbound_attempt_for_call(p_call_uuid, 'caller_left', p_now) ->> 'status';
-    update screening_v2.phone_inbound_calls
-       set outcome = case when v_end = 'answered' then 'bridged' else 'caller_left' end,
-           route   = 'bot'
-     where plivo_call_uuid = p_call_uuid
-       and outcome is null
-       and (v_end = 'answered'
-            or (v_end in ('ended','already_ended') and bot_fallback = 'caller_left'));
-  end if;
+  begin
+    perform 1 from screening_v2.phone_inbound_calls i
+      where i.plivo_call_uuid = p_call_uuid and i.outcome is null and i.step <> 'confirm_9'
+        and i.inbound_attempt_id is not null
+        and (i.route = 'bot' or i.bot_fallback = 'caller_left')
+      for update;
+    if found then
+      v_end := screening_v2.end_phone_inbound_attempt_for_call(p_call_uuid, 'caller_left', p_now) ->> 'status';
+      update screening_v2.phone_inbound_calls
+         set outcome = case when v_end = 'answered' then 'bridged' else 'caller_left' end,
+             route   = 'bot'
+       where plivo_call_uuid = p_call_uuid
+         and outcome is null
+         and (v_end = 'answered'
+              or (v_end in ('ended','already_ended') and bot_fallback = 'caller_left'));
+    end if;
+  exception
+    when deadlock_detected or lock_not_available then
+      -- The end of a failed bridge locks the engagement first. It is ending this very attempt, so only the lines
+      -- below are left to do: without them the row would keep no end and no length.
+      raise log 'phone_callback_hangup_end_skipped';
+  end;
   -- ▲ M065 inbound hang-up
 `,
   ],
@@ -287,7 +324,7 @@ declare
     -- ▲ M065 inbound press lost bot
 `,
     `    -- ▼ M065 inbound press hold
-    -- "Wrong person" on the last inbound call: a key press from the same phone does not start calls again.
+    -- "Wrong person" on an inbound call: a key press from the same phone does not start calls again.
     elsif screening_v2.phone_inbound_marker_hold(v_eng.id, false) is not null then
       v_out := 'closed';
     -- ▲ M065 inbound press hold
@@ -338,7 +375,7 @@ declare
   -- ▲ M065 inbound tap declare
 `,
     `    -- ▼ M065 inbound tap hold
-    -- "Wrong person" on the last inbound call: a tap from the same phone does not start calls again.
+    -- "Wrong person" on an inbound call: a tap from the same phone does not start calls again.
     elsif screening_v2.phone_inbound_marker_hold(v_eng.id, false) is not null then
       v_out := 'closed';
     -- ▲ M065 inbound tap hold
@@ -408,8 +445,10 @@ declare
   ],
   request_phone_rescreen: [
     `    -- ▼ M065 inbound convert
-    if v_prev.inbound_only then
-      if screening_v2.phone_inbound_clear_marker(v_prev.id, p_now, true) = 'suppressed' then
+    -- Only the team may do so after "wrong person": any other source gets the answer below, as for a normal cycle.
+    if v_prev.inbound_only
+       and screening_v2.phone_inbound_marker_hold(v_prev.id, p_source = 'hr_manual') is distinct from 'held_wrong_person' then
+      if screening_v2.phone_inbound_clear_marker(v_prev.id, p_now, p_source = 'hr_manual') = 'suppressed' then
         return jsonb_build_object('status', 'opted_out');
       end if;
       insert into screening_v2.audit_events

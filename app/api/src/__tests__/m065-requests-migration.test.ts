@@ -20,11 +20,11 @@ const names = (sql: string): string[] =>
   [...sql.matchAll(/^create or replace function screening_v2\.(\w+)\(/gm)].map((m) => m[1]!).sort();
 
 describe('0257: every re-declared function is its newest earlier body plus marked blocks', () => {
-  it('declares exactly the ten functions and the three new ones, once each', () => {
+  it('declares exactly the eleven functions and the three new ones, once each', () => {
     expect([...REDECLARED].sort()).toEqual([
       'confirm_candidate_voice_callback', 'partner_press_call_now', 'phone_callback_digits', 'phone_callback_hangup',
-      'phone_callback_press', 'phone_callback_report', 'request_phone_rescreen', 'schedule_phone_appointment',
-      'whatsapp_plan', 'whatsapp_tap_press',
+      'phone_callback_press', 'phone_callback_report', 'phone_inbound_marker_hold', 'request_phone_rescreen',
+      'schedule_phone_appointment', 'whatsapp_plan', 'whatsapp_tap_press',
     ]);
     expect(names(MIGRATION)).toEqual([...REDECLARED, ...NEW].sort());
     expect(REDECLARED.filter((fn) => fn in M065_HUNKS)).toEqual([]);
@@ -67,6 +67,11 @@ describe('0257: every re-declared function is its newest earlier body plus marke
     const readers = [...REDECLARED, ...NEW].filter((fn) =>
       fn !== 'phone_inbound_guard_hold' && declarations(MIGRATION, fn)[0]!.includes('phone_inbound_guard_hold('));
     expect(readers.sort()).toEqual(['phone_callback_press', 'whatsapp_tap_press']);
+  });
+
+  it('keeps the hold after "wrong person" closed to every caller, service_role included', () => {
+    expect(MIGRATION).toContain('revoke all on function screening_v2.phone_inbound_marker_hold(uuid, boolean) from public, anon, authenticated, service_role;');
+    expect(MIGRATION).not.toMatch(/grant [^;]*phone_inbound_marker_hold/);
   });
 
   it('leaves phone_callback_press closed to every caller, service_role included', () => {

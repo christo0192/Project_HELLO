@@ -216,7 +216,7 @@ describe('0130 registration and frame', () => {
     expect(nonR1[nonR1.length - 3]).toMatch(/^0254_phone_opt_out_before_consent\.sql$/);
     // 0256 (a candidate calls in) re-lifts eight phone bodies plus marked blocks (m065-inbound-migration.test.ts).
     expect(nonR1[nonR1.length - 2]).toMatch(/^0256_phone_inbound_screening\.sql$/);
-    // 0257 (requests on an inbound screening) re-lifts ten bodies plus marked blocks (m065-requests-migration.test.ts).
+    // 0257 (requests on an inbound screening) re-lifts eleven bodies plus marked blocks (m065-requests-migration.test.ts).
     expect(nonR1[nonR1.length - 1]).toMatch(/^0257_phone_inbound_requests\.sql$/);
   });
 

@@ -173,7 +173,8 @@
 # two server hooks a body, changes its line here. Appended at the end only.
 #
 # 0257 (M065, requests on an inbound screening) re-declares ten more the same way, on the same marker, and adds
-# three functions, each pinned on a word of its own body. Appended at the end only.
+# three functions, each pinned on a word of its own body. It also re-declares 0256's phone_inbound_marker_hold,
+# whose line now carries that marker. Appended at the end only.
 #
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
@@ -316,7 +317,7 @@ CHECKS=(
   "screening_v2.phone_inbound_pick_engagement(text,timestamptz)|closed_out"
   "screening_v2.phone_inbound_capacity_full(timestamptz)|phone_inbound_max_live"
   "screening_v2.phone_inbound_hour_full(text,timestamptz)|least(c.calls, 6)"
-  "screening_v2.phone_inbound_marker_hold(uuid,boolean)|held_wrong_person"
+  "screening_v2.phone_inbound_marker_hold(uuid,boolean)|M065 inbound"
   "screening_v2.phone_inbound_clear_marker(uuid,timestamptz,boolean)|not_marked"
   "screening_v2.end_phone_inbound_attempt_unbridged(uuid,text,timestamptz)|worker_no_join"
   "screening_v2.end_phone_inbound_attempt_for_call(text,text,timestamptz)|end_phone_inbound_attempt_unbridged"

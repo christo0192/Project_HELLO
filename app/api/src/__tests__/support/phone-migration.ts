@@ -547,7 +547,7 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
-    // 0257 — requests on an inbound screening: ten bodies, each its newest one plus marked blocks.
+    // 0257 — requests on an inbound screening: eleven bodies, each its newest one plus marked blocks.
     { name: '0257', sql: MIGRATION_0257 },
     // 0256 — a candidate calls in: eight bodies, each its newest one plus marked `M065 inbound` blocks
     // (apply_phone_event, admit_phone_attempt, ensure_ashby_phone_engagement, the due gates, the lease

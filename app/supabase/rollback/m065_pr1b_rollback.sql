@@ -1,11 +1,12 @@
 -- =====================================================================
--- m065_pr1b_rollback.sql: puts back the ten function bodies 0257 re-declared
+-- m065_pr1b_rollback.sql: puts back the eleven function bodies 0257 re-declared
 --
 -- NOT a migration: it sits outside supabase/migrations, so no deploy applies it. To use it, copy it there
 -- under the next free number.
 --
 -- The bodies go back verbatim. The two CHECKs keep their wider lists, and the three new functions stay: they are
--- harmless without a caller, and rows that carry the new values stay valid.
+-- harmless without a caller, and rows that carry the new values stay valid. phone_inbound_marker_hold goes back to
+-- its 0256 body, which reads the note of the last inbound call only.
 --
 -- BEFORE THE PULL REQUEST (the guard below fails the migration otherwise, and a failed migration blocks
 -- every deploy):
@@ -14,8 +15,8 @@
 --   3. close or convert every open inbound-only cycle: the older bodies take a request on such a cycle and
 --      leave its marker, so the person is promised a call that nothing makes. This step cannot be undone;
 --   4. check, read-only, that the guard's three queries return no row.
--- IN THE SAME PULL REQUEST: take the ten functions' `M065 inbound` lines out of
--- scripts/verify-prod-function-drift.sh and out of support/m065-inbound-hunks.ts.
+-- IN THE SAME PULL REQUEST: take the eleven functions' `M065 inbound` lines out of
+-- scripts/verify-prod-function-drift.sh (phone_inbound_marker_hold goes back to `held_wrong_person`) and out of support/m065-inbound-hunks.ts.
 -- ORDER: before m065_pr1a_rollback.sql when both go back. Roll the API back first: it reads the answers of 0257.
 -- =====================================================================
 
@@ -34,6 +35,42 @@ begin
                 and state in ('admitted','ringing','answered_unclassified','human','machine')) then
     raise exception 'm065 rollback refused: an inbound attempt is live';
   end if;
+end;
+$$;
+
+-- phone_inbound_marker_hold: 0256, line 387.
+create or replace function screening_v2.phone_inbound_marker_hold(p_engagement_id uuid, p_by_ta boolean)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_eng   screening_v2.phone_engagements%rowtype;
+  v_phone text;
+begin
+  select * into v_eng from screening_v2.phone_engagements where id = p_engagement_id;
+  if not found or v_eng.terminal_at is not null or not v_eng.inbound_only then
+    return null;
+  end if;
+  select c.phone_e164 into v_phone from screening_v2.candidates c where c.id = v_eng.candidate_id;
+  if exists (select 1 from screening_v2.phone_suppressions s where s.candidate_id = v_eng.candidate_id)
+     or (v_phone is not null
+         and exists (select 1 from screening_v2.phone_suppressions s
+                      where s.phone_sha256 = screening_v2.sha256_hex(v_phone))) then
+    return 'suppressed';
+  end if;
+  -- Somebody on that phone said the candidate is not there. Only the team may start dialling again,
+  -- until a later inbound call goes well (the newest one is read).
+  if not coalesce(p_by_ta, false)
+     and (select a.inbound_note from screening_v2.phone_call_attempts a
+           where a.engagement_id = v_eng.id and a.kind = 'inbound'
+           order by a.admitted_at desc, a.attempt_seq desc
+           limit 1) = 'wrong_person' then
+    return 'held_wrong_person';
+  end if;
+  return null;
 end;
 $$;
 

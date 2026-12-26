@@ -482,8 +482,8 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // booked call) one: the put-back it re-declares; then 0256 (a candidate calls in)
     // thirty-one: the eight bodies it re-declares and its new functions
     // (m065-inbound-migration.test.ts); then 0257 (requests on an inbound screening)
-    // thirteen: ten bodies and three new functions (m065-requests-migration.test.ts), and
-    // nothing else follows.
+    // thirteen: ten bodies and three new functions (m065-requests-migration.test.ts; its
+    // eleventh body is 0256's hold, which keeps its line), and nothing else follows.
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
         + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13);
