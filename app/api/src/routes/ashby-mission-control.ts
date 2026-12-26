@@ -914,9 +914,10 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
         }
       };
 
-      // Resume malware-scanner readiness. Read on every call (behind a short
-      // TTL in the reader) so a database that goes stale becomes visible
-      // without a redeploy. Never throws.
+      // Resume malware-scanner readiness. The age of the signatures is read on
+      // every call, so a database that goes stale becomes visible without a
+      // redeploy; the proof that the scanner works may be up to 3 hours old
+      // (lib/malware-scanner.ts). Never throws.
       const [backlog, scanner] = await Promise.all([
         readBacklogView(),
         deps.scanner ? deps.scanner() : readScannerHealth(source),

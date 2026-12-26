@@ -732,7 +732,7 @@ export async function readBacklog(
 export interface ScannerHealthView {
   /** Which scanner the configuration selects. */
   mode: 'clamav' | 'test' | 'fail-closed';
-  /** True only when this scanner can currently accept a file on production evidence. */
+  /** True only with fresh signatures and production evidence, at most 3 hours old, that this scanner works. */
   ready: boolean;
   /** Age of the signature database in seconds; null when it could not be read. */
   signatureAgeSec: number | null;

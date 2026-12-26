@@ -331,6 +331,32 @@ describe('GET /health — nothing waits for something it does not need', () => {
   });
 });
 
+describe('readBacklog — a read that failed is never a healthy zero', () => {
+  /** Every read answers empty, except the one with this number, in the order they are started. */
+  const failing = (failed: number) => {
+    let started = 0;
+    const query = (): unknown => new Proxy({}, {
+      get: (_target, key) => (key === 'then'
+        ? (ok: (value: unknown) => unknown) => {
+          const fails = started++ === failed;
+          return Promise.resolve({ data: null, count: fails ? null : 0, error: fails ? { code: 'X' } : null }).then(ok);
+        }
+        : () => query()),
+    });
+    return { client: { from: query, rpc: query }, reads: () => started };
+  };
+
+  it('counts eleven reads when none fails', async () => {
+    const { client, reads } = failing(-1);
+    await readBacklog(client as never);
+    expect(reads()).toBe(11);
+  });
+
+  it.each(Array.from({ length: 11 }, (_, index) => index))('read %i', async (index) => {
+    await expect(readBacklog(failing(index).client as never)).rejects.toThrow('ashby_health_count_error');
+  });
+});
+
 describe('GET /health — truthful and sanitized', () => {
   it('reports booleans/counts only and leaks no secret material', async () => {
     const app = appWithDeps('interviewer', {

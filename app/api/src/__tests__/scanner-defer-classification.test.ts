@@ -403,7 +403,34 @@ describe('the capability proof behind the health page', () => {
     expect(probes).toHaveLength(3);
   });
 
-  it('a proof older than a day counts for nothing, also when the scanner was busy ever since', async () => {
+  it('who asks after a long quiet time waits for a new proof', async () => {
+    const { read, after, answer } = setup();
+    void read();
+    await answer(0, proven);
+    after(CAPABILITY_LAST_PROOF_MS);
+    const late = read();
+    expect(await atOnce(late)).toBe('waits');
+    await answer(1, broken);
+    expect(await late).toEqual(broken);
+    expect(CAPABILITY_LAST_PROOF_MS).toBeLessThanOrEqual(3 * CAPABILITY_TTL_MS);
+  });
+
+  it('the reader of the health route is one of these: two callers, one probe', async () => {
+    vi.resetModules();
+    const fresh = await import('../lib/malware-scanner.js');
+    // With the scan slot taken the probe answers at once and starts no scanner.
+    const release = fresh.sharedClamScanGate.tryAcquire()!;
+    const asked = vi.spyOn(fresh.sharedClamScanGate, 'tryAcquire');
+    try {
+      expect(await fresh.defaultScannerCapabilityReader()).toEqual(busy);
+      expect(await fresh.defaultScannerCapabilityReader()).toEqual(busy);
+      expect(asked).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+    }
+  });
+
+  it('an old proof counts for nothing, also when the scanner was busy ever since', async () => {
     const { read, after, answer } = setup();
     void read();
     await answer(0, proven);
