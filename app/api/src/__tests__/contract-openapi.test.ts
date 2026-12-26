@@ -879,7 +879,9 @@ describe('OpenAPI document integrity', () => {
     //   schema (the 503 reuses PhoneWorkerError). 326 + 3 = 329.
     // 0256 (a candidate calls in) adds ONE worker path: POST
     //   /api/internal/phone/attempt/{attemptId}/inbound-unbridged (inline bodies, no new schema). 329 + 1 = 330.
-    expect(Object.keys(paths).length).toBe(330);
+    // M065 adds the end of the bridge of an inbound call:
+    //   /api/integrations/plivo-callback/{key}/inbound-dial-result (inline bodies, no new schema). 330 + 1 = 331.
+    expect(Object.keys(paths).length).toBe(331);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1490,6 +1492,7 @@ describe('auth boundary vs spec security model', () => {
     'POST /api/integrations/plivo-callback/{key}/answer',
     'POST /api/integrations/plivo-callback/{key}/digits',
     'POST /api/integrations/plivo-callback/{key}/hangup',
+    'POST /api/integrations/plivo-callback/{key}/inbound-dial-result',
     'POST /api/livekit/grant/recording',
     // Phase 9 L4 exact public allowlist (method+path precise).
     'GET /api/status',
