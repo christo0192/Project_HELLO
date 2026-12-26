@@ -1,0 +1,149 @@
+# The inbound phone worker: it answers calls that candidates make to us.
+#
+# Same image and same screening code as fly.phone.toml. What differs is how it runs: ONE
+# machine that is suspended (memory kept, no compute paid) and is woken by the API when a
+# call comes in. phone_inbound_worker.py loads everything, "parks" without a single open
+# connection, and goes on from that point when the machine wakes up.
+#
+# Every [env] value below equals fly.phone.toml, except the block marked "Inbound only" and
+# three keys that must be absent here (scripts/validate-voice-worker-apps.mjs holds both
+# lists). Change a shared value in BOTH files; why each value is what it is stands there.
+#
+# Never in this file: WORKER_ORCHESTRATION (that lane starts, readies and stops outbound
+# machines) and PHONE_PER_MACHINE_AGENT_NAME (the API dispatches to the plain name).
+#
+# Runtime secrets, set on this app only: LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET,
+# WORKER_CONTEXT_SECRET, SARVAM_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY, and every PHONE_*
+# switch that is a secret on project-hello-phone-voice.
+
+app = "project-hello-phone-inbound"
+primary_region = "sin"
+kill_timeout = 300
+
+[build]
+  dockerfile = "Dockerfile"
+
+# The image's own command starts agent.py; this app starts the entry file that can sleep.
+[experimental]
+  entrypoint = ["python", "phone_inbound_worker.py", "start"]
+
+# Only for a crash of the parent process or of the machine. The parent replaces the worker after
+# a call and after a crash, and Fly sees no exit: Fly counts exits, waits up to minutes after the
+# tenth and then gives up. With exit 0 the machine stays stopped: the parent ends like that after
+# five faults in a row and when the API has refused the worker for ten minutes, so that nothing
+# stays awake for nobody. A machine that the API stopped
+# stays stopped too: a stop is not an exit. `retries` must be written out, without it the
+# machine gets 3. The deploy job reads the machine's own setting back.
+[[restart]]
+  policy = "on-failure"
+  retries = 100
+
+[env]
+  # ── Inbound only ──
+  PHONE_AGENT_NAME = "phone-inbound"
+  # Read by phone_inbound.py: without it the worker refuses every inbound call.
+  PHONE_INBOUND_MODE = "true"
+  PHONE_INBOUND_TIME_GREETING = "off"
+  # The caller is already on the line when the job starts.
+  PHONE_PARTICIPANT_WAIT_SEC = "20"
+
+  # ── The same as fly.phone.toml ──
+  PHONE_M036_BUNDLE = "off"
+  PHONE_M036_SIMULATION = "off"
+  PHONE_SAARAS_V4 = "off"
+  PHONE_BULBUL_V4 = "off"
+  PHONE_BULBUL_V4_VOICE = "simran_en_conversation"
+  PHONE_BULBUL_V4_PACE = "1.2"
+  PHONE_STT_FINAL_METRICS = "off"
+  PHONE_CARRIER_CALLBACK_GUARD = "off"
+  PHONE_INTERRUPTED_CREDIT_GUARD = "off"
+  PHONE_WATCHDOG_SPEECH_PAUSE = "off"
+  PHONE_STALE_REPLY_CANCEL = "off"
+  PHONE_STREAMED_TAIL_RECOVERY = "off"
+  PHONE_REPEAT_PRESENCE_REPAIR = "off"
+  PHONE_ESSENTIAL_ANSWER_REPAIR = "off"
+  PHONE_GENERAL_FOLLOWUPS = "off"
+  PHONE_FOLLOWUP_WORDING = "model"
+  PHONE_WARM_FACTUAL_REPLIES = "off"
+  PHONE_DATED_ROLE_FACTS = "off"
+  PHONE_ROLE_FACTS_PROFILE = "UNKNOWN"
+  PHONE_ROLE_JOINING_DATE = "UNKNOWN"
+  PHONE_ROLE_PAY_CEILING = "UNKNOWN"
+  PHONE_NATURAL_RECONNECT = "off"
+  PHONE_OPENING_SEAM = "off"
+  PHONE_DELIVERED_QNA_CLOSE = "off"
+  PHONE_TURN_INSTRUCTION_ORDER = "off"
+  PHONE_SUSTAINED_SPEECH_YIELD = "off"
+  PHONE_ANSWER_ASSEMBLY = "off"
+  PHONE_REPAIR_BUDGET = "off"
+  PHONE_SPEECH_ADMISSION = "off"
+  PHONE_MISSED_ANSWER_REPAIR = "off"
+  PHONE_DOUBT_PART_ASK = "off"
+  PHONE_AUTO_QUESTION_PARTS = "off"
+  PHONE_CANDIDATE_QNA_HOLD = "off"
+  PHONE_EARLY_ANSWER_MAPPING = "off"
+  PHONE_CASUAL_ACKS = "off"
+  PHONE_SPEECH_YIELD_SEC = "1.2"
+  PHONE_SPEECH_YIELD_MAX_FALSE = "2"
+  PHONE_RECONNECT_PROBES = "fresh"
+  PHONE_AUTO_PARTS_READING = "code"
+  PHONE_AUTO_PARTS_CONFLICT_HOLD = "on"
+  PHONE_INTEREST_CHECK = "on"
+  PHONE_CONSENT_AVAILABILITY = "on"
+  PHONE_BOT_TYPE_OPENERS = "on"
+  COMPANY_NAME = "Interview Kickstart"
+  SUPABASE_SCHEMA = "screening_v2"
+  API_BASE = "https://project-hello-api.fly.dev"
+  GEMINI_MODEL = "gemini-3.1-flash-lite"
+  GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
+  SARVAM_STT_MODEL = "saaras:v3"
+  SARVAM_LANGUAGE = "en-IN"
+  PHONE_SARVAM_NEGATIVE_SPEECH_THRESHOLD = "0.55"
+  PHONE_SARVAM_NEGATIVE_FRAMES_COUNT = "22"
+  PHONE_SARVAM_NEGATIVE_FRAMES_WINDOW = "28"
+  PHONE_NOISE_SUPPRESSION = "rnnoise"
+  PHONE_STT_SHADOW = "off"
+  PHONE_STT_SHADOW_SAMPLE = "1.0"
+  PHONE_STT_SHADOW_MODEL = "saaras:v3-realtime"
+  PHONE_STT_SHADOW_SAMPLE_RATE = "16000"
+  PHONE_STT_SHADOW_STREAM_TYPE = "fast"
+  PHONE_STT_SHADOW_VAD_THRESHOLD = "0.5"
+  PHONE_STT_SHADOW_SILENCE_MS = "700"
+  SARVAM_TTS_MODEL = "bulbul:v3"
+  SARVAM_TTS_VOICE = "simran"
+  PHONE_TURN_DETECTION = "local"
+  PHONE_STATIC_ENDPOINTING_MIN_DELAY_SEC = "0.3"
+  PHONE_STATIC_ENDPOINTING_MAX_DELAY_SEC = "2.0"
+  PHONE_OPEN_ANSWER_MIN_DELAY_SEC = "0.8"
+  PHONE_JUDGE_SDK = "openai"
+  PHONE_JUDGE_URL = "https://api.deepseek.com/v1/chat/completions"
+  PHONE_JUDGE_MODEL = "deepseek-v4-flash"
+  PHONE_GATE_JUDGE = "llm"
+  PHONE_GATE_JUDGE_MODEL = "deepseek-v4-flash"
+  PHONE_GATE_JUDGE_TIMEOUT_SEC = "1.7"
+  PHONE_QNA_JUDGE_TIMEOUT_SEC = "1.6"
+  PHONE_TURN_MODE = "toolless"
+  PHONE_OBJECTIVE_PREEMPTIVE = "off"
+  PHONE_TTS_FLUSH_MIN_CHARS = "35"
+  LIVEKIT_WORKER_DRAIN_SEC = "10"
+  PHONE_DRAIN_TIMEOUT_SEC = "90"
+  CANDIDATE_SILENCE_PROMPT_SEC = "30"
+  CANDIDATE_SILENCE_END_SEC = "20"
+  PHONE_TERMINAL_REPLY_TIMEOUT_SEC = "10"
+  WORKER_CONTEXT_TIMEOUT_SEC = "20"
+  SCORING_BREAKER_THRESHOLD = "3"
+  SCORING_BREAKER_COOLDOWN_SEC = "30"
+  SCORING_BREAKER_TIMEOUT_SEC = "180"
+  SCORING_HTTP_CONNECT_TIMEOUT = "10"
+  SCORING_HTTP_READ_TIMEOUT = "180"
+  SCORING_HTTP_WRITE_TIMEOUT = "30"
+  SCORING_HTTP_POOL_TIMEOUT = "10"
+  PHONE_EVENT_TIMEOUT_SEC = "10"
+  PHONE_ANSWER_SIGNAL = "sip_status"
+  PHONE_CLASSIFY_ANSWER_TIMEOUT_SEC = "15"
+  PHONE_ANSWER_TIMEOUT_SEC = "90"
+
+[[vm]]
+  cpu_kind = "performance"
+  cpus = 1
+  memory_mb = 2048

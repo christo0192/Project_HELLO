@@ -321,7 +321,7 @@ CHECKS=(
   "screening_v2.phone_inbound_reopen_closed()|select true"
   "screening_v2.phone_inbound_mismatch_releases_number()|select false"
   "screening_v2.phone_inbound_preconsent_next_at(text,timestamptz,timestamptz)|phone_next_window_open"
-  "screening_v2.phone_inbound_server_take(text,timestamptz)|select true"
+  "screening_v2.phone_inbound_server_take(text,timestamptz)|phone_inbound_claim_ttl"
   "screening_v2.phone_inbound_server_release(text)|RETURNS void"
   "screening_v2.phone_inbound_pick_engagement(text,timestamptz)|closed_out"
   "screening_v2.phone_inbound_capacity_full(timestamptz)|phone_inbound_max_live"

@@ -8,6 +8,7 @@ import { candidatesRouter } from './routes/candidates.js';
 import { screeningRouter } from './routes/screening.js';
 import { assessRouter, workerAssessRouter } from './routes/assess.js';
 import { phoneWorkerRouter } from './routes/phone-worker.js';
+import { phoneInboundServerRouter } from './routes/phone-inbound-server.js';
 import { voiceWorkerRouter } from './routes/voice-worker.js';
 import { livekitRouter } from './routes/livekit.js';
 import { invitesRouter } from './routes/invites.js';
@@ -397,6 +398,9 @@ export function createApp(opts: CreateAppOptions = {}) {
   // with headroom and is still half the global 2mb parser. Changing the turn
   // schema's bounds means re-deriving this number — the regression test pins
   // a near-maximum payload so the two cannot drift apart silently.
+  // The inbound call server's worker: sleeps, wakes and asks whether a call holds it (M065). Same worker
+  // secret, its own small parser, and before the router below so that one never sees these requests.
+  app.use('/api/internal/phone/inbound-server', express.json({ limit: '4kb' }), phoneInboundServerRouter);
   app.use('/api/internal/phone', express.json({ limit: '1mb' }), phoneWorkerRouter);
 
   // Internal readiness surface for the on-demand voice worker (PR B / cost &

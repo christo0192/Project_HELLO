@@ -18,6 +18,7 @@ import {
   isCompanyEmail,
   ALLOWED_EMAIL_DOMAINS,
   COMPANY_EMAIL_DOMAINS_LABEL,
+  SHARE_QUESTION_MS,
 } from '../auth';
 
 // ── Fixtures ──────────────────────────────────────────────────────────
@@ -1190,5 +1191,201 @@ describe('AuthProvider quiet re-check (M045 S8 review)', () => {
     await act(async () => refuseA(Object.assign(new Error('forbidden'), { status: 403 })));
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
     expect(screen.getByTestId('who')).toHaveTextContent('user-2:viewer');
+  });
+});
+
+/**
+ * The sign-in library announces a return from Google right after the restored session was read, while the first
+ * GET /api/me is still open. One answer serves both; another person, or a new sign-in, always asks again.
+ */
+describe('AuthProvider asks one question at a time', () => {
+  const admin = { userId: 'user-1', email: 'recruiter@example.com', role: 'admin', active: true };
+  const userTwo = { ...mockSession, user: { ...mockSession.user, id: 'user-2' } };
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+
+  function Probe() {
+    const { role, isLoading, isRoleLoading, roleCheckFailed, me } = useAuth();
+    return (
+      <div data-testid="who" data-failed={roleCheckFailed || undefined}>
+        {isLoading || isRoleLoading ? 'gating' : `${me?.userId ?? 'none'}:${role ?? 'null'}`}
+      </div>
+    );
+  }
+
+  let announce: (event: string, session: unknown) => Promise<void>;
+  let answers: Array<{ resolve: (value: unknown) => void; reject: (reason: unknown) => void }>;
+  const onSession = vi.fn();
+
+  beforeEach(async () => {
+    setupMockSupabase();
+    vi.clearAllMocks();
+    answers = [];
+    getMe.mockImplementation(() => new Promise((resolve, reject) => { answers.push({ resolve, reject }); }));
+    mockSupabase.auth.getSession = vi.fn().mockResolvedValue({ data: { session: mockSession }, error: null });
+    mockSupabase.auth.onAuthStateChange = vi.fn((cb: (event: string, session: unknown) => void) => {
+      announce = (event, session) => act(async () => cb(event, session));
+      return { data: { subscription: { unsubscribe: vi.fn() } } };
+    });
+  });
+
+  async function open() {
+    render(<AuthProvider onSession={onSession}><Probe /></AuthProvider>);
+    await waitFor(() => expect(answers).toHaveLength(1));
+  }
+
+  it('the announcement of the same person waits for the answer that is already on its way', async () => {
+    await open();
+    await announce('SIGNED_IN', mockSession);
+    await settle();
+    expect(answers).toHaveLength(1);
+    expect(screen.getByTestId('who')).toHaveTextContent('gating');
+    await act(async () => answers[0]!.resolve(admin));
+    await waitFor(() => expect(screen.getByTestId('who')).toHaveTextContent('user-1:admin'));
+    // The next one is a new question.
+    await announce('SIGNED_IN', mockSession);
+    await waitFor(() => expect(answers).toHaveLength(2));
+  });
+
+  it('a refusal counts for both, and lets nobody in', async () => {
+    await open();
+    await announce('SIGNED_IN', mockSession);
+    await act(async () => answers[0]!.reject(Object.assign(new Error('no'), { status: 403 })));
+    await settle();
+    expect(answers).toHaveLength(1);
+    expect(screen.getByTestId('who')).toHaveTextContent('none:null');
+  });
+
+  const viewer = { ...admin, userId: 'user-2', role: 'viewer' };
+  const who = () => screen.getByTestId('who');
+  const answer = async (index: number, value: unknown) => {
+    await act(async () => answers[index]!.resolve(value));
+    await settle();
+  };
+  const fail = async (index: number) => {
+    await act(async () => answers[index]!.reject(Object.assign(new Error('no answer'), { status: 503 })));
+    await settle();
+  };
+
+  it('another person is asked for on their own, and a late answer about the first one is dropped', async () => {
+    await open();
+    await announce('SIGNED_IN', userTwo);
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await answer(0, admin);
+    expect(who()).toHaveTextContent('gating');
+    await answer(1, viewer);
+    expect(who()).toHaveTextContent('user-2:viewer');
+  });
+
+  it('the late answer is dropped as well when it comes last', async () => {
+    await open();
+    await announce('SIGNED_IN', userTwo);
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await answer(1, viewer);
+    await answer(0, admin);
+    expect(who()).toHaveTextContent('user-2:viewer');
+  });
+
+  it('after a sign-out the same person is asked for again, and the old answer opens nothing', async () => {
+    await open();
+    await announce('SIGNED_OUT', null);
+    await announce('SIGNED_IN', mockSession);
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await answer(0, admin);
+    expect(who()).toHaveTextContent('gating');
+    await answer(1, { ...admin, role: 'viewer' });
+    expect(who()).toHaveTextContent('user-1:viewer');
+  });
+
+  it('back to the first person while the second is still asked for: the gate opens for the first', async () => {
+    await open();
+    await answer(0, admin);
+    await announce('SIGNED_IN', userTwo);
+    await announce('SIGNED_IN', mockSession);
+    await waitFor(() => expect(answers).toHaveLength(3));
+    await answer(1, viewer);
+    expect(who()).toHaveTextContent('gating');
+    await answer(2, admin);
+    expect(who()).toHaveTextContent('user-1:admin');
+  });
+
+  it('a question that hangs does not hold back the next one, and its late failure closes nothing', async () => {
+    await open();
+    await fail(0);
+    expect(who()).toHaveTextContent('none:null');
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const start = Date.now();
+      now.mockReturnValue(start);
+      await announce('SIGNED_IN', mockSession);
+      now.mockReturnValue(start + SHARE_QUESTION_MS);
+      await announce('SIGNED_IN', mockSession);
+      expect(answers).toHaveLength(2);
+      now.mockReturnValue(start + SHARE_QUESTION_MS + 1);
+      await announce('SIGNED_IN', mockSession);
+      expect(answers).toHaveLength(3);
+      await answer(2, admin);
+      expect(who()).toHaveTextContent('user-1:admin');
+      await fail(1);
+      expect(who()).toHaveTextContent('user-1:admin');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('neither does the very first question of a page load', async () => {
+    await open();
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(Date.now() + SHARE_QUESTION_MS + 1);
+      await announce('SIGNED_IN', mockSession);
+      expect(answers).toHaveLength(2);
+      expect(who()).toHaveTextContent('gating');
+      await answer(1, admin);
+      expect(who()).toHaveTextContent('user-1:admin');
+      await fail(0);
+      expect(who()).toHaveTextContent('user-1:admin');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('a newer question that fails closes nothing an older one has opened since', async () => {
+    await open();
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(Date.now() + SHARE_QUESTION_MS + 1);
+      await announce('SIGNED_IN', mockSession);
+      expect(answers).toHaveLength(2);
+      await answer(0, admin);
+      expect(who()).toHaveTextContent('user-1:admin');
+      await fail(1);
+      expect(who()).toHaveTextContent('user-1:admin');
+      expect(who()).not.toHaveAttribute('data-failed');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('a quiet answer about the person who is back opens the gate, also while the newest question hangs', async () => {
+    await open();
+    await answer(0, admin);
+    await announce('SIGNED_IN', mockSession);
+    await announce('SIGNED_IN', userTwo);
+    await announce('SIGNED_IN', mockSession);
+    expect(answers).toHaveLength(4);
+    expect(who()).toHaveTextContent('gating');
+    await answer(1, admin);
+    expect(who()).toHaveTextContent('user-1:admin');
+  });
+
+  it('tells the page once that there is a session, before the answer; never without one', async () => {
+    await open();
+    expect(onSession).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('who')).toHaveTextContent('gating');
+    cleanup();
+    mockSupabase.auth.getSession = vi.fn().mockResolvedValue({ data: { session: null }, error: null });
+    render(<AuthProvider onSession={onSession}><Probe /></AuthProvider>);
+    await waitFor(() => expect(screen.getByTestId('who')).toHaveTextContent('none:null'));
+    expect(onSession).toHaveBeenCalledTimes(1);
   });
 });

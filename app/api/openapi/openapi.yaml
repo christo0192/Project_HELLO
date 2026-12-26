@@ -9468,6 +9468,60 @@ paths:
               schema:
                 $ref: '#/components/schemas/PhoneWorkerError'
 
+  /api/internal/phone/inbound-server:
+    post:
+      tags: [phone]
+      operationId: postPhoneInboundServer
+      summary: One message of the inbound call server's worker (worker bearer)
+      description: 'M065. The machine that answers inbound calls sleeps until a call comes in. Its worker reports what it is doing and asks two questions, whether a call holds the machine and whether it may fall asleep; the answer also carries the time here, because its own clock may be behind after a pause. The same constant-time WORKER_CONTEXT_SECRET boundary as the other phone worker routes. machine_id is the sender\'\'s own word: a machine that Fly\'\'s list of the inbound app does not name gets status unknown and changes nothing. sleep true is a permission: the API suspends the machine right after this answer. mode running means it stays awake for now. 503 inbound_server_off, without database work, while no inbound server is configured.'
+      security:
+        - workerBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [machine_id, boot_id, event]
+              properties:
+                machine_id: { type: string, pattern: '^[a-z0-9]{6,32}$' }
+                boot_id: { type: string, pattern: '^[0-9a-f-]{8,64}$' }
+                event: { type: string, enum: [loading, parked, poll, ask_sleep, registered, check_done, finishing, clock_bad] }
+                code: { type: string, nullable: true, pattern: '^[a-z0-9_]{1,40}$' }
+                ok: { type: boolean, nullable: true }
+      responses:
+        '200':
+          description: The database answered. status is ok, or names why nothing was changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneInboundServerAnswer'
+        '400':
+          description: invalid_input.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+        '401':
+          description: Worker bearer credential required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+        '403':
+          description: Worker bearer credential invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+        '503':
+          description: inbound_server_off, inbound_server_unavailable (ask again) or worker_auth_not_configured.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+
   /api/internal/phone/callbacks/propose:
     post:
       tags: [phone]
@@ -10810,6 +10864,40 @@ paths:
                     type: boolean
                     const: true
                 additionalProperties: false
+        '404':
+          description: Wrong key (or any other path or method under this prefix). Empty body.
+        '503':
+          description: The call-back line is disabled (PLIVO_CALLBACK_ENABLED off, or the key or base URL is not valid). Error code plivo_callback_disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+
+  /api/integrations/plivo-callback/{key}/inbound-dial-result:
+    post:
+      tags: [phone]
+      operationId: receivePlivoCallbackInboundDialResult
+      summary: The end of the bridge between a caller and the voice bot — return the next XML (M065)
+      description: The Dial action of the call-back line's bridge to the voice bot. Same gates as the answer callback (path key, then the V3 signature while a Plivo auth token is configured), and it works whether or not inbound calls are still switched on. While no token is configured nothing is asked and every request gets the recorded message. Uses CallUUID; DialStatus is only counted. A caller who talked to the bot gets a bare Hangup; a caller who never reached it gets the recorded message; an unknown call or a fault gets the closing line. Never 500.
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: The call-back line's secret path key (PLIVO_CALLBACK_URL_KEY). Never logged or echoed.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Plivo XML — a bare Hangup, the recorded message, or the closing line with Hangup.
+          content:
+            text/xml:
+              schema: { type: string }
         '404':
           description: Wrong key (or any other path or method under this prefix). Empty body.
         '503':
@@ -33274,10 +33362,27 @@ components:
           type: string
       additionalProperties: false
 
+    PhoneInboundServerAnswer:
+      type: object
+      additionalProperties: false
+      required: [ok, status, phase, claim, sleep, mode, server_time_ms]
+      properties:
+        ok: { type: boolean, enum: [true] }
+        status: { type: string, enum: [ok, unknown, stale] }
+        phase: { type: string, nullable: true }
+        claim:
+          description: What holds the machine now, a caller or the daily check. Null when nothing does.
+          type: object
+          nullable: true
+          additionalProperties: true
+        sleep: { type: boolean }
+        mode: { type: string, enum: [suspend, running] }
+        server_time_ms: { type: integer }
+
     PhoneHealthResponse:
       description: Always 200. Degradation is reported in the body. Every count block is NULL rather than zero when the backlog cannot be read, because we could not read it and there is none are different answers and only one of them means everything is fine.
       type: object
-      required: [ok, enabled, status, reasons, config, window, admission, concurrency, engagements_by_state, appointments, ingress, backlog_unavailable, identity_holds, stuck_terminal_sessions, residuals, runtime]
+      required: [ok, enabled, status, reasons, config, window, admission, concurrency, engagements_by_state, appointments, ingress, backlog_unavailable, identity_holds, stuck_terminal_sessions, residuals, runtime, inbound]
       properties:
         ok:
           type: boolean
@@ -33332,6 +33437,22 @@ components:
             $ref: '#/components/schemas/PhoneResidual'
         runtime:
           $ref: '#/components/schemas/PhoneRuntimeState'
+        inbound:
+          description: M065, the calls that candidates make to us.
+          type: object
+          additionalProperties: false
+          required: [server, bridge]
+          properties:
+            server:
+              description: 'The inbound call server as this API process and the database see it. Codes, times and counts: settings (ok, off, bad_app, no_token, bad_mode), mode, fly_auth_failing, loop_running, pilot_list_age_seconds, and once a server is configured readable, servers (phase, last wake, last daily check, awake seconds today, longest time today without a machine that can take a call, alarm), pilot (rows, nearest_end) and turned_away_today (callers who got the recorded message because of the server). Never a machine id, call id, caller or digest. An alarm here reaches nobody by itself. Not a degradation reason. Null when it could not be read.'
+              type: object
+              nullable: true
+              additionalProperties: true
+            bridge:
+              description: 'Whether the settings of the bridge allow an inbound call to reach the bot, as booleans, counts and milliseconds; never a value. Null when this build has no bridge.'
+              type: object
+              nullable: true
+              additionalProperties: true
       additionalProperties: false
 
     PhoneRuntimeState:

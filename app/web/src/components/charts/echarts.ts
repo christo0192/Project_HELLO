@@ -19,31 +19,16 @@
  * treats as an undeclared runtime variable.
  */
 import * as echarts from 'echarts/core';
-import { GaugeChart, LineChart, PieChart, RadarChart } from 'echarts/charts';
-import {
-  DataZoomComponent,
-  GraphicComponent,
-  GridComponent,
-  LegendComponent,
-  RadarComponent,
-  TitleComponent,
-  TooltipComponent,
-} from 'echarts/components';
+import { LineChart } from 'echarts/charts';
+import { DataZoomInsideComponent, GridComponent, TooltipComponent } from 'echarts/components';
 import { CanvasRenderer, SVGRenderer } from 'echarts/renderers';
 import type { EChartsOption } from 'echarts';
 
 echarts.use([
   LineChart,
-  PieChart,
-  RadarChart,
-  GaugeChart,
   GridComponent,
   TooltipComponent,
-  LegendComponent,
-  DataZoomComponent,
-  RadarComponent,
-  TitleComponent,
-  GraphicComponent,
+  DataZoomInsideComponent,
   CanvasRenderer,
 ]);
 

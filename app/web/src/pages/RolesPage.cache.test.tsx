@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RolesPage } from './RolesPage';
 import { mockRole } from '../test/helpers';
 import { ApiError } from '../api';
+import { loadRolesPage } from '../lib/first-page';
 import { createAppQueryClient } from '../lib/query/client';
 import { FRESH, queryKeys, queryPrefix } from '../lib/query/keys';
 import { candidateRecordsRoot, roleQuestionPartsKey, ROLES_PAGE_JOIN_MS, rolesListOptions } from '../lib/query/roles';
@@ -507,7 +508,7 @@ describe('the sidebar prefetch for /roles', () => {
   it('warms only the roles list, under the page’s key, and the page then reads nothing', async () => {
     const entry = routePrefetchFor('/roles');
     expect(entry?.reads).toEqual(['GET /api/roles']);
-    expect(entry?.chunk).toBeUndefined();
+    expect(entry?.chunk).toBe(loadRolesPage);
     const context = { client, prefix: PREFIX, me: { userId: 'user-1', email: null, role: 'interviewer' as const, active: true } };
     await entry?.data?.(context);
     await entry?.data?.(context);
