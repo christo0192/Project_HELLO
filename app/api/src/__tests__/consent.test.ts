@@ -84,7 +84,7 @@ vi.mock('../lib/correlation.js', () => ({
 }));
 
 import { hasConsentFor } from '../routes/consent.js';
-import type { ConsentType } from '../schemas/consent.js';
+import { consentSubmitSchema, type ConsentType } from '../schemas/consent.js';
 
 const CANDIDATE_ID = '00000000-0000-4000-8000-000000000001';
 
@@ -116,6 +116,13 @@ describe('Consent API — GOV-03/GOV-08/GOV-09/GOV-10', () => {
         });
 
       expect(res.status).toBe(401);
+    });
+
+    it('takes nothing from the caller about who recorded the entry', () => {
+      const body = { candidate_id: CANDIDATE_ID, version: '1.0', consents: ['ai_interview'], status: 'granted' };
+      expect(consentSubmitSchema.safeParse({ ...body, source: 'candidate_portal' }).success).toBe(false);
+      const parsed = consentSubmitSchema.safeParse({ ...body, proof: { method: 'checkbox', recorded_by: CANDIDATE_ID } });
+      expect(parsed.success ? parsed.data.proof : {}).not.toHaveProperty('recorded_by');
     });
   });
 

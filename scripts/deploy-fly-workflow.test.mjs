@@ -86,9 +86,19 @@ ok(/"\$RUNNER_TEMP\/supabase-cli\/2\.110\.0\/supabase" db push/.test(migration) 
 {
   // The command line that gets the database password is fetched and checked in a step that has no credential.
   const steps = migration.split(/\n(?=      - )/);
-  const fetch = steps.findIndex((s) => /scripts\/fetch-supabase-cli\.sh/.test(s));
+  const fetch = steps.findIndex((s) => /bash \.deploy-tools\/scripts\/fetch-supabase-cli\.sh/.test(s));
   const firstSecret = steps.findIndex((s) => /secrets\./.test(s));
   ok(fetch > 0 && fetch < firstSecret && !/secrets\.|SUPABASE_DB_URL/.test(steps[fetch]), "the CLI must be fetched before, and apart from, any step that holds a credential");
+  // The deploy of an older commit runs this workflow file: the script must come from the file's own commit.
+  ok(/ref: \$\{\{ github\.workflow_sha \}\}\n\s+path: \.deploy-tools\n/.test(steps[fetch - 1] ?? "") && !/bash scripts\/fetch-supabase-cli/.test(migration),
+    "the fetch script must come from the commit of the workflow file");
+  // Without this line the drift check falls back to npx while it holds the database password.
+  const drift = steps.find((s) => /verify-prod-function-drift\.sh/.test(s) && /secrets\.SUPABASE_DB_URL/.test(s)) ?? "";
+  ok(/SUPABASE_CLI_BIN: \$\{\{ runner\.temp \}\}\/supabase-cli\/2\.118\.0\/supabase\n/.test(drift), "the drift check must run the checked Supabase CLI");
+  // supabase-check rehearses the same versions.
+  const versions = (text) => [...text.matchAll(/fetch-supabase-cli\.sh (\d+\.\d+\.\d+) /g)].map((m) => m[1]).sort().join();
+  ok(versions(steps[fetch]) !== "" && versions(steps[fetch]) === versions(readFileSync(new URL("./supabase-test.sh", import.meta.url), "utf8")),
+    "the rehearsal in supabase-test.sh must fetch the versions the deploy fetches");
   ok(!/\bnpx\b|\bnpm\b|\bcurl\b/.test(migration.replace(/^\s*#.*$/gm, "")), "no step of the migration job may download code by itself");
   const script = readFileSync(new URL("./fetch-supabase-cli.sh", import.meta.url), "utf8");
   for (const [, version] of migration.matchAll(/supabase-cli\/(\d+\.\d+\.\d+)\/supabase/g)) {

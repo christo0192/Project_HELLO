@@ -22,7 +22,7 @@ mkdir -p "$target"
 archive="$target/supabase.tar.gz"
 trap 'rm -f "$archive"' EXIT
 curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-  --retry 3 --retry-delay 2 --max-time 180 --output "$archive" \
+  --retry 3 --retry-delay 2 --retry-all-errors --max-time 60 --output "$archive" \
   "https://github.com/supabase/cli/releases/download/v${version}/supabase_${version}_linux_amd64.tar.gz"
 
 if ! echo "${sha256}  ${archive}" | sha256sum --check --status; then
