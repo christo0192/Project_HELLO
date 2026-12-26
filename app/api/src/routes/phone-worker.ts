@@ -242,6 +242,16 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** The consent notice versions a worker may state (addendum 1, W2.3). */
 export const PHONE_CONSENT_NOTICE_VERSIONS = ['phone_consent_v3_generated', 'phone_consent_v3_fixed'] as const;
 
+/** Why an inbound call ended before consent, when it was not a plain hang-up (0256). */
+export const PHONE_INBOUND_DEFERRALS = ['busy', 'wrong_person'] as const;
+
+/** Why an inbound call never became a conversation, as the worker saw it (0256). */
+export const PHONE_INBOUND_UNBRIDGED_REASONS = ['worker_no_join', 'worker_refused', 'header_mismatch'] as const;
+
+export type PhoneInboundUnbridgedReason = (typeof PHONE_INBOUND_UNBRIDGED_REASONS)[number];
+
+const inboundUnbridgedSchema = z.object({ reason: z.enum(PHONE_INBOUND_UNBRIDGED_REASONS) }).strict();
+
 const workerEventSchema = z
   .object({
     attempt_id: z.string().regex(UUID_RE),
@@ -271,6 +281,9 @@ const workerEventSchema = z
     // sent only with `disclosure.delivered` and stored as that event's ledger
     // metadata. Absent = the earlier wording (every consent before it).
     notice_version: z.enum(PHONE_CONSENT_NOTICE_VERSIONS).optional(),
+    // 0256: read ONLY with `candidate.deferred_pre_disclosure`. The ledger reads
+    // it only for an inbound attempt, so on any other call it changes nothing.
+    inbound_deferral: z.enum(PHONE_INBOUND_DEFERRALS).optional(),
   })
   .strict();
 
@@ -617,6 +630,14 @@ export interface PhoneWorkerRouterDeps {
    * first mismatch, which keeps the number for one more try).
    */
   readonly releaseAshbyNumberOnMismatch?: (attemptId: string) => Promise<string | null | void>;
+  /** 0256: ends an inbound attempt that never reached the bot. Production calls the RPC. */
+  readonly endInboundUnbridged?: (input: {
+    attemptId: string;
+    reason: PhoneInboundUnbridgedReason;
+    now: Date;
+  }) => Promise<{ status: string; roomName: string | null }>;
+  /** 0256: deletes the room of a call that was just ended that way (best effort). */
+  readonly deletePhoneRoom?: (roomName: string) => Promise<void>;
   /**
    * Move the candidate to `screening` when a PHONE assessment starts.
    *
@@ -908,7 +929,8 @@ function nearestFreeAlternatives(input: {
   }));
 }
 
-function requireWorkerPhoneAuth(
+/** The one bearer check of every internal phone route; exported for the routers beside this one. */
+export function requireWorkerPhoneAuth(
   req: import('express').Request,
   res: import('express').Response,
   next: import('express').NextFunction,
@@ -1070,6 +1092,9 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
         epoch: parsed.data.epoch ?? undefined,
         ...(parsed.data.event_type === 'disclosure.delivered' && parsed.data.notice_version !== undefined
           ? { metadata: { notice_version: parsed.data.notice_version } }
+          : {}),
+        ...(parsed.data.event_type === 'candidate.deferred_pre_disclosure' && parsed.data.inbound_deferral !== undefined
+          ? { metadata: { inbound_deferral: parsed.data.inbound_deferral } }
           : {}),
         now: now(),
       });
@@ -1599,6 +1624,44 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
       return res.json({ ok: true, answered: state.answered === true, terminal: state.terminal === true });
     } catch {
       return res.status(500).json({ ok: false, error: 'phone_answered_state_error' });
+    }
+  });
+
+  // ── POST /attempt/:attemptId/inbound-unbridged ────────────────────
+  // 0256: an INBOUND dispatch that never became a conversation (nobody joined,
+  // the call named another attempt, or this worker takes no inbound calls). The
+  // RPC puts the screening back exactly as it was and frees the line; it answers
+  // `not_found` for an outbound attempt and changes nothing once the caller was
+  // answered. The room goes only when THIS call ended the attempt: on a repeat it
+  // may already serve the next call. A room that could not be deleted is not a
+  // failure: the ledger is right, and LiveKit removes an empty room by itself.
+  router.post('/attempt/:attemptId/inbound-unbridged', requireWorkerPhoneAuth, async (req, res) => {
+    try {
+      if (!config().screeningEnabled) {
+        return res.status(503).json({ ok: false, error: 'phone_screening_disabled' });
+      }
+      const attemptId = req.params.attemptId;
+      const parsed = inboundUnbridgedSchema.safeParse(req.body);
+      if (typeof attemptId !== 'string' || !UUID_RE.test(attemptId) || !parsed.success) {
+        return res.status(400).json({ ok: false, error: 'invalid_request' });
+      }
+      if (deps.endInboundUnbridged === undefined) {
+        return res.status(503).json({ ok: false, error: 'phone_inbound_unavailable' });
+      }
+      const ended = await deps.endInboundUnbridged({ attemptId, reason: parsed.data.reason, now: now() });
+      if (ended.status === 'ended' && ended.roomName !== null && deps.deletePhoneRoom !== undefined) {
+        try {
+          await deps.deletePhoneRoom(ended.roomName);
+        } catch {
+          phoneWorkerLog.warn('unknown_event', {
+            error_category: 'phone_inbound',
+            error_type: 'inbound_room_delete_failed',
+          });
+        }
+      }
+      return res.json({ ok: true, status: ended.status });
+    } catch {
+      return res.status(500).json({ ok: false, error: 'phone_inbound_unbridged_error' });
     }
   });
 
@@ -2643,6 +2706,23 @@ export const phoneWorkerRouter = createPhoneWorkerRouter({
   },
   async releaseAshbyNumberOnMismatch(attemptId) {
     return releaseAshbyNumberAfterIdentityMismatch(attemptId);
+  },
+  async endInboundUnbridged({ attemptId, reason, now }) {
+    const { data, error } = await (supabase as never as {
+      rpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: unknown }>;
+    }).rpc('end_phone_inbound_attempt_unbridged', {
+      p_attempt_id: attemptId,
+      p_reason: reason,
+      p_now: now.toISOString(),
+    });
+    const row = data as { status?: unknown; room_name?: unknown } | null;
+    if (error || typeof row?.status !== 'string') throw new Error('phone_inbound_unbridged_error');
+    return { status: row.status, roomName: typeof row.room_name === 'string' ? row.room_name : null };
+  },
+  async deletePhoneRoom(roomName) {
+    if (!env.livekitUrl || !env.livekitApiKey || !env.livekitApiSecret) return;
+    const { RoomServiceClient } = await import('livekit-server-sdk');
+    await new RoomServiceClient(env.livekitUrl, env.livekitApiKey, env.livekitApiSecret).deleteRoom(roomName);
   },
   async purgeRecordings(input) {
     return purgePhoneEngagementRecordings(

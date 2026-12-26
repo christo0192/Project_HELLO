@@ -388,10 +388,18 @@ describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => 
       'schedule_phone_appointment', 'whatsapp_apply_action', 'whatsapp_record_inbound', 'list_phone_wa_book_due', 'whatsapp_book_take',
       'phone_whatsapp_gate', 'whatsapp_chat_settle', 'whatsapp_plan',
     ]);
-    // 0250 to 0253 (M064) append five after these: the dial stamp, the due read, the event apply, the call-back digits and press; 0254 one more, the event apply again; 0255 one: the put-back.
+    // 0250 to 0253 (M064) append five after these: the dial stamp, the due read, the event apply, the call-back digits and press; 0254 one more, the event apply again; 0255 one: the put-back; 0256 (a candidate calls in) thirty-one.
     expect(checks.slice(start + 8).filter((l) => l.startsWith('"')).map((c) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(c)?.[1])).toEqual([
       'stamp_phone_attempt_dial', 'list_phone_due', 'apply_phone_event', 'phone_callback_digits', 'phone_callback_press',
       'apply_phone_event', 'abandon_phone_attempt_infra',
+      'admit_phone_attempt', 'apply_phone_event', 'ensure_ashby_phone_engagement', 'phone_due_row_dialable',
+      'phone_due_sibling_blocked', 'phone_engagement_reached_dials', 'reclaim_phone_attempt_leases', 'release_ashby_number_after_identity_mismatch',
+      'phone_inbound_max_live', 'phone_inbound_postcall_hold', 'phone_inbound_unbridged_guard', 'phone_inbound_refusal_is_opt_out',
+      'phone_inbound_reopen_closed', 'phone_inbound_mismatch_releases_number', 'phone_inbound_preconsent_next_at', 'phone_inbound_server_take',
+      'phone_inbound_server_release', 'phone_inbound_pick_engagement', 'phone_inbound_capacity_full', 'phone_inbound_hour_full', 'phone_inbound_marker_hold',
+      'phone_inbound_clear_marker', 'end_phone_inbound_attempt_unbridged', 'end_phone_inbound_attempt_for_call', 'open_phone_inbound_cycle',
+      'phone_inbound_admit', 'phone_inbound_answer', 'phone_inbound_set_session', 'phone_inbound_mark_barrier',
+      'phone_session_inbound_context', 'phone_inbound_orphan_read',
     ]);
     for (const c of ours) {
       const [, name, token] = /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c) ?? [];

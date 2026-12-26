@@ -293,7 +293,7 @@ describe('0245 accent scores: the functions', () => {
     const drift = readFileSync(path.resolve(here, '../../../../scripts/verify-prod-function-drift.sh'), 'utf8').replace(/\r\n/g, '\n');
     const list = drift.slice(drift.indexOf('CHECKS=(\n'), drift.indexOf('\n)\n', drift.indexOf('CHECKS=(\n')));
     const lines = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
-    // 0246 (WhatsApp call booking) appends its eight after these (whatsapp-book-migration.test.ts), then M064's five (0250 to 0253), 0254's one and 0255's one.
+    // 0246 (WhatsApp call booking) appends its eight after these (whatsapp-book-migration.test.ts), then M064's five (0250 to 0253), 0254's one, 0255's one and 0256's thirty-one.
     const start = lines.indexOf('"screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"');
     expect(start).toBeGreaterThan(0);
     const ours = lines.slice(start, start + 5);
@@ -302,6 +302,14 @@ describe('0245 accent scores: the functions', () => {
       'phone_whatsapp_gate', 'whatsapp_chat_settle', 'whatsapp_plan',
       'stamp_phone_attempt_dial', 'list_phone_due', 'apply_phone_event', 'phone_callback_digits',
       'phone_callback_press', 'apply_phone_event', 'abandon_phone_attempt_infra',
+      'admit_phone_attempt', 'apply_phone_event', 'ensure_ashby_phone_engagement', 'phone_due_row_dialable',
+      'phone_due_sibling_blocked', 'phone_engagement_reached_dials', 'reclaim_phone_attempt_leases', 'release_ashby_number_after_identity_mismatch',
+      'phone_inbound_max_live', 'phone_inbound_postcall_hold', 'phone_inbound_unbridged_guard', 'phone_inbound_refusal_is_opt_out',
+      'phone_inbound_reopen_closed', 'phone_inbound_mismatch_releases_number', 'phone_inbound_preconsent_next_at', 'phone_inbound_server_take',
+      'phone_inbound_server_release', 'phone_inbound_pick_engagement', 'phone_inbound_capacity_full', 'phone_inbound_hour_full', 'phone_inbound_marker_hold',
+      'phone_inbound_clear_marker', 'end_phone_inbound_attempt_unbridged', 'end_phone_inbound_attempt_for_call', 'open_phone_inbound_cycle',
+      'phone_inbound_admit', 'phone_inbound_answer', 'phone_inbound_set_session', 'phone_inbound_mark_barrier',
+      'phone_session_inbound_context', 'phone_inbound_orphan_read',
     ]);
     expect(ours).toEqual([
       '"screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"',

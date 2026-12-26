@@ -103,25 +103,27 @@ describe('0125 §4 — ownership and placement', () => {
     // 0215 (the 1,500-character job description) re-declares get_phone_assessment_state, so it sits first.
     // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment and the appointment source CHECK, so it sits first.
     // 0252 (M064, the rejection rule) re-declares apply_phone_event, so it sits first.
-    // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits second.
-    // 0255 (the put-back of a booked call) re-declares abandon_phone_attempt_infra, so it sits first.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0255');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0254');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0252');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0246');
-    expect(PHONE_MIGRATIONS[4].name).toBe('0215');
-    expect(PHONE_MIGRATIONS[5].name).toBe('0212');
-    expect(PHONE_MIGRATIONS[6].name).toBe('0208');
-    expect(PHONE_MIGRATIONS[7].name).toBe('0199');
-    expect(PHONE_MIGRATIONS[8].name).toBe('0195');
-    expect(PHONE_MIGRATIONS[9].name).toBe('0168');
-    expect(PHONE_MIGRATIONS[10].name).toBe('0130');
-    expect(PHONE_MIGRATIONS[11].name).toBe('0125');
-    expect(PHONE_MIGRATIONS[6].sql).not.toContain(`create or replace function screening_v2.${NAME}(`);
+    // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits third.
+    // 0255 (the put-back of a booked call) re-declares abandon_phone_attempt_infra, so it sits second.
+    // 0256 (a candidate calls in) re-declares eight phone bodies plus marked blocks, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0256');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0255');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0254');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0252');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0246');
+    expect(PHONE_MIGRATIONS[5].name).toBe('0215');
+    expect(PHONE_MIGRATIONS[6].name).toBe('0212');
+    expect(PHONE_MIGRATIONS[7].name).toBe('0208');
+    expect(PHONE_MIGRATIONS[8].name).toBe('0199');
+    expect(PHONE_MIGRATIONS[9].name).toBe('0195');
+    expect(PHONE_MIGRATIONS[10].name).toBe('0168');
+    expect(PHONE_MIGRATIONS[11].name).toBe('0130');
+    expect(PHONE_MIGRATIONS[12].name).toBe('0125');
     expect(PHONE_MIGRATIONS[7].sql).not.toContain(`create or replace function screening_v2.${NAME}(`);
     expect(PHONE_MIGRATIONS[8].sql).not.toContain(`create or replace function screening_v2.${NAME}(`);
     expect(PHONE_MIGRATIONS[9].sql).not.toContain(`create or replace function screening_v2.${NAME}(`);
     expect(PHONE_MIGRATIONS[10].sql).not.toContain(`create or replace function screening_v2.${NAME}(`);
+    expect(PHONE_MIGRATIONS[11].sql).not.toContain(`create or replace function screening_v2.${NAME}(`);
     const resolved = functionBody(NAME);
     expect(resolved).toContain('-- ▼ 0125 S02-4 reconnect guard');
     // ...and every 0114 hunk the phone-0114-outcome pins read survives in it.

@@ -8990,7 +8990,11 @@ begin
                              -- read (0250) and the call-back due read (0253).
                              'stamp_phone_attempt_dial',
                              'list_phone_caller_lines',
-                             'list_phone_callback_due'))
+                             'list_phone_callback_due',
+                             -- 0256 (a candidate calls in): verb-first names again.
+                             'open_phone_inbound_cycle',
+                             'end_phone_inbound_attempt_unbridged',
+                             'end_phone_inbound_attempt_for_call'))
   loop
     if not v_fn.prosecdef and v_fn.proname not in ('phone_ist_date','phone_ist_window_open',
                                                    'phone_ist_window_open_at',
@@ -9078,6 +9082,19 @@ begin
                                                    -- and granted only to
                                                    -- service_role.
                                                    'phone_normalize_question_plan',
+                                                   -- 0256. The inbound rule values: six
+                                                   -- constants and one time computed from
+                                                   -- its arguments. No table is read;
+                                                   -- revoked from public/anon/
+                                                   -- authenticated, granted only to
+                                                   -- service_role.
+                                                   'phone_inbound_max_live',
+                                                   'phone_inbound_postcall_hold',
+                                                   'phone_inbound_unbridged_guard',
+                                                   'phone_inbound_refusal_is_opt_out',
+                                                   'phone_inbound_reopen_closed',
+                                                   'phone_inbound_mismatch_releases_number',
+                                                   'phone_inbound_preconsent_next_at',
                                                    'prevent_phone_call_event_mutation',
                                                    'enforce_phone_engagement_transition',
                                                    'enforce_phone_appointment_window') then
@@ -9147,7 +9164,11 @@ begin
                              -- read (0250) and the call-back due read (0253).
                              'stamp_phone_attempt_dial',
                              'list_phone_caller_lines',
-                             'list_phone_callback_due'))
+                             'list_phone_callback_due',
+                             -- 0256 (a candidate calls in): verb-first names again.
+                             'open_phone_inbound_cycle',
+                             'end_phone_inbound_attempt_unbridged',
+                             'end_phone_inbound_attempt_for_call'))
   loop
     -- Everything after the opening dollar-quote is the body; the
     -- signature (and therefore `p_now timestamptz default now()`) is
