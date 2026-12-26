@@ -236,9 +236,12 @@ export async function runChatTick(deps: {
     let tap = false;
     // Simulation 2026-12-22 (problem 6): the switch is on, the read answered, and this thread is not offerable.
     let tapSwitch = false;
+    // N27: a natural turn on an application with no planned call offers neither a call nor a time, whatever the
+    // open cycle of somebody who rang in looks like to the two reads below.
+    const noCall = item.natural === true && item.call === 'ended';
     if (deps.tapEnabled === true && typeof deps.store.tapOfferable === 'function') {
       try {
-        tap = (await deps.store.tapOfferable(item.thread_id, clock().toISOString())) === true;
+        tap = !noCall && (await deps.store.tapOfferable(item.thread_id, clock().toISOString())) === true;
         tapSwitch = !tap && typeof deps.store.chatSettleTap === 'function';
       } catch {
         tap = false;
@@ -247,7 +250,7 @@ export async function runChatTick(deps: {
     // M063: can booking be offered, and is a WhatsApp booking live? Asked only while armed; never throws.
     let book = false;
     let booked = false;
-    if (deps.bookEnabled === true && typeof deps.store.bookStatus === 'function') {
+    if (!noCall && deps.bookEnabled === true && typeof deps.store.bookStatus === 'function') {
       try {
         const st = await deps.store.bookStatus(item.thread_id, clock().toISOString());
         book = st?.offerable === true;

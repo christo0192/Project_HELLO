@@ -331,6 +331,26 @@ describe('N4: the workers on `superseded`', () => {
     expect(callStatusFor('warm', 'call_done')).toBe(texts.NATURAL_CALL_DONE_STATUS);
     expect(callStatusFor('warm', 'call_ended')).toBe('No call is planned. Never say or hint that you will call.');
   });
+  it('N27: with no planned call neither a call nor a time is offered, whatever the two reads would say', async () => {
+    const run = async (over: Partial<ClaimedChat>) => {
+      const asked: string[] = [];
+      const seen: ChatInput[] = [];
+      await runChatTick({
+        store: {
+          chatClaim: async () => ({ status: 'ok', items: [chatItem(over)] }), chatSettle: async () => ({ status: 'ok' }), chatSettleTap: async () => ({ status: 'ok' }),
+          chatSettleBook: async () => ({ status: 'ok' }), tapOfferable: async () => { asked.push('tap'); return true; },
+          bookStatus: async () => { asked.push('book'); return { offerable: true, booked: false }; },
+        } as unknown as WhatsappStore,
+        dailyTurns: 300, tapEnabled: true, bookEnabled: true, propose: async (i: ChatInput) => { seen.push(i); return { kind: 'reply', text: 'Ten to seven.' } as never; }, clock: () => new Date(AT),
+      });
+      return { asked, tap: seen[0]?.tap, book: seen[0]?.book, asks: seen.length };
+    };
+    const ended = await run({ call: 'ended' } as Partial<ClaimedChat>);
+    expect(ended).toEqual({ asked: [], tap: undefined, book: undefined, asks: 1 });
+    expect(await run({})).toEqual({ asked: ['tap', 'book'], tap: true, book: true, asks: 1 });
+    // without `natural` both reads are made, as today
+    expect((await run({ call: 'ended', natural: false } as Partial<ClaimedChat>)).asked).toEqual(['tap', 'book']);
+  });
   it('N25, N26: while an open question holds the call, neither bot text nor the model may promise one', () => {
     for (const lane of ['warm', 'cold'] as const) {
       for (const tap of [true, false]) expect(callStatusFor(lane, 'call_held', tap)).toBe(texts.NATURAL_CALL_HELD_STATUS);

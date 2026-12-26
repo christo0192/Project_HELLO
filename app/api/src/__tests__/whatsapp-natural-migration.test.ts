@@ -66,6 +66,7 @@ const NEW_FUNCTIONS = [
   'whatsapp_natural_settle', 'whatsapp_natural_hold', 'whatsapp_natural_expire', 'whatsapp_natural_settle_held', 'whatsapp_natural_wish',
   'whatsapp_natural_not_stop', 'whatsapp_natural_chosen', 'whatsapp_natural_elsewhere', 'whatsapp_natural_later_word',
   'whatsapp_natural_seen', 'whatsapp_natural_once', 'whatsapp_natural_tap',
+  'whatsapp_natural_rang_in', 'whatsapp_natural_rang',
 ];
 
 describe('placement', () => {
@@ -135,6 +136,14 @@ describe('N13: the two re-declared functions are 0246 byte for byte plus marked 
     expect([...names].sort()).toEqual([...NEW_FUNCTIONS, 'whatsapp_record_inbound', 'whatsapp_book_gate'].sort());
     const before = files().filter((f) => f < FILE).map(read);
     expect(names.filter((n) => before.some((t) => t.includes(`function screening_v2.${n}(`)))).toEqual(['whatsapp_record_inbound', 'whatsapp_book_gate']);
+  });
+
+  it('N27: every read of the newest cycle skips an open one that only a call from the person opened (0256)', () => {
+    for (const n of NEW_FUNCTIONS.filter((x) => x !== 'whatsapp_natural_rang_in')) {
+      const reads = code(bodyIn(SQL, n)).split(/order by \w+\.cycle_number desc/).slice(0, -1);
+      for (const r of reads) expect(r.slice(-140).replace(/\s+/g, ' '), n).toMatch(/and not \((\w+)\.inbound_only and \1\.terminal_at is null\) $/);
+    }
+    expect(code(bodyIn(SQL, 'whatsapp_natural_rang_in'))).toContain('inbound_only');
   });
 
   it('never re-declares the functions the rulings keep closed', () => {

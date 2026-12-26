@@ -30,7 +30,7 @@ import { runSenderTick } from '../integrations/whatsapp/sender.js';
 import { createSupabaseLexyStore, createSupabaseWhatsappStore, type LexyStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
 import { LEXY_REPLY_FALLBACK, REPLY_FALLBACK, REPLY_NO_DETAIL_V2, REPLY_YES_IN_HOURS } from '../integrations/whatsapp/texts.js';
 import {
-  NATURAL_ACK, NATURAL_ASK_CALL, NATURAL_ASK_NOW, NATURAL_BYE, NATURAL_CALL_DONE, NATURAL_FALLBACK, NATURAL_STILL, NATURAL_VOICE_NOTE, NATURAL_WHICH_ROLE,
+  NATURAL_ACK, NATURAL_ASK_CALL, NATURAL_ASK_NOW, NATURAL_BYE, NATURAL_CALL_DONE, NATURAL_FALLBACK, NATURAL_NO_CALL, NATURAL_STILL, NATURAL_VOICE_NOTE, NATURAL_WHICH_ROLE,
 } from '../integrations/whatsapp/texts-natural.js';
 import { createWhatsappWebhookRouter } from '../routes/whatsapp-webhook.js';
 import { metaInboundBody, signMetaWebhook, startFakeMetaServer, type FakeMetaServer } from './support/fake-meta-whatsapp.js';
@@ -248,6 +248,17 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
     await db.query(`update screening_v2.ashby_job_mappings set label = 'Sales Advisor' where external_job_id = $1`, [`nc-${n}-job`]);
     await born(String(r.id));
     await send();
+    return { eng: String(r.id), phone: p.phone };
+  };
+  /** The cycle ended with no answer and the person rang in: the open cycle nobody dials (0256). */
+  const rangIn = async (p: P): Promise<P> => {
+    await db.query(`update screening_v2.phone_engagements set state = 'dialing' where id = $1`, [p.eng]);
+    await db.query(`update screening_v2.phone_engagements set state = 'abandoned_no_answer', terminal_at = $2 where id = $1`, [p.eng, now.toISOString()]);
+    const r = await one(`insert into screening_v2.phone_engagements
+        (application_link_id, candidate_id, role_id, state, state_reason, cycle_number, no_answer_limit, inbound_only, created_at, updated_at)
+      select application_link_id, candidate_id, role_id, 'eligible', 'inbound_waiting', cycle_number + 1, 1, true, $2, $2
+        from screening_v2.phone_engagements where id = $1 returning id`, [p.eng, now.toISOString()]);
+    min(2);
     return { eng: String(r.id), phone: p.phone };
   };
   let lexyPeople = 0;
@@ -492,6 +503,30 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       await db.query("update screening_v2.whatsapp_threads set needs_team = false where id = (select id from screening_v2.whatsapp_threads order by created_at desc limit 1)");
       expect(await talk(r, 'I want to talk to a human', { action: 'handoff', reply: '' })).toEqual(time);
       expect(await state(r)).toMatchObject({ needs_team: true, booked: null });
+    });
+
+    it('N27: a closed-out person who rang in is never promised a call', async () => {
+      await natural(true);
+      const marked = async (p: P) => (await one('select inbound_only and terminal_at is null as m from screening_v2.phone_engagements where id = $1', [p.eng])).m;
+      for (const lane of ['warm', 'cold'] as const) {
+        const first = await person(lane);
+        if (lane === 'cold') await talk(first, 'yes');
+        const p = await rangIn(first);
+        for (const words of ['yes', 'call me now', 'tomorrow 5 pm']) {
+          const out = await talk(p, words);
+          if (await marked(p)) expect(out, `${lane}: ${words}`).toEqual([NATURAL_NO_CALL]);
+        }
+        const out = await talk(p, 'when will you call', { action: 'reply', reply: "I'll call you soon." });
+        expect(out, lane).toHaveLength(1);
+        expect(out[0], lane).not.toMatch(/\bI'?ll call|\bcalling you|\bI will call/i);
+        expect(JSON.stringify(given[given.length - 1]), lane).toContain('No call is planned');
+        min(2); await tap(p, 'Call me');
+        const answer = await answerOf();
+        if (await marked(p)) {
+          expect(answer, lane).toEqual([NATURAL_NO_CALL]);
+          expect(await state(p), lane).toMatchObject({ booked: null, tapped: false, dialable: false, needs_team: true });
+        }
+      }
     });
 
     it('N26: an unsure stop on one application holds the calls of the other one until it is answered', async () => {
