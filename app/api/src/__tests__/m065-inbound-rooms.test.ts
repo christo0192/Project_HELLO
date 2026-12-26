@@ -1,7 +1,7 @@
 /** Rooms of inbound calls: which ones are taken away, and which are never touched. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoomAdmin } from '../integrations/livekit-phone-inbound/bridge/clients.js';
-import type { ListedRoom, OrphanRow } from '../integrations/livekit-phone-inbound/bridge/room.js';
+import type { ListedRoom, MayHold, OrphanRow } from '../integrations/livekit-phone-inbound/bridge/room.js';
 import { sessionOfRoom } from '../integrations/livekit-phone-inbound/bridge/room.js';
 import { NOW } from './support/plivo-callback-cases.js';
 import { agent, callerLeg, FAIL, NEVER, ROOM, SESSION, world, type World } from './support/inbound-world.js';
@@ -82,7 +82,19 @@ describe('the look at the rooms', () => {
     ]) {
       expect((await sweep({ rooms })).did('orphans')).toEqual([]);
     }
-    expect((await sweep({ inRoom: [agent('a')] })).did('orphans')).toEqual([]);
+    expect((await sweep({ inRoom: [agent('a'), { identity: 'person', kind: 0 }] })).did('orphans')).toEqual([]);
+  });
+  it('our bot alone, and the inbound call ended before a word: the room goes 15 seconds after the end; any other bot stays', async () => {
+    const only = { inRoom: [agent('a'), { identity: 'EG_x', kind: 2 }] };
+    const t = await sweep({ ...only, orphans: { ms: 0, value: [row({}, 16)] } });
+    expect([t.deleted, t.notes]).toEqual([[ROOM], ['phone_inbound_orphan_room_deleted']]);
+    for (const value of [
+      [row({}, 14)], [row({ endedAt: null })], [row({ endedAt: 'x' })], [row({ kind: 'outbound' })], [row({ found: false })], [],
+      ...['completed', 'human', 'admitted', null].map((state) => [row({ state })]),
+    ]) {
+      const kept = await sweep({ ...only, orphans: { ms: 0, value } });
+      expect([kept.deleted, kept.notes]).toEqual([[], []]);
+    }
   });
   it('a question that fails or hangs: everything stays', async () => {
     for (const bad of [{ value: FAIL }, { value: NEVER }] as const) {
@@ -94,9 +106,9 @@ describe('the look at the rooms', () => {
 });
 
 describe('taking one room away', () => {
-  const ifOver = async (over: Partial<World>, ours = false) => {
+  const ifOver = async (over: Partial<World>, mayHold: MayHold = 'nobody') => {
     const t = world(over);
-    void t.rooms.deleteRoomIfOver(ROOM, ours);
+    void t.rooms.deleteRoomIfOver(ROOM, mayHold);
     await vi.advanceTimersByTimeAsync(20_000);
     return t.did('delete').length;
   };
@@ -110,9 +122,11 @@ describe('taking one room away', () => {
     // Somebody in it: only when we know that it was empty before our own bot came.
     for (const inRoom of [[agent('a')], [callerLeg]]) {
       expect(await ifOver({ inRoom })).toBe(0);
-      expect(await ifOver({ inRoom }, true)).toBe(1);
+      expect(await ifOver({ inRoom }, 'anybody')).toBe(1);
     }
     expect(await ifOver({ list: { value: FAIL } })).toBe(0);
+    expect(await ifOver({ list: { value: FAIL } }, 'bots')).toBe(0);
+    expect(await ifOver({ inRoom: [agent('a')] }, 'bots')).toBe(1);
   });
   it('only a phone room of a session, and a delete that fails or hangs is one line', async () => {
     const t = world({ deleting: { value: FAIL } });

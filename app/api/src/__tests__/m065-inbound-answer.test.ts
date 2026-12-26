@@ -16,8 +16,9 @@
  *   S1   the database says "recorded"                               its greeting           release, after both answers
  *   S2   the database says "invalid"                                goodbye                release
  *   S3   an unknown caller, clips on                                the two clips          release
- *   S4   the first question fails                                   message (1 s at most)  end, release
+ *   S4   the first question fails                                   message (1 s at most)  end, release at the hang-up
  *   S5   the first question takes over 2 s, then says "bot"         message at 2 s         end, release
+ *   S9   as S5, but late it says anything else than "bot"            message at 2 s         release
  *   S6   that caller's message cannot be read either                goodbye                (router test)
  *   S7   the server question fails, the database holds the claim    the bot                -
  *   S8   the server is busy                                         message                release
@@ -38,9 +39,13 @@
  *   R1   the same request again, first one not through              message                room, release
  *   R2   the same request again, bot already in the room            the same bridge        nothing
  *   R4   as R2, but the database is slow or fails, or it is 21:00   the same bridge        nothing
- *   R3   the same request again, no session known                   message                end, release
+ *   R3   the same request again, no session known                   message                nothing until the hang-up
+ *   R5   the same request again while the first is worked on here   the first one's answer nothing asked again
+ *   R6   the same request again at a process that knows nothing of  the same bridge, or    nothing until the hang-up
+ *        the call (new, or another machine), database slow or fails the message
  *   H1-3 the caller hangs up at any moment before the bridge        (gone)                 end, room, release
- *   H4   hang-up of a call another machine is working on            (gone)                 end, release; room if empty
+ *   H4   hang-up of a call another machine or a process that is     (gone)                 end, release; room once only
+ *        gone answered, before a word                                                      our bot, or nobody, is in it
  *   H6   hang-up of a call this process gave today's message        (gone)                 nothing asked
  *   H5   hang-up after a real conversation                          (gone)                 nothing
  *   D1   the bridge is over, they talked                            hang-up                marked bridged
@@ -176,12 +181,12 @@ describe('G8: the most calls answered at once', () => {
     expect(t.notes).toEqual(['phone_inbound_too_many_here']);
     ring(3);
     await vi.advanceTimersByTimeAsync(0);
-    expect(t.did('sql')).toHaveLength(21);
+    expect(t.did('sql')).toHaveLength(20);
     await vi.advanceTimersByTimeAsync(DEADLINE);
     expect(Object.values(got).filter((k) => k === 'greeting')).toHaveLength(20);
     ring(21);
     await vi.advanceTimersByTimeAsync(0);
-    expect(t.did('sql')).toHaveLength(22);
+    expect(t.did('sql')).toHaveLength(21);
   });
 });
 
@@ -225,14 +230,37 @@ describe('S: the two questions', () => {
     await t.after();
     expect(t.did('release')).toHaveLength(1);
   });
-  it('S4 the first question fails: today\'s question instead, and whatever it wrote is ended', async () => {
+  it('S4 the first question fails: today\'s question instead, and whatever it wrote is ended when the caller hangs up', async () => {
     const t = world({ sql: { ms: 1_500, value: FAIL }, end: [{ ms: 50, value: { status: 'not_found', roomName: null } }] });
     const { answer, ms } = await t.answer();
     expect(answer).toEqual({ kind: 'today_bounded' });
     expect(ms).toBe(1_500);
     await t.after();
+    // Nobody can say whether this was the first request: the caller may be with the bot.
+    expect(t.order()).toEqual(['take', 'sql']);
+    t.calls.hungUp(CALL_UUID);
+    await t.after();
     expect(t.order()).toEqual(['take', 'sql', 'end', 'release']);
-    expect(t.did('end')[0]!.with).toEqual([CALL_UUID, 'deadline']);
+    expect(t.did('end')[0]!.with).toEqual([CALL_UUID, 'caller_left']);
+  });
+  it('S4 S5 the caller hangs up before the late answer or its failure: ended after it all the same', async () => {
+    for (const sql of [{ ms: 6_000, value: FAIL }, { value: NEVER }, { ms: 6_000, value: BOT }] as Array<World['sql']>) {
+      const t = world({ sql, end: [{ value: { status: 'not_found', roomName: null } }, { value: { status: 'ended', roomName: null } }] });
+      await t.answer();
+      t.calls.hungUp(CALL_UUID);
+      await t.after();
+      expect(t.did('end').map((l) => l.with)).toEqual([[CALL_UUID, 'caller_left'], [CALL_UUID, 'caller_left']]);
+      expect(t.did('release').at(-1)!.at).toBeGreaterThanOrEqual(6_000);
+    }
+  });
+  it('S9 the late answer is not "bot": the server is given back, nothing is ended', async () => {
+    for (const value of [recorded(), { kind: 'invalid' }] as Array<World['sql']['value']>) {
+      const t = world({ sql: { ms: 6_000, value } });
+      await t.answer();
+      await t.after();
+      expect(t.order()).toEqual(['take', 'sql', 'release']);
+      expect(t.when('release')).toBe(6_000);
+    }
   });
   it('S5 the first question is late and says "bot" after the caller got the message', async () => {
     const t = world({ sql: { ms: 6_000, value: BOT }, end: [{ ms: 50, value: { status: 'ended', roomName: null } }] });
@@ -414,12 +442,44 @@ describe('R: the same request again', () => {
     await t.after();
     expect(t.order()).toEqual(['take', 'sql']);
   });
-  it('R3 no session known', async () => {
+  it('R3 no session known: the message, and the call is left to its hang-up', async () => {
     const t = world({ sql: { ms: 100, value: { ...BOT, replay: true } as typeof BOT } });
     expect((await t.answer()).answer).toEqual(MESSAGE);
     await t.after();
-    expect(t.did('end')[0]!.with).toEqual([CALL_UUID, 'replay']);
+    expect(t.order()).toEqual(['take', 'sql']);
+    t.calls.hungUp(CALL_UUID);
+    await t.after();
+    expect(t.did('end')[0]!.with).toEqual([CALL_UUID, 'caller_left']);
     expect(t.did('release')).toHaveLength(1);
+  });
+  it('R5 while the first is worked on here: the same answer at the same moment, one question, one bot', async () => {
+    for (const [over, want] of [[{}, BRIDGE], [{ registered: { value: NEVER } }, MESSAGE]] as Array<[Partial<World>, unknown]>) {
+      for (const ms of [10, 600, 2_500]) {
+        const t = world(over);
+        let second: unknown;
+        let at = 0;
+        const { answer, ms: took } = await t.answer({ at: { [ms]: () => void t.calls.answer({
+          callUuid: CALL_UUID, from: CALLER, to: null, now: NOW, startedAt: Date.now(), config: inboundConfig(), clipsUsable: false,
+        }).then((a) => { second = a; at = Date.now() - NOW.getTime(); }) } });
+        await vi.advanceTimersByTimeAsync(0);
+        expect([answer, second]).toEqual([want, want]);
+        expect(at % 100_000).toBeGreaterThan(0);
+        expect(took).toBeLessThanOrEqual(DEADLINE);
+        expect([t.did('take').length, t.did('sql').length, t.did('dispatch').length]).toEqual([1, 1, want === BRIDGE ? 1 : 0]);
+        vi.setSystemTime(NOW);
+      }
+    }
+  });
+  it('R6 at a process that knows nothing of the call, the database slow or failing: nothing of the live call is touched', async () => {
+    const replay = { ...BOT, replay: true, existingSessionId: SESSION } as typeof BOT;
+    for (const sql of [{ ms: 2_500, value: replay }, { ms: 10, value: FAIL }, { ms: 5_000, value: FAIL }, { value: NEVER }] as Array<World['sql']>) {
+      const t = world({ sql, inRoom: [agent('a')] });
+      const { answer, ms } = await t.answer();
+      expect(answer).toEqual({ kind: 'today_bounded' });
+      expect(ms).toBeLessThanOrEqual(2_000);
+      await t.after();
+      expect(t.order()).toEqual(['take', 'sql']);
+    }
   });
   it('the first request loses to the second: it does not bridge', async () => {
     const first = world({ mark: { ms: 50, value: false } });
@@ -447,7 +507,7 @@ describe('H: the caller hangs up', () => {
     expect(t.order()).toEqual(['end', 'release', 'orphans', 'delete']);
     expect(t.did('end')[0]!.with).toEqual([CALL_UUID, 'caller_left']);
     // Another machine may have found somebody in that room.
-    for (const inRoom of [[agent('a')], [callerLeg]]) {
+    for (const inRoom of [[callerLeg], [agent('a'), callerLeg], [agent('a'), { identity: 'person', kind: 0 }]]) {
       const kept = world({ inRoom });
       kept.calls.hungUp(CALL_UUID);
       await kept.after();
@@ -462,6 +522,39 @@ describe('H: the caller hangs up', () => {
     twice.calls.hungUp(CALL_UUID);
     await twice.after();
     expect(twice.order()).toEqual(['end', 'release', 'orphans', 'delete']);
+  });
+  it('H4 bridged by a process that is gone, or by another machine: the room is found and goes, with the bot in it', async () => {
+    const t = world({ inRoom: [agent('a'), { identity: 'EG_x', kind: 2 }] });
+    t.calls.hungUp(CALL_UUID);
+    await t.after();
+    expect(t.order()).toEqual(['end', 'release', 'orphans', 'delete']);
+    expect(t.did('delete')[0]!.with).toBe(ROOM);
+    // The caller's leg is still there for a moment.
+    const leaving = world({ inRoom: [callerLeg, agent('a')] });
+    leaving.calls.hungUp(CALL_UUID);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(leaving.did('delete')).toEqual([]);
+    leaving.w.inRoom = [agent('a')];
+    await leaving.after();
+    expect(leaving.did('delete')).toHaveLength(1);
+    // They call again at once, into the same room: its new bot stays.
+    const again = world({ inRoom: [callerLeg, agent('a')] });
+    again.calls.hungUp(CALL_UUID);
+    await vi.advanceTimersByTimeAsync(3_000);
+    again.w.orphans = { value: [{ sessionId: SESSION, found: true, kind: 'inbound', state: 'admitted', endedAt: null }] };
+    again.w.inRoom = [agent('b')];
+    await again.after();
+    expect(again.did('delete')).toEqual([]);
+    // Ended before this hang-up, or an outbound call by now: a bot in there may be closing another conversation.
+    for (const over of [
+      { end: [{ value: { status: 'already_ended', roomName: ROOM } }] },
+      { orphans: { value: [{ sessionId: SESSION, found: true, kind: 'outbound', state: 'abandoned', endedAt: NOW.toISOString() }] } },
+    ] as Array<Partial<World>>) {
+      const kept = world({ inRoom: [agent('a')], ...over });
+      kept.calls.hungUp(CALL_UUID);
+      await kept.after();
+      expect(kept.did('delete')).toEqual([]);
+    }
   });
   it('H4 the hang-up came before the database had the call: the bot is not sent', async () => {
     const t = world();
