@@ -1,9 +1,9 @@
 """ "Don't call me NOW" is a call-back request; "don't call me" is an opt-out.
 
-The gate's `_OPT_OUT_RE` matches both, and an opt-out writes a permanent
-do-not-call row, so a candidate who only asked for another time was never
-called again. Rule for doubt: a turn with both a clear "never" and a time stays
-an opt-out, and so does a bare "don't call me" with no other time.
+An opt-out writes a permanent do-not-call row, so a candidate who only asked
+for another time would never be called again. Rule for doubt: a turn with both
+a clear "never" and a time stays an opt-out, and so does a bare "don't call me"
+with no other time and no word of being busy.
 """
 import unittest
 from datetime import datetime, timezone
@@ -54,6 +54,8 @@ NOT_NOW = (
     "Don't call me till I reach home.",
     "Don't call me till this evening.",
     "Don't call me this month, call next month.",
+    "Don't call me again now, call me tomorrow.",
+    "Don't call me, I am busy.",
 )
 
 #: A clear "never", a refusal of the job, or no other time at all: an opt-out.
@@ -69,7 +71,6 @@ OPT_OUT = (
     "I am not interested, don't call me now.",
     "I'm not at all interested, please don't call me today.",
     "Don't call me again, tomorrow at 3 pm.",
-    "Don't call me again now, call me tomorrow.",
     "Don't call me now or ever.",
     "Don't call me now, don't call me again.",
     "Don't call me now. Don't call me.",
@@ -92,7 +93,6 @@ OPT_OUT = (
     "Don't call me now, I don't want this job.",
     "Don't call me now, I already joined another company.",
     "Don't call me today, I am not looking for a job.",
-    "Don't call me, I am busy.",
     "Don't call me, I will call you.",
     "I told you yesterday don't call me, why are you calling today?",
     "You people call me in the night, don't call me.",
@@ -112,6 +112,7 @@ OPT_OUT = (
     "Don't call me until I call you.",
     "Please don't call me tomorrow onwards.",
     "Don't call me every day.",
+    "Don't call me, I am busy. Block my number.",
 )
 
 
@@ -169,7 +170,8 @@ class NotNowGateFlow(unittest.IsolatedAsyncioTestCase):
     async def test_not_now_books_a_callback_and_posts_no_opt_out(self):
         for identity in (True, False):
             for first in ("Please don't call me now, I am driving, call later",
-                          "Don't call me tomorrow, call me on Monday"):
+                          "Don't call me tomorrow, call me on Monday",
+                          "Don't call me, I am driving"):
                 with self.subTest(identity=identity, first=first):
                     result, client, spoken, events, _ = await self.gate(
                         [first, "tomorrow at 3 pm"], identity=identity)
@@ -185,7 +187,7 @@ class NotNowGateFlow(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("candidate.opt_out", events)
 
     async def test_never_plus_a_time_is_still_an_opt_out_at_every_stage(self):
-        stop = "Don't call me again now, call me tomorrow at 3 pm"
+        stop = "Don't call me again, tomorrow at 3 pm"
         for identity, replies in ((True, [stop]), (False, [stop]),
                                   (False, ["I'm busy", stop])):
             with self.subTest(identity=identity, replies=replies):

@@ -16,7 +16,7 @@ import unittest
 from tests import test_phone_gate as fixtures
 from tests import test_phone_gate_judge_wiring as wiring
 from tests.phone_stop_phrases import (
-    HARMLESS, HARMLESS_TODAY_A_STOP, NOT_A_YES, STILL_A_YES, STOPS,
+    HARMLESS, NOT_A_YES, NOT_NOW, STILL_A_YES, STOPS,
 )
 
 
@@ -81,7 +81,7 @@ class TestStopAtTheNameQuestion(wiring.TestIdentityJudgeThroughTheGate):
                     self.assertEqual(h.events.count("candidate.opt_out"), 1)
 
     async def test_words_that_are_no_stop_change_nothing(self):
-        for text in HARMLESS + HARMLESS_TODAY_A_STOP:
+        for text in HARMLESS + NOT_NOW:
             for intent in _NOT_BUSY:
                 with self.subTest(text=text, intent=intent):
                     h, result = await self._reply(text, intent, intent)
@@ -142,8 +142,13 @@ class TestTheWordReaderWithoutTheJudge(unittest.TestCase):
         for text in HARMLESS:
             with self.subTest(text=text):
                 self.assertNotEqual(agent_mod.classify_answer_text(text), phone.CLASSIFY_OPT_OUT)
-        for text in HARMLESS + HARMLESS_TODAY_A_STOP:
+                self.assertFalse(phone.gate_reply_is_a_stop(text))
+
+    def test_a_refused_moment_is_a_call_back(self):
+        for text in NOT_NOW:
             with self.subTest(text=text):
+                self.assertEqual(
+                    agent_mod.classify_answer_text(text), phone.CLASSIFY_CALLBACK_REQUESTED)
                 self.assertFalse(phone.gate_reply_is_a_stop(text))
 
     def test_a_plain_wrong_number_stays_one(self):

@@ -52,6 +52,7 @@ import time as time_module
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta, timezone
+from itertools import chain
 from typing import Any, Awaitable, Callable, Optional
 from zoneinfo import ZoneInfo
 
@@ -10388,8 +10389,8 @@ def is_explicit_end_call_request(text: Any) -> bool:
 # I ...") as their actual job. VETOES RUN FIRST: reported speech, a
 # hypothetical or conditional, a negated negation, and a now-scoped deferral
 # ("not right now", "busy today") all return None — a now-scoped deferral is
-# the callback flow's, never a decline. The gate's `_OPT_OUT_RE` (agent.py) is
-# deliberately NOT reused and stays byte-identical: it reads the FIRST answer
+# the callback flow's, never a decline. The gate's own rule
+# (`gate_reply_is_a_stop`) is deliberately NOT reused: it reads the FIRST answer
 # to a disclosure, where "take me off" can only mean one thing.
 
 MIDCALL_OPT_OUT = "opt_out"
@@ -10609,6 +10610,97 @@ def classify_midcall_withdrawal(text: Any) -> str | None:
     return None
 
 
+#: "Don't call me NOW": some turns refuse only a TIME ("don't call me tomorrow,
+#: call me on Monday", "don't call me, I am driving"), and an opt-out writes a
+#: permanent do-not-call row. `opt_out_is_not_now` reads those turns as the
+#: call-back request they are. Rule for doubt: a clear "never" beside a time, or
+#: a bare "don't call me" with no other time, stays an opt-out.
+_NOT_NOW_REFUSAL_RE = re.compile(
+    r"do(?:n't| not) (?:ever )?call(?: me)?(?: again)?|stop calling(?: me)?|"
+    r"remove (?:my|this) number|take me off",
+    re.IGNORECASE,
+)
+_NOT_NOW_DAY = (
+    r"(?:today|tonight|tomorrow|(?:on\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)days?|"
+    r"(?:on\s+)?week(?:days?|ends?)|(?:this|next)\s+(?:morning|afternoon|evening|night|week|month)|"
+    r"(?:in\s+the|in|during(?:\s+the)?)\s+(?:morning|afternoon|evening|night|"
+    r"(?:office|working|work|business|college|class|lunch)\s+(?:hours?|times?|timings?)))\b"
+)
+_NOT_NOW_TIME = (
+    r"(?:" + _NOT_NOW_DAY + r"|(?:(?:right|just)\s+)?now\b|at\s+the\s+moment\b|"
+    r"(?:at\s+)?this\s+(?:time|moment)\b|at\s+(?:night|noon|lunch|work|\d)|"
+    r"(?:before|till|until|while|during|after)\s+"
+    r"(?!i\s+(?:call|say|tell|ask)\b|(?<=after\s)(?:today|this|that|now)\b)\w|"
+    r"for\s+(?:now|some\s+time)\b)"
+)
+#: The refused time right after the "don't call me" (not across a comma, and
+#: never "now onwards") ...
+_NOT_NOW_AFTER_RE = re.compile(
+    r"\s+(?:(?:please|sir|madam|ma'?am)\s+)?" + _NOT_NOW_TIME
+    + r"(?!\s+(?:itself\s+)?on\s?wards?\b)", re.IGNORECASE)
+#: ... or opening its clause ("today please don't call me"; never "from today").
+_NOT_NOW_BEFORE_RE = re.compile(
+    r"(?:^|[,.;!?])\s*(?:(?:please|sir|so|but|and)\s+)?" + _NOT_NOW_DAY
+    + r"\s+(?:please\s+)?$", re.IGNORECASE)
+#: ... or a call ASKED FOR at another time in the rest of the turn. It opens its
+#: clause or follows a polite form: "every day you call me at 9" is a complaint.
+_NOT_NOW_AT = (
+    r"(?:only\s+)?(?:later\b|any\s?time\s+(?:after|before|on|in)\b|" + _NOT_NOW_TIME + r")"
+)
+_NOT_NOW_CALL_AT_RE = re.compile(
+    r"(?:^|[|,.;!?]\s*|\b(?:please|kindly|just|instead|sir|but|"
+    r"(?:can|could|will|would|may)\s+you)\s+)"
+    r"call\s+(?:me\s+)?(?:back\s+)?(?:again\s+)?" + _NOT_NOW_AT, re.IGNORECASE)
+_NOT_NOW_CALL_AGAIN_AT_RE = re.compile(
+    r"\bcall\s+(?:me\s+)?(?:back\s+)?again\s+" + _NOT_NOW_AT, re.IGNORECASE)
+#: A "never", or a refusal of the job itself, anywhere in the turn.
+_NOT_NOW_NEVER_RE = re.compile(
+    r"\b(?:again|ever|never(?!\s+mind)|forever|any\s?more|permanently|for\s+good|at\s+all|"
+    r"in\s+(?:the\s+)?future|or\s+(?:later|any\w*)|leave\s+me\s+alone|fed\s+up|no\s+need|"
+    r"(?:stop|remove|delete|block)\s+(?:me|my|this|it|call\w*|contact\w*|disturb\w*|bother\w*)|"
+    r"(?:complain|harass)\w*|spam|scam|fraud|withdraw\w*|not\s+looking|no\s+interest|uninterested|"
+    r"(?:not|no\s+longer|no\s+more|n't)\s+(?:(?:at\s+all|really|very|even|that|so)\s+)?interested|"
+    r"(?:some|any)(?:one|body)\s+else|many\s+times|disturbing|placed|take\s+my\s+number|"
+    r"(?:another|other)\s+(?:job|company|offer)|"
+    r"(?:don'?t|do\s+not|no\s+longer)\s+(?:want|need)(?!\s+to\s+(?:talk|speak|discuss|disturb|miss)\b)|"
+    r"(?:got|found|have|joined)\s+(?:(?:a|an|another|one|some|new|other)\s+)*"
+    r"(?:job|company|organi[sz]ation|offer)\b(?!\s+(?:interview|meeting|call)))\b",
+    re.IGNORECASE)
+#: What the caller is doing right now, given as the reason.
+_NOT_NOW_BUSY_RE = re.compile(
+    r"\b(?:driving|busy|sleeping|eating|travell?ing|at\s+(?:work|the\s+(?:office|hospital))|"
+    r"in\s+(?:office|(?:a|the|my)\s+(?:meeting|class|office|hospital|car|train|bus|middle))|"
+    r"on\s+(?:a|another)\s+call|not\s+(?:free|available)|(?:can'?t|cannot|can\s+not)\s+(?:talk|speak))\b",
+    re.IGNORECASE)
+
+
+def opt_out_is_not_now(text: Any) -> bool:
+    """True when every "don't call me" in the turn only refuses a time."""
+    value = _wd_normalise(text)
+    refusals = list(_NOT_NOW_REFUSAL_RE.finditer(value))
+    timed = bool(refusals)
+    for match in refusals:
+        words = match.group().lower()
+        after = _NOT_NOW_AFTER_RE.match(value, match.end())
+        if re.search(r"ever|remove|take", words):
+            return False
+        if "again" in words or "stop" in words:
+            # "Stop calling me at work" names a time; "stop calling me now!" and
+            # "don't call me again" do not, unless a reason or a time follows.
+            if after is None:
+                return False
+            timed = timed and not after.group().lower().endswith("now")
+        else:
+            timed = timed and bool(after or _NOT_NOW_BEFORE_RE.search(value[:match.start()]))
+    # What is left when the refusals are cut out: a "call me later" found in it
+    # is a request, never the tail of "don't call me later".
+    rest = _NOT_NOW_REFUSAL_RE.sub(" | ", value)
+    # "Call me again tomorrow" asks for a call; every other "again" is a never.
+    if not refusals or _NOT_NOW_NEVER_RE.search(_NOT_NOW_CALL_AGAIN_AT_RE.sub(" ", rest)):
+        return False
+    return timed or bool(_NOT_NOW_CALL_AT_RE.search(rest) or _NOT_NOW_BUSY_RE.search(rest))
+
+
 #: Stops said at the name or consent question that the mid-call rule leaves out,
 #: because a screening answer may hold them. "Don't call me" counts only as the
 #: LAST words: "don't call me Priya" corrects a name, "don't call me, I'm
@@ -10641,23 +10733,64 @@ _GATE_STOP_RE = re.compile(
     r"\bput\s+me\s+(?:on|in)\s+(?:the|your)\s+do\s+not\s+(?:call|disturb)\s+list\b|"
     r"(?:^|[,.!?]\s*|\bplease\s+)no\s+more\s+(?:of\s+)?(?:(?:these|your)\s+)?calls\b" + _WD_CLAUSE_END + r"|"
     r"\bdo(?:n'?t|\s+not)\s+want\s+(?:any\s+more\s+(?:of\s+)?(?:(?:these|your)\s+)?|"
-    r"(?:any\s+of\s+)?(?:these|your)\s+)calls\b" + _WD_CLAUSE_END + _WD_NOT_TEMPORAL,
+    r"(?:any\s+of\s+)?(?:these|your)\s+)calls\b" + _WD_CLAUSE_END + _WD_NOT_TEMPORAL + r"|"
+    r"\bdo(?:n'?t|\s+not)\s+want\s+(?:to\s+(?:get|receive)\s+)?(?:any\s+(?:more\s+)?)?calls\s+from\s+you\b",
     re.IGNORECASE,
 )
+#: A plain request: "don't call me", "please don't call", "stop calling me right
+#: now", with a reason or a courtesy behind it, never an object: "don't call me
+#: Priya", "don't call me late", "take me off speaker" are no requests to stop.
+_GATE_PLAIN_ON = (
+    r"(?:\s+(?:me|us|here|(?:(?:on|to|at)\s+)?(?:this|my|our)\s+(?:phone\s+|mobile\s+)?(?:number|phone|office)))"
+)
+_GATE_PLAIN_TAIL = (
+    r"(?:\s+(?:ever|at\s+all|back|again|any\s?more|any\s?time|every\s?day|after\s+today|"
+    r"(?:from\s+)?(?:now|today|tomorrow)\s+on(?:\s?wards?)?|from\s+(?:now|today)|"
+    r"(?:(?:now|today|tomorrow)\s+)?or\s+(?:ever|later|any\s+other\s+(?:day|time))|"
+    r"later(?:\s+(?:also|too|or\s+ever))?|(?:till|until|unless)\s+i\s+call(?:\s+you)?|"
+    r"in\s+(?:the\s+)?future|for\s+(?:(?:this|any|the|your|these)\s+)?"
+    r"(?:jobs?|roles?|positions?|work|interviews?|openings?)|please|okay|ok|thanks|thank\s+you|bye)){0,3}"
+    # "Don't call me sir" corrects a title; with a refusal behind it, it is a stop.
+    r"(?:\s+(?:sir|madam|ma'?am)(?=[\s,.!]+i(?:'?m|\s+am|\s+have)\s+"
+    r"(?:not\s+(?:interested|looking)|(?:already\s+)?(?:placed|(?:a|another)\s+job))\b))?"
+)
+_GATE_PLAIN_RE = re.compile(
+    r"(?:" + _GATE_ASKED + r"(?:(?<!\byou\s)|(?<=\bcan\syou\s)|(?<=\bwill\syou\s)|(?<=could\syou\s)|"
+    r"(?<=would\syou\s))(?:"
+    r"do(?:n'?t|\s+not)\s+(?:ever\s+|you\s+dare\s+)?(?:call(?:\s+or\s+(?:message|text|disturb))?|"
+    r"(?:contact|phone|ring)(?=\s+(?:me|us|here)\b))|"
+    r"stop\s+calling)|(?:^|[,.!?]\s*|\bplease\s+)avoid\s+calling|"
+    r"\bdo(?:n'?t|\s+not)\s+want\s+you\s+to\s+call|\byou\s+(?:should|must)(?:\s+not|n't)\s+call)"
+    + _GATE_PLAIN_ON + r"{0,2}" + _GATE_PLAIN_TAIL
+    + r"(?:(?<=calling)\s+(?:(?:right\s+)?now|immediately)|(?<=calling\sme)\s+(?:(?:right\s+)?now|immediately|"
+    r"every\s?day|all\s+day|daily))?"
+    r"(?=\s*(?:$|[.,;!?])|\s+(?:i|i'm|i've|im|we|we're|he|she|this\s+is(?:n't)?|because|and|no|not|already|"
+    r"wrong\s+(?:number|person))\b)|"
+    r"\btake\s+me\s+off(?:\s+(?:(?:the|your|this)\s+)?(?:calls?|(?:calling|call)\s+list))?(?=\s*(?:$|[.,;!?]))",
+    re.IGNORECASE,
+)
+#: "Don't call me now", read only beside a clear "never" ("I am not interested").
+_GATE_TIMED_RE = re.compile(
+    _GATE_ASKED + r"(?<!\byou\s)(?:do(?:n'?t|\s+not)\s+call(?:\s+me)?|stop\s+calling(?:\s+me)?)"
+    r"\s+(?:please\s+)?" + _NOT_NOW_TIME, re.IGNORECASE)
+#: "Don't call me on this number, call my other number."
+_GATE_CALL_ELSEWHERE_RE = re.compile(
+    r"(?:^|[|,.;!?]\s*|\b(?:please|kindly|just|but|instead)\s+)call\s+(?:me|my|her|him|on|from)\b", re.IGNORECASE)
 #: Somebody else's words. Narrower than the mid-call veto, which drops every
 #: sentence with "she" in it: here "she doesn't live here, stop calling" and
 #: "I told you, don't call again" are the stop itself.
 _GATE_REPORTED_RE = re.compile(
     r"(?<!\bi\s)(?<!\bi\salready\s)\b(?:say|says|said|saying)\b|"
     r"\b(?:tell|tells|told|telling|ask|asks|asked|asking)\b(?!\s+you\b)|"
-    r"\b(?:if|imagine|suppose)\b",
+    r"\b(?:if|imagine|suppose)\b|\b(?:why|when|did)\s+(?:\w+\s+)?you\b[^,]*$",
     re.IGNORECASE,
 )
 #: "Don't delete my number" and "did you block my number?" ask for no such thing.
 _GATE_KEEP_NUMBER_RE = re.compile(
     r"\b(?:do(?:n'?t|\s+not)|(?:did|have|has)\s+\w+)\s+(?:please\s+|already\s+)?"
     r"(?:remove|delete|block)[a-z]*\s+(?:my|this)\b", re.IGNORECASE)
-_GATE_POLITE_QUESTION_RE = re.compile(r"\b(?:can|could|will|would)\s+you\b|\bplease\b", re.IGNORECASE)
+_GATE_POLITE_QUESTION_RE = re.compile(
+    r"\b(?:can|could|will|would)\s+you\b|\bplease\b|\bok(?:ay)?\?", re.IGNORECASE)
 
 #: The same in Hindi, in either script or mixed ("mujhe call mat karo",
 #: "मेरा नंबर हटा दो"). No `\b`: Python has no word edge after a Hindi vowel sign.
@@ -10724,12 +10857,20 @@ def gate_reply_is_a_stop(text: Any) -> bool:
     alone when the judge is down.
     """
     value = _GATE_KEEP_NUMBER_RE.sub(" ", _wd_normalise(text))
+    if opt_out_is_not_now(value):
+        return False
     if classify_midcall_withdrawal(value) == MIDCALL_OPT_OUT:
         return True
-    for match in _GATE_STOP_RE.finditer(value):
-        begin, _, is_question = _wd_clause_bounds(value, match.start(), match.end())
+    rest = _NOT_NOW_REFUSAL_RE.sub(" | ", value)
+    plain = () if _GATE_CALL_ELSEWHERE_RE.search(rest) else _GATE_PLAIN_RE.finditer(value)
+    # "Not interested, don't call me now": the time does not soften a "never".
+    timed = _GATE_TIMED_RE.finditer(value) if _NOT_NOW_NEVER_RE.search(rest) else ()
+    for match in chain(_GATE_STOP_RE.finditer(value), plain, timed):
+        begin, end, is_question = _wd_clause_bounds(value, match.start(), match.end())
         prefix = value[begin:match.start()]
-        if (is_question and not _GATE_POLITE_QUESTION_RE.search(prefix)) or (
+        # "Don't call me, why are you calling?" asks something else.
+        is_question = is_question and "," not in value[match.end():end]
+        if (is_question and not _GATE_POLITE_QUESTION_RE.search(value[begin:end + 1])) or (
                 _GATE_REPORTED_RE.search(prefix) or _WD_NEGATED_VETO_RE.search(prefix)):
             continue
         return True

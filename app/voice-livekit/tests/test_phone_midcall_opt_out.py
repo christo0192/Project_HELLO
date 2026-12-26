@@ -187,15 +187,6 @@ class TestMidcallWithdrawalClassifier(unittest.TestCase):
         phone.classify_withdrawal_confirm_reply(hostile)
         self.assertLess(time.monotonic() - started, 1.0)
 
-    def test_the_gate_opt_out_regex_is_byte_identical(self):
-        """C7 adds its own strict classifier; the gate's stays untouched."""
-        self.assertEqual(
-            agent_mod._OPT_OUT_RE.pattern,
-            r"do(?:n't| not) (?:ever )?call(?: me)?(?: again)?|stop calling|"
-            r"remove (?:my|this) number|take me off",
-        )
-        self.assertEqual(agent_mod._OPT_OUT_RE.flags & re.IGNORECASE, re.IGNORECASE)
-
 
 class TestWithdrawalConfirmReply(unittest.TestCase):
     CASES = {

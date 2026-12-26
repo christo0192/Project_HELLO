@@ -62,10 +62,41 @@ STOPS = (
     "mera number nikal do", "number hata do mera", "मुझे फोन मत करना", "कृपया कॉल मत कीजिए",
     "फिर से कॉल मत करना", "मुझे call मत करो", "आज के बाद कॉल मत करना", "मेरा नंबर डिलीट कर दो",
     "call band karo", "phone karna band kijiye",
+    # Third round: plain requests with no "again", or with a reason behind them.
+    "Don't call me.", "don't call me", "Don't call.", "Please don't call.", "Leave me alone, don't call.",
+    "Don't call me. I'm not interested.", "don't call me i'm not interested",
+    "Don't call me. I already have a job.", "don't call me i have a job",
+    "Don't call me, I told you already.", "don't call me this is not asha",
+    "Not interested, please don't call.", "Don't call me, I am busy and I am not interested.",
+    "please don't call me ok", "Hello don't call me okay bye", "Don't call me, bye.",
+    "Don't call me, thank you.", "No, don't call me, no.", "Stop calling me, okay?",
+    "Just stop calling, okay?", "Stop calling me now!", "Stop calling me right now.",
+    "Stop calling my number.", "Stop calling my phone.", "Don't call me ever.",
+    "Do not call me at all.", "Don't call me from now on.", "Don't call me back.",
+    "Do not call my number.", "Do not call to this number.", "Don't call me on this number.",
+    "Don't call me on this number again.", "Do not call me for this job again.",
+    "Don't call me for jobs.", "Don't call us, this is an office.", "Take me off.",
+    "Please take me off.", "Take me off the calls.", "Don't you dare call me again.",
+    "I don't want you to call me.", "I don't want you to call me again.",
+    "You should not call me again.", "Don't call or message me.", "Do not call or text me again.",
+    "Please avoid calling me.", "I don't want calls from you.", "don't call me sir i am not interested",
+    "Don't call me madam, I am not looking for a job.", "Don't call me because I am not interested",
+    "I'm busy, stop calling me again and again", "Stop calling me, I am in a meeting.",
+    "Can you stop calling me right now?", "Please stop calling me all day.",
 )
 
-#: No request to stop. `HARMLESS_TODAY_A_STOP` holds the ones the word rule for
-#: a dead judge reads as a stop already today; this change does not touch them.
+#: Refuses the moment, not the calls: a call-back, never a stop.
+NOT_NOW = (
+    "Don't call me, I am driving.", "don't call me i am driving", "Don't call me. I'm driving.",
+    "Please don't call me, I'm in a meeting.", "Don't call me, I am busy.", "I'm busy, don't call me.",
+    "Don't call me, I'm at work.", "Please don't call, I am in the office.",
+    "Don't call me, I can't talk right now.", "Don't call me, I am sleeping.",
+    "Stop calling me now, I am driving.", "Stop calling me at work, call me in the evening.",
+    "Don't call me again today, I am free tomorrow.", "Don't call me now, call me tomorrow.",
+    "Don't call me when I am driving.", "I'm driving don't call me", "Don't call me during office hours.",
+)
+
+#: No request to stop.
 HARMLESS = (
     "No, this is not Asha.", "No, wrong number.", "No, no, please go on.",
     "Don't stop.", "Please don't stop.", "Yes, don't stop.", "Please do.", "Yes please do.",
@@ -108,9 +139,7 @@ HARMLESS = (
     "Don't message me, call me.", "Don't contact me on WhatsApp.", "Do not contact me by email.",
     "I don't want this number removed.", "मेरा नंबर ब्लॉक हो गया", "मुझे कॉल मत करो अभी", "कॉल मत काटो",
     "फिर से कॉल करना",
-)
-
-HARMLESS_TODAY_A_STOP = (
+    # Read as a stop by the old word rule for a dead judge.
     "Don't call me Priya, it's Priyanka.", "Don't call me ma'am, yes I'm Asha.",
     "Don't call me, I am driving.", "Did you stop calling her?", "I do not call this a good time.",
     "I do not call again and again.", "We do not call again.", "My father said don't call again.",
@@ -126,6 +155,11 @@ HARMLESS_TODAY_A_STOP = (
     "They don't call me.", "Why did you stop calling?", "I don't want to stop calling you.",
     "do not call from private number", "Please don't call from this number, call from office number.",
     "Don't call me sir.", "Please don't call me madam.", "my husband will stop calling",
+    "why did you stop calling", "Don't call me madam, I am Asha.", "Don't you call it that.",
+    "Can you take me off hold?", "I don't call me a manager.", "Don't call me late.",
+    "Don't call me that, I'm Asha.", "Don't call me by my full name.", "Don't call me ma'am please.",
+    "Don't call me on this number, call me on my other number.", "Do not call off the interview.",
+    "why don't you call me", "When do you stop calling?", "I don't want you to call me madam.",
 )
 
 #: Never a yes to the consent question.
