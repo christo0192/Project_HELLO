@@ -79,9 +79,12 @@ import {
   knowledgeFactsFor,
   knowledgeForModel,
   sanitizeTurnKnowledge,
+  turnPagesOf,
   type KnowledgeTrace,
   type TurnKnowledge,
 } from './knowledge.js';
+import { PAGES_VERSION_SUFFIX, pageShiftText, pagesForPrompt, pagesUsed, saysShiftHours, withoutPageRefs, type SourcePage } from './source-pages.js';
+import { pageReplyCheck } from './source-reply-check.js';
 
 // ---------------------------------------------------------------------------------------------
 // Interface (C:/tmp/m051-whatsapp-both/if-words.md)
@@ -130,8 +133,11 @@ export interface LexyChatInput {
 }
 
 export type LexyChatResult =
-  /** Send `text` (checked). M057: `pay` / `website` when code added the Pay item or the website line. */
-  | { kind: 'reply'; text: string; pay?: true; website?: true }
+  /**
+   * Send `text` (checked). M057: `pay` / `website` when code added the Pay item or the website line. M067: `pages`
+   * when the model says the answer comes from live page sections; asked again, the worker sends it again.
+   */
+  | { kind: 'reply'; text: string; pay?: true; website?: true; pages?: true }
   /**
    * Send `text` when not null (checked), then the code-written link message (`lexy_link`). `code` is
    * set when the filter refused the model's words (they are dropped; the link still goes).
@@ -166,9 +172,12 @@ export interface LexyChatDeps {
 /** Version of the prompt below; bump on every change so transcripts can be compared. */
 export const LEXY_PROMPT_VERSION = 'wa-lexy-8';
 
-/** M057: `wa-lexy-8`, or `wa-lexy-8-k1` when knowledge was sent (the system prompt never changes). */
-export function lexyPromptVersionFor(knowledge = false): string {
-  return knowledge === true ? `${LEXY_PROMPT_VERSION}-k1` : LEXY_PROMPT_VERSION;
+/**
+ * M057: `wa-lexy-8`, or `wa-lexy-8-k1` when knowledge was sent; M067: then `-s1` when page sections were sent (the
+ * system prompt never changes).
+ */
+export function lexyPromptVersionFor(knowledge = false, pages = false): string {
+  return `${knowledge === true ? `${LEXY_PROMPT_VERSION}-k1` : LEXY_PROMPT_VERSION}${pages === true ? PAGES_VERSION_SUFFIX : ''}`;
 }
 
 /** Appears only in Lexy's system prompt: a reply that contains it leaked the prompt. Not a secret. */
@@ -251,6 +260,8 @@ interface Prepared {
   payMode: KnowledgePayMode;
   /** M057 fix round (review M4): the candidate asked for the website or whether we are genuine. */
   websiteTurn: boolean;
+  /** M067: the live page sections (undefined when there is none: every byte is as before). */
+  pages: readonly SourcePage[] | undefined;
 }
 
 function prepare(input: LexyChatInput): Prepared | { code: string } {
@@ -295,6 +306,7 @@ function prepare(input: LexyChatInput): Prepared | { code: string } {
   return {
     title, description, status, answers, chat: recent, latest: last.text,
     knowledge,
+    pages: turnPagesOf(input.knowledge),
     ...knowledgeTurnOf(knowledge, own.length > 0 ? own[own.length - 1]!.text : null, last.text, own.map((m) => m.text)),
   };
 }
@@ -368,6 +380,8 @@ function userPrompt(p: Prepared): string {
     topics: LEXY_TOPICS,
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
+    // M067: only with live page sections (S4), next to the chat; without one the message is byte for byte as before.
+    ...pagesForPrompt(p.pages, 'lexy'),
     chat: p.chat,
   });
 }
@@ -393,6 +407,12 @@ export interface LexyFilterContext {
    * Absent or empty: the filter is exactly as before.
    */
   knowledge?: readonly string[];
+  /**
+   * M067 (S6): the shift or office-hours sentences of a page set to this one job (pageShiftText). Their clock times
+   * pass only in a sentence that speaks of the shift or office hours, not of the interview or of joining. Page text
+   * is a source for nothing else here. Absent: the filter is exactly as before.
+   */
+  pageShift?: string;
 }
 
 /** The booking page's path, or a domain-less mention of it: links come from code only. */
@@ -436,7 +456,7 @@ const NO_DETAIL_CLAUSE_BREAK = /\s*[,;]\s*|\s+(?:but|however|though|although|lek
 const INTERVIEW_LANGUAGE_INDIC = /\b(?:interview|call)\w*\b[^.?!\n]{0,40}\b(english|hindi)[\s-](?:la|lo|lone|le|il|ile|ey|e|te)\b/gi;
 
 /** Codes of a dropped sentence that was an answer she may not give (simulation 2026-12-22). */
-const LEXY_CONTENT_CODES: ReadonlySet<string> = new Set(['filter_unapproved_fact', 'filter_promise', 'filter_money', 'filter_leak']);
+const LEXY_CONTENT_CODES: ReadonlySet<string> = new Set(['filter_unapproved_fact', 'filter_promise', 'filter_money', 'filter_leak', 'filter_all_jobs']);
 
 function lower(value: string): string {
   return value.toLowerCase().replace(/\s+/g, ' ');
@@ -537,13 +557,27 @@ export function filterLexyReply(text: string, ctx: LexyFilterContext = {}): stri
     allowed.add(time.minutes);
     if (time.ambiguous && time.minutes < 12 * 60) allowed.add(time.minutes + 12 * 60);
   }
-  for (const time of clockTimes(t)) {
-    if (time.minutes === null) return 'filter_time';
+  const timesOk = (part: string, more: ReadonlySet<number> | null): boolean => clockTimes(part).every((time) => {
+    if (time.minutes === null) return false;
     const alt = time.minutes < 12 * 60 ? time.minutes + 12 * 60 : time.minutes;
-    if (!allowed.has(time.minutes) && !(time.ambiguous && allowed.has(alt))) return 'filter_time';
-  }
+    const ok = (m: number) => allowed.has(m) || more?.has(m) === true;
+    return ok(time.minutes) || (time.ambiguous && ok(alt));
+  });
+  if (typeof ctx.pageShift === 'string' && ctx.pageShift.trim() !== '') {
+    // M067 (S6): sentence by sentence, because only a sentence about the shift may use the page's times.
+    const shift = new Set<number>();
+    for (const time of clockTimes(asciiDigits(ctx.pageShift))) {
+      if (time.minutes === null) continue;
+      shift.add(time.minutes);
+      if (time.ambiguous && time.minutes < 12 * 60) shift.add(time.minutes + 12 * 60);
+    }
+    if (!sentencesOf(t).every((s) => timesOk(s, saysShiftHours(s) && !INTERVIEW_TIME.test(s) ? shift : null))) return 'filter_time';
+  } else if (!timesOk(t, null)) return 'filter_time';
   return null;
 }
+
+/** The interview, its booking or joining it: a shift time from a page is never one of its times (S6). */
+const INTERVIEW_TIME = /\b(?:interviews?|call|meet|meeting|join\w*|book\w*|slots?|round)\b|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942|\u0915\u0949\u0932/i;
 
 const INTERVIEW_WORD = /\b(?:interview|call|meeting|conversation|round)\b|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942/i;
 
@@ -637,6 +671,8 @@ interface LexyTurn {
   p?: Prepared;
   website: boolean;
   dropped: Array<{ text: string; code: string }>;
+  /** M067: the page sections the model says its answer comes from. */
+  from: SourcePage[];
 }
 
 /**
@@ -645,7 +681,7 @@ interface LexyTurn {
  * `website` action, after the polish below; without it the result is exactly as before.
  */
 export async function proposeLexyReply(input: LexyChatInput, deps: LexyChatDeps = {}): Promise<LexyChatResult> {
-  const turn: LexyTurn = { website: false, dropped: [] };
+  const turn: LexyTurn = { website: false, dropped: [], from: [] };
   const polished = withoutBelowResult(await proposeLexyReplyUnpolished(input, deps, turn), input);
   let result: LexyChatResult = polished;
   try {
@@ -653,16 +689,19 @@ export async function proposeLexyReply(input: LexyChatInput, deps: LexyChatDeps 
   } catch {
     result = polished;
   }
+  // M067: the worker may send such an answer again when it is asked again (S2: the model's own statement).
+  if (result.kind === 'reply' && turn.from.length > 0) result = { ...result, pages: true };
   if (typeof deps.trace === 'function' && turn.p !== undefined) {
     try {
       const p = turn.p;
       const flagged = result.kind === 'reply' || result.kind === 'send_link' ? result : null;
       deps.trace({
-        promptVersion: lexyPromptVersionFor(lexyKnowledgeSent(p)),
+        promptVersion: lexyPromptVersionFor(lexyKnowledgeSent(p), p.pages !== undefined),
         itemIds: lexyItemsOf(p).map((i) => i.id),
         payItemId: flagged?.pay === true ? (p.knowledge?.payItemId ?? null) : null,
         website: flagged?.website === true,
         dropped: turn.dropped,
+        ...(p.pages !== undefined ? { from: turn.from.map((s) => ({ id: s.id, title: s.title, source: s.sourceLabel ?? '' })) } : {}),
       });
     } catch {
       /* a trace never changes a reply */
@@ -768,15 +807,28 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     }
     if (!ACTIONS.has(action)) return honest({ kind: 'fallback', code: 'model_bad_action' }, aiQuestion);
     const allowed = actionsFor(p.status);
-    let text = answer.reply.replace(/\s+/g, ' ').trim();
+    // M067 (S2): which pages the answer came from, and no page id in the words themselves.
+    turn.from = pagesUsed(raw, p.pages);
+    let text = withoutPageRefs(answer.reply, p.pages).replace(/\s+/g, ' ').trim();
     const items = lexyItemsOf(p);
     const filterCtx: LexyFilterContext = {
       jobDescription: p.description, approvedAnswers: p.answers, inviteStatus: p.status,
       ...(items.length > 0 ? { knowledge: items.map((i) => i.text) } : {}),
+      ...(p.pages !== undefined ? { pageShift: pageShiftText(p.pages) } : {}),
     };
+    const approvedText = p.answers.map((a) => a.answer).join('\n');
+    const pageCheck = p.pages === undefined ? null : pageReplyCheck({
+      pages: p.pages, title: p.title, job: p.description, notes: items.map((i) => i.text).join('\n'), approved: approvedText,
+      facts: LEXY_FACTS.join('\n'),
+    }, 'filter_unapproved_fact');
+    const baseFilter = pageCheck === null
+      ? filterLexyReply
+      // M067 (S5, S6, S7): with pages, the same filter and then the stricter checks, on every word she writes.
+      : (x: string, ctx: LexyFilterContext) => filterLexyReply(x, ctx)
+        ?? (promisesLater(x, approvedText) ? 'filter_promise' : null) ?? pageCheck(x);
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
-    const filter = typeof deps.trace !== 'function' ? filterLexyReply : (x: string, ctx: LexyFilterContext) => {
-      const code = filterLexyReply(x, ctx);
+    const filter = typeof deps.trace !== 'function' ? baseFilter : (x: string, ctx: LexyFilterContext) => {
+      const code = baseFilter(x, ctx);
       // Quality round (minor 7): an empty "reply" is no dropped sentence.
       if (code !== null && code !== 'filter_empty' && x.trim() !== '' && sentencesOf(x.trim()).length === 1 && !turn.dropped.some((d) => d.text === x.trim() && d.code === code)) {
         turn.dropped.push({ text: x.trim(), code });

@@ -14,6 +14,8 @@
  * This module imports nothing from chat.ts or lexy-chat.ts (they import it): no import cycle.
  */
 
+import { sanitizePages, type SourcePage } from './source-pages.js';
+
 export type KnowledgeBot = 'christy' | 'lexy' | 'both';
 export type KnowledgeHeading = 'pay' | 'location' | 'timings' | 'the_call' | 'the_interview' | 'after' | 'company' | 'other';
 
@@ -54,6 +56,11 @@ export interface TurnKnowledge {
   payItemId: string | null;
   /** The admin's https address, else null. Never sent to the model: code writes the line. */
   website: string | null;
+  /**
+   * M067 "Sources": the live sections of web pages and files for this turn (source-pages.ts). They are no notes:
+   * `sanitizeTurnKnowledge` leaves them out, and nothing here reads them. Absent: every byte is as before.
+   */
+  pages?: readonly SourcePage[];
 }
 
 /**
@@ -66,6 +73,8 @@ export interface KnowledgeTrace {
   payItemId: string | null;
   website: boolean;
   dropped: Array<{ text: string; code: string }>;
+  /** M067: the page sections the model says it used (`from`), only when pages were sent. */
+  from?: Array<{ id: string; title: string; source: string }>;
 }
 
 // Each rule is a note in the USER json (like TAP_RULE and TEAM_NOTE), sent only when knowledge is.
@@ -203,6 +212,13 @@ export function knowledgeTextOf(k: TurnKnowledge | undefined): string | undefine
   return k.items.map((i) => i.text).join('\n');
 }
 
+/** M067: the turn's page sections, re-checked; undefined when there is none (the turn is then byte for byte as before). */
+export function turnPagesOf(k: unknown): readonly SourcePage[] | undefined {
+  if (k === null || typeof k !== 'object' || Array.isArray(k)) return undefined;
+  const pages = sanitizePages((k as { pages?: unknown }).pages);
+  return pages.length > 0 ? pages : undefined;
+}
+
 /** A failed knowledge read, with a code for the log (never a text). */
 export class KnowledgeUnreadError extends Error {
   readonly code: string;
@@ -237,6 +253,42 @@ export function knowledgeReader(
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
+  };
+}
+
+/**
+ * M067 (S3): the notes and the live page sections of one turn, read side by side, each within the same time limit, so
+ * a turn never waits longer than for the notes alone. A failed section read is told once (a code, never a text) and
+ * the turn goes without pages. A failed note read fails the turn's knowledge as before, pages included: a page must
+ * not speak on a turn that cannot see the note that corrects it.
+ */
+export function knowledgeWithPagesReader(
+  notes: (id: string) => Promise<TurnKnowledge | undefined>,
+  read: (id: string) => Promise<Record<string, unknown>>,
+  unread: (code: string) => void,
+  timeoutMs = KNOWLEDGE_READ_TIMEOUT_MS,
+): (id: string) => Promise<TurnKnowledge | undefined> {
+  return async (id) => {
+    const pagesOf = async (): Promise<readonly SourcePage[]> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new KnowledgeUnreadError('timeout')), timeoutMs);
+      });
+      try {
+        const answer = await Promise.race([read(id), timeout]);
+        const status = answer !== null && typeof answer === 'object' ? answer.status : undefined;
+        if (status !== 'ok') throw new KnowledgeUnreadError(typeof status === 'string' ? status : 'bad_answer');
+        return answer.enabled === true ? sanitizePages(answer.pages) : [];
+      } catch (err) {
+        unread(knowledgeUnreadCode(err));
+        return [];
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    };
+    const [note, pages] = await Promise.all([notes(id), pagesOf()]);
+    if (pages.length === 0) return note;
+    return { ...(note ?? { items: [], payText: null, payItemId: null, website: null }), pages };
   };
 }
 
