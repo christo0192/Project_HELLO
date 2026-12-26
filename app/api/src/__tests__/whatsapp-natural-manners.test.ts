@@ -197,7 +197,7 @@ describe('N8, N50: the Hinglish texts', () => {
     'tap_calling', 'tap_soon', 'tap_out_of_hours', 'tap_tomorrow', 'tap_booked', 'tap_closed', 'tap_missed', 'tap_lapsed', ...Object.keys(NATURAL_TEXT_CODES), 'nat_fb_b', 'nat_call', 'nat_now', `bkask_${SLOT}`, `bkok_${SLOT}`, `bkmoved_${SLOT}`, `bkhave_${SLOT}`, `bktaken_${SLOT}`, 'bknone', 'bkcancelled',
     'lexy_fallback', 'lexy_link', 'lexy_booked', 'lexy_confirm_no', 'lexy_confirm_stop', 'lexy_not_interested'];
   const ctx = { firstName: 'Asha', jobTitle: 'Sales Associate' } as never as object;
-  const words = (code: string, voice: string | null) => renderReply(code, null, code === 'nat_role' ? 'You have more than one application with us. Which one is this about?\n1. Sales Associate\n2. Support Lead' : 'x', { ...ctx, voice } as never);
+  const words = (code: string, voice: string | null) => renderReply(code, null, code === 'nat_role' ? 'You have more than one application with us. Which one is this about?\n1. Sales Associate\n2. Support Lead' : /^(?:chat|staff)/.test(code) ? 'x' : null, { ...ctx, voice } as never);
   it('natural chat alone sends no Hinglish: `en` and no voice are the words of release A', () => {
     const hi = new Set(NATURAL_DRAFT_TEXTS.map((t) => t.replace(/\{.*$/, '')));
     for (const code of CODES) for (const voice of ['en', null]) {

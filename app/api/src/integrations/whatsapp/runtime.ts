@@ -57,7 +57,7 @@ import { runLexyChatTick } from './lexy-chat-worker.js';
 import { runLexyPreflight, type LexyPreflightResult } from './lexy-preflight.js';
 import { lexyBookingState, type LexyBooking } from './lexy-sender.js';
 import { runSenderTick } from './sender.js';
-import { createSupabaseLexyStore, createSupabaseWhatsappStore, type LexyStore, type WhatsappStore } from './store.js';
+import { createSupabaseLexyStore, createSupabaseWhatsappStore, type Json, type LexyStore, type WhatsappStore } from './store.js';
 import { inboundTicks, type TickMemory } from './natural-ticks.js';
 import { wakeChatAfterQuiet, withNaturalLexyTurns, withNaturalTurns } from './natural-turns.js';
 import { knowledgeReader, knowledgeUnreadLogDue, knowledgeWithPagesReader } from './knowledge.js';
@@ -173,17 +173,29 @@ export function withSenderWake(store: WhatsappStore, wakeSender: () => void): Wh
       return r;
     };
   }
+  // N70: a fixed text with the AI line in front of it.
+  const { settleLed } = store;
+  if (typeof settleLed === 'function') {
+    out.settleLed = async (...a) => {
+      const r = await settleLed(...a);
+      wakeSenderAfterSettle(r, wakeSender);
+      return r;
+    };
+  }
   return out;
 }
 
 export function withLexySenderWake(store: LexyStore, wakeSender: () => void): LexyStore {
+  const { settleLed } = store;
+  const woken = async (settle: Promise<Json>): Promise<Json> => {
+    const r = await settle;
+    wakeSenderAfterSettle(r, wakeSender);
+    return r;
+  };
   return {
     ...store,
-    chatSettle: async (...a) => {
-      const r = await store.chatSettle(...a);
-      wakeSenderAfterSettle(r, wakeSender);
-      return r;
-    },
+    chatSettle: (...a) => woken(store.chatSettle(...a)),
+    ...(typeof settleLed === 'function' ? { settleLed: (...a: Parameters<typeof settleLed>) => woken(settleLed(...a)) } : {}),
   };
 }
 

@@ -29,7 +29,6 @@
 import { env } from '../../lib/env.js';
 import type { DeepseekRunner } from '../../lib/deepseek.js';
 import {
-  AI_ADMISSION,
   CHAT_REPLY_FILTERS,
   CURLY_QUOTES,
   RELATIVE_TIME,
@@ -45,8 +44,6 @@ import {
   clockTimes,
   getWhatsappChatRunner,
   candidateAsked,
-  isAiQuestion,
-  saysAiPlainly,
   joinKnowledgeLines,
   keepPassing,
   knowledgeTurnOf,
@@ -88,6 +85,7 @@ import {
 } from './knowledge.js';
 import { PAGES_VERSION_SUFFIX, pageShiftText, pagesForPrompt, pagesUsed, saysShiftHours, withoutPageRefs, type SourcePage } from './source-pages.js';
 import { pageReplyCheck } from './source-reply-check.js';
+import { isAiQuestion, withAiAnswer } from './ai-answer.js';
 import { CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, mayAskWhoSheIs, unansweredOf, withoutAiLine } from './natural-manners.js';
 
 // ---------------------------------------------------------------------------------------------
@@ -156,7 +154,8 @@ export type LexyChatResult =
    */
   | { kind: 'unknown'; topic: LexyTopic; text?: string | null; code?: string }
   /** Send the confirmation buttons (`lexy_confirm_no` / `lexy_confirm_stop`); only a tap acts (W9, F2). */
-  | { kind: 'confirm'; action: 'no' | 'stop' }
+  /** N70: `ai` when they asked if she is an AI: the approved line goes in front of the question. */
+  | { kind: 'confirm'; action: 'no' | 'stop'; ai?: true }
   /** Any failure, code `^[a-z0-9_]{1,48}$`. Send LEXY_REPLY_FALLBACK (`lexy_fallback`). */
   | { kind: 'fallback'; code: string };
 
@@ -648,26 +647,6 @@ export function mentionsLinkHandover(text: string): boolean {
 // The call
 // ---------------------------------------------------------------------------------------------
 
-function honestToday(result: LexyChatResult, aiQuestion: boolean): LexyChatResult {
-  if (!aiQuestion || result.kind === 'confirm') return result;
-  if (result.kind === 'reply') return AI_ADMISSION.test(result.text) ? result : { kind: 'reply', text: LEXY_REPLY_AI_DISCLOSURE };
-  if (result.kind === 'send_link') {
-    return result.text !== null && AI_ADMISSION.test(result.text) ? result : { kind: 'send_link', text: LEXY_REPLY_AI_DISCLOSURE };
-  }
-  return { kind: 'reply', text: LEXY_REPLY_AI_DISCLOSURE };
-}
-
-/** M066 release C, a natural turn: as Christy's `honestNatural`, with Lexy's own approved line. */
-function honestNatural(result: LexyChatResult, unanswered: readonly string[]): LexyChatResult {
-  if (!unanswered.some(isAiQuestion) || result.kind === 'confirm') return result;
-  const said = result.kind === 'fallback' ? null : (result.text ?? null);
-  if (said !== null && saysAiPlainly(said)) return result;
-  if (result.kind !== 'fallback' && unanswered.some((t) => !isAiQuestion(t) && candidateAsked(t))) {
-    return { ...result, text: said === null ? LEXY_REPLY_AI_DISCLOSURE : `${LEXY_REPLY_AI_DISCLOSURE} ${said}` };
-  }
-  return result.kind === 'send_link' ? { kind: 'send_link', text: LEXY_REPLY_AI_DISCLOSURE } : { kind: 'reply', text: LEXY_REPLY_AI_DISCLOSURE };
-}
-
 function topicOf(value: unknown): LexyTopic {
   return typeof value === 'string' && (LEXY_TOPICS as readonly string[]).includes(value.trim().toLowerCase())
     ? (value.trim().toLowerCase() as LexyTopic)
@@ -798,14 +777,13 @@ function finishLexyKnowledgeTurn(core: LexyChatResult, p: Prepared, askedWebsite
 }
 
 async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDeps, turn: LexyTurn): Promise<LexyChatResult> {
-  let aiQuestion = false;
-  let honest: (result: LexyChatResult, aiQuestion: boolean) => LexyChatResult = honestToday;
+  let honest: (result: LexyChatResult, act?: boolean) => LexyChatResult = (result) => result;
   try {
     const p = prepare(input);
     if ('code' in p) return { kind: 'fallback', code: p.code };
     turn.p = p;
-    aiQuestion = isAiQuestion(p.latest);
-    if (p.natural) honest = (result) => honestNatural(result, p.unanswered);
+    // N70: as Christy's, with Lexy's own approved line.
+    honest = (result, act) => withAiAnswer(result, { unanswered: p.unanswered, line: LEXY_REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf }, act);
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;
@@ -820,24 +798,24 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
         maxTokens: WHATSAPP_CHAT_MAX_TOKENS,
       });
     } catch (err) {
-      return honest({ kind: 'fallback', code: chatErrorCode(err) }, aiQuestion);
+      return honest({ kind: 'fallback', code: chatErrorCode(err) });
     }
 
     const answer = typeof raw === 'string' ? parseModelAnswer(raw) : null;
-    if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' }, aiQuestion);
+    if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' });
     let action = answer.action === 'link' ? 'send_link' : answer.action;
     // M057: `website` exists only with an official website; its words are a reply, code adds the line.
     if (action === 'website' && lexyWebsiteOf(p) !== null) {
       turn.website = true;
       action = 'reply';
     }
-    if (!ACTIONS.has(action)) return honest({ kind: 'fallback', code: 'model_bad_action' }, aiQuestion);
+    if (!ACTIONS.has(action)) return honest({ kind: 'fallback', code: 'model_bad_action' });
     const allowed = actionsFor(p.status);
     // M067 (S2): which pages the answer came from, and no page id in the words themselves.
     turn.from = pagesUsed(raw, p.pages);
     let text = withoutPageRefs(answer.reply, p.pages).replace(/\s+/g, ' ').trim();
     // M066 release C (N48): not asked, she does not say she is an AI. Nothing else left: the no-detail line.
-    if (p.natural && text !== '' && !mayAskWhoSheIs(p.unanswered)) {
+    if (p.natural && text !== '' && !mayAskWhoSheIs(p.unanswered) && !p.unanswered.some(isAiQuestion)) {
       const words = withoutAiLine(text, sentencesOf);
       if (words === null && action === 'reply') return { kind: 'unknown', topic: topicOf(readTopic(raw)), code: 'ai_line_only' };
       text = words ?? '';
@@ -870,17 +848,17 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     };
     const keepChecked = (x: string): string | null => keepPassingSentences(x, (y) => filter(y, filterCtx));
 
-    if (action === 'stop') return { kind: 'confirm', action: 'stop' };
+    if (action === 'stop') return honest({ kind: 'confirm', action: 'stop' });
     if (action === 'no') {
       // Booked: not interested means cancelling, which only the candidate can do, from the invite.
-      if (p.status === 'booked') return honest({ kind: 'reply', text: LEXY_REPLY_CANCEL_HOW }, aiQuestion);
+      if (p.status === 'booked') return honest({ kind: 'reply', text: LEXY_REPLY_CANCEL_HOW }, true);
       // Interviewed (F7): nothing to cancel and nothing is "booked": her own checked words, else the
       // approved no-detail line.
       if (p.status === 'interviewed') {
         const refusedWords = text === '' || input.natural === true ? 'filter_empty' : filter(text, filterCtx);
-        return honest(refusedWords === null ? { kind: 'reply', text } : { kind: 'unknown', topic: 'process' }, aiQuestion);
+        return honest(refusedWords === null ? { kind: 'reply', text } : { kind: 'unknown', topic: 'process' });
       }
-      return { kind: 'confirm', action: 'no' };
+      return honest({ kind: 'confirm', action: 'no' });
     }
     if (action === 'unknown') {
       // Words before the approved line pass the same filter as any reply; refused words are dropped.
@@ -891,40 +869,38 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
         text === '' ? { kind: 'unknown', topic }
           : refusedWords === null ? { kind: 'unknown', topic, text }
             : kept !== null ? { kind: 'unknown', topic, text: kept } : { kind: 'unknown', topic, code: refusedWords },
-        aiQuestion,
       );
     }
     if (action === 'send_link') {
-      if (!allowed.includes('send_link')) return honest(linkWhenBooked(p), aiQuestion);
+      if (!allowed.includes('send_link')) return honest(linkWhenBooked(p), true);
       // Words the filter refuses are dropped; the link still goes. The code says why, for the logs and the evaluation.
       const refusedWords = text === '' ? null : filter(text, filterCtx);
       const kept = refusedWords === null ? null : keepChecked(text);
       return honest(
         refusedWords === null ? { kind: 'send_link', text: text === '' ? null : text }
           : kept !== null ? { kind: 'send_link', text: kept } : { kind: 'send_link', text: null, code: refusedWords },
-        aiQuestion,
       );
     }
 
     // reply
     const refused = filter(text, filterCtx);
     if (refused !== null) {
-      if (refused === 'filter_empty') return honest({ kind: 'fallback', code: 'model_empty_reply' }, aiQuestion);
+      if (refused === 'filter_empty') return honest({ kind: 'fallback', code: 'model_empty_reply' });
       const { kept, dropped } = keepPassing(text, (x) => filter(x, filterCtx));
-      if (kept === null) return honest({ kind: 'unknown', topic: topicOf(readTopic(raw)), code: refused }, aiQuestion);
+      if (kept === null) return honest({ kind: 'unknown', topic: topicOf(readTopic(raw)), code: refused });
       // Simulation 2026-12-22 (problem 9): a dropped sentence that answered what she may not (an invented fact,
       // a promise, money) leaves part of the question open: the no-detail line follows her kept words (the
       // worker decides, as for "unknown").
-      if (dropped.some((c) => LEXY_CONTENT_CODES.has(c))) return honest({ kind: 'unknown', topic: topicOf(readTopic(raw)), text: kept }, aiQuestion);
+      if (dropped.some((c) => LEXY_CONTENT_CODES.has(c))) return honest({ kind: 'unknown', topic: topicOf(readTopic(raw)), text: kept });
       text = kept;
     }
     // "Here is the link" with no link: the code sends it (or, once booked, says where the booking is).
     if (mentionsLinkHandover(text)) {
-      return honest(allowed.includes('send_link') ? { kind: 'send_link', text } : linkWhenBooked(p), aiQuestion);
+      return honest(allowed.includes('send_link') ? { kind: 'send_link', text } : linkWhenBooked(p), true);
     }
-    return honest({ kind: 'reply', text }, aiQuestion);
+    return honest({ kind: 'reply', text });
   } catch {
-    return honest({ kind: 'fallback', code: 'internal' }, aiQuestion);
+    return honest({ kind: 'fallback', code: 'internal' });
   }
 }
 

@@ -18,10 +18,11 @@
  */
 import { proposeLexyReply, type LexyChatDeps, type LexyChatInput, type LexyChatMessage, type LexyChatResult } from './lexy-chat.js';
 import { renderReply, templateKeyOf } from './render.js';
+import { isAiQuestion, saysAiPlainly } from './ai-answer.js';
 import { naturalNoDetail, repeatedAnswer } from './natural-manners.js';
-import type { ClaimedLexyChat, LexyStore } from './store.js';
+import type { ClaimedLexyChat, Json, LexyStore } from './store.js';
 import { candidateAsked, repeatsKnowledgeAnswer, repeatsPageAnswer } from './chat.js';
-import { saidAgain, chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
+import { LEXY_REPLY_AI_DISCLOSURE, saidAgain, chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
 import { knowledgeUnreadCode, knowledgeUnreadLogDue, type TurnKnowledge } from './knowledge.js';
 
 export const LEXY_CHAT_CLAIM_LIMIT = 5;
@@ -106,6 +107,8 @@ export interface LexySettleArgs {
   fixed?: boolean;
   /** 0222 v7, kind unknown: which fixed line. */
   fixedCode?: string;
+  /** N70, kind confirm: the approved AI line, in front of the question. */
+  lead?: string;
   /** 0222 v8, kind send_link: the candidate says the link does not open, so a new one goes anyway. */
   newLink?: boolean;
 }
@@ -149,6 +152,11 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput, hinglish = 
         if (again !== null) return asked && !known ? { kind: 'unknown', text: again, action: null, topic: 'other', fixed: false } : { kind: 'reply', text: again, action: null, topic: null };
         // M057 quality round: with knowledge, one item answering two questions goes again after a short lead.
         if (known) return { kind: 'reply', text: saidAgain(p.text, chatLanguageOf(latest)), action: null, topic: null };
+        // N70: asked again if she is an AI, she says it again, in the same words. Another question is listed for staff.
+        if (trailingCandidate(input).some(isAiQuestion) && saysAiPlainly(p.text)) {
+          return trailingCandidate(input).some((t) => candidateAsked(t) && !isAiQuestion(t)) ? { kind: 'unknown', text: p.text.slice(0, 1000), action: null, topic: 'other', fixed: false }
+            : { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };
+        }
         return none('other', true);
       }
       return { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };
@@ -160,7 +168,8 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput, hinglish = 
     case 'unknown': {
       const words = p.text ? p.text.slice(0, 1000) : null;
       if (words === null) return none(p.topic, false);
-      if (same(words)) return none(p.topic, true);
+      // N70: an answer to "are you an AI?" is never swapped for a no-detail line, said before or not.
+      if (same(words) && !(trailingCandidate(input).some(isAiQuestion) && saysAiPlainly(words))) return none(p.topic, true);
       // Simulation 2026-12-22 (problems 9, 10): her words go alone only when they already say she has no detail,
       // or when the candidate asked nothing (a thank-you); otherwise the no-detail line follows, however long
       // the words are (L02: "No Google account is needed..." answered neither question).
@@ -169,7 +178,7 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput, hinglish = 
       return none(p.topic, false, words);
     }
     case 'confirm':
-      return { kind: 'confirm', text: null, action: p.action, topic: null };
+      return { kind: 'confirm', text: null, action: p.action, topic: null, ...(p.ai === true ? { lead: LEXY_REPLY_AI_DISCLOSURE } : {}) };
     default:
       return { kind: 'fallback', text: null, action: null, topic: null };
   }
@@ -227,10 +236,18 @@ export async function runLexyChatTick(deps: {
     if (proposal.kind === 'fallback') deps.log?.('whatsapp_lexy_chat_fallback', { code: proposal.code });
     if (proposal.kind === 'unknown' && proposal.code) deps.log?.('whatsapp_lexy_chat_filtered', { code: proposal.code });
     let a = settleArgs(proposal, input, item.hinglish === true);
-    let settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, a.text, a.action, a.topic, clock().toISOString(), a.fixed, a.fixedCode, a.newLink);
+    // N70: as Christy's `settleLed`. Not deployed: the question goes without the line, as before.
+    let settled: Json = { status: 'not_deployed' };
+    if (a.lead !== undefined && typeof deps.store.settleLed === 'function') {
+      settled = await deps.store.settleLed(item.thread_id, item.claimed_at, 'lexy', { kind: a.kind, text: a.text, action: a.action, topic: a.topic }, a.lead, clock().toISOString());
+    }
+    if (settled.status === 'not_deployed') {
+      settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, a.text, a.action, a.topic, clock().toISOString(), a.fixed, a.fixedCode, a.newLink);
+    }
     if (settled.status === 'invalid_request' && a.kind !== 'fallback') {
-      a = settleArgs({ kind: 'fallback', code: 'settle_refused' });
-      settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, null, null, null, clock().toISOString());
+      // N70: a question that no longer fits the thread is not asked; that they asked if she is an AI is answered all the same.
+      a = settleArgs(a.lead === undefined ? { kind: 'fallback', code: 'settle_refused' } : { kind: 'reply', text: a.lead });
+      settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, a.text, null, null, clock().toISOString());
     }
     // M066 (N4): `superseded` sends nothing and is never settled again.
     const key = settled.status === 'ok' ? String(settled.sent) : settled.status === 'superseded' ? 'superseded' : `error_${String(settled.status)}`;

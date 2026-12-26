@@ -67,6 +67,7 @@ import {
   type WhatsappLane,
   type WhatsappTemplateKey,
 } from './texts.js';
+import { ledText } from './ai-answer.js';
 import {
   NATURAL_ASK_CALL,
   NATURAL_ASK_NOW,
@@ -265,6 +266,7 @@ function naturalReply(code: string, voice: NaturalVoice | null, handoffContact: 
 /**
  * A fixed reply by its code. `chat` is the model's checked words (text from the claim). Null for an
  * unknown code: the sender then fails the row (`unknown_code`) rather than send anything else.
+ * N70: with any other code `chatText` is a line that goes in front of the fixed text.
  */
 export function renderReply(
   code: string | null,
@@ -273,7 +275,16 @@ export function renderReply(
   ctx: RenderContext = {},
 ): OutgoingReply | null {
   const r = renderEnglish(code, handoffContact, chatText, ctx);
-  return typeof code === 'string' && naturalVoiceOf(ctx.voice) === 'hi' ? inHinglish(code, r, handoffContact) : r;
+  const own = typeof code === 'string' && naturalVoiceOf(ctx.voice) === 'hi' ? inHinglish(code, r, handoffContact) : r;
+  return typeof code === 'string' && !WORDS_CODES.has(code) ? led(own, chatText) : own;
+}
+
+/** The codes whose stored words are the message itself. */
+const WORDS_CODES: ReadonlySet<string> = new Set(['chat', 'chat_tap', 'staff', 'nat_role']);
+
+/** N70: a fixed text whose row carries words: the approved AI line, in front of the text. The buttons stay. */
+function led(r: OutgoingReply | null, line: string | null | undefined): OutgoingReply | null {
+  return r === null || typeof line !== 'string' || line.trim() === '' ? r : { ...r, body: ledText(line.trim(), r.body) ?? r.body };
 }
 
 function renderEnglish(

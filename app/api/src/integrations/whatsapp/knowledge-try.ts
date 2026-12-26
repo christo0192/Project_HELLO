@@ -347,6 +347,11 @@ export async function runKnowledgeTry(
           return { status: 'ok', tap: true, sent: 'chat_tap' };
         },
       } : {}),
+      // N70: the AI line in front of a fixed text, as the database joins them.
+      settleLed: async (_t: string, _c: string, _fn: string, args: Record<string, unknown>, lead: string) => {
+        settled.push({ kind: String(args.kind), text: lead, action: typeof args.action === 'string' ? args.action : null });
+        return { status: 'ok', sent: String(args.kind) };
+      },
     } as unknown as WhatsappStore;
     let proposal: ChatResult | null = null;
     await runChatTick({
@@ -385,13 +390,13 @@ export async function runKnowledgeTry(
     } else if (s.kind === 'confirm' && s.action !== null && !(s.action === 'yes' && !(situation.lane === 'cold' && situation.answer === null))
       && !(s.action === 'tomorrow' && situation.lane === 'cold' && situation.answer !== 'yes')) {
       outcome = 'buttons';
-      const m = fixedMessage(renderReply(`confirm_${s.action}`, handoffContact, null, { voice }), 'confirm');
+      const m = fixedMessage(renderReply(`confirm_${s.action}`, handoffContact, s.text, { voice }), 'confirm');
       if (m) messages.push(m);
     } else {
       // A fallback, or a confirmation the thread cannot take (0216 settles it as the fallback).
       outcome = 'fallback';
       const open = situation.lane === 'cold' && situation.answer === null;
-      const m = fixedMessage(renderReply(open ? 'fallback_buttons' : 'fallback', handoffContact, null, { voice }), 'fallback');
+      const m = fixedMessage(renderReply(open ? 'fallback_buttons' : 'fallback', handoffContact, s.kind === 'confirm' ? s.text : null, { voice }), 'fallback');
       if (m) messages.push({ ...m, note: fallbackReasonMessage(fallbackCode ?? (p !== null && p.kind === 'fallback' ? p.code : 'internal')) });
     }
   } else {
@@ -416,6 +421,10 @@ export async function runKnowledgeTry(
       chatSettle: async (_t: string, _c: string, kind: string, text: string | null, action: string | null, _topic: string | null, _now: string, fixed?: boolean, fixedCode?: string) => {
         settled.push({ kind, text, action, ...(fixed === undefined ? {} : { fixed }), ...(fixedCode === undefined ? {} : { fixedCode }) });
         return { status: 'ok', sent: kind };
+      },
+      settleLed: async (_t: string, _c: string, _fn: string, args: Record<string, unknown>, lead: string) => {
+        settled.push({ kind: String(args.kind), text: lead, action: typeof args.action === 'string' ? args.action : null });
+        return { status: 'ok', sent: String(args.kind) };
       },
     } as unknown as LexyStore;
     let proposal: LexyChatResult | null = null;
@@ -457,7 +466,7 @@ export async function runKnowledgeTry(
       }
     } else if (s.kind === 'confirm' && s.action !== null) {
       outcome = 'buttons';
-      const m = fixedMessage(lexyReply(`lexy_confirm_${s.action}`), 'confirm');
+      const m = fixedMessage(renderReply(`lexy_confirm_${s.action}`, null, s.text), 'confirm');
       if (m) messages.push(m);
     } else {
       outcome = 'fallback';

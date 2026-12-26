@@ -187,6 +187,11 @@ export interface WhatsappStore {
   naturalExpire?(now: string): Promise<{ status: string; settled: number }>;
   /** `whatsapp_natural_voices`: {message id: voice}; {} on any error (the words of the day go). */
   naturalVoices?(ids: readonly string[]): Promise<Record<string, NaturalVoice>>;
+  /**
+   * N70 `whatsapp_natural_settle_led`: a turn that ends in a fixed text, with `lead` (the approved AI line) in front of
+   * that text, in one message. `args` as for `whatsapp_natural_settle`. `not_deployed` before it is applied.
+   */
+  settleLed?(threadId: string, claimedAt: string, fn: 'chat' | 'book' | 'again', args: Json, lead: string, now: string): Promise<Json>;
   /** End a turn with nothing sent (set by natural-turns.ts only). */
   chatFinish?(threadId: string, claimedAt: string, now: string): Promise<Json>;
   /** N44: end a turn with the open question again, or what is true about the call (set by natural-turns.ts only). */
@@ -374,6 +379,8 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
     },
     naturalSettle: (threadId, claimedAt, fn, args, now) =>
       call('whatsapp_natural_settle', { p_thread_id: threadId, p_claimed_at: claimedAt, p_fn: fn, p_args: args, p_now: now }),
+    settleLed: (threadId, claimedAt, fn, args, lead, now) =>
+      call('whatsapp_natural_settle_led', { p_thread_id: threadId, p_claimed_at: claimedAt, p_fn: fn, p_args: args, p_lead: lead, p_now: now }),
     async naturalExpire(now) {
       try {
         const { data, error } = await client.rpc('whatsapp_natural_expire', { p_now: now });
@@ -436,6 +443,8 @@ export interface LexyStore {
   /** M066 (0260), as on WhatsappStore. */
   naturalClaim?(now: string, limit: number, dailyTurns: number): Promise<{ status: string; items: ClaimedLexyChat[] }>;
   naturalSettle?(threadId: string, claimedAt: string, fn: NaturalSettleFn, args: Json, now: string): Promise<Json>;
+  /** N70, as on WhatsappStore. */
+  settleLed?(threadId: string, claimedAt: string, fn: 'lexy', args: Json, lead: string, now: string): Promise<Json>;
 }
 
 export function createSupabaseLexyStore(client: SupabaseClient): LexyStore {
@@ -500,6 +509,8 @@ export function createSupabaseLexyStore(client: SupabaseClient): LexyStore {
     },
     naturalSettle: (threadId, claimedAt, fn, args, now) =>
       call('whatsapp_natural_settle', { p_thread_id: threadId, p_claimed_at: claimedAt, p_fn: fn, p_args: args, p_now: now }),
+    settleLed: (threadId, claimedAt, fn, args, lead, now) =>
+      call('whatsapp_natural_settle_led', { p_thread_id: threadId, p_claimed_at: claimedAt, p_fn: fn, p_args: args, p_lead: lead, p_now: now }),
   };
 }
 

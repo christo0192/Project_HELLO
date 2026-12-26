@@ -424,8 +424,8 @@ describe('proposeChatReply: honest about being an AI', () => {
     }
   });
 
-  it('a confirmation is kept (the confirmation buttons decide)', async () => {
-    expect(await run('are you a bot? not interested anyway', { action: 'no', reply: '' })).toEqual({ kind: 'confirm', action: 'no' });
+  it('N70: a confirmation is kept (the confirmation buttons decide) and carries the answer', async () => {
+    expect(await run('are you a bot? not interested anyway', { action: 'no', reply: '' })).toEqual({ kind: 'confirm', action: 'no', ai: true });
   });
 });
 

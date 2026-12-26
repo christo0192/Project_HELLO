@@ -5,7 +5,7 @@
  *
  *   chat_rule, can_do   two keys of the USER json (the system prompts are full and unchanged)
  *   the AI line         a sentence in which she says she is an AI goes, unless a message she has not answered asks who
- *                       or what she is. Asked, she says so plainly: chat.ts and lexy-chat.ts `honest` see to that
+ *                       or what she is. Asked, she says so plainly: ai-answer.ts sees to that, in every chat
  *   repeats             the same answer again goes after "As I mentioned:", never swapped for "I don't know"
  *   T14, T15            the no-detail lines, only once confirmed (texts-natural-draft.ts)
  *
@@ -91,6 +91,11 @@ const SAYS_AI = new RegExp([
 
 export function saysSheIsAi(text: string): boolean {
   return SAYS_AI.test(text.replace(/[\u2018\u2019]/g, "'"));
+}
+
+/** The words in which she says it, or null. A "not" inside them ("I'm Christy, not a bot") is the caller's to see. */
+export function aiClaimOf(text: string): string | null {
+  return SAYS_AI.exec(text.replace(/[\u2018\u2019]/g, "'"))?.[0] ?? null;
 }
 
 const capital = (s: string): string => s.replace(/^\s*(\p{Ll})/u, (_m, c: string) => c.toUpperCase());
