@@ -43,8 +43,9 @@ export const RECORDING_INTEGRITY_SHA256_HEX_LENGTH = 64;
  */
 export interface RecordingBytesStorage {
   /**
-   * Resolve with `{ data }` on success or `{ error }` on failure — never
-   * throws. Fail-closed callers treat ANY error as "cannot verify".
+   * Resolve with `{ data }` on success or `{ error }` on failure. It can still
+   * reject, when the connection breaks inside the file. Fail-closed callers
+   * treat ANY error as "cannot verify".
    */
   download(
     objectKey: string,

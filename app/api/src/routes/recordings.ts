@@ -129,20 +129,18 @@ async function reverifyAttemptIntegrity(attempt: {
   egress_id: string | null;
 }): Promise<AttemptIntegrityOutcome> {
   const storage = supabaseRecordingBytesStorage(env.recordingsBucket);
-  // Side by side, because somebody waits to hear the recording. The verdict about the recording comes first:
-  // a manifest that cannot be read must not hide a recording that has to be quarantined.
-  const [verified, manifestRead] = await Promise.all([
-    verifyRecordingBytes(
-      {
-        objectKey: attempt.recording_object_key,
-        expectedSha256: attempt.recording_sha256,
-        knownSizeBytes: attempt.recording_size_bytes,
-        maxBytes: env.recordingMaxBytes,
-      },
-      storage,
-    ),
-    storage.download(attempt.recording_manifest_key).catch(() => null),
-  ]);
+  // Started now and waited for later, because somebody waits to hear the recording. The verdict about the
+  // recording comes first: a manifest that fails or hangs must not hold back a quarantine.
+  const manifestAnswer = storage.download(attempt.recording_manifest_key).catch(() => null);
+  const verified = await verifyRecordingBytes(
+    {
+      objectKey: attempt.recording_object_key,
+      expectedSha256: attempt.recording_sha256,
+      knownSizeBytes: attempt.recording_size_bytes,
+      maxBytes: env.recordingMaxBytes,
+    },
+    storage,
+  );
   if (verified.ok) {
     // The bytes that matched the digest. Without a digest nothing was read, and nothing is vouched for.
     if (!verified.bytes) return { status: 'storage_unavailable' };
@@ -154,6 +152,7 @@ async function reverifyAttemptIntegrity(attempt: {
     } catch {
       return { status: 'integrity_failed' };
     }
+    const manifestRead = await manifestAnswer;
     const manifest = manifestRead?.data;
     if (manifestRead?.error || !manifest) return { status: 'storage_unavailable' };
     try {
