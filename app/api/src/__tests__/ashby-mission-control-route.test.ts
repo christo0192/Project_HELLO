@@ -444,7 +444,8 @@ describe('GET /intake — is the Ashby import delayed?', () => {
   });
 
   it('measures "too old" by the interval the sync is set to, as the health read does', async () => {
-    const reconcileView = vi.fn(() => viewFrom({ ...FINE, last_success_at: hoursAgo(49), last_full_sync_at: hoursAgo(49) }));
+    // Ten hours: past the seven that always apply, within two passes of a sync that runs once a day.
+    const reconcileView = vi.fn(() => viewFrom({ ...FINE, last_success_at: hoursAgo(10), last_full_sync_at: hoursAgo(10) }));
     const delayed = async (interval: string) => (await request(appWithDeps('interviewer', {
       store: fakeStore(), probeReader: null, now: () => NOW, reconcileView,
       configSource: { ...activeEnv(), ASHBY_RECONCILE_INTERVAL_MS: interval },
