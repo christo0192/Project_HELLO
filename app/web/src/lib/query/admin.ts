@@ -16,7 +16,7 @@
  * Each key holds exactly what the `api.*` function returned, untransformed, so two sections reading the
  * same endpoint (the Overview and the Access tab, say) share one answer.
  *
- * Freshness: `FRESH.admin` (30 s) for a read that writes nothing; `FRESH.audited` (0: read on every
+ * Freshness: `FRESH.admin` (30 s) for a read that records nothing; `FRESH.audited` (0: read on every
  * visit, the held answer only painted first) for the reads the API records an audit row for. Which is
  * which was checked in app/api/src (the report lists where).
  */
@@ -41,7 +41,7 @@ export const ADMIN_READS = {
   audit: 'audit',
   /** GET /api/integrations/ashby/mission-control/health (writes nothing). */
   ashbyHealth: 'ashby-health',
-  /** GET /api/admin/funnel/summary (writes nothing). */
+  /** GET /api/admin/funnel/summary (no audit row; it may refresh the derived roll-up before it answers). */
   funnelSummary: 'funnel-summary',
   /** GET /api/admin/funnel/failures (writes nothing). */
   funnelFailures: 'funnel-failures',

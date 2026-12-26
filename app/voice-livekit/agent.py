@@ -10,6 +10,7 @@ import multiprocessing
 import re
 import time
 import asyncio
+import functools
 import inspect
 import logging
 import math
@@ -6015,6 +6016,13 @@ def classify_answer_text(
     return None
 
 
+def _midcall_withdrawal_reader(*, inbound: bool) -> "Callable[[Any], str | None]":
+    """The reader of the leg during the questions, for its turns and for the
+    words nobody had read when the line dropped."""
+    return (functools.partial(phone.classify_inbound_midcall_withdrawal, shared=classify_answer_text)
+            if inbound else phone.classify_outbound_midcall_withdrawal)
+
+
 def _gate_words_are_a_stop(text: str, *, inbound: bool = False) -> bool:
     """The gate's own word rule on words nobody read before the line ended."""
     if inbound:
@@ -7749,7 +7757,7 @@ async def _run_native_phone_screening(
     completed = list(state.completed_keys)
     if caller_words is None:
         caller_words = phone.CallerWords(
-            phone.midcall_withdrawal_reader(inbound=inbound_opening is not None))
+            _midcall_withdrawal_reader(inbound=inbound_opening is not None))
     # FIX 2 (live 2026-09-03, session ec9bd898): shared interrupt latch. The
     # session's `mark_delivered` (in `_run_phone_session`) sets this when a bot
     # turn ends by INTERRUPTION, and the coalescing guard below reads it to route
@@ -10053,7 +10061,7 @@ async def _run_native_phone_screening(
     # ── M009 PR-C (C7): mid-call withdrawal ───────────────────────────────
     #: The reader of the leg. Beside the three classes it knows a stop it is
     #: not sure of, `phone.MIDCALL_UNSURE`.
-    read_withdrawal = phone.midcall_withdrawal_reader(inbound=inbound_opening is not None)
+    read_withdrawal = _midcall_withdrawal_reader(inbound=inbound_opening is not None)
 
     def classify_withdrawal(text: Any) -> str | None:
         """The leg's reading. Once the question after an unsure turn was asked
@@ -21351,7 +21359,7 @@ async def _run_phone_session(
     user_turns: "asyncio.Queue[gate_judge.GateTurn]" = asyncio.Queue()
     # What the caller said that nothing has acted on yet; read by the teardown.
     caller_words = phone.CallerWords(
-        phone.midcall_withdrawal_reader(inbound=inbound_opening is not None))
+        _midcall_withdrawal_reader(inbound=inbound_opening is not None))
     # The gate's CURRENT question, as a speech-start anchor in ms. Set when the
     # gate begins asking, cleared when the gate returns. While set, a candidate
     # final whose SPEECH STARTED before it is never enqueued -- see

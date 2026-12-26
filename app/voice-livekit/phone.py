@@ -11293,14 +11293,17 @@ def _inbound_order(value: str) -> bool:
     ) and not phone_inbound.time_in_the_same_turn(value)
 
 
-def classify_inbound_midcall_withdrawal(text: Any) -> str | None:
+def classify_inbound_midcall_withdrawal(
+    text: Any, shared: "Callable[[Any], str | None] | None" = None,
+) -> str | None:
     """M065: `classify_midcall_withdrawal` on a call they made.
 
     ``opt_out`` only when the whole turn (a joined one as a whole too) is
     nothing but an order to stop the calls, or that and a plain
     reason of their own: a false stop blocks a number for good. Everything
     else that sounds like a stop or a withdrawal, to us or to the shared
-    reader, is ``unsure`` and gets the confirmation question."""
+    reader, is ``unsure`` and gets the confirmation question. ``shared``: the
+    reply reader of the gate; a stop it hears is never passed over here."""
     value = phone_inbound.in_plain_words(phone_inbound.without_keep_requests(_wd_normalise(text)))
     ours = _inbound_order(value) or phone_inbound.asks_for_the_list(value)
     if ours and phone_inbound.nothing_but_the_order(value):
@@ -11311,6 +11314,9 @@ def classify_inbound_midcall_withdrawal(text: Any) -> str | None:
     if found is None and phone_inbound.sounds_like_a_stop(value) and not (
             is_callback_request(value) or phone_inbound.time_in_the_same_turn(value)):
         return MIDCALL_UNSURE  # another time has its own road
+    if found is None and shared is not None and phone_inbound.heard_as_a_stop(
+            text, shared, during=True) and not is_callback_request(value):
+        return MIDCALL_UNSURE
     return found
 
 

@@ -380,7 +380,7 @@ _WRONG_WORDS_RE = re.compile(r"\b(?:wrong|galat) (?:number|person)\b|\bgot the w
 #: What limits a "don't call me" to a time or to one phone.
 _LIMIT = (
     r"(?:right now|now(?! (?:i|on|that|my|we)\b)|today|tonight|tomorrow|at the moment|at this (?:time|moment|hour)|"
-    r"(?:after|before|between|at) (?!this|my|all|the end)\w+|before(?= *(?:[.,!?]|$))|at my (?:work|office|job)|during|until|till|while|when|yet|(?:so |this |that |too )?(?:early|late)|"
+    r"(?:after|before|between|at) (?!this|my|all|the end|today\b|now\b|tomorrow\b)\w+|before(?= *(?:[.,!?]|$))|at my (?:work|office|job)|during|until|till|while|when|yet|(?:so |this |that |too )?(?:early|late)|"
     r"in the (?:morning|afternoon|evening|night|middle)|this (?:morning|afternoon|evening|week)|for (?:now|today|some time)|"
     r"(?:this|the next|next|all) (?:week|weekend|month)|"
     r"on (?:my|the) (?:office|work|home|other|personal|old|company|landline|second)|on (?:weekends?|weekdays?|"
@@ -395,8 +395,7 @@ _BEFORE_LIMIT_RE = re.compile(
 #: "Don't call me now, I'm driving": this moment, not for good.
 _NOT_FOR_GOOD_RE = re.compile(
     r"\b(?:do not|don't|dont) call me (?:(?:ma'?am|madam|sir|mister|miss|mrs|mr|auntie?|uncle|bro|boss|dear)\b|"
-    r"[a-z]+[,.;]? (?=(?:it's|it is|my name|i'm|i am|call me) [a-z]+)(?<!again )(?<!again, )(?<!please )(?<!please, )"
-    r"(?<!anymore )(?<!anymore, )(?<!ever )(?<!ever, )(?<!here )(?<!here, )(?<!now )(?<!now, )(?<!back )(?<!back, ))|"
+    r"(?!(?:again|please|anymore|ever|here|now|back|later)\b)[a-z]+[,.;]? (?=(?:it's|it is|my name|i'm|i am|call me) [a-z]+))|"
     r"\b(?:do not|don't|dont) call(?: me| us)?(?: please)?(?: (?:right now|now|today|tonight|at the moment|at this time))?"
     r"[,;]? (?=(?:i'm|i am|we're|we are) (?:\w+ )?(?:driving|busy|working|in (?:a|another|my|the)|at (?:work|office|the)|"
     r"travell?ing|sleeping)\b)|"
@@ -412,15 +411,17 @@ _FOR_GOOD_RE = re.compile(r"\b(?:again|ever|anymore|any more|never|stop)\b", re.
 def without_a_passing_no(text: Any) -> str:
     """The reply without a "don't call me" that is about a name or this moment."""
     said = str(text or "").replace("\u2019", "'")
-    rest = _NOT_FOR_GOOD_RE.sub(" ", _BEFORE_LIMIT_RE.sub(r"\1 ", said))
-    return said if _FOR_GOOD_RE.search(rest) else rest
+    whole = _NO_LIMIT_RE.sub(" ", said)
+    before = _BEFORE_LIMIT_RE.sub(r"\1 ", whole)
+    rest = _NOT_FOR_GOOD_RE.sub(" ", before)
+    return said if rest == before == whole or _FOR_GOOD_RE.search(rest) else rest
 
 
 #: Another time in the same turn as a "don't call me". The words alone then
 #: decide no stop, because a false one blocks a number for good; the judge does.
 _TIME_IN_TURN_RE = re.compile(
     r"[.,;] *(?:please |just )?call me\b(?! (?:again|any ?more|one more|once more))|"
-    r"\b(?:i(?:'ll| will| shall) (?:call|ring|phone)(?! the police| police)|(?:other|another|different|dusre|doosre|second) (?:number|phone)|later|until|till|tak|baad (?:mein|me)|for now|for (?:the )?(?:(?:next|a few|a|an|one|two|three|four|five|six|half an|"
+    r"\b(?:i(?:'ll| will| shall) (?:call|ring|phone)(?! the police| police)|(?:other|another|different|new|dusre|doosre|second) (?:number|phone)|later|until|till|tak|baad (?:mein|me)|for now|for (?:the )?(?:(?:next|a few|a|an|one|two|three|four|five|six|half an|"
     r"some|\d+) )+(?:minutes?|mins?|hours?|days?|weeks?|months?|time)|in (?:an?|one|two|half an|\d+) (?:hours?|minutes?|mins?))\b|"
     "\u092c\u093e\u0926 \u092e\u0947\u0902|\u0905\u092d\u0940| \u0924\u0915", re.IGNORECASE)
 #: The same beside a Hindi order, where the time stands in front of it.
@@ -429,10 +430,29 @@ _HINDI_ORDER_TIME_RE = re.compile(
     "(?:\u0906\u091c|\u0915\u0932|\u0936\u093e\u092e|\u0938\u0941\u092c\u0939|\u0930\u093e\u0924)", re.IGNORECASE)
 
 
+#: A time that is over, or every time there is: no limit to an order.
+_NO_LIMIT_RE = re.compile(
+    r"\b(?:(?:(?:not|neither|nor|or|and)(?: ever| even)? (?:now|today|tomorrow|later)[ ,]*(?:and |or |nor )?)+(?<=later)(?![\w'])|(?:now|today|tomorrow),? (?:or|and|nor) (?:not )?later\b|"
+    r"not (?:now[ ,]+)?(?:and |or |nor )?(?:not )?later\b|(?:until|till|up to) (?:now|today)\b)", re.IGNORECASE)
+_AN_ORDER_RE = re.compile(
+    rf"{_DONT_CALL}|\b(?:stop|remove|delete|block|take me off|unsubscribe)\b|\b(?:mat|na|band) (?:kar|kij)|"
+    "(?:\u092e\u0924|\u092c\u0902\u0926) \u0915", re.IGNORECASE)
+_APPOINTS_RE = re.compile(
+    r"\b(?:call\w*|ring|phone|try|talk|speak|free|busy|driving|meeting|class|work|working|office|back)\b|"
+    "\u0915\u0949\u0932|\u092b\u094b\u0928|\u092c\u093e\u0924", re.IGNORECASE)
+
+
 def time_in_the_same_turn(text: Any) -> bool:
-    """"Don't call me later, now is fine", "don't call me for an hour"."""
-    said = str(text or "").replace("\u2019", "'")
-    if _TIME_IN_TURN_RE.search(said) is not None or _HINDI_ORDER_TIME_RE.search(said) is not None:
+    """"Don't call me later, now is fine", "don't call me for an hour".
+
+    The time must belong to the order or to an appointment: "I was polite until
+    now, but stop calling" names none."""
+    said = _NO_LIMIT_RE.sub(" ", str(text or "").replace("\u2019", "'"))
+    if _HINDI_ORDER_TIME_RE.search(said) is not None:
+        return True
+    if any(_TIME_IN_TURN_RE.search(part) and (
+            _AN_ORDER_RE.search(part) or _APPOINTS_RE.search(part) or len(part.split()) <= 5)
+           for part in re.split(r"(?=[.,!?;:])|\b(?:but|lekin)\b", said, flags=re.IGNORECASE)):
         return True
     if not any(takes_the_call_now(part) for part in _clauses(said)):
         return False
@@ -472,7 +492,7 @@ _FROM_A_LIST = r"(?: (?:off|out of|from|on|in|to|as)(?: (?:your|the|this|that|an
 _REMOVING = (
     rf"(?:(?:deleted?|removed?|erased?|block(?:ed)?|cancel(?:led)?|lose|lost|drop|clear|unsubscribed?)(?: {_THEIR_DETAILS})?{_FROM_A_LIST}"
     rf"|take (?:{_THEIR_DETAILS} (?:off|out)|(?:off|out) {_THEIR_DETAILS})(?: of)?(?: (?:your|the|this|that|any)(?: [\w']+){{0,3}}? (?:list|lists|database|records?|system|registry|register))?"
-    r"|stop (?:(?:calling|phoning|ringing|contacting|messaging|texting)(?: (?:me|us))?|(?:(?:the|these|your|my|all) )?(?:phone )?calls)"
+    r"|stop(?:ped)? (?:(?:calling|phoning|ringing|contacting|messaging|texting)(?: (?:me|us))?|(?:(?:the|these|your|my|all) )?(?:phone )?calls)"
     rf"|(?:put|add|mark|register|place) {_THEIR_DETAILS}(?: (?:on|in|to|as|into))?(?: (?:your|the|a|any))?(?: \w+)?"
     r" (?:do[- ]not[- ](?:call|contact|disturb)|don't[- ]call|dnd|dnc|no[- ]call)(?: (?:list|registry|register))?)")
 _KEEP_ME_RE = re.compile(
@@ -509,6 +529,59 @@ _ONLY_LEADS_RE = re.compile(
     r"[\s.,!?;:\u0964\u2026\"-]*(?:(?:and|but|so|also|please|kindly|just|okay|ok|sir|madam|ma'am|ji|hello|hi|hey|thanks|thank you|\u091c\u0940|\u092a\u094d\u0932\u0940\u091c\u093c|\u092a\u094d\u0932\u0940\u091c)[\s.,!?;:\u0964\u2026\"-]+)*", re.IGNORECASE)
 
 
+_ASKED_OF_US = rf"(?:{_REMOVING}|(?:to )?(?:be|get|being) (?:removed|deleted|erased|blocked|cancelled|canceled|unsubscribed|taken (?:off|out)|put on)(?: (?:from|off|on|of|out of))?(?: (?:your|the|this|that|any|a))?(?:(?: [\w'-]+){{0,3}}? (?:list|lists|database|records?|system|registry))?)"
+#: "I need this job don't delete my number": no pause before the "don't".
+_CAUSE_THEN_KEEP_RE = re.compile(
+    r"(?P<why>(?:^ *|[.,!?;:\u0964] *|\b(?:and|but|because|since|as) )(?:please )?(?:sir |madam )?(?:i|i'm|we|we're|my|this|it's|it|the|job|still)"
+    r"(?: (?!(?:why|told|said|asked|if|when|they|people|do|don't|dont|not|never|stop|call|calls|calling|hate|sick|tired)\b)[\w']+){1,12}?)(?<! you)(?<! you guys)(?<! you just)(?<! you still)(?<! you also)(?<! you even)(?<! still)"
+    rf" (?:please )?(?:do not|don't|dont)(?: (?:ever|please|just))? {_REMOVING}(?![\w'])", re.IGNORECASE)
+#: "who said I want to be removed", "when did I ask you to delete it".
+_WHO_SAID_SO_RE = re.compile(
+    r"\b(?:who (?:said|says|told|asked|has told|has asked)(?: (?:you|them))?|(?:when|where|why) (?:did|would|should|have|had) i(?: ever)? (?:say|said|ask|asked|tell|told|want|request|requested)(?: (?:you|them))?|"
+    r"(?:i|we) (?:never|did not|didn't|didnt|have not|haven't|have never|never have)(?: ever)? (?:say|said|ask|asked|tell|told|want|wanted|mean|meant|request|requested)(?: (?:you|them|anyone|anybody|your people))?)"
+    rf"(?: that)?(?: (?:i|we) (?:want|wanted|asked|told|said)(?: (?:you|them))?)?(?: for)?(?: to)? {_ASKED_OF_US}(?![\w'])(?: *\?)?", re.IGNORECASE)
+_HINDI_ITEMS = r"(?:aap|aapne|aap ne|aap logo ne|aap logon ne|tum|tumne|tum ne|usne|unhone|mera|meri|mere|mujhe|hamara|phone|number|nambar|naam|name|details|call|calls|calling|list se|ko|karna|yeh|ye|is|ise|isko|phir|to|sir|ji)"
+_DEVANAGARI_ITEMS = "(?:\u0906\u092a|\u0906\u092a\u0928\u0947|\u0906\u092a \u0928\u0947|\u0906\u092a \u0932\u094b\u0917\u094b\u0902 \u0928\u0947|\u0924\u0941\u092e\u0928\u0947|\u0909\u0938\u0928\u0947|\u0909\u0928\u094d\u0939\u094b\u0902\u0928\u0947|\u092e\u0947\u0930\u093e|\u092e\u0947\u0930\u0940|\u092e\u0947\u0930\u0947|\u092e\u0941\u091d\u0947|\u0939\u092e\u093e\u0930\u093e|\u092b\u094b\u0928|\u092b\u093c\u094b\u0928|\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930|\u0928\u093e\u092e|\u0915\u0949\u0932|\u0932\u093f\u0938\u094d\u091f \u0938\u0947|\u0915\u094b|\u0915\u0930\u0928\u093e|\u092f\u0939|\u092f\u0947|\u0907\u0938\u0947|\u0907\u0938\u0915\u094b|\u092b\u093f\u0930|\u0924\u094b|\u0938\u0930|\u091c\u0940)"
+_HINDI_REMOVE = (
+    r"(?:(?:delete|block|band|bandh|remove|cancel|unsubscribe) (?:karo|kar do|karna|karne|kar dena|kijiye|kar dijiye|karein|kariye|karwana|karwane|karvane)|hatao|hata do|hatana|hatane|hataiye|hata dena|hata dijiye|hatwana|hatwane|mitao|mita do|mitane)(?: (?:ko|ke liye|hai|tha|chahiye))*")
+_DEVANAGARI_REMOVE = (
+    "(?:(?:\u0921\u093f\u0932\u0940\u091f|\u092c\u094d\u0932\u0949\u0915|\u092c\u0902\u0926|\u092c\u0928\u094d\u0926|\u0930\u093f\u092e\u0942\u0935|\u0915\u0948\u0902\u0938\u093f\u0932) (?:\u0915\u0930\u094b|\u0915\u0930 \u0926\u094b|\u0915\u0930\u0928\u093e|\u0915\u0930\u0928\u0947|\u0915\u0930 \u0926\u0947\u0928\u093e|\u0915\u0940\u091c\u093f\u090f|\u0915\u0940\u091c\u093f\u092f\u0947|\u0915\u0930 \u0926\u0940\u091c\u093f\u090f|\u0915\u0930\u0947\u0902|\u0915\u0930\u093f\u090f|\u0915\u0930\u0935\u093e\u0928\u093e|\u0915\u0930\u0935\u093e\u0928\u0947)|\u0939\u091f\u093e\u0913|\u0939\u091f\u093e \u0926\u094b|\u0939\u091f\u093e\u0928\u093e|\u0939\u091f\u093e\u0928\u0947|\u0939\u091f\u093e\u0907\u090f|\u0939\u091f\u093e\u0907\u092f\u0947|\u0939\u091f\u093e \u0926\u0947\u0928\u093e|\u0939\u091f\u093e \u0926\u0940\u091c\u093f\u090f|\u0939\u091f\u0935\u093e\u0928\u0947|\u092e\u093f\u091f\u093e\u0913|\u092e\u093f\u091f\u093e \u0926\u094b|\u092e\u093f\u091f\u093e\u0928\u0947)(?: (?:\u0915\u094b|\u0915\u0947 \u0932\u093f\u090f|\u0939\u0948|\u0925\u093e|\u091a\u093e\u0939\u093f\u090f))*")
+_HINDI_REMOVED = (
+    r"(?:(?:delete|block|band|bandh|remove|cancel|unsubscribe) (?:kiya|kar diya|kar di|kar diye|kar rakha|ho gaya|ho gayi|karwaya|karvaya|hua)|hataya|hatayi|hata diya|hata di|hat gaya|mitaya|mita diya)(?: (?:hai|tha|gaya))*")
+_DEVANAGARI_REMOVED = (
+    "(?:(?:\u0921\u093f\u0932\u0940\u091f|\u092c\u094d\u0932\u0949\u0915|\u092c\u0902\u0926|\u092c\u0928\u094d\u0926|\u0930\u093f\u092e\u0942\u0935|\u0915\u0948\u0902\u0938\u093f\u0932) (?:\u0915\u093f\u092f\u093e|\u0915\u0930 \u0926\u093f\u092f\u093e|\u0915\u0930 \u0926\u0940|\u0915\u0930 \u0926\u093f\u090f|\u0915\u0930 \u0930\u0916\u093e|\u0939\u094b \u0917\u092f\u093e|\u0939\u094b \u0917\u0908|\u0915\u0930\u0935\u093e\u092f\u093e|\u0939\u0941\u0906)|\u0939\u091f\u093e\u092f\u093e|\u0939\u091f\u093e\u0908|\u0939\u091f\u093e \u0926\u093f\u092f\u093e|\u0939\u091f\u093e \u0926\u0940|\u0939\u091f \u0917\u092f\u093e|\u092e\u093f\u091f\u093e\u092f\u093e|\u092e\u093f\u091f\u093e \u0926\u093f\u092f\u093e)(?: (?:\u0939\u0948|\u0925\u093e|\u0917\u092f\u093e))*")
+#: "maine kabhi nahi bola ki number delete karo", "kisne bola delete karne ko".
+#: "Maine kab se bola" (for how long have I been telling you) is a complaint.
+_HINDI_NEVER_SAID_RE = re.compile(
+    r"\b(?:(?:maine|mene|main ne|mai ne|humne|hum ne) (?:(?:aapko|aapse|aap ko|aap se|to|toh|kisi ko|kisi se|aisa) )*(?:(?:kabhi|kab) (?!se\b)(?:(?:aapko|aapse|to|aisa) )*)?(?:(?:nahi|nahin|nai|na) )?"
+    r"(?:bola|boli|kaha|kahi|kha|manga|maanga)|(?:kisne|kis ne) (?:(?:aapko|aapse|aap ko|aap se) )?(?:bola|kaha|kha))(?: (?:hai|tha|ki|ke|aapko|aapse|aap ko))*"
+    rf" (?:{_HINDI_ITEMS} ){{0,8}}{_HINDI_REMOVE}(?![\w'])"
+    rf"|\b(?:{_HINDI_ITEMS} ){{0,8}}{_HINDI_REMOVE} (?:(?:maine|mene|humne) )?(?:(?:kabhi|kab) (?!se\b))?(?:(?:maine|mene|humne) )?(?:nahi |nahin |kisne |kis ne )?(?:bola|kaha|kha)\b"
+    "|(?<![\\u0900-\\u097f])(?:(?:\u092e\u0948\u0902\u0928\u0947|\u092e\u0948\u0928\u0947|\u0939\u092e\u0928\u0947) (?:(?:\u0906\u092a\u0915\u094b|\u0906\u092a\u0938\u0947|\u0924\u094b|\u0915\u093f\u0938\u0940 \u0915\u094b|\u0910\u0938\u093e) )*(?:(?:\u0915\u092d\u0940|\u0915\u092c) (?!\u0938\u0947(?: |$))(?:(?:\u0906\u092a\u0915\u094b|\u0906\u092a\u0938\u0947|\u0924\u094b) )*)?(?:(?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940) )?(?:\u092c\u094b\u0932\u093e|\u092c\u094b\u0932\u0940|\u0915\u0939\u093e)|\u0915\u093f\u0938\u0928\u0947 (?:(?:\u0906\u092a\u0915\u094b|\u0906\u092a\u0938\u0947) )?(?:\u092c\u094b\u0932\u093e|\u0915\u0939\u093e))(?: (?:\u0939\u0948|\u0925\u093e|\u0915\u093f|\u0915\u0940|\u0915\u0947|\u0906\u092a\u0915\u094b|\u0906\u092a\u0938\u0947))*"
+    f" (?:{_DEVANAGARI_ITEMS} ){{0,8}}{_DEVANAGARI_REMOVE}(?![\\u0900-\\u0963])"
+    f"|(?<![\\u0900-\\u097f])(?:{_DEVANAGARI_ITEMS} ){{0,8}}{_DEVANAGARI_REMOVE} (?:(?:\u092e\u0948\u0902\u0928\u0947|\u092e\u0948\u0928\u0947|\u0939\u092e\u0928\u0947) )?(?:(?:\u0915\u092d\u0940|\u0915\u092c) (?!\u0938\u0947(?: |$)))?(?:(?:\u092e\u0948\u0902\u0928\u0947|\u092e\u0948\u0928\u0947|\u0939\u092e\u0928\u0947) )?(?:\u0928\u0939\u0940\u0902 |\u0928\u0939\u0940 |\u0915\u093f\u0938\u0928\u0947 )?(?:\u092c\u094b\u0932\u093e|\u0915\u0939\u093e)(?![\\u0900-\\u0963])", re.IGNORECASE)
+#: The same, checked for a real "not", "when" or "who" in it.
+_DENIES_RE = re.compile(r"\b(?:nahi|nahin|nai|na|kab|kabhi|kisne|kis ne)\b|(?<![\u0900-\u097f])(?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940|\u0915\u092c|\u0915\u092d\u0940|\u0915\u093f\u0938\u0928\u0947)(?![\u0900-\u0963])", re.IGNORECASE)
+#: "did you delete my number?", "why have you blocked me", "is my number deleted?".
+#: Only the past: "why don't you", "can you", "will you" ask us to do it.
+_ASKS_IF_REMOVED_RE = re.compile(
+    r"(?:\b(?:(?:why|when|how|where) )?(?:did|have|had|has) (?:you|you people|you guys|your people|your team|your company|they|someone|somebody|anyone|anybody)(?: (?:just|already|really|actually|also))?"
+    r"|\bwho(?: has| have| had)?(?: just)?)"
+    rf" {_REMOVING}(?![\w'])(?: *\?)?"
+    r"|\b(?:(?:why|when|how) )?(?:is|was|has|are|am|were|have) (?:i|we|my (?:(?:phone|mobile|contact) )?(?:number|name|details?|contact|profile|application|calls?|interview|screening))(?: (?:been|being|already|now|still|also|just|got))*"
+    r" (?:removed|deleted|erased|blocked|cancelled|canceled|unsubscribed|dropped|stopped|taken off|put on)(?: (?:from|off|on|by|in))?(?:(?: (?:your|the|this|that|any|a|you))?(?: [\w'-]+){0,3}? (?:list|lists|database|records?|system|registry|side|end))?(?: by you)?(?![\w'])(?: *\?)?"
+    rf"|\bkya (?:{_HINDI_ITEMS} ){{0,8}}{_HINDI_REMOVED}(?![\w'])(?: *\?)?"
+    rf"|\b(?:{_HINDI_ITEMS} ){{0,8}}(?:kyun|kyu|kyon|kyo|kyoon|kisne|kis ne|kab|kaise) (?:{_HINDI_ITEMS} ){{0,8}}{_HINDI_REMOVED}(?![\w'])(?: *\?)?"
+    rf"|(?<!\bnahi )(?<!\bnahin )(?<!\bnai )\b(?:{_HINDI_ITEMS} ){{0,8}}{_HINDI_REMOVED}(?: kya\b(?: *\?)?| *\?)"
+    f"|(?<![\\u0900-\\u097f])\u0915\u094d\u092f\u093e (?:{_DEVANAGARI_ITEMS} ){{0,8}}{_DEVANAGARI_REMOVED}(?![\\u0900-\\u0963])(?: *\\?)?"
+    f"|(?<![\\u0900-\\u097f])(?:{_DEVANAGARI_ITEMS} ){{0,8}}(?:\u0915\u094d\u092f\u094b\u0902|\u0915\u094d\u092f\u0942\u0902|\u0915\u094d\u092f\u0942\u0901|\u0915\u093f\u0938\u0928\u0947|\u0915\u092c|\u0915\u0948\u0938\u0947) (?:{_DEVANAGARI_ITEMS} ){{0,8}}{_DEVANAGARI_REMOVED}(?![\\u0900-\\u0963])(?: *\\?)?"
+    f"|(?<!\u0928\u0939\u0940\u0902 )(?<!\u0928\u0939\u0940 )(?<![\\u0900-\\u097f])(?:{_DEVANAGARI_ITEMS} ){{0,8}}{_DEVANAGARI_REMOVED}(?: \u0915\u094d\u092f\u093e(?![\\u0900-\\u0963])(?: *\\?)?| *\\?)", re.IGNORECASE)
+#: Words beside such a question that make it a reminder: then it stays as said.
+_REMINDS_US_RE = re.compile(
+    r"\b(?:(?:delete|remove|erase|block|cancel) (?:it|me|that|this|them|now)|take (?:it|me) off|or not|yet|finally|if not|do it|do that|do so|please do|told|asked|requested|like i|as i|ya nahi|ya nahin|ki nahi|nahi to|nahi toh|abhi tak|kar do|karo|kijiye|kar dijiye|bola tha|kaha tha)\b|"
+    "(?<![\\u0900-\\u097f])(?:\u092f\u093e \u0928\u0939\u0940\u0902|\u0915\u093f \u0928\u0939\u0940\u0902|\u0928\u0939\u0940\u0902 \u0924\u094b|\u0905\u092d\u0940 \u0924\u0915|\u0915\u0930 \u0926\u094b|\u0915\u0930\u094b|\u0915\u0940\u091c\u093f\u090f|\u0915\u0930 \u0926\u0940\u091c\u093f\u090f|\u092c\u094b\u0932\u093e \u0925\u093e|\u0915\u0939\u093e \u0925\u093e)(?![\\u0900-\\u0963])", re.IGNORECASE)
+
+
 def without_keep_requests(text: Any) -> str:
     """The text without every clause that asks us NOT to remove them. The same
     text when there is none; "" when nothing else was said."""
@@ -518,7 +591,13 @@ def without_keep_requests(text: Any) -> str:
         asked = found["asks"] and re.search(r"n't you\b|\bdont you\b", found[0], re.IGNORECASE)
         return found[0] if asked else found["lead"] + " "
 
-    rest = _HINDI_KEEP_ME_RE.sub(" ", _HINDI_FEAR_RE.sub(" ", _KEEP_ME_RE.sub(blank, said)))
+    rest = _WHO_SAID_SO_RE.sub(" ", _HINDI_NEVER_SAID_RE.sub(
+        lambda found: " " if _DENIES_RE.search(found[0]) else found[0], said))
+    rest = _CAUSE_THEN_KEEP_RE.sub(lambda found: found["why"] + " ", _KEEP_ME_RE.sub(blank, rest))
+    rest = _HINDI_KEEP_ME_RE.sub(" ", _HINDI_FEAR_RE.sub(" ", rest))
+    unasked = _ASKS_IF_REMOVED_RE.sub(" ", rest)
+    if unasked != rest and not _REMINDS_US_RE.search(unasked):
+        rest = unasked
     if rest == said:
         return str(text or "")
     return "" if _ONLY_LEADS_RE.fullmatch(rest + " ") else " ".join(rest.split())
@@ -1287,9 +1366,9 @@ _WRONG_ONE = (
 _BARE_STOP = (
     r"(?:stop(?: it| this)?|(?:(?:ye|yeh|yah|isko|ise) )?band (?:karo|kar do|kijiye|kar dijiye|karein)"
     "|(?:(?:\u092f\u0939|\u092f\u0947|\u0907\u0938\u0947|\u0907\u0938\u0915\u094b) )?(?:\u092c\u0902\u0926|\u092c\u0928\u094d\u0926) (?:\u0915\u0930\u094b|\u0915\u0930\u093f\u090f|\u0915\u0940\u091c\u093f\u090f|\u0915\u0940\u091c\u093f\u092f\u0947|\u0915\u0930\u0947\u0902|\u0915\u0930 \u0926\u094b|\u0915\u0930 \u0926\u0947\u0902|\u0915\u0930 \u0926\u0940\u091c\u093f\u090f|\u0915\u0930 \u0926\u0940\u091c\u093f\u092f\u0947))")
-_POLITE = "(?:(?:please|kindly|just|now|and|so|sir|madam|hello|bhai|yaar|ji|\u092a\u094d\u0932\u0940\u091c\u093c|\u092a\u094d\u0932\u0940\u091c|\u0915\u0943\u092a\u092f\u093e|\u092d\u093e\u0908|\u091c\u0940) )*"
+_KINDLY = "(?:(?:please|kindly|just|now|and|so|sir|madam|hello|bhai|yaar|ji|\u092a\u094d\u0932\u0940\u091c\u093c|\u092a\u094d\u0932\u0940\u091c|\u0915\u0943\u092a\u092f\u093e|\u092d\u093e\u0908|\u091c\u0940) )*"
 _WRONG_ONE_AND_STOP_RE = re.compile(
-    f"{_POLITE}(?:(?:{_WRONG_ONE}) {_POLITE}{_BARE_STOP}|{_BARE_STOP} {_POLITE}(?:{_WRONG_ONE})) {_POLITE}")
+    f"{_KINDLY}(?:(?:{_WRONG_ONE}) {_KINDLY}{_BARE_STOP}|{_BARE_STOP} {_KINDLY}(?:{_WRONG_ONE})) {_KINDLY}")
 
 
 def _complains_of_a_wrong_number(text: Any) -> bool:
@@ -1306,6 +1385,54 @@ _NAMING_RE = re.compile(
     r"(?:an?|the wrong)\b(?! (?:second|third|fourth|hundred\w*|few|lot|couple|single|again|time)\b)(?: [\w'-]+){0,2}", re.IGNORECASE)
 
 
+def _without_a_name_for_it(text: str) -> str:
+    return _NAMING_RE.sub(" ", text)
+
+
+def _without_a_cut(text: str) -> str:
+    return _CUTS_THE_CALL_RE.sub(" ", text)
+
+
+def _unless_another_time(text: str) -> str:
+    return "" if time_in_the_same_turn(text) or says_now_is_fine(text) else text
+
+
+def _unless_from_their_work(text: str) -> str:
+    told = any(one.search(text) for one in (
+        _OTHERS_RE, _OTHERS_HINDI_RE, _MY_OWN_HABIT_RE, _MY_OWN_CALLS_RE, _CUSTOMERS_RE, _THEIR_WORDS_RE))
+    return "" if told else text
+
+
+#: THE EXCEPTIONS. What the shared reader hears as a stop is one on a call
+#: they made too, before the questions, and at least the check question during
+#: them; except these. Each takes its own words out of the turn; a stop in what
+#: is left still counts. (name, the text without it, only during the questions)
+NO_STOP_AFTER_ALL: tuple[tuple[str, Callable[[str], str], bool], ...] = (
+    ("they ask us to keep them", without_keep_requests, False),
+    ("to call means to name: don't call this a scam", _without_a_name_for_it, False),
+    ("not that name, not now, not on this phone", without_a_passing_no, False),
+    ("don't cut the call", _without_a_cut, False),
+    ("another time, or now is fine", _unless_another_time, False),
+    ("what customers say, how they work", _unless_from_their_work, True),
+)
+
+
+def heard_as_a_stop(text: Any, classify: Callable[..., Any], *, during: bool = False) -> bool:
+    """Does the shared reader hear a stop once the exceptions are taken out?"""
+    import phone  # noqa: PLC0415 — the verdict names; no cycle at call time
+
+    rest = str(text or "").replace("\u2019", "'")
+    if classify(rest) != phone.CLASSIFY_OPT_OUT:
+        return False
+    for _, without, only_during in NO_STOP_AFTER_ALL:
+        if only_during and not during:
+            continue
+        rest = without(rest)
+        if not rest.strip(" ,.!?;:") or classify(rest) != phone.CLASSIFY_OPT_OUT:
+            return False
+    return True
+
+
 def inbound_reader(classify: Callable[..., Any]) -> Callable[..., Any]:
     """The shared reply classifier, as it must read somebody who rang us.
 
@@ -1315,7 +1442,11 @@ def inbound_reader(classify: Callable[..., Any]) -> Callable[..., Any]:
     import phone  # noqa: PLC0415 — the verdict names; no cycle at call time
 
     def read(text: Any, **kwargs: Any) -> Any:
+        if heard_as_a_stop(text, classify):
+            return phone.CLASSIFY_OPT_OUT
         verdict = _read_turn(text, **kwargs)
+        if verdict is None and states_not_them(text, None):
+            return phone.CLASSIFY_WRONG_NUMBER
         rest = without_keep_requests(text)
         if verdict not in (phone.CLASSIFY_OPT_OUT, phone.CLASSIFY_REFUSED) or rest == str(text or ""):
             return verdict
@@ -1550,6 +1681,15 @@ _ABOUT_THE_CALL_RE = re.compile(
 
 
 def read_identity_reply(text: Any, record_first_name: Any, *, asked_again: bool = False) -> str:
+    """The reply to the closed question; an unclear one may still state a wrong
+    number in more words ("wrong number hai bhai")."""
+    reading = _read_identity_reply(text, record_first_name, asked_again=asked_again)
+    if reading == IDENTITY_UNCLEAR and states_not_them(text, record_first_name):
+        return IDENTITY_NO
+    return reading
+
+
+def _read_identity_reply(text: Any, record_first_name: Any, *, asked_again: bool = False) -> str:
     """The reply to the closed question, read without a model.
 
     A yes needs a clear yes, or the name given as the speaker's own, and
@@ -1622,6 +1762,158 @@ def gives_another_name(text: Any, record_first_name: Any) -> bool:
     return False
 
 
+# \u2500\u2500 "wrong number hai bhai": a stranger, in any ordinary sentence \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+#
+# Read by whole clause: the statement, with the small words people put around
+# it. A question, a doubt, a yes or another clause that changes the sense and
+# it is not stated. A miss keeps a stranger's recording; a false one sends a
+# candidate away as the wrong person.
+
+_WRONG_WORD = r"(?:wr?ong|rong|worng|wrng|galat|galath|ghalat)"
+_BESIDE_IT = (
+    r"(?:no|nope|nah|nahi|nahin|nai|sorry|hello|hallo|hi|hey|oh|ah|uh|um|hmm|sir|madam|ma'am|maam|bhai|bhaiya|bhaisahab|yaar|ji|please|okay|ok|"
+    r"thanks|thank you|bye|bye bye|goodbye|excuse me|look|listen|man|boss|dear|arre|are|namaste|namaskar|actually|really|and|so|then|now|just|"
+    r"i think|i guess|i believe|i'm afraid|i am afraid|i told you|i said|as i said|mujhe lagta hai|lagta hai|phir se|again|here|this side|"
+    r"rakhta hoon|rakhti hoon|rakh raha hoon|rakh rahi hoon|phone rakho|no problem|no issues?|koi baat nahi|"
+    r"(?:please )?(?:check|dial|try) (?:the |your )?(?:right |correct )?number(?: again| properly| once)?|check (?:again|karo|kar lo|kijiye|kar lijiye)|"
+    r"(?:please )?(?:do not|don't|dont|stop) (?:call|calling)(?: me| us| here| this number| again)*|"
+    r"\u0928\u0939\u0940\u0902|\u0928\u0939\u0940|\u091c\u0940|\u0938\u0949\u0930\u0940|\u0939\u0947\u0932\u094b|\u0939\u0948\u0932\u094b|\u092d\u093e\u0908|\u092d\u0948\u092f\u093e|\u0938\u0930|\u092e\u0948\u0921\u092e|\u0938\u093e\u0939\u092c|\u092f\u093e\u0930|\u0905\u0930\u0947|\u092e\u093e\u092b\u093c \u0915\u0940\u091c\u093f\u090f|\u092e\u093e\u092b \u0915\u0940\u091c\u093f\u090f|\u0927\u0928\u094d\u092f\u0935\u093e\u0926|\u0925\u0948\u0902\u0915 \u092f\u0942|\u092c\u093e\u092f|\u0930\u0916\u0924\u093e \u0939\u0942\u0902|\u0930\u0916\u0924\u093e \u0939\u0942\u0901|\u0930\u0916\u0924\u0940 \u0939\u0942\u0902|\u0930\u0916\u0924\u0940 \u0939\u0942\u0901)")
+_IS_WRONG = (
+    r"(?:(?:this is|it's|its|it is|that's|that is|this|it|must be|this must be|there is|there's|"
+    r"(?:i|we)(?: have|'ve)? (?:got|dialled|dialed|called|rang|rung|reached)|"
+    r"(?:you|you people|you guys|u)(?:'ve| have|ve)?(?: just)?(?: got| gotten| have| reached| dialled| dialed| called| rung| rang| phoned| contacted)?|"
+    r"(?:you|you're|you are|youre|u)(?: keep| always)? (?:calling|dialling|dialing|ringing|phoning|talking to|speaking to|speaking with|talking with)|"
+    r"(?:someone|somebody|they)(?: has| have|'ve)? (?:gave|given) you|yeh|ye|yah|yeh to|ye to|aap|aapne|aap ne|aapka|aapse|mujhe) )?"
+    r"(?:(?:a|the|totally|completely|clearly|obviously|definitely|just|bilkul|ek) )*"
+    rf"{_WRONG_WORD} (?:number|nambar|num|no|person|party|call|dial|guy|man|woman|lady|aadmi|banda|insaan|jagah)"
+    r"(?: (?:hai|hain|he|par|pe|ko|se|call|phone|dial|lag|laga|lagaya|lagayi|gaya|gayi|diya|diye|liya|mila|milaya|ho|hua|kiya|kar|rahe|raha|aaya|aa|baat|here|aapne|aap ne|aap))*"
+    r"|(?:\u092f\u0939|\u092f\u0947|\u0906\u092a|\u0906\u092a\u0928\u0947|\u0906\u092a\u0915\u093e|\u0906\u092a\u0938\u0947|\u092e\u0948\u0902\u0928\u0947|\u092f\u0939 \u0924\u094b|\u092f\u0947 \u0924\u094b|\u092e\u0941\u091d\u0947 \u0932\u0917\u0924\u093e \u0939\u0948 )? ?(?:\u0917\u0932\u0924|\u0917\u093c\u0932\u0924|\u0930\u0949\u0928\u094d\u0917|\u0930\u0949\u0902\u0917|\u0930\u093e\u0902\u0917|\u0930\u093e\u0901\u0917|\u0930\u094b\u0902\u0917|\u0930\u094c\u0902\u0917) (?:\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930|\u0906\u0926\u092e\u0940|\u091c\u0917\u0939|\u0915\u0949\u0932|\u0935\u094d\u092f\u0915\u094d\u0924\u093f|\u0907\u0902\u0938\u093e\u0928|\u092a\u0930\u094d\u0938\u0928)"
+    r"(?: (?:\u0939\u0948|\u0939\u0948\u0902|\u092a\u0930|\u092a\u0947|\u0915\u094b|\u0938\u0947|\u0915\u0949\u0932|\u092b\u094b\u0928|\u092b\u093c\u094b\u0928|\u0932\u0917|\u0932\u0917\u093e|\u0932\u0917\u093e\u092f\u093e|\u0917\u092f\u093e|\u0917\u0908|\u0926\u093f\u092f\u093e|\u0926\u093f\u090f|\u0932\u093f\u092f\u093e|\u092e\u093f\u0932\u093e|\u092e\u093f\u0932\u093e\u092f\u093e|\u0939\u094b|\u0939\u0941\u0906|\u0915\u093f\u092f\u093e|\u0915\u0930|\u0930\u0939\u0947|\u0930\u0939\u093e|\u0906\u092f\u093e|\u0906|\u092c\u093e\u0924))*"
+    r"|(?:this is|it's|it is|i am|i'm)(?: not (?:him|her|he|she|mine|the person)(?: (?:it's|this is|i am|i'm))?)? (?:someone|somebody) else(?:'s (?:number|phone|mobile))?"
+    r"|(?:this|it) (?:number |phone )?(?:belongs to|is with) (?:someone|somebody) else"
+    r"|(?:(?:yeh|ye|yah) )?(?:number |phone )?kisi (?:aur|dusre|doosre) (?:ka|ki|ke)(?: (?:number|phone))?(?: hai)?(?: (?:yeh|ye|yah))?|(?:main |mai )?koi aur (?:hoon|hun|bol raha hoon|bol rahi hoon|hai)"
+    r"|(?:(?:\u092f\u0939|\u092f\u0947) )?(?:\u0928\u0902\u092c\u0930 |\u092b\u094b\u0928 )?\u0915\u093f\u0938\u0940 (?:\u0914\u0930|\u0926\u0942\u0938\u0930\u0947) (?:\u0915\u093e|\u0915\u0940|\u0915\u0947)(?: (?:\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930|\u092b\u094b\u0928))?(?: \u0939\u0948)?"
+    r"|(?:i am|i'm) not (?:the|that) (?:person|one|guy|girl|lady|man)(?: (?:that |whom? )?(?:you're|you are|you want|you were|you) ?(?:looking for|calling|searching for|asking for|want|need|trying to reach)?)?"
+    r"|(?:this|this number|it) (?:is not|isn't) (?:her|his|hers|their) ?(?:number|phone|mobile)?"
+    r"|(?:she|he) (?:doesn't|does not|no longer|isn't|is not|is no longer|'s not|has|have)(?: (?:live|lives|living|stay|stays|staying|work|works|working|use|uses|using|with|us|me|on|at|in|"
+    r"here|this|number|phone|house|address|any more|anymore|moved|left|away|out))+|(?:he's|she's) (?:not|no longer)(?: (?:here|at this number|on this number|living here|staying here|with us|in this house))"
+    r"|(?:i|we) (?:do not|don't|dont|never) (?:know|heard of|hear of) (?:her|him|them|(?:this|that|the|any|any such|such|such a) (?:person|name|lady|girl|guy|man|woman))(?: at all)?"
+    r"|(?:main |hum )?(?:usko|use|unko|unhe|inko|inhe|isko|ise|aise kisi ko|is naam ke kisi ko) (?:nahi|nahin) (?:jaanta|jaanti|janta|janti|jaante|jante)(?: hoon| hun| hain)?"
+    r"|(?:\u092e\u0948\u0902 |\u0939\u092e )?(?:\u0909\u0938\u0915\u094b|\u0909\u0938\u0947|\u0909\u0928\u0915\u094b|\u0909\u0928\u094d\u0939\u0947\u0902|\u0907\u0928\u0915\u094b|\u0907\u0928\u094d\u0939\u0947\u0902|\u0907\u0938\u0915\u094b|\u0907\u0938\u0947|\u0910\u0938\u0947 \u0915\u093f\u0938\u0940 \u0915\u094b) (?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940) \u091c\u093e\u0928(?:\u0924\u093e|\u0924\u0940|\u0924\u0947)(?: \u0939\u0942\u0902| \u0939\u0942\u0901| \u0939\u0948\u0902)?"
+    r"|(?:no one|nobody|there is no one|there's no one|there is nobody|there's nobody|no such person|there is no such person|there's no such person)(?: (?:by|with|of|called) (?:that|this) name)?(?: (?:here|lives here|stays here|at this number|on this number|in this house))?"
+    r"|(?:yahan |yaha |yahaan )?(?:is|iss|us|aise) naam (?:ka|ki|ke) (?:yahan )?koi (?:yahan )?(?:nahi|nahin)(?: (?:hai|hain|rehta|rehti|rehte))*"
+    r"|(?:\u092f\u0939\u093e\u0902 |\u092f\u0939\u093e\u0901 |\u0907\u0927\u0930 )?(?:\u0907\u0938|\u0909\u0938|\u0910\u0938\u0947) \u0928\u093e\u092e (?:\u0915\u093e|\u0915\u0940|\u0915\u0947) (?:\u092f\u0939\u093e\u0902 |\u092f\u0939\u093e\u0901 )?\u0915\u094b\u0908 (?:\u092f\u0939\u093e\u0902 |\u092f\u0939\u093e\u0901 )?(?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940)(?: (?:\u0939\u0948|\u0939\u0948\u0902|\u0930\u0939\u0924\u093e|\u0930\u0939\u0924\u0940|\u0930\u0939\u0924\u0947))*"
+    r"|(?:\u092f\u0939|\u092f\u0947) (?:\u0909\u0928\u0915\u093e|\u0909\u0928\u0915\u0940|\u0909\u0938\u0915\u093e|\u0909\u0938\u0915\u0940) (?:\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930|\u092b\u094b\u0928) (?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940)(?: \u0939\u0948)?|(?:yeh|ye|yah) (?:unka|unki|uska|uski) (?:number|phone) (?:nahi|nahin)(?: hai)?")
+#: X is the name on record.
+_IS_NOT_X = (
+    r"(?:there (?:is|are) |there's )?(?:no|nobody called|nobody named|no one called|no one named|nobody by the name of|no one by the name of) {x}(?: (?:here|lives here|living here|stays here|at this number|on this number|in this house))"
+    r"|(?:there (?:is|are) |there's |nobody called |no one called |nobody named |no one named )(?:no )?{x}"
+    r"|(?:i am|i'm|this is|this|it's|it is|that's)(?: definitely| surely)? (?:not|isn't) {x}(?:'?s (?:number|phone|mobile|line))?|this isn't {x}(?:'?s (?:number|phone|mobile|line))?|not {x}(?:'?s (?:number|phone|mobile))?"
+    r"|(?:this|this number|it) (?:is not|isn't|does not|doesn't) (?:belong to |with )?{x}(?:'?s)?(?: (?:number|phone))?"
+    r"|{x}(?: \w+)? (?:doesn't|does not|don't|do not|no longer|not|is not|isn't)(?: (?:live|lives|stay|stays|here|at|on|this|number|have|has|use|uses|in|house|any more|anymore))+"
+    r"|(?:i|we) (?:do not|don't|dont) (?:know|have) (?:any |a |this |that )?(?:person called |person named |one called |one named )?{x}"
+    r"|(?:(?:yeh|ye|yah) )?(?:number |phone )?{x} (?:ji )?(?:ka|ki|ke)(?: (?:number|nambar|phone|mobile))? (?:nahi|nahin)(?: (?:hai|hain|he))?(?: (?:yeh|ye|yah))?"
+    r"|(?:(?:main|mai|mein|me|hum|ye|yeh) )?{x} (?:nahi|nahin)(?: (?:hoon|hun|hu|hai|hain|bol|raha|rahi))*(?: (?:main|yahan))?|(?:main|mai) (?:nahi|nahin) (?:hoon |hun )?{x}"
+    r"|(?:(?:yahan|yaha|yahaan|idhar|yahan par|yahan pe|is number pe|is number par|is ghar mein) )?(?:koi )?{x}(?: ji| naam ka koi| naam ki koi)?(?: (?:yahan|yaha|idhar|yahan par|yahan pe))? (?:nahi|nahin)(?: (?:hai|hain|rehta|rehti|rehte))*(?: (?:yahan|yaha))?"
+    r"|(?:main |hum )?(?:kisi )?{x} ko (?:nahi|nahin) (?:jaanta|jaanti|janta|janti|jaante|jante)(?: hoon| hun| hain)?"
+    r"|(?:(?:\u092f\u0939|\u092f\u0947) )?(?:\u0928\u0902\u092c\u0930 |\u092b\u094b\u0928 )?{x} (?:\u091c\u0940 )?(?:\u0915\u093e|\u0915\u0940|\u0915\u0947)(?: (?:\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930|\u092b\u094b\u0928|\u092b\u093c\u094b\u0928|\u092e\u094b\u092c\u093e\u0907\u0932))? (?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940)(?: (?:\u0939\u0948|\u0939\u0948\u0902))?"
+    r"|(?:(?:\u092e\u0948\u0902|\u092e\u0948|\u0939\u092e) )?{x} (?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940)(?: (?:\u0939\u0942\u0902|\u0939\u0942\u0901|\u0939\u0941|\u0939\u0948|\u092c\u094b\u0932|\u0930\u0939\u093e|\u0930\u0939\u0940))*"
+    r"|(?:(?:\u092f\u0939\u093e\u0902|\u092f\u0939\u093e\u0901|\u0907\u0927\u0930|\u092f\u0939\u093e\u0902 \u092a\u0930|\u092f\u0939\u093e\u0901 \u092a\u0930) )?(?:\u0915\u094b\u0908 )?{x}(?: \u0928\u093e\u092e \u0915\u093e \u0915\u094b\u0908| \u0928\u093e\u092e \u0915\u0940 \u0915\u094b\u0908)?(?: (?:\u092f\u0939\u093e\u0902|\u092f\u0939\u093e\u0901|\u0907\u0927\u0930|\u092f\u0939\u093e\u0902 \u092a\u0930|\u092f\u0939\u093e\u0901 \u092a\u0930))? (?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940)(?: (?:\u0939\u0948|\u0939\u0948\u0902|\u0930\u0939\u0924\u093e|\u0930\u0939\u0924\u0940|\u0930\u0939\u0924\u0947))*(?: (?:\u092f\u0939\u093e\u0902|\u092f\u0939\u093e\u0901))?"
+    r"|(?:\u092e\u0948\u0902 |\u0939\u092e )?(?:\u0915\u093f\u0938\u0940 )?{x} \u0915\u094b (?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940) \u091c\u093e\u0928(?:\u0924\u093e|\u0924\u0940|\u0924\u0947)(?: \u0939\u0942\u0902| \u0939\u0942\u0901| \u0939\u0948\u0902)?")
+#: Any of these anywhere and nothing is stated.
+_CHANGES_THE_SENSE_RE = re.compile(
+    r"\b(?:yes|yeah|yep|yup|haan|haanji|sure|speaking|thought|assumed|felt|maybe|perhaps|might|if|whether|wonder\w*|hope\w*|"
+    r"go ahead|go on|carry on|continue|tell me|boliye|bolo|bataiye|batao|kahiye|kya|shayad|kahin|kabhi|laga (?:ki|tha)|socha|sochi|"
+    r"it's me|that's me|this is me|i am (?:her|him)|main hi|jobs?|interview\w*|appl(?:y|ied|ication)|resume|cv|interested|"
+    r"my (?:\w+ )?number|mera (?:\w+ )?number|chang(?:ed?|ing)|badal\w*|friends?|said|says|told me|customers?|clients?|yesterday|earlier|last time|previously|usually|always say|kal|pehle|but i am|but i'm|but this is|but yes)\b|"
+    rf"\b(?:do not|don't|dont|never|not) call(?: this| that| it)? (?:an? |the )?{_WRONG_WORD}\b|"
+    rf"\b{_WRONG_WORD} (?:number|nambar|person)\b.*\b(?:but|lekin|magar)\b|"
+    rf"\b{_WRONG_WORD} (?:number|nambar|person)(?: hai)? (?:nahi|nahin|nai|not)\b|"
+    r"\b(?:right|correct|na|no|isn't it|is it|hai na)\?|"
+    r"(?<![\u0900-\u097f])(?:\u0939\u093e\u0901|\u0939\u093e\u0902|\u091c\u0940 \u0939\u093e\u0902|\u092c\u094b\u0932\u093f\u090f|\u092c\u094b\u0932\u093f\u092f\u0947|\u092c\u094b\u0932\u094b|\u092c\u0924\u093e\u0907\u090f|\u092c\u0924\u093e\u0907\u092f\u0947|\u092c\u0924\u093e\u0913|\u0915\u0939\u093f\u090f|\u0915\u094d\u092f\u093e|\u0936\u093e\u092f\u0926|\u0915\u0939\u0940\u0902|\u0938\u094b\u091a\u093e|\u0932\u0917\u093e (?:\u0915\u093f|\u0925\u093e)|\u092e\u0941\u091d\u0947 \u0932\u0917\u093e|\u0915\u0932|\u092a\u0939\u0932\u0947|\u092e\u0948\u0902 \u0939\u0940|\u092e\u0947\u0930\u093e \u0928\u0902\u092c\u0930|\u092e\u0947\u0930\u093e \u0928\u092f\u093e|\u092c\u0926\u0932|\u0932\u0947\u0915\u093f\u0928|\u092e\u0917\u0930|(?:\u0917\u0932\u0924|\u0917\u093c\u0932\u0924|\u0930\u0949\u0928\u094d\u0917|\u0930\u0949\u0902\u0917|\u0930\u093e\u0902\u0917) (?:\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930)(?: \u0939\u0948)? (?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940))(?![\u0900-\u0963])", re.IGNORECASE)
+_HINDI_CONSONANTS = dict(zip("\u0915\u0916\u0917\u0918\u091a\u091b\u091c\u091d\u091f\u0920\u0921\u0922\u0924\u0925\u0926\u0927\u0928\u0923\u092a\u092b\u092c\u092d\u092e\u0930\u0932\u0933\u0935\u0936\u0937\u0938\u0919\u091e\u0902\u0901", "kkggccjjttddttddnnppbbmrllvsssnnnn"))
+
+
+_HINDI_SMALL = frozenset("\u092a\u0930 \u092a\u0947 \u092a\u0942\u0930\u093e \u0915\u093e \u0915\u0940 \u0915\u0947 \u0915\u094b \u0938\u0947 \u092e\u0947\u0902 \u092e\u0948\u0902 \u0939\u0948 \u0939\u0948\u0902 \u0928\u0939\u0940\u0902 \u0928\u0939\u0940 \u0915\u094b\u0908 \u0928\u0902\u092c\u0930 \u0928\u092e\u094d\u092c\u0930 \u0928\u093e\u092e \u092f\u0939 \u092f\u0947 \u092f\u0939\u093e\u0902 \u092f\u0939\u093e\u0901 \u0935\u0939 \u0935\u094b \u0907\u0927\u0930 \u0909\u0927\u0930 \u0905\u092d\u0940 \u0906\u091c \u0915\u0932 \u0905\u092c \u092b\u093f\u0930 \u0938\u092e\u092f \u091f\u093e\u0907\u092e \u0935\u0915\u094d\u0924 \u0915\u093e\u092e \u091c\u0949\u092c \u0928\u094c\u0915\u0930\u0940 "
+    "\u092c\u093e\u0924 \u092b\u094b\u0928 \u092b\u093c\u094b\u0928 \u0915\u0949\u0932 \u092a\u0924\u093e \u092e\u0928 \u092f\u093e\u0926 \u092e\u093e\u0932\u0942\u092e \u0920\u0940\u0915 \u0938\u0939\u0940 \u092b\u094d\u0930\u0940 \u092b\u093c\u094d\u0930\u0940 \u0916\u093e\u0932\u0940 \u0924\u0948\u092f\u093e\u0930 \u092c\u093f\u091c\u0940 \u0907\u0902\u091f\u0930\u0947\u0938\u094d\u091f\u0947\u0921 \u0907\u0902\u091f\u0930\u0947\u0938\u094d\u091f \u091c\u093c\u0930\u0942\u0930\u0924 \u091c\u0930\u0942\u0930\u0924 \u091a\u093e\u0939\u093f\u090f \u0915\u0930\u0928\u093e \u0915\u0930\u0928\u0940 \u0915\u0930\u0928\u0947 \u0915\u0930\u0942\u0902\u0917\u093e \u0915\u0930\u0942\u0902\u0917\u0940 \u0915\u0930 "
+    "\u0915\u0930\u0924\u093e \u0915\u0930\u0924\u0940 \u091c\u093e\u0928\u093e \u0926\u0947\u0928\u093e \u0932\u0947\u0928\u093e \u0939\u094b\u0928\u093e \u0930\u0939\u0928\u093e \u092c\u094b\u0932\u0928\u093e \u0938\u0941\u0928\u0928\u093e \u0906\u0928\u093e \u0930\u093f\u0915\u0949\u0930\u094d\u0921 \u0930\u093f\u0915\u0949\u0930\u094d\u0921\u093f\u0902\u0917 \u0918\u0930 \u0911\u092b\u093f\u0938 \u092c\u093e\u0939\u0930 \u0917\u093e\u0921\u093c\u0940 \u092e\u0940\u091f\u093f\u0902\u0917 \u0914\u0930 \u0905\u091a\u094d\u091b\u093e \u0915\u0941\u091b \u0915\u094d\u092f\u093e \u092e\u0941\u091d\u0947 \u092e\u0947\u0930\u093e \u092e\u0947\u0930\u0940 \u092e\u0947\u0930\u0947 \u0906\u092a \u0939\u092e".split())
+
+
+def _consonants(name: str) -> str:
+    """One skeleton for a name in either script: Priya and \u092a\u094d\u0930\u093f\u092f\u093e are "pr"."""
+    if any(ch in _HINDI_CONSONANTS for ch in name):
+        out = "".join(_HINDI_CONSONANTS.get(ch, "") for ch in name)
+    else:
+        out = name.lower()
+        for a, b in (("ch", "C"), ("ck", "k"), ("sh", "s"), ("ph", "p"), ("c", "k"), ("q", "k"), ("x", "ks"), ("w", "v"), ("z", "j"), ("f", "p")):
+            out = out.replace(a, b)
+        out = re.sub(r"[^a-z]|[aeiouyh]", "", out.replace("C", "c"))
+    return re.sub(r"(.)\1+", r"\1", out)
+
+
+def states_not_them(text: Any, record_first_name: Any) -> bool:
+    """Does the turn STATE a wrong number, or that they are not the candidate?"""
+    said = " ".join(str(text or "").replace("\u2019", "'").lower().split())
+    names = _names(record_first_name)
+    if not said or len(said) > 300 or _CHANGES_THE_SENSE_RE.search(said):
+        return False
+    known = {bones for bones in map(_consonants, names) if len(bones) > 1}
+    stated = False
+    for raw in re.findall(r"[^.,!?;:\u0964\u2026]+[.,!?;:\u0964\u2026]*", said):
+        clause = " ".join(re.findall(r"[a-z']+|[\u0900-\u0963\u0970-\u097f]+", raw))
+        asks = "?" in raw
+        if asks and re.search(rf"\b{_WRONG_WORD}\b|\u0917\u0932\u0924|\u0917\u093c\u0932\u0924|\u0930\u0949\u0928\u094d\u0917|\u0930\u0949\u0902\u0917|\u0930\u093e\u0902\u0917", clause):
+            return False
+        if asks or not clause:
+            continue
+        # The name on record as X, in either script.
+        words = ["x" if word in names or re.sub(r"'?s$", "", word) in names or (
+            word[0] >= "\u0900" and word not in _HINDI_SMALL and _consonants(word) in known) else word for word in clause.split()]
+        words = ["x's" if mark == "x" and word.endswith("'s") else mark for mark, word in zip(words, clause.split())]
+        stated = stated or _states_it(" ".join(words))
+        if _SELF_RE.search(" ".join(words)):
+            return False
+    return stated
+
+
+def _alternatives(pattern: str) -> tuple[re.Pattern[str], ...]:
+    """One pattern per alternative at the top level of ``pattern``."""
+    out, depth, start = [], 0, 0
+    for at, ch in enumerate(pattern + "|"):
+        depth += (ch == "(") - (ch == ")")
+        if ch == "|" and not depth:
+            out.append(re.compile("(?:" + pattern[start:at] + ") "))
+            start = at + 1
+    return tuple(out)
+
+
+_SMALL_WORDS = _alternatives(_BESIDE_IT + "|who is x|who's x")
+_STATEMENTS = _alternatives(_IS_WRONG + "|" + _IS_NOT_X.replace("{x}", "x"))
+
+
+def _states_it(clause: str) -> bool:
+    """Small words and at least one statement, and nothing else. Every place
+    in the clause is read once, so no clause can hold up the call."""
+    said = clause + " "
+    reached, stated = {0}, set()
+    for at in [0] + [found.end() for found in re.finditer(" ", said)]:
+        if at not in reached:
+            continue
+        for kinds, tells in ((_SMALL_WORDS, at in stated), (_STATEMENTS, True)):
+            for one in kinds:
+                found = one.match(said, at)
+                if found:
+                    reached.add(found.end())
+                    if tells:
+                        stated.add(found.end())
+    return len(said) in stated
+
+
+#: They give the name as their own.
+_SELF_RE = re.compile(
+    r"\b(?:this is|i am|i'm|it's|my name is|main|mai) x\b(?! (?:nahi|nahin)\b)|^x(?: (?:here|speaking|this side|bol\b.*))?$|\u092e\u0948\u0902 x (?!\u0928\u0939\u0940\u0902|\u0928\u0939\u0940)|^x \u092c\u094b\u0932")
+
+
 def is_somebody_else(text: Any, record_first_name: Any) -> bool:
     """Does the reply say that the speaker is not the person we asked for?"""
     return (read_identity_reply(text, record_first_name) == IDENTITY_NO
@@ -1644,6 +1936,12 @@ _RELATIVE_SPEAKS_RE = re.compile(
     rf"(?:(?:no|yes|haan|ji|this is|it's|i am|i'm|main) )*(?:the |a )?{_RELATIVE} (?:speaking|here|this side|(?:bol|baat kar) (?:raha|rahi) (?:hoon|hun))")
 
 
+#: "Wrong number, no wait, yes, this is Priya", "wrong number, right?".
+_TAKEN_BACK_RE = re.compile(
+    r"\b(?:yes|yeah|yep|haan|haanji|speaking|no wait|it's me|(?:but|sorry) (?:i'm|i am|this is) (?!(?:an?|the|not|wrong|galat)\b)\w+)\b|"
+    r"\b(?:right|correct|na|is it|isn't it) *\?", re.IGNORECASE)
+
+
 def says_somebody_else(text: Any, record_first_name: Any) -> bool:
     """Did the speaker SAY that they are not the candidate, or that this is a
     wrong number? The one reason to throw a recording away, so a doubt keeps
@@ -1655,14 +1953,15 @@ def says_somebody_else(text: Any, record_first_name: Any) -> bool:
     for part, asks in _identity_parts(raw):
         if asks or part == "no idea":
             continue
-        if (_WRONG_NUMBER_RE.fullmatch(part) or _RELATIVE_SPEAKS_RE.fullmatch(part) or _knows_nobody(part, names)
-                or _somebody_else(part, names)):
+        if _WRONG_NUMBER_RE.fullmatch(part) and not _TAKEN_BACK_RE.search(raw):
+            return True
+        if _RELATIVE_SPEAKS_RE.fullmatch(part) or _knows_nobody(part, names) or _somebody_else(part, names):
             return True
         given = _name_in(_after_yes(part))
         # "This is urgent" gives no name: a name is written with a capital.
         if given and names and given.capitalize() in raw and not _is_named(given, names) and not _close_to(given, names):
             return True
-    return False
+    return states_not_them(raw, record_first_name)
 
 
 _KIN_HINDI = "(?:\u092d\u093e\u0908|\u092c\u0939\u0928|\u092e\u093e\u0901|\u092e\u093e\u0902|\u092e\u092e\u094d\u092e\u0940|\u092a\u093e\u092a\u093e|\u092a\u093f\u0924\u093e|\u092a\u0924\u093f|\u092a\u0924\u094d\u0928\u0940|\u092c\u0947\u091f\u093e|\u092c\u0947\u091f\u0940|\u0926\u094b\u0938\u094d\u0924|\u091a\u093e\u091a\u093e|\u091a\u093e\u091a\u0940|\u092e\u093e\u092e\u093e|\u092e\u093e\u092e\u0940|\u0926\u0940\u0926\u0940|\u092d\u093e\u092d\u0940|\u0926\u093e\u0926\u093e|\u0926\u093e\u0926\u0940)"

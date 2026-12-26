@@ -8,6 +8,11 @@ still catch the rest. Synthetic people only.
 
 from __future__ import annotations
 
+import ast
+import functools
+import pathlib
+import re
+import time
 import unittest
 
 from tests import gate_replay as _gr  # noqa: F401 — installs the SDK stub first
@@ -182,6 +187,53 @@ class KeepMyNumber(unittest.TestCase):
         "कॉल करना बंद मत करो",
         "नंबर डिलीट मत करना",
     )
+    #: They deny it, ask about it, or give a reason first.
+    NEVER_ASKED = (
+        "I never asked you to remove me.", "I never told you to delete my number.", "I never wanted you to remove me.",
+        "I didn't say delete it.", "I didn't ask to be removed.", "I never asked to be taken off your list.",
+        "Who said I want to be removed?", "Who told you to delete my number?", "Who asked you to block me?",
+        "When did I say delete my number?", "When did I ask you to remove me?", "Maine nahi bola number delete karo.",
+        "Maine kabhi nahi kaha ki mera number hatao.", "Maine kab bola delete karne ko?",
+        "Kisne bola mera number hatane ko?", "Mera number delete karne ko maine nahi bola.",
+        "मैंने नहीं बोला नंबर डिलीट करो।", "मैंने कभी नहीं कहा कि मेरा नंबर हटाओ।", "मैंने कब कहा नंबर हटाने को?",
+        "किसने बोला नंबर डिलीट करने को?", "Did you delete my number?", "Have you removed me from the list?",
+        "Have you removed me?", "Had you deleted my number?", "Why did you delete my number?",
+        "Why have you deleted my number?", "Why did you remove me from your list?", "Who blocked my number?",
+        "Who deleted my number?", "Is my number deleted?", "Is my number blocked?", "Was I removed from the list?",
+        "Am I blocked?", "Has my number been removed from your system?", "Have I been removed?",
+        "Why did you stop calling me?", "Kya aapne mera number delete kar diya?", "Aapne mera number kyun hataya?",
+        "Mera number kyun delete kiya?", "Mera number kisne block kiya?", "Aapne mera number delete kar diya kya?",
+        "Mera number delete ho gaya kya?", "क्या आपने मेरा नंबर डिलीट कर दिया?", "मेरा नंबर क्यों हटाया?",
+        "मेरा नंबर किसने ब्लॉक किया?", "I need this job so don't delete my number.",
+        "I need this job don't delete my number.", "I am interested please don't remove my number.",
+        "I'm very interested in the role don't remove me from the list.",
+        "This job is important don't block my number.", "Main interested hoon number mat hatana.",
+        "Mujhe job chahiye mera number delete mat karna.", "मुझे जॉब चाहिए नंबर मत हटाना।",
+        "Hello, I missed your call, did you delete my number?",
+    )
+    #: The same shapes, and an order or a reminder all the same.
+    BUT_THESE_ASK_US = (
+        "Why don't you remove me?", "Why haven't you removed me?", "Why have you not removed me?",
+        "Why didn't you delete my number?", "Can you remove me?", "Could you remove my number?",
+        "Will you remove my number?", "Would you delete my number?", "Did you remove it? If not, do it now.",
+        "Did you delete my number? Delete it now.", "Did you delete my number or not?",
+        "Have you removed my number yet?", "Did you delete my number like I asked?",
+        "I already told you to delete my number.", "I already told you to delete my number and you still have not.",
+        "I asked you to remove me.", "I told you to stop calling me.",
+        "I didn't ask you to call me, delete my number.", "I never asked for these calls, remove my number.",
+        "I never said you can call me. Delete my number.", "I never asked you to call me delete my number.",
+        "Maine bola tha number delete karo.", "Maine kitni baar bola number delete karo.",
+        "Maine kab se bola number delete karo.", "Maine nahi bola call karne ko, number delete karo.",
+        "Mera number kyun nahi hataya?", "Kya aap mera number delete kar sakte ho?", "Mera number delete kar do.",
+        "Kya aapne mera number delete kiya ya nahi?",
+        "Kya aapne delete kiya? Nahi to kar do, mera number delete karo.", "Who gave you my number? Delete it.",
+        "Who gave you my number, remove me from your list.", "Who told you to call me? Stop calling me.",
+        "मैंने बोला था नंबर डिलीट करो।", "मेरा नंबर क्यों नहीं हटाया?", "मेरा नंबर डिलीट कर दो।",
+        "मैंने कब से बोला नंबर डिलीट करो।", "I am sick of this you don't remove my number.",
+        "I told you people don't call me remove my number.", "I am busy don't call me delete my number.",
+        "I am not interested remove my number.", "Did you delete my number? Stop calling me.",
+        "Is my number deleted? Please delete it.", "This is the third time you still don't remove my number.",
+    )
     #: (their words, before the questions and at a hang-up, during the questions)
     STILL = (
         ("Don't call me again, delete my number.", True, "opt_out"), ("Do not call me and remove my number.", True, "opt_out"),
@@ -209,7 +261,7 @@ class KeepMyNumber(unittest.TestCase):
     )
 
     def test_a_request_to_keep_them_is_no_stop_anywhere(self):
-        for line in self.KEEP:
+        for line in self.KEEP + self.NEVER_ASKED:
             for text in {line, line.rstrip(".").replace(",", "").lower()}:
                 with self.subTest(text=text):
                     self.assertNotIn(read(text), (phone.CLASSIFY_OPT_OUT, phone.CLASSIFY_REFUSED))
@@ -217,6 +269,11 @@ class KeepMyNumber(unittest.TestCase):
                     self.assertNotIn(midcall(text), (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE))
                     self.assertNotEqual(
                         phone.classify_unsure_confirm_reply(text, midcall(text)), phone.WITHDRAWAL_REPLY_STOP)
+
+    def test_a_reminder_or_an_order_is_not_taken_for_a_question(self):
+        for text in self.BUT_THESE_ASK_US:
+            with self.subTest(text=text):
+                self.assertIn(inbound.without_keep_requests(text), (text, "Stop calling me."))
 
     def test_an_order_or_a_complaint_reads_as_before(self):
         for text, stop, during in self.STILL:
@@ -247,6 +304,165 @@ class KeepMyNumber(unittest.TestCase):
         self.assertEqual(midcall("I told you, stop calling me."), phone.MIDCALL_OPT_OUT)
 
 
+class HeardByTheSharedReader(unittest.TestCase):
+    """What the reader of the calls WE make hears as a stop is never passed
+    over on a call they made: a stop before the questions, at least the check
+    question during them. `inbound.NO_STOP_AFTER_ALL` holds the exceptions."""
+
+    ORDERS = (
+        "Please do not call me after today.", "After today please don't call me again.",
+        "Don't call me after today, thank you.", "Kindly do not contact me beyond today.",
+        "Don't call me now or later, I'm not interested.", "I'm not interested now or later, don't call me again.",
+        "Never ever call me again, not interested.", "Not now, not later, please don't call me.",
+        "Not now and not later, stop calling me.", "Kindly remove my contact details from your database.",
+        "I would request you to please remove my contact details from your database.",
+        "Could you please delete my contact details from your records, thank you.",
+        "I was polite until now, but don't call me again, I'm not joking.",
+        "I have been polite till now but stop calling me. I'm not joking.",
+        "He has left this company, don't call here again.",
+        "She doesn't use this phone any more, please stop calling.", "He passed away, please don't call again.",
+        "My son has gone abroad, don't call this number.", "I already got a job don't call me again.",
+        "I found a job so please stop calling me.", "There's no point stop calling me.",
+        "If possible please don't call me again.", "If possible remove my number from your list.",
+        "Mujhe do not call list mein daal do.", "Please add me to the do not call list.",
+        "From tomorrow don't call me.", "Don't call me from tomorrow.", "Until now I was nice, now stop calling me.",
+        "Don't call me again. I am sick.", "Don't call me again; I am serious.",
+    )
+
+    @staticmethod
+    def during(text):
+        return phone.classify_inbound_midcall_withdrawal(text, agent_mod.classify_answer_text)
+
+    def test_every_order_is_heard(self):
+        for line in self.ORDERS:
+            for text in {line, line.replace(",", "").replace(".", "").lower()}:
+                with self.subTest(text=text):
+                    if agent_mod.classify_answer_text(text) == phone.CLASSIFY_OPT_OUT:
+                        self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT)
+                    self.assertIn(self.during(text), (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE))
+
+    def test_only_the_named_exceptions_are_passed_over(self):
+        passed: dict[str, list[str]] = {"gate": [], "during": []}
+        for text in _every_line():
+            if agent_mod.classify_answer_text(text) != phone.CLASSIFY_OPT_OUT or (
+                    inbound.without_keep_requests(text) != text):
+                continue
+            if read(text) != phone.CLASSIFY_OPT_OUT:
+                passed["gate"].append(text)
+            if self.during(text) not in (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE):
+                passed["during"].append(text)
+        self.assertGreater(len(_every_line()), 800)
+        self.assertEqual(sorted(passed["gate"]), sorted(PASSED_BEFORE))
+        self.assertEqual(sorted(passed["during"]), sorted(PASSED_DURING))
+
+    def test_the_session_reads_with_the_shared_reader(self):
+        source = pathlib.Path(agent_mod.__file__).read_text(encoding="utf-8")
+        self.assertIn("phone.classify_inbound_midcall_withdrawal, shared=classify_answer_text)", source)
+
+
+@functools.lru_cache(maxsize=1)
+def _every_line() -> tuple[str, ...]:
+    """Every sentence written in the inbound tests: our lists of what people say."""
+    lines = set()
+    for path in pathlib.Path(__file__).parent.glob("test_phone_inbound*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                line = node.value.strip()
+                if 3 < len(line) < 200 and " " in line and not re.search(r"[\\\\{}_\n\"]", line):
+                    lines.add(line)
+    return tuple(sorted(lines))
+
+
+#: A name, a time, a phone, how they work, or now is fine: no stop on purpose.
+_PASSED = (
+    "Do not call me Mrs Priya, call me Priya.", "Do not call me for two days.", "Don't call me Priya, it's Priyanka.",
+    "Don't call me an expert, I am still learning.", "Don't call me at this moment please.",
+    "Don't call me for an hour, I'm driving.", "Don't call me ma'am, just Priya.",
+    "Don't call me ma'am, yes I'm Priya.", "Don't call me now, call later.", "Don't call me now, call me tomorrow.",
+    "Don't call me on this phone, use my other number.", "Don't call me please on my office number.",
+    "Don't call me so early.", "Don't call me this week.", "Don't call me today.", "Don't call me until six.",
+    "Don't call me, I am driving.", "Don't call me, I will call you back in the evening.",
+    "Don't call me, you know, right now.", "Don't call on weekdays.", "Don't call this a scam, I was only asking.",
+    "I do not call again after three tries.", "I don't call after nine at night.",
+    "I never stop calling until I get a clear answer.", "I would never stop calling a lead",
+    "My manager told me to stop calling on Sundays.", "No, don't call me later, now is fine.",
+    "Now is fine but don't call me later.", "Now is fine, don't call me later.",
+    "Please don't call me madam, I'm Priya.", "Stop calling and tell me what you want.",
+    "Stop, don't call back later, we can talk now.",
+)
+#: These get the check question during the questions.
+PASSED_BEFORE = _PASSED + (
+    "Don't call me again and again, tell me now.", "Don't call me again please tonight.",
+    "Don't call me again, let's talk now.", "Now is fine. Don't call me again.",
+    "Okay now, and please remove my number.", "Stop calling me please right now, I'm in a meeting.",
+    "You never stop calling me.",
+)
+PASSED_DURING = _PASSED + (
+    "I am not interested in this, she said, stop calling me.", "I stop calling a lead after five tries.",
+    "If there is no answer I don't call back.",
+)
+
+
+class NotTheCandidate(unittest.TestCase):
+    """"Wrong number hai bhai": a stranger, however they put it."""
+
+    STATED = (
+        "Wrong number.", "Wrong number hai.", "Wrong number hai bhai.", "Galat number lag gaya.",
+        "Galat number lag gaya hai.", "Galat number laga hai aapne.", "Wrong number ho gaya.",
+        "This is a wrong number.", "You have the wrong number.", "You've got the wrong person.",
+        "You've dialled the wrong number.", "You are talking to the wrong person.", "Sorry, I dialled a wrong number.",
+        "I think this is a wrong number.", "Wrong call.", "Sorry sir, wrong number, thank you, bye.",
+        "Hello, wrong number ji.", "No no, wrong number.", "Ye Priya ka number nahi hai.", "Yahan koi Priya nahi hai.",
+        "Main Priya nahi hoon.", "There is no Priya here.", "This is not Priya's number.",
+        "Who is Priya? I don't know her.", "I don't know any Priya, wrong number.", "गलत नंबर है।", "गलत नंबर।",
+        "रॉन्ग नंबर है भाई।", "आपने गलत नंबर लगाया है।", "गलत नंबर लग गया।", "यह प्रिया का नंबर नहीं है।",
+        "यहाँ कोई प्रिया नहीं है।", "मैं प्रिया नहीं हूं।", "यहां कोई प्रिया नहीं रहती।", "Kisi aur ka number hai.",
+        "This number belongs to someone else.", "She doesn't live here.", "Main usko nahi jaanta.",
+        "Sorry but you have the wrong number.", "Sorry, but this is a wrong number.", "Hello? Wrong number.",
+        "No, wrong number, bye.", "Wrong number, don't call.", "Nobody called Priya here.",
+    )
+    NOT_STATED = (
+        "Is this a wrong number?", "Wrong number to nahi hai?", "Wrong number?", "This is not a wrong number.",
+        "Galat number nahi hai.", "I thought it was a wrong number.", "I thought this was a wrong number, sorry.",
+        "Yes, this is Priya, not a wrong number.", "Wrong number, no wait, yes, this is Priya.",
+        "Wrong number earlier, but this is Priya.", "Sorry, wrong number yesterday, please go ahead.",
+        "My friend gave you the wrong number, tell me now.", "Customers say wrong number and hang up.",
+        "Somebody called me from a wrong number yesterday.", "Something is wrong with my phone.",
+        "Did I dial the wrong number?", "Kya ye wrong number hai?", "Mujhe laga wrong number hai.",
+        "गलत नंबर नहीं है।", "मुझे लगा गलत नंबर है।", "क्या यह गलत नंबर है", "हाँ, मैं प्रिया हूं।",
+        "मैं बिजी नहीं हूं।", "मैं तैयार नहीं हूं।", "कोई बात नहीं।", "Koi baat nahi.", "Main free nahi hoon.",
+        "Main Priya bol rahi hoon.", "This is Priya.", "Priya here.", "Who is Priya?", "I'm driving.", "Not now.",
+        "Call me later.", "I don't know what this is about.", "Maybe I called the wrong number.",
+        "Is it a wrong number or what?", "Wrong number nahi.", "गलत नंबर नहीं।", "Wrong number, right?",
+        "I said wrong number by mistake, it's me.",
+        "This is the wrong number to call me on, my new number is different.", "No, Priya here.", "करना नहीं है।",
+        "मुझे पता नहीं है।", "This isn't my number but this is Priya.",
+        "You have the wrong number, my number changed, but I am Priya.", "You called my friend, not me.",
+        "The job is for the wrong person.", "You have the wrong role.", "You've got the wrong time.",
+        "Interview nahi dena.", "Main hi Priya hoon.", "I don't know her name.", "There is no problem.",
+        "There's no network here.", "No one is free here now.", "This is not a good number, call me on the other one.",
+        "Haan, wrong number hai.",
+    )
+
+    def test_a_statement_counts_and_nothing_else(self):
+        for lines, stated in ((self.STATED, True), (self.NOT_STATED, False)):
+            for line in lines:
+                for text in {line, re.sub("[.,!\u0964]", "", line).lower()}:
+                    if text == "no priya here":
+                        continue  # "no Priya here" or "no, Priya here": either
+                    with self.subTest(text=text):
+                        self.assertEqual(inbound.says_somebody_else(text, ("Priya", "Sharma")), stated)
+                        self.assertEqual(inbound.read_identity_reply(text, ("Priya", "Sharma")) == inbound.IDENTITY_NO, stated)
+                        if not stated:
+                            self.assertFalse(inbound.states_not_them(text, None))
+
+    def test_no_turn_can_hold_up_the_call(self):
+        for words in ("wrong number ", "no no ", "x nahi ", "priya ka number nahi ", "sorry call here ", "galat hai "):
+            started = time.perf_counter()
+            inbound.states_not_them((words * 60)[:299], ("Priya",))
+            self.assertLess(time.perf_counter() - started, 0.5)
+
+
 class TheirRecording(_Gate):
     """Owner and Legal: a recording is kept whatever the answer, and destroyed
     only when the speaker is somebody else or it is a wrong number."""
@@ -269,6 +485,28 @@ class TheirRecording(_Gate):
                 (["This is Ravi.", "Tell me what it is."], DEFER)):
             with self.subTest(replies=replies):
                 await self.ends(replies, event, verdicts=["unclear", "unclear"])
+
+    async def test_a_wrong_number_in_any_words_then_they_hang_up(self):
+        up = {"judge": {}}
+        for text in NotTheCandidate.STATED[:4] + ("You are talking to the wrong person.", "Ye Priya ka number nahi hai.",
+                     "Who is Priya? I don't know her.", "\u0917\u0932\u0924 \u0928\u0902\u092c\u0930 \u0939\u0948\u0964",
+                     "\u092f\u0939 \u092a\u094d\u0930\u093f\u092f\u093e \u0915\u093e \u0928\u0902\u092c\u0930 \u0928\u0939\u0940\u0902 \u0939\u0948\u0964"):
+            for before in ([], ["Hello?"]):
+                for over in ({}, {"verdicts": ["unclear", "unclear"]}, {**up, "verdicts": ["unclear", "unclear"]}):
+                    with self.subTest(text=text, before=before, over=over):
+                        await self.ends(before + [text], DEFER, **over)
+            with self.subTest(consent=text):
+                await self.ends(["This is Priya."], DEFER, consent=read(text), consent_reply_out=[text])
+
+    async def test_a_thought_or_a_question_about_it_keeps_the_recording(self):
+        for text in ("I thought it was a wrong number.", "This is not a wrong number.", "Wrong number to nahi hai?",
+                     "\u0917\u0932\u0924 \u0928\u0902\u092c\u0930 \u0928\u0939\u0940\u0902 \u0939\u0948\u0964"):
+            for before in ([], ["Hello?"]):
+                with self.subTest(text=text, before=before):
+                    await self.ends(before + [text], DEFER, kept=True, verdicts=["unclear", "unclear"])
+        phases: dict = {}
+        result = await self.gate(["Wrong number hai bhai.", "Yes, this is Priya."], phase_out=phases)
+        self.assertFalse(result.not_the_candidate)
 
     async def test_kept_when_nobody_said_that_they_are_somebody_else(self):
         for replies, event in (

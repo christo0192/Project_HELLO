@@ -22,31 +22,24 @@
  * whose allowlist entry was revoked never sees data flash before denial.
  */
 
-import { lazy, Suspense, useMemo } from 'react';
+import { Suspense, useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth, type MembershipRole } from '../lib/auth';
 import { consumeReturnTo, returnToFor, sharedLinkTarget } from '../lib/return-to';
 import { useBucketNotifications } from '../lib/buckets';
+import { lazyPage } from '../lib/lazy-page';
 import { NotificationBell } from './buckets/NotificationBell';
 import type { SharedLinkTarget } from '../lib/return-to';
 import { Button, ErrorPanel, LoadingPanel } from './design';
 import { ErrorBoundary } from './ErrorBoundary';
 
 // The same lazy chunks App.tsx routes to: a shared viewer gets the real pages.
-const CandidateDetailPage = lazy(async () => ({
-  default: (await import('../pages/CandidateDetailPage')).CandidateDetailPage,
-}));
-const R1ReviewPage = lazy(async () => ({
-  default: (await import('../pages/R1ReviewPage')).R1ReviewPage,
-}));
+const CandidateDetailPage = lazyPage(() => import('../pages/CandidateDetailPage'), 'CandidateDetailPage');
+const R1ReviewPage = lazyPage(() => import('../pages/R1ReviewPage'), 'R1ReviewPage');
 // Candidate buckets: a shared viewer sees the bucket shared with them and the list of what is.
-const BucketPage = lazy(async () => ({
-  default: (await import('../pages/BucketPage')).BucketPage,
-}));
-const BucketsListPage = lazy(async () => ({
-  default: (await import('../pages/BucketPage')).BucketsListPage,
-}));
+const BucketPage = lazyPage(() => import('../pages/BucketPage'), 'BucketPage');
+const BucketsListPage = lazyPage(() => import('../pages/BucketPage'), 'BucketsListPage');
 
 /** Where a shared viewer goes on anything that is not a shared candidate link. */
 export const SHARED_ONLY_PATH = '/shared-only';
