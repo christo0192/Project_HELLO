@@ -138,10 +138,55 @@ export function getMetricSink(): MetricSink {
   return _sink;
 }
 
+// ── Log lines ────────────────────────────────────────────────────
+
+/** Counters that mean something is wrong: a loop threw, a sync halted, stalled or was refused. */
+const FAULT_RE = /_(?:tick_error|halted|stalled|rejected)$/;
+/** A background tick that went well. There are thousands an hour, so they write nothing. */
+const QUIET_RE = /_scheduler_tick$/;
+
+/** The same fault writes at most one line in this time, however often it is counted. */
+export const FAULT_LOG_INTERVAL_MS = 5 * 60_000;
+/** Bounds the memory of the above. Loop names and codes are a short, fixed set. */
+const FAULT_KEYS_MAX = 500;
+const _faultLoggedAt = new Map<string, number>();
+
+/** Tests only: forget which faults were logged. */
+export function resetFaultLogForTests(): void {
+  _faultLoggedAt.clear();
+}
+
+/**
+ * A fault is a warning that carries the counter's own name and, where it has
+ * one, its loop, reason or code (all of them our own fixed words: never the
+ * error's text). Everything else is a debug line, except a tick that went well.
+ */
+function logCounter(name: string, labels: Record<string, string | number> | undefined): void {
+  if (QUIET_RE.test(name)) return;
+  if (!FAULT_RE.test(name)) {
+    _log.debug('unknown_event', { schema: name });
+    return;
+  }
+  const detail = labels?.loop ?? labels?.reason ?? labels?.code;
+  const key = `${name}|${detail ?? ''}`;
+  const now = Date.now();
+  const last = _faultLoggedAt.get(key);
+  if (last !== undefined && now >= last && now - last < FAULT_LOG_INTERVAL_MS) return;
+  if (_faultLoggedAt.size >= FAULT_KEYS_MAX) _faultLoggedAt.clear();
+  _faultLoggedAt.set(key, now);
+  _log.warn('unknown_event', {
+    error_category: name,
+    ...(detail === undefined ? {} : { error_type: String(detail) }),
+  });
+}
+
 // ── Public API ───────────────────────────────────────────────────
 
 /**
  * Increment a counter metric.
+ *
+ * No sink is installed in production, so the log line written here is the only
+ * trace of most counters. See {@link logCounter} for which ones write one.
  *
  * @param name   Metric name (safe identifier, 1-64 chars).
  * @param value  Amount to increment (default 1).
@@ -159,7 +204,7 @@ export function counter(name: string, value: number = 1, labels?: MetricLabels):
   }
   const safeLabels = filterLabels(labels);
   _sink.counter(safeName, value, safeLabels);
-  _log.debug('scoring_trigger', { schema: safeName });
+  if (value > 0) logCounter(safeName, safeLabels);
 }
 
 /**
