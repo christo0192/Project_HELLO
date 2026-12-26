@@ -13,9 +13,11 @@
 #   1. apply every migration BEFORE 0260;
 #   2. hand screening_v2 to a role that is NOT a superuser (wa_migrator), then apply 0260 under that role,
 #      twice (idempotency); check it ran as that role, off, and wrote nothing; then every later one;
+#      0261 (release B, everyday times), among those, runs the same way: as wa_migrator, twice, off;
 #   3. load the Canary-0 fixture helpers (scripts/phone-canary/fixtures.sql);
-#   4. run the eight assert files (each one transaction, rolled back);
-#   5. run the two-connection cases, both bots (committed: this is the last step).
+#   4. run the nine assert files (each one transaction, rolled back);
+#   5. run the two-connection cases, both bots, then those of 0261: the dialler against a hold and against a tapped
+#      time (committed: this is the last step).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -205,11 +207,23 @@ apply_as_migrator "$TARGET"
   || { log 'ERROR: 0260 marked a message at apply time.'; exit 1; }
 
 log "applying every migration after ${MIGRATION}..."
+times=0
 for f in "$MIG"/*.sql; do
   n="$(basename "$f")"
   [[ "${n:0:4}" > "$MIGRATION" ]] || continue
-  apply "$f"
+  if [ "${n:0:4}" = "0261" ]; then
+    log "applying $n as the non-superuser migration role, twice..."
+    hand_to_migrator 'before 0261'
+    apply_as_migrator "$f"
+    apply_as_migrator "$f"
+    times=$((times + 1))
+  else
+    apply "$f"
+  fi
 done
+[ "$times" -eq 1 ] || { log "ERROR: expected exactly one 0261_*.sql, found $times."; exit 1; }
+[ "$(docker exec "$CTR" psql -U postgres -q -tAc "select count(*) from screening_v2.whatsapp_control where natural_times_on")" = "0" ] \
+  || { log 'ERROR: 0261 must ship with everyday times off.'; exit 1; }
 hand_to_migrator 'after every later migration'
 
 log 'loading the Canary-0 fixture helpers...'
@@ -240,18 +254,24 @@ run_sql whatsapp_book_assert.sql
 log 'running the natural chat scenarios...'
 run_sql whatsapp_natural_assert.sql
 
+log 'running the everyday times scenarios (0261)...'
+sed -n '/^-- @helpers begin/,/^-- @helpers end/p' "$TESTS/whatsapp_natural_assert.sql" >/tmp/whatsapp-natural-helpers.sql
+[ -s /tmp/whatsapp-natural-helpers.sql ] || { log 'ERROR: no helper part in whatsapp_natural_assert.sql.'; exit 1; }
+sed '/^-- @helpers here/r /tmp/whatsapp-natural-helpers.sql' "$TESTS/whatsapp_natural_times_assert.sql" >/tmp/whatsapp-natural-times.sql
+docker cp /tmp/whatsapp-natural-times.sql "$CTR:/tmp/whatsapp-natural-times.sql" >/dev/null
+docker exec "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 -f /tmp/whatsapp-natural-times.sql
+
 # ── N20: two connections ─────────────────────────────────────────────────────────────────────
 # The first connection runs its step and holds its locks for HOLD seconds before it commits; the second starts its
 # step in that time. race_check proves that the two really overlapped, then what must be true afterwards.
 readonly HOLD=4
 log 'loading the two-connection cases...'
-sed -n '/^-- @helpers begin/,/^-- @helpers end/p' "$TESTS/whatsapp_natural_assert.sql" >/tmp/whatsapp-natural-helpers.sql
-[ -s /tmp/whatsapp-natural-helpers.sql ] || { log 'ERROR: no helper part in whatsapp_natural_assert.sql.'; exit 1; }
 docker cp /tmp/whatsapp-natural-helpers.sql "$CTR:/tmp/helpers.sql" >/dev/null
 docker exec "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 -f /tmp/helpers.sql
 run_sql whatsapp_natural_race.sql
+run_sql whatsapp_natural_times_race.sql
 
-# $1 key, $2 true for the first side, $3 seconds to hold. The step and its note are separate transactions, so the
+# $1 key, $2 true for the first side, $3 seconds to hold, $4 the step function. The step and its note are separate transactions, so the
 # note's row lock never orders the two sides.
 side() {
   one <<SQL
@@ -259,7 +279,7 @@ side() {
 select clock_timestamp() as began \gset
 begin;
 set local lock_timeout = '20s';
-select _wn.race_step('$1', $2) as v \gset
+select _wn.$4('$1', $2) as v \gset
 select pg_sleep($3);
 select clock_timestamp() as ended \gset
 commit;
@@ -268,28 +288,40 @@ SQL
 }
 one() { docker exec -i "$CTR" psql -U postgres -q -tA -v ON_ERROR_STOP=1 "$@"; }
 
+# $1 prefix of the case functions ("" or "times_"), $2 key, $3 setup call.
+run_case() {
+  local pre="$1" k="$2" first held
+  one -c "select $3" </dev/null >/dev/null
+  side "$k" true "$HOLD" "${pre}race_step" >/tmp/whatsapp-natural-a.log 2>&1 &
+  first=$!
+  held=0
+  for _ in $(seq 1 60); do   # the first side did its step and sleeps with its locks held
+    held="$(one -c "select count(*) from pg_stat_activity where state = 'active' and query like 'select pg_sleep(%' and pid <> pg_backend_pid()" </dev/null)"
+    [ "$held" = "0" ] || break
+    sleep 0.1
+  done
+  [ "$held" != "0" ] || { log "ERROR: $k, the first connection never held its locks:"; cat /tmp/whatsapp-natural-a.log; exit 1; }
+  side "$k" false 0 "${pre}race_step" >/tmp/whatsapp-natural-b.log 2>&1 || { log "ERROR: $k, second connection:"; cat /tmp/whatsapp-natural-b.log; exit 1; }
+  wait "$first" || { log "ERROR: $k, first connection:"; cat /tmp/whatsapp-natural-a.log; exit 1; }
+  log "$(one -c "select _wn.${pre}race_check('$k', true)" </dev/null)"
+  n=$((n + 1))
+}
+
 cases="$(one -c "select string_agg(c, ' ' order by o) from unnest(_wn.race_cases()) with ordinality x(c, o)" </dev/null)"
 [ -n "$cases" ] || { log 'ERROR: no two-connection cases.'; exit 1; }
 n=0
 for bot in christy lexy; do
   for c in $cases; do
-    k="$c/$bot"
-    one -c "select _wn.race_setup('$c', '$bot')" </dev/null >/dev/null
-    side "$k" true "$HOLD" >/tmp/whatsapp-natural-a.log 2>&1 &
-    first=$!
-    held=0
-    for _ in $(seq 1 60); do   # the first side did its step and sleeps with its locks held
-      held="$(one -c "select count(*) from pg_stat_activity where state = 'active' and query like 'select pg_sleep(%' and pid <> pg_backend_pid()" </dev/null)"
-      [ "$held" = "0" ] || break
-      sleep 0.1
-    done
-    [ "$held" != "0" ] || { log "ERROR: $k, the first connection never held its locks:"; cat /tmp/whatsapp-natural-a.log; exit 1; }
-    side "$k" false 0 >/tmp/whatsapp-natural-b.log 2>&1 || { log "ERROR: $k, second connection:"; cat /tmp/whatsapp-natural-b.log; exit 1; }
-    wait "$first" || { log "ERROR: $k, first connection:"; cat /tmp/whatsapp-natural-a.log; exit 1; }
-    log "$(one -c "select _wn.race_check('$k', true)" </dev/null)"
-    n=$((n + 1))
+    run_case '' "$c/$bot" "_wn.race_setup('$c', '$bot')"
   done
 done
 [ "$n" -eq 22 ] || { log "ERROR: expected 22 two-connection cases, ran $n."; exit 1; }
+
+cases="$(one -c "select string_agg(c, ' ' order by o) from unnest(_wn.times_race_cases()) with ordinality x(c, o)" </dev/null)"
+n=0
+for c in $cases; do
+  run_case times_ "$c/times" "_wn.times_race_setup('$c')"
+done
+[ "$n" -eq 4 ] || { log "ERROR: expected 4 two-connection cases of 0261, ran $n."; exit 1; }
 
 log 'PASS'
