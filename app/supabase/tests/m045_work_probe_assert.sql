@@ -1182,7 +1182,8 @@ begin
     p := _wp.plan(q);
     perform set_config('enable_seqscan', 'on', true);
     raise notice 'work_probe EXPLAIN %', replace(p, E'\n', ' / ');
-    perform _wp.ok('cost: plan reads an index, no Seq Scan: ' || left(q, 60), p not ilike '%seq scan%', p);
+    perform _wp.ok('cost: plan reads an index, no Seq Scan: ' || left(q, 60), p not ilike '%seq scan%'
+      and (q not like '%phone_call_attempts%' or p like '%idx_phone_call_attempts_recording_link%'), p);
   end loop;
 end $$;
 
