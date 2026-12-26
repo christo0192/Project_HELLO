@@ -96,9 +96,21 @@ class TheCallGoesOn(gate_case.InboundGate):
         self.assertFalse(result.assessment_allowed)
         self.assertEqual(self.client.names()[-1], DEFER)
 
+    async def test_an_order_after_the_now_is_no_yes(self):
+        for reply in ("Okay now, and please remove my number.", "Now is fine. Don't call me again."):
+            with self.subTest(reply=reply):
+                result = await self.gate([LATER] + [reply] * 7)
+                self.assertFalse(result.assessment_allowed)
+                self.assertNotIn(CONSENT, self.h.spoken)
+        self.assertTrue(inbound.takes_the_call_now("Don't call me again, let's talk now."))
+        self.assertTrue(inbound.takes_the_call_now("Now is fine, don't call me later."))
+        self.assertTrue(inbound.time_in_the_same_turn("Now is fine but don't call me later."))
+
     async def test_what_still_ends_the_talk(self):
-        await self.gate([LATER, "Now is fine but stop calling me."])
-        self.assertIn("candidate.opt_out", self.client.names())
+        for stop in ("Now is fine but stop calling me.", "Now is fine, but please don't call me again."):
+            with self.subTest(stop=stop):
+                await self.gate([LATER, stop])
+                self.assertIn("candidate.opt_out", self.client.names())
         for reply in ("Yes, go ahead.", "Not now."):
             with self.subTest(reply=reply):
                 result = await self.gate([LATER, reply, reply, reply, reply, reply, reply, reply])

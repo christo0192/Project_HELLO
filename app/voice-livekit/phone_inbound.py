@@ -432,8 +432,24 @@ _HINDI_ORDER_TIME_RE = re.compile(
 def time_in_the_same_turn(text: Any) -> bool:
     """"Don't call me later, now is fine", "don't call me for an hour"."""
     said = str(text or "").replace("\u2019", "'")
-    return (_TIME_IN_TURN_RE.search(said) is not None or _HINDI_ORDER_TIME_RE.search(said) is not None
-            or any(takes_the_call_now(part) for part in re.split(r"[.,!?;:]|\b(?:but|lekin|par|because)\b", said) if part.strip()))
+    if _TIME_IN_TURN_RE.search(said) is not None or _HINDI_ORDER_TIME_RE.search(said) is not None:
+        return True
+    if not any(takes_the_call_now(part) for part in _clauses(said)):
+        return False
+    # "Now is fine but stop calling me": the order is their last word.
+    last = re.split(r"\b(?:but|lekin)\b", said, flags=re.IGNORECASE)[-1]
+    return last == said or not nothing_but_the_order(last)
+
+
+def _clauses(said: str) -> list[str]:
+    return [part for part in re.split(r"[.,!?;:]|\b(?:but|lekin|par|because|and)\b", said, flags=re.IGNORECASE) if part.strip()]
+
+
+def _order_after_now(said: str) -> bool:
+    """"Okay now, and please remove my number": no yes to the screening."""
+    clauses = _clauses(said)
+    now = [at for at, part in enumerate(clauses) if len(clauses) > 1 and takes_the_call_now(part)]
+    return bool(now) and any(asks_to_stop_calls(part) for part in clauses[now[0] + 1:])
 
 
 def without_wrong_number(text: Any) -> str:
@@ -986,6 +1002,8 @@ def takes_the_call_now(text: Any) -> bool:
     """In the call-back talk: they would rather talk now ("no, now is fine").
     "Yes, go ahead" is not enough: it accepts the time that was offered."""
     said = " ".join(str(text or "").replace("\u2019", "'").split())
+    if _order_after_now(said):
+        return False
     if _ONLY_NOW_RE.fullmatch(" ".join(_tokens(said.lower()))):
         return True
     parts = [" ".join(_tokens(part)) for part in re.split(r"[.,!?;:]", said.lower()) if part.strip()]

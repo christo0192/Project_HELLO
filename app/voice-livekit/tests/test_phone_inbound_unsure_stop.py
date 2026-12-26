@@ -129,7 +129,10 @@ class Unsure(mid._OrchestratorCase):
     async def test_a_fragment_that_makes_it_sure_ends_the_call(self):
         c = await self.call()
         await self.says(c, "I am happy where I am with my family, so stop calling me.", ASK)
-        await self.says(c, "And please don't call me again.", BYE, continuation=True)
+        # One clause cut in two stays one clause: the question stands ...
+        self.assertTrue(await self.says(c, "and please don't call me again.", None, continuation=True))
+        # ... and a sentence of its own ends the call.
+        await self.says(c, "Really. Please don't call me again.", BYE, continuation=True)
         await self._deliver_and_finish(c)
         self._assert_opted_out(c)
 
