@@ -37,7 +37,14 @@
 --       the engagement's, unknown_attempt, an engagement-scoped post, an attempt nobody answered or
 --       a machine answered, any other source, and the one shape 0114 C7 refuses on purpose (R5): a
 --       window-closed drop after which a person booked a call that is still live. For a stale epoch
---       that last test is instead: a live booked call created after this attempt was answered.
+--       that last test is instead: a live call the candidate booked (candidate_voice or
+--       candidate_whatsapp, never HR) after this attempt was answered.
+--       It also runs when the CASE would take the event now but its id is already in the ledger: the
+--       worker's event id is the same for a re-post, so a first delivery recorded as ignored (it came
+--       before call.answered, or before 0254) would swallow the request. A replay of an APPLIED
+--       opt-out never gets there: applying it made the engagement terminal, which is immutable, so
+--       the replay reads `terminal`. The engagement is not moved: the row stops every dial, and the
+--       finalizer already cancels a session whose leg has a recorded opt-out, applied or not.
 --   H4  in the tail, after the C7 appointment cancel and before the session statements (the pinned
 --       lock order): an H2 opt-out cancels every live appointment of the engagement
 --       (engagement_cancelled), whoever booked it. A slot booked while prerequisites were pending
@@ -951,17 +958,23 @@ begin
   -- (reason candidate_opt_out, source candidate): the C7 way of recording the
   -- line opt-out without touching the attempt, and without moving the
   -- engagement either. Idempotent: an existing row for the line is kept, and
-  -- the audit row is written only when this statement added the row. It runs
-  -- before the duplicate read-back, so a retry of an event recorded before
-  -- 0254 writes it too. Not taken: an epoch above the
+  -- the audit row is written only when this statement added the row.
+  -- It also runs when the CASE takes the event now (v_ignored is null) but
+  -- the ledger already holds its id (v_row_id is null). A re-post carries the
+  -- id of the first delivery, so an opt-out recorded as ignored before
+  -- call.answered landed, or by the 0252 body, is only read back below and
+  -- never applied: the row is written here instead. An opt-out that WAS
+  -- applied left the engagement terminal, so its replay is `terminal`, not
+  -- null. Not taken: an epoch above the
   -- engagement's, an engagement-scoped post, an attempt nobody answered or a
   -- machine answered, any other source, and the one shape C7 refuses on
   -- purpose (R5): `scheduled/window_closed` with a live appointment a person
   -- booked after the drop (not system_deferral). A live slot in any other
   -- state does not hold the row back. A stale epoch is held back only by a
-  -- live booked slot created AFTER this attempt was answered: they changed
-  -- their mind later.
-  if v_ignored in ('unexpected_event','terminal','stale_epoch')
+  -- live slot the CANDIDATE booked (never HR) after this attempt was
+  -- answered: they changed their mind later.
+  if (v_ignored in ('unexpected_event','terminal','stale_epoch')
+      or (v_ignored is null and v_row_id is null))
      and p_event_type = 'candidate.opt_out'
      and p_source = 'internal'
      and v_att.id is not null
@@ -971,7 +984,7 @@ begin
      and v_att.state is distinct from 'machine'
      and v_att.outcome_class is distinct from 'voicemail'
      and (p_epoch is null or p_epoch <= v_eng.epoch)
-     and not ((v_ignored = 'stale_epoch'
+     and not ((coalesce(v_ignored, '') = 'stale_epoch'
                or (v_eng.state = 'scheduled'
                    and v_eng.state_reason is not distinct from 'window_closed'))
               and exists (
@@ -979,8 +992,9 @@ begin
                  where ap.engagement_id = v_eng.id
                    and ap.status in ('scheduled','confirmed')
                    and ap.source <> 'system_deferral'
-                   and (v_ignored <> 'stale_epoch'
-                        or ap.created_at > v_att.answered_at))) then
+                   and (coalesce(v_ignored, '') <> 'stale_epoch'
+                        or (ap.source in ('candidate_voice','candidate_whatsapp')
+                            and ap.created_at > v_att.answered_at)))) then
     select phone_e164 into v_phone
       from screening_v2.candidates where id = v_eng.candidate_id;
     if v_phone is not null then
@@ -1000,7 +1014,8 @@ begin
                               'reason', 'candidate_opt_out',
                               'source', 'candidate',
                               'event_type', p_event_type,
-                              'ignored_reason', v_ignored));
+                              'ignored_reason',
+                              coalesce(v_ignored, 'duplicate_not_applied')));
       end if;
     end if;
   end if;

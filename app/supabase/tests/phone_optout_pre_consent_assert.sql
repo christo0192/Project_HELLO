@@ -33,8 +33,11 @@
 --   O   a booked slot in any other state does not hold the row back (the hang-up post won the race
 --       on an engagement booked while prerequisites were pending).
 --   P   a stale epoch: the row is written, nothing moves, a retry adds nothing; a slot booked before
---       the answer does not hold it back, a call the person booked after it does; an unanswered
---       attempt and any other stale event write nothing.
+--       the answer or booked by HR does not hold it back, a call the person booked after it does;
+--       an unanswered attempt and any other stale event write nothing.
+--   Q   the same event id re-posted after a first delivery that was recorded as ignored (it came while
+--       the line was still ringing, or the 0252 body recorded it): one row, one audit row, a third
+--       post adds nothing, and nothing dials or scores that person afterwards.
 -- No phone number appears here: numbers are built from parts ('+91' || '9' || nine digits).
 -- =====================================================================
 \set ON_ERROR_STOP on
@@ -910,6 +913,24 @@ begin
   r := _po.post(a[3], 'internal', 'candidate.opt_out', t0 + interval '3 minutes', null, (_po.eng(e[3])).epoch - 1);
   perform _po.chk('P3 stale, a later booked call: no row', r->>'ignored_reason' = 'stale_epoch' and _po.sup_count(20) = 0, r::text);
 
+  -- P3b: HR booked after the answer. That is not the person changing their mind: the row is written.
+  b := _po.fx(22);
+  t := t0 + interval '5 seconds';
+  b := _po.dial(b, t);
+  perform _po.must('P3b answered', _po.post(b, 'internal', 'call.answered', t + interval '5 seconds'));
+  perform _po.must('P3b disclosed', _po.post(b, 'internal', 'disclosure.delivered', t + interval '30 seconds'));
+  perform _po.must('P3b drop', _po.post(b, 'livekit_webhook', 'sip.participant_left', t + interval '2 minutes'));
+  insert into screening_v2.phone_appointments
+    (engagement_id, starts_at, ends_at, ist_date, status, source, created_by, created_at, updated_at)
+  select engagement_id, _po.at(1), _po.at(1) + interval '30 minutes', screening_v2.phone_ist_date(_po.at(1)), 'scheduled',
+         'hr_manual', md5('phone_optout:owner')::uuid, t0 + interval '150 seconds', t0 + interval '150 seconds'
+    from screening_v2.phone_call_attempts where id = b;
+  r := _po.post(b, 'internal', 'candidate.opt_out', t0 + interval '3 minutes', null,
+                (select g.epoch - 1 from screening_v2.phone_engagements g
+                   join screening_v2.phone_call_attempts x on x.engagement_id = g.id where x.id = b));
+  perform _po.chk('P3b stale, HR booked later: the row is written',
+    r->>'ignored_reason' = 'stale_epoch' and _po.sup_count(22) = 1, r::text);
+
   -- P4: any other stale event writes nothing, and a stale opt-out on a leg nobody answered neither.
   ep := (_po.eng(e[4])).epoch;
   r := _po.post(a[4], 'internal', 'disclosure.refused', t0 + interval '3 minutes', null, ep - 1);
@@ -922,6 +943,87 @@ begin
   r := _po.post(a[4], 'livekit_webhook', 'candidate.opt_out', t0 + interval '4 minutes 6 seconds', null, ep - 1);
   perform _po.chk('P4 non-internal stale opt-out: no row',
     r->>'ignored_reason' = 'stale_epoch' and _po.sup_count(21) = 0, r::text);
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- Q. The worker's event id is the same for a re-post. A first delivery recorded as ignored must not
+--    swallow the request: the re-post is answered as a duplicate, but the do-not-call row is written.
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare
+  e   uuid := _po.fx(23);
+  f   uuid := _po.fx(24);
+  g   uuid := _po.fx(25);
+  a   uuid;
+  ses uuid;
+  t0  timestamptz := _po.at(0, 840);
+  r   jsonb;
+  v0  jsonb;
+begin
+  -- Q1: the opt-out lands while the line still rings, then the answer, then the worker's re-posts.
+  a := _po.dial(e, t0);
+  r := _po.post(a, 'internal', 'candidate.opt_out', t0 + interval '6 seconds');
+  perform _po.chk('Q1 ringing: ignored, no row', r->>'ignored_reason' = 'unexpected_event'
+    and not (r->>'duplicate')::boolean and _po.sup_count(23) = 0, r::text);
+  perform _po.must('Q1 call.answered', _po.post(a, 'internal', 'call.answered', t0 + interval '7 seconds'));
+  v0 := to_jsonb(_po.eng(e));
+  r := _po.post(a, 'internal', 'candidate.opt_out', t0 + interval '8 seconds');
+  perform _po.chk('Q1 re-post: duplicate with the first answer', r->>'status' = 'ignored'
+    and (r->>'duplicate')::boolean and r->>'ignored_reason' = 'unexpected_event', r::text);
+  perform _po.chk('Q1 the do-not-call row', _po.sup_count(23) = 1
+    and (_po.sup(23)).reason = 'candidate_opt_out' and (_po.sup(23)).source = 'candidate');
+  perform _po.chk('Q1 one audit row, named duplicate_not_applied',
+    (select count(*) = 1 and bool_and(metadata->>'ignored_reason' = 'duplicate_not_applied')
+       from screening_v2.audit_events where action = 'phone_suppression_added' and target_id = _po.digest(23)));
+  perform _po.chk('Q1 the engagement did not move', to_jsonb(_po.eng(e)) = v0, to_jsonb(_po.eng(e))::text);
+  perform _po.post(a, 'internal', 'candidate.opt_out', t0 + interval '9 seconds');
+  perform _po.chk('Q1 a third post adds nothing', _po.sup_count(23) = 1
+    and _po.audits('phone_suppression_added', _po.digest(23)) = 1);
+  -- The lease reclaim reopens the engagement; the row alone keeps it from being due or dialled.
+  perform screening_v2.reclaim_phone_attempt_leases(200, t0 + interval '2 hours');
+  perform _po.chk('Q1 precondition: reclaimed, open again', (_po.eng(e)).terminal_at is null
+    and (_po.eng(e)).state <> 'dialing', (_po.eng(e)).state);
+  perform _po.chk('Q1 not due', not exists (select 1 from screening_v2.list_phone_due(_po.at(1, 60), 200, 60, e, false)));
+  r := screening_v2.admit_phone_attempt(e, 'initial', 'phone-optout', 180, _po.at(1, 60));
+  perform _po.chk('Q1 admission suppressed', r->>'status' = 'suppressed', r::text);
+
+  -- Q2: the 0252 body recorded the opt-out as ignored; 0254 is applied; the worker re-posts it.
+  a := _po.dial(f, t0 + interval '1 second');
+  perform _po.must('Q2 call.answered', _po.post(a, 'internal', 'call.answered', t0 + interval '7 seconds'));
+  r := _po.ref_apply_phone_event('internal', 'candidate.opt_out', a, null, null, null, null, t0 + interval '8 seconds');
+  perform _po.chk('Q2 0252 ledger row: ignored, no row', r->>'ignored_reason' = 'unexpected_event'
+    and _po.sup_count(24) = 0, r::text);
+  r := _po.post(a, 'internal', 'candidate.opt_out', t0 + interval '10 seconds');
+  perform _po.chk('Q2 re-post on 0254: duplicate, the row is written',
+    (r->>'duplicate')::boolean and r->>'status' = 'ignored' and _po.sup_count(24) = 1, r::text);
+  perform _po.post(a, 'internal', 'candidate.opt_out', t0 + interval '12 seconds');
+  perform _po.chk('Q2 a third post adds nothing', _po.sup_count(24) = 1
+    and _po.audits('phone_suppression_added', _po.digest(24)) = 1);
+  perform screening_v2.reclaim_phone_attempt_leases(200, t0 + interval '2 hours');
+  r := screening_v2.admit_phone_attempt(f, 'initial', 'phone-optout', 180, _po.at(1, 60));
+  perform _po.chk('Q2 admission suppressed', r->>'status' = 'suppressed', r::text);
+
+  -- Q3: the same with a session in progress. The row is written and the session is never scored:
+  -- the finalizer reads the recorded opt-out on the leg, applied or not (0114 C7).
+  a := _po.dial(g, t0 + interval '2 seconds');
+  r := _po.post(a, 'internal', 'candidate.opt_out', t0 + interval '6 seconds');
+  perform _po.chk('Q3 ringing: ignored', r->>'ignored_reason' = 'unexpected_event', r::text);
+  perform _po.must('Q3 call.answered', _po.post(a, 'internal', 'call.answered', t0 + interval '7 seconds'));
+  perform _po.must('Q3 disclosed', _po.post(a, 'internal', 'disclosure.delivered', t0 + interval '30 seconds'));
+  ses := _po.session(25, g, a, true, t0 + interval '30 seconds');
+  r := _po.post(a, 'internal', 'candidate.opt_out', t0 + interval '60 seconds');
+  perform _po.chk('Q3 in-call re-post: duplicate, the row is written',
+    (r->>'duplicate')::boolean and _po.sup_count(25) = 1, r::text);
+  perform _po.must('Q3 drop', _po.post(a, 'livekit_webhook', 'sip.participant_left', t0 + interval '70 seconds'));
+  r := screening_v2.admit_phone_attempt(g, 'reconnect', 'phone-optout', 180, t0 + interval '3 minutes');
+  perform _po.chk('Q3 no reconnect dial', r->>'status' = 'suppressed', r::text);
+  r := screening_v2.finalize_phone_partial_sessions(200, 180, t0 + interval '3 hours');
+  perform _po.chk('Q3 the session is cancelled as an opt-out and not handed to scoring',
+    (select status = 'cancelled' and terminal_reason = 'candidate_opt_out'
+       from screening_v2.call_sessions where id = ses)
+    and not exists (select 1 from jsonb_array_elements(coalesce(r->'sessions', '[]'::jsonb)) x
+                     where x->>'session_id' = ses::text), r::text);
 end;
 $$;
 
