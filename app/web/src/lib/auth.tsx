@@ -430,6 +430,8 @@ export function AuthProvider({
     const answer = await askAccess();
     // Null: a newer sign-in or question owns the gate, or has opened it already.
     if (answer === null) return;
+    // No answer, but an older question has let this person in since: their page stays.
+    if (answer.kind === 'failed' && roleUserIdRef.current !== null) return;
     applyGatedAnswer(answer, sessionUserId);
     setIsRoleLoading(false);
   }, [applyGatedAnswer, askAccess, setPrincipal]);
@@ -451,6 +453,8 @@ export function AuthProvider({
     const sessionUserId = sessionUserIdRef.current;
     const answer = await askAccess();
     if (answer === null) return;
+    // The server has decided about the person who is signed in now, so the gate need not wait for a newer question.
+    if (answer.kind !== 'failed') setIsRoleLoading(false);
     switch (answer.kind) {
       case 'staff':
         setRole(answer.me.role);
@@ -670,8 +674,12 @@ export function AuthProvider({
         const level = await getAalLevel();
         if (!cancelled) setAal(level);
 
-        // ADR-0011: role resolves for any valid session, not only aal2.
-        if (!cancelled) setIsRoleLoading(true);
+        // ADR-0011: role resolves for any valid session, not only aal2. The session is known here; the gate stays
+        // shut by the role's own flag, which the answer to a later question may open when this one hangs.
+        if (!cancelled) {
+          setIsRoleLoading(true);
+          setIsLoading(false);
+        }
         const answer = await askAccess();
         if (!cancelled && answer !== null) {
           applyGatedAnswer(answer, sessionUserId);

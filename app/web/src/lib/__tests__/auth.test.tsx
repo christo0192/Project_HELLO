@@ -1204,8 +1204,12 @@ describe('AuthProvider asks one question at a time', () => {
   const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
 
   function Probe() {
-    const { role, isLoading, isRoleLoading, me } = useAuth();
-    return <div data-testid="who">{isLoading || isRoleLoading ? 'gating' : `${me?.userId ?? 'none'}:${role ?? 'null'}`}</div>;
+    const { role, isLoading, isRoleLoading, roleCheckFailed, me } = useAuth();
+    return (
+      <div data-testid="who" data-failed={roleCheckFailed || undefined}>
+        {isLoading || isRoleLoading ? 'gating' : `${me?.userId ?? 'none'}:${role ?? 'null'}`}
+      </div>
+    );
   }
 
   let announce: (event: string, session: unknown) => Promise<void>;
@@ -1326,6 +1330,52 @@ describe('AuthProvider asks one question at a time', () => {
     } finally {
       now.mockRestore();
     }
+  });
+
+  it('neither does the very first question of a page load', async () => {
+    await open();
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(Date.now() + SHARE_QUESTION_MS + 1);
+      await announce('SIGNED_IN', mockSession);
+      expect(answers).toHaveLength(2);
+      expect(who()).toHaveTextContent('gating');
+      await answer(1, admin);
+      expect(who()).toHaveTextContent('user-1:admin');
+      await fail(0);
+      expect(who()).toHaveTextContent('user-1:admin');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('a newer question that fails closes nothing an older one has opened since', async () => {
+    await open();
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(Date.now() + SHARE_QUESTION_MS + 1);
+      await announce('SIGNED_IN', mockSession);
+      expect(answers).toHaveLength(2);
+      await answer(0, admin);
+      expect(who()).toHaveTextContent('user-1:admin');
+      await fail(1);
+      expect(who()).toHaveTextContent('user-1:admin');
+      expect(who()).not.toHaveAttribute('data-failed');
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('a quiet answer about the person who is back opens the gate, also while the newest question hangs', async () => {
+    await open();
+    await answer(0, admin);
+    await announce('SIGNED_IN', mockSession);
+    await announce('SIGNED_IN', userTwo);
+    await announce('SIGNED_IN', mockSession);
+    expect(answers).toHaveLength(4);
+    expect(who()).toHaveTextContent('gating');
+    await answer(1, admin);
+    expect(who()).toHaveTextContent('user-1:admin');
   });
 
   it('tells the page once that there is a session, before the answer; never without one', async () => {

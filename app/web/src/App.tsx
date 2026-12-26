@@ -243,7 +243,6 @@ export function CalibrationRoute() {
  */
 function StaffFrame() {
   const here = useFirstFilesHere();
-  useEffect(() => (here ? warmStaffPages() : undefined), [here]);
   const checking = (
     <div className="app-ground flex min-h-screen items-center justify-center">
       <LoadingPanel label="Checking access…" />
@@ -253,8 +252,15 @@ function StaffFrame() {
   return (
     <Suspense fallback={checking}>
       <Layout />
+      <WarmNextPages />
     </Suspense>
   );
+}
+
+/** Beside the frame, inside its Suspense: runs once the frame is on the screen, not while its file is on its way. */
+function WarmNextPages() {
+  useEffect(() => warmStaffPages(), []);
+  return null;
 }
 
 export default function App() {

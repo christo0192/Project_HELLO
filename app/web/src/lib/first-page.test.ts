@@ -50,13 +50,17 @@ describe('the files an address needs', () => {
     (path) => { expect(filesFor(path)).toEqual([]); },
   );
 
-  it('every page it lists is one the router has, open to every staff role', () => {
+  it('no route outside the block every staff role can open has its page listed', () => {
     const app = readFileSync(resolve(__dirname, '../App.tsx'), 'utf8');
-    const everybody = app.slice(app.indexOf('{/* Protected recruiter routes'), app.indexOf('Candidate-scoped Ashby review'));
-    for (const path of ['/dashboard', '/candidates', '/candidates/:id', '/roles', '/interviews', '/interviews/meet-bookings', '/interviews/:roundId', '/buckets', '/buckets/:id', '/phone-calendar']) {
-      expect(everybody).toContain(`path="${path}"`);
-    }
+    const [from, to] = [app.indexOf('{/* Protected recruiter routes'), app.indexOf('Candidate-scoped Ashby review')];
+    const routes = (text: string) => [...text.matchAll(/ path="(\/[^"]*)"/g)].map((m) => m[1]!.replace(/:\w+|\*/g, 'x1'));
+    const everybody = app.slice(from, to);
     expect(everybody).not.toContain('<ProtectedRoute requireRole');
+    const listed = (paths: string[]) => paths.filter((path) => filesFor(path).length > 1);
+    expect(listed(routes(everybody))).toHaveLength(10);
+    const others = routes(app.slice(app.indexOf('export default function App'), from) + app.slice(to));
+    expect(others).toContain('/admin/r1');
+    expect(listed(others)).toEqual([]);
   });
 });
 
