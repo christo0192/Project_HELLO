@@ -505,28 +505,41 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await state(r)).toMatchObject({ needs_team: true, booked: null });
     });
 
-    it('N27: a closed-out person who rang in is never promised a call', async () => {
+    it('N27: a closed-out person who rang in is promised a call only when one is planned', async () => {
       await natural(true);
       const marked = async (p: P) => (await one('select inbound_only and terminal_at is null as m from screening_v2.phone_engagements where id = $1', [p.eng])).m;
+      const planned = async (p: P) => { const s = await state(p); return s.dialable === true || s.booked !== null; };
+      const seen: string[] = [];
       for (const lane of ['warm', 'cold'] as const) {
-        const first = await person(lane);
-        if (lane === 'cold') await talk(first, 'yes');
-        const p = await rangIn(first);
-        for (const words of ['yes', 'call me now', 'tomorrow 5 pm']) {
-          const out = await talk(p, words);
-          if (await marked(p)) expect(out, `${lane}: ${words}`).toEqual([NATURAL_NO_CALL]);
-        }
-        const out = await talk(p, 'when will you call', { action: 'reply', reply: "I'll call you soon." });
-        expect(out, lane).toHaveLength(1);
-        expect(out[0], lane).not.toMatch(/\bI'?ll call|\bcalling you|\bI will call/i);
-        expect(JSON.stringify(given[given.length - 1]), lane).toContain('No call is planned');
-        min(2); await tap(p, 'Call me');
-        const answer = await answerOf();
-        if (await marked(p)) {
-          expect(answer, lane).toEqual([NATURAL_NO_CALL]);
-          expect(await state(p), lane).toMatchObject({ booked: null, tapped: false, dialable: false, needs_team: true });
+        for (const words of ['yes', 'tomorrow 5 pm', 'call me now']) {
+          const first = await person(lane);
+          if (lane === 'cold') await talk(first, 'yes');
+          const p = await rangIn(first);
+          const said = await talk(p, words);
+          const honoured = !(await marked(p));
+          seen.push(`${lane}, ${words}: ${honoured ? 'honoured' : 'no call'}`);
+          // honoured by the phone side (0257): a real call is planned. Otherwise: one true answer, nothing moved
+          if (honoured) expect(await planned(p), `${lane}: ${words}`).toBe(true);
+          else {
+            expect(said, `${lane}: ${words}`).toEqual([NATURAL_NO_CALL]);
+            expect(await state(p), `${lane}: ${words}`).toMatchObject({ booked: null, tapped: false, dialable: false, needs_team: true });
+          }
+          const out = await talk(p, 'when will you call', { action: 'reply', reply: "I'll call you soon." });
+          expect(out, `${lane}: ${words}`).toHaveLength(1);
+          const told = JSON.stringify(given[given.length - 1]);
+          if (await planned(p)) expect(told, `${lane}: ${words}`).not.toContain('No call is planned');
+          else {
+            expect(told, `${lane}: ${words}`).toContain('No call is planned');
+            expect(out[0], `${lane}: ${words}`).not.toMatch(/\bI'?ll call|\bcalling you|\bI will call/i);
+            min(2); await tap(p, 'Call me');
+            const answer = await answerOf();
+            if (await marked(p)) expect(answer, lane).toEqual([NATURAL_NO_CALL]);
+            else expect(await planned(p), `${lane}: the button`).toBe(true);
+          }
         }
       }
+      // only a press ever takes the mark away
+      expect(seen).toEqual(['warm', 'cold'].flatMap((l) => [`${l}, yes: no call`, `${l}, tomorrow 5 pm: no call`, `${l}, call me now: honoured`]));
     });
 
     it('N26: an unsure stop on one application holds the calls of the other one until it is answered', async () => {
