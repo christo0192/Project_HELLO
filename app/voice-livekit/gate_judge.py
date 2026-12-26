@@ -665,6 +665,11 @@ class GateTurnCapture:
 
     # ── finals ───────────────────────────────────────────────────────────
 
+    @property
+    def has_open_finals(self) -> bool:
+        """Finals no closed turn holds yet, so no gate reader has seen them."""
+        return bool(self._open_idxs)
+
     def _pair(self, arrival_ms: int) -> tuple[
             Optional[int], Optional[int], Optional[int], Optional[int], str, int]:
         """FIFO-pair a final arriving at ``arrival_ms`` with VAD speech.

@@ -1781,7 +1781,8 @@ def _gate_user_row_is_evidence_echo(
 # * ``llm``: a VALID judge verdict acts. When the judge is unavailable the
 #   legacy regex decides (it may grant, but only on speech that began after
 #   the recording sentence was heard). A valid non-grant verdict is never
-#   overridden by the regex, and a judge grant that fails a deterministic
+#   overridden by the regex, except by an explicit "stop calling"
+#   (`phone.gate_reply_is_a_stop`), and a judge grant that fails a deterministic
 #   guard is `unclear` (gate_judge.judge_gate), never a regex fallback.
 
 #: A consent-phase judge intent → the gate's existing classification. `None`
@@ -5492,16 +5493,83 @@ def _identity_carrier_veto(reply: str, latch: Any) -> bool:
     return True
 
 
-_WRONG_NUMBER_RE = re.compile(
-    r"wrong number|no one (?:by|with) that name|nobody (?:by|with) that name|"
-    r"you(?:'ve| have) got the wrong",
-    re.IGNORECASE,
-)
+_WRONG_NUMBER_RE = phone.WRONG_NUMBER_RE
 _OPT_OUT_RE = re.compile(
     r"do(?:n't| not) (?:ever )?call(?: me)?(?: again)?|stop calling|"
     r"remove (?:my|this) number|take me off",
     re.IGNORECASE,
 )
+
+#: "Don't call me NOW": the pattern above also matches a turn that only refuses
+#: a TIME ("don't call me tomorrow, call me on Monday"), and an opt-out writes a
+#: permanent do-not-call row. `_opt_out_is_not_now` reads those turns as the
+#: call-back request they are. Rule for doubt: a clear "never" beside a time, or
+#: a bare "don't call me" with no other time, stays an opt-out.
+_NOT_NOW_DAY = (
+    r"(?:today|tonight|tomorrow|(?:on\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)days?|"
+    r"(?:on\s+)?week(?:days?|ends?)|(?:this|next)\s+(?:morning|afternoon|evening|night|week|month)|"
+    r"(?:in\s+the|in|during(?:\s+the)?)\s+(?:morning|afternoon|evening|night|"
+    r"(?:office|working|work|business|college|class|lunch)\s+(?:hours?|times?|timings?)))\b"
+)
+_NOT_NOW_TIME = (
+    r"(?:" + _NOT_NOW_DAY + r"|(?:(?:right|just)\s+)?now\b|at\s+the\s+moment\b|"
+    r"(?:at\s+)?this\s+(?:time|moment)\b|at\s+(?:night|noon|lunch|work|\d)|"
+    r"(?:before|till|until|while|during|after)\s+"
+    r"(?!i\s+(?:call|say|tell|ask)\b|(?<=after\s)(?:today|this|that|now)\b)\w|"
+    r"for\s+(?:now|some\s+time)\b)"
+)
+#: The refused time right after the "don't call me" (not across a comma, and
+#: never "now onwards") ...
+_NOT_NOW_AFTER_RE = re.compile(
+    r"\s+(?:(?:please|sir|madam|ma'?am)\s+)?" + _NOT_NOW_TIME
+    + r"(?!\s+(?:itself\s+)?on\s?wards?\b)", re.IGNORECASE)
+#: ... or opening its clause ("today please don't call me"; never "from today").
+_NOT_NOW_BEFORE_RE = re.compile(
+    r"(?:^|[,.;!?])\s*(?:(?:please|sir|so|but|and)\s+)?" + _NOT_NOW_DAY
+    + r"\s+(?:please\s+)?$", re.IGNORECASE)
+#: ... or a call ASKED FOR at another time in the rest of the turn. It opens its
+#: clause or follows a polite form: "every day you call me at 9" is a complaint.
+_NOT_NOW_AT = (
+    r"(?:only\s+)?(?:later\b|any\s?time\s+(?:after|before|on|in)\b|" + _NOT_NOW_TIME + r")"
+)
+_NOT_NOW_CALL_AT_RE = re.compile(
+    r"(?:^|[|,.;!?]\s*|\b(?:please|kindly|just|instead|sir|but|"
+    r"(?:can|could|will|would|may)\s+you)\s+)"
+    r"call\s+(?:me\s+)?(?:back\s+)?(?:again\s+)?" + _NOT_NOW_AT, re.IGNORECASE)
+_NOT_NOW_CALL_AGAIN_AT_RE = re.compile(
+    r"\bcall\s+(?:me\s+)?(?:back\s+)?again\s+" + _NOT_NOW_AT, re.IGNORECASE)
+#: A "never", or a refusal of the job itself, anywhere in the turn.
+_NOT_NOW_NEVER_RE = re.compile(
+    r"\b(?:again|ever|never(?!\s+mind)|forever|any\s?more|permanently|for\s+good|at\s+all|"
+    r"in\s+(?:the\s+)?future|or\s+(?:later|any\w*)|leave\s+me\s+alone|fed\s+up|no\s+need|"
+    r"(?:stop|remove|delete)\s+(?:me|my|this|it|call\w*|contact\w*|disturb\w*|bother\w*)|"
+    r"(?:complain|harass)\w*|spam|scam|fraud|withdraw\w*|not\s+looking|no\s+interest|uninterested|"
+    r"(?:not|no\s+longer|no\s+more|n't)\s+(?:(?:at\s+all|really|very|even|that|so)\s+)?interested|"
+    r"(?:some|any)(?:one|body)\s+else|many\s+times|disturbing|placed|take\s+my\s+number|"
+    r"(?:another|other)\s+(?:job|company|offer)|"
+    r"(?:don'?t|do\s+not|no\s+longer)\s+(?:want|need)(?!\s+to\s+(?:talk|speak|discuss|disturb|miss)\b)|"
+    r"(?:got|found|have|joined)\s+(?:(?:a|an|another|one|some|new|other)\s+)*"
+    r"(?:job|company|organi[sz]ation|offer)\b(?!\s+(?:interview|meeting|call)))\b",
+    re.IGNORECASE)
+
+
+def _opt_out_is_not_now(value: str) -> bool:
+    """True when every "don't call me" in the turn only refuses a time."""
+    bare = list(_OPT_OUT_RE.finditer(value))
+    if not bare or any(
+            re.search(r"again|ever|stop|remove|take", m.group(), re.IGNORECASE) for m in bare):
+        return False
+    # What is left when the refusals are cut out: a "call me later" found in it
+    # is a request, never the tail of "don't call me later".
+    rest = _OPT_OUT_RE.sub(" | ", value)
+    # "Call me again tomorrow" asks for a call; every other "again" is a never.
+    if _NOT_NOW_NEVER_RE.search(_NOT_NOW_CALL_AGAIN_AT_RE.sub(" ", rest)):
+        return False
+    return bool(_NOT_NOW_CALL_AT_RE.search(rest)) or all(
+        _NOT_NOW_AFTER_RE.match(value, m.end())
+        or _NOT_NOW_BEFORE_RE.search(value[:m.start()]) for m in bare)
+
+
 #: Checked BEFORE the affirmative, so anything matching here ends the call.
 #:
 #: THE `no problem` DEFECT. `^\s*(?:no|...)` matched the leading "no" of
@@ -5679,10 +5747,11 @@ _AFFIRMATIVE_RE = re.compile(
     r"sure(?:\s+thing)?|okay|ok|"
     r"absolutely|definitely|certainly|of\s+course|"
     r"go\s+ahead|go\s+for\s+it|carry\s+on|continue|proceed|"
-    r"please\s+(?:do|go|continue|proceed)|"
+    # Never "please do NOT", "please go AWAY", "you can NOT".
+    r"please\s+(?:do(?!\s*n[o']?t\b)|go(?!\s+away\b)|continue|proceed)|"
     r"that(?:'s| is)\s+fine|that\s+works|works\s+for\s+me|"
     r"sounds\s+(?:good|great|fine)|fine|"
-    r"you\s+(?:can|may)|we\s+can|"
+    r"you\s+(?:can|may)(?!\s*not\b)|we\s+can(?!\s*not\b)|"
     r"i'?m\s+(?:here|ready|good)|i\s+am\s+(?:here|ready|good)|ready|"
     r"uh[\s-]*huh|mm[\s-]*hmm|mhm|"
     # ── ADDED 2026-09-15 after a live double-ask ────────────────────────
@@ -5742,6 +5811,18 @@ _AMBIGUOUS_RE = re.compile(
     r"\bwhat\s+is\s+this\s+(?:about|regarding|for)\b|"
     r"\bwhat'?s\s+this\s+(?:about|regarding|for)\b|"
     r"\bleave\s+me\s+alone\b",
+    re.IGNORECASE,
+)
+
+#: A yes that is taken back in the same turn ("okay, don't continue", "yes,
+#: stop", "haan mat karo"): the affirmative below matches a prefix only, so it
+#: would record this person. Re-asked, like every reply that is not a clear yes.
+_YES_TAKEN_BACK_RE = re.compile(
+    r"\b(?:do\s*n[o']?t|don'?t|can\s*not|can'?t)\s+"
+    r"(?:continue|proceed|go\s+(?:ahead|on)|carry\s+on)\b|"
+    r"(?<!n't\s)(?<!\bnot\s)(?<!\bdont\s)\bstop(?:\s+(?:it|this|that|here|now|please))*[\s.!]*$|"
+    r"(?<!\bchinta)(?<!\btension)(?<!\bfikar)(?<!चिंता)(?<!टेंशन)"
+    r"(?:^|\s)(?:mat|मत)\s+(?:kar|kij|कर|कीजि)|(?:^|\s)(?:band|बंद)\s+(?:kar|kij|कर|कीजि)",
     re.IGNORECASE,
 )
 
@@ -5852,7 +5933,7 @@ def classify_answer_text(
 ) -> str | None:
     """Map one spoken response to a gate outcome, or None if unreadable.
 
-    Order matters: opt-out and wrong-number are checked before refusal, because
+    Order matters: opt-out, then wrong-number, are checked before refusal, because
     "don't call me again" is both, and the stronger, more suppressive reading is
     the one the candidate meant.
 
@@ -5891,13 +5972,15 @@ def classify_answer_text(
     value = _REPEATED_RUN_RE.sub(r"\1\1\1", value)
     if not candidate_spoke and _is_machine_text(value):
         return phone.CLASSIFY_MACHINE
+    not_now = _opt_out_is_not_now(value)
+    # Before the wrong number: "wrong number, stop calling me" is a stop.
+    if not not_now and (_OPT_OUT_RE.search(value) or phone.gate_reply_is_a_stop(value)):
+        return phone.CLASSIFY_OPT_OUT
     if _WRONG_NUMBER_RE.search(value):
         return phone.CLASSIFY_WRONG_NUMBER
-    if _OPT_OUT_RE.search(value):
-        return phone.CLASSIFY_OPT_OUT
     if phone.phone_preconsent_end_requested(value):
         return phone.CLASSIFY_END_REQUESTED
-    if (phone.phone_preconsent_callback_requested(value)
+    if ((not_now or phone.phone_preconsent_callback_requested(value))
             and not _RECORDING_CONFLICT_RE.search(value)
             and not re.search(r"\bnot interested\b", value, re.IGNORECASE)):
         # M036 S08: a carrier message is never scheduled around (re-ask).
@@ -5919,7 +6002,7 @@ def classify_answer_text(
                 value, path="legacy", log=carrier_veto_log):
             return None
         return phone.CLASSIFY_CALLBACK_REQUESTED
-    if _AMBIGUOUS_RE.search(value):
+    if _AMBIGUOUS_RE.search(value) or _YES_TAKEN_BACK_RE.search(value):
         return None
     if _AFFIRMATIVE_RE.search(value):
         # LAST, and only over a turn that already looks affirmative. A turn
@@ -5930,6 +6013,31 @@ def classify_answer_text(
             return None
         return phone.CLASSIFY_HUMAN
     return None
+
+
+def _gate_words_are_a_stop(text: str) -> bool:
+    """The gate's own word rule on words nobody read before the line ended."""
+    return classify_answer_text(text, carrier_veto_log=False) == phone.CLASSIFY_OPT_OUT
+
+
+async def _post_noted_stop(
+    events: Any, attempt_id: str, caller_words: "phone.CallerWords",
+) -> None:
+    """Post a stop that was noted but not acted on yet. At most once.
+
+    After the last question this runs AFTER the completion attempt: the database
+    then finds a finished screening, leaves it alone and only writes the
+    do-not-call row. When the completion never landed this ends the screening
+    instead, on purpose: the request not to be called outranks the result.
+    """
+    if not caller_words.stop_noted:
+        return
+    caller_words.stop_noted = False
+    _log.info(
+        "unknown_event", error_type="phone_unacted_stop",
+        error_category="noted",
+    )
+    await _post_phone_event_with_retry(events, attempt_id, "candidate.opt_out")
 
 
 # ── P4: the phone session ─────────────────────────────────────────────
@@ -6169,6 +6277,14 @@ async def _judge_consent_reply(
     if verdict == phone.CLASSIFY_MACHINE and spoke_before:
         # A person was heard earlier on this call: never machine (T02).
         verdict = None
+    if decision.intent not in (
+            gate_judge.INTENT_NOT_NOW_BUSY, gate_judge.INTENT_VOICEMAIL,
+            gate_judge.INTENT_WRONG_PERSON,
+    ) and phone.gate_reply_is_a_stop(joined):
+        # The judge's one label named something else in the same reply. A wrong
+        # person stays one here: from this step that ending puts the number on
+        # the do-not-call list itself, and discards the stranger's recording.
+        verdict = phone.CLASSIFY_OPT_OUT
     reask_reason: str | None = None
     faq_kind: str | None = None
     if verdict is None:
@@ -7513,6 +7629,9 @@ async def _run_native_phone_screening(
     # probe time admission. None (direct-coordinator tests): the coordinator
     # start is used as the connected-time origin.
     connected_anchor_ms: list[int | None] | None = None,
+    # The caller's finals no turn hook has acted on yet (filled by the session's
+    # transcript handler). None (direct-coordinator tests): an empty one.
+    caller_words: "phone.CallerWords | None" = None,
 ) -> phone.PhoneGateResult:
     """Run post-consent screening through LiveKit's native turn lifecycle.
 
@@ -7523,6 +7642,8 @@ async def _run_native_phone_screening(
     """
     cursor = state.cursor
     completed = list(state.completed_keys)
+    if caller_words is None:
+        caller_words = phone.CallerWords()
     # FIX 2 (live 2026-09-03, session ec9bd898): shared interrupt latch. The
     # session's `mark_delivered` (in `_run_phone_session`) sets this when a bot
     # turn ends by INTERRUPTION, and the coalescing guard below reads it to route
@@ -19798,6 +19919,28 @@ async def _run_native_phone_screening(
     # The same fully instructed Agent instance was installed at SIP answer.
     # Consent changes authorization only; there is no post-start prompt
     # mutation, read-back verifier, or scheduler swap.
+    def on_turn_words(text: str) -> Callable[[], None]:
+        """Called as a turn's hook starts; the agent calls the result once the
+        hook has handled the turn.
+
+        A hook the closing session cut off acted on nothing, so its words stay
+        for the teardown. A stop said after the last question (where the
+        mid-call opt-out no longer runs) is noted for after the completion.
+        """
+        continued = not speech_first_audio.is_set()
+        all_asked = state.question_at(cursor) is None
+
+        def acted() -> None:
+            if (
+                all_asked and phone.phone_midcall_opt_out_enabled()
+                and caller_words.is_midcall_stop(text, continued=continued)
+            ):
+                caller_words.stop_noted = True
+            caller_words.acted_on(text, continued=continued)
+
+        return acted
+
+    setattr(agent, "_on_turn_words", on_turn_words)
     setattr(agent, "_on_user_turn", m036_recovery.track_turn(  # M036 S02
         _s27_turn_with_hold_release if auto_question_parts else on_native_turn))
     setattr(agent, "_on_booking", on_booking)
@@ -20342,6 +20485,48 @@ async def _run_native_phone_screening(
     opt_out_armed = (
         pending_terminal_reason.get("value") == phone.HALT_CANDIDATE_OPTED_OUT
     )
+
+    def _note_unread_stop() -> None:
+        if phone.phone_midcall_opt_out_enabled() and caller_words.is_midcall_stop(
+            continued=not speech_first_audio.is_set(),
+        ):
+            caller_words.stop_noted = True
+            caller_words.clear()
+
+    callback_agreed = pending_terminal_reason.get("value") in {
+        phone.HALT_CALLBACK_SCHEDULED, phone.HALT_CALLBACK_DEFERRED,
+    } or getattr(callback_flow["state"], "phase", None) == phone.CALLBACK_PHASE_DONE
+    if callback_agreed or reason in {
+        phone.HALT_CALLBACK_SCHEDULED, phone.HALT_CALLBACK_DEFERRED,
+    }:
+        caller_words.stop_noted = False  # the call they agreed to is their later word
+    _note_unread_stop()  # and words nobody read yet are later still
+    if (
+        reason == "disconnect" and caller_words.stop_noted
+        and not (withdrawal["pending"] or opt_out_armed)
+    ):
+        # THE LINE ENDED ON A STOP NOTHING HAD ACTED ON: the hang-up beat the
+        # turn hook, or it was said after the last question. After the last
+        # question the session is completed first (one bounded try), so its
+        # answers are still scored; the opt-out follows whatever that returns.
+        all_asked = state.question_at(cursor) is None
+        _log.info(
+            "unknown_event", error_type="phone_unacted_stop",
+            error_category="after_last_question" if all_asked else "screening",
+        )
+        if all_asked:
+            try:
+                await asyncio.wait_for(
+                    events.complete_assessment(attempt_id, session_id),
+                    timeout=PHONE_TEARDOWN_STEP_SECONDS,
+                )
+            except Exception:  # noqa: BLE001 — the score never outranks the stop
+                _log.warn(
+                    "unknown_event", error_type="phone_unacted_stop",
+                    error_category="completion_unconfirmed",
+                )
+        reason = phone.HALT_CANDIDATE_OPTED_OUT
+        terminal_reason["reason"] = reason
     if (
         (withdrawal["pending"] or opt_out_armed)
         and reason in {"disconnect", phone.HALT_NO_ANSWER}
@@ -20659,6 +20844,7 @@ async def _run_native_phone_screening(
                 if close_room_after_evidence is not None
                 else close_room_request()
             )
+            _note_unread_stop()  # posted by the caller once the scoring is done
             result.scoring_queue_owned = True
             return result
         if done is not None and done.ok and not done.adopted:
@@ -20705,6 +20891,7 @@ async def _run_native_phone_screening(
                 error_category="deferral_not_applied",
             )
     elif reason == phone.HALT_CANDIDATE_OPTED_OUT:
+        caller_words.stop_noted = False  # this branch posts it
         # M009 PR-C (C7): a mid-call withdrawal. Post `candidate.opt_out` ONCE
         # (bounded idempotent retries): 0114 moves the engagement to
         # opted_out, writes the line suppression and cancels the session, so
@@ -20842,6 +21029,9 @@ async def _run_native_phone_screening(
         )
         if tail_grace > 0:
             await asyncio.sleep(tail_grace)
+    if reason != phone.HALT_CANDIDATE_OPTED_OUT:
+        _note_unread_stop()  # said over the goodbye
+        await _post_noted_stop(events, attempt_id, caller_words)
     _log.info(
         "unknown_event", error_type="phone_room_teardown",
         error_category=_teardown_label(reason),
@@ -20945,6 +21135,8 @@ async def _run_phone_session(
     # that; filtering at the reader can.
     # M013 S01: entries are `gate_judge.GateTurn`s (closed by `gate_capture`).
     user_turns: "asyncio.Queue[gate_judge.GateTurn]" = asyncio.Queue()
+    # What the caller said that nothing has acted on yet; read by the teardown.
+    caller_words = phone.CallerWords()
     # The gate's CURRENT question, as a speech-start anchor in ms. Set when the
     # gate begins asking, cleared when the gate returns. While set, a candidate
     # final whose SPEECH STARTED before it is never enqueued -- see
@@ -21397,6 +21589,11 @@ async def _run_phone_session(
 
     gate_capture = _new_gate_turn_capture(_emit_gate_turn)
 
+    def _forget_answered_gate_words() -> None:
+        """The bot moves on from what it read; words nobody read yet stay."""
+        if user_turns.empty() and not gate_capture.has_open_finals:
+            caller_words.clear()
+
     def _record_gate_grant_evidence(item: Any) -> None:
         """Buffer one candidate row for a grant whose words never committed."""
         if not gate_persist_active[0] or assessment_persist_active[0]:
@@ -21722,11 +21919,14 @@ async def _run_phone_session(
                     qna_close_window.on_final(str(getattr(event, "transcript", "") or ""))
                 except Exception:  # noqa: BLE001 — never breaks the transcript hook
                     pass
+                caller_words.on_final(getattr(event, "transcript", None))
 
     @session.on("agent_state_changed")
     def _on_phone_agent_state_changed(event):  # noqa: ANN001
         new_state = getattr(event, "new_state", None)
         if new_state == "speaking":
+            if gate_capture.active:
+                _forget_answered_gate_words()
             # M014 PR-B: a generated reply is PLAYING now: apply the minimum
             # endpointing delay noted for the question it asks. Never raises.
             try:
@@ -23402,8 +23602,30 @@ async def _run_phone_session(
                 "candidate.deferred_pre_disclosure",
             ) if gate_lifecycle.get(f"terminal_requested:{event}")
         ), None)
+        post_epoch: int | None = epoch
         if event_type is not None:
             pass
+        elif gate_result.outcome in {
+            phone.GATE_TIMED_OUT, phone.GATE_PARTICIPANT_LEFT,
+        } and (
+            (
+                phone.phone_midcall_opt_out_enabled()
+                and caller_words.is_midcall_stop(continued=False)
+            ) if gate_lifecycle.get("consent_durable")
+            else _gate_words_are_a_stop(caller_words.text)
+        ):
+            # THE LINE ENDED ON A STOP THE GATE HAD NOT READ. Named for what
+            # the person asked, never as a departure or a deferral that dials
+            # them again. After durable consent the call is `in_call`: the
+            # questions' rule reads, and the ledger uses the attempt's own
+            # epoch (the gate's is one behind).
+            event_type = "candidate.opt_out"
+            if gate_lifecycle.get("consent_durable"):
+                post_epoch = None
+            _log.info(
+                "unknown_event", error_type="phone_unacted_stop",
+                error_category="gate",
+            )
         elif gate_result.outcome in {
             phone.GATE_TIMED_OUT, phone.GATE_PARTICIPANT_LEFT,
         }:
@@ -23466,10 +23688,19 @@ async def _run_phone_session(
             _teardown_timeout(PHONE_TEARDOWN_STEP_SECONDS),
             category="call_answered_settle", deadline=deadline,
         )
+        if event_type == "candidate.opt_out" and not gate_lifecycle.get("answered"):
+            # The ledger writes a do-not-call row only for an attempt it knows
+            # was answered. No `call.answered` was confirmed on this call, so
+            # say it once more first; a duplicate is harmless.
+            await _bounded_await(
+                events.post_event(attempt_id, "call.answered", epoch=epoch),
+                _teardown_timeout(PHONE_TEARDOWN_STEP_SECONDS),
+                category="call_answered_repeat", deadline=deadline,
+            )
         for _ in range(2):
             outcome = await _bounded_await(
                 events.post_event(
-                    attempt_id, event_type, epoch=epoch,
+                    attempt_id, event_type, epoch=post_epoch,
                     recording_discarded=discarded,
                 ),
                 _teardown_timeout(PHONE_TEARDOWN_STEP_SECONDS),
@@ -24483,6 +24714,7 @@ async def _run_phone_session(
                 assessment_persist_active, item_seq, _spawn_item_persist,
             )
 
+            _forget_answered_gate_words()  # the gate read them; screening starts clean
             return await _run_native_phone_screening(
                 session=session,
                 agent=agent,
@@ -24522,6 +24754,7 @@ async def _run_phone_session(
                 persist_candidate_text=_persist_kept_candidate_text,
                 on_withdrawal=(stt_shadow.close_nowait if stt_shadow is not None else None),
                 connected_anchor_ms=answered_anchor,  # M036 S07
+                caller_words=caller_words,
             )
 
         async def _post_consent_exception(exc: BaseException) -> None:
@@ -24608,6 +24841,7 @@ async def _run_phone_session(
                                 "unknown_event", error_type="phone_scoring_hold",
                                 error_category="lease_lost_no_stale_terminal",
                             )
+                            await _post_noted_stop(events, attempt_id, caller_words)
                             return screened
                         outcome = await events.post_event(
                             attempt_id, "assessment.completed",
@@ -24617,6 +24851,7 @@ async def _run_phone_session(
                                 "unknown_event", error_type="phone_scoring_hold",
                                 error_category="terminal_posted",
                             )
+                            await _post_noted_stop(events, attempt_id, caller_words)
                             return screened
                         # FIX 6a (SE-call RCA 2026-09-07): an `ignored` verdict
                         # is TERMINAL — the ledger recorded the refusal under
@@ -24635,11 +24870,13 @@ async def _run_phone_session(
                                 error_type="phone_scoring_hold",
                                 error_category="terminal_verdict_ignored",
                             )
+                            await _post_noted_stop(events, attempt_id, caller_words)
                             return screened
                     _log.warn(
                         "unknown_event", error_type="phone_scoring_hold",
                         error_category="hold_deadline_exhausted",
                     )
+                    await _post_noted_stop(events, attempt_id, caller_words)
                 return screened
             except asyncio.CancelledError:
                 reason = lease_halt.get("reason")
@@ -24680,6 +24917,13 @@ async def _run_phone_session(
                     "unknown_event", error_type="phone_assessment_halted_leg",
                     error_category="participant_gone",
                 )
+                # The coordinator's own teardown never ran: a stop it had noted,
+                # or words nobody read, are posted here instead.
+                if phone.phone_midcall_opt_out_enabled() and (
+                    caller_words.is_midcall_stop(continued=True)
+                ):
+                    caller_words.stop_noted = True
+                await _post_noted_stop(events, attempt_id, caller_words)
                 return result
             except Exception as exc:  # noqa: BLE001 — finalizer owns truth
                 await _post_consent_exception(exc)
