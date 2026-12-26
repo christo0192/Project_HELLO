@@ -9,14 +9,14 @@ start of the machine continues this very process in under a second.
 
 LEAVE AND RELOAD. A process that has connected once cannot park again, so after its call it ends and a fresh
 one is started by its parent, a few lines of this file that import nothing heavy and never end between two
-calls. Fly must not see these ends: it counts them, waits longer after each and gives up. The worker ends through the SDK's own drain() and aclose(), never by a signal to itself, and
-drain() waits for a running call however long it takes. Only a close that hangs with no job left is ended by
-os._exit.
+calls. Fly must not see these ends: it counts them, waits longer after each and gives up. The worker ends
+through the SDK's own drain() and aclose(), never by a signal to itself, and drain() waits for a running call
+however long it takes. Only a close that hangs with no job left is ended by os._exit.
 
 THE EXIT CODE decides what follows. RESTART_EXIT: the parent starts a fresh worker. 0: the parent ends with 0
 and Fly (restart policy on-failure) leaves the machine stopped. Anything else is a crash: the parent ends with
-it and Fly restarts the machine. Only a worker that has had no good answer from the API for ten minutes ends with 0,
-because nobody could put it to sleep or give it a caller, and it would stay awake for nothing. When the API is
+it and Fly restarts the machine. Only a worker that has had no good answer from the API for ten minutes ends
+with 0, because nobody could put it to sleep or give it a caller, and it would stay awake for nothing. When the API is
 back, its sweep finds the stopped machine and starts it.
 
 THE CLOCKS. The monotonic clock stands still during a pause and the wall clock jumps, which is how a wake is
