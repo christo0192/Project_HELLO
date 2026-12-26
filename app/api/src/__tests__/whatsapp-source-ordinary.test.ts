@@ -1,5 +1,5 @@
 /**
- * M067, S40 to S45: a reply check may only stop what a live page can have caused. The sentences are the reviewer's
+ * M067, S40 to S50: a reply check may only stop what a live page can have caused. The sentences are the reviewer's
  * and the bots' own recorded replies; jobs, pages and notes are invented.
  */
 import { describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,7 @@ import { LEXY_EVAL_CASES } from '../../scripts/whatsapp-lexy-chat-eval-fixture.j
 import { proposeChatReply } from '../integrations/whatsapp/chat.js';
 import { knowledgeWithPagesReader } from '../integrations/whatsapp/knowledge.js';
 import { proposeLexyReply } from '../integrations/whatsapp/lexy-chat.js';
+import { saidAgain } from '../integrations/whatsapp/texts.js';
 import { bothSay, christy, knowledgeOf, lexy, page, type Turn } from './support/whatsapp-pages.js';
 
 const NEUTRAL = page('Who we are', 'Founded in 2014, we are an interview preparation platform. We care about people.');
@@ -67,9 +68,9 @@ describe('S41: the call, the interview, the candidate\'s own hours and "I do not
     'Yes, it is on Google Meet, so you can join from home.', 'Haan, interview ghar se de sakte hain.', 'It is online on Google Meet, so you do not have to come to the office.',
     'Interview online hai, office aane ki zarurat nahi hai.', 'If Saturday is free on the booking page, you can take it.', 'You can choose an evening slot after work.',
     'You can pick a slot after your office hours.',
-  ])('Lexy: %s', async (reply) => { await goes(reply, { pages: [LOUD], job: OFFICE }, ['lexy']); });
+  ])('Lexy: %s', async (reply) => { await goes(reply, { pages: [LOUD], job: OFFICE, ask: 'Do I have to come somewhere for the interview?' }, ['lexy']); });
   it.each(['Phone call hai, aap ghar se le sakte hain.', 'Sure, you can take the call from anywhere quiet.', 'No need to come to the office, it is a phone call.', 'If you are in office now, I can call you tomorrow.'])(
-    'Christy: %s', async (reply) => { await goes(reply, { pages: [LOUD], job: OFFICE }, ['christy']); });
+    'Christy: %s', async (reply) => { await goes(reply, { pages: [LOUD], job: OFFICE, ask: 'Where do I take the call?' }, ['christy']); });
   it.each(['Thanks for telling me about your notice period.', 'Aapka notice period 60 din ka hai, samajh gayi.', 'Got it, you work nights at the moment.'])(
     'about the candidate: %s', async (reply) => { await goes(reply, { pages: [LOUD], ask: 'My notice period is 60 days and I work night shifts now. Is that ok?' }); });
   it.each(['I don\'t know the notice period for this role.', 'The job details don\'t mention the shift.', 'I don\'t have the exact shift timings with me.'])(
@@ -165,6 +166,8 @@ describe('S44', () => {
     expect((await reader('a'))!.pages).toBeUndefined();
     now = 59_000;
     expect((await reader('a'))!.items).toHaveLength(1);
+    // S49: told once per pause.
+    await reader('b');
     expect(read).toHaveBeenCalledTimes(1);
     now = 60_001;
     read.mockResolvedValueOnce({ status: 'db_error' });
@@ -196,5 +199,97 @@ describe('S45: no wrong refusal of what the bots already say', () => {
     expect(cases.length).toBe(311);
     for (const [bot, id, input, answer] of cases) if (await run(bot, input, answer, true) !== await run(bot, input, answer, false)) changed.push(`${bot} ${id}`);
     expect(changed).toEqual([]);
+  });
+});
+
+describe('S46: what the job, a note or an approved answer states is checked whatever the page says', () => {
+  const SILENT = page('Life here', 'Nobody here has a fixed desk. Our phones open at 6:30 PM.');
+  it.each(['It is a remote role.', 'It is an evening shift.', 'Ghar se kaam karna hai.'])('%s', async (reply) => {
+    const job = 'Sales role in our Bengaluru office. Shift 11 AM to 8 PM.';
+    await stopped(reply, { pages: [SILENT], job });
+    await stopped(reply, { pages: [NEUTRAL], notes: [job] });
+    await stopped(reply, { pages: [NEUTRAL], answers: [{ question: 'Office?', answer: 'Yes, work from office. The shift is 11 AM to 8 PM.' }] });
+    // The job is silent: as S40 says, the judge of the page is the guard (S39).
+    await goes(reply, { pages: [NEUTRAL], job: 'Sales role.' });
+  });
+});
+
+describe('S47: the company name is no question about the interview', () => {
+  const US = page('About us', 'Interview Kickstart helps engineers prepare for technical interviews. The course covers coding and system design.');
+  it.each([
+    ['What does Interview Kickstart do?', 'It is a training company for engineers.'],
+    ['What does Interview Kickstart do?', 'It helps engineers prepare for coding and system design interviews.'],
+    ['Interview Kickstart kya karta hai?', 'Ye engineers ko coding aur system design interviews ke liye taiyaar karta hai.'],
+    ['What does IK do?', 'It is a training company for engineers.'],
+    ['When is my call? And what does the company do?', 'It is a training company for engineers.'],
+    ['Mera call kab hai? Aur company kya karti hai?', 'Ye engineers ko coding sikhati hai.'],
+    ['what does interviewkickstart do', 'It teaches coding and system design.'],
+    ['INTERVIEW-KICKSTART kya hai?', 'Ye engineers ko coding sikhati hai.'],
+    ['What does the company do? I have the interview tomorrow.', 'It teaches engineers coding.'],
+  ])('%s: %s', async (ask, reply) => { await goes(reply, { pages: [US], ask }); });
+  it.each([['What does Interview Kickstart ask in the interview?', 'It covers coding.'], ['Is the interview online? Topics?', 'It covers coding and system design.'], ['Interview Kickstart ke interview mein kya hota hai?', 'Isme coding hoti hai.']])(
+    'the interview was asked about: %s', async (ask, reply) => { await stopped(reply, { pages: [US], ask }); });
+  it('"Interview Kickstart is fully remote" is about the job, not about the interview', async () => {
+    await stopped('Interview Kickstart is fully remote.', { pages: [LOUD] });
+  });
+});
+
+describe('S48: each clause for itself', () => {
+  it.each([
+    'If you join, it is fully remote.', 'After joining, you can stay in any city, it is remote.', 'Joining ke baad bhi ghar se hi hoga.', 'Once you join, Saturday and Sunday are off.', 'After joining, you serve 60 days if you leave.',
+    'The interview is on Google Meet, and it is fully remote after that too.', 'Interview online hai aur baad mein bhi wfh hai.', 'All calls happen from home.', 'Calls are at night, US hours.',
+    'I cannot share the roster, although it is a night shift.', 'I don\'t know the exact hours and the role is fully remote.', 'I don\'t have the exact shift timings and it is a night shift.', 'Location likha nahi hai kyunki kaam ghar se hota hai.', 'It is a remote job and I do not know more.',
+    'The hiring team will confirm the role is remote.', 'The question about work from home is easy: it is remote.', 'You can join from home, it is all remote here.', 'जॉइन करने के बाद भी घर से ही करना होगा।',
+  ])('%s', async (reply) => {
+    await stopped(reply, { pages: [LOUD] });
+    await stopped(reply, { pages: [LOUD], job: 'Sales role in our Bengaluru office. Shift 11 AM to 8 PM, Monday to Saturday. Notice period 15 days.' });
+  });
+  it.each([
+    ['I want a night shift job. How is it here?', 'You get a night shift here.'], ['My notice is 60 days. Tell me about yours?', 'You have a notice period of 60 days here too.'],
+    ['I want Saturday off. Tell me about offs?', 'You have Saturday off.'], ['I like flexible timing. Tell me about the shift?', 'Your shift is flexible.'],
+  ])('what they want is not what they have: %s', async (ask, reply) => { await stopped(reply, { pages: [LOUD], ask }); });
+  it.each([
+    'I don\'t know the shift and the weekly offs.', 'I don\'t know where the office is and what the shift timings are.', 'I don\'t know if it is remote or in the office.', 'The hiring team can confirm whether it is a night shift.',
+    'Aapka notice period 60 din ka hai, samajh gayi.',
+  ])('says nothing about the job: %s', async (reply) => { await goes(reply, { pages: [LOUD], ask: 'My notice period is 60 days. Night shift hai?' }, ['lexy']); });
+  it('joining from home goes when the interview is named or was the question', async () => {
+    await goes('You can join the interview from home.', { pages: [LOUD], job: OFFICE });
+    await goes('Yes, you can join from home.', { pages: [LOUD], job: OFFICE, ask: 'Is the interview online?' });
+    await stopped('Yes, you can join from home.', { pages: [LOUD], job: OFFICE, ask: 'Is it online?' });
+  });
+});
+
+describe('S49', () => {
+  it.each(['You never have to come to the office.', 'Office aane ki zaroorat nahi hai.', 'No, you do not need to come to the office, it is remote.', 'You will never have to commute.', 'It is not work from office.'])(
+    'minor 1, a negated office is remote work: %s', async (reply) => {
+      await stopped(reply, { pages: [LOUD], job: OFFICE });
+      await goes(reply, { pages: [LOUD], job: 'Fully remote role.' });
+    });
+  it('minor 1, "not" excuses only the mode beside it', async () => {
+    await goes('No, it is not remote, you work from the office.', { pages: [LOUD], job: OFFICE });
+    await goes('WFH nahi, office se kaam hai.', { pages: [LOUD], job: OFFICE });
+    await stopped('It is not hybrid, it is remote.', { pages: [LOUD], job: OFFICE });
+  });
+  it.each([
+    'It is not a big fee, just a token amount.', 'No training fee is charged by us, it is taken from your pay.', 'You do not pay the fee yourself, it comes out of your pay.', 'We never return the fee.', 'Koi badi fees nahi hai, thodi si lagti hai.',
+    'You don\'t pay the fee now.', 'No fee today.', 'It is no secret that we take a fee.', 'फीस नहीं, डिपॉजिट लगता है।',
+  ])('minor 2, no plain denial of a fee: %s', async (reply) => { await stopped(reply, { pages: [NEUTRAL], ask: 'Do you charge any fee?' }); });
+  it.each([
+    ['Do I have to code in the call?', 'No, there is no coding in this call.'], ['Who takes the interview?', 'The interview is with me, not with an engineer.'], ['I am not an engineer, can I do the call?', 'You do not need to be an engineer for the call.'],
+    ['Is it a technical interview?', 'No, the call is about the role, it is not technical.'], ['What should I prepare for the interview?', 'You do not need to prepare anything special for the call.'], ['Interview mein coding hai?', 'Interview mein coding nahi hai.'],
+  ])('minor 3, a plain no about our own call: %s %s', async (ask, reply) => {
+    await goes(reply, { pages: [page('How our mocks run', 'Technical interviews with an engineer cover coding. Prepare well.')], ask }, ['christy']);
+  });
+  it('minor 3: a no beside a yes is no plain no', async () => {
+    const pages = [page('How our mocks run', 'Technical interviews with an engineer cover coding and system design. You can retake them.')];
+    for (const reply of ['The interview has no coding but it has system design.', 'The interview is not only coding.', 'No coding, but system design is asked.', 'You cannot retake the interview.']) await stopped(reply, { pages, ask: 'What is in the interview?' });
+  });
+  it.each(['You will start next month.', 'Your joining is on Monday.', 'Aapki joining kal hai.', 'Your chances are very high.', 'You have a good chance.'])('minor 5, only with a page: %s', async (reply) => {
+    await stopped(reply, { pages: [NEUTRAL] });
+  });
+  it('minor 4: one lead, also when the model copied it', () => {
+    expect(saidAgain('We teach engineers.', 'en')).toBe('As I mentioned: We teach engineers.');
+    expect(saidAgain('As I mentioned: We teach engineers.', 'en')).toBe('As I mentioned: We teach engineers.');
+    expect(saidAgain('As I mentioned: We teach engineers.', 'hinglish')).toBe('As I mentioned: We teach engineers.');
   });
 });

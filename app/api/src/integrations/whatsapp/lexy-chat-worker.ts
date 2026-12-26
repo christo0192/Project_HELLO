@@ -21,7 +21,7 @@ import { renderReply, templateKeyOf } from './render.js';
 import { naturalNoDetail, repeatedAnswer } from './natural-manners.js';
 import type { ClaimedLexyChat, LexyStore } from './store.js';
 import { candidateAsked, repeatsKnowledgeAnswer, repeatsPageAnswer } from './chat.js';
-import { asSaidText, chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
+import { saidAgain, chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
 import { knowledgeUnreadCode, knowledgeUnreadLogDue, type TurnKnowledge } from './knowledge.js';
 
 export const LEXY_CHAT_CLAIM_LIMIT = 5;
@@ -148,7 +148,7 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput, hinglish = 
         // M066 release C (N48): any answer goes again. An old answer may have met a new question: staff get it, as today.
         if (again !== null) return asked && !known ? { kind: 'unknown', text: again, action: null, topic: 'other', fixed: false } : { kind: 'reply', text: again, action: null, topic: null };
         // M057 quality round: with knowledge, one item answering two questions goes again after a short lead.
-        if (known) return { kind: 'reply', text: `${asSaidText(chatLanguageOf(latest))} ${p.text}`.slice(0, 1000), action: null, topic: null };
+        if (known) return { kind: 'reply', text: saidAgain(p.text, chatLanguageOf(latest)), action: null, topic: null };
         return none('other', true);
       }
       return { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };

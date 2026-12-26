@@ -280,10 +280,13 @@ export function knowledgeWithPagesReader(
   clock: () => number = () => Date.now(),
 ): (id: string) => Promise<TurnKnowledge | undefined> {
   let pausedUntil = 0;
+  let told = false;
   return async (id) => {
     const pagesOf = async (): Promise<readonly SourcePage[]> => {
       if (clock() < pausedUntil) {
-        unread('paused');
+        // Told once per pause, not on every turn of that minute (S49).
+        if (!told) unread('paused');
+        told = true;
         return [];
       }
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -297,7 +300,10 @@ export function knowledgeWithPagesReader(
         return answer.enabled === true ? sanitizePages(answer.pages) : [];
       } catch (err) {
         const code = knowledgeUnreadCode(err);
-        if (code === 'timeout') pausedUntil = clock() + PAGES_PAUSE_MS;
+        if (code === 'timeout') {
+          pausedUntil = clock() + PAGES_PAUSE_MS;
+          told = false;
+        }
         unread(code);
         return [];
       } finally {

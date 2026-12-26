@@ -11,7 +11,7 @@
  *
  * It imports no chat module, so chat.ts can import it. Never throws, no model, no network, never logs.
  */
-import { asSaidText, chatLanguageOf, isHinglishWord, saysNoDetail, type ChatLanguage } from './texts.js';
+import { chatLanguageOf, isHinglishWord, saidAgain, saysNoDetail, type ChatLanguage } from './texts.js';
 import type { NaturalVoice } from './texts-natural.js';
 import * as draft from './texts-natural-draft.js';
 
@@ -135,7 +135,7 @@ const SHORT_WORDS = 8;
 export function repeatedAnswer(text: string, language: ChatLanguage, asked: boolean): string | null {
   if (saysNoDetail(text) || saysNaturalNoDetail(text)) return null;
   if (!asked && text.trim().split(/\s+/).length <= SHORT_WORDS) return text;
-  return `${asSaidText(language)} ${text}`.slice(0, 1000);
+  return saidAgain(text, language);
 }
 
 const AGAIN = [draft.NATURAL_NO_DETAIL_AGAIN, draft.NATURAL_NO_DETAIL_AGAIN_HI];
@@ -186,7 +186,8 @@ export function naturalNoDetail(t: NoDetailTurn): string | null {
 /** Words we told them to type, and our button labels: they say nothing about their language. */
 export const LANGUAGE_NEUTRAL: readonly string[] = Object.freeze([
   'call me now', 'yes call me', 'yes call then', 'not interested', 'other times', 'change time', 'cancel this time', 'see times',
-  'call me tomorrow', 'call me today', 'call me later', 'call me', 'stop all calls', 'dont call me', 'pick a time',
+  'call me tomorrow', 'call me today', 'call me later', 'call me', 'stop all calls', 'stop all messages', 'dont call me', 'pick a time',
+  'keep the invite',
 ]);
 
 /**
