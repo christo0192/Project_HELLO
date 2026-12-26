@@ -69,6 +69,11 @@ const ADMIN = '00000000-0000-4000-8000-0000000000ab';
 const BOOK = 'https://hiku.example.test/book';
 // _wl.person(1): '+9198765' || '00001'; its Ashby person id is _wl.uid(30, 1).
 const DIGITS = '919876500001';
+/** Random ids, hashes and fractions of a second can hold any five digits; what is left must not hold the number's. */
+const withoutRandomDigits = (text: string) => text
+  .replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, '<id>')
+  .replace(/\b[0-9a-f]{32,}\b/gi, '<hash>')
+  .replace(/(\d{2}:\d{2}:\d{2})\.\d+/g, '$1');
 const NAME_PART = 'Rohan Test';
 
 type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>; exec: (sql: string) => Promise<unknown>; close: () => Promise<void> };
@@ -407,6 +412,15 @@ describe.skipIf(!PGLITE_DIR)('Lexy on WhatsApp, end to end (PGlite + fake Meta)'
     expect(ov.switches.lexy).toMatchObject({ manual: false, auto: true, auto_held: false });
   });
 
+  it('the search for the number looks past random ids, and past nothing else', () => {
+    for (const random of ['0d987650-0000-4000-8000-000000098765', 'a'.repeat(27) + '98765', '2026-12-21T22:04:24.987651+00:00']) {
+      expect(withoutRandomDigits(`"${random}"`)).not.toContain('98765');
+    }
+    for (const leak of [DIGITS, `+${DIGITS}`, '98765 00001', '98765*****', 'tel:9876500001', `wa-${DIGITS}-1`, '22:04:24 98765']) {
+      expect(withoutRandomDigits(`"${leak}"`)).toContain('98765');
+    }
+  });
+
   it('no number, name, email or Meta id in any stored row but the words; none in any log line', async () => {
     const tables = (await all(`select table_name from information_schema.tables where table_schema = 'screening_v2'
                                  and table_name like 'whatsapp%' and table_name not in ('whatsapp_chat_messages', 'whatsapp_answers')`))
@@ -414,11 +428,13 @@ describe.skipIf(!PGLITE_DIR)('Lexy on WhatsApp, end to end (PGlite + fake Meta)'
     expect(tables).toEqual(expect.arrayContaining(['whatsapp_threads', 'whatsapp_messages', 'whatsapp_lexy_invites', 'whatsapp_open_questions', 'whatsapp_staff_events']));
     for (const t of tables) {
       const rows = String((await one(`select coalesce(jsonb_agg(to_jsonb(x)), '[]')::text as j from screening_v2.${t} x`)).j);
-      for (const secret of [DIGITS, '98765', 'wamid', NAME_PART, 'example.test', 'salary?', 'STOP']) {
+      expect(withoutRandomDigits(rows), `${t} holds the start of the number`).not.toContain('98765');
+      for (const secret of [DIGITS, 'wamid', NAME_PART, 'example.test', 'salary?', 'STOP']) {
         expect(rows, `${t} holds ${secret}`).not.toContain(secret);
       }
     }
-    for (const secret of [DIGITS, '98765', 'wamid', NAME_PART, 'Rohan', 'example.test', 'salary', BOOK]) {
+    expect(withoutRandomDigits(logs.join('\n'))).not.toContain('98765');
+    for (const secret of [DIGITS, 'wamid', NAME_PART, 'Rohan', 'example.test', 'salary', BOOK]) {
       expect(logs.join('\n'), secret).not.toContain(secret);
     }
   });

@@ -77,6 +77,8 @@ jobs:
         run: node scripts/deploy-fly-workflow.test.mjs
       - name: Validate the report on whether main's run could have been reused
         run: node scripts/quality-reuse-report.test.mjs
+      - name: Validate the start of the local database
+        run: node scripts/supabase-start.test.mjs
       - name: Validate what an automatic deploy deploys
         run: node scripts/deploy-scope.test.mjs
       - name: Validate voice worker app configs (browser vs phone isolation)
