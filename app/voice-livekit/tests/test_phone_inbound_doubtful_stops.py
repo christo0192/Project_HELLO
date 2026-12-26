@@ -302,7 +302,7 @@ for _name in [n for n in dir(_Gate) if n.startswith("test_")]:
     for _cls in (TheirRecording, NameWithARelation):
         if _name not in vars(_cls):
             setattr(_cls, _name, None)
-del _Gate
+del _Gate, _cls, _name  # a second name for a class would collect it twice
 
 if __name__ == "__main__":
     unittest.main()
