@@ -19,10 +19,16 @@ for (const [path, file, heading] of [
 ] as const) {
   test(`${path}: the files come while the access check is open, the page only after it`, async ({ app, page }) => {
     const files: string[] = [];
+    const onTheWay = new Set<unknown>();
+    let lastChange = Date.now();
     page.on('request', (request) => {
       const name = STAFF_FILE.exec(request.url())?.[1];
       if (name && !files.includes(name)) files.push(name);
+      if (!request.url().startsWith(MOCK_API_ORIGIN)) { onTheWay.add(request); lastChange = Date.now(); }
     });
+    for (const over of ['requestfinished', 'requestfailed'] as const) {
+      page.on(over as 'requestfinished', (request) => { if (onTheWay.delete(request)) lastChange = Date.now(); });
+    }
     let answer: () => void = () => undefined;
     const answered = new Promise<void>((resolve) => { answer = resolve; });
     let asked = 0;
@@ -34,8 +40,8 @@ for (const [path, file, heading] of [
     await page.goto(path);
     await expect.poll(() => asked).toBe(1);
     await expect.poll(() => files.includes('Layout') && files.includes(file)).toBe(true);
-    // Until here the files were only asked for; let them arrive.
-    await page.waitForLoadState('networkidle').catch(() => undefined);
+    // Until here the files were only asked for; let them arrive. Not `networkidle`: the answer is held back.
+    await expect.poll(() => onTheWay.size === 0 && Date.now() - lastChange > 500, { timeout: 30_000 }).toBe(true);
     // The files are here and the answer is not: the person sees the check, and no data was asked for.
     await expect(page.getByText(/Checking (?:access|session)…/)).toBeVisible();
     expect(await page.locator('h1').count()).toBe(0);
