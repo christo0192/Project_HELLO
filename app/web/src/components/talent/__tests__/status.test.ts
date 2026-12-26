@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { humanizeEnum } from '../../../lib/humanize';
+import type { PhoneEngagementState } from '../../../types';
 import {
   anyPhoneProgressUnknown,
   candidateStatusLabel,
@@ -466,14 +467,14 @@ describe('candidateDisplayStatus (stored status + phone progress)', () => {
   });
 
   it('says what the queue does next only while the row waits for a call', () => {
-    const words = (phone_state: string | null, phone_state_reason: string) => candidateDisplayStatus({ status: 'queued', phone_state, phone_state_reason }).title;
+    const words = (phone_state: PhoneEngagementState, phone_state_reason: string) => candidateDisplayStatus({ status: 'queued', phone_state, phone_state_reason }).title;
     for (const [reason, text] of [
       ['same_day_retry_due', 'another try is due'], ['call_now', 'Brought forward'], ['appointment_missed', 'back in the queue'],
       ['appointment_lost', 'back in the queue'], ['appointment_window_restored', 'back in the queue'], ['callback_deferred_in_call', 'redial next day'],
     ]) {
       expect(words('eligible', reason), reason).toContain(text);
       expect(words('awaiting_retry', reason), reason).toContain(text);
-      for (const over of ['completed', 'in_call', 'dialing', 'scheduled']) expect(words(over, reason), `${over} ${reason}`).not.toContain(text);
+      for (const over of ['completed', 'in_call', 'dialing', 'scheduled'] as const) expect(words(over, reason), `${over} ${reason}`).not.toContain(text);
     }
     // A reason about what happened stays.
     expect(words('completed', 'late_score_after_stranded_abort')).toContain('score arrived late');
