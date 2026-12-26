@@ -67,6 +67,13 @@ describe('the words of the Sources tab', () => {
     }
   });
 
+  it('S7: a source for all jobs says what the bots do not use it for, in the review and when it is added', () => {
+    for (const line of [SOURCES_COPY.allJobsRule, SOURCES_COPY.allJobsNote]) {
+      for (const topic of ['working hours', 'shifts', 'place of work', 'weekly offs', 'notice period', 'training length']) expect(line).toContain(topic);
+      expect(line).toContain('one job');
+    }
+  });
+
   it('S9: says that staff review is the real guard', () => {
     expect(SOURCES_COPY.reminder).toBe('Please read each section. Candidates can be told anything that is on.');
   });

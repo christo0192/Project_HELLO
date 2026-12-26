@@ -65,8 +65,8 @@ test.describe('Sources', () => {
 
     const version = made!.waiting!.version_id;
     const before = made!.version;
-    await page.getByRole('switch', { name: 'Our office' }).click();
-    await expect(page.getByRole('switch', { name: 'Our office' })).not.toBeChecked();
+    await page.getByRole('switch', { name: 'Your first month' }).click();
+    await expect(page.getByRole('switch', { name: 'Your first month' })).not.toBeChecked();
     await expect(bar(page).getByRole('button', { name: 'Make live' })).toBeEnabled();
     await bar(page).getByRole('button', { name: 'Make live' }).click();
     const confirm = page.getByRole('dialog', { name: 'Make this source live?' });

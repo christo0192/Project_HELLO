@@ -274,6 +274,7 @@ export function SourceReview(props: SourceReviewProps) {
               </InlineNotice>
             )}
             {editable && <p className="text-label text-ink-secondary">{SOURCES_COPY.rules}</p>}
+            {source.all_jobs && <p className="text-label text-ink">{SOURCES_COPY.allJobsRule}</p>}
             {waiting && source.live && (
               <SegmentedControl<Shown>
                 ariaLabel={SOURCES_COPY.whichText}

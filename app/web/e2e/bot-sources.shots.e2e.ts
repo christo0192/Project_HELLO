@@ -38,6 +38,8 @@ test.describe('Sources screenshots @shots', () => {
     await expect(page.getByText('No sources yet.')).toBeVisible();
     await shoot(page, info.project.name, '1-empty');
     await page.getByRole('button', { name: 'Add link' }).click();
+    await page.getByRole('button', { name: /Which job\?/ }).click();
+    await page.getByRole('option', { name: 'All jobs' }).click();
     await shoot(page, info.project.name, '6-add-link', false);
   });
 

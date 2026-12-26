@@ -452,6 +452,23 @@ describe('the review', () => {
     await expect(container).toHaveNoViolations();
   });
 
+  it('S7: a source for all jobs says what it is not used for, in the review and when it is live; one for one job does not', async () => {
+    const one = { all_jobs: false, job_mapping_id: JOB_A, job_title: 'Inside Sales Associate' };
+    const shapes: Array<[Partial<Source>, boolean]> = [
+      [{ waiting: makeVersion([makeSection()]) }, true],
+      [{ live: makeLive([makeSection()]) }, true],
+      [{ ...one, waiting: makeVersion([makeSection()]) }, false],
+      [{ ...one, live: makeLive([makeSection()]) }, false],
+    ];
+    for (const [over, told] of shapes) {
+      const s = makeSource(over);
+      const view = show([s], { open: s });
+      await screen.findByRole('heading', { level: 3, name: 'Health insurance' });
+      expect(screen.queryAllByText(COPY.allJobsRule)).toHaveLength(told ? 1 : 0);
+      view.unmount();
+    }
+  });
+
   it('200 held lines: five are shown, the rest on request', async () => {
     const s = makeSource({ waiting: makeVersion([makeSection({ title: 'Prices', use: false, held: Array.from({ length: 200 }, (_, i) => ({ text: `Row ${i}`, reason: 'money' })) })]) });
     show([s], { open: s });

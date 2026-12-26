@@ -129,6 +129,9 @@ export const SOURCES_COPY = {
   title: 'Sources',
   intro: 'Web pages and files the bots can answer from. The bots use a source only after you read it and press Make live.',
   rules: 'Pay is never answered from a source. Your notes in Knowledge win over a source.',
+  /** S7: in the review and the open view of a source for all jobs, never of one for one job. */
+  allJobsRule:
+    'This source is for all jobs. The bots do not use it for working hours, shifts, place of work, weekly offs, notice period or training length. Write a note for the job, or add the source for one job.',
   notDeployed: 'Sources are not available yet.',
   switchedOff: 'Sources are not open just now. Ask an admin if you need them.',
   adminsOnly: 'Only an admin can use sources.',
@@ -209,7 +212,7 @@ export const SOURCES_COPY = {
   jobMissingOne: 'Choose a job.',
   allJobs: 'All jobs',
   allJobsNote:
-    'Jobs differ. A source for all jobs never answers questions about work place, shifts, weekly offs, notice period or training length. For those, add the source for one job.',
+    'The bots do not use a source for all jobs for working hours, shifts, place of work, weekly offs, notice period or training length. For those, choose one job.',
   cancel: 'Cancel',
   addLinkConfirm: 'Add link',
   addFileConfirm: 'Upload file',

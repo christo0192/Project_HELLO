@@ -9,9 +9,9 @@ import { BK_JOB_BDA, BK_JOB_SALES, BK_LONG_JOB } from './bot-knowledge';
 const on = (title: string, body: string, over: Partial<SourceSection> = {}) => makeSection({ title, body, ...over });
 
 const about = () => [
-  on('Working hours', 'We work from 10 am to 7 pm, Monday to Friday. One Saturday in a month is a working day.'),
+  on('What to wear', 'Smart casual clothes are fine on every day. There is no uniform.'),
   on('Leave', 'You get 18 days of leave in a year, and public holidays on top. Leave starts to count from your first day.'),
-  on('Our office', 'The office is in Bengaluru, near the metro. There is a cafeteria on the second floor.\n\nTeams sit together, and every new joiner gets a buddy for the first month.'),
+  on('Your first month', 'Your first week is for meeting people and learning the tools.\n\nTeams sit together, and every new joiner gets a buddy for the first month.'),
 ];
 
 /** "Needs review": switched-on sections, a section with held lines, one of only held lines, a hidden and a locked one. */
