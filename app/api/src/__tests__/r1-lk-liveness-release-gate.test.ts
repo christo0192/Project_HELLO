@@ -123,7 +123,7 @@ describe('1. CI wiring: what this PR adds is collected and executed', () => {
     const workflow = read('.github/workflows/supabase-ci.yml');
     const pullRequest = between(workflow, '  pull_request:', '  push:');
     expect(pullRequest).toContain("- 'app/supabase/**'");
-    expect(between(workflow, '  supabase-check:', '  funnel-views-test:')).toContain(
+    expect(between(workflow, '  supabase-check:', '  isolated-sql-screening:')).toContain(
       'bash scripts/supabase-test.sh',
     );
     expect(read('scripts/supabase-test.sh')).toContain(

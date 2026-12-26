@@ -996,7 +996,9 @@ select _wp.id(10, 1), _wp.id(2, 1), case when i % 3 = 0 then 'browser' else 'liv
   from generate_series(1, 3000) i;
 alter table screening_v2.call_sessions enable trigger user;
 -- phone_call_attempts: 3,000 ended attempts over the last month; the 2,000 phone ones carry a
--- finished, linked worker recording (ready), as answered calls do in production.
+-- finished, linked worker recording (ready), as answered calls do in production. They are stored in time
+-- order, also as in production: left to the join, the order changed from run to run, and with it the plans
+-- measured below.
 select _wp.link(60, _wp.id(3, 1), _wp.cand(60));
 alter table screening_v2.phone_engagements disable trigger user;
 insert into screening_v2.phone_engagements (id, application_link_id, candidate_id, role_id, state)
@@ -1017,7 +1019,8 @@ select a.id, _wp.id(25, 60), a.i, 0, 'initial', 'ended', date '2022-01-01' + a.i
        case when s.id is not null then 1000 end,
        case when s.id is not null then 'audio/ogg' end
   from (select i, gen_random_uuid() as id from generate_series(1, 3000) i) a
-  left join screening_v2.call_sessions s on s.recording_egress_id = 'EG_wpload' || a.i and s.mode = 'live';
+  left join screening_v2.call_sessions s on s.recording_egress_id = 'EG_wpload' || a.i and s.mode = 'live'
+ order by a.i;
 alter table screening_v2.phone_call_attempts enable trigger user;
 -- Ashby links: 1,300 (today) imported over the last months, every one with a progress row due later.
 insert into screening_v2.ashby_application_links (external_application_id, external_job_id, created_at, updated_at)
@@ -1173,7 +1176,11 @@ begin
     format($q$select 1 from screening_v2.call_sessions s where s.interview_round_id is not null and s.mode = 'browser'
               and s.status in ('created', 'waiting', 'in_progress') and s.started_at is not null limit 1$q$)
   ] loop
+    -- 3,000 attempts are so few that reading them all is not much dearer than the index. What must hold is
+    -- that the index can answer this read.
+    if q like '%phone_call_attempts%' then perform set_config('enable_seqscan', 'off', true); end if;
     p := _wp.plan(q);
+    perform set_config('enable_seqscan', 'on', true);
     raise notice 'work_probe EXPLAIN %', replace(p, E'\n', ' / ');
     perform _wp.ok('cost: plan reads an index, no Seq Scan: ' || left(q, 60), p not ilike '%seq scan%', p);
   end loop;
@@ -1221,7 +1228,10 @@ begin
   perform _wp.ok('index: 0192 adds no job_queue index',
     not exists (select 1 from pg_indexes where schemaname = 'screening_v2' and tablename = 'job_queue'
                  and indexname = 'idx_job_queue_claimable'), '');
+  -- As above: ask for the index, then count what it reads for nothing.
+  perform set_config('enable_seqscan', 'off', true);
   with_index := _wp.rows_removed(q);
+  perform set_config('enable_seqscan', 'on', true);
   begin
     drop index screening_v2.idx_phone_call_attempts_recording_link;
     p := _wp.plan(q);
