@@ -59,8 +59,8 @@ export const HIKU_REPORT_ROW_LABELS: Readonly<Record<string, string>> = Object.f
   // only ever in an unscoped report (R60, review F2).
   'assessed.count': 'Assessed (all time, all jobs you can see)',
   'assessed.average_score': 'Average score (all time, all jobs you can see)',
-  'assessed.advance': 'Advance (all time, all jobs you can see)',
-  'assessed.hold': 'Hold (all time, all jobs you can see)',
+  'assessed.advance': 'Select (all time, all jobs you can see)',
+  'assessed.hold': 'Borderline (all time, all jobs you can see)',
   'assessed.reject': 'Reject (all time, all jobs you can see)',
 });
 
