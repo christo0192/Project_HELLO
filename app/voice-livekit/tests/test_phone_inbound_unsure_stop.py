@@ -239,7 +239,7 @@ class Unsure(mid._OrchestratorCase):
     async def test_a_fragment_that_makes_it_harmless_releases_the_question(self):
         c = await self.call()
         with patch.object(phone, "classify_inbound_midcall_withdrawal",
-                          lambda text: None if "scripts" in text else phone.MIDCALL_UNSURE):
+                          lambda text, shared=None: None if "scripts" in text else phone.MIDCALL_UNSURE):
             c2 = await self.call()
         await self._hang_up(c)
         await self.says(c2, "I don't want these calls", ASK)

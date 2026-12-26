@@ -10,6 +10,7 @@ import multiprocessing
 import re
 import time
 import asyncio
+import functools
 import inspect
 import logging
 import math
@@ -9990,7 +9991,7 @@ async def _run_native_phone_screening(
     #: they made knows a third result, `phone.MIDCALL_UNSURE`.
     read_withdrawal = (
         phone.classify_midcall_withdrawal if inbound_opening is None
-        else phone.classify_inbound_midcall_withdrawal)
+        else functools.partial(phone.classify_inbound_midcall_withdrawal, shared=classify_answer_text))
 
     def classify_withdrawal(text: Any) -> str | None:
         """The leg's reading. Once the question after an unsure turn was asked

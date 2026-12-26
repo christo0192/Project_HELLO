@@ -40,7 +40,7 @@ TABLE = (
     (WRONG, OTHER, OTHER, OTHER, (  # a plain no, somebody else, or a stated wrong number
         "No", "No.", "No, no.", "Nope.", "Sorry, no.", "No, I'm not.", "No, not me.", "Nahi.", "Nahi ji.", "Ji nahi.",
         "Wrong number.", "Sorry, wrong number.", "You have the wrong number.", "No, you have the wrong number.",
-        "This is a wrong number.", "I think you have the wrong number.", "Wrong number hai.", "Galat number hai.",
+        "This is a wrong number.", "I dialled the wrong number.", "I think you have the wrong number.", "Wrong number hai.", "Galat number hai.",
         "Yeh wrong number hai.", "Aapne galat number lagaya hai.", "There is no one by that name here.",
         "I am her mother.", "No, I am her mother. What is this about?", "This is his brother.",
         "Yes, this is her mother.", "Yes, I'm her husband.", "This is Priya's father.", "this is priyas mother",
@@ -65,7 +65,7 @@ TABLE = (
         "I'll give her the phone.", "Yes, it's my wife's number.", "Yes, Priya is busy.", "Yes, he called me.",
         "This is Priya's phone.", "Yes, no.", "Haan nahi.", "Yes, you have the wrong number.",
         "I thought this was a wrong number.", "Maybe it's a wrong number.", "It's not a wrong number.",
-        "I dialled the wrong number.", "No, it's me.", "No problem.", "Okay.", "Hmm.", "Hello?", "Sorry?",
+        "No, it's me.", "No problem.", "Okay.", "Hmm.", "Hello?", "Sorry?",
         "Right now I'm at work.", "My brother is not here.", "I got a missed call from this number.")),
     (OPT_OUT, STOP, STOP, STOP, (
         "No, stop calling this number.", "Yes, but do not call me again.", "Wrong number, stop calling me.",
