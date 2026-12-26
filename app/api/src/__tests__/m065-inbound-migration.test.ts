@@ -10,65 +10,18 @@
  *  4. The production drift list names every function of this migration.
  */
 import { describe, expect, it } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { M065_HUNKS } from './support/m065-inbound-hunks.js';
+import {
+  blocksOf, declarations, driftTokens, FILES, HOW_TO_FIX, markerProblem as problem, migrationsDir, newest, read, strip,
+  supabaseDir, type SqlFile,
+} from './support/m065-migration.js';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const supabaseDir = path.resolve(here, '../../../supabase');
-const migrationsDir = path.join(supabaseDir, 'migrations');
 const FILE = '0256_phone_inbound_screening.sql';
-const read = (file: string): string => readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 const MIGRATION = read(path.join(migrationsDir, FILE));
 const ROLLBACK = read(path.join(supabaseDir, 'rollback', 'm065_pr1a_rollback.sql'));
-
 const REDECLARED = Object.keys(M065_HUNKS);
-const HOW_TO_FIX = 're-declare from the M065 body and keep its marked lines';
-
-interface SqlFile { readonly name: string; readonly sql: string }
-
-const FILES: readonly SqlFile[] = readdirSync(migrationsDir)
-  .filter((f) => /^\d{4}_.*\.sql$/.test(f))
-  .sort()
-  .map((name) => ({ name, sql: read(path.join(migrationsDir, name)) }));
-
-/** Every declaration of a function in one file, in order: from `create` to its closing `$$;`. */
-function declarations(sql: string, fn: string): string[] {
-  const out: string[] = [];
-  const start = new RegExp(`^create or replace function screening_v2\\.${fn}\\(`, 'gm');
-  for (let m = start.exec(sql); m !== null; m = start.exec(sql)) {
-    const open = sql.indexOf('as $$', m.index);
-    const close = sql.indexOf('$$;', open + 'as $$'.length);
-    if (open < 0 || close < 0) throw new Error(`unreadable declaration of ${fn}`);
-    out.push(sql.slice(m.index, close + '$$;'.length));
-  }
-  return out;
-}
-
-/** The effective declaration: the last one of the last file that has it. */
-function newest(files: readonly SqlFile[], fn: string): { name: string; body: string } {
-  for (let i = files.length - 1; i >= 0; i -= 1) {
-    const found = declarations(files[i]!.sql, fn);
-    if (found.length > 0) return { name: files[i]!.name, body: found.at(-1)! };
-  }
-  throw new Error(`no declaration of ${fn}`);
-}
-
-const BLOCK = /^[ ]*-- ▼ M065 inbound [^\n]*\n[\s\S]*?^[ ]*-- ▲ M065 inbound [^\n]*\n/gm;
-const blocksOf = (body: string): string[] => body.match(BLOCK) ?? [];
-const strip = (body: string): string => body.replace(BLOCK, '');
-
-/** What is wrong with the newest declaration of `fn`, or null. */
-function markerProblem(files: readonly SqlFile[], fn: string): string | null {
-  const { name, body } = newest(files, fn);
-  const have = blocksOf(body);
-  const want = M065_HUNKS[fn]!;
-  if (have.length !== want.length || want.some((text, i) => text !== have[i])) {
-    return `${fn} in ${name}: ${HOW_TO_FIX}`;
-  }
-  return null;
-}
+const markerProblem = (files: readonly SqlFile[], fn: string): string | null => problem(files, fn, M065_HUNKS);
 
 describe('0256: every re-declared function is its newest earlier body plus marked blocks', () => {
   const before = FILES.filter((f) => f.name < FILE);
@@ -188,12 +141,7 @@ describe('0256: the rollback file', () => {
 });
 
 describe('0256: production drift', () => {
-  const drift = read(path.resolve(here, '../../../../scripts/verify-prod-function-drift.sh'));
-  const from = drift.indexOf('CHECKS=(\n');
-  const checks = drift.slice(from, drift.indexOf('\n)\n', from)).split('\n')
-    .map((l) => l.trim()).filter((l) => l.startsWith('"')).map((l) => l.slice(1, -1).split('|') as [string, string]);
-  const tokensOf = (fn: string): string[] =>
-    checks.filter(([sig]) => sig.startsWith(`screening_v2.${fn}(`)).map(([, token]) => token);
+  const tokensOf = driftTokens();
 
   it.each(REDECLARED)('checks the M065 marker of %s', (fn) => {
     expect(tokensOf(fn)).toContain('M065 inbound');
