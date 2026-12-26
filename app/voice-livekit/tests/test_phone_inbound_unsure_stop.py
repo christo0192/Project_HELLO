@@ -247,6 +247,14 @@ class Unsure(mid._OrchestratorCase):
         await self._hang_up(c2)
         self.assertEqual(c2.client.event_types, [])
 
+    async def test_a_time_beside_a_removal_does_not_hide_it(self):
+        for text in ("I will call you later. Please remove my number.", "Talk later, and delete my number.",
+                     "Yes, now is fine, but remove my number after that."):
+            with self.subTest(text=text):
+                c = await self.call()
+                await self.says(c, text, ASK)
+                await self._hang_up(c)
+
     async def test_a_plain_decline_keeps_todays_way(self):
         for inbound_call in (True, False):
             with self.subTest(inbound=inbound_call):

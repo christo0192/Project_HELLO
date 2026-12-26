@@ -98,10 +98,11 @@ export function createPlivoBounceStore(client: MinimalClient): PlivoBounceStore 
     engagementId: string;
     attemptState: string;
     answeredAt: string | null;
+    inbound: boolean;
   } | null> {
     const r = await client
       .from('phone_call_attempts')
-      .select('id,engagement_id,state,answered_at')
+      .select('id,engagement_id,state,answered_at,kind')
       .eq('id', attemptId)
       .maybeSingle();
     if (r.error) throw new Error('plivo_attempt_read_error');
@@ -114,6 +115,7 @@ export function createPlivoBounceStore(client: MinimalClient): PlivoBounceStore 
       engagementId,
       attemptState,
       answeredAt: typeof row.answered_at === 'string' ? row.answered_at : null,
+      inbound: row.kind === 'inbound',
     };
   }
 
@@ -179,8 +181,10 @@ export function createPlivoBounceStore(client: MinimalClient): PlivoBounceStore 
       // attempt. `isLiveAttemptState` is the fleet-slot predicate; the
       // awaiting-answer set is a strict subset of it, so a leg that is live but
       // already classified does not bridge.
+      // An inbound attempt is a call the person placed: there is no leg of ours to bridge to them.
       const bridgeable =
-        !engagement.terminal
+        !attempt.inbound
+        && !engagement.terminal
         && isLiveAttemptState(attempt.attemptState)
         && AWAITING_ANSWER_ATTEMPT_STATES.has(attempt.attemptState);
       if (!bridgeable) {

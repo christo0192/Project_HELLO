@@ -11306,7 +11306,7 @@ def classify_inbound_midcall_withdrawal(
     reply reader of the gate; a stop it hears is never passed over here."""
     value = phone_inbound.in_plain_words(phone_inbound.without_keep_requests(_wd_normalise(text)))
     ours = _inbound_order(value) or phone_inbound.asks_for_the_list(value)
-    if ours and phone_inbound.nothing_but_the_order(value):
+    if ours and phone_inbound.nothing_but_the_order(value) and not phone_inbound.asks_if_we_will(value):
         return MIDCALL_OPT_OUT
     found = classify_midcall_withdrawal(value)
     if ours or found in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) or _a_decline_with_a_request(found, value):
@@ -11314,8 +11314,11 @@ def classify_inbound_midcall_withdrawal(
     if found is None and phone_inbound.sounds_like_a_stop(value) and not (
             is_callback_request(value) or phone_inbound.time_in_the_same_turn(value)):
         return MIDCALL_UNSURE  # another time has its own road
+    if found is None and (phone_inbound.orders_a_removal(text) or phone_inbound.asks_if_we_will(value)):
+        return MIDCALL_UNSURE  # a time beside "remove my number" changes nothing
     if found is None and shared is not None and phone_inbound.heard_as_a_stop(
-            text, shared, during=True) and not is_callback_request(value):
+            text, shared, during=True) and (
+            phone_inbound.refuses_the_job(value) or not is_callback_request(value)):
         return MIDCALL_UNSURE
     return found
 
