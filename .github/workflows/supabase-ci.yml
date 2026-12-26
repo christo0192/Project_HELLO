@@ -30,6 +30,9 @@ on:
       - 'app/supabase/tests/whatsapp_knowledge_assert.sql'
       - 'scripts/test-whatsapp-book.sh'
       - 'app/supabase/tests/whatsapp_book_assert.sql'
+      - 'scripts/test-whatsapp-natural.sh'
+      - 'app/supabase/tests/whatsapp_natural_assert.sql'
+      - 'app/supabase/tests/whatsapp_natural_race.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
@@ -114,6 +117,9 @@ on:
       - 'app/supabase/tests/whatsapp_knowledge_assert.sql'
       - 'scripts/test-whatsapp-book.sh'
       - 'app/supabase/tests/whatsapp_book_assert.sql'
+      - 'scripts/test-whatsapp-natural.sh'
+      - 'app/supabase/tests/whatsapp_natural_assert.sql'
+      - 'app/supabase/tests/whatsapp_natural_race.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
@@ -511,6 +517,20 @@ jobs:
       # only the Yes button books, calling hours, 3 days, two calls a day across jobs, the slot capacity).
       - name: WhatsApp call booking 0246 (isolated real Postgres)
         run: bash scripts/test-whatsapp-book.sh
+
+  whatsapp-natural-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # 0260 (M066 release A, a natural WhatsApp chat) re-declares the inbound record every message and button
+      # runs through and wraps the chat claim and settle of both bots. Only a real Postgres running the
+      # production RPCs proves that the seven earlier WhatsApp assert files still pass with it applied (as a
+      # non-superuser role, twice), every ruling on real rows (a call or a booking only on a clear yes to
+      # exactly that, STOP always wins, an unclear word never closes, switch off = as before), and, with two
+      # connections at the same moment, that no message is lost, answered twice or deadlocked.
+      - name: WhatsApp natural chat 0260 (isolated real Postgres, two connections)
+        run: bash scripts/test-whatsapp-natural.sh
 
   phone-hangup-cap-test:
     runs-on: ubuntu-latest

@@ -159,6 +159,11 @@
 # No earlier body contains either token. 0253's call-back digits and press are new, pinned on
 # `suppress_candidate_phone` (press 9 stops calls) and `PCB01` (the press's own refusal code). Appended at the end only.
 #
+# 0260 (M066 release A, a natural WhatsApp chat). It re-declares the inbound record (0246 + five marked hunks), pinned
+# on `whatsapp_natural_route`; no earlier body contains it. The open question of a number, both claims and the settle
+# are new (a missing one fails the regprocedure cast), pinned on the number they read by, on the claim each one wraps
+# and on the answer that stops a second reply. Appended at the end only.
+#
 # It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
 #
 # Target:
@@ -275,6 +280,11 @@ CHECKS=(
   "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|phone_max_rejections_per_cycle"
   "screening_v2.phone_callback_digits(text,text,text,timestamptz)|suppress_candidate_phone"
   "screening_v2.phone_callback_press(uuid,timestamptz)|PCB01"
+  "screening_v2.whatsapp_record_inbound(jsonb,boolean,timestamptz)|whatsapp_natural_route"
+  "screening_v2.whatsapp_natural_open_ask(uuid,timestamptz,text,timestamptz)|recipient_sha256"
+  "screening_v2.whatsapp_natural_claim(timestamptz,integer,integer)|whatsapp_chat_claim"
+  "screening_v2.whatsapp_natural_lexy_claim(timestamptz,integer,integer)|whatsapp_lexy_chat_claim"
+  "screening_v2.whatsapp_natural_settle(uuid,timestamptz,text,jsonb,timestamptz)|superseded"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

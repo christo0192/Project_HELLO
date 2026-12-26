@@ -232,7 +232,9 @@ describe('0244 TA priority: the table, the reads and the store', () => {
       .toEqual(['candidate_accent_recordings', 'candidate_accent_audio_inputs', 'candidate_accent_claim', 'candidate_accent_store',
         'candidate_accent_scores_read', 'schedule_phone_appointment', 'whatsapp_apply_action', 'whatsapp_record_inbound',
         'list_phone_wa_book_due', 'whatsapp_book_take', 'phone_whatsapp_gate', 'whatsapp_chat_settle', 'whatsapp_plan',
-        'stamp_phone_attempt_dial', 'list_phone_due', 'apply_phone_event', 'phone_callback_digits', 'phone_callback_press']);
+        'stamp_phone_attempt_dial', 'list_phone_due', 'apply_phone_event', 'phone_callback_digits', 'phone_callback_press',
+        // 0260 (M066, a natural WhatsApp chat): whatsapp-natural-migration.test.ts
+        'whatsapp_record_inbound', 'whatsapp_natural_open_ask', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim', 'whatsapp_natural_settle']);
   });
 
   it('grants: the helper and the builders to no API role; the job and the legacy read to service_role only', () => {
