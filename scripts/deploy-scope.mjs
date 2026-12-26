@@ -17,7 +17,7 @@
  *
  * Migrations run whenever one was added since the last successful migration job, and before every app deploy.
  *
- * Writes api, voice, phone and database = true|false to $GITHUB_OUTPUT, and to the run summary a table with the
+ * Writes api, voice, phone, phone_inbound and database = true|false to $GITHUB_OUTPUT, and to the run summary a table with the
  * former decision (the merge commit against its parent) next to this one.
  *
  * Usage: node deploy-scope.mjs, in a checkout with the whole history. Reads TARGET_SHA, GH_TOKEN (actions: read)
@@ -39,12 +39,15 @@ export const TARGETS = Object.freeze({
     // tsconfig.build.json leaves the tests out. Below src/ a .md file can be a prompt that ships.
     notShipped: [/^src\/__tests__\//, /^src\/.+\.(?:test|spec)\.ts$/, /^scripts\/.+\.test\.ts$/, /^(?!src\/).+\.md$/],
   },
-  // The two voice apps are built from the same folder. Its Dockerfile copies named files only.
+  // The three voice apps are built from the same folder. Its Dockerfile copies named files only.
   voice: { job: 'deploy-browser-voice', folder: 'app/voice-livekit/', notShipped: [/^tests\//, /\.md$/] },
   phone: { job: 'deploy-phone-voice', folder: 'app/voice-livekit/', notShipped: [/^tests\//, /\.md$/] },
+  // It refuses while a call that came in is live, which ends as a failure: the next merge then tries it again.
+  phone_inbound: { job: 'deploy-phone-inbound', folder: 'app/voice-livekit/', notShipped: [/^tests\//, /\.md$/] },
   database: { job: 'migrate-production', folder: 'app/supabase/migrations/', notShipped: [] },
 });
-const APPS = ['api', 'voice', 'phone'];
+/** Every target but the migrations is an app, so a new one cannot be left out here. */
+const APPS = Object.keys(TARGETS).filter((target) => target !== 'database');
 
 /** May this changed path change what the target runs? */
 export function reaches(target, file) {

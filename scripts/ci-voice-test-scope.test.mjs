@@ -199,6 +199,7 @@ const VOICE_STEPS = [
   'Test recording tail flush (real SDK)',
   'Gate real-SDK contract (livekit-agents 1.6.4)',
   'Endpointing real-SDK contract (livekit-agents 1.6.4)',
+  'Inbound worker real-SDK contract (livekit-agents 1.6.4)',
   'STT shadow real-SDK contract (livekit-agents 1.6.4)',
   'M036 phone simulator real-SDK suite (livekit-agents 1.6.4)',
   'M036 responsive caller real-SDK suites (livekit-agents 1.6.4)',

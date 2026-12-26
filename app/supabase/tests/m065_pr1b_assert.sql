@@ -134,6 +134,10 @@ create function _m065.listed() returns bigint language sql stable as $$
    where exists (select 1 from screening_v2.candidates c
                   where c.name like 'M065 %'
                     and (c.id = s.candidate_id or screening_v2.sha256_hex(c.phone_e164) = s.phone_sha256)); $$;
+-- 0258 gave this hook its real body; these cases are about everything but the server.
+create or replace function screening_v2.phone_inbound_server_take(p_call_uuid text, p_now timestamptz)
+  returns boolean language sql security definer set search_path = pg_catalog, screening_v2 as $f$ select true $f$;
+
 create function _m065.row(p_call text) returns screening_v2.phone_inbound_calls language sql stable as $$
   select * from screening_v2.phone_inbound_calls where plivo_call_uuid = _m065.cu(p_call); $$;
 create function _m065.st(p uuid) returns text language sql stable as $$

@@ -181,6 +181,7 @@ Tests and `.md` files that reach no image do not cause a deploy. `scripts/deploy
 
 What this means for the operator:
 
+- An app that refused to deploy because a call or an interview was live is tried again at every merge until it is deployed. The other apps are not deployed again for that.
 - Cancelling an automatic deploy does not hold an app back for longer than the next merge. To keep an app on its version, do not merge until it may be deployed.
 - The same is true after a manual deploy of an older commit: the next merge brings the app forward again. To go back for good, revert the change on main.
 - Re-running a finished deploy run deploys nothing, because its commit is already live. Use the manual run of `Deploy (Fly)` to deploy again.

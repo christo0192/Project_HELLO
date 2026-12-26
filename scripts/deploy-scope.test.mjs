@@ -40,7 +40,7 @@ const gitWith = (changes, { unknown = [], elsewhere = [] } = {}) => ({
 });
 let clock = 0;
 const job = (name, sha, conclusion = 'success', extra = {}) => ({
-  name, sha, conclusion, status: 'completed', steps: [{}], completed_at: `2026-01-01T00:00:${String((clock += 1)).padStart(2, '0')}Z`, ...extra,
+  name, sha, conclusion, status: 'completed', steps: [{}], completed_at: `2026-01-01T00:00:${String((clock += 1)).padStart(6, '0')}Z`, ...extra,
 });
 const allFrom = (sha) => NAMES.map((target) => job(TARGETS[target].job, sha));
 const answer = (decisions) => Object.fromEntries(NAMES.map((target) => [target, decisions[target].deploy]));
@@ -49,7 +49,7 @@ const only = (...targets) => Object.fromEntries(NAMES.map((target) => [target, t
 await check('each app deploys for a change in its folder, and any app deploy runs the migrations first', () => {
   const cases = {
     'app/api/src/index.ts': only('api', 'database'),
-    'app/voice-livekit/phone.py': only('voice', 'phone', 'database'),
+    'app/voice-livekit/phone.py': only('voice', 'phone', 'phone_inbound', 'database'),
     'app/supabase/migrations/0300_x.sql': only('database'),
     'app/web/src/App.tsx': only(),
     'app/supabase/tests/x_assert.sql': only(),
@@ -76,7 +76,7 @@ await check('a change whose own merge was never deployed is found at the next on
 await check('each app is compared with its own last deployment', () => {
   const git = gitWith({ [commit(2)]: ['app/voice-livekit/r1_x.py'], [commit(3)]: ['app/web/src/App.tsx'] });
   const history = [...allFrom(commit(1)), job('deploy-browser-voice', commit(2)), job('migrate-production', commit(2))];
-  assert.deepEqual(answer(decide({ sha: commit(3), history, git })), only('phone', 'database'));
+  assert.deepEqual(answer(decide({ sha: commit(3), history, git })), only('phone', 'phone_inbound', 'database'));
 });
 
 await check('what is not known is deployed', () => {
@@ -95,6 +95,23 @@ await check('what is not known is deployed', () => {
   assert.deepEqual(answer(decide({ sha, history: base, git: gitWith({}, { unknown: [commit(1)] }) })), only(...NAMES));
   assert.deepEqual(answer(decide({ sha, history: base, git: gitWith({}, { elsewhere: [commit(1)] }) })), only(...NAMES));
   assert.deepEqual(answer(decide({ sha, history: base, git: { ...git, changed: () => null } })), only(...NAMES));
+});
+
+await check('an app that refused is tried again at each merge until it is deployed, and no other app with it', () => {
+  // c2 changed the voice folder. The inbound app refused because a call was live; everything else was deployed.
+  const git = gitWith({ [commit(2)]: ['app/voice-livekit/phone.py'], [commit(3)]: ['app/web/src/App.tsx'], [commit(4)]: ['docs/x.md'] });
+  const history = [...allFrom(commit(1)), ...NAMES.map((target) => job(TARGETS[target].job, commit(2), target === 'phone_inbound' ? 'failure' : 'success'))];
+  const third = decide({ sha: commit(3), history, git });
+  assert.deepEqual(answer(third), only('phone_inbound', 'database'));
+  assert.match(third.phone_inbound.reason, /the last deployment ended as failure/);
+  // It refuses again, then goes through: the merge after that deploys nothing.
+  history.push(job('migrate-production', commit(3)), job('deploy-phone-inbound', commit(3), 'failure'));
+  assert.deepEqual(answer(decide({ sha: commit(4), history, git })), only('phone_inbound', 'database'));
+  history.push(job('migrate-production', commit(4)), job('deploy-phone-inbound', commit(4)));
+  assert.deepEqual(answer(decide({ sha: commit(5), history, git })), only());
+  // A failed API deploy skips the inbound app. Its change is then found by comparing, not lost.
+  const skipped = [...allFrom(commit(1)), job('deploy-api', commit(2), 'failure'), job('deploy-phone-inbound', commit(2), 'skipped')];
+  assert.equal(decide({ sha: commit(3), history: skipped, git }).phone_inbound.deploy, true);
 });
 
 await check('a failed migration job is run again, without an app deploy', () => {
@@ -126,6 +143,16 @@ await check('the newest finished job counts, and a job that never touched the ap
   const lost = api('failure', { steps: [] });
   assert.equal(lastFinished('api', [first, lost]), lost);
   assert.equal(lastFinished('api', []), null);
+});
+
+await check('every deploy job of the workflow is a target, and every target is a deploy job that waits for its decision', () => {
+  const [, jobsText] = read('.github/workflows/deploy-fly.yml').split(/^jobs:\n/m);
+  const blocks = new Map(jobsText.split(/^(?=  [\w-]+:\n)/m).map((block) => [/^  ([\w-]+):\n/.exec(block)?.[1], block]).filter(([name]) => name));
+  assert.deepEqual([...blocks.keys()].filter((name) => name !== 'detect').sort(), NAMES.map((target) => TARGETS[target].job).sort());
+  for (const target of NAMES) {
+    assert.match(blocks.get('detect'), new RegExp(`^      ${target}: \\$\\{\\{ steps\\.decide\\.outputs\\.${target} \\}\\}$`, 'm'), target);
+    assert.match(blocks.get(TARGETS[target].job), new RegExp(`needs\\.detect\\.outputs\\.${target} == 'true'`), target);
+  }
 });
 
 // ── Tests and .md files ─────────────────────────────────────────────────────────────────────
@@ -211,7 +238,7 @@ await check('the voice image copies named files only, and none of them is on the
 
 await check('the former rule is kept as it was', () => {
   assert.deepEqual(formerDecision(['app/api/README.md']), only('api', 'database'));
-  assert.deepEqual(formerDecision(['app/voice-livekit/tests/x.py']), only('voice', 'phone', 'database'));
+  assert.deepEqual(formerDecision(['app/voice-livekit/tests/x.py']), only('voice', 'phone', 'phone_inbound', 'database'));
   assert.deepEqual(formerDecision(['app/supabase/migrations/0300_x.sql', 'docs/x.md']), only('database'));
   assert.deepEqual(formerDecision(['app/web/src/App.tsx']), only());
 });
@@ -257,7 +284,7 @@ await check('the newest job of each app is found over several runs, whatever the
   ];
   const history = await readHistory({ get: github(runs), runId: 9, attempt: 1 });
   const found = Object.fromEntries(NAMES.map((target) => [target, [lastFinished(target, history).sha, lastFinished(target, history).conclusion]]));
-  assert.deepEqual(found, { api: [commit(2), 'success'], voice: [commit(3), 'success'], phone: [commit(2), 'failure'], database: [commit(3), 'success'] });
+  assert.deepEqual(found, { api: [commit(2), 'success'], voice: [commit(3), 'success'], phone: [commit(2), 'failure'], phone_inbound: [commit(1), 'success'], database: [commit(3), 'success'] });
 });
 
 await check('a second attempt of an old run counts by when it ended, and keeps what the first one deployed', async () => {
@@ -355,15 +382,15 @@ globalThis.fetch = async (url) => {
     // The merge before this one moved a file out of app/api and added a migration, and was never deployed.
     const found = run(target, answers(live));
     assert.equal(found.status, 0, found.stderr);
-    assert.equal(found.output, 'api=true\nvoice=false\nphone=false\ndatabase=true\n');
+    assert.equal(found.output, 'api=true\nvoice=false\nphone=false\nphone_inbound=false\ndatabase=true\n');
     assert.match(found.summary, /\| deploy-api \| no \| deploy \(differs\) \| 1 file\(s\) changed since \w{9}, first app\/api\/src\/moved\.ts \|/);
     assert.match(found.summary, /\| deploy-browser-voice \| deploy \| no \(differs\) \| only tests or \.md files changed/);
-    assert.equal(run(target, answers(missed)).output, 'api=false\nvoice=false\nphone=false\ndatabase=false\n');
-    assert.equal(run(live, answers(missed)).output, 'api=false\nvoice=false\nphone=false\ndatabase=false\n', 'older than what is live');
-    assert.equal(run(target, answers(commit(7))).output, 'api=true\nvoice=true\nphone=true\ndatabase=true\n', 'a commit nobody knows');
+    assert.equal(run(target, answers(missed)).output, 'api=false\nvoice=false\nphone=false\nphone_inbound=false\ndatabase=false\n');
+    assert.equal(run(live, answers(missed)).output, 'api=false\nvoice=false\nphone=false\nphone_inbound=false\ndatabase=false\n', 'older than what is live');
+    assert.equal(run(target, answers(commit(7))).output, 'api=true\nvoice=true\nphone=true\nphone_inbound=true\ndatabase=true\n', 'a commit nobody knows');
     const silent = run(target, {});
     assert.equal(silent.status, 0, silent.stderr);
-    assert.equal(silent.output, 'api=true\nvoice=true\nphone=true\ndatabase=true\n');
+    assert.equal(silent.output, 'api=true\nvoice=true\nphone=true\nphone_inbound=true\ndatabase=true\n');
     assert.match(silent.stdout, /::warning::the earlier deployments could not be read/);
     const bad = run('main; echo x', answers(live));
     assert.notEqual(bad.status, 0);

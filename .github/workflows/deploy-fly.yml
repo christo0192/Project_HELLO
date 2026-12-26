@@ -9,10 +9,11 @@ run-name: Deploy (Fly) ${{ github.event.workflow_run.head_sha || github.sha }}
 # deployed successfully. A change whose own Quality run failed, or whose deploy
 # failed or was cancelled, is therefore picked up by the next merge that passes.
 #
-# Three deploy targets, three separate Fly apps, three separate deploy tokens:
-#   api          → project-hello-api         (FLY_API_TOKEN_API)
-#   browser-voice→ project-hello-voice       (FLY_API_TOKEN_VOICE)
-#   phone-voice  → project-hello-phone-voice (FLY_API_TOKEN_PHONE_VOICE)
+# Four deploy targets, four separate Fly apps, four separate deploy tokens:
+#   api          → project-hello-api           (FLY_API_TOKEN_API)
+#   browser-voice→ project-hello-voice         (FLY_API_TOKEN_VOICE)
+#   phone-voice  → project-hello-phone-voice   (FLY_API_TOKEN_PHONE_VOICE)
+#   phone-inbound→ project-hello-phone-inbound (FLY_API_TOKEN_PHONE_INBOUND)
 # The two voice apps run the SAME source image (app/voice-livekit) with
 # different run postures. Both are now NAMED, dispatch-only, and on-demand
 # (scale-to-zero) via orchestration: phone since the §6 canary flip
@@ -20,6 +21,8 @@ run-name: Deploy (Fly) ${{ github.event.workflow_run.head_sha || github.sha }}
 # activation (docs/runbooks/phone-worker-orchestration-activation.md §8). A
 # change to that shared source
 # deploys BOTH voice apps — each with its OWN app-scoped token, never conflated.
+# The inbound phone app (M065) runs that image too, asleep until a call comes in,
+# and deploys on the same change.
 #
 # Security properties (this file is production security code):
 #  - Least privilege: only `contents: read`, and for `detect` also `actions: read`, to
@@ -66,6 +69,13 @@ run-name: Deploy (Fly) ${{ github.event.workflow_run.head_sha || github.sha }}
 #    credential still never reaches an application job. On the on-demand path the
 #    deploy script also converges a multi-machine pool (every machine on the new
 #    image, none left started) and fails the deploy when it cannot.
+#  - M065 (inbound calls): phone-inbound refuses to deploy while an inbound call
+#    is live, by the same hand-over of a count. It goes after the API, because
+#    its worker asks the API for permission to sleep: it runs when deploy-api
+#    succeeded or had nothing to do, and not when deploy-api failed. A refused or
+#    failed run leaves the previous inbound image in place. The next merge that
+#    passes Quality tries it again, whatever that merge changes; to have it
+#    sooner, run it by hand with service=phone-inbound.
 #
 # Prerequisite (one-time, owner action — NOT stored in VCS; no secret values):
 #   App-scoped repository secrets must exist, each a `fly tokens create deploy
@@ -73,6 +83,7 @@ run-name: Deploy (Fly) ${{ github.event.workflow_run.head_sha || github.sha }}
 #     FLY_API_TOKEN_API          → deploy access to project-hello-api ONLY
 #     FLY_API_TOKEN_VOICE        → deploy access to project-hello-voice ONLY
 #     FLY_API_TOKEN_PHONE_VOICE  → deploy access to project-hello-phone-voice ONLY
+#     FLY_API_TOKEN_PHONE_INBOUND→ deploy access to project-hello-phone-inbound ONLY
 #     SUPABASE_DB_URL            → production Postgres connection URL used only by
 #                                  the serialized migration job
 #   Until they exist the corresponding job fails closed before deployment.
@@ -87,7 +98,7 @@ on:
         description: Service to redeploy manually (recovery valve)
         required: true
         type: choice
-        options: [api, browser-voice, phone-voice, both, all]
+        options: [api, browser-voice, phone-voice, phone-inbound, both, all]
 
 permissions:
   contents: read
@@ -112,6 +123,7 @@ jobs:
       api: ${{ steps.decide.outputs.api }}
       voice: ${{ steps.decide.outputs.voice }}
       phone: ${{ steps.decide.outputs.phone }}
+      phone_inbound: ${{ steps.decide.outputs.phone_inbound }}
       database: ${{ steps.decide.outputs.database }}
       sha: ${{ steps.decide.outputs.sha }}
       # On-demand orchestration signal, read from the checked-out Fly config of
@@ -155,18 +167,20 @@ jobs:
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$EVENT" = "workflow_dispatch" ]; then
             # Default every target off, then turn on exactly what was requested.
-            api=false; voice=false; phone=false
+            api=false; voice=false; phone=false; phone_inbound=false
             case "$SVC" in
               api)           api=true ;;
               browser-voice) voice=true ;;
               phone-voice)   phone=true ;;
+              phone-inbound) phone_inbound=true ;;
               both)          api=true; voice=true ;;
-              all)           api=true; voice=true; phone=true ;;
+              all)           api=true; voice=true; phone=true; phone_inbound=true ;;
               *) echo "::error::unknown service '$SVC'"; exit 1 ;;
             esac
             echo "api=$api"     >> "$GITHUB_OUTPUT"
             echo "voice=$voice" >> "$GITHUB_OUTPUT"
             echo "phone=$phone" >> "$GITHUB_OUTPUT"
+            echo "phone_inbound=$phone_inbound" >> "$GITHUB_OUTPUT"
             # Manual application deploys still apply every pending migration first.
             echo "database=true" >> "$GITHUB_OUTPUT"
             # A manual dispatch reconciles against the SAME config-flag signal as
@@ -178,10 +192,10 @@ jobs:
               echo "phone_orchestration=worker" >> "$GITHUB_OUTPUT"; else echo "phone_orchestration=off" >> "$GITHUB_OUTPUT"; fi
             exit 0
           fi
-          # Writes api, voice, phone and database. The two voice apps share app/voice-livekit sources: a change
-          # there deploys BOTH (browser and phone), each on its own app-scoped token. A migration that was added
-          # since the last successful migration job, or any application release, sets database=true, so pending
-          # migrations always converge first.
+          # Writes api, voice, phone, phone_inbound and database. The voice apps share app/voice-livekit sources:
+          # a change there deploys ALL THREE (browser, phone and inbound phone), each on its own app-scoped token.
+          # A migration that was added since the last successful migration job, or any application release, sets
+          # database=true, so pending migrations always converge first.
           node .deploy-tools/scripts/deploy-scope.mjs
           # On-demand orchestration signal per voice app, read from the checked-out
           # Fly config's [env]. ON iff `WORKER_ORCHESTRATION = "worker"` (the exact
@@ -210,6 +224,8 @@ jobs:
     outputs:
       r1_live_sessions: ${{ steps.r1live.outputs.count }}
       r1_live_checked_at: ${{ steps.r1live.outputs.checked_at }}
+      phone_inbound_live: ${{ steps.inboundlive.outputs.count }}
+      phone_inbound_live_checked_at: ${{ steps.inboundlive.outputs.checked_at }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.x
         with:
@@ -273,6 +289,27 @@ jobs:
           echo "count=$n" >> "$GITHUB_OUTPUT"
           echo "checked_at=$(date -u +%s)" >> "$GITHUB_OUTPUT"
           echo "live R1 sessions (created/waiting/in_progress): $n"
+      # M065: the same count for the inbound phone app. Its deploy restarts the one
+      # machine, so it would cut a call that is on or the upload of its recording:
+      # a call that ended less than five minutes ago still counts.
+      - name: Count live inbound calls (read-only, phone-inbound deploy guard)
+        id: inboundlive
+        if: needs.detect.outputs.phone_inbound == 'true'
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          sql="select count(*)::int as live_inbound from screening_v2.phone_call_attempts where kind = 'inbound' and (state in ('admitted','ringing','answered_unclassified','human','machine') or ended_at > now() - interval '5 minutes')"
+          n=""
+          if [ -n "${SUPABASE_DB_URL:-}" ] \
+             && out="$("$RUNNER_TEMP/supabase-cli/2.118.0/supabase" db query --db-url "$SUPABASE_DB_URL" --output-format json "$sql" 2>/dev/null)"; then
+            n="$(printf '%s\n' "$out" | grep -oE '"live_inbound"[[:space:]]*:[[:space:]]*[0-9]+' \
+                   | grep -oE '[0-9]+$' | head -n 1 || true)"
+          fi
+          if [ -z "$n" ]; then n="unknown"; fi
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          echo "checked_at=$(date -u +%s)" >> "$GITHUB_OUTPUT"
+          echo "inbound calls live or ended less than 5 minutes ago: $n"
 
   deploy-api:
     needs: [detect, migrate-production]
@@ -507,3 +544,166 @@ jobs:
           # Pre-start watermark: captured BEFORE the script starts the machine.
           export WATERMARK="$(date -u +%Y-%m-%dT%H:%M:%S)"
           bash "$GITHUB_WORKSPACE/scripts/deploy-voice-orchestration.sh"
+
+  # M065: the inbound phone app. One machine that sleeps (suspended) until the API
+  # wakes it for a call. After the deploy it must load, park, ask the API for
+  # permission and be suspended by it; that is what this job proves. It never runs
+  # the on-demand orchestration script: nothing here leaves a machine started, also
+  # not a deploy that fails (the last step).
+  deploy-phone-inbound:
+    needs: [detect, migrate-production, deploy-api]
+    # `!cancelled()` lets the job run when deploy-api was skipped (a change to the
+    # worker alone); a FAILED deploy-api or migration stops it.
+    if: >-
+      !cancelled() &&
+      needs.detect.outputs.phone_inbound == 'true' &&
+      needs.migrate-production.result == 'success' &&
+      (needs.deploy-api.result == 'success' || needs.deploy-api.result == 'skipped')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: fly-deploy-phone-inbound
+      cancel-in-progress: false
+    steps:
+      # The count comes from migrate-production (this job never sees the DB
+      # credential). It is a refusal, not a lock: a call that starts after the
+      # count is cut by the restart, so deploy outside calling hours.
+      - name: Refuse while an inbound call is live (read-only guard)
+        env:
+          INBOUND_LIVE: ${{ needs.migrate-production.outputs.phone_inbound_live }}
+          INBOUND_LIVE_CHECKED_AT: ${{ needs.migrate-production.outputs.phone_inbound_live_checked_at }}
+          INBOUND_LIVE_MAX_AGE_SEC: "900"
+        run: |
+          set -euo pipefail
+          live="${INBOUND_LIVE:-}"
+          checked="${INBOUND_LIVE_CHECKED_AT:-}"
+          if ! printf '%s' "$live" | grep -Eq '^[0-9]+$'; then
+            echo "::error::could not read the live inbound call count ('${live:-empty}'); refusing to deploy phone-inbound (fail closed). Re-run via workflow_dispatch service=phone-inbound once the database is reachable."; exit 1
+          fi
+          if ! printf '%s' "$checked" | grep -Eq '^[0-9]+$'; then
+            echo "::error::the live inbound call count has no timestamp; refusing to deploy phone-inbound (fail closed)"; exit 1
+          fi
+          age=$(( $(date -u +%s) - checked ))
+          if [ "$age" -gt "$INBOUND_LIVE_MAX_AGE_SEC" ]; then
+            echo "::error::the live inbound call count is ${age}s old (limit ${INBOUND_LIVE_MAX_AGE_SEC}s); refusing. Re-run via workflow_dispatch service=phone-inbound."; exit 1
+          fi
+          if [ "$live" -ne 0 ]; then
+            echo "::error::$live inbound call(s) are live or ended less than 5 minutes ago; a deploy would cut them. Re-run via workflow_dispatch service=phone-inbound when they are over."; exit 1
+          fi
+          echo "no live inbound calls (count taken ${age}s ago); phone-inbound may deploy"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.x
+        with:
+          ref: ${{ needs.detect.outputs.sha }}
+      - uses: superfly/flyctl-actions/setup-flyctl@fc53c09e1bc3be6f54706524e3b82c4f462f77be # v1.5
+      - name: Deploy inbound phone worker
+        id: deploy
+        timeout-minutes: 20
+        working-directory: app/voice-livekit
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_PHONE_INBOUND }}
+        run: |
+          set -euo pipefail
+          # Captured BEFORE the release: only a parking after it proves the new image.
+          echo "watermark=$(date -u +%Y-%m-%dT%H:%M:%S)" >> "$GITHUB_OUTPUT"
+          # --ha=false: without it flyctl gives a new app a second, standby machine.
+          flyctl deploy --remote-only --config fly.phone-inbound.toml -a project-hello-phone-inbound --ha=false
+      # flyctl leaves a machine that was asleep as it was, so the new image may not have
+      # run yet: start every machine that is not running, then wait until each has parked
+      # and the API has suspended it.
+      - name: Verify the new image parks and is suspended (180 s)
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_PHONE_INBOUND }}
+          WATERMARK: ${{ steps.deploy.outputs.watermark }}
+          APP: project-hello-phone-inbound
+          WAIT_SEC: "180"
+          POLL_SEC: "5"
+        run: |
+          set -euo pipefail
+          if [ -z "${WATERMARK:-}" ]; then
+            echo "::error::empty pre-release watermark - the deploy step's output did not arrive; refusing to verify"; exit 1
+          fi
+          end=$(( $(date -u +%s) + WAIT_SEC ))
+          list="$(flyctl machine list -a "$APP" --json)"
+          machines="$(printf '%s' "$list" | jq -r '.[] | select(.state != "destroyed") | .id')"
+          if [ -z "$machines" ]; then
+            echo "::error::$APP has no machine"; exit 1
+          fi
+          # The machine's own setting, not the file's: with Fly's 3 restarts a few crashes of
+          # the parent would leave it stopped for good (a start does not reset the count), and with
+          # another policy it could not stay stopped.
+          for m in $machines; do
+            restart="$(printf '%s' "$list" | jq -r --arg m "$m" '.[] | select(.id == $m) | "\(.config.restart.policy // "none") \(.config.restart.max_retries // "none")"')"
+            if [ "$restart" != "on-failure 100" ]; then
+              echo "::error::$m runs with restart '$restart', fly.phone-inbound.toml says 'on-failure 100'"; exit 1
+            fi
+          done
+          for m in $machines; do
+            state="$(flyctl machine list -a "$APP" --json | jq -r --arg m "$m" '.[] | select(.id == $m) | .state')"
+            case "$state" in
+              suspended|stopped) flyctl machine start "$m" -a "$APP" || true ;; # judged below
+            esac
+          done
+          for m in $machines; do
+            parked=""; state=""
+            while :; do
+              if [ -z "$parked" ]; then
+                ts="$(flyctl logs -a "$APP" --machine "$m" --no-tail 2>/dev/null \
+                      | grep 'inbound_parked' \
+                      | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}' \
+                      | sort | tail -1 || true)"
+                if [ -n "$ts" ] && [ "$(printf '%s\n%s\n' "$WATERMARK" "$ts" | sort | tail -1)" = "$ts" ]; then parked="$ts"; fi
+              fi
+              state="$(flyctl machine list -a "$APP" --json 2>/dev/null | jq -r --arg m "$m" '.[] | select(.id == $m) | .state' || true)"
+              if [ -n "$parked" ] && [ "$state" = "suspended" ]; then
+                echo "$m parked at $parked (>= watermark $WATERMARK) and is suspended"; break
+              fi
+              # A caller may take it in these seconds: then it has parked and the API has woken it.
+              if [ -n "$parked" ] && flyctl logs -a "$APP" --machine "$m" --no-tail 2>/dev/null \
+                   | grep 'inbound_claim_seen' | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}' \
+                   | awk -v w="$WATERMARK" '$0 >= w { f = 1 } END { exit !f }'; then
+                echo "$m parked at $parked (>= watermark $WATERMARK) and has a caller; the API puts it to sleep afterwards"; break
+              fi
+              # Fly can refuse a start (412, seconds after a sleep). A second start of a machine
+              # that has parked already costs one more wake and nothing else.
+              if [ -z "$parked" ]; then
+                case "$state" in
+                  suspended|stopped) flyctl machine start "$m" -a "$APP" || true ;;
+                esac
+              fi
+              if [ "$(date -u +%s)" -ge "$end" ]; then
+                # This log is public: only the worker's own lines, which are codes and numbers.
+                flyctl logs -a "$APP" --machine "$m" --no-tail 2>/dev/null \
+                  | grep -oE 'phone_inbound inbound_[a-z_]+( [a-z_]+=[A-Za-z0-9_.-]+)*$' | tail -40 || true
+                echo "::error::$m did not park and go to sleep within ${WAIT_SEC}s (parked: ${parked:-no}, state: ${state:-unknown})"; exit 1
+              fi
+              sleep "$POLL_SEC"
+            done
+          done
+      # A machine whose worker cannot park is never put to sleep by the API. It would stay
+      # on for good, so it is stopped here; the API starts it again when it can use it. A
+      # machine that got a caller since the release is spared: a call is never cut.
+      - name: Stop every machine when the deploy or its proof failed
+        if: (failure() || cancelled()) && steps.deploy.outcome != 'skipped'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_PHONE_INBOUND }}
+          WATERMARK: ${{ steps.deploy.outputs.watermark }}
+          APP: project-hello-phone-inbound
+        run: |
+          set -uo pipefail
+          if ! machines="$(flyctl machine list -a "$APP" --json | jq -r '.[] | select(.state != "destroyed") | .id')"; then
+            echo "::error::could not read the machines of $APP; look whether one is still started"; exit 1
+          fi
+          bad=0
+          for m in $machines; do
+            if flyctl logs -a "$APP" --machine "$m" --no-tail 2>/dev/null \
+                 | grep 'inbound_claim_seen' | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}' \
+                 | awk -v w="${WATERMARK:-}" '$0 >= w { f = 1 } END { exit !f }'; then
+              echo "::warning::$m got a caller since the release and is left to the API"; continue
+            fi
+            done_=""
+            for _ in 1 2 3; do
+              if flyctl machine stop "$m" -a "$APP" >/dev/null 2>&1; then done_=1; break; fi
+              sleep 5
+            done
+            if [ -n "$done_" ]; then echo "$m stopped"; else echo "::error::could not stop $m; stop it by hand"; bad=1; fi
+          done
+          exit "$bad"

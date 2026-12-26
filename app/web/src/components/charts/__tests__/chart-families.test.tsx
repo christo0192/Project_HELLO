@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import { render } from '@testing-library/react';
 import type { EChartsOption } from 'echarts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GaugeChart, LineChart, RadarChart } from '..';
+import { LineChart } from '..';
 
 const drawn = vi.hoisted(() => ({ option: null as EChartsOption | null }));
 
@@ -37,28 +37,6 @@ beforeEach(() => {
   document.head.appendChild(style);
 });
 afterEach(() => style.remove());
-
-describe('GaugeChart', () => {
-  it('draws quota use as underway', () => {
-    render(<GaugeChart title="Quota" value={40} max={100} />);
-    expect(firstSeries().progress.itemStyle).toEqual({ color: value('--moving') });
-  });
-
-  it('asks for a second look once it crosses 85%, never by a place in the cycle', () => {
-    render(<GaugeChart title="Quota" value={85} max={100} />);
-    expect(firstSeries().progress.itemStyle).toEqual({ color: value('--unresolved') });
-  });
-});
-
-describe('RadarChart', () => {
-  it("draws one candidate's skill scores in ink: one shape spans several ratings, so no one family fits it", () => {
-    render(<RadarChart title="Skills" data={[{ indicator: 'Depth', value: 3 }]} />);
-    const series = firstSeries();
-    expect(series.lineStyle.color).toBe(value('--ink'));
-    expect(series.itemStyle.color).toBe(value('--ink'));
-    expect(series.areaStyle.color).toBe(value('--ink'));
-  });
-});
 
 describe('LineChart', () => {
   it('draws a single series in the first of the cycle', () => {

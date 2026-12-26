@@ -9,6 +9,11 @@
  * The role comes from `db.me.role`: an interviewer is answered 403 unless the settings row has
  * `ta_access`; pay and all-jobs items need an admin to go live (`forbidden_scope`), as the SQL does.
  * Writes change the state, so a reload shows them. Every person, job and message is invented.
+ *
+ * Sources (M067) is armed apart, with `armSources(db, sources)`: without it the overview has no key
+ * `sources`, as in production while the server setting is off, and the page has no Sources tab. Admins only,
+ * also with `ta_access`. The sources themselves live in src/test/botSourcesBackend.ts, which the component
+ * tests use too.
  */
 import type {
   KnowledgeBlock,
@@ -23,6 +28,8 @@ import type {
   KnowledgeSettings,
   KnowledgeTryResponse,
 } from '../../src/lib/bot-knowledge-types';
+import type { Source, SourceBot, SourceSwitches } from '../../src/lib/bot-sources-types';
+import { SourcesBackend, type Answer } from '../../src/test/botSourcesBackend';
 import type { Dataset } from './data';
 import { FROZEN_NOW_MS } from './env';
 
@@ -66,6 +73,8 @@ interface BkState {
   revisions: KnowledgeRevision[];
   groups: KnowledgeQuestionGroup[];
   dismissed: Set<string>;
+  /** M067: null while the server setting is off (no key in the overview, 503 on the routes). */
+  sources: SourcesBackend | null;
   /** The bodies of every write, for a spec to read. */
   writes: Array<{ method: string; path: string; body: Record<string, unknown> | null }>;
   seq: number;
@@ -81,6 +90,7 @@ function fresh(): BkState {
     revisions: [],
     groups: [],
     dismissed: new Set(),
+    sources: null,
     writes: [],
     seq: 1000,
   };
@@ -220,7 +230,14 @@ export function armBotKnowledge(db: Dataset, options: { seed?: boolean; taAccess
   ];
 }
 
-/** What the page wrote (POST and PUT), in order. */
+/** M067: turns the Sources tab on for this dataset, with invented sources. Call after `armBotKnowledge`. */
+export function armSources(db: Dataset, sources: Source[] = [], switches: Partial<SourceSwitches> = {}): SourcesBackend {
+  const s = stateOf(db);
+  s.sources = new SourcesBackend(sources, { knowledge_enabled: s.settings.enabled, ...switches });
+  return s.sources;
+}
+
+/** What the page wrote (POST, PUT and DELETE), in order. A file upload has no JSON body: null. */
 export function bkWrites(db: Dataset): ReadonlyArray<{ method: string; path: string; body: Record<string, unknown> | null }> {
   return stateOf(db).writes;
 }
@@ -245,6 +262,16 @@ function pools(s: BkState): KnowledgePool[] {
   return out;
 }
 
+function sourcesSummary(b: SourcesBackend) {
+  const count = (status: string) => b.sources.filter((x) => x.status === status).length;
+  const needs_review = count('needs_review');
+  const page_changed = count('page_changed');
+  // As in the database (S33): three days without a successful check, and not counted as changed already.
+  const old = Date.now() - 3 * 24 * 3_600_000;
+  const cannot_check = b.sources.filter((x) => x.status === 'live' && x.check_failed_since !== null && Date.parse(x.check_failed_since) < old).length;
+  return { armed: true as const, deployed: true, enabled: b.switches.enabled, in_use: b.switches.in_use, waiting: needs_review + page_changed + cannot_check, needs_review, page_changed, cannot_check };
+}
+
 function overview(s: BkState, role: 'admin' | 'interviewer'): KnowledgeOverview {
   const count = (st: string) => s.items.filter((i) => i.status === st).length;
   return {
@@ -257,6 +284,7 @@ function overview(s: BkState, role: 'admin' | 'interviewer'): KnowledgeOverview 
     pools: pools(s),
     limits: { max_items: MAX_ITEMS, max_chars: MAX_CHARS, body_max: 1200, pay_body_max: 400, question_max: 300 },
     open_questions: s.groups.reduce((n, g) => n + g.questions.filter((q) => !s.dismissed.has(q.id)).length, 0),
+    ...(role === 'admin' && s.sources ? { sources: sourcesSummary(s.sources) } : {}),
   };
 }
 
@@ -344,7 +372,7 @@ function guarded(handler: (req: MockRequest, s: BkState, db: Dataset) => MockRes
     const s = stateOf(db);
     const refused = gate(db, s);
     if (refused) return refused;
-    if (req.method === 'POST' || req.method === 'PUT') s.writes.push({ method: req.method, path: req.path, body: req.body });
+    if (req.method !== 'GET') s.writes.push({ method: req.method, path: req.path, body: req.body });
     return handler(req, s, db);
   };
 }
@@ -426,6 +454,46 @@ function tryReply(s: BkState, body: Record<string, unknown> | null): KnowledgeTr
     website_reason: 'No official website is set in Settings.',
     fallback_reason: null,
   };
+}
+
+/** M067: admins only, whatever `ta_access` says; 503 while the server setting is off. */
+function sourcesRoute(handler: (req: MockRequest, b: SourcesBackend) => Answer): Handler {
+  return guarded((req, s, db) => {
+    if (roleOf(db) !== 'admin') return { status: 403, json: { error: 'admin_only' } };
+    if (!s.sources) return { status: 503, json: { error: 'not_armed' } };
+    const answer = handler(req, s.sources);
+    return { status: answer.status, json: answer.body };
+  });
+}
+
+function sourceRoutes(): Array<[string, string, Handler]> {
+  const at = '/api/bot-knowledge/sources';
+  const version = (body: Record<string, unknown> | null) => Number(body?.expected_version);
+  const waiting = (body: Record<string, unknown> | null) => ({ waiting_version_id: String(body?.waiting_version_id), expected_version: version(body) });
+  return [
+    ['GET', at, sourcesRoute(({ query }, b) => ({ status: 200, body: { ...b.list(query.get('archived') === '1') } }))],
+    ['PUT', `${at}/switch`, sourcesRoute(({ body }, b) => b.setSwitch({ enabled: body?.enabled === true, expected_version: version(body) }))],
+    ['POST', `${at}/link`, sourcesRoute(({ body }, b) => {
+      const job = (body?.job_mapping_id as string | null) ?? null;
+      const label = typeof body?.label === 'string' ? { label: body.label } : {};
+      return b.add({ url: String(body?.url), ...label, bot: body?.bot as SourceBot, job_mapping_id: job, job_title: jobTitle(job) });
+    })],
+    // The harness hands over JSON bodies only: an uploaded file is always this one.
+    ['POST', `${at}/file`, sourcesRoute((_r, b) => b.add({ file: 'Sales handbook.pdf', bot: 'both', job_mapping_id: null }))],
+    ['GET', `${at}/:id`, sourcesRoute(({ params }, b) => b.get(params.id))],
+    ['DELETE', `${at}/:id`, sourcesRoute(({ params, query }, b) => b.remove(params.id, Number(query.get('expected_version'))))],
+    ['POST', `${at}/:id/read`, sourcesRoute(({ params }, b) => b.readAgain(params.id))],
+    ['POST', `${at}/:id/sections/:sid`, sourcesRoute(({ params, body }, b) => b.section(params.id, params.sid, { use: body?.use === true, ...waiting(body) }))],
+    ['POST', `${at}/:id/live`, sourcesRoute(({ params, body }, b) => b.live(params.id, waiting(body)))],
+    ['POST', `${at}/:id/edit`, sourcesRoute(({ params, body }, b) => b.edit(params.id, version(body)))],
+    ['POST', `${at}/:id/dismiss`, sourcesRoute(({ params, body }, b) => b.dismiss(params.id, waiting(body)))],
+    ['POST', `${at}/:id/job`, sourcesRoute(({ params, body }, b) => {
+      const job = String(body?.job_mapping_id);
+      return b.job(params.id, { job_mapping_id: job, expected_version: version(body) }, jobTitle(job));
+    })],
+    ['POST', `${at}/:id/archive`, sourcesRoute(({ params, body }, b) => b.archive(params.id, version(body)))],
+    ['POST', `${at}/:id/restore`, sourcesRoute(({ params, body }, b) => b.restore(params.id, version(body)))],
+  ];
 }
 
 export function botKnowledgeRoutes(): Array<[string, string, Handler]> {
@@ -570,5 +638,6 @@ export function botKnowledgeRoutes(): Array<[string, string, Handler]> {
       return ok({ settings: s.settings });
     })],
     ['POST', '/api/bot-knowledge/try', guarded(({ body }, s) => ok(tryReply(s, body)))],
+    ...sourceRoutes(),
   ];
 }

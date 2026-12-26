@@ -347,6 +347,17 @@ export class FlyMachinesClient {
   }
 
   /**
+   * Suspend a started machine: its memory is written to disk and a later start resumes it. POST — Fly keeps no
+   * promise about the snapshot (a deploy or a host move drops it); the next start is then a cold boot.
+   */
+  async suspendMachine(app: string, id: string): Promise<Record<string, unknown>> {
+    const a = validatePathSegment('suspendMachine', app);
+    const m = validatePathSegment('suspendMachine', id);
+    const parsed = await this.request('suspendMachine', 'POST', `/apps/${a}/machines/${m}/suspend`);
+    return asRecord('suspendMachine', parsed);
+  }
+
+  /**
    * Block until the machine reaches `state`, or the server-side wait times out.
    * GET — retriable. `timeoutSec` is the Fly-side wait budget (bounded to 60);
    * the client's own per-request deadline is separately bounded and is set to
