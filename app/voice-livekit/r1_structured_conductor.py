@@ -1922,7 +1922,7 @@ class Conductor:
                 self._keep_answer(state, text)  # a real answer that also asked to stop stays an answer
             self._awaiting = "end_confirm"
             return [SayLine("S-CONFIRM-END")]
-        if kind in ("answer", "clarify", "off_topic") and _soft_decline(state, text):
+        if kind in ("answer", "clarify", "off_topic") and _soft_decline(state, text, judge):
             # Polish P2: after a follow-up, a short "That's all I know." declines like "I don't
             # know": the topic ends with the answers it has, never the same point asked again.
             kind = "dont_know"
@@ -2886,19 +2886,51 @@ _SOFT_DECLINE_PHRASES = tuple(
         "do not have anything more",
     )
 )
+# Review fix Q1: the phrase opens the turn (after at most ``SOFT_DECLINE_LEAD_WORDS`` of these lead
+# words), only a short tail follows it (at most ``SOFT_DECLINE_TAIL_WORDS`` words, or at most
+# ``SOFT_DECLINE_TAIL_CONTENT`` content words) and no take-back word follows it.
+SOFT_DECLINE_LEAD_WORDS = 3
+SOFT_DECLINE_TAIL_WORDS = 4
+SOFT_DECLINE_TAIL_CONTENT = 2
+_SOFT_DECLINE_LEADS = frozenset({
+    "i", "ive", "im", "think", "guess", "believe", "suppose", "mean", "honestly", "frankly", "really",
+    "actually", "no", "nope", "yeah", "yes", "yep", "um", "uh", "hmm", "er", "well", "sorry", "so", "ok",
+    "okay", "oh", "and", "just",
+})
+_SOFT_DECLINE_TAKE_BACK = frozenset({"but", "except", "though", "although", "however"})
+_SOFT_DECLINE_TAKE_BACK_PHRASES = ("apart from", "other than")
 
 
-def _soft_decline(state: TopicState, text: object) -> bool:
-    """Polish P2: ``text`` answers a follow-up (the topic has an answer and at least one follow-up;
-    a yes/no clarification is not one) on a topic that is not a must-have check, has at most
-    ``SOFT_DECLINE_MAX_WORDS`` words and contains a phrase of ``_SOFT_DECLINE_PHRASES``."""
+def _soft_decline(state: TopicState, text: object, judge: JudgeResult | None = None) -> bool:
+    """Polish P2 (review fix Q1): ``text`` answers a follow-up (the topic has an answer and at least
+    one follow-up; a yes/no clarification is not one) on a topic that is not a must-have check, has
+    at most ``SOFT_DECLINE_MAX_WORDS`` words, OPENS with a phrase of ``_SOFT_DECLINE_PHRASES`` (after
+    at most three lead words), has only a short tail after it with no take-back word, and is not a
+    request to have the question explained (the judge's ``clarify`` with coverage ``none``)."""
     if state.topic.block == "qualify" or state.follow_ups < 1 or not state.answers:
+        return False
+    if judge is not None and judge.kind == "clarify" and judge.coverage == "none":
         return False
     raw = str(text or "")
     if len(_WORD_RE.findall(raw)) > SOFT_DECLINE_MAX_WORDS:
         return False
-    padded = " " + fold_reply(raw) + " "
-    return any(" " + phrase + " " in padded for phrase in _SOFT_DECLINE_PHRASES)
+    words = fold_reply(raw).split()
+    for phrase in _SOFT_DECLINE_PHRASES:
+        size = len(phrase.split())
+        for start in range(min(SOFT_DECLINE_LEAD_WORDS, len(words)) + 1):
+            if words[start:start + size] != phrase.split():
+                continue
+            if any(word not in _SOFT_DECLINE_LEADS for word in words[:start]):
+                break
+            tail = words[start + size:]
+            padded = " " + " ".join(tail) + " "
+            if set(tail) & _SOFT_DECLINE_TAKE_BACK or any(
+                    " " + taken + " " in padded for taken in _SOFT_DECLINE_TAKE_BACK_PHRASES):
+                break
+            if len(tail) <= SOFT_DECLINE_TAIL_WORDS or content_words(" ".join(tail)) <= SOFT_DECLINE_TAIL_CONTENT:
+                return True
+            break
+    return False
 
 
 # Sim fixes S1: the hard check of a model-worded yes/no clarification.  Accepted only when it is a
@@ -2918,13 +2950,25 @@ _CLARIFY_DEPEND_RE = re.compile(r"\bdepend(?:s|ing)?\s+on\b")
 _CLARIFY_QUOTED_RE = re.compile(
     r"(?:^|[\s(])['\"‘“]([^'\"‘’“”]{2,60})['\"’”](?=[\s,.?!;:)]|$)"
 )
-# Polish P4: a line that quotes the candidate's own hedge and asks what it means or depends on is
-# checked before the dig list, against this shorter list only ("how many" and the like may stay).
-_CLARIFY_MEANS_RE = re.compile(r"\bmean(?:s|t|ing)?\b")
+# Polish P4 (review fix Q2): "What does/do/did '<quote>' mean ..." or "... depend on ..." whose quote
+# is the candidate's own hedge or content words is checked before the dig list, against this shorter
+# list only ("how many" and "how much" may stay).
+_CLARIFY_QUOTE_FRAME_RE = re.compile(
+    r"^what\s+(?:does|do|did)\s+['\"\u201c\u201d]([^'\"\u201c\u201d]{2,60})['\"\u201c\u201d]"
+    r"\s+(?:mean(?:s|t)?\b|depend(?:s|ing)?\s+on\b)"
+)
 _CLARIFY_HEDGE_DIG_RE = re.compile(
     r"\b(?:tell me|describ\w*|walk me through|talk me through|explain\w*|examples?|experienc\w*|elaborat\w*"
-    r"|say more|shar(?:e|es|ed|ing))\b"
+    r"|say more|shar(?:e|es|ed|ing)"
+    # Review fix Q2.
+    r"|how long|how often|how did you|why|what kind of|what sort of|in detail|expand on|tell us|salary|pay"
+    r"|paid|notice period|joining)\b"
 )
+# A quote made only of these (a bare yes or no, an auxiliary, a pronoun) is never the candidate's hedge.
+_CLARIFY_WEAK_QUOTE_WORDS = frozenset({
+    "yes", "no", "yeah", "nope", "yep", "yup", "nah", "ok", "okay",
+    "i", "it", "you", "we", "they", "he", "she", "me", "my", "this", "that",
+})
 
 
 def clarification_refusal(text: object, answers: Sequence[str] = (), question: str = "") -> str | None:
@@ -2941,11 +2985,11 @@ def clarification_refusal(text: object, answers: Sequence[str] = (), question: s
     body = _CLARIFY_LEAD_RE.sub("", low)
     said = fold_reply(" ".join(str(a or "") for a in answers))
     quoted = (fold_reply(match.group(1)) for match in _CLARIFY_QUOTED_RE.finditer(raw))
-    quotes_own = any(words and _whole_words_in(words, said) for words in quoted)
-    if quotes_own and not _is_yes_no_question(body) and (
-            _CLARIFY_MEANS_RE.search(low) or _CLARIFY_DEPEND_RE.search(low)):
-        # Polish P4: the quoted-hedge question, before the dig list ("What does 'more or less' mean
-        # for how many weekend days ...?"), refused only for the shorter list.
+    quotes_own = any(_own_hedge_quote(words, said) for words in quoted)
+    frame = _CLARIFY_QUOTE_FRAME_RE.match(body)
+    if frame is not None and _own_hedge_quote(fold_reply(frame.group(1)), said):
+        # Polish P4 (review fix Q2): the quoted-hedge question, before the dig list ("What does
+        # 'more or less' mean for how many weekend days ...?"), refused for the shorter list.
         return "digs" if _CLARIFY_HEDGE_DIG_RE.search(low) else None
     if _CLARIFY_DIG_RE.search(low):
         return "digs"
@@ -2958,6 +3002,15 @@ def clarification_refusal(text: object, answers: Sequence[str] = (), question: s
     if quotes_own:
         return None
     return "not_yes_no"
+
+
+def _own_hedge_quote(quoted: str, said: str) -> bool:
+    """Review fix Q2: the (folded) quote is the candidate's own words and holds at least one word
+    that is not a bare yes or no, an auxiliary or a pronoun."""
+    if not quoted or not _whole_words_in(quoted, said):
+        return False
+    weak = _CLARIFY_WEAK_QUOTE_WORDS | {fold_reply(word) for word in _REASK_AUX}
+    return any(word not in weak for word in quoted.split())
 
 
 def _keeps_to_question(question: str, line: str) -> bool:
