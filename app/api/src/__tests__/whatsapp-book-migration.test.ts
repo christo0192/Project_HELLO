@@ -389,8 +389,11 @@ describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => 
       'phone_whatsapp_gate', 'whatsapp_chat_settle', 'whatsapp_plan',
     ]);
     // 0250 to 0253 (M064) append five after these: the dial stamp, the due read, the event apply, the call-back digits and press.
+    // Sources (M067) appends six more (whatsapp-sources-migration.test.ts).
     expect(checks.slice(start + 8).filter((l) => l.startsWith('"')).map((c) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(c)?.[1])).toEqual([
       'stamp_phone_attempt_dial', 'list_phone_due', 'apply_phone_event', 'phone_callback_digits', 'phone_callback_press',
+      'whatsapp_source_read_done', 'whatsapp_source_make_live', 'whatsapp_source_check_claim',
+      'whatsapp_source_pages', 'whatsapp_source_for_thread', 'whatsapp_source_for_invite',
     ]);
     for (const c of ours) {
       const [, name, token] = /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c) ?? [];
