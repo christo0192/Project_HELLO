@@ -6004,6 +6004,39 @@ def classify_answer_text(
     return None
 
 
+def _gate_words_are_a_stop(text: str) -> bool:
+    """The gate's own word rule on words nobody read before the line ended.
+
+    A wrong number that also says to stop is a stop: the person asked for it.
+    """
+    decision = classify_answer_text(text, carrier_veto_log=False)
+    return decision == phone.CLASSIFY_OPT_OUT or (
+        decision == phone.CLASSIFY_WRONG_NUMBER
+        and _OPT_OUT_RE.search(text) is not None
+        and not _opt_out_is_not_now(text)
+    )
+
+
+async def _post_noted_stop(
+    events: Any, attempt_id: str, caller_words: "phone.CallerWords",
+) -> None:
+    """Post a stop that was noted but not acted on yet. At most once.
+
+    After the last question this runs AFTER the completion attempt: the database
+    then finds a finished screening, leaves it alone and only writes the
+    do-not-call row. When the completion never landed this ends the screening
+    instead, on purpose: the request not to be called outranks the result.
+    """
+    if not caller_words.stop_noted:
+        return
+    caller_words.stop_noted = False
+    _log.info(
+        "unknown_event", error_type="phone_unacted_stop",
+        error_category="noted",
+    )
+    await _post_phone_event_with_retry(events, attempt_id, "candidate.opt_out")
+
+
 # ── P4: the phone session ─────────────────────────────────────────────
 # Reached only by the NAMED phone worker, and only for a phone room. Nothing in
 # here touches persistence: a phone attempt's lifecycle lives in 0042 and is
@@ -7585,6 +7618,9 @@ async def _run_native_phone_screening(
     # probe time admission. None (direct-coordinator tests): the coordinator
     # start is used as the connected-time origin.
     connected_anchor_ms: list[int | None] | None = None,
+    # The caller's finals no turn hook has acted on yet (filled by the session's
+    # transcript handler). None (direct-coordinator tests): an empty one.
+    caller_words: "phone.CallerWords | None" = None,
 ) -> phone.PhoneGateResult:
     """Run post-consent screening through LiveKit's native turn lifecycle.
 
@@ -7595,6 +7631,8 @@ async def _run_native_phone_screening(
     """
     cursor = state.cursor
     completed = list(state.completed_keys)
+    if caller_words is None:
+        caller_words = phone.CallerWords()
     # FIX 2 (live 2026-09-03, session ec9bd898): shared interrupt latch. The
     # session's `mark_delivered` (in `_run_phone_session`) sets this when a bot
     # turn ends by INTERRUPTION, and the coalescing guard below reads it to route
@@ -19870,6 +19908,34 @@ async def _run_native_phone_screening(
     # The same fully instructed Agent instance was installed at SIP answer.
     # Consent changes authorization only; there is no post-start prompt
     # mutation, read-back verifier, or scheduler swap.
+    handle_turn = on_native_turn
+
+    async def on_turn_words(text: str, *args: Any, **kwargs: Any) -> None:
+        """Run the turn hook, then mark its words as acted on.
+
+        A hook the closing session cut off acted on nothing, so its words stay
+        for the teardown. A stop said after the last question (where the
+        mid-call opt-out no longer runs) is noted for after the completion.
+        """
+        continued = not speech_first_audio.is_set()
+        all_asked = state.question_at(cursor) is None
+        acted = False
+        try:
+            await handle_turn(text, *args, **kwargs)
+            acted = True
+        except Exception as exc:
+            acted = type(exc).__name__ == "StopResponse"  # handled, no reply owed
+            raise
+        finally:
+            if acted:
+                if (
+                    all_asked and phone.phone_midcall_opt_out_enabled()
+                    and caller_words.is_midcall_stop(text, continued=continued)
+                ):
+                    caller_words.stop_noted = True
+                caller_words.acted_on(text, continued=continued)
+
+    on_native_turn = on_turn_words
     setattr(agent, "_on_user_turn", m036_recovery.track_turn(  # M036 S02
         _s27_turn_with_hold_release if auto_question_parts else on_native_turn))
     setattr(agent, "_on_booking", on_booking)
@@ -20414,6 +20480,48 @@ async def _run_native_phone_screening(
     opt_out_armed = (
         pending_terminal_reason.get("value") == phone.HALT_CANDIDATE_OPTED_OUT
     )
+
+    def _note_unread_stop() -> None:
+        if phone.phone_midcall_opt_out_enabled() and caller_words.is_midcall_stop(
+            continued=not speech_first_audio.is_set(),
+        ):
+            caller_words.stop_noted = True
+            caller_words.clear()
+
+    callback_agreed = pending_terminal_reason.get("value") in {
+        phone.HALT_CALLBACK_SCHEDULED, phone.HALT_CALLBACK_DEFERRED,
+    } or getattr(callback_flow["state"], "phase", None) == phone.CALLBACK_PHASE_DONE
+    if callback_agreed or reason in {
+        phone.HALT_CALLBACK_SCHEDULED, phone.HALT_CALLBACK_DEFERRED,
+    }:
+        caller_words.stop_noted = False  # the call they agreed to is their later word
+    _note_unread_stop()  # and words nobody read yet are later still
+    if (
+        reason == "disconnect" and caller_words.stop_noted
+        and not (withdrawal["pending"] or opt_out_armed)
+    ):
+        # THE LINE ENDED ON A STOP NOTHING HAD ACTED ON: the hang-up beat the
+        # turn hook, or it was said after the last question. After the last
+        # question the session is completed first (one bounded try), so its
+        # answers are still scored; the opt-out follows whatever that returns.
+        all_asked = state.question_at(cursor) is None
+        _log.info(
+            "unknown_event", error_type="phone_unacted_stop",
+            error_category="after_last_question" if all_asked else "screening",
+        )
+        if all_asked:
+            try:
+                await asyncio.wait_for(
+                    events.complete_assessment(attempt_id, session_id),
+                    timeout=PHONE_TEARDOWN_STEP_SECONDS,
+                )
+            except Exception:  # noqa: BLE001 — the score never outranks the stop
+                _log.warn(
+                    "unknown_event", error_type="phone_unacted_stop",
+                    error_category="completion_unconfirmed",
+                )
+        reason = phone.HALT_CANDIDATE_OPTED_OUT
+        terminal_reason["reason"] = reason
     if (
         (withdrawal["pending"] or opt_out_armed)
         and reason in {"disconnect", phone.HALT_NO_ANSWER}
@@ -20731,6 +20839,7 @@ async def _run_native_phone_screening(
                 if close_room_after_evidence is not None
                 else close_room_request()
             )
+            _note_unread_stop()  # posted by the caller once the scoring is done
             result.scoring_queue_owned = True
             return result
         if done is not None and done.ok and not done.adopted:
@@ -20777,6 +20886,7 @@ async def _run_native_phone_screening(
                 error_category="deferral_not_applied",
             )
     elif reason == phone.HALT_CANDIDATE_OPTED_OUT:
+        caller_words.stop_noted = False  # this branch posts it
         # M009 PR-C (C7): a mid-call withdrawal. Post `candidate.opt_out` ONCE
         # (bounded idempotent retries): 0114 moves the engagement to
         # opted_out, writes the line suppression and cancels the session, so
@@ -20914,6 +21024,9 @@ async def _run_native_phone_screening(
         )
         if tail_grace > 0:
             await asyncio.sleep(tail_grace)
+    if reason != phone.HALT_CANDIDATE_OPTED_OUT:
+        _note_unread_stop()  # said over the goodbye
+        await _post_noted_stop(events, attempt_id, caller_words)
     _log.info(
         "unknown_event", error_type="phone_room_teardown",
         error_category=_teardown_label(reason),
@@ -21017,6 +21130,8 @@ async def _run_phone_session(
     # that; filtering at the reader can.
     # M013 S01: entries are `gate_judge.GateTurn`s (closed by `gate_capture`).
     user_turns: "asyncio.Queue[gate_judge.GateTurn]" = asyncio.Queue()
+    # What the caller said that nothing has acted on yet; read by the teardown.
+    caller_words = phone.CallerWords()
     # The gate's CURRENT question, as a speech-start anchor in ms. Set when the
     # gate begins asking, cleared when the gate returns. While set, a candidate
     # final whose SPEECH STARTED before it is never enqueued -- see
@@ -21469,6 +21584,11 @@ async def _run_phone_session(
 
     gate_capture = _new_gate_turn_capture(_emit_gate_turn)
 
+    def _forget_answered_gate_words() -> None:
+        """The bot moves on from what it read; words nobody read yet stay."""
+        if user_turns.empty() and not gate_capture.has_open_finals:
+            caller_words.clear()
+
     def _record_gate_grant_evidence(item: Any) -> None:
         """Buffer one candidate row for a grant whose words never committed."""
         if not gate_persist_active[0] or assessment_persist_active[0]:
@@ -21776,6 +21896,7 @@ async def _run_phone_session(
                     "unknown_event", error_type="voice_phone_boundary",
                     error_category="stt_final_arrived",
                 )
+                caller_words.on_final(getattr(event, "transcript", None))
                 # M013 S01: every final reaches the gate, including one whose
                 # turn the SDK will drop for committing during a gate line.
                 try:
@@ -21799,6 +21920,8 @@ async def _run_phone_session(
     def _on_phone_agent_state_changed(event):  # noqa: ANN001
         new_state = getattr(event, "new_state", None)
         if new_state == "speaking":
+            if gate_capture.active:
+                _forget_answered_gate_words()
             # M014 PR-B: a generated reply is PLAYING now: apply the minimum
             # endpointing delay noted for the question it asks. Never raises.
             try:
@@ -23474,8 +23597,30 @@ async def _run_phone_session(
                 "candidate.deferred_pre_disclosure",
             ) if gate_lifecycle.get(f"terminal_requested:{event}")
         ), None)
+        post_epoch: int | None = epoch
         if event_type is not None:
             pass
+        elif gate_result.outcome in {
+            phone.GATE_TIMED_OUT, phone.GATE_PARTICIPANT_LEFT,
+        } and (
+            (
+                phone.phone_midcall_opt_out_enabled()
+                and caller_words.is_midcall_stop(continued=False)
+            ) if gate_lifecycle.get("consent_durable")
+            else _gate_words_are_a_stop(caller_words.text)
+        ):
+            # THE LINE ENDED ON A STOP THE GATE HAD NOT READ. Named for what
+            # the person asked, never as a departure or a deferral that dials
+            # them again. After durable consent the call is `in_call`: the
+            # questions' rule reads, and the ledger uses the attempt's own
+            # epoch (the gate's is one behind).
+            event_type = "candidate.opt_out"
+            if gate_lifecycle.get("consent_durable"):
+                post_epoch = None
+            _log.info(
+                "unknown_event", error_type="phone_unacted_stop",
+                error_category="gate",
+            )
         elif gate_result.outcome in {
             phone.GATE_TIMED_OUT, phone.GATE_PARTICIPANT_LEFT,
         }:
@@ -23538,10 +23683,19 @@ async def _run_phone_session(
             _teardown_timeout(PHONE_TEARDOWN_STEP_SECONDS),
             category="call_answered_settle", deadline=deadline,
         )
+        if event_type == "candidate.opt_out" and not gate_lifecycle.get("answered"):
+            # The ledger writes a do-not-call row only for an attempt it knows
+            # was answered. No `call.answered` was confirmed on this call, so
+            # say it once more first; a duplicate is harmless.
+            await _bounded_await(
+                events.post_event(attempt_id, "call.answered", epoch=epoch),
+                _teardown_timeout(PHONE_TEARDOWN_STEP_SECONDS),
+                category="call_answered_repeat", deadline=deadline,
+            )
         for _ in range(2):
             outcome = await _bounded_await(
                 events.post_event(
-                    attempt_id, event_type, epoch=epoch,
+                    attempt_id, event_type, epoch=post_epoch,
                     recording_discarded=discarded,
                 ),
                 _teardown_timeout(PHONE_TEARDOWN_STEP_SECONDS),
@@ -24555,6 +24709,7 @@ async def _run_phone_session(
                 assessment_persist_active, item_seq, _spawn_item_persist,
             )
 
+            _forget_answered_gate_words()  # the gate read them; screening starts clean
             return await _run_native_phone_screening(
                 session=session,
                 agent=agent,
@@ -24594,6 +24749,7 @@ async def _run_phone_session(
                 persist_candidate_text=_persist_kept_candidate_text,
                 on_withdrawal=(stt_shadow.close_nowait if stt_shadow is not None else None),
                 connected_anchor_ms=answered_anchor,  # M036 S07
+                caller_words=caller_words,
             )
 
         async def _post_consent_exception(exc: BaseException) -> None:
@@ -24680,6 +24836,7 @@ async def _run_phone_session(
                                 "unknown_event", error_type="phone_scoring_hold",
                                 error_category="lease_lost_no_stale_terminal",
                             )
+                            await _post_noted_stop(events, attempt_id, caller_words)
                             return screened
                         outcome = await events.post_event(
                             attempt_id, "assessment.completed",
@@ -24689,6 +24846,7 @@ async def _run_phone_session(
                                 "unknown_event", error_type="phone_scoring_hold",
                                 error_category="terminal_posted",
                             )
+                            await _post_noted_stop(events, attempt_id, caller_words)
                             return screened
                         # FIX 6a (SE-call RCA 2026-09-07): an `ignored` verdict
                         # is TERMINAL — the ledger recorded the refusal under
@@ -24707,11 +24865,13 @@ async def _run_phone_session(
                                 error_type="phone_scoring_hold",
                                 error_category="terminal_verdict_ignored",
                             )
+                            await _post_noted_stop(events, attempt_id, caller_words)
                             return screened
                     _log.warn(
                         "unknown_event", error_type="phone_scoring_hold",
                         error_category="hold_deadline_exhausted",
                     )
+                    await _post_noted_stop(events, attempt_id, caller_words)
                 return screened
             except asyncio.CancelledError:
                 reason = lease_halt.get("reason")
@@ -24752,6 +24912,13 @@ async def _run_phone_session(
                     "unknown_event", error_type="phone_assessment_halted_leg",
                     error_category="participant_gone",
                 )
+                # The coordinator's own teardown never ran: a stop it had noted,
+                # or words nobody read, are posted here instead.
+                if phone.phone_midcall_opt_out_enabled() and (
+                    caller_words.is_midcall_stop(continued=True)
+                ):
+                    caller_words.stop_noted = True
+                await _post_noted_stop(events, attempt_id, caller_words)
                 return result
             except Exception as exc:  # noqa: BLE001 — finalizer owns truth
                 await _post_consent_exception(exc)

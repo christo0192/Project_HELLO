@@ -49,6 +49,7 @@ import math
 import os
 import re
 import time as time_module
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
@@ -10565,6 +10566,72 @@ def classify_midcall_withdrawal(text: Any) -> str | None:
             continue
         return MIDCALL_DECLINE
     return None
+
+
+class CallerWords:
+    """The caller's STT finals that nothing has acted on yet, for one call.
+
+    Filled from the transcript events (which carry the caller only, never the
+    bot) and emptied as the turn hook or the gate takes the words. The teardown
+    reads what is left when the line ends, so a stop said just before a hang-up
+    is not lost. In memory only: the words are never logged and never stored.
+    """
+
+    __slots__ = ("_finals", "_last_turn", "stop_noted")
+
+    def __init__(self) -> None:
+        self._finals: deque[str] = deque(maxlen=40)
+        self._last_turn = ""
+        #: A stop said after the last question: it is posted only once the
+        #: screening's completion is behind us, never before it.
+        self.stop_noted = False
+
+    @property
+    def text(self) -> str:
+        return " ".join(self._finals)
+
+    def on_final(self, text: Any) -> None:
+        words = " ".join(text.split()) if isinstance(text, str) else ""
+        if words:
+            self._finals.append(words[:500])
+
+    def clear(self) -> None:
+        self._finals.clear()
+
+    def acted_on(self, turn: Any, *, continued: bool) -> None:
+        """The hook has handled ``turn``: drop its finals and any older ones.
+
+        ``continued``: the bot was not heard since the turn before, so this one
+        is the rest of it. Finals that came later, or a turn that holds none
+        of them, stay.
+        """
+        words = " ".join(turn.split()) if isinstance(turn, str) else ""
+        haystack, at, taken = f" {words} ", 0, 0
+        for index, final in enumerate(self._finals):
+            found = haystack.find(f" {final} ", at)
+            if found >= 0:
+                at, taken = found + len(final) + 1, index + 1
+            elif taken:
+                break
+        for _ in range(taken):
+            self._finals.popleft()
+        self._last_turn = self._joined(words, continued)
+
+    def is_midcall_stop(self, words: str | None = None, *, continued: bool) -> bool:
+        """The questions' opt-out rule on ``words`` (default: what is left).
+
+        The rest of a sentence is read with its first half, as the turn hook
+        does, so "the customer said" / "stop calling me" stays an answer.
+        """
+        words = self.text if words is None else " ".join(str(words).split())
+        return bool(words) and (
+            classify_midcall_withdrawal(self._joined(words, continued)) == MIDCALL_OPT_OUT
+        )
+
+    def _joined(self, words: str, continued: bool) -> str:
+        if not (continued and self._last_turn):
+            return words[-2000:]
+        return (self._last_turn.rstrip(" .!?,;:") + " " + words)[-2000:]
 
 
 #: "don't stop" / "no need to stop" are CONTINUE signals and are removed
