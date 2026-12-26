@@ -7,7 +7,9 @@ Runs INSIDE the built image, offline, as the image's own user:
 
 Python raises the audit event ``compile`` each time it turns source text into
 code, and does not raise it when it loads a compiled file. So the check counts
-those events while it imports what the worker imports. "The .pyc files exist"
+those events, when the import system raises them, while it imports what the
+worker imports. (A package may also parse a source file itself: anyio reads its
+own __init__.py to list its names. That says nothing about compiled files.) "The .pyc files exist"
 would not be a proof: before this check existed they did exist in /opt/venv, and
 PYTHONPYCACHEPREFIX made Python ignore every one of them.
 
@@ -69,7 +71,10 @@ def main(argv: list[str] | None = None) -> int:
     from_source: list[str] = []
 
     def watch(event: str, details: tuple) -> None:
-        if event == "compile" and isinstance(details[1], str) and details[1].endswith(".py"):
+        if event != "compile" or not isinstance(details[1], str):
+            return
+        by_import = sys._getframe(1).f_code.co_filename.startswith("<frozen importlib")
+        if by_import and details[1].endswith(".py"):
             path = os.path.realpath(details[1])
             if any(path.startswith(root + os.sep) for root in roots):
                 from_source.append(path)

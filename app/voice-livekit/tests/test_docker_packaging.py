@@ -566,7 +566,11 @@ class CompiledPythonTest(unittest.TestCase):
             self.skipTest("the check refuses to run as root")
         with tempfile.TemporaryDirectory() as folder:
             folder = os.path.realpath(folder)
-            _write_fixture(folder, {"agent.py": "import helper\n", "helper.py": "X = 1\n"})
+            _write_fixture(folder, {
+                # Like anyio: parses its own source at import. Not a red case.
+                "agent.py": "import ast, helper\nast.parse(open(__file__).read(), __file__)\n",
+                "helper.py": "X = 1\n",
+            })
             missing = check(folder)
             compile_all(folder, "unchecked-hash")
             used = check(folder)
@@ -579,7 +583,8 @@ class CompiledPythonTest(unittest.TestCase):
         for name, result in (("missing", missing), ("hidden", hidden)):
             with self.subTest(name):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("compiled from source at import", result.stdout)
+                for file in ("agent.py", "helper.py"):
+                    self.assertRegex(result.stdout, rf"{file}: compiled from source at import")
         self.assertEqual(time_based.returncode, 1)
         self.assertIn("depends on file times", time_based.stdout)
 
