@@ -7,6 +7,8 @@
  * parameter reaches this module: the caller's number, the digits and the call
  * id never appear in a response, so the XML cannot reveal whether a number
  * belongs to a candidate, and one closing line serves every caller.
+ * The bridge XML adds two ids of our own (the session and the attempt) and, only
+ * when asked for, the line that was called; each is checked for its exact shape.
  *
  * ── EVERY DYNAMIC VALUE IS XML-ESCAPED ────────────────────────────────
  * Configuration is operator-controlled, but a `&` in a URL emitted unescaped
@@ -17,7 +19,7 @@
  * XML is the response body ONLY: it is never logged.
  */
 
-import { CALLBACK_CLIPS, type CallbackAudio, type CallbackClipKey } from './audio.js';
+import { CALLBACK_CLIPS, INBOUND_CLIPS, type CallbackAudio, type CallbackClipKey } from './audio.js';
 import type { CallbackGreeting, CallbackSay } from './stores.js';
 
 /** Minimal XML text/attribute escaping. Covers the five predefined entities. */
@@ -82,4 +84,40 @@ export function buildCallbackSayXml(s: CallbackSay, ctx: CallbackXmlContext): st
     default:
       return `<Response>${prompt('goodbye', ctx)}<Hangup/></Response>`;
   }
+}
+
+/** What the bridge XML is made of. */
+export interface InboundBridgeXmlInput {
+  readonly baseUrl: string;
+  readonly key: string;
+  readonly sipUser: string;
+  readonly sipPassword: string;
+  readonly sipSubdomain: string;
+  readonly sessionId: string;
+  readonly attemptId: string;
+  /** Our own line as the caller id of the bridge leg; null leaves Plivo's default. */
+  readonly ourLine: string | null;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Puts the caller into the room `phone-<session>`. Null when an id has the wrong shape: a leg into a room
+ * nobody waits in is silence, so the caller must hear the recorded message instead.
+ */
+export function buildInboundBridgeXml(i: InboundBridgeXmlInput): string | null {
+  if (!UUID_RE.test(i.sessionId) || !UUID_RE.test(i.attemptId)) return null;
+  const line = i.ourLine !== null && /^\+[0-9]{8,15}$/.test(i.ourLine) ? ` callerId="${i.ourLine.slice(1)}"` : '';
+  return `<Response><Dial action="${xmlEscape(`${i.baseUrl}/${i.key}/inbound-dial-result`)}" method="POST"`
+    + ` redirect="true" timeout="10" timeLimit="1800"${line}>`
+    + `<User sipHeaders="HikuAttempt=${i.attemptId.replace(/-/g, '')}" sipAuthUsername="${xmlEscape(i.sipUser)}"`
+    + ` sipAuthPassword="${xmlEscape(i.sipPassword)}">`
+    + `sip:phone-${i.sessionId}@${xmlEscape(i.sipSubdomain)}.india.sip.livekit.cloud;transport=tcp</User></Dial></Response>`;
+}
+
+/** An unknown caller: the pick-up line, time to answer it, then the approved line. Used only while both clips are usable. */
+export function buildUnknownCallerXml(audioBaseUrl: string): string {
+  const play = (file: string): string => `<Play>${xmlEscape(`${audioBaseUrl}/${file}`)}</Play>`;
+  return `<Response>${play(INBOUND_CLIPS.inbound_pickup.file)}<Wait length="4"/>`
+    + `${play(INBOUND_CLIPS.inbound_unknown.file)}<Hangup/></Response>`;
 }
