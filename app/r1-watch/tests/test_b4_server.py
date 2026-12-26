@@ -333,9 +333,12 @@ def test_m7_open_episodes_end_with_the_reason_the_socket_closed() -> None:
 
     async def superseded() -> None:
         async with world() as w:
-            _watcher, url, _log = await w.add_watcher()
+            watcher, url, _log = await w.add_watcher()
             first = await _open_absence(w, url)
             assert w.http is not None
+            # a still on its way would be refused as stale too, and a refusal drops what waits behind it
+            outbox = watcher.sockets[BOOKING].session.outbox
+            await until(lambda: not outbox.busy)
             second = await w.http.ws_connect(ws_url(url), headers=signed_headers(TEST_SECRET))
             # the old socket's end is sent with its own epoch, which the fence then refuses (409
             # stale_epoch): the API must end older epochs' open flags itself (B4 report proposal)

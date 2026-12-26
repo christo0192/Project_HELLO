@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import timeit
 import unittest
 from unittest.mock import patch
 
@@ -429,12 +430,13 @@ class TestDeliveryCheck(unittest.TestCase):
                 if slots.FOLLOWUP_CHECKS[key].asked is None:
                     continue
                 resolved = _resolve(key)
-                start = time.perf_counter()
-                slots.followup_delivery(resolved, key, line, question_acts=1, candidate_fragments=CANDIDATE)
-                self.assertLess(time.perf_counter() - start, 0.001, (key, line[:20]))
-                start = time.perf_counter()
-                slots.followup_question_text(line)
-                self.assertLess(time.perf_counter() - start, 0.001, (key, line[:20]))
+                for check in (
+                    lambda: slots.followup_delivery(resolved, key, line, question_acts=1, candidate_fragments=CANDIDATE),
+                    lambda: slots.followup_question_text(line),
+                ):
+                    # the best of five: a pattern that runs away is slow every time, a busy machine is not
+                    best = min(timeit.repeat(check, number=1, repeat=5))
+                    self.assertLess(best, 0.001, (key, line[:20]))
         self.assertTrue(lines)
 
     def test_module_stays_pure(self):
