@@ -1434,6 +1434,36 @@ fi
 log 'M064: PASS — the independent 0250-0253 assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0254: the opt-out said before consent - an internal candidate.opt_out on an answered attempt of a dialing
+# engagement is applied (opted_out, do-not-call row) with or without a consented-live session, and an answered
+# opt-out no branch applies still writes the do-not-call row. Self-contained, one rolled-back transaction.
+# =====================================================================
+log '0254: opt-out before consent assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < app/supabase/tests/phone_optout_pre_consent_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0254 opt-out before consent assertions FAILED.'
+  exit 1
+fi
+log '0254: PASS — the opt-out before consent assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0254 independent assertions (written from the described behaviour alone): the opt-out before and after
+# consent, ignored events, every refusal, the later wishes, repeats, every other event against the 0252 body.
+# Self-contained, one rolled-back transaction.
+# =====================================================================
+log '0254: independent opt-out assertions...'
+docker exec -i "$SUPABASE_DB_CONTAINER" \
+  psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < app/supabase/tests/phone_optout_indep_assert.sql 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0254 independent opt-out assertions FAILED.'
+  exit 1
+fi
+log '0254: PASS — the independent opt-out assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
