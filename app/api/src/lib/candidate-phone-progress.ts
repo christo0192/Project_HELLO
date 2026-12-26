@@ -120,9 +120,6 @@ export const PHONE_PROGRESS_REASON_ALLOWLIST = [
   'whatsapp_no_reply',
   'whatsapp_undeliverable',
   'whatsapp_opt_out',
-  // 0252 (M064): abandoned_no_answer — the candidate declined our call or hung up
-  // within seconds twice in this cycle ("Declined our calls twice"). Staff only.
-  'rejected_twice',
   // 0256: an open cycle the candidate opened by calling us after an earlier one was closed. Nobody dials
   // it until they consent or ask for a call; the second never, the person is on the do-not-call list.
   'inbound_waiting',
@@ -131,6 +128,9 @@ export const PHONE_PROGRESS_REASON_ALLOWLIST = [
   // the candidate placed. Staff only, all four.
   'inbound_wrong_person',
   'inbound_opt_out',
+  // 0252 (M064): abandoned_no_answer — the candidate declined our call or hung up
+  // within seconds twice in this cycle ("Declined our calls twice"). Staff only.
+  'rejected_twice',
 ] as const;
 
 const REASON_SET: ReadonlySet<string> = new Set(PHONE_PROGRESS_REASON_ALLOWLIST);

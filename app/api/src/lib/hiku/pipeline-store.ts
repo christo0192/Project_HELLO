@@ -423,7 +423,7 @@ async function byChunks(ids: readonly string[], read: (chunk: string[]) => Promi
 }
 
 /** 0256 phone_engagement_reached_dials, for one attempt row. */
-function reachedDial(a: Row): boolean {
+export function reachedDial(a: Row): boolean {
   const answered = typeof a.answered_at === 'string';
   return a.kind !== 'inbound'
     && !(a.state === 'abandoned' && a.abandon_reason === 'infra_deferred')
