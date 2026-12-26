@@ -159,7 +159,7 @@ Vitest enforces the existing thresholds and produces the same text and
 `json-summary` reports using the unchanged configs. The named TST-01 steps read
 the resulting `coverage/coverage-summary.json`; they do not run the suites again.
 Node caches npm downloads by both lockfiles. The voice jobs cache only pip
-downloads, keyed by runner OS/architecture and requirements/lock/workflow files;
+downloads, keyed by runner OS/architecture and requirements/lock files;
 each still creates a fresh venv and runs every install and pin assertion. No
 venv, test result or coverage output is cached.
 

@@ -169,7 +169,9 @@ check('caches contain only dependency downloads and are keyed on dependency file
   for (const name of ['voice-worker', 'voice-rigs', 'voice-shards', 'voice-collect']) {
     const cache = graph[name].match(/      - name: Cache voice dependency downloads\n([\s\S]*?)(?=      - name:)/)?.[1];
     assert.ok(cache?.includes('path: ~/.cache/pip'));
-    assert.ok(cache.includes("hashFiles('app/voice-livekit/requirements*.txt', 'app/voice-livekit/*lock*', '.github/workflows/quality.yml')"));
+    assert.ok(cache.includes("hashFiles('app/voice-livekit/requirements*.txt', 'app/voice-livekit/*lock*')"));
+    // Not on this workflow: every edit of it would store another copy of the same downloads.
+    assert.doesNotMatch(cache, /\.github/);
     assert.doesNotMatch(cache, /restore-keys|path:.*(?:venv|coverage|test)/);
     assert.doesNotMatch(graph[name], /--no-cache-dir/);
   }
