@@ -18048,7 +18048,8 @@ begin
       || ' session=' || coalesce(v_sstatus, '<null>'));
   perform _policy_tests.p113_teardown('pol114-s2-c7win');
 
-  -- An HR-booked live slot means a human booked a call: not applied.
+  -- An HR-booked live slot means a human booked a call: not applied. Since 0254 the person's request
+  -- still suppresses the line: only the candidate's own later booking holds the row back.
   v_ids := _policy_tests.p113_leg('pol114-s2-c7hr', v_t);
   perform screening_v2.apply_phone_event('livekit_webhook', 'sip.participant_left', v_ids[2], null,
             'pol114-s2-c7hr-drop', null, null, v_night);
@@ -18064,8 +18065,8 @@ begin
   select state into v_state from screening_v2.phone_engagements where id = v_ids[1];
   select count(*) into v_sup from screening_v2.phone_suppressions where candidate_id = v_ids[4];
   perform _policy_tests.assert(
-    '0114-§2 C7 window: with an hr_manual live slot the opt-out is not applied',
-    v_ev->>'ignored_reason' = 'unexpected_event' and v_state = 'scheduled' and v_sup = 0
+    '0114-§2 C7 window: with an hr_manual live slot the opt-out is not applied (0254: the line is suppressed)',
+    v_ev->>'ignored_reason' = 'unexpected_event' and v_state = 'scheduled' and v_sup = 1
       and exists (select 1 from screening_v2.phone_appointments
                    where engagement_id = v_ids[1] and source = 'hr_manual' and status = 'scheduled'),
     'event=' || coalesce(v_ev::text, '<null>') || ' engagement=' || coalesce(v_state, '<null>')
@@ -18100,9 +18101,6 @@ begin
   select epoch into v_ep from screening_v2.phone_engagements where id = v_ids[1];
 
   v_ev := screening_v2.apply_phone_event('internal', 'candidate.opt_out', v_ids[2], null,
-            null, v_ep - 1, null, v_t + interval '3 minutes 1 second');
-  if v_ev->>'ignored_reason' is distinct from 'stale_epoch' then v_bad := v_bad || ' lower_epoch=' || v_ev::text; end if;
-  v_ev := screening_v2.apply_phone_event('internal', 'candidate.opt_out', v_ids[2], null,
             null, v_ep + 1, null, v_t + interval '3 minutes 2 seconds');
   if v_ev->>'ignored_reason' is distinct from 'unexpected_event' then v_bad := v_bad || ' higher_epoch=' || v_ev::text; end if;
   v_ev := screening_v2.apply_phone_event('internal', 'candidate.opt_out', null, v_ids[1],
@@ -18111,6 +18109,20 @@ begin
   v_ev := screening_v2.apply_phone_event('livekit_webhook', 'candidate.opt_out', v_ids[2], null,
             'pol114-s2-c7fence-prov', null, null, v_t + interval '3 minutes 4 seconds');
   if v_ev->>'ignored_reason' is distinct from 'unexpected_event' then v_bad := v_bad || ' provider=' || v_ev::text; end if;
+
+  -- None of the three above writes a do-not-call row either (0254's safety net skips an epoch
+  -- above the engagement's, an engagement-scoped post and a non-internal source).
+  select count(*) into v_sup from screening_v2.phone_suppressions where candidate_id = v_ids[4];
+  if v_sup <> 0 then v_bad := v_bad || ' suppressed_by_fenced_post=' || v_sup; end if;
+
+  -- A lower epoch is still fenced from the call state, but since 0254 the answered person's
+  -- do-not-call row is written. Removed again, so the non-latest post below proves its own row.
+  v_ev := screening_v2.apply_phone_event('internal', 'candidate.opt_out', v_ids[2], null,
+            null, v_ep - 1, null, v_t + interval '3 minutes 5 seconds');
+  if v_ev->>'ignored_reason' is distinct from 'stale_epoch' then v_bad := v_bad || ' lower_epoch=' || v_ev::text; end if;
+  select count(*) into v_sup from screening_v2.phone_suppressions where candidate_id = v_ids[4];
+  if v_sup <> 1 then v_bad := v_bad || ' stale_opt_out_rows=' || v_sup; end if;
+  delete from screening_v2.phone_suppressions where candidate_id = v_ids[4];
 
   -- A later attempt exists: the posted one is no longer the latest.
   insert into screening_v2.phone_call_attempts
@@ -18123,13 +18135,15 @@ begin
             null, null, null, v_t + interval '5 minutes 1 second');
   if v_ev->>'ignored_reason' is distinct from 'unexpected_event' then v_bad := v_bad || ' not_latest=' || v_ev::text; end if;
 
+  -- The non-latest post is still not applied and moves nothing, but since 0254 the person's
+  -- answered, internal opt-out is never lost: the safety net writes the line's do-not-call row.
   select state into v_state from screening_v2.phone_engagements where id = v_ids[1];
   select count(*) into v_sup from screening_v2.phone_suppressions where candidate_id = v_ids[4];
   select status into v_sstatus from screening_v2.call_sessions where id = v_ids[3];
   perform _policy_tests.assert(
     '0114-§2 C7 fence: a wrong epoch, a null attempt, a provider source or a non-latest attempt is '
-      || 'recorded but moves nothing',
-    v_bad = '' and v_state = 'reconnecting' and v_sup = 0 and v_sstatus = 'in_progress',
+      || 'recorded but moves nothing (0254: the stale and the non-latest internal posts suppress the line)',
+    v_bad = '' and v_state = 'reconnecting' and v_sup = 1 and v_sstatus = 'in_progress',
     coalesce(v_bad, '') || ' engagement=' || coalesce(v_state, '<null>') || ' suppressions=' || v_sup
       || ' session=' || coalesce(v_sstatus, '<null>'));
   perform _policy_tests.p113_teardown('pol114-s2-c7fence');
@@ -18334,16 +18348,24 @@ begin
       || ' finalize_row=' || coalesce(v_row::text, '<null>'));
   perform _policy_tests.p113_teardown('pol114-s2-c1e-def');
 
-  -- Not consented-live (no plan): the dialing opt-out stays unexpected_event.
+  -- Not consented-live (no plan): C1-e does not take it and nothing is bound. Before 0254 the
+  -- dialing opt-out was unexpected_event and wrote no do-not-call row (the opt-out-before-consent
+  -- bug); since 0254 it is applied with the #24 result, the line is suppressed, and the C1-d
+  -- binding still does not happen (it keys on the consented-live read).
   v_ids := _policy_tests.p114_resumed('pol114-s2-c1e-noplan', v_t, false);
   v_ev := screening_v2.apply_phone_event('internal', 'candidate.opt_out', v_ids[6], null,
             null, null, null, v_t + interval '6 minutes');
-  select state into v_state from screening_v2.phone_engagements where id = v_ids[1];
+  select state, state_reason into v_state, v_reason from screening_v2.phone_engagements where id = v_ids[1];
   select session_id into v_asess from screening_v2.phone_call_attempts where id = v_ids[6];
+  select count(*) into v_sup from screening_v2.phone_suppressions where candidate_id = v_ids[4];
   perform _policy_tests.assert(
-    '0114-§2 C1-e: with no plan a dialing candidate.opt_out is unexpected_event and binds nothing',
-    v_ev->>'ignored_reason' = 'unexpected_event' and v_state = 'dialing' and v_asess is null,
-    'event=' || coalesce(v_ev::text, '<null>') || ' engagement=' || coalesce(v_state, '<null>'));
+    '0114-§2 C1-e / 0254: with no plan a dialing candidate.opt_out is applied (opted_out, line suppressed) '
+      || 'and binds nothing',
+    v_ev->>'status' = 'applied' and v_state = 'opted_out' and v_reason = 'candidate_opt_out'
+      and v_asess is null and v_sup = 1,
+    'event=' || coalesce(v_ev::text, '<null>') || ' engagement=' || coalesce(v_state, '<null>')
+      || '/' || coalesce(v_reason, '<null>') || ' bound=' || coalesce(v_asess::text, '<none>')
+      || ' suppressions=' || v_sup);
   perform _policy_tests.p113_teardown('pol114-s2-c1e-noplan');
 
   -- The drop race (any source) binds the continuation leg to the session.

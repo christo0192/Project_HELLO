@@ -202,16 +202,18 @@ describe('0130 registration and frame', () => {
     // 0168 (the interest check) and 0195 (the hang-up cap) re-lift apply_phone_event only; 0199 (the
     // dial limit) re-lifts admit_phone_attempt from 0130 plus marked hunks (phone-dial-limit-migration.test.ts
     // pins that the 0130 body survives byte for byte); they are the newer phone files.
-    expect(nonR1[nonR1.length - 7]).toBe(base);
-    expect(nonR1[nonR1.length - 6]).toMatch(/^0168_phone_interest_check\.sql$/);
-    expect(nonR1[nonR1.length - 5]).toMatch(/^0195_phone_pre_consent_hangup_cap\.sql$/);
-    expect(nonR1[nonR1.length - 4]).toMatch(/^0199_phone_dial_limit\.sql$/);
+    expect(nonR1[nonR1.length - 8]).toBe(base);
+    expect(nonR1[nonR1.length - 7]).toMatch(/^0168_phone_interest_check\.sql$/);
+    expect(nonR1[nonR1.length - 6]).toMatch(/^0195_phone_pre_consent_hangup_cap\.sql$/);
+    expect(nonR1[nonR1.length - 5]).toMatch(/^0199_phone_dial_limit\.sql$/);
     // 0208 (cold / warm routing) re-lifts admit (0199) and ensure (0130) plus marked hunks.
-    expect(nonR1[nonR1.length - 3]).toMatch(/^0208_phone_routing_lanes\.sql$/);
+    expect(nonR1[nonR1.length - 4]).toMatch(/^0208_phone_routing_lanes\.sql$/);
     // 0212 (one person on a new job) re-lifts ensure (0208) plus two marked hunks.
-    expect(nonR1[nonR1.length - 2]).toMatch(/^0212_ashby_tag_new_application\.sql$/);
+    expect(nonR1[nonR1.length - 3]).toMatch(/^0212_ashby_tag_new_application\.sql$/);
     // 0252 (M064, the rejection rule) re-lifts apply_phone_event (0195) plus three marked hunks (m064-rejections-migration.test.ts).
-    expect(nonR1[nonR1.length - 1]).toMatch(/^0252_phone_rejections\.sql$/);
+    expect(nonR1[nonR1.length - 2]).toMatch(/^0252_phone_rejections\.sql$/);
+    // 0254 (the opt-out said before consent) re-lifts apply_phone_event (0252) plus four marked hunks (m0254-opt-out-migration.test.ts).
+    expect(nonR1[nonR1.length - 1]).toMatch(/^0254_phone_opt_out_before_consent\.sql$/);
   });
 
   it('is the FIRST (newest) entry of PHONE_MIGRATIONS, so the extractors read the 0130 bodies', () => {
@@ -223,25 +225,27 @@ describe('0130 registration and frame', () => {
     // 0215 (the 1,500-character job description) re-declares get_phone_assessment_state, so it sits first.
     // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment and the appointment source CHECK, so it sits first.
     // 0252 (M064, the rejection rule) re-declares apply_phone_event, so it sits first.
-    expect(names[0]).toBe('0252');
-    expect(names[1]).toBe('0246');
-    expect(names[2]).toBe('0215');
-    expect(names[3]).toBe('0212');
-    expect(names[4]).toBe('0208');
-    expect(names[5]).toBe('0199');
-    expect(names[6]).toBe('0195');
-    expect(names[7]).toBe('0168');
-    expect(names[8]).toBe('0130');
-    expect(names[9]).toBe('0125');
+    // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits first.
+    expect(names[0]).toBe('0254');
+    expect(names[1]).toBe('0252');
+    expect(names[2]).toBe('0246');
+    expect(names[3]).toBe('0215');
+    expect(names[4]).toBe('0212');
+    expect(names[5]).toBe('0208');
+    expect(names[6]).toBe('0199');
+    expect(names[7]).toBe('0195');
+    expect(names[8]).toBe('0168');
+    expect(names[9]).toBe('0130');
+    expect(names[10]).toBe('0125');
     expect(names.filter((n) => n === '0130')).toHaveLength(1);
-    expect(PHONE_MIGRATIONS[8].sql).toBe(MIGRATION_0130);
-    expect(PHONE_MIGRATIONS[3].sql).not.toContain('create or replace function screening_v2.admit_phone_attempt(');
-    expect(PHONE_MIGRATIONS[3].sql).toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
-    expect(PHONE_MIGRATIONS[4].sql).toContain('create or replace function screening_v2.admit_phone_attempt(');
+    expect(PHONE_MIGRATIONS[9].sql).toBe(MIGRATION_0130);
+    expect(PHONE_MIGRATIONS[4].sql).not.toContain('create or replace function screening_v2.admit_phone_attempt(');
     expect(PHONE_MIGRATIONS[4].sql).toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
     expect(PHONE_MIGRATIONS[5].sql).toContain('create or replace function screening_v2.admit_phone_attempt(');
-    expect(PHONE_MIGRATIONS[5].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
-    for (const i of [6, 7]) {
+    expect(PHONE_MIGRATIONS[5].sql).toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
+    expect(PHONE_MIGRATIONS[6].sql).toContain('create or replace function screening_v2.admit_phone_attempt(');
+    expect(PHONE_MIGRATIONS[6].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
+    for (const i of [7, 8]) {
       expect(PHONE_MIGRATIONS[i].sql).not.toContain('create or replace function screening_v2.admit_phone_attempt(');
       expect(PHONE_MIGRATIONS[i].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
     }
