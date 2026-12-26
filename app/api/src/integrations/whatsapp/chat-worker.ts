@@ -47,7 +47,7 @@ import { modelTemplateText, renderReply } from './render.js';
 import {
   REPLY_ALREADY_NO,
   REPLY_ALREADY_YES,
-  asSaidText,
+  saidAgain,
   chatLanguageOf,
   chatLimitText,
   nextNoDetailIndex,
@@ -322,7 +322,7 @@ export async function runChatTick(deps: {
       if (same(text) && proposal.pay !== true && proposal.website !== true) {
         if (repeatsKnowledgeAnswer(text, knowledge, trailingCandidate) || repeatsPageAnswer(text, proposal.pages, trailingCandidate)) {
           // M057 quality round: with knowledge, one item answers two questions; it goes again after a short lead.
-          text = `${asSaidText(language)} ${text}`.slice(0, 1000);
+          text = saidAgain(text, language);
         } else {
           // The same words again: the next no-detail line instead, listed for staff.
           text = noDetailWords(true);

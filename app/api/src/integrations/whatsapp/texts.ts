@@ -1053,6 +1053,11 @@ export function asSaidText(language: ChatLanguage): string {
   if (language === 'hi') return '\u091c\u0948\u0938\u093e \u092e\u0948\u0902\u0928\u0947 \u092c\u0924\u093e\u092f\u093e:';
   return 'As I mentioned:';
 }
+/** An answer that goes again, after the lead. S49: no second lead when the model copied one from her last message. */
+export function saidAgain(text: string, language: ChatLanguage): string {
+  const led = (['en', 'hinglish', 'hi'] as const).some((l) => text.trimStart().toLowerCase().startsWith(asSaidText(l).toLowerCase()));
+  return (led ? text : `${asSaidText(language)} ${text}`).slice(0, 1000);
+}
 
 /**
  * not yet confirmed (M057 quality round, simulation problem 4): sent by code with the website line when a Lexy
