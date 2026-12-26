@@ -1781,7 +1781,8 @@ def _gate_user_row_is_evidence_echo(
 # * ``llm``: a VALID judge verdict acts. When the judge is unavailable the
 #   legacy regex decides (it may grant, but only on speech that began after
 #   the recording sentence was heard). A valid non-grant verdict is never
-#   overridden by the regex, and a judge grant that fails a deterministic
+#   overridden by the regex, except by an explicit "stop calling"
+#   (`phone.gate_reply_is_a_stop`), and a judge grant that fails a deterministic
 #   guard is `unclear` (gate_judge.judge_gate), never a regex fallback.
 
 #: A consent-phase judge intent → the gate's existing classification. `None`
@@ -5492,11 +5493,7 @@ def _identity_carrier_veto(reply: str, latch: Any) -> bool:
     return True
 
 
-_WRONG_NUMBER_RE = re.compile(
-    r"wrong number|no one (?:by|with) that name|nobody (?:by|with) that name|"
-    r"you(?:'ve| have) got the wrong",
-    re.IGNORECASE,
-)
+_WRONG_NUMBER_RE = phone.WRONG_NUMBER_RE
 _OPT_OUT_RE = re.compile(
     r"do(?:n't| not) (?:ever )?call(?: me)?(?: again)?|stop calling|"
     r"remove (?:my|this) number|take me off",
@@ -5750,10 +5747,11 @@ _AFFIRMATIVE_RE = re.compile(
     r"sure(?:\s+thing)?|okay|ok|"
     r"absolutely|definitely|certainly|of\s+course|"
     r"go\s+ahead|go\s+for\s+it|carry\s+on|continue|proceed|"
-    r"please\s+(?:do|go|continue|proceed)|"
+    # Never "please do NOT", "please go AWAY", "you can NOT".
+    r"please\s+(?:do(?!\s*n[o']?t\b)|go(?!\s+away\b)|continue|proceed)|"
     r"that(?:'s| is)\s+fine|that\s+works|works\s+for\s+me|"
     r"sounds\s+(?:good|great|fine)|fine|"
-    r"you\s+(?:can|may)|we\s+can|"
+    r"you\s+(?:can|may)(?!\s*not\b)|we\s+can(?!\s*not\b)|"
     r"i'?m\s+(?:here|ready|good)|i\s+am\s+(?:here|ready|good)|ready|"
     r"uh[\s-]*huh|mm[\s-]*hmm|mhm|"
     # ── ADDED 2026-09-15 after a live double-ask ────────────────────────
@@ -5813,6 +5811,18 @@ _AMBIGUOUS_RE = re.compile(
     r"\bwhat\s+is\s+this\s+(?:about|regarding|for)\b|"
     r"\bwhat'?s\s+this\s+(?:about|regarding|for)\b|"
     r"\bleave\s+me\s+alone\b",
+    re.IGNORECASE,
+)
+
+#: A yes that is taken back in the same turn ("okay, don't continue", "yes,
+#: stop", "haan mat karo"): the affirmative below matches a prefix only, so it
+#: would record this person. Re-asked, like every reply that is not a clear yes.
+_YES_TAKEN_BACK_RE = re.compile(
+    r"\b(?:do\s*n[o']?t|don'?t|can\s*not|can'?t)\s+"
+    r"(?:continue|proceed|go\s+(?:ahead|on)|carry\s+on)\b|"
+    r"(?<!n't\s)(?<!\bnot\s)(?<!\bdont\s)\bstop(?:\s+(?:it|this|that|here|now|please))*[\s.!]*$|"
+    r"(?<!\bchinta)(?<!\btension)(?<!\bfikar)(?<!चिंता)(?<!टेंशन)"
+    r"(?:^|\s)(?:mat|मत)\s+(?:kar|kij|कर|कीजि)|(?:^|\s)(?:band|बंद)\s+(?:kar|kij|कर|कीजि)",
     re.IGNORECASE,
 )
 
@@ -5923,7 +5933,7 @@ def classify_answer_text(
 ) -> str | None:
     """Map one spoken response to a gate outcome, or None if unreadable.
 
-    Order matters: opt-out and wrong-number are checked before refusal, because
+    Order matters: opt-out, then wrong-number, are checked before refusal, because
     "don't call me again" is both, and the stronger, more suppressive reading is
     the one the candidate meant.
 
@@ -5962,11 +5972,12 @@ def classify_answer_text(
     value = _REPEATED_RUN_RE.sub(r"\1\1\1", value)
     if not candidate_spoke and _is_machine_text(value):
         return phone.CLASSIFY_MACHINE
+    not_now = _opt_out_is_not_now(value)
+    # Before the wrong number: "wrong number, stop calling me" is a stop.
+    if not not_now and (_OPT_OUT_RE.search(value) or phone.gate_reply_is_a_stop(value)):
+        return phone.CLASSIFY_OPT_OUT
     if _WRONG_NUMBER_RE.search(value):
         return phone.CLASSIFY_WRONG_NUMBER
-    not_now = _opt_out_is_not_now(value)
-    if _OPT_OUT_RE.search(value) and not not_now:
-        return phone.CLASSIFY_OPT_OUT
     if phone.phone_preconsent_end_requested(value):
         return phone.CLASSIFY_END_REQUESTED
     if ((not_now or phone.phone_preconsent_callback_requested(value))
@@ -5991,7 +6002,7 @@ def classify_answer_text(
                 value, path="legacy", log=carrier_veto_log):
             return None
         return phone.CLASSIFY_CALLBACK_REQUESTED
-    if _AMBIGUOUS_RE.search(value):
+    if _AMBIGUOUS_RE.search(value) or _YES_TAKEN_BACK_RE.search(value):
         return None
     if _AFFIRMATIVE_RE.search(value):
         # LAST, and only over a turn that already looks affirmative. A turn
@@ -6005,16 +6016,8 @@ def classify_answer_text(
 
 
 def _gate_words_are_a_stop(text: str) -> bool:
-    """The gate's own word rule on words nobody read before the line ended.
-
-    A wrong number that also says to stop is a stop: the person asked for it.
-    """
-    decision = classify_answer_text(text, carrier_veto_log=False)
-    return decision == phone.CLASSIFY_OPT_OUT or (
-        decision == phone.CLASSIFY_WRONG_NUMBER
-        and _OPT_OUT_RE.search(text) is not None
-        and not _opt_out_is_not_now(text)
-    )
+    """The gate's own word rule on words nobody read before the line ended."""
+    return classify_answer_text(text, carrier_veto_log=False) == phone.CLASSIFY_OPT_OUT
 
 
 async def _post_noted_stop(
@@ -6274,6 +6277,14 @@ async def _judge_consent_reply(
     if verdict == phone.CLASSIFY_MACHINE and spoke_before:
         # A person was heard earlier on this call: never machine (T02).
         verdict = None
+    if decision.intent not in (
+            gate_judge.INTENT_NOT_NOW_BUSY, gate_judge.INTENT_VOICEMAIL,
+            gate_judge.INTENT_WRONG_PERSON,
+    ) and phone.gate_reply_is_a_stop(joined):
+        # The judge's one label named something else in the same reply. A wrong
+        # person stays one here: from this step that ending puts the number on
+        # the do-not-call list itself, and discards the stranger's recording.
+        verdict = phone.CLASSIFY_OPT_OUT
     reask_reason: str | None = None
     faq_kind: str | None = None
     if verdict is None:

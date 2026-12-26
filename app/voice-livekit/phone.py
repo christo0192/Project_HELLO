@@ -7509,7 +7509,9 @@ async def converse_callback_before_consent(
             return GateCallbackEnd(GATE_CALLBACK_END_NO_REPLY, schema="callback_no_reply")
         verdict = classify_gate_reply(reply) if classify_gate_reply else None
         if verdict in {CLASSIFY_OPT_OUT, CLASSIFY_WRONG_NUMBER}:
-            return GateCallbackEnd(GATE_CALLBACK_END_VERDICT, verdict=verdict)
+            return GateCallbackEnd(
+                GATE_CALLBACK_END_VERDICT, verdict=verdict,
+                schema=CLASSIFY_WRONG_NUMBER if WRONG_NUMBER_RE.search(reply) else None)
         if phone_preconsent_end_requested(reply):
             return GateCallbackEnd(GATE_CALLBACK_END_REQUESTED)
         # 'No, tomorrow at three' corrects the proposed TIME; it is not a
@@ -7588,6 +7590,13 @@ CLASSIFY_HUMAN = "human_affirmative"
 CLASSIFY_MACHINE = "machine"
 CLASSIFY_REFUSED = "disclosure_refused"
 CLASSIFY_OPT_OUT = "opt_out"
+#: The speaker says this is not the person's number. Beside a stop the stop
+#: decides, but the call is still a stranger's: its recording is discarded.
+WRONG_NUMBER_RE = re.compile(
+    r"wrong number|no one (?:by|with) that name|nobody (?:by|with) that name|"
+    r"you(?:'ve| have) got the wrong",
+    re.IGNORECASE,
+)
 CLASSIFY_WRONG_NUMBER = "wrong_number"
 #: 0095. A pre-disclosure exit that ends the attempt UNCHARGED and writes NO
 #: suppression. It exists because the two new identity terminals need to end a
@@ -9571,7 +9580,8 @@ async def run_phone_gate(
             judge_callback=judge_callback,
         )
         if end.kind == GATE_CALLBACK_END_VERDICT:
-            return await _terminal_outcome(end.verdict)
+            return await _terminal_outcome(
+                end.verdict, not_the_candidate=end.schema == CLASSIFY_WRONG_NUMBER)
         if end.kind == GATE_CALLBACK_END_REQUESTED:
             return await _end_before_consent()
         if end.kind == GATE_CALLBACK_END_BUDGET:
@@ -9625,14 +9635,24 @@ async def run_phone_gate(
         T05: in llm mode a valid judge verdict decides through the fixed
         intent → verdict table (`_IDENTITY_VERDICT_FOR_INTENT`); the regex
         pre-checks and `phone_classify_identity` run only in legacy/shadow
-        mode or when the judge was unavailable. The record-name backstop still
+        mode or when the judge was unavailable. One exception: an explicit
+        "stop calling" in the reply wins over any label but busy or a machine
+        (`gate_reply_is_a_stop`). The record-name backstop still
         applies to a judged `wrong_person`, and only ever moves toward
         continuing.
         """
         judged = await _judge_identity_reply(reply)
         if judged is not None:
-            if judged == gate_judge.INTENT_OPT_OUT:
-                return await _terminal_outcome(CLASSIFY_OPT_OUT)
+            if judged == gate_judge.INTENT_OPT_OUT or (
+                # A busy reply keeps its call-back talk, which reads the stop
+                # words itself; a recorded message asks for nothing.
+                judged not in (gate_judge.INTENT_NOT_NOW_BUSY, gate_judge.INTENT_VOICEMAIL)
+                and gate_reply_is_a_stop(reply)
+            ):
+                # A stranger's stop is kept; the stranger's recording is not.
+                return await _terminal_outcome(
+                    CLASSIFY_OPT_OUT,
+                    not_the_candidate=judged == gate_judge.INTENT_WRONG_PERSON)
             if judged in (gate_judge.INTENT_END_CALL, gate_judge.INTENT_CONSENT_DECLINED):
                 return await _end_before_consent()
             verdict = _IDENTITY_VERDICT_FOR_INTENT.get(judged, PHONE_IDENTITY_UNCLEAR)
@@ -9653,7 +9673,8 @@ async def run_phone_gate(
             _note_identity_route(
                 gate_judge.INTENT_OPT_OUT if gate_verdict == CLASSIFY_OPT_OUT
                 else gate_judge.INTENT_WRONG_PERSON)
-            return await _terminal_outcome(gate_verdict)
+            return await _terminal_outcome(
+                gate_verdict, not_the_candidate=WRONG_NUMBER_RE.search(reply) is not None)
         if phone_preconsent_end_requested(reply):
             _note_identity_route(gate_judge.INTENT_END_CALL)
             return await _end_before_consent()
@@ -10058,7 +10079,9 @@ async def run_phone_gate(
         return await _defer_with_goodbye(deferral_schema)
 
     if decision != CLASSIFY_HUMAN:
-        return await _terminal_outcome(decision)
+        return await _terminal_outcome(decision, not_the_candidate=bool(
+            decision == CLASSIFY_OPT_OUT and consent_reply_out
+            and WRONG_NUMBER_RE.search(str(consent_reply_out[-1]))))
 
     # The raw consent utterance the classifier consumed to decide HUMAN, threaded
     # out for the gate transcript. `None` when the caller did not wire the sink.
@@ -10584,6 +10607,133 @@ def classify_midcall_withdrawal(text: Any) -> str | None:
             continue
         return MIDCALL_DECLINE
     return None
+
+
+#: Stops said at the name or consent question that the mid-call rule leaves out,
+#: because a screening answer may hold them. "Don't call me" counts only as the
+#: LAST words: "don't call me Priya" corrects a name, "don't call me, I'm
+#: driving" is a call-back. "I do not call again", "I had to stop calling" and
+#: "I will block this number" are about the speaker.
+_GATE_CALLED = r"(?:me|us|here|this\s+number)"
+_GATE_AGAIN = r"(?:again|anymore|any\s+more)"
+#: Not said OF somebody ("I", "they", "you never call me"), and not negated.
+_GATE_ASKED = (
+    r"(?<!\bi\s)(?<!\bwe\s)(?<!\bthey\s)(?<!\bhe\s)(?<!\bshe\s)(?<!\bwho\s)(?<!\bpeople\s)"
+    r"(?<!\bhr\s)(?<!\brecruiters\s)(?<!\bcompanies\s)(?<!\bto\s)(?<!\bwill\s)(?<!'ll\s)"
+    r"(?<!\bwould\s)(?<!'d\s)(?<!\bnot\s)(?<!n't\s)(?<!\bnever\s)\b"
+)
+_GATE_STOP_RE = re.compile(
+    r"(?:\byou\s+to\s+|" + _GATE_ASKED + r")stop\s+(?:"
+    r"calling(?:\s+" + _GATE_CALLED + r")?|"
+    r"(?:contacting|phoning|ringing|messaging|disturbing|bothering|harassing)\s+" + _GATE_CALLED + r"|"
+    r"(?:(?:all|these|those|the|your)\s+){1,2}calls"
+    r")(?:\s+(?:again|please))?" + _WD_CLAUSE_END + _WD_NOT_TEMPORAL + r"|"
+    # "never call me", "don't call again", "please do not contact me."
+    + _GATE_ASKED + r"(?:(?<!\byou\s)|(?<=told\syou\s)|(?<=telling\syou\s))"
+    r"(?:do(?:n'?t|\s+not)(?:\s+ever)?|never(?:\s+ever)?)\s+"
+    r"(?:call|contact|phone|ring|message|disturb|bother)\s*(?:"
+    r"\s(?:" + _GATE_CALLED + r"\s+)?" + _GATE_AGAIN + _WD_CLAUSE_END + _WD_NOT_TEMPORAL + r"|"
+    r"\s" + _GATE_CALLED + r"(?:\s+(?:please|thanks|thank\s+you))?[\s.!]*$)|"
+    + _GATE_ASKED + r"(?:remove|delete|block)\s+(?:(?:my|this)\s+(?:phone\s+|mobile\s+)?number|"
+    r"me\s+from\s+(?:your|the|this)\s+(?:\w+\s+)?(?:list|database|records?|system))"
+    + _WD_CLAUSE_END + r"|"
+    r"\btake\s+me\s+off\s+(?:this|that)\s+list\b|"
+    r"\bput\s+me\s+(?:on|in)\s+(?:the|your)\s+do\s+not\s+(?:call|disturb)\s+list\b|"
+    r"(?:^|[,.!?]\s*|\bplease\s+)no\s+more\s+(?:of\s+)?(?:(?:these|your)\s+)?calls\b" + _WD_CLAUSE_END + r"|"
+    r"\bdo(?:n'?t|\s+not)\s+want\s+(?:any\s+more\s+(?:of\s+)?(?:(?:these|your)\s+)?|"
+    r"(?:any\s+of\s+)?(?:these|your)\s+)calls\b" + _WD_CLAUSE_END + _WD_NOT_TEMPORAL,
+    re.IGNORECASE,
+)
+#: Somebody else's words. Narrower than the mid-call veto, which drops every
+#: sentence with "she" in it: here "she doesn't live here, stop calling" and
+#: "I told you, don't call again" are the stop itself.
+_GATE_REPORTED_RE = re.compile(
+    r"(?<!\bi\s)(?<!\bi\salready\s)\b(?:say|says|said|saying)\b|"
+    r"\b(?:tell|tells|told|telling|ask|asks|asked|asking)\b(?!\s+you\b)|"
+    r"\b(?:if|imagine|suppose)\b",
+    re.IGNORECASE,
+)
+#: "Don't delete my number" and "did you block my number?" ask for no such thing.
+_GATE_KEEP_NUMBER_RE = re.compile(
+    r"\b(?:do(?:n'?t|\s+not)|(?:did|have|has)\s+\w+)\s+(?:please\s+|already\s+)?"
+    r"(?:remove|delete|block)[a-z]*\s+(?:my|this)\b", re.IGNORECASE)
+_GATE_POLITE_QUESTION_RE = re.compile(r"\b(?:can|could|will|would)\s+you\b|\bplease\b", re.IGNORECASE)
+
+#: The same in Hindi, in either script or mixed ("mujhe call mat karo",
+#: "मेरा नंबर हटा दो"). No `\b`: Python has no word edge after a Hindi vowel sign.
+_HI_CALL = r"(?:call|phone|contact|कॉल|काल|फोन|फ़ोन|फ़ोन)(?:\s+(?:ko|को))?"
+_HI_NO = r"(?:mat|na|मत|ना|न)"
+_HI_END = r"(?=$|[\s,.!?।])"
+#: The verb as a REQUEST: "karo", "kijiye", never "kar paaye" or "kar diya".
+_HI_DO = (
+    r"(?:(?:kiya\s+|किया\s+)?(?:kar(?:o|na|iye|iyega|iega|ie|en|ein)|kij(?:iye|iyega|ie)|"
+    r"कर(?:ो|ना|िए|िये|िएगा|ें)|कीजि(?:ए|ये|एगा))" + _HI_END + r")"
+)
+_HI_GIVE = r"(?:do|de\s+do|dijiye|dijiyega|dena|दो|दीजिए|दीजिये|देना)"
+_HI_NUMBER = r"(?:number|नंबर|नम्बर)"
+_HI_STOP_RE = re.compile(
+    r"(?:^|(?<=[\s,.!?।]))(?:"
+    + _HI_CALL + r"\s+" + _HI_NO + r"\s+" + _HI_DO + r"|"
+    r"(?:mat|मत)\s+" + _HI_DO + r"\s+" + _HI_CALL + r"|"
+    + _HI_CALL + r"\s+(?:(?:karna|करना)\s+)?(?:band|bandh|बंद|बन्द)\s+(?:"
+    + _HI_DO + r"|(?:kar|कर)\s+" + _HI_GIVE + r")|"
+    + _HI_NUMBER + r"\s+(?:ko\s+|को\s+)?(?:"
+    r"(?:hata|nikal|हटा|निकाल)(?:o|ो|iye|iyega|\s+" + _HI_GIVE + r")|"
+    r"(?:delete|remove|block|डिलीट|रिमूव|ब्लॉक)\s+(?:" + _HI_DO + r"|(?:kar|कर)\s+" + _HI_GIVE + r"))"
+    r")" + _HI_END + r"(?!\s+" + _HI_NO + _HI_END + r")",
+    re.IGNORECASE,
+)
+#: "abhi call mat karo", "kal mat karna", "driving": a call-back, not a stop...
+_HI_NOT_NOW_RE = re.compile(
+    r"(?:^|(?<=[\s,.!?।]))(?:abhi|aaj|kal|parso|baad|shaam|sham|subah|raat|dopahar|driv\w*|drive|busy|"
+    r"meeting|office|now|today|later|tomorrow|अभी|आज|कल|परसों|बाद|शाम|सुबह|रात|दोपहर|ड्राइव|बिज़ी|बिजी|"
+    r"मीटिंग|ऑफिस)(?=$|[\s,.!?।])",
+    re.IGNORECASE,
+)
+#: ...unless "again" or "ever" stands right with it. "abhi call mat karo, dobara
+#: karna" asks for a call.
+_HI_NEVER = (
+    r"(?:dobara|dubara|phir\s+se|fir\s+se|kabhi(?:\s+bhi)?|aage\s+se|(?:aaj|is)\s+ke\s+baad|"
+    r"दोबारा|दुबारा|फिर\s+से|कभी(?:\s+भी)?|आगे\s+से|(?:आज|इस|इसके)\s+(?:के\s+)?बाद)"
+)
+_HI_NEVER_BEFORE_RE = re.compile(_HI_NEVER + r"(?:\s+[^\s,.!?।]+){0,3}\s*$", re.IGNORECASE)
+_HI_NEVER_AFTER_RE = re.compile(r"\s+" + _HI_NEVER + r"\s*(?:$|[,.!?।])", re.IGNORECASE)
+#: "unhone bola", never "maine bola".
+_HI_REPORTED_RE = re.compile(
+    r"(?:bola|boli|bole|kaha|kehte|bolte|agar|अगर|बोला|बोले|कहा|कहते|बोलते)(?:\s|$)", re.IGNORECASE)
+_HI_I_SAID_RE = re.compile(r"(?:maine|main\s+ne|मैंने|मैने)\s", re.IGNORECASE)
+
+
+def _hindi_stop(value: str) -> bool:
+    for match in _HI_STOP_RE.finditer(value):
+        before = re.split(r"[,.!?।]", value[:match.start()])[-1]
+        if _HI_REPORTED_RE.search(before) and not _HI_I_SAID_RE.search(before):
+            continue
+        if (_HI_NOT_NOW_RE.search(value) is None or _HI_NEVER_BEFORE_RE.search(before)
+                or _HI_NEVER_AFTER_RE.match(value, match.end())):
+            return True
+    return False
+
+
+def gate_reply_is_a_stop(text: Any) -> bool:
+    """Whether a reply at the name or consent question asks not to be called.
+
+    The one rule for both readers. After the gate judge, which gives one label
+    per reply and may name only the "wrong person" in "this isn't her, please
+    stop calling this number"; and in `classify_answer_text`, which decides
+    alone when the judge is down.
+    """
+    value = _GATE_KEEP_NUMBER_RE.sub(" ", _wd_normalise(text))
+    if classify_midcall_withdrawal(value) == MIDCALL_OPT_OUT:
+        return True
+    for match in _GATE_STOP_RE.finditer(value):
+        begin, _, is_question = _wd_clause_bounds(value, match.start(), match.end())
+        prefix = value[begin:match.start()]
+        if (is_question and not _GATE_POLITE_QUESTION_RE.search(prefix)) or (
+                _GATE_REPORTED_RE.search(prefix) or _WD_NEGATED_VETO_RE.search(prefix)):
+            continue
+        return True
+    return _hindi_stop(value)
 
 
 class CallerWords:
