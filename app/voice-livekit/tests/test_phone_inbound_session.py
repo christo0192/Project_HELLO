@@ -303,7 +303,8 @@ class InboundCall(unittest.IsolatedAsyncioTestCase):
 
 
 class Entrypoint(unittest.IsolatedAsyncioTestCase):
-    async def enter(self, ctx_fields, env):
+    async def enter(self, ctx_fields, env, *, reads=None):
+        """``reads``: what each read of the context gives, in order."""
         ctx = fixtures.FakeCtx(fixtures._PHONE_ROOM, dispatch=fixtures._dispatch_metadata())
         ctx.room = _Room([])
         posts = []
@@ -317,11 +318,18 @@ class Entrypoint(unittest.IsolatedAsyncioTestCase):
         with patch.object(agent, "_phone_agent_name", return_value="p"), \
                 patch.object(agent, "_livekit_rtc", lambda: _FAKE_RTC), \
                 patch.object(agent, "WorkerContext", persistence.WorkerContext), \
-                patch.object(agent, "_resolve_worker_context_with_retry", AsyncMock(return_value=context(**ctx_fields))), \
+                patch.object(persistence, "resolve_worker_context",
+                             AsyncMock(side_effect=reads or [context(**ctx_fields)])) as read, \
+                patch.object(agent, "persistence", persistence), \
+                patch.object(agent, "INBOUND_CONTEXT_REREAD_WAIT_SEC", 0), \
+                patch.object(agent, "INBOUND_CONTEXT_REREAD_TIMEOUT_SEC", 0.05), \
+                patch.object(phone.PhoneEventClient, "post_event", AsyncMock()) as events, \
                 patch.object(phone.PhoneEventClient, "end_inbound_unbridged", unbridged), \
                 patch.object(agent, "_log", MagicMock()) as log, patch.dict(os.environ, env), \
                 patch.object(agent, "_run_phone_session", AsyncMock(side_effect=run)) as session:
             await agent._run_phone_entrypoint(ctx, fixtures._PHONE_ROOM)
+        events.assert_not_awaited()
+        self.reads, self.session_call = read.await_count, session.await_args
         return session.await_count, posts, ctx, log
 
     async def test_only_the_inbound_server_takes_an_inbound_call(self):
@@ -335,10 +343,50 @@ class Entrypoint(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(busy[0]["duration_sec"], 0)
 
     async def test_an_outbound_call_never_looks_at_it(self):
-        for value in ("", "banana", "true"):
+        for value in ("", "false", "banana"):
             ran, posts, _, log = await self.enter({"call_direction": None}, {"PHONE_INBOUND_MODE": value})
-            self.assertEqual((ran, posts), (1, []))
+            self.assertEqual((ran, posts, self.reads), (1, [], 1))
             log.info.assert_not_called()
+
+    REFUSED = [(fixtures._ATTEMPT_ID, "worker_refused")]
+
+    async def test_the_inbound_server_never_runs_a_call_without_its_direction(self):
+        """The API answers without a direction when its own read failed. That
+        call must not open with the outbound words."""
+        async def never():
+            await asyncio.Event().wait()
+        lost = context(call_direction=None)
+        for name, reads in {
+            "no direction twice": [lost, lost],
+            "then an error": [lost, "context_api_error"],
+            "then it raises": [lost, RuntimeError("down")],
+            "then it hangs": [lost, never],
+        }.items():
+            with self.subTest(name):
+                if reads[-1] is never:
+                    answers = iter([lost])
+
+                    async def read(*_a):
+                        return next(answers, None) or await never()
+                    reads = read
+                ran, posts, ctx, _ = await self.enter({}, {"PHONE_INBOUND_MODE": "true"}, reads=reads)
+                self.assertEqual((ran, posts, ctx.connected, self.reads), (0, self.REFUSED, 0, 2))
+
+    async def test_a_context_that_cannot_be_read_is_handed_back(self):
+        env = {"PHONE_INBOUND_MODE": "true", "WORKER_CONTEXT_RESOLVE_ATTEMPTS": "1"}
+        for reads in (["context_not_found"], [RuntimeError("down")]):
+            ran, posts, ctx, _ = await self.enter({}, env, reads=reads)
+            self.assertEqual((ran, posts, ctx.connected), (0, self.REFUSED, 0))
+        ran, posts, _, _ = await self.enter(
+            {}, {**env, "PHONE_INBOUND_MODE": ""}, reads=["context_not_found"])
+        self.assertEqual((ran, posts), (0, []))  # an outbound worker: as before
+
+    async def test_a_direction_found_on_the_second_read_is_the_normal_call(self):
+        found = context()
+        ran, posts, _, _ = await self.enter(
+            {}, {"PHONE_INBOUND_MODE": "true"}, reads=[context(call_direction=None), found])
+        self.assertEqual((ran, posts, self.reads), (1, [], 2))
+        self.assertIs(self.session_call.kwargs["instruction_context"], found)
 
 
 if __name__ == "__main__":

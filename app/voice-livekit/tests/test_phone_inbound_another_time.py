@@ -1,0 +1,302 @@
+"""M065: another time, our missed call, a hand-over, and words still on the way.
+
+Somebody who rings back mostly says why: "I saw a missed call, so I called
+back". That is not a wish for another time; a real one counts only from the
+person we asked for; and a stop counts from anybody, at every step.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import types
+import unittest
+from unittest import mock
+
+from tests import test_phone_inbound_gate as gate_case
+from tests.test_phone_inbound_gate import CLOSED, CONSENT, DEFER, YES_LINE
+
+import agent as agent_mod
+import gate_judge
+import phone
+import phone_inbound as inbound
+
+REPEAT = inbound.repeat_question_text("Priya")
+BYE = inbound.DEFERRAL_GOODBYE_TEXT
+WRONG = inbound.WRONG_PERSON_TEXT
+FIRST = "Hello, I got a missed call from this number."
+BUSY = gate_judge.INTENT_NOT_NOW_BUSY
+legacy = agent_mod.classify_answer_text
+read = inbound.inbound_reader(legacy)
+
+#: Their call to us, or ours to them: never another time.
+RETURNS = (
+    "I'm calling back about a missed call from this number.",
+    "I saw a missed call from this number, so I called back.",
+    "I saw a missed call, so I thought I would call back.",
+    "Just calling back to see what it was about.",
+    "I was just returning your missed call.",
+    "I'm just returning a missed call from this number.",
+    "You called me earlier, so I am calling you back.",
+    "I had a missed call from you, I was busy then.",
+    "Mujhe missed call aaya tha, isliye call back kiya.",
+    "Somebody called me, that's why I called back.",
+    "I saw a missed call so I thought I'll call back.",
+    "Haan hello, missed call aaya tha, main call back kar raha hoon.",
+)
+#: A real wish for another time, with or without the missed call.
+LATER = (
+    "Call me later please.",
+    "Can you call me back?",
+    "I'm driving, call me later.",
+    "I saw a missed call, but I'm driving, please call me back in the evening.",
+    "I'm calling back, but can you call me tomorrow?",
+    "I will call back later, I'm in a meeting.",
+    "Can I call you back in an hour?",
+    "I'll call back.",
+    "Yes. Not a good time, call me in the evening.",
+    "She is at work, call after six.",
+    "Yes, I'm available right now. But I'm a bit busy at the moment, could you call me tomorrow instead?",
+)
+NOW = ("Now is fine, please go ahead.", "No need to call back later, now is fine.", "I'm free now, go ahead.")
+
+
+class Reader(unittest.TestCase):
+    def test_a_returned_call_is_not_another_time(self):
+        for text in RETURNS + NOW:
+            with self.subTest(text=text):
+                self.assertNotEqual(read(text), phone.CLASSIFY_CALLBACK_REQUESTED)
+                self.assertNotEqual(read(text), phone.CLASSIFY_OPT_OUT)
+                for busy in (False, True):
+                    self.assertFalse(inbound.wants_another_time(
+                        text, judged_busy=busy,
+                        read_as_callback=read(text) == phone.CLASSIFY_CALLBACK_REQUESTED))
+
+    def test_a_real_wish_still_is(self):
+        for text in LATER:
+            with self.subTest(text=text):
+                self.assertEqual(read(text), phone.CLASSIFY_CALLBACK_REQUESTED)
+
+    def test_what_only_the_judge_hears_still_counts(self):
+        for text in ("It's not a good moment.", "I had a missed call, but I'm in a meeting."):
+            self.assertTrue(inbound.wants_another_time(text, read_as_callback=False, judged_busy=True))
+
+    def test_a_cut_reply_is_never_consent(self):
+        self.assertEqual(legacy("Yes."), phone.CLASSIFY_HUMAN)
+        self.assertIsNone(read("Yes, I thought I would call back."))
+
+    def test_the_shared_classifier_is_untouched(self):
+        self.assertEqual(legacy(RETURNS[2]), phone.CLASSIFY_CALLBACK_REQUESTED)
+
+    def test_more_ways_to_say_stop(self):
+        for text in ("Never call back.", "I don't want you to call me.", "I don't want any more calls from you.",
+                     "Never call this number.", "Remove me from your list.", "Don't contact me again.",
+                     "Stop ringing me.", "Leave me alone.", "Dont call me.", "Mujhe call mat karo.",
+                     "Dobara phone mat karna.", "Is number pe call mat karna.", "Call karna band karo.",
+                     "Please don't disturb me again."):
+            with self.subTest(text=text):
+                self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT)
+        for text in ("I don't want to miss your call.", "You never call me back.", "Never call me at night, okay?",
+                     "Abhi call mat karo, baad mein karna.", "You didn't call me.", "Leave me a message.",
+                     "I asked them not to call me at work.", "I don't want to take much time."):
+            with self.subTest(text=text):
+                self.assertNotEqual(read(text), phone.CLASSIFY_OPT_OUT)
+
+    def test_a_dont_call_me_that_is_not_for_good(self):
+        for text in ("Don't call me Priya, it's Priyanka.", "Don't call me ma'am, yes I'm Priya.",
+                     "Don't call me, I am driving.", "Don't call me now, call later.", "Don't call me today."):
+            with self.subTest(text=text):
+                self.assertNotEqual(read(text), phone.CLASSIFY_OPT_OUT)
+        self.assertEqual(read("Don't call me, I am driving."), phone.CLASSIFY_CALLBACK_REQUESTED)
+        self.assertEqual(read("Don't call me now, call later."), phone.CLASSIFY_CALLBACK_REQUESTED)
+        for text in ("Don't call me.", "Do not call me. I am busy.", "Don't call me, I'm on the DND list.", "Don't call me again, I am driving.", "Wrong number, stop calling.",
+                     "Don't call me again, it's Vikram.", "Don't call me please, I am not Priya.",
+                     "Don't call me ma'am, and stop calling me.", "Not interested. Don't call me again."):
+            with self.subTest(text=text):
+                self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT)
+
+    def test_who_hands_the_phone_over(self):
+        for text in ("I'll give her the phone.", "Wait, I'm passing the phone to her", "I'll put her on.",
+                     "Yes, hold on, let me get her.", "Ek minute, phone deta hoon."):
+            self.assertTrue(inbound.hands_over_the_phone(text), text)
+        for text in ("Yes, speaking.", "Give me a call later.", "She is not here, call later.", "I'll call her later.",
+                     "You gave me a call on this phone.", "No, I am her mother."):
+            self.assertFalse(inbound.hands_over_the_phone(text), text)
+
+
+class NameStep(unittest.IsolatedAsyncioTestCase):
+    async def run_gate(self, *replies, **kw):
+        self.case = gate_case.InboundGate()
+        kw.setdefault("verdicts", ["unclear"] * 5)
+        result = await self.case.gate([FIRST, *replies], **kw)
+        self.said = self.case.h.spoken[1:]
+        return result
+
+    def scheduled(self):
+        return self.case.client.bookings or any("callback" in line or "What day" in line for line in self.said)
+
+    async def test_nothing_is_arranged_with_somebody_we_do_not_know(self):
+        cases = (
+            ("She is at work, call after six.", WRONG),
+            ("She is not here, call later.", WRONG), ("No, I am her mother. What is this call about?", WRONG),
+            ("I'm her brother, call tomorrow at six.", WRONG),
+            ("Call me later.", BYE),
+        )
+        for reply, last in cases:
+            for judge in (None, {reply: BUSY}, {reply: gate_judge.INTENT_UNCLEAR}):
+                with self.subTest(reply=reply, judge=judge):
+                    await self.run_gate(reply, "Tomorrow at six.", "Yes, that works.", judge=judge)
+                    self.assertEqual(self.said, [CLOSED, last])
+                    self.assertFalse(self.scheduled())
+                    self.assertNotEqual(self.case.client.kw(DEFER)[0].get("inbound_deferral"), "busy")
+
+    async def test_a_time_from_somebody_unknown_is_never_booked(self):
+        for reply, said in (("Call in the evening, around six.", [CLOSED, BYE]),
+                            ("Around six in the evening.", [CLOSED, REPEAT, BYE])):
+            for judge in (None, {reply: BUSY}):
+                with self.subTest(reply=reply, judge=judge):
+                    await self.run_gate(reply, "Tomorrow at six.", "Yes, that works.", judge=judge)
+                    self.assertEqual(self.said, said)
+                    self.assertFalse(self.scheduled())
+
+    async def test_yes_with_a_missed_call_goes_on(self):
+        for reply in ("Yes, this is Priya. I saw a missed call from this number and wanted to check.",
+                      "Yes, this is Priya. I'm calling back about the missed call.",
+                      "Yes, I'm Priya. I saw a missed call from your number and wanted to check what it was about.",
+                      "Yes, this is Priya. I saw a missed call from this number, so I called back.",
+                      "Haan ji, main Priya bol rahi hoon, aapne mujhe call kiya tha?",
+                      "Haan ji, main Priya bol rahi hoon. Aapne mujhe call kiya tha, toh wapas call kar rahi hoon.",
+                      "Yes, this is Priya. Were you calling me?", "This is Priya. I saw a missed call on my phone.",
+                      "Yes, this is Priya. Now is fine, please go ahead."):
+            for judge in (None, {reply: BUSY}, {reply: gate_judge.INTENT_QUESTION}, {reply: gate_judge.INTENT_IDENTITY_CONFIRMED}):
+                with self.subTest(reply=reply, judge=judge):
+                    await self.run_gate(reply, judge=judge)
+                    self.assertEqual(self.said[:3], [CLOSED, YES_LINE, CONSENT])
+
+    async def test_their_name_with_a_question_is_a_yes(self):
+        reply = "Yes, this is Priya. Who is this?"
+        for judge in (None, {reply: gate_judge.INTENT_QUESTION}, {reply: gate_judge.INTENT_IDENTITY_CONFIRMED}):
+            await self.run_gate(reply, judge=judge)
+            self.assertEqual(self.said[:3], [CLOSED, YES_LINE, CONSENT])
+
+    async def test_yes_but_later_passes_the_name_and_is_honoured_before_the_recording_notice(self):
+        for reply in ("Yes, this is Priya. I'm driving, call me later.", "Yes. Not a good time, call me in the evening.",
+                      "Yes. Can you call me later?"):
+            for judge in (None, {reply: BUSY}, {reply: gate_judge.INTENT_IDENTITY_CONFIRMED}):
+                with self.subTest(reply=reply, judge=judge):
+                    await self.run_gate(reply, judge=judge)
+                    self.assertEqual(self.case.client.kw(DEFER)[0].get("inbound_deferral"), "busy")
+                    self.assertNotIn(CONSENT, self.said)
+                    self.assertNotIn(YES_LINE, self.said)
+
+    async def test_a_wish_from_the_first_reply_is_dropped_when_now_is_fine(self):
+        case = gate_case.InboundGate()
+        await case.gate(["I'm driving, call me later.", "Yes, this is Priya. Now is fine, go ahead."],
+                        verdicts=["unclear"] * 3)
+        self.assertEqual(case.h.spoken[1:4], [CLOSED, YES_LINE, CONSENT])
+
+    async def test_a_stop_wins_over_everything_the_judge_hears(self):
+        for reply in ("No, this isn't Priya. Please stop calling this number.",
+                      "Sorry, I can't talk about any job right now. Please don't call me on this number again.",
+                      "Actually, I'd like you to stop calling this number. Please don't call me again.",
+                      "I'm her mother. Don't call here again."):
+            for intent in (None, gate_judge.INTENT_WRONG_PERSON, BUSY, gate_judge.INTENT_END_CALL):
+                for replies in ((reply,), ("Who is this?", reply), ("I'll give her the phone.", reply)):
+                    with self.subTest(reply=reply, intent=intent, replies=replies):
+                        result = await self.run_gate(*replies, judge={reply: intent})
+                        self.assertEqual(result.outcome, phone.CLASSIFY_OPT_OUT)
+                        self.assertEqual(self.said[-1], phone.PHONE_OPT_OUT_TEXT)
+                    case = gate_case.InboundGate()
+                    result = await case.gate([reply], judge={reply: intent})
+                    self.assertEqual(result.outcome, phone.CLASSIFY_OPT_OUT)
+
+    async def test_a_wrong_number_with_another_name_is_the_wrong_person(self):
+        reply = "No, wrong number, this is Vikram."
+        for judge in (None, {reply: BUSY}, {reply: gate_judge.INTENT_WRONG_PERSON}):
+            await self.run_gate(reply, judge=judge)
+            self.assertEqual(self.said, [CLOSED, WRONG])
+
+    async def test_a_hand_over_waits_for_the_new_voice_then_asks_once(self):
+        hand = "Yes, hold on, I'll give her the phone."
+        for heard in ("Hello?", "Hello, yes?", ""):
+            for judge in (None, {hand: gate_judge.INTENT_IDENTITY_CONFIRMED}, {hand: BUSY}):
+                with self.subTest(heard=heard, judge=judge):
+                    replies = (hand, heard, "Yes, speaking.") if heard else (hand, "", "", "Yes, speaking.")
+                    await self.run_gate(*replies, judge=judge)
+                    self.assertEqual(self.said[:4], [CLOSED, REPEAT, YES_LINE, CONSENT])
+        await self.run_gate(hand, "Hello?", "Who is this?", "Yes.")
+        self.assertEqual(self.said, [CLOSED, REPEAT, BYE])
+
+
+class Consent(unittest.IsolatedAsyncioTestCase):
+    async def read(self, *replies, inbound_call=True):
+        turns: asyncio.Queue = asyncio.Queue()
+        for reply in replies:
+            turns.put_nowait(reply)
+        spoken = []
+
+        async def say(text):
+            spoken.append(text)
+        return await agent_mod._classify_phone_answer(
+            turns, say, answer_timeout_sec=0.05, bot_line=lambda: CONSENT, inbound=inbound_call)
+
+    async def test_the_same_reading_at_the_recording_question(self):
+        self.assertEqual(await self.read("I just wanted to call back.", "Yes."), phone.CLASSIFY_HUMAN)
+        self.assertEqual(await self.read("Wrong number, stop calling me."), phone.CLASSIFY_OPT_OUT)
+        self.assertEqual(await self.read("I'm driving, call me later."), phone.CLASSIFY_CALLBACK_REQUESTED)
+
+    async def test_outbound_reads_as_before(self):
+        self.assertEqual(await self.read("I just wanted to call back.", "Yes.", inbound_call=False),
+                         phone.CLASSIFY_CALLBACK_REQUESTED)
+
+
+class WordsOnTheWay(unittest.IsolatedAsyncioTestCase):
+    """The window stays open between the end of speech and its transcript."""
+
+    async def read(self, *, speech_ends=None, words_at=None, window=0.2, on=True, open_finals=False, hard=2.0):
+        loop, turns = asyncio.get_running_loop(), asyncio.Queue()
+        start = loop.time()
+        capture = types.SimpleNamespace(has_open_finals=open_finals)
+        state = {} if speech_ends is None else {"ended_mono": start + speech_ends}
+        if words_at is not None:
+            loop.call_later(words_at, turns.put_nowait, "Please stop calling me.")
+        extra = {"words_pending": lambda: agent_mod._inbound_words_pending(state, capture, loop.time())} if on else {}
+        with mock.patch.object(agent_mod, "INBOUND_FINAL_WAIT_SEC", 0.6), \
+                mock.patch.object(agent_mod, "_INBOUND_FINAL_POLL_SEC", 0.05):
+            text = await agent_mod._read_fresh_turn(
+                turns, lambda: None, window, speaking=lambda: False, hard_timeout_sec=hard, **extra)
+        return text, loop.time() - start
+
+    async def test_a_reply_whose_transcript_is_late_is_heard(self):
+        self.assertEqual((await self.read(speech_ends=0.15, words_at=0.45))[0], "Please stop calling me.")
+        self.assertEqual((await self.read(open_finals=True, words_at=0.45))[0], "Please stop calling me.")
+
+    async def test_a_stop_spoken_over_our_own_line_is_not_skipped(self):
+        turns: asyncio.Queue = asyncio.Queue()
+        for item in (("Hello?", 1_000), ("Please stop calling me.", 1_500), ("Yes.", 5_000)):
+            turns.put_nowait(item)
+        stop = agent_mod._inbound_stop_heard
+        self.assertEqual(await agent_mod._read_fresh_turn(turns, lambda: 4_000, 0.1, stop_heard=stop),
+                         "Please stop calling me.")
+        self.assertEqual(await agent_mod._read_fresh_turn(turns, lambda: 4_000, 0.1, stop_heard=stop), "Yes.")
+
+    async def test_silence_gets_todays_timing(self):
+        text, took = await self.read()
+        self.assertEqual(text, "")
+        self.assertLess(took, 0.45)
+        self.assertLess((await self.read(speech_ends=-5.0))[1], 0.45)
+
+    async def test_words_that_end_at_the_hard_cap_are_still_heard(self):
+        self.assertEqual((await self.read(speech_ends=0.15, words_at=0.45, hard=0.2))[0], "Please stop calling me.")
+
+    async def test_it_ends_after_the_bound_whatever_the_capture_says(self):
+        text, took = await self.read(speech_ends=0.15)
+        self.assertEqual(text, "")
+        self.assertLess(took, 1.3)
+        self.assertLess((await self.read(open_finals=True, hard=0.5))[1], 1.6)
+
+    async def test_without_it_the_reader_is_as_before(self):
+        self.assertEqual((await self.read(speech_ends=0.15, words_at=0.45, on=False))[0], "")
+
+
+if __name__ == "__main__":
+    unittest.main()

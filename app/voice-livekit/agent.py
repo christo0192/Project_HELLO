@@ -86,12 +86,25 @@ GEMINI_BASE_URL = os.getenv(
 _log = StructuredLogger("agent")
 
 
+#: A SIP identity of a caller, or a phone number in one ("sip_+91…").
+_SDK_PHONE_RE = re.compile(r"sip_\+?\d+|\+\d{8,}|(?<![0-9A-Za-z-])\d{10,15}(?![0-9A-Za-z-])")
+
+
 class _LiveKitTranscriptFilter(logging.Filter):
-    """Remove candidate text extras from SDK records before any handler sees them."""
+    """Remove candidate text extras from SDK records before any handler sees them.
+
+    M065: also a caller's number. The SDK logs the participant's identity (on a
+    disconnect, for one), and an inbound SIP leg is named after the number."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.__dict__.pop("user_input", None)
         record.__dict__.pop("transcript", None)
+        for key in ("participant", "participant_identity", "identity"):
+            value = record.__dict__.get(key)
+            if value is not None and _SDK_PHONE_RE.search(str(value)):
+                record.__dict__[key] = "[caller]"
+        if isinstance(record.msg, str) and _SDK_PHONE_RE.search(record.msg):
+            record.msg = _SDK_PHONE_RE.sub("[caller]", record.msg)
         return True
 
 
@@ -1401,6 +1414,26 @@ _SDK_SESSION_STOPPED_MARKERS = ("isn't running", "is not running")
 _SPEAKING_GRACE_SEC = 1.0
 
 
+#: M065: how long after the end of speech its words may still be on their way.
+INBOUND_FINAL_WAIT_SEC = 1.5
+_INBOUND_FINAL_POLL_SEC = 0.25
+
+
+def _inbound_words_pending(speech_state: Mapping[str, Any], capture: Any, now: float) -> bool:
+    """M065: somebody spoke and their words are not a turn yet: the transcript
+    is still coming, or it came and the turn is about to close. A caller who
+    said nothing leaves neither trace."""
+    if getattr(capture, "has_open_finals", False) is True:
+        return True
+    ended = speech_state.get("ended_mono")
+    return isinstance(ended, (int, float)) and 0 <= now - ended <= INBOUND_FINAL_WAIT_SEC
+
+
+def _inbound_stop_heard(text: Any) -> bool:
+    """M065: an order to stop the calls, from somebody who rang us."""
+    return phone_inbound.inbound_reader(classify_answer_text)(text) == phone.CLASSIFY_OPT_OUT
+
+
 async def _read_fresh_turn(
     user_turns: "asyncio.Queue",
     question_anchor: "Callable[[], int | None]",
@@ -1410,6 +1443,8 @@ async def _read_fresh_turn(
     hard_timeout_sec: float | None = None,
     spoke: "gate_judge.HumanSpeechLatch | None" = None,
     spoke_source: str = gate_judge.SPOKE_SOURCE_IDENTITY,
+    words_pending: "Callable[[], bool] | None" = None,
+    stop_heard: "Callable[[str], bool] | None" = None,
 ) -> str:
     """Pop the first utterance that began AFTER the question, within one budget.
 
@@ -1431,6 +1466,12 @@ async def _read_fresh_turn(
     never later be hung up on as a voicemail. A stale reply sets only the
     WEAK latch (`gate_judge.HumanSpeechLatch.note_skipped`), which machine
     wording clears.
+
+    ``words_pending`` (M065, calls they made only): speech has ended and its
+    words are still on the way. The window stays open for them as it does for
+    speech, so a reply is never talked over just before it arrives.
+    ``stop_heard`` (the same calls): an order to stop the calls counts even when
+    it was spoken over our own line, so it is never skipped as stale.
     """
     deadline = time.monotonic() + timeout_sec
     # NEVER WAIT LONGER THAN THE CALLER'S OLD BUDGET, however much the candidate
@@ -1440,6 +1481,7 @@ async def _read_fresh_turn(
         timeout_sec,
         hard_timeout_sec if hard_timeout_sec is not None else timeout_sec,
     )
+    words_deadline = hard_deadline + INBOUND_FINAL_WAIT_SEC
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -1457,6 +1499,9 @@ async def _read_fresh_turn(
                 if still_speaking:
                     deadline = min(hard_deadline, now + _SPEAKING_GRACE_SEC)
                     continue
+            if words_pending is not None and now < words_deadline and words_pending():
+                deadline = min(words_deadline, now + _INBOUND_FINAL_POLL_SEC)
+                continue
             return ""
         try:
             item = await asyncio.wait_for(user_turns.get(), timeout=remaining)
@@ -1472,7 +1517,8 @@ async def _read_fresh_turn(
             return ""
         text, anchor_ms = _queued_turn(item)
         question_ms = question_anchor()
-        if _queued_turn_is_stale(anchor_ms, question_ms):
+        if _queued_turn_is_stale(anchor_ms, question_ms) and not (
+                stop_heard is not None and stop_heard(text)):
             if spoke is not None and isinstance(text, str):
                 # Review fix: the weak latch (machine wording clears it).
                 spoke.note_skipped(text, machine_match=_is_machine_text(text))
@@ -6316,6 +6362,8 @@ async def _classify_phone_answer(
     if answer_timeout_sec is None:
         answer_timeout_sec = phone.phone_classify_answer_timeout_sec()
     latch = spoke if spoke is not None else gate_judge.HumanSpeechLatch()
+    # M065: the same words mean other things from somebody who rang us.
+    read_answer = phone_inbound.inbound_reader(classify_answer_text) if inbound else classify_answer_text
     recording_anchor_ms: "Callable[[], int | None]" = (
         judge.recording_anchor_ms if judge is not None else (lambda: None))
     responsive = 0
@@ -6358,7 +6406,7 @@ async def _classify_phone_answer(
             question_ms = question_anchor() if question_anchor is not None else None
             if question_anchor is not None and _queued_turn_is_stale(
                 anchor_ms, question_ms
-            ):
+            ) and not (inbound and _inbound_stop_heard(candidate_text)):
                 _log_gate_turn_skip(
                     "consent_turn_skipped", item, anchor_ms, question_ms)
                 # Review fix: skipped words are still a person (the weak
@@ -6368,7 +6416,7 @@ async def _classify_phone_answer(
                 latch.note_skipped(
                     candidate_text, machine_match=_is_machine_text(candidate_text))
                 continue
-            legacy_grant = classify_answer_text(
+            legacy_grant = read_answer(
                 candidate_text, candidate_spoke=latch.confirmed,
                 # Only "is it a grant?" is asked here: a carrier veto (None
                 # instead of a callback) cannot change that, so none is logged.
@@ -6442,7 +6490,7 @@ async def _classify_phone_answer(
         # silences machine wording; skipped words alone (the weak latch) do not.
         spoke_before = latch.confirmed
         person_before = latch.person_confirmed
-        legacy_decision = classify_answer_text(
+        legacy_decision = read_answer(
             text, candidate_spoke=spoke_before, carrier_veto_open=not person_before,
             # An acting judge decides (its fallback re-reads and logs).
             carrier_veto_log=not (judge is not None and judge.acting))
@@ -6455,7 +6503,9 @@ async def _classify_phone_answer(
             decision = None
             _log.info("unknown_event", error_type="phone_consent_availability",
                       error_category="second_bare_no_unclear")
-        if judge is not None and isinstance(text, str) and text.strip() and not availability["unclear"]:
+        stop_heard = inbound and decision == phone.CLASSIFY_OPT_OUT  # M065: whatever the judge hears
+        if (judge is not None and isinstance(text, str) and text.strip() and not availability["unclear"]
+                and not stop_heard):
             phase = (
                 gate_judge.PHASE_CONSENT if attempt == 0
                 else gate_judge.PHASE_CONSENT_RETRY
@@ -6498,6 +6548,9 @@ async def _classify_phone_answer(
             decision = phone.CLASSIFY_CALLBACK_REQUESTED
             _log.info("unknown_event", error_type="phone_consent_availability",
                       error_category="busy_not_refusal")
+        if inbound and decision == phone.CLASSIFY_CALLBACK_REQUESTED and not phone_inbound.wants_another_time(
+                text, judged_busy=True, read_as_callback=legacy_decision == decision):
+            decision = None  # M065: "now is fine", or only our missed call; ask again
         if decision == phone.CLASSIFY_HUMAN and on_grant_evidence is not None:
             try:
                 on_grant_evidence(evidence_item)
@@ -6785,6 +6838,9 @@ def _phone_instruction_state(worker_ctx: WorkerContext | None) -> "phone.PhoneAs
     if worker_ctx is None:
         return state
     state.candidate_name = worker_ctx.candidate_name
+    if phone_inbound.is_inbound_context(worker_ctx):
+        # M065: "K. S. Rahul" is Rahul to everything that says the name later.
+        state.candidate_name = " ".join(phone_inbound.record_names(state.candidate_name)) or state.candidate_name
     state.role_title = worker_ctx.role_title
     state.role_focus = worker_ctx.role_focus
     state.role_required_skills = list(worker_ctx.role_required_skills)
@@ -7251,6 +7307,12 @@ def _build_phone_provider_session(
     )
 
 
+#: M065: the one more read when an inbound call arrives without its direction
+#: (the API leaves it out when its own read failed). The caller hears silence.
+INBOUND_CONTEXT_REREAD_WAIT_SEC = 0.5
+INBOUND_CONTEXT_REREAD_TIMEOUT_SEC = 4.0
+
+
 async def _run_phone_entrypoint(ctx: JobContext, room_name: str) -> None:
     """Named-worker entry for a phone room.
 
@@ -7350,19 +7412,31 @@ async def _run_phone_entrypoint(ctx: JobContext, room_name: str) -> None:
             error_category="session_unresolved",
         )
         return
-    resolved = await _resolve_worker_context_with_retry(
-        session_id,
-        room_name,
-        attempts=max(1, _int_env("WORKER_CONTEXT_RESOLVE_ATTEMPTS", 3)),
-        backoff_sec=_float_env("WORKER_CONTEXT_RESOLVE_BACKOFF_SEC", 1.5),
-    )
+    inbound_server = phone_inbound.inbound_mode_enabled()
+    try:
+        resolved = await _resolve_worker_context_with_retry(
+            session_id,
+            room_name,
+            attempts=max(1, _int_env("WORKER_CONTEXT_RESOLVE_ATTEMPTS", 3)),
+            backoff_sec=_float_env("WORKER_CONTEXT_RESOLVE_BACKOFF_SEC", 1.5),
+        )
+    except Exception:  # noqa: BLE001 — the inbound server hands the call back below
+        if not inbound_server:
+            raise
+        resolved = "context_api_error"
+    if inbound_server and isinstance(resolved, WorkerContext) and not phone_inbound.is_inbound_context(resolved):
+        resolved = await _reread_inbound_context(session_id, room_name)
     if not isinstance(resolved, WorkerContext):
         _log.warn(
             "unknown_event", error_type="phone_prompt_context_unresolved",
             error_category=str(resolved),
         )
+        if inbound_server:
+            # M065: this server takes inbound calls only. Never the outbound
+            # opening to somebody who rang us: hand the call back instead.
+            await phone.PhoneEventClient().end_inbound_unbridged(attempt_id, "worker_refused")
         return
-    if phone_inbound.is_inbound_context(resolved) and not phone_inbound.inbound_mode_enabled():
+    if phone_inbound.is_inbound_context(resolved) and not inbound_server:
         # M065: only the inbound server takes calls people make to us. Hand
         # the call back so the screening is left exactly as it was.
         _log.warn("unknown_event", error_type=phone_inbound.LOG_TYPE, error_category="worker_refused")
@@ -7387,6 +7461,21 @@ async def _run_phone_entrypoint(ctx: JobContext, room_name: str) -> None:
                 error_category="inbound_worker_busy",
                 duration_sec=round(_monotonic() - left_at[0], 3),
             )
+
+
+async def _reread_inbound_context(session_id: str, room_name: str) -> "WorkerContext | str":
+    """M065: the inbound server got a context that is not an inbound call's.
+    One more bounded read; anything but an inbound context is a fixed code."""
+    _log.warn("unknown_event", error_type=phone_inbound.LOG_TYPE, error_category="direction_missing")
+    await asyncio.sleep(INBOUND_CONTEXT_REREAD_WAIT_SEC)
+    try:
+        resolved = await asyncio.wait_for(
+            persistence.resolve_worker_context(session_id, room_name), INBOUND_CONTEXT_REREAD_TIMEOUT_SEC)
+    except Exception:  # noqa: BLE001 — a read that failed is a read without a direction
+        return "inbound_direction_unread"
+    if isinstance(resolved, WorkerContext) and phone_inbound.is_inbound_context(resolved):
+        return resolved
+    return "inbound_direction_missing"
 
 
 def _watch_inbound_caller_left(ctx: Any) -> list[float | None]:
@@ -9867,7 +9956,29 @@ async def _run_native_phone_screening(
         if decision.terminal:
             arm_terminal_reply(decision.terminal_reason)
 
+    def _inbound_no_dial_end(source: str) -> Any:
+        """M065: the ending for "another time" when this caller opted out.
+
+        None on every other call. Nobody will ring them, so they are not asked
+        whether they would like that: the approved ending comes at once."""
+        if inbound_opening is None or not inbound_opening.no_dial:
+            return None
+        interest_state["open"] = False
+        if window is not None:
+            window.close("callback")
+        callback_flow["state"] = phone.CallbackFlowState(inbound=inbound_opening)
+        _log.info(
+            "unknown_event", error_type="phone_callback_heard",
+            error_category="inbound_no_dial", schema=source,
+        )
+        return phone.inbound_no_dial_decision()
+
     # ── M009 PR-C (C7): mid-call withdrawal ───────────────────────────────
+    #: M065: on a call they made, every plain order to stop the calls counts.
+    classify_withdrawal = (
+        phone.classify_midcall_withdrawal if inbound_opening is None
+        else phone.classify_inbound_midcall_withdrawal)
+
     def _withdrawal_log(category: str) -> None:
         # Fixed category literals only — never the candidate's words.
         _log.info(
@@ -9996,7 +10107,7 @@ async def _run_native_phone_screening(
 
         if withdrawal["pending"] and withdrawal.get("stage") == "latched" and continuation:
             # A later fragment of the very turn that set the latch.
-            klass = phone.classify_midcall_withdrawal(joined)
+            klass = classify_withdrawal(joined)
             if klass in {phone.MIDCALL_OPT_OUT, phone.MIDCALL_WITHDRAW_EXPLICIT}:
                 _interrupt_stale_reply()
                 _end_midcall_opted_out(turn_ctx, f"{klass}_fragment")
@@ -10045,7 +10156,7 @@ async def _run_native_phone_screening(
             _end_midcall_opted_out(turn_ctx, "ambiguous_after_reask")
             return "reply"
 
-        klass = phone.classify_midcall_withdrawal(joined)
+        klass = classify_withdrawal(joined)
         if klass is None:
             return None
         if klass == phone.MIDCALL_DECLINE and withdrawal["declines_dismissed"]:
@@ -10318,7 +10429,7 @@ async def _run_native_phone_screening(
         handled (the hook returns). False: an existing path owns it."""
         words = str(text or "")
         if (
-            phone.classify_midcall_withdrawal(words) in (phone.MIDCALL_OPT_OUT, phone.MIDCALL_WITHDRAW_EXPLICIT)
+            classify_withdrawal(words) in (phone.MIDCALL_OPT_OUT, phone.MIDCALL_WITHDRAW_EXPLICIT)
             or phone.is_explicit_end_call_request(words)
             or candidate_end_requested.is_set()
             or callback_flow["state"] is not None
@@ -10386,6 +10497,10 @@ async def _run_native_phone_screening(
             return True
         if reading == gate_judge.INTENT_NOT_NOW_BUSY:
             # The existing busy confirmation, then the existing callback flow.
+            no_dial_end = _inbound_no_dial_end("interest_check")
+            if no_dial_end is not None:
+                _apply_callback_decision(turn_ctx, no_dial_end)
+                return True
             interest_state["open"] = False
             if window is not None:
                 window.paused = False
@@ -10502,7 +10617,7 @@ async def _run_native_phone_screening(
             return None
         if revocation["confirm_pending"]:
             revocation["confirm_pending"] = False
-            if phone.classify_midcall_withdrawal(text) is not None:
+            if classify_withdrawal(text) is not None:
                 # A decline beats a callback: the existing withdrawal path decides.
                 _window_note("busy_confirm_withdrawal")
                 return None
@@ -10552,7 +10667,7 @@ async def _run_native_phone_screening(
             if route == "unavailable":
                 _window_note("judge_unavailable")
             return None
-        if phone.classify_midcall_withdrawal(text) is not None:
+        if classify_withdrawal(text) is not None:
             # The existing detector already reads this turn as a withdrawal
             # or an opt-out: it decides, exactly as it does today.
             _window_note(f"{decision.intent}_left_to_detector")
@@ -10560,6 +10675,10 @@ async def _run_native_phone_screening(
         if continuation:
             _interrupt_stale_reply()
         if decision.intent == gate_judge.INTENT_NOT_NOW_BUSY:
+            no_dial_end = _inbound_no_dial_end("revocation_window")
+            if no_dial_end is not None:
+                _apply_callback_decision(turn_ctx, no_dial_end)
+                return "reply"
             revocation["confirm_pending"] = True
             revocation["busy_text"] = basis
             _speak_withdrawal_line(
@@ -10590,6 +10709,13 @@ async def _run_native_phone_screening(
             return None
         decision, basis = found
         if decision.intent == gate_judge.INTENT_NOT_NOW_BUSY:
+            no_dial_end = _inbound_no_dial_end("preloop")
+            if no_dial_end is not None:
+                if not await _speak_preloop(no_dial_end.spoken, "preloop_revocation_confirm"):
+                    return "unheard"
+                terminal_reason["reason"] = no_dial_end.terminal_reason
+                finished.set()
+                return "spoken"
             revocation["confirm_pending"] = True
             revocation["busy_text"] = basis
             _window_note("busy_confirm_asked_preloop")
@@ -14307,7 +14433,7 @@ async def _run_native_phone_screening(
             try:
                 casual_ledger.observe(
                     text,
-                    withdrawal=phone.classify_midcall_withdrawal(text),
+                    withdrawal=classify_withdrawal(text),
                     callback=phone.is_callback_request(text),
                     presence_kind=phone.phone_repeat_presence_kind(text),
                 )
@@ -22191,6 +22317,9 @@ async def _run_phone_session(
         # W3 / addendum 3: a cold candidate never hears "the role you applied for".
         phone_instructions = phone_instructions.replace(
             phone.PHONE_ROLE_GROUNDING_TEXT, phone.PHONE_ROLE_GROUNDING_COLD_TEXT)
+    if inbound_opening is not None and inbound_opening.no_dial:
+        # M065: the policy above lets the model speak of a callback.
+        phone_instructions += phone_inbound.NO_DIAL_POLICY_TEXT
     # "" when OFF; else the facts block, part of the immutable call prompt.
     phone_instructions += phone_warm_facts.phone_role_facts_prompt_text(m036_role_facts)
     if m036_role_facts is not None:
@@ -23222,6 +23351,9 @@ async def _run_phone_session(
             # greeting must not); `_judge_identity` latches the legacy way when
             # the judge is unavailable.
             spoke=None if gate_judge_wiring.acting else gate_spoke,
+            words_pending=None if inbound_opening is None else (
+                lambda: _inbound_words_pending(candidate_speaking, gate_capture, _monotonic())),
+            stop_heard=None if inbound_opening is None else _inbound_stop_heard,
         )
 
     async def _next_callback_turn() -> str:

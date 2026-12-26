@@ -135,11 +135,19 @@ class ReaderTest(unittest.TestCase):
         for text in (
             "Priya.", "I'm Priya", "I am Priya.", "Priya speaking", "Priya here", "Priya this side.",
             "this is Priya", "Hi, this is Priya, I got a missed call from this number.", "It's Priya.",
-            "my name is Priya Sharma", "Myself Priya", "Hello, yes, Priya Sharma.", "Haan ji, Priya",
+            "my name is Priya Sharma", "Myself Priya", "Priya Sharma.", "Priya bol rahi hoon",
             "I got a missed call. This is Priya.",
         ):
             with self.subTest(text=text):
                 self.assertEqual(inbound.read_caller_name(text, "Priya")[0], inbound.NAME_MATCH)
+
+    def test_a_greeting_or_a_near_name_is_no_match(self) -> None:
+        # "Haan, Priya" may as well be said TO Priya: the closed question costs one line.
+        for text, kind in (("Hello, yes, Priya Sharma.", inbound.NAME_UNCLEAR), ("Haan ji, Priya", inbound.NAME_UNCLEAR),
+                           ("Hello Priya", inbound.NAME_UNCLEAR), ("This is Riya", inbound.NAME_VARIANT),
+                           ("Priyanka speaking", inbound.NAME_VARIANT)):
+            with self.subTest(text=text):
+                self.assertEqual(inbound.read_caller_name(text, "Priya")[0], kind)
 
     def test_no_name(self) -> None:
         for text in ("who is this?", "I got a missed call", "I got a missed call from this number.",
@@ -174,12 +182,22 @@ class ReaderTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(inbound.reply_needs_judge(text))
 
-    def test_confirms_identity(self) -> None:
-        for text in ("Yes", "Yes, but I'm driving", "Haan ji, speaking", "Yeah call me later", "Speaking"):
-            self.assertTrue(inbound.confirms_identity(text), text)
-        for text in ("No", "She is not here", "Yes, she's not available", "I'm driving", "", None,
-                     "Yes this is her father", "Nahi"):
-            self.assertFalse(inbound.confirms_identity(text), text)
+    def test_a_yes_with_more_in_it(self) -> None:
+        # The table of replies is in test_phone_inbound_identity.py.
+        for text in ("Yes, but I'm driving", "Haan ji, speaking", "Yeah call me later"):
+            self.assertEqual(inbound.read_identity_reply(text, "Priya"), inbound.IDENTITY_YES, text)
+        for text in ("I'm driving", "", None, "Hello?"):
+            self.assertEqual(inbound.read_identity_reply(text, "Priya"), inbound.IDENTITY_UNCLEAR, text)
+        for text in ("Yes", "Yes, speaking", "Haan ji, boliye"):
+            self.assertTrue(inbound.is_plain_yes(text, "Priya"), text)
+        for text in ("Yes, but I'm driving", "Yeah call me later", "Priya", "No"):
+            self.assertFalse(inbound.is_plain_yes(text, "Priya"), text)
+
+    def test_with_no_name_on_record_only_a_yes_counts(self) -> None:
+        for record in ("", None):
+            self.assertEqual(inbound.read_identity_reply("Yes", record), inbound.IDENTITY_YES)
+            self.assertEqual(inbound.read_identity_reply("This is Priya", record), inbound.IDENTITY_UNCLEAR)
+            self.assertEqual(inbound.read_identity_reply("No", record), inbound.IDENTITY_NO)
 
 
 class ClockTest(unittest.TestCase):
@@ -357,20 +375,6 @@ class HeaderTest(unittest.TestCase):
         ):
             with self.subTest(attributes=attributes):
                 self.assertEqual(inbound.attempt_header_verdict(self.P(attributes), self.ATTEMPT), want)
-
-
-
-class DeniedIdentity(unittest.TestCase):
-    def test_a_relative_or_a_wrong_number_is_a_no_without_the_judge(self):
-        for text in ("No, I am her mother. What is this about?", "This is his brother.", "No, she's not here.",
-                     "He is not at home.", "Wrong number.", "No, you have the wrong number.", "No.",
-                     "No, this is Vikram.", "Yes, this is her mother.", "This is Asha's father."):
-            self.assertTrue(inbound.denies_identity(text, "Asha"), text)
-
-    def test_the_candidate_is_never_read_as_somebody_else(self):
-        for text in ("No problem, this is Asha.", "Yes, speaking.", "Sorry?", "What is this about?",
-                     "Yes, my mother told me you called.", "No, no, it's fine, I'm Asha.", "My brother is not here."):
-            self.assertFalse(inbound.denies_identity(text, "Asha"), text)
 
 
 if __name__ == "__main__":

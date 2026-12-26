@@ -197,6 +197,21 @@ class InboundGate(unittest.IsolatedAsyncioTestCase):
 
     # ── somebody else ──
 
+    async def test_a_stop_from_a_stranger_counts_and_their_recording_is_not_kept(self):
+        for replies, discarded in (
+                (["No, this isn't Priya. Please stop calling this number."], True),
+                (["Hello?", "Wrong number. Stop calling me."], True),
+                (["Hello?", "I am her father, don't ever call here again."], True),
+                (["Stop calling me."], False),
+                (["This is Priya. Stop calling me."], False),
+                (["Hello?", "Yes, this is Priya. Never call me again."], False)):
+            with self.subTest(replies=replies):
+                result = await self.gate(replies)
+                self.assertEqual(result.outcome, "opt_out")
+                self.assertEqual(self.client.kw("candidate.opt_out"), [
+                    {"epoch": 1, **({"recording_discarded": True} if discarded else {})}])
+                self.assertEqual(result.not_the_candidate, discarded)
+
     async def test_wrong_person_discards_and_never_suppresses(self):
         cases = (
             (["This is Ravi.", "No, this is Ravi."], ["other_person"], None),
@@ -227,10 +242,10 @@ class InboundGate(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.h.spoken[-1], inbound.DEFERRAL_GOODBYE_TEXT)
 
     async def test_an_unread_answer_is_asked_once_then_ends_kindly(self):
-        for answer in ("Sorry?", ""):
+        for answer, repeat in (("Sorry?", [inbound.repeat_question_text("Priya")]), ("", [])):
             with self.subTest(answer=answer):
                 await self.gate(["Hello?", answer], verdicts=["unclear"])
-                self.assertEqual(self.h.spoken[1:], [CLOSED, inbound.DEFERRAL_GOODBYE_TEXT])
+                self.assertEqual(self.h.spoken[1:], [CLOSED, *repeat, inbound.DEFERRAL_GOODBYE_TEXT])
                 self.assertEqual(self.client.kw(DEFER), [{"epoch": 1}])
 
     # ── another time ──
@@ -241,6 +256,9 @@ class InboundGate(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.client.kw(DEFER)[0].get("inbound_deferral"), "busy")
         self.assertNotIn(phone.PHONE_CALLBACK_DEFERRAL_TEXT, self.h.spoken)
         await self.gate(["Hello?", "Not here right now, she is out."], verdicts=["unavailable"])
+        self.assertEqual(self.client.kw(DEFER)[0].get("inbound_deferral"), "wrong_person")
+        self.assertEqual(self.h.spoken[-1], inbound.WRONG_PERSON_TEXT)
+        await self.gate(["Hello?", "Call me later."], verdicts=["unavailable"])
         self.assertEqual(self.client.kw(DEFER), [{"epoch": 1}])
         self.assertEqual(self.h.spoken[-1], inbound.DEFERRAL_GOODBYE_TEXT)
 

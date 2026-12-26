@@ -178,6 +178,14 @@ DEFERRAL_GOODBYE_TEXT = (
 AI_IDENTITY_TEXT = f"Yes, I'm an AI voice assistant with the hiring team at {_COMPANY}."
 
 
+#: Added to the screening's prompt for a caller who opted out; never spoken.
+NO_DIAL_POLICY_TEXT = (
+    "\n\nNo call back (mandatory, this overrides the callback rule above):\n"
+    "- This person is on our do-not-call list. Never offer, suggest, arrange or promise that anybody will call "
+    "or ring them, now or later."
+)
+
+
 def matched_text(first_name: str, opening: InboundOpening, *, greeting: Optional[str] = None) -> str:
     """The caller gave the candidate's name. The role may be said now."""
     hello = (f"{greeting}, {first_name}. Thanks for calling back." if greeting
@@ -197,6 +205,12 @@ def closed_question_text(first_name: str, opening: InboundOpening) -> str:
         parts.append("We tried reaching this number earlier.")
     parts.append(f"Am I speaking to {first_name}?" if first_name else "Am I speaking to the right person?")
     return " ".join(parts)
+
+
+def repeat_question_text(first_name: str) -> str:
+    """Once, when the reply to the closed question was neither a yes nor a no."""
+    who = first_name or "the right person"
+    return f"Sorry, I just need to check I have the right person first. Am I speaking to {who}?"
 
 
 def confirmed_text(first_name: str, opening: InboundOpening) -> Optional[str]:
@@ -251,6 +265,7 @@ _COPY_RES: tuple["re.Pattern[str]", ...] = tuple(re.compile(rf"^(?:{p})$") for p
     rf"(?:Hi {_NAME}, thanks|{_DAY}, {_NAME}\. Thanks) for calling back\. {_WHO}"
     rf"(?: (?:We tried reaching you|This line is) about the {_ROLE} role\.)?",
     rf"Thanks for calling back\. {_WHO}(?: We tried reaching this number earlier\.)? Am I speaking to {_NAME}\?",
+    rf"Sorry, I just need to check I have the right person first\. Am I speaking to {_NAME}\?",
     rf"Thanks, {_NAME}\. (?:We called|This line is) about the {_ROLE} role\.",
     *(_reason_pattern(t) for t in phone_interest.BOT_TYPES),
     # The outbound opener with the time greeting.
@@ -271,6 +286,7 @@ def is_inbound_copy(text: Any) -> bool:
 # ── who is calling: the one reply after "Who's this?" ──────────────────
 
 NAME_MATCH = "match"
+NAME_VARIANT = "variant"  # close to the name on record, so perhaps somebody else's
 NAME_OTHER = "other"
 NAME_NONE = "none"
 NAME_UNCLEAR = "unclear"
@@ -282,7 +298,8 @@ _STOP = frozenset((
     "how i if in interested is it just kaun kya later looking mat me message missing mujhe my nahi nahin name not "
     "of on one or phone please returning she someone somebody somewhere speak stop sure talk talking thank thanks "
     "the their them they to today want was we what's when where which why will wondering wrong you your very really "
-    "regarding about concerning because good morning afternoon evening free available fine still trying supposed good going getting done"
+    "regarding about concerning because good morning afternoon evening free available fine still trying supposed good going getting done "
+    "main mai home office outside alone ready tired sick married glad happy sure aware just also only currently now"
 ).split())
 #: The word after a name that makes it somebody (or something) of the candidate's.
 _AFTER_NAME = frozenset((
@@ -290,15 +307,88 @@ _AFTER_NAME = frozenset((
     "daughter friend uncle aunt cousin colleague roommate manager boss assistant papa mummy bhai behen ka ki ke "
     "and or is"
 ).split())
+_RELATIVE = (r"(?:father|mother|dad|mom|mum|brother|sister|wife|husband|son|daughter|uncle|aunt|cousin|friend|"
+             r"roommate|flatmate|colleague|assistant|manager|secretary|boss|neighbou?r|fiancee?|partner|papa|mummy|pita|"
+             r"maa|bhai|behen|bahan|pati|patni|dost|beta|beti|grandmother|grandfather|grandma|grandpa|niece|nephew|"
+             r"didi|bhaiya|dadi|nani|chacha|mausi)s?")
+_RELATIVE_WORD_RE = re.compile(_RELATIVE)
 _LEAD_IN_RE = re.compile(r"(?:\bthis is|\bmy name is|\bmyself|\bi am|\bi'm|\bim|^it's|^its|^it is)\s+(?P<rest>.+)$")
 _TRAILER_RE = re.compile(r"^(?P<name>[a-z']+(?: [a-z']+)?) (?:speaking|here|this side)$")
+_HINDI_SELF_RE = re.compile(
+    r"^(?:main |mai )?(?P<name>[a-z]+) (?:bol|baat kar) (?:raha|rahi|rahe) (?:hoon|hun|hu|hai|hain)$")
 _ASKS_BACK_RE = re.compile(
     r"\b(?:who|whose|kaun|missed|called me|called from|call from|calls? from|got a call|received a call|"
     r"this number)\b")
 #: Words that may ask for an exit (stop, later, bye): a person, not a pattern, reads those.
 _EXIT_HINT_RE = re.compile(
     r"\b(?:stop|don't|dont|do not|never|remove|delete|block|unsubscribe|not|busy|later|driving|meeting|bye|"
-    r"hang|cut|mat|band|nahi|nahin|interested|spam|harass\w*|police|complain\w*|legal|tomorrow|tonight)\b")
+    r"hang|cut|mat|band|nahi|nahin|interested|spam|harass\w*|police|complain\w*|legal|tomorrow|tonight|"
+    r"quit|cease|no calls?|no more|enough|lose my|lose this|leave me|leave us|take me|off your|off the list|opt out|"
+    r"get rid|bother\w*|disturb\w*|annoy\w*|irritat\w*|fed up|tired of|pareshan|tang|hatao|hata do)\b")
+#: Plain orders to stop that the shared classifier does not know.
+_NOT_JUST_NOW = (r"(?! (?:back|now|right now|today|tonight|tomorrow|after|before|between|until|till|when|while|if|in|on|"
+                 r"at (?!this|my|all))\b)")
+_STOP_CALLS_RE = re.compile(
+    r"(?<!you )(?<!they )(?<!who )\b(?:do not|don't|dont|never) (?:ever )?(?:call|phone|ring|contact|text|message) "
+    rf"(?:(?:to )?(?:me|us|her|him|here|on this number|this number)|again|back)\b{_NOT_JUST_NOW}|"
+    r"\b(?:do not|don't|dont) want (?:(?:any|more|these|such|your|further) )+(?:phone )?calls?\b|"
+    r"\b(?:do not|don't|dont) want (?:you|you people|you guys|anyone) (?:to (?:call|contact)|calling|contacting)\b|"
+    r"\b(?:do not|don't|dont) want to be (?:called|contacted)\b|\bstop (?:ringing|phoning|contacting|texting|"
+    r"messaging|bothering|disturbing|harassing)\b|\b(?:remove|take) (?:me|my name|my number|us) (?:from|off)\b|"
+    r"\bunsubscribe me\b|\bleave (?:me|us) alone\b|\b(?:do not|don't|dont) (?:disturb|bother) (?:me|us) "
+    r"(?:again|anymore|any more|ever)\b|"
+    r"^(?!.*\b(?:abhi|aaj|baad|subah|shaam|raat)\b).*\b(?:call|calls|phone|fone|contact) (?:mat|na) "
+    r"(?:kar\w*|kijiye\w*|kijiyega)\b|"
+    r"\b(?:call|calls|phone) (?:karna |kar na )?band (?:kar\w*|kijiye\w*)\b|"
+    r"\bband (?:karo|kar do|kijiye) (?:ye |yeh |yah )?(?:call|calls|phone)\b|"
+    r"\bblock (?:my|this) number\b|\bstop (?:these|your|such) calls\b|"
+    r"(?:^|\bplease |\byou to )stop (?:the|all|all the) calls\b|"
+    r"\b(?:mera|ye|yeh|is) number (?:hata\w*|block|delete|remove|nikal\w*)\b|"
+    r"\bquit calling(?! from| about)\b|\blose (?:my|this) number\b|\b(?:delete|erase) (?:my|this) number\b|"
+    r"\btake (?:my|this) number off\b|^(?:(?:please|no|yes|sorry|just) )*no more (?:phone )?calls(?: please| to me| from you)*$|"
+    r"^(?:(?:please|no|yes|sorry|just) )*no calls(?: please)?$|"
+    r"^(?:(?:please|no|yes|sorry|just|and|but|you|can|i said) )*(?:stop calling|don't (?:ever )?call|do not (?:ever )?call)"
+    r"(?: (?:me|us|here|this number))?(?: (?:again|please|anymore|any more|ever))*$")
+#: The same in Devanagari ("do not call", not "do not call now").
+_STOP_CALLS_HINDI_RE = re.compile(
+    "^(?!.*(?:\u0905\u092d\u0940|\u0906\u091c)).*(?:\u0915\u0949\u0932|\u092b\u094b\u0928|\u092b\u093c\u094b\u0928) \u092e\u0924 \u0915")
+#: Plain Hindi answers in Devanagari, as our readers spell them.
+_DEVANAGARI = (("\u0928\u0939\u0940\u0902", "nahi"), ("\u0939\u093e\u0901", "haan"), ("\u0939\u093e\u0902", "haan"), ("\u091c\u0940", "ji"))
+_WRONG_WORDS_RE = re.compile(r"\b(?:wrong|galat) (?:number|person)\b|\bgot the wrong\b", re.IGNORECASE)
+
+
+#: "Don't call me ma'am", "don't call me Priya, it's Priyanka": a name, not the phone.
+#: "Don't call me now, I'm driving": this moment, not for good.
+_NOT_FOR_GOOD_RE = re.compile(
+    r"\b(?:do not|don't|dont) call me (?:(?:ma'?am|madam|sir|mister|miss|mrs|mr|auntie?|uncle|bro|boss|dear)\b|"
+    r"[a-z]+[,.;]? (?=(?:it's|it is|my name|i'm|i am|call me) [a-z]+)(?<!again )(?<!again, )(?<!please )(?<!please, )"
+    r"(?<!anymore )(?<!anymore, )(?<!ever )(?<!ever, )(?<!here )(?<!here, )(?<!now )(?<!now, )(?<!back )(?<!back, ))|"
+    r"\b(?:do not|don't|dont) call(?: me| us)?(?: please)?(?: (?:right now|now|today|tonight|at the moment|at this time))?"
+    r"[,;]? (?=(?:i'm|i am|we're|we are) (?:\w+ )?(?:driving|busy|working|in (?:a|another|my|the)|at (?:work|office|the)|"
+    r"travell?ing|sleeping)\b)|"
+    r"\b(?:do not|don't|dont) call(?: me| us)?(?: please)? (?:right now|now|today|tonight|at the moment|tomorrow|"
+    r"(?:after|before|between|at) (?!this|my|all)\w+)\b", re.IGNORECASE)
+_FOR_GOOD_RE = re.compile(r"\b(?:again|ever|anymore|any more|never|stop)\b", re.IGNORECASE)
+
+
+def without_a_passing_no(text: Any) -> str:
+    """The reply without a "don't call me" that is about a name or this moment."""
+    said = str(text or "").replace("\u2019", "'")
+    return said if _FOR_GOOD_RE.search(said) else _NOT_FOR_GOOD_RE.sub(" ", said)
+
+
+def without_wrong_number(text: Any) -> str:
+    """The reply without its "wrong number", which hides a stop from the classifier."""
+    return _WRONG_WORDS_RE.sub(" ", str(text or ""))
+
+
+def asks_to_stop_calls(text: Any) -> bool:
+    """"Quit calling me", "no more calls", "call mat karna"."""
+    clean = without_a_passing_no(text).lower()
+    if _STOP_CALLS_HINDI_RE.search(clean):
+        return True
+    return any("?" not in part and _STOP_CALLS_RE.search(" ".join(_tokens(part)))
+               for part in re.findall(r"[^.,!?;:]+[.,!?;:]*", clean))
 
 
 def _tokens(text: str) -> list[str]:
@@ -320,56 +410,281 @@ def _segments(text: Any) -> list[tuple[list[str], bool]]:
     return out
 
 
+# ── the name on record ───────────────────────────────────────────────
+#
+# "K. S. Rahul", "Mohd Irfan", "Dr Priya": nobody calls themselves K, Mohd or
+# Dr. The first real part is what we say; any real part is their name.
+
+_TITLES = frozenset("mr mrs ms miss mx dr doctor prof professor er engr md mohd muhd adv capt smt".split())
+
+
+def record_names(candidate_name: Any) -> tuple[str, ...]:
+    """The real parts of the name on record, first the one we speak."""
+    import phone  # noqa: PLC0415 — no cycle at call time
+
+    if not isinstance(candidate_name, str):
+        return ()
+    parts = [phone.phone_safe_first_name(part) for part in candidate_name.split()]
+    parts = [part for part in parts if part]
+    real = [part for part in parts if part.lower() not in _TITLES and not re.fullmatch(r"\w(?:\.\w)*", part)
+            and not (len(part) == 2 and part.isupper() and len(parts) > 1 and not all(p.isupper() for p in parts))]
+    if real:
+        return tuple(real)
+    first = phone.phone_safe_first_name(candidate_name)
+    return (first,) if first else ()
+
+
+def _names(record: Any) -> tuple[str, ...]:
+    """Lower-case names from `record_names`, or from one plain name."""
+    given = record if isinstance(record, (tuple, list)) else (record,)
+    return tuple(name for name in (" ".join(str(n or "").lower().split()) for n in given) if name)
+
+
+def _any_name(names: tuple[str, ...]) -> str:
+    return "(?:" + "|".join(re.escape(name) for name in names) + ")" if names else "(?!)"
+
+
+def _sound(name: str) -> str:
+    """One spelling for the ways a transcript writes the same name (Preeya, Pooja)."""
+    out = re.sub(r"[^a-z]", "", name.lower())
+    for a, b in (("ee", "i"), ("oo", "u"), ("aa", "a"), ("ph", "f"), ("w", "v"), ("y", "i")):
+        out = out.replace(a, b)
+    return re.sub(r"(.)\1+", r"\1", re.sub(r"(?<=[bcdgjkpt])h", "", out))
+
+
+def _is_named(given: Optional[str], names: tuple[str, ...]) -> bool:
+    return bool(given) and any(_sound(given or "") == _sound(name) != "" for name in names)
+
+
+def _close_to(given: str, names: tuple[str, ...]) -> bool:
+    import phone  # noqa: PLC0415 — the name-variant check; no cycle at call time
+
+    token = phone._normalize_name_token(given)
+    return any(phone._names_are_variant(token, phone._normalize_name_token(name)) for name in names)
+
+
+def _their_relative(names: tuple[str, ...]) -> str:
+    """"Priya's father", "Priya Sharma's husband", "priyas mother", "Priya ki mummy"."""
+    return rf"\b{_any_name(names)}(?:'?s)?(?: (?!ka|ki|ke)[a-z]+'?s)?(?: (?:ka|ki|ke))? (?:\w+ )?{_RELATIVE}\b"
+
+
 def _name_like(token: str) -> bool:
     return token.isascii() and token.isalpha() and 2 <= len(token) <= 20 and token not in _STOP
 
 
-def _given_name(segments: list[tuple[list[str], bool]]) -> Optional[str]:
-    """The name the caller gives as their own, lower case, or None."""
+def _without_titles(tokens: list[str]) -> list[str]:
+    while len(tokens) > 1 and tokens[0] in _TITLES:
+        tokens = tokens[1:]
+    return tokens
+
+
+def _name_in(joined: str) -> Optional[str]:
+    """The name one statement gives as the speaker's own ("this is X", "X
+    speaking", "X bol rahi hoon"), lower case, or None."""
+    trailer = _TRAILER_RE.match(joined)
+    if trailer:
+        said = _without_titles(trailer.group("name").split())
+        if said and all(_name_like(t) for t in said) and not _RELATIVE_WORD_RE.fullmatch(said[-1]):
+            return said[0]
+    hindi = _HINDI_SELF_RE.match(joined)
+    if hindi and _name_like(hindi.group("name")):
+        return hindi.group("name")
+    lead = _LEAD_IN_RE.search(joined)
+    if lead:
+        rest = _without_titles(lead.group("rest").split())
+        while rest and len(rest[0]) == 1 and rest[0] not in _STOP:
+            rest.pop(0)  # an initial: "S Priya"
+        if (rest and _name_like(rest[0]) and not rest[0].endswith("ing")
+                and not (len(rest) > 1 and (rest[1] in _AFTER_NAME or _RELATIVE_WORD_RE.fullmatch(rest[1])))):
+            return rest[0]
+    return None
+
+
+def _given_name(segments: list[tuple[list[str], bool]]) -> tuple[Optional[str], bool]:
+    """``(name, bare)``: the name the caller gives as their own, or None.
+    ``bare`` when the reply is only the name, which may also be a greeting."""
     for tokens, question in segments:
-        if question:
-            continue
-        joined = " ".join(tokens)
-        trailer = _TRAILER_RE.match(joined)
-        if trailer and all(_name_like(t) for t in trailer.group("name").split()):
-            return trailer.group("name").split()[0]
-        lead = _LEAD_IN_RE.search(joined)
-        if lead:
-            rest = lead.group("rest").split()
-            while rest and len(rest[0]) == 1 and rest[0] not in _STOP:
-                rest.pop(0)  # an initial: "S Priya"
-            if rest and _name_like(rest[0]) and not (len(rest) > 1 and rest[1] in _AFTER_NAME):
-                return rest[0]
+        name = None if question else _name_in(" ".join(tokens))
+        if name:
+            return name, False
     if segments and not any(question for _, question in segments):
         whole = [t for tokens, _ in segments for t in tokens]
         if 1 <= len(whole) <= 2 and all(_name_like(t) for t in whole) and not (
-                len(whole) == 2 and whole[1] in _AFTER_NAME):
-            return whole[0]
-    return None
+                len(whole) == 2 and (whole[1] in _AFTER_NAME or _RELATIVE_WORD_RE.fullmatch(whole[1]))):
+            return whole[0], True
+    return None, False
 
 
 def read_caller_name(text: Any, record_first_name: Any) -> tuple[str, Optional[str]]:
     """``(kind, name)`` of the caller's reply to "Who's this?".
 
-    ``match`` only when the caller gives a name as their own and it is a
-    variant of the one on record. A misread costs one closed question, never a
-    wrong verdict: ``other``, ``none`` and ``unclear`` are all asked it."""
-    import phone  # noqa: PLC0415 — the name-variant check; no cycle at call time
-
+    ``record_first_name``: one name, or `record_names`. ``match`` only when the
+    caller gives, as their own, a real part of the name on record. A name
+    that is merely close to it, a greeting ("Hello Priya"), or a name with
+    somebody else in the same reply is not one. Every other kind costs one
+    closed question, never a verdict."""
     segments = _segments(text)
     raw = str(text or "")
     if not segments:
         # Only a letter in another script is something said that we cannot read.
         return (NAME_UNCLEAR if any(ord(ch) > 127 and ch.isalpha() for ch in raw) else NAME_NONE), None
-    name = _given_name(segments)
-    record = phone._normalize_name_token(record_first_name)
+    name, bare = _given_name(segments)
+    names = _names(record_first_name)
+    words = " ".join(_tokens(raw.lower().replace("\u2019", "'")))
+    if re.search(_their_relative(names), words):
+        return NAME_OTHER, None
     if name is not None:
-        if record and phone._names_are_variant(phone._normalize_name_token(name), record):
-            return NAME_MATCH, name
-        return NAME_OTHER, name
+        if _is_named(name, names):
+            # "Mr Sharma" may be the father.
+            titled = not _is_named(name, names[:1]) and re.search(
+                rf"\b(?:{'|'.join(_TITLES)}) {re.escape(name)}\b", words)
+            return (NAME_UNCLEAR if titled or _name_in_doubt(raw, name, bare) else NAME_MATCH), name
+        return (NAME_VARIANT if _close_to(name, names) else NAME_OTHER), name
     if _ASKS_BACK_RE.search(raw.lower()) and not reply_needs_judge(text):
         return NAME_NONE, None
     return NAME_UNCLEAR, None
+
+
+def _name_in_doubt(raw: str, name: str, bare: bool) -> bool:
+    """The right name, but perhaps not the speaker's: a greeting in front of a
+    bare name, somebody else in the reply, or a "no" after the name."""
+    words = _tokens(raw.lower().replace("\u2019", "'"))
+    if name not in words:
+        return True
+    at = words.index(name)
+    if bare and not set(words[:at]) <= {"um", "uh", "hmm", "oh", "so", "well", "it's", "its"}:
+        return True
+    clean = " ".join(words)
+    return bool(
+        _THIRD_PERSON_RE.search(clean) or re.search(rf"\b{_RELATIVE}\b", clean) or _name_is_somebody(clean, (name,))
+        or re.search(rf"\b{_NO_WORD}\b", " ".join(words[at + 1:])))
+
+
+# ── "another time", or only our missed call? ──────────────────────────
+#
+# The shared classifier reads every "call back" as a wish for another time. On
+# a call they made it is mostly the reason they rang: "I saw a missed call, so
+# I called back".
+
+_NOT_A_TIME = (r"(?!\s+(?:later|tomorrow|tonight|in the|in a|in an|after|at|around|by|some|another|when|once|on "
+               r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|next|this (?:morning|afternoon|evening)))")
+_RETURNS_CALL_RE = re.compile(
+    r"\b(?<!can )(?<!could )(?<!may )(?<!shall )(?<!should )(?:i'm|i'd|i've|i|we're|we|main|mai)\b"
+    r"(?:(?!\b(?:you|will|ll|can|can't|cannot|later|tomorrow|busy|driving|please)\b)[^.,!?;])*?"
+    rf"\bcall(?:ing|ed)?\s+(?:(?:you|this number|the number|on this number|it|them)\s+)?back\b{_NOT_A_TIME}|"
+    rf"\b(?:calling|called)\s+(?:(?:you|this number|the number|it)\s+)?back\b{_NOT_A_TIME}|"
+    rf"\bthought\s+(?:that\s+)?(?:i'll|i will)\s+call\s+(?:(?:you|this number|the number|it)\s+)?back\b{_NOT_A_TIME}|"
+    r"\bcall\s+back\s+(?:kiya|kar\s+(?:raha|rahi|rahe|liya|diya))\b|"
+    r"\breturn(?:ing|ed)?\s+(?:your|a|the|this|that)\s+(?:missed\s+)?call\b|"
+    r"\bi was (?:(?:really|very|a bit|just)\s+)?(?:busy|driving|occupied|travell?ing|sleeping|in (?:a|another|my) "
+    r"(?:meeting|class|call))\b", re.IGNORECASE)
+_MISSED_CALL_RE = re.compile(
+    r"\bmissed (?:(?:a|your|the|this|that) )?call\b|\byou (?:had |have |just )?called me\b|"
+    r"\b(?:were )?you (?:were )?(?:trying to call|calling) me\b|\b(?:call|phone) (?:kiya|aaya|aya|aayi) (?:tha|thi|hai)\b|"
+    r"\bwapas (?:call|phone) kar (?:raha|rahi|leta|leti|liya)\b", re.IGNORECASE)
+_STILL_BUSY_RE = re.compile(
+    r"\b(?:busy|driving|later|meeting|tomorrow|tonight|hurry|tied up|not now|not right now|can't talk|cannot talk|"
+    r"can't speak|another time|other time|better time|bad time|good time|baad|not free|not available)\b",
+    re.IGNORECASE)
+#: A plain wish for another time that the shared classifier may miss.
+_LATER_RE = re.compile(
+    r"(?:\bcall (?:me|us|back|me back|us back) |(?:^|[,.;!] *|\bplease )call )(?:(?:later|tomorrow|tonight|another time|"
+    r"some other time)\b|"
+    r"(?:in the (?:morning|afternoon|evening)|(?:after|around|at|by|on) \w+)\b)|"
+    r"(?<!not a )\bbad time\b|\b(?:not a|isn't a|not the) (?:good |right |best )?time\b|"
+    r"\b(?:i'm|i am) (?:(?:a bit|bit|really|very|quite|just|currently|still) )?(?:driving|busy|tied up|in a meeting|in a class)\b|"
+    r"\b(?:baad (?:mein|me)|shaam ko|kal) (?:call|phone)\b", re.IGNORECASE)
+_NOW_IS_FINE_RE = re.compile(
+    r"\bnow(?:'s| is| would be) (?:a )?(?:fine|good|okay|ok|great|perfect|alright)\b|"
+    r"\b(?<!not )(?<!isn't )(?:free|available) (?:right )?now\b|\b(?:i|we) can (?:talk|speak) (?:right )?now\b|"
+    r"\bnot a bad time\b|\b(?:right )?now works\b|\b(?<!don't )(?<!not )(?:go ahead|carry on)\b", re.IGNORECASE)
+
+
+def without_returned_call(text: Any) -> str:
+    """The reply without what it says about returning our call, or the past."""
+    return _RETURNS_CALL_RE.sub(" ", str(text or "").replace("\u2019", "'"))
+
+
+def says_now_is_fine(text: Any) -> bool:
+    """"Now is fine, go ahead", unless another time is asked for after it:
+    "I'm free now, but could you call me tomorrow?"."""
+    said = str(text or "").replace("\u2019", "'")
+    found = list(_NOW_IS_FINE_RE.finditer(said))
+    if not found:
+        return False
+    after = re.sub(r"\bnot (?:busy|driving)\b", " ", said[found[-1].end():], flags=re.IGNORECASE)
+    return not _STILL_BUSY_RE.search(after)
+
+
+def wants_another_time(text: Any, *, read_as_callback: bool, judged_busy: bool) -> bool:
+    """Is this a wish for another time? ``read_as_callback``: our own reading
+    (`inbound_reader`); ``judged_busy``: the judge's. The judge alone does not
+    turn "I had a missed call from you" into one."""
+    if says_now_is_fine(text) or not (read_as_callback or judged_busy):
+        return False
+    if read_as_callback:
+        return True
+    rest = without_returned_call(text)
+    about_our_call = rest != str(text or "").replace("\u2019", "'") or _MISSED_CALL_RE.search(rest)
+    return not about_our_call or bool(_STILL_BUSY_RE.search(rest))
+
+
+def inbound_reader(classify: Callable[..., Any]) -> Callable[..., Any]:
+    """The shared reply classifier, as it must read somebody who rang us.
+
+    An order to stop the calls is found inside a "wrong number" and in more
+    words, and a call they return is not a wish for another time. A reply that
+    was changed to be read never counts as consent."""
+    import phone  # noqa: PLC0415 — the verdict names; no cycle at call time
+
+    def read(text: Any, **kwargs: Any) -> Any:
+        verdict = classify(text, **kwargs)
+        if verdict == phone.CLASSIFY_OPT_OUT:
+            said = without_a_passing_no(text)
+            if said != str(text or "").replace("\u2019", "'"):
+                verdict = classify(said, **kwargs) if said.strip(" ,.") else phone.CLASSIFY_CALLBACK_REQUESTED
+                verdict = None if verdict == phone.CLASSIFY_HUMAN else verdict
+        if verdict == phone.CLASSIFY_OPT_OUT or asks_to_stop_calls(text):
+            return phone.CLASSIFY_OPT_OUT
+        if verdict == phone.CLASSIFY_WRONG_NUMBER and classify(
+                without_wrong_number(text), **kwargs) == phone.CLASSIFY_OPT_OUT:
+            return phone.CLASSIFY_OPT_OUT
+        if verdict in (None, phone.CLASSIFY_HUMAN) and "?" not in str(text or "") and _LATER_RE.search(
+                without_returned_call(text)) and not says_now_is_fine(text):
+            return phone.CLASSIFY_CALLBACK_REQUESTED
+        if verdict == phone.CLASSIFY_CALLBACK_REQUESTED:
+            if says_now_is_fine(text):
+                return None
+            rest = without_returned_call(text)
+            if rest != str(text or "").replace("\u2019", "'"):
+                verdict = classify(rest, **kwargs) if rest.strip() else None
+                return None if verdict == phone.CLASSIFY_HUMAN else verdict
+        return verdict
+
+    return read
+
+
+_GOODBYE_RE = re.compile(
+    r"(?:(?:no|okay|ok|sorry|thanks|thank you|alright|fine|sir|ma'am|madam|it's okay|good|then) )*(?:bye|goodbye)"
+    r"(?: (?:bye|goodbye|now|then|thanks|thank you|sir|ma'am|madam))*")
+
+
+def only_says_goodbye(text: Any) -> bool:
+    """"Bye", "okay, thank you, bye": they are leaving."""
+    return bool(_GOODBYE_RE.fullmatch(" ".join(_tokens(str(text or "").lower().replace("\u2019", "'")))))
+
+
+_HANDS_OVER_RE = re.compile(
+    r"\b(?:give|giving|pass|passing|hand|handing)\s+(?:(?:her|him|it|this|you)\s+)?(?:the\s+|over\s+|to\s+)*"
+    r"(?:phone|call|her|him)\b|\bput(?:ting)?\s+(?:her|him)\s+on\b|\b(?:here|there)\s+(?:she|he)\s+is\b|"
+    r"\b(?:let me|i'll|i will|i'm|just)\s+(?:go\s+)?(?:call|calling|get|getting|bring)\s+(?:her|him)\b"
+    r"(?!\s+(?:later|tomorrow|back|to))|\b(?:she|he)(?:'s| is) (?:coming|right here)\b|"
+    r"\b(?:phone|call)\s+(?:deta|deti|dete)\b|\bbula(?:ta|ti|te|)\b", re.IGNORECASE)
+
+
+def hands_over_the_phone(text: Any) -> bool:
+    """"I'll give her the phone": the person we asked for is about to speak."""
+    return bool(_HANDS_OVER_RE.search(str(text or "").replace("\u2019", "'")))
 
 
 def reply_needs_judge(text: Any) -> bool:
@@ -387,44 +702,222 @@ def reply_needs_judge(text: Any) -> bool:
     words = sum(len(tokens) for tokens, _ in segments)
     if not segments:
         return False
-    if _given_name(segments) is not None or _ASKS_BACK_RE.search(raw):
+    if _given_name(segments)[0] is not None or _ASKS_BACK_RE.search(raw):
         return words > 14
     return words > 3
 
 
-_YES_RE = re.compile(r"^(?:yes|yeah|yep|yup|ya|yea|haan|han|ji|speaking|correct|right|that's me|it's me|this is (?:she|he|me)|i am)\b")
-_NOT_ME_RE = re.compile(
-    r"\b(?:no|not|isn't|nope|nahi|nahin|wrong|father|mother|dad|mom|brother|sister|wife|husband|son|daughter|"
-    r"friend|colleague|her|his|she's|he's)\b")
+# ── the reply to "Am I speaking to {first}?" ───────────────────────────
+#
+# A wrong "no" sends the candidate away as a wrong number; a wrong "yes" names
+# the role to a stranger. Whatever is not plainly one of the two is unclear.
+
+IDENTITY_YES = "yes"
+IDENTITY_NO = "no"
+IDENTITY_UNCLEAR = "unclear"
+
+_NO_WORD = r"(?:no|nope|nah|nahi|nahin|nai)"
+_POLITE = r"(?:sir|madam|maam|ma'am|sorry|ji|thanks|thank you|please|really|actually)"
+_YES_WORD = r"(?:yes|yeah|yep|yup|ya|yea|yah|haan|han|haa|haanji|ji)"
+#: A plain yes that must stand as its own part of the sentence ("right now" is none).
+_WHOLE_YES_RE = re.compile(
+    r"(?:speaking|correct|right|that's (?:me|right|correct)|that is (?:me|right|correct)|it's me|it is me|it is|"
+    r"you are|this is (?:me|she|he)|i am|(?:main |mai )?(?:hi )?(?:bol|baat kar) (?:raha|rahi) (?:hoon|hun|hu)|"
+    r"(?:main |mai )(?:hi )?(?:hoon|hun|hu))")
+_GO_ON_RE = re.compile(rf"(?:tell me|go ahead|boliye|bolo|bataiye|batao|{_POLITE})(?: {_POLITE})*")
+_YES_START_RE = re.compile(rf"{_YES_WORD}\b(?:[ ]{_YES_WORD}\b)*")
+#: How a question starts, for a transcript without its question mark.
+_ASKS_RE = re.compile(
+    r"(?:is|are|was|were|am i|do|does|did|can|could|will|would|who|who's|whose|what|what's|when|where|why|which|"
+    r"how)\b(?!')|.*\b(?:kaun|kon|kahan|kahaan|kyun|kyon|kya)\b|.+\b(?:right|correct|na)$")
+_ASKS_LATER_RE = re.compile(
+    r"(?:can|could|will|would) (?:you|we|i) .*\b(?:later|tomorrow|tonight|morning|afternoon|evening|another time|"
+    r"after|some other)\b")
+_TAG_RE = re.compile(r"right|correct|na|no|yes|is it|isn't it|am i right")
+_WRONG_NUMBER_RE = re.compile(
+    rf"(?:(?:{_NO_WORD}|{_POLITE}|oh|i think|i'm afraid|i am afraid|but)[ ])*"
+    r"(?:(?:this is|it's|its|it is|that's|that is|you have|you've|you've got|you have got|you got|you have dialled|"
+    r"you have dialed|you dialled|you dialed|you have called|you called|you've called|you have reached|"
+    r"you've reached|yeh|ye|yah|aapne|aap ne)[ ])?"
+    r"(?:(?:a|the|totally|completely|bilkul)[ ])*(?:wrong|galat) (?:number|person)"
+    rf"(?:[ ](?:hai|hain|here|lagaya hai|laga diya|laga diya hai|mila diya|{_POLITE}))*")
+_BARE_NO_RE = re.compile(
+    rf"(?:{_NO_WORD}|{_POLITE})(?:[ ](?:{_NO_WORD}|{_POLITE}))*(?:[ ](?:i'm not|i am not|it's not|it is not|"
+    r"it isn't|this is not|that's not me|it's not me|this is not me|not me|you're not|you are not|main nahi hoon|"
+    r"main nahi|hoon))?|(?:i'm|i am|it's|it is|this is|that's|you're|you are) not(?: me)?|not me")
+#: Somebody the reply talks about, so perhaps not the person we asked for.
+_THIRD_PERSON_RE = re.compile(
+    r"\b(?:(?<!this is )she|her|hers|she's|(?<!this is )he|him|his|he's|wo|woh|vo|unka|unki|unke|unko|uska|uski|"
+    r"uske|usko)\b")
+_MY_RELATIVE_RE = re.compile(
+    rf"\bmy {_RELATIVE}\b(?! (?:told|said|mentioned|informed|gave me|just told))")
+#: Signs that somebody else is about to be fetched, or is.
+_FETCHING_RE = re.compile(
+    r"\b(?:hold|hold on|wait|moment|out|phone|give|giving|pass|hand|coming|behalf|(?:one|a|ek|1) "
+    r"(?:minute|min|second|sec|moment)|speak to|talk to|ruko|rukiye|ruk|deta|deti|dete|bula\w*)\b")
+_AWAY = (r"(?:here|available|home|at home|in|around|reachable|with me|there|free|in town|at this number|"
+         r"on this number)")
 
 
-def confirms_identity(text: Any) -> bool:
-    """A reply to the closed question that says yes, whatever else it says
-    ("yes, but I'm driving"). Any word of doubt is no confirmation."""
-    clean = " ".join(str(text or "").lower().replace("’", "'").replace(",", " ").split()).strip(" .!")
-    while clean.split(" ", 1)[0] in ("hello", "hi", "oh", "um", "uh") and " " in clean:
-        clean = clean.split(" ", 1)[1]
-    return bool(_YES_RE.match(clean)) and not _NOT_ME_RE.search(clean)
+#: The words of a question inside a statement: "yes, may I know who is speaking".
+_WONDERS_RE = re.compile(r"\b(?:who|who's|whose|what|what's|why|which|kaun|kon|kya)\b")
 
 
-_RELATIVE = (r"(?:father|mother|dad|mom|mum|brother|sister|wife|husband|son|daughter|uncle|aunt|cousin|friend|"
-             r"roommate|colleague)")
-#: Somebody else on the line, said plainly: "I am her mother", "she is not here", "wrong number".
-_SOMEBODY_ELSE_RE = re.compile(
-    rf"\b(?:i am|i'm|this is|it's|its) (?:her|his|their|the|[a-z]+'s) {_RELATIVE}\b|"
-    r"\b(?:he|she)(?:'s| is|) (?:not|isn't|out)\b|\bwrong number\b")
+def _name_is_somebody(clean: str, names: tuple[str, ...]) -> bool:
+    """The candidate's name used for another person: "Priya's phone", "for Priya"."""
+    name = _any_name(names)
+    return bool(re.search(
+        rf"\b{name}(?: [a-z]+)?'s\b|\b{name}(?:s| is| ka| ki| ke)\b|"
+        rf"\b(?:for|to|of|about|from|with|any|no|know|by) {name}\b", clean))
 
 
-def denies_identity(text: Any, record_first_name: Any) -> bool:
-    """A bare "no" to the closed question, a no that gives another name, or
-    somebody who says plainly that they are not the candidate."""
-    clean = " ".join(_tokens(str(text or "").lower().replace("\u2019", "'")))
-    if _SOMEBODY_ELSE_RE.search(clean):
-        return True
-    if re.fullmatch(r"(?:no|nope|nahi|nahin)(?: (?:no|nope|nahi|nahin|sir|madam|sorry|ji))*", clean):
-        return True
-    return clean.startswith(("no ", "nope ", "nahi ")) and (
-        read_caller_name(text, record_first_name)[0] == NAME_OTHER)
+def _somebody_else(part: str, names: tuple[str, ...]) -> bool:
+    """One statement that says plainly: the candidate is another person."""
+    name = _any_name(names)
+    they = rf"(?:he|she|{name})"
+    whose = rf"(?:her|his|their|{name}(?:'?s)?|(?:[a-z]+ )?[a-z]+'s)"
+    return any(re.search(pattern, part) for pattern in (
+        rf"^(?:(?:{_NO_WORD}|{_YES_WORD}|this is|i am|i'm|im|main|mai|it's|its) )*{_their_relative(names)}"
+        r"(?: (?:speaking|here|this side|(?:bol|baat kar) (?:raha|rahi|rahe) (?:hoon|hun|hu)|hoon|hun|hu))?$",
+        rf"\b(?:i am|i'm|im|this is|it's|its|it is) (?:the )?{whose} (?:\w+ )?{_RELATIVE}\b(?! (?:number|phone))",
+        rf"\b{whose} {_RELATIVE} (?:speaking|here|this side)$",
+        rf"^(?:(?:{_NO_WORD}|wait|sorry|actually|i mean) )*{whose} {_RELATIVE}$",
+        rf"\b{they}(?:'s| is) (?:my|our) (?:\w+ )?{_RELATIVE}\b",
+        rf"\b{they}(?:'s| is) (?:\w+ )?(?:not {_AWAY}|out|away)$|\b{they}(?:'s| is) (?:\w+ )?not {_AWAY}\b|"
+        rf"\b{they} isn't {_AWAY}\b",
+        rf"\b{they}(?:'s| is) (?:(?:at|in) (?:the |her |his )?(?:work|office|school|college|hospital)|sleeping|asleep)\b",
+        rf"\bon {whose} behalf\b|\bon behalf of {name}\b|^no idea$",
+        rf"\byou(?:'re| are) (?:speaking|talking) (?:to|with) {whose} {_RELATIVE}\b",
+        rf"\b(?:wo|woh|vo|{name}) (?:meri|mera|mere|hamari|hamara) {_RELATIVE}\b",
+        rf"\b(?:i am|i'm|this is|it's|it is|that's) not (?:her|him|{name})$|\bthis isn't (?:her|him|{name})$|"
+        rf"^(?:{_NO_WORD} )*not (?:her|him|{name})$",
+        rf"\b(?:uska|uski|uske|unka|unki|unke|{name} (?:ka|ki|ke)) {_RELATIVE} "
+        r"(?:hoon|hun|hu|(?:bol|baat kar) (?:raha|rahi|rahe) (?:hoon|hun|hu|hai|hain))\b",
+        rf"\b(?:wo|woh|vo|{name}) (?:(?:abhi|yahan|yaha|ghar pe|ghar par|idhar) )*nahi(?:n)? (?:hai|hain)\b",
+        rf"\b(?:main|mai) {name} nahi(?:n)?\b",
+        r"\b(?:no one|nobody|no person) (?:here )?(?:by|with|of) (?:that|this) name\b",
+        rf"\bno {name}(?: here)?$|\bdon't know (?:any |this )?{name}$",
+    ))
+
+
+def _after_yes(part: str) -> str:
+    """The part without the yes it starts with ("" for a bare yes)."""
+    start = _YES_START_RE.match(part)
+    return part[start.end():].strip() if start else part
+
+
+def _identity_parts(text: Any) -> list[tuple[str, bool]]:
+    """(words of one sentence part, is it a question), without empty greetings."""
+    clean = " ".join(str(text or "").lower().replace("\u2019", "'").split())
+    for hindi, latin in _DEVANAGARI:
+        clean = re.sub(rf"(?<!\S){hindi}(?=[\s.,!?;:\u0964]|$)", latin, clean)
+    if re.search(r"[\u0900-\u0963]", clean):
+        return []  # words we cannot read: never half an answer
+    parts: list[tuple[str, bool]] = []
+    for raw in re.findall(r"[^.,!?;:]+[.,!?;:]*", clean):
+        words = _tokens(raw)
+        while len(words) > 1 and words[0] in ("hello", "hallo", "hi", "hey", "oh", "um", "uh", "hmm", "so", "well",
+                                              "ok", "okay", "acha", "accha", "arre"):
+            words.pop(0)
+        if not words or (len(words) == 1 and words[0] in ("hello", "hallo", "hi", "hey", "oh", "um", "uh", "hmm")):
+            continue
+        part = " ".join(words)
+        after_yes = _after_yes(part)
+        asks = "?" in raw or (
+            not _WHOLE_YES_RE.fullmatch(after_yes) and _ASKS_RE.match(after_yes) is not None)
+        parts.append((part, asks and not _ASKS_LATER_RE.fullmatch(after_yes)))
+    return parts
+
+
+def _says_own_name(part: str, names: tuple[str, ...]) -> bool:
+    return _is_named(_name_in(_after_yes(part)), names) or bool(
+        re.fullmatch(rf"(?:{_YES_WORD} )*(?:main|mai) {_any_name(names)} (?:hi )?(?:hoon|hun|hu)", part))
+
+
+def read_identity_reply(text: Any, record_first_name: Any) -> str:
+    """The reply to the closed question, read without a model.
+
+    A yes needs a clear yes, or the name given as the speaker's own, and
+    nothing in the reply that gives another name or points to somebody else.
+    A question next to a bare yes makes it unclear; next to their own name it
+    is only a question ("Yes, this is Priya. You called me?"). A question is
+    never a no, and "wrong number" is one only when it is stated. A bare repeat
+    of the name is neither."""
+    first = _names(record_first_name)
+    parts = _identity_parts(text)
+    if not parts:
+        return IDENTITY_UNCLEAR
+    said = [part for part, asks in parts if not asks]
+    if any(_somebody_else(part, first) for part in said):
+        return IDENTITY_NO
+    tagged = any(asks and _TAG_RE.fullmatch(part) for part, asks in parts[1:])  # "..., right?"
+    wrong_number = not tagged and any(_WRONG_NUMBER_RE.fullmatch(part) for part in said)
+    clean = re.sub(r"\b(?:on|from) my (?:phone|mobile)\b|\b(?:find|found|figure|check) (?:it )?out\b", " ",
+                   " ".join(part for part, _ in parts))
+    opening = parts[0][0]
+    start = _YES_START_RE.match(opening)
+    own_at = next((i for i, (part, asks) in enumerate(parts) if not asks and _says_own_name(part, first)), None)
+    other_name = any(name and not _is_named(name, first) for name in (_name_in(_after_yes(part)) for part in said))
+    saying_no = [i for i, (part, _) in enumerate(parts) if re.fullmatch(rf"{_NO_WORD}(?: (?:{_NO_WORD}|wait))*", part)]
+
+    if start or _WHOLE_YES_RE.fullmatch(opening) or own_at is not None:
+        rest = opening[start.end():].strip() if start else ""
+        if re.match(rf"{_NO_WORD}\b(?! (?:problem|issue|issues|worries)\b)", rest):
+            if start.group(0) == "ji" and _BARE_NO_RE.fullmatch(rest) and len(parts) == 1:  # type: ignore[union-attr]
+                return IDENTITY_NO  # "ji nahi"
+            return IDENTITY_UNCLEAR
+        if (
+            wrong_number or _WRONG_NUMBER_RE.fullmatch(rest) or other_name
+            or tagged or (own_at is None and any(asks for _, asks in parts))
+            or any(i > (-1 if own_at is None else own_at) for i in saying_no)
+            or _THIRD_PERSON_RE.search(clean) or _MY_RELATIVE_RE.search(clean) or _FETCHING_RE.search(clean)
+            or (own_at is None and _WONDERS_RE.search(clean)) or re.search(r"\bnot (?:me|my|mine)\b", clean)
+            or re.search(r"\b(?:wrong|galat)\b", re.sub(r"\bthought .*?\bwrong\b", "", clean))
+            or _name_is_somebody(clean, first)
+            or (own_at is not None and re.search(rf"\b{_RELATIVE}\b", parts[own_at][0]))
+        ):
+            return IDENTITY_UNCLEAR
+        return IDENTITY_YES
+    if wrong_number:
+        return IDENTITY_NO
+    if len(said) == len(parts) and all(_BARE_NO_RE.fullmatch(part) for part in said) and any(
+            re.search(rf"\b{_NO_WORD}\b|\bnot me\b", part) for part in said):
+        return IDENTITY_NO
+    if re.match(rf"{_NO_WORD}\b", opening) and other_name and read_caller_name(
+            text, record_first_name)[0] == NAME_OTHER:
+        return IDENTITY_NO
+    return IDENTITY_UNCLEAR
+
+
+def gives_another_name(text: Any, record_first_name: Any) -> bool:
+    """"This is Vikram": asking again would not help. A name close to the one
+    on record may be a hearing error, so it is not one."""
+    names = _names(record_first_name)
+    for part, asks in _identity_parts(text):
+        given = None if asks else _name_in(_after_yes(part))
+        if given and names and not _is_named(given, names) and not _close_to(given, names):
+            return True
+    return False
+
+
+def is_somebody_else(text: Any, record_first_name: Any) -> bool:
+    """Does the reply say that the speaker is not the person we asked for?"""
+    return (read_identity_reply(text, record_first_name) == IDENTITY_NO
+            or read_caller_name(text, record_first_name)[0] == NAME_OTHER
+            or without_wrong_number(text) != str(text or ""))
+
+
+def is_plain_yes(text: Any, record_first_name: Any) -> bool:
+    """A yes and nothing else: all that counts when the judge was not sure."""
+    first = _names(record_first_name)
+    if read_identity_reply(text, record_first_name) != IDENTITY_YES:
+        return False
+    for part, _ in _identity_parts(text):
+        rest = _after_yes(part)
+        if rest and not _is_named(rest, first) and not (
+                _WHOLE_YES_RE.fullmatch(rest) or _GO_ON_RE.fullmatch(rest) or _says_own_name(rest, first)):
+            return False
+    return True
 
 
 def opening_for(context: Any, role_title: Any, *, clock: Callable[[], datetime] = utc_now) -> "InboundOpening | None":
