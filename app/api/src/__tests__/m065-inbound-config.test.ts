@@ -60,8 +60,10 @@ it('a LiveKit address that is no address is a missing one', () => {
 it('the digest of a caller is one, however Plivo writes the number, and as sha256 of +91 and ten digits', () => {
   const ten = FROM.slice(2);
   // Ten bare digits or a number with spaces is not read as a caller at all: today's path.
-  for (const n of [ten, ` +91${ten} `, `0${ten}`]) expect(parseNumber(n)).toBeNull();
-  const digests = [FROM, `+${FROM}`].map((n) => callerDigest(parseNumber(n)!));
+  for (const n of [ten, ` +91${ten} `, `+0${ten}`, `00${ten}`, `0${FROM}`, `0${ten}1`, `0${ten.slice(1)}`, `05${ten.slice(1)}`, `0${ten};x`]) {
+    expect(parseNumber(n)).toBeNull();
+  }
+  const digests = [FROM, `+${FROM}`, `0${ten}`].map((n) => callerDigest(parseNumber(n)!));
   expect(new Set(digests)).toEqual(new Set([createHash('sha256').update(CALLER).digest('hex')]));
   expect(digests[0]).toBe(DIGEST);
   expect(digests[0]).toMatch(/^[0-9a-f]{64}$/);

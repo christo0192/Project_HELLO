@@ -16,9 +16,9 @@
  *   S1   the database says "recorded"                               its greeting           release, after both answers
  *   S2   the database says "invalid"                                goodbye                release
  *   S3   an unknown caller, clips on                                the two clips          release
- *   S4   the first question fails                                   message (1 s at most)  end, release at the hang-up
- *   S5   the first question takes over 2 s, then says "bot"         message at 2 s         end, release
- *   S9   as S5, but late it says anything else than "bot"            message at 2 s         release
+ *   S4   the first question fails                                   message (1 s at most)  release at once; end at the hang-up
+ *   S5   the first question takes over 2 s, then says "bot"         message at 2 s         release at once; end, release
+ *   S9   as S5, but late it says anything else than "bot"            message at 2 s         release at once, and again
  *   S6   that caller's message cannot be read either                goodbye                (router test)
  *   S7   the server question fails, the database holds the claim    the bot                -
  *   S8   the server is busy                                         message                release
@@ -42,7 +42,8 @@
  *   R3   the same request again, no session known                   message                nothing until the hang-up
  *   R5   the same request again while the first is worked on here   the first one's answer nothing asked again
  *   R6   the same request again at a process that knows nothing of  the same bridge, or    nothing until the hang-up
- *        the call (new, or another machine), database slow or fails the message
+ *        the call (new, or another machine), database slow or fails the message             (release only if the server
+ *                                                                                          was not with the call before)
  *   H1-3 the caller hangs up at any moment before the bridge        (gone)                 end, room, release
  *   H4   hang-up of a call another machine or a process that is     (gone)                 end, release; room once only
  *        gone answered, before a word                                                      our bot, or nobody, is in it
@@ -236,11 +237,12 @@ describe('S: the two questions', () => {
     expect(answer).toEqual({ kind: 'today_bounded' });
     expect(ms).toBe(1_500);
     await t.after();
-    // Nobody can say whether this was the first request: the caller may be with the bot.
-    expect(t.order()).toEqual(['take', 'sql']);
+    // Nobody can say whether this was the first request: the attempt stays. The server is free for the next caller.
+    expect(t.order()).toEqual(['take', 'sql', 'release']);
+    expect(t.when('release')).toBe(1_500);
     t.calls.hungUp(CALL_UUID);
     await t.after();
-    expect(t.order()).toEqual(['take', 'sql', 'end', 'release']);
+    expect(t.order()).toEqual(['take', 'sql', 'release', 'end', 'release']);
     expect(t.did('end')[0]!.with).toEqual([CALL_UUID, 'caller_left']);
   });
   it('S4 S5 the caller hangs up before the late answer or its failure: ended after it all the same', async () => {
@@ -258,8 +260,8 @@ describe('S: the two questions', () => {
       const t = world({ sql: { ms: 6_000, value } });
       await t.answer();
       await t.after();
-      expect(t.order()).toEqual(['take', 'sql', 'release']);
-      expect(t.when('release')).toBe(6_000);
+      expect(t.order()).toEqual(['take', 'sql', 'release', 'release']);
+      expect(t.did('release').map((l) => l.at)).toEqual([2_000, 6_000]);
     }
   });
   it('S5 the first question is late and says "bot" after the caller got the message', async () => {
@@ -269,8 +271,9 @@ describe('S: the two questions', () => {
     expect(ms).toBe(2_000);
     await t.after();
     expect(t.when('end')).toBe(6_000);
-    expect(t.when('release')!).toBeGreaterThanOrEqual(6_000);
-    expect(t.order()).toEqual(['take', 'sql', 'end', 'release']);
+    expect(t.when('release')).toBe(2_000);
+    expect(t.did('release').at(-1)!.at).toBeGreaterThanOrEqual(6_000);
+    expect(t.order()).toEqual(['take', 'sql', 'release', 'end', 'release']);
   });
   it('S7 the server question fails in any way while the database holds the claim: the bot', async () => {
     for (const take of [
@@ -473,13 +476,37 @@ describe('R: the same request again', () => {
   it('R6 at a process that knows nothing of the call, the database slow or failing: nothing of the live call is touched', async () => {
     const replay = { ...BOT, replay: true, existingSessionId: SESSION } as typeof BOT;
     for (const sql of [{ ms: 2_500, value: replay }, { ms: 10, value: FAIL }, { ms: 5_000, value: FAIL }, { value: NEVER }] as Array<World['sql']>) {
-      const t = world({ sql, inRoom: [agent('a')] });
+      const t = world({ sql, inRoom: [agent('a')], there: { ms: 30, value: 'registered' } });
       const { answer, ms } = await t.answer();
       expect(answer).toEqual({ kind: 'today_bounded' });
       expect(ms).toBeLessThanOrEqual(2_000);
       await t.after();
       expect(t.order()).toEqual(['take', 'sql']);
+      // The server says it is not, cannot say, or never answers: it is given back, and still nothing is ended.
+      for (const there of [{ ms: 30, value: 'lost' }, { value: FAIL }, { value: NEVER }] as Array<World['there']>) {
+        const other = world({ sql, inRoom: [agent('a')], there });
+        await other.answer();
+        await other.after();
+        expect(other.order()).toEqual(['take', 'sql', 'release']);
+      }
     }
+  });
+  it('R6 the server is asked before this request can have woken it, and only when the database is not quick', async () => {
+    const quick = world();
+    await quick.answer();
+    expect(quick.did('there')).toEqual([]);
+    const slow = world({ sql: { ms: 1_800, value: recorded() } });
+    await slow.answer();
+    expect(slow.did('there').map((l) => l.at)).toEqual([300]);
+    const failed = world({ sql: { ms: 40, value: FAIL } });
+    await failed.answer();
+    await failed.after();
+    expect(failed.did('there').map((l) => l.at)).toEqual([40]);
+    // Nobody woke it for a caller without a mobile number.
+    const none = world({ sql: { ms: 1_800, value: FAIL } });
+    await none.answer({ from: null, config: inboundConfig({ PHONE_INBOUND_AUDIENCE: 'all', PHONE_INBOUND_UNKNOWN_CLIPS: 'on' }), clipsUsable: true });
+    await none.after();
+    expect([none.did('there'), none.did('release')]).toEqual([[], []]);
   });
   it('the first request loses to the second: it does not bridge', async () => {
     const first = world({ mark: { ms: 50, value: false } });

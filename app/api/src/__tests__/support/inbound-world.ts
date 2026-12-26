@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { vi } from 'vitest';
 import { loadPhoneInboundConfig, type PhoneInboundConfig } from '../../integrations/plivo-callback/config.js';
-import { createInboundCalls, type InboundAnswer } from '../../integrations/plivo-callback/inbound.js';
+import { createInboundCalls, THERE_WAIT_MS, type InboundAnswer } from '../../integrations/plivo-callback/inbound.js';
 import type { InboundCallStore, InboundRoute } from '../../integrations/plivo-callback/inbound-store.js';
 import { createInboundRooms, type ListedRoom, type OrphanRow } from '../../integrations/livekit-phone-inbound/bridge/room.js';
 import type { PhoneInboundServer, TakeOutcome, WaitOutcome } from '../../integrations/livekit-phone-inbound/server/index.js';
@@ -61,6 +61,8 @@ export interface World {
   registered: Step<WaitOutcome>;
   /** What waitRegistered says the second time, right before the dispatch. */
   recheck: Step<WaitOutcome>;
+  /** What it says while the database is slow or fails: was the server with this call before? */
+  there: Step<WaitOutcome>;
   session: Step<string | null>;
   setSession: Step<boolean>;
   room: Step<void>;
@@ -84,7 +86,7 @@ export function world(over: Partial<World> = {}, real: Partial<InboundCallStore>
   const w: World = {
     configured: true, pilot: [DIGEST],
     take: { ms: 100, value: { claimed: true } }, sql: { ms: 200, value: BOT },
-    registered: { ms: 1_300, value: 'registered' }, recheck: { ms: 20, value: 'registered' },
+    registered: { ms: 1_300, value: 'registered' }, recheck: { ms: 20, value: 'registered' }, there: { ms: 250, value: 'timeout' },
     session: { ms: 300, value: SESSION }, setSession: { ms: 50, value: true }, room: { ms: 100 }, list: { ms: 30 },
     dispatch: { ms: 150 }, joinMs: 1_500, joins: agent('agent-new'), inRoom: [], mark: { ms: 50, value: true },
     end: [{ ms: 80, value: { status: 'ended', roomName: ROOM } }], bridged: { ms: 20 }, keys: { ms: 40, value: true },
@@ -112,6 +114,7 @@ export function world(over: Partial<World> = {}, real: Partial<InboundCallStore>
     configured: w.configured,
     take: (callUuid, from) => run('take', w.take, [callUuid, from]),
     waitRegistered: async (callUuid, untilMs) => {
+      if (untilMs - Date.now() === THERE_WAIT_MS) return run('there', w.there, [callUuid]);
       const step = waits++ === 0 ? w.registered : w.recheck;
       const left = untilMs - Date.now();
       if (step.value === NEVER || (step.ms ?? 0) > left) return run('wait', { ms: left, value: 'timeout' }, [callUuid, untilMs - t0]);
@@ -160,7 +163,7 @@ export function world(over: Partial<World> = {}, real: Partial<InboundCallStore>
     w, calls, rooms, log, notes, steps, server,
     did: (what: string) => log.filter((l) => l.what === what),
     when: (what: string) => log.find((l) => l.what === what)?.at,
-    order: () => log.filter((l) => !l.what.endsWith('.done') && l.what !== 'list').map((l) => l.what),
+    order: () => log.filter((l) => !l.what.endsWith('.done') && l.what !== 'list' && l.what !== 'there').map((l) => l.what),
     /** Sends the request, moves the clock until it is answered, says after how many milliseconds. */
     async answer(over: { config?: PhoneInboundConfig; from?: string | null; now?: Date; clipsUsable?: boolean;
       at?: Record<number, () => void> } = {}): Promise<{ answer: InboundAnswer; ms: number }> {

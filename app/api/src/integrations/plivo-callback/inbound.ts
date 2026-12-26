@@ -19,7 +19,8 @@
  * It repeats the first answer or does nothing; it never ends a call. While the first is being worked on here,
  * the second gets that one's answer. This process may have been started a moment ago, or the first request
  * may be at another machine, so what is remembered here does not decide: when the database does not say that
- * THIS request opened the attempt, nothing is ended and nothing is given back until the caller hangs up.
+ * THIS request opened the attempt, no attempt is ended until the caller hangs up. The server is given back at
+ * once, unless it was with this call already when the request came: this request cannot have woken it that fast.
  *
  * Log lines are fixed codes and milliseconds. The number and its digest are only passed on.
  */
@@ -87,6 +88,9 @@ const LOOK_UNTIL_MS = 31 * 60_000;
 /** A "registered" older than this is read again before the dispatch: the caller may have hung up since. */
 const REGISTERED_FRESH_MS = 250;
 const RECHECK_MS = 300;
+/** The database usually answers sooner. If not, the server is asked whether it is with this call already. */
+const THERE_AFTER_MS = 300;
+export const THERE_WAIT_MS = 250;
 /** Up to here the end of an attempt and the delete of its room count as one act. */
 const SAME_ACT_MS = 500;
 
@@ -337,12 +341,20 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       callUuid: i.callUuid, from: i.from, to: i.to, now: i.now, honourHalt: i.config.honourHalt, audience: i.config.audience,
       allowDigests: gate.digests, unknownClips: i.config.unknownClips && i.clipsUsable, infoCalls: i.config.infoCalls,
     }))();
+    let there: Promise<boolean> | undefined;
+    const wasThere = (): Promise<boolean> => (there ??= within(
+      () => d.server.waitRegistered(i.callUuid, Date.now() + THERE_WAIT_MS), THERE_WAIT_MS + 50,
+    ).then((r) => r.state === 'ok' && r.value === 'registered'));
+    const slow = gate.wake ? setTimeout(() => { void wasThere(); }, THERE_AFTER_MS) : undefined;
     const first = await within(() => asked, SQL_WAIT_MS);
+    clearTimeout(slow);
     d.step('sql', Date.now() - i.startedAt);
     if (first.state !== 'ok') {
       d.note(first.state === 'late' ? 'phone_inbound_sql_late' : 'phone_inbound_sql_failed');
       const same = given(i.callUuid);
       if (same !== null) return same;
+      // The late answer may take the server again, and gives it back again below.
+      if (gate.wake) beside(async () => { if (!await wasThere()) await giveBack(i.callUuid, taken); });
       // The caller hears the message. If the late answer is "bot" for this request, the attempt ends. If it is for
       // an earlier one, or if there is none, the caller may be with the bot: only their hang-up ends that.
       beside(async () => {

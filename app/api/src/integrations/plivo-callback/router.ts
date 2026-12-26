@@ -143,9 +143,16 @@ function parseCallUuid(raw: string | undefined): string | null {
   return CALL_UUID_RE.test(lower) ? lower : null;
 }
 
-/** `91XXXXXXXXXX` or `+91XXXXXXXXXX` → `+91XXXXXXXXXX`; anything else → null. */
+/** A mobile number as it is dialled inside India. */
+const TRUNK_MOBILE_RE = /^0[6-9][0-9]{9}$/;
+
+/**
+ * `91XXXXXXXXXX`, `+91XXXXXXXXXX` or `0XXXXXXXXXX` (a mobile number) → `+91XXXXXXXXXX`; anything else → null.
+ * The one place where a number is read: the pilot list, the match and the do-not-call check see the same person.
+ */
 export function parseNumber(raw: string | undefined): string | null {
   if (raw === undefined) return null;
+  if (TRUNK_MOBILE_RE.test(raw)) return `+91${raw.slice(1)}`;
   const digits = raw.startsWith('+') ? raw.slice(1) : raw;
   return IN_NUMBER_DIGITS_RE.test(digits) ? `+${digits}` : null;
 }
