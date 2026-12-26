@@ -211,6 +211,9 @@ export async function resolveWorkerContext(
   // Read only for an agent with an opener, so every other call is unchanged.
   const callbackLeg = openerRuns ? await readCallbackLeg(data.id as string) : false;
 
+  // 0256: a call the candidate placed. Empty for every other call.
+  const inbound = PHONE_ROOM_RE.test(roomName) ? await readInboundContext(data.id as string) : {};
+
   return {
     ok: true,
     context: {
@@ -229,6 +232,7 @@ export async function resolveWorkerContext(
       ...(PHONE_ROOM_RE.test(roomName) ? { interest_check: interestCheck } : {}),
       ...(openerRuns ? { interest_callback_leg: callbackLeg } : {}),
       ...(botType ? { bot_type: botType } : {}),
+      ...inbound,
     },
   };
 }
@@ -242,6 +246,38 @@ async function readCallbackLeg(sessionId: string): Promise<boolean> {
     return !error && data === true;
   } catch {
     return false;
+  }
+}
+
+/** The worker-context fields of an inbound call (0256). Each is true, or not sent at all. */
+export interface InboundWorkerContext {
+  /** Sent only on a call the candidate placed. */
+  call_direction?: 'inbound';
+  /** We have dialled this application before. */
+  inbound_dialled_before?: true;
+  /** The person is on the do-not-call list: this call must not offer or book a call-back. */
+  inbound_no_dial?: true;
+}
+
+/**
+ * 0256: the inbound facts of a session's live call. A database without the
+ * function, any read failure and every outbound call answer {}. Never throws.
+ */
+async function readInboundContext(sessionId: string): Promise<InboundWorkerContext> {
+  try {
+    const { data, error } = await (supabase as unknown as {
+      rpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: unknown }>;
+    }).rpc('phone_session_inbound_context', { p_session_id: sessionId });
+    if (error || data === null || typeof data !== 'object') return {};
+    const row = data as Record<string, unknown>;
+    if (row.call_direction !== 'inbound') return {};
+    return {
+      call_direction: 'inbound',
+      ...(row.inbound_dialled_before === true ? { inbound_dialled_before: true as const } : {}),
+      ...(row.inbound_no_dial === true ? { inbound_no_dial: true as const } : {}),
+    };
+  } catch {
+    return {};
   }
 }
 

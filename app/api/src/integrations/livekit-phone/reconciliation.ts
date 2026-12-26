@@ -30,7 +30,8 @@
  * per recovered attempt through the same audited RPC the webhook uses. It
  * cannot dial, originate, transfer, mutate a room or remove a participant —
  * neither port exposes such a method. It never reads a phone number: the only
- * participant field it looks at is the `phone-<attempt uuid>` identity.
+ * participant fields it looks at are the `phone-<attempt uuid>` identity and,
+ * for an inbound attempt, the participant kind.
  *
  * ── WHY IT IS SAFE TO RUN TWICE ───────────────────────────────────────
  * Every post carries a DETERMINISTIC `provider_event_id` —
@@ -57,7 +58,12 @@ import {
   type PhoneIngressHealth,
   type PhoneIngressOutcome,
 } from './ingress.js';
-import type { DuePhoneAttempt, DuePhoneAttemptReader, LiveKitRoomReader } from './ports.js';
+import type {
+  DuePhoneAttempt,
+  DuePhoneAttemptReader,
+  LiveKitParticipantSnapshot,
+  LiveKitRoomReader,
+} from './ports.js';
 
 /** Hard bounds. A caller may narrow these; it cannot widen them. */
 export const PHONE_RECONCILE_BOUNDS = {
@@ -132,7 +138,11 @@ const ANSWERED_ATTEMPT_STATES: ReadonlySet<string> = new Set(['answered_unclassi
 export function recoveredEventType(
   engagementState: string,
   attemptState: string,
+  attemptKind?: string,
 ): string | null {
+  // An INBOUND attempt was never originated by us, so there is no ring to time
+  // out: before the answer it has its own ending (0256) and the lease sweep.
+  if (attemptKind === 'inbound' && PRE_ANSWER_ATTEMPT_STATES.has(attemptState)) return null;
   if (engagementState === 'in_call') return 'sip.participant_left';
   if (engagementState === 'dialing' && PRE_ANSWER_ATTEMPT_STATES.has(attemptState)) {
     return 'sip.originate_timeout';
@@ -141,6 +151,24 @@ export function recoveredEventType(
     return 'sip.participant_left';
   }
   return null;
+}
+
+/**
+ * LiveKit's `ParticipantInfo_Kind.SIP`. Written out because this module's graph
+ * must not import the SDK statically; a test pins the two equal.
+ */
+export const SIP_PARTICIPANT_KIND = 3;
+
+/**
+ * Is the candidate's leg still in the room? Outbound: OUR participant identity.
+ * Inbound: any SIP participant, because LiveKit names the caller's leg itself.
+ */
+export function legStillPresent(
+  attempt: Pick<DuePhoneAttempt, 'attemptId' | 'kind'>,
+  participants: ReadonlyArray<LiveKitParticipantSnapshot>,
+): boolean {
+  if (attempt.kind === 'inbound') return participants.some((p) => p.kind === SIP_PARTICIPANT_KIND);
+  return participants.some((p) => p.identity === `phone-${attempt.attemptId}`);
 }
 
 /** The deterministic id that makes a repeated sweep a no-op. */
@@ -270,7 +298,7 @@ export async function runPhoneReconciliation(
   const examined = due.slice(0, limit);
 
   for (const attempt of examined) {
-    const eventType = recoveredEventType(attempt.engagementState, attempt.attemptState);
+    const eventType = recoveredEventType(attempt.engagementState, attempt.attemptState, attempt.kind);
     if (eventType === null) {
       skip('state_not_recoverable');
       continue;
@@ -281,7 +309,7 @@ export async function runPhoneReconciliation(
       continue;
     }
 
-    let participants: ReadonlyArray<{ identity: string }>;
+    let participants: ReadonlyArray<LiveKitParticipantSnapshot>;
     try {
       participants = await deps.rooms.listParticipants(roomName);
     } catch (err) {
@@ -302,8 +330,7 @@ export async function runPhoneReconciliation(
       participants = [];
     }
 
-    const stillPresent = participants.some((p) => p.identity === `phone-${attempt.attemptId}`);
-    if (stillPresent) {
+    if (legStillPresent(attempt, participants)) {
       skip('participant_present');
       continue;
     }

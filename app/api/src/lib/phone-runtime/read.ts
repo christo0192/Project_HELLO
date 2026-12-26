@@ -534,7 +534,8 @@ async function readDueBatch(
       .select(DUE_ENGAGEMENT_HOLD_COLUMNS)
       .neq('ashby_application_links.intake_type', 'phone_parsing')
     : table.select(DUE_ENGAGEMENT_COLUMNS);
-  const base = selected.is('terminal_at', null);
+  // 0256: a cycle opened by an inbound call is never dialled while it carries the marker.
+  const base = selected.is('terminal_at', null).eq('inbound_only', false);
   const narrowed = input.onlyState === null
     ? base.in('state', PHONE_DUE_STATES as unknown as string[])
     : base.eq('state', input.onlyState);

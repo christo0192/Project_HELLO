@@ -422,10 +422,11 @@ async function byChunks(ids: readonly string[], read: (chunk: string[]) => Promi
   return out;
 }
 
-/** 0199 phone_engagement_reached_dials, for one attempt row. */
+/** 0256 phone_engagement_reached_dials, for one attempt row. */
 function reachedDial(a: Row): boolean {
   const answered = typeof a.answered_at === 'string';
-  return !(a.state === 'abandoned' && a.abandon_reason === 'infra_deferred')
+  return a.kind !== 'inbound'
+    && !(a.state === 'abandoned' && a.abandon_reason === 'infra_deferred')
     && a.outcome_class !== 'provider_error'
     && !((a.outcome_class === 'cancelled' || a.outcome_class === 'window_closed') && !answered);
 }
