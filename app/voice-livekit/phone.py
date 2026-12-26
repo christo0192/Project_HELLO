@@ -10606,7 +10606,7 @@ _WD_STORY_AFTER_RE = re.compile(
     r"was|were|started|hung|cut|"
     r"said\s+(?:ok|okay|sorry|sure|sir|fine|yes|no|thank))\b(?!\s+you)|"
     r"[\s,]*(?:he|she|they|the\s+" + _WD_PERSON + r")\s+(?:said|says|told|shouted|replied)\b|"
-    r"[\s,.!]*(?:and\s+|then\s+)+(?:cuts?|hangs?\s+up|hung\s+up|disconnect(?:s|ed))\b(?!\s+(?:the|this|it|your))|"
+    r"[\s,.!]*(?:and\s+|then\s+)+(?:cuts?|hangs\s+up|hung\s+up|disconnect(?:s|ed))\b(?!\s+(?:the|this|it|your))|"
     r"[\s,.!]*(?:and\s+)?the\s+(?:line|call)\s+(?:was|got|is)\s+(?:cut|disconnected|dropped)\b|"
     r"[\s,.!]*(?:and\s+|then\s+)*the\s+next\s+(?:one|" + _WD_PERSON + r")\b|"
     r"\s+(?:is|was)\s+(?:the|his|her|their)\s+(?:answer|reply|response|words?)\b|"
