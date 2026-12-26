@@ -11,6 +11,8 @@
  *  - The raw file bytes are streamed to the child via BINARY stdin (no base64
  *    expansion), never via argv/logs. The validated MIME type (a fixed enum from
  *    upload-guard) is argv[2]; bounded input/output caps are argv[3]/argv[4].
+ *  - The child gets a short list of settings (untrusted-file-env.ts), never this
+ *    server's secrets.
  *  - Timeout is enforced by the parent (SIGKILL). stdout is bounded by Buffer
  *    BYTE length (not JS character count). Errors are stable and sanitized — no
  *    resume text, contact fields, file bytes/paths, child stderr, or dynamic
@@ -25,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { createLogger } from './logger.js';
+import { untrustedFileEnv } from './untrusted-file-env.js';
 
 const parserLogger = createLogger('resume-parser');
 
@@ -199,7 +202,8 @@ export async function parseResume(
       // The cap is CLAMPED before it reaches here, so this interpolation can
       // only ever be an integer in [128, 1024] — never attacker- or
       // operator-supplied text in a spawn argument.
-      env: { ...process.env, NODE_OPTIONS: `--max-old-space-size=${childHeapMb}` },
+      // Never this server's own settings: the file comes from a stranger.
+      env: { ...untrustedFileEnv(), NODE_OPTIONS: `--max-old-space-size=${childHeapMb}` },
     });
 
     const startedAt = Date.now();
