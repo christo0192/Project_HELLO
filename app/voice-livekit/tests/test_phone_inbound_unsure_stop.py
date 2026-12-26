@@ -26,6 +26,9 @@ SURE = ("Stop calling me.", "Don't call me again, thank you.", "I'm not interest
         "Don't call me, I already have a job.", "I got another job, please don't call again.",
         "Stop calling me, I am driving.", "I'm fed up with these calls. Stop calling me.",
         "Mujhe job mil gayi hai, call mat karna.",
+        "Please take me off your calling list, I am not interested in this.", "I'm not interested in it anymore, stop calling me.",
+        "Stop calling me, I am not interested in any of this at all.", "I'm not interested in your company, don't call me again.",
+        "Remove my number, I'm not interested in the role.", "I am not interested in that, please don't call me again.",
         # Nothing but orders.
         "Please stop calling me. I don't want to be contacted about this anymore.", "Haan, call mat karna.")
 UNSURE = (STORY, "I am happy where I am with my family, so please stop calling me.", "Don't call me again please tonight.",
@@ -37,7 +40,8 @@ UNSURE = (STORY, "I am happy where I am with my family, so please stop calling m
           "उसने बोला मुझे कॉल मत करो.", "ग्राहक ने कहा कॉल मत करो.", "Bola mujhe call mat karo.",
           # Explicit requests in other words.
           "He said put me on the do not call list.", "I put my number on the do not call list.",
-          "I am working in sales. Don't call me again.", "She was busy. Stop calling me, I already have a job.",
+          "I am not interested in this course, stop calling me.",
+          "Not interested in this. Stop calling me. I hear it all day.", "I am working in sales. Don't call me again.", "She was busy. Stop calling me, I already have a job.",
           "I already have a job, stop calling me, she said.",
           "Can you please stop calling me, I am getting too many calls from your company.",
           "I want to go on your do not call list please, my wife is angry.", "Mark this number as DND.", "No more calls from your side please.",
@@ -83,6 +87,11 @@ class Unsure(mid._OrchestratorCase):
             for text in texts:
                 with self.subTest(text=text):
                     self.assertEqual(phone.classify_inbound_midcall_withdrawal(text), klass)
+
+    async def test_one_foreign_word_and_it_is_not_sure(self):
+        for text in ("I am not interested in this, she said, stop calling me.", "He is not interested in this, stop calling."):
+            with self.subTest(text=text):
+                self.assertNotEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
 
     async def test_a_sure_stop_ends_the_call_at_once(self):
         c = await self.call()

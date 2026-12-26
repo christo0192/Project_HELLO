@@ -769,7 +769,7 @@ OWN_CLAUSE = (
     r"(?:hello|bye|good bye|goodbye|good day|thanks?(?: you)?|no|yes|please|immediately|right now|leave me alone|if possible|"
     r"(?:can|could|will|would) you(?: please)?|mujhe|from (?:your|the) (?:list|system|records|database)|"
     r"(?:i am |we are )?(?:not (?:at all |very |really |so )?|no longer )(?:interested|looking)"
-    r"(?: (?:in|for) (?:(?:this|the|your|any|a|new) ){0,2}" + _OWN_JOB + r")?(?: (?:any more|now|at all))?|"
+    r"(?: (?:in|for) (?:(?:(?:this|the|your|any|a|new) ){0,2}" + _OWN_JOB + r"|any of this|this|it|that))?(?: (?:any more|now|at all))?|"
     r"i (?:do not|no longer) (?:want|need) (?:(?:this|the|your|any|a) ){1,2}" + _OWN_JOB + r"|"
     r"i do not want to (?:continue|talk|proceed|do this|speak)(?: to you| with you| any more)?|"
     r"i (?:have )?(?:already )?(?:have|got|found|joined|taken) (?:a|an|another|some|something)"
