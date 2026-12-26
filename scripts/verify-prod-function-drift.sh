@@ -174,6 +174,12 @@
 set -euo pipefail
 
 CLI_VERSION="${SUPABASE_CLI_VERSION_DRIFT:-2.118.0}"
+# The deploy job hands over the checked file of scripts/fetch-supabase-cli.sh; an operator shell uses npx.
+if [ -n "${SUPABASE_CLI_BIN:-}" ]; then
+  cli=("$SUPABASE_CLI_BIN")
+else
+  cli=(npx --yes "supabase@${CLI_VERSION}")
+fi
 
 # One line per check: <regprocedure>|<token the live body must contain>.
 CHECKS=(
@@ -305,7 +311,7 @@ done
 sql="select c.n || ':' || coalesce(position(c.token in pg_get_functiondef(to_regprocedure(c.fn)))::text, 'missing') as drift_row from (values ${values}) as c(n, fn, token) order by c.n"
 
 failures=0
-if ! out=$(npx --yes "supabase@${CLI_VERSION}" db query "${target[@]}" "${workdir[@]}" \
+if ! out=$("${cli[@]}" db query "${target[@]}" "${workdir[@]}" \
              --output-format json "$sql" 2>/dev/null); then
   echo "::error::drift check could not query the ${#CHECKS[@]} functions (${target_label}); none was checked" >&2
   failures=$((failures + 1))

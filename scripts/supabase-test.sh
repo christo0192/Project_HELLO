@@ -105,6 +105,18 @@ check_no_drift() {
 
 check_no_drift 'MIG-03'
 
+# The production job's own commands (deploy-fly.yml, migrate-production), against this database: the checked
+# release files run, the push finds nothing to apply, and every function of the production check is there.
+log 'Deploy rehearsal: checked command line, db push and the production function check...'
+readonly LOCAL_DB_URL='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+readonly DEPLOY_CLI="$(mktemp -d)"
+bash scripts/fetch-supabase-cli.sh 2.110.0 "$DEPLOY_CLI/2.110.0"
+bash scripts/fetch-supabase-cli.sh 2.118.0 "$DEPLOY_CLI/2.118.0"
+(cd app/supabase && "$DEPLOY_CLI/2.110.0/supabase" db push --db-url "$LOCAL_DB_URL" --include-all)
+SUPABASE_DB_URL="$LOCAL_DB_URL" SUPABASE_CLI_BIN="$DEPLOY_CLI/2.118.0/supabase" bash scripts/verify-prod-function-drift.sh
+rm -rf "$DEPLOY_CLI"
+log 'Deploy rehearsal: PASS'
+
 
 log 'GOV-06: Verifying seed was auto-applied by db reset (proving config.toml wired seed)...'
 # This is empty-seed-scenario proof: if db reset did NOT auto-apply the seed,

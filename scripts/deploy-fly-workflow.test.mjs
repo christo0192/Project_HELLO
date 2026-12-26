@@ -82,7 +82,21 @@ ok(/needs:\s*\[detect, migrate-production\]/.test(phone), "deploy-phone-voice mu
 ok(/if:\s*needs\.detect\.outputs\.database == 'true'/.test(migration), "migration job must gate on detect.outputs.database");
 ok(/secrets\.SUPABASE_DB_URL\b/.test(migration), "migration job must use SUPABASE_DB_URL");
 ok(/test -n "\$SUPABASE_DB_URL"/.test(migration), "migration job must fail closed when DB URL is absent");
-ok(/supabase@2\.110\.0 db push/.test(migration) && /--include-all/.test(migration), "migration job must run a pinned Supabase CLI db push");
+ok(/"\$RUNNER_TEMP\/supabase-cli\/2\.110\.0\/supabase" db push/.test(migration) && /--include-all/.test(migration), "migration job must run the checked Supabase CLI for db push");
+{
+  // The command line that gets the database password is fetched and checked in a step that has no credential.
+  const steps = migration.split(/\n(?=      - )/);
+  const fetch = steps.findIndex((s) => /scripts\/fetch-supabase-cli\.sh/.test(s));
+  const firstSecret = steps.findIndex((s) => /secrets\./.test(s));
+  ok(fetch > 0 && fetch < firstSecret && !/secrets\.|SUPABASE_DB_URL/.test(steps[fetch]), "the CLI must be fetched before, and apart from, any step that holds a credential");
+  ok(!/\bnpx\b|\bnpm\b|\bcurl\b/.test(migration.replace(/^\s*#.*$/gm, "")), "no step of the migration job may download code by itself");
+  const script = readFileSync(new URL("./fetch-supabase-cli.sh", import.meta.url), "utf8");
+  for (const [, version] of migration.matchAll(/supabase-cli\/(\d+\.\d+\.\d+)\/supabase/g)) {
+    ok(new RegExp(`fetch-supabase-cli\\.sh ${version.replace(/\./g, "\\.")} `).test(steps[fetch]) && new RegExp(`${version.replace(/\./g, "\\.")}\\) sha256=[0-9a-f]{64} ;;`).test(script),
+      `Supabase CLI ${version} must be fetched and have a recorded checksum`);
+  }
+  ok(script.indexOf("sha256sum --check") > 0 && script.indexOf("sha256sum --check") < script.indexOf("tar -xzf"), "the archive must be checked before it is unpacked");
+}
 ok(!/SUPABASE_DB_URL/.test(api) && !/SUPABASE_DB_URL/.test(voice) && !/SUPABASE_DB_URL/.test(phone), "application jobs must not receive the database credential");
 ok(/group:\s*supabase-production-migrations/.test(migration) && /cancel-in-progress:\s*false/.test(migration), "migrations must be globally serialized and never cancelled in flight");
 
@@ -560,20 +574,22 @@ const posixPath = (p) => p.replace(/\\/g, "/");
     "the live-R1 count must count call_sessions with an interview round in created/waiting/in_progress");
   ok(/^select count\(\*\)/m.test(countScript.replace(/^\s*sql="/m, "")) && !/\b(insert|update|delete|alter|drop|truncate)\b/i.test(countScript.replace(/--db-url|"\$sql"/g, "")),
     "the live-R1 count must be a read-only SELECT");
-  ok(/supabase@2\.118\.0 db query --db-url "\$SUPABASE_DB_URL"/.test(countScript),
-    "the live-R1 count must reuse the pinned `supabase db query --db-url` read path of the drift check");
+  ok(/"\$RUNNER_TEMP\/supabase-cli\/2\.118\.0\/supabase" db query --db-url "\$SUPABASE_DB_URL"/.test(countScript),
+    "the live-R1 count must reuse the checked `supabase db query --db-url` read path of the drift check");
   ok(!/exit 1/.test(countScript),
     "the live-R1 count must NEVER fail migrate-production (api and phone deploys must not wait on R1)");
 
-  // Behaviour: run the count step against a stub npx.
+  // Behaviour: run the count step against a stub command line.
   const runCount = (npxMode, dbUrl = "postgres://stub") => {
     const dir = mkdtempSync(path.join(tmpdir(), "r1count-stub-"));
     const outFile = path.join(dir, "github_output");
     writeFileSync(outFile, "");
-    const npx = path.join(dir, "npx");
-    writeFileSync(npx, [
+    const cliDir = path.join(dir, "supabase-cli", "2.118.0");
+    mkdirSync(cliDir, { recursive: true });
+    const cli = path.join(cliDir, "supabase");
+    writeFileSync(cli, [
       "#!/usr/bin/env bash",
-      `echo "$*" >> ${JSON.stringify(posixPath(path.join(dir, "npx.log")))}`,
+      `echo "$*" >> ${JSON.stringify(posixPath(path.join(dir, "cli.log")))}`,
       `case ${JSON.stringify(npxMode)} in`,
       "  three) echo '[{\"live_r1\": 3}]' ;;",
       "  zero) echo '[{\"live_r1\":0}]' ;;",
@@ -582,28 +598,25 @@ const posixPath = (p) => p.replace(/\\/g, "/");
       "esac",
       "exit 0",
     ].join("\n"));
-    chmodSync(npx, 0o755);
-    const env = { ...process.env, PATH: prependPath(dir), SUPABASE_DB_URL: dbUrl, GITHUB_OUTPUT: posixPath(outFile) };
-    const which = spawnSync("bash", ["-c", "command -v npx"], { encoding: "utf8", env });
+    chmodSync(cli, 0o755);
+    const env = { ...process.env, RUNNER_TEMP: posixPath(dir), SUPABASE_DB_URL: dbUrl, GITHUB_OUTPUT: posixPath(outFile) };
     const r = spawnSync("bash", ["-c", countScript], { encoding: "utf8", env });
     const outputs = {};
     for (const row of readFileSync(outFile, "utf8").split("\n")) {
       const eq = row.indexOf("=");
       if (eq > 0) outputs[row.slice(0, eq)] = row.slice(eq + 1).trim();
     }
-    let npxLog = "";
-    try { npxLog = readFileSync(path.join(dir, "npx.log"), "utf8"); } catch { /* not called */ }
+    let cliLog = "";
+    try { cliLog = readFileSync(path.join(dir, "cli.log"), "utf8"); } catch { /* not called */ }
     rmSync(dir, { recursive: true, force: true });
     return {
-      code: r.status, out: (r.stdout || "") + (r.stderr || ""), outputs, npxLog,
-      stubbed: posixPath((which.stdout || "").trim()).endsWith(`${path.basename(dir)}/npx`),
+      code: r.status, out: (r.stdout || "") + (r.stderr || ""), outputs, cliLog,
     };
   };
   const three = runCount("three");
-  ok(three.stubbed, "the count harness must resolve npx to the stub (it must never reach a database)");
   ok(three.code === 0 && three.outputs.count === "3" && /^\d+$/.test(three.outputs.checked_at || ""),
     `three live sessions: count=3 with a timestamp, got ${three.code} ${JSON.stringify(three.outputs)}\n${three.out}`);
-  ok(/select count\(\*\)::int as live_r1/.test(three.npxLog), "the count must send its SELECT through db query");
+  ok(/select count\(\*\)::int as live_r1/.test(three.cliLog), "the count must send its SELECT through db query");
   const zero = runCount("zero");
   ok(zero.code === 0 && zero.outputs.count === "0", `zero live sessions: count=0, got ${JSON.stringify(zero.outputs)}`);
   for (const mode of ["garbage", "fail"]) {
@@ -612,7 +625,7 @@ const posixPath = (p) => p.replace(/\\/g, "/");
       `an unreadable answer (${mode}) must record count=unknown without failing the job, got ${r.code} ${JSON.stringify(r.outputs)}`);
   }
   const noUrl = runCount("three", "");
-  ok(noUrl.code === 0 && noUrl.outputs.count === "unknown" && noUrl.npxLog === "",
+  ok(noUrl.code === 0 && noUrl.outputs.count === "unknown" && noUrl.cliLog === "",
     "with no DB URL the count must be unknown and must not run a query");
 
   // Text: the guard is the FIRST step of deploy-browser-voice, ahead of any

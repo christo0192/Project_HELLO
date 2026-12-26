@@ -209,6 +209,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.x
         with:
           ref: ${{ needs.detect.outputs.sha }}
+      # The command line that gets the database password is a fixed release file, checked against its recorded
+      # checksum here, in a step without any credential. The steps below run these files and download nothing.
+      - name: Fetch the Supabase command line (checked, no credential)
+        run: |
+          set -euo pipefail
+          bash scripts/fetch-supabase-cli.sh 2.110.0 "$RUNNER_TEMP/supabase-cli/2.110.0"
+          bash scripts/fetch-supabase-cli.sh 2.118.0 "$RUNNER_TEMP/supabase-cli/2.118.0"
       - name: Apply pending production migrations
         working-directory: app/supabase
         env:
@@ -216,13 +223,14 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$SUPABASE_DB_URL" || { echo "::error::SUPABASE_DB_URL is not configured"; exit 1; }
-          npx --yes supabase@2.110.0 db push --db-url "$SUPABASE_DB_URL" --include-all
+          "$RUNNER_TEMP/supabase-cli/2.110.0/supabase" db push --db-url "$SUPABASE_DB_URL" --include-all
       # 0114 C6: prove the body prod RUNS, not the repo text (PR #145 edited an
       # applied migration and prod silently kept the old function). One read-only
       # SELECT; fails the job, and so every app deploy, on any drift.
       - name: Verify production function bodies (read-only drift check)
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_CLI_BIN: ${{ runner.temp }}/supabase-cli/2.118.0/supabase
         run: bash scripts/verify-prod-function-drift.sh
       # M019: a browser-voice deploy restarts started worker machines, so it cuts
       # every live R1 interview (up to max_concurrent_sessions of them). Count the
@@ -242,7 +250,7 @@ jobs:
           sql="select count(*)::int as live_r1 from screening_v2.call_sessions where interview_round_id is not null and status in ('created','waiting','in_progress')"
           n=""
           if [ -n "${SUPABASE_DB_URL:-}" ] \
-             && out="$(npx --yes supabase@2.118.0 db query --db-url "$SUPABASE_DB_URL" --output-format json "$sql" 2>/dev/null)"; then
+             && out="$("$RUNNER_TEMP/supabase-cli/2.118.0/supabase" db query --db-url "$SUPABASE_DB_URL" --output-format json "$sql" 2>/dev/null)"; then
             n="$(printf '%s\n' "$out" | grep -oE '"live_r1"[[:space:]]*:[[:space:]]*[0-9]+' \
                    | grep -oE '[0-9]+$' | head -n 1 || true)"
           fi
