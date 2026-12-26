@@ -1509,6 +1509,18 @@ fi
 log '0256: PASS — the independent inbound screening assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0257 (M065): two callbacks of one inbound call at the same moment, with two real sessions. Its rows are
+# committed, so it runs after every suite that reads whole phone tables; the TST-15 reset below removes them.
+# =====================================================================
+log '0257: races on an inbound call...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m065-inbound-race.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0257 races on an inbound call FAILED.'
+  exit 1
+fi
+log '0257: PASS — the races on an inbound call ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
@@ -1522,18 +1534,6 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0165: PASS — Ashby partner API assertions ran against the complete migration chain in supabase-check.'
-
-# =====================================================================
-# 0257 (M065): two callbacks of one inbound call at the same moment, with two real sessions. Its rows are
-# committed too, so it runs here, after every other suite, and the TST-15 reset below removes them.
-# =====================================================================
-log '0257: races on an inbound call...'
-env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m065-inbound-race.sh 2>&1 | tee -a "$RESULTS_FILE"
-if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-  log 'ERROR: 0257 races on an inbound call FAILED.'
-  exit 1
-fi
-log '0257: PASS — the races on an inbound call ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # TST-15 rollback rehearsal — clean reset / roll-forward / restore

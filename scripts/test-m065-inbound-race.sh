@@ -38,13 +38,16 @@ log 'Loading the fixtures...'
 {
   sed -n '1,/^-- ═══ H\. /p' "$ASSERTIONS"
   cat <<'SQL'
--- An inbound-only call: answered, no consent yet; the bot is already lost unless the race is about that.
-create function _m065.race_call(p_n integer, p_lost boolean) returns text language plpgsql as $$
+-- An inbound-only call: answered, no consent yet. p_lost: yes, no (the race is about that), or late (just before the
+-- sweep takes the attempt of a worker that has long been silent).
+create function _m065.race_call(p_n integer, p_lost text) returns text language plpgsql as $$
 declare a uuid;
 begin
   perform _m065.prior('N', p_n);
   a := _m065.ring1('N', p_n, true);
-  if p_lost then perform screening_v2.phone_inbound_bot_lost(_m065.cu('N' || p_n), _m065.at(0, 60)); end if;
+  if p_lost <> 'no' then
+    perform screening_v2.phone_inbound_bot_lost(_m065.cu('N' || p_n), _m065.at(0, case p_lost when 'late' then 1190 else 60 end));
+  end if;
   return a::text;
 end;
 $$;
@@ -53,7 +56,7 @@ declare c text := 'N' || p_n; a uuid := (_m065.row('N' || p_n)).inbound_attempt_
 begin
   return case p_what
     when 'lost'  then screening_v2.phone_inbound_bot_lost(_m065.cu(c), _m065.at(0, 60))->>'status'
-    when 'key'   then coalesce(_m065.key(c, '1', p_n, 70)->>'outcome', 'none')
+    when 'key'   then coalesce(_m065.key(c, '1', p_n, extract(epoch from (_m065.row(c)).greeted_at - _m065.at(0)) + 10)->>'outcome', 'none')
     when 'hang'  then _m065.hang(c, 75)
     when 'left'  then _m065.post(a, 'sip.participant_left', _m065.at(0, 72), null, 'reconciliation')->>'status'
     when 'sweep' then (screening_v2.reclaim_phone_attempt_leases(50, _m065.at(0, 1200)) is not null)::text
@@ -64,6 +67,8 @@ $$;
 create function _m065.race_ok(p_pair text, p_n integer) returns text language plpgsql as $$
 declare i screening_v2.phone_inbound_calls := _m065.row('N' || p_n); a screening_v2.phone_call_attempts; e screening_v2.phone_engagements; n bigint; before text;
 begin
+  -- The sweep passes by a screening that is locked at that moment and takes it on its next run.
+  if p_pair = 'key,sweep' then perform screening_v2.reclaim_phone_attempt_leases(50, _m065.at(0, 1260)); end if;
   a := _m065.att(i.inbound_attempt_id); e := _m065.eng(a.engagement_id);
   if p_pair in ('lost,lost', 'lost,hang') then
     perform _m065.chk(p_pair || ' bot row', i.bot_fallback = 'bot_lost' or i.outcome = 'bridged', to_jsonb(i)::text);
@@ -83,7 +88,7 @@ begin
   perform _m065.chk(p_pair || ' one open cycle at most', n <= 1, n::text);
   -- A key that arrives after the hang-up is written is stale, as on the recorded line: nobody asked for a call.
   if p_pair like 'key,%' and not (p_pair = 'key,hang' and i.key_pressed is null and i.outcome = 'bridged') then
-    perform _m065.chk(p_pair || ' the press counts', i.key_pressed = '1' and i.outcome in ('stamped', 'in_call'), to_jsonb(i)::text);
+    perform _m065.chk(p_pair || ' the press counts', i.key_pressed = '1' and i.outcome in ('stamped', 'in_call', 'soon'), to_jsonb(i)::text);
     perform _m065.chk(p_pair || ' a call is owed', not e.inbound_only and e.terminal_at is null and e.next_eligible_at is not null, _m065.st(e.id));
   end if;
   -- Everything again: nothing moves.
@@ -98,6 +103,10 @@ commit;
 SQL
 } | sql >/dev/null
 
+# held <pair>: what must hold after the race of number n; sets result. A failed check ends the run.
+held() {
+  result="$(q "select _m065.race_ok('$1', $n);" 2> "$WORK/held")" && [ -n "$result" ] || fail "$1: $(cat "$WORK/held")"
+}
 n=700
 # reached <number>: waits until the holding session has done its part.
 reached() {
@@ -110,8 +119,8 @@ reached() {
 }
 # halfway <second>: the key press holds the call row and has not reached the screening yet. Sets key_exit, other_exit.
 halfway() {
-  local second="$1" holder waiter
-  n=$((n + 1)); q "select _m065.race_call($n, true);" >/dev/null
+  local second="$1" lost="$2" holder waiter
+  n=$((n + 1)); q "select _m065.race_call($n, '$lost');" >/dev/null
   rm -f "$WORK/go"
   {
     printf 'begin;\nselect count(*) from (select 1 from screening_v2.phone_inbound_calls where plivo_call_uuid = _m065.cu($$N%s$$) for update) x;\nselect pg_advisory_xact_lock(6500, %s);\n' "$n" "$n"
@@ -131,7 +140,7 @@ halfway() {
 # open_first <first> <second>: the second arrives while the first has done its work and not committed.
 open_first() {
   local first="$1" second="$2" pair="$3" lost="$4" holder waiter
-  n=$((n + 1)); q "select _m065.race_call($n, $lost);" >/dev/null
+  n=$((n + 1)); q "select _m065.race_call($n, '$lost');" >/dev/null
   rm -f "$WORK/go"
   {
     printf 'begin;\nselect _m065.race_do($$%s$$, %s);\nselect pg_advisory_xact_lock(6500, %s);\n' "$first" "$n" "$n"
@@ -145,12 +154,13 @@ open_first() {
   sleep .7; touch "$WORK/go"
   wait "$holder" || fail "$first (open) then $second: $(cat "$WORK/first")"
   wait "$waiter" || fail "$first (open) then $second: $(cat "$WORK/second")"
-  log "ok: $first still open, $second arrives: $(head -1 "$WORK/first") / $(cat "$WORK/second") -> $(q "select _m065.race_ok('$pair', $n);")"
+  held "$pair"
+  log "ok: $first still open, $second arrives: $(head -1 "$WORK/first") / $(cat "$WORK/second") -> $result"
 }
 together() {
   local first="$1" second="$2" pair="$3" lost="$4" at pids p i who seen=''
   for i in $(seq 1 "$ROUNDS"); do
-    n=$((n + 1)); q "select _m065.race_call($n, $lost);" >/dev/null
+    n=$((n + 1)); q "select _m065.race_call($n, '$lost');" >/dev/null
     at="$(q "select clock_timestamp() + interval '1200 milliseconds';")"; pids=()
     for who in 1 2; do
       p="$first"; [ "$who" = 1 ] || p="$second"
@@ -159,12 +169,13 @@ together() {
       pids+=("$!")
     done
     for p in "${pids[@]}"; do wait "$p" || fail "$pair together, round $i: $(cat "$WORK/t1" "$WORK/t2")"; done
-    seen="$seen $(tail -qn 1 "$WORK/t1" "$WORK/t2" | paste -sd /)->$(q "select _m065.race_ok('$pair', $n);")"
+    held "$pair"
+    seen="$seen $(tail -qn 1 "$WORK/t1" "$WORK/t2" | paste -sd /)->$result"
   done
   log "ok: $first and $second together, $ROUNDS rounds:$seen"
 }
 
-for pair in 'lost lost false' 'key left true' 'key sweep true' 'key hang true' 'lost hang false'; do
+for pair in 'lost lost no' 'key left yes' 'key sweep late' 'key hang yes' 'lost hang no'; do
   read -r one two lost <<< "$pair"
   open_first "$one" "$two" "$one,$two" "$lost"
   [ "$one" = "$two" ] || open_first "$two" "$one" "$one,$two" "$lost"
@@ -172,9 +183,10 @@ for pair in 'lost lost false' 'key left true' 'key sweep true' 'key hang true' '
 done
 
 for second in left sweep hang; do
-  halfway "$second"
+  if [ "$second" = sweep ]; then halfway "$second" late; else halfway "$second" yes; fi
   [ "$key_exit$other_exit" = 00 ] || fail "key halfway, $second arrives: $(cat "$WORK/first" "$WORK/second")"
-  log "ok: key halfway, $second arrives: $(cat "$WORK/second") -> $(q "select _m065.race_ok('key,$second', $n);")"
+  held "key,$second"
+  log "ok: key halfway, $second arrives: $(cat "$WORK/second") -> $result"
 done
 
 # The hang-up of 0257 without its first lock.
@@ -182,7 +194,7 @@ sed -n '/^create or replace function screening_v2\.phone_callback_hangup(/,/^\$\
 perl -0pe 's/perform 1 from (screening_v2\.phone_inbound_calls i\n.*?)\n    for update;\n  if found then/if exists (select 1 from $1) then/s' "$WORK/with.sql" > "$WORK/without.sql"
 ! cmp -s "$WORK/with.sql" "$WORK/without.sql" || fail 'the lock of the hang-up was not found in the migration'
 sql < "$WORK/without.sql"
-halfway hang
+halfway hang yes
 sql < "$WORK/with.sql"
 grep -q 'deadlock detected' "$WORK/first" "$WORK/second" \
   || fail "the control did not deadlock: $(cat "$WORK/first" "$WORK/second")"

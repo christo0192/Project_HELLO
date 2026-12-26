@@ -42,6 +42,7 @@ import {
   MIGRATION_0246,
   PHONE_MIGRATIONS,
   functionBody,
+  withoutInboundBlocks,
   functionStatuses,
 } from './support/phone-migration.js';
 
@@ -95,7 +96,8 @@ describe('the migration registry', () => {
   it('resolves schedule_phone_appointment to its 0246 body (0114 plus the source hunk) and expire_phone_appointments to its 0114 body', () => {
     // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment from 0114 byte for byte plus one
     // marked `0246 book source` hunk (whatsapp-book-migration.test.ts); the expiry stays 0114's.
-    expect(MIGRATION_0246, 'schedule_phone_appointment is not the 0246 body').toContain(functionBody('schedule_phone_appointment'));
+    // 0257 (requests on an inbound screening) re-declares it from there plus marked blocks.
+    expect(MIGRATION_0246, 'schedule_phone_appointment is not the 0246 body').toContain(withoutInboundBlocks(functionBody('schedule_phone_appointment')));
     expect(functionBody('schedule_phone_appointment')).toContain('-- ▼ 0246 book source');
     expect(functionBody('schedule_phone_appointment')).toContain('-- ▼ 0114 C5-b booking refusals');
     expect(MIGRATION_0114, 'expire_phone_appointments is not the 0114 body').toContain(functionBody('expire_phone_appointments'));

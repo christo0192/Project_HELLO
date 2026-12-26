@@ -45,6 +45,16 @@ const BLOCK = /^[ ]*-- ▼ M065 inbound [^\n]*\n[\s\S]*?^[ ]*-- ▲ M065 inbound
 export const blocksOf = (body: string): string[] => body.match(BLOCK) ?? [];
 export const strip = (body: string): string => body.replace(BLOCK, '');
 
+/** The body `fn` has in `file` without its M065 blocks, and the body it has in `base`: a guard compares the two. */
+export function withoutBlocks(file: string, base: string, fn: string): { stripped: string; source: string } {
+  const only = (name: string): string => {
+    const found = declarations(FILES.find((f) => f.name === name)!.sql, fn);
+    if (found.length !== 1) throw new Error(`${name} declares ${fn} ${found.length} times`);
+    return found[0]!;
+  };
+  return { stripped: strip(only(file)), source: only(base) };
+}
+
 /** What is wrong with the newest declaration of `fn`, or null. */
 export function markerProblem(files: readonly SqlFile[], fn: string, hunks: Readonly<Record<string, readonly string[]>>): string | null {
   const { name, body } = newest(files, fn);

@@ -438,6 +438,19 @@ begin
     perform _m065.chk('L one dial ' || v, r->>'status' = 'ok', r::text);
     perform _m065.chk('L not two ' || v, (screening_v2.admit_phone_attempt(e, 'initial', 'm065-out', 180, _m065.at(1, 1)))->>'status' <> 'ok' and not _m065.offered(e, 24 * 3600 + 1));
   end loop;
+  -- The sweep has already ended the attempt of a worker that was silent for long, then the bot is reported lost
+  -- and they press 1: the hold to the next opening stays, the marker goes, one call.
+  k := k + 1;
+  perform _m065.prior('N', k); a := _m065.ring1('N', k, true); e := (_m065.att(a)).engagement_id;
+  perform screening_v2.reclaim_phone_attempt_leases(50, _m065.at(0, 1190));
+  perform screening_v2.phone_inbound_bot_lost(_m065.cu('N' || k), _m065.at(0, 1195));
+  perform _m065.chk('L swept first', (_m065.att(a)).state = 'abandoned' and (_m065.eng(e)).inbound_only, _m065.st(e));
+  r := _m065.key('N' || k, '1', k, 1210);
+  perform _m065.chk('L sweep,key', r->>'outcome' = 'soon' and not (_m065.eng(e)).inbound_only
+    and (_m065.eng(e)).next_eligible_at = _m065.at(1, -7200) and _m065.offered(e, 24 * 3600), r::text || _m065.st(e));
+  r := screening_v2.admit_phone_attempt(e, 'initial', 'm065-out', 180, _m065.at(1));
+  perform _m065.chk('L sweep,key one dial', r->>'status' = 'ok', r::text);
+  perform _m065.chk('L sweep,key not two', (screening_v2.admit_phone_attempt(e, 'initial', 'm065-out', 180, _m065.at(1, 1)))->>'status' <> 'ok');
   -- Not for somebody on the list, and not after "wrong person".
   k := k + 1; perform _m065.prior('O', k); a := _m065.ring1('O', k, true); e := (_m065.att(a)).engagement_id;
   perform screening_v2.phone_inbound_bot_lost(_m065.cu('O' || k), _m065.at(0, 60)); perform _m065.key('O' || k, '1', k, 70);

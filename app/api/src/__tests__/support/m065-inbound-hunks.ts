@@ -323,6 +323,14 @@ declare
             end if;
             -- ▲ M065 inbound press line
 `,
+    `  -- ▼ M065 inbound press lost bot wait
+  -- The sweep ended the attempt of the lost bot before the press: the hold stays and so does the answer, but the
+  -- person asked for a call, so the cycle is dialled when the hold is over.
+  if v_out in ('soon', 'tomorrow', 'out_of_hours') and v_in.route = 'bot' and v_in.bot_fallback = 'bot_lost' then
+    perform screening_v2.phone_inbound_clear_marker(v_eng.id, p_now, false);
+  end if;
+  -- ▲ M065 inbound press lost bot wait
+`,
   ],
   whatsapp_tap_press: [
     `  -- ▼ M065 inbound tap declare
