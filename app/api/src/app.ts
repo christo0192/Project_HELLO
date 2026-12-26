@@ -93,7 +93,7 @@ import {
   type MembershipResolver,
   type TokenVerifier,
 } from './lib/auth.js';
-import { readAuthVerifyMode } from './lib/jwt-verify.js';
+import { createSupabaseJwtVerifier, readAuthVerifyMode, type LocalTokenVerify } from './lib/jwt-verify.js';
 import { readAuthCacheTtlMs } from './lib/auth-cache.js';
 import {
   createServerTimingMiddleware,
@@ -109,7 +109,9 @@ import {
   type SharedAccessResolver,
 } from './lib/shared-viewer.js';
 import { sharedViewerGate } from './lib/shared-viewer-routes.js';
-import { createRateLimitMiddleware, type RateLimitConfig } from './lib/rate-limit.js';
+import { retiredSessionRoutesGuard } from './lib/legacy-browser-screening.js';
+import { createRateLimitMiddleware, perCallerRateLimits, type RateLimitConfig } from './lib/rate-limit.js';
+import { createCallerRateLimit, isWorkerRequest } from './lib/caller-rate-limit.js';
 import {
   createR1MeetExchangeRateLimit,
   createR1MeetTileReportRateLimit,
@@ -149,6 +151,8 @@ export interface CreateAppOptions {
    * `authDeps`.
    */
   authLocal?: LocalAuthPath;
+  /** Test seam: how the request limit recognises a signed-in person (lib/caller-rate-limit.ts). */
+  rateLimitVerify?: LocalTokenVerify;
   /**
    * Injected audit sink override (for testing).
    * When provided, replaces the default DB-backed sink.
@@ -322,18 +326,28 @@ export function createApp(opts: CreateAppOptions = {}) {
     : { boundary: r1BookBoundary, router: r1BookRouter };
   app.use(r1Book.boundary);
 
-  // ── Global per-IP rate limiter (after CORS, before auth — SEC-06) ─
+  // ── Global rate limiter (after CORS, before auth — SEC-06) ───────
+  // RATE_LIMIT_PER_CALLER=true: workers, webhooks, signed-in people and everyone else have separate
+  // allowances, and an address is the caller's own (lib/caller-rate-limit.ts). Otherwise one limit by
+  // `req.ip` for all.
   const rateWindowSec = boundedInt(process.env.RATE_LIMIT_WINDOW_SEC, 60, 1, 3600);
   const globalIpLimit: RateLimitConfig = {
     limit: boundedInt(process.env.RATE_LIMIT_IP, 300, 1, 100_000),
     windowSec: rateWindowSec,
     maxKeys: 100_000,
   };
-  app.use(createRateLimitMiddleware({
-    config: globalIpLimit,
-    prefix: 'global:ip:',
-    useUserKey: false,
-  }));
+  const callerLimit = (raw: string | undefined, fallback: number): RateLimitConfig => ({
+    limit: boundedInt(raw, fallback, 1, 100_000), windowSec: rateWindowSec, maxKeys: 100_000,
+  });
+  app.use(perCallerRateLimits()
+    ? createCallerRateLimit({
+      address: globalIpLimit,
+      user: callerLimit(process.env.RATE_LIMIT_USER, 600),
+      worker: callerLimit(process.env.RATE_LIMIT_WORKER, 3000),
+      webhook: callerLimit(process.env.RATE_LIMIT_WEBHOOK, 3000),
+      verify: opts.rateLimitVerify ?? createSupabaseJwtVerifier(env.supabaseUrl),
+    })
+    : createRateLimitMiddleware({ config: globalIpLimit, prefix: 'global:ip:', useUserKey: false }));
 
   // Internal scoring callback for the Fly voice worker. It is mounted before
   // recruiter auth because it uses a separate constant-time shared-secret
@@ -626,7 +640,12 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.use('/api/screening', createRateLimitMiddleware({ config: strictRateLimit, prefix: 'screening:', useUserKey: true }));
   app.use('/api/assess', createRateLimitMiddleware({ config: strictRateLimit, prefix: 'assess:', useUserKey: true }));
   app.use('/api/resumes', createRateLimitMiddleware({ config: strictRateLimit, prefix: 'resumes:', useUserKey: true }));
-  app.use('/api/livekit', createRateLimitMiddleware({ config: strictRateLimit, prefix: 'livekit:', useUserKey: true }));
+  const livekitLimit = createRateLimitMiddleware({ config: strictRateLimit, prefix: 'livekit:', useUserKey: true });
+  // The workers' own route here (worker-context) already spent the workers' allowance.
+  app.use('/api/livekit', (req, res, next) => (isWorkerRequest(res) ? next() : livekitLimit(req, res, next)));
+  // The two retired browser-interview session routes need no login, so their 410 is answered here,
+  // ahead of the shared JSON parser below. The router carries the same guard for every other mount.
+  app.use(retiredSessionRoutesGuard);
   // Recordings: the download/revoke paths keep the STRICT bucket, but the
   // 0038 operator health surface must not sit behind it. An ops poller on a
   // tight interval would exhaust 20 requests/window, and a throttled read is

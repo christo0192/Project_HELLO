@@ -36,7 +36,7 @@ vi.mock('../lib/notification-intent.js', () => ({ insertNotificationIntent }));
 vi.mock('../integrations/ashby/completion-observer.js', () => ({ observeAshbyCompletion }));
 vi.mock('../lib/scorecards/store.js', () => ({ loadActiveRoleScorecard }));
 
-const CHAIN = ['select', 'insert', 'update', 'upsert', 'delete', 'eq', 'neq', 'in', 'order', 'limit', 'single',
+const CHAIN = ['select', 'insert', 'update', 'upsert', 'delete', 'eq', 'neq', 'in', 'is', 'order', 'limit', 'single',
   'maybeSingle'] as const;
 interface Call { table: string; method: string; args: unknown[] }
 type Result = { data: unknown; error: unknown };

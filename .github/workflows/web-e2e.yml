@@ -56,6 +56,13 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request cancels its older run. Every other run
+# (a push to main, a manual run) is alone in its group, by run id, so nothing
+# cancels it or makes it wait: a cancelled run on main means no deploy.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   e2e-project:
     name: web-e2e (${{ matrix.project }})

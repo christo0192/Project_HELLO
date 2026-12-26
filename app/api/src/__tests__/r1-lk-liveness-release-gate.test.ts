@@ -477,11 +477,12 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // read and its take
     // (whatsapp-book-migration.test.ts), then 0250 (M064) appends one: the dial stamp; 0251 one:
     // the due read it re-declares; 0252 one: the event apply it re-declares; 0253 two: the
-    // call-back digits and press; then 0255 (the put-back of a booked call) one: the put-back it
-    // re-declares, and nothing else follows.
+    // call-back digits and press; then 0254 (the opt-out said before consent) one: the event
+    // apply it re-declares (m0254-opt-out-migration.test.ts); then 0255 (the put-back of a
+    // booked call) one: the put-back it re-declares, and nothing else follows.
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 1);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -588,7 +589,7 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'apply_phone_event',
       'phone_callback_digits',
       'phone_callback_press',
-      'abandon_phone_attempt_infra',
+      'apply_phone_event', 'abandon_phone_attempt_infra',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

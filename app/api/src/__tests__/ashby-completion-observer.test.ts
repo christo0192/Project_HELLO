@@ -133,6 +133,7 @@ vi.mock('../lib/supabase.js', () => {
     api.eq = () => chain();
     // C3 (0114): the candidate status rule filters with neq/in.
     api.neq = () => chain();
+    api.is = () => chain();
     api.in = () => chain();
     api.order = () => chain();
     api.limit = () => chain();
