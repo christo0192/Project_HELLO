@@ -13,6 +13,8 @@ import http.server
 import io
 import json
 import os
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -378,10 +380,10 @@ class DeskTest(unittest.IsolatedAsyncioTestCase):
             await self.until(self.server.closed.is_set)
             self.assertEqual((self.desk.leaving, self.desk.exit_code), ("refused", 0))
 
-    async def test_the_process_ends_with_the_code_that_fly_acts_on(self) -> None:
+    async def test_the_process_ends_with_the_code_the_parent_acts_on(self) -> None:
         self.assertNotIn(w.RESTART_EXIT, (0, 1, 2))
         for leave, sdk_ends_with, expected in (
-            ("job_done", None, w.RESTART_EXIT), ("job_done", 0, w.RESTART_EXIT), ("refused", 0, 0), (None, 0, w.RESTART_EXIT), (None, 3, 3),
+            ("job_done", None, w.RESTART_EXIT), ("job_done", 0, w.RESTART_EXIT), ("refused", 0, 0), (None, 0, 1), (None, None, 1), (None, 3, 3),
         ):
             with self.subTest(leave=leave, sdk_ends_with=sdk_ends_with):
                 self.make()
@@ -517,8 +519,19 @@ class FileTest(unittest.TestCase):
                 self.assertEqual(node.level, 0)
                 names.add((node.module or "").split(".")[0])
         self.assertEqual({n for n in names if n not in sys.stdlib_module_names}, {"agent", "livekit"})
-        for word in ("os.kill", "signal", "__import__", "importlib"):
-            self.assertNotIn(word, source.replace("a signal to itself", ""))
+        for word in ("__import__", "importlib"):
+            self.assertNotIn(word, source)
+
+    def test_the_worker_never_signals_anything(self) -> None:
+        # Only the parent does: it passes a stop on, and ends what a finished worker left behind.
+        tree = ast.parse((ROOT / "phone_inbound_worker.py").read_text(encoding="utf-8"))
+        used: dict[str, set[str]] = {}
+        for top in tree.body:
+            for node in ast.walk(top):
+                word = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+                if word in ("signal", "send_signal") or "kill" in word.lower() or word in ("terminate", "raise_signal"):
+                    used.setdefault(getattr(top, "name", "?"), set()).add(word)
+        self.assertEqual(used, {"clear_group": {"signal", "killpg", "SIGKILL"}, "supervise": {"signal", "send_signal"}})
 
     def test_the_image_carries_it(self) -> None:
         copies = [line for line in (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines() if line.startswith("COPY ")]
@@ -620,6 +633,153 @@ class SdkContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api.events.count("registered"), 1)
         self.assertEqual(desk.leaving, "no_job")
         self.assertIn("inbound_livekit_registered", out.getvalue())
+
+
+class ParentTest(unittest.TestCase):
+    """The parent: one machine, one parent, and a fresh worker after every call without an exit Fly could count."""
+
+    def setUp(self) -> None:
+        self.out = io.StringIO()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+
+    def supervise(self, codes: list[int], *, life: float = 60.0, on_wait=None) -> tuple[int, list]:
+        now = [0.0]
+        born: list = []
+
+        class Child:
+            def __init__(self, command, **options) -> None:
+                self.command, self.options, self.signals, self.pid = command, options, [], 4_000_000 + len(born)
+                born.append(self)
+
+            def send_signal(self, sig: int) -> None:
+                self.signals.append(sig)
+
+            def wait(self) -> int:
+                now[0] += life
+                if on_wait:
+                    on_wait(self, len(born))
+                return codes[len(born) - 1]
+
+        with contextlib.redirect_stdout(self.out), mock.patch.object(w, "clear_group") as self.cleared:
+            return w.supervise(["worker"], spawn=Child, mono=lambda: now[0]), born
+
+    def test_every_call_gets_a_fresh_worker_and_fly_sees_no_exit(self) -> None:
+        code, born = self.supervise([w.RESTART_EXIT] * 30 + [0])
+        self.assertEqual((code, len(born)), (0, 31))
+        self.assertTrue(all(child.options == {"start_new_session": True} for child in born))
+        self.assertEqual(self.cleared.call_count, 30)
+
+    def test_a_refused_worker_leaves_the_machine_stopped(self) -> None:
+        self.assertEqual(self.supervise([0])[0], 0)
+
+    def test_a_crash_is_given_to_fly(self) -> None:
+        for ended, expected in ((1, 1), (3, 3), (-9, 137), (-11, 139)):
+            with self.subTest(ended):
+                code, born = self.supervise([w.RESTART_EXIT, ended])
+                self.assertEqual((code, len(born)), (expected, 2))
+
+    def test_reloads_without_a_pause_are_a_crash(self) -> None:
+        code, born = self.supervise([w.RESTART_EXIT] * 5, life=1.0)
+        self.assertEqual((code, len(born)), (1, 1))
+        self.assertIn("inbound_reload_too_fast", self.out.getvalue())
+
+    def test_a_signal_is_passed_on_once_and_nothing_is_started_after_it(self) -> None:
+        # The SDK drains on the first signal and ends at once on the second: that would cut a call.
+        def twice(child, n) -> None:
+            if n == 2:
+                signal.raise_signal(signal.SIGINT)
+                signal.raise_signal(signal.SIGTERM)
+
+        code, born = self.supervise([w.RESTART_EXIT] * 5, on_wait=twice)
+        self.assertEqual((code, len(born)), (0, 2))
+        self.assertEqual([child.signals for child in born], [[], [signal.SIGINT]])
+
+    def test_a_signal_while_the_worker_is_being_started_is_not_lost(self) -> None:
+        seen: list = []
+
+        class Child:
+            pid = 4_000_000
+
+            def __init__(self, *_a, **_k) -> None:
+                signal.raise_signal(signal.SIGTERM)
+
+            def send_signal(self, sig: int) -> None:
+                seen.append(sig)
+
+            def wait(self) -> int:
+                return -15
+
+        with contextlib.redirect_stdout(self.out):
+            self.assertEqual(w.supervise(["worker"], spawn=Child), 0)
+        self.assertEqual(seen, [signal.SIGTERM])
+
+    def test_a_signal_between_two_workers_starts_no_other(self) -> None:
+        born: list = []
+
+        class Child:
+            pid = 4_000_000
+
+            def __init__(self, *_a, **_k) -> None:
+                born.append(self)
+
+            def send_signal(self, _sig: int) -> None:
+                pass
+
+            def wait(self) -> int:
+                return w.RESTART_EXIT if len(born) < 3 else 9
+
+        now = iter(range(0, 1000, 60))
+        with contextlib.redirect_stdout(self.out), mock.patch.object(w, "clear_group", side_effect=lambda _pid: signal.raise_signal(signal.SIGINT)):
+            self.assertEqual(w.supervise(["worker"], spawn=Child, mono=lambda: next(now)), 0)
+        self.assertEqual(len(born), 1)
+
+    def test_real_processes(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            count = os.path.join(folder, "count")
+            script = os.path.join(folder, "child.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write(
+                    "import os, sys\n"
+                    "n = os.path.getsize(sys.argv[1]) if os.path.exists(sys.argv[1]) else 0\n"
+                    "open(sys.argv[1], 'a').write('x')\n"
+                    f"sys.exit({w.RESTART_EXIT} if n < 3 else 7)\n"
+                )
+            with contextlib.redirect_stdout(self.out), mock.patch.object(w, "RELOAD_MIN_SEC", 0.0):
+                self.assertEqual(w.supervise([sys.executable, script, count]), 7)
+            self.assertEqual(os.path.getsize(count), 4)
+
+    @unittest.skipIf(sys.platform == "win32", "needs POSIX signals")
+    def test_real_signal_drains_and_leftovers_end(self) -> None:
+        child = (
+            "import signal, sys, time\n"
+            "def stop(*_):\n    time.sleep(1); print('drained', flush=True); sys.exit(75)\n"
+            "signal.signal(signal.SIGINT, stop); print('up', flush=True); time.sleep(60)\n"
+        )
+        parent = f"import sys, phone_inbound_worker as w; sys.exit(w.supervise([sys.executable, '-c', {child!r}]))"
+        p = subprocess.Popen([sys.executable, "-c", parent], stdout=subprocess.PIPE, text=True, cwd=os.path.dirname(w.__file__))
+        self.assertEqual(p.stdout.readline(), "up\n")
+        p.send_signal(signal.SIGINT)
+        out, _ = p.communicate(timeout=20)
+        self.assertIn("drained", out)
+        self.assertEqual(p.returncode, 0)
+        # What a worker leaves behind, for example a warm process after a close that hung, ends with it.
+        left = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        w.clear_group(left.pid)
+        self.assertEqual(left.wait(timeout=10), -9)
+        w.clear_group(left.pid)
+
+    def test_the_parent_imports_nothing_heavy_and_starts_this_file(self) -> None:
+        with mock.patch.object(w, "supervise", return_value=0) as supervise, mock.patch.object(sys, "argv", ["x", "start"]):
+            with self.assertRaises(SystemExit) as end:
+                w.main()
+        self.assertEqual(end.exception.code, 0)
+        command = supervise.call_args.args[0]
+        self.assertEqual(command, [sys.executable, os.path.abspath(w.__file__), "worker"])
+        with mock.patch.object(w, "worker") as worker, mock.patch.object(sys, "argv", ["x", "worker"]):
+            w.main()
+            self.assertEqual(sys.argv[1:], ["start"])
+        worker.assert_called_once_with()
 
 
 if __name__ == "__main__":

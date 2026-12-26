@@ -7,13 +7,15 @@ start of the machine continues this very process in under a second.
 
     loading -> parked -> (asleep) -> claimed -> registered with LiveKit -> one call -> leave -> loading
 
-LEAVE AND RELOAD. A process that has connected once cannot park again, so after its call it ends and Fly
-starts a fresh one. It ends through the SDK's own drain() and aclose(), never by a signal to itself, and
+LEAVE AND RELOAD. A process that has connected once cannot park again, so after its call it ends and a fresh
+one is started by its parent, a few lines of this file that import nothing heavy and never end between two
+calls. Fly must not see these ends: it counts them, waits longer after each and gives up. The worker ends through the SDK's own drain() and aclose(), never by a signal to itself, and
 drain() waits for a running call however long it takes. Only a close that hangs with no job left is ended by
 os._exit.
 
-THE EXIT CODE decides what Fly does. The app's restart policy is on-failure: RESTART_EXIT is a fresh start, 0
-leaves the machine stopped. Only a worker that has had no good answer from the API for ten minutes ends with 0,
+THE EXIT CODE decides what follows. RESTART_EXIT: the parent starts a fresh worker. 0: the parent ends with 0
+and Fly (restart policy on-failure) leaves the machine stopped. Anything else is a crash: the parent ends with
+it and Fly restarts the machine. Only a worker that has had no good answer from the API for ten minutes ends with 0,
 because nobody could put it to sleep or give it a caller, and it would stay awake for nothing. When the API is
 back, its sweep finds the stopped machine and starts it.
 
@@ -32,8 +34,10 @@ import asyncio
 import http.client
 import json
 import os
+import signal
 import socket
 import ssl
+import subprocess
 import sys
 import threading
 import time
@@ -61,8 +65,10 @@ JOB_WAIT_SEC = 8.0
 CLOSE_WAIT_SEC = 30.0
 #: Nothing but refusals (no answer, an error, "unknown") for this long: the machine is left stopped.
 REFUSED_AFTER_SEC = 600.0
-#: Any code but 0 makes Fly start a fresh process. This one is not used by Python or the SDK.
+#: The worker's normal end: its parent starts a fresh one. Not used by Python or the SDK.
 RESTART_EXIT = 75
+#: A worker needs longer than this only to load. A normal end before it is a fault, not a call.
+RELOAD_MIN_SEC = 5.0
 #: A dead connection costs this much; a slow answer may take longer, and the next question does not wait for it.
 CONNECT_TIMEOUT_SEC = 0.3
 ANSWER_TIMEOUT_SEC = 1.0
@@ -505,21 +511,92 @@ class Desk:
 
 
 def run(run_app: Callable[[Any], None], desk: Desk) -> int:
-    """Runs the SDK to its end and gives the exit code Fly acts on."""
+    """Runs the SDK to its end and gives the exit code the parent acts on."""
     code: object = None
     try:
         run_app(desk.server)
     except SystemExit as end:
         code = end.code
-    if desk.leaving is None and isinstance(code, int) and code != 0:
-        return code
+    if desk.leaving is None:
+        # Nobody asked it to end.
+        return code if isinstance(code, int) and code != 0 else 1
     return desk.exit_code
+
+
+# --- the parent -------------------------------------------------------------------------------------------
+
+
+def clear_group(pid: int) -> None:
+    """Ends what a worker left behind in its own session. A call is never among it: the worker ends only after
+    the last job process has ended, the recording upload included."""
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def supervise(
+    command: list[str],
+    *,
+    spawn: Callable[..., Any] = subprocess.Popen,
+    mono: Callable[[], float] = time.monotonic,
+) -> int:
+    """Starts a worker, and a fresh one after every normal end. Returns the exit code for Fly."""
+    child: Any = None
+    asked: int | None = None
+    told = False
+
+    def tell() -> None:
+        nonlocal told
+        # Only the first signal: the SDK lets a call finish after one and ends at once after a second.
+        if child is not None and asked is not None and not told:
+            told = True
+            child.send_signal(asked)
+
+    def on_signal(sig: int, _frame: Any) -> None:
+        nonlocal asked
+        if asked is None:
+            asked = sig
+        tell()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, on_signal)
+
+    reloads = 0
+    while asked is None:
+        born = mono()
+        # A session of its own: a signal to the parent's group must not reach the worker a second time.
+        child = spawn(command, start_new_session=True)
+        tell()
+        code, pid = child.wait(), child.pid
+        child = None
+        if asked is not None:
+            break
+        if code != RESTART_EXIT:
+            return code if code >= 0 else 128 - code
+        if mono() - born < RELOAD_MIN_SEC:
+            say("inbound_reload_too_fast")
+            return 1
+        clear_group(pid)
+        reloads += 1
+        say("inbound_reload", n=reloads)
+    # Fly was told to stop this machine: whatever the worker ended with, it is no crash.
+    return 0
 
 
 # --- start ------------------------------------------------------------------------------------------------
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["worker"]:
+        sys.argv[1] = "start"  # what the SDK's command line knows
+        worker()
+    else:
+        sys.exit(supervise([sys.executable, os.path.abspath(__file__), "worker"]))
+
+
+def worker() -> None:
     started = time.monotonic()
     machine_id = os.environ.get("FLY_MACHINE_ID", "")
     boot_id = str(uuid.uuid4())
@@ -544,6 +621,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        sys.argv.append("start")
     main()

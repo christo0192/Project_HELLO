@@ -27,12 +27,12 @@ kill_timeout = 300
 [experimental]
   entrypoint = ["python", "phone_inbound_worker.py", "start"]
 
-# The process ends itself after every call with a code that is not 0, and must come back by
-# itself, parked and fresh. With exit 0 the machine stays stopped: the worker ends like that
-# when the API has refused it for ten minutes, so that nothing stays awake for nobody. A
-# machine that the API stopped stays stopped too: a stop is not an exit.
-# `retries` must be written out: without it the machine gets 3, and the fourth call in a
-# short time leaves it stopped. The deploy job reads the machine's own setting back.
+# For crashes only. After a call the worker is replaced inside the machine by its parent, and
+# Fly sees no exit: Fly counts exits, waits up to minutes after the tenth and then gives up.
+# With exit 0 the machine stays stopped: the app ends like that when the API has refused it
+# for ten minutes, so that nothing stays awake for nobody. A machine that the API stopped
+# stays stopped too: a stop is not an exit. `retries` must be written out, without it the
+# machine gets 3. The deploy job reads the machine's own setting back.
 [[restart]]
   policy = "on-failure"
   retries = 100
