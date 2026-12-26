@@ -98,9 +98,11 @@ describe('0254: frame', () => {
     for (const f of between) expect(readMig(f), f).not.toContain(ANCHOR);
   });
 
-  it('is registered FIRST in PHONE_MIGRATIONS, so functionBody reads the 0254 body', () => {
-    expect(PHONE_MIGRATIONS[0]!.name).toBe('0254');
-    expect(PHONE_MIGRATIONS[1]!.name).toBe('0252');
+  it('is registered right after 0256, whose apply_phone_event is this body plus marked blocks', () => {
+    // 0256 (a candidate calls in) re-declares apply_phone_event from here (m065-inbound-migration.test.ts).
+    expect(PHONE_MIGRATIONS[0]!.name).toBe('0256');
+    expect(PHONE_MIGRATIONS[1]!.name).toBe('0254');
+    expect(PHONE_MIGRATIONS[2]!.name).toBe('0252');
     expect(functionBody('apply_phone_event')).toContain('v_optout_pre_consent');
   });
 });

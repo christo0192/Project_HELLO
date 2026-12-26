@@ -21,6 +21,8 @@ on:
       - 'scripts/test-phone-hangup-close.sh'
       - 'scripts/test-phone-dial-limit.sh'
       - 'scripts/test-phone-routing.sh'
+      - 'scripts/test-m065-inbound.sh'
+      - 'scripts/test-m065-pr1a-alone.sh'
       - 'scripts/test-whatsapp.sh'
       - 'scripts/test-whatsapp-lexy.sh'
       - 'scripts/test-whatsapp-tap.sh'
@@ -105,6 +107,8 @@ on:
       - 'scripts/test-phone-hangup-close.sh'
       - 'scripts/test-phone-dial-limit.sh'
       - 'scripts/test-phone-routing.sh'
+      - 'scripts/test-m065-inbound.sh'
+      - 'scripts/test-m065-pr1a-alone.sh'
       - 'scripts/test-whatsapp.sh'
       - 'scripts/test-whatsapp-lexy.sh'
       - 'scripts/test-whatsapp-tap.sh'
@@ -343,6 +347,21 @@ jobs:
       # due-queue head. 0209 leaves New Lead leads out of the Business impact read model.
       - name: Cold / warm call routing 0208 and 0209 (isolated real Postgres)
         run: bash scripts/test-phone-routing.sh
+
+  m065-pr1a-alone-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # 0256 goes to production before the migrations that use it. This builds the chain through 0256 and nothing
+      # later, and drives the outbound path on it. The script says when this job can be removed.
+      - name: Inbound data model 0256 without the later migrations (local Supabase)
+        env:
+          SUPABASE_CLI_VERSION: 2.110.0
+        run: bash scripts/test-m065-pr1a-alone.sh
 
   whatsapp-test:
     runs-on: ubuntu-latest
