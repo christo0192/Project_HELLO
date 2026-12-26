@@ -85,3 +85,30 @@ export const WORDS: Array<[string, Meaning]> = [
   ['yes i am working', 'none'], ['yes but i am not interested', 'none'], ['haan par abhi busy hu', 'none'],
   ['yes i got a job', 'none'], ['already got a job', 'none'], ['yes i want to stop', 'none'],
 ];
+
+/** The code reads another meaning, and the table is right. Text, why it matters. */
+export const WRONG: Array<[string, string]> = [
+  ['yes please call', 'read as a plain yes, not as "I want a call": a cold lead is asked once more'],
+];
+/** The code gives no answer: the text goes to the chat model. Nothing wrong is done, but nothing is done either. */
+export const UNREAD: Array<[string]> = [
+  // plain yes in everyday Hinglish and short English
+  ['haanji'], ['hanji'], ['ha'], ['jee haan'], ['bilkul'], ['ji bilkul'], ['haan bilkul'], ['zaroor'], ['haan kar dijiye'],
+  ['yaa'], ['ys'], ['yse'], ['y'], ['yes that works'], ['that works'], ['works for me'], ['yes you can'], ['yes u can'],
+  ['yes i am free'], ['yes confirm'], ['confirmed'], ['yes confirmed'],
+  // asks for the call
+  ['please call'], ['you can call'], ['call kar lijiye'], ['pls call'],
+  // ok
+  ['k'], ['done'], ['fine'], ["that's fine"], ['thats fine'], ['thik h'], ['tik hai'], ['theek h'], ['accha'], ['acha'],
+  ['acha thik hai'], ['alright'], ['ok great'], ['cool'], ['chalega'],
+  // no
+  ['noo'], ['na'], ['mat karo'], ['ok not interested'],
+];
+/** The code differs and is right on second look. Text, the code's meaning, why. */
+export const CODE_IS_RIGHT: Array<[string, Meaning, string]> = [
+  ['yes?', 'thumb', 'a yes typed as a question: our question goes once more'],
+  ['ok?', 'thumb', 'an ok typed as a question: our question goes once more'],
+  ['call mat karo', 'stop', 'the owner rule of before: words that forbid calls stop the number; the safest reading'],
+  ["don't call", 'stop', 'the owner rule of before: words that forbid calls stop the number; the safest reading'],
+  ['noted', 'none', 'no agreement to a time in it'],
+];
