@@ -180,8 +180,8 @@ describe('verify-prod-function-drift.sh covers the functions 0130 declares', () 
       const { token, lastEarlier } = byName(name);
       const earlier = earlierDeclarations(name);
       if (lastEarlier === null) {
-        // New in 0130: an old prod has no such function, so the regprocedure
-        // cast fails and the script counts the unreadable answer as a failure.
+        // New in 0130: an old prod has no such function, so its row says
+        // `missing` and the script counts that as a failure.
         expect(earlier).toEqual([]);
       } else {
         // The latest pre-0130 definition exists, so the comparison is real.
@@ -194,7 +194,8 @@ describe('verify-prod-function-drift.sh covers the functions 0130 declares', () 
     },
   );
 
-  it('fails closed on a function the database does not have', () => {
+  it('fails closed on a function the database does not have, and on a query that fails', () => {
+    expect(DRIFT_SCRIPT).toMatch(/elif \[ "\$pos" = "missing" \]; then\n[^\n]*does not exist[^\n]*\n\s+failures=\$\(\(failures \+ 1\)\)/);
     expect(DRIFT_SCRIPT).toMatch(
       /if ! out=\$\([\s\S]*?\); then\n\s+echo "::error::drift check could not query[^\n]*\n\s+failures=\$\(\(failures \+ 1\)\)/,
     );
