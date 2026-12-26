@@ -88,17 +88,19 @@ describe('app/web/vercel.json', () => {
     const NOT_IN_A_FRAME = { 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' };
 
     it('are on every page: no other site can show it inside its own', () => {
-      for (const path of ['/', '/index.html', '/dashboard', '/candidates/1', '/candidate/r1', '/candidate/r1/meeting', '/book', '/apis', '/favicon.svg']) {
+      for (const path of ['/', '/index.html', '/dashboard', '/candidates/1', '/candidate/r1', '/candidate/r1/meeting', '/book', '/apis', '/favicon.svg',
+        // The app itself answers these two as well: any address that is not a file and not under /api/.
+        '/api', '/candidate/r1/meet/other']) {
         expect(pageHeaders(path), path).toEqual({ ...EVERYWHERE, ...NOT_IN_A_FRAME });
       }
     });
 
     it('leave the Meet bridge free of the frame rule: the meeting bot decides how it opens that page', () => {
-      expect(pageHeaders('/candidate/r1/meet')).toEqual(EVERYWHERE);
+      for (const path of ['/candidate/r1/meet', '/candidate/r1/meet/']) expect(pageHeaders(path), path).toEqual(EVERYWHERE);
     });
 
     it('are not added to /api/, which sends its own (a stored picture has a stricter policy)', () => {
-      for (const path of ['/api', '/api/me', '/API/me', '/api/hiku/pictures/1']) expect(pageHeaders(path), path).toEqual({});
+      for (const path of ['/api/', '/api/me', '/API/me', '/api/hiku/pictures/1']) expect(pageHeaders(path), path).toEqual({});
     });
   });
 

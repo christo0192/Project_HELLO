@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "routes": [
     {
-      "src": "^/(?!api(?:/|$)).*$",
+      "src": "^/(?!api/).*$",
       "headers": {
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "strict-origin-when-cross-origin"
@@ -10,7 +10,7 @@
       "continue": true
     },
     {
-      "src": "^/(?!api(?:/|$)|candidate/r1/meet(?:/|$)).*$",
+      "src": "^/(?!api/|candidate/r1/meet/?$).*$",
       "headers": {
         "Content-Security-Policy": "frame-ancestors 'none'",
         "X-Frame-Options": "DENY"

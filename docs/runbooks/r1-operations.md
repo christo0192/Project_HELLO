@@ -7230,9 +7230,10 @@ is sent, and settles when it is booked.
 - **Credit.** The orb is "AI Glow" by alexrengised, CC BY 4.0, the file the Meet tile already
   bundles: credited in `app/web/THIRD_PARTY_NOTICES.md` and in
   `app/web/src/components/r1-meet-glow/assets/ai-glow.riv.NOTICE.txt`.
-- **Headers.** No change: the site serves no Content-Security-Policy header in production
-  (`app/web/vercel.json` sets none), exactly as for the Meet bridge page, so WASM compiles and the
-  same-origin `.wasm` and `.riv` fetches are allowed. If a CSP is ever enforced, it needs
+- **Headers.** The only Content-Security-Policy in production is `frame-ancestors 'none'`
+  (`app/web/vercel.json`; not on the Meet bridge page), which does not touch scripts or fetches, so
+  WASM compiles and the same-origin `.wasm` and `.riv` fetches are allowed. If a full policy is ever
+  enforced, it needs
   `'wasm-unsafe-eval'` in `script-src` for the orb and the tile; without it the orb falls back to
   the plain core on its own.
 - **Rollback.** There is no switch. Revert the squash commit of this change; the pages go back to
