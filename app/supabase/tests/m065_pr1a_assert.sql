@@ -1005,8 +1005,8 @@ begin
     perform screening_v2.end_phone_inbound_attempt_unbridged(a, 'barrier', _m065.at(0, 5));
     e := (_m065.att(a)).engagement_id;
     update screening_v2.phone_control set halted_at = _m065.at(-1), halt_reason = 'operator_pause', halt_actor_id = md5('m065:owner')::uuid where control_key = 'default';
-    insert into screening_v2.phone_test_gates (candidate_id, engagement_id, armed_by, expires_at, created_at)
-    values ((_m065.eng(e)).candidate_id, e, md5('m065:owner')::uuid, _m065.at(0, 1800), _m065.at(0, 100)) returning id into v_gate;
+    insert into screening_v2.phone_test_gates (candidate_id, engagement_id, actor_id, request_id, expires_at, created_at)
+    values ((_m065.eng(e)).candidate_id, e, md5('m065:owner')::uuid, 'm065-gate', _m065.at(0, 1800), _m065.at(0, 100)) returning id into v_gate;
     r := screening_v2.admit_phone_test_attempt(v_gate, e, 'initial', 'x', 60, _m065.at(0, 200));
     perform _m065.chk('L test gate', r->>'constraint' = 'state_not_admissible', r::text);
     perform _m065.undo();
