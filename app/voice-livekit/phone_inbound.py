@@ -475,7 +475,7 @@ def _order_after_now(said: str) -> bool:
 
 def without_wrong_number(text: Any) -> str:
     """The reply without its "wrong number", which hides a stop from the classifier."""
-    said = re.sub(r"\b(call(?:ing)? (?:this|the) )wrong (?=number\b)", r"\1", str(text or ""), flags=re.IGNORECASE)
+    said = re.sub(r"\b(call(?:ing)? )(?:this|the) wrong (?=number\b)", r"\1this ", str(text or ""), flags=re.IGNORECASE)
     return _WRONG_WORDS_RE.sub(" ", said)
 
 
@@ -1336,6 +1336,18 @@ def says_now_is_fine(text: Any) -> bool:
     after = re.sub(r"\bnot (?:busy|driving)\b|\b(?:do not|don't|dont|never|no need to) (?:call|phone|ring)(?: me| us)?(?: back)?(?: later)?\b", " ",
                    said[found[-1].end():], flags=re.IGNORECASE)
     return not _STILL_BUSY_RE.search(after)
+
+
+def would_rather_talk_now(text: Any) -> bool:
+    """"Don't call again, let's talk now": no stop, unless they also ask to be
+    removed or say that they are not interested."""
+    return (says_now_is_fine(text) or takes_the_call_now(text)) and not (
+        asks_for_the_list(text) or _REMOVE_OR_REFUSE_RE.search(str(text or "").replace("\u2019", "'")))
+
+
+_REMOVE_OR_REFUSE_RE = re.compile(
+    r"\b(?:remove|delete|block|erase|unsubscribe|hata\w*|take me off|never|ever|stop|quit|band karo|not interested|"
+    r"nahi chahiye|interest nahi|interested nahi)\b|\u0939\u091f\u093e|\u0928\u0939\u0940\u0902 \u091a\u093e\u0939\u093f\u090f", re.IGNORECASE)
 
 
 def wants_another_time(text: Any, *, read_as_callback: bool, judged_busy: bool) -> bool:

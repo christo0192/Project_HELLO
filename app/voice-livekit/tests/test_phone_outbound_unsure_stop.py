@@ -102,12 +102,12 @@ class TestUnsureOnACallWeMade(mid._OrchestratorCase):
 
 class TestTheReaderOfTheLeg(unittest.TestCase):
     def test_each_direction_has_its_own(self):
-        self.assertIs(phone.midcall_withdrawal_reader(inbound=False), phone.classify_outbound_midcall_withdrawal)
-        self.assertIs(phone.midcall_withdrawal_reader(inbound=True), phone.classify_inbound_midcall_withdrawal)
+        self.assertIs(agent_mod._midcall_withdrawal_reader(inbound=False), phone.classify_outbound_midcall_withdrawal)
+        self.assertIs(agent_mod._midcall_withdrawal_reader(inbound=True).func, phone.classify_inbound_midcall_withdrawal)
 
     def test_a_request_beside_not_interested_is_no_plain_decline(self):
         for inbound in (False, True):
-            read = phone.midcall_withdrawal_reader(inbound=inbound)
+            read = agent_mod._midcall_withdrawal_reader(inbound=inbound)
             for text in ("Not interested, don't call me again. That is what I hear every day.",
                          "Not interested in this. Stop calling me. I hear it all day."):
                 with self.subTest(text, inbound=inbound):
@@ -141,7 +141,7 @@ KEEP_ME = (
 REMOVE_ME = (
     "Why don't you just remove my number.", "You don't remove my number, stop calling me.",
     "Don't call me and remove my number.", "Don't call me again, delete my number.",
-    "Please remove my number, don't call.", "Remove my number from your list.",
+    "You did not remove my number.", "Please remove my number, don't call.", "Remove my number from your list.",
     "Don't delete my number, just stop calling me.",
     "I never want you to call me again.", "I don't ever want you to call me again.", "I hope you delete my number.",
     "I hope you never call me again.", "I hope you stop calling me.")
@@ -150,7 +150,7 @@ REMOVE_ME = (
 class TestKeepMyNumber(unittest.TestCase):
     def test_a_request_to_keep_the_number_is_no_stop(self):
         for inbound in (False, True):
-            read = phone.midcall_withdrawal_reader(inbound=inbound)
+            read = agent_mod._midcall_withdrawal_reader(inbound=inbound)
             for text in KEEP_ME:
                 with self.subTest(text, inbound=inbound):
                     self.assertIsNone(read(text))
@@ -158,9 +158,21 @@ class TestKeepMyNumber(unittest.TestCase):
                     # Nor is it a yes to the recording.
                     self.assertNotEqual(agent_mod.classify_answer_text(text), phone.CLASSIFY_HUMAN)
 
+    def test_rather_now_than_another_call_is_no_stop_at_the_gate(self):
+        for text in ("Dobara call mat karna, abhi baat karo.", "Main free hoon, dobara call mat karna.",
+                     "No need to call back, now is fine.", "No need to call again, we can talk now.",
+                     "दोबारा कॉल मत करना, अभी बोलिए.", "I don't want any call right now."):
+            with self.subTest(text):
+                self.assertFalse(phone.gate_reply_is_a_stop(text))
+                self.assertNotEqual(agent_mod.classify_answer_text(text), phone.CLASSIFY_HUMAN)
+        for text in ("Dobara call mat karna.", "Don't call me again, I am busy now.", "Now is fine, but remove my number.",
+                     "Not interested, don't call me again, I am free now."):
+            with self.subTest(text):
+                self.assertTrue(phone.gate_reply_is_a_stop(text))
+
     def test_an_order_beside_it_stays_one(self):
         for inbound in (False, True):
-            read = phone.midcall_withdrawal_reader(inbound=inbound)
+            read = agent_mod._midcall_withdrawal_reader(inbound=inbound)
             for text in REMOVE_ME:
                 with self.subTest(text, inbound=inbound):
                     self.assertIn(read(text), (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE))

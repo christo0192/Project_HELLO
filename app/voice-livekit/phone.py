@@ -11444,16 +11444,10 @@ def opt_out_is_not_now(text: Any) -> bool:
     return timed or bool(_NOT_NOW_CALL_AT_RE.search(rest) or _NOT_NOW_BUSY_RE.search(rest))
 
 
-#: "Did you block my number?" asks for no such thing.
-_ASKS_ABOUT_NUMBER_RE = re.compile(
-    r"\b(?:did|have|has)\s+\w+\s+(?:already\s+)?(?:remove|delete|block)[a-z]*\s+(?:my|this)\b", re.IGNORECASE)
-
-
 def _without_keep_number(value: str) -> str:
     """The turn without what asks us to KEEP them ("don't delete my number"),
     and "I never want you to call me" in plain words."""
-    return _ASKS_ABOUT_NUMBER_RE.sub(
-        " ", phone_inbound.in_plain_words(phone_inbound.without_keep_requests(value)))
+    return phone_inbound.in_plain_words(phone_inbound.without_keep_requests(value))
 
 
 #: ONE READER FOR BOTH MOMENTS. `_ask_clean` first writes a turn the same way
@@ -11755,6 +11749,8 @@ def _ask_is_ours(clean: str, match: "re.Match[str]") -> bool:
             return False  # "stop disturbing" needs its "me"
     elif kind == "calls" and not re.search(r"\b(?:any|more|further|these|those|your|such|from|spam)\b", got["calls"]):
         return False  # "I don't want calls" may be about the work
+    elif kind == "calls" and re.match(r" (?:(?:right |just )?now|today|at (?:the|this) moment)\b", clean[match.end():]):
+        return False  # "I don't want any call right now"
     elif kind == "calls" and _NOT_NOW_BUSY_RE.search(clean) and not re.search(
             r"\b(?:more|these|those|your|from|spam)\b", got["calls"]):
         return False  # "I don't want any calls, I am busy"
@@ -11898,12 +11894,6 @@ def _a_decline_with_a_request(found: str | None, value: str) -> bool:
         _ask_hits(_ask_clean(value), during=True))
 
 
-def midcall_withdrawal_reader(*, inbound: bool) -> Callable[[Any], str | None]:
-    """The reader of the leg during the questions, for its turns and for the
-    words nobody had read when the line dropped."""
-    return classify_inbound_midcall_withdrawal if inbound else classify_outbound_midcall_withdrawal
-
-
 def _only_a_stop(text: Any, *, sure: bool = False) -> bool:
     """Inside the screening: the turn is a request to us and nothing else.
 
@@ -11976,7 +11966,7 @@ def gate_reply_is_a_stop(text: Any) -> bool:
     alone when the judge is down.
     """
     text = _without_keep_number(_wd_normalise(text))
-    if opt_out_is_not_now(text):
+    if opt_out_is_not_now(text) or phone_inbound.would_rather_talk_now(text):
         return False
     if classify_midcall_withdrawal(text) == MIDCALL_OPT_OUT:
         return True
