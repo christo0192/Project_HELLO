@@ -63,7 +63,8 @@ const NEW_FUNCTIONS = [
   'whatsapp_natural_again', 'whatsapp_natural_after', 'whatsapp_natural_chat', 'whatsapp_natural_ask_role',
   'whatsapp_natural_choose', 'whatsapp_natural_pick', 'whatsapp_natural_thumb', 'whatsapp_natural_react',
   'whatsapp_natural_route', 'whatsapp_natural_history', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim',
-  'whatsapp_natural_settle', 'whatsapp_natural_hold', 'whatsapp_natural_expire',
+  'whatsapp_natural_settle', 'whatsapp_natural_hold', 'whatsapp_natural_expire', 'whatsapp_natural_settle_held',
+  'whatsapp_natural_not_stop', 'whatsapp_natural_chosen', 'whatsapp_natural_elsewhere',
 ];
 
 describe('placement', () => {

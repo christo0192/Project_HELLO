@@ -7,9 +7,9 @@
 --                      for 24 hours) right after a message the bot could not answer
 --   reply_*            how often each fixed text went out; `*_en` = with the natural words (whatsapp_messages.voice)
 --   calls_held_*       questions open now that hold calls (switch on): `no` = "Are you not interested?" on a cold
---                      application, `stop` = "Do you want us to stop?". Switching off frees their calls: look first.
---                      `no` stays until the chat worker has ended it after 48 hours: a number that only grows means
---                      the chat worker is off
+--                      application, `stop` = "Do you want us to stop?". Switching off settles the `no` ones (nobody
+--                      who typed "no" is called because of it) and lets go the other applications of a `stop` number.
+--                      `no` is settled after 48 hours; the ones that wrote again since stay, flagged for the team
 --   waiting_now        messages that wait for an answer now (more than a few means the chat worker is behind)
 with w as (select now() - interval '7 days' as since),
 msgs as (
