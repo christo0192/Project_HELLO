@@ -14645,12 +14645,19 @@ async def _run_native_phone_screening(
             )
             or _native_turn_predates_question(message, latest_assistant_anchor[0])
         )
+        # M013 S01 T07: THE POST-CONSENT REVOCATION WINDOW (consent leg only,
+        # until the first answer is accepted). The judge's `post_consent`
+        # verdict, started on the STT final, is read here BEFORE the C7
+        # withdrawal block: a judged busy asks one confirm question first; a
+        # judged decline/opt-out latches C7's own confirmation; a judged
+        # answer keeps the regex callback route from ending the screening.
+        # Inert in legacy mode and when the judge is unavailable.
         if (
             pending_terminal_reason.get("value") == phone.HALT_CANDIDATE_OPTED_OUT
             and not prior_speech_first_audio
             and phone.takes_back_dont_call_me(withdrawal["last_text"], text)
         ):
-            # "Don't call me." / "Now, I'm driving.": one turn, cut in two by
+            # Before that: "Don't call me." / "Now, I'm driving.": one turn, cut in two by
             # the transcriber, and nothing of the goodbye was heard yet. The
             # whole turn is read again as the ordinary turn it is.
             _interrupt_stale_reply()
@@ -14661,13 +14668,6 @@ async def _run_native_phone_screening(
             withdrawal["last_text"] = ""
             prior_reply_started = False
             _withdrawal_log("bare_stop_taken_back")
-        # M013 S01 T07: THE POST-CONSENT REVOCATION WINDOW (consent leg only,
-        # until the first answer is accepted). The judge's `post_consent`
-        # verdict, started on the STT final, is read here BEFORE the C7
-        # withdrawal block: a judged busy asks one confirm question first; a
-        # judged decline/opt-out latches C7's own confirmation; a judged
-        # answer keeps the regex callback route from ending the screening.
-        # Inert in legacy mode and when the judge is unavailable.
         revocation_route = await _revocation_turn(
             turn_ctx, text, continuation=withdrawal_continuation,
         )
