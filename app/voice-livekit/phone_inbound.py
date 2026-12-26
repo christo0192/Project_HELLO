@@ -458,6 +458,8 @@ def time_in_the_same_turn(text: Any) -> bool:
         return False
     # "Now is fine but stop calling me": the order is their last word.
     last = re.split(r"\b(?:but|lekin)\b", said, flags=re.IGNORECASE)[-1]
+    if last != said:  # "after today" is for good
+        last = re.sub(r"\b(?:after (?:today|now|tomorrow|this(?: call)?)|from (?:now on|now|today|tomorrow)(?: on)?)\b", " ", last, flags=re.IGNORECASE)
     return last == said or not nothing_but_the_order(last)
 
 
@@ -538,8 +540,9 @@ _CAUSE_THEN_KEEP_RE = re.compile(
 #: "who said I want to be removed", "when did I ask you to delete it".
 _WHO_SAID_SO_RE = re.compile(
     r"\b(?:who (?:said|says|told|asked|has told|has asked)(?: (?:you|them))?|(?:when|where|why) (?:did|would|should|have|had) i(?: ever)? (?:say|said|ask|asked|tell|told|want|request|requested)(?: (?:you|them))?|"
-    r"(?:i|we) (?:never|did not|didn't|didnt|have not|haven't|have never|never have)(?: ever)? (?:say|said|ask|asked|tell|told|want|wanted|mean|meant|request|requested)(?: (?:you|them|anyone|anybody|your people))?)"
-    rf"(?: that)?(?: (?:i|we) (?:want|wanted|asked|told|said)(?: (?:you|them))?)?(?: for)?(?: to)? {_ASKED_OF_US}(?![\w'])(?: *\?)?", re.IGNORECASE)
+    r"(?:i|we) (?:never|did not|didn't|didnt|have not|haven't|have never|never have)(?: ever)? (?:say|said|ask|asked|tell|told|want|wanted|mean|meant|request|requested)(?: (?:you|them|anyone|anybody|your people))?|"
+    r"(?:i|we)(?: am| are|'m|'re) not (?:saying|asking|telling|requesting|wanting)(?: (?:you|them|your people))?(?!.{0,120}\b(?:i'm|i am) (?:telling|ordering|warning)\b))"
+    rf"(?: that)?(?: (?:you|they) (?:should|must|can|could|have to|need to|ought to))?(?: (?:i|we) (?:want|wanted|asked|told|said)(?: (?:you|them))?)?(?: for)?(?: to)? {_ASKED_OF_US}(?![\w'])(?: *\?)?", re.IGNORECASE)
 _HINDI_ITEMS = r"(?:aap|aapne|aap ne|aap logo ne|aap logon ne|tum|tumne|tum ne|usne|unhone|mera|meri|mere|mujhe|hamara|phone|number|nambar|naam|name|details|call|calls|calling|list se|ko|karna|yeh|ye|is|ise|isko|phir|to|sir|ji)"
 _DEVANAGARI_ITEMS = "(?:\u0906\u092a|\u0906\u092a\u0928\u0947|\u0906\u092a \u0928\u0947|\u0906\u092a \u0932\u094b\u0917\u094b\u0902 \u0928\u0947|\u0924\u0941\u092e\u0928\u0947|\u0909\u0938\u0928\u0947|\u0909\u0928\u094d\u0939\u094b\u0902\u0928\u0947|\u092e\u0947\u0930\u093e|\u092e\u0947\u0930\u0940|\u092e\u0947\u0930\u0947|\u092e\u0941\u091d\u0947|\u0939\u092e\u093e\u0930\u093e|\u092b\u094b\u0928|\u092b\u093c\u094b\u0928|\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930|\u0928\u093e\u092e|\u0915\u0949\u0932|\u0932\u093f\u0938\u094d\u091f \u0938\u0947|\u0915\u094b|\u0915\u0930\u0928\u093e|\u092f\u0939|\u092f\u0947|\u0907\u0938\u0947|\u0907\u0938\u0915\u094b|\u092b\u093f\u0930|\u0924\u094b|\u0938\u0930|\u091c\u0940)"
 _HINDI_REMOVE = (
@@ -554,10 +557,10 @@ _DEVANAGARI_REMOVED = (
 #: "Maine kab se bola" (for how long have I been telling you) is a complaint.
 _HINDI_NEVER_SAID_RE = re.compile(
     r"\b(?:(?:maine|mene|main ne|mai ne|humne|hum ne) (?:(?:aapko|aapse|aap ko|aap se|to|toh|kisi ko|kisi se|aisa) )*(?:(?:kabhi|kab) (?!se\b)(?:(?:aapko|aapse|to|aisa) )*)?(?:(?:nahi|nahin|nai|na) )?"
-    r"(?:bola|boli|kaha|kahi|kha|manga|maanga)|(?:kisne|kis ne) (?:(?:aapko|aapse|aap ko|aap se) )?(?:bola|kaha|kha))(?: (?:hai|tha|ki|ke|aapko|aapse|aap ko))*"
+    r"(?:bola|boli|kaha|kahi|kha|manga|maanga)|(?:main|mai|mein|hum) (?:(?:ye|yeh|aisa|aapko|aapse|to) )*(?:nahi|nahin|nai) (?:(?:ye|yeh|aisa) )?(?:bol|keh|kah) (?:raha|rahi|rahe)(?: (?:hoon|hun|hu|hain))?|(?:kisne|kis ne) (?:(?:aapko|aapse|aap ko|aap se) )?(?:bola|kaha|kha))(?: (?:hai|tha|ki|ke|aapko|aapse|aap ko))*"
     rf" (?:{_HINDI_ITEMS} ){{0,8}}{_HINDI_REMOVE}(?![\w'])"
     rf"|\b(?:{_HINDI_ITEMS} ){{0,8}}{_HINDI_REMOVE} (?:(?:maine|mene|humne) )?(?:(?:kabhi|kab) (?!se\b))?(?:(?:maine|mene|humne) )?(?:nahi |nahin |kisne |kis ne )?(?:bola|kaha|kha)\b"
-    "|(?<![\\u0900-\\u097f])(?:(?:\u092e\u0948\u0902\u0928\u0947|\u092e\u0948\u0928\u0947|\u0939\u092e\u0928\u0947) (?:(?:\u0906\u092a\u0915\u094b|\u0906\u092a\u0938\u0947|\u0924\u094b|\u0915\u093f\u0938\u0940 \u0915\u094b|\u0910\u0938\u093e) )*(?:(?:\u0915\u092d\u0940|\u0915\u092c) (?!\u0938\u0947(?: |$))(?:(?:\u0906\u092a\u0915\u094b|\u0906\u092a\u0938\u0947|\u0924\u094b) )*)?(?:(?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940) )?(?:\u092c\u094b\u0932\u093e|\u092c\u094b\u0932\u0940|\u0915\u0939\u093e)|\u0915\u093f\u0938\u0928\u0947 (?:(?:\u0906\u092a\u0915\u094b|\u0906\u092a\u0938\u0947) )?(?:\u092c\u094b\u0932\u093e|\u0915\u0939\u093e))(?: (?:\u0939\u0948|\u0925\u093e|\u0915\u093f|\u0915\u0940|\u0915\u0947|\u0906\u092a\u0915\u094b|\u0906\u092a\u0938\u0947))*"
+    "|(?<![\\u0900-\\u097f])(?:(?:\u092e\u0948\u0902\u0928\u0947|\u092e\u0948\u0928\u0947|\u0939\u092e\u0928\u0947) (?:(?:\u0906\u092a\u0915\u094b|\u0906\u092a\u0938\u0947|\u0924\u094b|\u0915\u093f\u0938\u0940 \u0915\u094b|\u0910\u0938\u093e) )*(?:(?:\u0915\u092d\u0940|\u0915\u092c) (?!\u0938\u0947(?: |$))(?:(?:\u0906\u092a\u0915\u094b|\u0906\u092a\u0938\u0947|\u0924\u094b) )*)?(?:(?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940) )?(?:\u092c\u094b\u0932\u093e|\u092c\u094b\u0932\u0940|\u0915\u0939\u093e)|(?:\u092e\u0948\u0902|\u092e\u0948|\u0939\u092e) (?:(?:\u092f\u0939|\u092f\u0947|\u0910\u0938\u093e|\u0906\u092a\u0915\u094b|\u0906\u092a\u0938\u0947|\u0924\u094b) )*(?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940) (?:(?:\u092f\u0939|\u092f\u0947|\u0910\u0938\u093e) )?(?:\u092c\u094b\u0932|\u0915\u0939) (?:\u0930\u0939\u093e|\u0930\u0939\u0940|\u0930\u0939\u0947)(?: (?:\u0939\u0942\u0902|\u0939\u0942\u0901|\u0939\u0941|\u0939\u0948\u0902))?|\u0915\u093f\u0938\u0928\u0947 (?:(?:\u0906\u092a\u0915\u094b|\u0906\u092a\u0938\u0947) )?(?:\u092c\u094b\u0932\u093e|\u0915\u0939\u093e))(?: (?:\u0939\u0948|\u0925\u093e|\u0915\u093f|\u0915\u0940|\u0915\u0947|\u0906\u092a\u0915\u094b|\u0906\u092a\u0938\u0947))*"
     f" (?:{_DEVANAGARI_ITEMS} ){{0,8}}{_DEVANAGARI_REMOVE}(?![\\u0900-\\u0963])"
     f"|(?<![\\u0900-\\u097f])(?:{_DEVANAGARI_ITEMS} ){{0,8}}{_DEVANAGARI_REMOVE} (?:(?:\u092e\u0948\u0902\u0928\u0947|\u092e\u0948\u0928\u0947|\u0939\u092e\u0928\u0947) )?(?:(?:\u0915\u092d\u0940|\u0915\u092c) (?!\u0938\u0947(?: |$)))?(?:(?:\u092e\u0948\u0902\u0928\u0947|\u092e\u0948\u0928\u0947|\u0939\u092e\u0928\u0947) )?(?:\u0928\u0939\u0940\u0902 |\u0928\u0939\u0940 |\u0915\u093f\u0938\u0928\u0947 )?(?:\u092c\u094b\u0932\u093e|\u0915\u0939\u093e)(?![\\u0900-\\u0963])", re.IGNORECASE)
 #: The same, checked for a real "not", "when" or "who" in it.
@@ -1385,6 +1388,52 @@ _NAMING_RE = re.compile(
     r"(?:an?|the wrong)\b(?! (?:second|third|fourth|hundred\w*|few|lot|couple|single|again|time)\b)(?: [\w'-]+){0,2}", re.IGNORECASE)
 
 
+# "Remove my number": a time beside it changes nothing. A time belongs to
+# "don't call me", never to a removal.
+_THEIR_RECORD = r"(?:my|our|this|the) (?:(?:phone|mobile|contact|own|personal) )?(?:number|name|details?|contact|data|records?|info|information)"
+_THEIR_LIST = r"(?: (?:off|from|out of|in|on|to)(?: (?:your|the|this|that|any|all|a))?(?: [\w']+){0,3}? (?:lists?|databases?|records?|systems?|registry|register))"
+_REMOVES_RE = re.compile(
+    rf"\b(?:(?:remove|delete|erase|unsubscribe|block|take off|take out) |take (?=(?:me|us|{_THEIR_RECORD}) (?:off|out|from)\b))(?:{_THEIR_RECORD}(?! (?:from|on|in|of) (?:my|the|this) (?:cv|resume|profile|form|application)\b)"
+    rf"|(?:me|us)(?={_THEIR_LIST}\b| off\b| (?:please|now|later|after|for now|today|tomorrow|sir|madam|and|then|thanks?|ok|okay)\b| *$))"
+    rf"|\bunsubscribe\b|\b(?:put|add|mark|register|place) (?:me|us|{_THEIR_RECORD})(?: (?:on|in|to|as|into))?(?: (?:your|the|a|any))?(?: \w+)?"
+    r" (?:do[- ]not[- ](?:call|contact|disturb)|don't[- ]call|dnd|dnc|no[- ]call)\b", re.IGNORECASE)
+#: Before the verb: not an order, or not one to us.
+_NO_ORDER_BEFORE_RE = re.compile(
+    r"(?:\b(?:not|never|cannot)|n't)(?: (?:you|we|i|ever|just|please|even|want|have|need|to|people|guys))*$|"
+    r"\b(?:why|who|did|have|has|had|if|when|whether|hope|hopefully|afraid|worried|keep|always|how|i|we|"
+    r"(?:will|would|do|does|are|is) (?:you|they))$|"
+    r"\b(?:why|who|did|have|has|had|if|when|whether|hope|hopefully|afraid|worried|how|will you|would you|do you|are you|"
+    r"i will|i'll|i can|i|we|i would)\b(?! (?:want|need|told|asked|said|am|request|would like|wish|insist|beg)\b)(?!.*\b(?:please|just|then|now|but|and)$)", re.IGNORECASE)
+_HINDI_REMOVES_RE = re.compile(
+    rf"\b(?:number|nambar|naam|name|details|mujhe|contact)(?: {_HINDI_ITEMS}| se| list){{0,4}} "
+    r"(?:(?:delete|remove|block|unsubscribe) (?:karo|kar do|kar dena|kijiye|kijiyega|kar dijiye|karein|kariye|kar dijiyega)|hatao|hata do|hata dena|hataiye|hata dijiye|hatayein|mitao|mita do|mita dijiye|"
+    r"(?:list|database) (?:se|mein|me) (?:nikal do|nikalo|nikal dijiye))\b|"
+    r"\b(?:mujhe|number|nambar) (?:\w+ )?(?:do not call|dnd|dnc)(?: list)? (?:mein|me|pe|par) (?:daal|dal|add|rakh)\w*\b|"
+    f"(?:\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930|\u0928\u093e\u092e|\u092e\u0941\u091d\u0947)(?: {_DEVANAGARI_ITEMS}| \u0938\u0947| \u0932\u093f\u0938\u094d\u091f){{0,4}} "
+    "(?:(?:\u0921\u093f\u0932\u0940\u091f|\u0930\u093f\u092e\u0942\u0935|\u092c\u094d\u0932\u0949\u0915) (?:\u0915\u0930\u094b|\u0915\u0930 \u0926\u094b|\u0915\u0930 \u0926\u0947\u0928\u093e|\u0915\u0940\u091c\u093f\u090f|\u0915\u0940\u091c\u093f\u092f\u0947|\u0915\u0930 \u0926\u0940\u091c\u093f\u090f|\u0915\u0930\u0947\u0902|\u0915\u0930\u093f\u090f)|\u0939\u091f\u093e\u0913|\u0939\u091f\u093e \u0926\u094b|\u0939\u091f\u093e \u0926\u0947\u0928\u093e|\u0939\u091f\u093e\u0907\u090f|\u0939\u091f\u093e\u0907\u092f\u0947|\u0939\u091f\u093e \u0926\u0940\u091c\u093f\u090f|\u092e\u093f\u091f\u093e\u0913|\u092e\u093f\u091f\u093e \u0926\u094b|(?:\u0932\u093f\u0938\u094d\u091f|\u0921\u0947\u091f\u093e\u092c\u0947\u0938) \u0938\u0947 \u0928\u093f\u0915\u093e\u0932(?:\u094b| \u0926\u094b| \u0926\u0940\u091c\u093f\u090f))(?![\\u0900-\\u0963])",
+    re.IGNORECASE)
+
+
+def orders_a_removal(text: Any) -> bool:
+    """An order to us to take them off our list, whatever else is in the turn."""
+    said = " ".join(without_keep_requests(text).replace("\u2019", "'").split())
+    for part in re.split(r"[.,!?;:\u0964]|\b(?:but|lekin|because)\b|\u0932\u0947\u0915\u093f\u0928", said, flags=re.IGNORECASE):
+        part = " ".join(part.split())
+        if _OTHERS_RE.search(part) or _OTHERS_HINDI_RE.search(part):
+            continue
+        if _HINDI_REMOVES_RE.search(part):
+            return True
+        if any(not _NO_ORDER_BEFORE_RE.search(part[:found.start()].strip()) for found in _REMOVES_RE.finditer(part)):
+            return True
+    return False
+
+
+#: "Will you delete my number after this?" asks what will happen. The judge
+#: reads it before the questions; with "please" it is an order.
+_WILL_YOU_RE = re.compile(
+    rf"\b(?:will you|are you going to)(?! (?:please|kindly)\b)(?: (?:also|just|then|now|people|guys))* {_REMOVING}(?![\w'])(?!.{{0,120}}\b(?:please|kindly)\b)", re.IGNORECASE)
+
+
 def _without_a_name_for_it(text: str) -> str:
     return _NAMING_RE.sub(" ", text)
 
@@ -1417,6 +1466,21 @@ NO_STOP_AFTER_ALL: tuple[tuple[str, Callable[[str], str], bool], ...] = (
 )
 
 
+_NOT_INTERESTED_RE = re.compile(
+    r"\bnot (?:at all |really |even )?interested\b|\bno interest\b|\binterest(?:ed)? (?:nahi|nahin)\b|"
+    "\u0907\u0902\u091f\u0930\u0947\u0938\u094d\u091f(?:\u0947\u0921)? \u0928\u0939\u0940\u0902", re.IGNORECASE)
+#: "Don't call me now, I'm not interested" is not about the moment.
+_ABOUT_THE_MOMENT = (without_a_passing_no, _unless_another_time)
+
+
+def refuses_the_job(text: Any) -> bool:
+    return _NOT_INTERESTED_RE.search(str(text or "")) is not None
+
+
+def asks_if_we_will(text: Any) -> bool:
+    return _WILL_YOU_RE.search(str(text or "")) is not None
+
+
 def heard_as_a_stop(text: Any, classify: Callable[..., Any], *, during: bool = False) -> bool:
     """Does the shared reader hear a stop once the exceptions are taken out?"""
     import phone  # noqa: PLC0415 — the verdict names; no cycle at call time
@@ -1424,8 +1488,9 @@ def heard_as_a_stop(text: Any, classify: Callable[..., Any], *, during: bool = F
     rest = str(text or "").replace("\u2019", "'")
     if classify(rest) != phone.CLASSIFY_OPT_OUT:
         return False
+    refuses = refuses_the_job(rest)
     for _, without, only_during in NO_STOP_AFTER_ALL:
-        if only_during and not during:
+        if only_during and not during or (without in _ABOUT_THE_MOMENT and refuses):
             continue
         rest = without(rest)
         if not rest.strip(" ,.!?;:") or classify(rest) != phone.CLASSIFY_OPT_OUT:
@@ -1442,7 +1507,7 @@ def inbound_reader(classify: Callable[..., Any]) -> Callable[..., Any]:
     import phone  # noqa: PLC0415 — the verdict names; no cycle at call time
 
     def read(text: Any, **kwargs: Any) -> Any:
-        if heard_as_a_stop(text, classify):
+        if orders_a_removal(text) or heard_as_a_stop(text, classify):
             return phone.CLASSIFY_OPT_OUT
         verdict = _read_turn(text, **kwargs)
         if verdict is None and states_not_them(text, None):
@@ -1475,7 +1540,7 @@ def inbound_reader(classify: Callable[..., Any]) -> Callable[..., Any]:
             if said != str(text or "").replace("\u2019", "'"):
                 verdict = classify(said, **kwargs) if said.strip(" ,.") else phone.CLASSIFY_CALLBACK_REQUESTED
                 verdict = None if verdict == phone.CLASSIFY_HUMAN else verdict
-        if verdict == phone.CLASSIFY_OPT_OUT or asks_to_stop_calls(text) or _complains_of_a_wrong_number(text):
+        if verdict == phone.CLASSIFY_OPT_OUT or asks_to_stop_calls(_WILL_YOU_RE.sub(" ", str(text or ""))) or _complains_of_a_wrong_number(text):
             return phone.CLASSIFY_OPT_OUT
         if verdict == phone.CLASSIFY_WRONG_NUMBER and classify(
                 without_wrong_number(text), **kwargs) == phone.CLASSIFY_OPT_OUT:

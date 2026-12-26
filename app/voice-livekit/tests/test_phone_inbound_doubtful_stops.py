@@ -329,6 +329,79 @@ class HeardByTheSharedReader(unittest.TestCase):
         "Don't call me again. I am sick.", "Don't call me again; I am serious.",
     )
 
+    #: A time belongs to "don't call me", never to "remove my number"; and with
+    #: "not interested" beside it, "not now" is not about the moment.
+    WHATEVER_THE_TIME = (
+        "Okay now, and please remove my number.",
+        "I'm free now, but please remove my number from your list after this.",
+        "Now is fine. Please delete my number from your database.",
+        "Yes, now is fine, but remove my number after that.", "I will call you later. Please remove my number.",
+        "Talk later, and delete my number.", "Remove my number for now.",
+        "Don't call me later or ever, remove me from the list.", "Take me off your list for two weeks.",
+        "I'm driving now, delete my details later.", "Please block my number until next year.",
+        "Put me on the do not call list from tomorrow.", "Call me later. No, remove my number.",
+        "Can you remove my number later?", "Could you please delete my number after this call?",
+        "I want you to remove my number today.", "You can delete my number now.", "Unsubscribe me for now.",
+        "Abhi busy hoon, mera number delete kar do.", "Baad mein mera number list se hata dena.",
+        "अभी बिजी हूं, मेरा नंबर हटा दो।", "बाद में मेरा नंबर डिलीट कर देना।",
+        "Kal call mat karna, mera number list se hata do.",
+        "I told you yesterday to remove my number, I am in a meeting.", "Erase my contact details, later is no good.",
+        "Now is okay, but delete my number after this call.", "I am free now, but don't call me again after today.",
+        "Abhi baat kar sakte hain, lekin uske baad mera number hata do.",
+        "We can talk now, but take my number off your list tomorrow.", "I'm busy now, remove my number.",
+        "I was sleeping until now, delete my number.", "Not today, and please remove my number from your list.",
+        "I told you yesterday, remove my number.", "Don't call me now, I'm not interested.",
+        "I'm not interested, don't call me now.", "Please don't call me now, I am not interested in this job.",
+        "I am not interested, please don't call me later.", "Will you please remove my number?",
+        "Will you delete my number please?", "Can you remove my number?", "Could you delete my number?",
+        "Would you please remove my number?", "Will you stop calling me?",
+        "I'm not asking you, I'm telling you, delete my number.",
+        "I am not asking you to remove my number, I'm telling you to remove it.",
+        "I am not saying anything, delete my number.", "I'm not saying it again, remove my number.",
+    )
+    NOT_ORDERED = (
+        "Don't call me now, call me later.", "Don't call me today, tomorrow is fine.",
+        "Now is fine, don't call me later.", "Please don't call me in the morning, evening is better.",
+        "I'm driving, don't call me now.", "Don't remove my number, call me later.",
+        "Please don't delete my number, I'm driving now.", "Did you delete my number? Call me later.",
+        "Why did you remove my number, I am free now.",
+        "I removed my number from the old CV, now is fine.", "I will delete my number from the other site later.",
+        "Can you block a slot later?", "Block my calendar for tomorrow.", "Take my interview later.",
+        "Take my name as Priya, now is fine.", "If you remove my number I will miss the call later.",
+        "Please take my new number, call me later.", "Remove my number from my resume later.",
+        "Customers say remove my number, I call later.", "Mera number delete mat karo, baad mein call karo.",
+        "मेरा नंबर मत हटाओ, बाद में कॉल करो।", "Take my details later please.",
+        "I have to take my mother out, call me later.", "Don't call me tomorrow, now is fine.",
+        "Please don't call me before six, call me after that.", "Don't call me at work, call me in the evening.",
+        "Abhi call mat karo, shaam ko karna.", "Don't call me later, let's talk now.",
+        "No, don't call back, now is fine.", "I am free now but don't call me after six.",
+        "I am not saying delete my number.", "I'm not saying remove me from the list.",
+        "I'm not asking you to remove my number.", "I am not telling you to stop calling me.",
+        "I did not say that you should delete my number.", "मैं नहीं बोल रहा कि नंबर डिलीट करो",
+        "Main nahi bol raha ki number delete karo.", "Main ye nahi keh rahi hoon ki mera number hatao.",
+        "I never said you should remove me from the list.",
+    )
+    WILL_YOU = (
+        "Will you remove my number if I reschedule to later?",
+        "Will you delete my number after this?", "Will you remove me from the list if I miss this?",
+        "Will you block my number?", "Are you going to delete my number?",
+    )
+
+    def test_a_removal_is_an_order_whatever_the_time(self):
+        for lines, ordered in ((self.WHATEVER_THE_TIME, True), (self.NOT_ORDERED, False)):
+            for line in lines:
+                for text in {line, re.sub("[.,!?\u0964]", "", line).lower()} if ordered else {line}:
+                    with self.subTest(text=text):
+                        self.assertEqual(read(text) == phone.CLASSIFY_OPT_OUT, ordered)
+                        self.assertEqual(
+                            self.during(text) in (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE), ordered)
+
+    def test_will_you_is_a_question(self):
+        for text in self.WILL_YOU:
+            with self.subTest(text=text):
+                self.assertNotEqual(read(text), phone.CLASSIFY_OPT_OUT)
+                self.assertEqual(self.during(text), phone.MIDCALL_UNSURE)
+
     @staticmethod
     def during(text):
         return phone.classify_inbound_midcall_withdrawal(text, agent_mod.classify_answer_text)
@@ -375,26 +448,32 @@ def _every_line() -> tuple[str, ...]:
 
 #: A name, a time, a phone, how they work, or now is fine: no stop on purpose.
 _PASSED = (
-    "Do not call me Mrs Priya, call me Priya.", "Do not call me for two days.", "Don't call me Priya, it's Priyanka.",
+    "Customers say remove my number, I call later.", "Do not call me Mrs Priya, call me Priya.",
+    "Do not call me for two days.", "Don't call me Priya, it's Priyanka.",
     "Don't call me an expert, I am still learning.", "Don't call me at this moment please.",
-    "Don't call me for an hour, I'm driving.", "Don't call me ma'am, just Priya.",
-    "Don't call me ma'am, yes I'm Priya.", "Don't call me now, call later.", "Don't call me now, call me tomorrow.",
+    "Don't call me at work, call me in the evening.", "Don't call me for an hour, I'm driving.",
+    "Don't call me later, let's talk now.", "Don't call me ma'am, just Priya.", "Don't call me ma'am, yes I'm Priya.",
+    "Don't call me now, call later.", "Don't call me now, call me later.", "Don't call me now, call me tomorrow.",
     "Don't call me on this phone, use my other number.", "Don't call me please on my office number.",
-    "Don't call me so early.", "Don't call me this week.", "Don't call me today.", "Don't call me until six.",
+    "Don't call me so early.", "Don't call me this week.", "Don't call me today, tomorrow is fine.",
+    "Don't call me today.", "Don't call me tomorrow, now is fine.", "Don't call me until six.",
     "Don't call me, I am driving.", "Don't call me, I will call you back in the evening.",
     "Don't call me, you know, right now.", "Don't call on weekdays.", "Don't call this a scam, I was only asking.",
-    "I do not call again after three tries.", "I don't call after nine at night.",
-    "I never stop calling until I get a clear answer.", "I would never stop calling a lead",
-    "My manager told me to stop calling on Sundays.", "No, don't call me later, now is fine.",
+    "I am free now but don't call me after six.", "I do not call again after three tries.",
+    "I don't call after nine at night.", "I never stop calling until I get a clear answer.",
+    "I would never stop calling a lead", "I'm driving, don't call me now.",
+    "If you remove my number I will miss the call later.", "My manager told me to stop calling on Sundays.",
+    "No, don't call back, now is fine.", "No, don't call me later, now is fine.",
     "Now is fine but don't call me later.", "Now is fine, don't call me later.",
-    "Please don't call me madam, I'm Priya.", "Stop calling and tell me what you want.",
-    "Stop, don't call back later, we can talk now.",
+    "Please don't call me before six, call me after that.", "Please don't call me in the morning, evening is better.",
+    "Please don't call me madam, I'm Priya.", "Remove my number from my resume later.",
+    "Stop calling and tell me what you want.", "Stop, don't call back later, we can talk now.",
 )
 #: These get the check question during the questions.
 PASSED_BEFORE = _PASSED + (
     "Don't call me again and again, tell me now.", "Don't call me again please tonight.",
     "Don't call me again, let's talk now.", "Now is fine. Don't call me again.",
-    "Okay now, and please remove my number.", "Stop calling me please right now, I'm in a meeting.",
+    "Stop calling me please right now, I'm in a meeting.", "Will you remove my number if I reschedule to later?",
     "You never stop calling me.",
 )
 PASSED_DURING = _PASSED + (
