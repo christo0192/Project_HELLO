@@ -49,7 +49,8 @@ So a web page can be live before the API and the tables it needs.
 - `docs/runbooks/`: how each part is run, switched on and rolled back.
 - `docs/adr/`: architecture decisions.
 - `docs/configuration.md` and `config/environment.schema.json`: settings.
-- `CONTRIBUTING.md`: repository and dependency rules.
+- `CONTRIBUTING.md`: repository and dependency rules. Its request for a
+  `PLAN.md` task number is no longer followed.
 
 `PLAN.md`, `docs/HANDOVER.md`, `docs/current-state.md`, `app/README.md` and
 `config/current-state.json` are records from August 2026 or earlier. They
