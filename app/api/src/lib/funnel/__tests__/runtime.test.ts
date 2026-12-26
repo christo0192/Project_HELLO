@@ -19,6 +19,40 @@ function clientReturning(result: { data?: unknown; error?: unknown }): {
 }
 
 describe('createFunnelRuntime', () => {
+  it.each([
+    ['diff', { status: 'ok', rows: 0, changed: 0 }, 890_000, 900_000],
+    // No refresh on view in this mode: an idle pass is repeated after a minute.
+    ['rebuild', { status: 'ok', rows: 0 }, 1_000, 60_000],
+  ] as const)('an idle loop in %s mode rests for the right time', async (mode, answer, least, most) => {
+    vi.stubEnv('SCHEDULER_INTERVAL_MODE', 'honor');
+    try {
+      const { client } = clientReturning({ data: answer });
+      const delays: number[] = [];
+      let fire: () => void = () => undefined;
+      const handle = createFunnelRuntime({
+        config: { ...ENABLED, mode },
+        client,
+        scheduler: {
+          setTimer: (fn, ms) => { delays.push(ms); fire = fn; return {}; },
+          clearTimer: () => undefined,
+          random: () => 0.999,
+        },
+      })!;
+      handle.scheduler.start();
+      for (let i = 1; i <= 5; i += 1) {
+        fire();
+        await vi.waitFor(() => expect(delays).toHaveLength(i + 1));
+      }
+      for (const ms of delays.slice(1)) {
+        expect(ms).toBeGreaterThan(least);
+        expect(ms).toBeLessThanOrEqual(most);
+      }
+      await handle.scheduler.stop();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('constructs nothing when the gate is closed', () => {
     const handle = createFunnelRuntime({ config: { ...ENABLED, enabled: false } });
     expect(handle).toBeNull();

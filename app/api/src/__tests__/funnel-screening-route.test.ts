@@ -273,12 +273,34 @@ describe('GET /api/funnel/summary — FUNNEL_ROLLUP_MODE (M045 S6)', () => {
     expect(JSON.stringify(res.body)).not.toContain('permission denied');
   });
 
-  it('the admin twin never refreshes on view', async () => {
+  it('diff: the admin twin refreshes on view too, and says when the figures were checked', async () => {
     process.env.FUNNEL_ROLLUP_MODE = 'diff';
     env.funnelObservabilityEnabled = true;
+    mockSupabase.rpc.mockResolvedValue({
+      data: { status: 'ok', rows: 1, changed: 0, checked_at: '2026-12-11T10:00:05.000Z' },
+      error: null,
+    });
     const res = await auth(request(app(admin())).get('/api/admin/funnel/summary'));
     expect(res.status).toBe(200);
-    expect(mockSupabase.rpc).not.toHaveBeenCalled();
+    expect(mockSupabase.rpc).toHaveBeenCalledTimes(1);
+    expect(mockSupabase.rpc).toHaveBeenCalledWith('refresh_funnel_rollup_diff', {
+      p_window_days: env.funnelRollupWindowDays,
+    });
+    expect(res.body.meta).toMatchObject({
+      rollup_refreshed_at: '2026-12-11T10:00:05.000Z',
+      rollup_freshness_known: true,
+    });
+  });
+
+  it('diff: when the refresh fails, the admin twin serves the stored figures with no newer time', async () => {
+    process.env.FUNNEL_ROLLUP_MODE = 'diff';
+    env.funnelObservabilityEnabled = true;
+    mockSupabase.rpc.mockRejectedValue(new Error('permission denied'));
+    const res = await auth(request(app(admin())).get('/api/admin/funnel/summary'));
+    expect(res.status).toBe(200);
+    expect(res.body.totals.dialed).toBe(3);
+    expect(res.body.meta.rollup_refreshed_at).toBeNull();
+    expect(JSON.stringify(res.body)).not.toContain('permission denied');
   });
 });
 

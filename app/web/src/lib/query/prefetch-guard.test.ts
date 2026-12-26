@@ -319,6 +319,12 @@ describe('every prefetchable read writes nothing when read (design 3m)', () => {
     expect(refresher).toMatch(/refresh_funnel_rollup_diff/);
   });
 
+  it('the admin funnel summary is refused for the same reason', () => {
+    expect(handlerSource('admin.ts', /adminRouter\.get\('\/funnel\/summary',/)).toMatch(REFRESH_ON_READ);
+    expect(WRITE_ON_READ_READS as readonly string[]).toContain('GET /api/admin/funnel/summary');
+    expect(PREFETCHABLE_READS as readonly string[]).not.toContain('GET /api/admin/funnel/summary');
+  });
+
   it('the server list reads are refused because they may refresh rows while answering', () => {
     const reader = readFileSync(resolve(process.cwd(), '../api/src/lib/candidate-list-read.ts'), 'utf8');
     expect(reader).toMatch(/READ REPAIR/);

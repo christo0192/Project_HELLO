@@ -332,7 +332,8 @@ export function createLoopScheduler(options: LoopSchedulerOptions): LoopSchedule
       counter(`${prefix}_scheduler_tick`, 1, { loop: loop.name });
     } catch {
       // Sanitized: the error message is deliberately not captured or logged —
-      // it can carry provider text. The counters are the signal.
+      // it can carry provider text. The counter is the signal: it writes a
+      // warning with this loop's name (lib/metrics.ts `logCounter`).
       s.errors += 1;
       s.consecutiveErrors += 1;
       counter(`${prefix}_scheduler_tick_error`, 1, { loop: loop.name });

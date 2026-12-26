@@ -246,8 +246,8 @@ describe('the stored report and its card equal the source routes (design S7 done
     STEPS.forEach((s, i) => expect(impactRows.get(L[`impact.${s}`]), s).toBe(REACHED[i]));
     expect(impactRows.get(L['impact.verdict_select'])).toBe(22);
     expect(blocks[2].rows.map((r) => r.label)).toEqual([
-      'Assessed (all time, all jobs you can see)', 'Average score (all time, all jobs you can see)', 'Advance (all time, all jobs you can see)',
-      'Hold (all time, all jobs you can see)', 'Reject (all time, all jobs you can see)',
+      'Assessed (all time, all jobs you can see)', 'Average score (all time, all jobs you can see)', 'Select (all time, all jobs you can see)',
+      'Borderline (all time, all jobs you can see)', 'Reject (all time, all jobs you can see)',
     ]);
     expect(blocks[2].rows[1].value).toBe(2.9);
 

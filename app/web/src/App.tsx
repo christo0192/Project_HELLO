@@ -16,7 +16,7 @@
  *   preserved unchanged.
  */
 
-import { lazy, Suspense, useMemo } from 'react';
+import { Suspense, useMemo } from 'react';
 import {
   Navigate,
   Outlet,
@@ -28,6 +28,7 @@ import { Layout } from './components/Layout';
 import { EmptyPanel, GlassPanel, LoadingPanel, PageHeader } from './components/design';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { useAuth } from './lib/auth';
+import { lazyPage } from './lib/lazy-page';
 import { consumeReturnTo } from './lib/return-to';
 import { LoginPage } from './pages/LoginPage';
 import { UnauthorizedPage } from './pages/UnauthorizedPage';
@@ -47,17 +48,6 @@ import {
 } from './lib/calibration';
 import { lexyBotsEnabledFor } from './lib/lexy-bots';
 import { useBotKnowledgeAccess } from './lib/bot-knowledge';
-
-/** Named-export wrapper for React.lazy (pages use named exports). */
-function lazyPage<T extends { [K in string]: unknown }>(
-  loader: () => Promise<T>,
-  name: keyof T & string,
-) {
-  return lazy(async () => {
-    const mod = await loader();
-    return { default: mod[name] as () => React.ReactElement };
-  });
-}
 
 const DashboardPage = lazyPage(() => import('./pages/DashboardPage'), 'DashboardPage');
 // Candidate-only routes carry the LiveKit WebRTC SDK (~560 KB): keep them
