@@ -478,10 +478,12 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // (whatsapp-book-migration.test.ts), then 0250 (M064) appends one: the dial stamp; 0251 one:
     // the due read it re-declares; 0252 one: the event apply it re-declares; 0253 two: the
     // call-back digits and press; then 0254 (the opt-out said before consent) one: the event
-    // apply it re-declares (m0254-opt-out-migration.test.ts), and nothing else follows.
+    // apply it re-declares (m0254-opt-out-migration.test.ts); 0260 (M066, a natural WhatsApp chat)
+    // six: the inbound record and the booking gate it re-declares, the open question, both
+    // chat claims and the settle (whatsapp-natural-migration.test.ts), and nothing else follows.
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 6);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -589,6 +591,12 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'phone_callback_digits',
       'phone_callback_press',
       'apply_phone_event',
+      'whatsapp_record_inbound',
+      'whatsapp_natural_open_ask',
+      'whatsapp_natural_claim',
+      'whatsapp_natural_lexy_claim',
+      'whatsapp_natural_settle',
+      'whatsapp_book_gate',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

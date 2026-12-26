@@ -2196,6 +2196,7 @@ own: 200, handler ran
   > caller = {"can_edit_answers":true,"can_invite":true,"can_switch":true,"role":"admin"}
   > config = {"can_send":true,"chat_enabled":true,"lexy_reminder_on":true,"public_booking_on":false,"webhook":true}
   > jobs_without_r1 = []
+  > natural = {"armed":false,"on":false,"version":1}
   > needs_team = 0
   > open_questions = 0
   > sender = {"healthy":false,"last_beat_at":null}
@@ -2203,6 +2204,7 @@ own: 200, handler ran
   > tap = {"on":false,"template_ready":true,"today":{"dialled_2min":0,"lapsed":0,"missed":0,"taps":0},"version":1,"wait_minutes":120}
   > today = {"christy":{"cold":0,"warm":0},"lexy":{"invites":0,"reminders":0},"lexy_cap":100,"reserve":100,"total_cap":200,"used":0}
   function whatsapp_book_switch_state {}
+  function whatsapp_natural_switch_state {}
   function whatsapp_overview_v2 {"p_now":"<time>"}
   function whatsapp_tap_overview {"p_now":"<time>"}
 

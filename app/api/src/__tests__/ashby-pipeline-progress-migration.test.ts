@@ -366,6 +366,8 @@ describe('0138 shape', () => {
       '0253_phone_callback_line.sql',
       // 0254_phone_opt_out_before_consent.sql (the opt-out said before consent) re-declares apply_phone_event plus marked hunks; it alters none of these tables.
       '0254_phone_opt_out_before_consent.sql',
+      // 0260_whatsapp_natural_chat.sql (M066, a natural WhatsApp chat) adds whatsapp_natural_* functions and columns on the WhatsApp tables and re-declares whatsapp_record_inbound; it alters none of these tables.
+      '0260_whatsapp_natural_chat.sql',
     ]);
   });
 

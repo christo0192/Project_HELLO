@@ -177,6 +177,15 @@ export interface WhatsappOverview {
   tap?: WhatsappOverviewTap | null;
   /** M063 "book a call time" switch; null (or absent on an older API) when the read is not there. */
   book?: WhatsappOverviewBook | null;
+  /** M066 "Natural chat" switch; null (or absent on an older API) when the read is not there. */
+  natural?: WhatsappOverviewNatural | null;
+}
+
+/** M066: the "Natural chat" switch, both bots. `armed` = the server setting WHATSAPP_NATURAL_ENABLED is on. */
+export interface WhatsappOverviewNatural {
+  on: boolean;
+  version: number;
+  armed: boolean;
 }
 
 /** M063: the "book a call time" switch. `armed` = the server setting WHATSAPP_BOOK_ENABLED is on. */
@@ -209,6 +218,13 @@ export interface WhatsappTapSwitchRequest {
 /** M063: POST /api/whatsapp/switches for the book switch. 409 `not_armed` while the server setting is off. */
 export interface WhatsappBookSwitchRequest {
   switch: 'book';
+  on: boolean;
+  expected_version: number;
+}
+
+/** M066: POST /api/whatsapp/switches for the natural chat switch. 409 `not_armed` while the server setting is off. */
+export interface WhatsappNaturalSwitchRequest {
+  switch: 'natural';
   on: boolean;
   expected_version: number;
 }

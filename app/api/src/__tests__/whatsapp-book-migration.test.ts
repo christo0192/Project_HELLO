@@ -392,6 +392,9 @@ describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => 
     expect(checks.slice(start + 8).filter((l) => l.startsWith('"')).map((c) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(c)?.[1])).toEqual([
       'stamp_phone_attempt_dial', 'list_phone_due', 'apply_phone_event', 'phone_callback_digits', 'phone_callback_press',
       'apply_phone_event',
+      // 0260 (M066, a natural chat) appends its six after those (whatsapp-natural-migration.test.ts)
+      'whatsapp_record_inbound', 'whatsapp_natural_open_ask', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim', 'whatsapp_natural_settle',
+      'whatsapp_book_gate',
     ]);
     for (const c of ours) {
       const [, name, token] = /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c) ?? [];

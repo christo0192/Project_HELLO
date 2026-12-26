@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
 import { loadWhatsappConfig } from '../integrations/whatsapp/config.js';
 import { lexyBookingState } from '../integrations/whatsapp/lexy-sender.js';
-import { whatsappPanelLexy, whatsappPanelThreads } from '../integrations/whatsapp/render.js';
+import { messageIdsOf, whatsappPanelLexy, whatsappPanelThreads } from '../integrations/whatsapp/render.js';
 import { createSupabaseWhatsappStaffStore } from '../integrations/whatsapp/store.js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { validateQuery, validateParams, validateBody } from '../lib/validation.js';
@@ -1381,10 +1381,16 @@ candidatesRouter.get(
       return res.status(404).json({ error: 'Candidate not found' });
     }
     const booking = lexyBookingState();
-    const view = await createSupabaseWhatsappStaffStore(supabase as unknown as SupabaseClient).candidateView(candidateId, booking.publicOn);
+    const whatsapp = createSupabaseWhatsappStaffStore(supabase as unknown as SupabaseClient);
+    const view = await whatsapp.candidateView(candidateId, booking.publicOn);
     if (view === null) return res.status(503).json({ error: 'whatsapp_read_error' });
+    const config = loadWhatsappConfig(process.env);
+    // M066: which words each reply was sent with, read only while the env arm is on.
+    const voices = config.naturalEnabled && whatsapp.naturalVoices !== undefined
+      ? await whatsapp.naturalVoices((Array.isArray(view.threads) ? view.threads : []).flatMap((t) => messageIdsOf((t as { messages?: unknown } | null)?.messages)))
+      : undefined;
     return res.json({
-      threads: whatsappPanelThreads(view, loadWhatsappConfig(process.env).handoffContact, { bookUrl: booking.bookUrl }),
+      threads: whatsappPanelThreads(view, config.handoffContact, { bookUrl: booking.bookUrl, ...(voices === undefined ? {} : { voices }) }),
       lexy: whatsappPanelLexy(view),
     });
   },

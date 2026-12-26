@@ -54,6 +54,7 @@ import {
   websiteLine,
   type ChatLanguage,
 } from './texts.js';
+import { NATURAL_CALL_DONE_STATUS, NATURAL_CALL_HELD_STATUS } from './texts-natural.js';
 import {
   KNOWLEDGE_PAY_NOTE,
   KNOWLEDGE_PAY_SENT_NOTE,
@@ -137,6 +138,11 @@ export interface ChatInput {
   book?: boolean;
   /** M063: a WhatsApp-booked call is live on this thread (`whatsapp_book_status.booked`): `call_status` is BOOKED_STATUS. */
   booked?: boolean;
+  /**
+   * M066 (N44), only on a turn of natural chat. `timeOpen`: "Shall I call you on <day> at <time>?" is still open.
+   * The words of an action the model was not offered are then never sent alone (`again`). Absent: as before.
+   */
+  natural?: { timeOpen: boolean };
 }
 
 export interface ApprovedAnswer {
@@ -167,7 +173,12 @@ export type ChatResult =
    * M063: the model answered `schedule` (book on). Its words are dropped whole; the worker reads the time
    * from the candidate's own messages (book-time.ts) and settles through `whatsapp_chat_settle_book`.
    */
-  | { kind: 'book' };
+  | { kind: 'book' }
+  /**
+   * M066 (N44): the model answered with an action it was not offered. Its words ("Great.") could sound like an
+   * agreement, so they are dropped: the open question goes again, or what is true about the call.
+   */
+  | { kind: 'again' };
 
 export interface ChatDeps {
   /** Defaults to this module's own runner and breaker. Tests pass a stub. */
@@ -365,6 +376,9 @@ export function callStatusFor(lane: 'warm' | 'cold', state: string, tap = false)
     return 'You call only after the candidate taps Yes, call me. Until then never say you will call.';
   }
   if (lane === 'cold' && state === 'yes') return 'The candidate said yes. You will call soon, within calling hours.';
+  // M066: the claim says the screening call took place (natural-turns.ts); no other path sends this state.
+  if (state === 'call_done') return NATURAL_CALL_DONE_STATUS;
+  if (state === 'call_held') return NATURAL_CALL_HELD_STATUS;
   return 'No call is planned. Never say or hint that you will call.';
 }
 
@@ -473,6 +487,8 @@ interface PreparedInput {
   book: boolean;
   /** M063: a WhatsApp-booked call is live (input.booked === true): BOOKED_STATUS. */
   booked: boolean;
+  /** M066: input.natural; null = as before. */
+  natural: { timeOpen: boolean } | null;
 }
 
 /** At most 40 answers and 8,000 characters, each flattened and cut (the same limits as Lexy). */
@@ -539,6 +555,7 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
     kAnswers: split.answers,
     book: input.book === true,
     booked: input.booked === true,
+    natural: input.natural ? { timeOpen: input.natural.timeOpen === true } : null,
   };
 }
 
@@ -1749,7 +1766,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     if (!actions.has(answer.action)) return honest({ kind: 'fallback', code: 'model_bad_action' }, aiQuestion);
     // Final round (c): a question about the job is answered, not turned into a Yes. Ask once more with yes
     // (and, M053, now; M063, schedule) not among the actions; if that still gives no answer, the no-detail line goes.
-    if (((answer.action === 'yes' && p.allowed.includes('yes')) || answer.action === 'now' || answer.action === 'schedule') && isQuestionNotCallAsk(p.latest)) {
+    if (((answer.action === 'yes' && (p.allowed.includes('yes') || p.natural !== null)) || answer.action === 'now' || answer.action === 'schedule') && isQuestionNotCallAsk(p.latest)) {
       let again: { action: string; reply: string } | null = null;
       try {
         const raw2 = await runner.runDeepseek(userPrompt(p, true), {
@@ -1817,9 +1834,11 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
       if (!p.allowed.includes(action)) {
         // "maybe tomorrow" on an open cold question: ask the question again, never act on it.
         if (action === 'tomorrow' && canAskForYes(p)) return honest({ kind: 'confirm', action: 'yes' }, aiQuestion);
+        // M066 (N44): never her words alone after an action she was not offered.
+        if (p.natural !== null && (action === 'yes' || p.natural.timeOpen || p.state === 'call_held')) return { kind: 'again' };
         // A tap decided while the typed words waited (simulation C03, C06, B02). Her checked words go, or a
         // short closing line; never the "I can only read the buttons" line, which is not true here.
-        const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
+        const words = p.natural !== null ? null : keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
         if (words !== null) return honest({ kind: 'reply', text: boldButtons(words, buttonLabelsFor(p.lane, p.state, p.tap)) }, aiQuestion);
         if (action === 'yes' && p.state === 'yes' && !mentionsCallNow(p.latest)) return honest({ kind: 'reply', text: REPLY_ALREADY_YES }, aiQuestion);
         if (action === 'no' && p.state === 'no') return honest({ kind: 'reply', text: REPLY_ALREADY_NO }, aiQuestion);

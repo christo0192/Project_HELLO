@@ -9,6 +9,7 @@
  * the staff page's reads and writes. Signatures follow C:/tmp/m051-whatsapp-both/if-data.md.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { naturalVoiceOf, type NaturalVoice } from './texts-natural.js';
 
 export type Json = Record<string, unknown>;
 
@@ -35,6 +36,8 @@ export interface ChatHistoryItem {
   code?: string | null;
   /** 0235 (problem 5): a first message's 0230 variant; 'tap' = sent with the Call me now template. */
   variant?: string | null;
+  /** M066 (0260): which words the code was sent with. Absent = the words of its day. */
+  voice?: string | null;
 }
 
 export interface ClaimedChat {
@@ -51,6 +54,14 @@ export interface ClaimedChat {
    * worker sends the one limit line instead of a model turn. Absent before 0235.
    */
   limit?: boolean;
+  /** M066 (0260): the turn was claimed through `whatsapp_natural_claim` with the switch on. */
+  natural?: boolean;
+  /** M066: the application's newest screening call: live, done (it took place), ended (closed otherwise), none. */
+  call?: string | null;
+  /** M066: the hash of the candidate's newest message, for the ticks. */
+  mid_sha?: string | null;
+  /** M066 (N44): "Shall I call you on <day> at <time>?" is still open on this thread. */
+  time_open?: boolean | null;
 }
 
 export interface InboundItem {
@@ -80,6 +91,23 @@ export interface InboundItem {
   book_slot?: string;
   /** M063 (armed only): the dialler holds phone_parsing links (whatsappPlanScope().excludePhoneParsing). */
   book_xpp?: true;
+  /** M066 (set ONLY while WHATSAPP_NATURAL_ENABLED is on). 0260 reads it only while its switch is on too. */
+  nat?: InboundNatural;
+}
+
+/** M066: what the API read in one message (inbound.ts, natural-read.ts). It never says what to do. */
+export interface InboundNatural {
+  v: 1;
+  ans?: 'yes' | 'ok' | 'want' | 'no' | 'not_int' | 'thumb';
+  /** `ans: 'yes'` in the plain English words only (N6). */
+  plain?: true;
+  /** A message we cannot read: a voice note, a file, anything else. */
+  mtype?: 'voice' | 'file' | 'other';
+  /** "1", "2", "3" typed, or a tap on that application. */
+  role?: 'a' | 'b' | 'c';
+  pick?: true;
+  /** A reaction: the hash of the message it is on. */
+  on_sha?: string;
 }
 
 /** M063 `whatsapp_book_status`: booking can be offered on this thread; a WhatsApp booking is live (and its slot). */
@@ -145,6 +173,35 @@ export interface WhatsappStore {
   bookStatus?(threadId: string, now: string): Promise<BookStatus | null>;
   /** `whatsapp_chat_settle_book`: settles a chat turn whose model answer was `schedule` (code read the time). */
   chatSettleBook?(threadId: string, claimedAt: string, kind: 'at' | 'refused' | 'none', arg: string | null, excludePhoneParsing: boolean, now: string): Promise<Json>;
+
+  // ── M066 "Natural chat" (0260). OPTIONAL: used only while WHATSAPP_NATURAL_ENABLED (natural-turns.ts).
+
+  /** `whatsapp_natural_claim`: exactly `chatClaim` while the database switch is off. */
+  naturalClaim?(now: string, limit: number, dailyTurns: number): Promise<{ status: string; items: ClaimedChat[] }>;
+  /** `whatsapp_natural_settle`: one end of a turn; `args` are the inner settle's own arguments. */
+  naturalSettle?(threadId: string, claimedAt: string, fn: NaturalSettleFn, args: Json, now: string): Promise<Json>;
+  /** `whatsapp_natural_expire` (the reconcile tick): how many unanswered "not interested?" questions it settled; 0
+   *  while the database switch is off. `not_deployed` before 0260 is applied. */
+  naturalExpire?(now: string): Promise<{ status: string; settled: number }>;
+  /** `whatsapp_natural_voices`: {message id: voice}; {} on any error (the words of the day go). */
+  naturalVoices?(ids: readonly string[]): Promise<Record<string, NaturalVoice>>;
+  /** End a turn with nothing sent (set by natural-turns.ts only). */
+  chatFinish?(threadId: string, claimedAt: string, now: string): Promise<Json>;
+  /** N44: end a turn with the open question again, or what is true about the call (set by natural-turns.ts only). */
+  chatSettleAgain?(threadId: string, claimedAt: string, xpp: boolean, now: string): Promise<Json>;
+}
+
+export type NaturalSettleFn = 'chat' | 'tap' | 'book' | 'lexy' | 'again' | 'finish';
+
+/** M066: `whatsapp_natural_voices`'s answer; anything unreadable is left out. */
+export function voicesOf(j: unknown): Record<string, NaturalVoice> {
+  const out: Record<string, NaturalVoice> = {};
+  if (j === null || typeof j !== 'object' || Array.isArray(j)) return out;
+  for (const [id, v] of Object.entries(j as Record<string, unknown>)) {
+    const voice = naturalVoiceOf(v);
+    if (voice !== null && /^[0-9a-f-]{36}$/.test(id)) out[id] = voice;
+  }
+  return out;
 }
 
 /** M063: `whatsapp_book_status`'s jsonb as a BookStatus; null unless status ok and the shape is right. */
@@ -308,6 +365,26 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
         p_exclude_phone_parsing: excludePhoneParsing,
         p_now: now,
       }),
+    // ── M066 "Natural chat" (0260); `not_deployed` before 0260 is applied ──
+    async naturalClaim(now, limit, dailyTurns) {
+      const j = await call('whatsapp_natural_claim', { p_now: now, p_limit: limit, p_daily_turns: dailyTurns });
+      return { status: String(j.status), items: items<ClaimedChat>(j) };
+    },
+    naturalSettle: (threadId, claimedAt, fn, args, now) =>
+      call('whatsapp_natural_settle', { p_thread_id: threadId, p_claimed_at: claimedAt, p_fn: fn, p_args: args, p_now: now }),
+    async naturalExpire(now) {
+      try {
+        const { data, error } = await client.rpc('whatsapp_natural_expire', { p_now: now });
+        if (error) return { status: isMissingFunction(error) ? 'not_deployed' : 'db_error', settled: 0 };
+        const n = count(data);
+        return n === undefined ? { status: 'bad_answer', settled: 0 } : { status: 'ok', settled: n };
+      } catch {
+        return { status: 'db_error', settled: 0 };
+      }
+    },
+    async naturalVoices(ids) {
+      return ids.length === 0 ? {} : voicesOf(await scalar('whatsapp_natural_voices', { p_ids: [...ids] }));
+    },
   };
 }
 
@@ -319,6 +396,8 @@ export interface LexyChatHistoryItem {
   kind: string;
   text?: string | null;
   code?: string | null;
+  /** M066 (0260): which words the code was sent with. Absent = the words of its day. */
+  voice?: string | null;
 }
 
 export interface ClaimedLexyChat {
@@ -330,6 +409,9 @@ export interface ClaimedLexyChat {
   invite_status: 'not_booked' | 'booked' | 'interviewed';
   approved_answers: { question: string; answer: string }[];
   chat: LexyChatHistoryItem[];
+  /** M066 (0260), as on ClaimedChat. */
+  natural?: boolean;
+  mid_sha?: string | null;
 }
 
 export interface LexyStore {
@@ -347,6 +429,9 @@ export interface LexyStore {
   reconcile(now: string, limit: number): Promise<Json>;
   /** Lists the newest candidate words of a thread for staff (Christy's handoff; Lexy's is in SQL). */
   openQuestionAdd(threadId: string, topic: string, now: string): Promise<boolean>;
+  /** M066 (0260), as on WhatsappStore. */
+  naturalClaim?(now: string, limit: number, dailyTurns: number): Promise<{ status: string; items: ClaimedLexyChat[] }>;
+  naturalSettle?(threadId: string, claimedAt: string, fn: NaturalSettleFn, args: Json, now: string): Promise<Json>;
 }
 
 export function createSupabaseLexyStore(client: SupabaseClient): LexyStore {
@@ -405,6 +490,12 @@ export function createSupabaseLexyStore(client: SupabaseClient): LexyStore {
       const r = await raw('whatsapp_open_question_add', { p_thread_id: threadId, p_topic: topic, p_now: now });
       return r.ok && typeof r.data === 'string';
     },
+    async naturalClaim(now, limit, dailyTurns) {
+      const j = await call('whatsapp_natural_lexy_claim', { p_now: now, p_limit: limit, p_daily_turns: dailyTurns });
+      return { status: String(j.status), items: items<ClaimedLexyChat>(j) };
+    },
+    naturalSettle: (threadId, claimedAt, fn, args, now) =>
+      call('whatsapp_natural_settle', { p_thread_id: threadId, p_claimed_at: claimedAt, p_fn: fn, p_args: args, p_now: now }),
   };
 }
 
@@ -435,6 +526,12 @@ export interface WhatsappStaffStore {
   bookSwitchState?(): Promise<Json>;
   /** M063 (0246) `set_whatsapp_book_switch`. */
   setBookSwitch?(on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
+  /** M066 (0260) `whatsapp_natural_switch_state`: `{ status, natural_on, version }`. Optional so older doubles still fit. */
+  naturalSwitchState?(): Promise<Json>;
+  /** M066 (0260) `set_whatsapp_natural_switch`. */
+  setNaturalSwitch?(on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
+  /** M066 (0260) `whatsapp_natural_voices`; {} on any error. */
+  naturalVoices?(ids: readonly string[]): Promise<Record<string, NaturalVoice>>;
 }
 
 export function createSupabaseWhatsappStaffStore(client: SupabaseClient): WhatsappStaffStore {
@@ -501,5 +598,11 @@ export function createSupabaseWhatsappStaffStore(client: SupabaseClient): Whatsa
     bookSwitchState: () => call('whatsapp_book_switch_state', {}),
     setBookSwitch: (on, expectedVersion, actorId, now) =>
       call('set_whatsapp_book_switch', { p_on: on, p_expected_version: expectedVersion, p_actor: actorId, p_now: now }),
+    naturalSwitchState: () => call('whatsapp_natural_switch_state', {}),
+    setNaturalSwitch: (on, expectedVersion, actorId, now) =>
+      call('set_whatsapp_natural_switch', { p_on: on, p_expected_version: expectedVersion, p_actor: actorId, p_now: now }),
+    async naturalVoices(ids) {
+      return ids.length === 0 ? {} : voicesOf(await call('whatsapp_natural_voices', { p_ids: [...ids] }));
+    },
   };
 }

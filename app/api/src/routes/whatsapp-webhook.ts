@@ -42,6 +42,8 @@ import {
   type WhatsappConfig,
 } from '../integrations/whatsapp/config.js';
 import { parseWebhook } from '../integrations/whatsapp/inbound.js';
+import { inboundTicks, type TickMemory } from '../integrations/whatsapp/natural-ticks.js';
+import { wakeChatAfterQuiet } from '../integrations/whatsapp/natural-turns.js';
 import { createSupabaseWhatsappStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
 import { createLogger } from '../lib/logger.js';
 import { supabase } from '../lib/supabase.js';
@@ -61,6 +63,10 @@ export interface WhatsappWebhookDeps {
   wakeChat?: () => void;
   /** Wakes the WhatsApp sender after an action that may have queued a reply. Default: the process wake bus. */
   wakeSender?: () => void;
+  /** M066: wakes the chat loop once the quiet wait is over. Default: a timer of 4.1 s, then the wake bus. */
+  wakeChatLater?: () => void;
+  /** M066 test seam: where the raw message ids wait for the ticks (memory only). */
+  ticks?: TickMemory;
 }
 
 /** The actions of a record_inbound answer that hand the message to a chat (Christy's or Lexy's). */
@@ -110,6 +116,10 @@ export function createWhatsappWebhookRouter(deps: WhatsappWebhookDeps = {}): Rou
   const wakeSender = deps.wakeSender ?? (() => {
     wake('whatsapp:sender');
   });
+  const wakeChatLater = deps.wakeChatLater ?? (() => {
+    wakeChatAfterQuiet(wakeChat);
+  });
+  const ticks = deps.ticks ?? inboundTicks;
   let lazyStore: WhatsappStore | null = null;
   const store = deps.store ?? (() => {
     if (lazyStore === null) {
@@ -170,7 +180,10 @@ export function createWhatsappWebhookRouter(deps: WhatsappWebhookDeps = {}): Rou
         body,
         c.phoneNumberId,
         c.bookEnabled ? { nowIso: now, excludePhoneParsing: whatsappPlanScope(process.env).excludePhoneParsing } : null,
+        c.naturalEnabled,
       );
+      // M066: the raw ids wait in memory for the ticks; they go nowhere else.
+      if (parsed.rawIds !== undefined) ticks.remember(parsed.rawIds, Date.parse(now));
       try {
         for (let i = 0; i < parsed.messages.length; i += INBOUND_CHUNK) {
           const r = await store().recordInbound(parsed.messages.slice(i, i + INBOUND_CHUNK), c.chatEnabled, now);
@@ -187,6 +200,8 @@ export function createWhatsappWebhookRouter(deps: WhatsappWebhookDeps = {}): Rou
           const wakes = inboundWakes(r);
           try {
             if (wakes.chat) wakeChat();
+            // M066: with natural chat the turn waits 4 quiet seconds: look again when they are over.
+            if (wakes.chat && c.naturalEnabled) wakeChatLater();
             if (wakes.sender) wakeSender();
           } catch {
             /* a wake never breaks the webhook */

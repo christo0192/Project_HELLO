@@ -30,12 +30,17 @@ on:
       - 'app/supabase/tests/whatsapp_knowledge_assert.sql'
       - 'scripts/test-whatsapp-book.sh'
       - 'app/supabase/tests/whatsapp_book_assert.sql'
+      - 'scripts/test-whatsapp-natural.sh'
+      - 'app/supabase/tests/whatsapp_natural_assert.sql'
+      - 'app/supabase/tests/whatsapp_natural_race.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/dsar-erasure-sql.test.ts'
       - 'app/api/src/lib/dsar.ts'
       - 'app/api/src/lib/retention.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
+      - 'app/api/src/__tests__/whatsapp-natural-e2e.test.ts'
+      - 'app/api/src/__tests__/**/whatsapp-indep-*'
       - 'app/api/src/integrations/whatsapp/**'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
@@ -117,12 +122,17 @@ on:
       - 'app/supabase/tests/whatsapp_knowledge_assert.sql'
       - 'scripts/test-whatsapp-book.sh'
       - 'app/supabase/tests/whatsapp_book_assert.sql'
+      - 'scripts/test-whatsapp-natural.sh'
+      - 'app/supabase/tests/whatsapp_natural_assert.sql'
+      - 'app/supabase/tests/whatsapp_natural_race.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/dsar-erasure-sql.test.ts'
       - 'app/api/src/lib/dsar.ts'
       - 'app/api/src/lib/retention.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
+      - 'app/api/src/__tests__/whatsapp-natural-e2e.test.ts'
+      - 'app/api/src/__tests__/**/whatsapp-indep-*'
       - 'app/api/src/integrations/whatsapp/**'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
@@ -524,6 +534,73 @@ jobs:
       # only the Yes button books, calling hours, 3 days, two calls a day across jobs, the slot capacity).
       - name: WhatsApp call booking 0246 (isolated real Postgres)
         run: bash scripts/test-whatsapp-book.sh
+
+  whatsapp-natural-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      # 0260 (M066 release A, a natural WhatsApp chat) re-declares the inbound record every message and button
+      # runs through and the booking rules every dial is checked by, and wraps the chat claim and settle of both bots. Only a real Postgres running the
+      # production RPCs proves that the seven earlier WhatsApp assert files still pass with it applied (as a
+      # non-superuser role, twice), every ruling on real rows (a call or a booking only on a clear yes to
+      # exactly that, STOP always wins, an unclear word never closes, switch off = as before), and, with two
+      # connections at the same moment, that no message is lost, answered twice or deadlocked.
+      - name: WhatsApp natural chat 0260 (isolated real Postgres, two connections)
+        run: bash scripts/test-whatsapp-natural.sh
+      # Its end-to-end suites (the builder's walks and the independent tester's; the API against the real chain in
+      # PGlite, Meta faked, a scripted model) skip themselves unless WHATSAPP_E2E_PGLITE is set. Here every one of
+      # them MUST run in full: a file that is missing, skips or fails a test fails the job (N46).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/api/package-lock.json
+      - name: Install the API and the pinned PGlite (temporary folder, never a dependency)
+        run: |
+          npm ci --prefix app/api --no-audit --no-fund
+          mkdir -p "$RUNNER_TEMP/pglite"
+          cd "$RUNNER_TEMP/pglite"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund --save-exact @electric-sql/pglite@0.5.17
+      - name: WhatsApp natural chat end to end, both bots (PGlite + fake Meta; a skip fails)
+        working-directory: app/api
+        env:
+          WHATSAPP_E2E_PGLITE: ${{ runner.temp }}/pglite
+          WHATSAPP_INDEP_CACHE: ${{ runner.temp }}/indep-cache
+        run: |
+          npx vitest run --maxWorkers=1 --testTimeout=120000 --reporter=default --reporter=json \
+            --outputFile.json="$RUNNER_TEMP/whatsapp-natural-e2e.json" \
+            src/__tests__/whatsapp-natural-e2e.test.ts \
+            src/__tests__/whatsapp-indep-christy.test.ts \
+            src/__tests__/whatsapp-indep-roles-lexy.test.ts \
+            src/__tests__/whatsapp-indep-edges.test.ts \
+            src/__tests__/whatsapp-indep-flip.test.ts \
+            src/__tests__/whatsapp-indep-off.test.ts \
+            src/__tests__/whatsapp-indep-words.test.ts
+          cat > "$RUNNER_TEMP/whatsapp-natural-e2e-check.mjs" <<'JS'
+          import { readFileSync } from 'node:fs';
+          const [report, ...files] = process.argv.slice(2);
+          const r = JSON.parse(readFileSync(report, 'utf8'));
+          let bad = files.length === 0;
+          for (const file of files) {
+            const t = (r.testResults ?? []).find((x) => String(x.name).replace(/\\/g, '/').endsWith(file));
+            const results = t?.assertionResults ?? [];
+            const passed = results.filter((a) => a.status === 'passed').length;
+            const other = results.filter((a) => a.status !== 'passed').map((a) => a.status);
+            console.log(`${file}: ${passed} passed, ${other.length} not passed (${[...new Set(other)].join(', ') || 'none'})`);
+            if (!t || passed === 0 || other.length > 0) bad = true;
+          }
+          if (bad) { console.error('the natural chat e2e suites must run in full here'); process.exit(1); }
+          JS
+          node "$RUNNER_TEMP/whatsapp-natural-e2e-check.mjs" "$RUNNER_TEMP/whatsapp-natural-e2e.json" \
+            src/__tests__/whatsapp-natural-e2e.test.ts \
+            src/__tests__/whatsapp-indep-christy.test.ts \
+            src/__tests__/whatsapp-indep-roles-lexy.test.ts \
+            src/__tests__/whatsapp-indep-edges.test.ts \
+            src/__tests__/whatsapp-indep-flip.test.ts \
+            src/__tests__/whatsapp-indep-off.test.ts \
+            src/__tests__/whatsapp-indep-words.test.ts
 
   phone-hangup-cap-test:
     runs-on: ubuntu-latest

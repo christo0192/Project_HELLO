@@ -391,6 +391,7 @@ export const RPC: RpcAnswers = {
   whatsapp_overview_v2: { status: 'ok', version: 1, switches: {}, sender: {}, today: {} },
   whatsapp_tap_overview: { status: 'ok', version: 1, tap_on: false, today: {} },
   whatsapp_book_switch_state: { status: 'ok', book_on: false, version: 1 },
+  whatsapp_natural_switch_state: { status: 'ok', natural_on: false, version: 1 },
   whatsapp_answers_list: { status: 'ok', items: [] },
   whatsapp_conversation_list: (args: Row) => ({ status: 'ok', items: scopedList('p_owner_id', thread)(args), next_cursor: null }),
   whatsapp_conversation_view: scoped('thing', 'p_thread_id', 'p_owner_id', (_a, record) => ({ status: 'ok', thread: { ...thread(record), id: idOf('thing', record) }, messages: [], invite: null }), { status: 'not_found' }),

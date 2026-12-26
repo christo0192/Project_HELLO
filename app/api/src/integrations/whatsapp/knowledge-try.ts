@@ -116,6 +116,8 @@ export interface KnowledgeTryDeps {
    * read: none (production has none).
    */
   answers?: () => Promise<Json>;
+  /** M066: natural chat is on for candidates, so the fallback lines show the words they would get. */
+  natural?: boolean;
 }
 
 /** A dropped sentence's reason, in words a TA reads (keyed by the filter code). */
@@ -360,7 +362,7 @@ export async function runKnowledgeTry(
       // A fallback, or a confirmation the thread cannot take (0216 settles it as the fallback).
       outcome = 'fallback';
       const open = situation.lane === 'cold' && situation.answer === null;
-      const m = fixedMessage(renderReply(open ? 'fallback_buttons' : 'fallback', handoffContact), 'fallback');
+      const m = fixedMessage(renderReply(open ? 'fallback_buttons' : 'fallback', handoffContact, null, { voice: deps.natural === true ? 'en' : null }), 'fallback');
       if (m) messages.push({ ...m, note: fallbackReasonMessage(fallbackCode ?? (p !== null && p.kind === 'fallback' ? p.code : 'internal')) });
     }
   } else {
@@ -430,7 +432,7 @@ export async function runKnowledgeTry(
       if (m) messages.push(m);
     } else {
       outcome = 'fallback';
-      const m = fixedMessage(lexyReply('lexy_fallback'), 'fallback');
+      const m = fixedMessage(renderReply('lexy_fallback', null, null, { voice: deps.natural === true ? 'en' : null }), 'fallback');
       if (m) messages.push({ ...m, note: fallbackReasonMessage(fallbackCode ?? (p !== null && p.kind === 'fallback' ? p.code : 'internal')) });
     }
   }

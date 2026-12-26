@@ -32,7 +32,7 @@ export function lexyHistoryForModel(item: ClaimedLexyChat): LexyChatMessage[] {
   for (const h of Array.isArray(item.chat) ? item.chat : []) {
     if (h === null || typeof h !== 'object') continue;
     if (h.from === 'candidate') {
-      if (h.kind === 'media') out.push({ from: 'candidate', text: MEDIA_WORDS });
+      if (h.kind === 'media') out.push({ from: 'candidate', text: item.natural === true && typeof h.text === 'string' && h.text.trim() !== '' ? h.text : MEDIA_WORDS });
       else if (typeof h.text === 'string' && h.text.trim() !== '') out.push({ from: 'candidate', text: h.text });
       continue;
     }
@@ -56,7 +56,7 @@ export function lexyHistoryForModel(item: ClaimedLexyChat): LexyChatMessage[] {
       out.push({ from: 'lexy', text: '(sent the booking page link)' });
       continue;
     }
-    const r = renderReply(code, null);
+    const r = renderReply(code, null, null, { voice: h.voice ?? null });
     if (r !== null) out.push({ from: 'lexy', text: r.body });
   }
   return out;
@@ -73,6 +73,7 @@ export function lexyChatInput(item: ClaimedLexyChat, knowledge?: TurnKnowledge):
     chat: lexyHistoryForModel(item),
     // M057: only when knowledge applies; absent, the input is exactly as before.
     ...(knowledge === undefined ? {} : { knowledge }),
+    ...(item.natural === true ? { natural: true as const } : {}),
   };
 }
 
@@ -178,6 +179,8 @@ export async function runLexyChatTick(deps: {
    * read: the turn is exactly today's.
    */
   knowledgeFor?: (inviteId: string) => Promise<TurnKnowledge | undefined>;
+  /** M066: blue ticks and "typing...", as in Christy's worker (only for items marked `natural`). */
+  showTyping?: (midSha: string | null) => void;
   clock?: () => Date;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
 }): Promise<LexyChatTickResult> {
@@ -203,6 +206,7 @@ export async function runLexyChatTick(deps: {
       }
     }
     const input = lexyChatInput(item, knowledge);
+    if (item.natural === true) deps.showTyping?.(item.mid_sha ?? null);
     let proposal: LexyChatResult;
     try {
       proposal = await propose(input, deps.chatDeps ?? {});
@@ -217,7 +221,8 @@ export async function runLexyChatTick(deps: {
       a = settleArgs({ kind: 'fallback', code: 'settle_refused' });
       settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, null, null, null, clock().toISOString());
     }
-    const key = settled.status === 'ok' ? String(settled.sent) : `error_${String(settled.status)}`;
+    // M066 (N4): `superseded` sends nothing and is never settled again.
+    const key = settled.status === 'ok' ? String(settled.sent) : settled.status === 'superseded' ? 'superseded' : `error_${String(settled.status)}`;
     result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
   }
   return result;
