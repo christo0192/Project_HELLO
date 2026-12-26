@@ -44,7 +44,9 @@ import {
   clampChatTimeout,
   clockTimes,
   getWhatsappChatRunner,
+  candidateAsked,
   isAiQuestion,
+  saysAiPlainly,
   joinKnowledgeLines,
   keepPassing,
   knowledgeTurnOf,
@@ -86,6 +88,7 @@ import {
 } from './knowledge.js';
 import { PAGES_VERSION_SUFFIX, pageShiftText, pagesForPrompt, pagesUsed, saysShiftHours, withoutPageRefs, type SourcePage } from './source-pages.js';
 import { pageReplyCheck } from './source-reply-check.js';
+import { CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, mayAskWhoSheIs, unansweredOf, withoutAiLine } from './natural-manners.js';
 
 // ---------------------------------------------------------------------------------------------
 // Interface (C:/tmp/m051-whatsapp-both/if-words.md)
@@ -176,11 +179,11 @@ export interface LexyChatDeps {
 export const LEXY_PROMPT_VERSION = 'wa-lexy-8';
 
 /**
- * M057: `wa-lexy-8`, or `wa-lexy-8-k1` when knowledge was sent; M067: then `-s1` when page sections were sent (the
- * system prompt never changes).
+ * M057: `wa-lexy-8`, or `wa-lexy-8-k1` when knowledge was sent; M067: then `-s1` when page sections were sent; M066:
+ * then `-n1` on a turn of natural chat (the system prompt never changes).
  */
-export function lexyPromptVersionFor(knowledge = false, pages = false): string {
-  return `${knowledge === true ? `${LEXY_PROMPT_VERSION}-k1` : LEXY_PROMPT_VERSION}${pages === true ? PAGES_VERSION_SUFFIX : ''}`;
+export function lexyPromptVersionFor(knowledge = false, pages = false, manners = false): string {
+  return `${knowledge === true ? `${LEXY_PROMPT_VERSION}-k1` : LEXY_PROMPT_VERSION}${pages === true ? PAGES_VERSION_SUFFIX : ''}${manners === true ? MANNERS_VERSION_SUFFIX : ''}`;
 }
 
 /** Appears only in Lexy's system prompt: a reply that contains it leaked the prompt. Not a secret. */
@@ -265,6 +268,9 @@ interface Prepared {
   websiteTurn: boolean;
   /** M067: the live page sections (undefined when there is none: every byte is as before). */
   pages: readonly SourcePage[] | undefined;
+  /** M066: a turn of natural chat, and every message she has not answered yet, newest first. */
+  natural: boolean;
+  unanswered: string[];
 }
 
 function prepare(input: LexyChatInput): Prepared | { code: string } {
@@ -310,6 +316,8 @@ function prepare(input: LexyChatInput): Prepared | { code: string } {
     title, description, status, answers, chat: recent, latest: last.text,
     knowledge,
     pages: turnPagesOf(input.knowledge),
+    natural: input.natural === true,
+    unanswered: unansweredOf(recent),
     ...knowledgeTurnOf(knowledge, own.length > 0 ? own[own.length - 1]!.text : null, last.text, own.map((m) => m.text)),
   };
 }
@@ -383,6 +391,8 @@ function userPrompt(p: Prepared): string {
     topics: LEXY_TOPICS,
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
+    // M066 release C (N48): only on a turn of natural chat; without one the message is byte for byte as before.
+    ...(p.natural ? { chat_rule: CHAT_RULE, can_do: lexyCanDo({ role: p.description !== '' || items.length > 0 || p.answers.length > 0 || p.pages !== undefined, status: p.status }) } : {}),
     // M067: only with live page sections (S4), next to the chat; without one the message is byte for byte as before.
     ...pagesForPrompt(p.pages, 'lexy'),
     chat: p.chat,
@@ -638,13 +648,24 @@ export function mentionsLinkHandover(text: string): boolean {
 // The call
 // ---------------------------------------------------------------------------------------------
 
-function honest(result: LexyChatResult, aiQuestion: boolean): LexyChatResult {
+function honestToday(result: LexyChatResult, aiQuestion: boolean): LexyChatResult {
   if (!aiQuestion || result.kind === 'confirm') return result;
   if (result.kind === 'reply') return AI_ADMISSION.test(result.text) ? result : { kind: 'reply', text: LEXY_REPLY_AI_DISCLOSURE };
   if (result.kind === 'send_link') {
     return result.text !== null && AI_ADMISSION.test(result.text) ? result : { kind: 'send_link', text: LEXY_REPLY_AI_DISCLOSURE };
   }
   return { kind: 'reply', text: LEXY_REPLY_AI_DISCLOSURE };
+}
+
+/** M066 release C, a natural turn: as Christy's `honestNatural`, with Lexy's own approved line. */
+function honestNatural(result: LexyChatResult, unanswered: readonly string[]): LexyChatResult {
+  if (!unanswered.some(isAiQuestion) || result.kind === 'confirm') return result;
+  const said = result.kind === 'fallback' ? null : (result.text ?? null);
+  if (said !== null && saysAiPlainly(said)) return result;
+  if (result.kind !== 'fallback' && unanswered.some((t) => !isAiQuestion(t) && candidateAsked(t))) {
+    return { ...result, text: said === null ? LEXY_REPLY_AI_DISCLOSURE : `${LEXY_REPLY_AI_DISCLOSURE} ${said}` };
+  }
+  return result.kind === 'send_link' ? { kind: 'send_link', text: LEXY_REPLY_AI_DISCLOSURE } : { kind: 'reply', text: LEXY_REPLY_AI_DISCLOSURE };
 }
 
 function topicOf(value: unknown): LexyTopic {
@@ -699,7 +720,7 @@ export async function proposeLexyReply(input: LexyChatInput, deps: LexyChatDeps 
       const p = turn.p;
       const flagged = result.kind === 'reply' || result.kind === 'send_link' ? result : null;
       deps.trace({
-        promptVersion: lexyPromptVersionFor(lexyKnowledgeSent(p), p.pages !== undefined),
+        promptVersion: lexyPromptVersionFor(lexyKnowledgeSent(p), p.pages !== undefined, p.natural),
         itemIds: lexyItemsOf(p).map((i) => i.id),
         payItemId: flagged?.pay === true ? (p.knowledge?.payItemId ?? null) : null,
         website: flagged?.website === true,
@@ -778,11 +799,13 @@ function finishLexyKnowledgeTurn(core: LexyChatResult, p: Prepared, askedWebsite
 
 async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDeps, turn: LexyTurn): Promise<LexyChatResult> {
   let aiQuestion = false;
+  let honest: (result: LexyChatResult, aiQuestion: boolean) => LexyChatResult = honestToday;
   try {
     const p = prepare(input);
     if ('code' in p) return { kind: 'fallback', code: p.code };
     turn.p = p;
     aiQuestion = isAiQuestion(p.latest);
+    if (p.natural) honest = (result) => honestNatural(result, p.unanswered);
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;
@@ -813,6 +836,12 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     // M067 (S2): which pages the answer came from, and no page id in the words themselves.
     turn.from = pagesUsed(raw, p.pages);
     let text = withoutPageRefs(answer.reply, p.pages).replace(/\s+/g, ' ').trim();
+    // M066 release C (N48): not asked, she does not say she is an AI. Nothing else left: the no-detail line.
+    if (p.natural && text !== '' && !mayAskWhoSheIs(p.unanswered)) {
+      const words = withoutAiLine(text, sentencesOf);
+      if (words === null && action === 'reply') return { kind: 'unknown', topic: topicOf(readTopic(raw)), code: 'ai_line_only' };
+      text = words ?? '';
+    }
     const items = lexyItemsOf(p);
     const filterCtx: LexyFilterContext = {
       jobDescription: p.description, approvedAnswers: p.answers, inviteStatus: p.status,

@@ -54,6 +54,7 @@ import {
   websiteLine,
   type ChatLanguage,
 } from './texts.js';
+import { CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, mayAskWhoSheIs, saysSheIsAi, unansweredOf, withoutAiLine } from './natural-manners.js';
 import { NATURAL_CALL_DONE_STATUS, NATURAL_CALL_HELD_STATUS } from './texts-natural.js';
 import {
   KNOWLEDGE_PAY_NOTE,
@@ -358,10 +359,11 @@ export function teamLineForModel(text: string): string {
 /**
  * The prompt version recorded with a turn: `wa-chat-8`, `-tap3` when TAP_RULE was sent, `-bk1` when BOOK_RULE
  * or BOOKED_STATUS was sent (M063), `-k1` when knowledge was sent (M057: the `knowledge` key, the
- * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json), `-s1` when page sections were sent (M067).
+ * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json), `-s1` when page sections were sent (M067), `-n1` when CHAT_RULE was sent
+ * (M066, a turn of natural chat).
  */
-export function chatPromptVersionFor(tap: boolean, knowledge = false, book = false, pages = false): string {
-  return `${tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION}${book === true ? '-bk1' : ''}${knowledge === true ? '-k1' : ''}${pages === true ? PAGES_VERSION_SUFFIX : ''}`;
+export function chatPromptVersionFor(tap: boolean, knowledge = false, book = false, pages = false, manners = false): string {
+  return `${tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION}${book === true ? '-bk1' : ''}${knowledge === true ? '-k1' : ''}${pages === true ? PAGES_VERSION_SUFFIX : ''}${manners === true ? MANNERS_VERSION_SUFFIX : ''}`;
 }
 
 /** The system prompt for one chat: the base prompt, plus the approved-answers rule when answers are sent. */
@@ -504,6 +506,8 @@ interface PreparedInput {
   booked: boolean;
   /** M066: input.natural; null = as before. */
   natural: { timeOpen: boolean } | null;
+  /** M066: every message she has not answered yet, newest first (read on a natural turn only). */
+  unanswered: string[];
 }
 
 /** At most 40 answers and 8,000 characters, each flattened and cut (the same limits as Lexy). */
@@ -572,6 +576,7 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
     book: input.book === true,
     booked: input.booked === true,
     natural: input.natural ? { timeOpen: input.natural.timeOpen === true } : null,
+    unanswered: unansweredOf(recent),
   };
 }
 
@@ -754,6 +759,14 @@ function knowledgeSent(p: PreparedInput): boolean {
   return knowledgeItemsOf(p.knowledge).length > 0 || websiteOf(p.knowledge) !== null || p.payMode !== null;
 }
 
+/** M066: `can_do` for this turn; the second try for a question about the job offers nothing about the call. */
+function canDo(p: PreparedInput, withoutYes: boolean): string[] {
+  const role = p.description !== '' || p.kItems.length > 0 || p.kAnswers.length > 0 || (p.answers ?? []).length > 0 || p.pages !== undefined;
+  return christyCanDo({
+    role, state: p.state, booked: p.booked, book: p.book && !withoutYes, tap: p.tap && !withoutYes, askYes: canAskForYes(p) && !withoutYes,
+  });
+}
+
 function userPrompt(p: PreparedInput, withoutYes = false): string {
   const notes = notesFor(p.latest, p.answers, p.payMode ?? false);
   const items = p.kItems;
@@ -783,6 +796,8 @@ function userPrompt(p: PreparedInput, withoutYes = false): string {
     ...(answers.length > 0 ? { approved_answers: answers } : {}),
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
+    // M066 release C (N48): only on a turn of natural chat; without one the message is byte for byte as before.
+    ...(p.natural !== null ? { chat_rule: CHAT_RULE, can_do: canDo(p, withoutYes) } : {}),
     // M067: only with live page sections (S4), next to the chat; without one the message is byte for byte as before.
     ...pagesForPrompt(p.pages, 'christy'),
     chat: p.chat,
@@ -1465,10 +1480,29 @@ export function approvedTextOf(answers: readonly ApprovedAnswer[] | null | undef
 }
 
 /** Make sure a question about being a bot is answered honestly whatever else happened. */
-function honest(result: ChatResult, aiQuestion: boolean): ChatResult {
+function honestToday(result: ChatResult, aiQuestion: boolean): ChatResult {
   if (!aiQuestion || result.kind === 'confirm') return result;
   if (result.kind === 'reply' && AI_ADMISSION.test(result.text)) return result;
   return { kind: 'reply', text: REPLY_AI_DISCLOSURE };
+}
+
+/**
+ * M066 release C, a natural turn: the question may be in any message she has not answered. Her words must say it of
+ * herself; when they do not, the approved line goes first and the answer to the rest of what they asked follows it.
+ */
+function honestNatural(result: ChatResult, unanswered: readonly string[]): ChatResult {
+  if (!unanswered.some(isAiQuestion) || result.kind === 'confirm' || result.kind === 'again' || result.kind === 'book') return result;
+  if (result.kind === 'reply' && saysAiPlainly(result.text)) return result;
+  if ((result.kind === 'reply' || result.kind === 'handoff') && unanswered.some((t) => !isAiQuestion(t) && candidateAsked(t))) {
+    if (result.kind === 'handoff' && result.text !== undefined && saysAiPlainly(result.text)) return result;
+    return { ...result, text: result.text === undefined ? REPLY_AI_DISCLOSURE : `${REPLY_AI_DISCLOSURE} ${result.text}` };
+  }
+  return { kind: 'reply', text: REPLY_AI_DISCLOSURE };
+}
+
+/** She says it of herself, or answers yes with the word AI in it. */
+export function saysAiPlainly(text: string): boolean {
+  return saysSheIsAi(text) || (AI_ADMISSION.test(text) && /^\s*(?:yes|yeah|haan|han|ji|\u0939\u093e\u0901|\u0939\u093e\u0902|\u091c\u0940)(?![\p{L}\p{M}])/iu.test(text));
 }
 
 /** Codes of a dropped sentence that was an answer she may not give (simulation 2026-12-22). */
@@ -1594,7 +1628,7 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
     try {
       const p = turn.p;
       deps.trace({
-        promptVersion: chatPromptVersionFor(p.tap, knowledgeSent(p), p.book || p.booked, p.pages !== undefined),
+        promptVersion: chatPromptVersionFor(p.tap, knowledgeSent(p), p.book || p.booked, p.pages !== undefined, p.natural !== null),
         itemIds: knowledgeItemsOf(p.knowledge).map((i) => i.id),
         payItemId: result.kind === 'reply' && result.pay === true ? (p.knowledge?.payItemId ?? null) : null,
         website: result.kind === 'reply' && result.website === true,
@@ -1767,11 +1801,13 @@ export function withPayPointer(words: string | null, language: ChatLanguage): st
 
 async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: ChatTurn): Promise<ChatResult> {
   let aiQuestion = false;
+  let honest: (result: ChatResult, aiQuestion: boolean) => ChatResult = honestToday;
   try {
     const p = prepare(input);
     if ('code' in p) return { kind: 'fallback', code: p.code };
     turn.p = p;
     aiQuestion = isAiQuestion(p.latest);
+    if (p.natural !== null) honest = (result) => honestNatural(result, p.unanswered);
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;
@@ -1839,6 +1875,12 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     if (p.pages !== undefined) {
       turn.from = pagesUsed(fromRaw, p.pages);
       answer = { ...answer, reply: withoutPageRefs(answer.reply, p.pages) };
+    }
+    // M066 release C (N48): not asked, she does not say she is an AI. Nothing else left: the no-detail line.
+    if (p.natural !== null && answer.reply.trim() !== '' && !mayAskWhoSheIs(p.unanswered)) {
+      const words = withoutAiLine(answer.reply.replace(/\s+/g, ' '), sentencesOf);
+      if (words === null && answer.action === 'reply') return { kind: 'handoff', code: 'ai_line_only' };
+      answer = { ...answer, reply: words ?? '' };
     }
 
     // M053 (rulings R-1): the candidate wants the call now. On an open cold question the Yes buttons go

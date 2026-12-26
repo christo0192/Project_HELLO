@@ -2,7 +2,7 @@
  * whatsapp/texts-natural.ts: every new fixed text of M066 "Natural chat", in one place (ruling N22).
  *
  * EVERY TEXT HERE IS confirmed 2026-12-26 by the owner, word for word: a changed word needs a new yes. The ids (T1, T2,
- * ...) are the ones of the table he gets. English only in this release; no dashes, no curly quotes, no emoji.
+ * ...) are the ones of the table he gets. English only: the unconfirmed Hinglish is in texts-natural-draft.ts; no dashes, no curly quotes, no emoji.
  *
  * When a text goes (all of them only while the switch is on for the row, see render.ts `voice`):
  *   T1   nothing could be answered, or the model failed (Christy after the first message, and Lexy)

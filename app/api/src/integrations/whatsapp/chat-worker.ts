@@ -25,6 +25,9 @@
  * at <time>?" is open (`time_open`), an answer to a message that asked nothing is that question again with its
  * buttons: nobody is left believing the time is agreed. The database decides and checks what goes (`chatSettleAgain`).
  *
+ * M066 release C (N48), a natural turn: an answer equal to her last one goes again after "As I mentioned:" (staff still
+ * get the question, unless a note or a page really answers it), and the no-detail lines are T14 and T15 once confirmed.
+ *
  * M053 "Call me now" (rulings R-1), only while `tapEnabled` (WHATSAPP_TAP_ENABLED): per thread the store is
  * asked `tapOfferable` (a missing method or an error = false). With it, the model is told about Call me now
  * and may propose `now`; that result (`offer_now`) settles through `chatSettleTap` with the fixed offer text
@@ -43,6 +46,7 @@
 import { readCallTime } from './book-time.js';
 import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, repeatsPageAnswer, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal, type ChatResult } from './chat.js';
 import { mayAskForNoCalls, mentionsCallNow } from './classify.js';
+import { callCanBeOffered, naturalNoDetail, repeatedAnswer } from './natural-manners.js';
 import { modelTemplateText, renderReply } from './render.js';
 import {
   REPLY_ALREADY_NO,
@@ -312,6 +316,10 @@ export async function runChatTick(deps: {
     // A no-detail answer in her language that never repeats the previous message; null = the approved
     // English line by its code (0216 `handoff`).
     const noDetailWords = (duplicate: boolean, words: string | null = null): string | null => {
+      const own = item.natural !== true ? null : naturalNoDetail({
+        last, language, hinglish: item.hinglish === true, canBook: book && callCanBeOffered(item.state), job: item.job_description ?? '', asked: trailingCandidate,
+      });
+      if (own !== null) return words === null ? own : `${words} ${own}`;
       const index = nextNoDetailIndex(last, duplicate);
       if (index === 0 && language === 'en' && words === null) return null;
       return words === null ? noDetailText(index, language) : `${words} ${noDetailText(index, language)}`;
@@ -320,7 +328,14 @@ export async function runChatTick(deps: {
       text = proposal.text.slice(0, 1000);
       // M057: a code-written pay or website line asked for again is answered again, never swapped.
       if (same(text) && proposal.pay !== true && proposal.website !== true) {
-        if (repeatsKnowledgeAnswer(text, knowledge, trailingCandidate) || repeatsPageAnswer(text, proposal.pages, trailingCandidate)) {
+        const known = repeatsKnowledgeAnswer(text, knowledge, trailingCandidate) || repeatsPageAnswer(text, proposal.pages, trailingCandidate);
+        const asked = trailingCandidate.some((t) => candidateAsked(t));
+        const again = item.natural === true ? repeatedAnswer(text, language, asked) : null;
+        if (again !== null) {
+          // M066 release C (N48): any answer. An old answer may have met a new question: staff get it, as today.
+          text = again;
+          if (asked && !known) action = 'handoff';
+        } else if (known) {
           // M057 quality round: with knowledge, one item answers two questions; it goes again after a short lead.
           text = `${asSaidText(language)} ${text}`.slice(0, 1000);
         } else {

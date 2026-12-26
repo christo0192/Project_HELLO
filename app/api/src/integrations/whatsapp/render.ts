@@ -73,10 +73,12 @@ import {
   NATURAL_FALLBACK,
   NATURAL_FALLBACK_COLD,
   NATURAL_TEXT_CODES,
+  NATURAL_WHICH_ROLE,
   naturalVoiceOf,
   roleLines,
   type NaturalVoice,
 } from './texts-natural.js';
+import { HANDOFF_TAIL_HI, hinglishTextOf, NATURAL_WHICH_ROLE_HI } from './texts-natural-draft.js';
 
 /** M063: one row of a pick list (an interactive list message): the slot and the row's title. */
 export interface ListRow {
@@ -201,12 +203,33 @@ function bookReply(code: string): OutgoingReply | null {
   }
 }
 
+/**
+ * M066 release C: the same reply in Hinglish, for a row whose voice is `hi` (only while the owner's Hinglish switch is on).
+ * The buttons, the day and the time stay as they are; a code without Hinglish words stays English.
+ */
+function inHinglish(code: string, r: OutgoingReply | null, handoffContact: string | null): OutgoingReply | null {
+  if (r === null) return null;
+  if (code === 'nat_role') return { ...r, body: roleTextIn('hi', r.body) };
+  const text = hinglishTextOf(code);
+  if (text === null) return r;
+  const slot = /_([0-9]{12})$/.exec(code)?.[1];
+  const body = slot === undefined ? text : bookText(text, slot);
+  // W16's contact follows only the two fallback codes it follows in English.
+  const contact = code === 'fallback' || code === 'fallback_buttons' ? withHandoff('', handoffContact) : '';
+  return { ...r, body: contact === '' ? body : `${body} ${contact.trim().replace(/^For anything else, write to/, HANDOFF_TAIL_HI)}` };
+}
+
+/** The stored "which application" text with its first line in the row's language; the titles never change. */
+function roleTextIn(voice: NaturalVoice | null, text: string): string {
+  return voice === 'hi' && text.startsWith(NATURAL_WHICH_ROLE) ? `${NATURAL_WHICH_ROLE_HI}${text.slice(NATURAL_WHICH_ROLE.length)}` : text;
+}
+
 export interface RenderContext {
   /** The public booking page (`<first WEB_ORIGIN>/book`) while it is open; null otherwise. */
   bookUrl?: string | null;
   /**
-   * M066: which words the stored code was sent with (0260 `voice`): 'en' = the natural-chat words. Absent or
-   * null: the words of its day. Only the three "I did not understand" codes have two wordings.
+   * M066: which words the stored code was sent with (0260 `voice`): 'en' = the natural-chat words (only the three "I did
+   * not understand" codes differ), 'hi' = Hinglish (release C). Absent or null: the words of its day.
    */
   voice?: string | null;
   /** M066, the staff panel: the voice of each message by id (0260 `whatsapp_natural_voices`). */
@@ -248,6 +271,16 @@ export function renderReply(
   handoffContact: string | null,
   chatText?: string | null,
   ctx: RenderContext = {},
+): OutgoingReply | null {
+  const r = renderEnglish(code, handoffContact, chatText, ctx);
+  return typeof code === 'string' && naturalVoiceOf(ctx.voice) === 'hi' ? inHinglish(code, r, handoffContact) : r;
+}
+
+function renderEnglish(
+  code: string | null,
+  handoffContact: string | null,
+  chatText: string | null | undefined,
+  ctx: RenderContext,
 ): OutgoingReply | null {
   if (typeof code === 'string') {
     const natural = naturalReply(code, naturalVoiceOf(ctx.voice), handoffContact, chatText ?? null);
@@ -341,7 +374,8 @@ export function panelText(
   const key = kind === 'template' ? templateKeyOf(code) : null;
   if (key === 'warm' || key === 'cold') return renderTemplateBody(key as WhatsappLane, firstName ?? '', jobTitle ?? '');
   if (key !== null) return renderTemplateBodyFor(key, firstName ?? '', jobTitle ?? '');
-  if (code === 'chat' || code === 'chat_tap' || code === 'staff' || code === 'nat_role') return text ?? '';
+  if (code === 'chat' || code === 'chat_tap' || code === 'staff') return text ?? '';
+  if (code === 'nat_role') return roleTextIn(naturalVoiceOf(ctx.voice), text ?? '');
   const r = renderReply(code, handoffContact, text, ctx);
   // The team still sees what the link message said while the booking page is closed.
   if (r === null && code === 'lexy_link') return `${LEXY_LINK_LINE_1} ${LEXY_BOOK_PATH}\n${LEXY_LINK_LINE_2}`;

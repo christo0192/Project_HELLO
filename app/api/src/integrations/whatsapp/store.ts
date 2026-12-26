@@ -56,6 +56,8 @@ export interface ClaimedChat {
   limit?: boolean;
   /** M066 (0260): the turn was claimed through `whatsapp_natural_claim` with the switch on. */
   natural?: boolean;
+  /** M066 release C (0261): Hinglish fixed texts are switched on for candidates (T14 and T15 only; codes carry `voice`). */
+  hinglish?: boolean;
   /** M066: the application's newest screening call: live, done (it took place), ended (closed otherwise), none. */
   call?: string | null;
   /** M066: the hash of the candidate's newest message, for the ticks. */
@@ -411,6 +413,8 @@ export interface ClaimedLexyChat {
   chat: LexyChatHistoryItem[];
   /** M066 (0260), as on ClaimedChat. */
   natural?: boolean;
+  /** M066 release C (0261): Hinglish fixed texts are switched on for candidates (T14 and T15 only; codes carry `voice`). */
+  hinglish?: boolean;
   mid_sha?: string | null;
 }
 
@@ -530,6 +534,8 @@ export interface WhatsappStaffStore {
   naturalSwitchState?(): Promise<Json>;
   /** M066 (0260) `set_whatsapp_natural_switch`. */
   setNaturalSwitch?(on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
+  /** M066 release C (0261) `set_whatsapp_natural_hinglish_switch`. */
+  setNaturalHinglishSwitch?(on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
   /** M066 (0260) `whatsapp_natural_voices`; {} on any error. */
   naturalVoices?(ids: readonly string[]): Promise<Record<string, NaturalVoice>>;
 }
@@ -601,6 +607,8 @@ export function createSupabaseWhatsappStaffStore(client: SupabaseClient): Whatsa
     naturalSwitchState: () => call('whatsapp_natural_switch_state', {}),
     setNaturalSwitch: (on, expectedVersion, actorId, now) =>
       call('set_whatsapp_natural_switch', { p_on: on, p_expected_version: expectedVersion, p_actor: actorId, p_now: now }),
+    setNaturalHinglishSwitch: (on, expectedVersion, actorId, now) =>
+      call('set_whatsapp_natural_hinglish_switch', { p_on: on, p_expected_version: expectedVersion, p_actor: actorId, p_now: now }),
     async naturalVoices(ids) {
       return ids.length === 0 ? {} : voicesOf(await call('whatsapp_natural_voices', { p_ids: [...ids] }));
     },

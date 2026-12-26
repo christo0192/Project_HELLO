@@ -236,6 +236,12 @@ const HINGLISH_WORDS = new Set(['hai', 'hain', 'kya', 'nahi', 'nhi', 'kitna', 'k
   'karo', 'kar', 'lo', 'diya', 'dijiye', 'kijiye', 'sakte', 'sakti', 'wala', 'wali', 'haath', 'mera', 'meri', 'mere', 'tum',
   'aapko', 'kal', 'aaj', 'pehle', 'baad']);
 
+/** M066: the same list for the language of a whole chat (natural-manners.ts `chatVoiceOf`, 0261). */
+export function isHinglishWord(word: string): boolean {
+  return HINGLISH_WORDS.has(word);
+}
+export const HINGLISH_WORD_LIST: readonly string[] = Object.freeze([...HINGLISH_WORDS]);
+
 /** The language of the candidate's message, by code: Devanagari is Hindi; two or more Hinglish words, Hinglish. */
 export function chatLanguageOf(text: string | null | undefined): ChatLanguage {
   const t = typeof text === 'string' ? text : '';
