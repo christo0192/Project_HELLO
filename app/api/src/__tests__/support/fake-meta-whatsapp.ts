@@ -31,6 +31,9 @@ export async function startFakeMetaServer(): Promise<FakeMetaServer> {
   const ids: string[] = [];
   const failures: { status: number; code: number | null }[] = [];
   const server = http.createServer((req, res) => {
+    // A new connection per send. A long database step can keep this process busy past the 5 s after which an idle
+    // connection is dropped; the next send would then fail with ECONNRESET and be stored as `unknown`.
+    res.setHeader('connection', 'close');
     const chunks: Buffer[] = [];
     req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
