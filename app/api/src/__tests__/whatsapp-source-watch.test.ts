@@ -24,6 +24,7 @@ const turn = () => new Promise((r) => { setImmediate(r); });
 function database(due: SourceCheckItem[], over: Partial<SourceReadStore & Pick<SourceStore, 'checkClaim'>> = {}) {
   const calls: unknown[][] = [];
   const store: SourceReadStore & Pick<SourceStore, 'checkClaim'> = {
+    judged: async (_id, sections) => ({ ok: true, sections: sections.map(() => ({ known: true, judged: null })) }),
     checkClaim: async (limit, now) => { calls.push(['claim', limit, now]); return { ok: true, items: due.splice(0, limit) }; },
     readStart: async (id) => { calls.push(['start', id]); return { ok: true, kind: 'link', url: url(9), all_jobs: false }; },
     readDone: async (r) => { calls.push(['done', r.id, r.attempt, r.kind, r.fileLabel, r.sections[0]!.body]); return { ok: true, outcome: 'same' }; },

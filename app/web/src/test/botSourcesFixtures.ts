@@ -36,6 +36,7 @@ export function makeSection(over: Partial<SourceSection> = {}): SourceSection {
     use: true,
     locked: false,
     lock_reason: null,
+    judged: [],
     hidden: false,
     mark: 'same',
     ...over,

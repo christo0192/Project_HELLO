@@ -23764,7 +23764,7 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [id, position, title, body, held, use, locked, lock_reason, hidden, mark]
+            required: [id, position, title, body, held, use, locked, lock_reason, judged, hidden, mark]
             properties:
               id: { type: string }
               position: { type: integer }
@@ -23782,6 +23782,11 @@ components:
               use: { type: boolean }
               locked: { type: boolean }
               lock_reason: { type: string, nullable: true }
+              judged:
+                type: array
+                nullable: true
+                description: 'Subjects the second check found (ruling S39); empty for none, null when the section was not checked or has no usable text.'
+                items: { type: string, enum: [place, hours, weekly_off, notice, training, interview, money, promise, to_the_bot] }
               hidden: { type: boolean }
               mark: { type: string, enum: [same, new, changed] }
     WhatsappSource:

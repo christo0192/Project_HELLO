@@ -28,7 +28,7 @@ export interface SourceRead {
 export interface SourceCounts {
   sections: number; on: number; locked: number; held_lines: number; new: number; changed: number;
   chars: number;                 // title + text of the sections that are on
-                                 // `locked` counts only sections with a lock_reason
+                                 // `locked` counts the sections with a lock_reason
 }
 export interface SourceVersion {
   version_id: string;
@@ -47,6 +47,7 @@ export interface SourceSection {
   use: boolean;                  // the switch
   locked: boolean;               // the switch cannot be on
   lock_reason: string | null;    // null with locked = only held lines were there
+  judged: string[] | null;       // subjects the second check found: [] none, null not checked (or no usable text)
   hidden: boolean;               // "Hidden on the page"
   mark: SourceMark;
 }

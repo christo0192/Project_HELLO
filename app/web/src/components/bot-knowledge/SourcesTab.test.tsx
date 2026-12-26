@@ -455,6 +455,56 @@ describe('the review', () => {
     await expect(container).toHaveNoViolations();
   });
 
+  it('S32: a table about pay cannot be used, and nothing leads staff to switch it on', async () => {
+    const s = makeSource({ label: 'Handbook', waiting: makeVersion([
+      makeSection({ title: 'Grades (table)', use: false, body: null, locked: true, lock_reason: 'money', judged: null, held: [{ text: 'Grade | Monthly pay', reason: 'money' }, { text: 'A1 | 30,000', reason: 'money' }] }),
+    ]) });
+    show([s], { open: s });
+    const item = within((await screen.findByRole('heading', { level: 3, name: 'Grades (table)' })).closest('li') as HTMLElement);
+    expect(item.getByText(COPY.lockedBadge)).toBeInTheDocument();
+    expect(item.queryByRole('switch')).toBeNull();
+    expect(item.queryByText(COPY.heldRest)).toBeNull();
+    expect(item.queryByText(COPY.notCheckedBadge)).toBeNull();
+    expect(item.getByText('A1 | 30,000').tagName).toBe('DEL');
+  });
+
+  it('S39: what the second check says, in words, and what staff can do about it', async () => {
+    const s = makeSource({ label: 'About us page', waiting: makeVersion([
+      makeSection({ title: 'Desk', body: 'Nobody here has a fixed desk.', use: false, locked: true, lock_reason: 'jobs_differ', judged: ['place'] }),
+      makeSection({ title: 'Shift', body: 'Phones open at 6:30 PM.', judged: ['hours'] }),
+      makeSection({ title: 'Rounds', body: 'You talk to two people.', use: false, judged: ['interview'] }),
+      makeSection({ title: 'Books', body: 'We like books.', use: false, judged: null }),
+      makeSection({ title: 'Clubs', body: 'We have clubs.', use: false, locked: true, lock_reason: 'not_judged', judged: null }),
+      makeSection({ title: 'Clean' }),
+    ]) });
+    const { container } = show([s], { open: s });
+    await screen.findByText(COPY.reminder);
+    const item = (name: string) => within(screen.getByRole('heading', { level: 3, name }).closest('li') as HTMLElement);
+    // For all jobs: the text can be read, there is no switch, and the way out is said once.
+    expect(item('Desk').getByText('Says something that differs from job to job')).toBeInTheDocument();
+    expect(item('Desk').getByText('Nobody here has a fixed desk.')).toBeInTheDocument();
+    expect(item('Desk').queryByRole('switch')).toBeNull();
+    expect(item('Desk').getByText('Cannot be used: jobs differ. Write a note for this job, or add this source for one job.')).toBeInTheDocument();
+    // For one job: only a mark.
+    expect(item('Shift').getByText(COPY.jobToJobBadge)).toBeInTheDocument();
+    expect(item('Shift').getByRole('switch')).toBeChecked();
+    // Interview: off, with a warning at the switch.
+    expect(item('Rounds').getByText(COPY.interviewBadge)).toBeInTheDocument();
+    expect(item('Rounds').getByRole('switch')).toHaveAccessibleDescription(COPY.interviewNote);
+    // Not judged: visible, and never blocked.
+    expect(item('Books').getByText('Not checked yet, read it yourself')).toBeInTheDocument();
+    expect(item('Books').getByRole('switch')).toHaveAccessibleDescription(COPY.notCheckedNote);
+    fireEvent.click(item('Books').getByRole('switch'));
+    await waitFor(() => expect(item('Books').getByRole('switch')).toBeChecked());
+    // S46, for all jobs: it stays off, and staff see how to have it checked.
+    expect(item('Clubs').getByText('Not checked yet')).toBeInTheDocument();
+    expect(item('Clubs').queryByRole('switch')).toBeNull();
+    expect(item('Clubs').queryByText(COPY.lockedBadge)).toBeNull();
+    expect(item('Clubs').getByText(COPY.mustCheckNote)).toBeInTheDocument();
+    expect(item('Clean').queryByText(COPY.notCheckedBadge)).toBeNull();
+    await expect(container).toHaveNoViolations();
+  });
+
   it('S7: a source for all jobs says what it is not used for, in the review and when it is live; one for one job does not', async () => {
     const one = { all_jobs: false, job_mapping_id: JOB_A, job_title: 'Inside Sales Associate' };
     const shapes: Array<[Partial<Source>, boolean]> = [

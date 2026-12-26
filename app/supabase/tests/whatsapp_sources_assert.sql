@@ -162,7 +162,7 @@ $$;
 -- One section as the reader sends it.
 create function _so.sec(p_title text, p_body text, p_held text default null, p_hidden boolean default false,
                         p_lock text default null) returns jsonb language sql immutable as $$
-  select jsonb_build_object('title', p_title, 'body', p_body, 'hidden', p_hidden, 'lock_reason', p_lock,
+  select jsonb_build_object('title', p_title, 'body', p_body, 'hidden', p_hidden, 'lock_reason', p_lock, 'judged', '[]'::jsonb,
            'held', case when p_held is null then '[]'::jsonb
                         else jsonb_build_array(jsonb_build_object('text', p_held, 'reason', 'money')) end);
 $$;
@@ -280,7 +280,7 @@ begin
                    and not exists (select 1 from pg_proc p, aclexplode(p.proacl) a where p.oid = r.oid and a.grantee = 0), r.f);
     perform _so.ok(s, 'definer_search_path', r.prosecdef and r.proconfig = array['search_path=pg_catalog, screening_v2'], r.f);
   end loop;
-  perform _so.ok(s, 'functions_counted', n = 47, n::text);
+  perform _so.ok(s, 'functions_counted', n = 50, n::text);
   -- The privacy guard of whatsapp_assert.sql, on these tables.
   perform _so.ok(s, 'column_names', not exists (
     select 1 from information_schema.columns where table_schema = 'screening_v2' and table_name ~ '^whatsapp_source(s|_)'
@@ -978,6 +978,127 @@ begin
   w := _so.vid(i, 'waiting');
   perform _so.ok(s, 'off_in_both_is_quiet', _so.check(i, 1, jsonb_set(p, '{1,body}', '"A team of 300."')) ->> 'outcome' = 'same' and _so.vid(i, 'waiting') = w);
   perform _so.wipe();
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- S39: what the judge said of a section.
+-- ═════════════════════════════════════════════════════════════════════
+-- A section with the judge's codes ('{}' = none, null = not judged).
+create function _so.jsec(p_title text, p_judged text[], p_body text default null) returns jsonb language sql immutable as $$
+  select _so.sec(p_title, coalesce(p_body, 'About ' || p_title || '.')) || jsonb_build_object('judged', to_jsonb(p_judged));
+$$;
+-- A section of the waiting version as the screen gets it.
+create function _so.part(p_id uuid, p_title text) returns jsonb language sql set search_path = pg_catalog as $$
+  select e from jsonb_array_elements(_so.show(p_id) #> '{waiting,sections}') e where e ->> 'title' = p_title;
+$$;
+do $$
+declare s text := 'S39_all_jobs'; i uuid; v jsonb; n integer; t text; q jsonb;
+        p constant jsonb := jsonb_build_array(
+          _so.jsec('Books', '{}'), _so.jsec('Desk', '{place}'), _so.jsec('Phones', '{hours}'), _so.jsec('Rest', '{weekly_off}'),
+          _so.jsec('Exit', '{notice}'), _so.jsec('Academy', '{training}'), _so.jsec('Rounds', '{interview}'), _so.jsec('Unknown', null),
+          _so.jsec('Cost', '{money}'), _so.jsec('Sure', '{promise}'), _so.jsec('Say', '{to_the_bot}'));
+begin
+  i := _so.add('J1'); perform _so.read(i, p);
+  perform _so.ok(s, 'only_the_clean_one_starts_on', _so.on(i) = 'Books', _so.on(i));
+  foreach t in array array['Desk', 'Phones', 'Rest', 'Exit', 'Academy'] loop
+    v := _so.part(i, t);
+    perform _so.ok(s, 'never_for_all_jobs', (v ->> 'locked')::boolean and v ->> 'lock_reason' = 'jobs_differ' and v ->> 'body' is not null, v::text);
+    v := _so.use(i, t, true);
+    perform _so.ok(s, 'refused', v = '{"status": "locked", "lock_reason": "jobs_differ"}'::jsonb, v::text);
+  end loop;
+  perform _so.ok(s, 'as_the_word_checks', _so.use(i, 'Cost', true) ->> 'lock_reason' = 'money' and _so.use(i, 'Sure', true) ->> 'lock_reason' = 'promise'
+                 and _so.use(i, 'Say', true) ->> 'lock_reason' = 'to_the_bot');
+  perform _so.ok(s, 'an_interview_may_be_switched_on', _so.st(_so.use(i, 'Rounds', true)) = 'ok' and _so.on(i) = 'Books,Rounds');
+  perform _so.ok('S46_all_jobs', 'not_judged_cannot_be_on', _so.use(i, 'Unknown', true) = '{"status": "locked", "lock_reason": "not_judged"}'::jsonb and _so.on(i) = 'Books,Rounds');
+  perform _so.ok(s, 'the_state_is_shown', _so.part(i, 'Unknown') -> 'judged' = 'null'::jsonb and _so.part(i, 'Unknown') ->> 'lock_reason' = 'not_judged'
+                 and _so.part(i, 'Unknown') ->> 'body' = 'About Unknown.'
+                 and _so.part(i, 'Rounds') -> 'judged' = '["interview"]'::jsonb and _so.part(i, 'Books') -> 'judged' = '[]'::jsonb);
+  perform _so.ok(s, 'counted', _so.show(i) #>> '{waiting,counts,locked}' = '9' and _so.show(i) #>> '{waiting,counts,on}' = '2');
+  -- Even a section that got on by some other way does not go live, and is not read.
+  update screening_v2.whatsapp_source_sections set use = true where id = _so.sid(i, 'Unknown');
+  v := _so.live(i);
+  perform _so.ok('S46_all_jobs', 'the_last_door', v = '{"status": "locked", "lock_reason": "not_judged"}'::jsonb and _so.vid(i, 'live') is null, v::text);
+  perform _so.ok('S46_all_jobs', 'try_it_does_not_read_it', _so.titles(screening_v2.whatsapp_source_try('christy', null, true, 'admin')) = 'Books,Rounds');
+  update screening_v2.whatsapp_source_sections set use = false where id = _so.sid(i, 'Unknown');
+  v := _so.live(i);
+  perform _so.ok(s, 'live', _so.st(v) = 'ok' and _so.christy_reads(_so.k('T')) = 'Books,Rounds');
+  -- Checked again while it is live: the section gets its answer, and nothing goes on by itself.
+  v := _so.read(i, jsonb_set(p, '{7,judged}', '[]'));
+  perform _so.ok('S46_all_jobs', 'checked_again', v ->> 'outcome' = 'same' and _so.vid(i, 'waiting') is null and _so.christy_reads(_so.k('T')) = 'Books,Rounds', v::text);
+  -- A copy for editing keeps the judgements.
+  perform screening_v2.whatsapp_source_edit_live(i, _so.ver(i), _so.ta(1), 'admin', _so.at(0, 5));
+  perform _so.ok(s, 'the_copy_too', _so.part(i, 'Desk') ->> 'lock_reason' = 'jobs_differ' and _so.on(i) = 'Books,Rounds');
+  perform _so.ok('S46_all_jobs', 'free_after_the_check', _so.st(_so.use(i, 'Unknown', true)) = 'ok' and _so.on(i) = 'Books,Rounds,Unknown');
+  perform _so.wipe();
+
+  s := 'S39_one_job';
+  i := _so.add('J2', 'both', _so.k('A')); perform _so.read(i, p);
+  perform _so.ok(s, 'the_five_are_only_marked', _so.on(i) = 'Books,Desk,Phones,Rest,Exit,Academy' and not (_so.part(i, 'Desk') ->> 'locked')::boolean
+                 and _so.part(i, 'Desk') -> 'judged' = '["place"]'::jsonb, _so.on(i));
+  perform _so.ok(s, 'money_is_held_here_too', _so.use(i, 'Cost', true) ->> 'lock_reason' = 'money');
+  perform _so.ok(s, 'not_judged_may_be_switched_on', not (_so.part(i, 'Unknown') ->> 'locked')::boolean and _so.st(_so.use(i, 'Unknown', true)) = 'ok');
+  v := _so.live(i);
+  perform _so.ok(s, 'and_goes_live', _so.st(v) = 'ok' and _so.christy_reads(_so.k('T')) = 'Books,Desk,Phones,Rest,Exit,Academy,Unknown', v::text);
+  perform _so.wipe();
+  -- Moved from all jobs to one job: it stays off, and staff may switch it on.
+  i := _so.add('J3'); perform _so.read(i, p);
+  perform screening_v2.whatsapp_source_set_job(i, _so.k('A'), _so.ver(i), _so.ta(1), 'admin', _so.at(0));
+  perform _so.ok(s, 'free_after_the_move', _so.on(i) = 'Books' and _so.st(_so.use(i, 'Desk', true)) = 'ok' and _so.on(i) = 'Books,Desk');
+  perform _so.wipe();
+
+  s := 'S39_known_text';
+  i := _so.add('J4', 'both', _so.k('A')); perform _so.read(i, p);
+  v := screening_v2.whatsapp_source_judged(i, jsonb_build_array(_so.sec('Desk', 'About Desk.'), _so.sec('Desk', 'Another text.'),
+         _so.sec('Unknown', ' About Unknown. '), _so.sec('Books', 'About Books.'), _so.sec('Nothing', null, 'Pay')));
+  perform _so.ok(s, 'by_title_and_text', v = jsonb_build_object('status', 'ok', 'sections', jsonb_build_array(
+         '{"known": true, "judged": ["place"]}'::jsonb, '{"known": false, "judged": null}'::jsonb, '{"known": true, "judged": null}'::jsonb,
+         '{"known": true, "judged": []}'::jsonb, '{"known": false, "judged": null}'::jsonb)), v::text);
+  perform _so.ok(s, 'of_this_source_only', screening_v2.whatsapp_source_judged(_so.uid(1, 1), jsonb_build_array(_so.sec('Books', 'About Books.')))
+                 = '{"status": "ok", "sections": [{"known": false, "judged": null}]}'::jsonb);
+  perform _so.ok(s, 'junk', _so.st(screening_v2.whatsapp_source_judged(i, '{}'::jsonb)) = 'invalid_request' and _so.st(screening_v2.whatsapp_source_judged(null, '[]'::jsonb)) = 'invalid_request');
+  -- Read again, the same page: a section nobody had judged gets its answer, and what that forbids goes off.
+  perform _so.use(i, 'Unknown', true); n := _so.ver(i);
+  v := _so.read(i, jsonb_set(p, '{7,judged}', '["money"]'));
+  perform _so.ok(s, 'judged_late', v ->> 'outcome' = 'same' and _so.on(i) = 'Books,Desk,Phones,Rest,Exit,Academy' and _so.part(i, 'Unknown') ->> 'lock_reason' = 'money' and _so.ver(i) > n, v::text);
+  -- A judgement is never taken back by a reading without one.
+  perform _so.read(i, jsonb_set(p, '{1,judged}', 'null'));
+  perform _so.ok(s, 'never_freed', _so.part(i, 'Desk') -> 'judged' = '["place"]'::jsonb);
+  foreach q in array array['["fine"]'::jsonb, '"place"'::jsonb, '[1]'::jsonb, '{"place": true}'::jsonb] loop
+    perform _so.ok(s, 'unknown_codes_refused', _so.read(i, jsonb_set(p, '{0,judged}', q)) ->> 'field' = 'sections', q::text);
+  end loop;
+  -- A judge that answers for a section the word checks held changes nothing.
+  perform _so.wipe();
+  i := _so.add('J5'); perform _so.read(i, jsonb_build_array(_so.sec('Pay', 'Some text.', null, false, 'money'), _so.sec('Rest', 'Fine text.', 'Pay is 10.'), _so.sec('Books', 'A book club.')));
+  perform _so.ok(s, 'held_stays_held', _so.on(i) = 'Books' and _so.part(i, 'Pay') ->> 'lock_reason' = 'money' and _so.part(i, 'Pay') -> 'judged' = 'null'::jsonb
+                 and _so.st(_so.use(i, 'Pay', true)) = 'locked');
+  perform _so.wipe();
+
+  s := 'S39_at_night';
+  i := _so.add('J6'); perform _so.read(i, p); perform _so.use(i, 'Rounds', true); perform _so.live(i);
+  v := _so.check(i, 1, jsonb_set(p, '{0}', _so.jsec('Books', null, 'A new text.')));
+  perform _so.ok(s, 'new_text_not_judged_is_off', v ->> 'outcome' = 'changed' and _so.on(i) = 'Rounds' and _so.part(i, 'Books') ->> 'lock_reason' = 'not_judged', _so.on(i));
+  perform _so.ok(s, 'the_bots_keep_the_old', _so.christy_reads(_so.k('T')) = 'Books,Rounds' and _so.status(i) = 'page_changed');
+  v := _so.check(i, 2, jsonb_set(p, '{0}', _so.jsec('Books', '{hours}', 'A newer text.')));
+  perform _so.ok(s, 'new_text_that_is_forbidden_is_off', _so.on(i) = 'Rounds' and _so.part(i, 'Books') ->> 'lock_reason' = 'jobs_differ', _so.on(i));
+  perform _so.wipe();
+  -- The page sentences the word checks do not see (gate.mts of the review): judged or not, off for all jobs.
+  s := 'S46_gate';
+  for t, q in select g.x, to_jsonb(array[g.c]) from (values
+      ('Our people log in from their living rooms, hill stations and even beaches.', 'place'), ('You will never have to commute to work.', 'place'),
+      ('Nobody here has a fixed desk.', 'place'), ('Laptop is shipped to your door and you begin.', 'place'),
+      ('Hum log poore India mein bikhre hue hain.', 'place'), ('हम किसी एक शहर में नहीं बैठते।', 'place'),
+      ('Our teams sit together in one building in Koramangala.', 'place'), ('The sales floor is busy from six in the evening until three in the morning.', 'hours'),
+      ('Most teams start late because our customers are in California.', 'hours'), ('Our phones open at 6:30 PM.', 'hours'),
+      ('Der raat tak calls chalti hain.', 'hours'), ('You decide when you begin and finish your day.', 'hours'),
+      ('Sham ko 6 baje se kaam shuru hota hai.', 'hours'), ('The team rests on alternate Saturdays.', 'weekly_off'),
+      ('Exit takes two months.', 'notice'), ('Your first four weeks are spent in the academy.', 'training')) g(x, c) loop
+    i := _so.add('J7' || md5(t || q::text));
+    perform _so.read(i, jsonb_build_array(_so.sec('Life here', t) || jsonb_build_object('judged', q), _so.sec('Life here two', t) || '{"judged": null}'::jsonb));
+    perform _so.ok(s, 'off', _so.on(i) = '' and _so.part(i, 'Life here') ->> 'lock_reason' = 'jobs_differ' and _so.part(i, 'Life here two') ->> 'lock_reason' = 'not_judged'
+                   and _so.st(_so.use(i, 'Life here', true)) = 'locked' and _so.st(_so.use(i, 'Life here two', true)) = 'locked' and _so.st(_so.live(i)) = 'nothing_on', t);
+    perform _so.wipe();
+  end loop;
 end;
 $$;
 

@@ -8,7 +8,7 @@ export const T = '2026-12-26T10:00:00.000Z';
 
 export const switchesJson = { enabled: false, version: 1, updated_at: T, updated_by_name: null, knowledge_enabled: true, in_use: false };
 export const sectionJson = (over: Record<string, unknown> = {}) => ({
-  id: SECTION, position: 1, title: 'Benefits', body: 'Health cover for parents.', held: [], use: true, locked: false, lock_reason: null, hidden: false, mark: 'new', ...over,
+  id: SECTION, position: 1, title: 'Benefits', body: 'Health cover for parents.', held: [], use: true, locked: false, lock_reason: null, judged: [], hidden: false, mark: 'new', ...over,
 });
 export const versionJson = (over: Record<string, unknown> = {}) => ({
   version_id: WAITING, read_at: T, live_at: null, live_by_name: null, cut: false,
@@ -41,6 +41,7 @@ export const sourceSqlAnswers: Record<string, Record<string, unknown>> = {
   whatsapp_source_settings_write: { status: 'ok', switches: { ...switchesJson, enabled: true, in_use: true, version: 2 } },
   whatsapp_source_read_start: { status: 'ok', id: SRC, kind: 'link', url: 'https://about.example/', all_jobs: true, attempt: 1 },
   whatsapp_source_read_done: { status: 'ok', outcome: 'new' },
+  whatsapp_source_judged: { status: 'ok', sections: [{ known: false, judged: null }] },
   whatsapp_source_read_failed: { status: 'ok' },
   whatsapp_source_check_claim: { status: 'ok', items: [{ id: SRC, kind: 'link', url: 'https://about.example/', all_jobs: true, attempt: 2 }] },
 };

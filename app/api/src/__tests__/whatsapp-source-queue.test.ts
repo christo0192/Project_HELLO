@@ -1,6 +1,7 @@
 /** M067 Sources: the reading queue (integrations/whatsapp/source-queue.ts). Every address, file and text is invented. */
 import { describe, expect, it, vi } from 'vitest';
-import { createSourceQueue, type SourceQueueDeps, type SourceReadJob, type SourceReader, type SourceReading } from '../integrations/whatsapp/source-queue.js';
+import { SOURCE_JUDGE_LIMIT_MS, type SourceJudge, type SourceJudgement } from '../integrations/whatsapp/source-judge.js';
+import { createSourceQueue, SOURCE_READ_LIMIT_MS, type SourceQueueDeps, type SourceReadJob, type SourceReader, type SourceReading } from '../integrations/whatsapp/source-queue.js';
 import type { SourceReadStore, SourceRefusal } from '../integrations/whatsapp/source-store.js';
 
 const URL_ = 'https://careers.example/private-plan';
@@ -13,6 +14,7 @@ function harness(over: Partial<SourceQueueDeps> & { readStore?: Partial<SourceRe
   const calls: unknown[][] = [];
   const logs: string[] = [];
   const store: SourceReadStore = {
+    judged: async (_id, sections) => ({ ok: true, sections: sections.map(() => ({ known: false, judged: null })) }),
     readStart: async (id, attempt) => { calls.push(['start', id, attempt]); return { ok: true, kind: 'link', url: URL_, all_jobs: true }; },
     readDone: async (r) => { calls.push(['done', r.id, r.attempt, r.kind, r.fileLabel, r.sections.length, r.cut]); return { ok: true, outcome: 'new' }; },
     readFailed: async (id, attempt, code, host) => { calls.push(['failed', id, attempt, code, host]); return { ok: true }; },
@@ -22,6 +24,25 @@ function harness(over: Partial<SourceQueueDeps> & { readStore?: Partial<SourceRe
   const queue = createSourceQueue({ sleep: async () => undefined, log: (c) => logs.push(c), ...over, store, reader });
   return { queue, calls, logs };
 }
+/** Three sections, the judge that is asked about them, and what is saved. */
+function judging(over: { known?: Array<{ known: boolean; judged: string[] | null }>; judge?: SourceJudge['judge']; store?: Partial<SourceReadStore> } = {}) {
+  const asked: string[][] = [];
+  const saved: unknown[][] = [];
+  const part = (title: string, body: string | null) => ({ title, body, held: body === null ? [{ text: 'Pay', reason: 'money' }] : [], hidden: false, lock_reason: null });
+  const judge = over.judge ?? (async (s) => s.map(() => ['place'] as SourceJudgement));
+  const h = harness({
+    reader: { readLink: async () => ({ ...GOOD, sections: [part('Pay', null), part('Desk', 'Nobody has a fixed desk.'), part('Books', 'We like books.')] }), readFile: async () => GOOD },
+    judge: { judge: (s) => { asked.push(s.map((x) => x.title)); return judge(s); } },
+    readStore: {
+      ...(over.known ? { judged: async () => ({ ok: true, sections: over.known! }) } : {}),
+      readDone: async (r) => { saved.push(r.sections.map((s) => s.judged ?? null)); return { ok: true, outcome: 'new' }; },
+      ...over.store,
+    },
+  });
+  const staff = async () => { h.queue.reserve()!.start(job(1)); await h.queue.idle(); };
+  const night = () => h.queue.check(async () => ({ id: 's1', attempt: 2, url: URL_, all_jobs: true }));
+  return { ...h, asked, saved, staff, night };
+}
 /** A reader that waits until told. */
 function slowReader() {
   const open: Array<(r: SourceReading) => void> = [];
@@ -29,6 +50,61 @@ function slowReader() {
   return { reader: { readLink: wait, readFile: wait } as SourceReader, open };
 }
 const tick = () => new Promise((r) => { setImmediate(r); });
+
+describe('S39: every reading is judged before it is saved', () => {
+  it('S39: each section with usable text is asked once and saved with its codes; what the word checks emptied never is', async () => {
+    const j = judging();
+    await j.staff();
+    expect(j.asked).toEqual([['Desk', 'Books']]);
+    expect(j.saved).toEqual([[null, ['place'], ['place']]]);
+  });
+  it('S39: at night only new and changed text is asked, and what nobody judged then stays not judged', async () => {
+    const j = judging({ known: [{ known: false, judged: null }, { known: true, judged: null }, { known: false, judged: null }] });
+    await j.night();
+    expect(j.asked).toEqual([['Books']]);
+    expect(j.saved).toEqual([[null, null, ['place']]]);
+  });
+  it('S39: an unchanged page at night asks nothing', async () => {
+    const j = judging({ known: [{ known: true, judged: null }, { known: true, judged: ['hours'] }, { known: true, judged: [] }] });
+    await j.night();
+    expect(j.asked).toEqual([]);
+    expect(j.saved).toEqual([[null, ['hours'], []]]);
+  });
+  it('S39: staff who read the page again get another try for what was not judged, and keep the rest', async () => {
+    const j = judging({ known: [{ known: true, judged: null }, { known: true, judged: null }, { known: true, judged: [] }] });
+    await j.staff();
+    expect(j.asked).toEqual([['Desk']]);
+    expect(j.saved).toEqual([[null, ['place'], []]]);
+  });
+  it('S39: a judge that fails, answers too little or cannot be reached: saved as not judged, the reading itself is good', async () => {
+    for (const judge of [async () => { throw new Error('https://careers.example'); }, async () => [], async () => [null, null]] as Array<SourceJudge['judge']>) {
+      const j = judging({ judge });
+      await j.staff();
+      expect(j.saved.map((s) => s.map((x) => x ?? null))).toEqual([[null, null, null]]);
+      expect(j.logs.every((l) => /^[a-z_]+$/.test(l))).toBe(true);
+    }
+  });
+  it('S39: the database cannot say what was judged before: everything is asked', async () => {
+    const j = judging({ store: { judged: async () => no('db_error') } });
+    await j.staff();
+    expect(j.asked).toEqual([['Desk', 'Books']]);
+    expect(j.logs).toEqual(['judged_db_error']);
+  });
+  it('S39: a shutdown while the judge works: nothing is saved', async () => {
+    let answer: (a: SourceJudgement[]) => void = () => undefined;
+    const j = judging({ judge: () => new Promise((done) => { answer = done; }) });
+    j.queue.reserve()!.start(job(1));
+    await vi.waitFor(() => expect(j.asked).toHaveLength(1));
+    await j.queue.stop();
+    answer([[], []]);
+    await tick();
+    expect(j.saved).toEqual([]);
+    expect(j.calls.at(-1)).toEqual(['failed', 's1', 1, 'interrupted', null]);
+  });
+  it('S39: reading and judging together stay under the 10 minutes of the database', () => {
+    expect(SOURCE_READ_LIMIT_MS + SOURCE_JUDGE_LIMIT_MS + 5_000).toBeLessThan(10 * 60_000 - 15_000);
+  });
+});
 
 describe('the reading queue', () => {
   it('S13: start, then exactly one result, with the same attempt number', async () => {

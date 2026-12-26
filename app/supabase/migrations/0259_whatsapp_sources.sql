@@ -166,7 +166,26 @@ create table if not exists screening_v2.whatsapp_source_versions (
 create unique index if not exists uq_whatsapp_source_versions_state
   on screening_v2.whatsapp_source_versions (source_id, state);
 
+-- The subjects the judge may name (ruling S39; the same list is in source-judge.ts), and what they forbid. The
+-- first five differ from job to job: never for all jobs. Money, a promise and an order to the bot are held in every
+-- source, as the word checks do. 'interview' forbids nothing: such a section only starts off.
+create or replace function screening_v2.whatsapp_source_judge_codes()
+returns text[] language sql immutable security definer set search_path = pg_catalog, screening_v2 as $$
+  select array['place', 'hours', 'weekly_off', 'notice', 'training', 'interview', 'money', 'promise', 'to_the_bot']
+$$;
+-- For all jobs a section nobody judged is locked too (ruling S46): the word checks miss too much to be the only guard.
+create or replace function screening_v2.whatsapp_source_judge_lock(p_all_jobs boolean, p_body text, p_judged text[])
+returns text language sql immutable security definer set search_path = pg_catalog, screening_v2 as $$
+  select case when p_body is null then null
+              when p_all_jobs and p_judged is null then 'not_judged'
+              when 'to_the_bot' = any (p_judged) then 'to_the_bot'
+              when 'money' = any (p_judged) then 'money'
+              when 'promise' = any (p_judged) then 'promise'
+              when p_all_jobs and p_judged && array['place', 'hours', 'weekly_off', 'notice', 'training'] then 'jobs_differ' end
+$$;
+
 -- use_body is the only text a bot reads. A locked section has none: all its text is in held.
+-- judged (ruling S39): the subjects the judge found in title and text, {} for none, null when nobody judged it.
 -- Every UPDATE re-checks the row: a later migration that tightens the 0238 text checks must first find and
 -- fix the rows that now match (see the same note on chk_whatsapp_knowledge_items_no_contact).
 create table if not exists screening_v2.whatsapp_source_sections (
@@ -177,6 +196,7 @@ create table if not exists screening_v2.whatsapp_source_sections (
   use_body    text null,
   held        jsonb not null default '[]'::jsonb,
   lock_reason text null,
+  judged      text[] null,
   hidden      boolean not null default false,
   use         boolean not null default false,
   mark        text not null default 'new',
@@ -187,6 +207,8 @@ create table if not exists screening_v2.whatsapp_source_sections (
   constraint chk_whatsapp_source_sections_lock check (
     lock_reason is null or (lock_reason ~ '^[a-z_]{1,40}$' and use_body is null)),
   constraint chk_whatsapp_source_sections_use check (not use or use_body is not null),
+  constraint chk_whatsapp_source_sections_judged check (
+    judged is null or (use_body is not null and judged <@ screening_v2.whatsapp_source_judge_codes())),
   constraint chk_whatsapp_source_sections_mark check (mark in ('same', 'new', 'changed')),
   constraint chk_whatsapp_source_sections_clean check (
     screening_v2.whatsapp_source_text_problem(title || ' ' || coalesce(use_body, '')) is null)
@@ -244,7 +266,7 @@ on conflict (id) do nothing;
 -- §3. Comparing readings, and the JSON of a source.
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 -- The reader's sections in the shape they are stored in, or null when the input is not usable.
--- In: [{title, body, held: [{text, reason}], hidden, lock_reason}]. A locked section, or one the backstop
+-- In: [{title, body, held: [{text, reason}], hidden, lock_reason, judged}]. A locked section, or one the backstop
 -- finds a contact or an invisible character in, keeps no usable text: all of it moves to held.
 create or replace function screening_v2.whatsapp_source_clean_sections(p_sections jsonb)
 returns jsonb
@@ -262,6 +284,7 @@ declare
   v_body  text;
   v_held  jsonb;
   v_lock  text;
+  v_judged jsonb;
 begin
   if p_sections is null or jsonb_typeof(p_sections) <> 'array' then
     return null;
@@ -276,7 +299,8 @@ begin
        or coalesce(jsonb_typeof(e -> 'body'), 'null') not in ('string', 'null')
        or coalesce(jsonb_typeof(e -> 'held'), 'null') not in ('array', 'null')
        or coalesce(jsonb_typeof(e -> 'hidden'), 'null') not in ('boolean', 'null')
-       or coalesce(jsonb_typeof(e -> 'lock_reason'), 'null') not in ('string', 'null') then
+       or coalesce(jsonb_typeof(e -> 'lock_reason'), 'null') not in ('string', 'null')
+       or coalesce(jsonb_typeof(e -> 'judged'), 'null') not in ('array', 'null') then
       return null;
     end if;
     v_title := btrim(e ->> 'title');
@@ -297,6 +321,10 @@ begin
     if v_body is null and jsonb_array_length(v_held) = 0 then
       return null;
     end if;
+    v_judged := case when jsonb_typeof(e -> 'judged') = 'array' then e -> 'judged' end;
+    if not v_judged <@ to_jsonb(screening_v2.whatsapp_source_judge_codes()) then
+      return null;
+    end if;
     -- The backstop. Title and text are read together too: a number can be split over the two.
     if v_lock is null then
       v_lock := screening_v2.whatsapp_source_text_problem(v_title || ' ' || coalesce(v_body, ''));
@@ -311,7 +339,7 @@ begin
     end if;
     v_out := v_out || jsonb_build_array(jsonb_build_object(
       'title', v_title, 'body', v_body, 'held', v_held, 'hidden', coalesce((e ->> 'hidden')::boolean, false),
-      'lock_reason', v_lock));
+      'lock_reason', v_lock, 'judged', case when v_body is not null then v_judged end));
   end loop;
   return v_out;
 end;
@@ -450,7 +478,8 @@ returns jsonb language sql stable security definer set search_path = pg_catalog,
            'live_by_name', screening_v2.whatsapp_staff_first_name(v.live_by), 'cut', v.cut,
            'counts', (select jsonb_build_object(
                         'sections', count(*), 'on', count(*) filter (where x.use),
-                        'locked', count(*) filter (where x.lock_reason is not null),
+                        'locked', count(*) filter (where x.lock_reason is not null
+                                                      or screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, x.judged) is not null),
                         'held_lines', coalesce(sum(jsonb_array_length(x.held)), 0),
                         'new', count(*) filter (where x.mark = 'new'),
                         'changed', count(*) filter (where x.mark = 'changed'),
@@ -459,10 +488,12 @@ returns jsonb language sql stable security definer set search_path = pg_catalog,
          || case when p_with_sections then jsonb_build_object('sections', (
               select coalesce(jsonb_agg(jsonb_build_object(
                        'id', x.id, 'position', x.position, 'title', x.title, 'body', x.use_body, 'held', x.held,
-                       'use', x.use, 'locked', x.lock_reason is not null, 'lock_reason', x.lock_reason,
-                       'hidden', x.hidden, 'mark', x.mark) order by x.position), '[]'::jsonb)
-                from screening_v2.whatsapp_source_sections x where x.version_id = v.id)) else '{}'::jsonb end
-    from screening_v2.whatsapp_source_versions v where v.id = p_version_id
+                       'use', x.use, 'locked', coalesce(x.lock_reason, j.lock) is not null, 'lock_reason', coalesce(x.lock_reason, j.lock),
+                       'judged', to_jsonb(x.judged), 'hidden', x.hidden, 'mark', x.mark) order by x.position), '[]'::jsonb)
+                from screening_v2.whatsapp_source_sections x
+                cross join lateral (select screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, x.judged) as lock) j
+               where x.version_id = v.id)) else '{}'::jsonb end
+    from screening_v2.whatsapp_source_versions v join screening_v2.whatsapp_sources s on s.id = v.source_id where v.id = p_version_id
 $$;
 
 create or replace function screening_v2.whatsapp_source_json(p_id uuid, p_now timestamptz, p_with_sections boolean)
@@ -832,8 +863,9 @@ security definer
 set search_path = pg_catalog, screening_v2
 as $$
 declare
-  v_no jsonb;
-  x    screening_v2.whatsapp_source_sections%rowtype;
+  v_no   jsonb;
+  v_lock text;
+  x      screening_v2.whatsapp_source_sections%rowtype;
 begin
   v_no := screening_v2.whatsapp_source_waiting_guard(p_id, p_waiting_version_id, p_actor_role);
   if v_no is null then
@@ -852,8 +884,10 @@ begin
   if x.id is null then
     return jsonb_build_object('status', 'not_found', 'what', 'section');
   end if;
-  if p_use and x.use_body is null then
-    return jsonb_build_object('status', 'locked', 'lock_reason', x.lock_reason);
+  select coalesce(x.lock_reason, screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, x.judged)) into v_lock
+    from screening_v2.whatsapp_sources s where s.id = p_id;
+  if p_use and (x.use_body is null or v_lock is not null) then
+    return jsonb_build_object('status', 'locked', 'lock_reason', v_lock);
   end if;
   if x.use <> p_use then
     update screening_v2.whatsapp_source_sections set use = p_use where id = p_section_id;
@@ -877,6 +911,7 @@ declare
   s       screening_v2.whatsapp_sources%rowtype;
   v_on    integer;
   v_chars integer;
+  v_lock  text;
   v_bots  text[];
   v_jobs  uuid[];
   r       record;
@@ -901,6 +936,14 @@ begin
     from screening_v2.whatsapp_source_sections x where x.version_id = p_waiting_version_id and x.use;
   if v_on = 0 then
     return jsonb_build_object('status', 'nothing_on');
+  end if;
+  -- Nothing above lets such a section be on; the last door says so again (rulings S39, S46).
+  select screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, x.judged) into v_lock
+    from screening_v2.whatsapp_source_sections x
+   where x.version_id = p_waiting_version_id and x.use
+     and screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, x.judged) is not null limit 1;
+  if v_lock is not null then
+    return jsonb_build_object('status', 'locked', 'lock_reason', v_lock);
   end if;
 
   -- The limit, for every bot and job this source is read for: its own job, or no job plus every job that has
@@ -967,8 +1010,8 @@ begin
   insert into screening_v2.whatsapp_source_versions (source_id, state, body_sha256, cut, read_at)
   select v.source_id, 'waiting', v.body_sha256, v.cut, v.read_at from screening_v2.whatsapp_source_versions v where v.id = v_live
   returning id into v_new;
-  insert into screening_v2.whatsapp_source_sections (version_id, position, title, use_body, held, lock_reason, hidden, use, mark)
-  select v_new, x.position, x.title, x.use_body, x.held, x.lock_reason, x.hidden, x.use, 'same'
+  insert into screening_v2.whatsapp_source_sections (version_id, position, title, use_body, held, lock_reason, judged, hidden, use, mark)
+  select v_new, x.position, x.title, x.use_body, x.held, x.lock_reason, x.judged, x.hidden, x.use, 'same'
     from screening_v2.whatsapp_source_sections x where x.version_id = v_live;
   update screening_v2.whatsapp_sources set version = version + 1, updated_by = p_actor, updated_at = p_now where id = p_id;
   insert into screening_v2.whatsapp_source_events (at, actor_id, source_id, action) values (p_now, p_actor, p_id, 'edit_live');
@@ -1235,6 +1278,31 @@ begin
 end;
 $$;
 
+-- What was judged before, for each section of a new reading: known, when this title and text are in the live or the
+-- waiting version, and the answer it has there. So a reading asks the judge about new and changed text only.
+create or replace function screening_v2.whatsapp_source_judged(p_id uuid, p_sections jsonb)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+begin
+  if p_id is null or p_sections is null or jsonb_typeof(p_sections) <> 'array' then
+    return jsonb_build_object('status', 'invalid_request');
+  end if;
+  return jsonb_build_object('status', 'ok', 'sections', (
+    select coalesce(jsonb_agg(jsonb_build_object('known', k.id is not null, 'judged', to_jsonb(k.judged)) order by a.o), '[]'::jsonb)
+      from jsonb_array_elements(p_sections) with ordinality a(e, o)
+      left join lateral (
+        select x.id, x.judged
+          from screening_v2.whatsapp_source_sections x
+          join screening_v2.whatsapp_source_versions v on v.id = x.version_id
+         where v.source_id = p_id and x.title = btrim(a.e ->> 'title') and x.use_body = btrim(a.e ->> 'body')
+         order by x.judged is null, v.state desc, x.position limit 1) k on true));
+end;
+$$;
+
 -- A finished reading. It writes the waiting version only, never the live one. outcome:
 --   new      the first text of this source (needs review)
 --   changed  another text than the one that is live or waits
@@ -1259,6 +1327,7 @@ declare
   v_drop    boolean := false;
   v_keep    boolean := true;
   v_copy    boolean := false;
+  v_judged  boolean := false;
   v_rows    jsonb;
   v_new     uuid;
 begin
@@ -1296,6 +1365,17 @@ begin
           and screening_v2.whatsapp_source_section_key(a.e ->> 'body', a.e -> 'held', (a.e ->> 'hidden')::boolean)
               = screening_v2.whatsapp_source_section_key(x.use_body, x.held, x.hidden)));
 
+  -- The same text again. A section nobody had judged gets its answer now, and what that forbids goes off. In the live
+  -- version only sections that are off: what is live changes by Make live and by nothing else (ruling S17).
+  update screening_v2.whatsapp_source_sections x
+     set judged = j.judged, use = x.use and screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, j.judged) is null
+    from (select a.o, array(select jsonb_array_elements_text(a.e -> 'judged')) as judged
+            from jsonb_array_elements(v_clean) with ordinality a(e, o) where jsonb_typeof(a.e -> 'judged') = 'array') j
+   where x.position = j.o and x.judged is null and x.use_body is not null
+     and ((x.version_id = v_wait.id and v_wait.body_sha256 = v_sha)
+          or (x.version_id = v_live.id and v_live.body_sha256 = v_sha and not x.use));
+  v_judged := found;
+
   if v_wait.id is not null and v_wait.body_sha256 = v_sha then
     v_outcome := 'same';
   elsif v_live.id is not null and v_live.body_sha256 = v_sha then
@@ -1316,13 +1396,18 @@ begin
     v_outcome := case when v_live.id is null and v_wait.id is null then 'new' else 'changed' end;
     v_drop := v_wait.id is not null;
     -- The choice made on the waiting version, else the one on the live version, else on. On is refused to a
-    -- section with a held line or hidden text (ruling S10), unless staff had switched this very text on.
+    -- section with a held line or hidden text (ruling S10), and to one that is not judged or says what happens in an
+    -- interview (S39), unless staff had switched this very text on. What the judge forbids is off in every case.
     select jsonb_agg(c.e || jsonb_build_object(
              'mark', case when v_live.id is not null then c.live_mark when v_wait.id is not null then c.wait_mark else 'new' end,
              'use', c.e ->> 'body' is not null and coalesce(c.wait_on, c.live_on, true)
-                    and (c.chosen_on or (c.e -> 'held' = '[]'::jsonb and not (c.e ->> 'hidden')::boolean))) order by c.o)
+                    and screening_v2.whatsapp_source_judge_lock(s.all_jobs, c.e ->> 'body', c.judged) is null
+                    and (c.chosen_on or (c.e -> 'held' = '[]'::jsonb and not (c.e ->> 'hidden')::boolean
+                                         and c.judged is not null and not 'interview' = any (c.judged)))) order by c.o)
       into v_rows
-      from (select a.e, a.o, w.mark as wait_mark, l.mark as live_mark, w.was_on as wait_on, l.was_on as live_on,
+      from (select a.e, a.o,
+                   case when jsonb_typeof(a.e -> 'judged') = 'array' then array(select jsonb_array_elements_text(a.e -> 'judged')) end as judged,
+                   w.mark as wait_mark, l.mark as live_mark, w.was_on as wait_on, l.was_on as live_on,
                    case when w.was_on is not null then w.mark = 'same' and w.was_on
                         else l.mark = 'same' and coalesce(l.was_on, false) end as chosen_on
               from jsonb_array_elements(v_clean) with ordinality a(e, o)
@@ -1337,15 +1422,16 @@ begin
     insert into screening_v2.whatsapp_source_versions (source_id, state, body_sha256, cut, read_at)
     values (p_id, 'waiting', v_sha, coalesce(p_cut, false), p_now)
     returning id into v_new;
-    insert into screening_v2.whatsapp_source_sections (version_id, position, title, use_body, held, lock_reason, hidden, use, mark)
+    insert into screening_v2.whatsapp_source_sections (version_id, position, title, use_body, held, lock_reason, judged, hidden, use, mark)
     select v_new, a.o, a.e ->> 'title', a.e ->> 'body', a.e -> 'held', a.e ->> 'lock_reason',
+           case when jsonb_typeof(a.e -> 'judged') = 'array' then array(select jsonb_array_elements_text(a.e -> 'judged')) end,
            (a.e ->> 'hidden')::boolean, (a.e ->> 'use')::boolean, a.e ->> 'mark'
       from jsonb_array_elements(v_rows) with ordinality a(e, o);
   end if;
   update screening_v2.whatsapp_sources
      set kind = p_kind, file_label = v_file, read_state = 'idle', read_code = null, read_host = null, last_read_at = p_now,
          check_failed_since = null, kept_sha256 = case when v_keep then kept_sha256 end,
-         version = version + case when v_drop or v_new is not null then 1 else 0 end
+         version = version + case when v_drop or v_judged or v_new is not null then 1 else 0 end
    where id = p_id;
   -- An unchanged page is no event: the daily check would otherwise fill the last ten.
   if v_outcome in ('new', 'changed') or not s.read_by_check then
@@ -1476,6 +1562,7 @@ as $$
       join screening_v2.whatsapp_source_versions v on v.source_id = s.id
       join screening_v2.whatsapp_source_sections x on x.version_id = v.id and x.use
      where s.archived_at is null and s.bot in (p_bot, 'both')
+       and screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, x.judged) is null
        and (s.all_jobs or (s.job_mapping_id = p_job
                            and not screening_v2.whatsapp_source_job_removed(s.all_jobs, s.job_mapping_id)))
        and case when p_drafts is true
