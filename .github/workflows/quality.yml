@@ -24,6 +24,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       voice_tests: ${{ steps.scope.outputs.voice_tests }}
+      r1_watch: ${{ steps.suites.outputs.r1_watch }}
+      hiku_brain: ${{ steps.suites.outputs.hiku_brain }}
+      accent_scorer: ${{ steps.suites.outputs.accent_scorer }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -37,6 +40,9 @@ jobs:
       - name: Decide whether the voice worker tests can be skipped
         id: scope
         run: node scripts/ci-voice-test-scope.mjs
+      - name: Decide which of the small service suites can be skipped
+        id: suites
+        run: node scripts/ci-suite-scope.mjs
 
   node:
     name: quality-node
@@ -55,6 +61,8 @@ jobs:
           cache-dependency-path: app/api/package-lock.json
       - name: Validate the voice test scope
         run: node scripts/ci-voice-test-scope.test.mjs
+      - name: Validate the scope of the small service suites
+        run: node scripts/ci-suite-scope.test.mjs
       - name: Validate parallel quality workflow
         run: node scripts/quality-workflow.test.mjs
       - name: Validate voice shard evidence verifier
@@ -649,27 +657,33 @@ jobs:
       - name: Check out scorer sources
         uses: actions/checkout@v4
       - name: Set up scorer Python
+        if: needs.scope.outputs.accent_scorer != 'skip'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       # Download cache only: a fresh venv and pip resolution still run every time.
       - name: Cache scorer dependency downloads
+        if: needs.scope.outputs.accent_scorer != 'skip'
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
           key: ${{ runner.os }}-${{ runner.arch }}-accent-scorer-pip-${{ hashFiles('app/accent-scorer/requirements*.txt') }}
       - name: Install scorer dependencies (fully pinned, PyTorch CPU index for torch only)
+        if: needs.scope.outputs.accent_scorer != 'skip'
         run: |
           python -m venv /tmp/accent-scorer-venv
           /tmp/accent-scorer-venv/bin/pip install --require-hashes --no-deps --index-url https://download.pytorch.org/whl/cpu -r app/accent-scorer/requirements-torch.txt
           /tmp/accent-scorer-venv/bin/pip install --require-hashes -r app/accent-scorer/requirements.txt
           /tmp/accent-scorer-venv/bin/pip install --require-hashes -r app/accent-scorer/requirements-test.txt
       - name: The pinned torch and transformers import together
+        if: needs.scope.outputs.accent_scorer != 'skip'
         run: /tmp/accent-scorer-venv/bin/python -c "import torch, transformers; assert torch.__version__ == '2.16.0+cpu', torch.__version__; assert transformers.__version__ == '5.27.1', transformers.__version__"
       - name: Lint the scorer (ruff)
+        if: needs.scope.outputs.accent_scorer != 'skip'
         working-directory: app/accent-scorer
         run: /tmp/accent-scorer-venv/bin/ruff check .
       - name: Test the scorer (fake encoder, real engines, no skips)
+        if: needs.scope.outputs.accent_scorer != 'skip'
         working-directory: app/accent-scorer
         env:
           ACCENT_SCORER_REQUIRE_HEAVY: "1"
@@ -693,11 +707,13 @@ jobs:
       - name: Check out watcher sources
         uses: actions/checkout@v4
       - name: Set up watcher Python
+        if: needs.scope.outputs.r1_watch != 'skip'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       # Download cache only: a fresh venv and pip resolution still run every time.
       - name: Cache watcher dependency downloads
+        if: needs.scope.outputs.r1_watch != 'skip'
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
@@ -707,16 +723,20 @@ jobs:
       # libEGL.so.1 at load time (it still runs on the CPU delegate). No PortAudio: the watcher must
       # load MediaPipe without an audio device. tests/test_system_libraries.py names any missing one.
       - name: Install watcher system libraries (OpenCV and MediaPipe)
+        if: needs.scope.outputs.r1_watch != 'skip'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgles2 libegl1
       - name: Install watcher dependencies (fully pinned)
+        if: needs.scope.outputs.r1_watch != 'skip'
         run: python -m venv /tmp/r1-watch-venv && /tmp/r1-watch-venv/bin/pip install --require-hashes -r app/r1-watch/requirements-test.txt
       # 368 MB from four outside servers. Each file's sha256 is checked on every run, from the cache too.
       - name: Cache watcher model downloads
+        if: needs.scope.outputs.r1_watch != 'skip'
         uses: actions/cache@v4
         with:
           path: /tmp/r1-watch-downloads
           key: ${{ runner.os }}-r1-watch-models-${{ hashFiles('app/r1-watch/models.json') }}
       - name: Fetch watcher models (pinned URLs, sha256 checked)
+        if: needs.scope.outputs.r1_watch != 'skip'
         run: |
           /tmp/r1-watch-venv/bin/python app/r1-watch/tools/fetch_models.py --dest /tmp/r1-watch-downloads/models
           cp -r /tmp/r1-watch-downloads/models /tmp/r1-watch-models
@@ -724,15 +744,18 @@ jobs:
       # build does (PyTorch CPU in its own venv, never in the watcher's), with the parity gate
       # against the original PyTorch models. The identity-engine tests below then run on them.
       - name: Install the speaker-model export tools (PyTorch CPU, export only)
+        if: needs.scope.outputs.r1_watch != 'skip'
         run: |
           python -m venv /tmp/r1-watch-export
           /tmp/r1-watch-export/bin/pip install --require-hashes --no-deps --index-url https://download.pytorch.org/whl/cpu -r app/r1-watch/requirements-export-torch.txt
           /tmp/r1-watch-export/bin/pip install --require-hashes -r app/r1-watch/requirements-export.txt
       - name: Export the speaker models to ONNX (parity gate against PyTorch)
+        if: needs.scope.outputs.r1_watch != 'skip'
         env:
           PYTHONDONTWRITEBYTECODE: "1" # only checked files go into the cache
         run: /tmp/r1-watch-export/bin/python app/r1-watch/tools/export_voice_models.py --dest /tmp/r1-watch-models --work /tmp/r1-watch-downloads/sources --engines ecapa,redimnet2
       - name: Test the watcher, engine tests included (no skips)
+        if: needs.scope.outputs.r1_watch != 'skip'
         working-directory: app/r1-watch
         env:
           R1_WATCH_REQUIRE_HEAVY: "1"
@@ -756,26 +779,32 @@ jobs:
       - name: Check out brain sources
         uses: actions/checkout@v4
       - name: Set up brain Node.js
+        if: needs.scope.outputs.hiku_brain != 'skip'
         uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Test the brain (fake claude, no skips)
+        if: needs.scope.outputs.hiku_brain != 'skip'
         working-directory: app/hiku-brain
         run: |
           node --test --test-reporter=tap test > /tmp/hiku-brain-test.log 2>&1 || { cat /tmp/hiku-brain-test.log; exit 1; }
           cat /tmp/hiku-brain-test.log
           if ! grep -Eq '^# skipped 0$' /tmp/hiku-brain-test.log; then echo "::error::brain tests skipped"; exit 1; fi
       - name: Build the brain image
+        if: needs.scope.outputs.hiku_brain != 'skip'
         run: docker build --build-arg HIKU_BRAIN_BUILD=ci --tag hiku-brain:ci app/hiku-brain
       - name: The image's claude is the pinned version
+        if: needs.scope.outputs.hiku_brain != 'skip'
         run: |
           pinned="$(tr -d '[:space:]' < app/hiku-brain/CLAUDE_CODE_VERSION)"
           reported="$(docker run --rm --network none -e CLAUDE_CONFIG_DIR=/run/hiku/claude --entrypoint claude hiku-brain:ci --version)"
           echo "pinned $pinned, the image reports: $reported"
           case "$reported" in "$pinned"|"$pinned "*) ;; *) echo "::error::the image's claude is not the pinned $pinned"; exit 1 ;; esac
       - name: The real claude parses the brain's argv (no network, no login, no model call)
+        if: needs.scope.outputs.hiku_brain != 'skip'
         run: docker run --rm --network none hiku-brain:ci node src/selfcheck.mjs argv
       - name: Smoke-run the image with a fake claude (health and one step)
+        if: needs.scope.outputs.hiku_brain != 'skip'
         env:
           SMOKE_SECRET: hiku-brain-ci-smoke-secret-not-a-real-one
           SMOKE_TOKEN: fake-oauth-token-for-the-ci-smoke-run

@@ -130,6 +130,8 @@ Web (vitest/coverage-v8 **4.1.10**, clean runs 59.38/51.18/59.14/63.30) → comm
 
 `scripts/ci-voice-test-scope.mjs` makes the call and fails towards running. Its test scans the worker's Python for the plain ways of reading a path the skip lets through. It is a static scan, so a read built some other way would not show up in it.
 
+The jobs `r1-watch`, `hiku-brain` and `accent-scorer` skip their steps in the same way. `scripts/ci-suite-scope.mjs` decides for each of them, on a pull request into main only, from a list of paths that cannot reach that suite: the other apps and `docs/`. The watcher's tests also read `app/api/src/lib/r1/meet/integrity/` and `config/environment.schema.json`, so a change there runs them. A changed workflow or script, or a path that is on no list, runs all three, and so does every push to main and every manual run. Those three services are deployed by hand from main, and their workflows take main's green run as the proof that the suite passed.
+
 The `scope` job computes that decision once. Execution jobs then run in parallel:
 `node` (validators, API, web, audits, SAST, migration verifier and SBOMs),
 `voice-worker` (compile, DSP and phone SDK contracts), `voice-r1` (routing and
