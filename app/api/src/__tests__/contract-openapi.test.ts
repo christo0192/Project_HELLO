@@ -882,9 +882,11 @@ describe('OpenAPI document integrity', () => {
     // M065 adds the end of the bridge of an inbound call:
     //   /api/integrations/plivo-callback/{key}/inbound-dial-result (inline bodies, no new schema). 330 + 1 = 331.
     // + POST /api/internal/phone/inbound-server: the worker of the inbound call server (M065). 331 + 1 = 332.
+    // M067 Sources (dark) adds THIRTEEN under /api/bot-knowledge/sources: the list, one source, link, file,
+    //   read, sections/{sid}, live, edit, dismiss, job, archive, restore and switch. 332 + 13 = 345.
     // The yes or no of the Ashby import line adds ONE read:
-    //   GET /api/integrations/ashby/mission-control/intake. 332 + 1 = 333.
-    expect(Object.keys(paths).length).toBe(333);
+    //   GET /api/integrations/ashby/mission-control/intake. 345 + 1 = 346.
+    expect(Object.keys(paths).length).toBe(346);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1054,9 +1056,11 @@ describe('OpenAPI document integrity', () => {
     //   answer), and for the later slices the structured worker context (R1StructuredTopic,
     //   R1StructuredAnswerLine, R1StructuredContext; S6) and the review's structured block
     //   (R1StructuredReview; S7). 329 + 59 = 388.
-    // + PhoneInboundServerAnswer (M065). 388 + 1 = 389.
-    // The yes or no of the Ashby import line adds ONE: AshbyIntakeDelayResponse. 389 + 1 = 390.
-    expect(Object.keys(schemas).length).toBe(390);
+    // + PhoneInboundServerAnswer (M065).
+    // M067 Sources adds FOUR: WhatsappSourceSwitches, WhatsappSourceVersion, WhatsappSource and
+    //   WhatsappSourceError, each used by most of its thirteen paths. 389 + 4 = 393.
+    // The yes or no of the Ashby import line adds ONE: AshbyIntakeDelayResponse. 393 + 1 = 394.
+    expect(Object.keys(schemas).length).toBe(394);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.

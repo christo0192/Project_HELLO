@@ -374,6 +374,8 @@ describe('0138 shape', () => {
       '0257_phone_inbound_requests.sql',
       // 0258_phone_inbound_server.sql (M065, the inbound call server) adds two tables and phone_inbound_* functions; it alters none of these tables.
       '0258_phone_inbound_server.sql',
+      // 0259_whatsapp_sources.sql (M067, Sources) adds the whatsapp_source tables and functions; it alters none of these tables.
+      '0259_whatsapp_sources.sql',
     ]);
   });
 
