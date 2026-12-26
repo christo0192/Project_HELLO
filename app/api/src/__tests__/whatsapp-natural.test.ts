@@ -374,6 +374,10 @@ describe('N43: the short answers of everyday chat', () => {
       for (const t of all) expect(readNatural(t), t).toEqual({ ans });
     });
   }
+  it('N64: a thumbs up next to a sound of thinking counts as the thumbs up', () => {
+    for (const t of ['hmm \u{1F44D}', '\u{1F44D} hmm', 'umm \u{1F44D}\u{1F3FD}']) expect(readNatural(t), t).toEqual({ ans: 'thumb' });
+  });
+
   it('N59: a sound of thinking or dots alone is a filler, never an answer; anything with a meaning is not one', () => {
     for (const t of ['hmm', 'Hmm', 'hmmmm', 'hm', 'umm', 'um', 'uhh', 'er', 'erm', 'mmm', 'hmm hmm', 'hmm...', 'hmm sir', '...', '..', '.', '\u2026', ' . . . ', '\u0939\u092e\u094d\u092e']) {
       expect(readNatural(t), t).toEqual({ filler: true });

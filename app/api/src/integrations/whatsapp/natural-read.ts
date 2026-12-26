@@ -97,7 +97,9 @@ export function readNatural(text: string): NaturalRead {
     if (question) return cls === 'yes' || cls === 'no' ? { ans: 'thumb' } : {};
     const words = normaliseInbound(text).filter((t) => !POLITE_WORDS.has(t));
     if (words.length === 0) return {};
-    if (cls === 'other' && words.length <= 3 && words.every((w) => FILLER_WORD.test(w))) return { filler: true };
+    if (cls === 'other' && words.length <= 3 && words.every((w) => FILLER_WORD.test(w))) {
+      return text.includes('\u{1F44D}') ? { ans: 'thumb' } : { filler: true };   // the thumb is the answer (N64)
+    }
     const whole = readWhole(text);
     if (whole !== null) return whole === 'yes' && /\byou can\b/.test(words.join(' ')) ? { ans: whole, call: true } : { ans: whole };
     const has = (set: ReadonlySet<string>): boolean => words.some((w) => set.has(w));

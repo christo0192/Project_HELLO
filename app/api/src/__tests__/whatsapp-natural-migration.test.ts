@@ -66,7 +66,8 @@ const NEW_FUNCTIONS = [
   'whatsapp_natural_settle', 'whatsapp_natural_hold', 'whatsapp_natural_expire', 'whatsapp_natural_settle_held', 'whatsapp_natural_wish',
   'whatsapp_natural_not_stop', 'whatsapp_natural_chosen', 'whatsapp_natural_elsewhere', 'whatsapp_natural_later_word',
   'whatsapp_natural_seen', 'whatsapp_natural_once', 'whatsapp_natural_tap',
-  'whatsapp_natural_rang_in', 'whatsapp_natural_rang',
+  'whatsapp_natural_rang_in', 'whatsapp_natural_rang', 'whatsapp_natural_ringing', 'whatsapp_natural_talking',
+  'whatsapp_natural_not_today',
 ];
 
 describe('placement', () => {
@@ -104,7 +105,7 @@ describe('N13: the two re-declared functions are 0246 byte for byte plus marked 
     expect(s.tags).toEqual(['hold']);
     expect(s.residue).toBe(bodyIn(prior, 'whatsapp_book_gate'));
     expect(code(hunk(bodyIn(SQL, 'whatsapp_book_gate'), 'hold')).trim()).toBe(
-      "if p_kind in ('initial', 'no_answer_retry', 'scheduled')\n     and screening_v2.whatsapp_natural_hold(p_engagement_id, p_now) is not null then\n    return 'wa_confirm';\n  end if;");
+      "if p_kind in ('initial', 'no_answer_retry', 'scheduled')\n     and screening_v2.whatsapp_natural_hold(p_engagement_id, p_now) is not null then\n    return 'wa_confirm';\n  end if;\n  if p_kind in ('initial', 'no_answer_retry') and screening_v2.whatsapp_natural_not_today(p_engagement_id, p_now) then\n    return 'wa_deferred';\n  end if;");
     const expire = code(bodyIn(SQL, 'whatsapp_natural_expire'));
     const first = expire.slice(expire.indexOf('\nbegin\n') + 7).trimStart();
     expect(first.slice(0, first.indexOf('end if;'))).toContain('not screening_v2.whatsapp_natural_on() then');
