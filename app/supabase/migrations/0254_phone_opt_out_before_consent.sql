@@ -29,13 +29,15 @@
 --       existing C7 tail, exactly as after disclosure.refused.
 --   H3  after the ledger insert, before the duplicate read-back: the SAFETY NET. An internal
 --       candidate.opt_out that names an answered attempt of the engagement and that no branch
---       applies (the engagement is terminal, or `unexpected_event`) still writes the do-not-call
+--       applies (the engagement is terminal, `unexpected_event`, or `stale_epoch`: the epoch moved on
+--       while the person on the older leg was speaking) still writes the do-not-call
 --       row (reason candidate_opt_out, source candidate, on conflict do nothing) and, when it added
 --       the row, one phone_suppression_added audit row. The event row keeps applied = false and
---       its ignored reason; the returned jsonb is unchanged. Not taken: stale_epoch, an epoch above
+--       its ignored reason; the returned jsonb is unchanged. Not taken: an epoch above
 --       the engagement's, unknown_attempt, an engagement-scoped post, an attempt nobody answered or
 --       a machine answered, any other source, and the one shape 0114 C7 refuses on purpose (R5): a
---       window-closed drop after which a person booked a call that is still live.
+--       window-closed drop after which a person booked a call that is still live. For a stale epoch
+--       that last test is instead: a live booked call created after this attempt was answered.
 --   H4  in the tail, after the C7 appointment cancel and before the session statements (the pinned
 --       lock order): an H2 opt-out cancels every live appointment of the engagement
 --       (engagement_cancelled), whoever booked it. A slot booked while prerequisites were pending
@@ -940,7 +942,9 @@ begin
   -- ── A DO-NOT-CALL REQUEST IS NEVER LOST (0254 safety net) ──────────
   -- An internal candidate.opt_out names an attempt of this engagement that a
   -- person answered, and no branch took it: the engagement is already
-  -- terminal, or the shape matched nothing (`unexpected_event`). The event
+  -- terminal, the shape matched nothing (`unexpected_event`), or the epoch
+  -- moved on while the person on the older leg was speaking (`stale_epoch`:
+  -- the fence protects the call state, this row is about the person). The event
   -- stays recorded as not applied with its reason and the answer is
   -- unchanged, but the person asked not to be called, so the line is
   -- suppressed here with the values the live suppression block writes
@@ -949,13 +953,15 @@ begin
   -- engagement either. Idempotent: an existing row for the line is kept, and
   -- the audit row is written only when this statement added the row. It runs
   -- before the duplicate read-back, so a retry of an event recorded before
-  -- 0254 writes it too. Not taken: a stale epoch, an epoch above the
+  -- 0254 writes it too. Not taken: an epoch above the
   -- engagement's, an engagement-scoped post, an attempt nobody answered or a
   -- machine answered, any other source, and the one shape C7 refuses on
   -- purpose (R5): `scheduled/window_closed` with a live appointment a person
   -- booked after the drop (not system_deferral). A live slot in any other
-  -- state does not hold the row back.
-  if v_ignored in ('unexpected_event','terminal')
+  -- state does not hold the row back. A stale epoch is held back only by a
+  -- live booked slot created AFTER this attempt was answered: they changed
+  -- their mind later.
+  if v_ignored in ('unexpected_event','terminal','stale_epoch')
      and p_event_type = 'candidate.opt_out'
      and p_source = 'internal'
      and v_att.id is not null
@@ -965,13 +971,16 @@ begin
      and v_att.state is distinct from 'machine'
      and v_att.outcome_class is distinct from 'voicemail'
      and (p_epoch is null or p_epoch <= v_eng.epoch)
-     and not (v_eng.state = 'scheduled'
-              and v_eng.state_reason is not distinct from 'window_closed'
+     and not ((v_ignored = 'stale_epoch'
+               or (v_eng.state = 'scheduled'
+                   and v_eng.state_reason is not distinct from 'window_closed'))
               and exists (
                 select 1 from screening_v2.phone_appointments ap
                  where ap.engagement_id = v_eng.id
                    and ap.status in ('scheduled','confirmed')
-                   and ap.source <> 'system_deferral')) then
+                   and ap.source <> 'system_deferral'
+                   and (v_ignored <> 'stale_epoch'
+                        or ap.created_at > v_att.answered_at))) then
     select phone_e164 into v_phone
       from screening_v2.candidates where id = v_eng.candidate_id;
     if v_phone is not null then

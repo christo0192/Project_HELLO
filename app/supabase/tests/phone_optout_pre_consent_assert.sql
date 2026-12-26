@@ -23,7 +23,7 @@
 --       not applied with its reason; a replay adds no second audit row.
 --   I   safety net: an eligible engagement whose answered attempt already ended gets the row, stays
 --       eligible, and is no longer due or admissible.
---   J   never answered (dialing or terminal), a stale epoch, an epoch above the engagement's: no row.
+--   J   never answered (dialing or terminal), an epoch above the engagement's: no row.
 --   K   after the opt-out no rejection and no hang-up is counted: a late departure post is ignored
 --       as terminal and marks nothing.
 --   L   a later dial of that person (same engagement, another engagement) is refused.
@@ -32,6 +32,9 @@
 --       window-closed drop): no row; with only the system slot C7 still applies.
 --   O   a booked slot in any other state does not hold the row back (the hang-up post won the race
 --       on an engagement booked while prerequisites were pending).
+--   P   a stale epoch: the row is written, nothing moves, a retry adds nothing; a slot booked before
+--       the answer does not hold it back, a call the person booked after it does; an unanswered
+--       attempt and any other stale event write nothing.
 -- No phone number appears here: numbers are built from parts ('+91' || '9' || nine digits).
 -- =====================================================================
 \set ON_ERROR_STOP on
@@ -624,7 +627,7 @@ end;
 $$;
 
 -- ═════════════════════════════════════════════════════════════════════
--- J. No row: never answered (dialing, and terminal), a stale epoch, an epoch above the engagement's.
+-- J. No row: never answered (dialing, and terminal), an epoch above the engagement's.
 -- ═════════════════════════════════════════════════════════════════════
 do $$
 declare
@@ -652,15 +655,13 @@ begin
   perform _po.chk('J terminal unanswered: ignored terminal', r->>'ignored_reason' = 'terminal', r::text);
   perform _po.chk('J terminal unanswered: no row', _po.sup_count(12) = 0);
   -- Epoch fence: a disclosed leg drops (reconnecting, epoch bumped); a reconnect leg is admitted and
-  -- ends unanswered; posts for the first leg with a lower epoch and a higher one write nothing.
+  -- rings; a post for the first leg with an epoch above the engagement's writes nothing.
   a3 := _po.dial(e3, t0 + interval '2 seconds');
   perform _po.must('J answered', _po.post(a3, 'internal', 'call.answered', t0 + interval '6 seconds'));
   perform _po.must('J disclosed', _po.post(a3, 'internal', 'disclosure.delivered', t0 + interval '30 seconds'));
   ses := _po.session(13, e3, a3, false, t0 + interval '30 seconds');
   perform _po.must('J drop', _po.post(a3, 'livekit_webhook', 'sip.participant_left', t0 + interval '2 minutes'));
   ep := (_po.eng(e3)).epoch;
-  r := _po.post(a3, 'internal', 'candidate.opt_out', t0 + interval '2 minutes 1 second', null, ep - 1);
-  perform _po.chk('J lower epoch: stale_epoch', r->>'ignored_reason' = 'stale_epoch', r::text);
   r := _po.post(a3, 'internal', 'candidate.opt_out', t0 + interval '2 minutes 2 seconds', null, ep + 1);
   perform _po.chk('J higher epoch: unexpected_event', r->>'ignored_reason' = 'unexpected_event', r::text);
   perform _po.chk('J epoch fence: no row, still reconnecting',
@@ -832,6 +833,95 @@ begin
   perform _po.chk('O do-not-call row written', (_po.sup(17)).reason = 'candidate_opt_out');
   r := screening_v2.admit_phone_attempt(e, 'initial', 'phone-optout', 180, _po.at(1, 60));
   perform _po.chk('O no later dial', r->>'status' = 'suppressed', r::text);
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- P. A stale epoch. The engagement's epoch moved on while a person on the older leg said "stop calling
+--    me". The fence protects the call state; the do-not-call row is about the person.
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare
+  e   uuid[];
+  a   uuid[];
+  t0  timestamptz := _po.at(0, 780);
+  t   timestamptz;
+  r   jsonb;
+  eng jsonb;
+  att jsonb;
+  b   uuid;
+  ep  integer;
+  i   integer;
+  aud integer;
+begin
+  -- Four people whose disclosed leg dropped (reconnecting, epoch above the leg's first one).
+  -- The second one's HR slot was booked before the answer; the third books a call after it.
+  for i in 1..4 loop
+    t := t0 + make_interval(secs => i);
+    e[i] := _po.fx(17 + i, case when i = 2 then 'pending_prereqs' else 'eligible' end);
+    if i = 2 then
+      r := screening_v2.schedule_phone_appointment(e[i], _po.at(2), _po.at(2) + interval '30 minutes', 'hr_manual',
+                                                   md5('phone_optout:owner')::uuid, null, t - interval '2 seconds');
+      perform _po.chk('P booked before', r->>'status' = 'ok_prereqs_pending', r::text);
+      perform _po.must('P prereq', _po.post(null, 'internal', 'prereq.satisfied', t - interval '1 second', e[i]));
+    end if;
+    a[i] := _po.dial(e[i], t);
+    perform _po.must('P answered', _po.post(a[i], 'internal', 'call.answered', t + interval '5 seconds'));
+    perform _po.must('P disclosed', _po.post(a[i], 'internal', 'disclosure.delivered', t + interval '30 seconds'));
+    perform _po.session(17 + i, e[i], a[i], false, t + interval '30 seconds');
+    perform _po.must('P drop', _po.post(a[i], 'livekit_webhook', 'sip.participant_left', t + interval '2 minutes'));
+  end loop;
+
+  -- P1: the row is written, neither the engagement nor the attempt moves, a retry adds nothing.
+  ep := (_po.eng(e[1])).epoch;
+  eng := to_jsonb(_po.eng(e[1]));
+  att := (select to_jsonb(x) from screening_v2.phone_call_attempts x where x.id = a[1]);
+  r := _po.post(a[1], 'internal', 'candidate.opt_out', t0 + interval '3 minutes', null, ep - 1);
+  perform _po.chk('P1 still answered stale_epoch, not applied',
+    r->>'ignored_reason' = 'stale_epoch' and r->>'status' = 'ignored' and not (r->>'applied')::boolean, r::text);
+  perform _po.chk('P1 the do-not-call row', _po.sup_count(18) = 1
+    and (_po.sup(18)).reason = 'candidate_opt_out' and (_po.sup(18)).source = 'candidate');
+  perform _po.chk('P1 the engagement did not move', to_jsonb(_po.eng(e[1])) = eng, to_jsonb(_po.eng(e[1]))::text);
+  perform _po.chk('P1 the attempt did not move',
+    (select to_jsonb(x) from screening_v2.phone_call_attempts x where x.id = a[1]) = att);
+  aud := (select count(*) from screening_v2.audit_events where action = 'phone_suppression_added'
+            and metadata->>'engagement_id' = e[1]::text);
+  perform _po.chk('P1 one audit row', aud = 1, aud::text);
+  r := _po.post(a[1], 'internal', 'candidate.opt_out', t0 + interval '3 minutes', null, ep - 1);
+  perform _po.chk('P1 the retry is a duplicate with the same answer',
+    (r->>'duplicate')::boolean and r->>'ignored_reason' = 'stale_epoch', r::text);
+  perform _po.chk('P1 the retry adds nothing', _po.sup_count(18) = 1
+    and (select count(*) from screening_v2.audit_events where action = 'phone_suppression_added'
+           and metadata->>'engagement_id' = e[1]::text) = 1);
+  r := screening_v2.admit_phone_attempt(e[1], 'reconnect', 'phone-optout', 180, t0 + interval '4 minutes');
+  perform _po.chk('P1 no later dial', r->>'status' = 'suppressed', r::text);
+
+  -- P2: a live slot HR booked BEFORE the answer does not hold the row back.
+  perform _po.chk('P2 precondition: the earlier slot is live', exists (select 1 from screening_v2.phone_appointments
+    where engagement_id = e[2] and source = 'hr_manual' and status in ('scheduled', 'confirmed')));
+  r := _po.post(a[2], 'internal', 'candidate.opt_out', t0 + interval '3 minutes', null, (_po.eng(e[2])).epoch - 1);
+  perform _po.chk('P2 stale, the row is written', r->>'ignored_reason' = 'stale_epoch' and _po.sup_count(19) = 1, r::text);
+
+  -- P3: the person booked a call AFTER the answer and it is live: they changed their mind, no row.
+  insert into screening_v2.phone_appointments
+    (engagement_id, starts_at, ends_at, ist_date, status, source, created_at, updated_at)
+  values (e[3], _po.at(1), _po.at(1) + interval '30 minutes', screening_v2.phone_ist_date(_po.at(1)), 'scheduled',
+          'candidate_whatsapp', t0 + interval '150 seconds', t0 + interval '150 seconds');
+  r := _po.post(a[3], 'internal', 'candidate.opt_out', t0 + interval '3 minutes', null, (_po.eng(e[3])).epoch - 1);
+  perform _po.chk('P3 stale, a later booked call: no row', r->>'ignored_reason' = 'stale_epoch' and _po.sup_count(20) = 0, r::text);
+
+  -- P4: any other stale event writes nothing, and a stale opt-out on a leg nobody answered neither.
+  ep := (_po.eng(e[4])).epoch;
+  r := _po.post(a[4], 'internal', 'disclosure.refused', t0 + interval '3 minutes', null, ep - 1);
+  perform _po.chk('P4 other stale event: no row', r->>'ignored_reason' = 'stale_epoch' and _po.sup_count(21) = 0, r::text);
+  b := _po.admit(e[4], 'reconnect', t0 + interval '4 minutes');
+  r := _po.post(b, 'internal', 'candidate.opt_out', t0 + interval '4 minutes 5 seconds', null, ep - 1);
+  perform _po.chk('P4 stale opt-out on an unanswered leg: no row',
+    r->>'ignored_reason' = 'stale_epoch' and _po.sup_count(21) = 0, r::text);
+  -- The same person's answered leg, a non-internal source: no row.
+  r := _po.post(a[4], 'livekit_webhook', 'candidate.opt_out', t0 + interval '4 minutes 6 seconds', null, ep - 1);
+  perform _po.chk('P4 non-internal stale opt-out: no row',
+    r->>'ignored_reason' = 'stale_epoch' and _po.sup_count(21) = 0, r::text);
 end;
 $$;
 

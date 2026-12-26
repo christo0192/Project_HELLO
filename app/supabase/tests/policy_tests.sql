@@ -18100,9 +18100,6 @@ begin
   select epoch into v_ep from screening_v2.phone_engagements where id = v_ids[1];
 
   v_ev := screening_v2.apply_phone_event('internal', 'candidate.opt_out', v_ids[2], null,
-            null, v_ep - 1, null, v_t + interval '3 minutes 1 second');
-  if v_ev->>'ignored_reason' is distinct from 'stale_epoch' then v_bad := v_bad || ' lower_epoch=' || v_ev::text; end if;
-  v_ev := screening_v2.apply_phone_event('internal', 'candidate.opt_out', v_ids[2], null,
             null, v_ep + 1, null, v_t + interval '3 minutes 2 seconds');
   if v_ev->>'ignored_reason' is distinct from 'unexpected_event' then v_bad := v_bad || ' higher_epoch=' || v_ev::text; end if;
   v_ev := screening_v2.apply_phone_event('internal', 'candidate.opt_out', null, v_ids[1],
@@ -18112,10 +18109,19 @@ begin
             'pol114-s2-c7fence-prov', null, null, v_t + interval '3 minutes 4 seconds');
   if v_ev->>'ignored_reason' is distinct from 'unexpected_event' then v_bad := v_bad || ' provider=' || v_ev::text; end if;
 
-  -- None of the four above writes a do-not-call row either (0254's safety net skips a stale
-  -- epoch, an epoch above the engagement's, an engagement-scoped post and a non-internal source).
+  -- None of the three above writes a do-not-call row either (0254's safety net skips an epoch
+  -- above the engagement's, an engagement-scoped post and a non-internal source).
   select count(*) into v_sup from screening_v2.phone_suppressions where candidate_id = v_ids[4];
   if v_sup <> 0 then v_bad := v_bad || ' suppressed_by_fenced_post=' || v_sup; end if;
+
+  -- A lower epoch is still fenced from the call state, but since 0254 the answered person's
+  -- do-not-call row is written. Removed again, so the non-latest post below proves its own row.
+  v_ev := screening_v2.apply_phone_event('internal', 'candidate.opt_out', v_ids[2], null,
+            null, v_ep - 1, null, v_t + interval '3 minutes 5 seconds');
+  if v_ev->>'ignored_reason' is distinct from 'stale_epoch' then v_bad := v_bad || ' lower_epoch=' || v_ev::text; end if;
+  select count(*) into v_sup from screening_v2.phone_suppressions where candidate_id = v_ids[4];
+  if v_sup <> 1 then v_bad := v_bad || ' stale_opt_out_rows=' || v_sup; end if;
+  delete from screening_v2.phone_suppressions where candidate_id = v_ids[4];
 
   -- A later attempt exists: the posted one is no longer the latest.
   insert into screening_v2.phone_call_attempts
@@ -18135,7 +18141,7 @@ begin
   select status into v_sstatus from screening_v2.call_sessions where id = v_ids[3];
   perform _policy_tests.assert(
     '0114-§2 C7 fence: a wrong epoch, a null attempt, a provider source or a non-latest attempt is '
-      || 'recorded but moves nothing (0254: only the non-latest internal post suppresses the line)',
+      || 'recorded but moves nothing (0254: the stale and the non-latest internal posts suppress the line)',
     v_bad = '' and v_state = 'reconnecting' and v_sup = 1 and v_sstatus = 'in_progress',
     coalesce(v_bad, '') || ' engagement=' || coalesce(v_state, '<null>') || ' suppressions=' || v_sup
       || ' session=' || coalesce(v_sstatus, '<null>'));
