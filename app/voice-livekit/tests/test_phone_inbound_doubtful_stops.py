@@ -155,6 +155,75 @@ class NotAStop(unittest.TestCase):
                 self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT)
 
 
+class KeepMyNumber(unittest.TestCase):
+    """"Don't delete my number" is the opposite of a stop."""
+
+    KEEP = (
+        "Please don't delete my number.", "Do not remove my number from your list.", "Don't take me off your list.",
+        "Don't take my number off the list please.", "Please do not block my number.", "Don't remove my details.",
+        "Don't put me on the do not call list.", "Please don't add my number to the do not call list.",
+        "Do not stop calling me.", "Don't stop the calls.", "Please don't stop calling me, I need this job.",
+        "Never delete my number.", "No, don't delete my number.", "Don't cancel my call.", "Do not unsubscribe me.",
+        "Don't mark me as do not call.", "I don't want you to stop calling.", "I never said stop calling me.",
+        "Don't you stop calling me.", "Please don't remove me.", "Do not take my name off.", "Don't lose my number.",
+        "Call me again, don't delete my number.", "Please don't remove me from the list, I want this job.",
+        "I don't want you to remove my number.", "You should not delete my number.", "No need to remove my number.",
+        "Mera number mat hatao.", "Mera number delete mat karna.", "Mera number delete mat karo.",
+        "Mera number list se mat hatana.", "Call karna band mat karo.", "Call karna band mat karna please.",
+        "मेरा नंबर मत हटाओ",
+        "कॉल करना बंद मत करो",
+        "नंबर डिलीट मत करना",
+    )
+    #: (their words, before the questions and at a hang-up, during the questions)
+    STILL = (
+        ("Don't call me again, delete my number.", True, "opt_out"), ("Do not call me and remove my number.", True, "opt_out"),
+        ("Please remove my number, don't call.", True, "opt_out"), ("Please don't call, remove my number.", True, "opt_out"),
+        ("Remove my number from your list.", True, "opt_out"), ("Nahi, mera number delete karo.", True, "opt_out"),
+        ("Mera number delete karo, call mat karo.", True, "opt_out"), ("Mera number hata do na.", True, "opt_out"),
+        ("You don't remove my number, stop calling me.", True, "opt_out"),
+        ("Please don't delete my number. Stop calling me.", True, "opt_out"),
+        ("आप लोग कॉल करना बंद करो", True, "unsure"),
+        ("Why don't you just remove my number.", True, "unsure"), ("Why don't you stop calling me?", True, "unsure"),
+        ("Don't you ever stop calling me?", True, "unsure"), ("You don't remove my number.", True, "unsure"),
+        ("You did not remove my number.", True, "unsure"),
+        # As before: the judge reads these before the questions.
+        ("Why don't you delete my number?", False, "unsure"), ("Why won't you delete my number?", False, "unsure"),
+        ("Can't you delete my number?", False, "unsure"), ("You never stop calling me.", False, "unsure"),
+        ("I told you and they never remove it.", False, None), ("You still haven't deleted it.", False, None),
+        ("Don't keep my number, delete it.", False, None),
+    )
+
+    def test_a_request_to_keep_them_is_no_stop_anywhere(self):
+        for line in self.KEEP:
+            for text in {line, line.rstrip(".").replace(",", "").lower()}:
+                with self.subTest(text=text):
+                    self.assertNotIn(read(text), (phone.CLASSIFY_OPT_OUT, phone.CLASSIFY_REFUSED))
+                    self.assertFalse(agent_mod._inbound_stop_heard(text))  # unread words at a hang-up
+                    self.assertNotIn(midcall(text), (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE))
+                    self.assertNotEqual(
+                        phone.classify_unsure_confirm_reply(text, midcall(text)), phone.WITHDRAWAL_REPLY_STOP)
+
+    def test_an_order_or_a_complaint_reads_as_before(self):
+        for text, stop, during in self.STILL:
+            with self.subTest(text=text):
+                self.assertEqual(read(text) == phone.CLASSIFY_OPT_OUT, stop)
+                self.assertEqual(agent_mod._inbound_stop_heard(text), stop)
+                self.assertEqual(midcall(text), during)
+        self.assertEqual(inbound.without_keep_requests("Stop calling me."), "Stop calling me.")
+
+    def test_the_rest_never_counts_as_a_yes(self):
+        for text in ("Yes, please don't delete my number.", "Okay, don't remove me."):
+            self.assertIsNone(read(text))
+
+    def test_what_customers_say_beside_an_order_asks_first(self):
+        for text in ("Don't call me again. I said sorry clearly.", "Stop calling me. Bye. I get this.",
+                     "Not interested, not looking, don't call me again, this is what I get.",
+                     "Stop calling me. I am busy. I am in a meeting. I got a job. All this."):
+            with self.subTest(text=text):
+                self.assertEqual(midcall(text), phone.MIDCALL_UNSURE)
+        self.assertEqual(midcall("I told you, stop calling me."), phone.MIDCALL_OPT_OUT)
+
+
 class TheirRecording(_Gate):
     """Owner and Legal: a recording is kept whatever the answer, and destroyed
     only when the speaker is somebody else or it is a wrong number."""

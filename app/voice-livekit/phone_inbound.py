@@ -458,9 +458,60 @@ def without_wrong_number(text: Any) -> str:
     return _WRONG_WORDS_RE.sub(" ", str(text or ""))
 
 
+# \u2500\u2500 "don't delete my number": the opposite of a stop \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+#
+# A "not" that belongs to a removing verb asks us to keep them. Only an order
+# to us counts: "why don't you delete it" is an order to delete, "you don't
+# remove it" a complaint, and "do not call me and remove my number" has its
+# "not" at the call.
+
+_THEIR_DETAILS = (
+    r"(?:me|us|it|(?:my|our|this|the|that) (?:(?:phone|mobile|contact|own) )?(?:number|name|details?|contact|data|record|calls?|interview|screening|application|profile))")
+_FROM_A_LIST = r"(?: (?:off|out of|from|on|in|to|as)(?: (?:your|the|this|that|any|a))?(?: [\w']+){0,3}? (?:list|lists|database|records?|system|registry|register))?"
+_REMOVING = (
+    rf"(?:(?:delete|remove|erase|block|cancel|lose|drop|clear|unsubscribe)(?: {_THEIR_DETAILS})?{_FROM_A_LIST}"
+    rf"|take (?:{_THEIR_DETAILS} (?:off|out)|(?:off|out) {_THEIR_DETAILS})(?: of)?(?: (?:your|the|this|that|any)(?: [\w']+){{0,3}}? (?:list|lists|database|records?|system|registry|register))?"
+    r"|stop (?:(?:calling|phoning|ringing|contacting|messaging|texting)(?: (?:me|us))?|(?:(?:the|these|your|my|all) )?(?:phone )?calls)"
+    rf"|(?:put|add|mark|register|place) {_THEIR_DETAILS}(?: (?:on|in|to|as|into))?(?: (?:your|the|a|any))?(?: \w+)?"
+    r" (?:do[- ]not[- ](?:call|contact|disturb)|don't[- ]call|dnd|dnc|no[- ]call)(?: (?:list|registry|register))?)")
+_KEEP_ME_RE = re.compile(
+    r"(?P<lead>^ *|[.,!?;:\u0964\u2026-] *|\b(?:and|but|so|because|also|please|kindly|just|no|yes|yeah|yep|haan|okay|ok|sir|madam|ma'am|hello|hi|hey|"
+    r"sorry|listen|look|wait|oh|actually|well|again|then|now|bye|thanks|thank you) )"
+    r"(?:(?:do not|don't|dont|never|(?:there is |there's )?no need to|don't you|dont you|(?:you )?(?:should not|shouldn't|must not|mustn't)|"
+    r"(?:i|we) (?:do not|don't|dont|never) want (?:you|your people|your team|anyone|anybody|them) to)(?: (?:ever|just|please|kindly))?"
+    r"|(?:i|we) (?:never|did not|didn't|didnt|have not|haven't|have never|never have) (?:say|said|ask|asked|tell|told|want|wanted|mean|meant)"
+    rf"(?: (?:you|them|anyone|anybody|your people))?(?: to)?) {_REMOVING}(?: (?:please|again|sir|madam|now|at all|ok|okay))*(?![\w'])(?P<asks> *\?)?",
+    re.IGNORECASE)
+_HINDI_KEEP_ME_RE = re.compile(
+    r"\b(?:(?:mera|mere|meri|hamara|yeh|ye|is|mujhe) )?(?:(?:phone )?(?:number|nambar|naam|name|details|call|phone|calls)(?: (?:ko|karna|list se|se))* )?"
+    r"(?:(?:delete|block|band|bandh|remove|cancel|hatana|unsubscribe)(?: (?:karna|kar))? (?:mat|na) (?:karo|karna|kijiye|kijiyega|kariye|kariyega|karein|kare|kar dena|dena|do)"
+    r"|(?:mat|na) (?:hatao|hatana|hataiye|hataiyega|hatayein|mitao|mitana|(?:delete|block|band|remove|cancel) (?:karo|karna|kijiye|kijiyega|kariye|karein)))\b"
+    "|(?<![^\\s.,!?;:\u0964])(?:(?:\u092e\u0947\u0930\u093e|\u092e\u0947\u0930\u0947|\u092e\u0947\u0930\u0940|\u0939\u092e\u093e\u0930\u093e|\u092f\u0939|\u092f\u0947|\u092e\u0941\u091d\u0947) )?(?:(?:\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930|\u0928\u093e\u092e|\u0915\u0949\u0932|\u092b\u094b\u0928|\u092b\u093c\u094b\u0928)(?: (?:\u0915\u094b|\u0915\u0930\u0928\u093e|\u0932\u093f\u0938\u094d\u091f \u0938\u0947|\u0938\u0947))* )?"
+    "(?:(?:\u0921\u093f\u0932\u0940\u091f|\u092c\u094d\u0932\u0949\u0915|\u092c\u0902\u0926|\u092c\u0928\u094d\u0926|\u0930\u093f\u092e\u0942\u0935|\u0915\u0948\u0902\u0938\u093f\u0932)(?: (?:\u0915\u0930\u0928\u093e|\u0915\u0930))? (?:\u092e\u0924|\u0928\u093e|\u0928) (?:\u0915\u0930\u094b|\u0915\u0930\u0928\u093e|\u0915\u0940\u091c\u093f\u090f|\u0915\u0940\u091c\u093f\u092f\u0947|\u0915\u0940\u091c\u093f\u090f\u0917\u093e|\u0915\u0930\u093f\u090f|\u0915\u0930\u093f\u090f\u0917\u093e|\u0915\u0930\u0947\u0902|\u0915\u0930 \u0926\u0947\u0928\u093e)"
+    "|(?:\u092e\u0924|\u0928\u093e|\u0928) (?:\u0939\u091f\u093e\u0913|\u0939\u091f\u093e\u0928\u093e|\u0939\u091f\u093e\u0907\u090f|\u0939\u091f\u093e\u0907\u092f\u0947|\u0939\u091f\u093e\u0907\u090f\u0917\u093e|\u0939\u091f\u093e\u090f\u0902|\u092e\u093f\u091f\u093e\u0913|\u092e\u093f\u091f\u093e\u0928\u093e|(?:\u0921\u093f\u0932\u0940\u091f|\u092c\u094d\u0932\u0949\u0915|\u092c\u0902\u0926|\u092c\u0928\u094d\u0926) (?:\u0915\u0930\u094b|\u0915\u0930\u0928\u093e|\u0915\u0940\u091c\u093f\u090f|\u0915\u0940\u091c\u093f\u092f\u0947|\u0915\u0930\u0947\u0902)))(?![^\\s.,!?;:\u0964])",
+    re.IGNORECASE)
+_ONLY_LEADS_RE = re.compile(
+    r"[\s.,!?;:\u0964\u2026\"-]*(?:(?:and|but|so|also|please|kindly|just|okay|ok|sir|madam|ma'am|ji|hello|hi|hey|thanks|thank you|\u091c\u0940|\u092a\u094d\u0932\u0940\u091c\u093c|\u092a\u094d\u0932\u0940\u091c)[\s.,!?;:\u0964\u2026\"-]+)*", re.IGNORECASE)
+
+
+def without_keep_requests(text: Any) -> str:
+    """The text without every clause that asks us NOT to remove them. The same
+    text when there is none; "" when nothing else was said."""
+    said = " ".join(str(text or "").replace("\u2019", "'").replace("\u2018", "'").split())
+
+    def blank(found: re.Match[str]) -> str:
+        asked = found["asks"] and re.search(r"n't you\b|\bdont you\b", found[0], re.IGNORECASE)
+        return found[0] if asked else found["lead"] + " "
+
+    rest = _HINDI_KEEP_ME_RE.sub(" ", _KEEP_ME_RE.sub(blank, said))
+    if rest == said:
+        return str(text or "")
+    return "" if _ONLY_LEADS_RE.fullmatch(rest + " ") else " ".join(rest.split())
+
+
 def asks_to_stop_calls(text: Any) -> bool:
     """"Quit calling me", "no more calls", "call mat karna"."""
-    clean = _CUTS_THE_CALL_RE.sub(" ", without_a_passing_no(text)).lower()
+    clean = _CUTS_THE_CALL_RE.sub(" ", without_a_passing_no(without_keep_requests(text))).lower()
     if _STOP_CALLS_HINDI_RE.search(clean) or _THREAT_RE.search(clean):
         return True
     return any(("?" not in part or _ASKS_US_RE.search(part)) and _STOP_CALLS_RE.search(" ".join(_tokens(part)))
@@ -814,8 +865,18 @@ def asks_for_the_list(text: Any) -> bool:
     return _ON_THE_LIST_RE.search(said) is not None and _I_PUT_RE.search(said) is None
 
 
+#: A sentence beside the order that says more than courtesy ("I get this", "all
+#: this") tells something, however small its words are.
+_TELLS_RE = re.compile(r"\b(?:i|we|get|receive|all|(?<!thank )you)\b")
+_I_SAID_IT_RE = re.compile(
+    r" *(?:(?:and|so|because|but|please|no|yes|look|listen|sir|madam) ){0,3}(?:i|we)(?: have)?(?: already)? (?:said|told|asked|tell)(?: (?:you|it|this|that|already|again|now))* *")
+
+
 def _order_words_only(part: str) -> bool:
-    return all(word in _ORDER_WORDS or word in _ORDER_WORDS_HINDI for word in re.findall(r"[^\s\-\"]+", part))
+    if not all(word in _ORDER_WORDS or word in _ORDER_WORDS_HINDI for word in re.findall(r"[^\s\-\"]+", part)):
+        return False
+    return (_TELLS_RE.search(part) is None or _I_SAID_IT_RE.fullmatch(part) is not None
+            or _SOUNDS_LIKE_A_STOP_RE.search(part) is not None or asks_to_stop_calls(part) or asks_for_the_list(part))
 
 
 def nothing_but_the_order(text: Any) -> bool:
@@ -880,7 +941,7 @@ _MY_OWN_CALLS_RE = re.compile(
 
 def sounds_like_a_stop(text: Any) -> bool:
     """Worth the question "stop here, or carry on?" on an inbound call."""
-    said = " ".join(str(text or "").replace("\u2019", "'").split())
+    said = " ".join(without_keep_requests(text).replace("\u2019", "'").split())
     return _SOUNDS_LIKE_A_STOP_RE.search(_MY_OWN_CALLS_RE.sub(
         " ", _CUTS_THE_CALL_RE.sub(" ", without_a_passing_no(said)))) is not None
 
@@ -1226,6 +1287,15 @@ def inbound_reader(classify: Callable[..., Any]) -> Callable[..., Any]:
     import phone  # noqa: PLC0415 — the verdict names; no cycle at call time
 
     def read(text: Any, **kwargs: Any) -> Any:
+        verdict = _read_turn(text, **kwargs)
+        rest = without_keep_requests(text)
+        if verdict not in (phone.CLASSIFY_OPT_OUT, phone.CLASSIFY_REFUSED) or rest == str(text or ""):
+            return verdict
+        # "Don't delete my number": only what else they said may end the call.
+        verdict = _read_turn(rest, **kwargs) if rest else None
+        return verdict if verdict in (phone.CLASSIFY_OPT_OUT, phone.CLASSIFY_WRONG_NUMBER) else None
+
+    def _read_turn(text: Any, **kwargs: Any) -> Any:
         verdict = _read(text, **kwargs)
         if verdict in (phone.CLASSIFY_OPT_OUT, phone.CLASSIFY_WRONG_NUMBER):
             rest = _NAMING_RE.sub(" ", str(text or "").replace("\u2019", "'"))
