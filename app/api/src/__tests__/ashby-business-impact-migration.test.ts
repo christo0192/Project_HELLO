@@ -347,6 +347,8 @@ describe('0140 shape', () => {
       '0253_phone_callback_line.sql',
       // 0259_whatsapp_sources.sql (M067, Sources) adds the whatsapp_source tables and functions; it alters none of these tables.
       '0259_whatsapp_sources.sql',
+      // 0260_whatsapp_natural_chat.sql (M066, a natural WhatsApp chat) adds whatsapp_natural_* functions and columns on the WhatsApp tables and re-declares whatsapp_record_inbound; it alters none of these tables.
+      '0260_whatsapp_natural_chat.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

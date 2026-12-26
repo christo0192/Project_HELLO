@@ -18,6 +18,10 @@
  * carries the job title but not the mapping id, so a job's answers are matched by title (the claim and
  * the list compute it the same way). When the read fails or 0222 is missing, she chats exactly as before.
  *
+ * M066 "Natural chat" (natural-turns.ts swaps the claim and settle calls while WHATSAPP_NATURAL_ENABLED): an item
+ * marked `natural` carries every unanswered message last, the words its codes were sent with, and its call's real
+ * state. A settle that answers `superseded` ends the turn at once: nothing else is settled or sent.
+ *
  * M053 "Call me now" (rulings R-1), only while `tapEnabled` (WHATSAPP_TAP_ENABLED): per thread the store is
  * asked `tapOfferable` (a missing method or an error = false). With it, the model is told about Call me now
  * and may propose `now`; that result (`offer_now`) settles through `chatSettleTap` with the fixed offer text
@@ -81,7 +85,7 @@ export function historyForModel(item: ClaimedChat): ChatMessage[] {
   for (const h of Array.isArray(item.chat) ? item.chat : []) {
     if (h === null || typeof h !== 'object') continue;
     if (h.from === 'candidate') {
-      if (h.kind === 'media') out.push({ from: 'candidate', text: MEDIA_WORDS });
+      if (h.kind === 'media') out.push({ from: 'candidate', text: item.natural === true && typeof h.text === 'string' && h.text.trim() !== '' ? h.text : MEDIA_WORDS });
       else if (typeof h.text === 'string' && h.text.trim() !== '') out.push({ from: 'candidate', text: h.text });
       continue;
     }
@@ -97,7 +101,7 @@ export function historyForModel(item: ClaimedChat): ChatMessage[] {
         ? templateBodyForModelFor('warm_tap', item.job_title ?? '')
         : modelTemplateText(item.lane, item.job_title) });
     } else if (h.kind === 'reply') {
-      const r = renderReply(typeof h.code === 'string' ? h.code : null, null);
+      const r = renderReply(typeof h.code === 'string' ? h.code : null, null, null, { voice: h.voice ?? null });
       if (r !== null) out.push({ from: 'christy', text: r.body });
     } else if (typeof h.text === 'string' && h.text.trim() !== '') {
       out.push({ from: 'christy', text: h.text });
@@ -177,6 +181,11 @@ export async function runChatTick(deps: {
   bookEnabled?: boolean;
   /** M063: the dialler holds phone_parsing links (whatsappPlanScope().excludePhoneParsing); a throw = false. */
   bookExcludePhoneParsing?: () => boolean;
+  /**
+   * M066: blue ticks and "typing..." for a turn, called once just before its model call with the hash of the
+   * candidate's newest message. Not awaited; must not throw. Only for items marked `natural`.
+   */
+  showTyping?: (midSha: string | null) => void;
   clock?: () => Date;
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
 }): Promise<ChatTickResult> {
@@ -214,7 +223,7 @@ export async function runChatTick(deps: {
       const call = trailing.some((t) => mayAskForNoCalls(t)) ? 'none'
         : mayPromiseCall(item.lane, item.state) ? 'promise' : item.lane === 'cold' && item.state === 'asked' ? 'ask' : 'none';
       const settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, 'reply', chatLimitText(chatLanguageOf(lastWords), call), null, clock().toISOString());
-      const key = settled.status === 'ok' ? 'chat_limit' : `error_${String(settled.status)}`;
+      const key = settled.status === 'ok' ? 'chat_limit' : settled.status === 'superseded' ? 'superseded' : `error_${String(settled.status)}`;
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
       continue;
     }
@@ -256,6 +265,7 @@ export async function runChatTick(deps: {
         if (knowledgeUnreadLogDue('whatsapp_chat_knowledge_unread', code, clock().getTime())) deps.log?.('whatsapp_chat_knowledge_unread', { code });
       }
     }
+    if (item.natural === true) deps.showTyping?.(item.mid_sha ?? null);
     const proposal = await propose(
       {
         job: { title: item.job_title ?? '', description: item.job_description ?? '' },
@@ -357,6 +367,8 @@ export async function runChatTick(deps: {
           settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, now);
         } else {
           deps.log?.('whatsapp_chat_tap_calling_quiet', {});
+          // M066 (N3): 0260 cleared nothing on `calling`; with no words to send, the turn is ended here.
+          if (item.natural === true) await deps.store.chatFinish?.(item.thread_id, item.claimed_at, now);
         }
       } else if (settled.status === 'no_offer' || settled.status === 'not_deployed') {
         const words = typeof proposal.text === 'string' ? proposal.text.trim().slice(0, 1000) : '';
@@ -382,11 +394,16 @@ export async function runChatTick(deps: {
           action = 'handoff';
         }
         settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, now);
-      } else {
+      } else if (settled.status !== 'superseded') {
         text = tapOfferText(language);
       }
     } else {
       settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, clock().toISOString());
+    }
+    // M066 (N4): this draft must not go (they wrote again, or another worker holds the turn). Never settled again.
+    if (settled.status === 'superseded') {
+      result.outcomes.superseded = (result.outcomes.superseded ?? 0) + 1;
+      continue;
     }
     // Simulation round S7 (if-data v7): a confirmation refused because a tap already decided sends nothing.
     if (settled.status === 'invalid_request' && kind === 'confirm') {
@@ -444,8 +461,10 @@ async function settleBook(
       const action = typeof settled.action === 'string' && /^[a-z0-9_]{1,48}$/.test(settled.action) ? settled.action : 'unknown';
       return `book_${action}`;
     }
+    // M066 (N4): the candidate wrote again, or another worker holds the turn: never a handoff.
+    if (settled.status === 'superseded') return 'superseded';
     deps.log?.('whatsapp_chat_book_unsettled', { code: typeof settled.status === 'string' ? settled.status : 'bad_answer' });
   }
   const fallback = await deps.store.chatSettle(item.thread_id, item.claimed_at, 'handoff', null, null, now);
-  return fallback.status === 'ok' ? String(fallback.sent) : `error_${String(fallback.status)}`;
+  return fallback.status === 'ok' ? String(fallback.sent) : fallback.status === 'superseded' ? 'superseded' : `error_${String(fallback.status)}`;
 }

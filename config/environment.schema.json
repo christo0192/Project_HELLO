@@ -265,6 +265,7 @@
         "WHATSAPP_TAP_ENABLED": { "requiredInProduction": false, "secret": false },
         "WHATSAPP_TEMPLATE_WARM_TAP": { "requiredInProduction": false, "secret": false },
         "WHATSAPP_BOOK_ENABLED": { "requiredInProduction": false, "secret": false },
+        "WHATSAPP_NATURAL_ENABLED": { "requiredInProduction": false, "secret": false },
         "WHATSAPP_KNOWLEDGE_ENABLED": { "requiredInProduction": false, "secret": false },
         "WHATSAPP_SOURCES_ENABLED": { "requiredInProduction": false, "secret": false },
         "WHATSAPP_LEXY_DAILY_CAP": { "requiredInProduction": false, "secret": false },

@@ -589,3 +589,80 @@ describe('M063: the "book a call time" overview and switch', () => {
     expect([r.status, r.body]).toEqual([503, { error: 'whatsapp_write_error' }]);
   });
 });
+
+describe('M066: the "Natural chat" overview and switch', () => {
+  const ARMED = { WHATSAPP_NATURAL_ENABLED: 'true' };
+
+  it('the overview carries natural from whatsapp_natural_switch_state, armed from the env', async () => {
+    const { store } = fakeStore({ naturalSwitchState: () => ({ status: 'ok', natural_on: true, version: 11 }) });
+    const off = await request(appAs(AS.viewer, store)).get('/api/whatsapp/overview');
+    expect(off.body.natural).toEqual({ on: true, version: 11, armed: false });
+    const armed = await request(appAs(AS.viewer, store, ARMED)).get('/api/whatsapp/overview');
+    expect(armed.body.natural).toEqual({ on: true, version: 11, armed: true });
+  });
+
+  it('natural is null when the store has no read, when 0260 is missing, or when the read fails', async () => {
+    const { store } = fakeStore();
+    const r = await request(appAs(AS.admin, store, ARMED)).get('/api/whatsapp/overview');
+    expect([r.status, r.body.natural]).toEqual([200, null]);
+    for (const status of ['not_deployed', 'db_error', 'control_missing']) {
+      const { store: s2 } = fakeStore({ naturalSwitchState: () => ({ status }) });
+      const r2 = await request(appAs(AS.admin, s2, ARMED)).get('/api/whatsapp/overview');
+      expect([r2.status, r2.body.natural], status).toEqual([200, null]);
+    }
+  });
+
+  it('switching natural ON while the env arm is off answers 409 not_armed and writes nothing; OFF is allowed', async () => {
+    const { store, calls } = fakeStore({ setNaturalSwitch: () => ({ status: 'ok', version: 12 }) });
+    const r = await request(appAs(AS.admin, store)).post('/api/whatsapp/switches').send({ switch: 'natural', on: true, expected_version: 11 });
+    expect([r.status, r.body]).toEqual([409, { error: 'refused', code: 'not_armed' }]);
+    expect(calls.filter((c) => c[0] === 'setNaturalSwitch')).toEqual([]);
+    const off = await request(appAs(AS.admin, store)).post('/api/whatsapp/switches').send({ switch: 'natural', on: false, expected_version: 11 });
+    expect([off.status, off.body]).toEqual([200, { status: 'ok', version: 12 }]);
+    expect(calls.find((c) => c[0] === 'setNaturalSwitch')![1]).toEqual([false, 11, ADMIN, '2026-12-18T05:00:00.000Z']);
+  });
+
+  it('armed: ON goes to set_whatsapp_natural_switch (never the Christy or Lexy switch); conflict is 409 with the version', async () => {
+    const { store, calls } = fakeStore({ setNaturalSwitch: () => ({ status: 'ok', version: 12 }) });
+    const r = await request(appAs(AS.admin, store, ARMED)).post('/api/whatsapp/switches').send({ switch: 'natural', on: true, expected_version: 11 });
+    expect([r.status, r.body]).toEqual([200, { status: 'ok', version: 12 }]);
+    expect(calls.find((c) => c[0] === 'setNaturalSwitch')![1]).toEqual([true, 11, ADMIN, '2026-12-18T05:00:00.000Z']);
+    expect(calls.some((c) => c[0] === 'setChristySwitch' || c[0] === 'setLexySwitch' || c[0] === 'setTapSwitch')).toBe(false);
+    const { store: s2 } = fakeStore({ setNaturalSwitch: () => ({ status: 'version_conflict', version: 13 }) });
+    const c = await request(appAs(AS.admin, s2, ARMED)).post('/api/whatsapp/switches').send({ switch: 'natural', on: true, expected_version: 11 });
+    expect([c.status, c.body]).toEqual([409, { error: 'version_conflict', version: 13 }]);
+    const { store: s3 } = fakeStore({ setNaturalSwitch: () => ({ status: 'not_deployed' }) });
+    const d = await request(appAs(AS.admin, s3, ARMED)).post('/api/whatsapp/switches').send({ switch: 'natural', on: true, expected_version: 11 });
+    expect([d.status, d.body]).toEqual([503, { error: 'whatsapp_write_error' }]);
+  });
+
+  it('the body is checked (no wait_minutes for natural); admin only; a store without the setter is 503', async () => {
+    const { store, calls } = fakeStore({ setNaturalSwitch: () => ({ status: 'ok', version: 12 }) });
+    const admin = appAs(AS.admin, store, ARMED);
+    for (const b of [{ switch: 'natural', on: true, wait_minutes: 30, expected_version: 11 }, { switch: 'natural', on: 'yes', expected_version: 11 },
+      { switch: 'natural', on: true }, { switch: 'natural', on: true, expected_version: -1 }]) {
+      expect((await request(admin).post('/api/whatsapp/switches').send(b)).status, JSON.stringify(b)).toBe(400);
+    }
+    expect((await request(appAs(AS.interviewer, store, ARMED)).post('/api/whatsapp/switches').send({ switch: 'natural', on: true, expected_version: 11 })).status).toBe(403);
+    expect((await request(appAs(AS.viewer, store, ARMED)).post('/api/whatsapp/switches').send({ switch: 'natural', on: false, expected_version: 11 })).status).toBe(403);
+    expect(calls).toEqual([]);
+    const { store: bare } = fakeStore();
+    const r = await request(appAs(AS.admin, bare, ARMED)).post('/api/whatsapp/switches').send({ switch: 'natural', on: true, expected_version: 11 });
+    expect([r.status, r.body]).toEqual([503, { error: 'whatsapp_write_error' }]);
+  });
+
+  it('N8: a conversation asks for the voices only while armed, and shows the words that were sent', async () => {
+    const ours = '6f1d2c3b-0000-4000-8000-00000000000a';
+    const view = () => ({
+      status: 'ok', thread: { id: THREAD, bot: 'christy' }, invite: null,
+      messages: [{ id: ours, at: '2026-12-10T05:05:00Z', from: 'christy', kind: 'reply', code: 'fallback', text: null, status: 'sent' }],
+    });
+    const { store, calls } = fakeStore({ conversationView: view, naturalVoices: () => ({ [ours]: 'en' }) });
+    const off = await request(appAs(AS.admin, store)).get(`/api/whatsapp/conversations/${THREAD}`);
+    expect(calls.some((c) => c[0] === 'naturalVoices')).toBe(false);
+    const on = await request(appAs(AS.admin, store, ARMED)).get(`/api/whatsapp/conversations/${THREAD}`);
+    expect(calls.find((c) => c[0] === 'naturalVoices')![1]).toEqual([[ours]]);
+    expect(off.body.messages[0].text).toContain('I can only read the buttons');
+    expect(on.body.messages[0].text).toContain("Sorry, I didn't get that. Could you say it in another way?");
+  });
+});

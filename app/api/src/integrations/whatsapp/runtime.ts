@@ -58,6 +58,8 @@ import { runLexyPreflight, type LexyPreflightResult } from './lexy-preflight.js'
 import { lexyBookingState, type LexyBooking } from './lexy-sender.js';
 import { runSenderTick } from './sender.js';
 import { createSupabaseLexyStore, createSupabaseWhatsappStore, type LexyStore, type WhatsappStore } from './store.js';
+import { inboundTicks, type TickMemory } from './natural-ticks.js';
+import { wakeChatAfterQuiet, withNaturalLexyTurns, withNaturalTurns } from './natural-turns.js';
 import { knowledgeReader } from './knowledge.js';
 import { createSupabaseKnowledgeStore, type KnowledgeStore } from './knowledge-store.js';
 import { sharedSourceQueue, type SourceQueue } from './source-queue.js';
@@ -101,6 +103,9 @@ export interface WhatsappRuntimeOptions {
   knowledgeStore?: Pick<KnowledgeStore, 'forThread' | 'forInvite'>;
   /** M067 test seam: the claim and the reading queue of the daily check. */
   sources?: { store: Pick<SourceStore, 'checkClaim'>; queue: Pick<SourceQueue, 'check'> };
+  /** M066 test seams: the raw ids for the ticks, and what wakes the chat loop after the quiet wait. */
+  ticks?: TickMemory;
+  wakeChatLater?: () => void;
 }
 
 /**
@@ -117,7 +122,8 @@ export function withHandoffQuestions(
     chatSettle: async (threadId, claimedAt, kind, text, action, now) => {
       const settled = await store.chatSettle(threadId, claimedAt, kind, text, action, now);
       // Simulation round S1: a handoff that kept her words settles as a reply marked handoff; list it too.
-      if ((kind === 'handoff' || (kind === 'reply' && action === 'handoff')) && settled.status === 'ok') {
+      // M066: `sent: 'none'` = they said stop or not interested while it was written: nothing went, nothing to list.
+      if ((kind === 'handoff' || (kind === 'reply' && action === 'handoff')) && settled.status === 'ok' && !(settled.sent === 'none' && settled.action === 'none')) {
         const listed = await lexyStore.openQuestionAdd(threadId, 'other', now);
         if (!listed) log('whatsapp_open_question_error', {});
       }
@@ -176,6 +182,24 @@ export function withLexySenderWake(store: LexyStore, wakeSender: () => void): Le
       wakeSenderAfterSettle(r, wakeSender);
       return r;
     },
+  };
+}
+
+/** M066 (N15): the ticks call of one turn: once, not awaited, never throws; codes only. */
+export function showTypingWith(
+  client: Pick<WhatsappClient, 'showTyping'>,
+  ticks: TickMemory,
+  clock: () => Date,
+  log: (event: string, fields: Record<string, string | number | boolean>) => void,
+): (midSha: string | null) => void {
+  return (midSha) => {
+    try {
+      const id = ticks.take(midSha, clock().getTime());
+      if (id === null || typeof client.showTyping !== 'function') return;
+      void client.showTyping(id).then((ok) => { if (!ok) log('whatsapp_typing_not_sent', {}); }, () => undefined);
+    } catch {
+      /* ticks never break a turn */
+    }
   };
 }
 
@@ -261,6 +285,9 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
 
   const wakeSender = options.wakeSender ?? (() => { wake('whatsapp:sender'); });
 
+  const ticks = options.ticks ?? inboundTicks;
+  const wakeChatLater = options.wakeChatLater ?? (() => { wakeChatAfterQuiet(() => { wake('whatsapp:chat'); }); });
+
   const chatTick = async (): Promise<boolean> => {
     const c = config();
     if (!c.chatEnabled || !whatsappCanSend(c)) return false;
@@ -269,8 +296,11 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
       // M057: knowledge is read only while WHATSAPP_KNOWLEDGE_ENABLED is not "false" (default on); off, the
       // workers get no reader and make no extra call.
       const knowledgeOn = c.knowledgeEnabled === true;
+      // M066: 0260's claim and settle, and the ticks, only while WHATSAPP_NATURAL_ENABLED (read per tick).
+      const natural = c.naturalEnabled === true;
+      const typing = natural ? { showTyping: showTypingWith(options.client ?? createWhatsappClient(c), ticks, clock, log) } : {};
       const r = await runChatTick({
-        store: withSenderWake(withHandoffQuestions(store, lexyStore, log), wakeSender),
+        store: withSenderWake(withHandoffQuestions(natural ? withNaturalTurns(store, wakeChatLater) : store, lexyStore, log), wakeSender),
         dailyTurns: c.chatDailyTurns,
         tapEnabled: c.tapEnabled === true,
         ...(knowledgeOn ? { knowledgeFor: christyKnowledge } : {}),
@@ -278,15 +308,17 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
         ...(c.bookEnabled === true
           ? { bookEnabled: true, bookExcludePhoneParsing: () => whatsappPlanScope(env).excludePhoneParsing }
           : {}),
+        ...typing,
         clock,
         log,
       });
       let lexyClaimed = 0;
       try {
         lexyClaimed = (await runLexyChatTick({
-          store: withLexySenderWake(lexyStore, wakeSender),
+          store: withLexySenderWake(natural ? withNaturalLexyTurns(lexyStore, wakeChatLater) : lexyStore, wakeSender),
           dailyTurns: c.chatDailyTurns,
           ...(knowledgeOn ? { knowledgeFor: lexyKnowledge } : {}),
+          ...typing,
           clock,
           log,
         })).claimed;

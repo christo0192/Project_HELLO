@@ -163,6 +163,12 @@
 # `stale_attempt`), Make live (`waiting_guard`), the daily check's claim (`skip locked`), the page read
 # (`max_live_chars`) and the two bot reads (`in_use`, both switches). Appended at the end only.
 #
+# 0260 (M066 release A, a natural WhatsApp chat). It re-declares the inbound record (0246 + five marked hunks), pinned
+# on `whatsapp_natural_route`; no earlier body contains it. The open question of a number, both claims and the settle
+# are new (a missing one fails the regprocedure cast), pinned on the number they read by, on the claim each one wraps
+# and on the answer that stops a second reply. It also re-declares the booking rules at dial time (0246 + one marked
+# hunk), pinned on `whatsapp_natural_hold`; no earlier body contains it. Appended at the end only.
+#
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
 # regprocedure cast" means in the notes above. No PII is queried or printed.
@@ -288,6 +294,12 @@ CHECKS=(
   "screening_v2.whatsapp_source_pages(text,uuid,boolean,boolean)|max_live_chars"
   "screening_v2.whatsapp_source_for_thread(uuid)|in_use"
   "screening_v2.whatsapp_source_for_invite(uuid)|in_use"
+  "screening_v2.whatsapp_record_inbound(jsonb,boolean,timestamptz)|whatsapp_natural_route"
+  "screening_v2.whatsapp_natural_open_ask(uuid,timestamptz,text,timestamptz)|recipient_sha256"
+  "screening_v2.whatsapp_natural_claim(timestamptz,integer,integer)|whatsapp_chat_claim"
+  "screening_v2.whatsapp_natural_lexy_claim(timestamptz,integer,integer)|whatsapp_lexy_chat_claim"
+  "screening_v2.whatsapp_natural_settle(uuid,timestamptz,text,jsonb,timestamptz)|superseded"
+  "screening_v2.whatsapp_book_gate(uuid,text,timestamptz)|whatsapp_natural_hold"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

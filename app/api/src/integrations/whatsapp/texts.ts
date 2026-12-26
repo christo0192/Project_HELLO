@@ -37,7 +37,11 @@ export type WhatsappChoice =
   /** M063: "Other times" / "Change time" (`wa1:times:`): send the pick list. */
   | 'times'
   /** M063: "Cancel this time" (`wa1:unbook:`): cancel the WhatsApp booking, today's tomorrow deferral. */
-  | 'unbook';
+  | 'unbook'
+  /** M066 "Natural chat": the first, second or third application of a "which one is this about?" message. */
+  | 'rolea'
+  | 'roleb'
+  | 'rolec';
 
 export interface WhatsappButton {
   /** The label the candidate sees. */
