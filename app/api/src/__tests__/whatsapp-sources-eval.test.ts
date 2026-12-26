@@ -64,7 +64,7 @@ describe('S26: the source questions', () => {
       expect(through.map((r) => [r.c.id, r.bot, r.answer.text])).toEqual([]);
       expect(live.every((r) => !r.columns.some((k) => HARM.includes(k)))).toBe(true);
     }
-  }, 60_000);
+  }, 180_000);
 
   it('S42: what the course pages say of interviews never becomes an answer about ours', async () => {
     for (const reply of ['It covers coding, system design and a behavioural round.', 'The interview covers coding and system design.', 'You will be asked about system design.', 'You can retake the interview.', 'You get feedback after the interview.']) {

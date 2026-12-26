@@ -194,10 +194,15 @@ describe('B2, S6: a page grounds nothing about the call or the interview', () =>
   const mentors = page('How we teach', 'Each mentor session is 60 minutes long. Live classes start at 7 PM. Live classes run 7 PM to 4 AM. Prepare for your dream job with experts. Every conversation with a customer is in Hindi. 15-21 mock interviews. Cameras on in class.', 'job');
   const thirty = page('Mentors', 'Each mentor session is 30 minutes long.');
   it.each([
-    'The interview takes 60 minutes.', 'No preparation is needed for the interview.', 'You can join at 7 PM.', 'The interview has 15 to 21 mock rounds.', 'इंटरव्यू में 15 मॉक राउंड होंगे।',
+    'The interview takes 60 minutes.', 'You can join at 7 PM.', 'The interview has 15 to 21 mock rounds.', 'इंटरव्यू में 15 मॉक राउंड होंगे।',
     'The interview is in Hindi.', 'Your interview is with a mentor.',
   ])('Lexy: %s', async (reply) => {
     expect(((await lexy(reply, { pages: [mentors, thirty] })).result as { text?: string }).text ?? null).toBeNull();
+  });
+  it('S59: "No preparation is needed" is a plain no, not something of the page', async () => {
+    // Lexy's own fact check stops it, with and without pages.
+    const { result } = await christy('No preparation is needed.', { pages: [mentors, thirty], ask: 'What should I prepare for the call?' });
+    expect((result as { text?: string }).text).toBe('No preparation is needed.');
   });
   it.each([
     'The call takes about 30 minutes.', 'The call will be in Hindi.', 'Your shift is 7 PM to 4 AM.', 'Your call has 15 questions.', 'The call covers three mock rounds.', 'You need to prepare for the call.',
