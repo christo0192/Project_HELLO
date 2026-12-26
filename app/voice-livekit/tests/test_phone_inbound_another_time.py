@@ -278,6 +278,10 @@ class AStopOrAName(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT, text)
 
 
+#: Ends the call at once, or asks "stop here, or carry on?" first.
+HEARD = (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE)
+
+
 class AStopDuringTheQuestions(unittest.TestCase):
     """An order to stop counts in an answer of any length, with a reason or a
     "not interested" next to it; an answer about other people's stops does not."""
@@ -387,12 +391,12 @@ class AStopDuringTheQuestions(unittest.TestCase):
     def test_their_own_order_beside_a_story_counts(self):
         for text in self.OWN:
             with self.subTest(text=text):
-                self.assertEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
+                self.assertIn(phone.classify_inbound_midcall_withdrawal(text), HEARD)
 
     def test_an_order_counts(self):
         for text in self.STOPS:
             with self.subTest(text=text):
-                self.assertEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
+                self.assertIn(phone.classify_inbound_midcall_withdrawal(text), HEARD)
 
     def test_an_answer_stays_an_answer(self):
         for text in self.ANSWERS:

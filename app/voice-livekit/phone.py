@@ -8934,7 +8934,8 @@ async def run_phone_gate(
             # M065: a caller is never a voicemail.
             return await _defer_with_goodbye("inbound_never_machine")
         if inbound is not None:
-            # M065: a stranger's recording is not kept, whatever ends the call.
+            # M065: the recording of somebody who said they are not the
+            # candidate is not kept, whatever ends the call. Any other is kept.
             for heard in consent_reply_out or []:
                 _note_who_spoke(heard)
             not_the_candidate = not_the_candidate or inbound_stranger[0]
@@ -9770,12 +9771,11 @@ async def run_phone_gate(
         classify_gate_reply = phone_inbound.inbound_reader(classify_gate_reply)
 
     def _note_who_spoke(reply: Any) -> None:
-        """M065: latched at once, so a hang-up right after it throws the
-        recording away too. Before the name check any sign of somebody else
-        counts, after it only plain words."""
-        reads = (phone_inbound.says_somebody_else if inbound_name_passed[0]
-                 else phone_inbound.may_be_somebody_else)
-        if inbound is not None and isinstance(reply, str) and reply and reads(reply, inbound_names):
+        """M065: only the speaker's own words that they are not the candidate
+        throw the recording away. Latched at once, so a hang-up right after
+        them does it too."""
+        if inbound is not None and isinstance(reply, str) and reply and (
+                phone_inbound.says_somebody_else(reply, inbound_names)):
             inbound_stranger[0] = True
             _phase("not_the_candidate")
 
@@ -10961,6 +10961,9 @@ def is_explicit_end_call_request(text: Any) -> bool:
 MIDCALL_OPT_OUT = "opt_out"
 MIDCALL_WITHDRAW_EXPLICIT = "withdraw_explicit"
 MIDCALL_DECLINE = "decline"
+#: M065: it sounds like a stop and is not surely one. Nothing ends and nothing
+#: is stored: the withdrawal confirmation asks (at most once in a call).
+MIDCALL_UNSURE = "unsure"
 
 WITHDRAWAL_REPLY_CONTINUE = "continue"
 WITHDRAWAL_REPLY_STOP = "stop"
@@ -11128,22 +11131,27 @@ def _wd_first_unvetoed(
     return None
 
 
-def classify_inbound_midcall_withdrawal(text: Any) -> str | None:
-    """M065: `classify_midcall_withdrawal` on a call they made, where every
-    plain order to stop the calls counts ("quit calling me", "don't call me"),
-    also with a reason or a "not interested" next to it.
+def _inbound_order(value: str) -> bool:
+    """An order to stop the calls that is the caller's own, in any words."""
+    return phone_inbound.orders_a_stop(
+        value, vetoes=(_WD_REPORTED_VETO_RE, _WD_NEGATED_VETO_RE)
+    ) and not phone_inbound.time_in_the_same_turn(value)
 
-    An answer about sales calls ("the customer said, lose my number", "I stop
-    calling after five tries") is an answer (`phone_inbound.orders_a_stop`)."""
-    found = classify_midcall_withdrawal(text)
-    said = _wd_normalise(text)
-    if phone_inbound.orders_a_stop(said, vetoes=(_WD_REPORTED_VETO_RE, _WD_NEGATED_VETO_RE)) and not (
-            phone_inbound.time_in_the_same_turn(said)):
+
+def classify_inbound_midcall_withdrawal(text: Any) -> str | None:
+    """M065: `classify_midcall_withdrawal` on a call they made.
+
+    ``opt_out`` only when the turn, or its last sentence, is nothing but an
+    order to stop the calls: a false stop blocks a number for good. Everything
+    else that sounds like a stop or a withdrawal, to us or to the shared
+    reader, is ``unsure`` and gets the confirmation question."""
+    value = _wd_normalise(text)
+    ours = _inbound_order(value)
+    if ours and phone_inbound.nothing_but_the_order(value):
         return MIDCALL_OPT_OUT
-    if found == MIDCALL_OPT_OUT:
-        # Words of a story, about this moment, or beside another time: a false
-        # stop blocks a number for good, a missed one can be said again.
-        return None
+    found = classify_midcall_withdrawal(value)
+    if ours or found in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT):
+        return MIDCALL_UNSURE
     return found
 
 
@@ -11228,6 +11236,29 @@ def classify_withdrawal_confirm_reply(text: Any) -> str:
     if go_on and not stop:
         return WITHDRAWAL_REPLY_CONTINUE
     return WITHDRAWAL_REPLY_AMBIGUOUS
+
+
+_WD_PLAIN_STOP_RE = re.compile(
+    r"^\s*(?:(?:yes|yeah|no|okay|ok|please|just)[\s,]+)*(?:stop|end)(?:\s+(?:it|here|now|please|this|"
+    r"(?:the\s+)?(?:screening|call|interview|questions)))*\s*(?:[.,!;]|$)", re.IGNORECASE)
+
+
+def classify_unsure_confirm_reply(text: Any, heard: str | None) -> str:
+    """The reply to the confirmation after a turn that was only `unsure`.
+
+    ``heard``: what the leg's own reader makes of the reply. The turn may have
+    been a story about customers, and so may the reply: the shared reader's
+    word alone, or "stop" beside somebody else, does not end the call."""
+    value = _wd_normalise(text)
+    if heard in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) or _WD_PLAIN_STOP_RE.search(value):
+        return WITHDRAWAL_REPLY_STOP
+    verdict = classify_withdrawal_confirm_reply(value)
+    if verdict != WITHDRAWAL_REPLY_STOP:
+        return verdict
+    if heard == MIDCALL_UNSURE:
+        sure = _inbound_order(value) or classify_midcall_withdrawal(value) == MIDCALL_WITHDRAW_EXPLICIT
+        return WITHDRAWAL_REPLY_STOP if sure else WITHDRAWAL_REPLY_AMBIGUOUS
+    return WITHDRAWAL_REPLY_AMBIGUOUS if phone_inbound.tells_of_others(value) else verdict
 
 
 # ── M013 S01 T07: the reply to PHONE_REVOCATION_BUSY_CONFIRM_TEXT ─────────

@@ -326,7 +326,7 @@ _EXIT_HINT_RE = re.compile(
     r"quit|cease|no calls?|no more|enough|lose my|lose this|leave me|leave us|take me|off your|off the list|opt out|"
     r"get rid|bother\w*|disturb\w*|annoy\w*|irritat\w*|fed up|tired of|pareshan|tang|hatao|hata do)\b")
 #: Plain orders to stop that the shared classifier does not know.
-_NOT_JUST_NOW = (r"(?! (?:back|now|right now|today|tonight|tomorrow|after|before|between|until|till|when|while|if|in|on|"
+_NOT_JUST_NOW = (r"(?! (?:back|now|right now|today|tonight|tomorrow|after|before|between|until|till|when|while|if|in|on(?! this number)|"
                  r"at (?!this|my|all))\b)")
 _THREAT_RE = re.compile(
     r"\bif you (?:people |guys |ever )*(?:call|ring|contact|phone) (?:(?:me|us|here|this number) )?(?:again|once more|one more time),? "
@@ -708,6 +708,42 @@ def orders_a_stop(text: str, *, vetoes: tuple[re.Pattern[str], ...]) -> bool:
         if not scene and (_order_of_its_own(sentence) or (not told and _THREAT_RE.search(sentence))):
             return True
     return False
+
+
+#: Every word an order to us may be made of. Any other word in the sentence (a
+#: customer, "heard", "was", a resume) and the words alone decide nothing.
+_ORDER_WORDS = frozenset(
+    "please just kindly so and but then now ok okay no yes yeah sorry look listen also actually really seriously sir madam ma'am hey "
+    "hello enough yaar you your can could will would people guys team company i we i'm i've am have me us my do don't dont not never "
+    "ever dare stop quit call calls calling called phone phoning ring ringing contact contacting contacted message messaging text "
+    "texting again anymore any more this these such those number here on from list the records database remove delete erase take off "
+    "block unsubscribe lose want wish like to get receive be at all thank thanks bye goodbye interested told said asked already leave "
+    "alone bother bothering disturb disturbing harassing for good every day mujhe hume humein dobara phir se kabhi bhi aage ab mat na "
+    "nahi karo karna kare karein kijiye kijiyega kiya kar band mera hamara hata do dijiye dijiyega apni aapki aap log is iss pe par ko "
+    "ki roz bas ye yeh yah".split())
+_COURTESY_WORDS = frozenset("please ok okay thank thanks you bye goodbye sir madam ma'am sorry so much very yaar ji".split())
+
+
+def nothing_but_the_order(text: Any) -> bool:
+    """Is the turn, or its last sentence, an order to us and nothing else?"""
+    said = str(text or "").replace("\u2019", "'").lower()
+    sentences = [re.findall(r"[^\s,:\-]+", part) for part in re.split(r"[.!?;\n\u0964]+", said)]
+    sentences = [words for words in sentences if words]
+    while len(sentences) > 1 and set(sentences[-1]) <= _COURTESY_WORDS:
+        sentences.pop()
+    if not sentences:
+        return False
+    last = sentences[-1]
+    if not (set(last) <= _ORDER_WORDS or (len(last) <= 8 and _STOP_CALLS_HINDI_RE.search(" ".join(last)))):
+        return False
+    return asks_to_stop_calls(" ".join(last))
+
+
+def tells_of_others(text: Any) -> bool:
+    """Somebody else is in the reply ("the customer told me to stop")."""
+    said = str(text or "")
+    return any(one.search(said) for one in (
+        _OTHERS_RE, _OTHERS_HINDI_RE, _THIRD_RE, _CUSTOMERS_RE, _SCENE_RE, _ANYBODY_RE))
 
 
 # ── the name on record ───────────────────────────────────────────────
@@ -1293,40 +1329,40 @@ def is_somebody_else(text: Any, record_first_name: Any) -> bool:
             or without_wrong_number(text) != str(text or ""))
 
 
-def _knows_nobody(text: Any, names: tuple[str, ...]) -> bool:
+def _knows_nobody(said: str, names: tuple[str, ...]) -> bool:
     """"Nobody called Priya lives here", "I don't know any Priya"."""
-    said = " ".join(_tokens(str(text or "").lower().replace("\u2019", "'")))
     name = _any_name(names)
     return re.search(
         rf"\b(?:nobody|no one|noone|no|koi) (?:(?:called|named|by|the|that|this|name|of|such|person|is|with|as|one) )*(?:{name}|"
         rf"such name|that name|such person)\b|\b{name} (?:doesn't|does not|don't|do not|no longer|nahi|nahin) (?:live|work|stay|use|rehta|rehti)\b|"
-        rf"\b(?:don't|do not|never) (?:know|have|heard of) (?:(?:any|an?|this|that|the|who) )*(?:{name}|her|him|such person)\b|"
-        rf"\bwho is (?:this |that )?{name}\b|\b(?:not|isn't|aren't) {name}\b|\b(?:there's|there is|there isn't)(?: any| no| a| not)* {name}\b|"
-        rf"\b(?:different|another|other) (?:person|man|lady|guy|family|number)\b", said) is not None
+        rf"\b(?:don't|do not|never) (?:know|have|heard of) (?:(?:any|an?|this|that|the) )*(?:{name}|such person)\b|"
+        rf"\b(?:i am|i'm|this is|it's|this) (?:not|isn't) {name}\b|\bthis isn't {name}\b|\bthere(?:'s| is|re's)? (?:no|isn't any|is not any) {name}\b",
+        said) is not None
+
+
+_RELATIVE_SPEAKS_RE = re.compile(
+    rf"(?:(?:no|yes|haan|ji|this is|it's|i am|i'm|main) )*(?:the |a )?{_RELATIVE} (?:speaking|here|this side|(?:bol|baat kar) (?:raha|rahi) (?:hoon|hun))")
 
 
 def says_somebody_else(text: Any, record_first_name: Any) -> bool:
-    """Plain words that the speaker is not the candidate, at any point of the
-    call. A bare "no" is not one: at the consent question it is a refusal."""
+    """Did the speaker SAY that they are not the candidate, or that this is a
+    wrong number? The one reason to throw a recording away, so a doubt keeps
+    it: a bare "no", "bye", "stop calling me" or "I'll get her" say neither."""
     names = _names(record_first_name)
-    said = " ".join(_tokens(str(text or "").lower().replace("\u2019", "'")))
-    return (_knows_nobody(text, names) or re.search(_their_relative(names), said) is not None
-            or any(_somebody_else(part, names) for part, _ in _identity_parts(text)))
-
-
-_SOMEBODY_SPEAKS_RE = re.compile(
-    rf"(?:(?:no|yes|hello|hi|haan|ji|this is|it's|i am|i'm|main) )*(?:the |his |her |their |a )?{_RELATIVE}"
-    rf"(?: (?:speaking|here|this side|hoon|hun|bol raha hoon|bol rahi hoon))?|"
-    rf".*\b(?:her|his|their|uska|uski|uske|unka|unki|i am the|i'm the|i am a|i'm a|my|mera|meri) (?:\w+ )?{_RELATIVE}\b"
-    r"(?! (?:told|said|mentioned|informed|gave me|sent|shared)).*")
-
-
-def may_be_somebody_else(text: Any, record_first_name: Any) -> bool:
-    """Before anybody gave the name: a relative, or somebody who speaks of the
-    candidate as another person. It decides about the recording only."""
-    said = " ".join(_tokens(str(text or "").lower().replace("\u2019", "'")))
-    return bool(is_somebody_else(text, record_first_name) or says_somebody_else(text, record_first_name)
-                or hands_over_the_phone(text) or _THIRD_PERSON_RE.search(said) or _SOMEBODY_SPEAKS_RE.fullmatch(said))
+    raw = str(text or "")
+    if name_in_doubt(raw, names):
+        return False
+    for part, asks in _identity_parts(raw):
+        if asks or part == "no idea":
+            continue
+        if (_WRONG_NUMBER_RE.fullmatch(part) or _RELATIVE_SPEAKS_RE.fullmatch(part) or _knows_nobody(part, names)
+                or _somebody_else(part, names)):
+            return True
+        given = _name_in(_after_yes(part))
+        # "This is urgent" gives no name: a name is written with a capital.
+        if given and names and given.capitalize() in raw and not _is_named(given, names) and not _close_to(given, names):
+            return True
+    return False
 
 
 def is_plain_yes(text: Any, record_first_name: Any) -> bool:

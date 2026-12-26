@@ -7826,6 +7826,9 @@ async def _run_native_phone_screening(
     withdrawal: dict[str, Any] = {
         "pending": False, "reasks": 0, "last_text": "", "last_verdict": None,
         "declines_dismissed": False, "stage": None,
+        # M065: `origin` "unsure" marks a question asked after a turn that only
+        # sounded like a stop; it is asked once in a call (`unsure_spent`).
+        "origin": None, "unsure_spent": False,
     }
     # M013 S01 T07: the post-consent revocation window. Open only on the leg
     # where consent was granted in this call (the gate posted
@@ -9983,10 +9986,17 @@ async def _run_native_phone_screening(
         return phone.inbound_no_dial_decision()
 
     # ── M009 PR-C (C7): mid-call withdrawal ───────────────────────────────
-    #: M065: on a call they made, every plain order to stop the calls counts.
-    classify_withdrawal = (
+    #: The one place that picks the reader of the leg. M065: the one for a call
+    #: they made knows a third result, `phone.MIDCALL_UNSURE`.
+    read_withdrawal = (
         phone.classify_midcall_withdrawal if inbound_opening is None
         else phone.classify_inbound_midcall_withdrawal)
+
+    def classify_withdrawal(text: Any) -> str | None:
+        """The leg's reading. Once the question after an unsure turn was asked,
+        a later unsure turn is an answer; a sure stop still ends the call."""
+        klass = read_withdrawal(text)
+        return None if klass == phone.MIDCALL_UNSURE and withdrawal["unsure_spent"] else klass
 
     def _withdrawal_log(category: str) -> None:
         # Fixed category literals only — never the candidate's words.
@@ -10116,12 +10126,12 @@ async def _run_native_phone_screening(
 
         if withdrawal["pending"] and withdrawal.get("stage") == "latched" and continuation:
             # A later fragment of the very turn that set the latch.
-            klass = classify_withdrawal(joined)
+            klass = read_withdrawal(joined)
             if klass in {phone.MIDCALL_OPT_OUT, phone.MIDCALL_WITHDRAW_EXPLICIT}:
                 _interrupt_stale_reply()
                 _end_midcall_opted_out(turn_ctx, f"{klass}_fragment")
                 return "reply"
-            if klass == phone.MIDCALL_DECLINE:
+            if klass in {phone.MIDCALL_DECLINE, phone.MIDCALL_UNSURE}:
                 return "swallow"  # the confirmation already in flight stands
             withdrawal["pending"] = False
             withdrawal["stage"] = None
@@ -10142,7 +10152,10 @@ async def _run_native_phone_screening(
                 _interrupt_stale_reply()
             # A reply to the confirmation is not a silence-ladder answer.
             silence_prompted["value"] = False
-            verdict = phone.classify_withdrawal_confirm_reply(joined)
+            unsure = withdrawal["origin"] == phone.MIDCALL_UNSURE
+            verdict = (
+                phone.classify_unsure_confirm_reply(joined, read_withdrawal(joined)) if unsure
+                else phone.classify_withdrawal_confirm_reply(joined))
             withdrawal["last_verdict"] = verdict
             if verdict == phone.WITHDRAWAL_REPLY_STOP:
                 _end_midcall_opted_out(turn_ctx, "confirmed_stop")
@@ -10162,8 +10175,27 @@ async def _run_native_phone_screening(
                 )
                 _withdrawal_log("confirm_reasked")
                 return "reply"
+            if unsure:
+                # M065: two unclear replies to a question that only a doubt
+                # raised are no stop: the screening goes on where it was.
+                withdrawal["pending"] = False
+                withdrawal["stage"] = "unclear_continue"
+                _reask_owed_after_continue(turn_ctx)
+                _withdrawal_log("unsure_unclear_continue")
+                return "reply"
             _end_midcall_opted_out(turn_ctx, "ambiguous_after_reask")
             return "reply"
+
+        if withdrawal["stage"] == "unclear_continue":
+            if continuation:
+                # The rest of the second unclear reply may still say it.
+                if phone.classify_unsure_confirm_reply(
+                        joined, read_withdrawal(joined)) == phone.WITHDRAWAL_REPLY_STOP:
+                    _interrupt_stale_reply()
+                    _end_midcall_opted_out(turn_ctx, "confirmed_stop")
+                    return "reply"
+                return "swallow"  # the owed question already in flight stands
+            withdrawal["stage"] = None
 
         klass = classify_withdrawal(joined)
         if klass is None:
@@ -10179,16 +10211,19 @@ async def _run_native_phone_screening(
             _end_midcall_opted_out(turn_ctx, klass)
             return "reply"
         # A decline beats a callback: abandon any negotiation in progress.
+        unsure = klass == phone.MIDCALL_UNSURE
         callback_flow["state"] = None
         _notify_withdrawal()
         withdrawal["pending"] = True
         withdrawal["stage"] = "latched"
+        withdrawal["origin"] = klass
+        withdrawal["unsure_spent"] = withdrawal["unsure_spent"] or unsure
         withdrawal["reasks"] = 0
         withdrawal["last_verdict"] = None
         _speak_withdrawal_line(
             turn_ctx, phone.PHONE_WITHDRAWAL_CONFIRM_TEXT, phase="withdrawal_confirm",
         )
-        _withdrawal_log("decline_confirm_asked")
+        _withdrawal_log("unsure_confirm_asked" if unsure else "decline_confirm_asked")
         return "reply"
 
     # ── M013 S01 T07: the post-consent revocation window ─────────────────
@@ -10217,6 +10252,7 @@ async def _run_native_phone_screening(
         _notify_withdrawal()
         withdrawal["pending"] = True
         withdrawal["stage"] = "judged"
+        withdrawal["origin"] = "judged"
         withdrawal["reasks"] = 0
         withdrawal["last_verdict"] = None
         withdrawal["last_text"] = str(basis or "")[-2000:]
@@ -10447,6 +10483,10 @@ async def _run_native_phone_screening(
             or pending_terminal_reason.get("value") is not None
         ):
             return False  # explicit do-not-call / withdrawal / end-call language and live flows: today's paths
+        if classify_withdrawal(words) == phone.MIDCALL_UNSURE and phone.phone_midcall_opt_out_enabled():
+            # M065: the confirmation asks; on "carry on" the first question follows.
+            interest_state["open"] = False
+            return False
         if (interest_state["opener"] == phone_interest.WARM and not interest_state["denied"]
                 and phone_interest.denies_applying(words)):
             # 0169 (design 6.4): a warm candidate says they never applied.
@@ -20541,6 +20581,10 @@ async def _run_native_phone_screening(
     opt_out_armed = (
         pending_terminal_reason.get("value") == phone.HALT_CANDIDATE_OPTED_OUT
     )
+    if withdrawal["pending"] and withdrawal["origin"] == phone.MIDCALL_UNSURE and reason == phone.HALT_NO_ANSWER:
+        # M065: silence after a turn that only sounded like a stop is silence.
+        withdrawal["pending"] = False
+        _withdrawal_log("unsure_silence")
     if (
         (withdrawal["pending"] or opt_out_armed)
         and reason in {"disconnect", phone.HALT_NO_ANSWER}

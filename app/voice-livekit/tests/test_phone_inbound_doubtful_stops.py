@@ -83,10 +83,10 @@ class Readers(unittest.TestCase):
         for text in self.STOPS:
             with self.subTest(text=text):
                 self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT)
-                self.assertEqual(midcall(text), phone.MIDCALL_OPT_OUT)
+                self.assertIn(midcall(text), (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE))
         for text in self.STOPS_IN_THE_QUESTIONS:
             with self.subTest(text=text):
-                self.assertEqual(midcall(text), phone.MIDCALL_OPT_OUT)
+                self.assertIn(midcall(text), (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE))
 
     def test_customers_words_are_no_order(self):
         for text in self.THEIR_WORDS:
@@ -112,74 +112,93 @@ class Readers(unittest.TestCase):
                     self.assertTrue(inbound.wants_another_time(
                         text, judged_busy=judged, read_as_callback=read(text) == phone.CLASSIFY_CALLBACK_REQUESTED))
 
-    def test_who_may_be_somebody_else(self):
+    def test_who_said_that_they_are_somebody_else(self):
         for text in ("Nobody called Priya lives here, stop phoning.", "There is no Priya here, don't call.",
-                     "Who is Priya? Don't call here.", "Her father.", "I'll give her the phone.", "She is at work."):
+                     "I am not Priya, stop calling me.", "I don't know any Priya.", "Her father.", "Father speaking.",
+                     "I'm his father, please end this call.", "This is Ravi.", "Sorry, wrong number.", "She is at work.",
+                     "Priya's husband here."):
             with self.subTest(text=text):
-                self.assertTrue(inbound.may_be_somebody_else(text, "Priya"))
-        for text in ("Stop calling me.", "I got a missed call.", "Sorry?", "My friend told me about it."):
-            with self.subTest(text=text):
-                self.assertFalse(inbound.may_be_somebody_else(text, "Priya"))
-        for text in ("No.", "No, I don't want to be recorded.", "I thought this was a wrong number.",
-                     "My mother is sick, call me tomorrow."):
+                self.assertTrue(inbound.says_somebody_else(text, "Priya"))
+        for text in ("Stop calling me.", "No, stop calling me.", "No.", "Bye.", "", "Sorry?", "I got a missed call.",
+                     "I'll give her the phone.", "Who is Priya?", "Is this a wrong number?", "I thought this was a wrong number.",
+                     "No, I don't want to be recorded.", "My mother is sick, call me tomorrow.", "This is urgent.",
+                     "My friend told me about it.", "Haan bhaiya, boliye.", "No idea.", "Priya aunty speaking.", "I'm driving."):
             with self.subTest(text=text):
                 self.assertFalse(inbound.says_somebody_else(text, "Priya"))
 
 
 class TheirRecording(_Gate):
-    """A recording of somebody who is not the candidate goes on every way out."""
+    """Owner and Legal: a recording is kept whatever the answer, and destroyed
+    only when the speaker is somebody else or it is a wrong number."""
 
-    async def ends(self, replies, event, **over):
+    async def ends(self, replies, event, *, kept=False, **over):
         phases: dict = {}
         result = await self.gate(replies, phase_out=phases, **over)
         self.assertFalse(result.assessment_allowed)
-        self.assertTrue(self.client.kw(event)[0].get("recording_discarded"), self.client.posts)
-        self.assertTrue(result.not_the_candidate)
-        self.assertTrue(phases.get("not_the_candidate"))
+        self.assertEqual(self.client.kw(event)[0].get("recording_discarded", False), not kept, self.client.posts)
+        self.assertEqual(result.not_the_candidate, not kept)
+        self.assertEqual(bool(phases.get("not_the_candidate")), not kept)
 
-    async def test_every_way_out_before_the_name(self):
+    async def test_somebody_else_on_every_way_out(self):
         for replies, event in (
                 (["Nobody called Priya lives here, stop phoning."], "candidate.opt_out"),
-                (["Her father."], DEFER),                       # then silence
+                (["Her father."], DEFER),  # then silence
                 (["Her father.", "Bye."], DEFER),
                 (["Hello?", "I'm his father, please end this call."], DEFER),
-                (["Hello?", "I'll give her the phone."], DEFER),  # nobody comes
-                (["Hello?", "This is her mother speaking, tell me.", "Tell me what it is."], DEFER)):
+                (["Hello?", "Sorry, wrong number, bye."], DEFER),
+                (["This is Ravi.", "Tell me what it is."], DEFER)):
             with self.subTest(replies=replies):
                 await self.ends(replies, event, verdicts=["unclear", "unclear"])
 
-    async def test_somebody_else_at_the_consent_question(self):
-        said = ["No, I'm her father. Don't record me."]
-        for consent, event in ((phone.CLASSIFY_REFUSED, "disclosure.refused"),
-                               (phone.CLASSIFY_DEFERRED_PRE_DISCLOSURE, DEFER)):
-            with self.subTest(consent=consent):
-                await self.ends(["Priya"], event, consent=consent, consent_reply_out=list(said))
+    async def test_kept_when_nobody_said_that_they_are_somebody_else(self):
+        for replies, event in (
+                (["Stop calling me."], "candidate.opt_out"),
+                (["Hello?", "No, stop calling me."], "candidate.opt_out"),
+                (["This is Priya. Stop calling me."], "candidate.opt_out"),
+                (["Hello?", "Call me later."], DEFER),
+                (["Hello?"], DEFER),
+                ([], DEFER),
+                (["Bye."], DEFER),
+                (["Hello?", "Bye."], DEFER),
+                (["Hello?", "I'll give her the phone."], DEFER),
+                (["Hello?", "Tell me.", "Tell me what it is."], DEFER),
+                (["This is Priya, I'm driving, call me later."], DEFER)):
+            with self.subTest(replies=replies):
+                await self.ends(replies, event, kept=True, verdicts=["unclear", "unclear"])
+
+    async def test_at_the_consent_question(self):
+        for words, kept in (("No, I'm her father. Don't record me.", False), ("No, don't record me.", True),
+                            ("I'd rather not.", True)):
+            for consent, event in ((phone.CLASSIFY_REFUSED, "disclosure.refused"),
+                                   (phone.CLASSIFY_OPT_OUT, "candidate.opt_out"),
+                                   (phone.CLASSIFY_DEFERRED_PRE_DISCLOSURE, DEFER)):
+                with self.subTest(words=words, consent=consent):
+                    await self.ends(["Priya"], event, kept=kept, consent=consent, consent_reply_out=[words])
 
     async def test_somebody_else_takes_the_phone_in_the_call_back_talk(self):
         await self.ends(["This is Priya, I'm driving, call me later.", "I'm her brother, she is driving."], DEFER)
 
-    async def test_a_hang_up_right_after_it_is_latched_too(self):
-        phases: dict = {}
+    async def test_a_hang_up_right_after_the_first_words(self):
+        for words, gone in (("Her father.", True), ("Hello?", False), ("I got a missed call.", False)):
+            with self.subTest(words=words):
+                phases: dict = {}
 
-        async def say(text):
-            if text == CLOSED:
-                raise phone.PhoneParticipantGone("gone")
-        try:
-            await self.gate(["Her father."], say=say, phase_out=phases)
-        except phone.PhoneParticipantGone:
-            pass
-        self.assertTrue(phases.get("not_the_candidate"))
+                async def say(text):
+                    if text == CLOSED:
+                        raise phone.PhoneParticipantGone("gone")
+                try:
+                    await self.gate([words], say=say, phase_out=phases)
+                except phone.PhoneParticipantGone:
+                    pass
+                self.assertEqual(bool(phases.get("not_the_candidate")), gone)
 
     async def test_the_candidate_on_the_line_after_all_keeps_the_recording(self):
         phases: dict = {}
-        result = await self.gate(["Hello?", "I'll give her the phone.", "Hello?", "Yes, this is Priya."], phase_out=phases)
+        result = await self.gate(["Her father.", "I'll give her the phone.", "Hello?", "Yes, this is Priya."],
+                                 phase_out=phases)
         self.assertTrue(result.assessment_allowed)
         self.assertFalse(result.not_the_candidate)
         self.assertNotIn("not_the_candidate", phases)
-
-    async def test_a_refusal_by_the_candidate_keeps_it(self):
-        await self.gate(["Priya"], consent=phone.CLASSIFY_REFUSED, consent_reply_out=["No, I don't want to be recorded."])
-        self.assertEqual(self.client.kw("disclosure.refused"), [{"epoch": 1}])
 
 
 class NameWithARelation(_Gate):
