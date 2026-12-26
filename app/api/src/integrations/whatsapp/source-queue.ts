@@ -145,9 +145,7 @@ export function createSourceQueue(deps: SourceQueueDeps): SourceQueue {
     const done = await persist(() => store.readDone({
       id: job.id, attempt: job.attempt, kind, fileLabel: job.fileLabel, sections, cut, now: now(),
     }));
-    if (done.ok) {
-      log('done');
-    } else if (done.status !== 'stale_attempt' && done.status !== 'not_found') {
+    if (!done.ok && done.status !== 'stale_attempt' && done.status !== 'not_found') {
       log(`done_${codeOf(done.status)}`);
       await fail(job, SOURCE_READ_ERROR, null);
     }
