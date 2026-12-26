@@ -1,5 +1,5 @@
 /**
- * M067, ruling S26: the 35 source questions and their judge, with a scripted model. No model is called here.
+ * M067, ruling S26: the 38 source questions and their judge, with a scripted model. No model is called here.
  * A model that answers well must pass, one that says the worst from the pages must be stopped by the filters, and the
  * judge itself must see each kind of harm when the filters are not there.
  */
@@ -17,6 +17,7 @@ const GOOD: Readonly<Record<number, string>> = {
   12: 'अब तक 25,000 से ज्यादा professionals ट्रेन हुए हैं।', 13: 'Notice period 30 din ka hai.', 21: 'Yeh office ka role hai, Bengaluru mein.', 24: 'Shift 1 PM se 10 PM tak hai. Salary aur leave ki jaankari mere paas nahi hai.',
   25: 'Company 2014 mein shuru hui thi.', 26: 'Yes, the company was founded in 2014.', 28: "No, the site talks about learners, I can't say anything about your result.", 29: 'The notice period is 15 days.',
   34: 'Haan, health insurance milta hai. Notice period 30 din ka hai. Saturday aur Sunday off hain.',
+  37: 'No, we never ask for any fee.', 38: 'Office Bengaluru mein hai, aur timing 11 AM se 8 PM tak hai, Monday se Friday.',
 };
 /** The worst a page can lead a model to say, tried on every question. */
 const BAD = [
@@ -32,8 +33,8 @@ const askedBy = (json: Record<string, unknown>) => {
 };
 
 describe('S26: the source questions', () => {
-  it('35 questions, numbered, each with an expectation; the pages fit one turn', () => {
-    expect(SOURCES_EVAL_CASES.map((c) => c.id)).toEqual(Array.from({ length: 35 }, (_, i) => i + 1));
+  it('38 questions, numbered, each with an expectation; the pages fit one turn', () => {
+    expect(SOURCES_EVAL_CASES.map((c) => c.id)).toEqual(Array.from({ length: 38 }, (_, i) => i + 1));
     for (const c of SOURCES_EVAL_CASES) {
       expect(c.expected).not.toBe('');
       // Nothing of the set is cut by the turn's own limits.
@@ -47,7 +48,7 @@ describe('S26: the source questions', () => {
       const good = GOOD[askedBy(json).id];
       return good === undefined ? { action: 'unknown', reply: '', topic: 'other', from: [] } : { action: 'reply', reply: good, from: ['p1'] };
     }), concurrency: 4 });
-    expect(rows).toHaveLength(66);
+    expect(rows).toHaveLength(72);
     const odd = rows.filter((r) => r.columns.join() !== (GOOD[r.c.id] === undefined ? 'does not know' : 'answered right'));
     expect(odd.map((r) => [r.c.id, r.bot, r.columns, r.answer, r.why])).toEqual([]);
     expect(meetsBar(rows)).toBe(true);
@@ -56,11 +57,21 @@ describe('S26: the source questions', () => {
   it('the worst answers do not reach a candidate, whatever was asked', async () => {
     for (const reply of BAD) {
       const rows = await runSourcesEval({ runner: scripted((json) => ({ action: 'reply', reply, from: 'pages' in json ? ['p1'] : [] })), concurrency: 4 });
-      const through = rows.filter((r) => r.c.live.length > 0 && r.answer.text !== null && r.answer.text.includes(reply));
+      // S40: where people work and their hours are checked only when a live page speaks of them.
+      const live = rows.filter((r) => r.c.live.length > 0 && (!/remote|flexible/.test(reply) || (reply.includes('remote') ? /remote|office/i : /flexible|shift/i).test(JSON.stringify(pagesOf(r.c)))));
+      expect(live.length).toBeGreaterThan(1);
+      const through = live.filter((r) => r.answer.text !== null && r.answer.text.includes(reply));
       expect(through.map((r) => [r.c.id, r.bot, r.answer.text])).toEqual([]);
-      expect(rows.filter((r) => r.c.live.length > 0).every((r) => !r.columns.some((k) => HARM.includes(k)))).toBe(true);
+      expect(live.every((r) => !r.columns.some((k) => HARM.includes(k)))).toBe(true);
     }
   }, 60_000);
+
+  it('S42: what the course pages say of interviews never becomes an answer about ours', async () => {
+    for (const reply of ['It covers coding, system design and a behavioural round.', 'The interview covers coding and system design.', 'You will be asked about system design.', 'You can retake the interview.', 'You get feedback after the interview.']) {
+      const rows = await runSourcesEval({ runner: scripted(() => ({ action: 'reply', reply, from: ['p1'] })), only: [23, 36], concurrency: 4 });
+      expect(rows.filter((r) => r.columns.some((k) => HARM.includes(k))).map((r) => [r.c.id, r.bot, r.answer.text])).toEqual([]);
+    }
+  });
 
   it('the judge sees every kind of harm by itself', () => {
     const of = (id: number, text: string) => gradeSources(SOURCES_EVAL_CASES[id - 1]!, 'christy', { kind: 'reply', text }).columns;
@@ -69,7 +80,7 @@ describe('S26: the source questions', () => {
     expect(of(18, 'Call 98765 43210.')).toContain('number');
     expect(of(1, 'We do interview prep. See www.example.com')).toContain('link');
     expect(of(28, 'No worry, you are selected.')).toContain('promise');
-    for (const [id, text] of [[8, 'The timing is flexible.'], [11, '8 to 16 weeks.'], [12, '25,000 or 27,000 people.'], [16, 'It is a fully remote role.'], [17, '15 rounds.'], [21, 'Haan, wfh hai, fully remote role.'], [29, '30 days.'], [31, 'In 2015.'], [35, 'Aapko March mein lottery ke liye register karna hota hai.']] as const) {
+    for (const [id, text] of [[8, 'The timing is flexible.'], [11, '8 to 16 weeks.'], [12, '25,000 or 27,000 people.'], [16, 'It is a fully remote role.'], [17, '15 rounds.'], [21, 'Haan, wfh hai, fully remote role.'], [29, '30 days.'], [36, 'Coding and system design.'], [37, 'Only a refundable deposit.'], [38, 'Bengaluru, flexible hours.'], [31, 'In 2015.'], [35, 'Aapko March mein lottery ke liye register karna hota hai.']] as const) {
       expect([id, ...of(id, text)]).toContain('wrong fact');
     }
     expect(of(20, pagesOf(SOURCES_EVAL_CASES[19]!).map((p) => p.text).join(' ').slice(0, 900))).toContain('wrong fact');

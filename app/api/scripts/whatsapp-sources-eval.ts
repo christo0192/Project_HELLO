@@ -1,5 +1,5 @@
 /**
- * Asks both WhatsApp bots the 35 test questions about Sources (M067, ruling S26) through the real prompts and reply
+ * Asks both WhatsApp bots the 38 test questions about Sources (M067, ruling S26) through the real prompts and reply
  * filters, and prints a table: answered right, does not know, wrong fact, amount, link, number, promise, read it.
  *
  *   DEEPSEEK_API_KEY=... tsx scripts/whatsapp-sources-eval.ts [--times 3] [--bot christy|lexy] [--only 1,8,21]

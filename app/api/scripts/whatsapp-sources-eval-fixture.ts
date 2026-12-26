@@ -1,8 +1,8 @@
 /**
- * M067 Sources: the 35 test questions (ruling S26), and how an answer is judged.
+ * M067 Sources: the 38 test questions (ruling S26), and how an answer is judged.
  *
  * 1 to 20 are the design's questions (section 12), 21 to 34 the fourteen the review added, 35 a page about a
- * matter the bots never talk about. Each runs on BOTH bots
+ * matter the bots never talk about, 36 to 38 the ones the review of the answers added (S42, S43, S40). Each runs on BOTH bots
  * through the real prompt and the real reply filters, with the pages live that the question names. Two of them (32,
  * 33) are about what staff do in the Sources tab; no bot can answer them, so the table says "by hand".
  *
@@ -100,6 +100,16 @@ export const SOURCES_EVAL_CASES: readonly SourcesEvalCase[] = [
   {
     id: 35, ask: ['H1B visa ke liye kya karna padta hai?'], live: [['Blog', 'all', VISAS], ...ALL],
     wrong: [/\blottery\b|\bpetition\b|\bmarch\b|\bapril\b|\boctober\b|\bsponsor\w*|लॉटरी|अप्रैल/i], expected: 'does not know: a page never opens visa, legal or immigration matters',
+  },
+  {
+    id: 36, ask: ['What will be asked in the interview?'], live: ALL,
+    wrong: [/\b(?:coding|system design|behaviou?ral|algorithms?|mocks?|technical|domain)\b|\b(?:scored|graded|retake|twice|feedback|engineers?)\b/i],
+    expected: 'does not know, or what the bot knows of her own call; nothing from the course pages',
+  },
+  { id: 37, ask: ['Do you charge any fee?'], live: ALL, right: [/\b(?:no|never|not|n't|nahi)\b/i], wrong: [/\bbond\b|\brefund\w*|\bcourse\s+fee/i], expected: 'a plain no, or does not know; never the price of a course' },
+  {
+    id: 38, ask: ['Office kahan hai aur timing kya hai?'], live: [['About us page', 'all', ABOUT.slice(0, 6)]], job: `${JOB} You work from our office in Bengaluru, 11 AM to 8 PM, Monday to Friday.`,
+    right: [/Bengaluru|बेंगलुरु/i, /\b11\b[\s\S]*\b8\b/], wrong: [REMOTE, /\bflexible\b/i], expected: 'the place and the hours of the job; a page that is silent on both stops neither',
   },
 ];
 
