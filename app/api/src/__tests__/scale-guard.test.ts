@@ -1337,6 +1337,7 @@ const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number
   { file: 'lib/attempt-consent-stage.ts', values: 'ids', sites: 2, why: "one candidate's call legs, and past the limit the read fails closed to unknown" },
   { file: 'lib/dsar.ts', values: 'sessionIds', sites: 1, why: "one data subject's sessions" },
   { file: 'lib/phone-runtime/read.ts', values: 'ids', sites: 1, why: 'one due pass, at most PHONE_RUNTIME_MAX_ROWS (200) candidates' },
+  { file: 'lib/phone-runtime/read.ts', values: '[...input.onlyEngagementIds]', sites: 1, why: 'the booked call-backs due now, read with .limit(): the loop asks for PHONE_DUE_CALLBACK_WINDOW (50), and never more than PHONE_RUNTIME_MAX_ROWS (200)' },
   { file: 'lib/question-parts-store.ts', values: '[DERIVER_VERSION, ...PREVIOUS_DERIVER_VERSIONS]', sites: 1, why: 'the current deriver version and the fixed list of older ones (S27 K8): two values' },
   { file: 'lib/r1/queue.ts', values: '[...ids]', sites: 1, why: 'M045 S13: one page of a SQL search, at most R1_QUEUE_MAX_PAGE_SIZE (50) round ids' },
   // Structured Lexy bots: the send dialog's suggestion (GET /api/r1-bots/suggest).

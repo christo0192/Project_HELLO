@@ -167,6 +167,9 @@
 # `stale_attempt`), Make live (`waiting_guard`), the daily check's claim (`skip locked`), the page read
 # (`max_live_chars`) and the two bot reads (`in_use`, both switches). Appended at the end only.
 #
+# 0255 re-declares the put-back (0083 + one marked hunk: the booked slot goes back too), pinned on
+# `phone_slot_not_put_back` (its warning). The 0083 body does not contain it. Appended at the end only.
+#
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
 # regprocedure cast" means in the notes above. No PII is queried or printed.
@@ -287,6 +290,7 @@ CHECKS=(
   "screening_v2.phone_callback_digits(text,text,text,timestamptz)|suppress_candidate_phone"
   "screening_v2.phone_callback_press(uuid,timestamptz)|PCB01"
   "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|v_optout_pre_consent"
+  "screening_v2.abandon_phone_attempt_infra(uuid,integer,timestamptz)|phone_slot_not_put_back"
   "screening_v2.whatsapp_source_read_done(uuid,integer,text,text,jsonb,boolean,timestamptz)|stale_attempt"
   "screening_v2.whatsapp_source_make_live(uuid,uuid,integer,uuid,text,timestamptz)|waiting_guard"
   "screening_v2.whatsapp_source_check_claim(timestamptz,integer)|skip locked"

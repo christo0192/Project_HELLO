@@ -44,6 +44,7 @@ import { ADMIT_PHONE_ATTEMPT_STATUSES } from '../phone-screening/rpc-contract.js
 import type { DuePhoneEngagement, PhoneRuntimeReader } from './read.js';
 import type { PhoneDueGateAnswer } from './due-read.js';
 import type { PhoneDueModes } from './config.js';
+import { isPacedKind, type PhoneDialPace } from './dial-pace.js';
 import type { DialableNumber } from '../../integrations/livekit-phone-dial/dialable-number.js';
 // TYPE-ONLY (erased at runtime): the starvation classifier below is checked
 // for exhaustiveness against these closed vocabularies at COMPILE time.
@@ -88,10 +89,16 @@ export const PHONE_DUE_SKIPS = [
   'no_dialable_number',
   'no_session',
   'appointment_not_due',
+  // A first call or a re-dial waiting for the minimum gap between ordinary
+  // dials (`PHONE_DIAL_MIN_GAP_SEC`, dial-pace.ts). Only while the gap is on.
+  'dial_gap_held',
   'unknown_state',
 ] as const;
 
 export type PhoneDueSkip = (typeof PHONE_DUE_SKIPS)[number];
+
+/** The skip code of a row held by the dial gap. */
+export const PHONE_DUE_HELD = 'dial_gap_held' satisfies PhoneDueSkip;
 
 /**
  * The refusal code the dial controller answers when ADMISSION is what said no.
@@ -231,11 +238,25 @@ export function phoneDueDiagSummary(
   offered: number,
   dialing: number,
 ): string {
-  const n = (v: number): string => {
-    const i = Number.isFinite(v) ? Math.trunc(v) : 0;
-    return String(Math.max(0, Math.min(999_999, i)));
-  };
+  const n = diagCount;
   return `gate.${gate ? 1 : 0}:ex${n(examined)}:of${n(offered)}:di${n(dialing)}`;
+}
+
+/** A count as both summary lines print it: an integer of at most six digits. */
+function diagCount(v: number): string {
+  const i = Number.isFinite(v) ? Math.trunc(v) : 0;
+  return String(Math.max(0, Math.min(999_999, i)));
+}
+
+/** The one line of a pass that held rows for the dial gap. Counts only. */
+export function phoneDueHeldSummary(
+  gapSec: number,
+  held: number,
+  offered: number,
+  dialing: number,
+): string {
+  const n = diagCount;
+  return `gap.${n(gapSec)}:held.${n(held)}:of${n(offered)}:di${n(dialing)}`;
 }
 
 export function phoneRefusalCountKey(refusal: string, detail: string | undefined): string {
@@ -376,6 +397,14 @@ export interface PhoneDueDeps {
    * urgent `scheduled` row is skipped `unknown_state`, exactly today's branch.
    */
   readonly urgentScheduled?: boolean;
+  /** Told when the separate call-back read (or its dialable check) failed. Diagnostics only. */
+  readonly onCallbackReadFailed?: () => void;
+  /**
+   * The minimum gap between ordinary dials. Absent (the setting at 0): nothing
+   * is read, nothing is held, today's pass. One object for the process, never
+   * one per pass: it remembers the last dial.
+   */
+  readonly pace?: PhoneDialPace;
 }
 
 /** Which switched-on read failed and was replaced by today's for one pass. */
@@ -524,6 +553,14 @@ export function phoneDueReadWindow(limit: number): number {
     phoneDueBudget(limit) * PHONE_DUE_READ_WINDOW_FACTOR,
   );
 }
+
+/**
+ * Due call-backs the separate read asks for. Small, but well above the number
+ * offered: the ones that cannot be dialled are passed over, and this is how
+ * many of them can stand in front before one is missed (the main queue still
+ * holds it then, and an unkept appointment leaves the read once it expires).
+ */
+export const PHONE_DUE_CALLBACK_WINDOW = 50;
 
 export async function runPhoneDuePass(
   deps: PhoneDueDeps,
@@ -830,6 +867,13 @@ export async function runPhoneDuePass(
   let callNowEnded = false;
   let ordinarySinceRead = 0;
   const clock = options.clock ?? (() => new Date());
+  // The dial gap (dial-pace.ts). Undefined = off.
+  const pace = deps.pace;
+  // With the gap on, the first dial that found no free call server ends the
+  // queue for this pass: the next row would wait for the same servers.
+  let noServer = false;
+  // Rows the separate call-back read brought in (see "DUE CALL-BACKS FIRST").
+  const callbackRows = new Set<string>();
 
   // One offer: the number, the line, the session, then admission. Shared by
   // the queue and the urgent read, so both offer a row the same way. Answers
@@ -865,15 +909,22 @@ export async function runPhoneDuePass(
     }
     // FRESH, per dial. See `PhoneDueOptions.clock`: this instant becomes the
     // attempt's lease start, and the pass clock can be minutes old by now.
+    const startedAt = clock();
     const result = await deps.dialer.dial({
       engagementId: row.engagementId,
       candidateId: row.candidateId,
       sessionId,
       kind,
       number,
-      now: clock(),
+      now: startedAt,
       testGateId: testGate?.id,
     });
+    // Only a call that went out restarts the gap, whoever it was for:
+    // `originate_failed` reached the provider too. A refusal by admission or a
+    // put-back (`worker_not_ready`) called nobody and leaves the gap alone.
+    if (result.status === 'dialing' || result.refusal === 'originate_failed') {
+      pace?.noteDial(startedAt.getTime());
+    }
     if (result.status === 'dialing') {
       dialing += 1;
       if (lane === 'urgent') callNowDialing += 1;
@@ -884,10 +935,18 @@ export async function runPhoneDuePass(
       // charge is given back. A lane-wide refusal keeps it.
       // Past `budget` refunds it spends like any other refusal. An urgent
       // offer never charged the budget, so it has nothing to give back.
-      if (lane === 'queue' && PHONE_DUE_ROW_REFUSALS.has(key) && refunds < budget) {
-        refunds += 1;
-        spent -= 1;
+      // A due call-back's refund is not counted against that bound: the ones
+      // that cannot be dialled must not use the pass up before the ones that
+      // can (at most PHONE_DUE_CALLBACK_WINDOW of them).
+      if (lane === 'queue' && PHONE_DUE_ROW_REFUSALS.has(key)) {
+        if (callbackRows.has(row.engagementId)) {
+          spent -= 1;
+        } else if (refunds < budget) {
+          refunds += 1;
+          spent -= 1;
+        }
       }
+      if (pace !== undefined && key === 'worker_not_ready') noServer = true;
       // A lane-wide refusal of an urgent dial ends urgent offers for the pass.
       if (lane === 'urgent' && !PHONE_DUE_ROW_REFUSALS.has(key)) callNowEnded = true;
     }
@@ -941,15 +1000,89 @@ export async function runPhoneDuePass(
 
   await serveCallNow();
 
+  // ── DUE CALL-BACKS FIRST (2026-12-26) ───────────────────────────────
+  // The due read is one list, oldest `updated_at` first, and a pass sees at
+  // most `limit + window` rows of it. A call-back booked after a large import
+  // sits behind the whole import, so people who had chosen a time were called
+  // hours late or not at all. Due call-backs are therefore read on their own
+  // and put ahead of first calls and re-dials, behind reconnects (a person was
+  // on the line). From there they are ordinary queue rows: the same gates, the
+  // same budget, one offer per person, and never twice in one pass (`seen`).
+  //
+  // ── ONE THAT CANNOT BE DIALLED MUST NOT BLOCK THE NEXT ──────────────
+  // With the dialable read on, each is asked of `list_phone_due` (its own row
+  // only) when the queue reaches it: that applies every live blocker and the
+  // sibling rule, and a row it leaves out is passed over as if it had never
+  // been read. A row the main read just returned needs no question. A row that
+  // passes and is refused by admission all the same, and with the legacy read
+  // every such row, gives its charge back in `offer` without using up the
+  // pass's refunds, so the queue always gets to the call-back behind it.
+  //
+  // A failed read leaves the queue exactly as it was. A failed check leaves the
+  // rest to admission and is not asked again in this pass.
+  const callbackReadFailed = (): void => {
+    try {
+      deps.onCallbackReadFailed?.();
+    } catch {
+      // Diagnostics must never affect the pass.
+    }
+  };
+  let callbacksUnread = false;
+  const readCallbacks = async (): Promise<readonly DuePhoneEngagement[]> => {
+    if (deps.reader.listDueCallbacks === undefined) return [];
+    try {
+      return await deps.reader.listDueCallbacks(readInput(PHONE_DUE_CALLBACK_WINDOW));
+    } catch {
+      callbacksUnread = true;
+      callbackReadFailed();
+      return [];
+    }
+  };
+  // Call-backs `list_phone_due` has not answered for yet.
+  const unasked = new Set<string>();
+  const listedDialable = async (row: DuePhoneEngagement): Promise<boolean> => {
+    if (!unasked.has(row.engagementId)) return true;
+    try {
+      const found = await (deps.listDialableDue as PhoneRuntimeReader['listDueEngagements'])({
+        ...readInput(1),
+        onlyEngagementId: row.engagementId,
+      });
+      return found.some((r) => r.engagementId === row.engagementId);
+    } catch {
+      unasked.clear();
+      callbackReadFailed();
+      return true;
+    }
+  };
+  // Two reads that do not depend on each other.
+  const [callbacks] = await Promise.all([readCallbacks(), pace?.refresh(clock().getTime())]);
+  if (callbacks.length > 0) {
+    for (const row of callbacks) callbackRows.add(row.engagementId);
+    const added = callbacks.filter((row) => !seen.has(row.engagementId));
+    for (const row of added) {
+      seen.add(row.engagementId);
+      if (dialableRead) unasked.add(row.engagementId);
+    }
+    const others = queue.filter((row) => !callbackRows.has(row.engagementId));
+    queue.splice(
+      0,
+      queue.length,
+      ...others.filter((row) => row.state === 'reconnecting'),
+      ...callbacks,
+      ...others.filter((row) => row.state !== 'reconnecting'),
+    );
+    await predictMappings(added);
+  }
+
   // Each round: the cheap gates over the queue until as many rows are ready
   // as the budget still allows, ONE number read for those rows, then the
   // offers. A round is repeated only when skips or row-scoped refusals left
   // budget unspent, and it always consumes rows, so the rounds and number
   // reads are bounded by the queue (at most `limit + phoneDueReadWindow(limit)`
-  // rows). The first round always asks for numbers, even for no rows,
-  // exactly as the single-round pass did.
+  // rows, plus the due call-backs). The first round always asks for numbers,
+  // even for no rows, exactly as the single-round pass did.
   let firstRound = true;
-  while (spent < budget) {
+  while (spent < budget && !noServer) {
     const ready: Array<{ row: DuePhoneEngagement; kind: PhoneAttemptKind }> = [];
     // Gather only what this round can still offer: no number is read and no
     // candidate is claimed for a row the pass would then drop.
@@ -960,6 +1093,10 @@ export async function runPhoneDuePass(
         // THE ONE WIDENING. At most once per pass, and only past the rows
         // already seen; the reader's own bound and ordering apply.
         exhausted = true;
+        // Not while the dial gap is closed: the first read put the reconnects
+        // first and due call-backs have their own read, so the wider one would
+        // return rows to hold. If the call-back read failed, it is still made.
+        if (!callbacksUnread && pace?.closed(clock().getTime()) === true) break;
         const wider: DuePhoneEngagement[] = [];
         for (const r of await readDue(phoneDueReadWindow(options.limit))) {
           if (seen.has(r.engagementId)) continue;
@@ -989,6 +1126,9 @@ export async function runPhoneDuePass(
         continue;
       }
 
+      // A due call-back `list_phone_due` leaves out: as if it was never read.
+      if (!(await listedDialable(row))) { examined -= 1; continue; }
+
       if (kind === 'scheduled') {
         // The appointment's START is the due moment, and 0042 does not carry
         // it on the engagement — only the `scheduled` state. So it is read,
@@ -1001,6 +1141,23 @@ export async function runPhoneDuePass(
         }
       }
 
+      // ── THE DIAL GAP ────────────────────────────────────────────────
+      // A first call or a re-dial inside the gap is held: skipped, never
+      // broken out on (a call-back or a reconnect may be behind it), and
+      // before its number is read or its candidate claimed. One that may go
+      // is gathered ALONE, after every dial already gathered: those dials
+      // close the gap, and then its number must not have been read.
+      const paced = pace !== undefined && isPacedKind(kind);
+      if (paced && pace.closed(clock().getTime())) {
+        bump(skipped, PHONE_DUE_HELD);
+        continue;
+      }
+      if (paced && ready.length > 0) {
+        cursor -= 1;
+        examined -= 1;
+        break;
+      }
+
       // The candidate's one offer per pass is claimed HERE, after every gate,
       // and not at the check above. A `scheduled` row whose slot has not
       // arrived is skipped `appointment_not_due` — it was never offered, so
@@ -1010,6 +1167,7 @@ export async function runPhoneDuePass(
       // to say the second was caused by the first.
       offeredCandidates.add(row.candidateId);
       ready.push({ row, kind });
+      if (paced) break;
     }
 
     if (ready.length === 0 && !firstRound) break;
@@ -1021,11 +1179,17 @@ export async function runPhoneDuePass(
 
     for (const { row, kind } of ready) {
       // The budget is spent: the rest of this round waits for the next pass.
-      if (spent >= budget) break;
+      if (spent >= budget || noServer) break;
       // Call now (0214): between two dials, the urgent read goes first.
       if (ordinarySinceRead > 0) await serveCallNow();
       // Only after an urgent offer of this person (0214); never otherwise.
       if (dialledCandidates.has(row.candidateId)) { bump(skipped, 'candidate_already_offered'); continue; }
+      // The gap again, just before the offer: an urgent dial above may have closed it.
+      if (pace !== undefined && isPacedKind(kind) && pace.closed(clock().getTime())) {
+        bump(skipped, PHONE_DUE_HELD);
+        offeredCandidates.delete(row.candidateId);
+        continue;
+      }
       const skip = await offer(row, kind, numbers.get(row.candidateId), 'queue');
       if (skip !== null) bump(skipped, skip);
     }
@@ -1118,6 +1282,9 @@ export const PHONE_DUE_CODE_CLASS = Object.freeze({
   // THE 10-02 INCIDENT: a session could not be provisioned for the row.
   no_session: 'starving',
   appointment_not_due: 'benign',
+  // Policy: the minimum gap between ordinary dials. A pass that only held rows
+  // is not shown to the tracker at all (`phoneDueHeldNobodyDialled`).
+  dial_gap_held: 'benign',
   // A code defect by construction (see PHONE_DUE_SKIPS).
   unknown_state: 'starving',
   // ── dial-controller refusals (no detail) ─────────────────────────────
@@ -1251,6 +1418,20 @@ export function phoneDueStarvingCodes(result: PhoneDueResult): string[] {
   const codes = [...Object.keys(result.skipped), ...Object.keys(result.refusals)]
     .filter((key) => phoneDueCodeClass(key) === 'starving');
   return [...new Set(codes)].sort();
+}
+
+/**
+ * The pass held rows for the dial gap, dialled nobody and saw no fault: it says
+ * nothing about whether the lane CAN dial, so the tracker must not see it.
+ * Between two failing dials most passes are of this kind, and each would have
+ * ended the starvation episode, so the alarm could never be raised while the
+ * gap is on.
+ */
+export function phoneDueHeldNobodyDialled(result: PhoneDueResult): boolean {
+  return result.status === 'ok'
+    && (result.skipped[PHONE_DUE_HELD] ?? 0) > 0
+    && result.dialing === 0
+    && phoneDueStarvingCodes(result).length === 0;
 }
 
 /** Seconds between `phone_due_starved` warn lines while an episode lasts. */

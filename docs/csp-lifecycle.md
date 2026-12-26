@@ -1,6 +1,6 @@
 # CSP Lifecycle — SEC-07
 
-**Last updated:** 2026-10-12
+**Last updated:** 2026-12-26
 
 ## Architecture
 
@@ -54,8 +54,9 @@ host is that single origin.
 
 The value is validated like every other input: each entry must be an exact canonical
 `https://host` origin (no path, query, credentials, wildcard or other scheme), and a bad
-value stops the dev/preview server rather than changing the policy. **Production serves no
-CSP header today** (`vercel.json` sets no CSP, only asset caching; this plugin is dev/preview only), so a
+value stops the dev/preview server rather than changing the policy. **Production serves only
+`frame-ancestors 'none'` today** (`vercel.json`, on every page except the Meet bridge, with
+`X-Frame-Options`, `X-Content-Type-Options` and `Referrer-Policy`; this plugin is dev/preview only), so a
 presigned recording plays in production regardless; the variable keeps dev and preview
 clean and, when a Vercel header is added or the mode is flipped to enforce, that header's
 `media-src` must include this origin or recordings stop playing.

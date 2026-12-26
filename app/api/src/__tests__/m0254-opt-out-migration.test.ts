@@ -98,9 +98,9 @@ describe('0254: frame', () => {
     for (const f of between) expect(readMig(f), f).not.toContain(ANCHOR);
   });
 
-  it('is registered FIRST in PHONE_MIGRATIONS, so functionBody reads the 0254 body', () => {
-    expect(PHONE_MIGRATIONS[0]!.name).toBe('0254');
-    expect(PHONE_MIGRATIONS[1]!.name).toBe('0252');
+  it('is registered before 0252 in PHONE_MIGRATIONS (only 0255 sits before it), so functionBody reads the 0254 body', () => {
+    expect(PHONE_MIGRATIONS[1]!.name).toBe('0254');
+    expect(PHONE_MIGRATIONS[2]!.name).toBe('0252');
     expect(functionBody('apply_phone_event')).toContain('v_optout_pre_consent');
   });
 });
