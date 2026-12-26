@@ -37,6 +37,8 @@
  *        object at all. Nothing about DIALING rides on that validation —
  *        the strict number gate and provenance allowlist in
  *        `lib/candidate-phone.ts` decide that, downstream, on every path;
+ *      · a callable number the model names is kept only when its digits are in
+ *        the document text; otherwise the result is one without a number;
  *      · FAIL-SOFT: the model tier never throws. An outage, an open breaker, a
  *        timeout, unparseable output or a malformed shape all degrade to the
  *        deterministic extractor, so a model failure costs a phone number, not

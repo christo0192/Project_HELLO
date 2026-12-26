@@ -16,7 +16,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { supabase, RESUME_BUCKET } from '../lib/supabase.js';
-import { structureResumeWithModel, INTERACTIVE_MODEL_RETRY_POLICY } from '../lib/resume-structurer.js';
+import { structureResumeWithModelDetailed, INTERACTIVE_MODEL_RETRY_POLICY } from '../lib/resume-structurer.js';
 import {
   deriveCandidatePhone,
   toCandidateColumns,
@@ -237,7 +237,7 @@ export function createResumesRouter(deps: ResumesRouterDeps = {}): Router {
         // distinction is what decides whether the number may be dialed.
         let parsed: ParsedResume;
         let structurerVersion = MODEL_STRUCTURER_VERSION;
-        // `structureResumeWithModel` never throws — it returns null for a
+        // The structurer never throws — it returns no result for a
         // provider outage, an open breaker, a timeout, unparseable output OR a
         // malformed shape. The `try` remains only for the storage cleanup that
         // the fallback branch performs; the null is what selects the branch.
@@ -252,7 +252,16 @@ export function createResumesRouter(deps: ResumesRouterDeps = {}): Router {
           // INTERACTIVE policy: this handler holds an HTTP request open, so it
           // takes one quick transient retry and does NOT wait out an open
           // breaker — the background ingestion does, this route must not.
-          const modelled = await structureResumeWithModel(text, undefined, INTERACTIVE_MODEL_RETRY_POLICY);
+          const outcome = await structureResumeWithModelDetailed(text, undefined, INTERACTIVE_MODEL_RETRY_POLICY);
+          const modelled = outcome.structured;
+          if (outcome.phoneNotInText) {
+            // Same fixed code as the Ashby import: a number that is not in the
+            // resume was dropped. The candidate is still created below.
+            resumesLogger.warn('unknown_event', {
+              error_category: 'resume_phone_not_in_text',
+              error_type: 'number_dropped',
+            });
+          }
           // A model answering `{}` — or an unrelated object — coerces to an
           // all-null result, which is NOT a parse. Without this check the
           // candidate would be created empty AND carry the dialable tag. The

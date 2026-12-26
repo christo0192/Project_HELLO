@@ -234,11 +234,29 @@ describe('the Ashby parse port structures with the model', () => {
 
   it('MERGES: a model phone wins over the regex and stays dialable', async () => {
     const runner: ResumeModelRunner = async () => ({ phone: '+91 90000-00000', skills: [] });
-    const { structured, structurerVersion } = await runParse(runner);
+    const { structured, structurerVersion } = await runParse(runner, `${RESUME_TEXT}\nHome: +91 90000 00000`);
     expect(structured.phone).toBe('+91 90000-00000');       // model, not regex
     expect(structurerVersion).toBe(MODEL_STRUCTURER_VERSION);
     expect(deriveCandidatePhone(structured.phone, structurerVersion))
       .toEqual({ raw: '+91 90000-00000', e164: '+919000000000', valid: true });
+  });
+
+  it('a model phone that is NOT in the resume is dropped, and the regex one stays undialable', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { structured, structurerVersion } = await runParse(async () => ({
+        name: 'Rohan Mehta', phone: '+91 90000-00000', skills: [],
+      }));
+      expect(structured.name).toBe('Rohan Mehta');           // the candidate is kept
+      expect(structured.phone).toContain('98765');           // what the resume says
+      expect(structurerVersion).toBe(`${MODEL_STRUCTURER_VERSION}+fallback`);
+      expect(deriveCandidatePhone(structured.phone, structurerVersion).valid).toBe(false);
+      const lines = warn.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('resume_phone_not_in_text'));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).not.toMatch(/90000|98765|Rohan/);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('MERGES: no phone anywhere is undialable regardless of the tag', async () => {

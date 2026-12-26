@@ -11,7 +11,9 @@
  * straight into a dial. Writing them is therefore a decision to CALL A PERSON.
  *
  * Two independent guarantees are enforced here, together, because either one
- * alone is insufficient:
+ * alone is insufficient. (A third, that a number read from a resume is really in
+ * that resume, needs the text: {@link phoneDigitsInText}, applied by
+ * `lib/resume-structurer.ts` before the number ever leaves it.)
  *
  *  1. FORMAT — `phone_e164` is either NULL or matches {@link STRICT_IN_MOBILE_E164},
  *     byte-for-byte the predicate 0042 applies. `libphonenumber` alone is NOT
@@ -184,6 +186,80 @@ export function deriveCandidatePhone(
   if (!STRICT_IN_MOBILE_E164.test(normalized.e164)) return rawOnly(raw);
 
   return { raw, e164: normalized.e164, valid: true };
+}
+
+// ── Is the number really in the resume? ─────────────────────────────────────
+
+/** The value 0-9 of one decimal digit in any script (Devanagari, Arabic, ...). */
+function digitValue(ch: string): number {
+  const code = ch.codePointAt(0)!;
+  let value = 0;
+  // A script's ten digits are consecutive code points, so the value is how many
+  // digits stand directly before this one.
+  while (value < 9 && /^\p{Nd}$/u.test(String.fromCodePoint(code - value - 1))) value++;
+  return value;
+}
+
+/** Letters a scanner writes for a digit. Letters only: see `phoneDigitsInText`. */
+const SCANNED_AS: Readonly<Record<string, string>> = {
+  0: '0OoQD', 1: '1lI', 2: '2Zz', 5: '5Ss', 6: '6Gb', 8: '8B', 9: '9gq',
+};
+/** Anything but letters and digits: what may stand between two digits of one number. */
+const GAP = '[^\\p{L}\\p{N}]{0,8}';
+/**
+ * A printed country code other than 91, right before the number: `+1`, `+44 (0)`, `0044`.
+ *
+ * Only a real code counts (1, 7, or two or three digits), and only behind a plus or 00 that
+ * begins a number of its own. A resume is full of other ones: `10+2`, `C++ 17`, `B+ 85`,
+ * `10:00`, the end of the number before.
+ */
+const FOREIGN_CODE = '(?:(?<![\\p{L}\\p{N}+])\\+|(?<!\\p{N}[^\\p{L}\\p{N}\\n]{0,3})00)[\\s(]{0,2}'
+  + `(?!9\\s*1)(?:1|7|[2-689]\\d{1,2})${GAP}(?:0${GAP})?`;
+/** How many of the ten characters must be real digits when letters stand in for the rest. */
+const MIN_REAL_DIGITS = 7;
+
+/**
+ * Do the last ten digits of `e164` appear, in order, in the resume text?
+ *
+ * The model reads the number and may tidy it up, so the comparison is on digits
+ * alone: spaces, dashes, dots, brackets, a country code, a trunk zero, line
+ * breaks and invisible characters never matter, and neither does the script the
+ * digits are written in. ALL digits of the text are read as one run, because a
+ * two-column page can put words between the halves of a number. That is loose on
+ * purpose: ten given digits do not turn up in order by chance, while a number
+ * dropped wrongly is a candidate who is never called.
+ *
+ * Two more forms are accepted because they come from the file and not from the
+ * person: every digit doubled (bold made by printing twice), and up to three
+ * digits scanned as a similar letter (`98765 O1234`). The letters and the
+ * separators of that pattern share no character, so matching stays linear on
+ * any text.
+ *
+ * Refused although the digits are there: a number printed with another country's
+ * code. Without that code it would be read as an Indian mobile of someone else.
+ *
+ * Not recognised: a number spelled out in words, and one whose halves have
+ * other digits between them. A foreign number printed without its code cannot be
+ * told from an Indian one here.
+ */
+export function phoneDigitsInText(e164: string, text: string): boolean {
+  const wanted = [...e164.replace(/\D/g, '').slice(-10)];
+  if (wanted.length < 10) return false;
+  // NFKC turns full-width, circled and "mathematical" digits into 0-9.
+  const plain = text.normalize('NFKC')
+    .replace(/[^\P{Nd}0-9]/gu, (ch) => String(digitValue(ch)));
+  if (new RegExp(FOREIGN_CODE + wanted.join(GAP), 'u').test(plain)) return false;
+  const digits = plain.replace(/[^0-9]/g, '');
+  if (digits.includes(wanted.join(''))) return true;
+  if (digits.includes(wanted.map((d) => d + d).join(''))) return true;
+
+  const scanned = new RegExp(
+    wanted.map((d) => `[${SCANNED_AS[d] ?? d}]`).join(GAP), 'gu',
+  );
+  for (const [match] of plain.matchAll(scanned)) {
+    if (match.replace(/[^0-9]/g, '').length >= MIN_REAL_DIGITS) return true;
+  }
+  return false;
 }
 
 // ── Ashby candidate profile (ADR-0018) ──────────────────────────────────────

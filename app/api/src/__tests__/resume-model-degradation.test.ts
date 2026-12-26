@@ -71,7 +71,7 @@ describe('structureResumeWithModelDetailed — bounded transient retry', () => {
     const runner = vi.fn<ResumeModelRunner>()
       .mockRejectedValueOnce(new DeepseekError('timeout'))
       .mockResolvedValueOnce(GOOD_SHAPE);
-    const out = await structureResumeWithModelDetailed('résumé text', runner);
+    const out = await structureResumeWithModelDetailed('résumé text 98765 43210', runner);
     expect(runner).toHaveBeenCalledTimes(2);
     expect(out.failure).toBeNull();
     expect(out.structured?.phone).toBe('98765 43210');

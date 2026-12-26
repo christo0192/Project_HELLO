@@ -104,6 +104,23 @@ export function emitResumeModelFallback(
 }
 
 /**
+ * Emit ONE line when the model named a callable number that is not in the
+ * resume, so the number was dropped. A fixed code only: never the number, the
+ * text or an id. It exists to be counted: more than a few in a hundred
+ * resumes means the comparison is refusing real numbers and should be looked at.
+ */
+export function emitResumePhoneNotInText(log: ResumeModelFallbackLog = resumeModelFallbackLogger): void {
+  try {
+    log.warn('unknown_event', {
+      error_category: 'resume_phone_not_in_text',
+      error_type: 'number_dropped',
+    });
+  } catch {
+    // Observability must never fail an ingestion.
+  }
+}
+
+/**
  * The DETERMINISTIC structurer tag — the regex extractor, and NOT on the
  * dialable allowlist in `lib/candidate-phone.ts`.
  *
@@ -703,6 +720,7 @@ export function createAshbyRuntime(options: CreateAshbyRuntimeOptions): AshbyRun
         // still true.
         const modelOutcome = await structureResumeWithModelDetailed(parsed.text, modelRunner);
         const modelled = modelOutcome.structured;
+        if (modelOutcome.phoneNotInText) emitResumePhoneNotInText();
 
         // ── TIER 2: the deterministic extractor, run ALWAYS ────────────────
         // Not an else-branch. It is the floor: whatever the regex can find is

@@ -359,7 +359,7 @@ describe('POST /api/resumes — the upload response', () => {
       .set('Authorization', AUTH)
       .attach(
         'file',
-        Buffer.from('Ada Lovelace, analytical engine engineer, reachable by phone.'),
+        Buffer.from(`Ada Lovelace, analytical engine engineer, reachable by phone on ${RAW}.`),
         'resume.txt',
       );
   }
@@ -383,6 +383,22 @@ describe('POST /api/resumes — the upload response', () => {
     expect(res.body.candidate.phone_raw).toBe(RAW);
     expect(res.body.candidate.phone_e164).toBe(E164);
     expect(res.body.candidate.parsed.phone).toBe(RAW);
+  });
+
+  it('a number the resume does not contain is dropped, the candidate is created, and one log line counts it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      seed();
+      const res = await request(appFor(admin)).post('/api/resumes').set('Authorization', AUTH)
+        .attach('file', Buffer.from('Ada Lovelace, analytical engine engineer, reachable by post.'), 'resume.txt');
+      expect(res.status).toBe(201);
+      expect(res.body.phone).toEqual({ raw: null, e164: null, valid: false });
+      const lines = warn.mock.calls.map((call) => String(call[0])).filter((line) => line.includes('resume_phone_not_in_text'));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).not.toMatch(/98765|43210|Ada/);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('the standalone phone view is withheld from any other role, the fact of a dialable number is not', () => {

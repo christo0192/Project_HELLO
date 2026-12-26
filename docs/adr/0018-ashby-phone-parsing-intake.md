@@ -22,7 +22,8 @@ decision an Ashby application was screened only when a resume file was attached:
 - The ingestion job exits early when there is no resume handle, so the
   application stays `queued` forever ("Resume processing" in the dashboard).
 - The candidate phone number is derived only from the model-parsed resume, and
-  only model-structured numbers are dialable.
+  only model-structured numbers are dialable, and only when their digits are in
+  the resume text (2026-12-27).
 - `ensure_ashby_phone_engagement` refuses with `ingestion_not_ready`, and
   `admit_phone_attempt` refuses applications without a resume handle.
 
