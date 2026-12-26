@@ -76,6 +76,7 @@ export const WRITE_ON_READ_READS = [
   'GET /api/candidates/review-next',
   'GET /api/dashboard/summary',
   'GET /api/funnel/summary',
+  'GET /api/admin/funnel/summary',
 ] as const;
 
 /** Never prefetched, never refetched on focus by the cache: neither list above may meet PREFETCHABLE_READS. */

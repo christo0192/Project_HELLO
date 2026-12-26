@@ -21,6 +21,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { withoutBlocks } from './support/m065-migration.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const read = (rel: string) => readFileSync(path.join(REPO, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -87,10 +88,15 @@ describe('0214 placement', () => {
   });
 
   it('no later migration re-declares a function 0214 declares', () => {
+    // 0257 (requests on an inbound screening) re-declares the press: exactly this body plus marked blocks.
+    const relift = withoutBlocks('0257_phone_inbound_requests.sql', FILE, 'partner_press_call_now');
+    expect(relift.stripped).toBe(relift.source);
     const all = files();
     for (const later of all.slice(all.indexOf(FILE) + 1)) {
       const text = read(`${MIG_DIR}/${later}`);
-      for (const name of Object.keys(ALL)) expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
+      const names = Object.keys(ALL)
+        .filter((n) => !(later === '0257_phone_inbound_requests.sql' && n === 'partner_press_call_now'));
+      for (const name of names) expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
     }
   });
 });

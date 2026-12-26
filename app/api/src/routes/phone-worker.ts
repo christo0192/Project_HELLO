@@ -1473,8 +1473,8 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
       // engagement `eligible`. Only then is the booking attempted, from a
       // state the RPC accepts. If that first step does not succeed, we refuse
       // — we do NOT book, and we do NOT confirm.
-      let engagementState = resolved.engagementState;
-      if (engagementState === 'dialing') {
+      let callersOwnSlot = false;
+      if (resolved.engagementState === 'dialing') {
         const ended = await stores().applyEvent({
           source: 'internal',
           eventType: 'candidate.deferred_pre_disclosure',
@@ -1484,7 +1484,9 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
         if (ended.status !== 'applied') {
           return res.json({ ok: false, status: 'attempt_in_flight' });
         }
-        engagementState = 'eligible';
+        // A person who rang us while a slot of theirs was booked goes back to `scheduled`, the slot still
+        // live. A deferral of an outbound call always leaves `eligible`.
+        callersOwnSlot = ended.engagementState === 'scheduled';
         // ── AND THE SLOT MUST BE ONE ADMISSION CAN ACTUALLY DIAL ──────
         // 0043's pre-disclosure edge moves `next_eligible_at` to the next IST
         // day, and the ended attempt keeps TODAY's `ist_date` and its
@@ -1504,17 +1506,23 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
       }
 
       const endsAt = new Date(startsAt.getTime() + parsed.data.duration_seconds * 1000);
-      const booked = await stores().scheduleAppointment({
+      const booking = {
         engagementId: resolved.engagementId,
         startsAt,
         endsAt,
-        source: 'candidate_voice',
+        source: 'candidate_voice' as const,
         // The SYSTEM actor. A candidate speaking on a call is not an operator
         // identity, and 0042 falls back to the recruiter sentinel for a null
         // actor, which would misattribute the booking to a human recruiter.
         actorId: PHONE_SYSTEM_ACTOR,
         now: at,
-      });
+      };
+      let booked = await stores().scheduleAppointment(booking);
+      // The caller asks for another time than the one booked: the refusal names the slot's version, and
+      // the second request replaces exactly that slot. Every other refusal stays a refusal.
+      if (callersOwnSlot && booked.status === 'appointment_exists' && booked.version !== undefined) {
+        booked = await stores().scheduleAppointment({ ...booking, expectedVersion: booked.version });
+      }
 
       // THE LOAD-BEARING LINE. Only these two statuses are a booking. Anything
       // else — including `unknown_status`, which means we never got an answer

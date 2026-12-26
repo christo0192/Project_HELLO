@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AshbyClient } from '../../../integrations/ashby/client.js';
 import { AshbyError } from '../../../integrations/ashby/errors.js';
 import { currentAshbyLane } from '../../../integrations/ashby/request-lane.js';
@@ -541,6 +541,53 @@ describe('db-reader', () => {
     expect(await db.query(VALID[0])).toEqual({ ok: false, code: 'db_busy' });
     timers[0].fn();
     expect(db.busy).toBe(false);
+  });
+
+  describe('the funnel views are stored figures, so they are brought up to date first', () => {
+    const FUNNEL = { from: 'funnel_daily_by_agent', select: [{ agg: 'sum', column: 'scored' }] };
+    const order: string[] = [];
+    const rpc = vi.fn(async () => { order.push('read'); return { data: ROWS, error: null }; });
+    const freshenFunnel = vi.fn(async () => { order.push('refresh'); });
+    beforeEach(() => { order.length = 0; rpc.mockClear(); freshenFunnel.mockClear(); });
+
+    it('every funnel view in the catalogue, read alone', async () => {
+      const views = HIKU_READ_VIEWS.map((v) => v.name).filter((n) => n.startsWith('funnel_'));
+      expect(views).toEqual(['funnel_daily_by_agent', 'funnel_daily_by_job']);
+      for (const from of views) {
+        order.length = 0;
+        expect(await new HikuDbReader(rpc, { freshenFunnel }).query({ ...FUNNEL, from })).toMatchObject({ ok: true });
+        expect(order).toEqual(['refresh', 'read']);
+      }
+    });
+
+    it('and when it is joined', async () => {
+      const spec = { from: 'funnel_daily_by_agent', join: [{ view: 'agents' }], select: [{ column: 'agents.title' }, { agg: 'sum', column: 'funnel_daily_by_agent.scored' }] };
+      expect(await new HikuDbReader(rpc, { freshenFunnel }).query(spec)).toMatchObject({ ok: true });
+      expect(order).toEqual(['refresh', 'read']);
+    });
+
+    it('never for any other view, or a refused spec', async () => {
+      const db = new HikuDbReader(rpc, { freshenFunnel });
+      await db.query(VALID[0]);
+      await db.query({ from: 'funnel_daily_by_agent', select: [{ column: 'no_such_column' }] });
+      expect(freshenFunnel).not.toHaveBeenCalled();
+    });
+
+    it('a refresh that fails still answers from what is stored', async () => {
+      freshenFunnel.mockRejectedValueOnce(new Error('no database'));
+      expect(await new HikuDbReader(rpc, { freshenFunnel }).query(FUNNEL)).toMatchObject({ ok: true });
+    });
+
+    it('the wait keeps the one-query slot, so a second query is refused, not queued', async () => {
+      let done!: () => void;
+      freshenFunnel.mockImplementationOnce(() => new Promise<void>((resolve) => { done = resolve; }));
+      const db = new HikuDbReader(rpc, { freshenFunnel });
+      const first = db.query(FUNNEL);
+      expect(await db.query(VALID[0])).toEqual({ ok: false, code: 'db_busy' });
+      done();
+      expect(await first).toMatchObject({ ok: true });
+      expect(db.busy).toBe(false);
+    });
   });
 
   it('maps database errors to stable codes, never the message', () => {
