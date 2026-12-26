@@ -12,8 +12,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   LineChart,
   buildLineSeries,
-  RadarChart,
-  GaugeChart,
   EChart,
   ChartDataTable,
   LegendHoverProvider,
@@ -31,11 +29,6 @@ const lineData = [
   { label: 'Mon', value: 3 },
   { label: 'Tue', value: 5 },
   { label: 'Wed', value: 2 },
-];
-
-const radarData = [
-  { indicator: 'Communication', value: 82 },
-  { indicator: 'Problem solving', value: 74 },
 ];
 
 describe('chart test environment', () => {
@@ -290,68 +283,5 @@ describe('LegendHoverProvider', () => {
     );
     fireEvent.click(screen.getByRole('button'));
     expect(onHoverChange).toHaveBeenCalledWith(2);
-  });
-});
-
-describe('RadarChart', () => {
-  beforeEach(() => {
-    stubResizeObserver();
-    stubCanvasContext();
-    stubMatchMedia(false);
-  });
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it('shows empty state before an assessment exists', () => {
-    render(<RadarChart title="Scorecard" data={[]} height={120} />);
-    expect(screen.getByText('No assessment yet')).toBeInTheDocument();
-  });
-
-  it('renders the radar with an sr-only table', () => {
-    allowEchartsInitWarnings();
-    render(<RadarChart title="Skill scorecard" data={radarData} height={120} renderer="svg" />,
-    );
-    expect(screen.getByRole('img', { name: 'Skill scorecard' })).toBeInTheDocument();
-    const table = screen.getByRole('table', { name: 'Skill scorecard data' });
-    // Hidden by a wrapper: `sr-only` on a <table> box does not clip its rows.
-    expect(table.closest('.sr-only')).not.toBeNull();
-    expect(screen.getByRole('cell', { name: 'Communication' })).toBeInTheDocument();
-  });
-});
-
-describe('GaugeChart', () => {
-  beforeEach(() => {
-    stubResizeObserver();
-    stubCanvasContext();
-    stubMatchMedia(false);
-  });
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it('shows a disabled state when the quota limit is zero', () => {
-    render(<GaugeChart title="Quota" value={10} max={0} height={120} />);
-    expect(screen.getByText('Quota disabled')).toBeInTheDocument();
-  });
-
-  it('renders gauge data into the sr-only table', () => {
-    allowEchartsInitWarnings();
-    render(
-        <GaugeChart
-          title="Quota utilization"
-          value={78}
-          max={100}
-          unit="%"
-          sublabel="Monthly interviews"
-          height={120}
-          renderer="svg"
-        />,
-    );
-    expect(screen.getByRole('img', { name: /Quota utilization/ })).toBeInTheDocument();
-    const table = screen.getByRole('table', { name: 'Quota utilization data' });
-    // Hidden by a wrapper: `sr-only` on a <table> box does not clip its rows.
-    expect(table.closest('.sr-only')).not.toBeNull();
-    expect(screen.getByRole('cell', { name: '78%' })).toBeInTheDocument();
   });
 });

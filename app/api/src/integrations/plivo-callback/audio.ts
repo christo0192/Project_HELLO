@@ -67,12 +67,28 @@ export const CALLBACK_CLIPS: Readonly<Record<CallbackClipKey, { readonly file: s
 });
 
 /**
+ * The two clips an unknown caller hears once PHONE_INBOUND_UNKNOWN_CLIPS is on. They are probed only then,
+ * and have no Speak fallback: a clip that is not usable means today's greeting.
+ */
+export type InboundClipKey = 'inbound_pickup' | 'inbound_unknown';
+export const INBOUND_CLIPS: Readonly<Record<InboundClipKey, { readonly file: string; readonly text: string }>> = Object.freeze({
+  inbound_pickup: Object.freeze({
+    file: 'cb-inbound-pickup-v1.wav',
+    text: "Hello? Who's this?",
+  }),
+  inbound_unknown: Object.freeze({
+    file: 'cb-inbound-unknown-v1.wav',
+    text: "Thanks for calling Interview Kickstart, this is Christy from the hiring team. I can't find this number in our records, so I can't help on this call. If we called you on a different number, please call back from that one. Thanks, and goodbye.",
+  }),
+});
+
+/**
  * What the XML builder needs. `prime` and `stop` are optional here so a test
  * double of `{ usable }` stays a valid `CallbackAudio`; the object made by
  * `createCallbackAudio` always has both (`RefreshingCallbackAudio`).
  */
 export interface CallbackAudio {
-  usable(key: CallbackClipKey): boolean;
+  usable(key: CallbackClipKey | InboundClipKey): boolean;
   /** Start the first round now and arm the refresh interval (idempotent). */
   prime?(): void;
   /** Clear the refresh interval for good. */
@@ -92,10 +108,8 @@ export const CALLBACK_AUDIO_REFRESH_MS = 4 * 60 * 1000;
 /** Each HEAD probe gives up after this long. */
 export const CALLBACK_AUDIO_PROBE_TIMEOUT_MS = 2000;
 
-const CLIP_KEYS = Object.keys(CALLBACK_CLIPS) as CallbackClipKey[];
-
 export function createCallbackAudio(opts: { baseUrl: string; fetchImpl?: typeof fetch;
-  clock?: () => number }): RefreshingCallbackAudio {
+  clock?: () => number; inboundClips?: boolean }): RefreshingCallbackAudio {
   const baseUrl = typeof opts.baseUrl === 'string' ? opts.baseUrl : '';
   if (baseUrl === '') {
     // Speak only: no probe, no fetch, no timer, ever.
@@ -105,17 +119,21 @@ export function createCallbackAudio(opts: { baseUrl: string; fetchImpl?: typeof 
   // Resolved at probe time, not at creation, so a test can install a global fake.
   const fetchFn = (): typeof fetch => opts.fetchImpl ?? fetch;
 
+  const files: ReadonlyArray<readonly [CallbackClipKey | InboundClipKey, string]> = Object
+    .entries({ ...CALLBACK_CLIPS, ...(opts.inboundClips === true ? INBOUND_CLIPS : {}) })
+    .map(([key, clip]) => [key as CallbackClipKey | InboundClipKey, clip.file]);
+
   /** When the most recent probe of each clip succeeded; null = failed or never. */
-  const okAt = new Map<CallbackClipKey, number | null>();
+  const okAt = new Map<CallbackClipKey | InboundClipKey, number | null>();
   let lastRoundAt: number | null = null;
   let inFlight = false;
   let timer: ReturnType<typeof setInterval> | null = null;
   let stopped = false;
 
-  async function probe(key: CallbackClipKey): Promise<void> {
+  async function probe(key: CallbackClipKey | InboundClipKey, file: string): Promise<void> {
     let ok = false;
     try {
-      const res = await fetchFn()(`${baseUrl}/${CALLBACK_CLIPS[key].file}`, {
+      const res = await fetchFn()(`${baseUrl}/${file}`, {
         method: 'HEAD',
         signal: AbortSignal.timeout(CALLBACK_AUDIO_PROBE_TIMEOUT_MS),
       });
@@ -134,7 +152,7 @@ export function createCallbackAudio(opts: { baseUrl: string; fetchImpl?: typeof 
       lastRoundAt = clock();
       inFlight = true;
       // Never awaited by a request; every probe swallows its own failure.
-      void Promise.all(CLIP_KEYS.map((k) => probe(k))).finally(() => {
+      void Promise.all(files.map(([key, file]) => probe(key, file))).finally(() => {
         inFlight = false;
       });
     } catch {
@@ -154,7 +172,7 @@ export function createCallbackAudio(opts: { baseUrl: string; fetchImpl?: typeof 
   }
 
   return {
-    usable(key: CallbackClipKey): boolean {
+    usable(key: CallbackClipKey | InboundClipKey): boolean {
       const now = clock();
       if (lastRoundAt === null || now - lastRoundAt >= CALLBACK_AUDIO_PROBE_INTERVAL_MS) startRound();
       arm();
