@@ -266,7 +266,9 @@ class KeepMyNumber(unittest.TestCase):
                 with self.subTest(text=text):
                     self.assertNotIn(read(text), (phone.CLASSIFY_OPT_OUT, phone.CLASSIFY_REFUSED))
                     self.assertFalse(agent_mod._inbound_stop_heard(text))  # unread words at a hang-up
-                    self.assertNotIn(midcall(text), (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE))
+                    # "I never told you to stop calling" is asked about, in the questions only.
+                    self.assertNotIn(midcall(text), (phone.MIDCALL_OPT_OUT,) if inbound.ask_what_they_mean(text) else (
+                        phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE))
                     self.assertNotEqual(
                         phone.classify_unsure_confirm_reply(text, midcall(text)), phone.WITHDRAWAL_REPLY_STOP)
 
@@ -493,27 +495,31 @@ _PASSED = (
     "Don't call me at work, call me in the evening.", "Don't call me for an hour, I'm driving.",
     "Don't call me later, let's talk now.", "Don't call me ma'am, just Priya.", "Don't call me ma'am, yes I'm Priya.",
     "Don't call me now, call later.", "Don't call me now, call me later.", "Don't call me now, call me tomorrow.",
-    "Don't call me on this phone, use my other number.", "Don't call me please on my office number.",
-    "Don't call me so early.", "Don't call me this week.", "Don't call me today, tomorrow is fine.",
-    "Don't call me today.", "Don't call me tomorrow, now is fine.", "Don't call me until six.",
-    "Don't call me, I am driving.", "Don't call me, I will call you back in the evening.",
+    "Don't call me on this phone, use my other number.", "Don't call me so early.", "Don't call me this week.",
+    "Don't call me today, tomorrow is fine.", "Don't call me today.", "Don't call me tomorrow, now is fine.",
+    "Don't call me until six.", "Don't call me, I am driving.", "Don't call me, I will call you back in the evening.",
     "Don't call me, you know, right now.", "Don't call on weekdays.", "Don't call this a scam, I was only asking.",
     "I am free now but don't call me after six.", "I do not call again after three tries.",
-    "I don't call after nine at night.", "I never stop calling until I get a clear answer.",
-    "I would never stop calling a lead", "I'm driving, don't call me now.",
-    "If you remove my number I will miss the call later.", "My manager told me to stop calling on Sundays.",
-    "No, don't call back, now is fine.", "No, don't call me later, now is fine.",
-    "Now is fine but don't call me later.", "Now is fine, don't call me later.",
-    "Please don't call me before six, call me after that.", "Please don't call me in the morning, evening is better.",
-    "Please don't call me madam, I'm Priya.", "Remove my number from my resume later.",
-    "Stop calling and tell me what you want.", "Stop, don't call back later, we can talk now.",
+    "I don't call after nine at night.", "I don't call on Sundays.",
+    "I never stop calling until I get a clear answer.", "I would never stop calling a lead",
+    "I'm driving, don't call me now.", "If you remove my number I will miss the call later.",
+    "My manager told me to stop calling on Sundays.", "No, don't call back, now is fine.",
+    "No, don't call me later, now is fine.", "Now is fine but don't call me later.",
+    "Now is fine, don't call me later.", "Please don't call me before six, call me after that.",
+    "Please don't call me in the morning, evening is better.", "Please don't call me madam, I'm Priya.",
+    "Remove my number from my resume later.", "Stop calling and tell me what you want.",
+    "Stop, don't call back later, we can talk now.",
 )
 #: These get the check question during the questions.
 PASSED_BEFORE = _PASSED + (
-    "Don't call me again and again, tell me now.", "Don't call me again please tonight.",
-    "Don't call me again, let's talk now.", "Now is fine. Don't call me again.",
-    "Stop calling me please right now, I'm in a meeting.", "Will you remove my number if I reschedule to later?",
-    "You never stop calling me.",
+    "Are you going to stop calling?", "Don't call me after nine.", "Don't call me again and again, tell me now.",
+    "Don't call me again please tonight.", "Don't call me again, let's talk now.", "Don't call me before ten.",
+    "Don't call me on Sundays.", "Don't call me please on my office number.", "Don't call my office number.",
+    "Don't call that number, use this one.", "Now is fine. Don't call me again.", "Please don't call me after 9 pm.",
+    "Please don't call my old number, call this one.", "Stop calling me please right now, I'm in a meeting.",
+    "Stop calling my husband's number.", "Will you remove my number after this?",
+    "Will you remove my number if I reschedule to later?", "Will you stop calling me if I say no?",
+    "Yes. Don't call my office number either.", "You never stop calling me.",
 )
 PASSED_DURING = _PASSED + (
     "I am not interested in this, she said, stop calling me.", "I stop calling a lead after five tries.",

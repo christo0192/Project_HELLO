@@ -11179,7 +11179,7 @@ def classify_inbound_midcall_withdrawal(
     else that sounds like a stop or a withdrawal, to us or to the shared
     reader, is ``unsure`` and gets the confirmation question. ``shared``: the
     reply reader of the gate; a stop it hears is never passed over here."""
-    text = phone_inbound.mat_in_front(text)
+    text = phone_inbound.no_to_the_job_and_the_calls(phone_inbound.mat_in_front(text))
     value = phone_inbound.in_plain_words(phone_inbound.without_keep_requests(_wd_normalise(text)))
     ours = _inbound_order(value) or phone_inbound.asks_for_the_list(value)
     if ours and phone_inbound.nothing_but_the_order(value) and not phone_inbound.asks_if_we_will(value):
@@ -11197,6 +11197,9 @@ def classify_inbound_midcall_withdrawal(
     if found is None and shared is not None and phone_inbound.heard_as_a_stop(
             text, shared, during=True) and (
             phone_inbound.refuses_the_job(value) or not is_callback_request(value)):
+        return MIDCALL_UNSURE
+    if found is None and phone_inbound.ask_what_they_mean(text) and not is_callback_request(
+            phone_inbound.without_what_we_ask_about(text)):
         return MIDCALL_UNSURE
     return found
 
@@ -11313,6 +11316,12 @@ def classify_unsure_confirm_reply(text: Any, heard: str | None) -> str:
     been a story about customers, and so may the reply: the shared reader's
     word alone, or "stop" beside somebody else, does not end the call."""
     value = _wd_normalise(text)
+    if heard == MIDCALL_UNSURE and phone_inbound.ask_what_they_mean(value):
+        # "Don't call me after nine", "take me off the other role": asked about
+        # once, and never the stop itself. What else they said decides.
+        rest = phone_inbound.without_what_we_ask_about(value).strip(" ,.!?;:")
+        return classify_unsure_confirm_reply(
+            rest, classify_inbound_midcall_withdrawal(rest)) if rest else WITHDRAWAL_REPLY_AMBIGUOUS
     rest = phone_inbound.without_keep_requests(value)
     if rest != value and (_WD_DONT_STOP_RE.search(value) or _WD_NO_STOP_HINDI_RE.search(value)):
         rest = f"don't stop, {rest}"  # "don't stop calling me", "band mat karo": here it answers the question
