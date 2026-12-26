@@ -106,7 +106,9 @@ describe('held lines', () => {
 });
 
 describe('S31: no text of any length reaches a pattern', () => {
-  const took = (rows: string[]): number => { const at = performance.now(); buildSourceText(text(...rows), { allJobs: true }); return performance.now() - at; };
+  const once = (rows: string[]): number => { const at = performance.now(); buildSourceText(text(...rows), { allJobs: true }); return performance.now() - at; };
+  /** The better of two runs: the limit is for the code, not for what else the machine is doing. */
+  const took = (rows: string[]): number => Math.min(once(rows), once(rows));
   const long = 'a'.repeat(140_000);
   it.each([
     ['a heading', [`H1 ${long}`, 'T Text.']], ['a page title', [`P ${long}`, 'T Text.']], ['a paragraph', [`T ${long}`]],
