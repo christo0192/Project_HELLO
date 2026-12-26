@@ -8,7 +8,10 @@
  * and resolves context server-side via the API.
  */
 
+import { createLogger } from './logger.js';
 import { supabase } from './supabase.js';
+
+const workerContextLog = createLogger('worker-context');
 
 // ── Stable error codes ───────────────────────────────────────────────
 
@@ -259,16 +262,30 @@ export interface InboundWorkerContext {
   inbound_no_dial?: true;
 }
 
+/** The longest the call waits for its inbound facts: every phone room asks, outbound ones too. */
+export const INBOUND_CONTEXT_TIMEOUT_MS = 800;
+
 /**
  * 0256: the inbound facts of a session's live call. A database without the
- * function, any read failure and every outbound call answer {}. Never throws.
+ * function, a failed or slow read and every outbound call answer {}. Never throws.
  */
 async function readInboundContext(sessionId: string): Promise<InboundWorkerContext> {
+  const failed = (errorType: string): InboundWorkerContext => {
+    workerContextLog.warn('unknown_event', { error_category: 'phone_inbound', error_type: errorType });
+    return {};
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const { data, error } = await (supabase as unknown as {
-      rpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: unknown }>;
-    }).rpc('phone_session_inbound_context', { p_session_id: sessionId });
-    if (error || data === null || typeof data !== 'object') return {};
+    const answer = await Promise.race([
+      (supabase as unknown as {
+        rpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: unknown }>;
+      }).rpc('phone_session_inbound_context', { p_session_id: sessionId }),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), INBOUND_CONTEXT_TIMEOUT_MS); }),
+    ]);
+    if (answer === null) return failed('inbound_context_timeout');
+    const { data, error } = answer;
+    if (error) return failed('inbound_context_failed');
+    if (data === null || typeof data !== 'object') return {};
     const row = data as Record<string, unknown>;
     if (row.call_direction !== 'inbound') return {};
     return {
@@ -277,7 +294,9 @@ async function readInboundContext(sessionId: string): Promise<InboundWorkerConte
       ...(row.inbound_no_dial === true ? { inbound_no_dial: true as const } : {}),
     };
   } catch {
-    return {};
+    return failed('inbound_context_failed');
+  } finally {
+    clearTimeout(timer);
   }
 }
 

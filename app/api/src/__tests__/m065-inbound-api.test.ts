@@ -12,6 +12,7 @@ const db = vi.hoisted(() => ({
   inbound: null as unknown,
   inboundError: null as unknown,
   throws: false,
+  hangs: false,
   rpcs: [] as Array<{ fn: string; args: Record<string, unknown> }>,
 }));
 const SID = '7c2a2b21-5826-4d81-b1e0-24a5f3ce3f11';
@@ -35,6 +36,7 @@ vi.mock('../lib/supabase.js', () => {
         db.rpcs.push({ fn, args });
         if (fn !== 'phone_session_inbound_context') return { data: null, error: null };
         if (db.throws) throw new Error('network');
+        if (db.hangs) return new Promise(() => {});
         return { data: db.inbound, error: db.inboundError };
       },
     },
@@ -47,7 +49,7 @@ import {
   PHONE_INBOUND_UNBRIDGED_REASONS,
   requireWorkerPhoneAuth,
 } from '../routes/phone-worker.js';
-import { resolveWorkerContext } from '../lib/worker-context.js';
+import { INBOUND_CONTEXT_TIMEOUT_MS, resolveWorkerContext } from '../lib/worker-context.js';
 import {
   legStillPresent,
   recoveredEventType,
@@ -68,7 +70,7 @@ beforeEach(() => {
   savedSecret = process.env.WORKER_CONTEXT_SECRET;
   process.env.WORKER_CONTEXT_SECRET = SECRET;
   db.rpcs.length = 0;
-  Object.assign(db, { inbound: null, inboundError: null, throws: false });
+  Object.assign(db, { inbound: null, inboundError: null, throws: false, hangs: false });
 });
 afterEach(() => {
   if (savedSecret === undefined) delete process.env.WORKER_CONTEXT_SECRET;
@@ -219,6 +221,35 @@ describe('the worker context of an inbound call', () => {
     db.inboundError = null;
     db.throws = true;
     expect(await fields()).toEqual({});
+  });
+
+  it('a read that hangs costs a call at most the time limit, never its context, and is logged by a fixed code', async () => {
+    const lines: string[] = [];
+    const out = [process.stdout, process.stderr].map((s) => vi.spyOn(s, 'write').mockImplementation((chunk) => { lines.push(String(chunk)); return true; }));
+    const con = (['log', 'warn', 'error', 'info'] as const).map((m) => vi.spyOn(console, m).mockImplementation((...a) => { lines.push(a.join(' ')); }));
+    vi.useFakeTimers();
+    try {
+      expect(INBOUND_CONTEXT_TIMEOUT_MS).toBeLessThanOrEqual(1000);
+      db.hangs = true;
+      let settled = false;
+      const pending = resolveWorkerContext(SID, ROOM).finally(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(INBOUND_CONTEXT_TIMEOUT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const r = await pending;
+      expect(r).toMatchObject({ ok: true, context: { session_id: SID, room_name: ROOM, role_title: 'Phone role' } });
+      expect(r.ok && 'call_direction' in r.context).toBe(false);
+      db.hangs = false;
+      db.throws = true;
+      await resolveWorkerContext(SID, ROOM);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      [...out, ...con].forEach((s) => s.mockRestore());
+    }
+    expect(lines.filter((l) => l.includes('inbound_context_timeout'))).toHaveLength(1);
+    expect(lines.filter((l) => l.includes('inbound_context_failed'))).toHaveLength(1);
+    expect(lines.join('\n')).not.toContain('network');
   });
 });
 

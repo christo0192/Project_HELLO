@@ -12,6 +12,7 @@
 --   S   the event table per prior state E A S R N O.
 --   U   an attempt that never reached the bot.
 --   C   counters. L never dialled. W sweeps. X wrong person. J crossed calls. R reclaim. V reads.
+--   N   the do-not-call list. Q a stop request that arrives after the hang-up.
 -- No phone number appears here: numbers are built from parts ('+91' || '9' || nine digits).
 -- =====================================================================
 \set ON_ERROR_STOP on
@@ -1181,6 +1182,85 @@ begin
 end;
 $$;
 
+-- The do-not-call list on an inbound call.
+do $$
+declare l text; e uuid; a uuid; s uuid; g screening_v2.phone_engagements; r jsonb;
+begin
+  begin  -- somebody on the list with an ordinary open screening: the bot must not promise a call
+    e := _m065.prior('E', 62);
+    r := screening_v2.suppress_candidate_phone((_m065.eng(e)).candidate_id, 'recruiter_request', 'hr_manual', null, _m065.at(0, -60));
+    perform _m065.chk('N listed', r->>'status' = 'ok', r::text);
+    a := _m065.ring('E', 62); s := md5('m065:ns')::uuid;
+    perform screening_v2.phone_inbound_set_session(_m065.cu('E62'), s);
+    r := screening_v2.phone_session_inbound_context(s);
+    perform _m065.chk('N no dial on an ordinary screening', not (_m065.eng(e)).inbound_only and (r->>'inbound_no_dial')::boolean, r::text);
+    perform _m065.undo();
+  exception when sqlstate 'M0650' then null; end;
+
+  -- An opted-out person rings in. The missing row is written, unless the team lifted it after that
+  -- screening ended; a lift from before the opt-out, or of somebody else, changes nothing.
+  foreach l in array array['no lift','lifted after','lifted before','other person'] loop
+    begin
+      e := _m065.prior('O', 63);
+      if l <> 'no lift' then
+        if l = 'other person' then perform _m065.fx('o63x', 'eligible', 64); end if;
+        g := _m065.eng(case when l = 'other person' then md5('m065:eng:o63x:1')::uuid else e end);
+        r := screening_v2.suppress_candidate_phone(g.candidate_id, 'candidate_opt_out', 'candidate', null, _m065.at(-12));
+        perform _m065.chk('N added ' || l, r->>'status' = 'ok', r::text);
+        r := screening_v2.release_candidate_phone_suppression(g.candidate_id, null,
+               (_m065.eng(e)).terminal_at + case when l = 'lifted before' then interval '-1 hour' else interval '1 hour' end);
+        perform _m065.chk('N lifted ' || l, r->>'status' = 'ok' and r->>'released' = '1', r::text);
+      end if;
+      a := _m065.ring('O', 63); s := md5('m065:nl')::uuid;
+      g := _m065.eng((_m065.att(a)).engagement_id);
+      perform _m065.chk('N row ' || l, (select count(*) from screening_v2.phone_suppressions where candidate_id = g.candidate_id)
+        = case when l = 'lifted after' then 0 else 1 end);
+      perform _m065.chk('N reason ' || l, g.inbound_only and (_m065.att(a)).inbound_prior_state_reason
+        = case when l = 'lifted after' then 'inbound_waiting' else 'inbound_opted_out' end, _m065.st(g.id));
+      perform screening_v2.phone_inbound_set_session(_m065.cu('O63'), s);
+      perform _m065.chk('N context ' || l, (screening_v2.phone_session_inbound_context(s)->>'inbound_no_dial')::boolean = (l <> 'lifted after'));
+      perform _m065.undo();
+    exception when sqlstate 'M0650' then null; end;
+  end loop;
+end;
+$$;
+
+-- "Stop calling me" that arrives after the hang-up, while a slot the TEAM booked is still live. The hang-up
+-- puts the screening back to scheduled/window_closed; the request must still reach the do-not-call list, and
+-- the dial at the slot must be refused.
+do $$
+declare l text; e uuid; a uuid; r jsonb; t timestamptz := _m065.at(0, 35280);  -- 20:48 IST
+begin
+  foreach l in array array['after consent','before consent'] loop
+    begin
+      e := _m065.prior('S', 65);
+      if l = 'before consent' then
+        update screening_v2.phone_engagements set state_reason = 'window_closed' where id = e;
+      end if;
+      r := _m065.ans('Q65', _m065.phone(65), t);
+      perform _m065.chk('Q taken ' || l, r->>'route' = 'bot', r::text);
+      a := (r->>'attempt_id')::uuid;
+      perform _m065.must('Q answered ' || l, _m065.post(a, 'call.answered', t + interval '5 seconds'));
+      perform _m065.must('Q human ' || l, _m065.post(a, 'classify.human', t + interval '5 seconds'));
+      if l = 'after consent' then
+        perform _m065.must('Q consent', _m065.post(a, 'disclosure.delivered', t + interval '20 seconds'));
+        perform _m065.bind(e, a, t + interval '20 seconds');
+      end if;
+      perform _m065.must('Q left ' || l, _m065.post(a, 'sip.participant_left', t + interval '14 minutes'));  -- 21:02
+      perform _m065.chk('Q back ' || l, (_m065.eng(e)).state = 'scheduled' and (_m065.eng(e)).state_reason = 'window_closed'
+        and exists (select 1 from screening_v2.phone_appointments where engagement_id = e and status = 'scheduled' and source = 'hr_manual'), _m065.st(e));
+      perform _m065.chk('Q no row yet ' || l, not exists (select 1 from screening_v2.phone_suppressions));
+      perform _m065.post(a, 'candidate.opt_out', t + interval '14 minutes 1 second');
+      perform _m065.chk('Q one row ' || l, (select count(*) from screening_v2.phone_suppressions where candidate_id = (_m065.eng(e)).candidate_id) = 1
+        and (select count(*) from screening_v2.phone_suppressions) = 1);
+      r := screening_v2.admit_phone_attempt(e, 'scheduled', 'm065-out', 180, _m065.at(1));
+      perform _m065.chk('Q refused at the slot ' || l, r->>'status' = 'suppressed', r::text);
+      perform _m065.undo();
+    exception when sqlstate 'M0650' then null; end;
+  end loop;
+end;
+$$;
+
 -- A completed screening on an inbound call; and the same completion after the lease was taken.
 do $$
 declare l text; e uuid; a uuid; s uuid; g uuid; r jsonb;
@@ -1255,6 +1335,13 @@ begin
     from pg_proc x join pg_namespace n on n.oid = x.pronamespace where n.nspname = 'screening_v2';
 
   begin
+    begin
+      execute v_sql;
+      raise exception 'm065: B guard: the switch still on did not stop the rollback';
+    exception when raise_exception then
+      perform _m065.chk('B guard switch', sqlerrm = 'm065 rollback refused: inbound_bot_on is still true', sqlerrm);
+    end;
+    update screening_v2.phone_dial_rules set inbound_bot_on = false where id;
     e := _m065.fx('back1', 'eligible', 7001);
     update screening_v2.phone_engagements set inbound_only = true where id = e;
     begin
@@ -1272,6 +1359,7 @@ begin
   begin
     perform _m065.prior('E', 7002);
     a := _m065.ring('E', 7002);
+    update screening_v2.phone_dial_rules set inbound_bot_on = false where id;
     begin
       execute v_sql;
       raise exception 'm065: B guard: a live inbound attempt did not stop the rollback';
@@ -1285,6 +1373,7 @@ begin
     perform _m065.undo();
   exception when sqlstate 'M0650' then null; end;
 
+  update screening_v2.phone_dial_rules set inbound_bot_on = false where id;
   execute v_sql;
   select jsonb_object_agg(x.proname, jsonb_build_object('src', x.prosrc, 'acl', x.proacl::text, 'def', x.prosecdef, 'cfg', x.proconfig))
     into v_after

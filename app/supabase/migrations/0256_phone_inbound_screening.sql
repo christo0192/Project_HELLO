@@ -28,7 +28,8 @@
 -- and the keys need it); 0253's retention clears it after 30 days as before.
 --
 -- DEPLOY. Additive columns with constant defaults; the re-added checks scan three small tables under a
--- short exclusive lock, bounded by the lock_timeout below. Merge outside calling hours. The migration
+-- short exclusive lock. The four tables are locked together first, without waiting (see below), so a call
+-- in progress is never caught in a deadlock. Merge outside calling hours. The migration
 -- role is not a superuser: the only SET clauses are search_path, statement_timeout and lock_timeout.
 --
 -- ROLLBACK. Off, with no deploy: update screening_v2.phone_dial_rules set inbound_bot_on = false.
@@ -36,6 +37,27 @@
 -- =====================================================================
 
 set local lock_timeout = '5s';
+
+-- The four tables this file alters, all at once or none. Live calls lock the engagement before the attempt;
+-- the ALTERs below would lock the attempts first, and the two would wait for each other. So: ask for all four
+-- without waiting, and if one is busy let go of those already taken (the inner block rolls back) and try
+-- again. Nothing here ever waits while it holds a table, so no order of theirs can deadlock with it.
+do $$
+begin
+  for i in 1..100 loop
+    begin
+      lock table screening_v2.phone_engagements, screening_v2.phone_call_attempts,
+                 screening_v2.phone_inbound_calls, screening_v2.phone_dial_rules
+        in access exclusive mode nowait;
+      return;
+    exception when lock_not_available then
+      null;
+    end;
+    perform pg_sleep(0.1);
+  end loop;
+  raise exception '0256: the phone tables stayed busy for 10 seconds; nothing was changed, run it again';
+end;
+$$;
 
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 -- §1. Schema (additive).
@@ -637,8 +659,16 @@ begin
   end if;
 
   -- An opted-out person stays on the do-not-call list: a missing row is written before the cycle can
-  -- be read by anything that dials.
-  if v_prev.state = 'opted_out' and v_candidate.phone_e164 is not null then
+  -- be read by anything that dials. Not when the team lifted it after that screening ended (0094's
+  -- audit row): their decision stands. CASE keeps the cast to that one action's rows.
+  if v_prev.state = 'opted_out' and v_candidate.phone_e164 is not null
+     and not exists (
+       select 1 from screening_v2.audit_events x
+        where x.action = 'phone_suppression_released'
+          and x.target_type = 'candidate'
+          and x.target_id = v_prev.candidate_id::text
+          and case when x.action = 'phone_suppression_released'
+                   then (x.metadata->>'at')::timestamptz > v_prev.terminal_at end) then
     v_digest := screening_v2.sha256_hex(v_candidate.phone_e164);
     insert into screening_v2.phone_suppressions (candidate_id, phone_sha256, reason, source, created_at)
     values (v_prev.candidate_id, v_digest, 'candidate_opt_out', 'candidate', p_now)
@@ -1168,7 +1198,9 @@ as $$
                 where o.application_link_id = e.application_link_id
                   and d.kind <> 'inbound'
                   and (d.state <> 'abandoned' or d.abandon_reason is distinct from 'infra_deferred')),
-             'inbound_no_dial', e.inbound_only and (
+             -- On the do-not-call list, whatever screening is open: nobody will dial them, so the bot
+             -- must not promise a call.
+             'inbound_no_dial', (
                exists (select 1 from screening_v2.phone_suppressions s where s.candidate_id = e.candidate_id)
                or exists (select 1 from screening_v2.phone_suppressions s
                             join screening_v2.candidates c on c.id = e.candidate_id

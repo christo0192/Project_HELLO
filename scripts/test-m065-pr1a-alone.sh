@@ -35,6 +35,7 @@ trap 'supabase_cli stop --no-backup >/dev/null 2>&1 || true' EXIT
 log "Starting local Supabase with every migration through ${LAST}..."
 supabase_cli start
 
+bash scripts/test-m065-migration-lock.sh
 bash scripts/test-m065-inbound.sh
 for file in m045_phone_due_assert m064_0250_assert m064_slot_assert m064_reject_assert \
             phone_optout_pre_consent_assert; do

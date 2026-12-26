@@ -14,7 +14,15 @@
 --   2. wait until no inbound attempt is live;
 --   3. close or convert every open inbound-only cycle: a re-screen by the team converts it, the existing
 --      hr.cancelled event closes it. This step cannot be undone;
---   4. check, read-only, that the guard's two queries return no row.
+--   4. check, read-only, that the guard's three queries return no row.
+-- AFTER IT: the older apply_phone_event and lease sweep count a past inbound call that ended before consent
+-- as a hang-up on a call of ours, so such calls count towards closing a screening. List the open screenings
+-- this touches, read-only, before and after:
+--   select e.id, e.state, count(*) as inbound_hangups
+--     from screening_v2.phone_engagements e
+--     join screening_v2.phone_call_attempts a on a.engagement_id = e.id
+--    where e.terminal_at is null and a.kind = 'inbound' and a.outcome_class = 'abandoned_pre_disclosure'
+--    group by e.id, e.state order by count(*) desc;
 -- IN THE SAME PULL REQUEST: take the seven functions' `M065 inbound` lines out of
 -- scripts/verify-prod-function-drift.sh and out of the lists in m065-inbound-migration.test.ts.
 -- ALSO:
@@ -28,6 +36,9 @@ set local lock_timeout = '5s';
 
 do $$
 begin
+  if exists (select 1 from screening_v2.phone_dial_rules where inbound_bot_on) then
+    raise exception 'm065 rollback refused: inbound_bot_on is still true';
+  end if;
   if exists (select 1 from screening_v2.phone_engagements where terminal_at is null and inbound_only) then
     raise exception 'm065 rollback refused: an inbound-only cycle is open';
   end if;
