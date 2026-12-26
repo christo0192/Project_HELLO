@@ -118,6 +118,8 @@ function makeReader(w: World, c: Calls): PhoneRuntimeReader {
       c.gateReads.push(Date.now());
       return w.gate ? { id: 'GATE', candidateId: 'CAND-1', engagementId: 'ENG-1', expiresAt: '2099-01-01T00:00:00.000Z' } : null;
     },
+    // The dial gap's clock (read only with a gap): somebody was called just now.
+    async lastDialStart() { return new Date().toISOString(); },
     async listDueEngagements() {
       c.due.push(Date.now());
       const rows = w.due;
@@ -184,7 +186,7 @@ function makeQueue(c: Calls): Queue {
 
 const live: Array<{ stop(): Promise<void> }> = [];
 
-function build(opts: { w: World; c: Calls; source: NodeJS.ProcessEnv; cadences?: PhoneRuntimeConfig; gateMode?: boolean }): PhoneRuntimeHandle {
+function build(opts: { w: World; c: Calls; source: NodeJS.ProcessEnv; cadences?: PhoneRuntimeConfig; gateMode?: boolean; gap?: number }): PhoneRuntimeHandle {
   const client = {
     rpc: async (fn: string, args: unknown) => {
       opts.c.rpc.push({ fn, args });
@@ -201,6 +203,7 @@ function build(opts: { w: World; c: Calls; source: NodeJS.ProcessEnv; cadences?:
     owner: 'phone-test-owner',
     scheduler: { random: () => 0.5 },
     probeSource: opts.source,
+    ...(opts.gap === undefined ? {} : { dialMinGapSec: opts.gap }),
     ...(opts.gateMode
       ? {
         dueModes: { gate: 'gate' as const, read: 'legacy' as const },
@@ -421,6 +424,27 @@ describe('C. the bounds', () => {
     vi.setSystemTime(new Date('2026-08-24T06:00:00.000Z'));
     const on = await run(ON);
     expect(off.length).toBeGreaterThanOrEqual(25);
+    expect(on).toEqual(off);
+  });
+
+  it('a pass that only HELD rows for the dial gap keeps its cadence too: somebody is waiting for the gap to open', async () => {
+    const run = async (source: NodeJS.ProcessEnv): Promise<number[]> => {
+      const w = world();
+      w.due = [dueRow(1), dueRow(2)];
+      const c = calls();
+      const rt = build({ w, c, source, gap: 60 });
+      if (source.PHONE_PROBE === 'on') probeOf(rt, () => rawAnswer({ due_exists: true })).handle.start();
+      rt.scheduler.start();
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(rt.snapshot().lastDue).toMatchObject({ offered: 0, skipped: { dial_gap_held: 2 } });
+      if (rt.probeGate) expect(rt.probeGate.mode()).toBe('probe');
+      while (live.length > 0) await live.shift()!.stop();
+      return c.due;
+    };
+    const off = await run(OFF);
+    vi.setSystemTime(new Date('2026-08-24T06:00:00.000Z'));
+    const on = await run(ON);
+    expect(off.length).toBeGreaterThan(10);
     expect(on).toEqual(off);
   });
 
