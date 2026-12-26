@@ -15,10 +15,16 @@ import { describe, expect, it } from 'vitest';
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations/', import.meta.url));
 const FILE = '0260_whatsapp_natural_chat.sql';
 const N = FILE.slice(0, 4);
-const read = (f: string): string => readFileSync(path.join(MIGRATIONS, f), 'utf8').replace(/\r\n/g, '\n');
+const texts = new Map<string, string>();
+/** Each migration is read once: a slow disk must not time a single test out. */
+const read = (f: string): string => {
+  if (!texts.has(f)) texts.set(f, readFileSync(path.join(MIGRATIONS, f), 'utf8').replace(/\r\n/g, '\n'));
+  return texts.get(f)!;
+};
 const files = (): string[] => readdirSync(MIGRATIONS).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
 const repoFile = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(`../../../../${rel}`, import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+files().forEach(read);
 const SQL = read(FILE);
 const code = (sql: string): string => sql.split('\n').filter((l) => !/^\s*--/.test(l)).join('\n');
 

@@ -1009,7 +1009,7 @@ begin
     -- cold: as today, only a yes of theirs frees it; the page says it also when the team has booked since
     d := d + 4; n := n + 1; e := _wn.cold('wt-t12' || n, '12' || (100 + n), _wn.at(d, 0)); perform _wn.on(m); perform _wn.book(b);
     perform _wn.tap_btn(e, 'yes', _wn.at(d, 3)); perform _wn.booked(e, _wn.ist(d, '17:00'), 'candidate_voice', _wn.at(d, 5));
-    perform _wn.tap_btn(e, 'no', _wn.at(d, 10)); 
+    perform _wn.tap_btn(e, 'no', _wn.at(d, 10));
     q := screening_v2.schedule_phone_appointment(e, _wn.ist(d, '18:00'), _wn.ist(d, '18:30'), 'hr_manual', _wn.actor(), (_wn.live(e)).version, _wn.at(d, 30));
     perform _wn.ok(s, 'cold/moved', q ->> 'status' = 'ok', q::text);
     perform _wn.ok(s, concat_ws('/', case when m then 'on' else 'off' end, case when not b then 'booking off' end, 'cold'), _wn.gate(e, _wn.ist(d, '18:00'), 'scheduled') = 'wa_declined' and screening_v2.whatsapp_said_no(e), _wn.gate(e, _wn.ist(d, '18:00'), 'scheduled'));

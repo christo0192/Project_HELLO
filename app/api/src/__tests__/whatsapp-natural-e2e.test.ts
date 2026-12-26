@@ -847,27 +847,32 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
   });
 
   describe('everyday times (N90), with the real gate and dialler', () => {
-    const times = (value: boolean) => db.query(`update screening_v2.whatsapp_control set natural_times_on = $1 where control_key = 'default'`, [value]);
+    const times = (value: boolean, hinglish = false) => db.query(`update screening_v2.whatsapp_control set natural_times_on = $1, natural_hinglish_on = $2 where control_key = 'default'`, [value, hinglish]);
     afterEach(async () => { await times(false); });
     const buttons = (p: P) => (meta.requests[lastTo(p)]!.body.interactive as { action: { buttons: { reply: { title: string } }[] } }).action.buttons.map((b) => b.reply.title);
-    const dial = async (p: P, kind: string, at: Date) => ((await one(`select _wa.admit($1, $2, $3) as r`, [p.eng, kind, at.toISOString()])).r as { status: string; mapping_status?: string });
+    /** What the dialler's queue says: a row it does not read is never tried. */
+    const due = async (p: P, at: Date) => (await one(`select screening_v2.phone_due_row_dialable($1, $2) as ok`, [p.eng, at.toISOString()])).ok;
+    /** The dial itself, with every rule of the admission. */
+    const dial = async (p: P, kind: string, at: Date) => JSON.stringify((await one(`select _wa.admit($1, $2, $3) as r`, [p.eng, kind, at.toISOString()])).r);
     const ist = (days: number, hhmm: string) => new Date(Date.parse(`${new Date(now.getTime() + 330 * 60_000 + days * 86_400_000).toISOString().slice(0, 10)}T${hhmm}:00+05:30`));
 
     it.each([
-      ['after 6', 0, '17:59', '18:00'],
-      ['not today', 1, '08:59', '09:00'],
-    ] as const)('"%s": no call before it, three times as buttons, a tap books, the call goes out then', async (words, days, before, from) => {
-      await times(true);
+      ['after 6', false, 0, '17:59', '18:00', /^Okay, not before 6 PM today\. /],
+      ['not today', false, 1, '08:59', '09:00', /^Okay, not before 9 AM tomorrow\. /],
+      ['aaj nahi', true, 1, '08:59', '09:00', /^Theek hai, kal 9 AM se pehle nahi\. /],
+    ] as const)('"%s" (Hinglish replies %s): no call before it, three times as buttons, a tap books, the call goes out then', async (words, hinglish, days, before, from, says) => {
+      await times(true, hinglish);
       const p = await person('warm');
       await say(p, words);
       const out = await send();
       expect(out).toHaveLength(1);
+      expect(out[0]).toMatch(says);
       expect(buttons(p)).toHaveLength(3);
       expect(await state(p)).toMatchObject({ booked: null, dialable: false, calls: 0 });
-      expect(JSON.stringify(await dial(p, 'initial', new Date(now.getTime() + 60_000)))).toContain('wa_deferred');
-      if (days === 1) expect(JSON.stringify(await dial(p, 'initial', ist(0, '20:50')))).toContain('wa_deferred');
-      else expect(JSON.stringify(await dial(p, 'initial', ist(days, before)))).toContain('wa_deferred');
-      expect((await one(`select screening_v2.phone_due_row_dialable($1, $2) as ok`, [p.eng, ist(days, from).toISOString()])).ok).toBe(true);
+      for (const at of [ist(0, '12:00'), ist(days, before)]) expect(await due(p, at)).toBe(false);
+      expect(await due(p, ist(days, from))).toBe(true);
+      expect(await dial(p, 'initial', new Date(now.getTime() + 60_000))).toContain('wa_deferred');
+      expect(await state(p)).toMatchObject({ calls: 0 });
 
       await tap(p, buttons(p)[1]!);
       const done = await send();
@@ -877,8 +882,9 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(booked).not.toBeNull();
       const slot = ist(days, booked.slice(-5));
       expect(slot.getTime()).toBeGreaterThanOrEqual(ist(days, from).getTime());
-      expect((await dial(p, 'scheduled', new Date(slot.getTime() - 60_000))).status).not.toBe('admitted');
-      expect((await dial(p, 'scheduled', new Date(slot.getTime() + 60_000))).status).toBe('admitted');
+      expect(await due(p, new Date(slot.getTime() - 60_000))).toBe(false);
+      expect(await due(p, slot)).toBe(true);
+      expect(await dial(p, 'scheduled', slot)).toContain('"status":"ok"');
       expect(await state(p)).toMatchObject({ calls: 1 });
     });
 
@@ -886,7 +892,12 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       const p = await person('warm');
       await say(p, 'after 6');
       await send();
-      expect(await state(p)).toMatchObject({ booked: null, dialable: true });
+      expect(await state(p)).toMatchObject({ booked: null });
+      // Only the wait of the notice with the Call me now button is left (0230); after it the call is due.
+      const held = await one(`select t.deferred_until, screening_v2.phone_whatsapp_gate($1, 'initial', $2) as gate, screening_v2.whatsapp_tap_auto_at((screening_v2.whatsapp_governing_notice($1, $2)).sent_at) as auto
+        from screening_v2.phone_engagements e join screening_v2.whatsapp_threads t on t.application_link_id = e.application_link_id where e.id = $1`, [p.eng, now.toISOString()]);
+      expect(held).toMatchObject({ deferred_until: null, gate: 'wa_wait' });
+      expect(await due(p, new Date(held.auto as string))).toBe(true);
     });
   });
 });
