@@ -20,6 +20,10 @@
 
 begin;
 
+-- 0258 gave this hook its real body; these cases are about everything but the server.
+create or replace function screening_v2.phone_inbound_server_take(p_call_uuid text, p_now timestamptz)
+  returns boolean language sql security definer set search_path = pg_catalog, screening_v2 as $f$ select true $f$;
+
 create schema if not exists _m065;
 
 create function _m065.chk(p_check text, p_ok boolean, p_detail text default null)

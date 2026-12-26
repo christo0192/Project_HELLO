@@ -353,6 +353,8 @@ describe('0140 shape', () => {
       '0256_phone_inbound_screening.sql',
       // 0257_phone_inbound_requests.sql (M065, requests on an inbound screening) re-declares twelve functions plus marked blocks; it alters none of these tables.
       '0257_phone_inbound_requests.sql',
+      // 0258_phone_inbound_server.sql (M065, the inbound call server) adds two tables and phone_inbound_* functions; it alters none of these tables.
+      '0258_phone_inbound_server.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

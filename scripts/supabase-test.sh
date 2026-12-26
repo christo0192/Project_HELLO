@@ -1544,6 +1544,18 @@ fi
 log '0257: PASS — the independent assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0258 (M065): the inbound call server - who may claim the machine, how every stuck state heals by itself, the
+# sweep, the pilot list; then the same with real separate sessions. Leaves its table empty.
+# =====================================================================
+log '0258: M065 inbound call server assertions and races...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-phone-inbound-server.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0258 inbound call server assertions FAILED.'
+  exit 1
+fi
+log '0258: PASS - the inbound call server assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0257 (M065): two callbacks of one inbound call at the same moment, with two real sessions. Its rows are
 # committed, so it runs after every suite that reads whole phone tables; the TST-15 reset below removes them.
 # =====================================================================
