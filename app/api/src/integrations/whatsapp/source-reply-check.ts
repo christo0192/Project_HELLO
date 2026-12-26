@@ -17,7 +17,7 @@
  * Pure, and no import from the bots' chat modules (they import it).
  */
 import type { SourcePage } from './source-pages.js';
-import { COUNT, MODES, N, NOTICE, SHIFT, TRAINING, WEEK_OFF, lengths } from './source-job-lines.js';
+import { COUNT, MODES, N, NOTICE, SHIFT, TRAINING, WEEK_OFF, lengths, saysLearningTime } from './source-job-lines.js';
 import { AMOUNT_WORD, COUNT_OF_PEOPLE, SOURCE_LINE_RULES, amountsInLine, readable } from './source-text-rules.js';
 
 export interface PageReplyContext {
@@ -175,7 +175,7 @@ const NOT_A_PLACE = /^(?:Interview|Kickstart|IK|Christy|Lexy|HIKU|English|Hindi|
 
 const SHIFT_VALUES: readonly RegExp[] = [
   /\bnights?\b|\braat\b|रात|नाइट/iu, /\brotat\w*/iu, /\bflexi\w*|फ्लेक्सिबल|लचील/iu, /\bfixed\b/iu, /\bday\s+shift\b/iu, /\bmornings?\b|\bsubah\b|सुबह/iu,
-  /\bevenings?\b|\bshaam\b|शाम/iu, /\bus\b[^.?!\n]{0,12}\b(?:shift|hours?|timings?|time)\b/iu, /\buk\b[^.?!\n]{0,12}\b(?:shift|hours?|timings?|time)\b/iu,
+  /\bevenings?\b|\bsha?am\b|शाम/iu, /\bus\b[^.?!\n]{0,12}\b(?:shift|hours?|timings?|time)\b/iu, /\buk\b[^.?!\n]{0,12}\b(?:shift|hours?|timings?|time)\b/iu,
 ];
 const FIXED = SHIFT_VALUES.findIndex((re) => re.test('fixed'));
 const CLOCK_RANGE = /\d\s*(?:am|pm|a\.m|p\.m|बजे)[^\n]{0,12}\d\s*(?:am|pm|a\.m|p\.m|बजे)/iu;
@@ -226,6 +226,7 @@ function allJobsAnswer(t: string, ctx: Texts): boolean {
     if (topicUnsourced(said, lines, WEEK_OFF, weekValues)) return true;
     if (/\b(?:off|holiday|chh?utti|working|work|kaam)\b|छुट्टी|अवकाश/iu.test(said) && days(said).some((d) => !lines.some((l) => days(l).includes(d)))) return true;
     if (topicUnsourced(said, lines, NOTICE, lengths)) return true;
+    if (saysLearningTime(said) && !lines.some((l) => TRAINING.test(l) || saysLearningTime(l))) return true;
     return TRAINING.test(said) && lengths(said).length > 0 && topicUnsourced(said, lines, TRAINING, lengths);
   });
 }

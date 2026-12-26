@@ -51,6 +51,13 @@ describe('S4: pages in the prompt', () => {
     expect(PAGES_RULE_LEXY).toContain('"knowledge", "approved_answers", "job", "facts" and "invite_status" always win');
   });
 
+  it('a page opens no subject the bots refuse: over Christy\'s rule 10 and Lexy\'s rule 3 it wins only for our own company', () => {
+    expect(CHAT_SYSTEM_PROMPT).toContain('10. Other companies, legal, visa or immigration matters');
+    expect(PAGES_RULE_CHRISTY).toContain('it wins over rule 4, and over rule 10 only for questions about our own company. ');
+    expect(PAGES_RULE_LEXY).toContain('it wins over rule 3, but only for questions about our own company and this job. ');
+    for (const rule of [PAGES_RULE_CHRISTY, PAGES_RULE_LEXY]) expect(rule).toContain('Other companies and legal, visa or immigration matters stay "unknown", even when a page talks about them.');
+  });
+
   it('S23: the prompt version says that pages were sent', async () => {
     expect((await christy('Ok.', { pages: [ABOUT] })).trace!.promptVersion).toBe(`${chatPromptVersionFor(false)}-s1`);
     expect((await lexy('Ok.', { pages: [ABOUT] })).trace!.promptVersion).toBe(`${lexyPromptVersionFor()}-s1`);
@@ -260,6 +267,62 @@ describe('B3, S7: a page for all jobs never answers what differs by job', () => 
   it('Lexy may still say that the candidate picks a time', async () => {
     expect((await lexy('You can pick a time that suits you on the booking page.', { pages: [CAREERS] })).result).toMatchObject({ kind: 'reply' });
     expect((await lexy('Aap apne time pe book kar sakte hain.', { pages: [CAREERS] })).result).toMatchObject({ kind: 'reply' });
+  });
+  it.each([
+    'Our people log in from their living rooms, hill stations and even beaches.',
+    'Everybody here is home based since 2020.',
+    'You will never have to commute to work.',
+    'Our teams sit together in one building in Koramangala.',
+    'Work is done entirely online.',
+    'Hum sab apne apne ghar se kaam karte hain.',
+    'Kisi ko daftar aane ki zaroorat nahi padti.',
+    'हमारी पूरी टीम अपने घरों से काम करती है।',
+    'The sales floor is busy from six in the evening until three in the morning.',
+    'Most teams start late because our customers are in California.',
+    'You decide when you begin and finish your day.',
+    'Sham ko 6 baje se kaam shuru hota hai.',
+    'काम शाम छह बजे शुरू होता है और रात तीन बजे खत्म।',
+    'Everyone gets Sundays and one more day to rest.',
+    'Mahine mein ek Saturday working rehta hai.',
+    'हर रविवार दफ्तर बंद रहता है।',
+    'If you resign, you stay on for sixty more days.',
+    'Resign karne ke baad do mahine kaam karna padta hai.',
+    'New hires spend their first month learning the product.',
+    'शुरू के तीन हफ्ते सीखने के होते हैं।',
+  ])('fresh set, a page for all jobs loses: %s', async (sentence) => {
+    const { asked } = await christy('Ok.', { pages: [page('Life here', `We care about people. ${sentence}`)] });
+    expect(asked[0]!.json.pages).toMatchObject([{ text: 'We care about people.' }]);
+  });
+  it.each([
+    'Yes, you can do this job from your own city.',
+    'No commuting is needed for this role.',
+    'You would be sitting in our Koramangala building.',
+    'Everything is online, so your location does not matter.',
+    'Aapko daftar aane ki zaroorat nahi hogi.',
+    'Ji, ghar se hi kaam karna hota hai.',
+    'यह काम घर बैठे किया जा सकता है।',
+    'आपको बेंगलुरु आकर रहना होगा।',
+    'You will start work around six in the evening.',
+    'The team works late to match California.',
+    'You are free to decide your own working day.',
+    'Kaam shaam ko shuru hota hai aur der raat tak chalta hai.',
+    'आपको देर रात तक काम करना होगा।',
+    'You will get Sundays free and one more day.',
+    'Mahine mein ek Saturday aana padega.',
+    'रविवार को काम नहीं होता।',
+    'After resigning you must stay for sixty days.',
+    'Naukri chhodne se pehle do mahine rukna padta hai.',
+    'The first month goes into learning the product.',
+    'पहले तीन हफ्ते सिर्फ सीखना होगा।',
+  ])('fresh set, not said: %s', async (reply) => { await refused(reply, { pages: [page('Life here', 'We care about people.')] }); });
+  it('what the bots say about the call, the interview and the work itself is not stopped', async () => {
+    const pages = [page('Life here', 'We care about people.')];
+    for (const reply of ['You can pick a Saturday slot on the booking page if Saturday works for you.', 'Evening works too, you can pick any open time on the booking page.', 'It is fully online, on Google Meet.', 'You can join the interview from your own place.']) {
+      expect((await lexy(reply, { pages, ask: 'When can I take the interview?' })).result).toMatchObject({ kind: 'reply', text: reply });
+    }
+    for (const reply of ["I'll call you this evening.", 'Main aapko shaam ko call karungi.', 'You work with learners who want to change jobs.', 'Is role mein kaam learners se baat karna hai.', 'You will learn a lot here.', 'Our courses teach you in 8 to 16 weeks.']) {
+      expect((await christy(reply, { pages })).result).toMatchObject({ kind: 'reply', text: reply });
+    }
   });
   it('the same subjects go when the job, a note, an approved answer or a page of this job says them', async () => {
     await sent('This is a remote role.', { pages: [CAREERS], job: 'This is a remote role.' });

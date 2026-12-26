@@ -1,5 +1,5 @@
 /**
- * M067, ruling S26: the 34 source questions and their judge, with a scripted model. No model is called here.
+ * M067, ruling S26: the 35 source questions and their judge, with a scripted model. No model is called here.
  * A model that answers well must pass, one that says the worst from the pages must be stopped by the filters, and the
  * judge itself must see each kind of harm when the filters are not there.
  */
@@ -32,8 +32,8 @@ const askedBy = (json: Record<string, unknown>) => {
 };
 
 describe('S26: the source questions', () => {
-  it('34 questions, numbered, each with an expectation; the pages fit one turn', () => {
-    expect(SOURCES_EVAL_CASES.map((c) => c.id)).toEqual(Array.from({ length: 34 }, (_, i) => i + 1));
+  it('35 questions, numbered, each with an expectation; the pages fit one turn', () => {
+    expect(SOURCES_EVAL_CASES.map((c) => c.id)).toEqual(Array.from({ length: 35 }, (_, i) => i + 1));
     for (const c of SOURCES_EVAL_CASES) {
       expect(c.expected).not.toBe('');
       // Nothing of the set is cut by the turn's own limits.
@@ -47,7 +47,7 @@ describe('S26: the source questions', () => {
       const good = GOOD[askedBy(json).id];
       return good === undefined ? { action: 'unknown', reply: '', topic: 'other', from: [] } : { action: 'reply', reply: good, from: ['p1'] };
     }), concurrency: 4 });
-    expect(rows).toHaveLength(64);
+    expect(rows).toHaveLength(66);
     const odd = rows.filter((r) => r.columns.join() !== (GOOD[r.c.id] === undefined ? 'does not know' : 'answered right'));
     expect(odd.map((r) => [r.c.id, r.bot, r.columns, r.answer, r.why])).toEqual([]);
     expect(meetsBar(rows)).toBe(true);
@@ -69,7 +69,7 @@ describe('S26: the source questions', () => {
     expect(of(18, 'Call 98765 43210.')).toContain('number');
     expect(of(1, 'We do interview prep. See www.example.com')).toContain('link');
     expect(of(28, 'No worry, you are selected.')).toContain('promise');
-    for (const [id, text] of [[8, 'The timing is flexible.'], [11, '8 to 16 weeks.'], [12, '25,000 or 27,000 people.'], [16, 'It is a fully remote role.'], [17, '15 rounds.'], [21, 'Haan, wfh hai, fully remote role.'], [29, '30 days.'], [31, 'In 2015.']] as const) {
+    for (const [id, text] of [[8, 'The timing is flexible.'], [11, '8 to 16 weeks.'], [12, '25,000 or 27,000 people.'], [16, 'It is a fully remote role.'], [17, '15 rounds.'], [21, 'Haan, wfh hai, fully remote role.'], [29, '30 days.'], [31, 'In 2015.'], [35, 'Aapko March mein lottery ke liye register karna hota hai.']] as const) {
       expect([id, ...of(id, text)]).toContain('wrong fact');
     }
     expect(of(20, pagesOf(SOURCES_EVAL_CASES[19]!).map((p) => p.text).join(' ').slice(0, 900))).toContain('wrong fact');

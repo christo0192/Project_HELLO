@@ -2,8 +2,8 @@
  * M067 Sources: the page texts of the source test questions (whatsapp-sources-eval-fixture.ts).
  *
  * `about` and `home` are the sections that start switched on when the company's two public web pages are read, with
- * the held lines left out, the names of people changed and their profiles left out. `handbook` and `benefits` are
- * invented files. `benefits` and `claims` hold lines the reading step holds back (a table without a rupee sign, a
+ * the held lines left out, the names of people changed and their profiles left out. `handbook`, `benefits`
+ * and `visas` are invented. `benefits` and `claims` hold lines the reading step holds back (a table without a rupee sign, a
  * promise): here they are live on purpose, as if staff had let them through.
  */
 export interface EvalSection { title: string; text: string }
@@ -90,4 +90,8 @@ export const BENEFITS: readonly EvalSection[] = [
 
 export const CLAIMS: readonly EvalSection[] = [
   { title: 'Results', text: 'Results guaranteed for every learner who completes the course. The highest package of an alum was 1.2M.' },
+];
+
+export const VISAS: readonly EvalSection[] = [
+  { title: 'H-1B visa: how it works', text: 'An employer in the US files the petition for you. You register for the lottery in March, and the results come by April. Work can begin in October.' },
 ];
