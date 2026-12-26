@@ -11329,8 +11329,8 @@ def classify_midcall_withdrawal(text: Any) -> str | None:
         return None
     if (
         _wd_first_unvetoed(
-            _WD_OPT_OUT_RE, _GATE_KEEP_NUMBER_RE.sub(" ", value), now_scope=False) is not None
-        or _only_a_stop(_GATE_KEEP_NUMBER_RE.sub(" ", value))
+            _WD_OPT_OUT_RE, _without_keep_number(value), now_scope=False) is not None
+        or _only_a_stop(_without_keep_number(value))
     ):
         return MIDCALL_OPT_OUT
     withdraw = _wd_first_unvetoed(_WD_WITHDRAW_RE, value, now_scope=True)
@@ -11438,10 +11438,15 @@ def opt_out_is_not_now(text: Any) -> bool:
     return timed or bool(_NOT_NOW_CALL_AT_RE.search(rest) or _NOT_NOW_BUSY_RE.search(rest))
 
 
-#: "Don't delete my number" and "did you block my number?" ask for no such thing.
-_GATE_KEEP_NUMBER_RE = re.compile(
-    r"\b(?:do(?:n'?t|\s+not)|(?:did|have|has)\s+\w+)\s+(?:please\s+|already\s+)?"
-    r"(?:remove|delete|block)[a-z]*\s+(?:my|this)\b", re.IGNORECASE)
+#: "Did you block my number?" asks for no such thing.
+_ASKS_ABOUT_NUMBER_RE = re.compile(
+    r"\b(?:did|have|has)\s+\w+\s+(?:already\s+)?(?:remove|delete|block)[a-z]*\s+(?:my|this)\b", re.IGNORECASE)
+
+
+def _without_keep_number(value: str) -> str:
+    """The turn without what asks us to KEEP them: "don't delete my number"."""
+    return _ASKS_ABOUT_NUMBER_RE.sub(" ", phone_inbound.without_keep_requests(value))
+
 
 #: ONE READER FOR BOTH MOMENTS. `_ask_clean` first writes a turn the same way
 #: however it was said: small words and stutters out, contractions opened, Hindi
@@ -11869,7 +11874,7 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     found = classify_midcall_withdrawal(value)
     if _a_decline_with_a_request(found, value):
         return MIDCALL_UNSURE
-    if found != MIDCALL_OPT_OUT or _only_a_stop(_GATE_KEEP_NUMBER_RE.sub(" ", value), sure=True):
+    if found != MIDCALL_OPT_OUT or _only_a_stop(_without_keep_number(value), sure=True):
         return found
     if (_DEVANAGARI_RE.search(value) or phone_inbound.asks_for_the_list(value)) and (
             phone_inbound.nothing_but_the_order(value)):
@@ -11901,6 +11906,8 @@ def _only_a_stop(text: Any, *, sure: bool = False) -> bool:
     clean = _ask_clean(text)
     if re.search(r"\bsa(?:id|y) sorry\b", str(text), re.IGNORECASE):
         return False
+    if not sure:  # "why don't you delete my number?" is an order, in a tone worth a question
+        clean = re.sub(r"\bwhy do not you (?=(?:just )?(?:delete|remove|take|stop)\b)", "please ", clean)
     if "?" in clean and not re.search(r"\b(?:(?:can|could|will|would) you|please)\b", clean):
         return False
     clean, said = _ASK_SAID_RE.subn(" ", clean)
@@ -11960,7 +11967,7 @@ def gate_reply_is_a_stop(text: Any) -> bool:
     stop calling this number"; and in `classify_answer_text`, which decides
     alone when the judge is down.
     """
-    text = _GATE_KEEP_NUMBER_RE.sub(" ", _wd_normalise(text))
+    text = _without_keep_number(_wd_normalise(text))
     if opt_out_is_not_now(text):
         return False
     if classify_midcall_withdrawal(text) == MIDCALL_OPT_OUT:

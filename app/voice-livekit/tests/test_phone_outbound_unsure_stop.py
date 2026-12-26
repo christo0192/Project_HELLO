@@ -128,6 +128,42 @@ class TestTheReaderOfTheLeg(unittest.TestCase):
                                  phone.classify_midcall_withdrawal(text))
 
 
+#: The opposite of a stop, and orders that only look like it.
+KEEP_ME = (
+    "Please don't delete my number.", "Do not remove my number from your list.", "Don't remove my number.",
+    "Please do not delete my details.", "Don't take me off your list.", "Don't take my number off the list.",
+    "Never delete my number.", "Don't block my number.", "Please don't remove me from the list, I want this job.",
+    "I don't want you to remove my number.", "You should not delete my number.", "Mera number delete mat karo.",
+    "Mera number mat hatao.", "Did you delete my number?")
+REMOVE_ME = (
+    "Why don't you just remove my number.", "You don't remove my number, stop calling me.",
+    "Don't call me and remove my number.", "Don't call me again, delete my number.",
+    "Please remove my number, don't call.", "Remove my number from your list.",
+    "Don't delete my number, just stop calling me.")
+
+
+class TestKeepMyNumber(unittest.TestCase):
+    def test_a_request_to_keep_the_number_is_no_stop(self):
+        for inbound in (False, True):
+            read = phone.midcall_withdrawal_reader(inbound=inbound)
+            for text in KEEP_ME:
+                with self.subTest(text, inbound=inbound):
+                    self.assertIsNone(read(text))
+                    self.assertFalse(agent_mod._gate_words_are_a_stop(text, inbound=inbound))
+                    # Nor is it a yes to the recording.
+                    self.assertNotEqual(agent_mod.classify_answer_text(text), phone.CLASSIFY_HUMAN)
+
+    def test_an_order_beside_it_stays_one(self):
+        for inbound in (False, True):
+            read = phone.midcall_withdrawal_reader(inbound=inbound)
+            for text in REMOVE_ME:
+                with self.subTest(text, inbound=inbound):
+                    self.assertIn(read(text), (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE))
+                    self.assertTrue(agent_mod._gate_words_are_a_stop(text, inbound=inbound))
+        self.assertEqual(phone.classify_outbound_midcall_withdrawal(
+            "Why don't you delete my number?"), phone.MIDCALL_UNSURE)
+
+
 class TestWhoLosesTheRecording(unittest.TestCase):
     """Words the gate had not read when the line dropped."""
 
