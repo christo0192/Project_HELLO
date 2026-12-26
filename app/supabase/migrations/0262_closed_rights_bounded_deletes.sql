@@ -13,10 +13,10 @@
 --    A function that signed-in staff must call needs an explicit grant to `authenticated`, as before. A
 --    function outside `screening_v2` that the server must call needs one to `service_role`.
 --
--- 3. Signed-in staff could read 19 tables straight from the database with their own login, past the rules
---    the API applies (it leaves out phone numbers for a viewer, for example). The web app reads three of
---    them, for the live call panel: call_sessions, transcript_turns and assessments. The right to read the
---    others is taken away. The row rules of those tables stay, for a right that may be given back.
+-- 3. The web app reads three tables straight from the database, for the live call panel: call_sessions,
+--    transcript_turns and assessments. Everything else goes through the API, which decides what each role
+--    may see. The unused direct read rights on the other tables are taken away. Their row rules stay, for
+--    a right that may be given back.
 --
 -- Forward only. No table is read or written. To undo the rule for new functions and the third part (a
 -- function that is closed here needs its own grant to be opened again):

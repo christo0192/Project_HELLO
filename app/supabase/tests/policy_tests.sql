@@ -24917,7 +24917,7 @@ begin
                      and (x->>'attempts')::int = 1 and x->>'status' is null and x->>'history_read_at' is null)
        from jsonb_array_elements(v_claim->'claimed') x)
     and (select count(*) from screening_v2.ashby_application_progress p
-          where p.application_link_id = any (v_links[3:4]) and p.next_check_at = v_t0 + interval '120 seconds') = 2,
+          where p.application_link_id = any (v_links[3:4]) and p.leased_until = v_t0 + interval '120 seconds') = 2,
     v_claim::text);
   perform _policy_tests.assert('0139: a link an erasure ended, or whose candidate asked for restriction, is never seeded',
     not exists (select 1 from screening_v2.ashby_application_progress where application_link_id in (v_erased, v_held)),
@@ -26647,6 +26647,123 @@ select _policy_tests.assert(
   (select count(*) from screening_v2.phone_control where control_key = 'default') = 1
   and (select halted_at is null from screening_v2.phone_control where control_key = 'default'),
   'a 0114 block left the kill switch engaged');
+
+-- ═══════════════════════════════════════════════════════════════════════
+-- 0263: the lease of a progress row has its own column, so a claim is an update
+-- in place: it leaves the due time and the impact marks alone. A result, a nudge
+-- and a backfill end the lease; a read that lost it is refused.
+-- ═══════════════════════════════════════════════════════════════════════
+
+select _policy_tests.assert(
+  '0263: the lease column is in no index and no trigger watches it',
+  not exists (select 1 from pg_index x join pg_attribute a on a.attrelid = x.indrelid and a.attnum = any (x.indkey)
+               where x.indrelid = 'screening_v2.ashby_application_progress'::regclass
+                 and a.attname in ('leased_until', 'attempts'))
+  and not exists (select 1 from pg_trigger g where g.tgrelid = 'screening_v2.ashby_application_progress'::regclass
+                   and not g.tgisinternal and pg_get_triggerdef(g.oid) ~ 'leased_until|attempts'),
+  'an index or a trigger on the lease makes every claim a full row write again'
+);
+
+select _policy_tests.assert(
+  '0263: no plain index repeats the index of a unique constraint, phone tables aside',
+  (select count(*) from pg_index a
+     join pg_index b on b.indrelid = a.indrelid and b.indexrelid <> a.indexrelid and b.indisunique
+                    and b.indkey::text = a.indkey::text and b.indclass::text = a.indclass::text
+                    and b.indoption::text = a.indoption::text and b.indpred is null and b.indexprs is null
+     join pg_class c on c.oid = a.indrelid
+    where c.relnamespace = 'screening_v2'::regnamespace and c.relname not like 'phone%'
+      and not a.indisunique and a.indpred is null and a.indexprs is null) = 0
+  and (select count(*) from pg_constraint where conname in ('uq_transcript_turns_session_turn', 'uq_candidate_grants_digest',
+         'uq_candidate_invites_digest', 'uq_appeal_grants_digest', 'uq_retention_category')) = 5,
+  'the unique constraint already has the index'
+);
+
+do $$
+declare
+  v_t0    timestamptz := date_trunc('second', now()) + interval '2000 days';
+  v_link  uuid;
+  v_id    uuid;
+  v_row   screening_v2.ashby_application_progress%rowtype;
+  v_x     jsonb;
+  v_json  jsonb;
+  v_marks bigint;
+  v_i     integer;
+  v_out   text;
+  v_ok    jsonb := jsonb_build_object('outcome', 'ok', 'next_check_at', v_t0 + interval '6 hours',
+                     'application', jsonb_build_object('status', 'Archived'), 'history', null);
+begin
+  for v_i in 1..200 loop
+    v_json := screening_v2.claim_ashby_progress_due(50, 3600, 0, v_t0);
+    exit when jsonb_array_length(v_json->'claimed') = 0;
+  end loop;
+  insert into screening_v2.ashby_application_links (external_application_id, external_job_id)
+  values ('pol263-app', 'pol263-job') returning id into v_link;
+  insert into screening_v2.ashby_application_progress (application_link_id, status, next_check_at, created_at, updated_at)
+  values (v_link, 'Active', v_t0 - interval '5 minutes', v_t0 - interval '1 day', v_t0 - interval '1 day') returning id into v_id;
+
+  -- A claim holds the row and touches nothing else.
+  v_marks := (select count(*) from screening_v2.impact_application_dirty);
+  v_x := screening_v2.claim_ashby_progress_due(50, 120, 0, v_t0)->'claimed'->0;
+  select * into v_row from screening_v2.ashby_application_progress where id = v_id;
+  perform _policy_tests.assert('0263: a claim leaves the due time and the impact marks alone',
+    (v_x->>'progress_id')::uuid = v_id and (v_x->>'lease_until')::timestamptz = v_t0 + interval '120 seconds'
+    and v_row.leased_until = v_t0 + interval '120 seconds' and v_row.next_check_at = v_t0 - interval '5 minutes'
+    and v_row.attempts = 1 and v_row.updated_at = v_t0 - interval '1 day'
+    and (select count(*) from screening_v2.impact_application_dirty) = v_marks,
+    coalesce(v_x::text, 'nothing claimed') || row_to_json(v_row)::text);
+
+  -- A nudge in the middle: the row keeps its earlier due time, loses the lease, and the read is refused.
+  v_json := screening_v2.nudge_ashby_application_progress('pol263-app', v_t0 + interval '10 seconds');
+  select * into v_row from screening_v2.ashby_application_progress where id = v_id;
+  perform _policy_tests.assert('0263: a nudge during a read ends the lease and never delays the row',
+    v_json->>'status' = 'marked' and v_row.leased_until is null and v_row.next_check_at = v_t0 - interval '5 minutes',
+    v_json::text || row_to_json(v_row)::text);
+  v_json := screening_v2.record_ashby_application_progress(v_id, (v_x->>'lease_until')::timestamptz, v_t0 + interval '11 seconds', v_ok);
+  perform _policy_tests.assert('0263: the read that a nudge overtook is refused',
+    v_json->>'status' = 'lease_lost' and (select status = 'Active' from screening_v2.ashby_application_progress where id = v_id),
+    v_json::text);
+
+  -- The lease has run out, the read is still under way, nobody took the row again: a nudge refuses it too.
+  v_x := screening_v2.claim_ashby_progress_due(50, 120, 0, v_t0 + interval '20 seconds')->'claimed'->0;
+  v_json := screening_v2.nudge_ashby_application_progress('pol263-app', v_t0 + interval '150 seconds');
+  v_json := v_json || screening_v2.record_ashby_application_progress(v_id, (v_x->>'lease_until')::timestamptz, v_t0 + interval '151 seconds', v_ok);
+  perform _policy_tests.assert('0263: a nudge after the lease ran out still refuses the read under way',
+    v_json->>'status' = 'lease_lost', v_json::text);
+
+  -- A backfill in the middle of a read.
+  update screening_v2.ashby_progress_runs set finished_at = greatest(started_at, v_t0) where mode = 'backfill' and finished_at is null;
+  v_x := screening_v2.claim_ashby_progress_due(50, 120, 0, v_t0 + interval '160 seconds')->'claimed'->0;
+  v_json := screening_v2.start_ashby_progress_backfill('00000000-0000-4000-8000-0000000000ad', v_t0 + interval '161 seconds');
+  perform _policy_tests.assert('0263: a backfill ends every lease',
+    v_json->>'status' = 'started' and (v_x->>'progress_id')::uuid = v_id
+    and not exists (select 1 from screening_v2.ashby_application_progress p
+                      join screening_v2.ashby_progress_covered_links() c on c.link_id = p.application_link_id
+                     where p.leased_until is not null),
+    v_json::text);
+  v_json := screening_v2.record_ashby_application_progress(v_id, (v_x->>'lease_until')::timestamptz, v_t0 + interval '162 seconds', v_ok);
+  perform _policy_tests.assert('0263: the read that a backfill overtook is refused', v_json->>'status' = 'lease_lost', v_json::text);
+
+  -- Every kind of result ends the lease, and only once.
+  foreach v_out in array array['ok', 'error', 'deferred', 'gone'] loop
+    update screening_v2.ashby_application_progress set next_check_at = v_t0, leased_until = null where id = v_id;
+    v_i := 0;
+    for v_x in select x from jsonb_array_elements(screening_v2.claim_ashby_progress_due(50, 120, 0, v_t0 + interval '200 seconds')->'claimed') x
+                where (x->>'progress_id')::uuid = v_id loop
+      v_i := v_i + 1;
+      v_json := screening_v2.record_ashby_application_progress(v_id, (v_x->>'lease_until')::timestamptz, v_t0 + interval '201 seconds',
+                  v_ok || jsonb_build_object('outcome', v_out, 'error_code', 'timeout'));
+    end loop;
+    select * into v_row from screening_v2.ashby_application_progress where id = v_id;
+    perform _policy_tests.assert('0263: a result (' || v_out || ') ends the lease and sets the next due time',
+      v_i = 1 and v_json->>'status' = 'ok' and v_row.leased_until is null
+      and v_row.next_check_at = case when v_out = 'gone' then 'infinity'::timestamptz else v_t0 + interval '6 hours' end,
+      v_json::text || row_to_json(v_row)::text);
+    v_json := screening_v2.record_ashby_application_progress(v_id, v_t0 + interval '320 seconds', v_t0 + interval '202 seconds', v_ok);
+    perform _policy_tests.assert('0263: a second result (' || v_out || ') under the same lease is refused',
+      v_json->>'status' = 'lease_lost', v_json::text);
+  end loop;
+end;
+$$;
 
 -- ═══════════════════════════════════════════════════════════════════════
 -- Verdict (includes all Phase 1 and Phase 2 WS-A tests above)
