@@ -98,6 +98,7 @@ import {
   phoneRuntimeDegradeReasons,
 } from '../lib/phone-runtime/health.js';
 import { wake } from '../lib/wake-bus.js'; // M045 S3
+import { inboundServerRuntime } from '../integrations/livekit-phone-inbound/server/runtime.js'; // M065
 import {
   createPhoneDueRpcReader,
   type PhoneDueGateAnswer,
@@ -276,6 +277,8 @@ export interface PhoneApiDeps {
   dueGate?: (input: { now: Date }) => Promise<PhoneDueGateAnswer>;
   /** M045 S5a. Injected `phone_due_stuck_sessions` read for `/health`. Production builds one lazily. */
   stuckSessions?: () => Promise<number>;
+  /** M065. Injected health of the inbound call server. Production asks the process's own runtime. */
+  inboundServerHealth?: () => Promise<Record<string, unknown> | null>;
 }
 
 export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
@@ -309,6 +312,8 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
   const stuckSessions: (() => Promise<number>) | undefined =
     deps.stuckSessions ?? (deps.stores ? undefined : () => dueReader().stuckSessions());
 
+  const inboundServerHealth = deps.inboundServerHealth
+    ?? (deps.stores ? async () => null : () => inboundServerRuntime().health());
   const config = () => loadPhoneScreeningConfig(deps.configSource ?? process.env);
   const now = (): Date => deps.now?.() ?? new Date();
 
@@ -660,6 +665,9 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
     // a disabled screening flag and an unreadable backlog are both states in
     // which an operator still needs to know whether the loops are turning.
     const runtimeBlock = phoneRuntimeView(now());
+    // M065: the inbound call server. In all three answers, like the block above: it has its own switches. It
+    // reports a failed read inside itself (`readable: false`), waits at most 1.5 s and never throws.
+    const inboundBlock = { server: await inboundServerHealth() };
     if (!cfg.screeningEnabled) {
       res.json({
         ok: true,
@@ -680,6 +688,7 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
         stuck_terminal_sessions: null,
         residuals: residualBlock(),
         runtime: runtimeBlock,
+        inbound: inboundBlock,
       });
       return;
     }
@@ -720,6 +729,7 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
         stuck_terminal_sessions: null,
         residuals: residualBlock(),
         runtime: runtimeBlock,
+        inbound: inboundBlock,
       });
       return;
     }
@@ -832,6 +842,7 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
       stuck_terminal_sessions: stuckTerminalSessions,
       residuals: residualBlock(),
       runtime: runtimeBlock,
+      inbound: inboundBlock,
     });
   }
 
