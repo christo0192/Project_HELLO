@@ -81,10 +81,10 @@ describe('0255: the body is 0083 plus one marked hunk', () => {
     expect(code).toContain('when unique_violation or check_violation or raise_exception then');
   });
 
-  it('the drift check is the last of the list so far and its token is new in this body', () => {
+  it('the drift check is in the list once and its token is new in this body', () => {
     const drift = repoFile('scripts/verify-prod-function-drift.sh');
-    expect(drift).toContain('  "screening_v2.phone_callback_press(uuid,timestamptz)|PCB01"\n'
-      + '  "screening_v2.abandon_phone_attempt_infra(uuid,integer,timestamptz)|phone_slot_not_put_back"\n)\n');
+    const entry = '\n  "screening_v2.abandon_phone_attempt_infra(uuid,integer,timestamptz)|phone_slot_not_put_back"\n';
+    expect(drift.split(entry)).toHaveLength(2);
     expect(hunk).toContain('phone_slot_not_put_back');
     expect(declaration(M0083)).not.toContain('phone_slot_not_put_back');
   });
