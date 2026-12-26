@@ -136,7 +136,7 @@ const NAMES = [
  * Later migrations that really touch what 0130 declares, each with the reason why its claims still
  * hold. Any other later migration needs no entry: support/migration-touches.ts reads it and finds nothing.
  */
-const PROTECTED = { functions: FUNCTIONS, columns: COLUMNS, names: NAMES };
+const PROTECTED = { functions: FUNCTIONS, columns: COLUMNS, names: NAMES.map((n) => `ashby_application_links.${n}`) };
 const REVIEWED: Record<string, string> = {
   '0144_r1_meet_public_import.sql': 'widens the intake_type CHECK by one value and lifts the profile claim plus one marked hunk (r1-meet-public-import-migration.test.ts)',
   '0152_ashby_ai_interview_mappings.sql': 'lifts the profile claim plus one marked hunk',

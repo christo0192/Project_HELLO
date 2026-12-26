@@ -21,8 +21,9 @@
  * of them needs no entry anywhere.
  *
  * Limits: a protected name that is itself glued together from pieces ('ashby_' || 'progress_runs')
- * is seen only as "dynamic SQL", never by name; and a change made outside the migrations is not seen
- * at all (scripts/verify-prod-function-drift.sh reads the live functions).
+ * is seen only as "dynamic SQL", never by name; a statement that runs one readable string and one
+ * unreadable variable shows only the first; and a change made outside the migrations is not seen at
+ * all (scripts/verify-prod-function-drift.sh reads the live functions).
  *
  * Not a `.test.ts` file, so vitest does not collect it as a suite.
  */
@@ -44,7 +45,10 @@ export interface ProtectedObjects {
   /** Tables whose rows many functions write: what a function writes later does not count, all else does. */
   shapes?: readonly string[];
   functions?: readonly string[];
-  /** Constraints and triggers of tables that are shared with other work: any use of the name counts. */
+  /**
+   * `table.name`: constraints, triggers and indexes of tables that are shared with other work. Any
+   * statement that names it counts, and so does one that renames, moves or drops its table.
+   */
   names?: readonly string[];
   /** `table.column` of tables that are shared with other work: any statement about the column counts. */
   columns?: readonly string[];
@@ -72,12 +76,19 @@ function skipBlockComment(sql: string, at: number): number {
   throw new Error('unterminated block comment');
 }
 
-/** End (exclusive) and text of the quoted run that starts at `at`; `''` is one quote. */
+/**
+ * End (exclusive) and text of the quoted run that starts at `at`; `''` is one quote. In an E'' string a
+ * written line break or tab is a space, and a letter written as a code cannot be compared: it is marked.
+ */
 function readQuoted(sql: string, at: number, quote: string, backslash: boolean): { end: number; text: string } {
   let text = '';
   let i = at + 1;
   while (i < sql.length) {
-    if (backslash && sql[i] === '\\') { text += sql[i + 1] ?? ''; i += 2; }
+    if (backslash && sql[i] === '\\') {
+      const next = sql[i + 1] ?? '';
+      text += /[nrtbf]/.test(next) ? ' ' : /[xuU0-7]/.test(next) ? ' escaped_identifier ' : next;
+      i += 2;
+    }
     else if (sql[i] !== quote) { text += sql[i]; i += 1; }
     else if (sql[i + 1] === quote) { text += quote; i += 2; }
     else return { end: i + 1, text };
@@ -85,8 +96,16 @@ function readQuoted(sql: string, at: number, quote: string, backslash: boolean):
   throw new Error(`unterminated ${quote}`);
 }
 
-/** The top-level statements of `sql`. A dollar-quoted body stays inside its statement, read as code. */
-export function readStatements(sql: string): Statement[] {
+const statementCache = new Map<string, readonly Statement[]>();
+/** The top-level statements of `sql`, each text read once. */
+export function readStatements(sql: string): readonly Statement[] {
+  let statements = statementCache.get(sql);
+  if (!statements) statementCache.set(sql, (statements = parseStatements(sql)));
+  return statements;
+}
+
+/** A dollar-quoted body stays inside its statement, read as code. */
+function parseStatements(sql: string): Statement[] {
   const statements: Statement[] = [];
   let code = '';
   let literals: string[] = [];
@@ -184,6 +203,8 @@ function relationUse(segment: string, before: string, after: string, strict: boo
   const write = /\b(insert into|update|delete from|merge into)(?: only)? $/.exec(before);
   if (write && !/\bfor (?:no key )?update $/.test(before)) return write[1];
   if (/\breferences $/.test(before)) return 'references';
+  // Read next to another table: `from a, t` and `delete from a using t`.
+  if (!DDL_HEAD.test(segment) && /\b(?:from|using)\b.*, \(* ?$|\busing(?: only)? \(* ?$/.test(before)) return null;
   if (/\b(?:from|join)(?: only| lateral)* \(* ?$/.test(before) && !/^copy\b/.test(segment)) return null;
   const head = DDL_HEAD.test(segment);
   // A column or a type of it: `t.id`, `t%rowtype`. In DDL only a comment names a column this way.
@@ -220,24 +241,65 @@ const SQL_TEXT = /^\s*(?:select|with|lock|set|reset|analyze|vacuum|refresh|reind
 const OBJECT_KIND =
   /^(?:table|view|function|procedure|routine|index|trigger|policy|rule|type|sequence|schema|domain|constraint|into|from|on|only|if|not|exists|or|replace|unique|materialized|concurrently|all)$/;
 
-/** Does this built statement say in plain text what it changes? */
-function targetIsReadable(text: string): boolean {
+/** A piece of SQL text that a statement runs. `open`: more text may be glued to its end. */
+interface Built { text: string; open: boolean }
+
+/** What this built statement changes (one name or a list), as far as its text says; undefined when it says nothing. */
+function targetOf(text: string): string | undefined {
   const flat = text.replace(/\s+/g, ' ').trim();
   const direct =
-    /^(?:alter|drop|create(?: or replace)?|truncate|insert|update|delete|merge)(?: (?:table|view|function|procedure|into|from|only|if|not|exists|type|sequence|schema))* (\S+)/.exec(flat);
-  const viaOn = /^(?:create|drop|alter|comment|grant|revoke)\b.*? on (?:(?:table|function|procedure|only) )*(\S+)/.exec(flat);
+    /^(?:alter|drop|create(?: or replace)?|truncate|insert|update|delete|merge)(?: (?:table|view|function|procedure|into|from|only|if|not|exists|type|sequence|schema))* ([^\s,]+(?: ?, ?[^\s,]+)*)/.exec(flat);
+  const viaOn = /^(?:create|drop|alter|comment|grant|revoke)\b.*? on (?:(?:table|function|procedure|only) )*([^\s,]+(?: ?, ?[^\s,]+)*)/.exec(flat);
   const usesOn = /^(?:create(?: or replace)?(?: unique| constraint)* (?:index|trigger|policy|rule)|(?:drop|alter) (?:trigger|policy|rule)|comment|grant|revoke)\b/.test(flat);
-  const target = (usesOn ? viaOn : direct)?.[1];
-  // `grant <role> to <role>` has no object.
-  if (/^(?:grant|revoke) \w+ (?:to|from)\b/.test(flat)) return true;
-  return target !== undefined && !OBJECT_KIND.test(target) && !/%|\|\||^'/.test(target) && !/\.$/.test(target);
+  return (usesOn ? viaOn : direct)?.[1];
 }
 
+/** The target is the last word of a text that more text may be glued to, so the word may go on. */
+const targetIsCut = ({ text, open }: Built): boolean => {
+  const target = targetOf(text);
+  return open && target !== undefined && /[\w$]$/.test(target) && text.endsWith(target);
+};
+
+/** Does this built statement say in plain text what it changes? */
+function targetIsReadable(built: Built): boolean {
+  // `grant <role> to <role>` has no object.
+  if (/^\s*(?:grant|revoke)\s+\w+\s+(?:to|from)\b/.test(built.text)) return true;
+  const target = targetOf(built.text);
+  return target !== undefined && !OBJECT_KIND.test(target) && !/%|\|\||^'/.test(target) && !/\.$/.test(target) && !targetIsCut(built);
+}
+
+const builtCache = new WeakMap<Statement, readonly Built[]>();
 /** The change statements a top-level statement builds and runs, if it runs any text. */
-function builtChanges(statement: Statement): string[] {
-  if (!RUNS_TEXT.test(statement.code)) return [];
-  const inBody = statement.code.split(';').map((s) => s.trim()).filter((s) => /%(?:\d+\$)?[is]\b/.test(s) && BUILT_CHANGE.test(s));
-  return [...statement.literals.filter((l) => BUILT_CHANGE.test(l)), ...inBody];
+function builtChanges(statement: Statement): readonly Built[] {
+  let built = builtCache.get(statement);
+  if (!built) builtCache.set(statement, (built = findBuiltChanges(statement)));
+  return built;
+}
+
+function findBuiltChanges({ code, literals }: Statement): Built[] {
+  if (!RUNS_TEXT.test(code)) return [];
+  const glues = /\|\||\bconcat(?:_ws)?\b|\bstring_agg\b|\bformat\b/.test(code);
+  // `execute '..'` and `execute format('..', ..)` run that text and nothing else.
+  const alone = (i: number) => code.split(';').some((part) => new RegExp(`\\bexecute (?:format ?\\( ?)?'${i}'`).test(part) && !part.includes('||'));
+  const inStrings = literals.map((text, i): Built => ({ text, open: glues && !alone(i) }));
+  const parts = code.split(';').map((s) => s.trim());
+  const inBody = parts
+    .map((text, i): Built => ({ text, open: /^\|\|/.test(parts[i + 1] ?? '') }))
+    .filter(({ text, open }) => open || /%(?:\d+\$)?[is](?![a-z])/.test(text));
+  return [...inStrings, ...inBody].filter(({ text }) => BUILT_CHANGE.test(text));
+}
+
+/** In a loop over names in the text: does each name stand on its own, with nothing glued to it? */
+function loopedNamesAreWhole(statement: Statement, built: readonly Built[]): boolean {
+  const { code, literals } = statement;
+  const format = built.every((b) => !targetIsCut(b) && !/[\w$]%|%(?:\d+\$)?[isl][\w$]/.test(targetOf(b.text) ?? ''));
+  const startsWithLetters = (i: string) => /^[\w$]/.test(literals[Number(i)]);
+  const before = [...code.matchAll(/'(\d+)' \|\| (?!')/g)].every((m) => {
+    const text = literals[Number(m[1])];
+    return !/[\w$]$/.test(text) || !built.some((b) => b.text === text);
+  });
+  const after = [...code.matchAll(/(?<!' )\|\| '(\d+)'/g)].every((m) => !startsWithLetters(m[1]));
+  return format && before && after;
 }
 
 /**
@@ -272,7 +334,8 @@ function hiddenTargets(statement: Statement, functions: readonly string[]): stri
   const looped = loopedFunctionNames(statement);
   if (looped) return functions.filter((fn) => looped.some((re) => re.test(fn)));
   // `foreach t in array array['a', 'b']`: the names are in the text, and are matched as strings.
-  return /\bforeach \w+ in array array ?\[/.test(statement.code) && !CATALOG.test(statement.code) ? [] : null;
+  const named = /\bforeach \w+ in array array ?\[/.test(statement.code) && !CATALOG.test(statement.code);
+  return named && loopedNamesAreWhole(statement, built) ? [] : null;
 }
 
 /** Statements that reach every object of the schema, or objects they do not name. */
@@ -283,6 +346,7 @@ function schemaWide(code: string): string | null {
   if (/^(?:drop|reassign) owned\b/.test(code)) return 'drop or reassign owned';
   if (/^drop\b.*\bcascade\b/.test(code) || /^alter table\b.*\bdrop\b.*\bcascade\b/.test(code)) return 'drop with cascade';
   if (/\bescaped_identifier\b/.test(code)) return 'an escaped identifier';
+  if (/^(?:insert into|update|delete from) (?:only )?(?:pg_catalog\.|pg_(?:class|proc|constraint|trigger|policy|index|attribute|namespace)\b)/.test(code)) return 'write to the catalogue';
   return null;
 }
 
@@ -333,8 +397,9 @@ export function touchesOf(sql: string, wanted: ProtectedObjects, learned: Learne
   const relations = [...(wanted.relations ?? []), ...(wanted.shapes ?? [])];
   const shapes = new Set(wanted.shapes ?? []);
   const functions = wanted.functions ?? [];
-  const names = wanted.names ?? [];
-  const columns = (wanted.columns ?? []).map((c) => c.split('.') as [string, string]);
+  const pair = (c: string) => c.split('.') as [string, string];
+  const names = (wanted.names ?? []).map(pair);
+  const columns = (wanted.columns ?? []).map(pair);
   const indexes = learned.indexes.filter(([, table]) => relations.includes(table));
 
   const scanSegment = (segment: string, strict: boolean, inFunction: boolean) => {
@@ -360,34 +425,52 @@ export function touchesOf(sql: string, wanted: ProtectedObjects, learned: Learne
       }
     }
     if (!DDL_HEAD.test(segment)) return;
-    for (const name of names) if (mentions(segment, name).length > 0) found.add(`${headLabel(segment)}: ${name}`);
+    const isAbout = (table: string) => mentions(segment, table).some(({ before }) => /^(?:alter table|comment on column)(?: if exists)?(?: only)? $/.test(before));
+    /** The whole table goes away under its name, and what stands on it with it. */
+    const isLost = (table: string) =>
+      (/ (?:rename to|set schema) /.test(segment) && isAbout(table)) || (/^drop table\b/.test(segment) && mentions(segment, table).length > 0);
+    for (const [table, name] of names) {
+      const switchedOff = / (?:disable|enable) (?:replica |always )?trigger (?:all|user)\b/.test(segment) && isAbout(table);
+      if (mentions(segment, name).length > 0 || switchedOff || isLost(table)) found.add(`${headLabel(segment)}: ${table}.${name}`);
+    }
     for (const [table, column] of columns) {
-      const about = mentions(segment, table).some(({ before }) => /^(?:alter table|comment on column)(?: if exists)?(?: only)? $/.test(before));
-      const whole = about && /^(?:.*) (?:rename to|set schema) /.test(segment);
-      if (whole || (about && new RegExp(`(?<![\\w$])${column}(?![\\w$])`).test(segment))) found.add(`${headLabel(segment)}: ${table}.${column}`);
-      if (/^drop table\b/.test(segment) && mentions(segment, table).length > 0) found.add(`drop table: ${table}.${column}`);
+      if (isLost(table) || (isAbout(table) && new RegExp(`(?<![\\w$])${column}(?![\\w$])`).test(segment))) found.add(`${headLabel(segment)}: ${table}.${column}`);
     }
   };
 
-  const everyName = [...relations, ...functions, ...names];
+  const everyName = [...relations, ...functions, ...names.map(([, name]) => name)];
   // `begin`, `then`, `else` and `loop` stand in front of the next statement of a body.
   const segments = (part: string) => part.split(/\b(?:begin|then|else|loop|declare)\b/).map((t) => t.trim()).filter((t) => t !== '');
+  const scanWide = (part: string) => {
+    for (const text of [part.trim(), ...segments(part)]) {
+      const wide = schemaWide(text);
+      if (wide) found.add(`${wide}: every object`);
+    }
+  };
   for (const statement of readStatements(sql)) {
     const inFunction = /^create(?: or replace)? (?:function|procedure)\b/.test(statement.code);
     for (const part of statement.code.split(';')) {
       for (const segment of segments(part)) scanSegment(segment, false, inFunction);
-      const wide = schemaWide(part.trim());
-      if (wide) found.add(`${wide}: every object`);
+      scanWide(part);
     }
     const commentText = /^comment on\b/.test(statement.code);
     const built = builtChanges(statement);
+    // A statement over names from a list that may drop, rename or move a whole table, or switch off its triggers.
+    const moves = [...built.map((b) => b.text), ...statement.literals].some((t) => /\brename\s+to\b|\bset\s+schema\b|\btrigger\s+(?:all|user)\b|%s\s*$/.test(t));
+    const losesTables = built.some((b) => !targetIsReadable(b) && (/\bdrop\s+table\b/.test(b.text) || (moves && /\balter\s+table\b/.test(b.text))));
     for (const text of commentText ? [] : statement.literals) {
       const flat = text.replace(/"/g, '').replace(/\s+/g, ' ').replace(/ ?\. ?/g, '.').trim();
       if (BUILT_CHANGE.test(flat) || RUNS_TEXT.test(statement.code)) {
-        for (const segment of flat.split(';').flatMap(segments)) scanSegment(segment, true, inFunction);
+        for (const part of flat.split(';')) {
+          for (const segment of segments(part)) scanSegment(segment, true, inFunction);
+          scanWide(part);
+        }
       }
       if (built.length > 0) {
         for (const name of everyName) if (mentions(flat, name).length > 0) found.add(`dynamic SQL: ${name}`);
+        for (const [table, own] of losesTables ? [...names, ...columns] : []) {
+          if (mentions(flat, table).length > 0) found.add(`dynamic SQL: ${table}.${own}`);
+        }
       }
     }
     const hidden = hiddenTargets(statement, functions);

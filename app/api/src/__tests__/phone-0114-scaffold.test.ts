@@ -28,7 +28,9 @@ import {
   checkMembers,
 } from './support/phone-migration.js';
 import { columnChanges, functionChanges, harmless, namedChanges, tableChanges } from './support/migration-touch-cases.js';
-import { declaredFunctions, unregisteredRedeclarations, unreviewedTouches } from './support/migration-touches.js';
+import {
+  declaredFunctions, laterTouches, migrationFiles, unregisteredRedeclarations, unreviewedTouches,
+} from './support/migration-touches.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = path.resolve(HERE, '../../../supabase/migrations');
@@ -40,6 +42,25 @@ const stripComments = (s: string) => s.replace(/--[^\n]*/g, '');
 const literals = (s: string) => [...stripComments(s).matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1]);
 
 const FILE = '0114_phone_outcome_integrity.sql';
+const REGISTERED = PHONE_MIGRATIONS.map((m) => m.name);
+/**
+ * Registered migrations after 0114 and what each declares: the phone bodies that 0114 does not know
+ * (the call routing of 0208, the dial limit of 0199, the hang-up cap of 0195, the booking of 0246 ..).
+ */
+const LATER_PHONE = PHONE_MIGRATIONS.filter((m) => m.name > '0114').map((m) => ({
+  file: migrationFiles().find((f) => f.startsWith(`${m.name}_`))!,
+  functions: declaredFunctions(m.sql),
+}));
+/** `{ file: touches }` of later migrations that touch one of those bodies and are not registered. */
+function touchesOfLaterPhone(madeUp: Record<string, string> = {}): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const { file, functions } of LATER_PHONE) {
+    for (const [name, touches] of Object.entries(laterTouches(file, { functions }, madeUp))) {
+      if (!REGISTERED.includes(name.slice(0, 4))) out[name] = [...new Set([...(out[name] ?? []), ...touches])].sort();
+    }
+  }
+  return out;
+}
 /** Every phone body the extractors can read from 0114 or an older registered migration. */
 const PHONE_FUNCTIONS = [
   ...new Set(PHONE_MIGRATIONS.filter((m) => m.name <= '0114').flatMap((m) => declaredFunctions(m.sql))),
@@ -52,6 +73,19 @@ const NAMES: Record<string, string> = {
   chk_assessments_evidence_shape: 'assessments',
   chk_assessments_evidence_counts: 'assessments',
   trg_phone_control_direct_write_audit: 'phone_control',
+  idx_assessments_evidence_insufficient: 'assessments',
+  // The lists that phone-screening-vocabulary.test.ts compares with the TypeScript.
+  chk_phone_engagements_state: 'phone_engagements',
+  chk_phone_engagements_terminal: 'phone_engagements',
+  chk_phone_call_attempts_state: 'phone_call_attempts',
+  chk_phone_call_attempts_kind: 'phone_call_attempts',
+  chk_phone_call_attempts_prior_state: 'phone_call_attempts',
+  chk_phone_suppressions_reason: 'phone_suppressions',
+  chk_phone_suppressions_source: 'phone_suppressions',
+  chk_phone_appointments_status: 'phone_appointments',
+  chk_phone_appointments_source: 'phone_appointments',
+  chk_phone_call_events_source: 'phone_call_events',
+  chk_phone_call_events_ignored_reason: 'phone_call_events',
 };
 const COLUMNS = [
   'assessments.evidence_grade', 'assessments.evidence_reason', 'assessments.evidence_answered', 'assessments.evidence_planned',
@@ -65,7 +99,7 @@ const PROTECTED = {
   relations: ['phone_identity_hold_releases'],
   shapes: ['phone_control'],
   functions: PHONE_FUNCTIONS,
-  names: [...Object.keys(NAMES), 'idx_assessments_evidence_insufficient'],
+  names: Object.entries(NAMES).map(([name, table]) => `${table}.${name}`),
   columns: COLUMNS,
 };
 const REVIEWED: Record<string, string> = {
@@ -86,6 +120,16 @@ const REVIEWED: Record<string, string> = {
   '0215_phone_jd_1500.sql': 'registered: re-declares get_phone_assessment_state (phone-jd-1500-migration.test.ts)',
   '0246_whatsapp_book_call.sql': 'registered: lifts schedule_phone_appointment plus one marked hunk (whatsapp-book-migration.test.ts)',
   '0252_phone_rejections.sql': 'registered: lifts apply_phone_event from 0195 plus three marked hunks (m064-rejections-migration.test.ts)',
+};
+
+/** Later migrations that touch a phone body declared after 0114 and are not registered, each with the reason. */
+const LATER_NOT_REGISTERED: Record<string, string> = {
+  '0128_r1_twenty_minute_roleplay.sql': REVIEWED['0128_r1_twenty_minute_roleplay.sql'],
+  '0144_r1_meet_public_import.sql': 'the profile claim of 0130, read by r1-meet-public-import-migration.test.ts and never through the extractors',
+  '0152_ashby_ai_interview_mappings.sql': 'the profile claim again, as 0144',
+  '0156_r1_own_status.sql': 'the relabel of 0125, read by r1-0156-migration.test.ts and never through the extractors',
+  '0190_impact_application_facts.sql': REVIEWED['0190_impact_application_facts.sql'],
+  '0216_whatsapp.sql': 'lifts phone_route_admit and phone_due_row_dialable from 0208 plus marked hunks (whatsapp-migration.test.ts); the extractors still read the 0208 bodies',
 };
 
 const NEW_AUDIT_ACTIONS = [
@@ -168,6 +212,25 @@ describe('0114 registration', () => {
     expect(unregisteredRedeclarations(FILE, PHONE_FUNCTIONS, registered)).toEqual(notRead);
     const sql = 'create or replace function screening_v2.apply_phone_event(p jsonb) returns jsonb language sql as $$ select p $$;';
     expect(unregisteredRedeclarations(FILE, PHONE_FUNCTIONS, registered, { '9999_made_up.sql': sql })).toEqual([...notRead, '9999_made_up.sql']);
+  });
+
+  it('the phone bodies declared after 0114 are guarded too: a later migration that touches one is registered or named here', () => {
+    expect(LATER_PHONE.map(({ file }) => file.slice(0, 4))).toEqual(REGISTERED.slice(0, REGISTERED.indexOf('0114')));
+    expect(LATER_PHONE.flatMap(({ functions }) => functions)).toEqual(expect.arrayContaining([
+      'phone_route_verdict', 'phone_route_admit', 'phone_due_row_dialable', 'phone_max_dials_per_cycle', 'phone_max_pre_consent_hangups',
+    ]));
+    expect(Object.keys(touchesOfLaterPhone()).sort()).toEqual(Object.keys(LATER_NOT_REGISTERED));
+  });
+
+  it.each([...new Set(LATER_PHONE.flatMap(({ functions }) => functions))])('a new migration that changes the later phone body %s is reported', (fn) => {
+    for (const [form, sql] of functionChanges(fn)) {
+      expect(Object.keys(touchesOfLaterPhone({ '9999_made_up.sql': sql })), form).toContain('9999_made_up.sql');
+    }
+  });
+
+  it('a new migration that only calls the later phone bodies needs no entry', () => {
+    const sql = harmless({ tables: ['phone_engagements'], functions: LATER_PHONE.flatMap(({ functions }) => functions) });
+    expect(Object.keys(touchesOfLaterPhone({ '9999_made_up.sql': sql }))).not.toContain('9999_made_up.sql');
   });
 
   it.each([

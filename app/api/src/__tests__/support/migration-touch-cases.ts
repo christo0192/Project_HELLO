@@ -35,6 +35,7 @@ export function tableChanges(table: string): Case[] {
     ['grant', `grant select on table ${t} to authenticated;`],
     ['grant in a list', `grant select on screening_v2.some_other_table, ${t} to anon;`],
     ['grant on the whole schema', 'grant select on all tables in schema screening_v2 to authenticated;'],
+    ['grant on the whole schema inside an if', 'do $$ begin if true then grant select on all tables in schema screening_v2 to anon; end if; end $$;'],
     ['revoke', `revoke all on ${t} from service_role;`],
     ['index', `create index if not exists idx_made_up on ${t} (id);`],
     ['comment', `comment on table ${t} is 'another meaning';`],
@@ -47,6 +48,9 @@ export function tableChanges(table: string): Case[] {
     ['built in a loop over names', `do $$ declare t text; begin foreach t in array array['x', '${table}'] loop execute format('revoke all on screening_v2.%I from service_role', t); end loop; end $$;`],
     ['built from the catalogue', "do $$ declare r record; begin for r in select relname from pg_class loop execute format('drop table screening_v2.%I', r.relname); end loop; end $$;"],
     ['glued together', "do $$ declare v text; begin v := 'ash' || 'by'; execute 'alter table ' || v || ' add column extra text'; end $$;"],
+    ['a name cut in two', `do $$ begin execute 'alter table screening_v2.${table.slice(0, 4)}' || '${table.slice(4)} add column extra text'; end $$;`],
+    ['a name completed by format', `do $$ declare t text; begin foreach t in array array['${table.slice(4)}'] loop execute format('alter table screening_v2.${table.slice(0, 4)}%s add column extra text', t); end loop; end $$;`],
+    ['line breaks written as escapes', `do $$ begin execute E'alter table\\nscreening_v2.${table}\\n\\tadd column extra text'; end $$;`],
     ['run from a variable only', 'do $$ declare v text; begin select body into v from screening_v2.made_up_statements; execute v; end $$;'],
   ];
 }
@@ -75,6 +79,7 @@ export function functionChanges(fn: string): Case[] {
     ['rename', `alter function ${f}(uuid) rename to made_up;`],
     ['grant', `grant execute on function ${f}(uuid) to authenticated;`],
     ['grant on the whole schema', 'grant execute on all functions in schema screening_v2 to anon;'],
+    ['grant on the whole schema inside a string', "do $$ begin execute 'grant execute on all functions in schema screening_v2 to anon'; end $$;"],
     ['revoke', `REVOKE ALL ON FUNCTION\n  ${f}(uuid)\nFROM service_role;`],
     ['comment', `comment on function ${f}(uuid) is 'another meaning';`],
     ['inside a do block', `do $$ begin drop function ${f}(uuid); end $$;`],
@@ -92,6 +97,10 @@ export function namedChanges(name: string, table: string): Case[] {
     ['rename', `alter table screening_v2.${table} rename constraint ${name.toUpperCase()} to made_up;`],
     ['drop trigger', `drop trigger ${name} on screening_v2.${table};`],
     ['disable trigger', `alter table screening_v2.${table} disable trigger ${name};`],
+    ['rename the table', `alter table screening_v2.${table} rename to made_up;`],
+    ['move the table', `ALTER TABLE IF EXISTS "${table}" SET SCHEMA archive;`],
+    ['drop the table', `drop table screening_v2.some_other_table, ${table};`],
+    ['rename the table in a loop', `do $$ declare t text; begin foreach t in array array['${table}'] loop execute format('alter table screening_v2.%I rename to made_up', t); end loop; end $$;`],
     ['inside a do block', `do $$ begin execute 'alter table screening_v2.${table} drop constraint ${name}'; end $$;`],
   ];
 }
@@ -107,6 +116,7 @@ export function columnChanges(tableAndColumn: string): Case[] {
     ['comment', `comment on column screening_v2.${table}.${column} is 'another meaning';`],
     ['drop the table', `drop table screening_v2.${table};`],
     ['rename the table', `alter table screening_v2.${table} rename to made_up;`],
+    ['drop the table in a loop', `do $$ declare t text; begin foreach t in array array['${table}'] loop execute format('drop table screening_v2.%I', t); end loop; end $$;`],
     ['inside a do block', `do $$ begin execute 'alter table screening_v2.${table} drop column ${column}'; end $$;`],
   ];
 }

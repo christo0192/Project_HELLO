@@ -57,7 +57,7 @@ const NAMES: Record<string, string> = {
 const PROTECTED = {
   shapes: ['phone_call_attempts'],
   functions: DECLARED,
-  names: Object.keys(NAMES),
+  names: Object.entries(NAMES).map(([name, table]) => `${table}.${name}`),
   columns: COLUMNS,
 };
 const REVIEWED: Record<string, string> = {
