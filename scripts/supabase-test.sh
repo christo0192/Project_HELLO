@@ -1434,6 +1434,18 @@ fi
 log 'M064: PASS — the independent 0250-0253 assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0258 (M065): the inbound call server - who may claim the machine, how every stuck state heals by itself, the
+# sweep, the pilot list; then the same with real separate sessions. Leaves its table empty.
+# =====================================================================
+log '0258: M065 inbound call server assertions and races...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-phone-inbound-server.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0258 inbound call server assertions FAILED.'
+  exit 1
+fi
+log '0258: PASS - the inbound call server assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
 # part B S1 (0166): the /book invitations, mail outbox and reconcile,
 # then the daily-cap race between two concurrent starts. Last of the
