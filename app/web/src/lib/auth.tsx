@@ -239,7 +239,9 @@ function sameMe(a: MeResponse, b: MeResponse): boolean {
     // M045 S11: the server list switch, authoritative at each read (it can turn off again).
     a.serverCandidateList === b.serverCandidateList &&
     // M047: the Ask Hiku switch, authoritative at each read.
-    a.hiku === b.hiku
+    a.hiku === b.hiku &&
+    // Whether the server runs R1 interviews: the sidebar's item follows it.
+    a.r1 === b.r1
   );
 }
 

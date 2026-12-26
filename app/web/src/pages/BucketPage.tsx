@@ -199,8 +199,10 @@ function OneBucket({ id }: { id: string }) {
   // A shared bucket link is a sign-in return-to: arriving here is its consume point.
   useEffect(clearReturnTo, []);
 
-  // The answer on the screen. One that says nothing new redraws nothing and does not wake the bell.
+  // The answer on the screen. One that says nothing new redraws nothing and does not wake the bell. A bucket
+  // that fills itself has a new "Checked" time in every answer: that is drawn, and is no news for the bell.
   const shown = useRef('');
+  const told = useRef('');
   const read = useCallback(async () => {
     try {
       const answer = await api.getBucket(id);
@@ -208,6 +210,10 @@ function OneBucket({ id }: { id: string }) {
       if (words !== shown.current) {
         shown.current = words;
         setData(answer);
+      }
+      const news = JSON.stringify({ ...answer, facts_as_of: null });
+      if (news !== told.current) {
+        told.current = news;
         nudgeBell();
       }
       setError(null);
@@ -221,6 +227,7 @@ function OneBucket({ id }: { id: string }) {
 
   useEffect(() => {
     shown.current = '';
+    told.current = '';
     setData(null);
     setError(null);
     setMissing(false);

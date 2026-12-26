@@ -425,6 +425,34 @@ describe('GET /intake — is the Ashby import delayed?', () => {
     expect(reconcileView).toHaveBeenCalledTimes(2);
   });
 
+  it('a first read that fails late does not take away the newer answer', async () => {
+    let clock = NOW;
+    let fail: (error: Error) => void = () => undefined;
+    const reconcileView = vi.fn(() => viewFrom(FINE));
+    reconcileView.mockImplementationOnce(() => new Promise((_ok, no) => { fail = no; }));
+    const app = appWithDeps('interviewer', {
+      store: fakeStore(), probeReader: null, configSource: activeEnv(), now: () => clock, reconcileView,
+    });
+    const slow = request(app).get('/mc/intake').then((res) => res.status);
+    await vi.waitFor(() => expect(reconcileView).toHaveBeenCalledTimes(1));
+    clock += INTAKE_ANSWER_MS;
+    expect((await request(app).get('/mc/intake')).status).toBe(200);
+    fail(new Error('timeout'));
+    expect(await slow).toBe(500);
+    expect((await request(app).get('/mc/intake')).body).toEqual({ ok: true, delayed: false });
+    expect(reconcileView).toHaveBeenCalledTimes(2);
+  });
+
+  it('measures "too old" by the interval the sync is set to, as the health read does', async () => {
+    const reconcileView = vi.fn(() => viewFrom({ ...FINE, last_success_at: hoursAgo(49), last_full_sync_at: hoursAgo(49) }));
+    const delayed = async (interval: string) => (await request(appWithDeps('interviewer', {
+      store: fakeStore(), probeReader: null, now: () => NOW, reconcileView,
+      configSource: { ...activeEnv(), ASHBY_RECONCILE_INTERVAL_MS: interval },
+    })).get('/mc/intake')).body as unknown;
+    expect(await delayed(String(15 * 60_000))).toEqual({ ok: true, delayed: true });
+    expect(await delayed(String(24 * 3_600_000))).toEqual({ ok: true, delayed: false });
+  });
+
   it('a read that failed answers 500, is never "no delay", and the next one asks again', async () => {
     const reconcileView = vi.fn(() => viewFrom(FINE));
     reconcileView.mockRejectedValueOnce(new Error('relation x does not exist'));

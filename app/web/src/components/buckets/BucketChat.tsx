@@ -113,7 +113,9 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
   const read = useCallback(async () => {
     try {
       const answer = await api.getBucketThread(bucketId, candidateId);
-      setMessages(Array.isArray(answer.messages) ? answer.messages : []);
+      const next = Array.isArray(answer.messages) ? answer.messages : [];
+      // The same conversation again keeps the held one, so nothing is redrawn.
+      setMessages((held) => (held !== null && JSON.stringify(held) === JSON.stringify(next) ? held : next));
       setCanPost(answer.can_post === true);
       setMatches(answer.matches !== false);
       setLoadError(null);

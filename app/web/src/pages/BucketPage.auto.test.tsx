@@ -12,6 +12,7 @@
  *
  * Every name, email and id here is made up.
  */
+import { Profiler } from 'react';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -289,6 +290,56 @@ describe('a repeat read', () => {
     } finally {
       window.removeEventListener(BUCKET_NOTIFICATIONS_STALE, bell);
     }
+  });
+
+  it('that brings only a new "Checked" time draws it and does not wake the bell', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const bell = vi.fn();
+    window.addEventListener(BUCKET_NOTIFICATIONS_STALE, bell);
+    try {
+      let minute = 35;
+      m.getBucket.mockImplementation(async () => open({ facts_as_of: `2026-12-22T08:${minute}:00.000Z` }));
+      renderBucket();
+      await screen.findAllByText('Made Up 1');
+      await waitFor(() => expect(bell).toHaveBeenCalledTimes(2));
+      const first = header().textContent;
+
+      minute = 36;
+      await act(async () => { await vi.advanceTimersByTimeAsync(AUTO_POLL_MS); });
+      await waitFor(() => expect(header().textContent).not.toBe(first));
+      expect(m.getBucket).toHaveBeenCalledTimes(2);
+      expect(bell).toHaveBeenCalledTimes(2);
+
+      m.getBucket.mockImplementation(async () => open({ facts_as_of: '2026-12-22T08:37:00.000Z', rows: [row(1), row(2), row(3)], total: 3 }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(AUTO_POLL_MS); });
+      await waitFor(() => expect(bell).toHaveBeenCalledTimes(3));
+    } finally {
+      window.removeEventListener(BUCKET_NOTIFICATIONS_STALE, bell);
+    }
+  });
+
+  it('that says nothing new redraws neither the rows nor the chat', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const message = { id: 'm1', author_name: 'Made Up Colleague', mine: false, mark: null, body: 'Have a look.', created_at: '2026-12-21T10:00:00.000Z' };
+    // Every read answers with new objects, as the network does.
+    m.getBucket.mockImplementation(async () => picked());
+    m.getBucketThread.mockImplementation(async () => ({ messages: [{ ...message }], can_post: true, matches: true }));
+    const drawn = vi.fn();
+    render(
+      <MemoryRouter initialEntries={[`/buckets/${PICKED}`]}>
+        <Routes>
+          <Route path="/buckets/:id" element={<Profiler id="page" onRender={drawn}><BucketPage /></Profiler>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await screen.findByText('Have a look.');
+    await later();
+    const before = drawn.mock.calls.length;
+    await later();
+    await later();
+    expect(m.getBucket).toHaveBeenCalledTimes(4);
+    expect(m.getBucketThread).toHaveBeenCalledTimes(4);
+    expect(drawn.mock.calls.length).toBe(before);
   });
 
   it('that says nothing new still takes a failed read off the screen', async () => {
