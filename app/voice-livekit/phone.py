@@ -11142,11 +11142,12 @@ def classify_inbound_midcall_withdrawal(text: Any) -> str | None:
     """M065: `classify_midcall_withdrawal` on a call they made.
 
     ``opt_out`` only when the whole turn (a joined one as a whole too) is
-    nothing but an order to stop the calls: a false stop blocks a number for good. Everything
+    nothing but an order to stop the calls, or that and a plain
+    reason of their own: a false stop blocks a number for good. Everything
     else that sounds like a stop or a withdrawal, to us or to the shared
     reader, is ``unsure`` and gets the confirmation question."""
     value = _wd_normalise(text)
-    ours = _inbound_order(value)
+    ours = _inbound_order(value) or phone_inbound.asks_for_the_list(value)
     if ours and phone_inbound.nothing_but_the_order(value):
         return MIDCALL_OPT_OUT
     found = classify_midcall_withdrawal(value)
@@ -11256,10 +11257,11 @@ def classify_unsure_confirm_reply(text: Any, heard: str | None) -> str:
     if heard in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) or _WD_PLAIN_STOP_RE.search(value):
         return WITHDRAWAL_REPLY_STOP
     verdict = classify_withdrawal_confirm_reply(value)
-    if verdict != WITHDRAWAL_REPLY_STOP:
+    if verdict == WITHDRAWAL_REPLY_CONTINUE or (verdict != WITHDRAWAL_REPLY_STOP and heard != MIDCALL_UNSURE):
         return verdict
     if heard == MIDCALL_UNSURE:
-        sure = _inbound_order(value) or classify_midcall_withdrawal(value) == MIDCALL_WITHDRAW_EXPLICIT
+        sure = (_inbound_order(value) or classify_midcall_withdrawal(value) == MIDCALL_WITHDRAW_EXPLICIT
+                or not phone_inbound.tells_of_others(value))
         return WITHDRAWAL_REPLY_STOP if sure else WITHDRAWAL_REPLY_AMBIGUOUS
     return WITHDRAWAL_REPLY_AMBIGUOUS if phone_inbound.tells_of_others(value) else verdict
 

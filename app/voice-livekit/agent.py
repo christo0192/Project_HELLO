@@ -7827,8 +7827,8 @@ async def _run_native_phone_screening(
         "pending": False, "reasks": 0, "last_text": "", "last_verdict": None,
         "declines_dismissed": False, "stage": None,
         # M065: `origin` "unsure" marks a question asked after a turn that only
-        # sounded like a stop; it is asked once in a call (`unsure_spent`).
-        "origin": None, "unsure_spent": False,
+        # sounded like a stop; it is asked twice in a call at most.
+        "origin": None, "unsure_asked": 0,
     }
     # M013 S01 T07: the post-consent revocation window. Open only on the leg
     # where consent was granted in this call (the gate posted
@@ -9993,10 +9993,10 @@ async def _run_native_phone_screening(
         else phone.classify_inbound_midcall_withdrawal)
 
     def classify_withdrawal(text: Any) -> str | None:
-        """The leg's reading. Once the question after an unsure turn was asked,
-        a later unsure turn is an answer; a sure stop still ends the call."""
+        """The leg's reading. Once the question after an unsure turn was asked
+        twice, a later one is an answer; a sure stop still ends the call."""
         klass = read_withdrawal(text)
-        return None if klass == phone.MIDCALL_UNSURE and withdrawal["unsure_spent"] else klass
+        return None if klass == phone.MIDCALL_UNSURE and withdrawal["unsure_asked"] >= 2 else klass
 
     def _withdrawal_log(category: str) -> None:
         # Fixed category literals only — never the candidate's words.
@@ -10163,7 +10163,8 @@ async def _run_native_phone_screening(
             if verdict == phone.WITHDRAWAL_REPLY_CONTINUE:
                 withdrawal["pending"] = False
                 withdrawal["stage"] = None
-                withdrawal["declines_dismissed"] = True
+                # M065: "carry on" after an unsure turn answers no decline.
+                withdrawal["declines_dismissed"] = withdrawal["declines_dismissed"] or not unsure
                 _reask_owed_after_continue(turn_ctx)
                 _withdrawal_log("confirmed_continue")
                 return "reply"
@@ -10217,7 +10218,7 @@ async def _run_native_phone_screening(
         withdrawal["pending"] = True
         withdrawal["stage"] = "latched"
         withdrawal["origin"] = klass
-        withdrawal["unsure_spent"] = withdrawal["unsure_spent"] or unsure
+        withdrawal["unsure_asked"] += int(unsure)
         withdrawal["reasks"] = 0
         withdrawal["last_verdict"] = None
         _speak_withdrawal_line(

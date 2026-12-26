@@ -1,7 +1,7 @@
 """M065: during the questions of an inbound call a stop is SURE, UNSURE or none.
 
 Sure: the call ends as it does today. Unsure: nothing ends and nothing is
-stored; the existing confirmation question asks, once in a call. Through the
+stored; the existing confirmation question asks, twice in a call at most. Through the
 REAL ``_run_native_phone_screening``. Synthetic people only.
 """
 
@@ -20,7 +20,14 @@ ASK, ASK_AGAIN, BYE = (phone.PHONE_WITHDRAWAL_CONFIRM_TEXT, phone.PHONE_WITHDRAW
 STORY = "The first thing I heard every day was please don't call me again."
 SURE = ("Stop calling me.", "Don't call me again, thank you.", "I'm not interested, please remove my number from your list.",
         "I'm not interested. Please don't call me again.", "Mujhe dobara call mat karna.", "Please call na karein.",
-        "कृपया मुझे कॉल न करें.", "मुझे दोबारा कॉल मत कीजिए.", "Stop calling me. Thank you, bye.")
+        "कृपया मुझे कॉल न करें.", "मुझे दोबारा कॉल मत कीजिए.", "Stop calling me. Thank you, bye.",
+        "Put me on the do not call list.", "Can you please put me on the do not call list?",
+        # The order and a plain reason of their own.
+        "Don't call me, I already have a job.", "I got another job, please don't call again.",
+        "Stop calling me, I am driving.", "I'm fed up with these calls. Stop calling me.",
+        "Mujhe job mil gayi hai, call mat karna.",
+        # Nothing but orders.
+        "Please stop calling me. I don't want to be contacted about this anymore.", "Haan, call mat karna.")
 UNSURE = (STORY, "I am happy where I am with my family, so please stop calling me.", "Don't call me again please tonight.",
           "I want to withdraw my application.", "Not interested, don't call me again. That is what I hear every day.",
           # The teller pauses behind the quote, or a real stop behind an answer: only the whole turn can be sure.
@@ -29,7 +36,11 @@ UNSURE = (STORY, "I am happy where I am with my family, so please stop calling m
           # A complete Hindi sentence about somebody else's request.
           "उसने बोला मुझे कॉल मत करो.", "ग्राहक ने कहा कॉल मत करो.", "Bola mujhe call mat karo.",
           # Explicit requests in other words.
-          "Please put me on your do not call list.", "Mark this number as DND.", "No more calls from your side please.",
+          "He said put me on the do not call list.", "I put my number on the do not call list.",
+          "I am working in sales. Don't call me again.", "She was busy. Stop calling me, I already have a job.",
+          "I already have a job, stop calling me, she said.",
+          "Can you please stop calling me, I am getting too many calls from your company.",
+          "I want to go on your do not call list please, my wife is angry.", "Mark this number as DND.", "No more calls from your side please.",
           "I would like not to be called again.", "I don't want to be contacted by your company.",
           "My number should be taken off your list.", "Please get my number deleted.", "Kindly delete my contact details.",
           "Mera number apni list se nikal do.", "मेरा नंबर सिस्टम से डिलीट कर दीजिए.",
@@ -91,10 +102,11 @@ class Unsure(mid._OrchestratorCase):
                 self._assert_opted_out(c)
                 self.assertIn("unsure_confirm_asked", self.logged(c))
 
-    async def test_carry_on_asks_the_owed_question_and_a_later_unsure_turn_is_an_answer(self):
+    async def test_carry_on_asks_the_owed_question_and_the_third_unsure_turn_is_an_answer(self):
         c = await self.call()
-        await self.says(c, STORY, ASK)
-        await self.says(c, "No, let's carry on.", "owed")
+        for _ in range(2):
+            await self.says(c, STORY, ASK)
+            await self.says(c, "No, let's carry on.", "owed")
         await self.says(c, STORY, None)
         await self.says(c, "Stop calling me.", BYE)  # a sure one still ends it
         await self._deliver_and_finish(c)
@@ -108,9 +120,41 @@ class Unsure(mid._OrchestratorCase):
                 await self.says(c, "The customer told me don't call me again.", ASK_AGAIN)
                 await self.says(c, second, "owed")
                 self.assertIn("unsure_unclear_continue", self.logged(c))
-                await self.says(c, STORY, None)
                 await self._hang_up(c)
                 self.assertEqual(c.client.event_types, [])
+
+    async def test_a_real_stop_after_carry_on_is_asked_again(self):
+        late = "Can you please stop calling me, I am getting too many calls from your company."
+        for end in ("Stop.", "I'd rather not be called again.", None):
+            with self.subTest(end=end):
+                c = await self.call()
+                await self.says(c, STORY, ASK)
+                await self.says(c, "Carry on.", "owed")
+                await self.says(c, late, ASK)
+                if end is None:
+                    await self._hang_up(c)
+                else:
+                    await self.says(c, end, BYE)
+                    await self._deliver_and_finish(c)
+                self._assert_opted_out(c)
+
+    async def test_the_second_question_keeps_its_rules(self):
+        c = await self.call()
+        await self.says(c, STORY, ASK)
+        await self.says(c, "Carry on.", "owed")
+        await self.says(c, STORY, ASK)
+        await self.says(c, "Okay.", ASK_AGAIN)
+        await self.says(c, "Okay.", "owed")
+        await self._hang_up(c)
+        self.assertEqual(c.client.event_types, [])
+
+    async def test_carry_on_after_an_unsure_turn_leaves_the_decline_its_question(self):
+        c = await self.call()
+        await self.says(c, STORY, ASK)
+        await self.says(c, "Carry on.", "owed")
+        await self.says(c, "I'm not interested in this role.", ASK)
+        await self._hang_up(c)
+        self._assert_opted_out(c)
 
     async def test_the_rest_of_the_second_unclear_reply_may_still_say_stop(self):
         c = await self.call()

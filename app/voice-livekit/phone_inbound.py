@@ -738,7 +738,7 @@ _ORDER_WORDS = frozenset(
     "block unsubscribe lose want wish like to get receive be at all thank thanks bye goodbye interested told said asked already leave "
     "alone bother bothering disturb disturbing harassing for good every day mujhe hume humein dobara phir se kabhi bhi aage ab mat na "
     "nahi karo karna kare karein kijiye kijiyega kiya kar band mera hamara hata do dijiye dijiyega apni aapki aap log is iss pe par ko "
-    "ki roz bas ye yeh yah".split())
+    "ki roz bas ye yeh yah about haan haanji ji han put add register mark place dnd dnc registry".split())
 #: The same words in Devanagari.
 _ORDER_WORDS_HINDI = frozenset((
     "\u0915\u0943\u092a\u092f\u093e \u092a\u094d\u0932\u0940\u091c \u092a\u094d\u0932\u0940\u091c\u093c "
@@ -761,14 +761,84 @@ _ORDER_WORDS_HINDI = frozenset((
 ).split())
 
 
+#: A reason or a courtesy of the caller's own that may stand beside the order,
+#: word for word: single allowed words are what a story is made of too. The
+#: outbound reader uses the same list; keep it in one place.
+_OWN_JOB = r"(?:job|jobs|role|position|offer|interview|company|call|calls|screening|change)"
+OWN_CLAUSE = (
+    r"(?:hello|bye|good bye|goodbye|good day|thanks?(?: you)?|no|yes|please|immediately|right now|leave me alone|if possible|"
+    r"(?:can|could|will|would) you(?: please)?|mujhe|from (?:your|the) (?:list|system|records|database)|"
+    r"(?:i am |we are )?(?:not (?:at all |very |really |so )?|no longer )(?:interested|looking)"
+    r"(?: (?:in|for) (?:(?:this|the|your|any|a|new) ){0,2}" + _OWN_JOB + r")?(?: (?:any more|now|at all))?|"
+    r"i (?:do not|no longer) (?:want|need) (?:(?:this|the|your|any|a) ){1,2}" + _OWN_JOB + r"|"
+    r"i do not want to (?:continue|talk|proceed|do this|speak)(?: to you| with you| any more)?|"
+    r"i (?:have )?(?:already )?(?:have|got|found|joined|taken) (?:a|an|another|some|something)"
+    r"(?: (?:new|better|other))?(?: (?:job|company|offer))?|i (?:have )?(?:already )?joined somewhere|"
+    r"i am (?:already )?(?:placed|employed|working (?:somewhere|elsewhere))|i (?:have )?changed my mind|"
+    r"i am (?:(?:very|so|really) )?(?:fed up|sick|tired)(?: (?:of|with) (?:this|you|it|these calls|your calls))?|"
+    r"i am (?:(?:very|so|really) )?(?:serious|busy|eating|driving|working|sleeping|travelling|unwell|at work|"
+    r"in (?:a|the) (?:meeting|hospital)|having (?:my )?(?:lunch|dinner)|cutting the call|going to cut the call|"
+    r"not (?:comfortable|happy)(?: with this)?)(?: about this| now)?|"
+    r"(?:this|it) is (?:just |a |an )?(?:harassment|harassing|spam|fake|scam|fraud|waste of (?:my )?time|irritating|annoying|disturbing|"
+    r"ridiculous)|(?:you|you people|you guys) are (?:harassing|disturbing|irritating|annoying|troubling|wasting)(?: (?:me|us|my time))?|"
+    r"(?:that|this) (?:is|was) my (?:final|last) (?:word|answer|decision|warning)|(?:that|this) is all|"
+    r"(?:this|it) is the (?:second|third|fourth|fifth|sixth|tenth|last) (?:time|call)(?: today| this week| i got today)?|"
+    r"(?:this|it) is my number|(?:this|it) is not (?:her|his) number|i am not (?:her|him)|wrong (?:number|person)|"
+    r"(?:clearly|already|again|once|many times|last week|last time)|(?:that|this) is what|"
+    r"my (?:father|mother|wife|husband|son|daughter) is (?:not|(?:very )?(?:sick|unwell))|my shift is starting|"
+    r"i (?:did not|never) (?:apply|applied)(?: for this| anywhere| to you)?|you are not listening|"
+    r"i do not like (?:this|robots|talking to (?:a |this )?(?:robot|machine|bot)s?)(?: robot| call)?|the salary is (?:too |very )?low|"
+    r"i will (?:complain|report|block)(?: (?:you|this|it|this number|to the police|to trai))?|i have had enough|enough|"
+    r"(?:main |mujhe )?(?:interested|interest) nahi(?: (?:hoon|hai))?|(?:mujhe )?(?:job|naukri|ye job) nahi chahiye|"
+    r"(?:mujhe )?(?:job|naukri) (?:mil|lag) gayi(?: hai)?|main (?:already )?(?:bata|bola) (?:chuka|chuki|diya|di) (?:hoon|hai))"
+)
+_OWN_CLAUSE_FIRST_RE = re.compile(
+    r"^ *(?:(?:and|so|because|but|or|otherwise|please|no|yes) ){0,3}(?:" + OWN_CLAUSE + r")(?= |$)")
+_OWN_CLAUSE_LAST_RE = re.compile(
+    r"(?:^| )(?:(?:and|so|because|but|or|otherwise|please|no|yes) ){0,3}(?:" + OWN_CLAUSE + r") *$")
+#: Short forms as the list above spells them.
+_WRITTEN_OUT = tuple((re.compile(short, re.IGNORECASE), full) for short, full in (
+    (r"\b(?:don't|dont)\b", "do not"), (r"\b(?:didn't|didnt)\b", "did not"), (r"\bcan't\b", "can not"),
+    (r"\bisn't\b", "is not"), (r"\baren't\b", "are not"), (r"\b(i)'m\b|\bim\b", "i am"), (r"'ve\b", " have"),
+    (r"'re\b", " are"), (r"'ll\b", " will"), (r"\b(it|that|this)'s\b", r"\1 is"), (r"\banymore\b", "any more"),
+    (r"\b(?:yeah|yep)\b", "yes"), (r"\bnahin\b", "nahi"), (r"\bhun?\b", "hoon")))
+_ON_THE_LIST_RE = re.compile(
+    r"\b(?:put|add|register|mark|place) (?:me|us|my (?:phone |mobile )?number|this number) (?:[\w']+ ){0,4}?"
+    r"(?:do[- ]not[- ](?:call|contact)|don't[- ]call|dnd|dnc|no[- ]call)\b", re.IGNORECASE)
+_I_PUT_RE = re.compile(r"\b(?:i|we)(?:'ve| have)?(?: already)? (?:put|add|register|mark|place)\b", re.IGNORECASE)
+
+
+def asks_for_the_list(text: Any) -> bool:
+    """"Put me on the do not call list."""
+    said = str(text or "").replace("\u2019", "'")
+    return _ON_THE_LIST_RE.search(said) is not None and _I_PUT_RE.search(said) is None
+
+
+def _order_words_only(part: str) -> bool:
+    return all(word in _ORDER_WORDS or word in _ORDER_WORDS_HINDI for word in re.findall(r"[^\s\-\"]+", part))
+
+
 def nothing_but_the_order(text: Any) -> bool:
-    """Is the WHOLE turn an order to us and nothing else? A story whose teller
-    pauses behind the quoted words must not count, so its last sentence alone
-    never does."""
-    said = str(text or "").replace("\u2019", "'").lower()
-    words = re.findall(r"[^\s,:\-.!?;\u0964\"]+", said)
-    return bool(words) and all(word in _ORDER_WORDS or word in _ORDER_WORDS_HINDI for word in words) and (
-        asks_to_stop_calls(said))
+    """Is the WHOLE turn an order to us, with at most a plain reason of the
+    caller's own beside it? A story whose teller pauses behind the quoted words
+    must not count, so its last sentence alone never does."""
+    said = " ".join(str(text or "").replace("\u2019", "'").lower().split())
+    if not (asks_to_stop_calls(said) or asks_for_the_list(said)):
+        return False
+    full = said
+    for short, long in _WRITTEN_OUT:
+        full = short.sub(long, full)
+    for part in re.split(r"[.,!?;:\u0964]+", full):
+        for _ in range(3):
+            if _order_words_only(part):
+                break
+            shorter = _OWN_CLAUSE_LAST_RE.sub("", _OWN_CLAUSE_FIRST_RE.sub("", part, count=1), count=1)
+            if shorter == part:
+                return False
+            part = shorter
+        if not _order_words_only(part):
+            return False
+    return True
 
 
 _CALL_WORDS = r"(?:call|calls|calling|called|phone|phoned|phoning|ring|rung|ringing|contact|contacted|contacting|message|messages|disturb|bother)"
