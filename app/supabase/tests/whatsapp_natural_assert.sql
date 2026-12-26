@@ -1401,7 +1401,8 @@ begin
     and (_wn.thread(e)).answer = 'yes' and (_wn.thread(e)).closed_reason is null, q::text);
   foreach k in array array['initial', 'no_answer_retry', 'scheduled'] loop
     perform _wn.ok(s, k || '/held', _wn.gate(e, _wn.at(d, 20), k) = 'wa_confirm' and screening_v2.whatsapp_book_gate(e, k, _wn.at(d, 20)) = 'wa_confirm');
-    perform _wn.ok(s, k || '/held_to_the_limit', _wn.gate(e, lim - interval '1 second', k) = 'wa_confirm' and _wn.gate(e, lim, k) <> 'wa_confirm');
+    perform _wn.ok(s, k || '/no_time_limit', screening_v2.whatsapp_book_gate(e, k, lim) = 'wa_confirm'
+      and screening_v2.whatsapp_book_gate(e, k, lim + interval '20 days') = 'wa_confirm');
   end loop;
   foreach k in array array['initial', 'no_answer_retry'] loop
     perform _wn.ok(s, k || '/not_admitted', _wn.dial(e, k, _wn.at(d, 20)) = 'wa_confirm', _wn.dial(e, k, _wn.at(d, 20)));
@@ -1416,6 +1417,20 @@ begin
   update screening_v2.phone_engagements set updated_at = _wn.at(d, 0) where id = e;
   update screening_v2.phone_engagements set updated_at = _wn.at(d, 1) where id = o;
   perform _wn.ok(s, 'queue_goes_on', _wn.due(_wn.at(d, 20), 1) = array[o], _wn.due(_wn.at(d, 20), 1)::text);
+  -- the chat was off for five days, so nothing ended it: still held, still in nobody's way
+  perform _wn.ok(s, 'chat_off/still_held', _wn.gate(e, _wn.at(d + 5, 20)) = 'wa_confirm' and _wn.dial(e, 'initial', _wn.at(d + 5, 20)) = 'wa_confirm'
+    and not screening_v2.phone_due_row_dialable(e, _wn.at(d + 5, 20)), _wn.dial(e, 'initial', _wn.at(d + 5, 20)));
+  perform _wn.ok(s, 'chat_off/queue_goes_on', _wn.due(_wn.at(d + 5, 20), 1) = array[o], _wn.due(_wn.at(d + 5, 20), 1)::text);
+  begin
+    perform _wn.claim(_wn.at(d + 5, 21));
+    perform _wn.ok(s, 'chat_off/ended_when_it_is_back', (_wn.thread(e)).closed_reason = 'whatsapp_not_interested' and (_wn.thread(e)).pending_confirm is null);
+    raise exception using errcode = 'WN002';
+  exception when sqlstate 'WN002' then null; end;
+  begin
+    perform _wn.tap_btn(e, 'keep', _wn.at(d + 5, 21));
+    perform _wn.ok(s, 'chat_off/late_keep_frees', _wn.gate(e, _wn.at(d + 5, 22)) = 'ok', _wn.gate(e, _wn.at(d + 5, 22)));
+    raise exception using errcode = 'WN002';
+  exception when sqlstate 'WN002' then null; end;
   update screening_v2.phone_engagements set state = 'cancelled', state_reason = 'test', terminal_at = _wn.at(d, 20) where id = o;
 
   -- answered: "no" and "call me" keep it and free the call; "yes" and Not interested end it
@@ -1511,7 +1526,13 @@ begin
   perform _wn.put(_wn.tid(e), 'confirm_no', _wn.at(d, 10));
   perform _wn.ok(s, 'off/not_held', _wn.gate(e, _wn.at(d, 20)) = 'ok' and screening_v2.whatsapp_book_gate(e, 'initial', _wn.at(d, 20)) is null
     and screening_v2.whatsapp_natural_expire(_wn.at(d + 3, 0)) = 0);
-  perform _wn.on(true); perform _wn.claim(_wn.at(d + 3, 0));
+  perform _wn.on(true);
+  foreach k in array array['initial', 'no_answer_retry', 'scheduled'] loop
+    perform _wn.ok(s, 'old_question_holds_nothing/' || k, screening_v2.whatsapp_book_gate(e, k, _wn.at(d, 20)) is null
+      and screening_v2.whatsapp_book_gate(e, k, _wn.at(d + 9, 20)) is null);
+  end loop;
+  perform _wn.ok(s, 'old_question_dialable', screening_v2.phone_due_row_dialable(e, _wn.at(d, 20)));
+  perform _wn.claim(_wn.at(d + 3, 0));
   perform _wn.ok(s, 'old_question_ends_nothing', (_wn.thread(e)).closed_reason is null and (_wn.thread(e)).answer = 'yes');
   -- no live cycle: the question is cleared, so it can never end a later cycle
   d := d + 5;

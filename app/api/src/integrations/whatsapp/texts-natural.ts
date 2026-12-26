@@ -1,7 +1,7 @@
 /**
  * whatsapp/texts-natural.ts: every new fixed text of M066 "Natural chat", in one place (ruling N22).
  *
- * EVERY TEXT HERE IS not yet confirmed: the owner reads this table before the switch goes on. The ids (T1, T2,
+ * EVERY TEXT HERE IS confirmed 2026-12-26 by the owner, word for word: a changed word needs a new yes. The ids (T1, T2,
  * ...) are the ones of the table he gets. English only in this release; no dashes, no curly quotes, no emoji.
  *
  * When a text goes (all of them only while the switch is on for the row, see render.ts `voice`):
@@ -19,35 +19,35 @@
  *   T19  "call me" after a missed or late call: the call is offered with its button
  */
 
-/** not yet confirmed (T1). Replaces "I can only read the buttons here", which is not true. */
+/** confirmed 2026-12-26 (T1). Replaces "I can only read the buttons here", which is not true. */
 export const NATURAL_FALLBACK = "Sorry, I didn't get that. Could you say it in another way?";
-/** not yet confirmed (T1b), with Yes, call me / Not interested. */
+/** confirmed 2026-12-26 (T1b), with Yes, call me / Not interested. */
 export const NATURAL_FALLBACK_COLD = "Sorry, I didn't get that. Shall I call you about this role?";
-/** not yet confirmed (T2), with Yes, call me / Not interested. */
+/** confirmed 2026-12-26 (T2), with Yes, call me / Not interested. */
 export const NATURAL_ASK_CALL = 'Shall I call you about this role?';
-/** not yet confirmed (T6). */
+/** confirmed 2026-12-26 (T6). */
 export const NATURAL_BYE = 'Okay. You can message me here any time.';
-/** not yet confirmed (T7). */
+/** confirmed 2026-12-26 (T7). */
 export const NATURAL_STILL = 'Thanks for telling me. Nothing has changed with your application.';
-/** not yet confirmed (T8). */
+/** confirmed 2026-12-26 (T8). */
 export const NATURAL_CALL_DONE = "Your screening call is already done, thank you. I don't have any news on the next step.";
-/** not yet confirmed (T9). The database writes the finished text (0260 `whatsapp_natural_ask_role`); same words. */
+/** confirmed 2026-12-26 (T9). The database writes the finished text (0260 `whatsapp_natural_ask_role`); same words. */
 export const NATURAL_WHICH_ROLE = 'You have more than one application with us. Which one is this about?';
-/** not yet confirmed (T10). */
+/** confirmed 2026-12-26 (T10). */
 export const NATURAL_VOICE_NOTE = "Sorry, I can't listen to voice notes here. Could you type it, please?";
-/** not yet confirmed (T11). */
+/** confirmed 2026-12-26 (T11). */
 export const NATURAL_FILE = "I can't open files in this chat. If there is something you want me to know, please type it.";
-/** not yet confirmed (T12). */
+/** confirmed 2026-12-26 (T12). */
 export const NATURAL_UNREADABLE = "Sorry, I can't open that here. Could you type it as a new message, please?";
-/** not yet confirmed (T16). */
+/** confirmed 2026-12-26 (T16). */
 export const NATURAL_ACK = "Great. I'll call you within calling hours, 9 AM to 9 PM.";
-/** not yet confirmed (T17), no call due. */
+/** confirmed 2026-12-26 (T17), no call due. */
 export const NATURAL_WHEN = 'No problem. Send me a time that suits you, for example: tomorrow 11 am.';
-/** not yet confirmed (T17), a call is due. */
+/** confirmed 2026-12-26 (T17), a call is due. */
 export const NATURAL_WHEN_CALL = `${NATURAL_WHEN} Otherwise I'll call you within calling hours.`;
-/** not yet confirmed (T18). */
+/** confirmed 2026-12-26 (T18). */
 export const NATURAL_NO_CALL = "Sorry, I can't call you about this role now.";
-/** not yet confirmed (T19), with Call me now. */
+/** confirmed 2026-12-26 (T19), with Call me now. */
 export const NATURAL_ASK_NOW = 'Shall I call you now?';
 
 /** Every new text, for the owner's table and the text tests (W21). */

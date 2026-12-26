@@ -12,9 +12,9 @@
 --   6. voice notes, files and other types get one honest line per 60 seconds;
 --   7. whatsapp_messages.voice says which words a stored code was sent with (null = the old words, en = the new).
 --
---   8. no call goes out while a question of ours holds it, at most 48 hours: a cold application asked "Are you not
---      interested in this role?" (unanswered, it then ends as a cold "no"), and every application of a number asked
---      "Do you want us to stop all calls and messages?".
+--   8. no call goes out while a question of ours holds it: a cold application asked "Are you not interested in this
+--      role?", until it is answered or, after 48 hours, ended as a cold "no"; and every application of a number asked
+--      "Do you want us to stop all calls and messages?", at most 48 hours.
 --
 -- WHAT IT RE-DECLARES: whatsapp_record_inbound and whatsapp_book_gate, their newest bodies (0246) byte for byte plus hunks marked
 -- `-- ▼ 0260 natural <tag>` / `-- ▲ 0260 natural <tag>`. Every other rule stays in the functions that own it:
@@ -361,8 +361,10 @@ $$;
 -- The unanswered question that holds every call of this cycle (N25, N26): {ask, thread, lane}; null: none.
 --   no    a cold application, asked "Are you not interested in this role?" after its Yes
 --   stop  any thread of the number this cycle would dial, asked "Do you want us to stop all calls and messages?"
--- Only while the switch is on, and at most whatsapp_question_hours(): the STOP question is then closed by the
--- reconcile, the other one by whatsapp_natural_expire.
+-- Only while the switch is on. The STOP question holds at most whatsapp_question_hours(): the reconcile then closes the
+-- application that was asked. The other one holds until it is answered or whatsapp_natural_expire has ended the
+-- application, however late that runs: a cold application that typed "no" is never called because time went by. Only
+-- a question asked with the switch on (its row has a voice) holds; an older one holds nothing, as before 0260.
 create or replace function screening_v2.whatsapp_natural_hold(p_engagement_id uuid, p_now timestamptz)
 returns jsonb
 language plpgsql
@@ -396,7 +398,10 @@ begin
     select jsonb_build_object('ask', 'no', 'thread', t.id, 'lane', t.lane) into v_res
       from screening_v2.whatsapp_threads t
      where t.application_link_id = v_link and t.lane = 'cold'
-       and t.pending_confirm = 'no' and t.pending_confirm_at > v_since;
+       and t.pending_confirm = 'no'
+       and exists (select 1 from screening_v2.whatsapp_messages m
+                    where m.thread_id = t.id and m.reply_code = 'confirm_no' and m.voice is not null
+                      and m.created_at >= t.pending_confirm_at);
   end if;
   return v_res;
 end;
@@ -1423,8 +1428,8 @@ $$;
 
 -- "Are you not interested in this role?" on a cold application that nobody answered in time (N25): it ends exactly as
 -- a cold "no" ends it today (whatsapp_apply_action: the booking, the cycle, the marks, the words; those go out only
--- inside Meta's 24 hours). Run at the start of every chat claim, five minutes before the hold would lapse, so no call
--- fits in between. Only a question asked with the switch on (its row has a voice): an older one held nothing. With
+-- inside Meta's 24 hours). Run at the start of every chat claim, from five minutes before whatsapp_question_hours();
+-- until it has run, the hold stays. Only a question asked with the switch on (its row has a voice): an older one held nothing. With
 -- no live cycle there is nothing to end: the question is only cleared, so it can never end a later cycle.
 create or replace function screening_v2.whatsapp_natural_expire(p_now timestamptz)
 returns integer
@@ -2134,8 +2139,9 @@ comment on function screening_v2.whatsapp_natural_open_ask(uuid, timestamptz, te
   '0260 "Natural chat": the last open question on a thread and whether a typed word may answer it (fresh only when '
   'it is the newest message sent to the number and this is the first message since). Read only; codes only.';
 comment on function screening_v2.whatsapp_natural_hold(uuid, timestamptz) is
-  '0260 "Natural chat": the unanswered question that holds every call of a cycle (no: this cold application; stop: '
-  'any application of its number), at most whatsapp_question_hours(); null while the switch is off. Read only.';
+  '0260 "Natural chat": the unanswered question that holds every call of a cycle (no: this cold application, until it '
+  'is answered or ended; stop: any application of its number, at most whatsapp_question_hours()); null while the '
+  'switch is off. Read only.';
 comment on function screening_v2.whatsapp_natural_expire(timestamptz) is
   '0260 "Natural chat": ends a cold application whose "Are you not interested?" nobody answered in time, as a cold '
   '"no" ends it. Run by whatsapp_natural_claim; nothing while the switch is off.';
