@@ -1442,6 +1442,7 @@ own: 200, handler ran
   > enabled = true
   > engagements_by_state = {}
   > identity_holds = 0
+  > inbound = {"bridge":null,"server":{"fly_auth_failing":false,"loop_running":false,"mode":"suspend","pilot_list_age_seconds":null,"settings":"off"}}
   > ingress = {"ignored_last_24h":0,"stale_epoch_last_24h":0,"terminal_last_24h":0,"unexpected_event_last_24h":0,"unknown_attempt_last_24h":0}
   > ok = true
   > reasons = ["admission_halted"]

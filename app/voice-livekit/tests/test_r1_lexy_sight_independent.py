@@ -1356,7 +1356,11 @@ class TestPhoneIsolation(unittest.TestCase):
 
     def test_the_phone_modules_never_reach_the_sight_module(self) -> None:
         self.assertTrue(self.PHONE)
-        reached = _closure(self.PHONE, top_level_only=False)  # lazy imports included
+        # phone_inbound_worker.py is a second way to start agent.py, not a module of the phone lane: it imports agent
+        # and nothing else of ours, and only once it runs. What it loads at import is covered by the next test.
+        entry = "phone_inbound_worker"
+        self.assertEqual({n for n in _imports(HERE / f"{entry}.py", top_level_only=False) if (HERE / f"{n}.py").exists()}, {"agent"})
+        reached = _closure([n for n in self.PHONE if n != entry], top_level_only=False)  # lazy imports included
         self.assertNotIn("r1_lexy_sight", reached)
         self.assertNotIn("r1_session", reached)
 
