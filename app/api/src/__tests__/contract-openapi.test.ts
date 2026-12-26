@@ -881,7 +881,10 @@ describe('OpenAPI document integrity', () => {
     //   /api/internal/phone/attempt/{attemptId}/inbound-unbridged (inline bodies, no new schema). 329 + 1 = 330.
     // M065 adds the end of the bridge of an inbound call:
     //   /api/integrations/plivo-callback/{key}/inbound-dial-result (inline bodies, no new schema). 330 + 1 = 331.
-    expect(Object.keys(paths).length).toBe(331);
+    // + POST /api/internal/phone/inbound-server: the worker of the inbound call server (M065). 331 + 1 = 332.
+    // M067 Sources (dark) adds THIRTEEN under /api/bot-knowledge/sources: the list, one source, link, file,
+    //   read, sections/{sid}, live, edit, dismiss, job, archive, restore and switch. 332 + 13 = 345.
+    expect(Object.keys(paths).length).toBe(345);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1051,7 +1054,10 @@ describe('OpenAPI document integrity', () => {
     //   answer), and for the later slices the structured worker context (R1StructuredTopic,
     //   R1StructuredAnswerLine, R1StructuredContext; S6) and the review's structured block
     //   (R1StructuredReview; S7). 329 + 59 = 388.
-    expect(Object.keys(schemas).length).toBe(388);
+    // + PhoneInboundServerAnswer (M065).
+    // M067 Sources adds FOUR: WhatsappSourceSwitches, WhatsappSourceVersion, WhatsappSource and
+    //   WhatsappSourceError, each used by most of its thirteen paths. 389 + 4 = 393.
+    expect(Object.keys(schemas).length).toBe(393);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.
@@ -1439,6 +1445,8 @@ describe('auth boundary vs spec security model', () => {
     // Finding H, same surface and same boundary: the standalone per-call
     // observability snapshot writer for non-completed exits.
     'POST /api/internal/phone/observability',
+    // M065: the inbound call server's worker, the same worker bearer.
+    'POST /api/internal/phone/inbound-server',
     // Answer-first ("bounce") readiness poll, same surface and same boundary:
     // the worker GETs it behind WORKER_CONTEXT_SECRET, answering the worker's
     // 401 `authentication_required` rather than the recruiter middleware's

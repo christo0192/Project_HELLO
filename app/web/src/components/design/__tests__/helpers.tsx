@@ -55,7 +55,7 @@ export function stubMatchMedia(
   return stub;
 }
 
-/** jsdom lacks ResizeObserver — echarts-for-react's size-sensor needs it. */
+/** jsdom lacks ResizeObserver, which the chart binding uses. */
 export function stubResizeObserver(): void {
   class ResizeObserverStub {
     observe() {}

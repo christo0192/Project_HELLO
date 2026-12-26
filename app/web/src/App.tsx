@@ -16,7 +16,7 @@
  *   preserved unchanged.
  */
 
-import { Suspense, useMemo } from 'react';
+import { Suspense, useEffect, useMemo } from 'react';
 import {
   Navigate,
   Outlet,
@@ -24,18 +24,29 @@ import {
   BrowserRouter as Router,
   Routes,
 } from 'react-router-dom';
-import { Layout } from './components/Layout';
 import { EmptyPanel, GlassPanel, LoadingPanel, PageHeader } from './components/design';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { useAuth } from './lib/auth';
+import {
+  loadBucketPage,
+  loadCandidateDetailPage,
+  loadCandidatesPage,
+  loadDashboardPage,
+  loadLayout,
+  loadPhoneCalendarPage,
+  loadR1InterviewsPage,
+  loadR1MeetBookingsPage,
+  loadR1ReviewPage,
+  loadRolesPage,
+  useFirstFilesHere,
+  warmStaffPages,
+} from './lib/first-page';
 import { lazyPage } from './lib/lazy-page';
 import { consumeReturnTo } from './lib/return-to';
 import { LoginPage } from './pages/LoginPage';
 import { UnauthorizedPage } from './pages/UnauthorizedPage';
 import { SharedOnlyPage } from './pages/SharedOnlyPage';
 import { PrivacyNoticePage } from './pages/PrivacyNoticePage';
-import { RolesPage } from './pages/RolesPage';
-import { CandidatesPage } from './pages/CandidatesPage';
 import { StatusPage } from './pages/StatusPage';
 import { AppealPage } from './pages/AppealPage';
 import { NotFoundPage } from './pages/NotFoundPage';
@@ -49,7 +60,12 @@ import {
 import { lexyBotsEnabledFor } from './lib/lexy-bots';
 import { useBotKnowledgeAccess } from './lib/bot-knowledge';
 
-const DashboardPage = lazyPage(() => import('./pages/DashboardPage'), 'DashboardPage');
+// The staff frame and pages are lazy, so a candidate's page does not bring them along. lib/first-page.ts asks
+// for the ones a signed-in person needs while their access is being checked.
+const Layout = lazyPage(loadLayout, 'Layout');
+const CandidatesPage = lazyPage(loadCandidatesPage, 'CandidatesPage');
+const RolesPage = lazyPage(loadRolesPage, 'RolesPage');
+const DashboardPage = lazyPage(loadDashboardPage, 'DashboardPage');
 // Candidate-only routes carry the LiveKit WebRTC SDK (~560 KB): keep them
 // out of the recruiter entry chunk. The typed screening console is lazy for
 // the same reason it is rarely used.
@@ -71,7 +87,7 @@ const R1BookManagePage = lazyPage(() => import('./pages/R1BookManagePage'), 'R1B
 const ScreeningPage = lazyPage(() => import('./pages/ScreeningPage'), 'ScreeningPage');
 // Keyed by the candidate's id: a move to another candidate mounts a new page (see CandidateDetailRoute).
 const CandidateDetailRoute = lazyPage(
-  () => import('./pages/CandidateDetailPage'),
+  loadCandidateDetailPage,
   'CandidateDetailRoute',
 );
 const SessionDetailPage = lazyPage(
@@ -84,11 +100,11 @@ const MissionControlPage = lazyPage(
 );
 const R1SettingsPage = lazyPage(() => import('./pages/R1SettingsPage'), 'R1SettingsPage');
 // Keyed by the round's id: a move to another round mounts a new page (see R1ReviewRoute).
-const R1ReviewRoute = lazyPage(() => import('./pages/R1ReviewPage'), 'R1ReviewRoute');
-const R1InterviewsPage = lazyPage(() => import('./pages/R1InterviewsPage'), 'R1InterviewsPage');
-const R1MeetBookingsPage = lazyPage(() => import('./pages/R1MeetBookingsPage'), 'R1MeetBookingsPage');
+const R1ReviewRoute = lazyPage(loadR1ReviewPage, 'R1ReviewRoute');
+const R1InterviewsPage = lazyPage(loadR1InterviewsPage, 'R1InterviewsPage');
+const R1MeetBookingsPage = lazyPage(loadR1MeetBookingsPage, 'R1MeetBookingsPage');
 const PhoneCalendarPage = lazyPage(
-  () => import('./pages/PhoneCalendarPage'),
+  loadPhoneCalendarPage,
   'PhoneCalendarPage',
 );
 const WhatsAppPage = lazyPage(() => import('./pages/WhatsAppPage'), 'WhatsAppPage');
@@ -105,8 +121,8 @@ const AskHikuPage = lazyPage(() => import('./pages/AskHikuPage'), 'AskHikuPage')
 // The report print view rides in the same chunk (AskHikuPage.tsx re-exports it).
 const AskHikuReportPrintPage = lazyPage(() => import('./pages/AskHikuPage'), 'AskHikuReportPrintPage');
 // Candidate buckets: the list and a bucket's own page (staff here; a shared viewer's copies sit in ProtectedRoute).
-const BucketsListPage = lazyPage(() => import('./pages/BucketPage'), 'BucketsListPage');
-const BucketPage = lazyPage(() => import('./pages/BucketPage'), 'BucketPage');
+const BucketsListPage = lazyPage(loadBucketPage, 'BucketsListPage');
+const BucketPage = lazyPage(loadBucketPage, 'BucketPage');
 const BusinessImpactPage = lazyPage(
   () => import('./pages/BusinessImpactPage'),
   'BusinessImpactPage',
@@ -221,6 +237,32 @@ export function CalibrationRoute() {
   );
 }
 
+/**
+ * The staff frame around a page. The panel of the access check stays until the first page's files are here too.
+ * That wait is not left to Suspense: React would keep its loading state on the screen for at least 300 ms.
+ */
+function StaffFrame() {
+  const here = useFirstFilesHere();
+  const checking = (
+    <div className="app-ground flex min-h-screen items-center justify-center">
+      <LoadingPanel label="Checking access…" />
+    </div>
+  );
+  if (!here) return checking;
+  return (
+    <Suspense fallback={checking}>
+      <Layout />
+      <WarmNextPages />
+    </Suspense>
+  );
+}
+
+/** Beside the frame, inside its Suspense: runs once the frame is on the screen, not while its file is on its way. */
+function WarmNextPages() {
+  useEffect(() => warmStaffPages(), []);
+  return null;
+}
+
 export default function App() {
   return (
     <Router>
@@ -294,7 +336,7 @@ export default function App() {
 
         {/* Protected recruiter routes — valid session + resolved allowlist role */}
         <Route element={<ProtectedRoute />}>
-          <Route element={<Layout />}>
+          <Route element={<StaffFrame />}>
             <Route index element={<PostAuthLanding />} />
             <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/roles" element={<RolesPage />} />
@@ -360,7 +402,7 @@ export default function App() {
             existed), then the sign-in check, then the shell. */}
         <Route element={<HikuGate />}>
           <Route element={<ProtectedRoute />}>
-            <Route element={<Layout />}>
+            <Route element={<StaffFrame />}>
               <Route path="/ask-hiku" element={<AskHikuPage />} />
               <Route path="/ask-hiku/:conversationId" element={<AskHikuPage />} />
             </Route>
@@ -380,7 +422,7 @@ export default function App() {
             then the shell. The API scopes and checks every read. */}
         <Route element={<CalibrationGate />}>
           <Route element={<ProtectedRoute />}>
-            <Route element={<Layout />}>
+            <Route element={<StaffFrame />}>
               <Route path="/calibration" element={<CalibrationRoute />} />
             </Route>
           </Route>
@@ -390,7 +432,7 @@ export default function App() {
             then the shell. No nav item: the Agents page's Christy / Lexy control leads here. */}
         <Route element={<LexyBotsGate />}>
           <Route element={<ProtectedRoute />}>
-            <Route element={<Layout />}>
+            <Route element={<StaffFrame />}>
               <Route path="/roles/lexy" element={<LexyBotsPage />} />
               <Route path="/roles/lexy/:botId" element={<LexyBotEditorPage />} />
             </Route>
@@ -401,7 +443,7 @@ export default function App() {
             then the shell. The API checks every call again. */}
         <Route element={<BotKnowledgeGate />}>
           <Route element={<ProtectedRoute />}>
-            <Route element={<Layout />}>
+            <Route element={<StaffFrame />}>
               <Route path="/bot-knowledge" element={<BotKnowledgePage />} />
             </Route>
           </Route>
@@ -409,7 +451,7 @@ export default function App() {
 
         {/* Mission Control — admin-gated (UX only; APIs authoritative) */}
         <Route element={<ProtectedRoute requireRole="admin" />}>
-          <Route element={<Layout />}>
+          <Route element={<StaffFrame />}>
             <Route path="/admin" element={<Navigate to="/mission-control" replace />} />
             <Route path="/mission-control" element={<MissionControlPage />} />
             <Route path="/admin/r1" element={<R1SettingsPage />} />

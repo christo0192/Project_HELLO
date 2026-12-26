@@ -902,20 +902,26 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
       const scheduler = deps.schedulerSnapshot
         ? deps.schedulerSnapshot()
         : snapshotScheduler();
-      let backlog: BacklogView | null = null;
+      // A backlog read failure must not take the whole health surface down,
+      // but it must not be silently reported as a healthy zero either.
       let backlogError = false;
-      try {
-        backlog = deps.backlog ? await deps.backlog() : await readBacklog(supabase as never);
-      } catch {
-        // A backlog read failure must not take the whole health surface down,
-        // but it must not be silently reported as a healthy zero either.
-        backlogError = true;
-      }
+      const readBacklogView = async (): Promise<BacklogView | null> => {
+        try {
+          return deps.backlog ? await deps.backlog() : await readBacklog(supabase as never);
+        } catch {
+          backlogError = true;
+          return null;
+        }
+      };
 
-      // Resume malware-scanner readiness. Read on every call (behind a short
-      // TTL in the reader) so a database that goes stale becomes visible
-      // without a redeploy. Never throws.
-      const scanner = deps.scanner ? await deps.scanner() : await readScannerHealth(source);
+      // Resume malware-scanner readiness. The age of the signatures is read on
+      // every call, so a database that goes stale becomes visible without a
+      // redeploy; the proof that the scanner works may be up to 3 hours old
+      // (lib/malware-scanner.ts). Never throws.
+      const [backlog, scanner] = await Promise.all([
+        readBacklogView(),
+        deps.scanner ? deps.scanner() : readScannerHealth(source),
+      ]);
 
       const verdict = backlog
         ? evaluateDegradation({

@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { parseYamlDocument, validateNamed } from './support/openapi-schema.js';
 import { createAshbyMissionControlRouter } from '../routes/ashby-mission-control.js';
+import { readBacklog } from '../integrations/ashby/runtime-health.js';
 import { setAuditSink, getAuditSink, type AuditEntry } from '../lib/audit.js';
 import { viewerReadOnly } from '../lib/rbac.js';
 import type { MissionControlStore } from '../integrations/ashby/workflow-stores.js';
@@ -289,6 +290,72 @@ function appWithDeps(role: string | null, deps: Parameters<typeof createAshbyMis
   app.use('/mc', createAshbyMissionControlRouter(deps));
   return app;
 }
+
+describe('GET /health — nothing waits for something it does not need', () => {
+  it('asks for the scanner while the backlog is still being read, and answers with both', async () => {
+    let backlogRead: () => void = () => undefined;
+    const scanner = { mode: 'clamav', ready: true, signatureAgeSec: 60, maxAgeSec: 172_800, reason: null };
+    const app = appWithDeps('interviewer', {
+      store: fakeStore(), probeReader: null, configSource: activeEnv(),
+      schedulerSnapshot: healthySchedulerSnapshot,
+      backlog: () => new Promise((resolve) => { backlogRead = () => resolve(emptyBacklog()); }),
+      // Asked for only once the backlog has answered, this would never come.
+      scanner: async () => { backlogRead(); return scanner as never; },
+    });
+    const res = await request(app).get('/mc/health');
+    expect(res.body).toMatchObject({ ok: true, backlogError: false, scanner });
+    expect(res.body.backlog).not.toBeNull();
+  });
+
+  it('starts every read of the backlog before the first one has answered', async () => {
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { open = resolve; });
+    const started: string[] = [];
+    const query = (name: string): unknown => new Proxy({}, {
+      get: (_target, key) => (key === 'then'
+        ? (ok: (value: unknown) => unknown, no?: (reason: unknown) => unknown) => {
+          started.push(name);
+          return gate.then(() => ({ data: null, count: 0, error: null })).then(ok, no);
+        }
+        : () => query(name)),
+    });
+    const client = { from: (table: string) => query(table), rpc: (fn: string) => query(fn) };
+    const backlog = readBacklog(client as never);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect([...started].sort()).toEqual([
+      'ashby_application_links', 'ashby_operations', 'ashby_operations', 'ashby_operations', 'ashby_prerequisite_backlog',
+      'ashby_sync_checkpoints', 'job_dlq', 'job_queue', 'job_queue', 'job_queue', 'job_queue',
+    ]);
+    open();
+    expect(await backlog).toMatchObject({ queuePending: 0, oldestPendingAgeSec: null, operationsBlockedPrerequisite: 0 });
+  });
+});
+
+describe('readBacklog — a read that failed is never a healthy zero', () => {
+  /** Every read answers empty, except the one with this number, in the order they are started. */
+  const failing = (failed: number) => {
+    let started = 0;
+    const query = (): unknown => new Proxy({}, {
+      get: (_target, key) => (key === 'then'
+        ? (ok: (value: unknown) => unknown) => {
+          const fails = started++ === failed;
+          return Promise.resolve({ data: null, count: fails ? null : 0, error: fails ? { code: 'X' } : null }).then(ok);
+        }
+        : () => query()),
+    });
+    return { client: { from: query, rpc: query }, reads: () => started };
+  };
+
+  it('counts eleven reads when none fails', async () => {
+    const { client, reads } = failing(-1);
+    await readBacklog(client as never);
+    expect(reads()).toBe(11);
+  });
+
+  it.each(Array.from({ length: 11 }, (_, index) => index))('read %i', async (index) => {
+    await expect(readBacklog(failing(index).client as never)).rejects.toThrow('ashby_health_count_error');
+  });
+});
 
 describe('GET /health — truthful and sanitized', () => {
   it('reports booleans/counts only and leaks no secret material', async () => {

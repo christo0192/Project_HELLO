@@ -25,6 +25,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { useCallback } from 'react';
 import { api } from '../../api';
 import type { Candidate, CandidateAshbyJob } from '../../types';
+import { loadCandidateDetailPage } from '../first-page';
 import { candidateQueryOptions } from './candidate-detail';
 import { areaKeys, FRESH, queryKeys } from './keys';
 import type { QueryPrefix } from './keys';
@@ -61,12 +62,9 @@ export function useAshbyJobsQuery() {
   return useAppQuery<{ jobs: CandidateAshbyJob[] } | null>(ashbyJobsQueryOptions(prefix));
 }
 
-/** The candidate page's chunk: the router's own loader (one module, one fetch). */
-export const loadCandidateDetailChunk = () => import('../../pages/CandidateDetailPage');
-
 /** Warm one candidate's record and page chunk (a row's prefetch). A fresh record is not read again. */
 export function prefetchCandidateRecord(client: QueryClient, prefix: QueryPrefix, candidateId: string): Promise<unknown> {
-  return Promise.all([loadCandidateDetailChunk(), client.prefetchQuery(candidateQueryOptions(prefix, candidateId))]);
+  return Promise.all([loadCandidateDetailPage(), client.prefetchQuery(candidateQueryOptions(prefix, candidateId))]);
 }
 
 /**
