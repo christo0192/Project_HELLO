@@ -2469,13 +2469,19 @@ describe('live handler shapes match documented schemas', () => {
   it('POST /api/dsar/{dsarId}/delete → DSARDeleteEnvelope', async () => {
     configureTables({
       data_subject_requests: ok({ ...mockDsarRow, request_type: 'delete' }),
-      legal_holds: ok(null),
+      legal_holds: ok([]),
       call_sessions: ok([]),
       transcript_turns: ok([]),
       assessments: ok([]),
       candidate_invites: ok([]),
       resumes: ok([]),
-      candidates: ok([]),
+      candidates: ok({ resume_id: null }),
+      phone_engagements: ok([]),
+      phone_number_verifications: ok([]),
+      phone_rescreen_requests: ok([]),
+      phone_test_gates: ok([]),
+      reconciliation_log: ok([]),
+      erasure_exceptions: ok([]),
       // R71 (0203): the erasure reads the person's Ashby candidate ids for the Ask Hiku change log.
       ashby_application_links: ok([]),
       governance_audit: ok({ data: null, error: null }),
@@ -2542,8 +2548,8 @@ describe('live handler shapes match documented schemas', () => {
 
   it('GET /api/dsar/legal-holds/check → LegalHoldCheck', async () => {
     configureTables({
-      legal_holds: ok(null),
-      erasure_exceptions: ok(null),
+      legal_holds: ok([]),
+      erasure_exceptions: ok([]),
     });
     const app = createContractApp();
     const res = await request(app)
@@ -2552,6 +2558,29 @@ describe('live handler shapes match documented schemas', () => {
     expect(res.status).toBe(200);
     expect(validateResponseBody(res.body, 'LegalHoldCheck', spec)).toEqual([]);
     expect(res.body.data.under_legal_hold).toBe(false);
+  });
+
+  it('GET /api/dsar/legal-holds/check with an unreadable hold status → 503 ErrorBody', async () => {
+    configureTables({ legal_holds: { data: null, error: { message: 'down' } }, erasure_exceptions: ok([]) });
+    const res = await request(createContractApp())
+      .get(`/api/dsar/legal-holds/check?entity_type=candidate&entity_id=${UUID_2}`)
+      .set('Authorization', AUTH_HEADER);
+    expect(res.status).toBe(503);
+    expect(validateResponseBody(res.body, 'ErrorBody', spec)).toEqual([]);
+  });
+
+  it('POST /api/dsar/{dsarId}/delete for a person with phone records → 409 DSARDeleteConflict', async () => {
+    configureTables({
+      data_subject_requests: ok({ ...mockDsarRow, request_type: 'delete' }),
+      legal_holds: ok([]), call_sessions: ok([]), assessments: ok([]), candidates: ok({ resume_id: null }),
+      phone_engagements: ok([{ id: UUID_2 }]),
+      phone_number_verifications: ok([]), phone_rescreen_requests: ok([]), phone_test_gates: ok([]), reconciliation_log: ok([]), erasure_exceptions: ok([]),
+      governance_audit: ok({ data: null, error: null }),
+    });
+    const res = await request(createContractApp()).post(`/api/dsar/${UUID_3}/delete`).set('Authorization', AUTH_HEADER);
+    expect(res.status).toBe(409);
+    expect(validateResponseBody(res.body, 'DSARDeleteConflict', spec)).toEqual([]);
+    expect(res.body.error.code).toBe('undeletable_records_present');
   });
 
   it('GET /api/dsar/legal-holds/{holdId} → LegalHoldRowEnvelope', async () => {

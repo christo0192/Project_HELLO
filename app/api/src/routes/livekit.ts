@@ -429,9 +429,11 @@ async function finalizeRecordingForCompletion(sessionId: string): Promise<Record
 // ── POST /api/livekit/:sessionId/complete ────────────────────────────
 // Candidate grant-authenticated completion path. The browser calls this when
 // the candidate leaves the LiveKit room so the session does not remain stuck
-// in_progress and the scorecard can be produced.
+// in_progress and the scorecard can be produced. Only the legacy join page calls
+// it, so it is retired with that lane (410 before anything is read).
 livekitRouter.post(
   '/:sessionId/complete',
+  legacyBrowserScreeningGuard({ route: 'complete' }),
   validateParams(recordingUploadParamSchema),
   async (req, res, next) => {
     try {
@@ -521,6 +523,8 @@ livekitRouter.post(
 
 // ── POST /api/livekit/:sessionId/recording ───────────────────────────
 // REC-03/04/01/05 (L5): hardened secondary browser upload path.
+//   - retired with the legacy browser lane: 410 before anything is read
+//   - the caller and the session are checked BEFORE the upload is read
 //   - reduced bounded multer cap (C-3) → 413 pre-buffer
 //   - grant-token OR recruiter-owner auth (closes the owner TODO)
 //   - per-session quota (one recording per session) → 409, upsert:false
@@ -530,9 +534,124 @@ livekitRouter.post(
 //     detected on DOWNLOAD (re-hash vs recording_sha256) → quarantine
 //   - recording_integrity_events appended; audit recording.upload
 
+/** Who may upload: a grant bound to this session, or a signed-in member of staff. */
+type RecordingUploader = { kind: 'grant' } | { kind: 'staff'; user: AuthUser };
+
+/** Resolve the caller, or answer 401 / 403 and return null. Reads headers only. */
+async function resolveRecordingUploader(
+  req: import('express').Request,
+  res: import('express').Response,
+): Promise<RecordingUploader | null> {
+  // ── Auth: grant-token XOR recruiter-owner (SEC-04/REC-03) ────
+  const grantHeader = req.headers['x-grant-token'];
+  const grantToken = typeof grantHeader === 'string' && /^[a-f0-9]{64}$/.test(grantHeader)
+    ? grantHeader
+    : undefined;
+  if (grantToken) {
+    const { validateGrant } = await import('../lib/candidate-access.js');
+    const validation = await validateGrant(grantToken);
+    // Grant binds exactly one session (invariant 4).
+    if (!validation.ok || validation.payload.session_id !== req.params.sessionId) {
+      res.status(403).json({ error: 'access_denied' });
+      return null;
+    }
+    return { kind: 'grant' };
+  }
+  // Recruiter (non-grant) upload — verify the bearer token in-route (the
+  // owner check is made against the session row below, invariant 5).
+  const auth = await resolveRecruiterAuth(req);
+  if ('status' in auth) {
+    res.status(auth.status).json({ error: auth.error });
+    return null;
+  }
+  return { kind: 'staff', user: auth.user };
+}
+
+/**
+ * Read the session once and refuse the upload when this caller may not add a
+ * recording to it. Returns true when the upload may go on; otherwise the
+ * refusal has been sent.
+ */
+async function admitRecordingUpload(
+  req: import('express').Request,
+  res: import('express').Response,
+  uploader: RecordingUploader,
+): Promise<boolean> {
+  const sessionId = req.params.sessionId;
+  // ── Fetch session for every gate in one query (F-D repair) ──────
+  const { data: session, error: sessionErr } = await supabase
+    .from('call_sessions')
+    .select('owner_id, recording_object_key, recording_egress_id, recording_egress_status, recording_deleted_at, recording_revoked_at, recording_quarantined, interview_round_id')
+    .eq('id', sessionId)
+    .single();
+  if (sessionErr || !session) {
+    res.status(404).json({ error: 'not_found' });
+    return false;
+  }
+  if (rejectR1Session(session, res)) return false;
+
+  // Recruiter-owner shape (admin/viewer any; interviewer must own).
+  if (uploader.kind === 'staff') {
+    const { appRole, id } = uploader.user;
+    const isAdminOrViewer = appRole === 'admin' || appRole === 'viewer';
+    const isOwningInterviewer = appRole === 'interviewer' && !!session.owner_id && session.owner_id === id;
+    if (!isAdminOrViewer && !isOwningInterviewer) {
+      res.status(403).json({ error: 'access_denied' });
+      return false;
+    }
+  }
+
+  // ── Terminal-state gates (F-D repair) ───────────────────────────
+  // Order: deleted (404), quarantined (409), revoked (403).
+  if (session.recording_deleted_at) {
+    res.status(404).json({ error: 'not_found' });
+    return false;
+  }
+  if (session.recording_quarantined === true) {
+    res.status(409).json({ error: 'recording_quarantined' });
+    return false;
+  }
+  if (session.recording_revoked_at) {
+    res.status(403).json({ error: 'access_denied' });
+    return false;
+  }
+
+  // ── Egress-precedence gate (I‑2): browser upload is accepted only
+  // when the server has declared fallback: egress disabled, no
+  // recording_egress_id, or recording_egress_status='failed'.
+  // pending is never a licence to upload.
+  if (session.recording_egress_id && session.recording_egress_status !== 'failed') {
+    await recordAudit(req, 'recording.upload', 409, {
+      metadata: { session_id: sessionId, result: 'egress_authoritative' },
+    }).catch(() => {/* fail-open */});
+    res.status(409).json({ error: 'authoritative_recording_pending' });
+    return false;
+  }
+
+  // ── Quota / replay (invariant 4): one recording per session ──────
+  if (session.recording_object_key) {
+    res.status(409).json({ error: 'recording_already_exists' });
+    return false;
+  }
+  return true;
+}
+
 livekitRouter.post(
   '/:sessionId/recording',
+  legacyBrowserScreeningGuard({ route: 'recording' }),
   validateParams(recordingUploadParamSchema),
+  // The caller and the session are checked on the headers alone, so nobody who
+  // would be refused can make the server hold a file in memory.
+  async (req, res, next) => {
+    try {
+      const uploader = await resolveRecordingUploader(req, res);
+      if (!uploader || !(await admitRecordingUpload(req, res, uploader))) return;
+      res.locals.recordingUploader = uploader;
+      next();
+    } catch (error) {
+      next(error);
+    }
+  },
   upload.single('file'),
   validateBodyFields(recordingUploadBodySchema),
   requireUploadedFile,
@@ -540,87 +659,10 @@ livekitRouter.post(
     try {
       const sessionId = req.params.sessionId;
       const file = req.file!;
-      let user = req.authUser;
 
-      // ── Auth: grant-token XOR recruiter-owner (SEC-04/REC-03) ────
-      const grantHeader = req.headers['x-grant-token'];
-      const grantToken = typeof grantHeader === 'string' && /^[a-f0-9]{64}$/.test(grantHeader)
-        ? grantHeader
-        : undefined;
-      let grantOk = false;
-      if (grantToken) {
-        const { validateGrant } = await import('../lib/candidate-access.js');
-        const validation = await validateGrant(grantToken);
-        // Grant binds exactly one session (invariant 4).
-        if (!validation.ok || validation.payload.session_id !== sessionId) {
-          return res.status(403).json({ error: 'access_denied' });
-        }
-        grantOk = true;
-      }
-      if (!grantOk) {
-        // Recruiter (non-grant) upload — verify the bearer token in-route
-        // (owner check below against the session row, invariant 5).
-        const auth = await resolveRecruiterAuth(req);
-        if ('status' in auth) {
-          return res.status(auth.status).json({ error: auth.error });
-        }
-        user = auth.user;
-      }
-
-      // ── Fetch session for preflight gates in one query (F-D repair) ─
-      const { data: session, error: sessionErr } = await supabase
-        .from('call_sessions')
-        .select('owner_id, recording_object_key, recording_egress_id, recording_egress_status, recording_deleted_at, recording_revoked_at, recording_quarantined, interview_round_id')
-        .eq('id', sessionId)
-        .single();
-      if (sessionErr || !session) {
-        return res.status(404).json({ error: 'not_found' });
-      }
-      // Authentication (candidate grant or recruiter bearer) has completed;
-      // the existing session read now enforces the R1 boundary without adding
-      // a second lookup that could alter legacy timing or response ordering.
-      if (rejectR1Session(session, res)) return;
-
-      // Recruiter-owner shape (admin/viewer any; interviewer must own).
-      if (!grantOk) {
-        const isAdminOrViewer = user!.appRole === 'admin' || user!.appRole === 'viewer';
-        const isOwningInterviewer =
-          user!.appRole === 'interviewer' &&
-          !!session.owner_id &&
-          session.owner_id === user!.id;
-        if (!isAdminOrViewer && !isOwningInterviewer) {
-          return res.status(403).json({ error: 'access_denied' });
-        }
-      }
-
-      // ── Preflight terminal-state gates (F-D repair) ───────────────
-      // Reject BEFORE storage upload to avoid needless orphan work.
-      // Order: deleted (404), quarantined (409), revoked (403).
-      if (session.recording_deleted_at) {
-        return res.status(404).json({ error: 'not_found' });
-      }
-      if (session.recording_quarantined === true) {
-        return res.status(409).json({ error: 'recording_quarantined' });
-      }
-      if (session.recording_revoked_at) {
-        return res.status(403).json({ error: 'access_denied' });
-      }
-
-      // ── Egress-precedence gate (I‑2): browser upload is accepted only
-      // when the server has declared fallback: egress disabled, no
-      // recording_egress_id, or recording_egress_status='failed'.
-      // pending is never a licence to upload.
-      if (session.recording_egress_id && session.recording_egress_status !== 'failed') {
-        await recordAudit(req, 'recording.upload', 409, {
-          metadata: { session_id: sessionId, result: 'egress_authoritative' },
-        }).catch(() => {/* fail-open */});
-        return res.status(409).json({ error: 'authoritative_recording_pending' });
-      }
-
-      // ── Quota / replay (invariant 4): one recording per session ──
-      if (session.recording_object_key) {
-        return res.status(409).json({ error: 'recording_already_exists' });
-      }
+      // Reading the file can take minutes. The session may have been erased,
+      // revoked or given a recording meanwhile, so the same gates run again.
+      if (!(await admitRecordingUpload(req, res, res.locals.recordingUploader as RecordingUploader))) return;
 
       // ── Audio content validation (REC-03, invariant 2) ───────────
       let ext: string;
