@@ -1419,6 +1419,15 @@ INBOUND_FINAL_WAIT_SEC = 1.5
 _INBOUND_FINAL_POLL_SEC = 0.25
 
 
+def _keep_until_done(coro: Any, tasks: "set[asyncio.Task[Any]]") -> "asyncio.Task[Any]":
+    """Run ``coro`` in a task that ``tasks`` holds until it is done: the loop
+    keeps only a weak reference, so a forgotten task may be collected."""
+    task = asyncio.create_task(coro)
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return task
+
+
 def _inbound_words_pending(speech_state: Mapping[str, Any], capture: Any, now: float) -> bool:
     """M065: somebody spoke and their words are not a turn yet: the transcript
     is still coming, or it came and the turn is about to close. A caller who
@@ -21496,6 +21505,7 @@ async def _run_phone_session(
     speech_first_audio = asyncio.Event()
     speech_sequence: list[int] = [0]
     assistant_delivery_complete = asyncio.Event()
+    delivery_tasks: set[asyncio.Task[Any]] = set()
     reply_handle: list[Any] = [None]
     # FIX 2: session-lifetime interrupt latch (see the reader in
     # `_run_native_phone_screening`). Set in `mark_delivered` when a turn is
@@ -21695,7 +21705,9 @@ async def _run_phone_session(
     try:
         setattr(session, "_call_metrics", call_metrics)
     except (AttributeError, TypeError):
-        logger.warning("phone_call_metrics_attach_failed", exc_info=True)
+        _log.warn(
+            "unknown_event", error_type="phone_call_metrics", error_category="attach_failed",
+        )
 
     @session.on("speech_created")
     def _on_phone_speech_created(event):  # noqa: ANN001
@@ -21778,7 +21790,7 @@ async def _run_phone_session(
                             await observed
                 except Exception:
                     assistant_delivery_complete.clear()
-            asyncio.create_task(mark_delivered())
+            _keep_until_done(mark_delivered(), delivery_tasks)
         else:
             assistant_delivery_complete.set()
 
