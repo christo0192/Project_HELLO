@@ -127,6 +127,19 @@ class ClosedQuestion(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(case.client.kw(DEFER)[0].get("inbound_deferral"), end)
                             self.assertFalse(any(ROLE in line for line in case.h.spoken))
 
+    async def test_her_own_name_first_and_then_a_relative_is_no_no(self):
+        for reply, ends in (("Yes, I'm Priya, Rahul's wife.", (SELF,)), ("Yes, this is Priya, Mr Sharma's daughter.", (SELF,)),
+                            ("Priya speaking, I'm Rahul's sister.", (SELF, UNCLEAR))):
+            with self.subTest(reply=reply):
+                self.assertFalse(inbound.says_somebody_else(reply, ("Priya", "Sharma")))
+                self.assertEqual(await self.end(reply, {reply: CONFIRMED}), SELF)
+                self.assertIn(await self.end(reply, None), ends)
+        for reply in ("Priya's father speaking.", "Yes, I'm Priya's husband.", "This is Priya's mother.",
+                      "Priya is my wife, tell me.", "This is Priya, no wait, her sister."):
+            with self.subTest(reply=reply):
+                self.assertTrue(inbound.says_somebody_else(reply, ("Priya", "Sharma")))
+                self.assertEqual(await self.end(reply, None), OTHER)
+
     async def test_a_yes_of_their_own_stays_one(self):
         for reply in ("Yes, speaking.", "Yes, this is Priya.", "Yes, I'm at the office.", "Yes, this is she.",
                       "Yes, it's my office number.", "Haan bhai, bol rahi hoon.", "Yes, Priya here, I am a manager."):

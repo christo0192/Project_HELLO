@@ -602,6 +602,32 @@ _HINDI_NOT_LAST_RE = re.compile(
     f"(?<![\\u0900-\\u097f])(?:{_DEVANAGARI_ITEMS} ){{0,8}}{_DEVANAGARI_REMOVE} \u092e\u0924{_ENDS_THE_CLAUSE}", re.IGNORECASE)
 
 
+_BEHIND_MAT = (r"(?= *(?:[.,!?;:\u0964]|$)| (?:please|plz|ji|sir|madam|bhai|yaar|na|naa|boss|ab|abhi|aage se|dobara|phir|kabhi|mujhe|mera|warna|"
+               r"aur|okay|ok|\u092a\u094d\u0932\u0940\u091c|\u092a\u094d\u0932\u0940\u091c\u093c|\u091c\u0940|\u092f\u093e\u0930|\u0928\u093e|\u0905\u092c|\u0905\u092d\u0940|\u0926\u094b\u092c\u093e\u0930\u093e|\u092b\u093f\u0930|\u092e\u0941\u091d\u0947|\u092e\u0947\u0930\u093e|\u0914\u0930)(?:[ .,!?;:\u0964]|$))")
+_CALL_VERB = r"(?:karna|karo|kariye|kariyega|karein|karen|kijiye|kijiyega|kijiega)"
+_CALL_VERB_HINDI = "(?:\u0915\u0930\u0928\u093e|\u0915\u0930\u094b|\u0915\u0930\u093f\u090f|\u0915\u0930\u093f\u092f\u0947|\u0915\u0930\u093f\u090f\u0917\u093e|\u0915\u0930\u0947\u0902|\u0915\u0940\u091c\u093f\u090f|\u0915\u0940\u091c\u093f\u092f\u0947|\u0915\u0940\u091c\u093f\u090f\u0917\u093e)"
+_KEEPS = r"(?:rakhna|rakho|rakhiye|rakhiyega|rakhein|save karna|save karo)"
+_KEEPS_HINDI = "(?:\u0930\u0916\u0928\u093e|\u0930\u0916\u094b|\u0930\u0916\u093f\u090f|\u0930\u0916\u093f\u092f\u0947|\u0930\u0916\u093f\u090f\u0917\u093e|\u0930\u0916\u0947\u0902)"
+_NOT_BEHIND_THE_VERB = (
+    (re.compile(rf"\b(call|phone|fone|message)( (?:bhi|hi|back|wapas))? ({_CALL_VERB}) mat\b{_BEHIND_MAT}", re.IGNORECASE), r"\1 mat \3"),
+    (re.compile(f"(\u0915\u0949\u0932|\u0915\u093e\u0932|\u092b\u094b\u0928|\u092b\u093c\u094b\u0928|\u095e\u094b\u0928)( (?:\u092d\u0940|\u0939\u0940|\u0935\u093e\u092a\u0938))? ({_CALL_VERB_HINDI}) \u092e\u0924{_BEHIND_MAT}"), "\\1 \u092e\u0924 \\3"),
+    (re.compile(rf"\b(number|nambar|naam|details|data)(?: (?:apne|apni|paas|list|system|record|mein|me|pe|par)){{0,3}} (?:{_KEEPS} mat|mat {_KEEPS})\b{_BEHIND_MAT}",
+                re.IGNORECASE), r"\1 delete karo"),
+    (re.compile(f"(\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930)(?: (?:\u0905\u092a\u0928\u0947|\u092a\u093e\u0938|\u0932\u093f\u0938\u094d\u091f|\u0938\u093f\u0938\u094d\u091f\u092e|\u092e\u0947\u0902)){{0,3}} (?:{_KEEPS_HINDI} \u092e\u0924|\u092e\u0924 {_KEEPS_HINDI}){_BEHIND_MAT}"), "\\1 \u0939\u091f\u093e \u0926\u094b"),
+    # "Don't forget to call me."
+    (re.compile("(\u0915\u0930\u0928\u093e|\u0915\u0930\u0928\u0947) (?:\u0915\u094b )?(?:\u092e\u0924|\u0928\u093e|\u0928) \u092d\u0942\u0932(?:\u0928\u093e|\u093f\u090f|\u093f\u092f\u0947|\u093f\u090f\u0917\u093e|\u094b|\u0947\u0902)"), "\\1 \u092f\u093e\u0926 \u0930\u0916\u0928\u093e"),
+)
+
+
+def mat_in_front(text: Any) -> str:
+    """"Call karna mat" as "call mat karna", and "number rakhna mat" as the
+    order it is. "Call karna mat bhoolna" and "call rakhna mat" are neither."""
+    said = str(text or "")
+    for pattern, plain in _NOT_BEHIND_THE_VERB:
+        said = pattern.sub(plain, said)
+    return said
+
+
 def without_keep_requests(text: Any) -> str:
     """The text without every clause that asks us NOT to remove them. The same
     text when there is none; "" when nothing else was said."""
@@ -1566,6 +1592,11 @@ def inbound_reader(classify: Callable[..., Any]) -> Callable[..., Any]:
     import phone  # noqa: PLC0415 — the verdict names; no cycle at call time
 
     def read(text: Any, **kwargs: Any) -> Any:
+        plain = mat_in_front(text)
+        verdict = _read_plain(plain, **kwargs)
+        return _read_plain(text, **kwargs) if verdict == phone.CLASSIFY_HUMAN and plain != str(text or "") else verdict
+
+    def _read_plain(text: Any, **kwargs: Any) -> Any:
         if _OPT_ME_OUT_RE.fullmatch(str(text or "")) or orders_a_removal(text) or heard_as_a_stop(text, classify):
             return phone.CLASSIFY_OPT_OUT
         verdict = _read_turn(text, **kwargs)
@@ -1795,6 +1826,26 @@ def _says_first_name(part: str, names: tuple[str, ...]) -> bool:
     return _is_first_name(given, part, names) if given and _is_named(given, names) else _says_own_name(part, names[:1])
 
 
+_THEIR_OWN_FAMILY_RE = re.compile(
+    rf"(?:(?:i'm|i am|and|also) )*(?:(?:{'|'.join(sorted(_TITLES))}) )?(?:[a-z]+ )?(?!she's|he's|it's|that's|who's)[a-z]+'s (?:\w+ )?{_RELATIVE}")
+
+
+def _own_name_first(parts: list[tuple[str, bool]], names: tuple[str, ...]) -> bool:
+    """Does the turn begin with their own first name, never taken back?"""
+    named = next(((part, asks) for part, asks in parts if _after_yes(part)), None)
+    return bool(
+        named and not named[1] and _says_first_name(named[0], names) and not _somebody_else(named[0], names)
+        and not any(re.search(rf"^{_NO_WORD}\b|\b(?:wait|sorry|actually|i mean)\b", part) for part, _ in parts))
+
+
+def _without_own_family(parts: list[tuple[str, bool]], names: tuple[str, ...]) -> list[tuple[str, bool]]:
+    """"I'm Priya, Rahul's wife": whose wife she is says nothing against her."""
+    if not _own_name_first(parts, names):
+        return parts
+    return [(part, asks) for part, asks in parts if not (
+        _THEIR_OWN_FAMILY_RE.fullmatch(part) and not re.search(rf"\b{_any_name(names[:1])}'?s\b", part))]
+
+
 def _yes_beside(parts: list[tuple[str, bool]]) -> bool:
     return any(not asks and (_YES_START_RE.match(part) or _WHOLE_YES_RE.fullmatch(part)) for part, asks in parts)
 
@@ -1878,9 +1929,10 @@ def _read_identity_reply(text: Any, record_first_name: Any, *, asked_again: bool
     parts = _identity_parts(text)
     if not parts:
         return IDENTITY_UNCLEAR
+    parts = _without_own_family(parts, first)
     said = [part for part, asks in parts if not asks]
     if any(_somebody_else(part, first) for part in said):
-        return IDENTITY_NO
+        return IDENTITY_UNCLEAR if _own_name_first(parts, first) else IDENTITY_NO
     tagged = any(asks and _TAG_RE.fullmatch(part) for part, asks in parts[1:])  # "..., right?"
     wrong_number = not tagged and any(_WRONG_NUMBER_RE.fullmatch(part) for part in said)
     clean = re.sub(r"\b(?:on|from) my (?:phone|mobile)\b|\b(?:find|found|figure|check) (?:it )?out\b", " ",
@@ -2124,12 +2176,15 @@ def says_somebody_else(text: Any, record_first_name: Any) -> bool:
     raw = str(text or "")
     if name_in_doubt(raw, names):
         return False
-    for part, asks in _identity_parts(raw):
+    parts = _without_own_family(_identity_parts(raw), names)
+    own_first = _own_name_first(parts, names)
+    for part, asks in parts:
         if asks or part == "no idea":
             continue
         if _WRONG_NUMBER_RE.fullmatch(part) and not _TAKEN_BACK_RE.search(raw):
             return True
-        if _RELATIVE_SPEAKS_RE.fullmatch(part) or _knows_nobody(part, names) or _somebody_else(part, names):
+        if _RELATIVE_SPEAKS_RE.fullmatch(part) or _knows_nobody(part, names) or (
+                _somebody_else(part, names) and not own_first):
             return True
         given = _name_in(_after_yes(part))
         # "This is urgent" gives no name: a name is written with a capital.

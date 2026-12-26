@@ -11175,6 +11175,7 @@ def classify_inbound_midcall_withdrawal(
     else that sounds like a stop or a withdrawal, to us or to the shared
     reader, is ``unsure`` and gets the confirmation question. ``shared``: the
     reply reader of the gate; a stop it hears is never passed over here."""
+    text = phone_inbound.mat_in_front(text)
     value = phone_inbound.in_plain_words(phone_inbound.without_keep_requests(_wd_normalise(text)))
     ours = _inbound_order(value) or phone_inbound.asks_for_the_list(value)
     if ours and phone_inbound.nothing_but_the_order(value) and not phone_inbound.asks_if_we_will(value):
