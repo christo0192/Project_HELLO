@@ -4,7 +4,7 @@
 # WHY THIS EXISTS: every vitest suite mocks Supabase. Only a real Postgres proves that the migration applies
 # (twice) under a role that is no superuser, changes no earlier function, leaves the Christy and Bot knowledge
 # rules as they are, and holds every Sources rule on real rows (whatsapp_sources_assert.sql). It is also the
-# only place where two people really press at the same time: steps 5a to 5c use two connections.
+# only place where two people really press at the same time, and two servers claim: steps 5a to 5d use two connections.
 #
 # Order:
 #   1. apply every earlier migration, hand screening_v2 to wa_migrator (no superuser), record every function;
@@ -261,11 +261,11 @@ SQL
 readonly WHO="'00000000-0000-4000-8099-000000000067', 'admin', now()"
 make_live() { printf "select screening_v2.whatsapp_source_make_live(c.id, c.waiting, c.version, %s) ->> 'status' from public.so_screen c where c.k = '%s'" "$WHO" "$1"; }
 
-# race <name> <first person's SQL> <second person's SQL> <expected answer of the second>
+# race <name> <first person's SQL> <second person's SQL> <expected answer of the second> [skips]
 # The first runs in an open transaction that then sleeps 8 s; the second must wait for it and answer from
-# what the first committed, not from what it saw when it started.
+# what the first committed, not from what it saw when it started. With "skips" it must answer without waiting.
 race() {
-  local name="$1" first="$2" second="$3" want="$4" holder held=0 got started took
+  local name="$1" first="$2" second="$3" want="$4" how="${5:-waits}" holder held=0 got started took
   docker exec "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 -c "begin; ${first}; select pg_sleep(8); commit;" >/dev/null &
   holder=$!
   for _ in $(seq 1 20); do
@@ -279,8 +279,12 @@ race() {
   took=$(( $(date +%s) - started ))
   wait "$holder" || { log "ERROR ${name}: the first person's step failed."; exit 1; }
   [ "$got" = "$want" ] || { log "ERROR ${name}: expected ${want}, got '${got}'."; exit 1; }
-  [ "$took" -ge 1 ] || { log "ERROR ${name}: the second person did not wait (${took}s)."; exit 1; }
-  log "ok ${name}: the second waited ${took}s and got ${got}"
+  if [ "$how" = "skips" ]; then
+    [ "$took" -lt 6 ] || { log "ERROR ${name}: the second waited (${took}s) instead of passing over the locked row."; exit 1; }
+  else
+    [ "$took" -ge 1 ] || { log "ERROR ${name}: the second person did not wait (${took}s)."; exit 1; }
+  fi
+  log "ok ${name}: the second took ${took}s and got ${got}"
 }
 
 # 5a. A section is switched off while another admin presses Make live with the old screen.
@@ -298,5 +302,28 @@ race 'page read again meanwhile' \
 race 'two sources over the limit' "$(make_live two)" "$(make_live three)" over_limit
 [ "$(docker exec "$CTR" psql -U postgres -q -tAc "select string_agg(r.k, ',') from screening_v2.whatsapp_source_versions v join public.so_race r on r.id = v.source_id where v.state = 'live'")" = "two" ] \
   || { log 'ERROR: exactly the first source must be live.'; exit 1; }
+# 5d. The daily check on two servers: two live links are due, each server asks at the same moment. The second
+# passes over the link the first has locked and takes the other one only, although it may take two.
+docker exec -i "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
+do $$
+declare v jsonb; k text; i uuid; who constant uuid := '00000000-0000-4000-8099-000000000067';
+begin
+  perform screening_v2.whatsapp_source_settings_write(true, 1, who, 'admin', now());
+  foreach k in array array['link one', 'link two'] loop
+    v := screening_v2.whatsapp_source_add('link', k, 'https://race.example/' || right(k, 3), null, 'christy', null, who, 'admin', now());
+    i := (v -> 'source' ->> 'id')::uuid;
+    insert into public.so_race values (k, i);
+    perform screening_v2.whatsapp_source_read_done(i, 1, 'link', null, '[{"title": "About", "body": "We teach."}]'::jsonb, false, now());
+    v := (select screening_v2.whatsapp_source_make_live(s.id, w.id, s.version, who, 'admin', now())
+            from screening_v2.whatsapp_sources s
+            join screening_v2.whatsapp_source_versions w on w.source_id = s.id and w.state = 'waiting' where s.id = i);
+    if v ->> 'status' is distinct from 'ok' then raise exception 'check fixture: %', v; end if;
+  end loop;
+end $$;
+SQL
+claim() { printf "select jsonb_array_length(screening_v2.whatsapp_source_check_claim(screening_v2.whatsapp_source_next_check(now()) + interval '30 minutes', %s) -> 'items')" "$1"; }
+race 'two servers claim' "$(claim 1)" "$(claim 2)" 1 skips
+[ "$(docker exec "$CTR" psql -U postgres -q -tAc "select string_agg(r.k || ' ' || s.read_attempt, ', ' order by r.k) from public.so_race r join screening_v2.whatsapp_sources s on s.id = r.id where s.kind = 'link'")" = "link one 2, link two 2" ] \
+  || { log 'ERROR: each due link must be claimed exactly once.'; exit 1; }
 
 log 'PASS'
