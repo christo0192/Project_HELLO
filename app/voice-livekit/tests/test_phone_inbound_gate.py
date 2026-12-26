@@ -165,7 +165,8 @@ class InboundGate(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_calling_me_is_always_an_opt_out(self):
         for replies in (["Stop calling me."], ["Who is this?", "Please stop calling me."],
-                        ["This is Priya, don't call me again."]):
+                        ["This is Priya, don't call me again."],
+                        ["This is Priya, but I'm driving, call me later.", "Actually, stop calling me."]):
             with self.subTest(replies=replies):
                 result = await self.gate(replies)
                 self.assertEqual(result.outcome, phone.CLASSIFY_OPT_OUT)
