@@ -1,6 +1,6 @@
 /**
  * 0131 (M019, PR #378) is proven under REAL parallel sessions by scripts/test-r1-concurrency.sh
- * (job r1-concurrency-test in supabase-ci.yml, fixtures app/supabase/tests/r1_concurrency_setup.sql).
+ * (job isolated-sql-phone-r1 in supabase-ci.yml, fixtures app/supabase/tests/r1_concurrency_setup.sql).
  * Text is not execution: these checks only keep that job wired, triggered on its own files, and
  * asserting the exact counts the owner's cap and 0128's single slot demand.
  */
@@ -26,8 +26,8 @@ function job(yaml: string, name: string): string {
 }
 
 describe('r1-concurrency-test (0131 under real parallel sessions)', () => {
-  it('is a job in supabase-ci.yml that runs the script, and both path filters name it', () => {
-    const body = job(workflow, 'r1-concurrency-test');
+  it('runs in a job of supabase-ci.yml, and both path filters name it', () => {
+    const body = job(workflow, 'isolated-sql-phone-r1');
     expect(body).toContain('runs-on: ubuntu-latest');
     expect(body).toContain('run: bash scripts/test-r1-concurrency.sh');
     expect(workflow.split("- 'scripts/test-r1-concurrency.sh'").length - 1).toBe(2);
