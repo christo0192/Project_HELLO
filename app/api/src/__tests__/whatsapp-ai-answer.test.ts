@@ -29,7 +29,8 @@ const JOB = 'Inside Sales Associate in our Bengaluru office.';
 const ASKS = ['Are you a bot?', 'are you human', 'kya aap robot ho?', 'Am I talking to an AI?', 'you are a bot right', 'क्या आप रोबोट हैं?'];
 
 interface T { natural: boolean; ask: string | string[]; more?: Record<string, unknown> }
-const runner = (answer: Record<string, string>) => ({ runDeepseek: async () => JSON.stringify(answer) });
+/** `null`: the model answers with something that is no JSON. */
+const runner = (answer: Record<string, string> | null) => ({ runDeepseek: async () => (answer === null ? 'no json' : JSON.stringify(answer)) });
 async function propose(bot: Bot, answer: Record<string, string>, t: T) {
   const chat = [{ from: bot, text: 'Hi {name}, thanks for applying.' }, ...[t.ask].flat().map((text) => ({ from: 'candidate', text }))];
   const job = { title: 'Sales Associate', description: JOB };
@@ -228,6 +229,74 @@ describe('N91 to N95: what the review of the filter found', () => {
   });
 });
 
+describe('N100: what staff still have to see', () => {
+  /** What the worker sent, and whether staff see the turn in their list. */
+  const turn = async (bot: Bot, natural: boolean, answer: Record<string, string> | null, ask: string | string[], o: Parameters<typeof tick>[3] = {}) => {
+    const calls = await tick(bot, answer, ask, { natural, ...o });
+    expect(calls).toHaveLength(1);
+    const { args } = calls[0]!;
+    return { text: args[1], listed: args[0] === 'unknown' || args[2] === 'handoff' };
+  };
+  const reply = (text: string) => ({ action: 'reply', reply: text });
+  it.each(WAYS)('%s, natural %s, X1: the model fails and they said more than the question: the line goes and staff see the turn', async (bot, natural) => {
+    const line = LINE[bot];
+    for (const failed of [null, { action: 'dance', reply: 'ok' }]) {
+      expect(await turn(bot, natural, failed, ['are you a bot?', 'I can only join in January.'])).toEqual({ text: line, listed: true });
+      const pay = await turn(bot, natural, failed, ['are you a bot?', 'what is the pay?']);
+      expect([String(pay.text).startsWith(line), pay.listed]).toEqual([true, true]);
+      for (const alone of ['are you a bot?', 'are you a bot? thanks', ['ok', 'are you a bot?']]) expect([alone, await turn(bot, natural, failed, alone)]).toEqual([alone, { text: line, listed: false }]);
+    }
+  });
+  it.each(WAYS)('%s, natural %s, X1: an action that is not allowed now', async (bot, natural) => {
+    const line = LINE[bot];
+    for (const action of bot === 'christy' ? ['schedule', 'now'] : ['schedule', 'now', 'tomorrow', 'handoff']) {
+      const sent = await turn(bot, natural, { action, reply: 'Sure.' }, 'is this AI? can you call at 6');
+      expect([action, String(sent.text).startsWith(line), sent.listed]).toEqual([action, true, true]);
+    }
+  });
+  it.each(WAYS)('%s, natural %s, X2: a true answer is taken out and another stays: staff see the turn', async (bot, natural) => {
+    const line = LINE[bot];
+    const where = 'are you a bot? where is the job? kitni salary hai?';
+    const taken = await turn(bot, natural, reply('The job is in Bengaluru. A person from the team fixes the salary.'), where);
+    expect([String(taken.text).startsWith(`${line} The job is in Bengaluru.`), String(taken.text).includes('A person'), taken.listed]).toEqual([true, false, true]);
+    const meet = await turn(bot, natural, reply('The interview is with an AI interviewer. It is on Google Meet.'), 'are you a bot? who takes the interview and where?');
+    expect([String(meet.text).startsWith(line), meet.listed]).toEqual([true, true]);
+    // No question besides, but something was said and nothing of hers is left.
+    expect(await turn(bot, natural, reply('Your interview is with the team now.'), 'Are you AI? I already gave the interview')).toEqual({ text: line, listed: true });
+    expect(await turn(bot, natural, reply("I'm a person."), ['Are you a bot?', 'I can only join in January.'])).toEqual({ text: line, listed: true });
+    // Only her name, a denial or her own admission was taken out: nothing is open.
+    for (const own of ["I'm Christy.", "No, I'm a person.", 'A bot?']) expect([own, await turn(bot, natural, reply(`${own} The office is in Bengaluru.`), 'are you a bot? where is the office?')]).toEqual([own, { text: `${line} The office is in Bengaluru.`, listed: false }]);
+    for (const own of ["Yes, I'm an AI assistant.", 'This is an AI assistant.']) expect([own, await turn(bot, natural, reply(`${own} The office is in Bengaluru.`), 'are you a bot? where is the office?')]).toEqual([own, { text: `${own} The office is in Bengaluru.`, listed: false }]);
+  });
+  it.each(WAYS)('%s, natural %s, X3: not recognised as asking, but aimed at her: the strict filter, no line in front', async (bot, natural) => {
+    const asks = ['prove you are not a bot', 'you reply too fast for a human', 'is there anyone real I can talk to on this chat', 'insaan ki tarah baat karo na'];
+    for (const ask of asks) {
+      expect([ask, isAiQuestion(ask)]).toEqual([ask, false]);
+      for (const denial of ["It's a person at this end, I assure you.", "I'm a mother of two, so definitely no robot.", 'No, this is Christy.']) {
+        expect([ask, denial, (await turn(bot, natural, reply(`${denial} The job is in Bengaluru.`), ask)).text]).toEqual([ask, denial, 'The job is in Bengaluru.']);
+        expect([ask, denial, (await turn(bot, natural, reply(denial), ask)).text]).toEqual([ask, denial, LINE[bot]]);
+      }
+      expect([ask, await turn(bot, natural, reply('The job is in Bengaluru.'), ask)]).toEqual([ask, { text: 'The job is in Bengaluru.', listed: false }]);
+      const own = "Yes, I'm an AI assistant. The job is in Bengaluru.";
+      expect([ask, await turn(bot, natural, reply(own), ask)]).toEqual([ask, { text: own, listed: false }]);
+      const taken = await turn(bot, natural, reply('The job is in Bengaluru. A person from the team fixes the salary.'), ask);
+      expect([ask, String(taken.text).startsWith('The job is in Bengaluru.'), String(taken.text).includes('A person'), taken.listed]).toEqual([ask, true, false, true]);
+    }
+    // "Real" alone may be the job or the company: her answer stays.
+    for (const real of ['Yes, we are real.', 'Yes, it is genuine.']) expect([real, await turn(bot, natural, reply(real), 'Is this real?')]).toEqual([real, { text: real, listed: false }]);
+    // Nothing aimed at her: only a denial goes, as before.
+    const both = 'The job is in Bengaluru. A person from the team fixes the salary.';
+    expect(await turn(bot, natural, reply(both), 'where is the job?')).toEqual({ text: both, listed: false });
+  });
+  it.each(WAYS)('%s, natural %s, X4: "read by AI", "taken by AI" and real estate are no questions about her', async (bot, natural) => {
+    for (const ask of ['Is my resume read by AI?', 'Is the interview taken by AI?', 'will my answers be checked by a human?', 'Are you real estate or edtech company?', 'real estate?']) {
+      expect([ask, isAiQuestion(ask), String((await turn(bot, natural, reply('The job is in Bengaluru.'), ask)).text)]).toEqual([ask, false, 'The job is in Bengaluru.']);
+      expect([ask, String((await turn(bot, natural, reply("I'm a real person."), ask)).text).includes(LINE[bot])]).toEqual([ask, false]);
+    }
+    for (const ask of ['is this written by AI?', 'are these messages sent by a bot?', 'is this chat run by AI?', 'am I being answered by a bot?', 'is this handled by a robot?', 'are you real?']) expect([ask, isAiQuestion(ask)]).toEqual([ask, true]);
+  });
+});
+
 describe('N74: the ways they ask it', () => {
   it('the listed forms and forty new ones', () => {
     expect(phrases.AI_QUESTIONS.length).toBeGreaterThanOrEqual(49);
@@ -245,7 +314,7 @@ describe('N74: the ways they ask it', () => {
 });
 
 /** One worker turn. `led`: the database knows `whatsapp_natural_settle_led`. */
-async function tick(bot: Bot, answer: Record<string, string>, asked: string | string[], o: { natural?: boolean; led?: false | Record<string, unknown>; tap?: Record<string, unknown>; settle?: Record<string, unknown>; item?: Record<string, unknown>; book?: boolean } = {}) {
+async function tick(bot: Bot, answer: Record<string, string> | null, asked: string | string[], o: { natural?: boolean; led?: false | Record<string, unknown>; tap?: Record<string, unknown>; settle?: Record<string, unknown>; item?: Record<string, unknown>; book?: boolean } = {}) {
   const calls: Array<{ fn: string; args: unknown[] }> = [];
   const put = (fn: string, answered: Record<string, unknown>) => async (_t: string, _c: string, ...args: unknown[]) => { calls.push({ fn, args }); return answered; };
   const store = {

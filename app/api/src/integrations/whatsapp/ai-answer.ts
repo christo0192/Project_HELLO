@@ -82,6 +82,9 @@ const OTHER_QUESTION: readonly RegExp[] = [
   /\b(?:automatic|automated|auto|ai)\s+(?:rejection|reject|selection|test|interview|call)s?\b/i,
   /\bhir(?:e|ing)\s+(?:people|humans?|persons?|candidates)\b[^.?!\n]*/i,
   /\b(?:company|office|team|place|job)\s+(?:looks?|seems?|sounds?|feels?|is)\s+like\s+[^.?!\n]*/i,
+  // N100 (X4). "read by AI?", "taken by AI?": the resume or the interview; "is this chat run by AI?" stays a question about her
+  /(?<!\b(?:chats?|messages?|msgs?|texts?|repl(?:y|ies)|responses?|number|account|written|typed|sent|answered|replied)\b[^.?!\n]{0,40})(?<!\b(?:this|it|these)\s+(?:(?!interview|round|test|call|job)\w+\s+)?)\bby\s+(?:an?\s+|some\s+|the\s+)*(?:bot|chat ?bot|robot|ai|machine|computer|software|human|real person)\b/i,
+  /\breal[\s-]+estate\b/i,
 ];
 
 /** The candidate asks whether the bot is a bot, an AI or a person. */
@@ -329,14 +332,22 @@ export function saysAiPlainly(text: string): boolean {
 const splitOf = (text: string, sentencesOf: (t: string) => string[]): string[] => sentencesOf(text.trim()).map((s) => s.trim()).filter((s) => s !== '');
 const ECHO = new RegExp(String.raw`^(?:an? |me ,? ?(?:an? )?)?${THING} ?[?!.]+$`, 'u');
 
-/** Not asked: her words without a denial; null when nothing is left. */
-function withoutDenial(text: string, sentencesOf: (t: string) => string[]): string | null {
+/** Not asked: her words without a denial, or (`strict`) with only what says nothing about her; null when nothing is left. */
+function withoutDenial(text: string, sentencesOf: (t: string) => string[], strict = false): string | null {
   const all = splitOf(text, sentencesOf);
   // "AI? No, I'm Christy.", "Chatbot? Lol no.": their word said back, and the no belongs to it.
   const echo = (i: number): boolean => i >= 0 && i + 1 < all.length && ECHO.test(plainOf(all[i]!)) && /\b(?:no|nope|nah|nahi|not at all)\b/.test(plainOf(all[i + 1]!));
-  const kept = all.filter((s, i) => !deniesAi(s) && !echo(i) && !echo(i - 1));
+  const kept = all.filter((s, i) => (strict ? admits(s) || !aboutHerself(s) : !deniesAi(s)) && !echo(i) && !echo(i - 1));
   if (kept.length === all.length) return text;
   return kept.length === 0 ? null : kept.join(' ');
+}
+
+/** N100: among the sentences the strict filter takes, one that is no denial and not about her: "The interview is with an AI interviewer." */
+function takesTrue(text: string, turn: AiTurn): boolean {
+  return splitOf(text.split(turn.line).join(' '), turn.sentencesOf).some((s) => {
+    const said = plainOf(s);
+    return aboutHerself(s) && !deniesAi(s) && !saysAiPlainly(s) && !ECHO.test(said) && !HERSELF.test(said) && ANY_BEING.test(offTopic(s));
+  });
 }
 
 /** Asked: the line (or her own plain admission), then what else she says, if anything else was said to her. */
@@ -373,6 +384,11 @@ function aimedAtHer(text: string): boolean {
   return /\b(?:you|your|this|these|it|aap|tum|tu|yeh|yahan|here|there|chat\w*|repl\w+|messag\w*|text\w*|talking|speaking|baat)\b/u.test(s) || s.split(' ').length <= 4;
 }
 
+/** N100: with a person or a machine named, or "anyone real"; "is this real?" alone may be the job or the company. */
+function aimedByName(text: string): boolean {
+  return aimedAtHer(text) && new RegExp(String.raw`\b${THING}|\b(?:${WHO})|\b(?:any|some)(?:one|body) real\b`, 'u').test(offTopic(text));
+}
+
 /** Results that end in a fixed text, or in the offer of the worker: the line goes in front of it later. */
 const ACTIONS: ReadonlySet<string> = new Set(['confirm', 'book', 'again', 'offer_now']);
 
@@ -401,13 +417,16 @@ function withoutText<R extends { kind: string; text?: string | null }>(result: R
  * is what this turn does ("You're booked, you can cancel from the invite"), so it always follows. A hand-off to staff stays
  * one while they said something else.
  * Not asked: the same result, without a denial (N91 b). Nothing left: the line only when a word of theirs was aimed at
- * her, otherwise the no-detail answer, which staff see (N91 c).
+ * her, otherwise the no-detail answer, which staff see (N91 c). With such a word the filter is the strict one (N100).
  */
 export function withAiAnswer<R extends { kind: string; text?: string | null }>(result: R, turn: AiTurn, act = false): R {
   const words = typeof result.text === 'string' ? result.text : null;
   if (!turn.unanswered.some(isAiQuestion)) {
-    const said = words === null ? null : withoutDenial(words, turn.sentencesOf);
+    // N100 (X3): not recognised as asking, but a word was aimed at her: the strict filter, with no line in front.
+    const strict = !act && turn.unanswered.some(aimedByName);
+    const said = words === null ? null : withoutDenial(words, turn.sentencesOf, strict);
     if (said === words) return result;
+    if (strict && result.kind === 'reply' && takesTrue(words!, turn)) return { ...turn.noDetail, text: said ?? turn.line } as unknown as R;
     if (said !== null) return { ...result, text: said };
     if (ACTIONS.has(result.kind)) return withoutText(result);
     if (turn.unanswered.some(aimedAtHer)) return { ...result, text: turn.line };
@@ -418,10 +437,12 @@ export function withAiAnswer<R extends { kind: string; text?: string | null }>(r
     const rest = words === null ? [] : splitOf(words, turn.sentencesOf).filter((s) => !aboutHerself(s));
     return { ...withoutText(result), ...(rest.length === 0 ? {} : { text: rest.join(' ') }), ai: true } as unknown as R;
   }
+  // N100 (X1): no answer of the model, and they said more: staff see it, as on every turn without an answer.
+  if (result.kind === 'fallback' && more) return { ...turn.noDetail, text: turn.line } as unknown as R;
   if (result.kind === 'fallback' || (!more && result.kind !== 'send_link')) return { kind: 'reply', text: answered(result.kind === 'fallback' ? null : words, turn, false) } as unknown as R;
   const text = answered(words, turn, more);
-  // N92: nothing she said answers their other question, so staff see it, as with every question without an answer.
-  if (!act && result.kind === 'reply' && words !== null && text === turn.line && asksBesides(turn.unanswered, turn.asks, turn.sentencesOf)) {
+  // N92, N100 (X2): nothing she said answers what else they said, or a true answer was taken out: staff see it.
+  if (!act && more && result.kind === 'reply' && words !== null && (text === turn.line || takesTrue(words, turn))) {
     return { ...turn.noDetail, text } as unknown as R;
   }
   return { ...result, text: act && words !== null && splitOf(words, turn.sentencesOf).every((s) => !deniesAi(s)) ? `${turn.line} ${words}` : text };
