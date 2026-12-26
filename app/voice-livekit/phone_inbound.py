@@ -585,6 +585,20 @@ _REMINDS_US_RE = re.compile(
     "(?<![\\u0900-\\u097f])(?:\u092f\u093e \u0928\u0939\u0940\u0902|\u0915\u093f \u0928\u0939\u0940\u0902|\u0928\u0939\u0940\u0902 \u0924\u094b|\u0905\u092d\u0940 \u0924\u0915|\u0915\u0930 \u0926\u094b|\u0915\u0930\u094b|\u0915\u0940\u091c\u093f\u090f|\u0915\u0930 \u0926\u0940\u091c\u093f\u090f|\u092c\u094b\u0932\u093e \u0925\u093e|\u0915\u0939\u093e \u0925\u093e)(?![\\u0900-\\u0963])", re.IGNORECASE)
 
 
+#: "Take me off speaker", "you put me on hold, take me off": about this call.
+#: "Take me off the call list" is about our list.
+_ON_THE_PHONE = r"(?:(?:loud ?)?speaker(?: ?phone)?|hold|mute|bluetooth|video|camera|(?:head|ear|hand)(?:set|phones?|free)|conference|line|phone|call)"
+_OFF_THE_SPEAKER_RE = re.compile(
+    rf"\btake (?:me|us|it|this|(?:the|my|this) (?:call|phone)) off(?: of)?(?: (?:the|this|your|that))? {_ON_THE_PHONE}\b"
+    r"(?! (?:[\w']+ ){0,2}?(?:lists?|databases?|records?|systems?|registry|register|calls|calling|numbers?|book|directory)\b)|"
+    r"\bon (?:hold|mute|(?:loud ?)?speaker)\b.{0,30}?\btake (?:me|us|it) off\b(?= *(?:$|[.,!?;:]|(?:please|now|and|i|sir|madam)\b))", re.IGNORECASE)
+#: "Number hatao mat": the "not" behind the verb. "Hata do na" is an order, and
+#: in "number hatao mat call karo" the "mat" belongs to the call.
+_HINDI_NOT_LAST_RE = re.compile(
+    rf"\b(?:{_HINDI_ITEMS} ){{0,8}}{_HINDI_REMOVE} mat\b(?= *(?:[.,!?;:\u0964]|$))|"
+    f"(?<![\\u0900-\\u097f])(?:{_DEVANAGARI_ITEMS} ){{0,8}}{_DEVANAGARI_REMOVE} \u092e\u0924(?= *(?:[.,!?;:\u0964]|$))", re.IGNORECASE)
+
+
 def without_keep_requests(text: Any) -> str:
     """The text without every clause that asks us NOT to remove them. The same
     text when there is none; "" when nothing else was said."""
@@ -596,6 +610,7 @@ def without_keep_requests(text: Any) -> str:
 
     rest = _WHO_SAID_SO_RE.sub(" ", _HINDI_NEVER_SAID_RE.sub(
         lambda found: " " if _DENIES_RE.search(found[0]) else found[0], said))
+    rest = _HINDI_NOT_LAST_RE.sub(" ", _OFF_THE_SPEAKER_RE.sub(" ", rest))
     rest = _CAUSE_THEN_KEEP_RE.sub(lambda found: found["why"] + " ", _KEEP_ME_RE.sub(blank, rest))
     rest = _HINDI_KEEP_ME_RE.sub(" ", _HINDI_FEAR_RE.sub(" ", rest))
     unasked = _ASKS_IF_REMOVED_RE.sub(" ", rest)
