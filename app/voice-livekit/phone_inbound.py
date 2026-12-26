@@ -470,16 +470,22 @@ _THEIR_DETAILS = (
     r"(?:me|us|it|(?:my|our|this|the|that) (?:(?:phone|mobile|contact|own) )?(?:number|name|details?|contact|data|record|calls?|interview|screening|application|profile))")
 _FROM_A_LIST = r"(?: (?:off|out of|from|on|in|to|as)(?: (?:your|the|this|that|any|a))?(?: [\w']+){0,3}? (?:list|lists|database|records?|system|registry|register))?"
 _REMOVING = (
-    rf"(?:(?:delete|remove|erase|block|cancel|lose|drop|clear|unsubscribe)(?: {_THEIR_DETAILS})?{_FROM_A_LIST}"
+    rf"(?:(?:deleted?|removed?|erased?|block(?:ed)?|cancel(?:led)?|lose|lost|drop|clear|unsubscribed?)(?: {_THEIR_DETAILS})?{_FROM_A_LIST}"
     rf"|take (?:{_THEIR_DETAILS} (?:off|out)|(?:off|out) {_THEIR_DETAILS})(?: of)?(?: (?:your|the|this|that|any)(?: [\w']+){{0,3}}? (?:list|lists|database|records?|system|registry|register))?"
     r"|stop (?:(?:calling|phoning|ringing|contacting|messaging|texting)(?: (?:me|us))?|(?:(?:the|these|your|my|all) )?(?:phone )?calls)"
     rf"|(?:put|add|mark|register|place) {_THEIR_DETAILS}(?: (?:on|in|to|as|into))?(?: (?:your|the|a|any))?(?: \w+)?"
     r" (?:do[- ]not[- ](?:call|contact|disturb)|don't[- ]call|dnd|dnc|no[- ]call)(?: (?:list|registry|register))?)")
 _KEEP_ME_RE = re.compile(
     r"(?P<lead>^ *|[.,!?;:\u0964\u2026-] *|\b(?:and|but|so|because|also|please|kindly|just|no|yes|yeah|yep|haan|okay|ok|sir|madam|ma'am|hello|hi|hey|"
-    r"sorry|listen|look|wait|oh|actually|well|again|then|now|bye|thanks|thank you) )"
+    r"sorry|listen|look|wait|oh|actually|well|again|then|now|bye|thanks|thank you) |\b(?=(?:i|we|i'm|we're|hopefully) ))"
     r"(?:(?:do not|don't|dont|never|(?:there is |there's )?no need to|don't you|dont you|(?:you )?(?:should not|shouldn't|must not|mustn't)|"
-    r"(?:i|we) (?:do not|don't|dont|never) want (?:you|your people|your team|anyone|anybody|them) to)(?: (?:ever|just|please|kindly))?"
+    r"(?:i|we) (?:do not|don't|dont|never) want (?:you|your people|your team|anyone|anybody|them) to|"
+    r"(?:(?:i|we) )?(?:(?:really|just|only|do) )?(?:hope|hopefully|wish|pray|make sure|ensure|see to it|request)(?: that)? (?:you|your people|your team|they|nobody|no one) "
+    r"(?:(?:will not|won't|wont|would not|wouldn't|do not|don't|dont|did not|didn't|have not|haven't|never|will never)|(?<=nobody )(?:will|would)|(?<=no one )(?:will|would))|"
+    r"(?:(?:i|we) (?:am |was |were |are |got )?|i'm |we're )(?:worried|afraid|scared|fear|feared)(?: that)? (?:you|your people|they|someone|somebody)"
+    r"(?: (?:would|will|might|may|had|have|could))?|"
+    r"(?:do not|don't|dont) tell me(?: that)? (?:you|your people|they)(?:'ve| have| had)?)"
+    r"(?: (?:ever|just|please|kindly))?"
     r"|(?:i|we) (?:never|did not|didn't|didnt|have not|haven't|have never|never have) (?:say|said|ask|asked|tell|told|want|wanted|mean|meant)"
     rf"(?: (?:you|them|anyone|anybody|your people))?(?: to)?) {_REMOVING}(?: (?:please|again|sir|madam|now|at all|ok|okay))*(?![\w'])(?P<asks> *\?)?",
     re.IGNORECASE)
@@ -491,6 +497,14 @@ _HINDI_KEEP_ME_RE = re.compile(
     "(?:(?:\u0921\u093f\u0932\u0940\u091f|\u092c\u094d\u0932\u0949\u0915|\u092c\u0902\u0926|\u092c\u0928\u094d\u0926|\u0930\u093f\u092e\u0942\u0935|\u0915\u0948\u0902\u0938\u093f\u0932)(?: (?:\u0915\u0930\u0928\u093e|\u0915\u0930))? (?:\u092e\u0924|\u0928\u093e|\u0928) (?:\u0915\u0930\u094b|\u0915\u0930\u0928\u093e|\u0915\u0940\u091c\u093f\u090f|\u0915\u0940\u091c\u093f\u092f\u0947|\u0915\u0940\u091c\u093f\u090f\u0917\u093e|\u0915\u0930\u093f\u090f|\u0915\u0930\u093f\u090f\u0917\u093e|\u0915\u0930\u0947\u0902|\u0915\u0930 \u0926\u0947\u0928\u093e)"
     "|(?:\u092e\u0924|\u0928\u093e|\u0928) (?:\u0939\u091f\u093e\u0913|\u0939\u091f\u093e\u0928\u093e|\u0939\u091f\u093e\u0907\u090f|\u0939\u091f\u093e\u0907\u092f\u0947|\u0939\u091f\u093e\u0907\u090f\u0917\u093e|\u0939\u091f\u093e\u090f\u0902|\u092e\u093f\u091f\u093e\u0913|\u092e\u093f\u091f\u093e\u0928\u093e|(?:\u0921\u093f\u0932\u0940\u091f|\u092c\u094d\u0932\u0949\u0915|\u092c\u0902\u0926|\u092c\u0928\u094d\u0926) (?:\u0915\u0930\u094b|\u0915\u0930\u0928\u093e|\u0915\u0940\u091c\u093f\u090f|\u0915\u0940\u091c\u093f\u092f\u0947|\u0915\u0930\u0947\u0902)))(?![^\\s.,!?;:\u0964])",
     re.IGNORECASE)
+#: "I hope you have not deleted it", "you haven't deleted it, have you".
+_HINDI_FEAR_RE = re.compile(
+    r"\b(?:(?:umeed|umid|ummeed|ummid|asha) hai(?: ki)?|kahin)(?: (?!call\b|phone\b)\w+){0,5}? "
+    r"(?:(?:delete|hata|block|remove|mita)(?: (?:to|hi|kar)){0,2} (?:nahi|nahin|na)|(?:nahi|nahin|na) (?:delete|hataya|hatayi|block|remove|mitaya))\b"
+    r"(?: (?:kiya|kar|karoge|karenge|diya|di|doge|denge|hoga|hai|ho))*"
+    "|(?:(?:\u0909\u092e\u094d\u092e\u0940\u0926|\u0909\u092e\u0940\u0926|\u0906\u0936\u093e) \u0939\u0948(?: \u0915\u093f)?|\u0915\u0939\u0940\u0902)(?: (?!\u0915\u0949\u0932|\u092b\u094b\u0928|\u092b\u093c\u094b\u0928)[^\\s.,!?;:]+){0,5}? "
+    "(?:(?:\u0921\u093f\u0932\u0940\u091f|\u0939\u091f\u093e|\u092c\u094d\u0932\u0949\u0915|\u0930\u093f\u092e\u0942\u0935|\u092e\u093f\u091f\u093e)(?: (?:\u0924\u094b|\u0939\u0940|\u0915\u0930)){0,2} (?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940|\u0928\u093e|\u0928)|(?:\u0928\u0939\u0940\u0902|\u0928\u0939\u0940) (?:\u0921\u093f\u0932\u0940\u091f|\u0939\u091f\u093e\u092f\u093e|\u092c\u094d\u0932\u0949\u0915|\u0930\u093f\u092e\u0942\u0935|\u092e\u093f\u091f\u093e\u092f\u093e))"
+    "(?: (?:\u0915\u093f\u092f\u093e|\u0915\u0930|\u0915\u0930\u094b\u0917\u0947|\u0915\u0930\u0947\u0902\u0917\u0947|\u0926\u093f\u092f\u093e|\u0926\u094b\u0917\u0947|\u0926\u0947\u0902\u0917\u0947|\u0939\u094b\u0917\u093e|\u0939\u0948|\u0939\u094b))*(?![^\\s.,!?;:\u0964])", re.IGNORECASE)
 _ONLY_LEADS_RE = re.compile(
     r"[\s.,!?;:\u0964\u2026\"-]*(?:(?:and|but|so|also|please|kindly|just|okay|ok|sir|madam|ma'am|ji|hello|hi|hey|thanks|thank you|\u091c\u0940|\u092a\u094d\u0932\u0940\u091c\u093c|\u092a\u094d\u0932\u0940\u091c)[\s.,!?;:\u0964\u2026\"-]+)*", re.IGNORECASE)
 
@@ -504,15 +518,27 @@ def without_keep_requests(text: Any) -> str:
         asked = found["asks"] and re.search(r"n't you\b|\bdont you\b", found[0], re.IGNORECASE)
         return found[0] if asked else found["lead"] + " "
 
-    rest = _HINDI_KEEP_ME_RE.sub(" ", _KEEP_ME_RE.sub(blank, said))
+    rest = _HINDI_KEEP_ME_RE.sub(" ", _HINDI_FEAR_RE.sub(" ", _KEEP_ME_RE.sub(blank, said)))
     if rest == said:
         return str(text or "")
     return "" if _ONLY_LEADS_RE.fullmatch(rest + " ") else " ".join(rest.split())
 
 
+#: "I never want to hear from you again".
+_NEVER_WANT_RE = re.compile(
+    r"\b(?:i|we) (?:never(?: ever)?|(?:do not|don't|dont) ever) want (?:"
+    r"you(?: people| guys)? to (?:call|phone|ring|contact|message|text) (?:me|us)|to hear from you(?: people| guys)?|"
+    r"(?:to (?:get|receive) )?(?:a |any |another )?(?:phone )?calls? from (?:you(?: people| guys)?|your (?:company|people|team)))\b", re.IGNORECASE)
+
+
+def in_plain_words(text: Any) -> str:
+    """"I never want you to call me" as "do not call me"."""
+    return _NEVER_WANT_RE.sub("do not call me", str(text or "").replace("\u2019", "'"))
+
+
 def asks_to_stop_calls(text: Any) -> bool:
     """"Quit calling me", "no more calls", "call mat karna"."""
-    clean = _CUTS_THE_CALL_RE.sub(" ", without_a_passing_no(without_keep_requests(text))).lower()
+    clean = _CUTS_THE_CALL_RE.sub(" ", without_a_passing_no(in_plain_words(without_keep_requests(text)))).lower()
     if _STOP_CALLS_HINDI_RE.search(clean) or _THREAT_RE.search(clean):
         return True
     return any(("?" not in part or _ASKS_US_RE.search(part)) and _STOP_CALLS_RE.search(" ".join(_tokens(part)))
@@ -942,7 +968,8 @@ _MY_OWN_CALLS_RE = re.compile(
 
 def sounds_like_a_stop(text: Any) -> bool:
     """Worth the question "stop here, or carry on?" on an inbound call."""
-    said = " ".join(without_keep_requests(text).replace("\u2019", "'").split())
+    here = re.sub(r"\bthe wrong number\b", "this wrong number", without_keep_requests(text), flags=re.IGNORECASE)
+    said = " ".join(without_wrong_number(here).replace("\u2019", "'").split())
     return _SOUNDS_LIKE_A_STOP_RE.search(_MY_OWN_CALLS_RE.sub(
         " ", _CUTS_THE_CALL_RE.sub(" ", without_a_passing_no(said)))) is not None
 

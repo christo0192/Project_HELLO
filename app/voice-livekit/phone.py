@@ -11301,7 +11301,7 @@ def classify_inbound_midcall_withdrawal(text: Any) -> str | None:
     reason of their own: a false stop blocks a number for good. Everything
     else that sounds like a stop or a withdrawal, to us or to the shared
     reader, is ``unsure`` and gets the confirmation question."""
-    value = phone_inbound.without_keep_requests(_wd_normalise(text))
+    value = phone_inbound.in_plain_words(phone_inbound.without_keep_requests(_wd_normalise(text)))
     ours = _inbound_order(value) or phone_inbound.asks_for_the_list(value)
     if ours and phone_inbound.nothing_but_the_order(value):
         return MIDCALL_OPT_OUT
@@ -12221,6 +12221,10 @@ _WD_GO_ON_HINDI_RE = re.compile(
     "\u091c\u093e\u0930\u0940|\u091a\u093e\u0932\u0942|\u0906\u0917\u0947 (?:\u092c\u0922\u093c|\u091a\u0932|\u092a\u0942\u091b|\u092c\u094b\u0932)|\u0915\u0902\u091f\u093f\u0928\u094d\u092f\u0942|\u0915\u0902\u091f\u0940\u0928\u094d\u092f\u0942|\u092a\u0942\u091b\u093f\u090f|\u092a\u0942\u091b\u094b|\u092c\u094b\u0932\u093f\u090f", re.IGNORECASE)
 
 
+#: "Why would you stop, ask me the next question": carry on.
+_WD_WHY_STOP_RE = re.compile(r"\bwhy (?:would|should|will|do|are) (?:you|we|i) (?:want to )?(?:stop|stopping|end|ending)\b(?! (?:calling|the calls))", re.IGNORECASE)
+
+
 def classify_unsure_confirm_reply(text: Any, heard: str | None) -> str:
     """The reply to the confirmation after a turn that was only `unsure`.
 
@@ -12228,9 +12232,12 @@ def classify_unsure_confirm_reply(text: Any, heard: str | None) -> str:
     been a story about customers, and so may the reply: the shared reader's
     word alone, or "stop" beside somebody else, does not end the call."""
     value = _wd_normalise(text)
-    if not (rest := phone_inbound.without_keep_requests(value)):  # "don't delete my number", "don't stop calling me"
-        return WITHDRAWAL_REPLY_CONTINUE if _WD_DONT_STOP_RE.search(value) or _WD_NO_STOP_HINDI_RE.search(value) else WITHDRAWAL_REPLY_AMBIGUOUS
-    value = rest
+    rest = phone_inbound.without_keep_requests(value)
+    if rest != value and (_WD_DONT_STOP_RE.search(value) or _WD_NO_STOP_HINDI_RE.search(value)):
+        rest = f"don't stop, {rest}"  # "don't stop calling me", "band mat karo": here it answers the question
+    if not rest:
+        return WITHDRAWAL_REPLY_AMBIGUOUS  # "don't delete my number"
+    value = _WD_WHY_STOP_RE.sub("don't stop", rest)
     if heard in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) or _WD_PLAIN_STOP_RE.search(value):
         return WITHDRAWAL_REPLY_STOP
     verdict = classify_withdrawal_confirm_reply(value)

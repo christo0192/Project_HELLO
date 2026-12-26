@@ -168,6 +168,14 @@ class KeepMyNumber(unittest.TestCase):
         "Don't you stop calling me.", "Please don't remove me.", "Do not take my name off.", "Don't lose my number.",
         "Call me again, don't delete my number.", "Please don't remove me from the list, I want this job.",
         "I don't want you to remove my number.", "You should not delete my number.", "No need to remove my number.",
+        "I hope you won't remove my number.", "I hope you will not delete my number.", "Please make sure you don't delete my number.",
+        "Sorry I missed your call, I hope you didn't delete my number.", "Hopefully you did not remove my name from the list.",
+        "I was worried you would remove my number.", "I hope you don't delete my number.",
+        "I'm afraid you deleted me.", "Don't tell me you removed my number.", "Umeed hai aapne mera number delete nahi kiya.",
+        "Kahin aapne number hata to nahi diya.",
+        "उम्मीद है आपने मेरा नंबर डिलीट नहीं किया",
+        "कहीं आपने नंबर हटा तो नहीं दिया",
+        "I hope you haven't removed my number.", "I hope nobody will delete my number.",
         "Mera number mat hatao.", "Mera number delete mat karna.", "Mera number delete mat karo.",
         "Mera number list se mat hatana.", "Call karna band mat karo.", "Call karna band mat karna please.",
         "मेरा नंबर मत हटाओ",
@@ -183,6 +191,13 @@ class KeepMyNumber(unittest.TestCase):
         ("You don't remove my number, stop calling me.", True, "opt_out"),
         ("Please don't delete my number. Stop calling me.", True, "opt_out"),
         ("आप लोग कॉल करना बंद करो", True, "unsure"),
+        ("I hope you delete my number.", True, "unsure"), ("I hope you will remove me now.", False, None),
+        ("I hope you don't call me again.", True, "unsure"), ("I hope you didn't delete my number. Stop calling me.", True, "opt_out"),
+        ("I never want you to call me again.", True, "opt_out"), ("I never want to hear from you again.", True, "opt_out"),
+        ("I don't ever want a call from you again.", True, "opt_out"),
+        ("Umeed hai aap mera number delete karoge.", True, "unsure"),
+        ("I hope you remove my number.", True, "unsure"), ("I hope you will delete my number and stop calling me.", True, "unsure"),
+        ("I hope you won't call me again, remove my number.", True, "unsure"),
         ("Why don't you just remove my number.", True, "unsure"), ("Why don't you stop calling me?", True, "unsure"),
         ("Don't you ever stop calling me?", True, "unsure"), ("You don't remove my number.", True, "unsure"),
         ("You did not remove my number.", True, "unsure"),
@@ -212,8 +227,16 @@ class KeepMyNumber(unittest.TestCase):
         self.assertEqual(inbound.without_keep_requests("Stop calling me."), "Stop calling me.")
 
     def test_the_rest_never_counts_as_a_yes(self):
-        for text in ("Yes, please don't delete my number.", "Okay, don't remove me."):
+        for text in ("Yes. Do not remove my number from your list.", "Yes, don't stop calling me.",
+                     "Yes, I hope you won't remove my number."):
             self.assertIsNone(read(text))
+
+    def test_why_would_you_stop_goes_on(self):
+        for text in ("Why would you stop, ask me the next question.", "Why should we stop?", "Why are you stopping, carry on.",
+                     "Don't stop calling me.", "Nahi, band mat karo.", "Call karna band mat karo."):
+            with self.subTest(text=text):
+                self.assertEqual(phone.classify_unsure_confirm_reply(text, midcall(text)), phone.WITHDRAWAL_REPLY_CONTINUE)
+        self.assertEqual(phone.classify_unsure_confirm_reply("Yes, stop.", None), phone.WITHDRAWAL_REPLY_STOP)
 
     def test_what_customers_say_beside_an_order_asks_first(self):
         for text in ("Don't call me again. I said sorry clearly.", "Stop calling me. Bye. I get this.",
@@ -296,6 +319,17 @@ class TheirRecording(_Gate):
         for before in (["Priya"], ["Hello?", "Yes, this is Priya."]):  # there a "no" answers the consent line
             await self.ends(before, "candidate.opt_out", kept=True, consent=phone.CLASSIFY_OPT_OUT,
                             consent_reply_out=["No, and don't call again."])
+
+    async def test_an_order_about_this_wrong_number(self):
+        for line in ("Stop calling this wrong number.", "Don't call this wrong number again.", "Stop calling the wrong number."):
+            for text in (line, line.rstrip(".").lower()):
+                with self.subTest(text=text):
+                    self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT)
+                    self.assertEqual(midcall(text), phone.MIDCALL_UNSURE)
+                    await self.ends([text], "candidate.opt_out")
+                    await self.ends(["Hello?", text], "candidate.opt_out")
+                    await self.ends(["This is Priya"], "candidate.opt_out", consent=phone.CLASSIFY_OPT_OUT, consent_reply_out=[text])
+        self.assertNotEqual(read("You keep calling the wrong number."), phone.CLASSIFY_OPT_OUT)
 
     async def test_a_complaint_about_a_wrong_number_with_a_bare_stop(self):
         for text in ("You keep calling the wrong person, stop it.", "Wrong number, stop this.", "Galat number hai, band karo.",
