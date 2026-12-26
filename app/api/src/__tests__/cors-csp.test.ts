@@ -13,12 +13,14 @@
  *  - CSP report endpoint: legacy, Reporting API, multiple content types,
  *    exact 413 oversized, exact 400 malformed JSON, structured log
  *    with origin-only, no path/query/fragment/credential leakage,
- *    log injection sanitisation, control char stripping.
+ *    log injection sanitisation, control char stripping, and what many
+ *    reports at once do: their own allowance, and a bounded log.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../app.js';
+import { MemoryRateLimitStore, setRateLimitStore } from '../lib/rate-limit.js';
 
 // ── Helpers ───────────────────────────────────────────────────────
 
@@ -565,6 +567,135 @@ describe('CSP report endpoint (SEC-07)', () => {
         { type: 'csp-violation', body: { violatedDirective: 'script-src' } },
       ]);
     expect(res.status).toBe(204);
+  });
+});
+
+describe('many CSP reports at once', () => {
+  let app: ReturnType<typeof createApp>;
+  let warnSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    setRateLimitStore(new MemoryRateLimitStore());
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-05T10:00:00Z') });
+    warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    app = createApp();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    setRateLimitStore(new MemoryRateLimitStore());
+  });
+
+  const lines = (): Record<string, unknown>[] => warnSpy.mock.calls.map((call: unknown[]) => JSON.parse(String(call[0])) as Record<string, unknown>);
+  const send = (body: unknown, type = 'application/csp-report') =>
+    request(app).post('/api/csp-report').set('Content-Type', type).send(JSON.stringify(body));
+  const report = (over: Record<string, unknown> = {}) => ({
+    'csp-report': { 'document-uri': 'https://app.example.com/', 'violated-directive': 'connect-src', 'blocked-uri': 'https://one.example.com/', ...over },
+  });
+  const entry = (n: number) => ({
+    type: 'csp-violation',
+    body: { documentURL: 'https://app.example.com/', effectiveDirective: 'connect-src', blockedURL: `https://host-${n}.example.com/x` },
+  });
+
+  it('the same finding is one line a minute, and the next minute says how many were left out', async () => {
+    for (let i = 0; i < 5; i++) expect((await send(report())).status).toBe(204);
+    expect(lines()).toHaveLength(1);
+    await send(report({ 'violated-directive': 'img-src' }));
+    expect(lines().map((l) => l.violated_directive)).toEqual(['connect-src', 'img-src']);
+
+    vi.setSystemTime(new Date('2026-01-05T10:01:01Z'));
+    await send(report());
+    expect(lines().slice(2)).toEqual([
+      expect.objectContaining({ event: 'unknown_event', component: 'csp', error_category: 'csp_reports_not_logged', error_type: 'count_4' }),
+      expect.objectContaining({ event: 'csp_violation', violated_directive: 'connect-src' }),
+    ]);
+  });
+
+  it('writes at most 30 lines a minute, however many different findings arrive', async () => {
+    for (let i = 0; i < 40; i++) await send(report({ 'blocked-uri': `https://host-${i}.example.com/` }));
+    expect(lines()).toHaveLength(30);
+  });
+
+  it('reads the first 20 entries of one request', async () => {
+    const res = await send(Array.from({ length: 200 }, (_, n) => entry(n)), 'application/reports+json');
+    expect(res.status).toBe(204);
+    expect(lines()).toHaveLength(20);
+    vi.setSystemTime(new Date('2026-01-05T10:01:01Z'));
+    await send(report());
+    expect(lines()[20]).toMatchObject({ error_category: 'csp_reports_not_logged', error_type: 'count_180' });
+  });
+
+  it.each(['', 'true'])('reports never use up the requests of the other visitors at their address (per caller: %j)', async (perCaller) => {
+    vi.stubEnv('RATE_LIMIT_PER_CALLER', perCaller);
+    vi.stubEnv('RATE_LIMIT_IP', '5');
+    try {
+      app = createApp();
+      for (let i = 0; i < 12; i++) expect((await send(report())).status).toBe(204);
+      for (let i = 0; i < 5; i++) expect((await request(app).get('/api/health')).status).toBe(200);
+      expect((await request(app).get('/api/health')).status).toBe(429);
+      // Nothing else on that path is outside the visitors' limit.
+      expect((await request(app).get('/api/csp-report')).status).toBe(429);
+      expect((await request(app).post('/api/csp-report/other')).status).toBe(429);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('past 120 reports a minute an address still gets 204, and its reports are counted but not read', async () => {
+    for (let i = 0; i < 120; i++) await send({ nothing: true });
+    expect((await send(report())).status).toBe(204);
+    // Not even parsed: this body is over the size limit and would be a 413.
+    expect((await send(report({ 'document-uri': 'x'.repeat(70_000) }))).status).toBe(204);
+    expect(lines()).toEqual([]);
+    vi.setSystemTime(new Date('2026-01-05T10:01:01Z'));
+    await send(report());
+    expect(lines()).toEqual([
+      expect.objectContaining({ error_category: 'csp_reports_not_logged', error_type: 'count_2' }),
+      expect.objectContaining({ event: 'csp_violation' }),
+    ]);
+  });
+
+  it.each([
+    ['script-src-attr', 'script-src-attr'],
+    ["Connect-Src 'self' https://api.example.com", 'connect-src'],
+    ['made-up-word', 'other'],
+    ['constructor', 'other'],
+  ])('names a directive from the fixed list only: %s', async (sent, written) => {
+    await send(report({ 'violated-directive': sent, 'effective-directive': sent }));
+    await send([{ type: 'csp-violation', body: { documentURL: 'https://app.example.com/', violatedDirective: sent, effectiveDirective: sent } }], 'application/reports+json');
+    expect(lines().map((l) => [l.shape, l.violated_directive, l.effective_directive])).toEqual([
+      ['legacy', written, written], ['reporting-api', written, written],
+    ]);
+  });
+
+  it.each([
+    ['inline', { error_type: 'blocked_inline' }],
+    ['eval', { error_type: 'blocked_eval' }],
+    ['wasm-eval', { error_type: 'blocked_wasm-eval' }],
+    ['data', { error_type: 'blocked_data' }],
+    ['blob', { error_type: 'blocked_blob' }],
+    ['blob:https://app.example.com/0a0a', { error_type: 'blocked_blob' }],
+    ['data:image/png;base64,AAAA', { error_type: 'blocked_data' }],
+    ['wss://media.example.com/rtc?access_token=made-up', { error_type: 'blocked_websocket', blocked_origin: 'https://media.example.com' }],
+    ['https://files.example.com/a/b?sig=made-up', { blocked_origin: 'https://files.example.com' }],
+    ['something else', {}],
+  ])('says what was stopped, so a report can be read: %s', async (blocked, expected) => {
+    await send(report({ 'blocked-uri': blocked }));
+    const { error_type, blocked_origin } = lines()[0]!;
+    expect({ error_type, blocked_origin }).toEqual({ error_type: undefined, blocked_origin: undefined, ...expected });
+    expect(JSON.stringify(lines())).not.toContain('made-up');
+  });
+
+  it('a page address, a candidate id or a link token in any field never reaches the log', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const page = `https://app.example.com/candidates/${id}?token=made-up-token`;
+    await send(report({
+      'document-uri': page, 'referrer': page, 'source-file': page, 'script-sample': 'made-up-token', 'blocked-uri': `https://files.example.com/${id}/made-up-token`,
+      'original-policy': `connect-src ${page}`, 'extra': page,
+    }));
+    expect(lines()).toHaveLength(1);
+    const text = JSON.stringify(warnSpy.mock.calls);
+    for (const secret of [id, 'made-up-token', 'candidates']) expect(text).not.toContain(secret);
   });
 });
 

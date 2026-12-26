@@ -14,7 +14,7 @@ import { invitesRouter } from './routes/invites.js';
 import { recordingsRouter } from './routes/recordings.js';
 import { dsarRouter } from './routes/dsar.js';
 import { consentRouter } from './routes/consent.js';
-import { cspReportRouter } from './routes/csp.js';
+import { createCspReports, isCspReport } from './routes/csp.js';
 import { adminRouter } from './routes/admin.js';
 import { funnelRouter } from './routes/funnel.js';
 import { impactRouter } from './routes/impact.js';
@@ -339,7 +339,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   const callerLimit = (raw: string | undefined, fallback: number): RateLimitConfig => ({
     limit: boundedInt(raw, fallback, 1, 100_000), windowSec: rateWindowSec, maxKeys: 100_000,
   });
-  app.use(perCallerRateLimits()
+  const cspReports = createCspReports();
+  const requestLimit = perCallerRateLimits()
     ? createCallerRateLimit({
       address: globalIpLimit,
       user: callerLimit(process.env.RATE_LIMIT_USER, 600),
@@ -347,7 +348,9 @@ export function createApp(opts: CreateAppOptions = {}) {
       webhook: callerLimit(process.env.RATE_LIMIT_WEBHOOK, 3000),
       verify: opts.rateLimitVerify ?? createSupabaseJwtVerifier(env.supabaseUrl),
     })
-    : createRateLimitMiddleware({ config: globalIpLimit, prefix: 'global:ip:', useUserKey: false }));
+    : createRateLimitMiddleware({ config: globalIpLimit, prefix: 'global:ip:', useUserKey: false });
+  // Browsers send CSP reports by themselves: they have their own allowance, never the visitor's.
+  app.use((req, res, next) => (isCspReport(req) ? cspReports.limit : requestLimit)(req, res, next));
 
   // Internal scoring callback for the Fly voice worker. It is mounted before
   // recruiter auth because it uses a separate constant-time shared-secret
@@ -829,7 +832,7 @@ export function createApp(opts: CreateAppOptions = {}) {
       limit: '64kb',
       type: ['application/json', 'application/csp-report', 'application/reports+json'],
     }),
-    cspReportRouter,
+    cspReports.router,
   );
 
   // The public booking link's own 4 KB JSON parser (its seven operations only), ahead of the global

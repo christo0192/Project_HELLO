@@ -18,6 +18,13 @@
       "continue": true
     },
     {
+      "src": "^/(?!api/|assets/|candidate/r1/meet/?$).*$",
+      "headers": {
+        "Content-Security-Policy-Report-Only": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.supabase.co https://*.r2.cloudflarestorage.com; font-src 'self'; connect-src 'self' https://project-hello-api.fly.dev https://*.supabase.co wss://*.supabase.co https://*.livekit.cloud wss://*.livekit.cloud https://project-hello-r1-rtc-spike.fly.dev wss://project-hello-r1-rtc-spike.fly.dev; media-src 'self' blob: https://*.supabase.co https://*.r2.cloudflarestorage.com; worker-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; report-uri /api/csp-report"
+      },
+      "continue": true
+    },
+    {
       "src": "^/assets(?:/(.*))$",
       "headers": {
         "Cache-Control": "public, max-age=31536000, immutable"
