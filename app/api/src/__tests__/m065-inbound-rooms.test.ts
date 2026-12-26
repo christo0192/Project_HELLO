@@ -41,10 +41,32 @@ describe('the look at the rooms', () => {
       expect([t.deleted, t.notes]).toEqual([[], ['phone_inbound_orphan_sip_leg']]);
     }
   });
-  it('a live call is never touched, and is not in the log', async () => {
-    for (const state of ['admitted', 'ringing', 'answered_unclassified', 'human', 'machine']) {
-      const t = await sweep({ orphans: { ms: 0, value: [row({ state, endedAt: null })] } });
-      expect([t.deleted, t.notes]).toEqual([[], []]);
+  const LIVE = ['admitted', 'ringing', 'answered_unclassified', 'human', 'machine'];
+  /** Two looks, so many seconds apart; `between` changes the world in the meantime. */
+  async function twice(over: Partial<World>, seconds: number, between: (w: World) => void = () => {}) {
+    const t = await sweep(over);
+    vi.setSystemTime(NOW.getTime() + seconds * 1_000);
+    between(t.w);
+    void t.rooms.sweepLeftLegs();
+    await vi.advanceTimersByTimeAsync(20_000);
+    return { first: t.deleted, all: t.did('delete').map((l) => l.with), notes: t.notes };
+  }
+  it('a live call with the bot in it is never touched, and is not in the log', async () => {
+    for (const state of LIVE) {
+      const t = await twice({ orphans: { ms: 0, value: [row({ state, endedAt: null })] }, inRoom: [callerLeg, agent('a')] }, 60);
+      expect([t.all, t.notes]).toEqual([[], []]);
+    }
+  });
+  it('a live inbound call whose caller is alone: the bot is lost, so the room goes once they were alone for 15 seconds', async () => {
+    for (const state of LIVE) {
+      const live = { orphans: { ms: 0, value: [row({ state, endedAt: null })] } };
+      const t = await twice(live, 60);
+      expect([t.first, t.all, t.notes]).toEqual([[], [ROOM], ['phone_inbound_bot_lost']]);
+      expect((await twice(live, 14)).all).toEqual([]);
+      // The bot was back at the second look; or it is an outbound call, whose bot may come after the person.
+      expect((await twice(live, 60, (w) => { w.inRoom = [callerLeg, agent('a')]; })).all).toEqual([]);
+      const outbound = await twice({ orphans: { ms: 0, value: [row({ state, endedAt: null, kind: 'outbound' })] } }, 60);
+      expect([outbound.all, outbound.notes]).toEqual([[], []]);
     }
   });
   it('an outbound call, an unknown session or a row without an end: only a line in the log', async () => {

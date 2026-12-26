@@ -47,6 +47,10 @@
  *   D3   the bridge is over, the attempt was ended before           message                room if still over, release
  *   D4   a call nobody knows                                        goodbye                nothing
  *   D5   the database does not answer                               goodbye                end again later
+ *   L1   the bot is lost before its first word                      message, by 20 s       room taken away
+ *   L2   the bot is lost during the conversation                    message, by 20 s       room taken away
+ *   L3   the bot is back within 15 s                                the call goes on       nothing
+ *   L4   the room serves another call, or nobody can say            -                      nothing
  *   E1   the end cannot be written the first time                   -                      written again
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -536,6 +540,73 @@ describe('D: the bridge is over', () => {
     const late = await result({ end: [{ ms: 4_000, value: { status: 'ended', roomName: ROOM } }] });
     expect([late.got, late.ms]).toEqual(['goodbye', 2_000]);
     expect(late.t.did('delete')).toHaveLength(1);
+  });
+});
+
+describe('L: the bot is lost after the hand-over', () => {
+  const live = { ms: 10, value: [{ sessionId: SESSION, found: true, kind: 'inbound', state: 'human', endedAt: null }] };
+  /** Bridged, the caller in the room with the bot; after `ms` the bot is gone without a word to anybody. */
+  async function lost(over: Partial<World>, ms = 20_000) {
+    const t = world({ orphans: live, ...over });
+    expect((await t.answer()).answer).toEqual(BRIDGE);
+    t.w.inRoom = [callerLeg];
+    await vi.advanceTimersByTimeAsync(ms);
+    expect(t.did('delete')).toEqual([]);
+    t.w.joinMs = Number.POSITIVE_INFINITY;
+    return t;
+  }
+  const end = async (t: ReturnType<typeof world>) => {
+    let got: string | undefined;
+    void t.calls.dialResult(CALL_UUID).then((r) => { got = r; });
+    await t.after();
+    return got;
+  };
+  it('L1 L2 before or after a first word: the room goes within 15 seconds and one look, and the caller hears the message', async () => {
+    for (const status of ['ended', 'answered'] as const) {
+      const t = await lost({ end: [{ ms: 50, value: { status, roomName: status === 'ended' ? ROOM : null } }] });
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(t.did('delete')).toEqual([]);
+      await vi.advanceTimersByTimeAsync(6_500);
+      expect(t.did('delete').map((l) => l.with)).toEqual([ROOM]);
+      expect(t.notes).toContain('phone_inbound_bot_lost');
+      expect(await end(t)).toBe('fallback');
+      // Plivo asks again when our reply got lost: the same answer.
+      expect(await end(t)).toBe('fallback');
+    }
+  });
+  it('L3 the bot is back in time: the call goes on', async () => {
+    const t = await lost({ end: [{ value: { status: 'answered', roomName: null } }] });
+    await vi.advanceTimersByTimeAsync(12_000);
+    t.w.joinMs = 0;
+    await vi.advanceTimersByTimeAsync(10_000);
+    t.w.joinMs = Number.POSITIVE_INFINITY;
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(t.did('delete')).toEqual([]);
+    expect(await end(t)).toBe('answered');
+  });
+  it('L4 the same room serves another kind of call now, or nobody can say: it stays', async () => {
+    for (const orphans of [{ value: [{ ...live.value[0]!, kind: 'outbound' }] }, { value: [] }, { value: FAIL }, { value: NEVER }] as const) {
+      const t = await lost({ orphans: orphans as World['orphans'] });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(t.did('delete')).toEqual([]);
+    }
+  });
+  it('L5 the looks stop with the call: at its end, at the hang-up, and after half an hour', async () => {
+    for (const stop of [
+      (t: ReturnType<typeof world>) => { void t.calls.dialResult(CALL_UUID); },
+      (t: ReturnType<typeof world>) => { t.calls.hungUp(CALL_UUID); },
+      () => vi.advanceTimersByTimeAsync(31 * 60_000),
+    ]) {
+      const t = world({ end: [{ value: { status: 'answered', roomName: null } }] });
+      await t.answer();
+      await stop(t);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const looks = t.did('list').length;
+      expect(looks).toBeGreaterThan(2);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(t.did('list')).toHaveLength(looks);
+      expect(vi.getTimerCount()).toBe(0);
+    }
   });
 });
 

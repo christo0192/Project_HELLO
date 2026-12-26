@@ -73,6 +73,9 @@ export const SQL_WAIT_MS = 2_000;
 export const TODAY_WAIT_MS = 1_000;
 export const DIAL_RESULT_WAIT_MS = 2_000;
 export const MAX_AT_ONCE = 20;
+/** How often the room of a bridged call is looked at, and for how long at most: the bridge's own limit is 30 minutes. */
+const LOOK_MS = 5_000;
+const LOOK_UNTIL_MS = 31 * 60_000;
 /** A "registered" older than this is read again before the dispatch: the caller may have hung up since. */
 const REGISTERED_FRESH_MS = 250;
 const RECHECK_MS = 300;
@@ -126,6 +129,38 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
   /** Calls this process sent into a room that held nobody but our bot. */
   const sentIn = createRecent<true>(3_600_000);
   let workedOn = 0;
+  /** Calls whose bot was lost after the hand-over: they hear the message, also after a first word. */
+  const lostBot = createRecent<true>(3_600_000);
+  /** Bridged by this process and not known to be over. The looks run only while there is one. */
+  const open = new Map<string, { readonly sessionId: string; readonly until: number }>();
+  let looks: ReturnType<typeof setInterval> | undefined;
+  let looking = false;
+
+  function over(callUuid: string): void {
+    open.delete(callUuid);
+    if (open.size > 0) return;
+    clearInterval(looks);
+    looks = undefined;
+  }
+  async function look(): Promise<void> {
+    if (looking) return;
+    looking = true;
+    try {
+      await Promise.all([...open].map(async ([callUuid, { sessionId, until }]) => {
+        if (Date.now() > until || await d.rooms.takeAwayIfAlone(sessionId, () => lostBot.set(callUuid, true))) over(callUuid);
+      }));
+    } catch {
+      d.note('phone_inbound_cleanup_failed');
+    } finally {
+      looking = false;
+    }
+  }
+  function lookAfter(callUuid: string, sessionId: string): void {
+    open.set(callUuid, { sessionId, until: Date.now() + LOOK_UNTIL_MS });
+    if (looks !== undefined) return;
+    looks = setInterval(() => { void look(); }, LOOK_MS);
+    looks.unref?.();
+  }
 
   function beside(work: () => Promise<unknown>): void {
     const p: Promise<unknown> = work().catch(() => d.note('phone_inbound_cleanup_failed')).finally(() => running.delete(p));
@@ -167,7 +202,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
 
   /** From "bot" to the bridge. Gives the reason when it does not get there. */
   async function toTheBot(
-    call: AdmittedCall, config: PhoneInboundConfig, deadlineAt: number, over: Over, room: Promise<PreparedRoom | NotBridged>,
+    call: AdmittedCall, config: PhoneInboundConfig, deadlineAt: number, way: Over, room: Promise<PreparedRoom | NotBridged>,
   ): Promise<{ readonly sessionId: string } | NotBridged> {
     const start = Date.now();
     const registered = async (untilMs: number): Promise<UnbridgedReason | null> => {
@@ -197,14 +232,14 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       const failed = await registered(Math.min(Date.now() + RECHECK_MS, deadlineAt));
       if (failed !== null) return failed;
     }
-    if (over.is) return 'deadline';
-    over.room = ready;
+    if (way.is) return 'deadline';
+    way.room = ready;
     const bot = d.rooms.dispatch(call, ready);
-    over.sent = bot.work;
+    way.sent = bot.work;
     if (!(await bot.result)) return 'room_error';
-    const joined = await d.rooms.waitForBot(ready, Math.min(Date.now() + config.barrierMs, deadlineAt), () => over.is);
+    const joined = await d.rooms.waitForBot(ready, Math.min(Date.now() + config.barrierMs, deadlineAt), () => way.is);
     if (joined !== 'joined') return joined;
-    if (over.is) return 'deadline';
+    if (way.is) return 'deadline';
     const markStart = Date.now();
     const marked = await within(() => d.store.markBarrier(call.callUuid, new Date()), deadlineAt - Date.now());
     d.step('mark', Date.now() - markStart);
@@ -221,27 +256,28 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       candidateId: route.candidateId, roleId: route.roleId, existingSessionId: route.existingSessionId,
     };
     const deadlineAt = i.startedAt + i.config.deadlineMs;
-    const over: Over = { is: false };
-    const made = d.rooms.prepare(call, () => over.is);
+    const way: Over = { is: false };
+    const made = d.rooms.prepare(call, () => way.is);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const outcome = await Promise.race([
-      toTheBot(call, i.config, deadlineAt, over, made.result).catch(() => 'room_error' as const),
+      toTheBot(call, i.config, deadlineAt, way, made.result).catch(() => 'room_error' as const),
       new Promise<UnbridgedReason>((resolve) => {
         timer = setTimeout(() => resolve('deadline'), Math.max(0, deadlineAt - Date.now()));
         state.stop = () => resolve('caller_left');
       }),
     ]);
-    over.is = true;
+    way.is = true;
     clearTimeout(timer);
     d.step('total', Date.now() - i.startedAt);
     if (typeof outcome !== 'string') {
       d.note('phone_inbound_bridged');
-      if (over.room?.ours) sentIn.set(i.callUuid, true);
+      if (way.room?.ours) sentIn.set(i.callUuid, true);
+      lookAfter(i.callUuid, outcome.sessionId);
       return { kind: 'bridge', sessionId: outcome.sessionId, attemptId: route.attemptId };
     }
     d.note(`phone_inbound_unbridged_${outcome}`);
     beside(() => putBack(i.callUuid, outcome === 'occupied' ? 'room_error' : outcome, taken,
-      Promise.all([made.work, over.sent]), () => outcome !== 'occupied' && over.room?.ours === true));
+      Promise.all([made.work, way.sent]), () => outcome !== 'occupied' && way.room?.ours === true));
     return { kind: 'greeting', greeting: 'open' };
   }
 
@@ -293,6 +329,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
     if (route.replay && route.existingSessionId !== null) {
       // The first request got the bot into the room and its reply was lost: the same reply again.
       d.note('phone_inbound_bridged_again');
+      lookAfter(i.callUuid, route.existingSessionId);
       return { kind: 'bridge', sessionId: route.existingSessionId, attemptId: route.attemptId };
     }
     const gone = state.left || left.get(i.callUuid) === true;
@@ -322,6 +359,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
     },
 
     async dialResult(callUuid) {
+      over(callUuid);
       const nothing = Promise.resolve();
       const asked = (async () => d.store.end(callUuid, 'dial_failed', new Date()))();
       const r = await within(() => asked, DIAL_RESULT_WAIT_MS);
@@ -340,7 +378,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
           const marked = await within(() => d.store.markBridged(callUuid), ANSWER_GIVE_UP_MS);
           if (marked.state !== 'ok') d.note('phone_inbound_mark_bridged_failed');
         });
-        return 'answered';
+        return lostBot.get(callUuid) === true ? 'fallback' : 'answered';
       }
       if (status === 'not_found' || status === 'invalid') return 'goodbye';
       beside(() => putBack(callUuid, 'dial_failed', nothing, nothing, justEnded, r.value));
@@ -349,6 +387,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
 
     hungUp(callUuid, saidToday = false) {
       left.set(callUuid, true);
+      over(callUuid);
       const state = answering.get(callUuid);
       if (state) {
         // The answer is still being worked out here: it puts everything back itself.
