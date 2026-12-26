@@ -315,11 +315,16 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
     lexy = createSupabaseLexyStore(client);
   }, 900_000);
 
-  beforeEach(async () => {
-    // A new weekday at 10:00 IST for every walk (the daily limit is per day), and no old cycle in the way.
+  /** The next weekday, 10:00 IST. */
+  const nextDay = () => {
     day += 1;
     while ([0, 6].includes(new Date(Date.parse('2026-11-02T04:30:00.000Z') + day * 86_400_000).getUTCDay())) day += 1;
     now = new Date(Date.parse('2026-11-02T04:30:00.000Z') + day * 86_400_000);
+  };
+
+  beforeEach(async () => {
+    // A new weekday at 10:00 IST for every walk (the daily limit is per day), and no old cycle in the way.
+    nextDay();
     await db.exec(`update screening_v2.phone_appointments set status = 'cancelled' where status in ('scheduled', 'confirmed');
       update screening_v2.phone_engagements set state = 'cancelled', state_reason = 'test', terminal_at = '2026-11-01T00:00:00Z'
        where terminal_at is null and state in ('pending_prereqs', 'eligible', 'awaiting_retry', 'scheduled');`);
@@ -594,6 +599,53 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await talk(p, 'and the hours?', HOURS)).toEqual([HOURS.reply]);
       expect(await state(p)).toMatchObject({ answer: null, closed: false });
       expect(await state(q)).toMatchObject({ answer: null, closed: false });
+    });
+
+    it('N28: after "which one?", a sentence that only names a role chooses nothing: a stop asks the stop question, anything else is answered', async () => {
+      const ROLE = 'Sales Advisor';
+      const FIRST = 'where is the office?';
+      for (const [sentence, stops] of [
+        [`please stop calling me about ${ROLE}`, true], [`dont call me for ${ROLE}`, true],
+        [`I am not interested in the ${ROLE} role`, false], [`I applied for ${ROLE} and want to know the timings`, false],
+      ] as const) {
+        const p = await person('warm'); nextDay(); const q = await secondApplication(p, 'warm'); min(20); await send();
+        expect((await talk(p, FIRST))[0]).toContain(NATURAL_WHICH_ROLE);
+        const said = await talk(p, sentence, HOURS);
+        expect(said, sentence).toHaveLength(1);
+        if (stops) {
+          expect(said[0], sentence).toContain('stop all calls and messages');
+          for (const x of [p, q]) expect(await state(x), sentence).toMatchObject({ dialable: false, tapped: false });
+        } else {
+          expect(said, sentence).toEqual([HOURS.reply]);
+          expect(JSON.stringify(given.at(-1)), sentence).toContain(sentence);
+          expect(JSON.stringify(given.at(-1)), sentence).toContain(FIRST);
+        }
+        await talk(p, 'yes', HOURS);
+        for (const x of [p, q]) expect(await state(x), sentence).toMatchObject({ tapped: false, calls: 0 });
+        nextDay();
+      }
+    });
+
+    it('N29: they write on without choosing: one role question, and every message is answered', async () => {
+      const p = await person('warm'); nextDay(); await secondApplication(p, 'warm'); min(20); await send();
+      expect((await talk(p, 'where is the office?'))[0]).toContain(NATURAL_WHICH_ROLE);
+      for (const [i, text] of ['I have three years of experience', 'hello, are you there?', 'what is the salary?'].entries()) {
+        const reply = `Thank you, noted ${['one', 'two', 'three'][i]}.`;
+        expect(await talk(p, text, { action: 'reply', reply }), text).toEqual([reply]);
+        expect(JSON.stringify(given.at(-1)), text).toContain(text);
+      }
+      expect((await talk(p, 'call me'))[0]).toContain(NATURAL_WHICH_ROLE);   // an act still needs the role
+    });
+
+    it('N32: a day later they want the job after all: at 48 hours nothing is closed and nobody is called', async () => {
+      const p = await person('cold'); await tap(p, 'Yes'); await send(); min(8);
+      expect((await talk(p, 'no'))[0]).toContain('not interested in this role?');
+      min(23 * 60);
+      await talk(p, 'oh it is a day shift, then I am very much interested in this job', HOURS);
+      min(26 * 60);
+      expect(await store.naturalExpire!(now.toISOString())).toMatchObject({ status: 'ok' });
+      expect(await send()).toEqual([]);
+      expect(await state(p)).toMatchObject({ answer: 'yes', pending_confirm: 'no', closed: false, closed_reason: null, dialable: false, needs_team: true });
     });
 
     it('walk 18, N6: Lexy: a plain yes to "are you not interested in this interview?" ends it; "ok" does not', async () => {

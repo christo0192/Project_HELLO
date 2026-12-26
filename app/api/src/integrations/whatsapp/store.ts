@@ -178,6 +178,9 @@ export interface WhatsappStore {
   naturalClaim?(now: string, limit: number, dailyTurns: number): Promise<{ status: string; items: ClaimedChat[] }>;
   /** `whatsapp_natural_settle`: one end of a turn; `args` are the inner settle's own arguments. */
   naturalSettle?(threadId: string, claimedAt: string, fn: NaturalSettleFn, args: Json, now: string): Promise<Json>;
+  /** `whatsapp_natural_expire` (the reconcile tick): how many unanswered "not interested?" questions it settled; 0
+   *  while the database switch is off. `not_deployed` before 0260 is applied. */
+  naturalExpire?(now: string): Promise<{ status: string; settled: number }>;
   /** `whatsapp_natural_voices`: {message id: voice}; {} on any error (the words of the day go). */
   naturalVoices?(ids: readonly string[]): Promise<Record<string, NaturalVoice>>;
   /** End a turn with nothing sent (set by natural-turns.ts only). */
@@ -365,6 +368,16 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
     },
     naturalSettle: (threadId, claimedAt, fn, args, now) =>
       call('whatsapp_natural_settle', { p_thread_id: threadId, p_claimed_at: claimedAt, p_fn: fn, p_args: args, p_now: now }),
+    async naturalExpire(now) {
+      try {
+        const { data, error } = await client.rpc('whatsapp_natural_expire', { p_now: now });
+        if (error) return { status: isMissingFunction(error) ? 'not_deployed' : 'db_error', settled: 0 };
+        const n = count(data);
+        return n === undefined ? { status: 'bad_answer', settled: 0 } : { status: 'ok', settled: n };
+      } catch {
+        return { status: 'db_error', settled: 0 };
+      }
+    },
     async naturalVoices(ids) {
       return ids.length === 0 ? {} : voicesOf(await scalar('whatsapp_natural_voices', { p_ids: [...ids] }));
     },

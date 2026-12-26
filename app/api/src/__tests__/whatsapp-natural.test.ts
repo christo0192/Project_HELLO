@@ -21,7 +21,7 @@ import { NATURAL_WAKE_MS, wakeChatAfterQuiet, withNaturalLexyTurns, withNaturalT
 import { panelMessages, parseRolePayload, renderReply } from '../integrations/whatsapp/render.js';
 import { createWhatsappRuntime, showTypingWith } from '../integrations/whatsapp/runtime.js';
 import { runSenderTick, sha256Hex } from '../integrations/whatsapp/sender.js';
-import { voicesOf, type ClaimedChat, type ClaimedLexyChat, type LexyStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
+import { createSupabaseWhatsappStore, voicesOf, type ClaimedChat, type ClaimedLexyChat, type LexyStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
 import * as texts from '../integrations/whatsapp/texts-natural.js';
 import { createWhatsappWebhookRouter } from '../routes/whatsapp-webhook.js';
 import { metaInboundBody, signMetaWebhook } from './support/fake-meta-whatsapp.js';
@@ -405,5 +405,51 @@ describe('N13: the running service', () => {
     await rt.stop();
     const claims = (c: string[]) => c.filter((k) => k === 'chatClaim' || k === 'naturalClaim');
     expect([claims(christy), claims(lexy)]).toEqual([[claim], [claim]]);
+  });
+
+  describe('N33: the unanswered "not interested?" is settled by the reconcile tick', () => {
+    const run = async (env: Record<string, string>, over: Partial<Record<string, () => Promise<unknown>>>) => {
+      const calls: string[] = [];
+      const lines: string[] = [];
+      const spy = vi.spyOn(console, 'warn').mockImplementation((l: unknown) => { lines.push(String(l)); });
+      const s = { ...counting(calls), naturalExpire: async () => { calls.push('naturalExpire'); return { status: 'ok', settled: 0 }; }, ...over };
+      const rt = createWhatsappRuntime({
+        env: { WHATSAPP_ENABLED: 'true', WHATSAPP_ACCESS_TOKEN: 'token-invented-unit', WHATSAPP_PHONE_NUMBER_ID: PHONE_ID, WHATSAPP_APP_SECRET: SECRET,
+          WHATSAPP_VERIFY_TOKEN: 'verify-token-invented-unit', ...env } as unknown as NodeJS.ProcessEnv,
+        store: s as unknown as WhatsappStore, lexyStore: counting([]) as unknown as LexyStore, lexyPreflight: null,
+        lexyBooking: () => ({ publicOn: false, bookUrl: null, requireR1Stage: false }), client: { sendTemplate: vi.fn(), sendReply: vi.fn() },
+      })!;
+      await rt.tickAll();
+      await rt.stop();
+      spy.mockRestore();
+      return { calls, logged: lines.filter((l) => l.includes('whatsapp_natural')).map((l) => (JSON.parse(l) as Record<string, unknown>)) };
+    };
+    it.each([{}, { WHATSAPP_NATURAL_ENABLED: 'false' }, { WHATSAPP_NATURAL_ENABLED: 'true', WHATSAPP_CHAT_ENABLED: 'true' }])(
+      'whatever the server setting says: %j', async (env) => {
+        const r = await run(env as Record<string, string>, {});
+        expect(r.calls.filter((c) => c === 'naturalExpire' || c === 'reconcile')).toEqual(['naturalExpire', 'reconcile']);
+      });
+    it('before 0260 is applied nothing is logged; an error is a code, and neither stops the reconcile', async () => {
+      for (const [answer, logged] of [
+        [async () => ({ status: 'not_deployed', settled: 0 }), []],
+        [async () => ({ status: 'db_error', settled: 0 }), [['whatsapp_natural_expire_error', 'db_error']]],
+        [async () => { throw new Error('x'); }, [['whatsapp_natural_expire_throw', undefined]]],
+      ] as const) {
+        const r = await run({}, { naturalExpire: answer });
+        expect(r.logged.map((l) => [l.error_category, l.error_type])).toEqual(logged);
+        expect(r.calls).toContain('reconcile');
+      }
+      const broken = await run({}, { reconcile: async () => { throw new Error('x'); } });
+      expect(broken.calls).toContain('naturalExpire');
+    });
+    it('the store reads the plain number the function answers', async () => {
+      const answers: unknown[] = [{ data: 3, error: null }, { data: null, error: { code: 'PGRST202', message: 'Could not find the function' } }, { data: null, error: { code: '57014', message: 'x' } }, { data: 'no', error: null }];
+      const rpc = vi.fn(async () => answers.shift());
+      const s = createSupabaseWhatsappStore({ rpc } as never);
+      const got = [];
+      for (let i = 0; i < 4; i += 1) got.push(await s.naturalExpire!(AT));
+      expect(got).toEqual([{ status: 'ok', settled: 3 }, { status: 'not_deployed', settled: 0 }, { status: 'db_error', settled: 0 }, { status: 'bad_answer', settled: 0 }]);
+      expect(rpc).toHaveBeenCalledWith('whatsapp_natural_expire', { p_now: AT });
+    });
   });
 });
