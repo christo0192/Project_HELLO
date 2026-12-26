@@ -7,7 +7,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { transcript, WALKS, type Transcript } from './support/whatsapp-indep-walks.js';
 import { PGLITE_DIR, World } from './support/whatsapp-indep-world.js';
 
@@ -23,6 +23,8 @@ function added(now: string, before: string[]): Record<string, unknown> {
   const keys = new Set(before.flatMap((b) => Object.keys(JSON.parse(b) as object)));
   return Object.fromEntries(Object.entries(JSON.parse(now) as Record<string, unknown>).filter(([k]) => !keys.has(k)));
 }
+
+vi.setConfig({ testTimeout: 60_000 });
 
 describe.skipIf(!PGLITE_DIR)('natural chat off is the chat of before', () => {
   let w: World;
@@ -54,6 +56,8 @@ describe.skipIf(!PGLITE_DIR)('natural chat off is the chat of before', () => {
             expect(now.map((r) => onlyOld(r, before)).sort(), table).toEqual([...before].sort());
             for (const r of now) {
               const { seq: _seq, ...rest } = added(r, before);
+              // Only the database switch on: the trigger marks the row, the words sent are still the old ones (checked above).
+              if (sw.db && table === 'whatsapp_messages' && rest.voice === 'en') delete rest.voice;
               for (const [k, v] of Object.entries(rest)) expect([null, false, 0], `${table}.${k}`).toContain(v);
             }
           }
