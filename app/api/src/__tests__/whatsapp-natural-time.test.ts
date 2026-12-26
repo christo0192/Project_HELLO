@@ -62,6 +62,67 @@ describe('N17: forty phrases written down before the reader existed', () => {
   });
 });
 
+describe('N16: a day they rule out waits too', () => {
+  const sat = '2026-12-26T08:35:00.000Z'; // Sat 26 Dec, 14:05 IST
+  it.each([
+    ['not today', 'win d1 09:00-20:45'],
+    ['not today please', 'win d1 09:00-20:45'],
+    ['aaj nahi', 'win d1 09:00-20:45'],
+    ['aaj call mat karna', 'win d1 09:00-20:45'],
+    ['aaj possible nahi hai', 'win d1 09:00-20:45'],
+    ['today not possible, tomorrow', 'win d1 09:00-20:45'],
+    ['not before monday', 'win d2 09:00-20:45'],
+    ['after tomorrow', 'win d2 09:00-20:45'],
+    ['monday ke baad', 'win d3 09:00-20:45'],
+    ['not before thursday', 'refused too_far hold d5 09:00'],
+    ['not before wednesday', 'refused too_far hold d4 09:00'],
+    ['not before 2 january', 'refused too_far hold d7 09:00'],
+    ['not before 3 january', 'refused too_far'],
+    ['subah mat karna', 'after d0 12:00'],
+    ['not in the morning', 'after d0 12:00'],
+    ['dopahar mein mat karna', 'ask'],
+    // not said for how long, or no day at all: the chat
+    ['not tomorrow', 'none'],
+    ['kal nahi', 'none'],
+    ['before monday', 'none'],
+    ['is it possible today?', 'none'],
+    ['not possible', 'none'],
+    ['not a today problem', 'none'],
+    ['nothing before monday was told to me', 'none'],
+  ])('%s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
+});
+
+describe('N90: read too', () => {
+  const tue = '2026-12-29T05:35:00.000Z'; // Tue 29 Dec, 11:05 IST
+  it.each([
+    ['7 baje free hounga', 'after d0 19:00'],
+    ['office se 7 baje free hounga', 'after d0 19:00'],
+    ['kal 6 baje free ho jaungi', 'after d1 18:00'],
+    ['half past five', 'at d0 17:30'],
+    ['half past 5', 'at d0 17:30'],
+    ['saadhe paanch baje', 'at d0 17:30'],
+    ['paanch baje', 'at d0 17:00'],
+    ['do baje ke baad', 'after d0 14:00'],
+    ['after lunch', 'win d0 14:00-17:00'],
+    ['any time after lunch', 'win d0 14:00-17:00'],
+    ['weekend only', 'refused too_far hold d4 09:00'],
+    ['only on weekend', 'refused too_far hold d4 09:00'],
+    ['weekend', 'refused too_far hold d4 09:00 BARE'],
+    ['weekend off hai kya', 'none'],
+    ['weekend shift', 'none'],
+    // the length of time they said, not our two hours
+    ['meeting chal rahi hai, 1 ghante baad', 'ask hold 12:15'],
+    ['1 ghante baad', 'after d0 12:15'],
+    ['one more round?', 'none'],
+    ['do it', 'none'],
+  ])('%s: %s', (text, want) => expect(meaning(text, tue)).toBe(want));
+
+  it('weekend: from Saturday, near enough to be offered; on a weekend the chat answers', () => {
+    expect(meaning('weekend only', '2026-12-31T05:35:00.000Z')).toBe('win d2 09:00-20:45');
+    expect(meaning('weekend only', '2026-12-26T05:35:00.000Z')).toBe('none');
+  });
+});
+
 describe('N17: never', () => {
   const at = '2026-12-26T09:30:00.000Z';
   it('a greeting, a question about hours, the past or a number is no time', () => {

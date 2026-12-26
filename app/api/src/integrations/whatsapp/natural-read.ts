@@ -97,7 +97,9 @@ export function readNatural(text: string): NaturalRead {
     if (question) return cls === 'yes' || cls === 'no' ? { ans: 'thumb' } : {};
     const words = normaliseInbound(text).filter((t) => !POLITE_WORDS.has(t));
     if (words.length === 0) return {};
-    if (cls === 'other' && words.length <= 3 && words.every((w) => FILLER_WORD.test(w))) return { filler: true };
+    if (cls === 'other' && words.length <= 3 && words.every((w) => FILLER_WORD.test(w))) {
+      return text.includes('\u{1F44D}') ? { ans: 'thumb' } : { filler: true };   // the thumb is the answer (N64)
+    }
     const whole = readWhole(text);
     if (whole !== null) return whole === 'yes' && /\byou can\b/.test(words.join(' ')) ? { ans: whole, call: true } : { ans: whole };
     const has = (set: ReadonlySet<string>): boolean => words.some((w) => set.has(w));
@@ -138,6 +140,12 @@ const SOFT_NO: ReadonlySet<string> = new Set([
   'will tell you', 'i will tell you', 'i will think about it', 'will think about it', 'i need to think', 'i need some time to think',
   'bata dunga', 'bata dungi', 'bata doonga', 'bata doongi', 'bataunga', 'bataungi', 'main bata dunga', 'main bata dungi', 'baad mein bata dunga',
   'baad mein bata dungi', 'baad me bata dunga', 'baad me bata dungi', 'soch ke bata dunga', 'soch ke bata dungi', 'soch ke bataunga', 'soch ke bataungi',
+  // N90: the same in other words
+  'maybe later', 'not sure yet', 'not sure', 'not sure now', 'let me discuss with my family', 'let me discuss with family', 'i will discuss with my family',
+  'will discuss with my family', 'i need to discuss with my family', 'thinking about it', 'i am thinking about it', "i'm thinking about it", 'im thinking about it', 'still thinking',
+  'baad mein dekhte hain', 'baad me dekhte hain', 'baad mein dekhenge', 'abhi sure nahi hoon', 'abhi sure nahi hu', 'sure nahi hoon', 'sure nahi hu', 'abhi pakka nahi hai', 'pakka nahi hai',
+  'family se baat karke batata hoon', 'family se baat karke batata hu', 'family se baat karke bataunga', 'family se baat karke bataungi', 'ghar pe baat karke bataunga', 'ghar pe baat karke bataungi',
+  'ghar walon se baat karke bataunga', 'ghar walon se baat karke bataungi', 'soch raha hoon', 'soch raha hu', 'soch rahi hoon', 'soch rahi hu', 'abhi soch raha hoon', 'abhi soch rahi hoon',
   'sochta hoon', 'sochta hu', 'sochti hoon', 'sochti hu', 'देखते हैं', 'बता दूंगा', 'बता दूंगी', 'सोचकर बताऊंगा', 'सोचकर बताऊंगी',
 ].map((x) => normaliseInbound(x).filter((w) => !POLITE_WORDS.has(w)).join(' ')).filter((x) => x !== ''));
 

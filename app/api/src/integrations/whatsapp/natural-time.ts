@@ -40,6 +40,8 @@ const CLOSE = 21 * 60;
 const MAX_INPUT = 200;
 const MAX_WORDS = 24;
 const MAX_WAIT_MINUTES = 48 * 60;
+/** "Not before Monday": the database holds a call at most seven days (0261 whatsapp_natural_hold_until, N90). */
+const HOLD_DAYS = 7;
 
 /** Hindi words in Devanagari, as the Latin words read below. */
 const HINDI: Readonly<Record<string, string>> = Object.freeze({
@@ -68,7 +70,7 @@ const SPELLING: Readonly<Record<string, string>> = Object.freeze({
 const FILLER: ReadonlySet<string> = new Set(('sir mam maam madam ma ji please kindly okay ok yes yeah haan ya_ sure hi hello hey thanks thank you so but and aur then toh to_ '
   + 'i am im m we my me mujhe main mein hum it is its hai hoon ho the a an at on in_ for of pe par ko ke ka ki '
   + 'karo karna kar do lo lena dena dijiye kijiye kariye karen sakte sakta sakti le dein de aap tum baat only hi_ sirf just will be can could '
-  + 'fine good works best theek chalega suits prefer better around approx about time timing karlo kardo krna kro krdo from uske ha hn').split(' '));
+  + 'possible fine good works best theek chalega suits prefer better around approx about time timing karlo kardo krna kro krdo from uske ha hn').split(' '));
 /** A call or being free: a bare number or part of the day next to one of these is about the call. */
 const CUES: ReadonlySet<string> = new Set('call ring phone calls free available availabel avl'.split(' '));
 /** Why they cannot talk now ("in a meeting, call after 1 hour"). `now` and `abhi` count only next to one of these. */
@@ -119,8 +121,20 @@ function wordsOf(text: string): string[] | null {
   s = s.replace(/(\d)([a-z])/g, '$1 $2').replace(/([a-z])(\d)/g, (m, a: string, b: string, i: number) => (a === 'b' && b === '4' && !/[a-z]/.test(s[i - 1] ?? ' ') ? m : `${a} ${b}`));
   const raw = s.split(' ').filter((t) => t !== '');
   if (raw.length === 0 || raw.length > MAX_WORDS) return null;
-  return raw.map((t) => HINDI[t] ?? t).map((t) => (Object.hasOwn(SPELLING, t) ? SPELLING[t]! : t));
+  const said = raw.map((t) => HINDI[t] ?? t).map((t) => (Object.hasOwn(SPELLING, t) ? SPELLING[t]! : t));
+  // "half past five", "saadhe paanch baje", "do baje": an hour in words, only where a clock time stands
+  const hours = said.map((t, i) => (Object.hasOwn(HOUR_WORDS, t)
+    && (/^(baje|am|pm|oclock)$/.test(said[i + 1] ?? '') || /^(saadhe|sawa|paune)$/.test(said[i - 1] ?? '')
+        || (/^(past|to)$/.test(said[i - 1] ?? '') && /^(half|quarter)$/.test(said[i - 2] ?? ''))) ? String(HOUR_WORDS[t]!) : t));
+  // "7 baje free hounga": free from then on
+  return hours.join(' ').replace(/\bbaje (?:tak )?(free|available|khali) (?:hounga|hoonga|honga|houngi|hoongi|hungi|hunga|hoga|hogi|rahunga|rahungi|hojaunga|hojaungi|ho jaunga|ho jaungi)\b/g, 'baje baad free')
+    .split(' ');
 }
+
+const HOUR_WORDS: Readonly<Record<string, number>> = Object.freeze({
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12,
+  ek: 1, do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, panch: 5, chhe: 6, che: 6, saat: 7, aath: 8, nau: 9, das: 10, gyarah: 11, barah: 12,
+});
 
 const CLOCK = /^(\d{1,2})(?::(\d{2}))?$/;
 
@@ -260,10 +274,10 @@ function oneTime(ms: number, now: Now): { slot: string } | { why: BookRefusal } 
   return f.min < OPEN || f.min > LAST ? { why: 'out_of_hours' } : { slot: slotAt(at) };
 }
 
-interface Shape { day: number | null; rel: boolean; from: number | null; to: number | null; at: number | null; not: 'before' | null; bare: boolean; openHour: boolean }
+interface Shape { later?: true; day: number | null; rel: boolean; from: number | null; to: number | null; at: number | null; not: 'before' | null; bare: boolean; openHour: boolean }
 
 /** The whole message in the grammar, or null. */
-function shapeOf(all: readonly (Tok | string)[], now: Now, asks: boolean): Shape | { wait: number } | null {
+function shapeOf(all: readonly (Tok | string)[], now: Now, asks: boolean): Shape | { wait: number } | { ask: true } | null {
   let toks = all.filter((t) => t !== 'and' || all.some((x) => typeof x === 'object' && x.c === 'between'));
   if (toks.some((t) => typeof t === 'string' && t !== 'and')) return null;
   let seq = toks.map((t): Tok => (typeof t === 'string' ? { c: 'to' } : t));
@@ -273,7 +287,8 @@ function shapeOf(all: readonly (Tok | string)[], now: Now, asks: boolean): Shape
   const has = (c: Tok['c']): boolean => seq.some((t) => t.c === c);
   // "not today, tomorrow evening", "aaj nahi kal shaam ko"
   const days = (): number => seq.filter((t) => t.c === 'day' || t.c === 'wd' || t.c === 'date').length;
-  if (days() === 2) {
+  const ruledOut = days() === 2;
+  if (ruledOut) {
     const i = seq.findIndex((t, j) => (t.c === 'no' && isToday(seq[j + 1])) || (isToday(t) && seq[j + 1]?.c === 'no'));
     if (i < 0) return null;
     seq.splice(i, 2);
@@ -290,6 +305,11 @@ function shapeOf(all: readonly (Tok | string)[], now: Now, asks: boolean): Shape
     seq = seq.map((t, j): Tok => (j === i ? { c: 'after' } : t));
   }
   if ((seq.length === 0) || days() > 1) return null;
+  // "not today", "aaj nahi": from tomorrow on. "Not before Monday": from that day on. "After tomorrow": the day after it
+  const words = seq.map((t) => t.c).join(' ');
+  if (seq.length === 2 && ((words === 'no day' && isToday(seq[1])) || (words === 'day no' && isToday(seq[0])))) {
+    return { later: true, day: 1, rel: false, from: OPEN, to: CLOSE, at: null, not: null, bare: false, openHour: false };
+  }
   // the day
   let day: number | null = null;
   let rel = false;
@@ -304,7 +324,17 @@ function shapeOf(all: readonly (Tok | string)[], now: Now, asks: boolean): Shape
     return true;
   });
   if (day === -1) return null;
-  if (seq.length === 0) return { day, rel, from: OPEN, to: CLOSE, at: null, not: null, bare: !cue, openHour: false };
+  if (day !== null && day > 0) {
+    const order = seq.map((t) => t.c).join(' ');
+    if (order === 'no before' || order === 'before no') return { later: true, day, rel, from: OPEN, to: CLOSE, at: null, not: null, bare: false, openHour: false };
+    if (order === 'after') return { later: true, day: day + 1, rel, from: OPEN, to: CLOSE, at: null, not: null, bare: false, openHour: false };
+  }
+  // "subah mat karna", "not in the morning": from 12:00 on (N90). Another part of the day: which time then is not said
+  if (day === null && seq.length === 2 && has('no') && has('part')) {
+    return seq.some((t) => t.c === 'part' && t.v === 'morning')
+      ? { day, rel, from: 12 * 60, to: CLOSE, at: null, not: null, bare: false, openHour: false } : { ask: true };
+  }
+  if (seq.length === 0) return { day, rel, from: OPEN, to: CLOSE, at: null, not: null, bare: !cue && !ruledOut, openHour: false };
   const out: Shape = { day, rel, from: null, to: null, at: null, not: null, bare: false, openHour: false };
   // "after 1 hour", "10 min baad", "in 2 days"
   if (has('wait') || has('days')) {
@@ -313,7 +343,7 @@ function shapeOf(all: readonly (Tok | string)[], now: Now, asks: boolean): Shape
     if (x.c === 'days') return { ...out, day: x.n, from: OPEN, to: CLOSE };
     return x.c === 'wait' && x.min > 0 && x.min <= MAX_WAIT_MINUTES ? { wait: x.min } : null;
   }
-  if (has('lunch')) return seq.length === 2 && has('after') ? { ...out, from: 14 * 60, to: 17 * 60 } : null;
+  if (has('lunch')) return seq.filter((t) => t.c !== 'any').length === 2 && has('after') ? { ...out, from: 14 * 60, to: 17 * 60 } : null;
   if (has('any')) {
     seq = seq.filter((t) => t.c !== 'any');
     if (seq.length === 0) return { ...out, from: OPEN, to: CLOSE, bare: day === null && !cue };
@@ -354,7 +384,7 @@ function shapeOf(all: readonly (Tok | string)[], now: Now, asks: boolean): Shape
     if (y.mer === 'am' && y.h === 12) b = 12 * 60;                                                                    // "10 to 12 am"
     if (a === null || b === null || a >= b) return null;
     if (a < OPEN || b > CLOSE) return null;
-    const loose = x.mer === null && y.mer === null && part === null && day === null && !has('between') && rels.length === 0;
+    const loose = x.mer === null && y.mer === null && part === null && day === null && !has('between') && rels.length === 0 && !(x.sure || y.sure);
     if ((loose || b - a >= 6 * 60) && !cue) out.bare = true;
     return { ...out, from: a, to: b };
   }
@@ -389,6 +419,8 @@ function besideNo(seq: readonly Tok[], rel: number): boolean {
   const next = seq[rel + 1]?.c;
   return next === 'num' || next === 'part' ? seq[rel - 1]?.c === 'no' : seq[rel + 1]?.c === 'no';
 }
+const WEEKEND = new RegExp('^(?:(?:please|sir|mam|maam|ok|okay|free|available|khali|call|me|mujhe|i|am|im|main|only|sirf|on|the|in|hi|pe|par|ko|karo|karna|kar|do|hoon|hai|will|be) )*'
+  + 'weekends?(?: (?:please|sir|mam|maam|only|sirf|hi|pe|par|ko|mein|call|me|karo|karna|kar|do|free|available|khali|hoon|hai|rahunga|rahungi))*$');
 function isToday(t: Tok | undefined): boolean {
   return t !== undefined && t.c === 'day' && t.k === 0;
 }
@@ -398,6 +430,8 @@ function unreadWish(all: readonly (Tok | string)[], question: boolean): boolean 
   if (question || all.length > 16) return false;
   if (all.some((t) => typeof t === 'string' && OTHER_TOPIC.has(t))) return false;
   const is = (c: Tok['c']): boolean => all.some((t) => typeof t === 'object' && t.c === c);
+  // it refuses calls and the time is not clear: that stays the STOP question
+  if (is('no') && all.some((t) => typeof t === 'object' && t.c === 'cue' && !t.free)) return false;
   if (!(is('after') || is('before')) || !(is('num') || is('wait') || (is('busy') && !is('now')))) return false;
   const unknown = all.filter((t) => typeof t === 'string').length;
   return is('cue') || unknown <= 2;
@@ -439,12 +473,28 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
     if (/^(no|nahi|na|nope)$/.test(words[0]!) && !/^(calls?|phone|ring)$/.test(words[1] ?? '') && words.length > 1) words = words.slice(1);
     // "Don't call. After 6 ..." is two sentences: what refuses calls is never joined to what follows it
     if (/\b(dont|not|mat)\b/.test(words.join(' ')) && /[a-z\u0900-\u097F]\s*[.,;!?।]+\s*\S/iu.test(text.replace(/\b([ap])\.\s?m\b\.?/gi, '$1m'))
-        && later === null && !/^\s*(not today|aaj nahi)/i.test(text)) return unreadWish(tokensOf(words), question) ? { k: 'ask' } : NONE;
+        && later === null && !/^\s*(not today|(today|aaj) (is )?(not|nahi))\b/i.test(text)) return unreadWish(tokensOf(words), question) ? { k: 'ask' } : NONE;
+    // "weekend only": from Saturday, when today is Monday to Friday. The word alone counts only after our own question
+    const line2 = words.join(' ');
+    if (WEEKEND.test(line2)) {
+      if (now.wd === 0 || now.wd === 6) return NONE;
+      const k = 6 - now.wd;
+      const alone = /\b(only|sirf|hi|call|free|available|khali)\b/.test(line2) ? {} : { bare: true as const };
+      return k > BOOK_DAYS_AHEAD ? { k: 'refused', why: 'too_far', hold: slotAt(instant(now.day + k, OPEN)), ...alone }
+        : { k: 'win', from: slotAt(instant(now.day + k, OPEN)), to: slotAt(instant(now.day + k, CLOSE)), ...alone };
+    }
     const toks = tokensOf(words.filter((x) => !(question && (x === 'will' || x === 'would' || x === 'u'))));
     if (toks.some((t) => typeof t === 'string' && OTHER_TOPIC.has(t))) return NONE;
     const shape = shapeOf(toks, now, words.some((x) => /^(karo|karna|kar|karlo|kardo|krna|kro|krdo|kariye|kijiye|dijiye|talk|baat)$/.test(x)));
-    if (shape === null) return unreadWish(toks, question) ? { k: 'ask' } : NONE;
+    if (shape === null) {
+      if (!unreadWish(toks, question)) return NONE;
+      // "in a meeting, call after 1 hour" with a word we do not know: the length of time they said, not our two hours
+      const waits = toks.filter((t) => typeof t === 'object' && t.c === 'wait') as Array<{ min: number }>;
+      const min = waits.length === 1 && toks.some((t) => typeof t === 'object' && t.c === 'after') ? waits[0]!.min : 0;
+      return min > 0 && min <= MAX_WAIT_MINUTES ? { k: 'ask', hold: slotAt(upTo(ms + min * MINUTE, BOOK_SLOT_MINUTES)) } : { k: 'ask' };
+    }
 
+    if ('ask' in shape) return words.includes('possible') ? NONE : { k: 'ask' };   // "evening is not possible" answers us
     if ('wait' in shape) {
       // "after 1 hour": not before that, and the first time offered is exactly that
       const start = Math.max(shape.wait, BOOK_LEAD_MINUTES) * MINUTE + now.ms;
@@ -477,7 +527,9 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
       if (shape.day !== null) return { k: 'refused', why: 'past', ...bare };
       k = 1;
     }
-    if (k > BOOK_DAYS_AHEAD) return { k: 'refused', why: 'too_far', ...bare };
+    if (k > BOOK_DAYS_AHEAD) {
+      return { k: 'refused', why: 'too_far', ...(shape.later === true && k <= HOLD_DAYS ? { hold: slotAt(instant(now.day + k, OPEN)) } : {}), ...bare };
+    }
     // whole quarter hours, as every call time is: the start later, the end earlier
     const step = BOOK_SLOT_MINUTES;
     const a = Math.ceil(Math.max(from, OPEN) / step) * step;

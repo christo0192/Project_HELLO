@@ -44,11 +44,13 @@ describe('N16, N17: what an inbound message carries', () => {
   });
 
   it('T5: only a whole message that puts the decision off is soft', () => {
-    for (const t of ['dekhte hain', 'Will let you know.', 'let me think', 'baad me bata dungi', 'I will try']) {
+    for (const t of ['dekhte hain', 'Will let you know.', 'let me think', 'baad me bata dungi', 'I will try',
+      // N90
+      'maybe later', 'Not sure yet', 'let me discuss with my family', 'thinking about it', 'family se baat karke bataunga', 'abhi sure nahi hu']) {
       expect(isSoftNo(t), t).toBe(true);
       expect(say(t).nat?.soft, t).toBe(true);
     }
-    for (const t of ['will you let me know the salary?', 'let me know the location', 'i will let you know after i talk to my family about the shift', 'no', 'not interested', 'try calling now', '']) {
+    for (const t of ['will you let me know the salary?', 'let me know the location', 'i will let you know after i talk to my family about the shift', 'no', 'not interested', 'try calling now', 'maybe', 'later', 'not sure what the role is', 'thinking about it, what is the salary', '']) {
       expect(isSoftNo(t), t).toBe(false);
     }
   });
