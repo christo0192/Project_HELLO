@@ -152,9 +152,10 @@ describe('switched on', () => {
     expect(names()).toEqual(['phone_callback_answer']);
     const { lines } = await withLogs(async () => {
       const t = await app({ PHONE_INBOUND_ANSWER_DEADLINE_MS: 'soon', PHONE_INBOUND_SIP_USER: '', PHONE_INBOUND_ALLOW_DIGESTS: 'x' });
+      await t.load();
       t.prime();
-      // The look at the rooms goes on: a call may have been bridged before the setting broke.
-      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1), 20_000);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect([vi.getTimerCount(), out.sdk]).toEqual([0, []]);
     });
     for (const code of ['inbound_timing_bad', 'inbound_settings_bad', 'inbound_allow_digest_bad']) {
       expect(lines.filter((l) => l.includes(code))).toHaveLength(1);
@@ -167,7 +168,8 @@ describe('switched on', () => {
       t.prime();
       for (const route of ['answer', 'inbound-dial-result']) expect((await t.post(route)).text).toContain('<GetDigits');
       await t.post('hangup');
-      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1), 20_000);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect([vi.getTimerCount(), out.sdk]).toEqual([0, []]);
     });
     expect(names()).toEqual(['phone_callback_answer', 'phone_callback_hangup']);
     expect(out.server).toEqual([]);

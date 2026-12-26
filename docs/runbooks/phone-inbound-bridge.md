@@ -70,8 +70,11 @@ All lines are fixed codes in `error_category`.
 
 Never write a participant's name, identity or attributes to a log: they can hold the caller's number.
 
-With the switch on and another setting broken nobody is put through, but the look at the rooms and the clean-up at
-a hang-up go on: a call may have been bridged before the setting broke.
+With the switch on and another setting broken everything is as switched off: nobody is put through, no room is
+looked at, and a hang-up ends nothing. Only the end of a bridge that was given out before still works.
+
+Today's question for a caller who is not for the bot has no time limit of its own, as on today's line. With the
+waits and the fallback address of section 1 set, Plivo goes to the closing line after 8 seconds.
 
 ## 4. Switch it off
 

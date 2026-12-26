@@ -237,11 +237,9 @@ it('the fallback on the web host is the closing line, and needs nothing of the A
   expect(file.trim()).toBe(GOODBYE);
 });
 
-it('today\'s question hangs for a caller who is not for the bot: goodbye at our deadline, not silence', async () => {
-  const t = setup({ answer: { kind: 'today' }, todayMs: 20_000, inbound: { PHONE_INBOUND_ANSWER_DEADLINE_MS: '3000' } });
-  const start = Date.now();
-  expect((await t.post('answer')).text).toBe(GOODBYE);
-  expect(Date.now() - start).toBeLessThan(4_500);
+it('today\'s question for a caller who is not for the bot is waited for as on today\'s line', async () => {
+  const t = setup({ answer: { kind: 'today' }, todayMs: 3_500, inbound: { PHONE_INBOUND_ANSWER_DEADLINE_MS: '3000' } });
+  expect((await t.post('answer')).text).toMatch(GREETING);
 }, 15_000);
 it('a hang-up the database never stores is still told to the inbound side; stored, it is told after that', async () => {
   const stuck = setup();
@@ -286,11 +284,6 @@ describe('what this process remembers of a call', () => {
     expect(t.names()).toEqual(['inbound.answer', 'today.answer', 'today.answer']);
     await t.post('hangup');
     expect(await heard(t)).toBe('said today');
-    // Settings that do not work yet: the same.
-    const bad = setup({ inbound: { PHONE_INBOUND_SIP_USER: '' } });
-    await bad.post('answer');
-    await bad.post('hangup');
-    expect(await heard(bad)).toBe('said today');
   });
   it('unknown here, or asked: the hang-up is passed on in full, also when a retry got today\'s path', async () => {
     const other = setup();
@@ -318,11 +311,13 @@ describe('/hangup', () => {
       await vi.waitFor(() => expect(t.names()).toEqual(['today.hangup', 'inbound.hangup']));
     }
   });
-  it('switched off it hears nothing', async () => {
-    const t = setup({ inbound: { PHONE_INBOUND_BOT_ENABLED: 'off' } });
-    await t.post('hangup');
-    await new Promise((r) => { setTimeout(r, 20); });
-    expect(t.names()).toEqual(['today.hangup']);
+  it('switched off, or on with a setting that does not work, it hears nothing', async () => {
+    for (const inbound of [{ PHONE_INBOUND_BOT_ENABLED: 'off' }, { PHONE_INBOUND_SIP_USER: '' }, { PHONE_INBOUND_BARRIER_MS: 'x' }]) {
+      const t = setup({ inbound });
+      await t.post('hangup');
+      await new Promise((r) => { setTimeout(r, 20); });
+      expect(t.names()).toEqual(['today.hangup']);
+    }
   });
 });
 

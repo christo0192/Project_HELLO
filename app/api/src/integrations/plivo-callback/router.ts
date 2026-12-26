@@ -334,7 +334,7 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
   /** After the hang-up is stored. Never waited for, never throws. */
   function inboundHangup(callUuid: string, config: PlivoCallbackConfig): void {
     // Without a signature anybody with the URL key could end a live call here.
-    if (config.authToken === null || !(d.inbound?.config ?? loadPhoneInboundConfig()).enabled) return;
+    if (config.authToken === null || !(d.inbound?.config ?? loadPhoneInboundConfig()).on) return;
     const saidToday = seen.get(callUuid) === 'today';
     void inboundCalls().then((calls) => calls.hungUp(callUuid, saidToday)).catch(() => {
       logger.error('unknown_event', { error_category: 'plivo_callback_inbound_error' });
@@ -445,12 +445,9 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
       return sendGoodbye(res, route, config);
     }
 
-    /** With inbound calls on: the most today's question may take, so that nobody waits in silence. Else no limit. */
-    let limitMs: number | null = null;
     try {
       if (route === 'answer') {
         const inbound = d.inbound?.config ?? loadPhoneInboundConfig();
-        if (inbound.on) limitMs = inbound.deadlineMs;
         const before = seen.get(callUuid);
         // The reply can hold the trunk's password: only for a request whose signature was checked.
         if (inbound.on && config.authToken !== null && before !== 'today') {
@@ -463,7 +460,7 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
             return sendXml(res, xml);
           }
         }
-        if (inbound.enabled && seen.get(callUuid) !== 'asked') seen.set(callUuid, 'today');
+        if (inbound.on && seen.get(callUuid) !== 'asked') seen.set(callUuid, 'today');
       }
       if (route === 'inbound-dial-result') {
         // No signature, so no bridge was ever given out: nothing is asked and nothing is ended.
@@ -483,15 +480,12 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
 
       const store = await resolveStore();
       if (route === 'answer') {
-        const ask = () => store.answer({
+        const answer = await store.answer({
           callUuid,
           from: parseNumber(readParam(body, 'from')),
           to: parseNumber(readParam(body, 'to')),
           now: clock(),
         });
-        const asked = limitMs === null ? { value: await ask() } : await withLimit(ask, startedAt + limitMs - Date.now());
-        if (asked === null) throw new Error('plivo_callback_store_error');
-        const answer = asked.value;
         if (answer === null) {
           // The database refused the step's inputs as invalid.
           logger.warn('unknown_event', { error_category: 'plivo_callback_bad_params' });
@@ -592,7 +586,8 @@ export const INBOUND_SWEEP_MS = 60_000;
 
 /**
  * The start of inbound calls, only with the switch on: one log line for each setting that keeps it from
- * working, the parts loaded before the first caller needs them, and the look at the rooms every minute.
+ * working; and when all of them are right, the parts loaded before the first caller needs them, and the look
+ * at the rooms every minute.
  * Never throws and never waits.
  */
 function primePhoneInbound(env: NodeJS.ProcessEnv): void {
@@ -607,7 +602,7 @@ function primePhoneInbound(env: NodeJS.ProcessEnv): void {
     }
     if (!health.signature_ready) logger.error('unknown_event', { error_category: 'inbound_signature_missing' });
     if (health.bad_digests > 0) logger.error('unknown_event', { error_category: 'inbound_allow_digest_bad' });
-    if (!health.livekit_ready) return;
+    if (!config.on) return;
     const failed = (): void => logger.error('unknown_event', { error_category: 'plivo_callback_inbound_error' });
     void loadInboundWiring().then((w) => w.start(INBOUND_SWEEP_MS)).catch(failed);
   } catch {
