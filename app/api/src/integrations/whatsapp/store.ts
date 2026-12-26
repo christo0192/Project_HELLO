@@ -202,7 +202,8 @@ export interface WhatsappStore {
   chatFinish?(threadId: string, claimedAt: string, now: string): Promise<Json>;
   /** N44: end a turn with the open question again, or what is true about the call (set by natural-turns.ts only). */
   /** `team` (N54): the turn asked for a person or could not be answered; the team sees it though the time goes again. */
-  chatSettleAgain?(threadId: string, claimedAt: string, xpp: boolean, now: string, team?: boolean): Promise<Json>;
+  /** `when` (release B): what an everyday sentence about the time says; the database answers it with free times. */
+  chatSettleAgain?(threadId: string, claimedAt: string, xpp: boolean, now: string, team?: boolean, when?: InboundNatural['when']): Promise<Json>;
 }
 
 export type NaturalSettleFn = 'chat' | 'tap' | 'book' | 'lexy' | 'again' | 'finish';

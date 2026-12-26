@@ -6,9 +6,13 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { proposeChatReply, type ChatInput } from '../integrations/whatsapp/chat.js';
+import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { parseWebhook } from '../integrations/whatsapp/inbound.js';
 import { isSoftNo } from '../integrations/whatsapp/natural-read.js';
 import { renderReply } from '../integrations/whatsapp/render.js';
+import { withNaturalTurns } from '../integrations/whatsapp/natural-turns.js';
+import type { ClaimedChat, WhatsappStore } from '../integrations/whatsapp/store.js';
 import * as texts from '../integrations/whatsapp/texts-times.js';
 import { metaInboundBody } from './support/fake-meta-whatsapp.js';
 
@@ -110,5 +114,77 @@ describe('N16: the one line the model gets about the hold', () => {
     expect(texts.timesHoldStatus('202612261800', true)).toContain('You will call after that');
     expect(texts.timesHoldStatus('202612261800', false)).toContain('Never say or hint that you will call');
     expect(texts.timesHoldStatus('202612261800', false)).not.toContain('You will call after that');
+  });
+});
+
+describe('N16, N17: a time inside a longer talk (the chat worker)', () => {
+  const tick = async (said: readonly string[], over: Record<string, unknown> = {}, answer: Record<string, unknown> = { status: 'ok', sent: 'when_offer' }, proposal: unknown = { kind: 'book' }) => {
+    const calls: unknown[] = [];
+    const asked: ChatInput[] = [];
+    const item = {
+      thread_id: '11111111-1111-4111-8111-111111111111', claimed_at: NOW, lane: 'warm', state: 'waiting', job_title: 'Inside Sales', job_description: 'x',
+      deferrals_left: 2, natural: true, times: true, mid_sha: null,
+      chat: [{ from: 'christy', kind: 'reply', code: 'chat', body: 'It is a full-time role.' }, ...said.map((text) => ({ from: 'candidate', kind: 'text', text }))], ...over,
+    } as unknown as ClaimedChat;
+    const r = await runChatTick({
+      store: {
+        chatClaim: async () => ({ status: 'ok', items: [item] }),
+        chatSettle: async (_t: string, _c: string, kind: string) => { calls.push(['chat', kind]); return { status: 'ok', sent: kind }; },
+        chatSettleBook: async (_t: string, _c: string, kind: string, arg: string | null) => { calls.push(['book', kind, arg]); return { status: 'ok', action: 'list' }; },
+        chatSettleAgain: async (_t: string, _c: string, _x: boolean, _n: string, _team?: boolean, when?: unknown) => { calls.push(['again', when]); return answer; },
+      } as unknown as WhatsappStore,
+      dailyTurns: 300, tapEnabled: true, bookEnabled: true, clock: () => new Date(NOW),
+      propose: async (input: ChatInput) => { asked.push(input); return proposal as never; },
+    });
+    return { calls, asked, outcomes: r.outcomes };
+  };
+
+  it('no exact time: the everyday one goes to the database, the newest counts', async () => {
+    const r = await tick(['i am free after 4', 'actually call me after 6']);
+    expect(r.calls).toEqual([['again', expect.objectContaining({ k: 'win', from: '202612261800' })]]);
+    expect(r.outcomes).toEqual({ times_when_offer: 1 });
+  });
+
+  it('an exact time is booked as before, and with everyday times off nothing changes', async () => {
+    expect((await tick(['call me tomorrow at 5 pm'])).calls).toEqual([['book', 'at', '202612271700']]);
+    for (const over of [{ times: false }, { times: undefined }]) {
+      expect((await tick(['call me after 6'], over)).calls).toEqual([['book', 'none', null]]);
+    }
+  });
+
+  it('a lone number, a refusal of calls and a talk without a time: the list, as before', async () => {
+    for (const t of ['6', "don't call after 6", "don't call before 6", 'when can we talk?']) expect((await tick([t])).calls, t).toEqual([['book', 'none', null]]);
+  });
+
+  it('superseded ends the turn; a database that cannot answer gets the call of before', async () => {
+    expect(await tick(['after 6'], {}, { status: 'superseded' })).toMatchObject({ calls: [['again', { k: 'win' }]], outcomes: { superseded: 1 } });
+    expect((await tick(['after 6'], {}, { status: 'invalid' })).calls.map((c) => (c as unknown[])[0])).toEqual(['again', 'book']);
+  });
+
+  it('the wish travels in the settle call only when there is one', async () => {
+    const sent: unknown[] = [];
+    const store = withNaturalTurns({
+      naturalClaim: async () => ({ status: 'ok', items: [] }),
+      naturalSettle: async (_t: string, _c: string, fn: string, args: unknown) => { sent.push([fn, args]); return { status: 'ok' }; },
+    } as unknown as WhatsappStore, () => undefined);
+    await store.chatSettleAgain!('t', 'c', false, NOW, true);
+    await store.chatSettleAgain!('t', 'c', false, NOW, false, { k: 'ask' });
+    expect(sent).toEqual([['again', { xpp: false, team: true }], ['again', { xpp: false, when: { k: 'ask' } }]]);
+  });
+
+  it('the model gets the hold as its call status, and nothing about it without one', async () => {
+    expect((await tick(['what is the pay?'], { not_before: '202612261800' }, {}, { kind: 'reply', text: 'I do not have that detail.' })).asked[0]!.natural)
+      .toEqual({ timeOpen: false, notBefore: '202612261800' });
+    expect((await tick(['what is the pay?'], { not_before: null }, {}, { kind: 'reply', text: 'I do not have that detail.' })).asked[0]!.natural).toEqual({ timeOpen: false });
+    const prompt = async (natural: ChatInput['natural']) => {
+      const seen: string[] = [];
+      await proposeChatReply({
+        job: { title: 'Inside Sales', description: 'Full-time role in Pune.' }, lane: 'warm', state: 'waiting', allowed: ['stop'], hours: { open: '09:00', close: '21:00' },
+        chat: [{ from: 'candidate', text: 'where is the office?' }], ...(natural ? { natural } : {}),
+      }, { runner: { runDeepseek: async (...a: unknown[]) => { seen.push(JSON.stringify(a)); return JSON.stringify({ action: 'reply', reply: 'In Pune.', topic: '' }); } } } as never);
+      return seen.join();
+    };
+    expect(await prompt({ timeOpen: false, notBefore: '202612261800' })).toContain('not to be called before 6 PM on Sat 26 Dec');
+    for (const n of [undefined, { timeOpen: false }, { timeOpen: false, notBefore: 'soon' }]) expect(await prompt(n)).not.toContain('not to be called before');
   });
 });

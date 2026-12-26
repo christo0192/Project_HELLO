@@ -691,6 +691,11 @@ begin
   if v_class = 'stop_maybe' then
     return jsonb_build_object('thread', coalesce(v_open[1], p_thread_id), 'action', null);
   end if;
+  -- N59: "hmm" straight after a question belongs to that question, whichever application asked it
+  if v_kind = 'text' and v_nat ->> 'filler' = 'true'
+     and screening_v2.whatsapp_natural_open_ask(v_new.thread_id, p_at, p_mid, p_now) ->> 'state' = 'fresh' then
+    return jsonb_build_object('thread', v_new.thread_id, 'action', null);
+  end if;
   -- words that would act on an application. The API leaves `tap` and `book` out when there is nothing to say, so each
   -- part is made false, never null (N29)
   v_acting := v_kind = 'text' and (coalesce(v_nat ->> 'ans', '') <> ''
@@ -923,6 +928,28 @@ begin
     return null;
   end if;
 
+  -- N59: a filler alone ("hmm", "...") straight after an open question of ours: no reply, the question stands. A
+  -- second one gets the question again; to a question of the chat, or which application, the chat answers it.
+  if v_nat ->> 'filler' = 'true' and v_ans is null and not exists (
+       select 1 from screening_v2.whatsapp_chat_messages cm
+        where cm.thread_id = v_thr.id and cm.awaiting and cm.wish is null and cm.created_at > p_now - interval '24 hours') then
+    v_q := screening_v2.whatsapp_natural_open_ask(v_thr.id, p_at, p_mid, p_now);
+    if v_q ->> 'state' = 'fresh' then
+      if not exists (
+           select 1 from screening_v2.whatsapp_threads t
+             join screening_v2.whatsapp_inbound_receipts x on x.thread_id = t.id
+             join screening_v2.whatsapp_messages m on m.id = (v_q ->> 'id')::uuid
+            where t.recipient_sha256 = v_thr.recipient_sha256 and x.class = 'filler' and x.received_at > m.created_at
+              and x.provider_sha256 is distinct from p_mid) then
+        update screening_v2.whatsapp_inbound_receipts set class = 'filler' where provider_sha256 = p_mid;
+        return 'nat_quiet';
+      end if;
+      if v_q ->> 'kind' not in ('chat_q', 'role', 'lx_first') then
+        return screening_v2.whatsapp_natural_again(v_thr.id, v_q, v_xpp, p_now);
+      end if;
+    end if;
+  end if;
+
   -- 3. words that ask for nothing here: the chat, as before
   if v_ans is null and p_action = 'other' and coalesce(p_item -> 'book' ->> 'kind', '') not in ('at', 'refused') then
     return null;
@@ -978,9 +1005,19 @@ begin
     v_said := false;
   end if;
 
-  -- 6. "Do you want us to stop all calls and messages to this number?"
+  -- N53: a booking or a cycle made since is the later word: no answer typed now belongs to that old question
+  if v_k = 'not_int' and v_thr.pending_confirm = 'no' and v_call = 'live' and (
+       select screening_v2.whatsapp_natural_later_word(e.id, v_thr.pending_confirm_at) from screening_v2.phone_engagements e
+        where e.application_link_id = v_thr.application_link_id
+        order by e.cycle_number desc, e.created_at desc, e.id desc limit 1) is not null then
+    v_k := null; v_fresh := false;
+    v_q := v_q || '{"kind":null,"state":"none"}'::jsonb;
+  end if;
+
+  -- 6. "Do you want us to stop all calls and messages to this number?" A yes that speaks of a call ("yes call", "yes
+  -- you can") is no yes to that: it goes again (N56)
   if v_k in ('stop', 'lx_stop') and v_ans <> 'thumb' then
-    if v_fresh and v_ans = 'yes' then
+    if v_fresh and v_ans = 'yes' and coalesce(v_nat ->> 'call', '') <> 'true' then
       return screening_v2.whatsapp_apply_action(v_thr.id, 'stop', 'text', p_at, p_paused, p_chat, p_now);
     end if;
     if v_fresh and v_ans = 'no' then
@@ -1094,7 +1131,7 @@ begin
       if v_thr.answer is not distinct from 'no' or v_thr.closed_reason = 'whatsapp_not_interested' then
         return 'nat_quiet';
       end if;
-      if v_ans = 'not_int' and v_thr.lane = 'cold' then
+      if v_ans = 'not_int' and p_action = 'no' and v_thr.lane = 'cold' then
         return screening_v2.whatsapp_apply_action(v_thr.id, 'no', 'text', p_at, p_paused, p_chat, p_now);
       end if;
       return screening_v2.whatsapp_natural_ask_no(v_thr.id, p_at, p_now);
@@ -1108,9 +1145,10 @@ begin
     return screening_v2.whatsapp_natural_say(v_thr.id, 'nat_none', p_now);
   end if;
 
-  -- 15. words that say not interested, with no confirmation open: as before (cold closes, warm asks)
+  -- 15. words that say not interested, with no confirmation open: as before (cold closes, warm asks). Only the words
+  -- of before close (p_action `no`); the new short ones are asked first (N55), here and in 14 and 16
   if v_ans = 'not_int' then
-    if v_thr.lane = 'cold' then
+    if v_thr.lane = 'cold' and p_action = 'no' then
       return screening_v2.whatsapp_apply_action(v_thr.id, 'no', 'text', p_at, p_paused, p_chat, p_now);
     end if;
     return screening_v2.whatsapp_natural_ask_no(v_thr.id, p_at, p_now);
@@ -1125,7 +1163,7 @@ begin
       return screening_v2.whatsapp_apply_action(v_thr.id, 'yes', 'text', p_at, p_paused, p_chat, p_now);
     end if;
     if v_ans = 'no' then
-      if v_fresh and v_k = 'cold_first' then
+      if v_fresh and v_k = 'cold_first' and p_action = 'no' then
         return screening_v2.whatsapp_apply_action(v_thr.id, 'no', 'text', p_at, p_paused, p_chat, p_now);
       end if;
       return screening_v2.whatsapp_natural_ask_no(v_thr.id, p_at, p_now);
@@ -1427,6 +1465,9 @@ begin
       -- said within 6 hours: once more, their message is never left without an answer (only a ringing phone is)
       v_code := screening_v2.whatsapp_natural_ack_code(p_thread_id, coalesce((a ->> 'xpp')::boolean, false), p_now);
       v_end := case when v_code is null then 'none' else screening_v2.whatsapp_natural_say(p_thread_id, v_code, p_now) end;
+    end if;
+    if a ->> 'team' = 'true' then   -- N54: they asked for a person, or she could not answer: the team sees it
+      update screening_v2.whatsapp_threads set needs_team = true where id = v_thr.id;
     end if;
     v_res := jsonb_build_object('status', 'ok', 'sent', v_end);
     v_end := null;
