@@ -26086,6 +26086,8 @@ exception when insufficient_privilege then
   return -1;
 end;
 $$;
+-- 0262: a new function starts closed, and this one runs as the signed-in role.
+grant execute on function _policy_tests.p157_rows_as_caller(text) to authenticated;
 
 begin;
 -- 0262 took this right away. The row rule stays, and is tested with the right given back (rolled back below).

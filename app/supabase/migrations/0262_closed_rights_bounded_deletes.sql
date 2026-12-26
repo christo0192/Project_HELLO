@@ -7,16 +7,19 @@
 --    and the purge of the TA feedback copy. They say `where true` now. Nothing else in them changes.
 -- 2. Postgres lets PUBLIC execute every new function. The schema's default rule (0001, 0004) only adds
 --    the server's right and cannot take that one away, so each migration had to revoke it by hand, and
---    some did not. The right is revoked where it is left, and it is no longer given: only the general
---    rule of the role that creates the functions can do that, so it holds for every schema.
---    A function that signed-in staff must call needs an explicit grant to `authenticated`, as before.
+--    some did not. The right is revoked where it is left, and PUBLIC no longer gets it: only the general
+--    rule of the role that creates the functions can do that, so this holds for PUBLIC in every schema.
+--    Rules that a schema has for named roles stay (Supabase keeps its own for schema `public`).
+--    A function that signed-in staff must call needs an explicit grant to `authenticated`, as before. A
+--    function outside `screening_v2` that the server must call needs one to `service_role`.
 --
 -- 3. Signed-in staff could read 19 tables straight from the database with their own login, past the rules
 --    the API applies (it leaves out phone numbers for a viewer, for example). The web app reads three of
 --    them, for the live call panel: call_sessions, transcript_turns and assessments. The right to read the
 --    others is taken away. The row rules of those tables stay, for a right that may be given back.
 --
--- Forward only. No table is read or written. To undo the second and the third part:
+-- Forward only. No table is read or written. To undo the rule for new functions and the third part (a
+-- function that is closed here needs its own grant to be opened again):
 --   alter default privileges grant execute on functions to public;
 --   grant select on screening_v2.<table> to authenticated;
 
