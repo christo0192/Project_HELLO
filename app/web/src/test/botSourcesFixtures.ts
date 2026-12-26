@@ -94,6 +94,8 @@ export function makeSource(over: Partial<Source> = {}): Source {
     read: IDLE,
     last_read_at: SOURCE_READ_AT,
     check_failed_since: null,
+    check_failed_code: null,
+    check_failed_host: null,
     archived_at: null,
     created_at: '2026-09-14T05:55:00.000Z',
     created_by_name: 'Sample Admin',

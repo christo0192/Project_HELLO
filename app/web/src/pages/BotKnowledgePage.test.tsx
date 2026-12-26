@@ -160,7 +160,7 @@ describe('BotKnowledgePage', () => {
 });
 
 describe('the Sources tab (M067)', () => {
-  const summary = { armed: true as const, deployed: true, enabled: true, in_use: true, waiting: 2, needs_review: 1, page_changed: 1 };
+  const summary = { armed: true as const, deployed: true, enabled: true, in_use: true, waiting: 2, needs_review: 1, page_changed: 1, cannot_check: 0 };
   const names = async () => within(await screen.findByRole('tablist', { name: COPY.title })).getAllByRole('tab').map((t) => t.textContent);
 
   it('exists, with its count after Knowledge, only when the overview has the key', async () => {

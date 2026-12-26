@@ -56,7 +56,7 @@ export function manySources(): Source[] {
     makeSource({ label: 'Sales handbook 2026.pdf', kind: 'pdf', url: null, file_label: 'Sales handbook 2026.pdf', bot: 'lexy', all_jobs: false, job_mapping_id: BK_JOB_SALES, job_title: BK_LONG_JOB, live: makeLive(about()) }),
     makeSource({ label: 'Training plan', kind: 'word', url: null, file_label: 'Training plan.docx', bot: 'christy', all_jobs: false, job_mapping_id: BK_JOB_BDA, job_title: 'Business Development Associate', read: { ...IDLE, state: 'reading' }, last_read_at: null }),
     makeSource({ label: 'Benefits', url: 'https://www.example.com/benefits', read: { ...IDLE, state: 'failed', code: 'login_needed' }, last_read_at: null }),
-    makeSource({ label: 'Life at the company', url: 'https://www.example.com/life', live: makeLive(about()), check_failed_since: '2026-09-12T06:00:00.000Z' }),
+    makeSource({ label: 'Life at the company', url: 'https://www.example.com/life', live: makeLive(about()), check_failed_since: '2026-09-12T06:00:00.000Z', check_failed_code: 'site_refused' }),
     makeSource({ label: 'Campus brochure.pdf', kind: 'pdf', url: null, file_label: 'Campus brochure.pdf', all_jobs: false, job_mapping_id: '5b000000-0000-4000-8000-0000000000ff', job_title: 'Campus Ambassador', job_removed: true, live: makeLive(about()) }),
   ];
 }

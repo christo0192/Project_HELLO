@@ -266,7 +266,10 @@ function sourcesSummary(b: SourcesBackend) {
   const count = (status: string) => b.sources.filter((x) => x.status === status).length;
   const needs_review = count('needs_review');
   const page_changed = count('page_changed');
-  return { armed: true as const, deployed: true, enabled: b.switches.enabled, in_use: b.switches.in_use, waiting: needs_review + page_changed, needs_review, page_changed };
+  // As in the database (S33): three days without a successful check, and not counted as changed already.
+  const old = Date.now() - 3 * 24 * 3_600_000;
+  const cannot_check = b.sources.filter((x) => x.status === 'live' && x.check_failed_since !== null && Date.parse(x.check_failed_since) < old).length;
+  return { armed: true as const, deployed: true, enabled: b.switches.enabled, in_use: b.switches.in_use, waiting: needs_review + page_changed + cannot_check, needs_review, page_changed, cannot_check };
 }
 
 function overview(s: BkState, role: 'admin' | 'interviewer'): KnowledgeOverview {

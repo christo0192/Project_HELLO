@@ -201,6 +201,8 @@ export const SOURCES_COPY = {
   fileEmpty: 'This file is empty. Choose another one.',
   fileTooBig: 'This file is over 10 MB, the most we can read.',
   fileNotKept: 'We keep the text, not the file.',
+  /** S35 */
+  fileColumns: 'Check PDFs with columns carefully: lines from two columns can be mixed.',
   nameField: 'Name (optional)',
   nameHintLink: 'If you leave this empty, we use the name of the site.',
   nameHintFile: 'If you leave this empty, we use the name of the file.',
@@ -388,8 +390,11 @@ export function changedLine(kind: SourceKind, bot: SourceBot, inUse: boolean, re
     : `${what} The old text from ${readOn} stays until you make the new text live.`;
 }
 
-export function checkFailedLine(since: string): string {
-  return `The page could not be checked since ${since}. The text you have is still used as before.`;
+/** S33: since when, why (the words the tab has for that code), and that nothing changed for candidates. */
+export function checkFailedLine(since: string, code: string | null, host: string | null): string {
+  return [`The page could not be checked since ${since}.`, code ? readWords(code, 'link', host) : '', 'The text you have is still used as before.']
+    .filter((part) => part !== '')
+    .join(' ');
 }
 
 /** What the page says when a reading ends. */

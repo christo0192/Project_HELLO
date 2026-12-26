@@ -124,6 +124,7 @@ describe('the list', () => {
       makeSource({ label: 'Changed one', live: makeLive([makeSection()]), waiting: makeVersion([makeSection()]) }),
       makeSource({ label: 'Changed file', kind: 'pdf', url: null, live: makeLive([makeSection()]), waiting: makeVersion([makeSection()]) }),
       makeSource({ label: 'Unchecked one', live: makeLive([makeSection()]), check_failed_since: '2026-09-12T06:00:00.000Z' }),
+      makeSource({ label: 'Refused one', live: makeLive([makeSection()]), check_failed_since: '2026-09-12T06:00:00.000Z', check_failed_code: 'site_refused' }),
       makeSource({ label: 'Failed again', live: makeLive([makeSection()]), read: { ...IDLE, state: 'failed', code: 'login_needed' } }),
       makeSource({ label: 'Read again', live: makeLive([makeSection()]), read: { ...IDLE, state: 'reading' } }),
       makeSource({ label: 'Job gone', live: makeLive([makeSection()]), all_jobs: false, job_mapping_id: JOB_A, job_title: 'Old job', job_removed: true }),
@@ -138,6 +139,8 @@ describe('the list', () => {
       ['Changed one', 'Page changed', 'The page changed. Christy and Lexy still use the old text from 14 Sep 2026.'],
       ['Changed file', 'New copy to review', 'A new copy was added. Christy and Lexy still use the old text from 14 Sep 2026.'],
       ['Unchecked one', 'Live', 'The page could not be checked since 12 Sep 2026. The text you have is still used as before.'],
+      // S33: why, in the words the tab has for that code, and since when.
+      ['Refused one', 'Live', 'The page could not be checked since 12 Sep 2026. This site does not let us read the page. Save it as a PDF and upload it. The text you have is still used as before.'],
       ['Failed again', 'Live', `${COPY.lastReadFailed} This page needs a login. Save it as a PDF and upload it. ${COPY.textStays}`],
       ['Read again', 'Live', `Reading it again. ${COPY.readingLine} ${COPY.oldTextStays}`],
       ['Job gone', 'Not used: job no longer set up', COPY.jobRemovedLive],
@@ -658,6 +661,24 @@ describe('the review', () => {
     expect(await screen.findByRole('switch', { name: 'Fresh section' })).toBeInTheDocument();
     expect(screen.getByText(COPY.readDuring)).toBeInTheDocument();
     expect(said.filter((x) => x === COPY.readDuring)).toHaveLength(1);
+  });
+
+  it('S36: the notice about new text goes when no text waits any more', async () => {
+    const s = makeSource({ label: 'Careers page', live: makeLive([makeSection({ title: 'Leave' })]), waiting: makeVersion([makeSection({ title: 'Leave', body: 'New words.' })]) });
+    show([s], { open: s });
+    fireEvent.click(await screen.findByRole('button', { name: COPY.makeLive }));
+    const ask = await screen.findByRole('dialog', { name: COPY.makeLiveTitle });
+    db.finish(s.id, { sections: [makeSection({ title: 'Fresh section' })] });
+    fireEvent.click(within(ask).getByRole('button', { name: COPY.makeLive }));
+    expect(await screen.findByText(COPY.readDuring)).toBeInTheDocument();
+    fireEvent.click(within(bar()).getByRole('button', { name: COPY.keepOld }));
+    const dialog = await screen.findByRole('dialog', { name: COPY.keepOldTitle });
+    fireEvent.click(within(dialog).getByRole('button', { name: COPY.keepOld }));
+    await waitFor(() => expect(bar()).toBeNull());
+    // A later look at the same source starts without the old notice.
+    fireEvent.click(await screen.findByRole('button', { name: COPY.changeSections }));
+    await waitFor(() => expect(bar()).not.toBeNull());
+    expect(screen.queryByText(COPY.readDuring)).toBeNull();
   });
 
   it('S21: the job is gone: Make live is off until the job is chosen', async () => {

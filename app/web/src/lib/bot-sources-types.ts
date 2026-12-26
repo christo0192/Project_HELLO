@@ -59,7 +59,10 @@ interface SourceBase {
   in_use: boolean;               // a bot really reads it now
   version: number;               // send as expected_version
   read: SourceRead;
-  last_read_at: string | null; check_failed_since: string | null; archived_at: string | null;
+  last_read_at: string | null; archived_at: string | null;
+  check_failed_since: string | null;     // the page could not be checked since then; the live text stays in use
+  check_failed_code: string | null;      // why, at the last check: a code of section 5, like read.code
+  check_failed_host: string | null;
   created_at: string; created_by_name: string | null; updated_at: string; updated_by_name: string | null;
 }
 export interface SourceRow extends SourceBase { live: SourceVersion | null; waiting: SourceVersion | null }
@@ -83,9 +86,10 @@ export interface SourcesSummary {
   armed: true;
   deployed: boolean;             // false: "Sources are not available yet"
   enabled: boolean; in_use: boolean;
-  waiting: number | null;        // the badge: needs_review + page_changed. null = could not be counted now: no badge
+  waiting: number | null;        // the badge: the three below. null = could not be counted now: no badge
   needs_review: number | null;
   page_changed: number | null;
+  cannot_check: number | null;   // live links that could not be read for three days, not counted above
 }
 
 /** `lock_reason` and `reason` are codes; the web turns them into words. Never an address, a file name or a text. */
