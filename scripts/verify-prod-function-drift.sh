@@ -159,7 +159,9 @@
 # No earlier body contains either token. 0253's call-back digits and press are new, pinned on
 # `suppress_candidate_phone` (press 9 stops calls) and `PCB01` (the press's own refusal code). Appended at the end only.
 #
-# It issues SELECTs only (pg_get_functiondef). No PII is queried or printed.
+# It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
+# database does not have is a row that says so and does not hide the others: that is what "fails the
+# regprocedure cast" means in the notes above. No PII is queried or printed.
 #
 # Target:
 #   SUPABASE_DB_URL set  -> `supabase db query --db-url "$SUPABASE_DB_URL"` (CI)
@@ -167,7 +169,8 @@
 #                           has run `supabase link`; run from app/ or set
 #                           SUPABASE_WORKDIR)
 # Exit 0 when every check finds its token (position > 0); exit 1 on any
-# position 0 (drift) or any unreadable answer (fail closed).
+# position 0 or missing function (drift), on any unreadable answer, and on
+# more or fewer rows than there are checks (fail closed).
 set -euo pipefail
 
 CLI_VERSION="${SUPABASE_CLI_VERSION_DRIFT:-2.118.0}"
@@ -289,29 +292,66 @@ if [ -n "${SUPABASE_WORKDIR:-}" ]; then
   workdir=(--workdir "$SUPABASE_WORKDIR")
 fi
 
-failures=0
+# One query for the whole list: one row per check, `<check number>:<position>`, where the position is
+# `missing` for a function the database does not have. Each starts at 1, in the order of CHECKS.
+values=""
+number=0
 for check in "${CHECKS[@]}"; do
+  number=$((number + 1))
   fn="${check%%|*}"
   token="${check#*|}"
-  sql="select position('${token}' in pg_get_functiondef('${fn}'::regprocedure)) as drift_position"
-  if ! out=$(npx --yes "supabase@${CLI_VERSION}" db query "${target[@]}" "${workdir[@]}" \
-               --output-format json "$sql" 2>/dev/null); then
-    echo "::error::drift check could not query ${fn} (${target_label})" >&2
-    failures=$((failures + 1))
-    continue
-  fi
-  pos=$(printf '%s\n' "$out" | grep -oE '"drift_position"[[:space:]]*:[[:space:]]*[0-9]+' \
-          | grep -oE '[0-9]+$' | head -n 1 || true)
-  if [ -z "$pos" ]; then
-    echo "::error::drift check got no readable position for ${fn} (${target_label})" >&2
-    failures=$((failures + 1))
-  elif [ "$pos" -eq 0 ]; then
-    echo "::error::PROD FUNCTION DRIFT: ${fn} does not contain ${token} (position 0)" >&2
-    failures=$((failures + 1))
-  else
-    echo "ok ${fn} contains ${token} (position ${pos})"
-  fi
+  values+="${values:+,}(${number},'${fn//\'/\'\'}','${token//\'/\'\'}')"
 done
+sql="select c.n || ':' || coalesce(position(c.token in pg_get_functiondef(to_regprocedure(c.fn)))::text, 'missing') as drift_row from (values ${values}) as c(n, fn, token) order by c.n"
+
+failures=0
+if ! out=$(npx --yes "supabase@${CLI_VERSION}" db query "${target[@]}" "${workdir[@]}" \
+             --output-format json "$sql" 2>/dev/null); then
+  echo "::error::drift check could not query the ${#CHECKS[@]} functions (${target_label}); none was checked" >&2
+  failures=$((failures + 1))
+else
+  # Read every row. One that does not say `<number>:<position>` is counted and stays unread.
+  positions=()
+  rows=0
+  rest="$out"
+  row_re='"drift_row"[[:space:]]*:[[:space:]]*("([1-9][0-9]{0,5}):([0-9]{1,9}|missing)")?'
+  while [[ "$rest" =~ $row_re ]]; do
+    rows=$((rows + 1))
+    n="${BASH_REMATCH[2]}"
+    pos="${BASH_REMATCH[3]}"
+    rest="${rest#*\"drift_row\"}"
+    [ -n "$n" ] || continue
+    if [ -n "${positions[n]:-}" ] || [ "$n" -gt "${#CHECKS[@]}" ]; then
+      echo "::error::drift check got an unexpected row for check ${n} (${target_label})" >&2
+      failures=$((failures + 1))
+    fi
+    positions[n]="$pos"
+  done
+  if [ "$rows" -ne "${#CHECKS[@]}" ]; then
+    echo "::error::drift check expected ${#CHECKS[@]} rows and got ${rows} (${target_label})" >&2
+    failures=$((failures + 1))
+  fi
+
+  number=0
+  for check in "${CHECKS[@]}"; do
+    number=$((number + 1))
+    fn="${check%%|*}"
+    token="${check#*|}"
+    pos="${positions[number]:-}"
+    if [ -z "$pos" ]; then
+      echo "::error::drift check got no readable position for ${fn} (${target_label})" >&2
+      failures=$((failures + 1))
+    elif [ "$pos" = "missing" ]; then
+      echo "::error::PROD FUNCTION DRIFT: ${fn} does not exist, so it does not contain ${token}" >&2
+      failures=$((failures + 1))
+    elif [ "$pos" -eq 0 ]; then
+      echo "::error::PROD FUNCTION DRIFT: ${fn} does not contain ${token} (position 0)" >&2
+      failures=$((failures + 1))
+    else
+      echo "ok ${fn} contains ${token} (position ${pos})"
+    fi
+  done
+fi
 
 if [ "$failures" -gt 0 ]; then
   echo "verify-prod-function-drift: ${failures} check(s) failed" >&2
