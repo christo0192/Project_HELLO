@@ -563,9 +563,11 @@ begin
   if p_now is null or not isfinite(p_now) then
     return false;
   end if;
+  -- p_now is the time of the refusal, not of this write. When the worker has been heard since, the machine is
+  -- awake: the refusal is counted, and nothing is to be healed.
   update screening_v2.phone_inbound_server s
-     set refused_since       = coalesce(s.refused_since, p_now),
-         refused_tries       = s.refused_tries + 1,
+     set refused_since       = case when s.last_post_at >= p_now then s.refused_since else coalesce(s.refused_since, p_now) end,
+         refused_tries       = s.refused_tries + case when s.last_post_at >= p_now then 0 else 1 end,
          last_refused_status = p_status,
          refused_times       = array(select t from unnest(s.refused_times || p_now) t
                                       where t > p_now - interval '24 hours' order by t desc limit 100),
@@ -699,6 +701,7 @@ begin
     -- was to try again is gone). It is stopped, which drops its memory, and started cold. Nothing runs in a
     -- machine that is asleep, so there is no call and no recording here to wait for.
     if m.state = 'suspended' and v.phase = 'suspended' and v.claim_call_uuid is null
+       and (v.last_start_at is null or v.last_start_at <= p_fly_read_at) -- else it may be waking since that list
        and (v.refused_since <= p_now - interval '60 seconds'
             or (v.refused_tries >= 4 and v.refused_since <= p_now - interval '15 seconds')) then
       v.phase := 'stopped'; v.phase_at := p_now;

@@ -707,6 +707,21 @@ begin
   perform _m065s.refused(290.2);
   perform _m065s.ok('S21 refused cold', _m065s.sweep('stopped', 300) = '-' and _m065s.sweep('stopped', 415) = 'start');
 
+  -- Fly's list is older than the start of a caller who hung up at once: the machine may just be waking.
+  perform _m065s.fresh(); perform _m065s.take('ra', 100); perform _m065s.refused(100.1);
+  perform screening_v2.phone_inbound_server_release(_m065s.cu('ra'));
+  perform _m065s.ok('S21 the next one gets through', _m065s.take('rb', 170));
+  perform screening_v2.phone_inbound_server_release(_m065s.cu('rb'));
+  perform _m065s.ok('S21 not on an old list', _m065s.sweep('suspended', 170.4) = '-' and (_m065s.r()).phase = 'suspended');
+  perform _m065s.ok('S21 on a new one', _m065s.sweep('suspended', 230) = 'stop');
+
+  -- A refusal that is written late says nothing about now, but it counts.
+  perform _m065s.fresh(); perform _m065s.take('rc', 100); perform _m065s.post('parked', 100.9);
+  perform _m065s.ok('S21 written late', _m065s.refused(100.1)); v := _m065s.r();
+  perform _m065s.ok('S21 a late one does not start the healing', v.refused_since is null and v.refused_tries = 0
+                    and v.last_refused_status = 412 and cardinality(v.refused_times) = 1, to_jsonb(v)::text);
+  perform _m065s.ok('S21 a new one does', _m065s.refused(200) and (_m065s.r()).refused_since = _m065s.at(200));
+
   -- Never on a machine Fly calls started, and a call that was refused is not a call that is on.
   perform _m065s.fresh(); perform _m065s.take('r8', 100); perform _m065s.refused(100.1);
   perform screening_v2.phone_inbound_server_release(_m065s.cu('r8'));

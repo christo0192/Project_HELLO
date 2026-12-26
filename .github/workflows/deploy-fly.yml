@@ -658,6 +658,13 @@ jobs:
                    | awk -v w="$WATERMARK" '$0 >= w { f = 1 } END { exit !f }'; then
                 echo "$m parked at $parked (>= watermark $WATERMARK) and has a caller; the API puts it to sleep afterwards"; break
               fi
+              # Fly can refuse a start (412, seconds after a sleep). A second start of a machine
+              # that has parked already costs one more wake and nothing else.
+              if [ -z "$parked" ]; then
+                case "$state" in
+                  suspended|stopped) flyctl machine start "$m" -a "$APP" || true ;;
+                esac
+              fi
               if [ "$(date -u +%s)" -ge "$end" ]; then
                 # This log is public: only the worker's own lines, which are codes and numbers.
                 flyctl logs -a "$APP" --machine "$m" --no-tail 2>/dev/null \

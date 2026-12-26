@@ -992,11 +992,12 @@ const posixPath = (p) => p.replace(/\\/g, "/");
     const dir = mkdtempSync(path.join(tmpdir(), "inbound-stub-"));
     try {
       for (const [name, body] of Object.entries(files)) {
+        mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
         writeFileSync(path.join(dir, name), body);
         chmodSync(path.join(dir, name), 0o755);
       }
       writeFileSync(path.join(dir, "github_output"), "");
-      const full = { ...process.env, PATH: prependPath(dir), STUB: posixPath(dir), GITHUB_OUTPUT: posixPath(path.join(dir, "github_output")), ...env };
+      const full = { ...process.env, PATH: prependPath(dir), STUB: posixPath(dir), RUNNER_TEMP: posixPath(dir), GITHUB_OUTPUT: posixPath(path.join(dir, "github_output")), ...env };
       const r = spawnSync("bash", ["-c", script], { encoding: "utf8", env: full });
       let calls = "";
       try { calls = readFileSync(path.join(dir, "calls"), "utf8"); } catch { /* none */ }
@@ -1005,9 +1006,9 @@ const posixPath = (p) => p.replace(/\\/g, "/");
       rmSync(dir, { recursive: true, force: true });
     }
   };
-  const npx = (answer) => ({ npx: `#!/usr/bin/env bash\n${answer}\n` });
+  const cli = (answer) => ({ "supabase-cli/2.118.0/supabase": `#!/usr/bin/env bash\n${answer}\n` });
   for (const [answer, want] of [["echo '[{\"live_inbound\": 2}]'", "2"], ["echo '[{\"live_inbound\":0}]'", "0"], ["echo nonsense", "unknown"], ["exit 1", "unknown"]]) {
-    const r = runScript(count, npx(answer), { SUPABASE_DB_URL: "postgres://stub" });
+    const r = runScript(count, cli(answer), { SUPABASE_DB_URL: "postgres://stub" });
     ok(r.code === 0 && new RegExp(`^count=${want}$`, "m").test(r.outputs) && /^checked_at=\d+$/m.test(r.outputs),
       `inbound count for [${answer}] must be ${want}, got ${r.code}: ${r.outputs}`);
   }
@@ -1032,7 +1033,7 @@ const posixPath = (p) => p.replace(/\\/g, "/");
     'r=""; case "$*" in *restart*) r=1 ;; esac',
     "node -e 'const l=JSON.parse(require(\"fs\").readFileSync(0,\"utf8\"));const m=process.argv[1];const r=process.argv[2];for(const x of l){if(r){if(x.id===m)console.log((x.config?.restart?.policy??\"none\")+\" \"+(x.config?.restart?.max_retries??\"none\"))}else if(m){if(x.id===m)console.log(x.state)}else if(x.state!==\"destroyed\")console.log(x.id)}' \"$m\" \"$r\"",
   ].join("\n") };
-  const prove = ({ first, after, log, sleepsAt = 3, watermark = "2026-01-01T00:00:00", wait = "90", restart = { policy: "on-failure", max_retries: 100 } }) => runScript(verify, {
+  const prove = ({ first, after, log, sleepsAt = 3, watermark = "2026-01-01T00:00:00", wait = "90", restart = { policy: "on-failure", max_retries: 100 }, refuses = 0 }) => runScript(verify, {
     ...jq,
     sleep: "#!/usr/bin/env bash\nexec /usr/bin/sleep 0.2\n",
     flyctl: [
@@ -1041,14 +1042,21 @@ const posixPath = (p) => p.replace(/\\/g, "/");
       'n=$(cat "$STUB/n" 2>/dev/null || echo 0)',
       'case "$1 $2" in',
       `  "machine list") echo $((n+1)) > "$STUB/n"; s=${JSON.stringify(first)}; if [ "$n" -ge 2 ]; then s=started; fi; if [ "$n" -ge ${sleepsAt} ]; then s=${JSON.stringify(after)}; fi`,
+      `    if [ ! -e "$STUB/up" ] && [ ${refuses} -gt 0 ]; then s=${JSON.stringify(first)}; fi`,
       '    if [ "$s" = none ]; then echo "[]"; else printf \'[{"id":"m1","state":"%s","config":%s}]\\n\' "$s" "$CONFIG"; fi ;;',
-      `  logs*) printf '%b\\n' ${JSON.stringify(log)} ;;`,
+      `  "machine start") r=$(cat "$STUB/r" 2>/dev/null || echo 0); echo $((r+1)) > "$STUB/r"; [ "$r" -ge ${refuses} ] || exit 1; touch "$STUB/up" ;;`,
+      `  logs*) if [ -e "$STUB/up" ] || [ ${refuses} -eq 0 ]; then printf '%b\\n' ${JSON.stringify(log)}; fi ;;`,
       "esac",
     ].join("\n"),
   }, { WATERMARK: watermark, APP: "stub-app", WAIT_SEC: wait, POLL_SEC: "1", CONFIG: JSON.stringify(restart ? { restart } : {}) });
   const parkedLine = "2026-02-01T00:00:00Z app[m1] sin [info] phone_inbound inbound_parked sockets=0";
   const asleep = prove({ first: "suspended", after: "suspended", log: parkedLine });
   ok(asleep.code === 0 && /machine start m1 -a stub-app/.test(asleep.calls), `a machine that was asleep must be started and proven, got ${asleep.code}: ${asleep.out}`);
+  // Fly can refuse a start (412, "machine still active"): it is sent again until the machine is up, and then no more.
+  for (const first of ["suspended", "stopped"]) {
+    const refused = prove({ first, after: "suspended", log: parkedLine, refuses: 2, wait: "30" });
+    ok(refused.code === 0 && (refused.calls.match(/machine start/g) || []).length === 3, `a refused start of a ${first} machine must be sent again, got ${refused.code}: ${refused.calls} ${refused.out}`);
+  }
   const awake = prove({ first: "started", after: "suspended", log: parkedLine });
   ok(awake.code === 0 && !/machine start/.test(awake.calls), `a machine that is up must not be started again, got ${awake.code}: ${awake.out}`);
   const old = prove({ first: "suspended", after: "suspended", log: parkedLine, watermark: "2026-03-01T00:00:00", wait: "2" });
