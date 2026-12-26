@@ -9,6 +9,9 @@
  * written by the first run on main + S2); with both switches on it must be the same again, except
  * that /api/me gains `lexy_bots: true` for an interviewer or admin.
  *
+ * Since then /api/me also says `r1: true` while the server runs R1 (the sidebar's item). It is no part of
+ * a role-play answer: it is checked, then taken out before the comparison, so the old snapshot stays.
+ *
  * Reading taken (most protective of the role-play): the optional fields S6 and S7 add (rounds
  * `bot`, queue `bot_name`, review `structured`) are ABSENT on role-play rounds, not null.
  */
@@ -158,6 +161,10 @@ describe('role-play R1 answers exactly as before slice S4', () => {
     const record = await runSet();
     // The snapshot must hold real answers, not a wall of errors.
     for (const entry of record) expect(entry.status, `${entry.name}: ${JSON.stringify(entry.body)}`).toBeLessThan(500);
+    for (const entry of record.filter(({ name }) => name.startsWith('me '))) {
+      expect(entry.body.r1).toBe(true);
+      delete entry.body.r1;
+    }
     await expect(`${JSON.stringify(forSnapshotFile(record), null, 1)}\n`).toMatchFileSnapshot('./__snapshots__/r1-bots-roleplay-unchanged.json');
   });
 

@@ -16,8 +16,8 @@
  * Two more reasons (the token rule fix, 2026-12-15), read from `reasons` only, so an older API simply
  * never shows them: `reconciliation_stale` (no completed sync for longer than the loop allows: a dead
  * loop) and `reconciliation_window_large` (every pass re-reads a large window of Ashby changes: the
- * frozen sync token's early warning). Both need attention on Mission Control; only `stale` is an
- * intake delay for the staff banner (`ashbySyncDelaysIntake`).
+ * frozen sync token's early warning). Both need attention on Mission Control; which of them delays the
+ * import for the staff banner is the API's rule (`intakeDelayed`, GET /intake).
  */
 import { ashbyErrorCodeLabel } from '../../lib/ashby-labels';
 import { formatDateTime, formatRelative } from '../../lib/datetime';
@@ -103,16 +103,6 @@ export function ashbySyncNeedsAttention(state: AshbySyncState): boolean {
     state.kind === 'stale' ||
     state.kind === 'window_large'
   );
-}
-
-/**
- * Whether candidates added in Ashby are really waiting (the staff banner on Dashboard and Candidates):
- * the sync is blocked, halted, not advancing or stale. `window_large` is left out on purpose: a pass
- * that re-reads a large window still imports everything it reads, so it is an engineering early
- * warning for Mission Control's line, not an intake delay.
- */
-export function ashbySyncDelaysIntake(state: AshbySyncState): boolean {
-  return ashbySyncNeedsAttention(state) && state.kind !== 'window_large';
 }
 
 /** The line, in plain words. The Ashby code's words are shown for `blocked` only. */

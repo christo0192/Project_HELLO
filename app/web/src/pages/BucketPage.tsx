@@ -199,13 +199,19 @@ function OneBucket({ id }: { id: string }) {
   // A shared bucket link is a sign-in return-to: arriving here is its consume point.
   useEffect(clearReturnTo, []);
 
+  // The answer on the screen. One that says nothing new redraws nothing and does not wake the bell.
+  const shown = useRef('');
   const read = useCallback(async () => {
     try {
       const answer = await api.getBucket(id);
-      setData(answer);
+      const words = JSON.stringify(answer);
+      if (words !== shown.current) {
+        shown.current = words;
+        setData(answer);
+        nudgeBell();
+      }
       setError(null);
       setMissing(false);
-      nudgeBell();
     } catch (e) {
       const status = (e as { status?: unknown } | null)?.status;
       if (status === 404) setMissing(true);
@@ -214,6 +220,7 @@ function OneBucket({ id }: { id: string }) {
   }, [id]);
 
   useEffect(() => {
+    shown.current = '';
     setData(null);
     setError(null);
     setMissing(false);

@@ -11553,6 +11553,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AshbyRuntimeHealthResponse'
+  /api/integrations/ashby/mission-control/intake:
+    get:
+      tags: [ashby]
+      operationId: getAshbyIntakeDelay
+      summary: Whether candidates added in Ashby are waiting to be imported
+      description: One yes or no for the line on the Dashboard and Candidates pages. `delayed` is true while the Ashby sync is blocked, halted, not advancing or stale (the reconcile reasons of the health answer, without reconciliation_window_large), and false while the Ashby runtime is off. Read from the sync's one checkpoint row; one answer is shared by all callers for 60 seconds and a failed read is never held. Interviewer role or above. No code, count, candidate or provider data.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Whether the import is delayed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyIntakeDelayResponse'
+        '403':
+          description: Insufficient role (interviewer required).
+        '500':
+          description: The sync's state could not be read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
   /api/integrations/ashby/mission-control/jobs:
     get:
       tags: [ashby]
@@ -23314,6 +23337,16 @@ components:
           items:
             type: string
             enum: [scanner_updater_failing, scanner_signatures_aging, scanner_upstream_late, scanner_upstream_unverified]
+    AshbyIntakeDelayResponse:
+      type: object
+      required: [ok, delayed]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        delayed:
+          type: boolean
+      additionalProperties: false
     AshbyRuntimeHealthResponse:
       type: object
       required: [ok, integration, runtime, scanner, provider]
@@ -29075,6 +29108,10 @@ components:
           type: boolean
           enum: [true]
           description: "Structured Lexy bots (design v3 3.1 / 3.2): present (true) only while R1_STRUCTURED_BUILDER=on and the user is a staff interviewer or admin; the web then shows the Christy / Lexy control on the Agents page. Absent means no Lexy bots page."
+        r1:
+          type: boolean
+          enum: [true]
+          description: "Present (true) only while this server runs R1 interviews (R1_ENABLED=true) and the user is staff; the web then shows R1 interviews in the sidebar without asking the R1 list. Absent (also from an older API) means the web asks the list, because rounds may exist from before."
       additionalProperties: false
 
     R1BotError:

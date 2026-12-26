@@ -848,6 +848,9 @@ export const api = {
   // M045 S1w: the Ashby runtime's health, for the sync line on Mission Control. Interviewer and up.
   getAshbyHealth: () =>
     request<AshbyMcHealthResponse>('/api/integrations/ashby/mission-control/health'),
+  // Whether candidates added in Ashby are waiting to be imported: the line on Dashboard and Candidates.
+  getAshbyIntake: () =>
+    request<{ ok: boolean; delayed: boolean }>('/api/integrations/ashby/mission-control/intake'),
   // `limit=200` — the route's maximum. Its default is 50, and the Add-mapping
   // picker marks a job "already mapped" only if its mapping is in this list;
   // a mapping past a short page would read as free and 409 on save. Past 200

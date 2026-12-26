@@ -1110,6 +1110,7 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/integrations/ashby/mission-control/access-check':
     'at most 51 enabled mappings and one link, then at most 24 live Ashby reads under one deadline (5 job plans, 5 stage lists, one history page per application)',
   '/api/integrations/ashby/mission-control/health': COUNTS_ONLY,
+  '/api/integrations/ashby/mission-control/intake': ONE_RECORD,
   '/api/integrations/ashby/mission-control/jobs': ASHBY_READ,
   '/api/integrations/ashby/mission-control/jobs/:externalJobId/feedback-form': ASHBY_READ,
   '/api/integrations/ashby/mission-control/jobs/:externalJobId/stages': ASHBY_READ,

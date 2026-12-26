@@ -86,6 +86,32 @@ describe('GET /api/me', () => {
     }
   });
 
+  it('says r1 only while this server runs R1, for every staff role and never for a shared viewer', async () => {
+    // The person is set directly: the sign-in seam of makeApp never yields a shared viewer.
+    const read = async (over: Partial<AuthUser>) => {
+      const app = express();
+      app.use((req, _res, next) => { req.authUser = makeUser(over); next(); });
+      app.use('/api/me', meRouter);
+      const res = await request(app).get('/api/me');
+      expect(res.status).toBe(200);
+      return res.body as Record<string, unknown>;
+    };
+    try {
+      vi.stubEnv('R1_ENABLED', 'true');
+      for (const appRole of ['admin', 'interviewer', 'viewer'] as const) expect((await read({ appRole })).r1).toBe(true);
+      const shared = await read({ appRole: 'viewer', shared: true });
+      expect(shared.principal).toBe('shared_viewer');
+      expect(shared).not.toHaveProperty('r1');
+      // Off, unset or a value nobody defined: the key is not there at all.
+      for (const value of ['false', '', 'yes']) {
+        vi.stubEnv('R1_ENABLED', value);
+        expect(await read({})).not.toHaveProperty('r1');
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('returns interviewer role from the membership resolver', async () => {
     const app = makeApp(makeUser({ id: 'user-int-0000-0000-000000000002', email: 'int@example.com', appRole: 'interviewer' }));
     const res = await request(app).get('/api/me').set('Authorization', `Bearer ${JWT_AAL2}`);

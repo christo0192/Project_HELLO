@@ -13,8 +13,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { parseYamlDocument, validateNamed } from './support/openapi-schema.js';
-import { createAshbyMissionControlRouter } from '../routes/ashby-mission-control.js';
-import { readBacklog } from '../integrations/ashby/runtime-health.js';
+import { createAshbyMissionControlRouter, INTAKE_ANSWER_MS } from '../routes/ashby-mission-control.js';
+import { readBacklog, readReconcileView } from '../integrations/ashby/runtime-health.js';
 import { setAuditSink, getAuditSink, type AuditEntry } from '../lib/audit.js';
 import { viewerReadOnly } from '../lib/rbac.js';
 import type { MissionControlStore } from '../integrations/ashby/workflow-stores.js';
@@ -354,6 +354,101 @@ describe('readBacklog — a read that failed is never a healthy zero', () => {
 
   it.each(Array.from({ length: 11 }, (_, index) => index))('read %i', async (index) => {
     await expect(readBacklog(failing(index).client as never)).rejects.toThrow('ashby_health_count_error');
+  });
+});
+
+describe('GET /intake — is the Ashby import delayed?', () => {
+  const NOW = Date.parse('2026-12-15T16:40:00.000Z');
+  const hoursAgo = (hours: number) => new Date(NOW - hours * 3_600_000).toISOString();
+  /** A sync that finished an hour ago, as its one checkpoint row. */
+  const FINE = { no_progress_runs: 0, last_success_at: hoursAgo(1), last_full_sync_at: hoursAgo(1), pages_last_run: 1 };
+  /** The two answers from the same row: the whole health read, and the small one. */
+  const both = async (row: Record<string, unknown> | null) => {
+    const query = (table: string): unknown => new Proxy({}, {
+      get: (_target, key) => (key === 'then'
+        ? (ok: (value: unknown) => unknown) => Promise.resolve({
+          data: table === 'ashby_sync_checkpoints' ? row : null, count: 0, error: null,
+        }).then(ok)
+        : () => query(table)),
+    });
+    const client = { from: (table: string) => query(table), rpc: (fn: string) => query(fn) } as never;
+    const app = appWithDeps('interviewer', {
+      store: fakeStore(), probeReader: null, configSource: activeEnv(), now: () => NOW,
+      schedulerSnapshot: healthySchedulerSnapshot,
+      backlog: () => readBacklog(client, NOW),
+      reconcileView: () => readReconcileView(client, NOW),
+    });
+    const health = (await request(app).get('/mc/health')).body as { reasons: string[]; backlog: { reconcileStalledReason: string | null } };
+    const small = await request(app).get('/mc/intake');
+    expect(small.status).toBe(200);
+    return { health, small: small.body as unknown };
+  };
+
+  it.each<[string, Record<string, unknown> | null, boolean]>([
+    ['a sync that is fine', FINE, false],
+    ['no sync recorded yet', null, false],
+    ['a large window alone', { ...FINE, last_full_sync_at: hoursAgo(30), pages_last_run: 40 }, false],
+    ['blocked', { ...FINE, blocked_code: 'sync_token_expired', blocked_since: hoursAgo(1) }, true],
+    ['halted, from its own column', { ...FINE, sweep_halted_at: hoursAgo(2) }, true],
+    ['halted, from the stall alone', { ...FINE, stalled_reason: 'halted', stalled_since: hoursAgo(2) }, true],
+    ['not advancing, by the counter', { ...FINE, no_progress_runs: 3 }, true],
+    ['not advancing, from the stall alone', { ...FINE, stalled_reason: 'not_advancing', stalled_since: hoursAgo(2) }, true],
+    ['blocked, from the stall alone', { ...FINE, stalled_reason: 'blocked', stalled_since: hoursAgo(2) }, true],
+    ['no finished sync for longer than allowed', { ...FINE, last_success_at: hoursAgo(49), last_full_sync_at: hoursAgo(49) }, true],
+    ['stale with a large window', { ...FINE, last_success_at: hoursAgo(49), last_full_sync_at: hoursAgo(90), pages_last_run: 40 }, true],
+  ])('%s: the same answer as the health read gives', async (_name, row, delayed) => {
+    const { health, small } = await both(row);
+    expect(small).toEqual({ ok: true, delayed });
+    // What Mission Control's line makes of the whole answer: a warning other than the large window.
+    const reasons = health.reasons.filter((r) => r.startsWith('reconciliation_') && r !== 'reconciliation_window_large');
+    expect(reasons.length > 0 || ['not_advancing', 'blocked'].includes(health.backlog.reconcileStalledReason ?? '')).toBe(delayed);
+  });
+
+  const viewFrom = (row: Record<string, unknown>) => readReconcileView({
+    from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }) }) }),
+  } as never, NOW);
+
+  it('asks the database once a minute, whoever and however many ask', async () => {
+    let clock = NOW;
+    const reconcileView = vi.fn(() => viewFrom(FINE));
+    const app = appWithDeps('interviewer', {
+      store: fakeStore(), probeReader: null, configSource: activeEnv(), now: () => clock, reconcileView,
+    });
+    await Promise.all([request(app).get('/mc/intake'), request(app).get('/mc/intake'), request(app).get('/mc/intake')]);
+    clock += INTAKE_ANSWER_MS - 1;
+    await request(app).get('/mc/intake');
+    expect(reconcileView).toHaveBeenCalledTimes(1);
+
+    clock += 1;
+    reconcileView.mockImplementation(() => viewFrom({ ...FINE, sweep_halted_at: hoursAgo(0) }));
+    expect((await request(app).get('/mc/intake')).body).toEqual({ ok: true, delayed: true });
+    expect(reconcileView).toHaveBeenCalledTimes(2);
+  });
+
+  it('a read that failed answers 500, is never "no delay", and the next one asks again', async () => {
+    const reconcileView = vi.fn(() => viewFrom(FINE));
+    reconcileView.mockRejectedValueOnce(new Error('relation x does not exist'));
+    const app = appWithDeps('interviewer', { store: fakeStore(), probeReader: null, configSource: activeEnv(), reconcileView });
+    const failed = await request(app).get('/mc/intake');
+    expect(failed.status).toBe(500);
+    expect(failed.body).toEqual({ ok: false, error: 'mission_control_read_error' });
+    expect((await request(app).get('/mc/intake')).body).toEqual({ ok: true, delayed: false });
+  });
+
+  it('with the Ashby runtime off nothing is read and nothing is delayed', async () => {
+    const reconcileView = vi.fn(() => viewFrom({ ...FINE, sweep_halted_at: hoursAgo(2) }));
+    const app = appWithDeps('interviewer', {
+      store: fakeStore(), probeReader: null, configSource: {} as NodeJS.ProcessEnv, reconcileView,
+    });
+    expect((await request(app).get('/mc/intake')).body).toEqual({ ok: true, delayed: false });
+    expect(reconcileView).not.toHaveBeenCalled();
+  });
+
+  it('is interviewer-gated', async () => {
+    const reconcileView = vi.fn(() => viewFrom(FINE));
+    const deps = { store: fakeStore(), probeReader: null, configSource: activeEnv(), reconcileView };
+    expect((await request(appWithDeps('viewer', deps)).get('/mc/intake')).status).toBe(403);
+    expect(reconcileView).not.toHaveBeenCalled();
   });
 });
 

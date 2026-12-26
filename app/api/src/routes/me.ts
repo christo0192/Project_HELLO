@@ -13,7 +13,7 @@ import { legacyBrowserScreeningEnabled } from '../lib/legacy-browser-screening.j
 import type { MeResponse } from '../schemas/me.js';
 import { serverCandidateListServing } from './candidate-list.js';
 import { calibrationPageEnabled } from '../lib/calibration.js';
-import { r1StructuredBuilderEnabled } from '../lib/r1/config.js';
+import { getR1Config, r1StructuredBuilderEnabled } from '../lib/r1/config.js';
 
 export const meRouter = Router();
 
@@ -63,6 +63,8 @@ meRouter.get('/', async (req, res, next) => { try {
     // The Agents page's Christy / Lexy control: a staff interviewer or admin while the builder is on.
     ...(user.shared !== true && hasRoleAtLeast(user.appRole, 'interviewer') && r1StructuredBuilderEnabled()
       ? { lexy_bots: true as const } : {}),
+    // The sidebar's R1 interviews item. Sent only when true; without it the web asks the R1 list.
+    ...(user.shared !== true && getR1Config().enabled ? { r1: true as const } : {}),
   };
   res.json(body);
 } catch (e) { next(e); } });

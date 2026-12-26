@@ -36,4 +36,9 @@ export interface MeResponse {
    * the web then shows the Calibration page and the candidate page's TA feedback section.
    */
   calibration?: true;
+  /**
+   * Present (true) only while this server runs R1 interviews (R1_ENABLED=true), for staff; the sidebar
+   * then shows R1 interviews without asking the R1 list. Absent: the web asks the list, as before.
+   */
+  r1?: true;
 }
