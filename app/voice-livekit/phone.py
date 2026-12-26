@@ -7573,6 +7573,10 @@ async def _judge_callback_reply(
         return None
 
 
+class _TalksNow(Exception):
+    """M065: in the call-back talk the caller said that now is fine."""
+
+
 async def converse_callback_before_consent(
     first_reply: str,
     *,
@@ -9813,11 +9817,22 @@ async def run_phone_gate(
         )
         return result
 
-    async def _schedule_before_consent(first_reply: str) -> PhoneGateResult:
+    async def _schedule_unless_now(first_reply: str) -> Optional[PhoneGateResult]:
+        """M065: the call-back talk with a caller who may still say that now is
+        fine: then None, nothing was arranged and the call goes on."""
+        try:
+            return await _schedule_before_consent(first_reply, may_go_on=True)
+        except _TalksNow:
+            return None
+
+    async def _schedule_before_consent(
+        first_reply: str, *, may_go_on: bool = False,
+    ) -> PhoneGateResult:
         """Use the existing calendar pipeline without authorizing screening.
 
         M013 S01 T06: the conversation itself is
         `converse_callback_before_consent`; this posts and speaks its end.
+        ``may_go_on`` (M065): "now is fine" leaves it with `_TalksNow`.
         """
         _discard_consent_draft("callback")  # T08a: no consent question follows
         if inbound is not None and not inbound_name_passed[0]:
@@ -9834,10 +9849,24 @@ async def run_phone_gate(
         # so a call may follow.
         busy = INBOUND_DEFERRAL_BUSY if inbound is not None else None
         await _await_answered_post()
+        read_reply = next_callback_turn or next_candidate_turn
+
+        async def _read_or_now() -> str:
+            reply = await read_reply()  # type: ignore[misc]
+            if (
+                phone_inbound.takes_the_call_now(reply)
+                and not re.search(r"\brecord\w*\b|\bnot interested\b", reply, re.IGNORECASE)
+                and not phone_preconsent_end_requested(reply)
+                and (classify_gate_reply is None or classify_gate_reply(reply) not in (
+                    CLASSIFY_OPT_OUT, CLASSIFY_WRONG_NUMBER))
+            ):
+                raise _TalksNow
+            return reply
+
         end = await converse_callback_before_consent(
             first_reply,
             client=client, attempt_id=attempt_id, say=_say,
-            read_reply=next_callback_turn or next_candidate_turn,
+            read_reply=_read_or_now if may_go_on and read_reply else read_reply,
             ask_barrier=_ask_barrier, budget_allows=_budget_allows,
             gate_budget=gate_budget, classify_gate_reply=classify_gate_reply,
             judge_callback=judge_callback,
@@ -10100,12 +10129,15 @@ async def run_phone_gate(
         if kind == phone_inbound.NAME_MATCH and judged != gate_judge.INTENT_WRONG_PERSON:
             inbound_name_passed[0] = True
             if resuming and wants_another_time:
-                return await _schedule_before_consent(reply)
+                ended = await _schedule_unless_now(reply)
+                if ended is not None:
+                    return ended
+                wants_another_time = False
             await _inbound_say(
                 phone_inbound.RESUME_TEXT if resuming
                 else phone_inbound.matched_text(first_name, inbound, greeting=greeting))  # type: ignore[arg-type]
             if wants_another_time:
-                return await _schedule_before_consent(reply)
+                return await _schedule_unless_now(reply)
             return None
 
         # ── no name, another name, or an unclear one: the closed question, and
@@ -10151,10 +10183,12 @@ async def run_phone_gate(
             wants_another_time = False
             question = phone_inbound.repeat_question_text(first_name)
         inbound_name_passed[0] = True
-        if _inbound_another_time(answer, inbound_judged[0]):
-            return await _schedule_before_consent(answer)
-        if wants_another_time and not phone_inbound.says_now_is_fine(answer):
-            return await _schedule_before_consent(reply)
+        busy_reply = answer if _inbound_another_time(answer, inbound_judged[0]) else (
+            reply if wants_another_time and not phone_inbound.says_now_is_fine(answer) else None)
+        if busy_reply is not None:
+            ended = await _schedule_unless_now(busy_reply)
+            if ended is not None:
+                return ended
         await _inbound_say(
             phone_inbound.RESUME_TEXT if resuming
             else phone_inbound.confirmed_text(first_name, inbound))  # type: ignore[arg-type]
@@ -10529,6 +10563,27 @@ async def run_phone_gate(
                 )
     if decision == CLASSIFY_END_REQUESTED:
         return await _end_before_consent()
+    if inbound is not None and decision == CLASSIFY_CALLBACK_REQUESTED and consent_reply_out:
+        ended = await _schedule_unless_now(consent_reply_out[-1])
+        if ended is not None:
+            return ended
+        # M065: now is fine after all. That is no yes to the recording, so the
+        # consent question comes once more.
+        if not _budget_allows("consent_again", line_sec=GATE_DISCLOSURE_LINE_ESTIMATE_SEC):
+            return await _defer_with_goodbye(
+                GATE_BUDGET_EXHAUSTED_SCHEMA, inbound_deferral=INBOUND_DEFERRAL_BUSY)
+        _ask_barrier()
+        await _say_consent_line(PHONE_CONSENT_AVAILABILITY_TEXT)
+        opening_spoken.append(PHONE_CONSENT_AVAILABILITY_TEXT)
+        try:
+            decision = await asyncio.wait_for(classify(), timeout=(
+                timeout if gate_budget is None else max(1.0, min(timeout, gate_budget.remaining()))))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — a timeout or a broken reader is never consent
+            decision, deferral_schema = CLASSIFY_DEFERRED_PRE_DISCLOSURE, "consent_classify_failed"
+        if decision == CLASSIFY_END_REQUESTED:
+            return await _end_before_consent()
     if decision == CLASSIFY_CALLBACK_REQUESTED and consent_reply_out:
         return await _schedule_before_consent(consent_reply_out[-1])
     if decision not in PHONE_CLASSIFICATIONS:

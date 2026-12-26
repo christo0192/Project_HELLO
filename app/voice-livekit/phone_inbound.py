@@ -427,13 +427,13 @@ _OTHERS_RE = re.compile(
     r"\b(?:customers?|clients?|prospects?|leads?|parents?|students?|buyers?|learners?|callers?|someone|somebody)\b",
     re.IGNORECASE)
 _OTHERS_HINDI_RE = re.compile(
-    r"\b(?:unko|unhe|unhein|usko|usne|unhone|log|logon|grahak|bolte|bolta|bolti|kehte|kehta|kehti)\b",
+    r"\b(?:unko|unhe|unhein|usko|usne|unhone|(?<!aap )(?<!tum )log|logon|grahak|bolte|bolta|bolti|kehte|kehta|kehti)\b",
     re.IGNORECASE)
 #: What the speaker does or did, which orders nothing: "then I stop calling".
 _MY_OWN_HABIT_RE = re.compile(
     r"\b(?:i|we)(?:'ll|'d)?(?: (?:will|would|should|could|can|usually|always|never|just|then|simply|also|generally|"
     r"normally|might|must|may|have to|had to|used to))* "
-    r"(?:stop|stopped|block|blocked|delete|deleted|remove|removed|erase|take|took|lose|do not call|don't call|call)\b",
+    r"(?:stop|stopped|quit|left|block|blocked|delete|deleted|remove|removed|erase|take|took|lose|do not call|don't call|call)\b",
     re.IGNORECASE)
 _THEIR_WORDS_RE = re.compile(r"\b(?:his|her|their) (?:answer|reply|response|words)\b", re.IGNORECASE)
 #: The caller's own plea after a reason about others: "they don't allow it, so
@@ -480,6 +480,21 @@ _GOES_ON_RE = re.compile(
     re.IGNORECASE)
 
 
+#: What makes the sentence before it somebody else's words: "This I hear ten
+#: times a day", "that was the first thing the parent said".
+_POINTS_BACK_RE = re.compile(r"^\W*(?:(?:and|but|so|because|well|you know) )?(?:that|this|these|those|it|such|yeh|ye|yahi|aisa|i hear|"
+                             r"we hear|i heard|we heard)\b", re.IGNORECASE)
+_HEARD_FROM_OTHERS_RE = re.compile(
+    r"\b(?:hear|hears|heard|objections?|sunta|sunti|sunte|sunna|suna)\b|"
+    r"\b(?:customers?|clients?|prospects?|leads?|parents?|students?|buyers?|learners?|people|they|he|she|everyone|everybody|"
+    r"most|many|some) (?:usually |always |often |just |will |would |had )?(?:say|says|said|tell|tells|told|shout|shouts|shouted|"
+    r"reply|replies|replied|answer|answers|answered)\b", re.IGNORECASE)
+
+
+def _explained_behind(sentence: str) -> bool:
+    return _POINTS_BACK_RE.search(sentence) is not None and _HEARD_FROM_OTHERS_RE.search(sentence) is not None
+
+
 def _with_story(text: Any) -> list[tuple[str, bool, bool]]:
     """(sentence, told after other people were named, part of a scene with one
     of them). A story stays open until the speaker talks to us again."""
@@ -489,7 +504,7 @@ def _with_story(text: Any) -> list[tuple[str, bool, bool]]:
     named = customers = scene = ever = False
     for at, sentence in enumerate(sentences):
         after = _TOLD_US_RE.sub(" ", sentences[at + 1]) if at + 1 < len(sentences) else ""
-        told_on = ever and _GOES_ON_RE.search(after) is not None
+        told_on = (ever and _GOES_ON_RE.search(after) is not None) or _explained_behind(after)
         out.append((sentence, named or told_on, scene or told_on))
         third = _THIRD_RE.search(sentence) is not None
         if _TO_US_RE.search(sentence) and not third and not _SAID_RE.search(_TOLD_US_RE.sub(" ", sentence)):
@@ -512,6 +527,34 @@ def without_told_scenes(text: Any) -> str:
     return " ".join(sentence.strip() for sentence, _, scene in _with_story(text) if not scene)
 
 
+#: Phrases that order a stop on their own, and mean something else with more
+#: words behind them ("leave me alone with a target and I will do it").
+_LOOSE_ORDER_RE = re.compile(
+    r"\b(?:leave (?:me|us) alone|(?:do not|don't|dont) want (?:[a-z']+ ){0,3}?(?:phone )?calls?|"
+    r"stop (?:ringing|phoning|contacting|texting|messaging|bothering|disturbing|harassing)|quit calling)\b(.*)$", re.IGNORECASE)
+_ORDER_TAIL_RE = re.compile(
+    r"(?: (?:me|us|please|again|anymore|any more|ever|now|at all|to me|like this|sir|madam|ma'am|ji|yaar|na|okay|ok|"
+    r"on (?:this|my) (?:number|phone)|(?:from|about) (?:you|your|this|the|a) ?(?:[a-z']+)?|(?:you )?people|guys|every ?day|"
+    r"so stop [a-z']+))*")
+_NOT_AN_ORDER_RE = re.compile(r"\b(?:would|will|let|lets|have|had|has|i've|used to) (?:leave|stop|quit)\b", re.IGNORECASE)
+#: "Don't call me an expert"; "phir call band kar diya" (I ended the call).
+_NO_STOP_AT_ALL_RE = re.compile(
+    r"\bcall (?:me|us) an? (?!second\b|third\b|hundred\b)|"
+    r"\bband (?:karke|karta|karti|karte|kar (?:ke|diya|diye|di|deta|deti|dete))\b", re.IGNORECASE)
+
+
+def _without_loose_phrases(sentence: str) -> str:
+    """The sentence without the comma parts where such a phrase goes on."""
+    kept = []
+    for part in re.findall(r"[^,:]+[,:]*", sentence):
+        loose = _LOOSE_ORDER_RE.search(" ".join(_tokens(part.lower())))
+        if _NO_STOP_AT_ALL_RE.search(part):
+            continue
+        if not loose or (_ORDER_TAIL_RE.fullmatch(loose[1]) and not _NOT_AN_ORDER_RE.search(part)):
+            kept.append(part)
+    return "".join(kept)
+
+
 def orders_a_stop(text: str, *, vetoes: tuple[re.Pattern[str], ...]) -> bool:
     """An order to stop the calls in an answer of any length, read sentence by
     sentence. ``vetoes``: the screening's own signs of reported speech. An
@@ -519,12 +562,12 @@ def orders_a_stop(text: str, *, vetoes: tuple[re.Pattern[str], ...]) -> bool:
     candidate for good, a missed one can still be said again."""
     for sentence, told, _ in _with_story(text):
         order = _TOLD_US_RE.sub(" ", sentence)
-        if _ASKS_US_RE.search(order):
+        if _ASKS_US_RE.search(sentence):
             order = order.replace("?", ".")
         plea = _SO_PLEASE_RE.search(order)
         if plea and not _SAID_RE.search(order) and not _OTHERS_RE.search(order):
             order = order[plea.start():]
-        if not told and asks_to_stop_calls(order) and not (
+        if not told and asks_to_stop_calls(_without_loose_phrases(order)) and not (
                 any(veto.search(order) for veto in vetoes) or _OTHERS_HINDI_RE.search(order)
                 or _MY_OWN_HABIT_RE.search(order) or _THEIR_WORDS_RE.search(order)):
             return True
@@ -691,11 +734,13 @@ _NOT_A_TIME = (r"(?!\s+(?:later|tomorrow|tonight|in the|in a|in an|after|at|arou
                r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|next|this (?:morning|afternoon|evening)))")
 _RETURNS_CALL_RE = re.compile(
     r"\b(?<!can )(?<!could )(?<!may )(?<!shall )(?<!should )(?:i'm|i'd|i've|i|we're|we|main|mai)\b"
-    r"(?:(?!\b(?:you|will|ll|can|can't|cannot|later|tomorrow|busy|driving|please)\b)[^.,!?;])*?"
+    r"(?:(?!\b(?:you|will|ll|can|can't|cannot|later|tomorrow|busy|driving|please)\b)[^.,!?;]){0,160}?"
     rf"\bcall(?:ing|ed)?\s+(?:(?:you|this number|the number|on this number|it|them)\s+)?back\b{_NOT_A_TIME}|"
     rf"\b(?:calling|called)\s+(?:(?:you|this number|the number|it)\s+)?back\b{_NOT_A_TIME}|"
     rf"\bthought\s+(?:that\s+)?(?:i'll|i will)\s+call\s+(?:(?:you|this number|the number|it)\s+)?back\b{_NOT_A_TIME}|"
     r"\bcall\s+back\s+(?:kiya|kar\s+(?:raha|rahi|rahe|liya|diya))\b|"
+    r"\bsoch(?:a|i|e|te|ta|ti)\b(?:(?!\b(?:baad|kal|shaam|subah|raat|parso)\b)[^.!?;]){0,160}?\b(?:call|phone)\s+(?:back\s+|wapas\s+)?"
+    r"(?:kar\s+(?:doon|doo|dun|du|loon|loo|lun|lu|leta|leti|dete|deti|deta)|karoon|karu|karun)\b|"
     r"\breturn(?:ing|ed)?\s+(?:your|a|the|this|that)\s+(?:missed\s+)?call\b|"
     r"\bi was (?:(?:really|very|a bit|just)\s+)?(?:busy|driving|occupied|travell?ing|sleeping|in (?:a|another|my) "
     r"(?:meeting|class|call))\b", re.IGNORECASE)
@@ -726,13 +771,43 @@ def without_returned_call(text: Any) -> str:
     return _RETURNS_CALL_RE.sub(" ", str(text or "").replace("\u2019", "'"))
 
 
+_ABHI_FINE_RE = re.compile(
+    r"\babhi (?:(?:toh|to|main|mai|hi|bhi|is|am|hum|i'm|i am) )*(?:fine|okay|ok|theek|thik|sahi|free|available|chalega|"
+    r"possible)\b(?! (?:nahi|nahin|na|nai)\b)|"
+    r"\b(?:baat|bat) (?:kar (?:sakte|sakta|sakti|lo|lijiye|lete|lijiyega)|karo|kariye|kijiye|karte)\b(?! (?:nahi|nahin)\b)",
+    re.IGNORECASE)
+_HINDI_TIME_RE = re.compile(r"\b(?:baad|kal|shaam|subah|raat|dopahar|parso|baje|din|hafte)\b|\d", re.IGNORECASE)
+
+
+def _abhi_is_fine(said: str) -> bool:
+    """"Abhi toh main free hoon", "aap baat karo na", with no other time in it."""
+    return _ABHI_FINE_RE.search(said) is not None and not (
+        _HINDI_TIME_RE.search(said) or _STILL_BUSY_RE.search(said))
+
+
+_ONLY_NOW_RE = re.compile(
+    r"(?:(?:no|nahi|nahin|yes|haan|arre|actually|just|ok|okay|right|let's|lets|do it|talk|please|only|itself|hi|"
+    r"baat|karo|karte|hain|na|sure|we can|i can|can we|speak|do|this|it) )*(?:now|abhi)"
+    r"(?: (?:only|itself|please|hi|baat|karo|karte|hain|na|is|ok|okay|fine|theek|hai|sir|madam|ma'am))*")
+
+
+def takes_the_call_now(text: Any) -> bool:
+    """In the call-back talk: they would rather talk now ("no, now is fine").
+    "Yes, go ahead" is not enough: it accepts the time that was offered."""
+    said = " ".join(str(text or "").replace("\u2019", "'").split())
+    if _ONLY_NOW_RE.fullmatch(" ".join(_tokens(said.lower()))):
+        return True
+    without = re.sub(r"\b(?:go ahead|carry on)\b", " ", said, flags=re.IGNORECASE)
+    return says_now_is_fine(without)
+
+
 def says_now_is_fine(text: Any) -> bool:
     """"Now is fine, go ahead", unless another time is asked for after it:
     "I'm free now, but could you call me tomorrow?"."""
     said = str(text or "").replace("\u2019", "'")
     found = list(_NOW_IS_FINE_RE.finditer(said))
     if not found:
-        return False
+        return _abhi_is_fine(said)
     after = re.sub(r"\bnot (?:busy|driving)\b", " ", said[found[-1].end():], flags=re.IGNORECASE)
     return not _STILL_BUSY_RE.search(after)
 
@@ -849,8 +924,8 @@ _GO_ON_RE = re.compile(rf"(?:tell me|go ahead|boliye|bolo|bataiye|batao|{_POLITE
 _YES_START_RE = re.compile(rf"{_YES_WORD}\b(?:[ ]{_YES_WORD}\b)*")
 #: How a question starts, for a transcript without its question mark.
 _ASKS_RE = re.compile(
-    r"(?:is|are|was|were|am i|do|does|did|can|could|will|would|who|who's|whose|what|what's|when|where|why|which|"
-    r"how)\b(?!')|.*\b(?:kaun|kon|kahan|kahaan|kyun|kyon|kya)\b|.+\b(?:right|correct|na)$")
+    r"^(?:(?:is|are|was|were|am i|do|does|did|can|could|will|would|who|who's|whose|what|what's|when|where|why|which|"
+    r"how)\b(?!')|.*\b(?:kaun|kon|kahan|kahaan|kyun|kyon|kya)\b|.+\b(?:right|correct|na)$)")
 _ASKS_LATER_RE = re.compile(
     r"(?:can|could|will|would) (?:you|we|i) .*\b(?:later|tomorrow|tonight|morning|afternoon|evening|another time|"
     r"after|some other)\b")

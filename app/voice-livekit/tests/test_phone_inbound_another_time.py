@@ -8,6 +8,8 @@ person we asked for; and a stop counts from anybody, at every step.
 from __future__ import annotations
 
 import asyncio
+import re
+import time
 import types
 import unittest
 from unittest import mock
@@ -294,6 +296,12 @@ class AStopDuringTheQuestions(unittest.TestCase):
         "If you call me again I will complain. Don't call me again.",
         "Mera number hata do, main interested nahi hoon.",
         "I told you to remove my number.",
+        "Quit calling me, I have told you.",
+        "Will you people stop calling me?",
+        "Aap log baar baar call karte ho, please call band karo.",
+        "I am happy in my job and I don't want any more calls from your company, please.",
+        "Please leave me alone, I have a job already and I am not looking.",
+        "I already have an offer in hand, so stop bothering me every day.",
         "How many times do I have to tell you, stop calling me.",
         "They are my employer now and they don't allow it, so please don't call me again.",
         "I have ten years in sales and I am happy where I am, so please stop calling me.",
@@ -312,6 +320,16 @@ class AStopDuringTheQuestions(unittest.TestCase):
         "My manager told me to stop calling on Sundays.",
         "Someone told me, don't call here again, and I apologised.",
         "Do you want me to stop calling?",
+        "I quit calling jobs because I wanted field sales.",
+        "I have quit calling completely.",
+        "Don't call me an expert, I am still learning.",
+        "Main roz sau call karta tha, phir call band kar diya.",
+        "Leave me alone with a target and I will do it.",
+        "My manager would leave me alone and let me work.",
+        "I don't want such calls to go to waste, so I follow up.",
+        "I do not want these calls to be only scripts, I want to listen.",
+        "Stop texting and start calling, that was our motto.",
+        "I left my calling job. I quit calling after two years.",
         "My last boss kept calling me at night, so I told him stop calling me.",
         "I told them to stop calling me and then I reported the number.",
         "I asked the vendor to stop calling me.",
@@ -331,6 +349,11 @@ class AStopDuringTheQuestions(unittest.TestCase):
         "Ek customer bahut gussa ho gaya. Usne phone kaat diya. Dobara call mat karna. Maine sorry bola.",
         "Ek lady ne phone uthaya. Woh busy thi. Mujhe call mat karo. Phir maine note kar liya.",
         "A customer called me at night. He was drunk. Stop calling me. I reported it.",
+        "Not interested, don't call me again. That is what I hear every day.",
+        "Don't call me again. This I hear ten times a day.",
+        "Stop calling me. That was the first thing the parent said.",
+        "Remove my number. That's the usual objection.",
+        "Mujhe call mat karo. Yeh main roz sunta hoon.",
         "I spoke to one customer. She was polite at first.\nThen it changed. Don't call this number again.",
     )
     #: Their own order behind such a story, or beside a word about customers.
@@ -349,6 +372,9 @@ class AStopDuringTheQuestions(unittest.TestCase):
         "I worked for a client in Pune. They closed. Now I have a new role. Stop calling me.",
         "Koi mujhe roz call karta hai. Main busy hoon. Mujhe call mat karo.",
         "Stop calling me. I told you people last week.",
+        "Stop calling me. That is my final word.",
+        "Don't call me again. This is the third time.",
+        "Don't call me again. That is what I told you last week.",
         "Please stop calling me. I had a customer on the other line.",
     )
 
@@ -371,6 +397,52 @@ class AStopDuringTheQuestions(unittest.TestCase):
         for text in self.ANSWERS:
             with self.subTest(text=text):
                 self.assertNotEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
+
+
+class LongInput(unittest.TestCase):
+    """Every pattern of the module runs on the event loop: long turns made of
+    its own words must not make it slow."""
+
+    def test_no_pattern_is_slow(self):
+        for name, pattern in sorted(vars(inbound).items()):
+            if not isinstance(pattern, re.Pattern):
+                continue
+            words = re.findall(r"[a-z']{2,}|[ai]\b", re.sub(r"\\\\[a-zA-Z]", " ", pattern.pattern.lower())) or ["call"]
+            singles = [" ".join([word] * 200) for word in dict.fromkeys(words)]
+            mixed = [" ".join((words * 200)[at:at + size]) for size in (40, 200) for at in range(0, min(len(words), 40), 3)]
+            for text in singles + mixed:
+                for probe in (text, text + " x9", "i " + text + "!"):
+                    started = time.perf_counter()
+                    pattern.search(probe)
+                    pattern.fullmatch(probe)
+                    taken = time.perf_counter() - started
+                    if taken > 0.05:  # once more: the machine may have been busy
+                        started = time.perf_counter()
+                        pattern.search(probe)
+                        pattern.fullmatch(probe)
+                        taken = time.perf_counter() - started
+                    self.assertLess(taken, 0.05, (name, probe[:80]))
+
+    def test_the_readers_are_not_slow_either(self):
+        chunks = ("i will just always never then simply also ", "please please no yes just and but so ",
+                  "a customer said he was angry stop calling me and ", "haan ji yes no nahi abhi baat karo ",
+                  "now only now please abhi hi ", "i told you people to stop calling me. ", "don't want any more such calls ")
+        for chunk in chunks:
+            for size in (40, 200):
+                text = " ".join((chunk * 200).split()[:size])
+                for reader in (phone.classify_inbound_midcall_withdrawal, inbound.takes_the_call_now,
+                               inbound.asks_to_stop_calls, inbound.says_now_is_fine,
+                               lambda said: inbound.read_identity_reply(said, "Priya", asked_again=True),
+                               lambda said: inbound.read_caller_name(said, "Priya"),
+                               lambda said: inbound.wants_another_time(said, read_as_callback=False, judged_busy=True)):
+                    best = min(self.timed(reader, text) for _ in range(2))
+                    self.assertLess(best, 0.05, (reader, text[:60]))
+
+    @staticmethod
+    def timed(reader, text):
+        started = time.perf_counter()
+        reader(text)
+        return time.perf_counter() - started
 
 
 class WordsOnTheWay(unittest.IsolatedAsyncioTestCase):
