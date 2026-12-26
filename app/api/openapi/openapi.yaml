@@ -10062,6 +10062,80 @@ paths:
               schema:
                 $ref: '#/components/schemas/PhoneWorkerError'
 
+  /api/internal/phone/attempt/{attemptId}/inbound-unbridged:
+    post:
+      tags: [phone]
+      operationId: endPhoneInboundUnbridged
+      summary: End an inbound call attempt that never became a conversation
+      description: "Internal, service-authenticated (0256). The worker posts it when it was dispatched for a call the candidate placed and no conversation started. The screening goes back exactly as it was, no budget is charged, and the room is deleted when this call ended the attempt. Safe to repeat. Changes nothing for an outbound attempt (not_found) or once the caller was answered (answered)."
+      security:
+        - workerBearer: []
+      parameters:
+        - name: attemptId
+          in: path
+          required: true
+          description: The attempt uuid.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  enum: [worker_no_join, worker_refused, header_mismatch]
+              additionalProperties: false
+      responses:
+        '200':
+          description: The database reached a verdict.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, status]
+                properties:
+                  ok:
+                    type: boolean
+                    const: true
+                  status:
+                    type: string
+                    enum: [ended, already_ended, answered, not_found, invalid]
+                additionalProperties: false
+        '400':
+          description: The attempt id is not a uuid, or the body is anything but the one reason.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+        '401':
+          description: Worker bearer credential required.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+        '403':
+          description: Worker bearer credential invalid.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+        '500':
+          description: phone_inbound_unbridged_error, a stable code. Retryable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+        '503':
+          description: Phone screening is off, or worker auth is not configured.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
   /api/internal/phone/attempt/{attemptId}/answered:
     get:
       tags: [phone]
@@ -25956,7 +26030,7 @@ components:
 
     CandidatePhoneStateReason:
       type: string
-      enum: [no_answer_budget_exhausted, reconnect_budget_exhausted, provider_budget_exhausted, window_closed, assessment_aborted, wrong_number, disclosure_refused, candidate_opt_out, hr_cancelled, emergency_stop, ashby_stage_left, prereq_lost, abandoned_pre_disclosure, consent_gate_failed, callback_deferred_in_call, callback_deferral_limit, late_score_after_stranded_abort, screening_abandoned, identity_unconfirmed, candidate_not_interested, pre_consent_hangup_limit, stage_conflict, cancelled_in_ashby, whatsapp_not_interested, whatsapp_no_reply, whatsapp_undeliverable, whatsapp_opt_out, rejected_twice]
+      enum: [no_answer_budget_exhausted, reconnect_budget_exhausted, provider_budget_exhausted, window_closed, assessment_aborted, wrong_number, disclosure_refused, candidate_opt_out, hr_cancelled, emergency_stop, ashby_stage_left, prereq_lost, abandoned_pre_disclosure, consent_gate_failed, callback_deferred_in_call, callback_deferral_limit, late_score_after_stranded_abort, screening_abandoned, identity_unconfirmed, candidate_not_interested, pre_consent_hangup_limit, stage_conflict, cancelled_in_ashby, whatsapp_not_interested, whatsapp_no_reply, whatsapp_undeliverable, whatsapp_opt_out, inbound_waiting, inbound_opted_out, inbound_wrong_person, inbound_opt_out, rejected_twice]
       nullable: true
       description: Why the latest cycle is in its state, projected server-side through a closed allowlist. The underlying column is not constrained, so any value outside this list - including any free text - is reported as null rather than echoed. Always null for the viewer role (the per-cycle view, /api/candidates/{id}/phone-cycles, is interviewer+).
 
@@ -26794,6 +26868,18 @@ components:
           type: string
           enum: [cold, warm, reactivation]
           description: "0169, phone rooms only, sent only when chosen: the agent's phone bot type. An absent key is not chosen (today's call)."
+        call_direction:
+          type: string
+          enum: [inbound]
+          description: "0256, phone only: sent only when the candidate placed this call."
+        inbound_dialled_before:
+          type: boolean
+          const: true
+          description: "0256: sent only on an inbound call, and only when we have dialled this application before."
+        inbound_no_dial:
+          type: boolean
+          const: true
+          description: "0256: sent only on an inbound call, and only when the person is on the do-not-call list: the bot must not offer or book a call-back."
       additionalProperties: false
 
     WorkerContextResponse:
@@ -27105,6 +27191,10 @@ components:
           minimum: 0
           nullable: true
           description: Fencing epoch. When omitted, 0042 fences against the epoch stored on the attempt, so a late callback from a superseded conversation is still recorded as stale_epoch rather than applied to a live one.
+        inbound_deferral:
+          type: string
+          enum: [busy, wrong_person]
+          description: "0256: only with candidate.deferred_pre_disclosure on a call the candidate placed. Why it ended before consent: a bad time, or a person who is not the candidate. Absent for a plain hang-up; ignored on every other event and attempt."
       additionalProperties: false
 
     PhoneWorkerEventResponse:

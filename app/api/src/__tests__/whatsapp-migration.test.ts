@@ -93,6 +93,9 @@ describe('0216 / 0217 placement', () => {
     // booking rules hold); whatsapp-book-migration.test.ts pins that.
     const book = new Set(['whatsapp_apply_action', 'whatsapp_record_inbound', 'phone_whatsapp_gate', 'whatsapp_chat_settle',
       'whatsapp_plan']);
+    // 0256 (a candidate calls in) re-declares these two, the 0216 body byte for byte plus one marked block each;
+    // m065-inbound-migration.test.ts pins that.
+    const inbound = new Set(['phone_due_row_dialable', 'phone_due_sibling_blocked']);
     const all = files();
     for (const later of all.slice(all.indexOf(FILE_0217) + 1)) {
       const text = read(later);
@@ -102,6 +105,7 @@ describe('0216 / 0217 placement', () => {
         if (later === '0231_whatsapp_staff_reply.sql' && staff.has(name)) continue;
         if (later === '0235_whatsapp_sim_fixes.sql' && sim.has(name)) continue;
         if (later === '0246_whatsapp_book_call.sql' && book.has(name)) continue;
+        if (later === '0256_phone_inbound_screening.sql' && inbound.has(name)) continue;
         expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
       }
     }

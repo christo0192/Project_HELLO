@@ -18,7 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 
-import { functionBody, functionStatuses, PHONE_MIGRATIONS } from './support/phone-migration.js';
+import { functionBody, functionStatuses, PHONE_MIGRATIONS, withoutInboundBlocks } from './support/phone-migration.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = path.resolve(here, '../../../supabase/migrations');
@@ -226,23 +226,25 @@ describe('0208: admit_phone_attempt is the 0199 body plus two marked hunks', () 
     for (const s of ['engagement_terminal', 'mapping_not_enabled']) expect(functionStatuses('admit_phone_attempt').has(s)).toBe(true);
   });
 
-  it('the support extractors read the 0208 admission body', () => {
+  it('the support extractors read the 0208 admission body (0256 adds one marked block to it)', () => {
     const decl = bodyIn(ROUTING, 'admit_phone_attempt');
-    expect(functionBody('admit_phone_attempt')).toBe(decl.slice(0, decl.lastIndexOf('\n$$;\n')));
+    expect(withoutInboundBlocks(functionBody('admit_phone_attempt'))).toBe(decl.slice(0, decl.lastIndexOf('\n$$;\n')));
     // 0212 (one person on a new job) re-declares ensure only, so it sits first and 0208 stays the
     // newest admit body.
     // 0215 (the 1,500-character job description) re-declares get_phone_assessment_state, so it sits first.
     // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment and the appointment source CHECK, so it sits first.
     // 0252 (M064, the rejection rule) re-declares apply_phone_event, so it sits first.
-    // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits second.
-    // 0255 (the put-back of a booked call) re-declares abandon_phone_attempt_infra, so it sits first.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0255');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0254');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0252');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0246');
-    expect(PHONE_MIGRATIONS[4].name).toBe('0215');
-    expect(PHONE_MIGRATIONS[5].name).toBe('0212');
-    expect(PHONE_MIGRATIONS[6].name).toBe('0208');
+    // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits third.
+    // 0255 (the put-back of a booked call) re-declares abandon_phone_attempt_infra, so it sits second.
+    // 0256 (a candidate calls in) re-declares eight phone bodies plus marked blocks, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0256');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0255');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0254');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0252');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0246');
+    expect(PHONE_MIGRATIONS[5].name).toBe('0215');
+    expect(PHONE_MIGRATIONS[6].name).toBe('0212');
+    expect(PHONE_MIGRATIONS[7].name).toBe('0208');
   });
 
   it('re-issues the 0199 revoke and grant', () => {
@@ -307,8 +309,9 @@ describe('0208: ensure_ashby_phone_engagement is the 0130 body plus marked hunks
   it('the support extractors read the newest ensure body (0212: the 0208 body plus two marked same-job hunks); the 0130 revoke and grant are re-issued', () => {
     const decl = bodyIn(ROUTING, 'ensure_ashby_phone_engagement');
     // 0212 (one person on a new job) re-declares ensure from 0208 plus two `0212 same job` hunks
-    // (ashby-tag-new-application-migration.test.ts); stripping them gives this body back.
-    expect(functionBody('ensure_ashby_phone_engagement')
+    // (ashby-tag-new-application-migration.test.ts); stripping them gives this body back. 0256 adds two more
+    // marked blocks (m065-inbound-migration.test.ts).
+    expect(withoutInboundBlocks(functionBody('ensure_ashby_phone_engagement'))
       .replace(/[ ]*-- ▼ 0212 same job[\s\S]*?-- ▲ 0212 same job\n/g, ''))
       .toBe(decl.slice(0, decl.lastIndexOf('\n$$;\n')));
     expect(privilegeLines(ROUTING, 'ensure_ashby_phone_engagement'))

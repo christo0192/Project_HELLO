@@ -223,7 +223,7 @@ describe('0244 TA priority: the table, the reads and the store', () => {
       if (earlier) expect(declaration(read(earlier), name)).not.toContain(token);
     }
     // Appended at the end of the list; only 0245's five new-function checks follow (candidate-accent-scores-migration.test.ts),
-    // then 0246's eight (WhatsApp call booking, whatsapp-book-migration.test.ts), then M064's five (0250 to 0253), 0254's one and 0255's one.
+    // then 0246's eight (WhatsApp call booking, whatsapp-book-migration.test.ts), then M064's five (0250 to 0253), 0254's one, 0255's one and 0256's thirty-one.
     const list = drift.slice(drift.indexOf('CHECKS=(\n'), drift.indexOf('\n)\n', drift.indexOf('CHECKS=(\n')));
     const lines = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
     const at = lines.indexOf(`"${checks.at(-1)![0]}|${checks.at(-1)![2]}"`);
@@ -233,7 +233,15 @@ describe('0244 TA priority: the table, the reads and the store', () => {
         'candidate_accent_scores_read', 'schedule_phone_appointment', 'whatsapp_apply_action', 'whatsapp_record_inbound',
         'list_phone_wa_book_due', 'whatsapp_book_take', 'phone_whatsapp_gate', 'whatsapp_chat_settle', 'whatsapp_plan',
         'stamp_phone_attempt_dial', 'list_phone_due', 'apply_phone_event', 'phone_callback_digits', 'phone_callback_press',
-        'apply_phone_event', 'abandon_phone_attempt_infra']);
+        'apply_phone_event', 'abandon_phone_attempt_infra',
+        'admit_phone_attempt', 'apply_phone_event', 'ensure_ashby_phone_engagement', 'phone_due_row_dialable',
+        'phone_due_sibling_blocked', 'phone_engagement_reached_dials', 'reclaim_phone_attempt_leases', 'release_ashby_number_after_identity_mismatch',
+        'phone_inbound_max_live', 'phone_inbound_postcall_hold', 'phone_inbound_unbridged_guard', 'phone_inbound_refusal_is_opt_out',
+        'phone_inbound_reopen_closed', 'phone_inbound_mismatch_releases_number', 'phone_inbound_preconsent_next_at', 'phone_inbound_server_take',
+        'phone_inbound_server_release', 'phone_inbound_pick_engagement', 'phone_inbound_capacity_full', 'phone_inbound_hour_full', 'phone_inbound_marker_hold',
+        'phone_inbound_clear_marker', 'end_phone_inbound_attempt_unbridged', 'end_phone_inbound_attempt_for_call', 'open_phone_inbound_cycle',
+        'phone_inbound_admit', 'phone_inbound_answer', 'phone_inbound_set_session', 'phone_inbound_mark_barrier',
+        'phone_session_inbound_context', 'phone_inbound_orphan_read']);
   });
 
   it('grants: the helper and the builders to no API role; the job and the legacy read to service_role only', () => {

@@ -102,6 +102,19 @@ export const MIGRATION_0254_PATH = fileURLToPath(
 
 export const MIGRATION_0254 = readFileSync(MIGRATION_0254_PATH, 'utf8');
 
+// 0256 (a candidate calls in) re-declares eight phone functions, apply_phone_event
+// among them, each its newest body BYTE FOR BYTE plus blocks marked `M065 inbound`
+// (m065-inbound-migration.test.ts), so it sits FIRST.
+export const MIGRATION_0256_PATH = fileURLToPath(
+  new URL('../../../../supabase/migrations/0256_phone_inbound_screening.sql', import.meta.url),
+);
+
+export const MIGRATION_0256 = readFileSync(MIGRATION_0256_PATH, 'utf8');
+
+/** A body without the blocks 0256 added: what the tests of the earlier migrations compare against. */
+export const withoutInboundBlocks = (body: string): string =>
+  body.replace(/[ ]*-- ▼ M065 inbound [^\n]*\n[\s\S]*?-- ▲ M065 inbound [^\n]*\n/g, '');
+
 // 0252 (M064, the rejection rule) re-declares apply_phone_event from 0195 BYTE
 // FOR BYTE plus three marked hunks (m064-rejections-migration.test.ts). It is
 // the newest apply_phone_event body, so it sits FIRST.
@@ -525,6 +538,10 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0256 — a candidate calls in: eight bodies, each its newest one plus marked `M065 inbound` blocks
+    // (apply_phone_event, admit_phone_attempt, ensure_ashby_phone_engagement, the due gates, the lease
+    // sweep …) and the attempt kind CHECK, so it precedes everything else.
+    { name: '0256', sql: MIGRATION_0256 },
     // 0255 — the put-back: abandon_phone_attempt_infra (0083 + one marked hunk),
     // and nothing else.
     { name: '0255', sql: MIGRATION_0255 },
