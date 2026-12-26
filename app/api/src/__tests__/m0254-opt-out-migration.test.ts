@@ -159,7 +159,7 @@ describe('0254: what the hunks do', () => {
     expect(code(1)).not.toContain('v_charge');
   });
 
-  it('H3: internal, answered attempt of this engagement, unapplied (stale included), epoch not ahead, not the two held-back shapes', () => {
+  it('H3: internal, answered attempt of this engagement, unapplied (stale included), epoch not ahead, held back only by the candidate\'s own later booking', () => {
     const h3 = code(2);
     expect(h3.startsWith(
       "if (v_ignored in ('unexpected_event','terminal','stale_epoch') or (v_ignored is null and v_row_id is null)) and p_event_type = 'candidate.opt_out' and p_source = 'internal' " +
@@ -167,11 +167,14 @@ describe('0254: what the hunks do', () => {
         "and (v_att.answered_at is not null or v_att.state in ('answered_unclassified','human')) " +
         "and v_att.state is distinct from 'machine' and v_att.outcome_class is distinct from 'voicemail' " +
         'and (p_epoch is null or p_epoch <= v_eng.epoch) ' +
-        "and not ((coalesce(v_ignored, '') = 'stale_epoch' or (v_eng.state = 'scheduled' and v_eng.state_reason is not distinct from 'window_closed')) " +
+        'and not (v_att.ended_at is not null ' +
         'and exists ( select 1 from screening_v2.phone_appointments ap where ap.engagement_id = v_eng.id ' +
-        "and ap.status in ('scheduled','confirmed') and ap.source <> 'system_deferral' " +
-        "and (coalesce(v_ignored, '') <> 'stale_epoch' or (ap.source in ('candidate_voice','candidate_whatsapp') and ap.created_at > v_att.answered_at)))) then",
+        "and ap.status in ('scheduled','confirmed') and ap.source in ('candidate_voice','candidate_whatsapp') " +
+        'and ap.created_at > v_att.ended_at)) then',
     )).toBe(true);
+    // one rule for every ignored reason: no shape of its own for a stale epoch or a window-closed drop
+    expect(h3.match(/stale_epoch/g)).toHaveLength(1);
+    expect(h3).not.toMatch(/window_closed|state_reason|system_deferral|hr_manual/);
     expect(h3).not.toMatch(/unknown_attempt/);
   });
 

@@ -35,10 +35,12 @@
 --       the row, one phone_suppression_added audit row. The event row keeps applied = false and
 --       its ignored reason; the returned jsonb is unchanged. Not taken: an epoch above
 --       the engagement's, unknown_attempt, an engagement-scoped post, an attempt nobody answered or
---       a machine answered, any other source, and the one shape 0114 C7 refuses on purpose (R5): a
---       window-closed drop after which a person booked a call that is still live. For a stale epoch
---       that last test is instead: a live call the candidate booked (candidate_voice or
---       candidate_whatsapp, never HR) after this attempt was answered.
+--       a machine answered, and any other source. ONE booking holds the row back, whatever the
+--       ignored reason: a live slot the CANDIDATE booked (candidate_voice or candidate_whatsapp)
+--       after the named attempt had ended, because then the booking is the later word. A slot booked
+--       before or during that call, or by HR, does not: when in doubt do-not-call wins, and the team
+--       can lift a row. 0114 C7 (R5) itself is unchanged: with a slot a person booked after a
+--       window-closed drop the event is still not applied and the engagement stays scheduled.
 --       It also runs when the CASE would take the event now but its id is already in the ledger: the
 --       worker's event id is the same for a re-post, so a first delivery recorded as ignored (it came
 --       before call.answered, or before 0254) would swallow the request. A replay of an APPLIED
@@ -967,12 +969,12 @@ begin
   -- applied left the engagement terminal, so its replay is `terminal`, not
   -- null. Not taken: an epoch above the
   -- engagement's, an engagement-scoped post, an attempt nobody answered or a
-  -- machine answered, any other source, and the one shape C7 refuses on
-  -- purpose (R5): `scheduled/window_closed` with a live appointment a person
-  -- booked after the drop (not system_deferral). A live slot in any other
-  -- state does not hold the row back. A stale epoch is held back only by a
-  -- live slot the CANDIDATE booked (never HR) after this attempt was
-  -- answered: they changed their mind later.
+  -- machine answered, and any other source.
+  -- ONE booking holds the row back, whatever the ignored reason: a live slot
+  -- the CANDIDATE booked (never HR, never the system) after the named attempt
+  -- had ended. Then the booking is their later word. A slot booked before or
+  -- during that call is not (an in-call booking carries the attempt's own
+  -- ended_at), nor is any slot while the attempt has not ended.
   if (v_ignored in ('unexpected_event','terminal','stale_epoch')
       or (v_ignored is null and v_row_id is null))
      and p_event_type = 'candidate.opt_out'
@@ -984,17 +986,13 @@ begin
      and v_att.state is distinct from 'machine'
      and v_att.outcome_class is distinct from 'voicemail'
      and (p_epoch is null or p_epoch <= v_eng.epoch)
-     and not ((coalesce(v_ignored, '') = 'stale_epoch'
-               or (v_eng.state = 'scheduled'
-                   and v_eng.state_reason is not distinct from 'window_closed'))
+     and not (v_att.ended_at is not null
               and exists (
                 select 1 from screening_v2.phone_appointments ap
                  where ap.engagement_id = v_eng.id
                    and ap.status in ('scheduled','confirmed')
-                   and ap.source <> 'system_deferral'
-                   and (coalesce(v_ignored, '') <> 'stale_epoch'
-                        or (ap.source in ('candidate_voice','candidate_whatsapp')
-                            and ap.created_at > v_att.answered_at)))) then
+                   and ap.source in ('candidate_voice','candidate_whatsapp')
+                   and ap.created_at > v_att.ended_at)) then
     select phone_e164 into v_phone
       from screening_v2.candidates where id = v_eng.candidate_id;
     if v_phone is not null then

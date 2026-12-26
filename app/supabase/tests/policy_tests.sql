@@ -18048,7 +18048,8 @@ begin
       || ' session=' || coalesce(v_sstatus, '<null>'));
   perform _policy_tests.p113_teardown('pol114-s2-c7win');
 
-  -- An HR-booked live slot means a human booked a call: not applied.
+  -- An HR-booked live slot means a human booked a call: not applied. Since 0254 the person's request
+  -- still suppresses the line: only the candidate's own later booking holds the row back.
   v_ids := _policy_tests.p113_leg('pol114-s2-c7hr', v_t);
   perform screening_v2.apply_phone_event('livekit_webhook', 'sip.participant_left', v_ids[2], null,
             'pol114-s2-c7hr-drop', null, null, v_night);
@@ -18064,8 +18065,8 @@ begin
   select state into v_state from screening_v2.phone_engagements where id = v_ids[1];
   select count(*) into v_sup from screening_v2.phone_suppressions where candidate_id = v_ids[4];
   perform _policy_tests.assert(
-    '0114-§2 C7 window: with an hr_manual live slot the opt-out is not applied',
-    v_ev->>'ignored_reason' = 'unexpected_event' and v_state = 'scheduled' and v_sup = 0
+    '0114-§2 C7 window: with an hr_manual live slot the opt-out is not applied (0254: the line is suppressed)',
+    v_ev->>'ignored_reason' = 'unexpected_event' and v_state = 'scheduled' and v_sup = 1
       and exists (select 1 from screening_v2.phone_appointments
                    where engagement_id = v_ids[1] and source = 'hr_manual' and status = 'scheduled'),
     'event=' || coalesce(v_ev::text, '<null>') || ' engagement=' || coalesce(v_state, '<null>')

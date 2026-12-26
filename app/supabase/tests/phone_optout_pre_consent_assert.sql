@@ -28,16 +28,21 @@
 --       as terminal and marks nothing.
 --   L   a later dial of that person (same engagement, another engagement) is refused.
 --   M   a live appointment booked while prerequisites were pending is cancelled by the opt-out.
---   N   the safety net leaves the shape 0114 C7 leaves alone (a person booked a call after a
---       window-closed drop): no row; with only the system slot C7 still applies.
+--   N   the shape 0114 C7 leaves alone (a call booked after a window-closed drop): still not applied.
+--       A recruiter's booking does not hold the row back, the candidate's own does; with only the
+--       system slot C7 still applies.
 --   O   a booked slot in any other state does not hold the row back (the hang-up post won the race
 --       on an engagement booked while prerequisites were pending).
 --   P   a stale epoch: the row is written, nothing moves, a retry adds nothing; a slot booked before
---       the answer or booked by HR does not hold it back, a call the person booked after it does;
---       an unanswered attempt and any other stale event write nothing.
+--       the answer or booked by HR does not hold it back, a call the person booked after the leg
+--       ended does; an unanswered attempt and any other stale event write nothing.
 --   Q   the same event id re-posted after a first delivery that was recorded as ignored (it came while
 --       the line was still ringing, or the 0252 body recorded it): one row, one audit row, a third
 --       post adds nothing, and nothing dials or scores that person afterwards.
+--   S   the one booking that holds the row back: live, booked by the candidate, after the named
+--       attempt ended. S1 it wins over a late opt-out of an earlier attempt; S2 the booking whose
+--       own call dropped at window close does not; S3 one made during the call does not; S4 an
+--       attempt ended by the lease reclaim counts from the reclaim.
 -- No phone number appears here: numbers are built from parts ('+91' || '9' || nine digits).
 -- =====================================================================
 \set ON_ERROR_STOP on
@@ -760,16 +765,19 @@ end;
 $$;
 
 -- ═════════════════════════════════════════════════════════════════════
--- N. The safety net leaves the shape 0114 C7 leaves alone: a disclosed leg drops outside the window
---    (scheduled / window_closed), a person books a call (hr_manual replaces the system slot), then
---    the opt-out arrives. Not applied (as in 0252) and no row; with only the system slot, C7 applies.
+-- N. The shape 0114 C7 leaves alone: a disclosed leg drops outside the window (scheduled /
+--    window_closed), a call is booked (it replaces the system slot), then the opt-out arrives. Not
+--    applied, as in 0252. Booked by HR: the row is written. Booked by the candidate: no row. With
+--    only the system slot, C7 applies.
 -- ═════════════════════════════════════════════════════════════════════
 do $$
 declare
   e     uuid := _po.fx(15);
   f     uuid := _po.fx(16);
+  g     uuid := _po.fx(26);
   a     uuid;
   b     uuid;
+  c     uuid;
   t0    timestamptz := _po.at(0, 660);
   night timestamptz := '2026-12-07T16:00:00Z';   -- 21:30 IST, the window is closed
   r     jsonb;
@@ -790,10 +798,28 @@ begin
           'hr_manual', md5('phone_optout:owner')::uuid, night, night);
   r := _po.post(a, 'internal', 'candidate.opt_out', night + interval '5 seconds');
   perform _po.chk('N not applied', r->>'ignored_reason' = 'unexpected_event', r::text);
-  perform _po.chk('N no row, still scheduled, the booked slot kept',
-    _po.sup_count(15) = 0 and (_po.eng(e)).state = 'scheduled'
+  perform _po.chk('N HR booked: the row is written, still scheduled, the booked slot kept',
+    _po.sup_count(15) = 1 and (_po.eng(e)).state = 'scheduled'
     and exists (select 1 from screening_v2.phone_appointments
-                 where engagement_id = e and source = 'hr_manual' and status = 'scheduled'));
+                 where engagement_id = e and source = 'hr_manual' and status = 'scheduled'), r::text);
+
+  -- The candidate booked it, after the drop: they changed their mind, no row.
+  c := _po.dial(g, t0 + interval '2 seconds');
+  perform _po.must('N3 call.answered', _po.post(c, 'internal', 'call.answered', t0 + interval '7 seconds'));
+  perform _po.must('N3 disclosed', _po.post(c, 'internal', 'disclosure.delivered', t0 + interval '32 seconds'));
+  perform _po.session(26, g, c, true, t0 + interval '32 seconds');
+  perform _po.must('N3 night drop', _po.post(c, 'livekit_webhook', 'sip.participant_left', night));
+  update screening_v2.phone_appointments
+     set status = 'superseded', cancel_reason = 'superseded', version = version + 1
+   where engagement_id = g and status = 'scheduled';
+  insert into screening_v2.phone_appointments
+    (engagement_id, starts_at, ends_at, ist_date, status, source, created_at, updated_at)
+  values (g, _po.at(1), _po.at(1) + interval '30 minutes', screening_v2.phone_ist_date(_po.at(1)), 'scheduled',
+          'candidate_whatsapp', night + interval '3 minutes', night + interval '3 minutes');
+  r := _po.post(c, 'internal', 'candidate.opt_out', night + interval '4 minutes');
+  perform _po.chk('N3 the candidate booked after the drop: not applied, no row',
+    r->>'ignored_reason' = 'unexpected_event' and _po.sup_count(26) = 0
+    and (_po.eng(g)).state = 'scheduled', r::text);
 
   -- The same drop with only the system slot: the C7 branch applies, as in 0252.
   b := _po.dial(f, t0 + interval '1 second');
@@ -905,7 +931,7 @@ begin
   r := _po.post(a[2], 'internal', 'candidate.opt_out', t0 + interval '3 minutes', null, (_po.eng(e[2])).epoch - 1);
   perform _po.chk('P2 stale, the row is written', r->>'ignored_reason' = 'stale_epoch' and _po.sup_count(19) = 1, r::text);
 
-  -- P3: the person booked a call AFTER the answer and it is live: they changed their mind, no row.
+  -- P3: the person booked a call after the leg ended and it is live: they changed their mind, no row.
   insert into screening_v2.phone_appointments
     (engagement_id, starts_at, ends_at, ist_date, status, source, created_at, updated_at)
   values (e[3], _po.at(1), _po.at(1) + interval '30 minutes', screening_v2.phone_ist_date(_po.at(1)), 'scheduled',
@@ -1024,6 +1050,112 @@ begin
        from screening_v2.call_sessions where id = ses)
     and not exists (select 1 from jsonb_array_elements(coalesce(r->'sessions', '[]'::jsonb)) x
                      where x->>'session_id' = ses::text), r::text);
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- S. The one booking that holds the row back: a live slot the CANDIDATE booked after the named
+--    attempt had ended. When in doubt, do-not-call wins.
+-- ═════════════════════════════════════════════════════════════════════
+-- S1. Attempt 1 is answered and hung up before consent, attempt 2 rings out, the person books a call,
+--     then the late opt-out of attempt 1 arrives (unexpected_event): the booking is the later word.
+do $$
+declare
+  e  uuid := _po.fx(27);
+  a1 uuid;
+  a2 uuid;
+  t0 timestamptz := _po.at(0, 840);
+  r  jsonb;
+begin
+  a1 := _po.dial(e, t0);
+  perform _po.must('S1 answered', _po.post(a1, 'internal', 'call.answered', t0 + interval '5 seconds'));
+  perform _po.must('S1 hang-up', _po.post(a1, 'internal', 'sip.participant_left', t0 + interval '20 seconds'));
+  perform _po.chk('S1 ended_at is the hang-up', (_po.att(a1)).ended_at = t0 + interval '20 seconds');
+  a2 := _po.admit(e, 'initial', _po.at(1));
+  perform _po.must('S1 second call rings out', _po.post(a2, 'internal', 'call.no_answer', _po.at(1, 40)));
+  r := screening_v2.schedule_phone_appointment(e, _po.at(3), _po.at(3) + interval '30 minutes', 'candidate_whatsapp',
+                                               null, null, _po.at(1, 300));
+  perform _po.chk('S1 the person booked', r->>'status' = 'ok', r::text);
+  r := _po.post(a1, 'internal', 'candidate.opt_out', _po.at(1, 360));
+  perform _po.chk('S1 not applied', r->>'ignored_reason' = 'unexpected_event', r::text);
+  perform _po.chk('S1 the later booking wins: no row, the slot stays', _po.sup_count(27) = 0
+    and (_po.eng(e)).state = 'scheduled'
+    and exists (select 1 from screening_v2.phone_appointments
+                 where engagement_id = e and source = 'candidate_whatsapp' and status = 'scheduled'));
+end;
+$$;
+
+-- S2. The call the person had booked is dialled and drops at window close; the opt-out arrives a
+--     minute later. That booking is older than the call, so the row is written.
+do $$
+declare
+  e     uuid := _po.fx(28, 'pending_prereqs');
+  a     uuid;
+  t0    timestamptz := _po.at(0, 900);
+  night timestamptz := '2026-12-07T16:00:00Z';
+  r     jsonb;
+begin
+  r := screening_v2.schedule_phone_appointment(e, _po.at(2), _po.at(2) + interval '30 minutes', 'candidate_whatsapp',
+                                               null, null, t0);
+  perform _po.chk('S2 booked', r->>'status' = 'ok_prereqs_pending', r::text);
+  perform _po.must('S2 prereq', _po.post(null, 'internal', 'prereq.satisfied', t0 + interval '1 second', e));
+  a := _po.dial(e, t0 + interval '2 seconds');
+  perform _po.must('S2 answered', _po.post(a, 'internal', 'call.answered', t0 + interval '8 seconds'));
+  perform _po.must('S2 disclosed', _po.post(a, 'internal', 'disclosure.delivered', t0 + interval '30 seconds'));
+  perform _po.session(28, e, a, true, t0 + interval '30 seconds');
+  perform _po.must('S2 night drop', _po.post(a, 'livekit_webhook', 'sip.participant_left', night));
+  perform _po.chk('S2 precondition: window_closed, ended at the drop, the old booking live',
+    (_po.eng(e)).state = 'scheduled' and (_po.eng(e)).state_reason = 'window_closed'
+    and (_po.att(a)).ended_at = night
+    and exists (select 1 from screening_v2.phone_appointments
+                 where engagement_id = e and source = 'candidate_whatsapp' and status in ('scheduled', 'confirmed')));
+  r := _po.post(a, 'internal', 'candidate.opt_out', night + interval '1 minute');
+  perform _po.chk('S2 not applied', r->>'ignored_reason' = 'unexpected_event', r::text);
+  perform _po.chk('S2 the row is written', _po.sup_count(28) = 1);
+end;
+$$;
+
+-- S3. A slot the person booked during the call, before it ended: the opt-out is the later word.
+do $$
+declare
+  e  uuid := _po.fx(29);
+  a  uuid;
+  t0 timestamptz := _po.at(0, 960);
+  r  jsonb;
+begin
+  a := _po.dial(e, t0);
+  perform _po.must('S3 answered', _po.post(a, 'internal', 'call.answered', t0 + interval '5 seconds'));
+  perform _po.must('S3 disclosed', _po.post(a, 'internal', 'disclosure.delivered', t0 + interval '30 seconds'));
+  insert into screening_v2.phone_appointments
+    (engagement_id, starts_at, ends_at, ist_date, status, source, created_at, updated_at)
+  values (e, _po.at(1), _po.at(1) + interval '30 minutes', screening_v2.phone_ist_date(_po.at(1)), 'scheduled',
+          'candidate_voice', t0 + interval '1 minute', t0 + interval '1 minute');
+  perform _po.must('S3 drop', _po.post(a, 'livekit_webhook', 'sip.participant_left', t0 + interval '2 minutes'));
+  r := _po.post(a, 'internal', 'candidate.opt_out', t0 + interval '3 minutes', null, (_po.eng(e)).epoch - 1);
+  perform _po.chk('S3 stale, booked in the same call: the row is written',
+    r->>'ignored_reason' = 'stale_epoch' and _po.sup_count(29) = 1, r::text);
+end;
+$$;
+
+-- S4. The worker died: the lease reclaim ends the attempt, and a booking after that is the later word.
+do $$
+declare
+  e  uuid := _po.fx(30);
+  a  uuid;
+  t0 timestamptz := _po.at(0, 1020);
+  r  jsonb;
+begin
+  a := _po.dial(e, t0);
+  perform _po.must('S4 answered', _po.post(a, 'internal', 'call.answered', t0 + interval '5 seconds'));
+  perform screening_v2.reclaim_phone_attempt_leases(200, t0 + interval '2 hours');
+  perform _po.chk('S4 the reclaim sets ended_at', (_po.att(a)).state = 'abandoned'
+    and (_po.att(a)).ended_at = t0 + interval '2 hours', (_po.att(a)).ended_at::text);
+  r := screening_v2.schedule_phone_appointment(e, _po.at(2), _po.at(2) + interval '30 minutes', 'candidate_whatsapp',
+                                               null, null, t0 + interval '3 hours');
+  perform _po.chk('S4 the person booked', r->>'status' = 'ok', r::text);
+  r := _po.post(a, 'internal', 'candidate.opt_out', t0 + interval '3 hours 1 minute');
+  perform _po.chk('S4 the later booking wins: no row',
+    r->>'ignored_reason' = 'unexpected_event' and _po.sup_count(30) = 0, r::text);
 end;
 $$;
 
