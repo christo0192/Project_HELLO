@@ -784,7 +784,8 @@ volatile
 security definer
 set search_path = pg_catalog, screening_v2
 as $$
-  with gone as (delete from screening_v2.phone_inbound_pilot returning 1)
+  -- The production connections refuse a DELETE without a WHERE.
+  with gone as (delete from screening_v2.phone_inbound_pilot where caller_sha256 is not null returning 1)
   select count(*)::integer from gone;
 $$;
 

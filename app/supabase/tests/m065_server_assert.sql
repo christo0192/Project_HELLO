@@ -51,13 +51,13 @@ returns text language sql as $$
 -- An empty table, then one machine asleep since second 0.
 create function _m065s.fresh() returns void language plpgsql as $$
 begin
-  delete from screening_v2.phone_inbound_server;
+  delete from screening_v2.phone_inbound_server where machine_id is not null;
   perform _m065s.sweep('suspended', 0);
 end; $$;
 -- One machine whose worker is parked and awake since second p_s.
 create function _m065s.parked(p_s numeric default 0) returns void language plpgsql as $$
 begin
-  delete from screening_v2.phone_inbound_server;
+  delete from screening_v2.phone_inbound_server where machine_id is not null;
   perform _m065s.sweep('started', p_s - 30);
   perform _m065s.post('loading', p_s - 29);
   perform _m065s.post('parked', p_s);
@@ -72,7 +72,7 @@ declare
   k integer;
 begin
   -- ── S01 the claim ──────────────────────────────────────────────────
-  delete from screening_v2.phone_inbound_server;
+  delete from screening_v2.phone_inbound_server where machine_id is not null;
   perform _m065s.ok('S01 no machine, no claim', not _m065s.take('a', 0));
   perform _m065s.fresh();
   perform _m065s.ok('S01 taken from suspended', _m065s.take('a', 5));
@@ -241,12 +241,12 @@ begin
 
   -- ── S12 the daily check: at(-8100) is 08:45 IST ────────────────────
   perform _m065s.fresh();
-  update screening_v2.phone_inbound_server set phase_at = _m065s.at(-20000), updated_at = _m065s.at(-20000);
+  update screening_v2.phone_inbound_server set phase_at = _m065s.at(-20000), updated_at = _m065s.at(-20000) where machine_id is not null;
   perform _m065s.ok('S12 not before 08:45', _m065s.sweep('suspended', -8101) = '-');
   perform _m065s.ok('S12 08:45', _m065s.sweep('suspended', -8100) = 'start');
   v := _m065s.r();
   perform _m065s.ok('S12 held by a check', v.claim_kind = 'check' and v.phase = 'claimed' and not _m065s.take('a', -8099));
-  update screening_v2.phone_inbound_server set boot_id = 'b0000001';
+  update screening_v2.phone_inbound_server set boot_id = 'b0000001' where machine_id is not null;
   j := _m065s.post('poll', -8098);
   perform _m065s.ok('S12 the worker sees it', j->'claim'->>'kind' = 'check', j::text);
   perform _m065s.post('check_done', -8097, 'b0000001', 'ok', true);
@@ -261,21 +261,21 @@ begin
   perform _m065s.ok('S12 no answer', not v.last_check_ok and v.last_check_code = 'no_answer' and v.alarm = 'phone_inbound_check_failed'
                     and v.phase = 'suspended', to_jsonb(v)::text);
   perform _m065s.fresh();
-  update screening_v2.phone_inbound_server set phase_at = _m065s.at(-20000), updated_at = _m065s.at(-20000);
+  update screening_v2.phone_inbound_server set phase_at = _m065s.at(-20000), updated_at = _m065s.at(-20000) where machine_id is not null;
   perform _m065s.sweep('suspended', -8100);
   perform _m065s.post('loading', -8098, 'b0000009');
   perform _m065s.post('parked', -8069, 'b0000009');
   v := _m065s.r();
   perform _m065s.ok('S12 a lost snapshot is found and mended', v.last_check_ok and v.last_check_code = 'cold_boot' and v.phase = 'parked');
   perform _m065s.fresh();
-  update screening_v2.phone_inbound_server set phase_at = _m065s.at(-20000), updated_at = _m065s.at(-20000), boot_id = 'b0000001';
+  update screening_v2.phone_inbound_server set phase_at = _m065s.at(-20000), updated_at = _m065s.at(-20000), boot_id = 'b0000001' where machine_id is not null;
   perform _m065s.sweep('suspended', -8100);
   perform _m065s.post('clock_bad', -8095);
   v := _m065s.r();
   perform _m065s.ok('S12 a bad clock', not v.last_check_ok and v.last_check_code = 'clock_bad' and v.phase = 'finishing'
                     and v.last_leave_code = 'clock_bad');
   perform _m065s.fresh();
-  update screening_v2.phone_inbound_server set phase_at = _m065s.at(-20000), updated_at = _m065s.at(-20000);
+  update screening_v2.phone_inbound_server set phase_at = _m065s.at(-20000), updated_at = _m065s.at(-20000) where machine_id is not null;
   perform _m065s.ok('S12 not from 09:00 on', _m065s.sweep('suspended', -7200) = '-');
 
   -- ── S13 the worker's messages ──────────────────────────────────────
@@ -305,7 +305,7 @@ begin
   perform _m065s.ok('S13 connected for a call that is gone: leaves, and nobody gets it', j->>'phase' = 'finishing'
                     and not _m065s.take('b', 12.1), j::text);
   perform _m065s.fresh();
-  update screening_v2.phone_inbound_server set boot_id = 'b0000001';
+  update screening_v2.phone_inbound_server set boot_id = 'b0000001' where machine_id is not null;
   j := _m065s.post('poll', 9);
   perform _m065s.ok('S13 a question from a sleeper: it is awake', j->>'phase' = 'parked' and (_m065s.r()).awake_since = _m065s.at(9));
 

@@ -21,13 +21,13 @@ log() { printf '[phone-inbound-server] %s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 fail() { log "FAIL: $*"; exit 1; }
 sql() { "${PSQL[@]}" -X -q -t -A -v ON_ERROR_STOP=1 | tr -d '\r'; }
 q() { printf '%s\n' "$1" | sql; }
-cleanup() { touch "$WORK/go"; wait || true; q 'delete from screening_v2.phone_inbound_server;' >/dev/null 2>&1 || true; rm -rf "$WORK"; }
+cleanup() { touch "$WORK/go"; wait || true; q 'delete from screening_v2.phone_inbound_server where machine_id is not null;' >/dev/null 2>&1 || true; rm -rf "$WORK"; }
 trap cleanup EXIT INT TERM
 
 take() { printf "screening_v2.phone_inbound_server_take('%s', %s)" "$1" "${2:-$T}"; }
 # A machine that sleeps and is free.
 fresh() {
-  q "delete from screening_v2.phone_inbound_server;
+  q "delete from screening_v2.phone_inbound_server where machine_id is not null;
      insert into screening_v2.phone_inbound_server (machine_id, boot_id, phase, phase_at, updated_at)
      values ('aaaaaa1', 'b0000001', 'suspended', $T - interval '1 hour', $T);" >/dev/null
 }
