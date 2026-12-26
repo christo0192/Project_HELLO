@@ -74,6 +74,16 @@ export interface SourceStore extends SourceReadStore {
   checkClaim(limit: number, now: string): Promise<SourceAnswer<{ items: SourceCheckItem[] }>>;
 }
 
+/** What a chat turn and Try it read (0259 section 5). They answer 0259's own shape, or only a `status` when unread. */
+export interface SourceTurnStore {
+  /** Christy's live sections, by thread. */
+  forThread(threadId: string): Promise<Record<string, unknown>>;
+  /** Lexy's live sections, by invite. */
+  forInvite(inviteId: string): Promise<Record<string, unknown>>;
+  /** Try it (S20, S25): live text, or with `drafts` the waiting version of a source instead, whatever the switches say. */
+  tryPages(bot: 'christy' | 'lexy', jobMappingId: string | null, drafts: boolean): Promise<Record<string, unknown>>;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Shapes
 // ---------------------------------------------------------------------------------------------
@@ -133,11 +143,14 @@ const SHAPES = {
   readDone: z.object({ outcome: text }),
   checkClaim: z.object({ items: z.array(z.object({ id: text, attempt: count, url: maybe, all_jobs: z.boolean() })) }),
   nothing: z.object({}),
+  // The sections themselves are re-checked one by one (source-pages.ts), so one bad row never costs the others.
+  turn: z.object({ enabled: z.boolean(), pages: z.array(z.unknown()) }),
+  try: z.object({ pages: z.array(z.unknown()) }),
 };
 
 const refusal = (status: string, extra: Record<string, unknown> = {}): SourceRefusal => ({ ...extra, status, ok: false });
 
-export function createSupabaseSourceStore(client: SupabaseClient): SourceStore {
+export function createSupabaseSourceStore(client: SupabaseClient): SourceStore & SourceTurnStore {
   async function call<T extends object>(fn: string, args: Record<string, unknown>, shape: z.ZodType<T>): Promise<SourceAnswer<T>> {
     try {
       const { data, error } = await client.rpc(fn, args);
@@ -153,6 +166,12 @@ export function createSupabaseSourceStore(client: SupabaseClient): SourceStore {
     }
   }
   const role = { p_actor_role: 'admin' } as const;
+  /** A turn's read as the readers in knowledge.ts take it: `ok` with its fields, or only the code. */
+  const turnRead = async <T extends object>(fn: string, args: Record<string, unknown>, shape: z.ZodType<T>): Promise<Record<string, unknown>> => {
+    const a = await call(fn, args, shape);
+    if (!a.ok) return { status: a.status };
+    return { ...a, status: 'ok' };
+  };
   const press = (p: SourcePress) => ({ p_expected_version: p.expectedVersion, p_actor: p.actorId, ...role, p_now: p.now });
 
   return {
@@ -183,5 +202,10 @@ export function createSupabaseSourceStore(client: SupabaseClient): SourceStore {
       p_id: id, p_attempt: attempt, p_code: code, p_host: host, p_now: now,
     }, SHAPES.nothing),
     checkClaim: (limit, now) => call('whatsapp_source_check_claim', { p_now: now, p_limit: limit }, SHAPES.checkClaim),
+    forThread: (threadId) => turnRead('whatsapp_source_for_thread', { p_thread_id: threadId }, SHAPES.turn),
+    forInvite: (inviteId) => turnRead('whatsapp_source_for_invite', { p_invite_id: inviteId }, SHAPES.turn),
+    tryPages: (bot, jobMappingId, drafts) => turnRead('whatsapp_source_try', {
+      p_bot: bot, p_job_mapping_id: jobMappingId, p_use_drafts: drafts, ...role,
+    }, SHAPES.try),
   };
 }

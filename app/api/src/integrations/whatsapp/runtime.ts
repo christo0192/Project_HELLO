@@ -60,11 +60,11 @@ import { runSenderTick } from './sender.js';
 import { createSupabaseLexyStore, createSupabaseWhatsappStore, type LexyStore, type WhatsappStore } from './store.js';
 import { inboundTicks, type TickMemory } from './natural-ticks.js';
 import { wakeChatAfterQuiet, withNaturalLexyTurns, withNaturalTurns } from './natural-turns.js';
-import { knowledgeReader } from './knowledge.js';
+import { knowledgeReader, knowledgeUnreadLogDue, knowledgeWithPagesReader } from './knowledge.js';
 import { createSupabaseKnowledgeStore, type KnowledgeStore } from './knowledge-store.js';
 import { sharedSourceQueue, type SourceQueue } from './source-queue.js';
 import { sourceReader } from './source-reader.js';
-import { createSupabaseSourceStore, type SourceStore } from './source-store.js';
+import { createSupabaseSourceStore, type SourceStore, type SourceTurnStore } from './source-store.js';
 import { createSourceWatch } from './source-watch.js';
 
 export const WHATSAPP_RUNTIME_BOUNDS = Object.freeze({
@@ -103,6 +103,8 @@ export interface WhatsappRuntimeOptions {
   knowledgeStore?: Pick<KnowledgeStore, 'forThread' | 'forInvite'>;
   /** M067 test seam: the claim and the reading queue of the daily check. */
   sources?: { store: Pick<SourceStore, 'checkClaim'>; queue: Pick<SourceQueue, 'check'> };
+  /** M067 test seam: the live page sections (one read per chat turn, side by side with the notes). */
+  sourceTurns?: Pick<SourceTurnStore, 'forThread' | 'forInvite'>;
   /** M066 test seams: the raw ids for the ticks, and what wakes the chat loop after the quiet wait. */
   ticks?: TickMemory;
   wakeChatLater?: () => void;
@@ -215,6 +217,13 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
   // M057: one read per turn, by thread (Christy) or invite (Lexy); built once, used only while the env arm is on.
   const christyKnowledge = knowledgeReader((id) => knowledgeStore.forThread(id));
   const lexyKnowledge = knowledgeReader((id) => knowledgeStore.forInvite(id));
+  // M067 (S3): the notes and the live page sections side by side; used only while Sources is armed (read per tick).
+  const sourceTurns = options.sourceTurns ?? createSupabaseSourceStore(supabase as unknown as SupabaseClient);
+  const pagesUnread = (event: string) => (code: string): void => {
+    if (knowledgeUnreadLogDue(event, code, clock().getTime())) log(event, { code });
+  };
+  const christySources = knowledgeWithPagesReader(christyKnowledge, (id) => sourceTurns.forThread(id), pagesUnread('whatsapp_chat_sources_unread'));
+  const lexySources = knowledgeWithPagesReader(lexyKnowledge, (id) => sourceTurns.forInvite(id), pagesUnread('whatsapp_lexy_chat_sources_unread'));
   // The Ashby pre-flight: built per call from the existing key (none configured = Lexy waits).
   const lexyPreflight = (): ((id: string | null | undefined) => Promise<LexyPreflightResult>) | null => {
     if (options.lexyPreflight !== undefined) return options.lexyPreflight;
@@ -296,6 +305,8 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
       // M057: knowledge is read only while WHATSAPP_KNOWLEDGE_ENABLED is not "false" (default on); off, the
       // workers get no reader and make no extra call.
       const knowledgeOn = c.knowledgeEnabled === true;
+      // M067: the page sections too, only while WHATSAPP_SOURCES_ENABLED (default off); off, no extra read.
+      const sourcesOn = sourcesArmed(c);
       // M066: 0260's claim and settle, and the ticks, only while WHATSAPP_NATURAL_ENABLED (read per tick).
       const natural = c.naturalEnabled === true;
       const typing = natural ? { showTyping: showTypingWith(options.client ?? createWhatsappClient(c), ticks, clock, log) } : {};
@@ -303,7 +314,7 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
         store: withSenderWake(withHandoffQuestions(natural ? withNaturalTurns(store, wakeChatLater) : store, lexyStore, log), wakeSender),
         dailyTurns: c.chatDailyTurns,
         tapEnabled: c.tapEnabled === true,
-        ...(knowledgeOn ? { knowledgeFor: christyKnowledge } : {}),
+        ...(knowledgeOn ? { knowledgeFor: sourcesOn ? christySources : christyKnowledge } : {}),
         // M063: "book a call time" only while WHATSAPP_BOOK_ENABLED (read per tick); off, no extra read.
         ...(c.bookEnabled === true
           ? { bookEnabled: true, bookExcludePhoneParsing: () => whatsappPlanScope(env).excludePhoneParsing }
@@ -317,7 +328,7 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
         lexyClaimed = (await runLexyChatTick({
           store: withLexySenderWake(natural ? withNaturalLexyTurns(lexyStore, wakeChatLater) : lexyStore, wakeSender),
           dailyTurns: c.chatDailyTurns,
-          ...(knowledgeOn ? { knowledgeFor: lexyKnowledge } : {}),
+          ...(knowledgeOn ? { knowledgeFor: sourcesOn ? lexySources : lexyKnowledge } : {}),
           ...typing,
           clock,
           log,
