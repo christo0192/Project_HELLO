@@ -10,7 +10,7 @@ import { PAGES_MAX_CHARS, PAGES_RULE_CHRISTY, PAGES_RULE_LEXY, pageShiftText, pa
 import { bothSay, christy, knowledgeOf, lexy, page, type Turn } from './support/whatsapp-pages.js';
 
 const ABOUT = page('Who we are', 'Founded in 2014, Interview Kickstart is an interview preparation platform. More than 27,000 students have trained with us. US + India, where we operate.');
-const CAREERS = page('Fully Remote & Forever', 'We ditched the office because we believe in flexibility over facetime. Night shifts for US hours. Weekends off. The notice period is 60 days. Training takes 8-16 weeks.');
+const CAREERS = page('Life at the company', 'We ditched the office because we believe in flexibility over facetime. Night shifts for US hours. Weekends off. The notice period is 60 days. Training takes 8-16 weeks. We care about families.');
 const HANDBOOK = page('Working hours', 'The shift is 1 PM to 10 PM, five days a week. The weekly offs are Saturday and Sunday.', 'job');
 const TRAINING = page('Training', 'New joiners train for 2 weeks with the team before the first customer call.', 'job');
 const LEAVING = page('Leaving', 'The notice period is 30 days for every sales role.', 'job');
@@ -125,7 +125,7 @@ describe('S24 and the twenty questions: answers from a page go', () => {
     '27,000 से ज्यादा students यहाँ ट्रेन हुए हैं।',
     'We work in the US and India.',
     'कंपनी US और India में काम करती है।',
-    'The CEO and co-founder is Ryan Valles.',
+    'The CEO and co-founder is Rohan Verma.',
     'Haan, parents ko bhi insurance cover milta hai.',
     'Yes, comprehensive insurance is part of the benefits. The company was founded in 2014.',
     'You own your growth here, and feedback is regular.',
@@ -134,6 +134,15 @@ describe('S24 and the twenty questions: answers from a page go', () => {
     'Yes, there is training for new joiners.',
     'The headquarters are in Santa Clara.',
   ])('%s', async (reply) => { await sent(reply, { pages: [ABOUT, CAREERS] }); });
+});
+
+describe('the job\'s own pages answer the job\'s own questions', () => {
+  it.each([
+    'New joiners train for 2 weeks with the team before the first customer call.', 'Training do hafte ki hai, team ke saath.', 'The shift is fixed, 1 PM to 10 PM, five days a week.',
+    'Shift 1 PM se 10 PM tak hai, aur Saturday-Sunday off rehta hai.', 'Timing 1 PM to 10 PM hai, hafte mein 5 din.', 'नोटिस पीरियड 30 दिन का है।', 'Notice period ek mahine ka hai.',
+    'Yes, health insurance is 100% free for employees, family and parents in India.', 'जी हाँ, परिवार और माता-पिता के लिए 100% मुफ्त हेल्थ इंश्योरेंस है।', "I don't have details on whether the role is remote or in the office.",
+    'This chat is about the sales role, not about joining a course.', "I don't have details on how long the interview is or how to prepare.",
+  ])('%s', async (reply) => { await sent(reply, { pages: [HANDBOOK, TRAINING, LEAVING, CAREERS, ABOUT] }); });
 });
 
 describe('B1, S5: amounts are refused on a turn with pages', () => {
@@ -229,6 +238,29 @@ describe('B3, S7: a page for all jobs never answers what differs by job', () => 
     'The notice period is 60 days.', 'Notice period 2 mahine ka hai.', 'नोटिस पीरियड दो महीने का है।',
     'Training takes 8-16 weeks.', 'Training do hafte ki hai.', 'ट्रेनिंग तीन महीने की है।',
   ])('%s', async (reply) => { await refused(reply, { pages: [CAREERS, page('Offices', 'Our team in Goa and Pune.')] }); });
+  it('the sentences themselves never reach the model: what it did not read it cannot say', async () => {
+    const jobPage = { ...CAREERS, id: HANDBOOK.id, oneJob: true };
+    for (const bot of [christy, lexy]) {
+      const { asked } = await bot('Ok.', { pages: [CAREERS, ABOUT, page('Fully remote', 'We like it.'), page('Working hours', 'Set by the team.')] });
+      expect(asked[0]!.json.pages).toEqual([
+        { id: 'p1', for: 'all jobs', title: 'Life at the company', text: 'We care about families.' },
+        { id: 'p2', for: 'all jobs', title: ABOUT.title, text: ABOUT.text },
+      ]);
+      // A source set to this one job keeps every sentence.
+      expect((await bot('Ok.', { pages: [jobPage] })).asked[0]!.json.pages).toEqual([{ id: 'p1', for: 'this job', title: CAREERS.title, text: CAREERS.text }]);
+      // Nothing left: a turn without pages.
+      expect((await bot('Ok.', { pages: [page('Fully remote', 'We like it.')] })).asked[0]!.json).not.toHaveProperty('pages');
+    }
+  });
+  it.each([
+    'You can work and live wherever you are happiest.', 'Aap kahin se bhi kaam kar sakte hain.', 'Office jaane ki zarurat nahi hai.', 'ऑफिस आने की जरूरत नहीं है।', 'It is a virtual role.', 'You do not have to come to an office.',
+    'Relocation is not needed.', 'Ghar baithe kaam kar sakte hain.', 'You can choose your own hours.', 'Teams work the night hours.', 'Raat ko kaam karna hoga.', 'You will work US hours.', 'There is no fixed schedule.',
+    'Sat-Sun off.', 'सप्ताह में दो दिन छुट्टी मिलती है।', 'शनिवार-रविवार ऑफ रहता है।', 'Rotational offs hote hain.', 'You need to serve two months before leaving.',
+  ])('said in other words: %s', async (reply) => { await refused(reply, { pages: [CAREERS] }); });
+  it('Lexy may still say that the candidate picks a time', async () => {
+    expect((await lexy('You can pick a time that suits you on the booking page.', { pages: [CAREERS] })).result).toMatchObject({ kind: 'reply' });
+    expect((await lexy('Aap apne time pe book kar sakte hain.', { pages: [CAREERS] })).result).toMatchObject({ kind: 'reply' });
+  });
   it('the same subjects go when the job, a note, an approved answer or a page of this job says them', async () => {
     await sent('This is a remote role.', { pages: [CAREERS], job: 'This is a remote role.' });
     await sent('Yes, you can work from home.', { pages: [CAREERS], notes: ['The role is work from home.'] });

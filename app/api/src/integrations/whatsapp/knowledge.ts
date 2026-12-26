@@ -14,6 +14,7 @@
  * This module imports nothing from chat.ts or lexy-chat.ts (they import it): no import cycle.
  */
 
+import { withoutJobLines } from './source-job-lines.js';
 import { sanitizePages, type SourcePage } from './source-pages.js';
 
 export type KnowledgeBot = 'christy' | 'lexy' | 'both';
@@ -212,10 +213,10 @@ export function knowledgeTextOf(k: TurnKnowledge | undefined): string | undefine
   return k.items.map((i) => i.text).join('\n');
 }
 
-/** M067: the turn's page sections, re-checked; undefined when there is none (the turn is then byte for byte as before). */
+/** M067: the turn's page sections, re-checked and without what a page for all jobs may not answer (S7); undefined when there is none (the turn is then byte for byte as before). */
 export function turnPagesOf(k: unknown): readonly SourcePage[] | undefined {
   if (k === null || typeof k !== 'object' || Array.isArray(k)) return undefined;
-  const pages = sanitizePages((k as { pages?: unknown }).pages);
+  const pages = sanitizePages((k as { pages?: unknown }).pages).map(withoutJobLines).filter((p): p is SourcePage => p !== null);
   return pages.length > 0 ? pages : undefined;
 }
 

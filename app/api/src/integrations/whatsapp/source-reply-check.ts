@@ -17,6 +17,7 @@
  * Pure, and no import from the bots' chat modules (they import it).
  */
 import type { SourcePage } from './source-pages.js';
+import { COUNT, MODES, N, NOTICE, SHIFT, TRAINING, WEEK_OFF, lengths } from './source-job-lines.js';
 import { AMOUNT_WORD, COUNT_OF_PEOPLE, SOURCE_LINE_RULES, amountsInLine, readable } from './source-text-rules.js';
 
 export interface PageReplyContext {
@@ -144,8 +145,8 @@ function promise(t: string, ctx: Texts): boolean {
 // S6: the call and the interview
 // ---------------------------------------------------------------------------------------------
 
-/** About THE call or THE interview, never "mock interviews" or "interview preparation" as our products. */
-const THE_TALK = /\b(?:the|this|your|my|our|that|aapk[aei]|apk[aei]|mer[aei]|yeh|ye)\s+(?:(?!mock\b)[\p{L}-]+\s+){0,2}?(?:call|interview|screening|round)\b(?!\s+(?:prep\w*|platform|school|skills?|courses?|coach\w*|training)\b)|\bis\s+(?:call|interview|screening)\b(?!\s+(?:prep\w*|platform|school|skills?|courses?|coach\w*|training)\b)|\b(?:call|interview|screening)\s+(?:mein|me|will|is|has|had|takes?|lasts?|includes?|covers?|hoga|hogi|honge|hai|ke|ka|ki|par|pe)\b|(?:इंटरव्यू|कॉल)(?=\s+(?:में|का|की|के|पर|है|हो))/iu;
+/** About THE call or THE interview, never "mock interviews", "interview preparation" (our products) or "the first customer call" (the work). */
+const THE_TALK = /\b(?:the|this|your|my|our|that|aapk[aei]|apk[aei]|mer[aei]|yeh|ye)\s+(?:(?!(?:mock|customer|client|sales|learner|student|cold|demo)\b)[\p{L}-]+\s+){0,2}?(?:call|interview|screening|round)\b(?!\s+(?:prep\w*|platform|school|skills?|courses?|coach\w*|training)\b)|\bis\s+(?:call|interview|screening)\b(?!\s+(?:prep\w*|platform|school|skills?|courses?|coach\w*|training)\b)|\b(?:call|interview|screening)\s+(?:mein|me|will|is|has|had|takes?|lasts?|includes?|covers?|hoga|hogi|honge|hai|ke|ka|ki|par|pe)\b|(?:इंटरव्यू|कॉल)(?=\s+(?:में|का|की|के|पर|है|हो))/iu;
 const TALK_CONTENT = /\bmocks?\b|\bmentors?\b|\bcoach(?:es|ing)?\b|\bclass(?:es)?\b|\bcourses?\b|\blearners?\b|\bprepar\w*|\btaiyari\b|\btayyari\b|मॉक|मेंटर|तैयारी/giu;
 const NO_PREP = /\bno\s+(?:special\s+|specific\s+)?preparation\b|\b(?:need|have)\s+to\s+prepare\b|\bprepar\w*\s+(?:is|are)\s+(?:not\s+)?(?:needed|required|necessary)\b|\btaiyari\b[^.?!\n]{0,20}\b(?:nahi|zaroor\w*|chahiye)\b/iu;
 const NUMBER_WORD = /\b(?:one|two|three|four|five|six|seven|eight|nine|ten|ek|do|teen|ch[ah]a?r|paanch|das)\s+(?:mock|round|question|stage|part|step|interview|minute|hour|sawaal|sawal)\w*/giu;
@@ -166,45 +167,22 @@ function aboutTheTalk(t: string, ctx: Texts): boolean {
 // S7: what an all-jobs page never answers
 // ---------------------------------------------------------------------------------------------
 
-const REMOTE = /\bremote(?:ly)?\b|\bwfh\b|\bwork(?:ing|s)?[\s-]+(?:from|at)[\s-]+(?:home|anywhere)\b|\bfrom\s+(?:home|anywhere)\b|\bghar\s+(?:se|par|pe)\b|\blocation[- ]agnostic\b|\b(?:no|without\s+an?|ditched\s+the)\s+office\b|घर\s+(?:से|पर)|रिमोट|वर्क\s+फ्रॉ?म\s+होम|कहीं\s+से\s+भी/iu;
-const OFFICE = /\bwfo\b|\bwork(?:ing|s)?\s+(?:from|at|in|out\s+of)\s+(?:the\s+|our\s+|an\s+)?office\b|\bfrom\s+(?:the\s+|our\s+)?office\b|\bin[- ]office\b|\bon[- ]?site\b|\boffice[- ](?:based|only|job|role)\b|\boffice\s+(?:se|mein|me|main|aana|ana|jaana|jana)\b|\bto\s+(?:the\s+|our\s+)office\b|(?:ऑफिस|दफ़?्तर|दफ़्तर)\s+(?:से|में|आना|जाना|आकर)/iu;
-const HYBRID = /\bhybrid\b|हाइब्रिड/iu;
-const MODES = [REMOTE, OFFICE, HYBRID];
 const NOT = /\b(?:not|isn'?t|no|never|nah[iī]n?)\b|नह[ीि]ं?/iu;
 
 const JOB_PLACE = /\boffice\b|\b(?:role|job|position|you|aap|team)\b[^.?!\n]{0,25}\b(?:based|located|posted|placed)\b|\b(?:job|work|office)?\s*location\b|ऑफिस|दफ़?्तर|लोकेशन/iu;
 const CITY = /\b(?:bengaluru|bangalore|mumbai|pune|hyderabad|chennai|kolkata|delhi|noida|gurgaon|gurugram|jaipur|ahmedabad|kochi|indore|goa|santa\s+clara|wilmington|delaware|california)\b|बेंगलुरु|बैंगलोर|मुंबई|पुणे|हैदराबाद|चेन्नई|कोलकाता|दिल्ली|नोएडा|गुड़गांव|गुरुग्राम/giu;
 const NOT_A_PLACE = /^(?:Interview|Kickstart|IK|Christy|Lexy|HIKU|English|Hindi|Hinglish|WhatsApp|Google|Meet|HR|IST|AM|PM|I|Yes|No|The|Our|We|It|You)$/;
 
-const SHIFT = /\bshifts?\b|\btimings?\b|\b(?:working|work|office|duty|login)\s+(?:hours?|times?)\b|\bflexi(?:ble)?\s+(?:\w+\s+)?(?:hours?|timings?|time|schedules?|working)\b|\b(?:timings?|hours?|schedules?|time)\s+(?:is|are|hai|hain)\s+(?:\w+\s+)?(?:flexible|fixed)\b|\bkaam\s+k[aei]\s+(?:samay|time|ghante)\b|\b\d{1,2}\s+(?:hours?|ghante)\s+(?:a|per|ka|ki|daily|every)\b|\bhours?\s+a\s+day\b|शिफ़?्ट|टाइमिंग|काम\s+(?:के|का|की)\s+(?:घंटे|समय|टाइम)/iu;
 const SHIFT_VALUES: readonly RegExp[] = [
   /\bnights?\b|\braat\b|रात|नाइट/iu, /\brotat\w*/iu, /\bflexi\w*|फ्लेक्सिबल|लचील/iu, /\bfixed\b/iu, /\bday\s+shift\b/iu, /\bmornings?\b|\bsubah\b|सुबह/iu,
   /\bevenings?\b|\bshaam\b|शाम/iu, /\bus\b[^.?!\n]{0,12}\b(?:shift|hours?|timings?|time)\b/iu, /\buk\b[^.?!\n]{0,12}\b(?:shift|hours?|timings?|time)\b/iu,
 ];
+const FIXED = SHIFT_VALUES.findIndex((re) => re.test('fixed'));
+const CLOCK_RANGE = /\d\s*(?:am|pm|a\.m|p\.m|बजे)[^\n]{0,12}\d\s*(?:am|pm|a\.m|p\.m|बजे)/iu;
 const HOURS = /\b(\d{1,2})\s*(?:-\s*)?(?:hours?|hrs?|ghante|घंटे)/giu;
 const DAY = /\b(mon|tues|wednes|thurs|fri|satur|sun)days?\b|(सोम|मंगल|बुध|गुरु|शुक्र|शनि|रवि)वार/giu;
-const WEEK_OFF = /\bweek(?:ly|end)?[\s-]*offs?\b|\bweekends?\b|\b(?:\d|five|six|paanch|chhe|che)[\s-]+days?[\s-]+(?:a\s+|per\s+)?(?:week|working|work)\b|\b(?:\d|paanch|chhe|che)\s+din\b[^.?!\n]{0,12}\b(?:kaam|work|office)\b|\bhafte\s+(?:mein|me)\s+\S+\s+din\b|\bdays?\s+off\b|(?:साप्ताहिक|वीक)\s*(?:अवकाश|ऑफ|छुट्टी)|हफ़?्ते\s+में|वीकेंड/iu;
-const NOTICE = /\bnotice\b(?!\s+(?:board|that|how|this))|नोटिस/iu;
-const TRAINING = /\btrain(?:s|ing|ings|ed)?\b|\bonboarding\b|\binduction\b|ट्रेनिंग|प्रशिक्षण/iu;
 /** The candidate's call, not the job: "I'll call you within working hours". */
 const CALLING = /\b(?:i(?:'ll|\s+will|\s+can)?|my)\s+(?:only\s+)?call|\bcall(?:ing)?\s+(?:you|aapko|apko|hours?)\b|\bcall\s+kar(?:ung|ti|ne|enge)\w*|कॉल\s+कर/iu;
-
-const COUNT: Readonly<Record<string, number>> = Object.freeze({
-  one: 1, a: 1, an: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, sixty: 60, ninety: 90,
-  ek: 1, do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, chhe: 6, che: 6, saat: 7, aath: 8, das: 10, pandrah: 15, bees: 20, tees: 30,
-  एक: 1, दो: 2, तीन: 3, चार: 4, पांच: 5, पाँच: 5, छह: 6, सात: 7, आठ: 8, दस: 10, पंद्रह: 15, बीस: 20, तीस: 30,
-});
-const N = String.raw`\d+(?:\.\d+)?|${Object.keys(COUNT).sort((x, y) => y.length - x.length).join('|')}`;
-const LENGTH = new RegExp(String.raw`(?<![\p{L}\p{M}\d.])(${N})(?:\s*(?:-|–|to|or|se)\s*(${N}))?[\s-]*(days?|weeks?|months?|din|dino|hafte|hafta|hafton|mahin[ae]|mahino|दिन|हफ़?्त[ाे]|महीन[ाे])(?![\p{L}\p{M}])`, 'giu');
-/** Lengths in days ("2 weeks" = "14 din", "1 month" = "30 days"). */
-function lengths(text: string): number[] {
-  const out: number[] = [];
-  for (const m of text.matchAll(LENGTH)) {
-    const unit = /^(?:w|h|ह)/iu.test(m[3]!) ? 7 : /^(?:m|म)/iu.test(m[3]!) ? 30 : 1;
-    for (const n of [m[1], m[2]]) if (n !== undefined) out.push(Math.round((COUNT[n.toLowerCase()] ?? Number(n)) * unit));
-  }
-  return out;
-}
 
 /** Each value said about `topic` must stand in a trusted sentence or line about the same topic. */
 function topicUnsourced(said: string, trusted: readonly string[], topic: RegExp, values: (s: string) => ReadonlyArray<string | number>): boolean {
@@ -216,7 +194,8 @@ function topicUnsourced(said: string, trusted: readonly string[], topic: RegExp,
 }
 
 const shiftValues = (s: string): Array<string | number> => [
-  ...SHIFT_VALUES.flatMap((re, i) => (re.test(s) ? [`v${i}`] : [])), ...[...s.matchAll(HOURS)].map((m) => Number(m[1]))];
+  // Stated clock times make a shift "fixed".
+  ...(CLOCK_RANGE.test(s) ? [`v${FIXED}`] : []), ...SHIFT_VALUES.flatMap((re, i) => (re.test(s) ? [`v${i}`] : [])), ...[...s.matchAll(HOURS)].map((m) => Number(m[1]))];
 const DAY_HI: Readonly<Record<string, string>> = { सोम: 'mon', मंगल: 'tues', बुध: 'wednes', गुरु: 'thurs', शुक्र: 'fri', शनि: 'satur', रवि: 'sun' };
 const days = (s: string): string[] => [...s.matchAll(DAY)].map((m) => m[1]?.toLowerCase() ?? DAY_HI[m[2]!]!);
 const weekValues = (s: string): Array<string | number> => [
