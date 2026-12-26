@@ -64,6 +64,7 @@ import {
   knowledgeForModel,
   knowledgeTextOf,
   sanitizeTurnKnowledge,
+  allJobsTextOf,
   turnPagesOf,
   type KnowledgeHeading,
   type KnowledgeItemForModel,
@@ -1853,8 +1854,10 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     const pageCheck = p.pages === undefined ? null : pageReplyCheck({
       pages: p.pages, title: p.title, job: p.description, notes: kText ?? '', approved: approvedText ?? '',
       facts: [...CALL_FACTS, formatHour(p.hours.open), formatHour(p.hours.close)].join('\n'),
+      allJobsBefore: allJobsTextOf(input.knowledge), team: p.chat.filter((m) => m.from === 'team').map((m) => m.text).join('\n'),
+      candidate: p.chat.filter((m) => m.from === 'candidate').map((m) => m.text),
     }, 'filter_call_fact');
-    const pageShift = pageShiftText(p.pages);
+    const pageShift = pageShiftText(p.pages, [p.description, kText ?? '']);
     const baseCheck = pageCheck === null
       ? (t: string) => filterReply(t, p.hours, p.description, callCtx, approvedText, kText)
       // M067 (S5, S6, S7): with pages, the same filter and then the stricter checks, on every word she writes.

@@ -293,6 +293,8 @@ describe('B3, S7: a page for all jobs never answers what differs by job', () => 
     const { asked } = await christy('Ok.', { pages: [page('Life here', `We care about people. ${sentence}`)] });
     expect(asked[0]!.json.pages).toMatchObject([{ text: 'We care about people.' }]);
   });
+  /** A page that speaks of each subject (S40: what no page speaks of is not stopped). */
+  const SPEAKS = 'We care about people. Everybody works from home. The shift is 7 PM to 4 AM. Tuesday is off. The notice period is 90 days. Training takes six weeks.';
   it.each([
     'Yes, you can do this job from your own city.',
     'No commuting is needed for this role.',
@@ -314,9 +316,9 @@ describe('B3, S7: a page for all jobs never answers what differs by job', () => 
     'Naukri chhodne se pehle do mahine rukna padta hai.',
     'The first month goes into learning the product.',
     'पहले तीन हफ्ते सिर्फ सीखना होगा।',
-  ])('fresh set, not said: %s', async (reply) => { await refused(reply, { pages: [page('Life here', 'We care about people.')] }); });
+  ])('fresh set, not said: %s', async (reply) => { await refused(reply, { pages: [page('Life here', SPEAKS)] }); });
   it('what the bots say about the call, the interview and the work itself is not stopped', async () => {
-    const pages = [page('Life here', 'We care about people.')];
+    const pages = [page('Life here', SPEAKS)];
     for (const reply of ['You can pick a Saturday slot on the booking page if Saturday works for you.', 'Evening works too, you can pick any open time on the booking page.', 'It is fully online, on Google Meet.', 'You can join the interview from your own place.']) {
       expect((await lexy(reply, { pages, ask: 'When can I take the interview?' })).result).toMatchObject({ kind: 'reply', text: reply });
     }

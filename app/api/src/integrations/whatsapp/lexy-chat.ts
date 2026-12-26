@@ -79,6 +79,7 @@ import {
   knowledgeFactsFor,
   knowledgeForModel,
   sanitizeTurnKnowledge,
+  allJobsTextOf,
   turnPagesOf,
   type KnowledgeTrace,
   type TurnKnowledge,
@@ -816,12 +817,13 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     const filterCtx: LexyFilterContext = {
       jobDescription: p.description, approvedAnswers: p.answers, inviteStatus: p.status,
       ...(items.length > 0 ? { knowledge: items.map((i) => i.text) } : {}),
-      ...(p.pages !== undefined ? { pageShift: pageShiftText(p.pages) } : {}),
+      ...(p.pages !== undefined ? { pageShift: pageShiftText(p.pages, [p.description, items.map((i) => i.text).join('\n')]) } : {}),
     };
     const approvedText = p.answers.map((a) => a.answer).join('\n');
     const pageCheck = p.pages === undefined ? null : pageReplyCheck({
       pages: p.pages, title: p.title, job: p.description, notes: items.map((i) => i.text).join('\n'), approved: approvedText,
-      facts: LEXY_FACTS.join('\n'),
+      facts: LEXY_FACTS.join('\n'), allJobsBefore: allJobsTextOf(input.knowledge),
+      team: p.chat.filter((m) => m.from === 'team').map((m) => m.text).join('\n'), candidate: p.chat.filter((m) => m.from === 'candidate').map((m) => m.text),
     }, 'filter_unapproved_fact');
     const baseFilter = pageCheck === null
       ? filterLexyReply

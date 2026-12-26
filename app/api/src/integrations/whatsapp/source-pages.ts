@@ -146,6 +146,9 @@ export function withoutPageRefs(text: string, pages: readonly SourcePage[] | und
 const SHIFT_HOURS = /\bshifts?\b|\btimings?\b|\b(?:working|work|office|business|duty|login|log-in|reporting)[\s-]+(?:hours?|times?|timings?)\b|\bduty\b|\bkaam\s+k[aei]\s+(?:samay|time|ghante|timing)\b|\boffice\s+k[aei]\s+(?:samay|time|timing)\b|शिफ्ट|शिफ़्ट|ड्यूटी|टाइमिंग|(?:काम|ऑफिस|दफ्तर|दफ़्तर)\s+(?:का|के|की)\s+(?:समय|घंटे|टाइम)/iu;
 const PRODUCT_TIMES = /\b(?:class(?:es)?|sessions?|learners?|students?|webinars?|mentors?|mentorship|cohorts?|batch(?:es)?)\b|क्लास|सेशन|कक्षा|छात्र|वेबिनार|मेंटर/iu;
 
+const CLOCK = /\d\s*(?:a\.?m|p\.?m|baje|बजे)(?![\p{L}\p{M}])/iu;
+const TWO_TIMES = /\d\s*(?:(?:a\.?m|p\.?m|baje|बजे)\.?\s*)?(?:-|–|to|till|se|से)\s*(?:[\p{L}\p{M}]+\s+)?\d[\d:.]*\s*(?:a\.?m|p\.?m|baje|बजे)/iu;
+
 /** The sentence speaks of a shift or office hours and of nothing about our products (S6). */
 export function saysShiftHours(sentence: string): boolean {
   return SHIFT_HOURS.test(sentence) && !PRODUCT_TIMES.test(sentence);
@@ -155,10 +158,11 @@ export function saysShiftHours(sentence: string): boolean {
  * S6, the one exception: sentences of a source set to ONE job that speak of a shift or office hours, and not of a
  * class, a session, a learner, a student, a webinar or a mentor. Their clock times may be said, in a sentence that
  * itself speaks of the shift or office hours. A section whose TITLE says it ("Shift timings") counts for its lines.
- * Empty when there is none.
+ * Empty when there is none, and when the job or a note (`own`) states a shift with clock times itself: those win (S44).
  */
-export function pageShiftText(pages: readonly SourcePage[] | undefined): string {
+export function pageShiftText(pages: readonly SourcePage[] | undefined, own: readonly string[] = []): string {
   const out: string[] = [];
+  if (own.some((text) => text.split(/\n+|(?<=[.!?।])\s+/).some((s) => CLOCK.test(s) && !PRODUCT_TIMES.test(s) && (SHIFT_HOURS.test(s) || TWO_TIMES.test(s))))) return '';
   for (const p of pages ?? []) {
     if (!p.oneJob || PRODUCT_TIMES.test(p.title)) continue;
     const titled = SHIFT_HOURS.test(p.title);

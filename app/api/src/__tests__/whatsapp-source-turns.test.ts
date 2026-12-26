@@ -164,7 +164,8 @@ describe('S2, S20: Try it', () => {
     expect(out.answer_from).toEqual([]);
   });
   it('a sentence only an all-jobs page backs is shown as removed, with its reason in words', async () => {
-    const { out } = await tried({ action: 'reply', reply: 'The company was founded in 2014. This is a fully remote role.' }, async () => LABELLED);
+    const { out } = await tried({ action: 'reply', reply: 'The company was founded in 2014. This is a fully remote role.' },
+      async () => ({ ...LABELLED, pages: [...LABELLED.pages, { ...ABOUT, id: id(77), title: 'Life here', text: 'We care about people. Everybody works from home.', source_label: 'Careers page' }] }));
     expect(out.dropped).toEqual([{ text: 'This is a fully remote role.', reason: 'filter_all_jobs', reason_message: DROPPED_REASON_MESSAGES.filter_all_jobs }].map((d) => expect.objectContaining({ text: d.text, reason: d.reason })));
     expect(DROPPED_REASON_MESSAGES.filter_all_jobs).toBeTruthy();
   });

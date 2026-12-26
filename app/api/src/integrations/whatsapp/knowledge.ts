@@ -220,6 +220,12 @@ export function turnPagesOf(k: unknown): readonly SourcePage[] | undefined {
   return pages.length > 0 ? pages : undefined;
 }
 
+/** M067 (S40): the turn's all-jobs pages as staff made them live, before `turnPagesOf` took sentences out. For the reply check only. */
+export function allJobsTextOf(k: unknown): string {
+  if (k === null || typeof k !== 'object' || Array.isArray(k)) return '';
+  return sanitizePages((k as { pages?: unknown }).pages).filter((p) => !p.oneJob).map((p) => `${p.title}\n${p.text}`).join('\n');
+}
+
 /** A failed knowledge read, with a code for the log (never a text). */
 export class KnowledgeUnreadError extends Error {
   readonly code: string;
@@ -262,15 +268,24 @@ export function knowledgeReader(
  * a turn never waits longer than for the notes alone. A failed section read is told once (a code, never a text) and
  * the turn goes without pages. A failed note read fails the turn's knowledge as before, pages included: a page must
  * not speak on a turn that cannot see the note that corrects it.
+ * After a section read that ran into the time limit no section is read for a minute (S44): a slow table then costs one
+ * turn its three seconds, not every turn.
  */
+export const PAGES_PAUSE_MS = 60_000;
 export function knowledgeWithPagesReader(
   notes: (id: string) => Promise<TurnKnowledge | undefined>,
   read: (id: string) => Promise<Record<string, unknown>>,
   unread: (code: string) => void,
   timeoutMs = KNOWLEDGE_READ_TIMEOUT_MS,
+  clock: () => number = () => Date.now(),
 ): (id: string) => Promise<TurnKnowledge | undefined> {
+  let pausedUntil = 0;
   return async (id) => {
     const pagesOf = async (): Promise<readonly SourcePage[]> => {
+      if (clock() < pausedUntil) {
+        unread('paused');
+        return [];
+      }
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new KnowledgeUnreadError('timeout')), timeoutMs);
@@ -281,7 +296,9 @@ export function knowledgeWithPagesReader(
         if (status !== 'ok') throw new KnowledgeUnreadError(typeof status === 'string' ? status : 'bad_answer');
         return answer.enabled === true ? sanitizePages(answer.pages) : [];
       } catch (err) {
-        unread(knowledgeUnreadCode(err));
+        const code = knowledgeUnreadCode(err);
+        if (code === 'timeout') pausedUntil = clock() + PAGES_PAUSE_MS;
+        unread(code);
         return [];
       } finally {
         if (timer !== undefined) clearTimeout(timer);
