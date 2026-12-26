@@ -655,14 +655,14 @@ describe('multipart validation', () => {
     expect(hasNoStacktrace(res)).toBe(true);
   });
 
-  it('rejects unexpected recording metadata', async () => {
+  it('checks the caller of a recording upload before its form fields', async () => {
     const res = await $r(app)
       .post(`/api/livekit/${validUUID()}/recording`)
       .field('session_override', validUUID2())
       .attach('file', Buffer.from('fake-recording'), 'audio.webm')
-      .expect(400);
+      .expect(401);
 
-    expect(res.body.error.type).toBe('malformed_request');
+    expect(res.body.error).toBe('authentication_required');
     expect(hasNoStacktrace(res)).toBe(true);
   });
 });
@@ -701,11 +701,10 @@ describe('empty and missing fields', () => {
     expect(hasNoStacktrace(res)).toBe(true);
   });
 
-  it('rejects missing file in livekit recording (route-level)', async () => {
+  it('checks the caller of a recording upload before looking for its file', async () => {
     const res = await $r(app).post(`/api/livekit/${validUUID()}/recording`);
 
-    // multer returns 400 for missing file through the route handler
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(401);
     expect(hasNoStacktrace(res)).toBe(true);
   });
 });

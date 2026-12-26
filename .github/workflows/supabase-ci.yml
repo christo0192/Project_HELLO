@@ -35,6 +35,9 @@ on:
       - 'app/supabase/tests/whatsapp_natural_race.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
+      - 'app/api/src/__tests__/dsar-erasure-sql.test.ts'
+      - 'app/api/src/lib/dsar.ts'
+      - 'app/api/src/lib/retention.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-natural-e2e.test.ts'
       - 'app/api/src/integrations/whatsapp/**'
@@ -123,6 +126,9 @@ on:
       - 'app/supabase/tests/whatsapp_natural_race.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
+      - 'app/api/src/__tests__/dsar-erasure-sql.test.ts'
+      - 'app/api/src/lib/dsar.ts'
+      - 'app/api/src/lib/retention.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-natural-e2e.test.ts'
       - 'app/api/src/integrations/whatsapp/**'
@@ -180,6 +186,13 @@ on:
 
 permissions:
   contents: read
+
+# A newer push to the same pull request cancels its older run. Every other run
+# (a push to main, a manual run) is alone in its group, by run id, so nothing
+# cancels it or makes it wait: a cancelled run on main means no deploy.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # 0114 C6: an APPLIED migration is immutable. PR #145 edited 0057 after prod
@@ -391,14 +404,14 @@ jobs:
           cd "$RUNNER_TEMP/pglite"
           npm init -y >/dev/null
           npm install --no-audit --no-fund --save-exact @electric-sql/pglite@0.5.17
-      - name: WhatsApp end to end, Christy 0216 and Lexy 0222 (PGlite + fake Meta; a skip fails)
+      - name: WhatsApp end to end (Christy 0216, Lexy 0222) and candidate deletion on real SQL (PGlite; a skip fails)
         working-directory: app/api
         env:
           WHATSAPP_E2E_PGLITE: ${{ runner.temp }}/pglite
         run: |
           npx vitest run --maxWorkers=1 --testTimeout=120000 --reporter=default --reporter=json \
             --outputFile.json="$RUNNER_TEMP/whatsapp-e2e.json" \
-            src/__tests__/whatsapp-e2e.test.ts src/__tests__/whatsapp-lexy-e2e.test.ts
+            src/__tests__/whatsapp-e2e.test.ts src/__tests__/whatsapp-lexy-e2e.test.ts src/__tests__/dsar-erasure-sql.test.ts
           cat > "$RUNNER_TEMP/whatsapp-e2e-check.mjs" <<'JS'
           import { readFileSync } from 'node:fs';
           const [report, ...files] = process.argv.slice(2);
@@ -412,10 +425,10 @@ jobs:
             console.log(`${f}: ${passed} passed, ${other.length} not passed (${[...new Set(other)].join(', ') || 'none'})`);
             if (!t || passed === 0 || other.length > 0) bad = true;
           }
-          if (bad) { console.error('the WhatsApp e2e suites must run in full here: a skipped or failed test fails the job'); process.exit(1); }
+          if (bad) { console.error('the PGlite suites must run in full here: a skipped or failed test fails the job'); process.exit(1); }
           JS
           node "$RUNNER_TEMP/whatsapp-e2e-check.mjs" "$RUNNER_TEMP/whatsapp-e2e.json" \
-            src/__tests__/whatsapp-e2e.test.ts src/__tests__/whatsapp-lexy-e2e.test.ts
+            src/__tests__/whatsapp-e2e.test.ts src/__tests__/whatsapp-lexy-e2e.test.ts src/__tests__/dsar-erasure-sql.test.ts
 
   whatsapp-tap-test:
     runs-on: ubuntu-latest

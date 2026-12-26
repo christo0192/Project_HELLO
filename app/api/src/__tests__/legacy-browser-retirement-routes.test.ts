@@ -3,10 +3,9 @@
  *
  * With LEGACY_BROWSER_SCREENING_ENABLED=false, POST /api/livekit/start, /invite,
  * /preflight and /exchange answer 410 `browser_screening_retired` BEFORE any
- * validation, database read, quota reservation or provider call. Everything an
- * already-started legacy session needs to finish (worker-context, /complete,
- * the recording routes) stays open: that is the drain. Enabled (the default) the
- * routes behave exactly as before.
+ * validation, database read, quota reservation or provider call. So do /:id/complete
+ * and /:id/recording since the drain ended. The worker's context and the grant
+ * playback route stay open. Enabled (the default) the routes behave as before.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
@@ -412,8 +411,30 @@ describe('retired: POST /api/livekit/exchange', () => {
   });
 });
 
-describe('retired: the drain keeps an already-started session able to finish', () => {
-  it('serves worker-context, completes the session and still refuses new entry', async () => {
+describe('enabled: POST /api/livekit/:id/complete', () => {
+  it('completes the session for the candidate who holds its grant', async () => {
+    process.env.LEGACY_BROWSER_SCREENING_ENABLED = 'true';
+    mocks.validateGrant.mockResolvedValue({ ok: true, payload: { session_id: SESSION } });
+    mocks.transition.mockResolvedValue({ ok: true, conflict: false });
+    mocks.finalize.mockResolvedValue('pending');
+    const session = { status: 'in_progress', started_at: new Date().toISOString(), interview_round_id: null };
+    mocks.from.mockImplementation((table: string) => (table === 'call_sessions'
+      ? { select: () => ({ eq: () => ({ single: async () => ({ data: session, error: null }) }) }) }
+      : { select: () => ({ eq: () => ({ limit: async () => ({ data: [{ id: 'turn-1' }], error: null }) }) }) }));
+    const complete = await request(app())
+      .post(`/api/livekit/${SESSION}/complete`)
+      .set('x-grant-token', GRANT)
+      .send({});
+    expect(complete.status).toBe(202);
+    expect(complete.body.status).toBe('completed');
+    expect(mocks.transition).toHaveBeenCalledWith(
+      SESSION, 'in_progress', 'completed', 'conversation_complete', expect.any(Object),
+    );
+  });
+});
+
+describe('retired: the drain is over', () => {
+  it('serves worker-context and refuses completion and new entry', async () => {
     retire();
     const a = app();
 
@@ -427,61 +448,32 @@ describe('retired: the drain keeps an already-started session able to finish', (
     expect(context.body.ok).toBe(true);
     expect(mocks.resolveWorkerContext).toHaveBeenCalledWith(SESSION, ROOM);
 
-    // 2. The candidate's grant-authenticated completion still works.
+    // 2. Completion is closed even to a grant that would be valid, and changes nothing.
     mocks.validateGrant.mockResolvedValue({ ok: true, payload: { session_id: SESSION } });
-    mocks.transition.mockResolvedValue({ ok: true, conflict: false });
-    mocks.finalize.mockResolvedValue('pending');
-    mocks.from.mockImplementation((table: string) => {
-      if (table === 'call_sessions') {
-        return {
-          select: () => ({
-            eq: () => ({
-              single: async () => ({
-                data: {
-                  status: 'in_progress',
-                  started_at: new Date().toISOString(),
-                  interview_round_id: null,
-                },
-                error: null,
-              }),
-            }),
-          }),
-        };
-      }
-      return {
-        select: () => ({
-          eq: () => ({ limit: async () => ({ data: [{ id: 'turn-1' }], error: null }) }),
-        }),
-      };
-    });
     const complete = await request(a)
       .post(`/api/livekit/${SESSION}/complete`)
       .set('x-grant-token', GRANT)
       .send({});
-    expect(complete.status).toBe(202);
-    expect(complete.body.status).toBe('completed');
-    expect(mocks.transition).toHaveBeenCalledWith(
-      SESSION, 'in_progress', 'completed', 'conversation_complete', expect.any(Object),
-    );
+    expect(complete.status).toBe(410);
+    expect(complete.body).toEqual(GONE_BODY);
+    expect(mocks.validateGrant).not.toHaveBeenCalled();
+    expect(mocks.transition).not.toHaveBeenCalled();
 
     // 3. New legacy entry stays closed in the same breath.
     const start = await request(a).post('/api/livekit/start').send({ candidate_id: CANDIDATE });
     expect(start.status).toBe(410);
   });
 
-  it('does not gate the recording routes (their own answers, never 410)', async () => {
+  it('closes the upload route and leaves the grant playback route open', async () => {
     retire();
     const a = app();
     const grant = await request(a).post('/api/livekit/grant/recording').send({});
     expect(grant.status).toBe(400);
-    const completeNoGrant = await request(a).post(`/api/livekit/${SESSION}/complete`).send({});
-    expect(completeNoGrant.status).toBe(403);
-    expect(completeNoGrant.body).toEqual({ error: 'access_denied' });
     const upload = await request(a)
       .post(`/api/livekit/${SESSION}/recording`)
       .attach('file', Buffer.from('x'), 'recording.webm');
-    expect(upload.status).toBe(401);
-    expect(upload.body).toEqual({ error: 'authentication_required' });
+    expect(upload.status).toBe(410);
+    expect(upload.body).toEqual(GONE_BODY);
   });
 
   it('worker-context is not gated while the worker bearer is still required', async () => {

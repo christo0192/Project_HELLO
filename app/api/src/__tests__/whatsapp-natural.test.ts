@@ -127,11 +127,11 @@ describe('N8, N22: the words of each code', () => {
     });
     expect(renderReply('nat_role', null, '')).toBeNull();
   });
-  it('W21: every new text is plain ASCII, says "not yet confirmed" in the source, and names no pay figure and no AI', () => {
+  it('W21: every new text is plain ASCII, says "confirmed 2026-12-26" in the source, and names no pay figure and no AI', () => {
     const lines = readFileSync(resolve(__dirname, '../integrations/whatsapp/texts-natural.ts'), 'utf8').split('\n');
     const consts = lines.flatMap((l, i) => (/^export const NATURAL_[A-Z_]+\s*=/.test(l) && !l.includes('_STATUS') ? [i] : []));
     expect(consts).toHaveLength(texts.NATURAL_CANDIDATE_TEXTS.length);
-    for (const i of consts) expect(lines[i - 1], lines[i]).toContain('not yet confirmed');
+    for (const i of consts) expect(lines[i - 1], lines[i]).toContain('confirmed 2026-12-26');
     for (const t of texts.NATURAL_CANDIDATE_TEXTS) {
       expect(t).toMatch(/^[\x20-\x7e]+$/);
       expect(t).not.toMatch(/\bAI\b|assistant|salary|\bRs\b|--/i);

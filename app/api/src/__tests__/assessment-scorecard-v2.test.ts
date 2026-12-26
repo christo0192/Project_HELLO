@@ -57,7 +57,7 @@ vi.mock('../lib/logger.js', async (importActual) => {
 // ── Per-table response queue (same harness as the idempotency suite) ──
 const CHAIN = [
   'select', 'insert', 'update', 'upsert', 'delete',
-  'eq', 'neq', 'order', 'limit', 'single', 'maybeSingle',
+  'eq', 'neq', 'is', 'order', 'limit', 'single', 'maybeSingle',
 ] as const;
 
 interface Call { table: string; method: string; args: unknown[] }
