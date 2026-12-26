@@ -67,4 +67,9 @@ Never write a participant's name, identity or attributes to a log: they can hold
 
 ## 4. Switch it off
 
-Unset `PHONE_INBOUND_BOT_ENABLED` and restart the API. Calls that are in the bridge go on and end well.
+1. First and without a restart: set `inbound_bot_on` to false in the phone rules (`phone_dial_rules`). The next
+   caller hears the recorded message. Calls that are in the bridge go on.
+2. When no inbound call is running: unset `PHONE_INBOUND_BOT_ENABLED` and restart the API. The looks at the rooms
+   stop with it, so a call that is still running would no longer be rescued if its bot is lost.
+
+Do step 1 before the API goes back to a version without the inbound database functions.
