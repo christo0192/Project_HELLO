@@ -31,6 +31,7 @@ import request from 'supertest';
 import { createHash } from 'node:crypto';
 import { createApp } from '../app.js';
 import { isPublicRoute, PUBLIC_ROUTES } from '../lib/auth.js';
+import { env } from '../lib/env.js';
 import { setRateLimitStore, MemoryRateLimitStore } from '../lib/rate-limit.js';
 import { vi } from 'vitest';
 
@@ -1975,6 +1976,71 @@ describe('GET /api/recordings/attempts/:attemptId/download (0107)', () => {
       expect.any(Number),
       { download: `recording-attempt-${ATTEMPT}.mp3` },
     );
+  });
+
+  it('reads the recording once and its manifest once, side by side', async () => {
+    configureAttempt();
+    const answer = mockDownload.getMockImplementation()!;
+    let release = () => {};
+    const audio = new Promise<void>((resolve) => { release = resolve; });
+    mockDownload.mockImplementation(async (key: string) => {
+      // The recording comes only after the manifest was asked for.
+      if (key.endsWith('.json')) release(); else await audio;
+      return answer(key);
+    });
+    const app = createTestApp(authAs('admin', 'admin-1'));
+    const res = await request(app)
+      .get(`/api/recordings/attempts/${ATTEMPT}/download`)
+      .set('Authorization', AUTH_HEADER);
+    expect(res.status).toBe(200);
+    expect(mockDownload.mock.calls.map(([key]) => key).sort()).toEqual([`phone-${ATTEMPT}-egress.mp3`, `phone-${ATTEMPT}-egress.mp3.json`]);
+  });
+
+  describe('what is refused, and what is quarantined with it', () => {
+    const KEY = `phone-${ATTEMPT}-egress.mp3`;
+    const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+    const TAMPERED = Buffer.concat([bytes, Buffer.from('tampered')]);
+    const OTHER_TYPE = Buffer.concat([Buffer.from('OggS'), Buffer.from('synthetic-ogg')]);
+    type Read = () => Promise<{ data: unknown; error: unknown }>;
+    const file = (data: Buffer): Read => async () => ({ data, error: null });
+    const manifestOf = (data: Buffer, over: Record<string, unknown> = {}): Read => async () => ({
+      data: new Blob([JSON.stringify({
+        schema_version: 1, object_key: KEY, content_type: 'audio/mpeg', sha256: sha(data), size_bytes: data.length,
+        provider_duration_ms: null, egress_id: null, finalized_at: null, ...over,
+      })]),
+      error: null,
+    });
+    const errorAnswer: Read = async () => ({ data: null, error: { message: 'storage down' } });
+    const cutOff: Read = async () => { throw new Error('connection reset'); };
+    const never: Read = () => new Promise(() => {});
+
+    it.each<[string, { recording: Read; manifest: Read; row?: Record<string, unknown>; status: number; quarantined: string | null }]>([
+      ['a tampered recording, its manifest an error answer', { recording: file(TAMPERED), manifest: errorAnswer, status: 409, quarantined: 'download_reverify_mismatch' }],
+      ['a tampered recording, its manifest cut off', { recording: file(TAMPERED), manifest: cutOff, status: 409, quarantined: 'download_reverify_mismatch' }],
+      ['a tampered recording, its manifest never answering', { recording: file(TAMPERED), manifest: never, status: 409, quarantined: 'download_reverify_mismatch' }],
+      ['another type of file than the row says', {
+        recording: file(OTHER_TYPE), manifest: manifestOf(OTHER_TYPE), status: 409, quarantined: 'download_reverify_mismatch',
+        row: { recording_sha256: sha(OTHER_TYPE), recording_size_bytes: OTHER_TYPE.length },
+      }],
+      ['a manifest of another recording', { recording: file(bytes), manifest: manifestOf(bytes, { sha256: sha(TAMPERED) }), status: 409, quarantined: 'download_reverify_mismatch' }],
+      ['a file over the limit whose row says it is small', { recording: file(Buffer.alloc(env.recordingMaxBytes + 1)), manifest: manifestOf(bytes), status: 409, quarantined: 'download_reverify_oversize' }],
+      ['a good recording, its manifest an error answer', { recording: file(bytes), manifest: errorAnswer, status: 500, quarantined: null }],
+      ['a good recording, its manifest cut off', { recording: file(bytes), manifest: cutOff, status: 500, quarantined: null }],
+      ['a recording that is an error answer', { recording: errorAnswer, manifest: manifestOf(bytes), status: 500, quarantined: null }],
+      ['a recording that is cut off', { recording: cutOff, manifest: manifestOf(bytes), status: 500, quarantined: null }],
+    ])('%s', async (_label, { recording, manifest, row, status, quarantined }) => {
+      configureAttempt(row);
+      mockDownload.mockImplementation((key: string) => (key.endsWith('.json') ? manifest() : recording()));
+      const app = createTestApp(authAs('admin', 'admin-1'));
+      const res = await request(app)
+        .get(`/api/recordings/attempts/${ATTEMPT}/download`)
+        .set('Authorization', AUTH_HEADER)
+        .timeout(5_000);
+      expect(res.status).toBe(status);
+      const calls = mockRpc.mock.calls.filter(([fn]) => fn === 'quarantine_phone_attempt_recording');
+      expect(calls.map(([, args]) => args)).toEqual(quarantined ? [expect.objectContaining({ p_attempt_id: ATTEMPT, p_reason: quarantined })] : []);
+      expect(mockCreateSignedUrl).not.toHaveBeenCalled();
+    });
   });
 
   it.each([['nobody', null], ['someone else', 'someone-else']])('lets an interviewer download an attempt of a session owned by %s (M056)', async (_label, owner) => {

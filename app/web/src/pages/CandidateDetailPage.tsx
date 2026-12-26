@@ -96,7 +96,8 @@ import type { IstDate } from "../lib/ist-datetime";
 import type { PhoneSlot } from "../types";
 import { isAccessRefusal } from "../lib/query/client";
 import { queryKeys } from "../lib/query/keys";
-import { useAppQueryClient, useQueryPrefix } from "../lib/query/scope";
+import { r1Keys } from "../lib/query/r1";
+import { markOld, useAppQueryClient, useQueryPrefix } from "../lib/query/scope";
 import { useRolesQuery } from "../lib/query/candidate-roles";
 import {
   markCandidateWritten,
@@ -344,12 +345,14 @@ export function CandidateDetailPage() {
   // Retry: the held record goes (the loading state shows) and it is read again, the tab decided afresh.
   // A move to another candidate mounts a new page (CandidateDetailRoute). The R1 tab only reports a read
   // that worked: another person's verdict must not wait here for it. Dropping the record unmounts the
-  // tab, so it always reads again.
+  // tab, and what it holds is marked old, so it always reads again.
   const load = useCallback(() => {
     if (!id) return;
     setR1Rounds([]);
     setR1RoundsRead(false);
     setDecidedTab(null);
+    markOld(appQueryClient.client, queryKeys.candidateSub(queryPrefix, id, "r1"));
+    markOld(appQueryClient.client, r1Keys.availability(queryPrefix));
     void appQueryClient.client.resetQueries({ queryKey: queryKeys.candidate(queryPrefix, id), exact: true });
   }, [id, appQueryClient, queryPrefix]);
 
@@ -399,9 +402,9 @@ export function CandidateDetailPage() {
   // ONE attempt list for the page, shared by the Profile rail and the Phone
   // screening tab's call recordings. Each copy is mounted only while its tab is
   // open (one player at a time), so self-loading copies would refetch on every
-  // tab switch. Loaded once the page itself has loaded, as the Profile copy
-  // always was; reset whenever the candidate changes.
-  const phoneAttempts = usePhoneAttemptHistory(id ?? "", Boolean(id && detail));
+  // tab switch. Asked for together with the record, so it is there one answer
+  // sooner; reset whenever the candidate changes.
+  const phoneAttempts = usePhoneAttemptHistory(id ?? "", Boolean(id));
 
   // Silent refresh: re-read the candidate (its session list feeds the Phone
   // screening tab) without unmounting the page. Used when a live call completes.
@@ -414,7 +417,7 @@ export function CandidateDetailPage() {
   if (error)
     return (
       <CandidateShell variant="inset">
-        <CandidateErrorState message={error} onRetry={load} />
+        <CandidateErrorState message={error} onRetry={() => { load(); phoneAttempts.reload(); }} />
       </CandidateShell>
     );
   if (!detail)
@@ -1156,10 +1159,13 @@ function PhoneCycleCard({
   }, [refetchCycles]);
   // After a write here: the card reads again as before, and (design 4d) the record and every list read
   // are marked stale for the next visit.
+  const markWritten = useCallback(() => {
+    markCandidateWritten(appQueryClient.client, queryPrefix, candidateId);
+  }, [appQueryClient, queryPrefix, candidateId]);
   const reloadAfterWrite = useCallback(() => {
     load();
-    markCandidateWritten(appQueryClient.client, queryPrefix, candidateId);
-  }, [load, appQueryClient, queryPrefix, candidateId]);
+    markWritten();
+  }, [load, markWritten]);
 
   const current = data?.cycles.find((cycle) => cycle.cycle_number === data.current_cycle)
     ?? data?.cycles[0]
@@ -1232,6 +1238,8 @@ function PhoneCycleCard({
         : "Phone screening requested. It will be called in an open calling window when capacity allows. No time is promised.");
       reloadAfterWrite();
     } catch (e) {
+      // The answer may be lost after the write was done, so the next visit asks again.
+      markWritten();
       if (e instanceof ApiError && duplicateHoldErrorMessage(e.message)) {
         // The request created (or adopted) the engagement and ensure HELD it,
         // so close the confirmation and re-read: the card then shows the hold
@@ -1263,6 +1271,7 @@ function PhoneCycleCard({
         : "Hold released. The screening is still waiting on another prerequisite before it can be called.");
       reloadAfterWrite();
     } catch (e) {
+      markWritten();
       setMessage(e instanceof ApiError
         ? duplicateHoldErrorMessage(e.message) ?? e.message
         : "The hold could not be released.");
@@ -1284,6 +1293,7 @@ function PhoneCycleCard({
         : `Re-screen cycle ${result.cycle_number ?? ""} requested. It will be called in an open calling window when capacity allows. No time is promised.`);
       reloadAfterWrite();
     } catch (e) {
+      markWritten();
       setMessage(e instanceof ApiError ? e.message : "The re-screen request could not be created.");
     } finally {
       setRequesting(false);
@@ -1318,6 +1328,7 @@ function PhoneCycleCard({
       setSlotDialogOpen(false);
       reloadAfterWrite();
     } catch (e) {
+      markWritten();
       if (e instanceof ApiError && e.message === "not_phone_screened") {
         // The same permanent refusal as the phone request: no slot can ever
         // be booked for a public R1 booking import, so the grid is no use.
@@ -1349,6 +1360,7 @@ function PhoneCycleCard({
       setSelectedSlot(null);
       reloadAfterWrite();
     } catch (e) {
+      markWritten();
       setMessage(e instanceof ApiError ? e.message : "The appointment could not be cancelled.");
     } finally {
       setSavingAppointment(false);
@@ -1366,6 +1378,7 @@ function PhoneCycleCard({
         : "Replacement number verified. Request a re-screen when ready.");
       reloadAfterWrite();
     } catch (e) {
+      markWritten();
       setMessage(e instanceof ApiError && e.message === "candidate_name_missing"
         ? "This candidate has no name yet, and Christy confirms the name first. Add the name in Ashby, then save the number."
         : e instanceof ApiError ? e.message : "The number could not be verified.");
