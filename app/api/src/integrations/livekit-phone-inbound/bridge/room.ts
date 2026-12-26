@@ -13,13 +13,14 @@
  * empty before our bot was sent, or if it is empty now.
  *
  * ── THE LONGEST A CALLER SITS ALONE ───────────────────────────────────
- * The bot dies right after the hand-over: the caller hears nothing until they hang up, or until the room goes.
- *   - it had not said a word to the API: 60 s lease from the admission + 30 s until the lease is collected
- *     + 15 s rule of the look at the rooms + 60 s until the next look = 165 s after the call was admitted;
- *   - it had reported the caller and died then: 240 s lease from its last heartbeat (PHONE_LEASE_SECONDS)
- *     + 120 s grace of an answered call + the same 30 + 15 + 60 s = 465 s after that heartbeat.
- * With the default settings, the database answering, and an API process running. Above all of it stands the
- * bridge's own time limit of 1800 s.
+ * The bot dies after the hand-over, before or after its first word: the caller hears nothing until the room
+ * goes, which ends the bridge. Nobody waits for the lease. Counted from the moment LiveKit shows the bot gone
+ * (a killed process stays in the room until LiveKit notices):
+ *   - the process that gave the bridge looks every 5 s: at most 5 + 15 = 20 s, then the recorded message;
+ *   - if that process is gone too, the look at all rooms every 60 s needs two looks: at most 120 s. The caller
+ *     then hears the message only if the bot had not begun; after a first word the call just ends.
+ * Not found by either: a bot that is in the room and silent, and a database that cannot say whose room it is.
+ * Those end with the bridge's own limit of 1800 s, or with the caller hanging up.
  *
  * Every wait has an end and nothing here rejects.
  */
@@ -98,6 +99,8 @@ export const DISPATCH_WAIT_MS = 1_000;
 export const LIST_WAIT_MS = 1_000;
 export const DELETE_WAIT_MS = 3_000;
 export const JOIN_POLL_MS = 100;
+/** A caller alone for this long has lost the bot, or was left behind by it. */
+export const ALONE_MS = 15_000;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const PHONE_ROOM_RE = /^phone-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
@@ -213,6 +216,38 @@ export function createInboundRooms(d: InboundRoomDeps) {
     }
   }
 
+  /** Since when a caller has been alone in a room of ours, by session. */
+  const lone = new Map<string, number>();
+  /** For how many milliseconds the caller has been seen alone; null when there is company, or no caller. */
+  function aloneFor(sessionId: string, inside: ReadonlyArray<PhoneRoomParticipantLike>): number | null {
+    const people = inside.filter((p) => !isRecorder(p));
+    if (people.length !== 1 || !isSip(people[0]!)) {
+      lone.delete(sessionId);
+      return null;
+    }
+    const since = lone.get(sessionId) ?? Date.now();
+    lone.set(sessionId, since);
+    return Date.now() - since;
+  }
+
+  /**
+   * One look at the room of a call that was bridged and is not over: true when its bot is lost and the room
+   * was taken away. A caller is only sent to a bot, so a caller who is alone for 15 seconds has lost it. The
+   * newest attempt must still be an inbound one: on an outbound call the person may come first.
+   */
+  async function takeAwayIfAlone(sessionId: string, onTaking: () => void): Promise<boolean> {
+    const inside = await list(`phone-${sessionId}`);
+    if (inside === null || (aloneFor(sessionId, inside) ?? 0) < ALONE_MS) return false;
+    const read = await within(() => d.calls.orphanRead([sessionId]), LIST_WAIT_MS * 2);
+    const row = read.state === 'ok' ? read.value.find((r) => r.sessionId === sessionId) : undefined;
+    if (!row?.found || row.kind !== 'inbound') return false;
+    d.note('phone_inbound_bot_lost');
+    onTaking();
+    lone.delete(sessionId);
+    await deleteRoom(`phone-${sessionId}`);
+    return true;
+  }
+
   async function deleteRoom(roomName: string): Promise<void> {
     if (sessionOfRoom(roomName) === null) return;
     const gone = await within(async () => {
@@ -242,31 +277,42 @@ export function createInboundRooms(d: InboundRoomDeps) {
 
   /**
    * One pass over all rooms, for a caller's leg that was left behind (the bot is gone, or somebody else made
-   * the room). Deletes only the room of an inbound call that ended more than 15 seconds ago, and only when
-   * that caller is alone in it: with a bot there the call may still be closing. Any other caller leg without
-   * a live attempt is only counted in the log: it may be outbound's. Unsure means keep.
+   * the room). Deletes only the room of an inbound call whose caller is alone in it: with a bot there the call
+   * may still be closing. The call ended more than 15 seconds ago, or it is live and the caller was alone at
+   * the last look too. Any other caller leg without a live attempt is only counted in the log: it may be
+   * outbound's. Unsure means keep.
    */
   async function sweepLeftLegs(): Promise<void> {
     const rooms = await within(() => d.admin.listRooms(), DELETE_WAIT_MS);
     if (rooms.state !== 'ok') return d.note('phone_inbound_orphan_list_failed');
     const withCaller: string[] = [];
-    const alone = new Set<string>();
+    const alone = new Map<string, number>();
+    const there = new Set(rooms.value.map((r) => sessionOfRoom(r.name)));
+    for (const sessionId of lone.keys()) if (!there.has(sessionId)) lone.delete(sessionId);
     for (const room of rooms.value) {
       const sessionId = sessionOfRoom(room.name);
       if (sessionId === null || !(Date.now() - room.createdAtMs > 60_000) || room.participants < 1) continue;
-      const inside = (await list(room.name))?.filter((p) => !isRecorder(p)) ?? [];
+      const inside = await list(room.name);
+      if (inside === null) continue;
+      const ms = aloneFor(sessionId, inside);
       if (!inside.some(isSip)) continue;
       withCaller.push(sessionId);
-      if (inside.length === 1) alone.add(sessionId);
+      if (ms !== null) alone.set(sessionId, ms);
     }
     if (withCaller.length === 0) return;
     const read = await within(() => d.calls.orphanRead(withCaller), DELETE_WAIT_MS);
     if (read.state !== 'ok') return d.note('phone_inbound_orphan_read_failed');
     for (const sessionId of withCaller) {
       const row = read.value.find((r) => r.sessionId === sessionId);
-      if (row?.found && row.state !== null && LIVE_STATES.has(row.state)) continue;
+      if (row?.found && row.state !== null && LIVE_STATES.has(row.state)) {
+        if (row.kind !== 'inbound' || (alone.get(sessionId) ?? 0) < ALONE_MS) continue;
+        d.note('phone_inbound_bot_lost');
+        lone.delete(sessionId);
+        await deleteRoom(`phone-${sessionId}`);
+        continue;
+      }
       const endedAt = row?.endedAt == null ? Number.NaN : Date.parse(row.endedAt);
-      if (alone.has(sessionId) && row?.found && row.kind === 'inbound' && row.state !== null && Date.now() - endedAt > 15_000) {
+      if (alone.has(sessionId) && row?.found && row.kind === 'inbound' && row.state !== null && Date.now() - endedAt > ALONE_MS) {
         d.note('phone_inbound_orphan_room_deleted');
         await deleteRoom(`phone-${sessionId}`);
       } else {
@@ -275,7 +321,7 @@ export function createInboundRooms(d: InboundRoomDeps) {
     }
   }
 
-  return { prepare, dispatch, waitForBot, deleteRoom, deleteRoomIfOver, sweepLeftLegs };
+  return { prepare, dispatch, waitForBot, deleteRoom, deleteRoomIfOver, takeAwayIfAlone, sweepLeftLegs };
 }
 
 export type InboundRooms = ReturnType<typeof createInboundRooms>;
