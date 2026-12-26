@@ -105,7 +105,9 @@ Procedure (all times IST):
 Transient drift-check failure. The drift script checks all three functions and
 then fails the job if any check failed. A log line `drift check could not query`
 or `drift check got no readable position` is transient (for example a dropped
-connection); `PROD FUNCTION DRIFT ... (position 0)` is real drift. After a
+connection); `PROD FUNCTION DRIFT` (position 0, or the function does not exist)
+is real drift. The script sends one query for its whole list, so a failed query
+means that no function was checked. After a
 transient failure `migrate-production` has already applied 0118 and every app
 deploy is skipped. That state is safe (0118 is additive and compatible with the
 old apps) but nothing is deployed. Recover inside the window by re-running the
