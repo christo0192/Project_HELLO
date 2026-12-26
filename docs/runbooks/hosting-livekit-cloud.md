@@ -19,7 +19,7 @@ Verified from the public `livekit/agents` repository at tag
 
 | Command | Purpose | Verification |
 | --- | --- | --- |
-| `python agent.py start` | Production worker: connects to the LiveKit server/Cloud project using `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`; supports `--drain-timeout` for job drain on shutdown. | Syntax verified from 1.6.4 source; container ENTRYPOINT. Provider-connected drain behavior = OWNER_VERIFY. |
+| `python agent.py start` | Production worker: connects to the LiveKit server/Cloud project using `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`; supports `--drain-timeout` for job drain on shutdown. | Syntax verified from 1.6.4 source; the container ENTRYPOINT runs it through `worker_main.py`. Provider-connected drain behavior = OWNER_VERIFY. |
 | `python agent.py dev` | Development worker mode (watch/reload). | Syntax verified from 1.6.4 source. Not the container default. |
 | `python agent.py console` | Local mic/speaker console; no LiveKit room needed. | Syntax verified from 1.6.4 source. Development only. |
 | `python agent.py download-files` | Legacy per-script command that invokes each plugin's `download_files()`. The 1.6.4 source prints a deprecation note pointing to the module command. | Existence verified from 1.6.4 source. Not needed by the current worker because no custom VAD/turn-detector weights are configured. |
@@ -36,7 +36,11 @@ none are claimed successful here.
 - Multi-stage `python:3.12-slim` image; non-root `USER 1000:1000`; writable
   bounded HOME/cache; minimal copy context (worker sources only).
 - No `.env`, VCS, venv, caches, tests, or docs are copied into the image.
-- Production entrypoint: `python agent.py start`.
+- Production entrypoint: `python worker_main.py start`. The launcher only imports
+  `agent` and starts it, so that `agent.py` is read from its compiled copy;
+  `python agent.py start` does the same work and only starts slower.
+- The image ships compiled Python (standard library, packages, worker files). A
+  `.py` file edited inside a running machine is therefore not picked up.
 - No HEALTHCHECK and no fake readiness server: the SDK worker exposes no HTTP
   readiness endpoint.
 - Local validation (owner or verifier, requires Docker):

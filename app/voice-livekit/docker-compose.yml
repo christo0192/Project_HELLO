@@ -6,7 +6,7 @@
 # local dev only, from an operator-supplied .env that is never committed.
 #
 # Truthful boundaries:
-#  - The container runs the production command `python agent.py start`.
+#  - The container runs the production command `python worker_main.py start`.
 #  - Signal/drain behavior is provided by the LiveKit Agents SDK
 #    (--drain-timeout / LIVEKIT_WORKER_DRAIN_SEC); runtime proof against a
 #    live project is OWNER_VERIFY, not claimed here.

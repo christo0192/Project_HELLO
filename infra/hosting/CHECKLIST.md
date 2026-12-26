@@ -13,7 +13,7 @@ Nothing here is claimed done by the repository.
 - [ ] Verify the current agent-deployment command surface (`lk --help`,
       official Cloud Agents docs) at execution time.
 - [ ] Deploy the image built from `app/voice-livekit` (production entrypoint
-      `python agent.py start`).
+      `python worker_main.py start`).
 - [ ] Decide and verify the `download-files` model-weights strategy per current
       official guidance (not executed in CI).
 - [ ] Confirm region/residency and DPA evidence.
