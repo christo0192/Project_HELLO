@@ -1297,6 +1297,28 @@ describe('POST /api/roles/draft is rate limited apart from the rest of /api/role
     expect(viewer.status).toBe(403);
   });
 
+  it('M067 Sources: a link, a file and Read again have ten an hour per person, which a refused one does not use up (S37); the rest keeps the area bucket', async () => {
+    // Each is a fetch or an upload, a scan and a parse (design section 10). Sources is off here, so every one is
+    // refused with 503 and its place in the bucket is given back. That accepted ones use it up, and that the three
+    // routes share it, is in whatsapp-sources-routes.test.ts.
+    const app = createAuthedApp(makeAdmin());
+    const base = '/api/bot-knowledge/sources';
+    const id = '0f000000-0000-4000-8000-000000000501';
+    const send = (path: string) => request(app).post(`${base}${path}`).set('Authorization', VALID_TOKEN).send({});
+    const paths = ['/link', '/file', `/${id}/read`];
+    // Also written another way: the router takes these spellings, so the bucket must too.
+    for (const path of [...paths, ...paths, ...paths, ...paths, '/LINK', '/link/']) {
+      const res = await send(path);
+      expect([path, res.status, res.headers['x-ratelimit-limit'], res.headers['x-ratelimit-remaining']]).toEqual([path, 503, '10', '9']);
+    }
+    const press = await send(`/${id}/archive`);
+    expect([press.status, press.headers['x-ratelimit-limit']]).toEqual([503, '100']);
+    const viewer = await request(createAuthedApp(makeViewer())).get(base).set('Authorization', VALID_TOKEN);
+    expect(viewer.status).toBe(403);
+    const interviewer = await request(createAuthedApp(makeInterviewer())).get(base).set('Authorization', VALID_TOKEN);
+    expect(interviewer.status).toBe(403);
+  });
+
   it('M057 Bot knowledge: the editor\'s live check has its own roomier bucket and does not spend the area\'s', async () => {
     // The live check runs on every pause while typing (a regex, no database): typing must never use up the
     // bucket that saving needs (review web minor 15).
