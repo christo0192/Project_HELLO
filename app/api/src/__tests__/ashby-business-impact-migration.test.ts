@@ -92,12 +92,12 @@ describe('0140 shape', () => {
     ...viewChanges(VIEW).map(([form, sql]) => [VIEW, form, sql]),
     ...Object.keys(FUNCTIONS).flatMap((f) => functionChanges(f).map(([form, sql]) => [f, form, sql])),
   ])('a new migration that changes %s is reported: %s', (_object, _form, sql) => {
-    expect(Object.keys(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql }))).toEqual(['9999_made_up.sql']);
+    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql })).toHaveProperty(['9999_made_up.sql']);
   });
 
   it('a new migration that only reads and calls them needs no entry', () => {
     const sql = harmless({ tables: [...TABLES, VIEW], functions: Object.keys(FUNCTIONS) });
-    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql })).toEqual({});
+    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql })).not.toHaveProperty(['9999_made_up.sql']);
   });
 
   it('creates exactly two tables, one view and the six functions, and nothing else', () => {

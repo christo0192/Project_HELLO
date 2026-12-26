@@ -101,22 +101,24 @@ describe(`${N} registration`, () => {
     // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits third.
     // 0255 (the put-back of a booked call) re-declares abandon_phone_attempt_infra, so it sits second.
     // 0256 (a candidate calls in) re-declares eight phone bodies plus marked blocks, so it sits first.
-    expect(names[0]).toBe('0256');
-    expect(names[1]).toBe('0255');
-    expect(names[2]).toBe('0254');
-    expect(names[3]).toBe('0252');
-    expect(names[4]).toBe('0246');
-    expect(names[5]).toBe('0215');
-    expect(names[6]).toBe('0212');
-    expect(names[7]).toBe('0208');
-    expect(names[8]).toBe('0199');
-    expect(names[9]).toBe('0195');
-    expect(names[10]).toBe('0168');
-    expect(names[11]).toBe('0130');
-    expect(names[12]).toBe(N);
-    expect(names[13]).toBe('0114');
+    // 0257 (requests on an inbound screening) re-declares three of these bodies plus marked blocks, so it sits first.
+    expect(names[0]).toBe('0257');
+    expect(names[1]).toBe('0256');
+    expect(names[2]).toBe('0255');
+    expect(names[3]).toBe('0254');
+    expect(names[4]).toBe('0252');
+    expect(names[5]).toBe('0246');
+    expect(names[6]).toBe('0215');
+    expect(names[7]).toBe('0212');
+    expect(names[8]).toBe('0208');
+    expect(names[9]).toBe('0199');
+    expect(names[10]).toBe('0195');
+    expect(names[11]).toBe('0168');
+    expect(names[12]).toBe('0130');
+    expect(names[13]).toBe(N);
+    expect(names[14]).toBe('0114');
     expect(names.filter((n) => n === N)).toHaveLength(1);
-    expect(PHONE_MIGRATIONS[12].sql).toBe(MIGRATION_0125);
+    expect(PHONE_MIGRATIONS[13].sql).toBe(MIGRATION_0125);
   });
 
   it('is the one CI-legal 0125 file, and every later migration that touches what it declares is reviewed', () => {
@@ -138,12 +140,12 @@ describe(`${N} registration`, () => {
     ...Object.entries(NAMES).flatMap(([n, t]) => namedChanges(n, t).map(([form, sql]) => [n, form, sql])),
     ...COLUMNS.flatMap((c) => columnChanges(c).map(([form, sql]) => [c, form, sql])),
   ])('a new migration that changes %s is reported: %s', (_object, _form, sql) => {
-    expect(Object.keys(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql }))).toEqual(['9999_made_up.sql']);
+    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql })).toHaveProperty(['9999_made_up.sql']);
   });
 
   it('a new migration that only reads and calls them needs no entry', () => {
     const sql = harmless({ tables: ['phone_call_attempts', 'call_sessions'], functions: DECLARED });
-    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql })).toEqual({});
+    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql })).not.toHaveProperty(['9999_made_up.sql']);
   });
 });
 

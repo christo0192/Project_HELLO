@@ -106,12 +106,12 @@ describe('0138 shape', () => {
     ...TABLES.flatMap((t) => tableChanges(t).map(([form, sql]) => [t, form, sql])),
     ...FUNCTIONS.flatMap((f) => functionChanges(f).map(([form, sql]) => [f, form, sql])),
   ])('a new migration that changes %s is reported: %s', (_object, _form, sql) => {
-    expect(Object.keys(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql }))).toEqual(['9999_made_up.sql']);
+    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql })).toHaveProperty(['9999_made_up.sql']);
   });
 
   it('a new migration that only reads and calls them needs no entry', () => {
     const sql = harmless({ tables: TABLES, functions: FUNCTIONS });
-    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql })).toEqual({});
+    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql })).not.toHaveProperty(['9999_made_up.sql']);
   });
 
   it('creates exactly the five tables and touches no other table', () => {

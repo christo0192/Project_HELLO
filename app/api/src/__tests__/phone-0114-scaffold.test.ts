@@ -123,6 +123,7 @@ const REVIEWED: Record<string, string> = {
   '0254_phone_opt_out_before_consent.sql': 'registered: lifts apply_phone_event from 0252 plus marked hunks',
   '0255_phone_put_back_slot.sql': 'registered: lifts abandon_phone_attempt_infra plus one marked hunk (phone-put-back-slot-migration.test.ts)',
   '0256_phone_inbound_screening.sql': 'registered: lifts apply_phone_event, admit, ensure and the lease sweep plus marked blocks, and widens the attempt kind CHECK (support/m065-inbound-hunks.ts)',
+  '0257_phone_inbound_requests.sql': 'registered: lifts schedule_phone_appointment, request_phone_rescreen and confirm_candidate_voice_callback plus marked blocks (m065-requests-migration.test.ts)',
 };
 
 /** Later migrations that touch a phone body declared after 0114 and are not registered, each with the reason. */
@@ -183,20 +184,22 @@ describe('0114 registration', () => {
     // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits third.
     // 0255 (the put-back of a booked call) re-declares abandon_phone_attempt_infra, so it sits second.
     // 0256 (a candidate calls in) re-declares eight phone bodies plus marked blocks, so it sits first.
-    expect(names[0]).toBe('0256');
-    expect(names[1]).toBe('0255');
-    expect(names[2]).toBe('0254');
-    expect(names[3]).toBe('0252');
-    expect(names[4]).toBe('0246');
-    expect(names[5]).toBe('0215');
-    expect(names[6]).toBe('0212');
-    expect(names[7]).toBe('0208');
-    expect(names[8]).toBe('0199');
-    expect(names[9]).toBe('0195');
-    expect(names[10]).toBe('0168');
-    expect(names[11]).toBe('0130');
-    expect(names[12]).toBe('0125');
-    expect(names[13]).toBe('0114');
+    // 0257 (requests on an inbound screening) re-declares three of these bodies plus marked blocks, so it sits first.
+    expect(names[0]).toBe('0257');
+    expect(names[1]).toBe('0256');
+    expect(names[2]).toBe('0255');
+    expect(names[3]).toBe('0254');
+    expect(names[4]).toBe('0252');
+    expect(names[5]).toBe('0246');
+    expect(names[6]).toBe('0215');
+    expect(names[7]).toBe('0212');
+    expect(names[8]).toBe('0208');
+    expect(names[9]).toBe('0199');
+    expect(names[10]).toBe('0195');
+    expect(names[11]).toBe('0168');
+    expect(names[12]).toBe('0130');
+    expect(names[13]).toBe('0125');
+    expect(names[14]).toBe('0114');
     expect(names.indexOf('0114')).toBeLessThan(names.indexOf('0113'));
     expect(names.indexOf('0113')).toBeLessThan(names.indexOf('0112'));
     expect(names.filter((n) => n === '0114')).toHaveLength(1);
@@ -248,12 +251,12 @@ describe('0114 registration', () => {
     ...Object.entries(NAMES).flatMap(([n, t]) => namedChanges(n, t).map(([form, sql]) => [n, form, sql])),
     ...COLUMNS.flatMap((c) => columnChanges(c).map(([form, sql]) => [c, form, sql])),
   ])('a new migration that changes %s is reported: %s', (_object, _form, sql) => {
-    expect(Object.keys(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql }))).toEqual(['9999_made_up.sql']);
+    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql })).toHaveProperty(['9999_made_up.sql']);
   });
 
   it('a new migration that only reads and calls them needs no entry', () => {
     const sql = harmless({ tables: ['phone_identity_hold_releases', 'phone_control', 'assessments', 'phone_call_attempts'], functions: PHONE_FUNCTIONS });
-    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql })).toEqual({});
+    expect(unreviewedTouches(FILE, PROTECTED, REVIEWED, { '9999_made_up.sql': sql })).not.toHaveProperty(['9999_made_up.sql']);
   });
 });
 

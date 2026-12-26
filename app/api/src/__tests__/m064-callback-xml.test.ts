@@ -426,11 +426,11 @@ describe('createPlivoCallbackStore: exact RPC names, argument names and answer m
     }
   });
 
-  it('the outcome codes are exactly those of chk_phone_inbound_outcome (0250)', () => {
+  it('the outcome codes are exactly those of chk_phone_inbound_outcome (0250, widened by 0257)', () => {
     expect([...CALLBACK_OUTCOMES]).toEqual([
       'stamped', 'again', 'in_call', 'closed', 'booked', 'soon', 'out_of_hours', 'tomorrow',
       'unmatched', 'opted_out', 'opt_out_no_candidate', 'opt_out_failed', 'opt_out_cancelled',
-      'no_key', 'rate_limited',
+      'no_key', 'rate_limited', 'bridged', 'caller_left',
     ]);
   });
 });

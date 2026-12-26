@@ -172,6 +172,10 @@
 # of its own body, the rule constants on their value. A migration that changes such a value, or gives one of the
 # two server hooks a body, changes its line here. Appended at the end only.
 #
+# 0257 (M065, requests on an inbound screening) re-declares ten more the same way, on the same marker, and adds
+# three functions, each pinned on a word of its own body. It also re-declares 0256's phone_inbound_marker_hold
+# and phone_inbound_clear_marker, whose lines now carry that marker. Appended at the end only.
+#
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
 # regprocedure cast" means in the notes above. No PII is queried or printed.
@@ -319,8 +323,8 @@ CHECKS=(
   "screening_v2.phone_inbound_pick_engagement(text,timestamptz)|closed_out"
   "screening_v2.phone_inbound_capacity_full(timestamptz)|phone_inbound_max_live"
   "screening_v2.phone_inbound_hour_full(text,timestamptz)|least(c.calls, 6)"
-  "screening_v2.phone_inbound_marker_hold(uuid,boolean)|held_wrong_person"
-  "screening_v2.phone_inbound_clear_marker(uuid,timestamptz,boolean)|not_marked"
+  "screening_v2.phone_inbound_marker_hold(uuid,boolean)|M065 inbound"
+  "screening_v2.phone_inbound_clear_marker(uuid,timestamptz,boolean)|M065 inbound"
   "screening_v2.end_phone_inbound_attempt_unbridged(uuid,text,timestamptz)|worker_no_join"
   "screening_v2.end_phone_inbound_attempt_for_call(text,text,timestamptz)|end_phone_inbound_attempt_unbridged"
   "screening_v2.open_phone_inbound_cycle(uuid,timestamptz)|application_not_live"
@@ -330,6 +334,19 @@ CHECKS=(
   "screening_v2.phone_inbound_mark_barrier(text,timestamptz)|not_live"
   "screening_v2.phone_session_inbound_context(uuid)|inbound_dialled_before"
   "screening_v2.phone_inbound_orphan_read(uuid[])|unnest"
+  "screening_v2.phone_callback_hangup(text,integer,timestamptz)|M065 inbound"
+  "screening_v2.phone_callback_digits(text,text,text,timestamptz)|M065 inbound"
+  "screening_v2.phone_callback_report(date,date)|M065 inbound"
+  "screening_v2.phone_callback_press(uuid,timestamptz)|M065 inbound"
+  "screening_v2.whatsapp_tap_press(uuid,timestamptz)|M065 inbound"
+  "screening_v2.partner_press_call_now(uuid,uuid,timestamptz)|M065 inbound"
+  "screening_v2.schedule_phone_appointment(uuid,timestamptz,timestamptz,text,uuid,integer,timestamptz)|M065 inbound"
+  "screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)|M065 inbound"
+  "screening_v2.whatsapp_plan(timestamptz,integer,integer,integer,boolean,text[])|M065 inbound"
+  "screening_v2.confirm_candidate_voice_callback(uuid,timestamptz,timestamptz)|M065 inbound"
+  "screening_v2.phone_inbound_mark_bridged(text,timestamptz)|not_answered"
+  "screening_v2.phone_inbound_bot_lost(text,timestamptz)|greeted_at = p_now"
+  "screening_v2.phone_inbound_guard_hold(uuid)|phone_inbound_unbridged_guard"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then
