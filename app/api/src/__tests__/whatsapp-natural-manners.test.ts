@@ -9,7 +9,7 @@ import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { knowledgeWithPagesReader } from '../integrations/whatsapp/knowledge.js';
 import { proposeLexyReply, type LexyChatInput } from '../integrations/whatsapp/lexy-chat.js';
 import { runLexyChatTick } from '../integrations/whatsapp/lexy-chat-worker.js';
-import { CHAT_RULE, chatVoiceOf, christyCanDo, lexyCanDo, mayAskWhoSheIs, naturalNoDetail, repeatedAnswer, saysSheIsAi, unansweredOf, withoutAiLine } from '../integrations/whatsapp/natural-manners.js';
+import { CHAT_RULE, chatVoiceOf, christyCanDo, lexyCanDo, mayAskWhoSheIs, naturalNoDetail, repeatedAnswer, saysSheIsAi, unansweredOf, withoutAiLine, type NoDetailTurn } from '../integrations/whatsapp/natural-manners.js';
 import { BOOK_LIST_BODIES, panelText, renderReply } from '../integrations/whatsapp/render.js';
 import { NATURAL_DRAFT_TEXTS, HINGLISH_TEXT_CODES, NATURAL_NO_DETAIL_CONFIRMED, NATURAL_WHICH_ROLE_HI } from '../integrations/whatsapp/texts-natural-draft.js';
 import { NATURAL_TEXT_CODES } from '../integrations/whatsapp/texts-natural.js';
@@ -65,7 +65,7 @@ describe('N48: chat_rule and can_do', () => {
 
 describe('N48: nobody asked, so she does not say she is an AI', () => {
   it.each([
-    ["Hi! I'm Christy, an AI assistant. The role is in Bengaluru.", 'The role is in Bengaluru.'],
+    ["Hi! I'm Christy, an AI assistant. The role is in Bengaluru.", "Hi! I'm Christy. The role is in Bengaluru."],
     ["I'm an AI assistant at Interview Kickstart. The role is in Bengaluru.", 'The role is in Bengaluru.'],
     ["I'm Lexy, an AI interviewer at Interview Kickstart, and the interview is online.", "I'm Lexy from Interview Kickstart and the interview is online."],
     ['As an AI assistant, I can only share what the job details say.', 'I can only share what the job details say.'],
@@ -147,7 +147,7 @@ describe('N48: the same answer again', () => {
     expect(on).toMatch(/handoff|unknown/);
     const off = await tick(bot, said, h, { natural: false });
     expect(off).not.toContain('As I mentioned');
-    expect(off).toContain(NO_DETAIL_VARIANTS[1]);
+    expect(off).toContain(bot === 'christy' ? NO_DETAIL_VARIANTS[1] : 'lexy_unknown_2');
   });
   it('in the words of their language, once, and never for a "no detail" line', () => {
     expect(repeatedAnswer(said, 'hinglish', true)).toBe(`Jaisa maine bataya: ${said}`);
@@ -160,7 +160,7 @@ describe('N48: the same answer again', () => {
 });
 
 describe('N48, N51: T14 and T15 wait for the owner', () => {
-  const turn = { last: null, language: 'en' as const, hinglish: false, canBook: true, job: JOB, asked: ['What is the growth plan?'] };
+  const turn: NoDetailTurn = { last: null, language: 'en', hinglish: false, canBook: true, job: JOB, asked: ['What is the growth plan?'] };
   it('not confirmed: today\'s lines, on every natural turn of both bots', async () => {
     expect(NATURAL_NO_DETAIL_CONFIRMED).toBe(false);
     expect(naturalNoDetail(turn)).toBeNull();
@@ -170,7 +170,7 @@ describe('N48, N51: T14 and T15 wait for the owner', () => {
     }
   });
   it('once confirmed: the first time what she can do now, the second time what they have not just asked', () => {
-    const say = (t: Partial<typeof turn> & { language?: 'en' | 'hinglish' | 'hi'; last?: string | null }) => naturalNoDetail({ ...turn, ...t }, true);
+    const say = (t: Partial<NoDetailTurn>) => naturalNoDetail({ ...turn, ...t }, true);
     const first = say({})!;
     expect(first).toBe("I don't have that detail here. I can tell you more about the role or set a time for the call.");
     expect(say({ canBook: false })).toBe("I don't have that detail here. I can tell you more about the role.");
@@ -191,7 +191,7 @@ describe('N48, N51: T14 and T15 wait for the owner', () => {
 describe('N8, N50: the Hinglish texts', () => {
   const SLOT = '202611041530';
   const CODES = ['fallback', 'fallback_buttons', 'handoff', 'yes_in_hours', 'yes_soon', 'yes_out_of_hours', 'tomorrow', 'no_more_deferrals', 'not_interested', 'stop', 'late_yes', 'confirm_no', 'confirm_yes', 'confirm_tomorrow', 'confirm_stop',
-    'tap_calling', 'tap_soon', 'tap_out_of_hours', 'tap_tomorrow', 'tap_booked', 'tap_closed', 'tap_missed', 'tap_lapsed', ...NATURAL_TEXT_CODES, `bkask_${SLOT}`, `bkok_${SLOT}`, `bkmoved_${SLOT}`, `bkhave_${SLOT}`, `bktaken_${SLOT}`, 'bknone', 'bkcancelled',
+    'tap_calling', 'tap_soon', 'tap_out_of_hours', 'tap_tomorrow', 'tap_booked', 'tap_closed', 'tap_missed', 'tap_lapsed', ...Object.keys(NATURAL_TEXT_CODES), 'nat_fb_b', `bkask_${SLOT}`, `bkok_${SLOT}`, `bkmoved_${SLOT}`, `bkhave_${SLOT}`, `bktaken_${SLOT}`, 'bknone', 'bkcancelled',
     'lexy_fallback', 'lexy_link', 'lexy_booked', 'lexy_confirm_no', 'lexy_confirm_stop', 'lexy_not_interested'];
   const ctx = { firstName: 'Asha', jobTitle: 'Sales Associate' } as never as object;
   const words = (code: string, voice: string | null) => renderReply(code, null, code === 'nat_role' ? 'You have more than one application with us. Which one is this about?\n1. Sales Associate\n2. Support Lead' : 'x', { ...ctx, voice } as never);
@@ -232,8 +232,8 @@ describe('N8, N50: the Hinglish texts', () => {
   it('"which one": the first line only; the panel shows the words that were sent', () => {
     const text = 'You have more than one application with us. Which one is this about?\n1. Sales Associate\n2. Support Lead';
     expect(words('nat_role', 'hi')?.body).toBe(`${NATURAL_WHICH_ROLE_HI}\n1. Sales Associate\n2. Support Lead`);
-    expect(panelText('nat_role', null, text, { voice: 'hi' } as never)).toBe(words('nat_role', 'hi')?.body);
-    expect(panelText('nat_role', null, text, { voice: 'en' } as never)).toBe(text);
+    expect(panelText('reply', 'nat_role', text, null, null, null, { voice: 'hi' })).toBe(words('nat_role', 'hi')?.body);
+    expect(panelText('reply', 'nat_role', text, null, null, null, { voice: 'en' })).toBe(text);
   });
   it('W16: the contact line after the two old fallbacks is Hinglish too', () => {
     expect(renderReply('fallback', 'hr@example.test', null, { voice: 'hi' } as never)?.body).toMatch(/Kisi aur baat ke liye yahan likhiye: hr@example\.test\.$/);

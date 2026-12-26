@@ -144,7 +144,7 @@ const BOOKED_BUTTONS: readonly WhatsappButton[] = Object.freeze([
   Object.freeze({ label: BUTTON_CANCEL_TIME, choice: 'unbook' as const }),
 ]);
 
-const BOOK_LIST_BODIES: Readonly<Record<string, string>> = Object.freeze({
+export const BOOK_LIST_BODIES: Readonly<Record<string, string>> = Object.freeze({
   '': REPLY_BOOK_LIST,
   x: REPLY_BOOK_LIST_NOT_FREE,
   g: REPLY_BOOK_LIST_GONE,

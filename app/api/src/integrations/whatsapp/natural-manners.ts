@@ -163,8 +163,8 @@ export interface NoDetailTurn {
  * T14, or T15 straight after another no-detail line. Null: today's line goes (not confirmed, or a language with no
  * approved words: Hinglish while its switch is off, and Devanagari, which keeps its own lines).
  */
-export function naturalNoDetail(t: NoDetailTurn): string | null {
-  if (!draft.NATURAL_NO_DETAIL_CONFIRMED || t.language === 'hi' || (t.language === 'hinglish' && !t.hinglish)) return null;
+export function naturalNoDetail(t: NoDetailTurn, confirmed: boolean = draft.NATURAL_NO_DETAIL_CONFIRMED): string | null {
+  if (!confirmed || t.language === 'hi' || (t.language === 'hinglish' && !t.hinglish)) return null;
   const hi = t.language === 'hinglish';
   const work = t.job.trim().length >= 40;
   if (t.last !== null && (saysNoDetail(t.last) || saysNaturalNoDetail(t.last)) && !saysAgainLine(t.last)) {
