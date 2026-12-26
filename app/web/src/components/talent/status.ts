@@ -208,14 +208,11 @@ const PHONE_IN_PROGRESS_DETAIL: Readonly<Record<string, string>> = {
 };
 
 /**
- * Reasons that say what the queue does next. The reason stays on the row until the next dial, so they are true
- * only while the row waits for one: a finished call never reads as "another try is due".
+ * "Redial next day" says what the queue does next. The reason stays on the row until the next dial, so it is true
+ * only while the row waits for one: a finished call never reads as "redial next day".
  */
-const QUEUE_REASONS: ReadonlySet<string> = new Set([
-  'same_day_retry_due', 'call_now', 'callback_deferred_in_call', 'appointment_missed', 'appointment_lost', 'appointment_window_restored',
-]);
 function queueReasonIsOver(state: string | null, reason: string | null | undefined): boolean {
-  return typeof reason === 'string' && QUEUE_REASONS.has(reason) && state !== null && state !== 'eligible' && state !== 'awaiting_retry';
+  return reason === 'callback_deferred_in_call' && state !== null && state !== 'eligible' && state !== 'awaiting_retry';
 }
 
 /** Reached dials, or null when unknown (absent, null or malformed). */
@@ -471,29 +468,6 @@ const ENGAGEMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   whatsapp_undeliverable: 'The WhatsApp message could not be delivered, so Christy did not call.',
   whatsapp_opt_out: 'Stopped on WhatsApp',
   rejected_twice: 'Declined our calls twice',
-  // 0199: abandoned_no_answer, the most dials a cycle gets.
-  dial_limit_reached: 'Called 3 times, the most we call',
-  // Back in the queue, or moved in it.
-  same_day_retry_due: 'No answer last time; another try is due',
-  call_now: 'Brought forward: a call was asked for',
-  candidate_callback_confirmed: 'Asked to be called back; time booked',
-  appointment_missed: 'The booked call was not made in time; back in the queue',
-  appointment_lost: 'The booked call was lost on our side; back in the queue',
-  appointment_window_restored: 'Booked call cancelled when the calling hours changed; back in the queue',
-  infra_deferred: 'Call put off by a fault on our side',
-  lease_reclaimed: 'Call cut short by a fault on our side',
-  // Held before the first call: what is still missing.
-  phone_invalid: 'No usable phone number',
-  duplicate_application: 'Held: the same person has another application',
-  ingestion_not_ready: 'The resume is not ready yet',
-  mapping_not_enabled: 'The job or its agent is not switched on in HIKU',
-  application_terminal: 'The application is closed',
-  identity_mismatch: 'The candidate or the agent does not match the application',
-  consent_evidence_missing: 'The application date is missing or not valid',
-  consent_not_granted: 'Consent was not given',
-  consent_expired: 'Consent has expired',
-  consent_subset_missing: 'Consent does not match the current consent text',
-  consent_template_inactive: 'The consent text is no longer in use',
 };
 
 /** Why a screening cycle is in its state, in a recruiter's words. */

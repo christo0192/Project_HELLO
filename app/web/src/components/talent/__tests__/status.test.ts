@@ -1,7 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
-import { humanizeEnum } from '../../../lib/humanize';
 import type { PhoneEngagementState } from '../../../types';
 import {
   anyPhoneProgressUnknown,
@@ -277,25 +274,6 @@ describe('engagementReasonLabel', () => {
     }
   });
 
-  it('has words of its own for every reason the phone SQL gives a cycle', () => {
-    const dir = resolve(process.cwd(), '../supabase/migrations');
-    const reasons = new Set<string>();
-    for (const file of readdirSync(dir).filter((f) => f.endsWith('.sql'))) {
-      const sql = readFileSync(resolve(dir, file), 'utf8').replace(/\r\n/g, '\n').replace(/--[^\n]*/g, '');
-      for (const m of sql.matchAll(/\bstate_reason\s*=\s*'(\w+)'/g)) reasons.add(m[1]!);
-      for (const fn of sql.matchAll(/function screening_v2\.apply_phone_event\([\s\S]*?\n\$\$;/g)) {
-        for (const m of fn[0].matchAll(/\bv_reason\s*:=\s*'(\w+)'/g)) reasons.add(m[1]!);
-      }
-    }
-    expect(reasons.size).toBeGreaterThan(35);
-    // A reason without words of its own is only its code, tidied up.
-    expect([...reasons].filter((r) => engagementReasonLabel(r) === humanizeEnum(r)).sort()).toEqual([
-      // Its code already says it.
-      'wrong_number',
-    ]);
-    expect(engagementReasonLabel('dial_limit_reached')).toBe('Called 3 times, the most we call');
-  });
-
   it('names the 0125 zero-answer relabel neutrally (never Queued, never Screened)', () => {
     const label = engagementReasonLabel('screening_abandoned');
     expect(label).toBe('Abandoned: dropped before screening');
@@ -468,21 +446,10 @@ describe('candidateDisplayStatus (stored status + phone progress)', () => {
 
   it('says what the queue does next only while the row waits for a call', () => {
     const words = (phone_state: PhoneEngagementState, phone_state_reason: string) => candidateDisplayStatus({ status: 'queued', phone_state, phone_state_reason }).title;
-    for (const [reason, text] of [
-      ['same_day_retry_due', 'another try is due'], ['call_now', 'Brought forward'], ['appointment_missed', 'back in the queue'],
-      ['appointment_lost', 'back in the queue'], ['appointment_window_restored', 'back in the queue'], ['callback_deferred_in_call', 'redial next day'],
-    ]) {
-      expect(words('eligible', reason), reason).toContain(text);
-      expect(words('awaiting_retry', reason), reason).toContain(text);
-      for (const over of ['completed', 'in_call', 'dialing', 'scheduled'] as const) expect(words(over, reason), `${over} ${reason}`).not.toContain(text);
-    }
+    for (const waits of ['eligible', 'awaiting_retry'] as const) expect(words(waits, 'callback_deferred_in_call'), waits).toContain('redial next day');
+    for (const over of ['completed', 'in_call', 'dialing', 'scheduled'] as const) expect(words(over, 'callback_deferred_in_call'), over).not.toContain('redial next day');
     // A reason about what happened stays.
     expect(words('completed', 'late_score_after_stranded_abort')).toContain('score arrived late');
-  });
-
-  it('a booked call that was not made is not put on the candidate, and a missing date is not called missing consent', () => {
-    expect(engagementReasonLabel('appointment_missed')).toBe('The booked call was not made in time; back in the queue');
-    expect(engagementReasonLabel('consent_evidence_missing')).not.toMatch(/consent/i);
   });
 
   it('puts the same phone facts in VISIBLE detail text (not hover-only), and none on a decided status', () => {

@@ -8,13 +8,13 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { PHONE_OUTCOME_CLASSES } from '../../phone-screening/index.js';
-import { CALL_NOW_COUNTS_MS, classifyInProcess, createSupabasePipelineReader, NEXT_TRY_WORDS, retrySlotAt, type HikuPipelineDial, type HikuPipelinePerson } from '../pipeline-store.js';
-import { HIKU_REPORT_ROW_LABELS } from '../report-messages.js';
-import { VERDICT_WORDS } from '../tools/candidate-shapers.js';
-import { DIAL_OUTCOME_WORDS } from '../tools/pipeline-tools.js';
+import { PHONE_OUTCOME_CLASSES } from '../lib/phone-screening/index.js';
+import { CALL_NOW_COUNTS_MS, classifyInProcess, createSupabasePipelineReader, NEXT_TRY_WORDS, retrySlotAt, type HikuPipelineDial, type HikuPipelinePerson } from '../lib/hiku/pipeline-store.js';
+import { HIKU_REPORT_ROW_LABELS } from '../lib/hiku/report-messages.js';
+import { VERDICT_WORDS } from '../lib/hiku/tools/candidate-shapers.js';
+import { DIAL_OUTCOME_WORDS } from '../lib/hiku/tools/pipeline-tools.js';
 
-const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../..');
+const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const MIGRATIONS = path.join(APP, 'supabase/migrations');
 const sql = readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()
   .map((f) => readFileSync(path.join(MIGRATIONS, f), 'utf8').replace(/\r\n/g, '\n').replace(/--[^\n]*/g, ''));
