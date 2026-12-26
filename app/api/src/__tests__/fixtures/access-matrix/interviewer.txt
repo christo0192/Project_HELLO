@@ -952,6 +952,11 @@ own: 200, handler ran
   read job_queue where name in ["ashby.import","ashby.ingestion","ashby.profile","ashby.signal","candidate.questions"]
   read job_queue where name in ["ashby.import","ashby.ingestion","ashby.profile","ashby.signal","candidate.questions"] and status in ["active","delayed","pending"]
 
+## GET /api/integrations/ashby/mission-control/intake
+own: 200, handler ran
+  > delayed = false
+  > ok = true
+
 ## GET /api/integrations/ashby/mission-control/jobs
 own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
@@ -1310,6 +1315,7 @@ own: 200, handler ran
   > legacyBrowserScreeningEnabled = true
   > lexy_bots = true
   > principal = staff
+  > r1 = true
   > role = interviewer
   > serverCandidateList = true
   > userId = <user:interviewer>

@@ -1136,6 +1136,12 @@ own: 200, handler ran
   read job_queue where name in ["ashby.import","ashby.ingestion","ashby.profile","ashby.signal","candidate.questions"]
   read job_queue where name in ["ashby.import","ashby.ingestion","ashby.profile","ashby.signal","candidate.questions"] and status in ["active","delayed","pending"]
 
+## GET /api/integrations/ashby/mission-control/intake
+own: 200, handler ran
+  > delayed = false
+  > ok = true
+  read ashby_sync_checkpoints where checkpoint_key eq application.list and provider eq ashby
+
 ## GET /api/integrations/ashby/mission-control/jobs
 own: 200, handler ran
   > jobs[0] = {"id":"job-mine","openedAt":null,"status":"text","title":"text"}
@@ -1538,6 +1544,7 @@ own: 200, handler ran
   > legacyBrowserScreeningEnabled = true
   > lexy_bots = true
   > principal = staff
+  > r1 = true
   > role = admin
   > serverCandidateList = true
   > userId = <user:admin>

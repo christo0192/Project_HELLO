@@ -736,6 +736,10 @@ own: 403, stopped before the handler
 own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
+## GET /api/integrations/ashby/mission-control/intake
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
 ## GET /api/integrations/ashby/mission-control/jobs
 own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
@@ -1068,6 +1072,7 @@ own: 200, handler ran
   > email = text
   > legacyBrowserScreeningEnabled = true
   > principal = staff
+  > r1 = true
   > role = viewer
   > serverCandidateList = true
   > userId = <user:viewer>
