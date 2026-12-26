@@ -309,6 +309,14 @@ begin
   j := _m065s.post('poll', 9);
   perform _m065s.ok('S13 a question from a sleeper: it is awake', j->>'phase' = 'parked' and (_m065s.r()).awake_since = _m065s.at(9));
 
+  -- A `loading` that arrives late, from the process that has parked since: it is not a new process.
+  perform _m065s.parked();
+  perform _m065s.take('a', 10);
+  j := _m065s.post('loading', 11);
+  v := _m065s.r();
+  perform _m065s.ok('S13 a late loading of the same process takes no claim', j->>'status' = 'ok' and v.phase = 'claimed'
+                    and v.claim_call_uuid = _m065s.cu('a'), to_jsonb(v)::text);
+
   -- ── S14 released after `registered` ────────────────────────────────
   perform _m065s.parked();
   perform _m065s.take('a', 1); perform _m065s.post('registered', 3);
@@ -340,6 +348,21 @@ begin
   perform _m065s.ok('S16 rubbish', screening_v2.phone_inbound_server_sweep('{}', 'suspend', _m065s.at(0), _m065s.at(0)) = '[]'
                     and screening_v2.phone_inbound_server_sweep(null, null, null, null) = '[]'
                     and screening_v2.phone_inbound_server_sweep('[{"id":"../x","state":1}]', 'suspend', _m065s.at(0), _m065s.at(0)) = '[]');
+  -- Fly answers with an empty list by mistake: a claim that counts is kept, one that is void is not.
+  perform _m065s.fresh();
+  perform _m065s.take('a', 1);
+  perform screening_v2.phone_inbound_server_sweep('[]', 'suspend', _m065s.at(5), _m065s.at(5));
+  perform _m065s.ok('S16 an empty list takes no claim', screening_v2.phone_inbound_server_claim(_m065s.cu('a')) is not null);
+  perform screening_v2.phone_inbound_server_sweep('[]', 'suspend', _m065s.at(22), _m065s.at(22));
+  perform _m065s.ok('S16 a void claim does not keep a machine that is gone', (select count(*) from screening_v2.phone_inbound_server) = 0
+                    and not _m065s.take('b', 23));
+  perform _m065s.parked();
+  perform _m065s.take('a', 1); perform _m065s.post('registered', 3);
+  perform screening_v2.phone_inbound_server_sweep('[]', 'suspend', _m065s.at(300), _m065s.at(300));
+  perform _m065s.ok('S16 nor the claim of a call', (_m065s.r()).phase = 'registered');
+  perform screening_v2.phone_inbound_server_sweep('[]', 'suspend', _m065s.at(700), _m065s.at(700));
+  perform _m065s.ok('S16 but not for ever', (select count(*) from screening_v2.phone_inbound_server) = 0);
+  delete from screening_v2.phone_inbound_server where machine_id is not null;
   -- Two machines: two calls at once, and each call one machine.
   perform screening_v2.phone_inbound_server_sweep('[{"id":"aaaaaa1","state":"suspended"},{"id":"bbbbbb2","state":"suspended"}]', 'suspend', _m065s.at(0), _m065s.at(0));
   perform _m065s.ok('S16 two machines', _m065s.take('a', 1) and _m065s.take('b', 1) and _m065s.take('a', 2) and not _m065s.take('c', 2));
@@ -387,6 +410,21 @@ begin
   -- The row can be wrong about the call (a worker that said it was leaving and then got a job): still not cut.
   perform _m065s.post('finishing', 2801);
   perform _m065s.ok('S08 a live call under `finishing` is not cut', _m065s.sweep('started', 2890) = '-' and _m065s.sweep('started', 3150) = '-');
+  -- Whatever the row says, also `stopped`: while an inbound call is live nothing is stopped, dropped or put to sleep.
+  foreach s in array array['loading','parked','suspending','suspended','registered','finishing','stopped'] loop
+    perform _m065s.parked();
+    update screening_v2.phone_inbound_server set phase = s, phase_at = _m065s.at(0), last_post_at = _m065s.at(0) where machine_id is not null;
+    perform _m065s.ok('S08 a live call is not cut under ' || s, _m065s.sweep('started', 1200) = '-', s);
+    perform screening_v2.phone_inbound_server_sweep('[]', 'suspend', _m065s.at(1210), _m065s.at(1210));
+    perform _m065s.ok('S08 nor its row dropped under ' || s, (_m065s.r()).machine_id is not null, s);
+  end loop;
+  perform _m065s.parked();
+  perform _m065s.ok('S08 no sleep while a call is live', _m065s.post('ask_sleep', 20)->>'sleep' = 'false' and (_m065s.r()).phase = 'parked');
+  update screening_v2.phone_call_attempts set lease_expires_at = _m065s.at(15) where id = v_att;
+  perform _m065s.ok('S08 a call whose lease has ended keeps nothing awake', _m065s.post('ask_sleep', 21)->>'sleep' = 'true');
+  update screening_v2.phone_call_attempts set lease_expires_at = _m065s.at(9000) where id = v_att;
+  perform _m065s.parked();
+  perform _m065s.take('a', 1); perform _m065s.post('registered', 3); perform _m065s.post('finishing', 2801);
   update screening_v2.phone_call_attempts
      set state = 'ended', outcome_class = 'completed', ended_at = _m065s.at(3200) where id = v_att;
   perform _m065s.ok('S08 ended 4 minutes ago: the upload may still run', _m065s.sweep('started', 3440) = '-');
@@ -407,6 +445,13 @@ begin
                     and (screening_v2.phone_inbound_pilot_add(v_ids[6], _m065s.at(1) + interval '14 days')->>'added')::boolean);
   r := screening_v2.phone_inbound_server_health(_m065s.at(500));
   perform _m065s.ok('S19 pilot in health', (r->'pilot'->>'rows')::integer = 5 and r->'pilot'->>'nearest_end' is not null, r::text);
+  perform _m065s.fresh();
+  perform _m065s.sweep('suspended', 14 * 86400 + 60);
+  perform _m065s.ok('S17 the sweep takes away what has ended', (select count(*) from screening_v2.phone_inbound_pilot) = 2,
+                    (select count(*)::text from screening_v2.phone_inbound_pilot));
+  perform _m065s.sweep('suspended', 30 * 86400);
+  perform _m065s.ok('S17 all of it in the end', (select count(*) from screening_v2.phone_inbound_pilot) = 0);
+  for i in 1..5 loop perform screening_v2.phone_inbound_pilot_add(v_ids[i], _m065s.at(0)); end loop;
   perform _m065s.ok('S17 cleared', screening_v2.phone_inbound_pilot_clear() = 5);
   perform _m065s.ok('S17 empty', screening_v2.phone_inbound_pilot_clear() = 0 and screening_v2.phone_inbound_pilot_digests(_m065s.at(0)) = '{}');
 
@@ -453,9 +498,16 @@ begin
   update screening_v2.phone_inbound_pilot set expires_at = _m065s.at(10) where caller_sha256 is not null;
   perform _m065s.ok('S18 an ended entry is no entry', screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(1), _m065s.at(10))->>'status' = 'refused');
   perform screening_v2.phone_inbound_pilot_add(v_ids[1], _m065s.at(0));
+  -- A stranger who rings 120 times holds nobody up: only calls of numbers we know are counted.
   insert into screening_v2.phone_inbound_calls (plivo_call_uuid, greeting, created_at, updated_at)
-  select md5('m065s:hour:' || i)::uuid::text, 'open', _m065s.at(3), _m065s.at(3)
-    from generate_series(1, 120 - (select count(*)::integer from screening_v2.phone_inbound_calls where created_at > _m065s.at(10) - interval '1 hour')) i;
+  select md5('m065s:stranger:' || i)::uuid::text, 'open', _m065s.at(3), _m065s.at(3) from generate_series(1, 130) i;
+  perform _m065s.fresh();
+  perform _m065s.ok('S18 130 calls of strangers hold nobody', screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(2), _m065s.at(10))->>'status' = 'claimed');
+  perform _m065s.fresh();
+  insert into screening_v2.phone_inbound_calls (plivo_call_uuid, greeting, caller_sha256, matched_engagement_id, created_at, updated_at)
+  select md5('m065s:hour:' || i)::uuid::text, 'open', screening_v2.sha256_hex('m065s:' || i), v_eng, _m065s.at(3), _m065s.at(3)
+    from generate_series(1, 120 - (select count(*)::integer from screening_v2.phone_inbound_calls
+                                    where caller_sha256 is not null and created_at > _m065s.at(10) - interval '1 hour')) i;
   perform _m065s.ok('S18 120 calls in an hour hold everybody', screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(1), _m065s.at(10))->>'status' = 'refused'
                     and screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(2), _m065s.at(10))->>'status' = 'refused');
   perform _m065s.ok('S18 an hour later', screening_v2.phone_inbound_wake(_m065s.cu('d7'), _m065s.num(2), _m065s.at(3610))->>'status' = 'claimed');

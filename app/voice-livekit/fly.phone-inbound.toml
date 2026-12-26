@@ -27,10 +27,12 @@ kill_timeout = 300
 [experimental]
   entrypoint = ["python", "phone_inbound_worker.py", "start"]
 
-# The process ends itself after every call (exit 0) and must come back by itself, parked and
-# fresh. A machine that the API stopped stays stopped: a stop is not an exit.
+# The process ends itself after every call with a code that is not 0, and must come back by
+# itself, parked and fresh. With exit 0 the machine stays stopped: the worker ends like that
+# when the API has refused it for ten minutes, so that nothing stays awake for nobody. A
+# machine that the API stopped stays stopped too: a stop is not an exit.
 [[restart]]
-  policy = "always"
+  policy = "on-failure"
 
 [env]
   # ── Inbound only ──

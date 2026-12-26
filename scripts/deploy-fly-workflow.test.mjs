@@ -1018,7 +1018,7 @@ const posixPath = (p) => p.replace(/\\/g, "/");
       'case "$1 $2" in',
       `  "machine list") echo $((n+1)) > "$STUB/n"; s=${JSON.stringify(first)}; if [ "$n" -ge 2 ]; then s=started; fi; if [ "$n" -ge ${sleepsAt} ]; then s=${JSON.stringify(after)}; fi`,
       '    if [ "$s" = none ]; then echo "[]"; else echo "[{\\"id\\":\\"m1\\",\\"state\\":\\"$s\\"}]"; fi ;;',
-      `  logs*) echo ${JSON.stringify(log)} ;;`,
+      `  logs*) printf '%b\\n' ${JSON.stringify(log)} ;;`,
       "esac",
     ].join("\n"),
   }, { WATERMARK: watermark, APP: "stub-app", WAIT_SEC: wait, POLL_SEC: "1" });
@@ -1032,6 +1032,43 @@ const posixPath = (p) => p.replace(/\\/g, "/");
   const stays = prove({ first: "suspended", after: "started", log: parkedLine, wait: "2" });
   ok(stays.code !== 0 && /state: started/.test(stays.out), `a machine that never sleeps must fail the job, got ${stays.code}: ${stays.out}`);
   const none = prove({ first: "none", after: "none", log: "" });
+  // The Actions log is public: of the machine's log only the worker's own code lines are printed.
+  const noisy = prove({ first: "suspended", after: "started", wait: "2",
+    log: `2026-02-01T00:00:00Z app[m1] sin [info] secret-looking text\n2026-02-01T00:00:00Z app[m1] sin [info] {\"message\": \"phone_inbound words and more\"}\n${parkedLine}` });
+  ok(noisy.code !== 0 && /^phone_inbound inbound_parked sockets=0$/m.test(noisy.out), `a failed proof must show the worker's own lines, got ${noisy.out}`);
+  ok(!/secret-looking|words and more|app\[m1\]/.test(noisy.out), `a failed proof must print nothing else of the log, got ${noisy.out}`);
+  // A caller who takes the machine during the proof has proven it, and is not disturbed.
+  const taken = prove({ first: "suspended", after: "started", log: `${parkedLine}\n2026-02-01T00:00:09Z app[m1] sin [info] phone_inbound inbound_claim_seen after_ms=9`, wait: "2" });
+  ok(taken.code === 0 && /has a caller/.test(taken.out), `a machine that got a caller must pass, got ${taken.code}: ${taken.out}`);
+
+  // M3: whatever fails after the release began, no machine is left running.
+  ok(/- name: Stop every machine when the deploy or its proof failed\n\s*if: \(failure\(\) \|\| cancelled\(\)\) && steps\.deploy\.outcome != 'skipped'\n/.test(job)
+    && job.indexOf("Stop every machine when") > job.indexOf("Verify the new image parks"), "a last step must stop the machines after a failed or cancelled deploy, and never after a refusal");
+  const cleanup = stepScript(job, "Stop every machine when the deploy or its proof failed") || "exit 9";
+  const stop = ({ list = '[{"id":"m1","state":"started"},{"id":"m2","state":"suspended"},{"id":"m3","state":"destroyed"}]', log = parkedLine, fails = 0, watermark = "2026-01-01T00:00:00" }) => runScript(cleanup, {
+    ...jq,
+    sleep: "#!/usr/bin/env bash\n",
+    flyctl: [
+      "#!/usr/bin/env bash", 'echo "$*" >> "$STUB/calls"', 'case "$1 $2" in',
+      `  "machine list") echo '${list}' ;;`,
+      `  "machine stop") n=$(cat "$STUB/s" 2>/dev/null || echo 0); echo $((n+1)) > "$STUB/s"; [ "$n" -ge ${fails} ] ;;`,
+      `  logs*) printf '%b\\n' ${JSON.stringify(log)} ;;`, "esac",
+    ].join("\n"),
+  }, { WATERMARK: watermark, APP: "stub-app" });
+  const stopped = (r) => [...r.calls.matchAll(/machine stop (\w+) -a stub-app/g)].map((m) => m[1]).join(",");
+  const both = stop({});
+  ok(both.code === 0 && stopped(both) === "m1,m2", `every machine must be stopped, got ${both.code} ${stopped(both)}: ${both.out}`);
+  const again = stop({ fails: 2 });
+  ok(again.code === 0 && stopped(again) === "m1,m1,m1,m2", `a refused stop must be tried again, got ${again.code} ${stopped(again)}`);
+  const cannot = stop({ fails: 99 });
+  ok(cannot.code !== 0 && /could not stop m1/.test(cannot.out) && /m2/.test(stopped(cannot)), `a machine that cannot be stopped must be named, and the next one tried, got ${cannot.code}: ${cannot.out}`);
+  const live = stop({ log: "2026-02-01T00:00:09Z app[m1] sin [info] phone_inbound inbound_claim_seen after_ms=9" });
+  ok(live.code === 0 && stopped(live) === "", `a machine that got a caller since the release is never stopped, got ${stopped(live)}`);
+  const before = stop({ log: "2025-12-01T00:00:09Z app[m1] sin [info] phone_inbound inbound_claim_seen after_ms=9" });
+  ok(stopped(before) === "m1,m2", `a caller of the previous image does not spare it, got ${stopped(before)}`);
+  const dark = stop({ list: "nonsense" });
+  ok(dark.code !== 0 && /could not read the machines/.test(dark.out), `an unreadable list must be said, got ${dark.code}: ${dark.out}`);
+
   ok(none.code !== 0 && /has no machine/.test(none.out), `an app without a machine must fail the job, got ${none.code}: ${none.out}`);
   const blank = prove({ first: "suspended", after: "suspended", log: parkedLine, watermark: "" });
   ok(blank.code !== 0 && blank.calls === "", `an empty watermark must be refused before anything is touched, got ${blank.code}: ${blank.out}`);

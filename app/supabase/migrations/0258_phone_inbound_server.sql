@@ -311,11 +311,12 @@ begin
     return jsonb_build_object('status', 'refused');
   end if;
   -- The two limits of phone_inbound_answer, so that nobody can keep the machine awake by calling again and
-  -- again. The answer writes this call's own row at the same time, so that row is never counted. As there, a
+  -- again. Only calls of numbers we know count for the hour, or one stranger could shut the line for everybody.
+  -- The answer writes this call's own row at the same time, so that row is never counted. As there, a
   -- phone on the pilot list is ours and only the limit for all callers holds it.
   v_sha := screening_v2.sha256_hex(p_from);
   if (select count(*) from screening_v2.phone_inbound_calls i
-       where i.created_at > p_now - interval '1 hour' and i.plivo_call_uuid <> p_call_uuid) >= 120
+       where i.created_at > p_now - interval '1 hour' and i.caller_sha256 is not null and i.plivo_call_uuid <> p_call_uuid) >= 120
      or (not exists (select 1 from screening_v2.phone_inbound_pilot l
                       where l.caller_sha256 = v_sha and l.expires_at > p_now)
          and (select count(*) from screening_v2.phone_inbound_calls i
@@ -391,6 +392,10 @@ begin
     v_event := 'finishing';
     v_code := 'clock_bad';
   end if;
+  -- Sent again by a process we know already (it repeats this until it is heard): it says nothing new.
+  if p_event = 'loading' and v.boot_id = p_boot_id then
+    return jsonb_build_object('status', 'ok', 'phase', v.phase, 'sleep', false, 'claim', null);
+  end if;
   v.boot_id := p_boot_id;
 
   -- A claim nobody answered in time is not handed to the worker.
@@ -432,7 +437,11 @@ begin
         v.phase := 'parked'; v.phase_at := p_now;
       end if;
     when 'ask_sleep' then
-      if v.claim_call_uuid is null and v.phase in ('loading','parked','suspending','suspended') then
+      -- A worker that asks holds no call, but the machine may hold one that this row does not know.
+      if v.claim_call_uuid is null and v.phase in ('loading','parked','suspending','suspended')
+         and not exists (select 1 from screening_v2.phone_call_attempts a
+                          where a.kind = 'inbound' and a.lease_expires_at > p_now
+                            and a.state in ('admitted','ringing','answered_unclassified','human','machine')) then
         v.phase := 'suspending'; v.phase_at := p_now; v_sleep := true;
       end if;
     when 'registered' then
@@ -541,11 +550,25 @@ begin
     return v_out;
   end if;
 
-  -- A machine Fly no longer has can never answer a claim.
+  -- Asked for every phase, because the row can be wrong about the call: while one is on, or its recording is
+  -- being uploaded, no machine is stopped and no row is dropped.
+  v_live := exists (select 1 from screening_v2.phone_call_attempts a
+                     where a.kind = 'inbound'
+                       and (a.state in ('admitted','ringing','answered_unclassified','human','machine')
+                            or a.ended_at > p_now - interval '5 minutes'));
+
+  -- A machine Fly no longer has can never answer a claim. Fly's list can also be empty by mistake, so a claim
+  -- that still counts is kept: 20 seconds before `registered`, ten minutes after.
   delete from screening_v2.phone_inbound_server s
-   where not exists (select 1 from jsonb_array_elements(p_machines) e
+   where not v_live
+     and (s.claim_call_uuid is null
+          or s.claimed_at <= p_now - case when s.phase = 'claimed' then screening_v2.phone_inbound_claim_ttl()
+                                          else interval '10 minutes' end)
+     and not exists (select 1 from jsonb_array_elements(p_machines) e
                       where e->>'id' = s.machine_id
                         and coalesce(e->>'state', '') not in ('destroying','destroyed'));
+
+  delete from screening_v2.phone_inbound_pilot l where l.expires_at <= p_now;
 
   for m in
     select distinct on (e->>'id') e->>'id' as id, coalesce(e->>'state', '') as state
@@ -597,15 +620,9 @@ begin
         when 'stopped' then false
         else v.phase_at <= p_now - interval '10 minutes'
       end;
-      -- A call that is on, or its recording upload, is never cut, whatever the row says.
-      if v_left and v.phase in ('registered','finishing') then
-        v_live := exists (select 1 from screening_v2.phone_call_attempts a
-                           where a.kind = 'inbound'
-                             and (a.state in ('admitted','ringing','answered_unclassified','human','machine')
-                                  or a.ended_at > p_now - interval '5 minutes'));
-        v_left := not v_live;
-      end if;
-      if v_left then
+      if v_live then
+        null;
+      elsif v_left then
         v.want_start := v.restart_at is null or v.restart_at <= p_now - interval '1 hour';
         v.restarts_hour := case when v.want_start then 1 else v.restarts_hour + 1 end;
         v.restart_at := p_now;

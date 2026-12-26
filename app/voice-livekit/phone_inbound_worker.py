@@ -7,10 +7,15 @@ start of the machine continues this very process in under a second.
 
     loading -> parked -> (asleep) -> claimed -> registered with LiveKit -> one call -> leave -> loading
 
-LEAVE AND RELOAD. A process that has connected once cannot park again, so after its call it ends with exit
-code 0 and Fly's restart policy starts a fresh one. It ends through the SDK's own drain() and aclose(),
-never by a signal to itself, and drain() waits for a running call however long it takes. Only a close that hangs
-with no job left is ended by os._exit.
+LEAVE AND RELOAD. A process that has connected once cannot park again, so after its call it ends and Fly
+starts a fresh one. It ends through the SDK's own drain() and aclose(), never by a signal to itself, and
+drain() waits for a running call however long it takes. Only a close that hangs with no job left is ended by
+os._exit.
+
+THE EXIT CODE decides what Fly does. The app's restart policy is on-failure: RESTART_EXIT is a fresh start, 0
+leaves the machine stopped. Only a worker that has had no good answer from the API for ten minutes ends with 0,
+because nobody could put it to sleep or give it a caller, and it would stay awake for nothing. When the API is
+back, its sweep finds the stopped machine and starts it.
 
 THE CLOCKS. The monotonic clock stands still during a pause and the wall clock jumps, which is how a wake is
 seen at once. Should the wall clock lag, the plain questions to the API still find the caller.
@@ -51,9 +56,13 @@ SUSPEND_TRIES = 3
 CLOCK_LAG_MAX_SEC = 60.0
 CLOCK_WAIT_SEC = 1.5
 REGISTER_WAIT_SEC = 20.0
-JOB_WAIT_SEC = 20.0
+JOB_WAIT_SEC = 8.0
 #: The SDK's close normally takes under a second. When it hangs, no job is left that could be cut.
 CLOSE_WAIT_SEC = 30.0
+#: Nothing but refusals (no answer, an error, "unknown") for this long: the machine is left stopped.
+REFUSED_AFTER_SEC = 600.0
+#: Any code but 0 makes Fly start a fresh process. This one is not used by Python or the SDK.
+RESTART_EXIT = 75
 #: A dead connection costs this much; a slow answer may take longer, and the next question does not wait for it.
 CONNECT_TIMEOUT_SEC = 0.3
 ANSWER_TIMEOUT_SEC = 1.0
@@ -196,6 +205,8 @@ class Desk:
         self.livekit_ready = False
         self.registered_at: float | None = None
         self.leaving: str | None = None
+        self.exit_code = RESTART_EXIT
+        self.refused_since = mono()
         self._tasks: set[asyncio.Task[Any]] = set()
         self._server_time: tuple[float, float] | None = None
         server._connection_task = self.connection_task
@@ -260,7 +271,10 @@ class Desk:
                     self.woken.clear()
                     self._drop(asking)
                     idle_since, granted, granted_at = self.mono(), 0, None
+                    self.refused_since = idle_since
                 now = self.mono()
+                if self._refused_too_long(now):
+                    return False
                 if granted_at is not None and now - granted_at < QUIET_SEC:
                     await self._wait_woken(QUIET_SEC - (now - granted_at))
                     continue
@@ -283,6 +297,7 @@ class Desk:
                         event = "parked"
                         pause = UNKNOWN_ASK_EVERY_SEC
                         continue
+                    self.refused_since = self.mono()
                     if asked == "parked":
                         event = "poll"
                     self._note_time(answer)
@@ -312,6 +327,12 @@ class Desk:
                     await self._wait_woken(pause)
         finally:
             self._drop(asking)
+
+    def _refused_too_long(self, now: float) -> bool:
+        if now - self.refused_since < REFUSED_AFTER_SEC:
+            return False
+        self.leave("refused")
+        return True
 
     def _drop(self, asking: dict[asyncio.Task[Answer | None], str]) -> None:
         for task in asking:
@@ -428,6 +449,8 @@ class Desk:
             elif self.claimed or not self.livekit_ready:
                 if now - (self.connected_at or now) > REGISTER_WAIT_SEC:
                     self.leave("no_register")
+            elif self._refused_too_long(now):
+                return
             elif now - asked_at >= STANDBY_ASK_EVERY_SEC:
                 asked_at = now
                 await self._ask_standby()
@@ -440,6 +463,7 @@ class Desk:
         if answer.get("status") != "ok":
             await self.post("parked")
             return
+        self.refused_since = self.mono()
         claim = answer.get("claim")
         if isinstance(claim, dict):
             if claim.get("kind") == "check":
@@ -457,6 +481,7 @@ class Desk:
         """Ends this process, once, from a task of its own. A call that is still on is waited for."""
         if self.leaving is None:
             self.leaving = code
+            self.exit_code = 0 if code == "refused" else RESTART_EXIT
             self._spawn(self._leave(code))
 
     async def _leave(self, code: str) -> None:
@@ -476,7 +501,19 @@ class Desk:
         await asyncio.wait([closing], timeout=CLOSE_WAIT_SEC)
         if not closing.done() or closing.cancelled() or closing.exception() is not None:
             say("inbound_close_hung")
-            self.end_process(0)
+            self.end_process(self.exit_code)
+
+
+def run(run_app: Callable[[Any], None], desk: Desk) -> int:
+    """Runs the SDK to its end and gives the exit code Fly acts on."""
+    code: object = None
+    try:
+        run_app(desk.server)
+    except SystemExit as end:
+        code = end.code
+    if desk.leaving is None and isinstance(code, int) and code != 0:
+        return code
+    return desk.exit_code
 
 
 # --- start ------------------------------------------------------------------------------------------------
@@ -503,8 +540,7 @@ def main() -> None:
     loading.join(timeout=5.0)
     say("inbound_loaded", s=round(time.monotonic() - started, 1))
     server = AgentServer.from_server_options(agent.build_worker_options())
-    Desk(server, make_post(machine_id, boot_id))
-    cli.run_app(server)
+    sys.exit(run(cli.run_app, Desk(server, make_post(machine_id, boot_id))))
 
 
 if __name__ == "__main__":

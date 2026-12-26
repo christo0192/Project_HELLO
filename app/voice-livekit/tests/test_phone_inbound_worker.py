@@ -40,7 +40,10 @@ FAST = {
     "REGISTER_WAIT_SEC": 0.25,
     "JOB_WAIT_SEC": 0.25,
     "CLOSE_WAIT_SEC": 0.2,
+    "REFUSED_AFTER_SEC": 5.0,
 }
+
+ORIGINAL = {name: getattr(w, name, None) for name in FAST}
 
 
 class Clock:
@@ -101,12 +104,15 @@ class Api:
         self.lag = 0.0
         self.registered_phase = "registered"
         self.hang = False
+        self.refuse = False
 
     async def post(self, event: str, *, code: str | None = None, ok: bool | None = None) -> dict | None:
         self.events.append(event)
         self.codes.append((event, code, ok))
         if self.hang:
             await asyncio.Event().wait()
+        if self.refuse:
+            return None
         if event == "check_done":
             self.claim = None
         return {
@@ -298,14 +304,14 @@ class DeskTest(unittest.IsolatedAsyncioTestCase):
         self.desk.leave("no_job")
         await self.until(self.server.closed.is_set)
 
-    async def test_a_close_that_never_returns_ends_the_process_with_code_0(self) -> None:
+    async def test_a_close_that_never_returns_ends_the_process_and_it_restarts(self) -> None:
         await self.call()
         self.server.close_hangs = True
         self.desk.leave("no_job")
         await self.until(lambda: self.server.log[-1] == "aclose")
         self.assertEqual(self.exits, [])
         await self.until(lambda: bool(self.exits))
-        self.assertEqual(self.exits, [0])
+        self.assertEqual(self.exits, [w.RESTART_EXIT])
         self.assertIn("inbound_close_hung", self.out.getvalue())
 
     async def test_a_clean_close_is_not_followed_by_a_forced_end(self) -> None:
@@ -324,7 +330,74 @@ class DeskTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("aclose", self.server.log)
         self.assertEqual(self.exits, [])
         self.server.active_jobs = []
-        await self.until(lambda: self.exits == [0])
+        await self.until(lambda: self.exits == [w.RESTART_EXIT])
+
+    async def test_ten_minutes_of_refusals_leave_the_machine_stopped(self) -> None:
+        self.assertEqual(ORIGINAL["REFUSED_AFTER_SEC"], 600)
+        for refusal in ("nothing", "unknown"):
+            with self.subTest(refusal), mock.patch.object(w, "REFUSED_AFTER_SEC", 0.3):
+                self.make()
+                self.api.refuse = refusal == "nothing"
+                self.api.status = "ok" if refusal == "nothing" else "unknown"
+                await self.until(self.server.closed.is_set)
+                self.assertEqual(self.api.codes[-1][:2], ("finishing", "refused"))
+                self.assertEqual(self.desk.exit_code, 0)
+                self.assertEqual(self.server.log, ["drain timeout=None", "aclose"])
+                await self.stop()
+
+    async def test_one_good_answer_starts_the_ten_minutes_again(self) -> None:
+        with mock.patch.object(w, "REFUSED_AFTER_SEC", 0.4):
+            self.make()
+            self.api.sleep = False
+            for _ in range(4):
+                self.api.refuse = True
+                await asyncio.sleep(0.2)
+                self.api.refuse = False
+                await asyncio.sleep(0.1)
+            self.assertIsNone(self.desk.leaving)
+
+    async def test_a_connected_server_that_is_refused_stops_too_but_never_under_a_job(self) -> None:
+        with mock.patch.object(w, "REFUSED_AFTER_SEC", 0.3):
+            self.make()
+            self.api.mode = "running"
+            await self.until(lambda: self.server.log == ["connected"])
+            self.server.handlers["worker_registered"]("id", None)
+            self.server.active_jobs = [object()]
+            self.api.refuse = True
+            await asyncio.sleep(0.6)
+            self.assertIsNone(self.desk.leaving)
+            self.server.active_jobs = []
+            await self.until(self.server.closed.is_set)
+            self.assertEqual((self.desk.leaving, self.desk.exit_code), ("job_done", w.RESTART_EXIT))
+            await self.stop()
+            self.make()
+            self.api.mode = "running"
+            await self.until(lambda: self.server.log == ["connected"])
+            self.server.handlers["worker_registered"]("id", None)
+            self.api.refuse = True
+            await self.until(self.server.closed.is_set)
+            self.assertEqual((self.desk.leaving, self.desk.exit_code), ("refused", 0))
+
+    async def test_the_process_ends_with_the_code_that_fly_acts_on(self) -> None:
+        self.assertNotIn(w.RESTART_EXIT, (0, 1, 2))
+        for leave, sdk_ends_with, expected in (
+            ("job_done", None, w.RESTART_EXIT), ("job_done", 0, w.RESTART_EXIT), ("refused", 0, 0), (None, 0, w.RESTART_EXIT), (None, 3, 3),
+        ):
+            with self.subTest(leave=leave, sdk_ends_with=sdk_ends_with):
+                self.make()
+                if leave:
+                    self.desk.leave(leave)
+
+                def run_app(server: object) -> None:
+                    self.assertIs(server, self.server)
+                    if sdk_ends_with is not None:
+                        raise SystemExit(sdk_ends_with)
+
+                self.assertEqual(w.run(run_app, self.desk), expected)
+                await self.stop()
+
+    async def test_a_call_without_a_job_costs_eight_seconds(self) -> None:
+        self.assertEqual(ORIGINAL["JOB_WAIT_SEC"], 8)
 
     async def test_no_job_no_registration_or_no_claim_ends_in_a_reload(self) -> None:
         await self.call()

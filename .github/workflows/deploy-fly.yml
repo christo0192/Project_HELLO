@@ -526,7 +526,8 @@ jobs:
   # M065: the inbound phone app. One machine that sleeps (suspended) until the API
   # wakes it for a call. After the deploy it must load, park, ask the API for
   # permission and be suspended by it; that is what this job proves. It never runs
-  # the on-demand orchestration script: nothing here leaves a machine started.
+  # the on-demand orchestration script: nothing here leaves a machine started, also
+  # not a deploy that fails (the last step).
   deploy-phone-inbound:
     needs: [detect, migrate-production, deploy-api]
     # `!cancelled()` lets the job run when deploy-api was skipped (a change to the
@@ -623,10 +624,47 @@ jobs:
               if [ -n "$parked" ] && [ "$state" = "suspended" ]; then
                 echo "$m parked at $parked (>= watermark $WATERMARK) and is suspended"; break
               fi
+              # A caller may take it in these seconds: then it has parked and the API has woken it.
+              if [ -n "$parked" ] && flyctl logs -a "$APP" --machine "$m" --no-tail 2>/dev/null \
+                   | grep 'inbound_claim_seen' | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}' \
+                   | awk -v w="$WATERMARK" '$0 >= w { f = 1 } END { exit !f }'; then
+                echo "$m parked at $parked (>= watermark $WATERMARK) and has a caller; the API puts it to sleep afterwards"; break
+              fi
               if [ "$(date -u +%s)" -ge "$end" ]; then
-                flyctl logs -a "$APP" --machine "$m" --no-tail || true
+                # This log is public: only the worker's own lines, which are codes and numbers.
+                flyctl logs -a "$APP" --machine "$m" --no-tail 2>/dev/null \
+                  | grep -oE 'phone_inbound inbound_[a-z_]+( [a-z_]+=[A-Za-z0-9_.-]+)*$' | tail -40 || true
                 echo "::error::$m did not park and go to sleep within ${WAIT_SEC}s (parked: ${parked:-no}, state: ${state:-unknown})"; exit 1
               fi
               sleep "$POLL_SEC"
             done
           done
+      # A machine whose worker cannot park is never put to sleep by the API. It would stay
+      # on for good, so it is stopped here; the API starts it again when it can use it. A
+      # machine that got a caller since the release is spared: a call is never cut.
+      - name: Stop every machine when the deploy or its proof failed
+        if: (failure() || cancelled()) && steps.deploy.outcome != 'skipped'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_PHONE_INBOUND }}
+          WATERMARK: ${{ steps.deploy.outputs.watermark }}
+          APP: project-hello-phone-inbound
+        run: |
+          set -uo pipefail
+          if ! machines="$(flyctl machine list -a "$APP" --json | jq -r '.[] | select(.state != "destroyed") | .id')"; then
+            echo "::error::could not read the machines of $APP; look whether one is still started"; exit 1
+          fi
+          bad=0
+          for m in $machines; do
+            if flyctl logs -a "$APP" --machine "$m" --no-tail 2>/dev/null \
+                 | grep 'inbound_claim_seen' | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}' \
+                 | awk -v w="${WATERMARK:-}" '$0 >= w { f = 1 } END { exit !f }'; then
+              echo "::warning::$m got a caller since the release and is left to the API"; continue
+            fi
+            done_=""
+            for _ in 1 2 3; do
+              if flyctl machine stop "$m" -a "$APP" >/dev/null 2>&1; then done_=1; break; fi
+              sleep 5
+            done
+            if [ -n "$done_" ]; then echo "$m stopped"; else echo "::error::could not stop $m; stop it by hand"; bad=1; fi
+          done
+          exit "$bad"
