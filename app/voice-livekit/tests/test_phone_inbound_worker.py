@@ -6,6 +6,7 @@ SDK server object, so a changed SDK breaks here and not in production.
 
 from __future__ import annotations
 
+import _socket
 import ast
 import asyncio
 import contextlib
@@ -14,6 +15,7 @@ import io
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -462,7 +464,21 @@ class DeskTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(CALL["call_uuid"], line)
 
 
+def _connect_for_real(address: tuple[str, int], timeout: float | None = None, *_: object, **__: object) -> socket.socket:
+    sock = socket.socket()
+    sock.settimeout(timeout)
+    _socket.socket.connect(sock, address)
+    return sock
+
+
 class PostTest(unittest.TestCase):
+    def setUp(self) -> None:
+        # test_observability.py traps every connection of the process when it is imported, and takes the trap away
+        # only after its own tests, which may run in another shard. These tests talk to a server of their own.
+        patcher = mock.patch.object(socket, "create_connection", _connect_for_real)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def serve(self, status: int, body: bytes):
         seen: list[tuple[str, dict[str, str], dict]] = []
 
@@ -556,6 +572,16 @@ class FileTest(unittest.TestCase):
         self.assertIn("app/voice-livekit/phone_inbound_worker.py", line.split())
 
 
+def _have_sdk() -> bool:
+    try:
+        from livekit.agents import AgentServer
+    except Exception:  # noqa: BLE001 - missing, or a stub of another test file
+        return False
+    return isinstance(AgentServer, type)
+
+
+@unittest.skipUnless(
+    os.environ.get("INBOUND_SDK_CONTRACT_REQUIRED") == "1" or _have_sdk(), "livekit-agents is not installed (bare CI)")
 class SdkContractTest(unittest.IsolatedAsyncioTestCase):
     """The real AgentServer: the parking place is where the SDK connects, and leaving ends run()."""
 

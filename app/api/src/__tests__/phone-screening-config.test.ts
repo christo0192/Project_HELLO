@@ -445,7 +445,13 @@ describe('the env contract holds in BOTH directions', () => {
     // phone keys. It is read in `lib/scheduler-modes.ts` with the other
     // scheduler switches, not in a phone-config source file, and it changes no
     // phone config value. Out of scope here for the same reason.
-    const OUT_OF_SCOPE = new Set(['PHONE_WORKER_READY_TIMEOUT_SEC', 'PHONE_WAKE_MODE']);
+    // The three settings of the inbound call server (M065) are read in
+    // `integrations/livekit-phone-inbound/server/config.ts`: a server of its own,
+    // off without them, and no phone config value depends on them.
+    const OUT_OF_SCOPE = new Set([
+      'PHONE_WORKER_READY_TIMEOUT_SEC', 'PHONE_WAKE_MODE',
+      'PHONE_INBOUND_SERVER_APP', 'PHONE_INBOUND_FLY_TOKEN', 'PHONE_INBOUND_SERVER_MODE',
+    ]);
     const notOOS = (k: string): boolean => !OUT_OF_SCOPE.has(k);
     const inSchema = Object.keys(SCHEMA.components.api.variables)
       .filter((k) => k.startsWith('PHONE_')).filter(notOOS);

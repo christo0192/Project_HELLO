@@ -632,7 +632,9 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     expect(GATE_SECTION).toContain('PROD FUNCTION DRIFT');
     expect(DEPLOY).toMatch(/^name: Deploy \(Fly\)$/m);
     expectFlatContains(GATE_SECTION, '`Deploy (Fly)` with service `all`');
-    expect(DEPLOY).toMatch(/options: \[api, browser-voice, phone-voice, both, all\]/);
+    expect(DEPLOY).toMatch(
+      /options: \[api, browser-voice, phone-voice, phone-inbound, both, all\]/,
+    );
     expect(DEPLOY).toContain('--include-all');
   });
 
@@ -645,7 +647,11 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     );
     expect(DEPLOY).toContain('where interview_round_id is not null');
     expect(DEPLOY.match(/call_sessions/g) ?? []).toHaveLength(1);
-    for (const table of ['phone_call_attempts', 'job_queue', 'phone_appointments']) {
+    // M065: one count of calls that came in, for the phone-inbound app alone.
+    expect(DEPLOY.match(/phone_call_attempts/g)).toHaveLength(1);
+    expect(DEPLOY).toContain("phone_call_attempts where kind = 'inbound' and (state in (");
+    expectFlatContains(GATE_SECTION, 'for the deploy of the `phone-inbound` app only');
+    for (const table of ['job_queue', 'phone_appointments']) {
       expect(DEPLOY, `deploy-fly.yml mentions ${table}`).not.toContain(table);
     }
   });
