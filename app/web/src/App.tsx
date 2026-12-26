@@ -16,7 +16,7 @@
  *   preserved unchanged.
  */
 
-import { Suspense, useMemo } from 'react';
+import { Suspense, useEffect, useMemo } from 'react';
 import {
   Navigate,
   Outlet,
@@ -24,18 +24,16 @@ import {
   BrowserRouter as Router,
   Routes,
 } from 'react-router-dom';
-import { Layout } from './components/Layout';
 import { EmptyPanel, GlassPanel, LoadingPanel, PageHeader } from './components/design';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { useAuth } from './lib/auth';
+import { loadCandidatesPage, loadLayout, loadRolesPage, warmStaffPages } from './lib/first-page';
 import { lazyPage } from './lib/lazy-page';
 import { consumeReturnTo } from './lib/return-to';
 import { LoginPage } from './pages/LoginPage';
 import { UnauthorizedPage } from './pages/UnauthorizedPage';
 import { SharedOnlyPage } from './pages/SharedOnlyPage';
 import { PrivacyNoticePage } from './pages/PrivacyNoticePage';
-import { RolesPage } from './pages/RolesPage';
-import { CandidatesPage } from './pages/CandidatesPage';
 import { StatusPage } from './pages/StatusPage';
 import { AppealPage } from './pages/AppealPage';
 import { NotFoundPage } from './pages/NotFoundPage';
@@ -49,6 +47,11 @@ import {
 import { lexyBotsEnabledFor } from './lib/lexy-bots';
 import { useBotKnowledgeAccess } from './lib/bot-knowledge';
 
+// The staff frame and pages are lazy, so a candidate's page does not bring them along. lib/first-page.ts asks
+// for the ones a signed-in person needs while their access is being checked.
+const Layout = lazyPage(loadLayout, 'Layout');
+const CandidatesPage = lazyPage(loadCandidatesPage, 'CandidatesPage');
+const RolesPage = lazyPage(loadRolesPage, 'RolesPage');
 const DashboardPage = lazyPage(() => import('./pages/DashboardPage'), 'DashboardPage');
 // Candidate-only routes carry the LiveKit WebRTC SDK (~560 KB): keep them
 // out of the recruiter entry chunk. The typed screening console is lazy for
@@ -221,6 +224,22 @@ export function CalibrationRoute() {
   );
 }
 
+/** The staff frame around a page, with the loading panel of the access check until its file is here. */
+function StaffFrame() {
+  useEffect(() => warmStaffPages(), []);
+  return (
+    <Suspense
+      fallback={
+        <div className="app-ground flex min-h-screen items-center justify-center">
+          <LoadingPanel label="Checking access…" />
+        </div>
+      }
+    >
+      <Layout />
+    </Suspense>
+  );
+}
+
 export default function App() {
   return (
     <Router>
@@ -294,7 +313,7 @@ export default function App() {
 
         {/* Protected recruiter routes — valid session + resolved allowlist role */}
         <Route element={<ProtectedRoute />}>
-          <Route element={<Layout />}>
+          <Route element={<StaffFrame />}>
             <Route index element={<PostAuthLanding />} />
             <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/roles" element={<RolesPage />} />
@@ -360,7 +379,7 @@ export default function App() {
             existed), then the sign-in check, then the shell. */}
         <Route element={<HikuGate />}>
           <Route element={<ProtectedRoute />}>
-            <Route element={<Layout />}>
+            <Route element={<StaffFrame />}>
               <Route path="/ask-hiku" element={<AskHikuPage />} />
               <Route path="/ask-hiku/:conversationId" element={<AskHikuPage />} />
             </Route>
@@ -380,7 +399,7 @@ export default function App() {
             then the shell. The API scopes and checks every read. */}
         <Route element={<CalibrationGate />}>
           <Route element={<ProtectedRoute />}>
-            <Route element={<Layout />}>
+            <Route element={<StaffFrame />}>
               <Route path="/calibration" element={<CalibrationRoute />} />
             </Route>
           </Route>
@@ -390,7 +409,7 @@ export default function App() {
             then the shell. No nav item: the Agents page's Christy / Lexy control leads here. */}
         <Route element={<LexyBotsGate />}>
           <Route element={<ProtectedRoute />}>
-            <Route element={<Layout />}>
+            <Route element={<StaffFrame />}>
               <Route path="/roles/lexy" element={<LexyBotsPage />} />
               <Route path="/roles/lexy/:botId" element={<LexyBotEditorPage />} />
             </Route>
@@ -401,7 +420,7 @@ export default function App() {
             then the shell. The API checks every call again. */}
         <Route element={<BotKnowledgeGate />}>
           <Route element={<ProtectedRoute />}>
-            <Route element={<Layout />}>
+            <Route element={<StaffFrame />}>
               <Route path="/bot-knowledge" element={<BotKnowledgePage />} />
             </Route>
           </Route>
@@ -409,7 +428,7 @@ export default function App() {
 
         {/* Mission Control — admin-gated (UX only; APIs authoritative) */}
         <Route element={<ProtectedRoute requireRole="admin" />}>
-          <Route element={<Layout />}>
+          <Route element={<StaffFrame />}>
             <Route path="/admin" element={<Navigate to="/mission-control" replace />} />
             <Route path="/mission-control" element={<MissionControlPage />} />
             <Route path="/admin/r1" element={<R1SettingsPage />} />

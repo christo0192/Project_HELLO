@@ -1192,3 +1192,85 @@ describe('AuthProvider quiet re-check (M045 S8 review)', () => {
     expect(screen.getByTestId('who')).toHaveTextContent('user-2:viewer');
   });
 });
+
+/**
+ * The sign-in library announces a return from Google right after the restored session was read, while the first
+ * GET /api/me is still open. One answer serves both; another person, or a new sign-in, always asks again.
+ */
+describe('AuthProvider asks one question at a time', () => {
+  const admin = { userId: 'user-1', email: 'recruiter@example.com', role: 'admin', active: true };
+  const userTwo = { ...mockSession, user: { ...mockSession.user, id: 'user-2' } };
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+
+  function Probe() {
+    const { role, isLoading, isRoleLoading, me } = useAuth();
+    return <div data-testid="who">{isLoading || isRoleLoading ? 'gating' : `${me?.userId ?? 'none'}:${role ?? 'null'}`}</div>;
+  }
+
+  let announce: (event: string, session: unknown) => Promise<void>;
+  let answers: Array<{ resolve: (value: unknown) => void; reject: (reason: unknown) => void }>;
+  const onSession = vi.fn();
+
+  beforeEach(async () => {
+    setupMockSupabase();
+    vi.clearAllMocks();
+    answers = [];
+    getMe.mockImplementation(() => new Promise((resolve, reject) => { answers.push({ resolve, reject }); }));
+    mockSupabase.auth.getSession = vi.fn().mockResolvedValue({ data: { session: mockSession }, error: null });
+    mockSupabase.auth.onAuthStateChange = vi.fn((cb: (event: string, session: unknown) => void) => {
+      announce = (event, session) => act(async () => cb(event, session));
+      return { data: { subscription: { unsubscribe: vi.fn() } } };
+    });
+  });
+
+  async function open() {
+    render(<AuthProvider onSession={onSession}><Probe /></AuthProvider>);
+    await waitFor(() => expect(answers).toHaveLength(1));
+  }
+
+  it('the announcement of the same person waits for the answer that is already on its way', async () => {
+    await open();
+    await announce('SIGNED_IN', mockSession);
+    await settle();
+    expect(answers).toHaveLength(1);
+    expect(screen.getByTestId('who')).toHaveTextContent('gating');
+    await act(async () => answers[0]!.resolve(admin));
+    await waitFor(() => expect(screen.getByTestId('who')).toHaveTextContent('user-1:admin'));
+    // The next one is a new question.
+    await announce('SIGNED_IN', mockSession);
+    await waitFor(() => expect(answers).toHaveLength(2));
+  });
+
+  it('a refusal counts for both, and lets nobody in', async () => {
+    await open();
+    await announce('SIGNED_IN', mockSession);
+    await act(async () => answers[0]!.reject(Object.assign(new Error('no'), { status: 403 })));
+    await settle();
+    expect(answers).toHaveLength(1);
+    expect(screen.getByTestId('who')).toHaveTextContent('none:null');
+  });
+
+  it('another person is asked for on their own', async () => {
+    await open();
+    await announce('SIGNED_IN', userTwo);
+    await waitFor(() => expect(answers).toHaveLength(2));
+  });
+
+  it('after a sign-out the same person is asked for again', async () => {
+    await open();
+    await announce('SIGNED_OUT', null);
+    await announce('SIGNED_IN', mockSession);
+    await waitFor(() => expect(answers).toHaveLength(2));
+  });
+
+  it('tells the page once that there is a session, before the answer; never without one', async () => {
+    await open();
+    expect(onSession).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('who')).toHaveTextContent('gating');
+    cleanup();
+    mockSupabase.auth.getSession = vi.fn().mockResolvedValue({ data: { session: null }, error: null });
+    render(<AuthProvider onSession={onSession}><Probe /></AuthProvider>);
+    await waitFor(() => expect(screen.getByTestId('who')).toHaveTextContent('none:null'));
+    expect(onSession).toHaveBeenCalledTimes(1);
+  });
+});

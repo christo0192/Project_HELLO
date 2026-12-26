@@ -278,8 +278,11 @@ async function resolveAccess(): Promise<AccessAnswer> {
 export function AuthProvider({
   children,
   queryClient,
+  onSession,
 }: {
   children: React.ReactNode;
+  /** Called once when the page opens with a session, before the server has said who the person is (lib/first-page.ts). */
+  onSession?: () => void;
   /**
    * M045 S14: the tab's data cache (lib/query/client.ts), provided to everything below. It is cancelled
    * and cleared BEFORE sign-out, and whenever the session's user is not the one it was filled for (design
@@ -338,6 +341,23 @@ export function AuthProvider({
    * denials set role to null (fail closed — ProtectedRoute shows a safe
    * state). `isRoleLoading` brackets the request so no data renders first.
    */
+  /**
+   * The question to the server that is still open, and the user it was asked for. The sign-in library announces a
+   * return from Google while the restored session is already asking: both wait for the one answer.
+   */
+  const openQuestionRef = useRef<{ userId: string; answer: Promise<AccessAnswer> } | null>(null);
+  const askAccess = useCallback((): Promise<AccessAnswer> => {
+    const userId = sessionUserIdRef.current;
+    if (userId === null) return resolveAccess();
+    if (openQuestionRef.current?.userId === userId) return openQuestionRef.current.answer;
+    const question = { userId, answer: resolveAccess() };
+    openQuestionRef.current = question;
+    void question.answer.then(() => {
+      if (openQuestionRef.current === question) openQuestionRef.current = null;
+    });
+    return question.answer;
+  }, []);
+
   /** User id the current `role` was resolved for (null until resolved). */
   const roleUserIdRef = useRef<string | null>(null);
 
@@ -390,11 +410,11 @@ export function AuthProvider({
     setPrincipal(null);
     const sessionUserId = sessionUserIdRef.current;
     try {
-      applyGatedAnswer(await resolveAccess(), sessionUserId);
+      applyGatedAnswer(await askAccess(), sessionUserId);
     } finally {
       setIsRoleLoading(false);
     }
-  }, [applyGatedAnswer, setPrincipal]);
+  }, [applyGatedAnswer, askAccess, setPrincipal]);
 
   /**
    * Re-read the role WITHOUT raising `isRoleLoading`. Used when the session
@@ -411,7 +431,7 @@ export function AuthProvider({
    */
   const refreshRoleInBackground = useCallback(async (): Promise<void> => {
     const sessionUserId = sessionUserIdRef.current;
-    const answer = await resolveAccess();
+    const answer = await askAccess();
     if (sessionUserIdRef.current !== sessionUserId) return;
     switch (answer.kind) {
       case 'staff':
@@ -441,7 +461,7 @@ export function AuthProvider({
         // enforces every call.
         return;
     }
-  }, [setPrincipal, setMe, queryClient]);
+  }, [askAccess, setPrincipal, setMe, queryClient]);
 
   /* ── Refresh session, AAL, and authoritative role ──────────────── */
   const refreshSession = useCallback(async () => {
@@ -510,6 +530,8 @@ export function AuthProvider({
     // cancelled and every cached answer forgotten, so nothing of this person's outlives the sign-out.
     if (queryClient) dropQueryCache(queryClient);
     cacheUserIdRef.current = null;
+    // An answer asked for with the old sign-in never serves the next one.
+    openQuestionRef.current = null;
 
     // Unsubscribe Realtime subscriptions before clearing session.
     if (subscriptionRef.current) {
@@ -625,13 +647,14 @@ export function AuthProvider({
       bindCacheUser(sessionUserId);
 
       if (initialSession) {
+        onSession?.();
         const level = await getAalLevel();
         if (!cancelled) setAal(level);
 
         // ADR-0011: role resolves for any valid session, not only aal2.
         if (!cancelled) setIsRoleLoading(true);
         try {
-          const answer = await resolveAccess();
+          const answer = await askAccess();
           if (!cancelled) applyGatedAnswer(answer, sessionUserId);
         } finally {
           if (!cancelled) setIsRoleLoading(false);
@@ -644,7 +667,7 @@ export function AuthProvider({
     return () => {
       cancelled = true;
     };
-  }, [applyGatedAnswer, bindCacheUser]);
+  }, [applyGatedAnswer, askAccess, bindCacheUser, onSession]);
 
   /* ── Listen for auth state changes ────────────────────────────── */
   useEffect(() => {
@@ -675,6 +698,7 @@ export function AuthProvider({
       }
 
       if (_event === 'SIGNED_OUT') {
+        openQuestionRef.current = null;
         setAal(null);
         setRole(null);
         setPrincipal(null);
