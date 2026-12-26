@@ -174,6 +174,18 @@ describe('S61: for all jobs one section a question', () => {
     expect([most, runDeepseek.mock.calls.length]).toEqual([SOURCE_JUDGE_LANES, SOURCE_JUDGE_MAX_SECTIONS]);
     expect(got).toEqual(many(63).map((_, i) => (i >= 60 ? null : i % 2 === 0 ? ['hours'] : [])));
   });
+  it('S65: a short fault costs only the questions that failed: a lane that stops takes no untried one with it', async () => {
+    let calls = 0;
+    const runDeepseek = vi.fn(async (prompt: string) => {
+      const n = calls;
+      calls += 1;
+      await new Promise((r) => { setTimeout(r, 5); });
+      if (n < SOURCE_JUDGE_LANES) throw new DeepseekError('timeout');
+      return JSON.stringify(all([])(JSON.parse(prompt) as Asked));
+    });
+    const got = await createSourceJudge({ runner: { runDeepseek } }).judge(many(40), { allJobs: true });
+    expect([calls, got.filter((a) => a !== null).length]).toEqual([40, 36]);
+  });
   it('S61: the limit of characters stays, a dead model is asked no more than the open questions, a late one ends in time', async () => {
     const m = scripted(all([]));
     const long = await m.judge.judge(Array.from({ length: 30 }, () => s('a'.repeat(1_190))), true);

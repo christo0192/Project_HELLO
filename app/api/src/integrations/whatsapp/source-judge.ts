@@ -148,7 +148,7 @@ export function createSourceJudge(deps: SourceJudgeDeps = {}): SourceJudge {
       let next = 0;
       let stopped = false;
       const lane = async (): Promise<void> => {
-        for (let batch = batches[next++]; batch !== undefined; batch = batches[next++]) {
+        while (next < batches.length) {
           const left = until - clock();
           // Two failures in a row: the model is not there now. The rest stays "not judged".
           if (left < 1_000 || failed >= 2) {
@@ -156,7 +156,7 @@ export function createSourceJudge(deps: SourceJudgeDeps = {}): SourceJudge {
             stopped = true;
             return;
           }
-          await ask(batch, left);
+          await ask(batches[next++]!, left);
         }
       };
       const ask = async (batch: typeof asked, left: number): Promise<void> => {

@@ -1332,6 +1332,9 @@ declare
   v_drop    boolean := false;
   v_keep    boolean := true;
   v_chosen  boolean := false;
+  v_decided boolean := false;
+  v_read_at timestamptz := p_now;
+  v_base    jsonb;
   v_judged  boolean := false;
   v_rows    jsonb;
   v_new     uuid;
@@ -1380,13 +1383,13 @@ begin
                 = screening_v2.whatsapp_source_section_key(x.use_body, x.held, x.hidden))));
   -- The same for a section with the live text that is on in one version and off in the other: staff, or the judge,
   -- decided that, and the quiet answers below would delete it (rulings S62, S63). A copy of the live text stays anyway.
-  if not v_chosen and v_live.id is not null and v_wait.body_sha256 <> v_live.body_sha256 then
-    v_rows := screening_v2.whatsapp_source_version_sections(v_live.id);
-    v_chosen := exists (
-      select 1 from screening_v2.whatsapp_source_compare(v_wait.id, v_rows) w
-        join screening_v2.whatsapp_source_compare(v_live.id, v_rows) l on l.pos = w.pos
+  if v_live.id is not null and v_wait.body_sha256 <> v_live.body_sha256 then
+    v_base := screening_v2.whatsapp_source_version_sections(v_live.id);
+    v_decided := exists (
+      select 1 from screening_v2.whatsapp_source_compare(v_wait.id, v_base) w
+        join screening_v2.whatsapp_source_compare(v_live.id, v_base) l on l.pos = w.pos
        where w.mark = 'same' and w.was_on <> l.was_on);
-    v_rows := null;
+    v_chosen := v_chosen or v_decided;
   end if;
 
   -- The same text again. A section nobody had judged gets its answer now, and what that forbids goes off. In the live
@@ -1394,8 +1397,10 @@ begin
   -- nothing else (ruling S17). It goes into the waiting text (ruling S62): the open copy, or the one made below.
   update screening_v2.whatsapp_source_sections x
      set judged = j.judged, use = x.use and screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, j.judged) is null,
-         mark = case when x.use and v_wait.body_sha256 = v_live.body_sha256
+         mark = case when v_wait.body_sha256 = v_live.body_sha256
                           and screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, j.judged) is not null
+                          and (x.use or exists (select 1 from screening_v2.whatsapp_source_sections o
+                                                 where o.version_id = v_live.id and o.position = x.position and o.use))
                      then 'changed' else x.mark end
     from (select a.o, array(select jsonb_array_elements_text(a.e -> 'judged')) as judged
             from jsonb_array_elements(v_clean) with ordinality a(e, o) where jsonb_typeof(a.e -> 'judged') = 'array') j
@@ -1407,9 +1412,26 @@ begin
 
   if v_wait.id is not null and v_wait.body_sha256 = v_sha then
     v_outcome := 'same';
-  elsif v_live.id is not null and v_live.body_sha256 = v_sha then
+  elsif v_live.id is not null and (v_live.body_sha256 = v_sha or (
+          s.read_by_check and v_decided and not screening_v2.whatsapp_source_is_news(v_live.id, v_clean)
+          and not exists (
+            select 1 from screening_v2.whatsapp_source_compare(v_wait.id, v_clean) w
+              join screening_v2.whatsapp_source_compare(v_live.id, v_clean) l on l.pos = w.pos
+             where w.was_on and l.quiet))) then
     v_keep := false;
     v_drop := v_wait.id is not null;
+    -- The same when only sections that are off in the live text differ from it and none of them was switched on: the
+    -- copy is of the live text, not of the page, so a date that moves every day is no news every night (ruling S65).
+    if v_live.body_sha256 = v_sha then
+      v_base := v_clean;
+    else
+      select jsonb_agg(a.e || jsonb_build_object('judged', k.e -> 'judged') order by a.o) into v_base
+        from jsonb_array_elements(v_base) with ordinality a(e, o)
+        join jsonb_array_elements(screening_v2.whatsapp_source_judged(p_id, v_base) -> 'sections') with ordinality k(e, o) on k.o = a.o;
+      v_sha := v_live.body_sha256;
+      v_read_at := v_live.read_at;
+      p_cut := v_live.cut;
+    end if;
     -- The live text again. What was decided about a section with this very text is kept in a copy of the live text
     -- (rulings S62, S63): switched on or off in the waiting text, or forbidden by the judge ('changed': the page
     -- counts as changed). Nothing decided: no waiting text.
@@ -1421,10 +1443,10 @@ begin
       from (select a.e, a.o, x.use as live_use, j.judged,
                    case when w.mark = 'same' and w.was_on <> l.was_on then w.was_on else x.use end as want,
                    screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, j.judged) as lock
-              from jsonb_array_elements(v_clean) with ordinality a(e, o)
+              from jsonb_array_elements(v_base) with ordinality a(e, o)
               join screening_v2.whatsapp_source_sections x on x.version_id = v_live.id and x.position = a.o
-              join screening_v2.whatsapp_source_compare(v_wait.id, v_clean) w on w.pos = a.o
-              join screening_v2.whatsapp_source_compare(v_live.id, v_clean) l on l.pos = a.o
+              join screening_v2.whatsapp_source_compare(v_wait.id, v_base) w on w.pos = a.o
+              join screening_v2.whatsapp_source_compare(v_live.id, v_base) l on l.pos = a.o
               cross join lateral (select coalesce(x.judged, case when jsonb_typeof(a.e -> 'judged') = 'array'
                 then array(select jsonb_array_elements_text(a.e -> 'judged')) end) as judged) j) c;
   elsif s.read_by_check and v_live.id is not null and v_chosen is not true
@@ -1465,7 +1487,7 @@ begin
   end if;
   if v_rows is not null then
     insert into screening_v2.whatsapp_source_versions (source_id, state, body_sha256, cut, read_at)
-    values (p_id, 'waiting', v_sha, coalesce(p_cut, false), p_now)
+    values (p_id, 'waiting', v_sha, coalesce(p_cut, false), v_read_at)
     returning id into v_new;
     insert into screening_v2.whatsapp_source_sections (version_id, position, title, use_body, held, lock_reason, judged, hidden, use, mark)
     select v_new, a.o, a.e ->> 'title', a.e ->> 'body', a.e -> 'held', a.e ->> 'lock_reason',

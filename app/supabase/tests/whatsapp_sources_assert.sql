@@ -1024,7 +1024,7 @@ create function _so.part(p_id uuid, p_title text) returns jsonb language sql set
   select e from jsonb_array_elements(_so.show(p_id) #> '{waiting,sections}') e where e ->> 'title' = p_title;
 $$;
 do $$
-declare s text := 'S39_all_jobs'; i uuid; v jsonb; n integer; t text; q jsonb; p2 jsonb; w uuid;
+declare s text := 'S39_all_jobs'; i uuid; v jsonb; n integer; t text; q jsonb; p2 jsonb; p3 jsonb; w uuid;
         p constant jsonb := jsonb_build_array(
           _so.jsec('Books', '{}'), _so.jsec('Desk', '{place}'), _so.jsec('Phones', '{hours}'), _so.jsec('Rest', '{weekly_off}'),
           _so.jsec('Exit', '{notice}'), _so.jsec('Academy', '{training}'), _so.jsec('Rounds', '{interview}'), _so.jsec('Unknown', null),
@@ -1177,7 +1177,44 @@ begin
   i := _so.add('J14'); perform _so.read(i, p2); perform _so.use(i, 'B', false); perform _so.live(i);
   perform _so.check(i, 1, q); perform _so.use(i, 'A', false); perform _so.use(i, 'C', false);
   v := _so.check(i, 2, jsonb_set(p2, '{1,body}', '"beta 9"'));
-  perform _so.ok(s, 'not_lost_in_a_quiet_night', v ->> 'outcome' = 'changed' and _so.part(i, 'C') ->> 'use' = 'false' and _so.status(i) = 'page_changed', v::text || _so.on(i));
+  perform _so.ok(s, 'not_lost_in_a_quiet_night', v ->> 'outcome' = 'same' and _so.on(i) = 'A' and _so.status(i) = 'live'
+                 and _so.part(i, 'A') ->> 'body' = 'alpha' and _so.part(i, 'B') ->> 'body' = 'beta', v::text || _so.on(i));
+  perform _so.wipe();
+  -- S65: B is off in the live text and moves every day: told once, then quiet; the choice about C stays.
+  s := 'S65_a_date_that_moves';
+  i := _so.add('J16'); perform _so.read(i, p2); perform _so.use(i, 'B', false); perform _so.live(i);
+  perform _so.check(i, 1, q); perform _so.use(i, 'C', false);
+  v := _so.check(i, 2, jsonb_set(p2, '{1,body}', '"beta day 2"'));
+  w := _so.vid(i, 'waiting'); n := (select count(*) from screening_v2.whatsapp_source_events where source_id = i);
+  perform _so.ok(s, 'a_copy_of_the_live_text', v ->> 'outcome' = 'same' and _so.on(i) = 'A' and _so.status(i) = 'live'
+                 and _so.show(i) #>> '{waiting,same_text_as_live}' = 'true' and _so.part(i, 'B') ->> 'body' = 'beta', v::text || _so.on(i));
+  for d in 3..5 loop
+    v := _so.check(i, d, jsonb_set(p2, '{1,body}', to_jsonb('beta day ' || d)));
+    perform _so.ok(s, 'then_quiet', v ->> 'outcome' = 'same' and _so.vid(i, 'waiting') = w and _so.on(i) = 'A'
+                   and (select count(*) from screening_v2.whatsapp_source_events where source_id = i) = n, v::text);
+  end loop;
+  perform _so.ok(s, 'make_live', _so.st(_so.live(i)) = 'ok' and _so.christy_reads(_so.k('T')) = 'A');
+  perform _so.wipe();
+  -- Staff had switched the moving section on: its new text is news, and both choices stay.
+  i := _so.add('J17'); perform _so.read(i, p2); perform _so.use(i, 'B', false); perform _so.live(i);
+  perform _so.check(i, 1, q); perform _so.use(i, 'C', false); perform _so.use(i, 'B', true);
+  v := _so.check(i, 2, jsonb_set(p2, '{1,body}', '"beta day 2"'));
+  perform _so.ok(s, 'a_section_switched_on_is_news', v ->> 'outcome' = 'changed' and _so.on(i) = 'A,B' and _so.part(i, 'B') ->> 'body' = 'beta day 2', v::text || _so.on(i));
+  perform _so.wipe();
+  -- What the judge forbade in the waiting text goes along with its answer.
+  p3 := jsonb_build_array(_so.jsec('A', null), _so.jsec('B', '{}'), _so.jsec('C', '{}'));
+  i := _so.add('J18', 'both', _so.k('A')); perform _so.read(i, p3); perform _so.use(i, 'A', true); perform _so.use(i, 'B', false); perform _so.live(i);
+  perform _so.read(i, jsonb_set(jsonb_set(p3, '{0,judged}', '["money"]'), '{2,body}', '"new"'));
+  v := _so.check(i, 1, jsonb_set(jsonb_set(p3, '{0,judged}', '["money"]'), '{1,body}', '"day 1"'));
+  perform _so.ok(s, 'with_the_judgement', v ->> 'outcome' = 'changed' and _so.on(i) = 'C' and _so.part(i, 'A') ->> 'lock_reason' = 'money'
+                 and _so.part(i, 'C') ->> 'body' = 'About C.' and _so.status(i) = 'page_changed', v::text || _so.on(i));
+  perform _so.ok(s, 'told_once', _so.check(i, 2, jsonb_set(p3, '{1,body}', '"day 2"')) ->> 'outcome' = 'same' and _so.status(i) = 'page_changed');
+  perform _so.wipe();
+  -- Forbidden while staff have it off in an open copy: the live text still has it, so the page counts as changed.
+  i := _so.add('J19', 'both', _so.k('A')); perform _so.read(i, p3); perform _so.use(i, 'A', true); perform _so.live(i);
+  perform screening_v2.whatsapp_source_edit_live(i, _so.ver(i), _so.ta(1), 'admin', _so.at(0, 5)); perform _so.use(i, 'A', false);
+  perform _so.read(i, jsonb_set(p3, '{0,judged}', '["money"]'));
+  perform _so.ok(s, 'off_in_the_copy_but_live', _so.status(i) = 'page_changed' and _so.marks(i) = 'changed,same,same' and _so.christy_reads(_so.k('T')) = 'A,B,C', _so.marks(i));
   perform _so.wipe();
   -- Two sections with the same title and text, one on and one off: no choice is made up.
   p2 := jsonb_build_array(_so.sec('A', 'alpha'), _so.sec('Twin', 'same'), _so.sec('Twin', 'same'));
