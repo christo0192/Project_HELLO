@@ -11191,13 +11191,16 @@ _GATE_TIMED_RE = re.compile(
 
 #: Another time asked for at the gate: "call after four", "can we talk on
 #: Monday", "shaam ko phone karo", "abhi baat nahi kar sakta".
-_LATER_COUNT = (
-    r"(?:\d{1,2}(?: \d\d)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|half|an?|"
-    r"few|some|couple of)")
+_LATER_COUNTS = (
+    r"one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|half|an?|few|some|couple of")
+_LATER_COUNT = r"(?:\d{1,2}(?: \d\d)?|" + _LATER_COUNTS + r")"
+#: What may follow it ("half an hour", "ten to fifteen minutes"). Each word can
+#: match in one way only, and the repeat is capped: this runs on the event loop.
+_LATER_MORE = r"(?: (?:\d{1,2}|and|or|to|" + _LATER_COUNTS + r")){0,4}"
 _LATER_UNIT = r"(?:minutes?|hours?|days?|weeks?|o'?clock|am|pm|time|p m|a m)"
 _LATER_TIME = (
-    r"(?:later|tomorrow|tonight|day after|(?:(?:in|on|by|around|at|after|before|till|between) )*(?:"
-    + _LATER_COUNT + r"(?: (?:an|a|and|half|or|to|few|" + _LATER_COUNT + r"))* " + _LATER_UNIT + r"(?= |$)|(?:the |this |next |tomorrow )?(?:morning|afternoon|evening|night|weekend|week|month)|"
+    r"(?:later|tomorrow|tonight|day after|(?:(?:in|on|by|around|at|after|before|till|between) ){0,2}(?:"
+    + _LATER_COUNT + _LATER_MORE + r" " + _LATER_UNIT + r"(?= |$)|(?:the |this |next |tomorrow )?(?:morning|afternoon|evening|night|weekend|week|month)|"
     r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|lunch|work|office|dinner|class|(?:the )?meeting)|"
     r"(?:in|by|around|at|after|before|till|between) (?!an?\b|few\b|some\b|half\b|one of)" + _LATER_COUNT + r"(?= |$)|"
     r"(?:some )?(?:other|another) (?:day|time))")
@@ -11209,7 +11212,7 @@ _LATER_RE = re.compile(
     r"\bnot (?:now|today|right now)\b(?=.*\b" + _LATER_TIME + r"(?= |$))|^(?:no )?not today\b|"
     r"\b(?:busy|driving) (?:right now|now|at the moment)\b|"
     r"\b(?:not have|no) time\b(?: (?:right )?now| today| at the moment)?$|\bnot have time (?:right )?now\b|"
-    r"\bgive me " + _LATER_COUNT + r"(?: " + _LATER_COUNT + r")* (?:minutes?|hours?)\b|"
+    r"\bgive me " + _LATER_COUNT + _LATER_MORE + r" (?:minutes?|hours?)\b|"
     r"\babout to (?:enter|start|join|board|leave|go)\b|"
     r"^(?:no |not now |maybe |please |better |then |make it |do it |yes )*" + _LATER_TIME
     + r"(?: (?:please|would be|will be|is|better|good|fine|works|onwards?))* ?[.,]?$|"
