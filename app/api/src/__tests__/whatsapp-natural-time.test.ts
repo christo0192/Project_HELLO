@@ -7,6 +7,7 @@ import { readCallTime, slotInstant } from '../integrations/whatsapp/book-time.js
 import { classifyInbound } from '../integrations/whatsapp/classify.js';
 import { readTimeWish } from '../integrations/whatsapp/natural-time.js';
 import { NEW_FORTY } from './fixtures/whatsapp-times-new40.js';
+import * as n90 from './fixtures/whatsapp-times-n90.js';
 import { PROBE_PHRASES } from './fixtures/whatsapp-times-probe133.js';
 
 const IST = 330 * 60_000;
@@ -46,7 +47,7 @@ describe('N17: the 133 probe phrases', () => {
 });
 
 describe('N17: forty phrases written down before the reader existed', () => {
-  it.each(NEW_FORTY)('%s: %s', (text, want, asked) => {
+  it.each(NEW_FORTY.map(([text, want, asked]) => ({ text, want, asked })))('$text: $want', ({ text, want, asked }) => {
     const iso = '2026-12-26T08:35:00.000Z';
     const got = meaning(text, iso);
     if (want.startsWith('in ')) {
@@ -77,7 +78,7 @@ describe('N16: a day they rule out waits too', () => {
     ['not before thursday', 'refused too_far hold d5 09:00'],
     ['not before wednesday', 'refused too_far hold d4 09:00'],
     ['not before 2 january', 'refused too_far hold d7 09:00'],
-    ['not before 3 january', 'refused too_far'],
+    ['not before 3 january', 'refused too_far hold d7 09:00'],   // N90 1: at most seven days
     ['subah mat karna', 'after d0 12:00'],
     ['not in the morning', 'after d0 12:00'],
     ['dopahar mein mat karna', 'ask'],
@@ -120,6 +121,16 @@ describe('N90: read too', () => {
   it('weekend: from Saturday, near enough to be offered; on a weekend the chat answers', () => {
     expect(meaning('weekend only', '2026-12-31T05:35:00.000Z')).toBe('win d2 09:00-20:45');
     expect(meaning('weekend only', '2026-12-26T05:35:00.000Z')).toBe('none');
+  });
+});
+
+describe('N90: the phrases written down before they were tried', () => {
+  const sat = '2026-12-26T09:30:00.000Z'; // 15:00 IST
+  const read = (text: string, iso: string): string => meaning(text, iso).replace('exact at', 'at');
+  it.each([...n90.N90_TIMES, ...n90.N90_MORE])('%s: %s', (text, want) => expect(read(text, sat)).toBe(want));
+  it.each(n90.N90_MONDAY)('on a Monday, %s: %s', (text, want) => expect(read(text, '2026-12-28T04:30:00.000Z')).toBe(want));
+  it('no time in it stays no time', () => {
+    for (const t of [...n90.N90_NO_TIMES, ...n90.N90_MORE_NONE]) expect([t, read(t, sat)]).toEqual([t, 'none']);
   });
 });
 

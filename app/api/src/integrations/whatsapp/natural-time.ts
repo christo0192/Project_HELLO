@@ -50,6 +50,10 @@ const HINDI: Readonly<Record<string, string>> = Object.freeze({
   'कॉल': 'call', 'फोन': 'phone', 'करो': 'karo', 'करना': 'karna', 'कर': 'kar', 'दो': 'do', 'लो': 'lo', 'दीजिए': 'dijiye', 'कीजिए': 'kijiye',
   'हाँ': 'haan', 'हां': 'haan', 'जी': 'ji', 'मुझे': 'mujhe', 'ठीक': 'theek', 'है': 'hai', 'घंटे': 'ghante', 'घंटा': 'ghante', 'मिनट': 'min',
   'एक': 'ek', 'आधे': 'aadhe', 'आधा': 'aadhe', 'साढ़े': 'saadhe', 'सवा': 'sawa', 'पौने': 'paune', 'डेढ़': 'dedh', 'ढाई': 'dhai', 'में': 'mein',
+  'पाँच': 'paanch', 'पांच': 'paanch', 'तीन': 'teen', 'चार': 'char', 'छह': 'chhe', 'छः': 'chhe', 'छे': 'chhe', 'सात': 'saat', 'आठ': 'aath', 'नौ': 'nau',
+  'दस': 'das', 'ग्यारह': 'gyarah', 'बारह': 'barah', 'साढे': 'saadhe', 'हूँगा': 'hounga', 'हूंगा': 'hounga', 'हूँगी': 'hounga', 'हूंगी': 'hounga', 'लंच': 'lunch',
+  'होगा': 'hoga', 'पाएगा': 'payega', 'पायेगा': 'payega', 'वीकेंड': 'weekend', 'सकता': 'sakta', 'सकती': 'sakti', 'बात': 'baat',
+  'सोमवार': 'somwar', 'मंगलवार': 'mangalwar', 'बुधवार': 'budhwar', 'गुरुवार': 'guruwar', 'गुरूवार': 'guruwar', 'शुक्रवार': 'shukrawar', 'शनिवार': 'shaniwar', 'रविवार': 'itwar',
   'मैं': 'main', 'हूँ': 'hoon', 'हूं': 'hoon', 'फ्री': 'free', 'या': 'ya', 'और': 'aur', 'ही': 'hi', 'अभी': 'abhi', 'दिन': 'din', 'कभी': 'kabhi', 'भी': 'bhi',
 });
 
@@ -70,7 +74,7 @@ const SPELLING: Readonly<Record<string, string>> = Object.freeze({
 const FILLER: ReadonlySet<string> = new Set(('sir mam maam madam ma ji please kindly okay ok yes yeah haan ya_ sure hi hello hey thanks thank you so but and aur then toh to_ '
   + 'i am im m we my me mujhe main mein hum it is its hai hoon ho the a an at on in_ for of pe par ko ke ka ki '
   + 'karo karna kar do lo lena dena dijiye kijiye kariye karen sakte sakta sakti le dein de aap tum baat only hi_ sirf just will be can could '
-  + 'possible fine good works best theek chalega suits prefer better around approx about time timing karlo kardo krna kro krdo from uske ha hn').split(' '));
+  + 'possible fine good works best theek chalega suits prefer better around approx about maybe actually instead bro bhai yaar boss time timing karlo kardo krna kro krdo from uske ha hn').split(' '));
 /** A call or being free: a bare number or part of the day next to one of these is about the call. */
 const CUES: ReadonlySet<string> = new Set('call ring phone calls free available availabel avl'.split(' '));
 /** Why they cannot talk now ("in a meeting, call after 1 hour"). `now` and `abhi` count only next to one of these. */
@@ -104,7 +108,7 @@ type Tok =
   | { c: 'day'; k: number } | { c: 'wd'; wd: number } | { c: 'date'; d: number; mo: number }
   | { c: 'part'; v: Part } | { c: 'any' } | { c: 'cue'; free: boolean } | { c: 'now' } | { c: 'busy' }
   | { c: 'wait'; min: number } | { c: 'days'; n: number }
-  | { c: 'after' } | { c: 'before'; till: boolean } | { c: 'to' } | { c: 'between' } | { c: 'no' } | { c: 'ko' } | { c: 'lunch' };
+  | { c: 'after' } | { c: 'before'; till: boolean } | { c: 'to' } | { c: 'between' } | { c: 'no'; w: string } | { c: 'ko' } | { c: 'lunch' };
 
 /** Small words and signs only; null when the message has a sign that may change its meaning. */
 function wordsOf(text: string): string[] | null {
@@ -123,12 +127,29 @@ function wordsOf(text: string): string[] | null {
   if (raw.length === 0 || raw.length > MAX_WORDS) return null;
   const said = raw.map((t) => HINDI[t] ?? t).map((t) => (Object.hasOwn(SPELLING, t) ? SPELLING[t]! : t));
   // "half past five", "saadhe paanch baje", "do baje": an hour in words, only where a clock time stands
-  const hours = said.map((t, i) => (Object.hasOwn(HOUR_WORDS, t)
-    && (/^(baje|am|pm|oclock)$/.test(said[i + 1] ?? '') || /^(saadhe|sawa|paune)$/.test(said[i - 1] ?? '')
+  const hours = said.map((t, i) => (t === 'thirty' && Object.hasOwn(HOUR_WORDS, said[i - 1] ?? '') ? '30' : Object.hasOwn(HOUR_WORDS, t)
+    && (/^(baje|thirty|am|pm|oclock|ghante|hour)$/.test(said[i + 1] ?? '') || /^(saadhe|sawa|paune)$/.test(said[i - 1] ?? '')
         || (/^(past|to)$/.test(said[i - 1] ?? '') && /^(half|quarter)$/.test(said[i - 2] ?? ''))) ? String(HOUR_WORDS[t]!) : t));
-  // "7 baje free hounga": free from then on
-  return hours.join(' ').replace(/\bbaje (?:tak )?(free|available|khali) (?:hounga|hoonga|honga|houngi|hoongi|hungi|hunga|hoga|hogi|rahunga|rahungi|hojaunga|hojaungi|ho jaunga|ho jaungi)\b/g, 'baje baad free')
-    .split(' ');
+  // "7 baje free hounga", "office se 7 baje free hounga": free from then on
+  return freeFrom(hours.join(' ').replace(/\b(?:not|no) (?:earlier|sooner) than\b/g, 'not before').replace(/\bfree by (?=\d)/g, 'free after ').split(' '));
+}
+
+/** "I will be free": from then on, not at that minute. */
+const WILL_BE_FREE = /^(?:hounga|hoonga|honga|houngi|hoongi|hungi|hunga|hoga|hogi|jaunga|jaungi|jaaunga|jaaungi|hojaunga|hojaungi|rahunga|rahungi|hota|hoti)$/;
+/** With one clock time and no other word of time the message says "after" it; the words of being free then say no more. */
+function freeFrom(words: string[]): string[] {
+  const at = words.findIndex((t) => /^(?:free|available|khali)$/.test(t));
+  if (at < 0) return words;
+  let end = at + 1;
+  if (words[end] === 'ho') end += 1;
+  if (!WILL_BE_FREE.test(words[end] ?? '')) return words;
+  const rest = [...words.slice(0, at), 'free', ...words.slice(end + 1)].filter((t, i, all) => !(t === 'se' && BUSY.has(all[i - 1] ?? '')));
+  // "7 baje tak free hounga" is by then; "7 baje tak free rahunga" is until then
+  const stays = /^rahung/.test(words[end]!);
+  const line = rest.map((t) => (t === 'tak' && !stays ? 'baad' : t));
+  if (line.some((t) => /^(?:after|baad|before|pehle|tak|till|until|by|between|beech|to|se|not|nahi|mat|dont)$/.test(t))) return line;
+  const free = line.indexOf('free');
+  return free > 0 && line.slice(0, free).some((t) => /^\d/.test(t)) ? [...line.slice(0, free), 'baad', ...line.slice(free)] : line;
 }
 
 const HOUR_WORDS: Readonly<Record<string, number>> = Object.freeze({
@@ -224,7 +245,7 @@ function tokensOf(words: readonly string[]): (Tok | string)[] {
     else if (t === 'se') { /* "5 se pehle" */ }
     else if (t === 'in' || t === 'within') out.push(unit(w(i + 2)) !== null || w(i + 1) === 'half' || w(i + 2) === 'days' ? { c: 'after' } : { c: 'ko' });
     else if (t === 'ko') out.push({ c: 'ko' });
-    else if (t === 'not' || t === 'dont' || t === 'nahi' || t === 'mat' || t === 'no' || t === 'na' || (t === 'do' && w(i + 1) === 'not')) { out.push({ c: 'no' }); if (t === 'do') i += 1; }
+    else if (t === 'not' || t === 'dont' || t === 'nahi' || t === 'mat' || t === 'no' || t === 'na' || (t === 'do' && w(i + 1) === 'not')) { out.push({ c: 'no', w: t === 'do' ? 'not' : t }); if (t === 'do') i += 1; }
     else if (t === 'lunch') out.push({ c: 'lunch' });
     else if (CUES.has(t)) out.push({ c: 'cue', free: !/^(call|calls|ring|phone)$/.test(t) });
     else if (BUSY.has(t)) out.push({ c: 'busy' });
@@ -293,6 +314,14 @@ function shapeOf(all: readonly (Tok | string)[], now: Now, asks: boolean): Shape
     if (i < 0) return null;
     seq.splice(i, 2);
   }
+  // "subah nahi, shaam ko", "not in the morning, evening is fine": the part they rule out goes, the other one stays
+  if (seq.filter((t) => t.c === 'part').length === 2 && seq.filter((t) => t.c === 'no').length === 1) {
+    const plain = seq.filter((t) => t.c !== 'ko');
+    const i = plain.findIndex((t, j) => t.c === 'part' && refusesPart(plain[j - 1], plain[j + 1]));
+    if (i < 0) return null;
+    const no = refusesPart(undefined, plain[i + 1]) ? i + 1 : i - 1;
+    seq = plain.filter((_, j) => j !== i && j !== no);
+  }
   // "not free before 6", "6 baje tak free nahi hoon": the not stands beside the free
   const notFree = seq.some((t, i) => t.c === 'no' && [seq[i - 1], seq[i + 1]].some((x) => x?.c === 'cue' && x.free));
   // "busy till 5" is not before 5. "Busy after 5" and "busy, after 5" look the same: asked, never guessed
@@ -307,12 +336,13 @@ function shapeOf(all: readonly (Tok | string)[], now: Now, asks: boolean): Shape
   if ((seq.length === 0) || days() > 1) return null;
   // "not today", "aaj nahi": from tomorrow on. "Not before Monday": from that day on. "After tomorrow": the day after it
   const words = seq.map((t) => t.c).join(' ');
-  if (seq.length === 2 && ((words === 'no day' && isToday(seq[1])) || (words === 'day no' && isToday(seq[0])))) {
+  if (seq.length === 2 && ((words === 'no day' && isToday(seq[1]) && (seq[0] as { w: string }).w !== 'no') || (words === 'day no' && isToday(seq[0])))) {
     return { later: true, day: 1, rel: false, from: OPEN, to: CLOSE, at: null, not: null, bare: false, openHour: false };
   }
   // the day
   let day: number | null = null;
   let rel = false;
+  const weekday = seq.some((t) => t.c === 'wd');
   seq = seq.filter((t) => {
     if (t.c === 'day') { day = t.k; rel = t.k > 0; return false; }
     if (t.c === 'wd') { day = (t.wd - now.wd + 7) % 7; return false; }
@@ -324,15 +354,20 @@ function shapeOf(all: readonly (Tok | string)[], now: Now, asks: boolean): Shape
     return true;
   });
   if (day === -1) return null;
+  // "not before Saturday" on a Saturday is the next one
+  if (day === 0 && weekday && /^(?:no before|before no)$/.test(seq.map((t) => t.c).join(' '))) day = 7;
   if (day !== null && day > 0) {
-    const order = seq.map((t) => t.c).join(' ');
+    const order = seq.filter((t) => t.c !== 'any').map((t) => t.c).join(' ');
     if (order === 'no before' || order === 'before no') return { later: true, day, rel, from: OPEN, to: CLOSE, at: null, not: null, bare: false, openHour: false };
     if (order === 'after') return { later: true, day: day + 1, rel, from: OPEN, to: CLOSE, at: null, not: null, bare: false, openHour: false };
   }
-  // "subah mat karna", "not in the morning": from 12:00 on (N90). Another part of the day: which time then is not said
-  if (day === null && seq.length === 2 && has('no') && has('part')) {
-    return seq.some((t) => t.c === 'part' && t.v === 'morning')
-      ? { day, rel, from: 12 * 60, to: CLOSE, at: null, not: null, bare: false, openHour: false } : { ask: true };
+  // "subah mat karna", "not in the morning", "kal subah nahi": from 12:00 on (N90). Another part of the day: which time then
+  // is not said
+  if (seq.length === 2 && has('no') && has('part')) {
+    const i = seq.findIndex((t) => t.c === 'part');
+    if (!refusesPart(seq[i - 1], seq[i + 1])) return null;
+    if ((seq[i] as { v: Part }).v !== 'morning') return day === null ? { ask: true } : null;
+    return { day, rel, from: 12 * 60, to: CLOSE, at: null, not: null, bare: false, openHour: false };
   }
   if (seq.length === 0) return { day, rel, from: OPEN, to: CLOSE, at: null, not: null, bare: !cue && !ruledOut, openHour: false };
   const out: Shape = { day, rel, from: null, to: null, at: null, not: null, bare: false, openHour: false };
@@ -421,8 +456,83 @@ function besideNo(seq: readonly Tok[], rel: number): boolean {
 }
 const WEEKEND = new RegExp('^(?:(?:please|sir|mam|maam|ok|okay|free|available|khali|call|me|mujhe|i|am|im|main|only|sirf|on|the|in|hi|pe|par|ko|karo|karna|kar|do|hoon|hai|will|be) )*'
   + 'weekends?(?: (?:please|sir|mam|maam|only|sirf|hi|pe|par|ko|mein|call|me|karo|karna|kar|do|free|available|khali|hoon|hai|rahunga|rahungi))*$');
+/** The "no" belongs to the part of the day beside it: "not in the morning", "subah nahi", "morning not possible"; never "nahi, subah". */
+function refusesPart(before: Tok | undefined, after: Tok | undefined): boolean {
+  return (before?.c === 'no' && /^(?:not|dont|mat)$/.test(before.w)) || (after?.c === 'no' && /^(?:nahi|mat|not)$/.test(after.w));
+}
 function isToday(t: Tok | undefined): boolean {
   return t !== undefined && t.c === 'day' && t.k === 0;
+}
+
+const LEAD_IN = '(?:(?:sorry|no|nahi|sir|mam|maam|madam|ji|please|ok|okay|hi|hello|hey|but|haan|yes) )*';
+/** They rule out today: "not today", "I can't talk today", "today is not possible", "aaj nahi ho payega". */
+const NOT_TODAY = new RegExp(`^${LEAD_IN}(?:`
+  + '(?:(?:i|we) )?(?:(?:am|im|will be) )?not (?:(?:possible|free|available|able to talk|able to take calls?) )?(?:for )?today'
+  + '|(?:i )?(?:cant|cannot|can not|wont be able to) (?:talk|speak|do it|take (?:a |the |your )?calls?|attend(?: (?:a|the) call)?|pick (?:up )?(?:the )?calls?) today'
+  + '|(?:do not|dont) (?:call|ring|phone)(?: me)? today'
+  + '|today (?:(?:i|is|its|am|im|it) )*(?:not|cant|cannot|can not|wont)(?: (?:be|able|to|possible|free|available|talk|speak|do|it|work|me))*'
+  + '|(?:main |mein )?aaj (?:(?:main|mein|to|toh|possible|free|available|baat|time|ke|liye|ho) )*(?:nahi|mat)(?: (?:hoga|hogi|ho|payega|paega|paayega|payegi|paunga|paungi|sakta|sakti|sakte|kar|karo|karna|karein|kijiye|possible|free|available|hoon|hai|baat|time|call|phone|please|ji|sir))*'
+  + '|aaj (?:call|phone) (?:mat|nahi) (?:kar|karo|karna|karein|kijiye)'
+  + '|today is (?:a )?(?:baad|difficult|busy) day(?: for me)?|aaj (?:ka din )?(?:rehne|rahne|chhod|chhor|chod) (?:do|dijiye)'
+  + ')(?= |$)');
+/** "I am busy today", "aaj busy hoon": from tomorrow on, unless they name a time ("busy today, call after 6" is today). */
+const BUSY_TODAY = new RegExp(`^${LEAD_IN}(?:(?:(?:i|we) )?(?:(?:am|im|are) )?(?:(?:very|really|so|quite|too|bit|a|little) )*(?:busy|travelling|traveling) (?:for )?(?:the whole day )?today`
+  + '|today (?:(?:i|we|am|im|is) )*(?:(?:very|really|so|quite|too|all day) )*(?:busy|travelling|traveling)|(?:main |mein )?aaj (?:(?:main|mein|bahut|thoda|kaafi|to|toh|poora|din) )*(?:busy|travel kar raha|travel kar rahi)(?: (?:hoon|hai|rahunga|rahungi))?)(?= |$)');
+/** They rule out the morning. */
+const NOT_MORNING = new RegExp(`^${LEAD_IN}(?:(?:do not|dont) (?:call|ring|phone) (?:me )?in the morning|(?:(?:i|we) )?(?:(?:am|im) )?not (?:(?:possible|free|available) )?in (?:the )?mornings?|no (?:calls?|phone calls?) in (?:the )?mornings?|(?:i )?(?:(?:am|im) )?busy in (?:the )?mornings?|mornings? (?:are|is) (?:not (?:good|ok|okay|possible|free|suitable)|busy|difficult|bad)(?: for me)?|(?:main )?(?:subah|morning mein) (?:main )?busy(?: (?:hoon|rehta|rehti|rahta|rahti|hota|hoti))*`
+  + '|(?:subah|morning) (?:(?:mein|me|ko|ke|time|call|phone|main|free|possible|is) )*(?:nahi|mat|not possible|not)(?: (?:kar|karo|karna|kijiye|hai|hoon|hoga|possible|free))*)(?= |$)');
+/** What stands behind it is why ("i have an exam", "ghar pe kaam hai"), not another refusal, a question or a word about the job. */
+const REASON_START = /^(?:i|im|we|main|mein|mujhe|mera|meri|because|bcoz|coz|cause|as|kyunki|kyuki|busy|meeting|ghar|have|having|got|out|at|in|travelling|traveling|driving)$/;
+const ILL_OR_AWAY = /\b(?:theek nahi|not (?:feeling )?(?:well|good)|unwell|not (?:in town|at home|free|available)|ghar pe nahi|ghar par nahi|free nahi|time nahi)\b/g;
+const NO_REASON = /\b(?:not|no|nahi|mat|dont|cant|cannot|wont|never|again|kabhi|interested|interest|chahiye|want|looking|calling|kya|what|which|where|when|how|why|who|kab|kitn\w*|kaun|kahan)\b/;
+function isReason(rest: readonly string[], text: string): boolean {
+  if (rest.length > 14 || !(REASON_START.test(rest[0]!) || /[,.;!\u0964]\s*\S/.test(text))) return false;
+  return !NO_REASON.test(rest.join(' ').replace(ILL_OR_AWAY, ' ')) && !rest.some((t) => t !== 'interview' && OTHER_TOPIC.has(t));
+}
+/** It stands behind something they ruled out, so it is their wish without our question too. */
+function withoutBare(wish: TimeWish): TimeWish {
+  const sure = { ...wish };
+  if ('bare' in sure) delete sure.bare;
+  return sure;
+}
+const SAYS_TIME: ReadonlySet<string> = new Set(['num', 'day', 'wd', 'date', 'part', 'any', 'wait', 'days', 'after', 'before', 'lunch']);
+
+/**
+ * "Not today, I am travelling", "aaj nahi, kal shaam ko", "not in the morning, evening is fine": the part they rule out is
+ * read off, and what follows it is why, or their time. Null: no such sentence, the grammar below has it.
+ */
+function ruledOutFirst(words: readonly string[], text: string, now: Now, nowIso: string): TimeWish | null {
+  const line = words.join(' ');
+  const busy = BUSY_TODAY.exec(line);
+  if (busy !== null) {
+    const rest = line.slice(busy[0].length).split(' ').filter((t) => t !== '');
+    const said = tokensOf(rest).filter((t) => typeof t === 'object' && SAYS_TIME.has(t.c)) as Tok[];
+    // "busy today, call tomorrow"; with an hour it may be one of today, and the grammar below reads it
+    if (said.length > 0) {
+      const own = said.every((t) => (t.c === 'day' && t.k > 0) || t.c === 'wd' || t.c === 'date') ? readTimeWish(rest.join(' '), nowIso) : NONE;
+      return own.k === 'none' ? null : withoutBare(own);
+    }
+    return rest.every((t) => FILLER.has(t)) || isReason(rest, text) ? { k: 'win', from: slotAt(instant(now.day + 1, OPEN)), to: slotAt(instant(now.day + 1, CLOSE)) } : NONE;
+  }
+  const today = NOT_TODAY.exec(line);
+  const head = today ?? NOT_MORNING.exec(line);
+  if (head === null) return null;
+  const rest = line.slice(head[0].length).split(' ').filter((t) => t !== '');
+  const alone = (): TimeWish => (today !== null
+    ? { k: 'win', from: slotAt(instant(now.day + 1, OPEN)), to: slotAt(instant(now.day + 1, CLOSE)) } : readTimeWish('not in the morning', nowIso));
+  if (rest.every((t) => FILLER.has(t))) return today !== null || line !== 'not in the morning' ? alone() : null;
+  const times = tokensOf(rest).filter((t) => typeof t === 'object' && SAYS_TIME.has(t.c)) as Tok[];
+  if (times.length === 0) return isReason(rest, text) ? alone() : NONE;
+  if (today === null && times.every((t) => t.c === 'day' || t.c === 'wd' || t.c === 'date')) return null;   // "not in the morning tomorrow"
+  if (NO_REASON.test(rest.join(' ')) || rest.some((t) => t !== 'interview' && OTHER_TOPIC.has(t))) return null;
+  const own = readTimeWish(rest.join(' '), nowIso);
+  if (today === null) return own.k === 'none' ? null : withoutBare(own);
+  // their time, when it is on another day; "not today, after 6" does not say which day
+  const first = slotAt(instant(now.day + 1, OPEN));
+  if (own.k === 'refused' || (own.k === 'win' && own.from >= first) || (own.k === 'at' && own.slot >= first && times.some((t) => t.c !== 'num' && t.c !== 'part'))) {
+    return withoutBare(own);
+  }
+  return { k: 'ask', hold: first };
 }
 
 /** Does it read like a before or after sentence about a call, with a number or a length of time in it? */
@@ -457,9 +567,12 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
     const later = /^(?:(?:sorry|sir|mam|maam) )*(?:not (?:right )?now|abhi nahi|cant (?:talk |speak |call )?(?:right )?now|cannot (?:talk |speak )?(?:right )?now) (?=\S)/.exec(words.join(' '));
     if (later !== null) words = words.join(' ').slice(later[0].length).split(' ');
     if (/^(?:(?:please|ok|okay|sir|mam|maam|busy|now|abhi|me|call|phone) )*(?:later|baad mein|thodi der (?:mein|baad|baad mein)|kuch der (?:mein|baad)|after (?:some|a|a little) ?time|in (?:some|a little) time)(?: (?:call|me|phone|karo|karna|kar|do|dena|please|sir|mam|maam|baat|karte|karenge|hain|hai))*$/.test(words.join(' '))) return { k: 'ask' };
-    if (/\b(?:i|main|mein) (?:will|ll|shall|can|would) (?:call|ring|phone)\b|\bill call\b/.test(words.join(' '))) return NONE;
+    if (/\b(?:i|main|mein) (?:will|ll|shall|can|would) (?:call|ring|phone)\b|\bill call\b|\bnot only\b/.test(words.join(' '))) return NONE;
+    if (/\b(?:hour|ghante|min) (?:(?:of|ki|ka|long) )?(?:training|course|session|round|test|travel)\b/.test(words.join(' '))) return NONE;   // how long something is
     if (words.some((x) => x === 'stop' || x === 'never' || x === 'unsubscribe' || x === 'goodmorning')) return NONE;
     const question = /[?？]/.test(text);
+    const out = question ? null : ruledOutFirst(words, text, now, nowIso);
+    if (out !== null) return out;
     if (question && !ASKS_FOR_CALL.test(words.join(' '))) return NONE;
     if (/^(is|was|are|do|does|did|kya|what|when|which|how|kab|kitne)$/.test(words[0]!) || words.includes('kya')) return NONE;
     // a greeting is never a time; what follows it may be
@@ -528,7 +641,7 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
       k = 1;
     }
     if (k > BOOK_DAYS_AHEAD) {
-      return { k: 'refused', why: 'too_far', ...(shape.later === true && k <= HOLD_DAYS ? { hold: slotAt(instant(now.day + k, OPEN)) } : {}), ...bare };
+      return { k: 'refused', why: 'too_far', ...(shape.later === true ? { hold: slotAt(instant(now.day + Math.min(k, HOLD_DAYS), OPEN)) } : {}), ...bare };
     }
     // whole quarter hours, as every call time is: the start later, the end earlier
     const step = BOOK_SLOT_MINUTES;
