@@ -20,7 +20,7 @@ function fixture() {
   cleanups.push(() => { guard.restore(); expect(guard.hits()).toBe(0); });
   let active = true;
   const bookingId = fixtureId(); const body = w.bookBody(); const startedAt = w.monotonicNow();
-  const deps: R1PublicBookDeps = { db: w.client as any, ashby: w.ashby, config: w.publicConfig, source: w.source,
+  let deps: R1PublicBookDeps = { db: w.client as any, ashby: w.ashby, config: w.publicConfig, source: w.source,
     active: () => active, now: w.now, monotonicNow: w.monotonicNow, sleep: w.sleep, log: w.log,
     google: w.google, randomUuid: () => bookingId };
   const run = (value: unknown = body) => bookR1PublicInterview(deps, { body: value, startedAt, ip: '192.0.2.87', userAgent: 'world-browser' });
@@ -31,7 +31,7 @@ function fixture() {
     expect(w.db.calls.filter((c) => c.kind === 'from' && ['candidates', 'ashby_application_links'].includes(c.name))).toEqual([]); };
   const noBooking = () => { expect(w.db.tables.r1_meet_bookings).toEqual([]); expect(w.db.tables.interview_rounds).toEqual([]);
     expect(w.db.tables.interview_round_consents).toEqual([]); expect(w.db.tables.job_queue).toEqual([]); };
-  return { w, deps, body, bookingId, run, local, calls, deletes, noIdentity, noBooking, off: () => { active = false; } };
+  return { w, get deps() { return deps; }, set deps(value: R1PublicBookDeps) { deps = value; }, body, bookingId, run, local, calls, deletes, noIdentity, noBooking, off: () => { active = false; } };
 }
 type Harness = ReturnType<typeof fixture>;
 function expected(h: Harness) { return { status: 201, headers: { 'Cache-Control': 'no-store' },
@@ -132,6 +132,56 @@ describe('first-answer order and atomic success', () => {
     expect(rows.filter((r) => [...Array(30).keys()].some((i) => r.key_digest === digest('email', `junk-${i}@example.invalid`)))).toHaveLength(20);
     expect(hits(digest('email', 'junk-25@example.invalid'))).toBe(0);
     h.noIdentity(); h.noBooking();
+  });
+  describe('the log says once an hour that a shared limit is nearly used up, and once that it is full', () => {
+    const NEAR = 'r1_meet_public_throttle_near', FULL = 'r1_meet_public_throttle_global';
+    const lines = (h: Harness) => h.w.logs.filter((l) => [NEAR, FULL].includes(l.meta.error_category ?? ''));
+    /** `used` requests of the current hour, on the limit itself and on the count that watches it. */
+    const seed = (h: Harness, kind: 'lookup' | 'book', used: number) => {
+      const hour = new Date(Math.floor(h.deps.now() / 3_600_000) * 3_600_000).toISOString();
+      const keys = [kind, `${kind}_near`].map((value) => r1MeetThrottleDigest('global', value, h.w.source));
+      const rows = h.w.db.tables.r1_meet_public_throttle;
+      const old = rows.filter((r) => keys.includes(r.key_digest) && Date.parse(r.bucket_start) === Date.parse(hour));
+      if (old.length > 0) { for (const row of old) row.hits = used; return; }
+      for (const key of keys) h.w.db.seedThrottle({ key_digest: key, bucket_start: hour, hits: used });
+    };
+    /** A lookup that stops at the slot check, each from its own made-up person and address. */
+    const lookup = (h: Harness, i: number) => bookR1PublicInterview(h.deps, { ip: `192.0.2.${i}`, userAgent: null, startedAt: h.w.monotonicNow(),
+      body: { ...h.body, request_id: fixtureId(), email: `person-${i}@example.invalid`, phone: `+9198${String(20000000 + i)}`,
+        slot_start: '2030-01-01T06:01:00.000Z' } });
+
+    it('lookups: silent at 239, one warning from the 240th, one line from the 301st, then quiet', async () => {
+      const h = fixture(); seed(h, 'lookup', 238);
+      expect((await lookup(h, 1)).body.error).toBe('slot_unavailable'); expect(lines(h)).toEqual([]);
+      for (let i = 2; i <= 62; i++) expect((await lookup(h, i)).body.error).toBe('slot_unavailable'); // 240th to 300th
+      expect(lines(h)).toEqual([{ level: 'warn', meta: { error_category: NEAR, error_type: 'lookup' } }]);
+      for (let i = 63; i <= 70; i++) expect(await lookup(h, i)).toEqual(r1PublicError('temporarily_unavailable'));
+      expect(lines(h).slice(1)).toEqual([{ level: 'error', meta: { error_category: FULL, error_type: 'lookup' } }]);
+      assertSafe(h, null);
+    });
+    it('the next hour starts again', async () => {
+      const h = fixture(); seed(h, 'lookup', 250); await lookup(h, 1); await lookup(h, 2); expect(lines(h)).toHaveLength(1);
+      const later = h.w.now() + 3_600_000; h.deps = { ...h.deps, now: () => later };
+      h.body.grid_token = mintR1MeetGridToken(later - 10_000, h.w.source)!;
+      await lookup(h, 3); expect(lines(h)).toHaveLength(1);
+      seed(h, 'lookup', 250); await lookup(h, 4);
+      expect(lines(h).map((l) => l.meta)).toEqual(Array(2).fill({ error_category: NEAR, error_type: 'lookup' }));
+    });
+    it('bookings: the 32nd still books and is reported as nearly used up', async () => {
+      const h = fixture(); seed(h, 'book', 31);
+      expect(await h.run()).toEqual(expected(h));
+      expect(lines(h)).toEqual([{ level: 'warn', meta: { error_category: NEAR, error_type: 'book' } }]); assertSafe(h, null);
+    });
+    it('bookings: a full limit seen first is one line, not two', async () => {
+      const h = fixture(); seed(h, 'book', 40);
+      expect(await h.run()).toEqual(r1PublicError('temporarily_unavailable'));
+      expect(lines(h)).toEqual([{ level: 'error', meta: { error_category: FULL, error_type: 'book' } }]); h.noBooking();
+    });
+    it('a log that fails changes nothing for the visitor', async () => {
+      const h = fixture(); seed(h, 'book', 31);
+      h.deps = { ...h.deps, log: { ...h.w.log, warn: () => { throw new Error('log down'); } } };
+      expect(await h.run()).toEqual(expected(h));
+    });
   });
   it.each(['full', 'closed', 'off-grid', 'notice', 'day cap', 'admission'])('%s slot refuses before any identity read', async (mode) => {
     const h = fixture();

@@ -19,11 +19,25 @@ import { readR1PublicBody, r1PublicBookSchema } from './schemas.js';
 import { loadR1PublicSlotSnapshot } from './slots-service.js';
 import { findR1PublicSlot, R1_PUBLIC_EXPIRY_GRACE_SEC } from './slots.js';
 import { createR1MeetPublicStore } from './store.js';
-import { r1MeetLookupThrottleKeys, r1MeetPublicKeysConfigured, r1MeetThrottleDigest, verifyR1MeetGridToken,
+import { r1MeetLookupThrottleKeys, r1MeetNearLimitEntry, r1MeetPublicKeysConfigured, r1MeetThrottleDigest, verifyR1MeetGridToken,
   type R1MeetThrottleEntry } from './tokens.js';
 
 export const R1_PUBLIC_BOOK_BUDGET_MS = 20000;
 export const R1_PUBLIC_BOOK_RECONCILE_MS = 5000;
+const THROTTLE_WINDOW_SEC = 3600;
+/** Per log (one per server): the last window in which each shared-limit line was written. */
+const sharedLimitLines = new WeakMap<R1MeetLog, Map<string, number>>();
+/** One line per window and server when a shared limit is nearly used up (warn) or full (error). */
+function noteSharedLimit(log: R1MeetLog, state: 'near' | 'full', kind: 'lookup' | 'book', nowMs: number): void {
+  const window = Math.floor(nowMs / (THROTTLE_WINDOW_SEC * 1000));
+  const seen = sharedLimitLines.get(log) ?? new Map<string, number>();
+  if (seen.get(`${state}:${kind}`) === window) return;
+  sharedLimitLines.set(log, seen.set(`${state}:${kind}`, window));
+  try {
+    if (state === 'full') log.error({ error_category: 'r1_meet_public_throttle_global', error_type: kind });
+    else log.warn({ error_category: 'r1_meet_public_throttle_near', error_type: kind });
+  } catch { /* closed metadata only */ }
+}
 export interface R1PublicBookDeps extends Omit<R1PublicTiming, 'startedAt'> {
   readonly db: typeof supabase;
   readonly ashby: Pick<AshbyClient, 'applicationInfo' | 'candidateInfo' | 'candidateSearch'>;
@@ -58,7 +72,7 @@ export async function bookR1PublicInterview(deps: R1PublicBookDeps, request: R1P
   const googleDeps: R1PublicGoogleBookingDeps = { config: deps.config, log: deps.log,
     monotonicNow: deps.monotonicNow, deadlineAt: request.startedAt + R1_PUBLIC_BOOK_BUDGET_MS,
     active: deps.active, sleep: deps.sleep, randomUuid: deps.randomUuid, google: deps.google };
-  const alert = (word: 'setup_error' | 'throttle_global', type: string) => {
+  const alert = (word: 'setup_error', type: string) => {
     try { deps.log.error({ error_category: `r1_meet_public_${word}`, error_type: type }); } catch { /* closed metadata only */ }
   };
   /** One line per refusal after the match: a closed code (an SQL refusal code), never an id. */
@@ -71,13 +85,21 @@ export async function bookR1PublicInterview(deps: R1PublicBookDeps, request: R1P
     const { db, check } = bound;
     const store = createR1MeetPublicStore(db);
     const nowIso = () => new Date(deps.now()).toISOString();
-    const throttle = async (entries: readonly R1MeetThrottleEntry[]) => {
+    const throttle = async (entries: readonly R1MeetThrottleEntry[], shared?: 'lookup' | 'book') => {
       check();
-      const answer = await store.throttleHit({ keys: entries.map((e) => e.key), limits: entries.map((e) => e.limit), windowSec: 3600, nowIso: nowIso() });
+      const at = deps.now();
+      const limitAt = entries.findIndex((e) => e.bucket === 'global');
+      const near = shared && limitAt >= 0 ? r1MeetNearLimitEntry(shared, entries[limitAt]!.limit, deps.source) : null;
+      const sent = near ? [...entries, near] : entries;
+      const answer = await store.throttleHit({ keys: sent.map((e) => e.key), limits: sent.map((e) => e.limit),
+        windowSec: THROTTLE_WINDOW_SEC, nowIso: new Date(at).toISOString() });
       check();
       if (answer.status !== 'ok') throw new Error('r1_public_throttle_invalid');
-      if (answer.over.some((index) => entries[index]?.bucket === 'global')) alert('throttle_global', entries.some((e) => e.limit === 40) ? 'book' : 'lookup');
-      return answer.over.length === 0;
+      // The last count (`near`) only warns: the limits that refuse are the ones the caller named.
+      const over = answer.over.filter((index) => index < entries.length);
+      if (shared && over.includes(limitAt)) noteSharedLimit(deps.log, 'full', shared, at);
+      else if (near && answer.over.includes(entries.length)) noteSharedLimit(deps.log, 'near', shared!, at);
+      return over.length === 0;
     };
     const keys = r1MeetLookupThrottleKeys({ ip: request.ip, email, phone }, deps.source);
     if (keys === null) return r1PublicError('temporarily_unavailable');
@@ -85,7 +107,7 @@ export async function bookR1PublicInterview(deps: R1PublicBookDeps, request: R1P
     // the shared global:lookup bucket nor write fresh email/phone rows (S06 fix round, S06-SEC-1).
     const ipKeys = keys.filter((e) => e.bucket === 'ip'), identityKeys = keys.filter((e) => e.bucket !== 'ip');
     if (ipKeys.length > 0 && !await throttle(ipKeys)) return r1PublicError('temporarily_unavailable');
-    if (!await throttle(identityKeys)) return r1PublicError('temporarily_unavailable');
+    if (!await throttle(identityKeys, 'lookup')) return r1PublicError('temporarily_unavailable');
     check();
     const replay = await store.replay(body.request_id);
     if (replay) return r1PublicBooked(replay);
@@ -150,7 +172,7 @@ export async function bookR1PublicInterview(deps: R1PublicBookDeps, request: R1P
     };
     if (precheck.status !== 'eligible') return await map(precheck);
     const bookDigest = r1MeetThrottleDigest('global', 'book', deps.source);
-    if (!bookDigest || !await throttle([{ key: bookDigest, bucket: 'global', limit: 40 }])) return r1PublicError('temporarily_unavailable');
+    if (!bookDigest || !await throttle([{ key: bookDigest, bucket: 'global', limit: 40 }], 'book')) return r1PublicError('temporarily_unavailable');
     check();
     if (!deps.active()) return r1PublicError('booking_disabled');
     const preparation = await prepareR1PublicGoogleBooking(googleDeps, { startAt: slot.startAt, endAt: slot.endAt });
