@@ -10004,9 +10004,11 @@ async def run_phone_gate(
         judged = await _judge_identity_reply(reply)
         if judged is not None:
             if judged == gate_judge.INTENT_OPT_OUT or (
-                # A busy reply keeps its call-back talk, which reads the stop
-                # words itself; a recorded message asks for nothing.
-                judged not in (gate_judge.INTENT_NOT_NOW_BUSY, gate_judge.INTENT_VOICEMAIL)
+                # A call they made was read above, by its own rule. A busy
+                # reply keeps its call-back talk, which reads the stop words
+                # itself; a recorded message asks for nothing.
+                inbound is None
+                and judged not in (gate_judge.INTENT_NOT_NOW_BUSY, gate_judge.INTENT_VOICEMAIL)
                 and gate_reply_is_a_stop(reply)
             ):
                 # A stranger's stop is kept; the stranger's recording is not.
@@ -11822,40 +11824,13 @@ _ASK_BESIDE = frozenset(
 _ASK_BESIDE_NOT_RE = re.compile(r"\bchanged my number\b|\band i will (?:complain|report)\b|\bin (?:that|this|such) case\b|\bthe number\b|\bno one (?:is|was)\b")
 
 
-#: A SURE stop: every clause beside the request is one of these, word for word.
-#: Single allowed words are not enough: "I am okay with that" and "I do it
-#: immediately" are what a caller says about somebody else's stop.
-_ASK_JOB = r"(?:job|jobs|role|position|offer|interview|company|call|calls|screening|change)"
-_ASK_OWN_CLAUSE = (
-    r"(?:hello|bye|good bye|goodbye|good day|thanks?(?: you)?|no|yes|please|immediately|right now|leave me alone|if possible|"
-    r"(?:can|could|will|would) you(?: please)?|mujhe|from (?:your|the) (?:list|system|records|database)|"
-    r"(?:i am |we are )?(?:not (?:at all |very |really |so )?|no longer )(?:interested|looking)"
-    r"(?: (?:in|for) (?:(?:this|the|your|any|a|new) ){0,2}" + _ASK_JOB + r")?(?: (?:any more|now|at all))?|"
-    r"i (?:do not|no longer) (?:want|need) (?:(?:this|the|your|any|a) ){1,2}" + _ASK_JOB + r"|"
-    r"i do not want to (?:continue|talk|proceed|do this|speak)(?: to you| with you| any more)?|"
-    r"i (?:have )?(?:already )?(?:have|got|found|joined|taken) (?:a|an|another|some|something)"
-    r"(?: (?:new|better|other))?(?: (?:job|company|offer))?|i (?:have )?(?:already )?joined somewhere|"
-    r"i am (?:already )?(?:placed|employed|working (?:somewhere|elsewhere))|i (?:have )?changed my mind|"
-    r"i am (?:(?:very|so|really) )?(?:fed up|sick|tired)(?: (?:of|with) (?:this|you|it|these calls|your calls))?|"
-    r"i am (?:(?:very|so|really) )?(?:serious|busy|eating|driving|working|sleeping|travelling|unwell|at work|"
-    r"in (?:a|the) (?:meeting|hospital)|having (?:my )?(?:lunch|dinner)|cutting the call|going to cut the call|"
-    r"not (?:comfortable|happy)(?: with this)?)(?: about this| now)?|"
-    r"(?:this|it) is (?:just |a |an )?(?:harassment|harassing|spam|fake|scam|fraud|waste of (?:my )?time|irritating|annoying|disturbing|"
-    r"ridiculous)|(?:you|you people|you guys) are (?:harassing|disturbing|irritating|annoying|troubling|wasting)(?: (?:me|us|my time))?|"
-    r"(?:that|this) (?:is|was) my (?:final|last) (?:word|answer|decision|warning)|(?:that|this) is all|"
-    r"(?:this|it) is the (?:second|third|fourth|fifth|sixth|tenth|last) (?:time|call)(?: today| this week| i got today)?|"
-    r"(?:this|it) is my number|(?:this|it) is not (?:her|his) number|i am not (?:her|him)|wrong (?:number|person)|"
-    r"(?:clearly|already|again|once|many times|last week|last time)|(?:that|this) is what|"
-    r"my (?:father|mother|wife|husband|son|daughter) is (?:not|(?:very )?(?:sick|unwell))|my shift is starting|"
-    r"i (?:did not|never) (?:apply|applied)(?: for this| anywhere| to you)?|you are not listening|"
-    r"i do not like (?:this|robots|talking to (?:a |this )?(?:robot|machine|bot)s?)(?: robot| call)?|the salary is (?:too |very )?low|"
-    r"i will (?:complain|report|block)(?: (?:you|this|it|this number|to the police|to trai))?|i have had enough|enough|"
-    r"(?:main |mujhe )?(?:interested|interest) nahi(?: (?:hoon|hai))?|(?:mujhe )?(?:job|naukri|ye job) nahi chahiye|"
-    r"(?:mujhe )?(?:job|naukri) (?:mil|lag) gayi(?: hai)?|main (?:already )?(?:bata|bola) (?:chuka|chuki|diya|di) (?:hoon|hai))"
-)
+#: A SURE stop: every clause beside the request is on the one list both
+#: directions share, word for word. Single allowed words are not enough: "I am
+#: okay with that" is what a caller says about somebody else's stop.
+_ASK_BESIDE_HI_RE = re.compile(r"\b(?:mujhe|hume|humein|dobara|phir se|kabhi|ab|aage se)(?: |$)")
 _ASK_OWN_REASON_RE = re.compile(
-    r" ?(?:(?:and|so|because|but|or|again|otherwise|please|no|yes) ?){0,3}(?:" + _ASK_OWN_CLAUSE
-    + r"(?: (?:(?:and|so|because|but|or|please) ){0,2}" + _ASK_OWN_CLAUSE + r"){0,2})?"
+    r" ?(?:(?:and|so|because|but|or|again|otherwise|please|no|yes) ?){0,3}(?:" + phone_inbound.OWN_CLAUSE
+    + r"(?: (?:(?:and|so|because|but|or|please) ){0,2}" + phone_inbound.OWN_CLAUSE + r"){0,2})?"
     r"(?: (?:and|so|because|but|or|please)){0,2} ?")
 _ASK_NO_REASON = frozenset("or and but so no yes please i you want am should must would now immediately".split())
 
@@ -11877,28 +11852,31 @@ def takes_back_dont_call_me(before: Any, words: Any) -> bool:
         _wd_is_a_story(clean, match.start(), match.end()) for match in _ask_hits(clean, during=True))
 
 
-#: How sure the questions' rule is of a stop.
-MIDCALL_STOP_SURE = "sure"
-MIDCALL_STOP_UNSURE = "unsure"
+_DEVANAGARI_RE = re.compile("[\u0900-\u097f]")
 
 
-def midcall_stop(text: Any) -> str | None:
-    """``sure``, ``unsure`` or None for one turn during the questions.
+def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
+    """`classify_midcall_withdrawal` on a call we made, with a stop split in two.
 
-    Sure: the turn holds the request to us, a reason of the caller's own, and
-    nothing else. Unsure: a request stands in it, beside words that may as well
-    belong to a customer the caller tells us about; these people sell on the
-    phone. Only a sure one may end a call or block a number by itself.
+    ``opt_out``: the turn holds the request to us, a reason of the caller's own
+    and nothing else. ``unsure``: a request stands in it, beside words that may
+    as well belong to a customer the caller tells us about; these people sell on
+    the phone. That one gets the confirmation question, as on a call they made.
     """
     value = _wd_normalise(text)
-    if not value or classify_midcall_withdrawal(value) != MIDCALL_OPT_OUT:
-        return None
-    return MIDCALL_STOP_SURE if _only_a_stop(
-        _GATE_KEEP_NUMBER_RE.sub(" ", value), sure=True) else MIDCALL_STOP_UNSURE
+    found = classify_midcall_withdrawal(value)
+    if found != MIDCALL_OPT_OUT or _only_a_stop(_GATE_KEEP_NUMBER_RE.sub(" ", value), sure=True):
+        return found
+    if (_DEVANAGARI_RE.search(value) or phone_inbound.asks_for_the_list(value)) and (
+            phone_inbound.nothing_but_the_order(value)):
+        return found
+    return MIDCALL_UNSURE
 
 
-def _sure_stop(text: Any) -> str | None:
-    return MIDCALL_OPT_OUT if midcall_stop(text) == MIDCALL_STOP_SURE else None
+def midcall_withdrawal_reader(*, inbound: bool) -> Callable[[Any], str | None]:
+    """The reader of the leg during the questions, for its turns and for the
+    words nobody had read when the line dropped."""
+    return classify_inbound_midcall_withdrawal if inbound else classify_outbound_midcall_withdrawal
 
 
 def _only_a_stop(text: Any, *, sure: bool = False) -> bool:
@@ -11924,7 +11902,8 @@ def _only_a_stop(text: Any, *, sure: bool = False) -> bool:
     if any(_wd_is_a_story(clean, match.start(), match.end()) for match in hits):
         return False
     if sure and not all(
-        _ASK_OWN_REASON_RE.fullmatch(clause) for clause in re.split(r"[|,.?]", rest)
+        _ASK_OWN_REASON_RE.fullmatch(clause)
+        for clause in re.split(r"[|,.?]", _ASK_BESIDE_HI_RE.sub("", rest))
     ):
         return False
     beside = set(re.sub(r"[|,.?]", " ", rest).split())
@@ -12089,9 +12068,9 @@ class CallerWords:
     __slots__ = ("_finals", "_last_turn", "_reader", "stop_noted")
 
     def __init__(self, reader: "Callable[[Any], str | None] | None" = None) -> None:
-        #: Says `MIDCALL_OPT_OUT` for a stop. The line is gone, so nobody can be
-        #: asked: only a sure one counts. An inbound call brings its own rule.
-        self._reader = reader or _sure_stop
+        #: Says `MIDCALL_OPT_OUT` for a sure stop. The line is gone, so nobody
+        #: can be asked: an unsure one does not count.
+        self._reader = reader or classify_outbound_midcall_withdrawal
         self._finals: deque[str] = deque(maxlen=40)
         self._last_turn = ""
         #: A stop said after the last question: it is posted only once the

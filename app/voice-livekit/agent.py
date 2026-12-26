@@ -6015,9 +6015,21 @@ def classify_answer_text(
     return None
 
 
-def _gate_words_are_a_stop(text: str) -> bool:
+def _gate_words_are_a_stop(text: str, *, inbound: bool = False) -> bool:
     """The gate's own word rule on words nobody read before the line ended."""
+    if inbound:
+        return _inbound_stop_heard(text)
     return classify_answer_text(text, carrier_veto_log=False) == phone.CLASSIFY_OPT_OUT
+
+
+def _gate_stop_by_a_stranger(text: str, *, inbound: bool = False, record_name: Any = None) -> bool:
+    """Such a stop, from somebody who says in it that this is the wrong number
+    or that they are not the candidate: their recording is not kept."""
+    if not _gate_words_are_a_stop(text, inbound=inbound):
+        return False
+    if inbound:
+        return phone_inbound.stranger_in_a_stop(text, phone_inbound.record_names(record_name))
+    return phone.WRONG_NUMBER_RE.search(text) is not None
 
 
 async def _post_noted_stop(
@@ -6158,6 +6170,7 @@ async def _judge_consent_reply(
     budget: "phone.GateBudget | None",
     spoke_before: bool,
     person_before: bool | None = None,
+    inbound: bool = False,
 ) -> _ConsentJudgement:
     """llm mode: judge ONE closed consent reply and map it to the gate's vocabulary.
 
@@ -6277,7 +6290,7 @@ async def _judge_consent_reply(
     if verdict == phone.CLASSIFY_MACHINE and spoke_before:
         # A person was heard earlier on this call: never machine (T02).
         verdict = None
-    if decision.intent not in (
+    if not inbound and decision.intent not in (  # a call they made: read before the judge
             gate_judge.INTENT_NOT_NOW_BUSY, gate_judge.INTENT_VOICEMAIL,
             gate_judge.INTENT_WRONG_PERSON,
     ) and phone.gate_reply_is_a_stop(joined):
@@ -6570,6 +6583,7 @@ async def _classify_phone_answer(
                     judge, phase, line, text=text, chosen=chosen, turns=turns,
                     question_anchor=question_anchor, budget=budget,
                     spoke_before=spoke_before, person_before=person_before,
+                    inbound=inbound,
                 )
                 text = outcome.text
                 decision = outcome.decision
@@ -7734,7 +7748,8 @@ async def _run_native_phone_screening(
     cursor = state.cursor
     completed = list(state.completed_keys)
     if caller_words is None:
-        caller_words = phone.CallerWords()
+        caller_words = phone.CallerWords(
+            phone.midcall_withdrawal_reader(inbound=inbound_opening is not None))
     # FIX 2 (live 2026-09-03, session ec9bd898): shared interrupt latch. The
     # session's `mark_delivered` (in `_run_phone_session`) sets this when a bot
     # turn ends by INTERRUPTION, and the coalescing guard below reads it to route
@@ -10036,11 +10051,9 @@ async def _run_native_phone_screening(
         return phone.inbound_no_dial_decision()
 
     # ── M009 PR-C (C7): mid-call withdrawal ───────────────────────────────
-    #: The one place that picks the reader of the leg. M065: the one for a call
-    #: they made knows a third result, `phone.MIDCALL_UNSURE`.
-    read_withdrawal = (
-        phone.classify_midcall_withdrawal if inbound_opening is None
-        else phone.classify_inbound_midcall_withdrawal)
+    #: The reader of the leg. Beside the three classes it knows a stop it is
+    #: not sure of, `phone.MIDCALL_UNSURE`.
+    read_withdrawal = phone.midcall_withdrawal_reader(inbound=inbound_opening is not None)
 
     def classify_withdrawal(text: Any) -> str | None:
         """The leg's reading. Once the question after an unsure turn was asked
@@ -21337,7 +21350,8 @@ async def _run_phone_session(
     # M013 S01: entries are `gate_judge.GateTurn`s (closed by `gate_capture`).
     user_turns: "asyncio.Queue[gate_judge.GateTurn]" = asyncio.Queue()
     # What the caller said that nothing has acted on yet; read by the teardown.
-    caller_words = phone.CallerWords()
+    caller_words = phone.CallerWords(
+        phone.midcall_withdrawal_reader(inbound=inbound_opening is not None))
     # The gate's CURRENT question, as a speech-start anchor in ms. Set when the
     # gate begins asking, cleared when the gate returns. While set, a candidate
     # final whose SPEECH STARTED before it is never enqueued -- see
@@ -23876,7 +23890,7 @@ async def _run_phone_session(
                 phone.phone_midcall_opt_out_enabled()
                 and caller_words.is_midcall_stop(continued=False)
             ) if gate_lifecycle.get("consent_durable")
-            else _gate_words_are_a_stop(caller_words.text)
+            else _gate_words_are_a_stop(caller_words.text, inbound=inbound_opening is not None)
         ):
             # THE LINE ENDED ON A STOP THE GATE HAD NOT READ. Named for what
             # the person asked, never as a departure or a deferral that dials
@@ -24016,6 +24030,16 @@ async def _run_phone_session(
         if pickup_render[0] is not None:
             pickup_render[0].cancel()
 
+        if (
+            gate_result is not None
+            and gate_result.outcome in {phone.GATE_TIMED_OUT, phone.GATE_PARTICIPANT_LEFT}
+            and not gate_lifecycle.get("consent_durable")
+            and _gate_stop_by_a_stranger(
+                caller_words.text, inbound=inbound_opening is not None,
+                record_name=getattr(instruction_state, "candidate_name", None))
+        ):
+            # Said just before the line dropped, so the gate never read it.
+            gate_lifecycle["not_the_candidate"] = True
         is_wrong_number = bool(
             gate_lifecycle.get("not_the_candidate")
             or (

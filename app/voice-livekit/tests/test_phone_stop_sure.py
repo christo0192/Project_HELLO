@@ -233,28 +233,31 @@ TO_BE_ASKED = (
 )
 
 
+_read = phone.classify_outbound_midcall_withdrawal
+
+
 class TestSureOrNot(unittest.TestCase):
     def test_what_a_customer_said_is_never_sure(self):
         for line in TOLD + STORIES + LIMITED + FORM_OF_ADDRESS:
             for text in (line, *with_small_words(line)):
                 with self.subTest(text):
-                    self.assertNotEqual(phone.midcall_stop(text), phone.MIDCALL_STOP_SURE)
+                    self.assertNotEqual(_read(text), phone.MIDCALL_OPT_OUT)
 
     def test_the_callers_own_request_is_sure(self):
         for text in SURE + ("Don't call me.", "Please don't call me again sir."):
             with self.subTest(text):
-                self.assertEqual(phone.midcall_stop(text), phone.MIDCALL_STOP_SURE)
+                self.assertEqual(_read(text), phone.MIDCALL_OPT_OUT)
 
     def test_a_request_in_other_words_is_unsure(self):
         for text in TO_BE_ASKED:
             with self.subTest(text):
-                self.assertEqual(phone.midcall_stop(text), phone.MIDCALL_STOP_UNSURE)
+                self.assertEqual(_read(text), phone.MIDCALL_UNSURE)
 
     def test_no_request_is_none(self):
         for text in (None, "", "I sold courses for two years.", "Don't call me now, I'm driving.",
                      "Don't call me sir.", "Call me tomorrow."):
             with self.subTest(text):
-                self.assertIsNone(phone.midcall_stop(text))
+                self.assertIsNone(_read(text))
 
     def test_a_dropped_line_posts_a_sure_one_only(self):
         for text, posted in ((SURE[0], True), (TO_BE_ASKED[0], False)):
