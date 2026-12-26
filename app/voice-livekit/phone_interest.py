@@ -151,13 +151,21 @@ def identity_reason_clause(role_title: Any) -> str | None:
     )
 
 
-def identity_text_with_reason(first_name: str, role_title: Any) -> str | None:
-    """FIXED fallback identity line with the reason, or None (no role)."""
+def identity_text_with_reason(first_name: str, role_title: Any, greeting: Any = None) -> str | None:
+    """FIXED fallback identity line with the reason, or None (no role).
+
+    ``greeting`` (M065, ``phone_inbound.Greeting``): "Good evening" in place of
+    "Hi", and from 20:00 India time a short apology for the late call. None, or
+    an hour with no word: today's line, byte for byte."""
     role = " ".join(str(role_title or "").split())
     if not role:
         return None
     who = f"Am I speaking to {first_name}?" if first_name else "Am I speaking to the right person?"
-    return f"Hi, this is Christy from Interview Kickstart, calling about the {role} role. {who}"
+    word = getattr(greeting, "word", None)
+    if word and getattr(greeting, "late", False):
+        return (f"{word}, this is Christy from Interview Kickstart. Sorry to call a little late. "
+                f"I'm calling about the {role} role. {who}")
+    return f"{word or 'Hi'}, this is Christy from Interview Kickstart, calling about the {role} role. {who}"
 
 
 #: Addendum 3 (owner 2026-12-08): every interest-check line is UNIVERSAL, true

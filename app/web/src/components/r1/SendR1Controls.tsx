@@ -76,7 +76,9 @@ export interface SendR1ControlsProps {
   /** Admins are pointed at R1 settings when the fix lives there. */
   isAdmin: boolean;
   onIssued: (link: IssuedLinkValue) => void;
-  /** The send changed server state (a round now exists): re-read the rounds. */
+  /** Called when a write is sent and when one fails (it may have landed): what is held may be old. */
+  onWriting?: () => void;
+  /** The send changed server state (a round now exists, its minutes are held): read again. */
   onSent: () => void;
   /** The server refused for a reason availability should have shown. */
   onAvailabilityRefused: () => void;
@@ -146,6 +148,7 @@ export function SendR1Controls({
   holdMinutes,
   isAdmin,
   onIssued,
+  onWriting,
   onSent,
   onAvailabilityRefused,
   onMessage,
@@ -285,6 +288,7 @@ export function SendR1Controls({
     setBusy(true);
     setError(null);
     onMessage(null);
+    onWriting?.();
     try {
       // The mock call sends exactly today's body; a chosen interview bot adds only its id.
       const sentBot = botChosen && chosen ? { id: interview, name: chosen.label } : null;
@@ -309,6 +313,7 @@ export function SendR1Controls({
       );
       onSent();
     } catch (e) {
+      onWriting?.();
       const code = e instanceof ApiError ? e.message : '';
       setError(r1ErrorMessage(code, 'send'));
       if (isAvailabilityRefusal(code)) onAvailabilityRefused();
