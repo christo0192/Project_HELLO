@@ -1,5 +1,6 @@
 /** The settings of the inbound bridge: the safe value of each, the bounds, and that none of them can throw. */
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { describePhoneInboundConfig, loadPhoneInboundConfig } from '../integrations/plivo-callback/config.js';
 import { callerDigest, inCallingHours } from '../integrations/plivo-callback/inbound.js';
@@ -55,6 +56,10 @@ it('the digest of a caller is one, however Plivo writes the number, and as sha25
   expect(new Set(digests)).toEqual(new Set([createHash('sha256').update(CALLER).digest('hex')]));
   expect(digests[0]).toBe(DIGEST);
   expect(digests[0]).toMatch(/^[0-9a-f]{64}$/);
+  // The SQL side, by its text: the same hash, as hex, of the number as it is passed on.
+  const sql = (name: string) => readFileSync(new URL(`../../../supabase/migrations/${name}`, import.meta.url), 'utf8');
+  expect(sql('0016_dashboard_access_allowlist.sql')).toContain("select encode(digest(p_value, 'sha256'), 'hex')");
+  expect(sql('0256_phone_inbound_screening.sql')).toMatch(/screening_v2\.sha256_hex\(p_from\)/);
 });
 
 it('the description holds no list, name or secret', () => {
