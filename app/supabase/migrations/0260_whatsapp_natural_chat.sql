@@ -2050,6 +2050,8 @@ begin
     end if;
   elsif p_fn = 'chat' then
     v_res := screening_v2.whatsapp_chat_settle(p_thread_id, p_claimed_at, a ->> 'kind', a ->> 'text', a ->> 'action', p_now);
+  elsif p_fn = 'again' and not v_on then   -- switched off while she wrote: the turn ends as one she could not answer
+    v_res := screening_v2.whatsapp_chat_settle(p_thread_id, p_claimed_at, 'handoff', null, null, p_now);
   elsif p_fn = 'again' then
     update screening_v2.whatsapp_threads
        set chat_lease_until = null,

@@ -8,12 +8,13 @@ import { resolve } from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { callStatusFor, mayPromiseCall } from '../integrations/whatsapp/chat.js';
+import { callStatusFor, mayPromiseCall, proposeChatReply, type ChatInput } from '../integrations/whatsapp/chat.js';
 import { allowedFor, runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { createWhatsappClient } from '../integrations/whatsapp/client.js';
 import { loadWhatsappConfig } from '../integrations/whatsapp/config.js';
 import { parseWebhook } from '../integrations/whatsapp/inbound.js';
 import { runKnowledgeTry } from '../integrations/whatsapp/knowledge-try.js';
+import { proposeLexyReply } from '../integrations/whatsapp/lexy-chat.js';
 import { runLexyChatTick } from '../integrations/whatsapp/lexy-chat-worker.js';
 import { readNatural } from '../integrations/whatsapp/natural-read.js';
 import { createTickMemory, TICK_MEMORY } from '../integrations/whatsapp/natural-ticks.js';
@@ -336,6 +337,94 @@ describe('N4: the workers on `superseded`', () => {
       expect(mayPromiseCall(lane, 'call_held')).toBe(false);
       expect(allowedFor(lane, 'call_held', 2)).toEqual(['stop']);
     }
+  });
+});
+
+describe('N43: the short answers of everyday chat', () => {
+  const ANS: Record<string, string[]> = {
+    yes: ['hanji', 'haanji', 'ha', 'jee haan', 'bilkul', 'zaroor', 'haan kar dijiye', 'ys', 'yes that works', 'yes you can', 'yes confirm', 'confirm', 'confirmed', 'Hanji sir', 'Confirmed.'],
+    ok: ['done', 'fine', 'k', 'chalega', 'alright', 'cool', 'thik h', 'Done sir'],
+    no: ['na', 'noo', 'mat karo'],
+    not_int: ['ok not interested'],
+    want: ['please call', 'pls call', 'you can call', 'yes please call', 'call please'],
+  };
+  for (const [ans, all] of Object.entries(ANS)) {
+    it(`${ans}: ${all.join(', ')}`, () => {
+      // never `plain`: none of them can close an application on "Are you not interested?"
+      for (const t of all) expect(readNatural(t), t).toEqual({ ans });
+    });
+  }
+  it('only as the whole message; "y" and "accha" go to the chat', () => {
+    for (const t of ['y', 'accha', 'confirm the salary', 'is it done?', 'fine but after 6', 'bilkul nahi', 'you can call me an idiot', 'na bhai kal', 'cool what is the pay', 'yes you can ask', 'call', 'done?', 'confirm?']) {
+      expect(readNatural(t).ans, t).toBeUndefined();
+    }
+  });
+  it('"please call" is the wish "call me": the item says so; the switch off keeps the item of today', () => {
+    const raw = body({ id: wam(9), type: 'text', text: { body: 'please call' } });
+    const on = parseWebhook(raw, PHONE_ID, null, true).messages[0];
+    const off = parseWebhook(raw, PHONE_ID).messages[0];
+    expect(JSON.stringify(on)).toContain('"call_ask":true');
+    expect(JSON.stringify(off)).not.toContain('call_ask');
+    expect(JSON.stringify(off)).not.toContain('"nat"');
+  });
+});
+
+describe('N44: an action she was not offered, and a time that is still open', () => {
+  const answer = (action: string, reply: string, topic = '') => ({ runner: { runDeepseek: async () => JSON.stringify({ action, reply, topic }) } });
+  const input = (text: string, natural?: { timeOpen: boolean }, over: Partial<ChatInput> = {}): ChatInput => ({
+    job: { title: 'Inside Sales', description: 'Full-time role in Pune.' }, lane: 'warm', state: 'waiting', allowed: ['stop'], hours: { open: '09:00', close: '21:00' },
+    chat: [{ from: 'christy', text: 'Shall I call you on Wed 4 Nov at 5 PM?' }, { from: 'candidate', text }], ...(natural ? { natural } : {}), ...over,
+  });
+  it('her words never go alone; without `natural` the answer is the one of today', async () => {
+    expect(await proposeChatReply(input('haan bilkul', { timeOpen: true }), answer('yes', 'Great.'))).toEqual({ kind: 'again' });
+    expect(await proposeChatReply(input('haan bilkul', { timeOpen: false }), answer('yes', 'Great.'))).toEqual({ kind: 'again' });
+    expect(await proposeChatReply(input('haan bilkul'), answer('yes', 'Great.'))).toEqual({ kind: 'reply', text: 'Great.' });
+    for (const action of ['no', 'tomorrow']) {
+      expect(await proposeChatReply(input('theek h dekhte hain', { timeOpen: true }), answer(action, 'Sure, noted.')), action).toEqual({ kind: 'again' });
+      const other = await proposeChatReply(input('theek h dekhte hain', { timeOpen: false }), answer(action, 'Sure, noted.'));
+      expect(JSON.stringify(other), action).not.toContain('Sure, noted.');
+    }
+    expect(await proposeChatReply(input('theek h dekhte hain', { timeOpen: false }, { state: 'call_held' }), answer('no', 'Okay.'))).toEqual({ kind: 'again' });
+  });
+  const tick = async (text: string, proposal: unknown, over: Record<string, unknown> = {}, again: unknown = { status: 'ok', sent: 'bkask_202611041700' }) => {
+    const calls: string[] = [];
+    const settle = (name: string) => async (_t: string, _c: string, kind: string) => { calls.push(`${name}:${kind}`); return { status: 'ok', sent: name }; };
+    const item = {
+      thread_id: THREAD, claimed_at: AT, lane: 'warm', state: 'waiting', job_title: 'Inside Sales', job_description: 'x', deferrals_left: 2, natural: true, time_open: true, mid_sha: null,
+      chat: [{ from: 'christy', kind: 'reply', code: 'bkask_202611041700', voice: 'en' }, { from: 'candidate', kind: 'text', text }], ...over,
+    } as unknown as ClaimedChat;
+    const r = await runChatTick({
+      store: {
+        chatClaim: async () => ({ status: 'ok', items: [item] }), chatSettle: settle('chat'), chatSettleTap: settle('tap'), chatSettleBook: settle('book'),
+        chatSettleAgain: async (_t: string, _c: string, xpp: boolean) => { calls.push(`again:${xpp}`); return again; },
+      } as unknown as WhatsappStore,
+      dailyTurns: 300, tapEnabled: true, bookEnabled: true, propose: async () => proposal as never, clock: () => new Date(AT),
+    });
+    return { calls, outcomes: r.outcomes };
+  };
+  it('a message that asked nothing: the open time is asked again, whatever she wrote', async () => {
+    for (const p of [{ kind: 'reply', text: 'Great.' }, { kind: 'handoff' }, { kind: 'confirm', action: 'yes' }, { kind: 'fallback', code: 'x' }, { kind: 'again' }]) {
+      expect(await tick('haan bilkul', p), JSON.stringify(p)).toEqual({ calls: ['again:false'], outcomes: { again_bkask_202611041700: 1 } });
+    }
+  });
+  it('a real question gets its answer, "stop" and "no" their question, another time the booking', async () => {
+    expect((await tick('what is the salary?', { kind: 'reply', text: 'I do not have that detail.' })).calls).toEqual(['chat:reply']);
+    expect((await tick('stop this', { kind: 'confirm', action: 'stop' })).calls.join()).toMatch(/confirm$/);
+    expect((await tick('i do not want it', { kind: 'confirm', action: 'no' })).calls.join()).toMatch(/confirm$/);
+    expect((await tick('haan bilkul', { kind: 'reply', text: 'Great.' }, { time_open: false })).calls).toEqual(['chat:reply']);
+    expect((await tick('haan bilkul', { kind: 'reply', text: 'Great.' }, { natural: false })).calls).toEqual(['chat:reply']);
+  });
+  it('superseded ends the turn; a refused or missing call ends it with the fixed line, never with her words', async () => {
+    expect(await tick('haan bilkul', { kind: 'again' }, {}, { status: 'superseded' })).toEqual({ calls: ['again:false'], outcomes: { superseded: 1 } });
+    expect((await tick('haan bilkul', { kind: 'again' }, {}, { status: 'not_deployed' })).calls).toEqual(['again:false', 'chat:handoff']);
+  });
+  it('Lexy: "no" where it was not offered sends the fixed line, not her words; without `natural` as today', async () => {
+    const lx = (natural?: true) => proposeLexyReply({
+      job: { title: 'Inside Sales', description: 'x' }, inviteStatus: 'interviewed', approvedAnswers: [],
+      chat: [{ from: 'lexy', text: 'Thank you.' }, { from: 'candidate', text: 'i will not come' }], ...(natural ? { natural } : {}),
+    }, answer('no', 'Okay, noted.'));
+    expect(JSON.stringify(await lx(true))).not.toContain('noted');
+    expect(JSON.stringify(await lx())).toContain('noted');
   });
 });
 

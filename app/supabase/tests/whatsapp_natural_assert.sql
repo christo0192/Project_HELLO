@@ -2182,6 +2182,13 @@ begin
     perform _wn.ok(s, 'N44/then_yes_books', (_wn.live(e)).starts_at = _wn.ist(d + 1, '17:00'), q::text);
     raise exception using errcode = 'WN002';
   exception when sqlstate 'WN002' then null; end;
+  -- the switch went off while she wrote: the turn ends as today, no new question
+  begin
+    perform _wn.on(false);
+    q := _wn.settle(r, 'again', '{"xpp":false}', _wn.at(d, 9));
+    perform _wn.ok(s, 'N44/off_meanwhile', q ->> 'status' = 'ok' and _wn.last_reply(e) = 'handoff' and _wn.replies(e, w) = 1 and _wn.appts(e) = 0, q::text || _wn.last_reply(e));
+    raise exception using errcode = 'WN002';
+  exception when sqlstate 'WN002' then null; end;
   -- a tap booked it while she wrote: the question does not go again
   perform _wn.booked(e, _wn.ist(d + 1, '17:00'), 'candidate_voice', _wn.at(d, 9));
   q := _wn.settle(r, 'again', '{"xpp":false}', _wn.at(d, 10));
