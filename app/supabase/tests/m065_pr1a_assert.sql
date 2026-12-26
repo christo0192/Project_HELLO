@@ -126,6 +126,12 @@ create function _m065.att(p uuid) returns screening_v2.phone_call_attempts langu
   select * from screening_v2.phone_call_attempts where id = p; $$;
 create function _m065.cu(p_call text) returns text language sql immutable as $$
   select md5('m065:call:' || p_call)::uuid::text; $$;
+-- Do-not-call rows of this file's own people (the shared CI database holds rows of earlier suites).
+create function _m065.listed() returns bigint language sql stable as $$
+  select count(*) from screening_v2.phone_suppressions s
+   where exists (select 1 from screening_v2.candidates c
+                  where c.name like 'M065 %'
+                    and (c.id = s.candidate_id or screening_v2.sha256_hex(c.phone_e164) = s.phone_sha256)); $$;
 create function _m065.row(p_call text) returns screening_v2.phone_inbound_calls language sql stable as $$
   select * from screening_v2.phone_inbound_calls where plivo_call_uuid = _m065.cu(p_call); $$;
 create function _m065.st(p uuid) returns text language sql stable as $$
@@ -747,7 +753,7 @@ begin
     perform _m065.chk(p_what || ' no charge', g.no_answer_attempts = p_b.no_answer_attempts and g.reconnects_used = p_b.reconnects_used
       and g.provider_failures = p_b.provider_failures and g.epoch = p_b.epoch and g.session_id is not distinct from p_b.session_id);
   end if;
-  perform _m065.chk(p_what || ' no new suppression', (select count(*) from screening_v2.phone_suppressions) = case when p_l = 'O' then 1 else 0 end);
+  perform _m065.chk(p_what || ' no new suppression', _m065.listed() = case when p_l = 'O' then 1 else 0 end);
   if p_l = 'S' then perform _m065.chk(p_what || ' booking stays', exists (select 1 from screening_v2.phone_appointments where engagement_id = g.id and status = 'scheduled' and starts_at = _m065.at(1))); end if;
 end;
 $$;
@@ -834,7 +840,7 @@ begin
         perform _m065.chk('S28 ' || l, x.state = 'ended' and x.outcome_class = 'wrong_number' and x.inbound_note = 'wrong_person'
           and b.state = case when l = 'S' then 'scheduled' else 'eligible' end and b.terminal_at is null and b.session_id is null
           and (l = 'S' or b.next_eligible_at >= _m065.tomorrow(_m065.at(0))), _m065.st(b.id));
-        perform _m065.chk('S28 no suppression ' || l, (select count(*) from screening_v2.phone_suppressions) = case when l = 'O' then 1 else 0 end);
+        perform _m065.chk('S28 no suppression ' || l, _m065.listed() = case when l = 'O' then 1 else 0 end);
         perform _m065.undo();
       exception when sqlstate 'M0650' then null; end;
 
@@ -1188,7 +1194,7 @@ declare l text; e uuid; a uuid; s uuid; g screening_v2.phone_engagements; r json
 begin
   begin  -- somebody on the list with an ordinary open screening: the bot must not promise a call
     e := _m065.prior('E', 62);
-    r := screening_v2.suppress_candidate_phone((_m065.eng(e)).candidate_id, 'recruiter_request', 'hr_manual', null, _m065.at(0, -60));
+    r := screening_v2.suppress_candidate_phone((_m065.eng(e)).candidate_id, 'operator', 'operator', null, _m065.at(0, -60));
     perform _m065.chk('N listed', r->>'status' = 'ok', r::text);
     a := _m065.ring('E', 62); s := md5('m065:ns')::uuid;
     perform screening_v2.phone_inbound_set_session(_m065.cu('E62'), s);
@@ -1249,10 +1255,10 @@ begin
       perform _m065.must('Q left ' || l, _m065.post(a, 'sip.participant_left', t + interval '14 minutes'));  -- 21:02
       perform _m065.chk('Q back ' || l, (_m065.eng(e)).state = 'scheduled' and (_m065.eng(e)).state_reason = 'window_closed'
         and exists (select 1 from screening_v2.phone_appointments where engagement_id = e and status = 'scheduled' and source = 'hr_manual'), _m065.st(e));
-      perform _m065.chk('Q no row yet ' || l, not exists (select 1 from screening_v2.phone_suppressions));
+      perform _m065.chk('Q no row yet ' || l, _m065.listed() = 0);
       perform _m065.post(a, 'candidate.opt_out', t + interval '14 minutes 1 second');
       perform _m065.chk('Q one row ' || l, (select count(*) from screening_v2.phone_suppressions where candidate_id = (_m065.eng(e)).candidate_id) = 1
-        and (select count(*) from screening_v2.phone_suppressions) = 1);
+        and _m065.listed() = 1);
       r := screening_v2.admit_phone_attempt(e, 'scheduled', 'm065-out', 180, _m065.at(1));
       perform _m065.chk('Q refused at the slot ' || l, r->>'status' = 'suppressed', r::text);
       perform _m065.undo();
