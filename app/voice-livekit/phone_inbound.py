@@ -594,9 +594,12 @@ _OFF_THE_SPEAKER_RE = re.compile(
     r"\bon (?:hold|mute|(?:loud ?)?speaker)\b.{0,30}?\btake (?:me|us|it) off\b(?= *(?:$|[.,!?;:]|(?:please|now|and|i|sir|madam)\b))", re.IGNORECASE)
 #: "Number hatao mat": the "not" behind the verb. "Hata do na" is an order, and
 #: in "number hatao mat call karo" the "mat" belongs to the call.
+_ENDS_THE_CLAUSE = (
+    r"(?= *(?:(?:yaar|yar|na|naa|ji|boss|man|bro|only|also|bhai|bhaiya|sir|madam|ma'am|please|plz|abhi|ok|okay|haan|theek hai|"
+    r"\u092f\u093e\u0930|\u0928\u093e|\u091c\u0940|\u092d\u093e\u0908|\u0938\u0930|\u092e\u0948\u0921\u092e|\u092a\u094d\u0932\u0940\u091c\u093c?|\u0905\u092d\u0940) *){0,3}(?:[.,!?;:\u0964]|$))")
 _HINDI_NOT_LAST_RE = re.compile(
-    rf"\b(?:{_HINDI_ITEMS} ){{0,8}}{_HINDI_REMOVE} mat\b(?= *(?:[.,!?;:\u0964]|$))|"
-    f"(?<![\\u0900-\\u097f])(?:{_DEVANAGARI_ITEMS} ){{0,8}}{_DEVANAGARI_REMOVE} \u092e\u0924(?= *(?:[.,!?;:\u0964]|$))", re.IGNORECASE)
+    rf"\b(?:{_HINDI_ITEMS} ){{0,8}}{_HINDI_REMOVE} mat\b{_ENDS_THE_CLAUSE}|"
+    f"(?<![\\u0900-\\u097f])(?:{_DEVANAGARI_ITEMS} ){{0,8}}{_DEVANAGARI_REMOVE} \u092e\u0924{_ENDS_THE_CLAUSE}", re.IGNORECASE)
 
 
 def without_keep_requests(text: Any) -> str:
