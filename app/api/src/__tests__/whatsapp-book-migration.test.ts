@@ -388,9 +388,11 @@ describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => 
       'schedule_phone_appointment', 'whatsapp_apply_action', 'whatsapp_record_inbound', 'list_phone_wa_book_due', 'whatsapp_book_take',
       'phone_whatsapp_gate', 'whatsapp_chat_settle', 'whatsapp_plan',
     ]);
-    // 0250 to 0253 (M064) append five after these: the dial stamp, the due read, the event apply, the call-back digits and press.
+    // 0250 to 0253 (M064) append five after these: the dial stamp, the due read, the event apply, the call-back digits and press;
+    // 0255 one: the put-back.
     expect(checks.slice(start + 8).filter((l) => l.startsWith('"')).map((c) => /^"screening_v2\.([a-z0-9_]+)\(/.exec(c)?.[1])).toEqual([
       'stamp_phone_attempt_dial', 'list_phone_due', 'apply_phone_event', 'phone_callback_digits', 'phone_callback_press',
+      'abandon_phone_attempt_infra',
     ]);
     for (const c of ours) {
       const [, name, token] = /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c) ?? [];

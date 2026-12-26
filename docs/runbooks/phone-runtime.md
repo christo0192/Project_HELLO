@@ -182,6 +182,8 @@ read has no switch. If it fails the pass runs without it and logs
 when that many seconds have passed since the *start* of the last real dial, so faster server
 starts do not speed the calling up. Call-backs, reconnects and urgent dials never wait, but
 they restart the clock; a put-back (`worker_not_ready`) or an admission refusal does not.
+A put-back call-back gets its booked slot back too (migration 0255) and is offered again once
+its wait is over.
 The clock is `admitted_at` of the newest outbound attempt carrying a `dial_started_at`, read
 every pass, so it survives a restart. **It needs `PHONE_DIAL_STAMP=on`:** without the stamp
 only the process's own memory of its last dial is left. While the gap is on:
@@ -190,6 +192,8 @@ only the process's own memory of its last dial is left. While the gap is on:
   normal between two dials. It counts rows seen in the pass, not people waiting.
 * A pass that held rows, dialled nobody and saw no fault is not shown to the starvation
   tracker, so it neither starts nor ends a `phone_due_starved` episode.
+* While the gap is closed the pass does not make the second, wider due read: it would return
+  rows to hold. Reconnects past the first read's share wait for the next pass.
 * The first `worker_not_ready` of a pass ends the ordinary queue for that pass.
 * `phone_dial_gap_read_failed` means the clock could not be read. The process's own last dial
   is used; just after a restart, ordinary dials wait one gap from the first failure, then go on.

@@ -364,6 +364,8 @@ describe('0138 shape', () => {
       '0252_phone_rejections.sql',
       // 0253_phone_callback_line.sql (M064, the call-back line) adds phone_callback_* functions and the call-back due read; it alters none of these tables.
       '0253_phone_callback_line.sql',
+      // 0255_phone_put_back_slot.sql (dial pace review) re-declares abandon_phone_attempt_infra plus one marked hunk; it alters none of these tables.
+      '0255_phone_put_back_slot.sql',
     ]);
   });
 

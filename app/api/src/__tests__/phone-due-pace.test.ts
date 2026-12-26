@@ -269,7 +269,8 @@ describe('due call-backs are read on their own and offered first', () => {
     const { w, result, target } = await behindHeldRows();
     expect(w.offered).toEqual([target.e.engagementId]);
     expect(result.dialing).toBe(1);
-    expect(result.skipped[PHONE_DUE_HELD]).toBe(3 + phoneDueReadWindow(3) - 3);
+    expect(result.skipped[PHONE_DUE_HELD]).toBe(3);
+    expect(w.dueReads).toEqual([3]);
   });
 
   it('...and with another scheduled row in front of it', async () => {
@@ -298,7 +299,26 @@ describe('due call-backs are read on their own and offered first', () => {
   });
 
   it('a row the WIDER read returns again is offered once', async () => {
-    const w = world([...many(first, 'i', 3), callback('cb')], { pace: closed() });
+    const w = world([...many((id) => first(id, { answer: refusedBy('suppressed') }), 'i', 3), callback('cb')]);
+    await w.run();
+    expect(w.dueReads).toEqual([3, phoneDueReadWindow(3)]);
+    expect(w.offered.filter((id) => id === 'cb')).toEqual(['cb']);
+  });
+
+  it('the wider read waits for the gap: made when it is open, not while it is closed', async () => {
+    const refused = (): Row[] => many((id) => first(id, { answer: refusedBy('suppressed') }), 'i', 8);
+    const open = world(refused(), { pace: paceAt(null) });
+    await open.run();
+    expect(open.dueReads).toEqual([3, phoneDueReadWindow(3)]);
+
+    const shut = world(refused(), { pace: closed() });
+    const result = await shut.run();
+    expect(shut.dueReads).toEqual([3]);
+    expect(result.skipped).toEqual({ [PHONE_DUE_HELD]: 3 });
+  });
+
+  it('...but it is still made while the gap is closed when the call-back read failed: the main list is all there is', async () => {
+    const w = world([...many(first, 'i', 5), callback('cb')], { pace: closed(), callbacks: 'throws' });
     await w.run();
     expect(w.dueReads).toEqual([3, phoneDueReadWindow(3)]);
     expect(w.offered).toEqual(['cb']);

@@ -12,7 +12,7 @@
 --   P5  a repeated put-back is `already_ended` and touches nothing; a second real put-back works again.
 --   P6  moved meanwhile (another slot is live): the old one stays spent. Moved and cancelled: the same.
 --   P7  history (superseded, cancelled, an older spent slot) neither blocks nor comes back.
---   P8  do-not-call meanwhile, on the person or on the line only: stays spent.
+--   P8  do-not-call meanwhile, on the person (this or an older number) or on the line only: stays spent.
 --   P9  WhatsApp STOP, a STOP phrase or Not interested meanwhile: stays spent. An older close does not count.
 --   P10 the engagement ended meanwhile: nothing restored, the slot stays spent.
 --   P11 an ordinary dial (kind initial) put back: no slot changes.
@@ -250,6 +250,12 @@ begin
   perform _pbs.back(a, _pbs.at('10:05:03'));
   perform _pbs.ok('P7', _pbs.slot(s) = 'scheduled/3' and _pbs.slot(old) = 'fulfilled/1' and _pbs.live(e) = 1,
                   _pbs.slot(s) || ' ' || _pbs.slot(old));
+
+  -- Only the slot THIS admission spent: with that row gone, an older spent one stays spent.
+  a := _pbs.admit(e, _pbs.at('10:10:10'));
+  delete from screening_v2.phone_appointments where id = s;
+  perform _pbs.back(a, _pbs.at('10:10:12'));
+  perform _pbs.ok('P7 older', _pbs.slot(old) = 'fulfilled/1' and _pbs.live(e) = 0, _pbs.slot(old));
 end;
 $$;
 
@@ -276,6 +282,16 @@ begin
   values (other, d, 'candidate_opt_out', 'candidate', _pbs.at('10:05:02'));
   perform _pbs.back(a, _pbs.at('10:05:03'));
   perform _pbs.ok('P8 line', _pbs.slot(s) = 'fulfilled/2', _pbs.slot(s));
+
+  -- The person, by an older number of theirs.
+  e := _pbs.fx('dnc-old-number', '00033');
+  s := _pbs.book(e);
+  a := _pbs.admit(e, _pbs.at('10:05:01'));
+  select candidate_id into c from screening_v2.phone_engagements where id = e;
+  insert into screening_v2.phone_suppressions (candidate_id, phone_sha256, reason, source, created_at)
+  values (c, repeat('0', 64), 'candidate_opt_out', 'candidate', _pbs.at('10:05:02'));
+  perform _pbs.back(a, _pbs.at('10:05:03'));
+  perform _pbs.ok('P8 older number', _pbs.slot(s) = 'fulfilled/2', _pbs.slot(s));
 end;
 $$;
 

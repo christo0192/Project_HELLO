@@ -30,6 +30,8 @@
 -- ROLLBACK: a forward migration that re-declares the 0083 body (this body without the hunk). Slots already
 -- given back need nothing: they are ordinary live slots.
 
+set local lock_timeout = '10s';
+
 create or replace function screening_v2.abandon_phone_attempt_infra(
   p_attempt_id     uuid,
   p_backoff_seconds integer     default 300,
@@ -223,3 +225,5 @@ comment on function screening_v2.abandon_phone_attempt_infra(uuid, integer, time
   'backoff elapses. Since 0255 a booked call also gets its slot back: the '
   'appointment this admission marked fulfilled is live again, unless the person '
   'moved, cancelled or opted out meanwhile. Service-role only.';
+
+notify pgrst, 'reload schema';

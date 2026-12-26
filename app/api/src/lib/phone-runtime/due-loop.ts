@@ -1027,11 +1027,13 @@ export async function runPhoneDuePass(
       // Diagnostics must never affect the pass.
     }
   };
+  let callbacksUnread = false;
   const readCallbacks = async (): Promise<readonly DuePhoneEngagement[]> => {
     if (deps.reader.listDueCallbacks === undefined) return [];
     try {
       return await deps.reader.listDueCallbacks(readInput(PHONE_DUE_CALLBACK_WINDOW));
     } catch {
+      callbacksUnread = true;
       callbackReadFailed();
       return [];
     }
@@ -1091,6 +1093,10 @@ export async function runPhoneDuePass(
         // THE ONE WIDENING. At most once per pass, and only past the rows
         // already seen; the reader's own bound and ordering apply.
         exhausted = true;
+        // Not while the dial gap is closed: the first read put the reconnects
+        // first and due call-backs have their own read, so the wider one would
+        // return rows to hold. If the call-back read failed, it is still made.
+        if (!callbacksUnread && pace?.closed(clock().getTime()) === true) break;
         const wider: DuePhoneEngagement[] = [];
         for (const r of await readDue(phoneDueReadWindow(options.limit))) {
           if (seen.has(r.engagementId)) continue;

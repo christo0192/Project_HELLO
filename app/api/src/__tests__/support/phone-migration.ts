@@ -84,6 +84,15 @@ export const MIGRATION_0246_PATH = fileURLToPath(
 
 export const MIGRATION_0246 = readFileSync(MIGRATION_0246_PATH, 'utf8');
 
+// 0255 re-declares abandon_phone_attempt_infra from 0083 BYTE FOR BYTE plus one
+// marked hunk (phone-put-back-slot-migration.test.ts). It is the newest body of
+// that function, so it sits FIRST.
+export const MIGRATION_0255_PATH = fileURLToPath(
+  new URL('../../../../supabase/migrations/0255_phone_put_back_slot.sql', import.meta.url),
+);
+
+export const MIGRATION_0255 = readFileSync(MIGRATION_0255_PATH, 'utf8');
+
 // 0252 (M064, the rejection rule) re-declares apply_phone_event from 0195 BYTE
 // FOR BYTE plus three marked hunks (m064-rejections-migration.test.ts). It is
 // the newest apply_phone_event body, so it sits FIRST.
@@ -507,6 +516,9 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0255 — the put-back: abandon_phone_attempt_infra (0083 + one marked hunk),
+    // and nothing else.
+    { name: '0255', sql: MIGRATION_0255 },
     // 0252 — the rejection rule: apply_phone_event (0195 + three marked hunks),
     // so it precedes 0246 and everything else.
     { name: '0252', sql: MIGRATION_0252 },

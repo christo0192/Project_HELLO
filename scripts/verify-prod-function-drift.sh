@@ -159,6 +159,9 @@
 # No earlier body contains either token. 0253's call-back digits and press are new, pinned on
 # `suppress_candidate_phone` (press 9 stops calls) and `PCB01` (the press's own refusal code). Appended at the end only.
 #
+# 0255 re-declares the put-back (0083 + one marked hunk: the booked slot goes back too), pinned on
+# `phone_slot_not_put_back` (its warning). The 0083 body does not contain it. Appended at the end only.
+#
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
 # regprocedure cast" means in the notes above. No PII is queried or printed.
@@ -278,6 +281,7 @@ CHECKS=(
   "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|phone_max_rejections_per_cycle"
   "screening_v2.phone_callback_digits(text,text,text,timestamptz)|suppress_candidate_phone"
   "screening_v2.phone_callback_press(uuid,timestamptz)|PCB01"
+  "screening_v2.abandon_phone_attempt_infra(uuid,integer,timestamptz)|phone_slot_not_put_back"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then
