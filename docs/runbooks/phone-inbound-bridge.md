@@ -17,9 +17,29 @@ Without it Plivo waits 40 seconds for a silent answer address, and the caller ha
   answer went to the fallback in a real call.
 - The values are in `PLIVO_WAITS` (`app/api/src/integrations/plivo-callback/config.ts`). A test compares this table
   with them. `PLIVO_CALLBACK_BASE_URL` itself must stay without a `#`.
-- **Set a fallback answer address before you use `rc=0`.** It must not run on the API: it is asked when the
-  API does not answer. Without one the caller hears nothing and the call ends.
+- **The fallback answer address must not be on the API**: it is asked when the API does not answer. Use
+  `<web host>/phone-callback/fallback.xml` with method **GET** (a static file cannot take a POST). It lies beside
+  the recorded clips, says the closing line and hangs up. It offers no key press: a key needs the API, and the
+  address of the key press holds the secret key, which must never be in a public file.
 - The key press address of today's greeting has no such part, so that the greeting stays byte for byte the same.
+
+### Go-live steps for the live application
+
+One change, at night, with no call on the line. Write down the four old values first; they are the way back.
+
+1. Open `<web host>/phone-callback/fallback.xml` in a browser: one `Speak`, one `Hangup`.
+2. Set `fallback_answer_url` to that address and `fallback_method` to `GET`.
+3. Set `answer_url` to the same address as before plus `#ct=2000&rt=8000&rc=0`. Do step 2 first: without a
+   fallback, `rc=0` only takes away the second try.
+4. Set `hangup_url` to the same address as before plus `#ct=2000&rt=5000&rc=1&rp=all`.
+5. Read the application back and compare all four values. Never print them: they hold the key.
+6. Call the line: today's greeting, and no `plivo_callback_signature_rejected` in the log. This call also shows
+   whether Plivo signs the part after `#`; both forms pass.
+7. On a test application (never the live one) with an answer address that does not exist, and this fallback:
+   the closing line must be heard about 8 seconds after dialling.
+
+The dispatch rule for these calls has `hide_phone_number` on: then the caller's number is not in the participant's
+name or identity.
 
 ## 2. The signature
 
@@ -43,7 +63,7 @@ All lines are fixed codes in `error_category`.
 | `phone_inbound_bot_lost` | The bot was gone after the hand-over; the caller got the recorded message. |
 | `phone_inbound_orphan_sip_leg` | A caller's leg in a room without a live call. Kept, look at it. |
 
-Never write a caller's number in a ticket or a log: LiveKit shows it in the participant's name and attributes.
+Never write a participant's name, identity or attributes to a log: they can hold the caller's number.
 
 ## 4. Switch it off
 

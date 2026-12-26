@@ -232,6 +232,11 @@ describe('how long Plivo waits, after a # at the end of an address', () => {
   });
 });
 
+it('the fallback on the web host is the closing line, and needs nothing of the API', () => {
+  const file = readFileSync(new URL('../../../web/public/phone-callback/fallback.xml', import.meta.url), 'utf8');
+  expect(file.trim()).toBe(GOODBYE);
+});
+
 describe('without Plivo\'s token nothing is signed, so nothing of the bridge is reachable', () => {
   // The settings say ready here: the router's own check has to hold too.
   const bridge = { kind: 'bridge', sessionId: SESSION, attemptId: ATTEMPT } as const;
