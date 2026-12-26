@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import type { PhoneEngagementState } from '../../../types';
 import {
   anyPhoneProgressUnknown,
   candidateStatusLabel,
@@ -448,6 +449,14 @@ describe('candidateDisplayStatus (stored status + phone progress)', () => {
     expect(ds.title).toContain('Phone rang 5 times (all cycles, incl. reconnects)');
     expect(ds.title).toMatch(/Last dialed .*2026/);
     expect(candidateDisplayStatus({ status: 'new' }).title).toBe('Status: new');
+  });
+
+  it('says what the queue does next only while the row waits for a call', () => {
+    const words = (phone_state: PhoneEngagementState, phone_state_reason: string) => candidateDisplayStatus({ status: 'queued', phone_state, phone_state_reason }).title;
+    for (const waits of ['eligible', 'awaiting_retry'] as const) expect(words(waits, 'callback_deferred_in_call'), waits).toContain('redial next day');
+    for (const over of ['completed', 'in_call', 'dialing', 'scheduled'] as const) expect(words(over, 'callback_deferred_in_call'), over).not.toContain('redial next day');
+    // A reason about what happened stays.
+    expect(words('completed', 'late_score_after_stranded_abort')).toContain('score arrived late');
   });
 
   it('puts the same phone facts in VISIBLE detail text (not hover-only), and none on a decided status', () => {
