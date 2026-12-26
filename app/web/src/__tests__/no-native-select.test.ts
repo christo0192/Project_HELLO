@@ -21,9 +21,8 @@ const ALLOWED = new Set([
   // The primitive those pages use.
   'components/design/Field.tsx',
   'components/design/index.ts',
-  // Reached by no route.
+  // The older controls of the candidate pages.
   'components/ui.tsx',
-  'pages/AdminDashboardPage.tsx',
 ]);
 
 function sources(dir: string): string[] {
@@ -50,10 +49,5 @@ describe('no native select on a recruiter or admin screen', () => {
   it('keeps no stale entry in its own allow-list', () => {
     const present = new Set(sources(SRC).map((path) => relative(SRC, path).split(sep).join('/')));
     expect([...ALLOWED].filter((rel) => !present.has(rel))).toEqual([]);
-  });
-
-  it('routes no page to the two legacy files', () => {
-    const app = readFileSync(join(SRC, 'App.tsx'), 'utf8');
-    expect(app).not.toMatch(/AdminDashboardPage/);
   });
 });
