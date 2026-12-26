@@ -271,7 +271,7 @@ class TestStopAfterTheLastQuestion(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_stop_is_posted_only_after_the_completion(self):
         client, hooks = await self._qna()
-        await self._say(hooks, "Can you please stop calling me?")
+        await self._say(hooks, "Can you please stop calling me if possible?")
         self.assertEqual(client.order, [])
         await self._say(hooks, "No, that's all, thanks")
         await self.case._finish(hooks)

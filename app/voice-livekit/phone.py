@@ -10413,7 +10413,8 @@ _WD_OPT_OUT_RE = re.compile(
     r"\bnever\s+(?:call|contact|phone|ring)\s+(?:me|this\s+number)\s+again\b"
     + _WD_NOT_TEMPORAL + r"|"
     r"\bstop\s+(?:calling|contacting|phoning|ringing)\s+(?:me|this\s+number)"
-    r"(?:\s+(?:again|anymore|any\s+more|please))?" + _WD_CLAUSE_END
+    r"(?:\s+(?:again|anymore|any\s+more|please|if\s+possible|from\s+now\s+on|"
+    r"ever\s+again))?" + _WD_CLAUSE_END
     + _WD_NOT_TEMPORAL + r"|"
     r"\b(?:remove|delete)\s+(?:my|this)\s+(?:phone\s+number|number|contact"
     r"(?:\s+details)?|details)\b(?:\s+from\s+(?:your|the)\s+\w+)?"
@@ -10425,6 +10426,20 @@ _WD_OPT_OUT_RE = re.compile(
     + _WD_NOT_TEMPORAL + r"|"
     r"\bdo(?:n'?t|\s+not)\s+(?:bother\s+)?(?:calling|to\s+call)\s+me\s+"
     r"(?:again|anymore|any\s+more|back)\b" + _WD_NOT_TEMPORAL,
+    re.IGNORECASE,
+)
+
+#: Wordings too open to read inside an answer ("the customer said please stop
+#: calling"): an opt-out only when they are the WHOLE reply, with nothing but
+#: courtesies around them. "Stop calling" needs its "please"; "don't call me"
+#: is left out (it is often the start of "don't call me now").
+_WD_COURTESY = r"(?:sorry|ok|okay|hello|hi|sir|ma'?am|madam|thanks|thank\s+you|please)"
+_WD_OPT_OUT_WHOLE_RE = re.compile(
+    r"(?:" + _WD_COURTESY + r"[\s,.]+){0,3}(?:"
+    r"(?:(?:can|could|will|would)\s+you\s+)?(?:please|kindly)\s+stop\s+calling|"
+    r"stop\s+calling[\s,]+please|"
+    r"(?:can|could|will|would)\s+you\s+(?:please\s+|kindly\s+)?not\s+call\s+me\s+again"
+    r")(?:[\s,.]+" + _WD_COURTESY + r"){0,3}[\s.!?]*",
     re.IGNORECASE,
 )
 
@@ -10552,7 +10567,10 @@ def classify_midcall_withdrawal(text: Any) -> str | None:
     value = _wd_normalise(text)
     if not value:
         return None
-    if _wd_first_unvetoed(_WD_OPT_OUT_RE, value, now_scope=False) is not None:
+    if (
+        _wd_first_unvetoed(_WD_OPT_OUT_RE, value, now_scope=False) is not None
+        or _WD_OPT_OUT_WHOLE_RE.fullmatch(value) is not None
+    ):
         return MIDCALL_OPT_OUT
     withdraw = _wd_first_unvetoed(_WD_WITHDRAW_RE, value, now_scope=True)
     if withdraw is not None:
