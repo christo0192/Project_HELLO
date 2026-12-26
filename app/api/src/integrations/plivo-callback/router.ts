@@ -31,7 +31,8 @@
  *   3. When `PLIVO_AUTH_TOKEN` is provisioned, the Plivo V3 signature over
  *      `${baseUrl}/${key}/<route>` (from config, never from request headers)
  *      is mandatory; failure → the hangup XML (or `{"ok":true}` on /hangup),
- *      no store call. Not provisioned → the key alone authenticates.
+ *      no store call. Not provisioned → the key alone authenticates, and nothing
+ *      of the bridge is reachable: its XML holds the trunk's password.
  *   4. Parameters are validated before use: `CallUUID` must be a lowercase
  *      uuid (after lower-casing); `From`/`To` are accepted only as Indian
  *      numbers (`91` + ten digits, one optional leading `+`) and normalised to

@@ -10824,7 +10824,7 @@ paths:
       tags: [phone]
       operationId: receivePlivoCallbackInboundDialResult
       summary: The end of the bridge between a caller and the voice bot — return the next XML (M065)
-      description: The Dial action of the call-back line's bridge to the voice bot. Same gates as the answer callback (path key, then the V3 signature while a Plivo auth token is configured), and it works whether or not inbound calls are still switched on. Uses CallUUID; DialStatus is only counted. A caller who talked to the bot gets a bare Hangup; a caller who never reached it gets the recorded message; an unknown call or a fault gets the closing line. Never 500.
+      description: The Dial action of the call-back line's bridge to the voice bot. Same gates as the answer callback (path key, then the V3 signature while a Plivo auth token is configured), and it works whether or not inbound calls are still switched on. While no token is configured nothing is asked and every request gets the recorded message. Uses CallUUID; DialStatus is only counted. A caller who talked to the bot gets a bare Hangup; a caller who never reached it gets the recorded message; an unknown call or a fault gets the closing line. Never 500.
       parameters:
         - name: key
           in: path
