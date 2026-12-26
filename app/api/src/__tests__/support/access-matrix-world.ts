@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import type { Row, RpcAnswers } from './access-matrix-db.js';
 import type { Names } from './access-matrix-record.js';
 import { validScorecard, validScript } from './r1-bots-fixtures.js';
+import { sourceSqlAnswers } from './whatsapp-sources-fixtures.js';
 import { contentSha, scorecardSha } from '../../lib/r1/structured/canonical.js';
 
 /** Tuesday 2026-12-22, 11:30 in India: a working hour, so nothing answers "outside calling hours". */
@@ -410,6 +411,11 @@ export const RPC: RpcAnswers = {
   },
   whatsapp_knowledge_question_words: { status: 'ok', id: idOf('thing', 'own'), topic: 'other', heading: 'other', text: 'Is there a canteen?', ...knowledgeQuestion },
   whatsapp_knowledge_try_items: { status: 'ok', job: null, enabled: true, pay_allowed: false, website: null, items: [{ id: idOf('thing', 'own'), heading: 'other', question: null, text: 'The office has a canteen.', is_pay: false }] },
+  // Sources: the answers of 0259. A reading never starts here (the attempt is always an old one), so no address is fetched.
+  ...sourceSqlAnswers,
+  // M067: Try it's read of the sources, for an admin only.
+  whatsapp_source_try: { status: 'ok', switches: { sources: true, knowledge: true }, pages: [{ id: idOf('thing', 'own'), title: 'Who we are', text: 'We started in 2014.', one_job: false, source_id: idOf('thing', 'own'), source_label: 'About us' }] },
+  whatsapp_source_read_start: { status: 'stale_attempt' },
   whatsapp_staff_reply_settings: { status: 'ok', on: true, version: 1 },
   // Structured Lexy bots. None of these is told whose bot it is: who may call them is the route's check alone.
   r1_bot_publish: { status: 'ok', version: 2, version_id: idOf('botversion', 'own'), created: true, bot_status: 'live' },

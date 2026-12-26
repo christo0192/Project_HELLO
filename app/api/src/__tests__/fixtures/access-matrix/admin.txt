@@ -1,3 +1,8 @@
+## DELETE /api/bot-knowledge/sources/:id
+own: 200, handler ran
+  > id = <id>
+  function whatsapp_source_delete {"p_actor":"<user:admin>","p_actor_role":"admin","p_expected_version":1,"p_id":"<thing:target>","p_now":"<time>"}
+
 ## DELETE /api/buckets/:id
 own: 200, handler ran
   > ok = true
@@ -335,7 +340,9 @@ own: 200, handler ran
   > pools = []
   > role = admin
   > settings = {"enabled":true,"pay_allowed":false,"ta_access":false,"updated_at":"<time>","updated_by_name":null,"version":1,"website":null}
+  > sources = {"armed":true,"deployed":true,"enabled":false,"in_use":false,"needs_review":1,"page_changed":1,"waiting":2}
   function whatsapp_knowledge_overview {"p_now":"<time>"}
+  function whatsapp_source_overview {"p_actor_role":"admin"}
 
 ## GET /api/bot-knowledge/questions
 own: 200, handler ran
@@ -354,6 +361,23 @@ own: 200, handler ran
   > text = text
   > topic = other
   function whatsapp_knowledge_question_words {"p_actor":"<user:admin>","p_now":"<time>","p_question_id":"<thing:target>"}
+
+## GET /api/bot-knowledge/sources
+own: 200, handler ran
+  > archived = 0
+  > limits = {"file_max_bytes":10485760,"label_max":120,"max_live_chars":24000,"max_open":30,"max_sections":60,"page_max_bytes":5242880,"reads_per_hour":10,"url_max":2000}
+  > open = 1
+  > pools[0] = {"bot":"christy","chars":33,"job_mapping_id":null}
+  > sources[0] = {"all_jobs":true,"archived_at":null,"bot":"both","check_failed_since":null,"created_at":"<time>","created_by_name":"text","file_label":null,"id":"<id>","in_use":false,"job_mapping_id":null,"job_removed":false,"job_title":null,"kind":"link","label":"text","last_read_at":"<time>","live":null,"read":{"attempt":1,"code":null,"host":null,"queued_at":"<time>","started_at":"<time>","state":"idle"},"status":"needs_review","updated_at":"<time>","updated_by_name":"text","url":"text","version":3,"waiting":{"counts":{"changed":0,"chars":33,"held_lines":0,"locked":0,"new":1,"on":1,"sections":1},"cut":false,"live_at":null,"live_by_name":null,"read_at":"<time>","same_text_as_live":false,"version_id":"<id>"}}
+  > switches = {"enabled":false,"in_use":false,"knowledge_enabled":true,"updated_at":"<time>","updated_by_name":null,"version":1}
+  function whatsapp_source_list {"p_actor_role":"admin","p_include_archived":false,"p_now":"<time>"}
+
+## GET /api/bot-knowledge/sources/:id
+own: 200, handler ran
+  > events[0] = {"action":"add","at":"<time>","by_name":"text","chars":null,"code":null,"sections_on":null}
+  > source = {"all_jobs":true,"archived_at":null,"bot":"both","check_failed_since":null,"created_at":"<time>","created_by_name":"text","file_label":null,"id":"<id>","in_use":false,"job_mapping_id":null,"job_removed":false,"job_title":null,"kind":"link","label":"text","last_read_at":"<time>","live":null,"read":{"attempt":1,"code":null,"host":null,"queued_at":"<time>","started_at":"<time>","state":"idle"},"status":"needs_review","updated_at":"<time>","updated_by_name":"text","url":"text","version":3,"waiting":{"counts":{"changed":0,"chars":33,"held_lines":0,"locked":0,"new":1,"on":1,"sections":1},"cut":false,"live_at":null,"live_by_name":null,"read_at":"<time>","same_text_as_live":false,"sections":[{"body":"text","held":[],"hidden":false,"id":"<id>","lock_reason":null,"locked":false,"mark":"new","position":1,"title":"text","use":true}],"version_id":"<id>"}}
+  > switches = {"enabled":false,"in_use":false,"knowledge_enabled":true,"updated_at":"<time>","updated_by_name":null,"version":1}
+  function whatsapp_source_get {"p_actor_role":"admin","p_id":"<thing:target>","p_now":"<time>"}
 
 ## GET /api/bucket-notifications
 own: 200, handler ran
@@ -2431,8 +2455,63 @@ own: 200, handler ran
   > ok = true
   function whatsapp_open_question_resolve {"p_actor":"<user:admin>","p_answer_id":null,"p_id":"<thing:target>","p_now":"<time>","p_op":"dismiss"}
 
+## POST /api/bot-knowledge/sources/:id/archive
+own: 200, handler ran
+  > source = {"all_jobs":true,"archived_at":null,"bot":"both","check_failed_since":null,"created_at":"<time>","created_by_name":"text","file_label":null,"id":"<id>","in_use":false,"job_mapping_id":null,"job_removed":false,"job_title":null,"kind":"link","label":"text","last_read_at":"<time>","live":null,"read":{"attempt":1,"code":null,"host":null,"queued_at":"<time>","started_at":"<time>","state":"idle"},"status":"needs_review","updated_at":"<time>","updated_by_name":"text","url":"text","version":4,"waiting":{"counts":{"changed":0,"chars":33,"held_lines":0,"locked":0,"new":1,"on":1,"sections":1},"cut":false,"live_at":null,"live_by_name":null,"read_at":"<time>","same_text_as_live":false,"version_id":"<id>"}}
+  function whatsapp_source_archive {"p_actor":"<user:admin>","p_actor_role":"admin","p_expected_version":1,"p_id":"<thing:target>","p_now":"<time>"}
+
+## POST /api/bot-knowledge/sources/:id/dismiss
+own: 200, handler ran
+  > source = {"all_jobs":true,"archived_at":null,"bot":"both","check_failed_since":null,"created_at":"<time>","created_by_name":"text","file_label":null,"id":"<id>","in_use":false,"job_mapping_id":null,"job_removed":false,"job_title":null,"kind":"link","label":"text","last_read_at":"<time>","live":null,"read":{"attempt":1,"code":null,"host":null,"queued_at":"<time>","started_at":"<time>","state":"idle"},"status":"needs_review","updated_at":"<time>","updated_by_name":"text","url":"text","version":4,"waiting":{"counts":{"changed":0,"chars":33,"held_lines":0,"locked":0,"new":1,"on":1,"sections":1},"cut":false,"live_at":null,"live_by_name":null,"read_at":"<time>","same_text_as_live":false,"version_id":"<id>"}}
+  function whatsapp_source_keep_old {"p_actor":"<user:admin>","p_actor_role":"admin","p_expected_version":1,"p_id":"<thing:target>","p_now":"<time>","p_waiting_version_id":"<entry:target>"}
+
+## POST /api/bot-knowledge/sources/:id/edit
+own: 200, handler ran
+  > source = {"all_jobs":true,"archived_at":null,"bot":"both","check_failed_since":null,"created_at":"<time>","created_by_name":"text","file_label":null,"id":"<id>","in_use":false,"job_mapping_id":null,"job_removed":false,"job_title":null,"kind":"link","label":"text","last_read_at":"<time>","live":null,"read":{"attempt":1,"code":null,"host":null,"queued_at":"<time>","started_at":"<time>","state":"idle"},"status":"needs_review","updated_at":"<time>","updated_by_name":"text","url":"text","version":4,"waiting":{"counts":{"changed":0,"chars":33,"held_lines":0,"locked":0,"new":1,"on":1,"sections":1},"cut":false,"live_at":null,"live_by_name":null,"read_at":"<time>","same_text_as_live":false,"version_id":"<id>"}}
+  function whatsapp_source_edit_live {"p_actor":"<user:admin>","p_actor_role":"admin","p_expected_version":1,"p_id":"<thing:target>","p_now":"<time>"}
+
+## POST /api/bot-knowledge/sources/:id/job
+own: 200, handler ran
+  > source = {"all_jobs":true,"archived_at":null,"bot":"both","check_failed_since":null,"created_at":"<time>","created_by_name":"text","file_label":null,"id":"<id>","in_use":false,"job_mapping_id":null,"job_removed":false,"job_title":null,"kind":"link","label":"text","last_read_at":"<time>","live":null,"read":{"attempt":1,"code":null,"host":null,"queued_at":"<time>","started_at":"<time>","state":"idle"},"status":"needs_review","updated_at":"<time>","updated_by_name":"text","url":"text","version":4,"waiting":{"counts":{"changed":0,"chars":33,"held_lines":0,"locked":0,"new":1,"on":1,"sections":1},"cut":false,"live_at":null,"live_by_name":null,"read_at":"<time>","same_text_as_live":false,"version_id":"<id>"}}
+  function whatsapp_source_set_job {"p_actor":"<user:admin>","p_actor_role":"admin","p_expected_version":1,"p_id":"<thing:target>","p_job_mapping_id":"<mapping:target>","p_now":"<time>"}
+
+## POST /api/bot-knowledge/sources/:id/live
+own: 200, handler ran
+  > source = {"all_jobs":true,"archived_at":null,"bot":"both","check_failed_since":null,"created_at":"<time>","created_by_name":"text","file_label":null,"id":"<id>","in_use":false,"job_mapping_id":null,"job_removed":false,"job_title":null,"kind":"link","label":"text","last_read_at":"<time>","live":null,"read":{"attempt":1,"code":null,"host":null,"queued_at":"<time>","started_at":"<time>","state":"idle"},"status":"needs_review","updated_at":"<time>","updated_by_name":"text","url":"text","version":4,"waiting":{"counts":{"changed":0,"chars":33,"held_lines":0,"locked":0,"new":1,"on":1,"sections":1},"cut":false,"live_at":null,"live_by_name":null,"read_at":"<time>","same_text_as_live":false,"version_id":"<id>"}}
+  function whatsapp_source_make_live {"p_actor":"<user:admin>","p_actor_role":"admin","p_expected_version":1,"p_id":"<thing:target>","p_now":"<time>","p_waiting_version_id":"<entry:target>"}
+
+## POST /api/bot-knowledge/sources/:id/read
+own: 202, handler ran
+  > source = {"all_jobs":true,"archived_at":null,"bot":"both","check_failed_since":null,"created_at":"<time>","created_by_name":"text","file_label":null,"id":"<id>","in_use":false,"job_mapping_id":null,"job_removed":false,"job_title":null,"kind":"link","label":"text","last_read_at":"<time>","live":null,"read":{"attempt":1,"code":null,"host":null,"queued_at":"<time>","started_at":"<time>","state":"idle"},"status":"needs_review","updated_at":"<time>","updated_by_name":"text","url":"text","version":3,"waiting":{"counts":{"changed":0,"chars":33,"held_lines":0,"locked":0,"new":1,"on":1,"sections":1},"cut":false,"live_at":null,"live_by_name":null,"read_at":"<time>","same_text_as_live":false,"version_id":"<id>"}}
+  function whatsapp_source_get {"p_actor_role":"admin","p_id":"<thing:target>","p_now":"<time>"}
+  function whatsapp_source_read_again {"p_actor":"<user:admin>","p_actor_role":"admin","p_id":"<thing:target>","p_now":"<time>"}
+  function whatsapp_source_read_start {"p_attempt":2,"p_id":"<thing:target>","p_now":"<time>"}
+
+## POST /api/bot-knowledge/sources/:id/restore
+own: 200, handler ran
+  > source = {"all_jobs":true,"archived_at":null,"bot":"both","check_failed_since":null,"created_at":"<time>","created_by_name":"text","file_label":null,"id":"<id>","in_use":false,"job_mapping_id":null,"job_removed":false,"job_title":null,"kind":"link","label":"text","last_read_at":"<time>","live":null,"read":{"attempt":1,"code":null,"host":null,"queued_at":"<time>","started_at":"<time>","state":"idle"},"status":"needs_review","updated_at":"<time>","updated_by_name":"text","url":"text","version":4,"waiting":{"counts":{"changed":0,"chars":33,"held_lines":0,"locked":0,"new":1,"on":1,"sections":1},"cut":false,"live_at":null,"live_by_name":null,"read_at":"<time>","same_text_as_live":false,"version_id":"<id>"}}
+  function whatsapp_source_restore {"p_actor":"<user:admin>","p_actor_role":"admin","p_expected_version":1,"p_id":"<thing:target>","p_now":"<time>"}
+
+## POST /api/bot-knowledge/sources/:id/sections/:sid
+own: 200, handler ran
+  > source = {"all_jobs":true,"archived_at":null,"bot":"both","check_failed_since":null,"created_at":"<time>","created_by_name":"text","file_label":null,"id":"<id>","in_use":false,"job_mapping_id":null,"job_removed":false,"job_title":null,"kind":"link","label":"text","last_read_at":"<time>","live":null,"read":{"attempt":1,"code":null,"host":null,"queued_at":"<time>","started_at":"<time>","state":"idle"},"status":"needs_review","updated_at":"<time>","updated_by_name":"text","url":"text","version":4,"waiting":{"counts":{"changed":0,"chars":33,"held_lines":0,"locked":0,"new":1,"on":1,"sections":1},"cut":false,"live_at":null,"live_by_name":null,"read_at":"<time>","same_text_as_live":false,"version_id":"<id>"}}
+  function whatsapp_source_section_use {"p_actor":"<user:admin>","p_actor_role":"admin","p_expected_version":1,"p_id":"<thing:target>","p_now":"<time>","p_section_id":"<thing:target>","p_use":false,"p_waiting_version_id":"<entry:target>"}
+
+## POST /api/bot-knowledge/sources/file
+own: 202, handler ran
+  > source = {"all_jobs":true,"archived_at":null,"bot":"both","check_failed_since":null,"created_at":"<time>","created_by_name":"text","file_label":null,"id":"<id>","in_use":false,"job_mapping_id":null,"job_removed":false,"job_title":null,"kind":"link","label":"text","last_read_at":"<time>","live":null,"read":{"attempt":1,"code":null,"host":null,"queued_at":"<time>","started_at":"<time>","state":"idle"},"status":"waiting","updated_at":"<time>","updated_by_name":"text","url":"text","version":3,"waiting":null}
+  function whatsapp_source_add {"p_actor":"<user:admin>","p_actor_role":"admin","p_bot":"both","p_file_label":"handbook.pdf","p_job_mapping_id":null,"p_kind":"pdf","p_label":"handbook.pdf","p_now":"<time>","p_url":null}
+  function whatsapp_source_read_start {"p_attempt":1,"p_id":"<id>","p_now":"<time>"}
+
+## POST /api/bot-knowledge/sources/link
+own: 202, handler ran
+  > source = {"all_jobs":true,"archived_at":null,"bot":"both","check_failed_since":null,"created_at":"<time>","created_by_name":"text","file_label":null,"id":"<id>","in_use":false,"job_mapping_id":null,"job_removed":false,"job_title":null,"kind":"link","label":"text","last_read_at":"<time>","live":null,"read":{"attempt":1,"code":null,"host":null,"queued_at":"<time>","started_at":"<time>","state":"idle"},"status":"waiting","updated_at":"<time>","updated_by_name":"text","url":"text","version":3,"waiting":null}
+  function whatsapp_source_add {"p_actor":"<user:admin>","p_actor_role":"admin","p_bot":"both","p_file_label":null,"p_job_mapping_id":null,"p_kind":"link","p_label":"about.example","p_now":"<time>","p_url":"https://about.example/"}
+  function whatsapp_source_read_start {"p_attempt":1,"p_id":"<id>","p_now":"<time>"}
+
 ## POST /api/bot-knowledge/try
 own: 200, handler ran
+  > answer_from = []
   > dropped = []
   > enabled = true
   > fallback_reason = text
@@ -2444,12 +2523,13 @@ own: 200, handler ran
   > pay_code = off
   > pay_item_id = null
   > pay_reason = text
-  > prompt_version = wa-chat-8-k1
+  > prompt_version = wa-chat-8-k1-s1
   > website_reason = text
   > website_sent = false
   > would_list_question = false
   function whatsapp_answers_list {"p_include_archived":false}
   function whatsapp_knowledge_try_items {"p_bot":"christy","p_job_mapping_id":null,"p_use_drafts":false}
+  function whatsapp_source_try {"p_actor_role":"admin","p_bot":"christy","p_job_mapping_id":null,"p_use_drafts":false}
 
 ## POST /api/bucket-notifications/seen
 own: 200, handler ran
@@ -4183,6 +4263,11 @@ own: 200, handler ran
 own: 200, handler ran
   > settings = {"enabled":true,"pay_allowed":false,"ta_access":true,"updated_at":"<time>","updated_by_name":null,"version":2,"website":null}
   function whatsapp_knowledge_settings_write {"p_actor":"<user:admin>","p_actor_role":"admin","p_enabled":true,"p_expected_version":1,"p_now":"<time>","p_pay_allowed":false,"p_ta_access":true,"p_website":"https://company.example"}
+
+## PUT /api/bot-knowledge/sources/switch
+own: 200, handler ran
+  > switches = {"enabled":true,"in_use":true,"knowledge_enabled":true,"updated_at":"<time>","updated_by_name":null,"version":2}
+  function whatsapp_source_settings_write {"p_actor":"<user:admin>","p_actor_role":"admin","p_enabled":true,"p_expected_version":1,"p_now":"<time>"}
 
 ## PUT /api/hiku/conversations/:id/agent
 own: 200, handler ran

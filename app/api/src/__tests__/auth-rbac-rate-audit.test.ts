@@ -1297,6 +1297,28 @@ describe('POST /api/roles/draft is rate limited apart from the rest of /api/role
     expect(viewer.status).toBe(403);
   });
 
+  it('M067 Sources: a link, a file and Read again share ten an hour per person; the rest keeps the area bucket', async () => {
+    // Each is a fetch or an upload, a scan and a parse (design section 10). Sources is off here, so nothing is
+    // read or saved: the bucket is spent before the router answers 503.
+    const app = createAuthedApp(makeAdmin());
+    const base = '/api/bot-knowledge/sources';
+    const id = '0f000000-0000-4000-8000-000000000501';
+    const send = (path: string) => request(app).post(`${base}${path}`).set('Authorization', VALID_TOKEN).send({});
+    const paths = ['/link', '/file', `/${id}/read`];
+    for (let n = 0; n < 10; n += 1) {
+      const res = await send(paths[n % 3]!);
+      expect([res.status, res.headers['x-ratelimit-limit'], res.headers['x-ratelimit-remaining']]).toEqual([503, '10', String(9 - n)]);
+    }
+    // Also written another way: the router takes these spellings, so the bucket must too.
+    for (const path of [...paths, '/LINK', '/link/']) expect([path, (await send(path)).status]).toEqual([path, 429]);
+    const press = await send(`/${id}/archive`);
+    expect([press.status, press.headers['x-ratelimit-limit']]).toEqual([503, '100']);
+    const viewer = await request(createAuthedApp(makeViewer())).get(base).set('Authorization', VALID_TOKEN);
+    expect(viewer.status).toBe(403);
+    const interviewer = await request(createAuthedApp(makeInterviewer())).get(base).set('Authorization', VALID_TOKEN);
+    expect(interviewer.status).toBe(403);
+  });
+
   it('M057 Bot knowledge: the editor\'s live check has its own roomier bucket and does not spend the area\'s', async () => {
     // The live check runs on every pause while typing (a regex, no database): typing must never use up the
     // bucket that saving needs (review web minor 15).

@@ -267,6 +267,7 @@
         "WHATSAPP_BOOK_ENABLED": { "requiredInProduction": false, "secret": false },
         "WHATSAPP_NATURAL_ENABLED": { "requiredInProduction": false, "secret": false },
         "WHATSAPP_KNOWLEDGE_ENABLED": { "requiredInProduction": false, "secret": false },
+        "WHATSAPP_SOURCES_ENABLED": { "requiredInProduction": false, "secret": false },
         "WHATSAPP_LEXY_DAILY_CAP": { "requiredInProduction": false, "secret": false },
         "WHATSAPP_CHRISTY_RESERVE": { "requiredInProduction": false, "secret": false },
         "HIKU_ENABLED": { "requiredInProduction": false, "secret": false },

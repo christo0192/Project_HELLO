@@ -32,7 +32,9 @@ export interface KnowledgeLimits { max_items: number; max_chars: number; body_ma
 export type KnowledgeOverview =
   | { armed: false }
   | { armed: true; deployed: boolean; role: 'admin' | 'interviewer'; settings: KnowledgeSettings; counts: { draft: number; live: number; live_with_changes: number; archived: number };
-      jobs: KnowledgeJob[]; pools: KnowledgePool[]; limits: KnowledgeLimits; open_questions: number };
+      jobs: KnowledgeJob[]; pools: KnowledgePool[]; limits: KnowledgeLimits; open_questions: number;
+      /** M067: admins only, and only while WHATSAPP_SOURCES_ENABLED is on. No key = no Sources tab. The same as `SourcesSummary` (whatsapp-sources-types.ts). */
+      sources?: { armed: true; deployed: boolean; enabled: boolean; in_use: boolean; waiting: number | null; needs_review: number | null; page_changed: number | null } };
 
 export interface KnowledgeRevision {
   id: string; item_id: string; item_version: number; action: 'create' | 'edit' | 'make_live' | 'archive' | 'restore'; at: string;
@@ -91,6 +93,10 @@ export interface KnowledgeTryResponse {
   pay_code: 'sent' | 'off' | 'no_item' | 'repeat' | 'held' | 'not_asked';
   /** Quality round: the candidate's last message is a pay question (whatever the settings). */
   pay_asked: boolean;
+  /** M067, admins while Sources is on: the source and section the bot says it used. Empty: none. Absent: no sources were read. */
+  answer_from?: Array<{ source: string; section: string }>;
+  /** M067: the sources could not be read this time, so the bot answered without them. */
+  sources_unread?: true;
 }
 
 export interface KnowledgeError {

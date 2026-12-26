@@ -163,6 +163,9 @@
 # opt-out on an answered attempt is applied without a consented-live session, and a lost opt-out still writes
 # the do-not-call row), pinned on `v_optout_pre_consent`. No earlier body contains it. The 0252 line stays: 0254
 # still carries the rejection rule. Appended at the end only.
+# Sources (0259, M067) adds new functions only (a missing one answers `missing`): the reading result (pinned on
+# `stale_attempt`), Make live (`waiting_guard`), the daily check's claim (`skip locked`), the page read
+# (`max_live_chars`) and the two bot reads (`in_use`, both switches). Appended at the end only.
 #
 # 0260 (M066 release A, a natural WhatsApp chat). It re-declares the inbound record (0246 + five marked hunks), pinned
 # on `whatsapp_natural_route`; no earlier body contains it. The open question of a number, both claims and the settle
@@ -290,6 +293,12 @@ CHECKS=(
   "screening_v2.phone_callback_digits(text,text,text,timestamptz)|suppress_candidate_phone"
   "screening_v2.phone_callback_press(uuid,timestamptz)|PCB01"
   "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|v_optout_pre_consent"
+  "screening_v2.whatsapp_source_read_done(uuid,integer,text,text,jsonb,boolean,timestamptz)|stale_attempt"
+  "screening_v2.whatsapp_source_make_live(uuid,uuid,integer,uuid,text,timestamptz)|waiting_guard"
+  "screening_v2.whatsapp_source_check_claim(timestamptz,integer)|skip locked"
+  "screening_v2.whatsapp_source_pages(text,uuid,boolean,boolean)|max_live_chars"
+  "screening_v2.whatsapp_source_for_thread(uuid)|in_use"
+  "screening_v2.whatsapp_source_for_invite(uuid)|in_use"
   "screening_v2.whatsapp_record_inbound(jsonb,boolean,timestamptz)|whatsapp_natural_route"
   "screening_v2.whatsapp_natural_open_ask(uuid,timestamptz,text,timestamptz)|recipient_sha256"
   "screening_v2.whatsapp_natural_claim(timestamptz,integer,integer)|whatsapp_chat_claim"

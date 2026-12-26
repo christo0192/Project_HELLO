@@ -870,7 +870,8 @@ begin
     n := n + 1;
   end loop;
   -- 0238 (Bot knowledge) adds four: whatsapp_knowledge_items, _revisions, _settings, _events.
-  perform _wl.ok(s, 'twelve_tables', n = 12 + 4, n::text);
+  -- 0259 (Sources) adds five: whatsapp_sources, whatsapp_source_settings, _versions, _sections, _events.
+  perform _wl.ok(s, 'twelve_tables', n = 12 + 4 + 5, n::text);
   for r in select p.oid::regprocedure as f, p.prosecdef, p.proconfig from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace
             where ns.nspname = 'screening_v2' and (p.proname like 'whatsapp\_lexy%' or p.proname in (
               'set_whatsapp_lexy_switch', 'whatsapp_route_open_thread', 'whatsapp_thread_open', 'whatsapp_answers_write',

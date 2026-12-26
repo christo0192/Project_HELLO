@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiError, makeItem, makeOverview } from '../test/botKnowledgeFixtures';
+import { makeDetail, makeList, makeSection, makeSource, makeVersion } from '../test/botSourcesFixtures';
 
 const api = vi.hoisted(() => ({
   getBotKnowledgeOverview: vi.fn(),
@@ -12,6 +13,8 @@ const api = vi.hoisted(() => ({
   createBotKnowledgeItem: vi.fn(),
   makeBotKnowledgeItemLive: vi.fn(),
   tryBotKnowledge: vi.fn(),
+  listBotSources: vi.fn(),
+  getBotSource: vi.fn(),
 }));
 vi.mock('../api', () => ({ api }));
 vi.mock('../lib/auth', () => ({ useAuth: () => ({ user: { id: 'u1' }, role: 'admin', principal: 'staff' }) }));
@@ -153,5 +156,64 @@ describe('BotKnowledgePage', () => {
     expect(await screen.findByText(COPY.saved)).toBeInTheDocument();
     await waitFor(() => expect(api.listBotKnowledgeItems).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(api.getBotKnowledgeOverview).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('the Sources tab (M067)', () => {
+  const summary = { armed: true as const, deployed: true, enabled: true, in_use: true, waiting: 2, needs_review: 1, page_changed: 1 };
+  const names = async () => within(await screen.findByRole('tablist', { name: COPY.title })).getAllByRole('tab').map((t) => t.textContent);
+
+  it('exists, with its count after Knowledge, only when the overview has the key', async () => {
+    api.getBotKnowledgeOverview.mockResolvedValue(makeOverview({ sources: summary }));
+    api.listBotSources.mockResolvedValue(makeList([]));
+    renderPage();
+    expect(await names()).toEqual(['Knowledge', 'Sources (2)', 'Teach the bot', 'Try it', 'History', 'Settings']);
+    // Not opened yet: nothing of it is asked for.
+    expect(api.listBotSources).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('tab', { name: 'Sources (2)' }));
+    await waitFor(() => expect(api.listBotSources).toHaveBeenCalledWith({ archived: false }));
+    expect(screen.getByTestId('where')).toHaveTextContent('?tab=sources');
+  });
+
+  it.each([null, 0])('a count of %s shows no number', async (waiting) => {
+    api.getBotKnowledgeOverview.mockResolvedValue(makeOverview({ sources: { ...summary, waiting } }));
+    renderPage();
+    expect((await names())[1]).toBe('Sources');
+  });
+
+  it('without the key: no tab, no call, and its address opens Knowledge', async () => {
+    renderPage('/bot-knowledge?tab=sources&source=x');
+    expect(await names()).toEqual(['Knowledge', 'Teach the bot', 'Try it', 'History', 'Settings']);
+    expect(screen.getByRole('tab', { name: 'Knowledge' })).toHaveAttribute('aria-selected', 'true');
+    expect(api.listBotSources).not.toHaveBeenCalled();
+    expect(api.getBotSource).not.toHaveBeenCalled();
+  });
+
+  it('S20: never for an interviewer, even if an answer had the key', async () => {
+    api.getBotKnowledgeOverview.mockResolvedValue(makeOverview({ role: 'interviewer', sources: summary }));
+    renderPage('/bot-knowledge?tab=sources');
+    expect(await names()).toEqual(['Knowledge', 'Teach the bot', 'Try it', 'History']);
+    expect(api.listBotSources).not.toHaveBeenCalled();
+  });
+
+  it('one source has an address of its own: opening it, and Back to the list', async () => {
+    const source = makeSource({ label: 'Careers page', waiting: makeVersion([makeSection()]) });
+    api.getBotKnowledgeOverview.mockResolvedValue(makeOverview({ sources: summary }));
+    api.listBotSources.mockResolvedValue(makeList([source]));
+    api.getBotSource.mockResolvedValue(makeDetail(source));
+    renderPage('/bot-knowledge?tab=sources');
+    fireEvent.click(await screen.findByRole('button', { name: 'Review: Careers page' }));
+    expect(screen.getByTestId('where')).toHaveTextContent(`?tab=sources&source=${source.id}`);
+    expect(await screen.findByRole('switch', { name: 'Health insurance' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'All sources' }));
+    expect(screen.getByTestId('where')).toHaveTextContent(/^\?tab=sources$/);
+    expect(await screen.findByRole('article', { name: 'Careers page' })).toBeInTheDocument();
+  });
+
+  it('S13: "not available yet" comes from the overview', async () => {
+    api.getBotKnowledgeOverview.mockResolvedValue(makeOverview({ sources: { ...summary, deployed: false, waiting: null } }));
+    renderPage('/bot-knowledge?tab=sources');
+    expect(await screen.findByText('Sources are not available yet.')).toBeInTheDocument();
+    expect(api.listBotSources).not.toHaveBeenCalled();
   });
 });

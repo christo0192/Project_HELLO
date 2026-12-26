@@ -64,11 +64,23 @@ import {
   knowledgeForModel,
   knowledgeTextOf,
   sanitizeTurnKnowledge,
+  allJobsTextOf,
+  turnPagesOf,
   type KnowledgeHeading,
   type KnowledgeItemForModel,
   type KnowledgeTrace,
   type TurnKnowledge,
 } from './knowledge.js';
+import {
+  PAGES_VERSION_SUFFIX,
+  pageShiftText,
+  pagesForPrompt,
+  pagesUsed,
+  saysShiftHours,
+  withoutPageRefs,
+  type SourcePage,
+} from './source-pages.js';
+import { pageReplyCheck } from './source-reply-check.js';
 
 // ---------------------------------------------------------------------------------------------
 // Interface (rulings, "Split" section)
@@ -153,9 +165,10 @@ export interface ApprovedAnswer {
 export type ChatResult =
   /**
    * M057: `pay` when code added the approved Pay item's text, `website` when code added the official website
-   * line; the worker then never swaps a repeat of it for the no-detail line.
+   * line; the worker then never swaps a repeat of it for the no-detail line. M067: `pages` when the model says
+   * the answer comes from live page sections; asked again, the worker sends it again.
    */
-  | { kind: 'reply'; text: string; pay?: true; website?: true }
+  | { kind: 'reply'; text: string; pay?: true; website?: true; pages?: true }
   | { kind: 'confirm'; action: ChatConfirmAction }
   /**
    * M053 (rulings R-1): the model proposed `now` (tap on). The caller sends the fixed offer text in the
@@ -345,10 +358,10 @@ export function teamLineForModel(text: string): string {
 /**
  * The prompt version recorded with a turn: `wa-chat-8`, `-tap3` when TAP_RULE was sent, `-bk1` when BOOK_RULE
  * or BOOKED_STATUS was sent (M063), `-k1` when knowledge was sent (M057: the `knowledge` key, the
- * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json).
+ * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json), `-s1` when page sections were sent (M067).
  */
-export function chatPromptVersionFor(tap: boolean, knowledge = false, book = false): string {
-  return `${tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION}${book === true ? '-bk1' : ''}${knowledge === true ? '-k1' : ''}`;
+export function chatPromptVersionFor(tap: boolean, knowledge = false, book = false, pages = false): string {
+  return `${tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION}${book === true ? '-bk1' : ''}${knowledge === true ? '-k1' : ''}${pages === true ? PAGES_VERSION_SUFFIX : ''}`;
 }
 
 /** The system prompt for one chat: the base prompt, plus the approved-answers rule when answers are sent. */
@@ -477,6 +490,8 @@ interface PreparedInput {
   payMode: KnowledgePayMode;
   /** M057 fix round (review M4): the candidate asked for the website or whether we are genuine, and it did not just go. */
   websiteTurn: boolean;
+  /** M067: the live page sections (undefined when there is none: every byte is as before). */
+  pages: readonly SourcePage[] | undefined;
   /** Problem 6: Call me now is on but this thread is not offerable now. */
   tapSwitch: boolean;
   /** M057 quality round: the knowledge items that stay under "knowledge" (none: no key). */
@@ -549,6 +564,7 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
     answers: prepareAnswers(input.approvedAnswers),
     tap: input.tap === true,
     knowledge,
+    pages: turnPagesOf(input.knowledge),
     ...turn,
     tapSwitch: input.tapSwitch === true && input.tap !== true,
     kItems: split.items,
@@ -767,6 +783,8 @@ function userPrompt(p: PreparedInput, withoutYes = false): string {
     ...(answers.length > 0 ? { approved_answers: answers } : {}),
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
+    // M067: only with live page sections (S4), next to the chat; without one the message is byte for byte as before.
+    ...pagesForPrompt(p.pages, 'christy'),
     chat: p.chat,
   });
 }
@@ -1209,6 +1227,12 @@ export function filterReply(
    * and never for promises, contact or links.
    */
   knowledgeText?: string,
+  /**
+   * M067 (S6): the shift or office-hours sentences of a page set to this one job (pageShiftText), else undefined (the
+   * filter is exactly as before). Their clock times pass only in a sentence that itself speaks of the shift or office
+   * hours and not of the call. Page text is a source for nothing else here.
+   */
+  pageShift?: string,
 ): string | null {
   if (typeof text !== 'string') return 'filter_empty';
   // Final round: Devanagari digits are digits for money, phone numbers and times.
@@ -1305,12 +1329,15 @@ export function filterReply(
   if (jdTimes.trim() !== '') addTimes(jdTimes, jdAllowed);
   // M057: a time knowledge states (a shift, office hours) is allowed as the job description's are.
   if (knowledge !== null && knowledge.trim() !== '') addTimes(knowledge, jdAllowed);
+  const shiftAllowed = new Set<number>();
+  if (typeof pageShift === 'string' && pageShift.trim() !== '') addTimes(asciiDigits(pageShift), shiftAllowed);
   const aboutTheCall = (x: string) => ABOUT_THE_CALL.test(x) || PROMISE_TO_CALL.some((re) => re.test(x));
   for (const sentence of sentencesOf(t)) {
     const aboutCall = aboutTheCall(sentence);
     for (const clause of aboutCall ? sentence.split(CLAUSE_BREAK) : [sentence]) {
       const jdOk = !aboutCall || (SHIFT_WORD.test(clause) && !aboutTheCall(clause));
-      const ok = (m: number) => allowed.has(m) || (jdOk && jdAllowed.has(m));
+      const shiftOk = shiftAllowed.size > 0 && saysShiftHours(clause) && !aboutTheCall(clause);
+      const ok = (m: number) => allowed.has(m) || (jdOk && jdAllowed.has(m)) || (shiftOk && shiftAllowed.has(m));
       for (const time of clockTimes(clause)) {
         if (time.minutes === null) return 'filter_time';
         const alt = time.minutes < 12 * 60 ? time.minutes + 12 * 60 : time.minutes;
@@ -1445,7 +1472,7 @@ function honest(result: ChatResult, aiQuestion: boolean): ChatResult {
 }
 
 /** Codes of a dropped sentence that was an answer she may not give (simulation 2026-12-22). */
-const CONTENT_CODES: ReadonlySet<string> = new Set(['filter_money', 'filter_offer', 'filter_promise', 'filter_call_fact', 'filter_leak']);
+const CONTENT_CODES: ReadonlySet<string> = new Set(['filter_money', 'filter_offer', 'filter_promise', 'filter_call_fact', 'filter_leak', 'filter_all_jobs']);
 
 /** A question word or a question mark (English, Hinglish, Hindi). */
 const QUESTION = /\?|\b(?:what|how|where|when|which|who|whom|why|kya|kaise|kaisa|kaisi|kab|kahan|kahaan|kitna|kitni|kitne|kaun|kaunsa|kyun|kyon)\b|\u0915\u094d\u092f\u093e|\u0915\u0948\u0938\u0947|\u0915\u092c|\u0915\u0939\u093e\u0901|\u0915\u0939\u093e\u0902|\u0915\u093f\u0924\u0928|\u0915\u094c\u0928|\u0915\u094d\u092f\u094b\u0902/i;
@@ -1480,6 +1507,11 @@ export function candidateAsked(text: string | null | undefined): boolean {
 export function repeatsKnowledgeAnswer(text: string, knowledge: TurnKnowledge | undefined, trailing: readonly string[]): boolean {
   return knowledge !== undefined && knowledge.items.length > 0 && !saysNoDetail(text) && trailing.some((t) => candidateAsked(t))
     && quotesKnowledge(text, knowledge);
+}
+
+/** M067, both bots: the same for an answer the model took from live page sections (never without pages). */
+export function repeatsPageAnswer(text: string, fromPages: boolean | undefined, trailing: readonly string[]): boolean {
+  return fromPages === true && !saysNoDetail(text) && trailing.some((t) => candidateAsked(t));
 }
 
 /** Lower case, plain quotes, one space, no closing mark: for comparing a reply's sentence with an item's text. */
@@ -1538,6 +1570,8 @@ interface ChatTurn {
   /** The model chose the `website` action (only possible with an official website). */
   website: boolean;
   dropped: Array<{ text: string; code: string }>;
+  /** M067: the page sections the model says its answer comes from. */
+  from: SourcePage[];
 }
 
 /**
@@ -1546,7 +1580,7 @@ interface ChatTurn {
  * `website` action (finishKnowledgeTurn); without it the result is exactly the core's.
  */
 export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): Promise<ChatResult> {
-  const turn: ChatTurn = { website: false, dropped: [] };
+  const turn: ChatTurn = { website: false, dropped: [], from: [] };
   const core = await proposeChatReplyCore(input, deps, turn);
   let result: ChatResult = core;
   try {
@@ -1554,15 +1588,18 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
   } catch {
     result = core;
   }
+  // M067: the worker may send such an answer again when it is asked again (S2: the model's own statement).
+  if (result.kind === 'reply' && turn.from.length > 0) result = { ...result, pages: true };
   if (typeof deps.trace === 'function' && turn.p !== undefined) {
     try {
       const p = turn.p;
       deps.trace({
-        promptVersion: chatPromptVersionFor(p.tap, knowledgeSent(p), p.book || p.booked),
+        promptVersion: chatPromptVersionFor(p.tap, knowledgeSent(p), p.book || p.booked, p.pages !== undefined),
         itemIds: knowledgeItemsOf(p.knowledge).map((i) => i.id),
         payItemId: result.kind === 'reply' && result.pay === true ? (p.knowledge?.payItemId ?? null) : null,
         website: result.kind === 'reply' && result.website === true,
         dropped: turn.dropped,
+        ...(p.pages !== undefined ? { from: turn.from.map((s) => ({ id: s.id, title: s.title, source: s.sourceLabel ?? '' })) } : {}),
       });
     } catch {
       /* a trace never changes a reply */
@@ -1754,6 +1791,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
 
     let answer = typeof raw === 'string' ? noDetailAction(parseModelAnswer(raw)) : null;
     if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' }, aiQuestion);
+    let fromRaw = raw;
     // M057: `website` exists only with an official website; its words are a reply, code adds the line.
     const websiteOk = websiteOf(p.knowledge) !== null;
     if (websiteOk && answer.action === 'website') {
@@ -1778,6 +1816,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
           maxTokens: WHATSAPP_CHAT_MAX_TOKENS,
         });
         again = typeof raw2 === 'string' ? noDetailAction(parseModelAnswer(raw2)) : null;
+        fromRaw = typeof raw2 === 'string' ? raw2 : '';
         if (again !== null && websiteOk && again.action === 'website') {
           turn.website = true;
           again = { ...again, action: 'reply' };
@@ -1796,6 +1835,11 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     // whole (it never names a time); code reads the time from the candidate's own words and asks back.
     // Only reachable with book (`schedule` is not an action otherwise).
     if (answer.action === 'schedule') return { kind: 'book' };
+    // M067 (S2): which pages the answer came from, and no page id in the words themselves.
+    if (p.pages !== undefined) {
+      turn.from = pagesUsed(fromRaw, p.pages);
+      answer = { ...answer, reply: withoutPageRefs(answer.reply, p.pages) };
+    }
 
     // M053 (rulings R-1): the candidate wants the call now. On an open cold question the Yes buttons go
     // (the Yes tap is the fast lane); otherwise code sends the fixed offer with the Call me now button.
@@ -1806,7 +1850,19 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     const team = p.chat.some((m) => m.from === 'team');
     const callCtx: FilterCallContext = { lane: p.lane, state: p.state, ...(tapNote ? { tap: true } : {}), ...(team ? { team: true } : {}) };
     const kText = knowledgeTextOf(p.knowledge);
-    const baseCheck = (t: string) => filterReply(t, p.hours, p.description, callCtx, approvedTextOf(p.answers), kText);
+    const approvedText = approvedTextOf(p.answers);
+    const pageCheck = p.pages === undefined ? null : pageReplyCheck({
+      pages: p.pages, title: p.title, job: p.description, notes: kText ?? '', approved: approvedText ?? '',
+      facts: [...CALL_FACTS, formatHour(p.hours.open), formatHour(p.hours.close)].join('\n'),
+      allJobsBefore: allJobsTextOf(input.knowledge), team: p.chat.filter((m) => m.from === 'team').map((m) => m.text).join('\n'),
+      candidate: p.chat.filter((m) => m.from === 'candidate').map((m) => m.text),
+    }, 'filter_call_fact');
+    const pageShift = pageShiftText(p.pages, [p.description, kText ?? '']);
+    const baseCheck = pageCheck === null
+      ? (t: string) => filterReply(t, p.hours, p.description, callCtx, approvedText, kText)
+      // M067 (S5, S6, S7): with pages, the same filter and then the stricter checks, on every word she writes.
+      : (t: string) => filterReply(t, p.hours, p.description, callCtx, approvedText, kText, pageShift)
+        ?? (!team && promisesLater(t, approvedText ?? null) ? 'filter_promise' : null) ?? pageCheck(t);
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
     const check = typeof deps.trace !== 'function' ? baseCheck : (t: string) => {
       const code = baseCheck(t);

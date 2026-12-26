@@ -63,6 +63,7 @@ import {
 } from './integrations/ashby-partner/runtime.js';
 import { createWhatsappRuntime, type WhatsappRuntimeHandle } from './integrations/whatsapp/runtime.js';
 import { loadWhatsappConfig, whatsappWebhookMissingNumberId } from './integrations/whatsapp/config.js';
+import { stopSharedSourceQueue } from './integrations/whatsapp/source-queue.js';
 // Call now (0214): the due loop reads the urgent queue only while this switch is on.
 import { loadAshbyPartnerCallNowEnabled } from './integrations/ashby-partner/config.js';
 // M064: the call-back line's press-1 urgent read runs only while the call-back line is active.
@@ -471,6 +472,13 @@ server.listen(env.port, () => {
 // `lib/shutdown.ts` exposes no drain hook, so the sequencing lives here rather
 // than widening that module (and its dedicated suite).
 shutdown.boot(server).then(async (code) => {
+  try {
+    // M067 Sources: first and quick (at most 5 s), before the slower stops can use up the time a deploy allows.
+    // What waits or is being read is marked "interrupted", so staff see it at once and can add it again.
+    await stopSharedSourceQueue();
+  } catch {
+    // Never let a stop failure change the process exit code.
+  }
   if (workProbe) {
     try {
       // M045 S4: FIRST, so no probe wake reaches a runtime once its stop has begun. It holds no
