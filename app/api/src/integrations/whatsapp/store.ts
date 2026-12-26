@@ -64,6 +64,8 @@ export interface ClaimedChat {
   mid_sha?: string | null;
   /** M066 (N44): "Shall I call you on <day> at <time>?" is still open on this thread. */
   time_open?: boolean | null;
+  /** N80 (0261): our team set the time of the live call, so it cannot be changed in the chat. */
+  team_call?: boolean;
 }
 
 export interface InboundItem {
@@ -185,7 +187,7 @@ export interface WhatsappStore {
   /** `whatsapp_natural_expire` (the reconcile tick): how many unanswered "not interested?" questions it settled; 0
    *  while the database switch is off. `not_deployed` before 0260 is applied. */
   naturalExpire?(now: string): Promise<{ status: string; settled: number }>;
-  /** `whatsapp_natural_voices`: {message id: voice}; {} on any error (the words of the day go). */
+  /** `whatsapp_natural_voices`: {message id: voice}; {} before 0260. Throws on a failed read (N80). */
   naturalVoices?(ids: readonly string[]): Promise<Record<string, NaturalVoice>>;
   /**
    * N70 `whatsapp_natural_settle_led`: a turn that ends in a fixed text, with `lead` (the approved AI line) in front of
@@ -392,7 +394,10 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
       }
     },
     async naturalVoices(ids) {
-      return ids.length === 0 ? {} : voicesOf(await scalar('whatsapp_natural_voices', { p_ids: [...ids] }));
+      if (ids.length === 0) return {};
+      const { data, error } = await client.rpc('whatsapp_natural_voices', { p_ids: [...ids] });
+      if (error && !isMissingFunction(error)) throw new Error('voices_unread');
+      return error ? {} : voicesOf(data);
     },
   };
 }

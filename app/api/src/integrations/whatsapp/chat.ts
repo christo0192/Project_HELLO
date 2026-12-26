@@ -56,6 +56,7 @@ import {
 } from './texts.js';
 import { isAiQuestion, withAiAnswer } from './ai-answer.js';
 import { CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, mayAskWhoSheIs, unansweredOf, withoutAiLine } from './natural-manners.js';
+import { hinglishTextOf } from './texts-natural-draft.js';
 import { NATURAL_CALL_DONE_STATUS, NATURAL_CALL_HELD_STATUS } from './texts-natural.js';
 import {
   KNOWLEDGE_PAY_NOTE,
@@ -156,7 +157,7 @@ export interface ChatInput {
    * M066 (N44), only on a turn of natural chat. `timeOpen`: "Shall I call you on <day> at <time>?" is still open.
    * The words of an action the model was not offered are then never sent alone (`again`). Absent: as before.
    */
-  natural?: { timeOpen: boolean };
+  natural?: { timeOpen: boolean; teamCall?: boolean };
 }
 
 export interface ApprovedAnswer {
@@ -507,7 +508,7 @@ interface PreparedInput {
   /** M063: a WhatsApp-booked call is live (input.booked === true): BOOKED_STATUS. */
   booked: boolean;
   /** M066: input.natural; null = as before. */
-  natural: { timeOpen: boolean } | null;
+  natural: { timeOpen: boolean; teamCall: boolean } | null;
   /** M066: every message she has not answered yet, newest first (read on a natural turn only). */
   unanswered: string[];
 }
@@ -577,7 +578,7 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
     kAnswers: split.answers,
     book: input.book === true,
     booked: input.booked === true,
-    natural: input.natural ? { timeOpen: input.natural.timeOpen === true } : null,
+    natural: input.natural ? { timeOpen: input.natural.timeOpen === true, teamCall: input.natural.teamCall === true } : null,
     unanswered: unansweredOf(recent),
   };
 }
@@ -766,6 +767,7 @@ function canDo(p: PreparedInput, withoutYes: boolean): string[] {
   const role = p.description !== '' || p.kItems.length > 0 || p.kAnswers.length > 0 || (p.answers ?? []).length > 0 || p.pages !== undefined;
   return christyCanDo({
     role, state: p.state, booked: p.booked, book: p.book && !withoutYes, tap: p.tap && !withoutYes, askYes: canAskForYes(p) && !withoutYes,
+    teamCall: p.natural?.teamCall === true,
   });
 }
 
@@ -1909,7 +1911,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
       }
       // Polish round P1: right after her tomorrow reply, "tomorrow" is not asked again: her checked words,
       // or one short line. A new wish later in the chat still gets the confirmation.
-      if (action === 'tomorrow' && (lastChristyText(p) === REPLY_TOMORROW || tappedTomorrow(p))) {
+      if (action === 'tomorrow' && (lastChristyText(p) === REPLY_TOMORROW || lastChristyText(p) === hinglishTextOf('tomorrow') || tappedTomorrow(p))) {
         const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
         return honest({ kind: 'reply', text: words === null ? REPLY_ALREADY_TOMORROW : boldButtons(words, buttonLabelsFor(p.lane, p.state, p.tap)) }, true);
       }

@@ -359,6 +359,7 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
       try {
         lexyClaimed = (await runLexyChatTick({
           store: withLexySenderWake(natural ? withNaturalLexyTurns(lexyStore, wakeChatLater) : lexyStore, wakeSender),
+          canSendLink: () => lexyBooking().bookUrl !== null,
           dailyTurns: c.chatDailyTurns,
           ...(knowledgeOn ? { knowledgeFor: sourcesOn ? lexySources : lexyKnowledge } : {}),
           ...typing,

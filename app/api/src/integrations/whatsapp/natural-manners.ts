@@ -6,7 +6,8 @@
  *   chat_rule, can_do   two keys of the USER json (the system prompts are full and unchanged)
  *   the AI line         a sentence in which she says she is an AI goes, unless a message she has not answered asks who
  *                       or what she is. Asked, she says so plainly: ai-answer.ts sees to that, in every chat
- *   repeats             the same answer again goes after "As I mentioned:", never swapped for "I don't know"
+ *   repeats             the same answer again goes after "As I mentioned:", never swapped for "I don't know"; in
+ *                       Hinglish and Hindi without a lead until the Hinglish switch is on
  *   T14, T15            the no-detail lines, only once confirmed (texts-natural-draft.ts)
  *
  * It imports no chat module, so chat.ts can import it. Never throws, no model, no network, never logs.
@@ -30,21 +31,22 @@ export function callCanBeOffered(state: string): boolean {
 }
 
 /** What Christy can do for them at this moment. Nothing is named that this turn cannot really do. */
-export function christyCanDo(o: { role: boolean; state: string; book: boolean; booked: boolean; tap: boolean; askYes: boolean }): string[] {
+export function christyCanDo(o: { role: boolean; state: string; book: boolean; booked: boolean; tap: boolean; askYes: boolean; teamCall?: boolean }): string[] {
   const call = callCanBeOffered(o.state);
   return [
     ...(o.role ? ['tell them more about the role'] : []),
-    ...(call && o.book ? [o.booked ? 'change the time of their call' : 'set a time for the call'] : []),
+    // N80: a time that our team has set cannot be changed here.
+    ...(call && o.book && o.teamCall !== true ? [o.booked ? 'change the time of their call' : 'set a time for the call'] : []),
     ...(call && o.tap ? ['call them now'] : []),
     ...(call && o.askYes ? ['call them about the role, if they say yes'] : []),
   ];
 }
 
-export function lexyCanDo(o: { role: boolean; status: 'not_booked' | 'booked' | 'interviewed' }): string[] {
+export function lexyCanDo(o: { role: boolean; status: 'not_booked' | 'booked' | 'interviewed'; noLink?: boolean }): string[] {
   return [
     ...(o.role ? ['tell them more about the role'] : []),
     ...(o.status === 'interviewed' ? [] : ['explain how the interview works']),
-    ...(o.status === 'not_booked' ? ['send the booking page link'] : o.status === 'booked' ? ['explain how to move or cancel the booking'] : []),
+    ...(o.status === 'not_booked' ? (o.noLink === true ? [] : ['send the booking page link']) : o.status === 'booked' ? ['explain how to move or cancel the booking'] : []),
   ];
 }
 
@@ -58,7 +60,9 @@ export function unansweredOf(chat: readonly { from: string; text: string }[]): s
 // ── The AI line ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** They ask, or may be asking, who or what they are talking to. Wide on purpose: then nothing she says is taken out. */
-const ASKS_WHO = /\b(?:ai|a\.i\.?|(?:chat\s?)?bots?|robots?|humans?|person|real|machine|automated|automatic|computer|recorded|virtual|software|gpt|chatgpt|insaan|insan|aadmi|asli)\b|\b(?:who|whom)\b|\b(?:kaun|kon|kisse|kiske)\b|\u0915\u094c\u0928|\u0915\u093f\u0938\u0938\u0947|\u0930\u094b\u092c\u094b\u091f|\u092c\u0949\u091f|\u090f\u0906\u0908|\u0907\u0902\u0938\u093e\u0928|\u092e\u0936\u0940\u0928|\u0905\u0938\u0932\u0940/i;
+const ASKS_WHO = /\b(?:ai|a\.i\.?|(?:chat\s?)?bots?|robots?|humans?|person|real|machine|automated|automatic|computer|recorded|virtual|software|gpt|chatgpt|insaan|insan|aadmi|asli|auto\w*|artificial|assistants?|agents?|recordings?|programs?|systems?|generated|sach)\b|\b(?:who|whom)\b|\b(?:kaun|kon|kisse|kiske)\b|\u0915\u094c\u0928|\u0915\u093f\u0938\u0938\u0947|\u0930\u094b\u092c\u094b\u091f|\u092c\u0949\u091f|\u090f\u0906\u0908|\u0907\u0902\u0938\u093e\u0928|\u092e\u0936\u0940\u0928|\u0905\u0938\u0932\u0940|\u0915\u0902\u092a\u094d\u092f\u0942\u091f\u0930|\u0915\u092e\u094d\u092a\u094d\u092f\u0942\u091f\u0930|\u0911\u091f\u094b|\u0938\u091a|(?:\b(?:are you|r u|aap|tum)|\u0906\u092a)(?:[\s,]+[^\s,.!?\u0964]+){0,3}[\s?!.\u0964]*$/i;
+/** Her answer begins with an answer word: she is answering a question, so nothing of it is taken out (N73). */
+const ANSWERS = /^\s*(?:yes|yep|yeah|no|nope|haan|han|ji|jee|nahi|nahin|\u0939\u093e\u0901|\u0939\u093e\u0902|\u091c\u0940|\u0928\u0939\u0940\u0902)(?![\p{L}\p{M}])/iu;
 export function mayAskWhoSheIs(unanswered: readonly string[]): boolean {
   return unanswered.some((t) => ASKS_WHO.test(t));
 }
@@ -73,17 +77,21 @@ const AI_SELF = String.raw`(?:${AI_WORD}[- ](?:powered |based )?(?:(?:hiring|voi
 const AI_ALONE = String.raw`(?:an?\s+)?(?:ai|a\.i\.)(?=\s*(?:[,.!?;:()]|$)|\s+(?:and|but|so|here|from|at|who|that|not|by|working|helping)\b)`;
 const CORP = String.raw`(?:from|at|for|of|with)\s+Interview Kickstart`;
 const OWNER = String.raw`(?:just an?|an?|the|your|our|Interview Kickstart's)`;
-const NAMED = String.raw`(?:christy|lexy)\b[^.?!\n]{0,45}?\s`;
+/** Words that begin another thought: "I'm Christy and you will sell our AI assistant" says nothing of herself (N78). */
+const OTHER_THOUGHT = String.raw`(?:(?!\b(?:and|but|so|you|we|will|can|about|sells?|selling|builds?|building)\b)[^.?!\n])`;
+const NAMED = String.raw`(?:christy|lexy)\b${OTHER_THOUGHT}{0,45}?\s`;
+/** After "this is an AI assistant": the end, or our name. "It is a virtual assistant opening" is the job (N78). */
+const SELF_ENDS = String.raw`(?=(?:\s+${CORP})?\s*(?:[.!?,;:)\u2013-]|$))`;
 
 /** Only what she says of HERSELF: a job about AI, or the interview's own description, is not touched. */
 const SAYS_AI = new RegExp([
   String.raw`\bi(?:'m| am)\s+(?:${NAMED}|(?:just|only|actually|really|in fact|also|indeed)[, ]+){0,2}(?:${OWNER}\s+)?(?:${AI_SELF}|${AI_ALONE})`,
   String.raw`\b(?:as|being) ${OWNER}\s+(?:${AI_SELF}|${AI_ALONE})`,
-  String.raw`\b(?:this|it)(?:'s| is)\s+(?:${NAMED})?${OWNER}\s+(?:${AI_SELF}|${AI_ALONE})`,
+  String.raw`\b(?:this|it)(?:'s| is)\s+(?:${NAMED})?${OWNER}\s+(?:${AI_SELF}|${AI_ALONE})${SELF_ENDS}`,
   String.raw`\b(?:this|it)(?:'s| is)\s+an?\s+automated\s+(?:message|reply|chat|response)\b`,
   String.raw`\byou(?:'re| are)\s+(?:chatting|talking|speaking|texting)\s+(?:with|to)\b[^.?!\n]{0,30}?\b(?:${AI_SELF}|${AI_ALONE})`,
   String.raw`^\s*(?:(?:hi|hello|hey)\b[,!]?\s*)?your\s+${AI_SELF}`,
-  String.raw`\b(?:christy|lexy)\b[^.?!\n]{0,20}?\b${OWNER}\s+${AI_SELF}`,
+  String.raw`\b(?:christy|lexy)\b${OTHER_THOUGHT}{0,20}?\b${OWNER}\s+${AI_SELF}`,
   String.raw`\bi(?:'m| am) not an?\s+(?:real\s+|actual\s+)?(?:human|person)\b`,
   String.raw`\b(?:main|mai|mein)\b[^.?!\n]{0,40}?\b(?:${AI_SELF}|ai|a\.i\.)\s+(?:hi\s+|bhi\s+)?(?:hoon|hun|hu|hoo)\b`,
   String.raw`\u092e\u0948\u0902[^\u0964?!\n]{0,40}(?:\u090f\u0906\u0908|AI|\u092c\u0949\u091f|\u0930\u094b\u092c\u094b\u091f)(?:\s+(?:\u0905\u0938\u093f\u0938\u094d\u091f\u0947\u0902\u091f|\u0938\u0939\u093e\u092f\u0915|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942\u0905\u0930|assistant))?\s+(?:\u0939\u0940\s+)?(?:\u0939\u0942\u0901|\u0939\u0942\u0902)`,
@@ -109,13 +117,19 @@ const AS_AN_AI = new RegExp(String.raw`^\s*(?:as|being|(?:since|because|as)\s+i(
 /** "I'm an AI assistant, so I can't ..." : what follows stands on its own. */
 const I_AM_AN_AI = new RegExp(String.raw`^\s*(?:(?:hi|hello|hey|sorry)[,!]?\s+)?i(?:'m| am)\s+(?:just\s+|only\s+)?${OWNER}\s+(?:${AI_SELF}|ai|a\.i\.)(?:\s+${CORP})?\s*,?\s+(?:and|so|but)\s+(?=\w+\s)`, 'i');
 
+const LONG_SENTENCE = 8;
+const wordsOf = (t: string): number => t.trim().split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+
 /**
  * Her words without the sentence that says she is an AI. When only a part of a sentence says it, that part goes and the
  * rest stays: "I'm Lexy, an AI interviewer, and the interview is on Google Meet." keeps its answer. Null: nothing left.
+ * A long sentence that would leave (nearly) nothing goes as it is: it holds the answer, and an AI line nobody asked for
+ * costs less than a wrong "I don't have that detail" (N78).
  */
 export function withoutAiLine(text: string, sentencesOf: (t: string) => string[]): string | null {
-  if (!saysSheIsAi(text)) return text;
+  if (!saysSheIsAi(text) || ANSWERS.test(text)) return text;
   const kept: string[] = [];
+  let longCut = false;
   for (const raw of sentencesOf(text.trim())) {
     const plain = raw.replace(/[\u2018\u2019]/g, "'");
     if (!SAYS_AI.test(plain)) {
@@ -125,23 +139,27 @@ export function withoutAiLine(text: string, sentencesOf: (t: string) => string[]
     const rest = capital(plain.replace(AS_AN_AI, '').replace(I_AM_AN_AI, '').replace(IN_BRACKETS, '')
       .replace(APPOSITION, (_m, corp: string | undefined) => (corp === undefined ? '' : ' from Interview Kickstart')));
     if (rest.trim() !== '' && !SAYS_AI.test(rest)) kept.push(rest.trim());
+    else if (wordsOf(raw) > LONG_SENTENCE) longCut = true;
   }
   const out = kept.join(' ').replace(/\s+/g, ' ').trim();
+  if (longCut && wordsOf(out) <= 2) return text;
   return out === '' ? null : out;
 }
 
 // ── Repeats and the no-detail lines ─────────────────────────────────────────────────────────────────────────────
 
-/** A few words ("You're welcome!") may simply be said again when nothing was asked. */
-const SHORT_WORDS = 8;
+/** She wrote the lead herself: "As I mentioned, the job is in Bengaluru." */
+const HAS_LEAD = /^\s*(?:as\s+i(?:'ve|\s+have|\s+had)?(?:\s+(?:already|just))?\s+(?:mentioned|said)\b|jaisa\s+(?:ki\s+)?main\s?e\b|\u091c\u0948\u0938\u093e\s+(?:\u0915\u093f\s+)?\u092e\u0948\u0902\u0928\u0947)/i;
 
 /**
  * The words of an answer that is equal to her last message (N48): the same answer after "As I mentioned:". Null when it
- * is a "no detail" line: that one never goes twice, the next no-detail line does.
+ * is a "no detail" line: that one never goes twice, the next no-detail line does. A text in which she says she is an AI
+ * is never swapped for one (N79). No lead: nothing was asked, she wrote one herself (N79), or the language has none that
+ * is confirmed while the Hinglish switch is off (N77).
  */
-export function repeatedAnswer(text: string, language: ChatLanguage, asked: boolean): string | null {
-  if (saysNoDetail(text) || saysNaturalNoDetail(text)) return null;
-  if (!asked && text.trim().split(/\s+/).length <= SHORT_WORDS) return text;
+export function repeatedAnswer(text: string, language: ChatLanguage, asked: boolean, hinglish: boolean): string | null {
+  if ((saysNoDetail(text) || saysNaturalNoDetail(text)) && !saysSheIsAi(text)) return null;
+  if (!asked || HAS_LEAD.test(text.replace(/[\u2018\u2019]/g, "'")) || (language !== 'en' && !hinglish)) return text;
   return saidAgain(text, language);
 }
 
@@ -151,7 +169,8 @@ function saysNaturalNoDetail(t: string): boolean {
   return saysAgainLine(t) || t.includes(draft.NATURAL_NO_DETAIL) || t.includes(draft.NATURAL_NO_DETAIL_HI);
 }
 
-const JOB_PLACE = /\b(?:locations?|office|based\s+(?:in|at|out)|remote|hybrid|on-?site|work\s+from\s+(?:home|office)|wfh|wfo)\b/i;
+/** N80: "MS Office" is no place, and "remote" says one only next to the work ("remote customers" does not). */
+const JOB_PLACE = /\b(?:locations?|(?<!\b(?:ms|microsoft|back|front) )office|based\s+(?:in|at|out)|remote\s+(?:work|role|job|position)|(?:work|role|job|position)\s+(?:is\s+)?(?:fully\s+)?remote|hybrid|on-?site|work\s+from\s+(?:home|office)|wfh|wfo)\b/i;
 const ASKS_PLACE = /\b(?:where|locations?|located|office|address|city|place|remote|hybrid|wfh|wfo|kahan|kahaan|kidhar|jagah|work\s+from\s+home)\b|\u0915\u0939\u093e\u0901|\u0915\u0939\u093e\u0902/i;
 const ASKS_WORK = /\b(?:works?|working|role|job|jd|duties|responsibilit\w*|tasks?|kaam|karna)\b|\u0915\u093e\u092e/i;
 
@@ -197,6 +216,9 @@ export const LANGUAGE_NEUTRAL: readonly string[] = Object.freeze([
   'keep the invite',
 ]);
 
+/** Names, English words and small words: in a message of four words or more they do not say Hinglish on their own (N80). */
+export const LANGUAGE_WEAK: readonly string[] = Object.freeze(['diya', 'kar', 'lo', 'ho', 'par', 'se', 'na']);
+
 /**
  * The language of the fixed texts (N8, design 2.5), from the candidate's typed messages, newest first: Devanagari or
  * two Hinglish words say Hinglish, three words and no Hinglish one say English, anything else says nothing ("ok ji").
@@ -205,9 +227,12 @@ export const LANGUAGE_NEUTRAL: readonly string[] = Object.freeze([
 export function chatVoiceOf(newestFirst: readonly string[]): NaturalVoice {
   for (const raw of newestFirst) {
     const text = raw.replace(/['\u2019]/g, '');
-    if (chatLanguageOf(text) !== 'en') return 'hi';
     const words = text.toLowerCase().match(/[a-z]+/g) ?? [];
-    if (words.length >= 3 && !words.some(isHinglishWord) && !LANGUAGE_NEUTRAL.includes(words.join(' '))) return 'en';
+    const found = words.filter(isHinglishWord);
+    // "My name is Diya Kar and I live in Pune" says nothing.
+    const weak = words.length >= 4 && found.every((w) => LANGUAGE_WEAK.includes(w)) && !/[\u0900-\u097f]/.test(text);
+    if (!weak && chatLanguageOf(text) !== 'en') return 'hi';
+    if (words.length >= 3 && found.length === 0 && !LANGUAGE_NEUTRAL.includes(words.join(' '))) return 'en';
   }
   return 'en';
 }

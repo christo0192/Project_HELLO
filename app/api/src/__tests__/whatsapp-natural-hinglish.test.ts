@@ -6,7 +6,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { runKnowledgeTry, type KnowledgeTryDeps } from '../integrations/whatsapp/knowledge-try.js';
-import { chatVoiceOf, LANGUAGE_NEUTRAL } from '../integrations/whatsapp/natural-manners.js';
+import { chatVoiceOf, LANGUAGE_NEUTRAL, LANGUAGE_WEAK } from '../integrations/whatsapp/natural-manners.js';
 import { HINGLISH_TEXT_CODES } from '../integrations/whatsapp/texts-natural-draft.js';
 import { NATURAL_FALLBACK } from '../integrations/whatsapp/texts-natural.js';
 import { HINGLISH_WORD_LIST } from '../integrations/whatsapp/texts.js';
@@ -23,6 +23,8 @@ describe('N8: one rule for the language, in the database and in Try it', () => {
     expect(words.sort()).toEqual([...HINGLISH_WORD_LIST].sort());
     const neutral = [.../not in \(([^)]+)\)/.exec(SQL)![1]!.matchAll(/'([^']+)'/g)].map((m) => m[1]!);
     expect(neutral.sort()).toEqual([...LANGUAGE_NEUTRAL].sort());
+    const weak = [.../v_weak from unnest\(v_words\) w where w in \(([^)]+)\)/.exec(SQL)![1]!.matchAll(/'([^']+)'/g)].map((m) => m[1]!);
+    expect(weak.sort()).toEqual([...LANGUAGE_WEAK].sort());
   });
 });
 
@@ -36,7 +38,7 @@ describe('N47: the switch', () => {
     const base = read('migrations/0260_whatsapp_natural_chat.sql');
     const block = SQL.slice(SQL.indexOf('select * from (values'), SQL.indexOf('as h(fn, times'));
     const rows = [...block.matchAll(/\('(\w+)\([^']*\)', (\d),\s+'((?:[^']|'')+)',\s+'((?:[^']|'')+)'\)/g)];
-    expect(rows).toHaveLength(6);
+    expect(rows).toHaveLength(7);
     for (const [, fn, times, old] of rows) {
       const start = base.indexOf(`create or replace function screening_v2.${fn}(`);
       const body = base.slice(start, base.indexOf('\n$$;\n', start));

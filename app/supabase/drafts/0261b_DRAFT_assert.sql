@@ -35,7 +35,8 @@ begin
   -- one text
   for r in select * from (values
     ('Kya kaam hai ye?', 'hi'), ('मुझे बताइए', 'hi'), ('mujhe call nahi chahiye', 'hi'), ('Where is the office?', 'en'), ('ok', null), ('ok ji', null), ('yes', null),
-    ('Call me now', null), ('Don''t call me', null), ('Don’t call me', null), ('Yes, call me', null), ('haan', null), ('', null), (null, null), ('👍', null), ('Is the ghar near?', 'en'), ('call me ji please', null)
+    ('Call me now', null), ('Don''t call me', null), ('Don’t call me', null), ('Yes, call me', null), ('haan', null), ('', null), (null, null), ('👍', null), ('Is the ghar near?', 'en'), ('call me ji please', null),
+    ('My name is Diya Kar and I live in Pune', null), ('kal subah call kar lo', 'hi'), ('kar lo', 'hi')
   ) as x(t, want) loop
     perform _wn.ok(s, 'text/' || coalesce(r.t, 'null'), screening_v2.whatsapp_natural_text_voice(r.t) is not distinct from r.want,
                    screening_v2.whatsapp_natural_text_voice(r.t));
@@ -88,7 +89,14 @@ begin
   e := _wn.warm('wnhi3', '81031', _wn.at(d));
   perform _wn.item(e, '{"text":"kya kaam hai ye?","class":"other","nat":{"v":1}}', _wn.at(d, 1));
   j := _wn.claim(_wn.at(d, 5)) -> 'items' -> 0;
-  perform _wn.ok(s, 'claim', j ->> 'natural' = 'true' and j ->> 'hinglish' = 'true', j::text);
+  perform _wn.ok(s, 'claim', j ->> 'natural' = 'true' and j ->> 'hinglish' = 'true' and j ->> 'team_call' = 'false', j::text);
+  -- N80: a time that our team set; one that the candidate booked on WhatsApp is not that
+  for r in select * from (values ('hr_manual', 'scheduled', true), ('candidate_voice', 'confirmed', true), ('candidate_whatsapp', 'scheduled', false), ('hr_manual', 'cancelled', false)) x(src, st, want) loop
+    delete from screening_v2.phone_appointments where engagement_id = e;
+    insert into screening_v2.phone_appointments (engagement_id, starts_at, ends_at, ist_date, status, source, created_at, updated_at)
+    values (e, _wn.at(d + 1), _wn.at(d + 1) + interval '15 minutes', screening_v2.phone_ist_date(_wn.at(d + 1)), r.st, r.src, _wn.at(d), _wn.at(d));
+    perform _wn.ok(s, 'team_call/' || r.src || '_' || r.st, screening_v2.whatsapp_natural_team_call(_wn.tid(e)) = r.want);
+  end loop;
   perform _wn.ok(s, 'state', (screening_v2.whatsapp_natural_switch_state() ->> 'natural_hinglish_on')::boolean);
 
   -- the switch: compare and set, one audit row

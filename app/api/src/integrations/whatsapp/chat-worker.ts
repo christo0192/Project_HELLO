@@ -291,7 +291,7 @@ export async function runChatTick(deps: {
         ...(tapSwitch ? { tapSwitch: true } : {}),
         ...(book ? { book: true } : {}),
         ...(booked ? { booked: true } : {}),
-        ...(item.natural === true ? { natural: { timeOpen: item.time_open === true } } : {}),
+        ...(item.natural === true ? { natural: { timeOpen: item.time_open === true, ...(item.team_call === true ? { teamCall: true } : {}) } } : {}),
       },
       deps.chatDeps ?? {},
     );
@@ -338,7 +338,7 @@ export async function runChatTick(deps: {
       if (same(text) && proposal.pay !== true && proposal.website !== true) {
         const known = repeatsKnowledgeAnswer(text, knowledge, trailingCandidate) || repeatsPageAnswer(text, proposal.pages, trailingCandidate);
         const asked = trailingCandidate.some((t) => candidateAsked(t));
-        const again = item.natural === true ? repeatedAnswer(text, language, asked) : null;
+        const again = item.natural === true ? repeatedAnswer(text, language, asked, item.hinglish === true) : null;
         if (again !== null) {
           // M066 release C (N48): any answer. An old answer may have met a new question: staff get it, as today.
           text = again;

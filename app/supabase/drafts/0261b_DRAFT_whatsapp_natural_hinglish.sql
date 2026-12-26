@@ -92,6 +92,7 @@ as $$
 declare
   v_words text[];
   v_hi    integer;
+  v_weak  integer;
 begin
   if p_text ~ '[ऀ-ॿ]' then
     return 'hi';
@@ -99,7 +100,9 @@ begin
   v_words := array(select m[1] from regexp_matches(lower(translate(coalesce(p_text, ''), '''’', '')), '([a-z]+)', 'g') m);
   select count(*) into v_hi from unnest(v_words) w where w = any (string_to_array(
     'hai|hain|kya|nahi|nhi|kitna|kitni|kaise|kab|kahan|mujhe|aap|aapka|batao|bataiye|hoga|hogi|karna|karu|yaar|bhai|chahiye|milega|milegi|kuch|mein|toh|bhi|abhi|kaam|theek|acha|accha|ji|haan|na|ka|ki|ke|se|ko|par|ho|gaya|gayi|gaye|hoon|hu|raha|rahi|rahe|aayega|aayegi|hone|hona|samjhu|samjha|karo|kar|lo|diya|dijiye|kijiye|sakte|sakti|wala|wali|haath|mera|meri|mere|tum|aapko|kal|aaj|pehle|baad', '|'));
-  if v_hi >= 2 then
+  -- names, English words and small words: in a message of four words or more they do not say Hinglish on their own (N80)
+  select count(*) into v_weak from unnest(v_words) w where w in ('diya', 'kar', 'lo', 'ho', 'par', 'se', 'na');
+  if v_hi >= 2 and not (cardinality(v_words) >= 4 and v_weak = v_hi) then
     return 'hi';
   end if;
   if v_hi = 0 and cardinality(v_words) >= 3 and array_to_string(v_words, ' ') not in (
@@ -132,6 +135,23 @@ as $$
      limit 1), 'en');
 $$;
 
+-- N80: the newest cycle of this application has a live appointment that the candidate did not book on WhatsApp.
+create or replace function screening_v2.whatsapp_natural_team_call(p_thread_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select exists (
+    select 1 from screening_v2.phone_appointments ap
+     where ap.status in ('scheduled', 'confirmed') and ap.source is distinct from 'candidate_whatsapp'
+       and ap.engagement_id = (select e.id from screening_v2.phone_engagements e
+                                 join screening_v2.whatsapp_threads t on t.application_link_id = e.application_link_id
+                                where t.id = p_thread_id
+                                order by e.cycle_number desc, e.created_at desc, e.id desc limit 1));
+$$;
+
 -- ── 3. The one-line hunks in 0260's functions ────────────────────────────────────────────────────────────────────
 -- In 0261 each function is written out in full with its line changed. Here each line is replaced where it stands, and
 -- the file stops when it does not stand there exactly as often as expected.
@@ -154,7 +174,7 @@ begin
     ('whatsapp_natural_open_ask(uuid,timestamp with time zone,text,timestamp with time zone)', 1,
      '''kind'', v_k, ''code'', r.reply_code,',
      '''kind'', v_k, ''voice'', r.voice, ''code'', r.reply_code,'),
-    -- N50: "Kya main is role ki application band kar dun?" is a positive question: any yes to it closes. The English
+    -- N50: "Kya main is role ki application close kar dun?" is a positive question: any yes to it closes. The English
     -- one ("Are you not interested?") still needs the plain words, and Lexy's question stays English.
     ('whatsapp_natural_route(uuid,jsonb,text,text,text,timestamp with time zone,boolean,boolean,timestamp with time zone)', 1,
      '(v_ans = ''yes'' and v_plain)) then',
@@ -163,6 +183,10 @@ begin
     ('whatsapp_natural_claim(timestamp with time zone,integer,integer)', 1,
      '''natural'', true,',
      '''natural'', true, ''hinglish'', screening_v2.whatsapp_natural_hinglish_on(),'),
+    -- N80: our team set the time of the live call: the chat cannot change it, so she does not offer to
+    ('whatsapp_natural_claim(timestamp with time zone,integer,integer)', 1,
+     '''time_open'', v_call = ''live'' and',
+     '''team_call'', screening_v2.whatsapp_natural_team_call(v_id), ''time_open'', v_call = ''live'' and'),
     ('whatsapp_natural_lexy_claim(timestamp with time zone,integer,integer)', 1,
      '''natural'', true,',
      '''natural'', true, ''hinglish'', screening_v2.whatsapp_natural_hinglish_on(),')
@@ -183,6 +207,8 @@ comment on function screening_v2.set_whatsapp_natural_hinglish_switch(boolean, i
   '0261 "Hinglish replies": the owner''s switch, compare-and-set on version, one audit row.';
 comment on function screening_v2.whatsapp_natural_text_voice(text) is
   '0261 "Hinglish replies": what language one typed message is in: hi, en, or null when it does not say.';
+comment on function screening_v2.whatsapp_natural_team_call(uuid) is
+  '0261 (N80): the live call of this application has a time that the candidate did not book on WhatsApp.';
 comment on function screening_v2.whatsapp_natural_voice_for(uuid) is
   '0261 "Hinglish replies": the language of a chat, from the candidate''s newest typed message that says one.';
 
@@ -193,7 +219,7 @@ begin
     select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
      where n.nspname = 'screening_v2'
        and p.proname in ('whatsapp_natural_hinglish_on', 'set_whatsapp_natural_hinglish_switch',
-                         'whatsapp_natural_text_voice', 'whatsapp_natural_voice_for', 'whatsapp_natural_voice_set',
+                         'whatsapp_natural_text_voice', 'whatsapp_natural_voice_for', 'whatsapp_natural_voice_set', 'whatsapp_natural_team_call',
                          'whatsapp_natural_switch_state', 'whatsapp_natural_open_ask', 'whatsapp_natural_route',
                          'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim')
   loop

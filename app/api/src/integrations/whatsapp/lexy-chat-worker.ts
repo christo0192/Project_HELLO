@@ -147,7 +147,7 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput, hinglish = 
       if (same(p.text) && p.pay !== true && p.website !== true) {
         const known = repeatsKnowledgeAnswer(p.text, input?.knowledge, trailingCandidate(input)) || repeatsPageAnswer(p.text, p.pages, trailingCandidate(input));
         const asked = trailingCandidate(input).some((t) => candidateAsked(t));
-        const again = input?.natural === true ? repeatedAnswer(p.text, chatLanguageOf(latest), asked) : null;
+        const again = input?.natural === true ? repeatedAnswer(p.text, chatLanguageOf(latest), asked, hinglish) : null;
         // M066 release C (N48): any answer goes again. An old answer may have met a new question: staff get it, as today.
         if (again !== null) return asked && !known ? { kind: 'unknown', text: again, action: null, topic: 'other', fixed: false } : { kind: 'reply', text: again, action: null, topic: null };
         // M057 quality round: with knowledge, one item answering two questions goes again after a short lead.
@@ -199,6 +199,8 @@ export async function runLexyChatTick(deps: {
    * read: the turn is exactly today's.
    */
   knowledgeFor?: (inviteId: string) => Promise<TurnKnowledge | undefined>;
+  /** Can the booking page link be sent now? The database does not know. Absent: yes, as before. Read on a natural turn only. */
+  canSendLink?: () => boolean;
   /** M066: blue ticks and "typing...", as in Christy's worker (only for items marked `natural`). */
   showTyping?: (midSha: string | null) => void;
   clock?: () => Date;
@@ -225,7 +227,9 @@ export async function runLexyChatTick(deps: {
         if (knowledgeUnreadLogDue('whatsapp_lexy_chat_knowledge_unread', code, clock().getTime())) deps.log?.('whatsapp_lexy_chat_knowledge_unread', { code });
       }
     }
-    const input = lexyChatInput(item, knowledge);
+    // Natural chat: no link can be made now (the booking page is closed), so can_do does not offer it.
+    const noLink = item.natural === true && deps.canSendLink !== undefined && !deps.canSendLink();
+    const input = { ...lexyChatInput(item, knowledge), ...(noLink ? { noLink: true as const } : {}) };
     if (item.natural === true) deps.showTyping?.(item.mid_sha ?? null);
     let proposal: LexyChatResult;
     try {

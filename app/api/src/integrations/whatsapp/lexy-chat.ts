@@ -134,6 +134,8 @@ export interface LexyChatInput {
   knowledge?: TurnKnowledge;
   /** M066 (N44), a turn of natural chat: words after an action she was not offered are dropped. Absent: as before. */
   natural?: true;
+  /** No booking link can be made now (the page is closed): can_do does not offer it. Set on a natural turn only. */
+  noLink?: true;
 }
 
 export type LexyChatResult =
@@ -269,6 +271,7 @@ interface Prepared {
   pages: readonly SourcePage[] | undefined;
   /** M066: a turn of natural chat, and every message she has not answered yet, newest first. */
   natural: boolean;
+  noLink: boolean;
   unanswered: string[];
 }
 
@@ -316,6 +319,7 @@ function prepare(input: LexyChatInput): Prepared | { code: string } {
     knowledge,
     pages: turnPagesOf(input.knowledge),
     natural: input.natural === true,
+    noLink: input.noLink === true,
     unanswered: unansweredOf(recent),
     ...knowledgeTurnOf(knowledge, own.length > 0 ? own[own.length - 1]!.text : null, last.text, own.map((m) => m.text)),
   };
@@ -391,7 +395,7 @@ function userPrompt(p: Prepared): string {
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
     // M066 release C (N48): only on a turn of natural chat; without one the message is byte for byte as before.
-    ...(p.natural ? { chat_rule: CHAT_RULE, can_do: lexyCanDo({ role: p.description !== '' || items.length > 0 || p.answers.length > 0 || p.pages !== undefined, status: p.status }) } : {}),
+    ...(p.natural ? { chat_rule: CHAT_RULE, can_do: lexyCanDo({ role: p.description !== '' || items.length > 0 || p.answers.length > 0 || p.pages !== undefined, status: p.status, noLink: p.noLink }) } : {}),
     // M067: only with live page sections (S4), next to the chat; without one the message is byte for byte as before.
     ...pagesForPrompt(p.pages, 'lexy'),
     chat: p.chat,
