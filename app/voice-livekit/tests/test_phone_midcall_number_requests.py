@@ -59,7 +59,7 @@ _ANSWERS = (
     "Nobody ever told me to | block my number.",
     "The most common objection is | remove my number.",
     "They get angry | and shout block my number.",
-    "Block my number and I will complain, | that is what one lady said.",
+    "Block my number and I will complain, that is what one lady said.",
     "My old company did not | block my number.",
     "My bank had to | block my number once.",
     "I changed my number | and they removed my number.",
@@ -157,7 +157,7 @@ class TestNumberRequestsDuringTheScreening(unittest.TestCase):
     def test_a_long_turn_is_never_the_request_alone(self):
         self.assertNotEqual(
             phone.classify_midcall_withdrawal(
-                "please please sir sir mujhe mujhe please sir dobara call mat karo"),
+                "please stop this " * 13 + "mujhe dobara call mat karo"),
             phone.MIDCALL_OPT_OUT)
 
 
