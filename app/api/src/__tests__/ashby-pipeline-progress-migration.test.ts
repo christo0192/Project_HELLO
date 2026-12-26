@@ -364,6 +364,8 @@ describe('0138 shape', () => {
       '0252_phone_rejections.sql',
       // 0253_phone_callback_line.sql (M064, the call-back line) adds phone_callback_* functions and the call-back due read; it alters none of these tables.
       '0253_phone_callback_line.sql',
+      // 0259_whatsapp_sources.sql (M067, Sources) adds the whatsapp_source tables and functions; it alters none of these tables.
+      '0259_whatsapp_sources.sql',
     ]);
   });
 

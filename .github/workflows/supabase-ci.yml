@@ -30,6 +30,8 @@ on:
       - 'app/supabase/tests/whatsapp_knowledge_assert.sql'
       - 'scripts/test-whatsapp-book.sh'
       - 'app/supabase/tests/whatsapp_book_assert.sql'
+      - 'scripts/test-whatsapp-sources.sh'
+      - 'app/supabase/tests/whatsapp_sources_assert.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
@@ -114,6 +116,8 @@ on:
       - 'app/supabase/tests/whatsapp_knowledge_assert.sql'
       - 'scripts/test-whatsapp-book.sh'
       - 'app/supabase/tests/whatsapp_book_assert.sql'
+      - 'scripts/test-whatsapp-sources.sh'
+      - 'app/supabase/tests/whatsapp_sources_assert.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
@@ -511,6 +515,18 @@ jobs:
       # only the Yes button books, calling hours, 3 days, two calls a day across jobs, the slot capacity).
       - name: WhatsApp call booking 0246 (isolated real Postgres)
         run: bash scripts/test-whatsapp-book.sh
+
+  whatsapp-sources-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      # Sources (M067) adds five tables and the whatsapp_source_* functions; it re-declares no earlier function.
+      # Only a real Postgres proves that it applies as a non-superuser role (twice), that a bot reads only the
+      # live text of a source while both switches are on, and, with two connections, that two admins at once
+      # never publish a text that was not on the screen and never pass the character limit together.
+      - name: WhatsApp Sources (isolated real Postgres)
+        run: bash scripts/test-whatsapp-sources.sh
 
   phone-hangup-cap-test:
     runs-on: ubuntu-latest

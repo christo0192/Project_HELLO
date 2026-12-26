@@ -360,6 +360,9 @@ begin
                  and v -> 'source' -> 'live' = 'null'::jsonb and v -> 'source' -> 'waiting' = 'null'::jsonb
                  and v -> 'source' ->> 'created_by_name' = 'Asha', v::text);
   i := (v -> 'source' ->> 'id')::uuid;
+  -- Before any restore of this run, which takes the same lock.
+  perform _so.ok(s, 'one_add_at_a_time', exists (select 1 from pg_locks where locktype = 'advisory'
+                 and objid::bigint = (hashtext('screening_v2.whatsapp_source_add')::bigint & 4294967295)));
   v := screening_v2.whatsapp_source_add('link', 'Again', 'https://www.example-hiring.test/about?x=1', null, 'both', null,
                                         _so.ta(1), 'admin', _so.at(0));
   perform _so.ok(s, 'same_link_twice', _so.st(v) = 'duplicate' and (v ->> 'id')::uuid = i, v::text);
@@ -393,8 +396,6 @@ begin
                  and _so.st(screening_v2.whatsapp_source_add('pdf', 'Now the 30th', null, 'x.pdf', 'both', null, _so.ta(1), 'admin', _so.at(0))) = 'ok');
   v := screening_v2.whatsapp_source_restore(i, _so.ver(i), _so.ta(1), 'admin', _so.at(0));
   perform _so.ok(s, 'restore_over_cap', _so.st(v) = 'over_limit', v::text);
-  perform _so.ok(s, 'one_add_at_a_time', exists (select 1 from pg_locks where locktype = 'advisory'
-                 and objid::bigint = (hashtext('screening_v2.whatsapp_source_add')::bigint & 4294967295)));
   perform _so.wipe();
 end;
 $$;
@@ -959,7 +960,7 @@ $$;
 -- S19: archive, restore, delete, and the record that stays.
 -- ═════════════════════════════════════════════════════════════════════
 do $$
-declare s constant text := 'S19_archive_delete'; i uuid; j uuid; v jsonb;
+declare s constant text := 'S19_archive_delete'; i uuid; j uuid; v jsonb; n integer;
 begin
   i := _so.add('Old brochure');
   perform _so.read(i, jsonb_build_array(_so.sec('One', 'First.'), _so.sec('Two', 'Second.')));
@@ -979,7 +980,10 @@ begin
   j := _so.add('Old brochure');
   perform _so.ok(s, 'restore_duplicate', _so.st(screening_v2.whatsapp_source_restore(i, _so.ver(i), _so.ta(1), 'admin', _so.at(2))) = 'duplicate');
   delete from screening_v2.whatsapp_sources where id = j;
-  v := screening_v2.whatsapp_source_restore(i, _so.ver(i), _so.ta(1), 'admin', _so.at(2));
+  n := _so.ver(i);
+  v := screening_v2.whatsapp_source_restore(i, n, _so.ta(1), 'admin', _so.at(2));
+  perform _so.ok(s, 'restore_new_version', _so.ver(i) = n + 1
+                 and _so.st(screening_v2.whatsapp_source_archive(i, n, _so.ta(3), 'admin', _so.at(2))) = 'version_conflict');
   perform _so.ok(s, 'restore_needs_review', _so.st(v) = 'ok' and v #>> '{source,status}' = 'needs_review' and _so.on(i) = 'One'
                  and _so.christy_reads(_so.k('T')) = '', v::text);
   -- The last ten events, newest first, with who and when.
