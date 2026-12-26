@@ -15,8 +15,8 @@ Without it Plivo waits 40 seconds for a silent answer address, and the caller ha
 | Hang-up | `#ct=2000&rt=5000&rc=1&rp=all` | Asked twice it does the same thing once. |
 | Dial action | `#ct=2000&rt=5000&rc=1&rp=all` | Written by our own XML. Asked twice it gives the same answer. |
 
-- `rt` of the answer address must stay above `PHONE_INBOUND_ANSWER_DEADLINE_MS`. With 3000 a slow but good
-  answer went to the fallback in a real call.
+- `rt` of the answer address must stay above our own deadline. The code refuses a deadline over `rt` minus one
+  second. With 3000 a slow but good answer went to the fallback in a real call.
 - The values are in `PLIVO_WAITS` (`app/api/src/integrations/plivo-callback/config.ts`). A test compares this table
   with them. `PLIVO_CALLBACK_BASE_URL` itself must stay without a `#`.
 - **The fallback answer address must not be on the API**: it is asked when the API does not answer. Use
@@ -69,6 +69,9 @@ All lines are fixed codes in `error_category`.
 | `phone_inbound_orphan_sip_leg` | A caller's leg in a room without a live call. Kept, look at it. |
 
 Never write a participant's name, identity or attributes to a log: they can hold the caller's number.
+
+With the switch on and another setting broken nobody is put through, but the look at the rooms and the clean-up at
+a hang-up go on: a call may have been bridged before the setting broke.
 
 ## 4. Switch it off
 

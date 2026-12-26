@@ -2,6 +2,7 @@
 export interface Recent<T> {
   get(callUuid: string): T | undefined;
   set(callUuid: string, value: T): void;
+  forget(callUuid: string): void;
 }
 
 export function createRecent<T>(keepMs: number, max = 5_000): Recent<T> {
@@ -20,6 +21,9 @@ export function createRecent<T>(keepMs: number, max = 5_000): Recent<T> {
         if (entries.size <= max && now - at <= keepMs) break;
         entries.delete(id);
       }
+    },
+    forget(callUuid) {
+      entries.delete(callUuid);
     },
   };
 }

@@ -48,6 +48,15 @@ describe('the times', () => {
   });
 });
 
+it('our answer never takes longer than Plivo waits for it, whatever the settings say', () => {
+  const longest = (over: Record<string, string>) => inboundConfig({ PHONE_INBOUND_WAIT_LIMIT_MS: '15000', ...over });
+  expect([longest({}).on, longest({}).deadlineMs]).toEqual([true, 5_500]);
+  expect([longest({ PHONE_INBOUND_ANSWER_DEADLINE_MS: '7000' }).on, longest({ PHONE_INBOUND_ANSWER_DEADLINE_MS: '7001' }).on]).toEqual([true, false]);
+});
+it('a LiveKit address that is no address is a missing one', () => {
+  for (const LIVEKIT_URL of ['not an address', 'livekit.example', 'wss://', 'ftp://x.example']) expect(inboundConfig({ LIVEKIT_URL }).on).toBe(false);
+  for (const LIVEKIT_URL of ['wss://x.example', 'https://x.example/']) expect(inboundConfig({ LIVEKIT_URL }).on).toBe(true);
+});
 it('the digest of a caller is one, however Plivo writes the number, and as sha256 of +91 and ten digits', () => {
   const ten = FROM.slice(2);
   // Ten bare digits or a number with spaces is not read as a caller at all: today's path.

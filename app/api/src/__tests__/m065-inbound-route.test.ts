@@ -237,6 +237,22 @@ it('the fallback on the web host is the closing line, and needs nothing of the A
   expect(file.trim()).toBe(GOODBYE);
 });
 
+it('today\'s question hangs for a caller who is not for the bot: goodbye at our deadline, not silence', async () => {
+  const t = setup({ answer: { kind: 'today' }, todayMs: 20_000, inbound: { PHONE_INBOUND_ANSWER_DEADLINE_MS: '3000' } });
+  const start = Date.now();
+  expect((await t.post('answer')).text).toBe(GOODBYE);
+  expect(Date.now() - start).toBeLessThan(4_500);
+}, 15_000);
+it('a hang-up the database never stores is still told to the inbound side; stored, it is told after that', async () => {
+  const stuck = setup();
+  stuck.deps.store!.hangup = () => new Promise(() => undefined);
+  void stuck.post('hangup').timeout(4_000).then(() => {}, () => {});
+  await vi.waitFor(() => expect(stuck.names()).toEqual(['inbound.hangup']), 4_000);
+  const t = setup();
+  await t.post('hangup');
+  expect(t.names()).toEqual(['today.hangup', 'inbound.hangup']);
+}, 15_000);
+
 describe('without Plivo\'s token nothing is signed, so nothing of the bridge is reachable', () => {
   // The settings say ready here: the router's own check has to hold too.
   const bridge = { kind: 'bridge', sessionId: SESSION, attemptId: ATTEMPT } as const;

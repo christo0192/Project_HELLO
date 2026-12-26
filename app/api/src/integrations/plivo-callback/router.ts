@@ -105,6 +105,9 @@ type RouteName = 'answer' | 'digits' | 'hangup' | 'inbound-dial-result';
 /** Plivo's words for how a Dial ended; anything else is logged as `other`. */
 const DIAL_STATUSES: readonly string[] = ['completed', 'busy', 'failed', 'cancel', 'timeout', 'no-answer'];
 
+/** How long the inbound side waits for a hang-up to be stored. */
+const HANGUP_STORED_MS = 2_000;
+
 /** Longer than any call. */
 const SEEN_MS = 3_600_000;
 
@@ -442,9 +445,12 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
       return sendGoodbye(res, route, config);
     }
 
+    /** With inbound calls on: the most today's question may take, so that nobody waits in silence. Else no limit. */
+    let limitMs: number | null = null;
     try {
       if (route === 'answer') {
         const inbound = d.inbound?.config ?? loadPhoneInboundConfig();
+        if (inbound.on) limitMs = inbound.deadlineMs;
         const before = seen.get(callUuid);
         // The reply can hold the trunk's password: only for a request whose signature was checked.
         if (inbound.on && config.authToken !== null && before !== 'today') {
@@ -477,12 +483,15 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
 
       const store = await resolveStore();
       if (route === 'answer') {
-        const answer = await store.answer({
+        const ask = () => store.answer({
           callUuid,
           from: parseNumber(readParam(body, 'from')),
           to: parseNumber(readParam(body, 'to')),
           now: clock(),
         });
+        const asked = limitMs === null ? { value: await ask() } : await withLimit(ask, startedAt + limitMs - Date.now());
+        if (asked === null) throw new Error('plivo_callback_store_error');
+        const answer = asked.value;
         if (answer === null) {
           // The database refused the step's inputs as invalid.
           logger.warn('unknown_event', { error_category: 'plivo_callback_bad_params' });
@@ -511,14 +520,17 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
         return sendXml(res, buildCallbackSayXml(answer.say, xmlContext(config)));
       }
 
+      const stored = (async () => store.hangup({
+        callUuid,
+        billSeconds: parseBillSeconds(readParam(body, 'billduration')),
+        now: clock(),
+      }))();
+      // The inbound side hears of it after it is stored, or after two seconds if the database does not answer.
+      const told = withLimit(() => stored, HANGUP_STORED_MS).then(() => inboundHangup(callUuid, config));
       try {
-        await store.hangup({
-          callUuid,
-          billSeconds: parseBillSeconds(readParam(body, 'billduration')),
-          now: clock(),
-        });
+        await stored;
       } finally {
-        inboundHangup(callUuid, config);
+        await told;
       }
       return sendHangupAck(res);
     } catch {

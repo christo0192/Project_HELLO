@@ -194,6 +194,8 @@ export interface PhoneInboundConfig {
 
 const DEADLINE_MIN_MS = 3_000;
 const DEADLINE_START_MS = 5_500;
+/** A second less than Plivo waits for the answer (`rt`), whatever the settings say. */
+const DEADLINE_MAX_MS = Number(/rt=([0-9]+)/.exec(PLIVO_WAITS.answer)![1]) - 1_000;
 
 const isOn = (raw: string | undefined): boolean => raw === 'on' || raw === 'true';
 
@@ -215,7 +217,7 @@ export function loadPhoneInboundConfig(source: NodeJS.ProcessEnv = process.env):
   const allowance = wholeMs(source.PHONE_INBOUND_BRIDGE_ALLOWANCE_MS, 2_500, 500, 10_000);
   const barrier = wholeMs(source.PHONE_INBOUND_BARRIER_MS, 3_000, 1_000, 6_000);
   // The caller waits for our reply and then for the bridge, so the reply gets what the bridge leaves.
-  const latest = waitLimit !== null && allowance !== null ? waitLimit - allowance : 0;
+  const latest = waitLimit !== null && allowance !== null ? Math.min(waitLimit - allowance, DEADLINE_MAX_MS) : 0;
   const deadline = latest < DEADLINE_MIN_MS ? null : wholeMs(
     source.PHONE_INBOUND_ANSWER_DEADLINE_MS, Math.min(DEADLINE_START_MS, latest), DEADLINE_MIN_MS, latest);
   const timingOk = deadline !== null && barrier !== null;
@@ -230,8 +232,8 @@ export function loadPhoneInboundConfig(source: NodeJS.ProcessEnv = process.env):
   const sipSubdomain = matching(source.LIVEKIT_SIP_SUBDOMAIN, /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
   const agentName = (source.PHONE_INBOUND_AGENT_NAME ?? '').trim() === ''
     ? 'phone-inbound' : matching(source.PHONE_INBOUND_AGENT_NAME, /^[A-Za-z0-9_-]{1,64}$/);
-  const liveKitReady = [source.LIVEKIT_URL, source.LIVEKIT_API_KEY, source.LIVEKIT_API_SECRET]
-    .every((v) => (v ?? '').trim() !== '');
+  const liveKitReady = /^(?:wss?|https?):\/\/[^\s/]+/i.test((source.LIVEKIT_URL ?? '').trim())
+    && [source.LIVEKIT_API_KEY, source.LIVEKIT_API_SECRET].every((v) => (v ?? '').trim() !== '');
   const signatureReady = provisionedToken(source.PLIVO_AUTH_TOKEN) !== null;
 
   return {

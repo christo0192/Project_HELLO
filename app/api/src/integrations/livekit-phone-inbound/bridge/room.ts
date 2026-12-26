@@ -16,7 +16,8 @@
  * The bot dies after the hand-over, before or after its first word: the caller hears nothing until the room
  * goes, which ends the bridge. Nobody waits for the lease. Counted from the moment LiveKit shows the bot gone
  * (a killed process stays in the room until LiveKit notices):
- *   - the process that gave the bridge looks every 5 s: at most 5 + 15 = 20 s, then the recorded message;
+ *   - the process that gave the bridge looks every 5 s, and every second once the caller is alone: at most
+ *     5 + 15 + 1 = 21 s, then the recorded message;
  *   - if that process is gone too, the look at all rooms every 60 s needs two looks: at most 120 s. The caller
  *     then hears the message only if the bot had not begun; after a first word the call just ends.
  * Not found by either: a bot that is in the room and silent, and a database that cannot say whose room it is.
@@ -216,40 +217,52 @@ export function createInboundRooms(d: InboundRoomDeps) {
     }
   }
 
-  /** Since when a caller has been alone in a room of ours, by session. */
-  const lone = new Map<string, number>();
-  /** For how many milliseconds the caller has been seen alone; null when there is company, or no caller. */
-  function aloneFor(sessionId: string, inside: ReadonlyArray<PhoneRoomParticipantLike>): number | null {
+  /** Who is alone in a room of ours, and since when, by session. */
+  const lone = new Map<string, { readonly who: 'caller' | 'bot'; readonly since: number }>();
+  /** Who is seen alone and for how many milliseconds; null when there is company, or nobody. */
+  function aloneIn(sessionId: string, inside: ReadonlyArray<PhoneRoomParticipantLike>): { who: 'caller' | 'bot'; ms: number } | null {
     const people = inside.filter((p) => !isRecorder(p));
-    if (people.length !== 1 || !isSip(people[0]!)) {
+    const callers = people.filter(isSip).length;
+    const who = callers === 0 && people.length > 0 ? 'bot' : callers === 1 && people.length === 1 ? 'caller' : null;
+    if (who === null) {
       lone.delete(sessionId);
       return null;
     }
-    const since = lone.get(sessionId) ?? Date.now();
-    lone.set(sessionId, since);
-    return Date.now() - since;
+    const before = lone.get(sessionId);
+    const since = before?.who === who ? before.since : Date.now();
+    lone.set(sessionId, { who, since });
+    return { who, ms: Date.now() - since };
   }
 
   /**
-   * One look at the room of a call that was bridged and is not over: true when its bot is lost and the room
-   * was taken away. A caller is only sent to a bot, so a caller who is alone for 15 seconds has lost it. The
-   * newest attempt must still be an inbound one: on an outbound call the person may come first. When that
-   * call is over already, its bot was not lost but left the caller behind: `onLost` is not told. False also
-   * when the room could not be deleted, so that the next look tries again.
+   * One look at the room of a call that was bridged and is not over.
+   *   gone     the room was taken away: its caller was alone for 15 seconds, or our bot was and they never talked
+   *            (the caller hung up, and another machine heard of it);
+   *   alone    the caller is alone, not for that long yet;
+   *   company  a bot is there;
+   *   unsure   nobody can say, or the room could not be deleted: look again.
+   * A caller is only sent to a bot, so a caller who is alone has lost it. The newest attempt must still be an
+   * inbound one: on an outbound call the person may come first. When that call is over already, its bot was
+   * not lost but left the caller behind: `onLost` is not told.
    */
-  async function takeAwayIfAlone(sessionId: string, onLost: () => void): Promise<boolean> {
+  async function lookAt(sessionId: string, onLost: () => void): Promise<'gone' | 'alone' | 'company' | 'unsure'> {
     const inside = await list(`phone-${sessionId}`);
-    if (inside === null || (aloneFor(sessionId, inside) ?? 0) < ALONE_MS) return false;
+    if (inside === null || inside.length === 0) return 'unsure';
+    const alone = aloneIn(sessionId, inside);
+    if (alone === null) return 'company';
+    if (alone.ms < ALONE_MS) return alone.who === 'caller' ? 'alone' : 'company';
     const read = await within(() => d.calls.orphanRead([sessionId]), LIST_WAIT_MS * 2);
     const row = read.state === 'ok' ? read.value.find((r) => r.sessionId === sessionId) : undefined;
-    if (!row?.found || row.kind !== 'inbound') return false;
-    if (row.state !== null && LIVE_STATES.has(row.state)) {
+    if (!row?.found || row.kind !== 'inbound') return 'unsure';
+    if (alone.who === 'bot') {
+      if (row.state !== 'abandoned') return 'company';
+    } else if (row.state !== null && LIVE_STATES.has(row.state)) {
       d.note('phone_inbound_bot_lost');
       onLost();
     }
-    if (!await deleteRoom(`phone-${sessionId}`)) return false;
+    if (!await deleteRoom(`phone-${sessionId}`)) return 'unsure';
     lone.delete(sessionId);
-    return true;
+    return 'gone';
   }
 
   async function deleteRoom(roomName: string): Promise<boolean> {
@@ -299,10 +312,10 @@ export function createInboundRooms(d: InboundRoomDeps) {
       if (sessionId === null || !(Date.now() - room.createdAtMs > 60_000) || room.participants < 1) continue;
       const inside = await list(room.name);
       if (inside === null) continue;
-      const ms = aloneFor(sessionId, inside);
+      const lonely = aloneIn(sessionId, inside);
       if (!inside.some(isSip)) continue;
       withCaller.push(sessionId);
-      if (ms !== null) alone.set(sessionId, ms);
+      if (lonely?.who === 'caller') alone.set(sessionId, lonely.ms);
     }
     if (withCaller.length === 0) return;
     const read = await within(() => d.calls.orphanRead(withCaller), DELETE_WAIT_MS);
@@ -326,7 +339,7 @@ export function createInboundRooms(d: InboundRoomDeps) {
     }
   }
 
-  return { prepare, dispatch, waitForBot, deleteRoom, deleteRoomIfOver, takeAwayIfAlone, sweepLeftLegs };
+  return { prepare, dispatch, waitForBot, deleteRoom, deleteRoomIfOver, lookAt, sweepLeftLegs };
 }
 
 export type InboundRooms = ReturnType<typeof createInboundRooms>;

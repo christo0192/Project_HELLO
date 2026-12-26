@@ -37,6 +37,7 @@
  *   B14  the real parts are not loaded within a second           today                  (route test)
  *   R1   the same request again, first one not through              message                room, release
  *   R2   the same request again, bot already in the room            the same bridge        nothing
+ *   R4   as R2, but the database is slow or fails, or it is 21:00   the same bridge        nothing
  *   R3   the same request again, no session known                   message                end, release
  *   H1-3 the caller hangs up at any moment before the bridge        (gone)                 end, room, release
  *   H4   hang-up of a call another machine is working on            (gone)                 end, release; room if empty
@@ -50,7 +51,8 @@
  *   L1   the bot is lost before its first word                      message, by 20 s       room taken away
  *   L2   the bot is lost during the conversation                    message, by 20 s       room taken away, keys count again
  *   L8   as L2, but the keys cannot be made to count                goodbye                not marked bridged
- *   L3   the bot is back within 15 s                                the call goes on       nothing
+ *   L3   the bot is back within 15 s, once or again and again       the call goes on       nothing
+ *   L9   our bot alone in the room, the call was ended elsewhere    (gone)                 room taken away
  *   L6   the conversation was over, the bot left the caller behind   hang-up                room taken away
  *   L7   the empty room cannot be deleted                           message                tried again every 5 s
  *   L4   the room serves another call, or nobody can say            -                      nothing
@@ -263,7 +265,7 @@ describe('S: the two questions', () => {
 
 describe('B: the way to the bot', () => {
   it('B1 works: the session and the room are made while the server wakes, the bot is sent after "registered"', async () => {
-    const t = world();
+    const t = world({ orphans: { value: [{ sessionId: SESSION, found: true, kind: 'inbound', state: 'admitted', endedAt: null }] } });
     const { answer, ms } = await t.answer();
     expect(answer).toEqual(BRIDGE);
     expect(t.order()).toEqual(['take', 'sql', 'session', 'wait', 'setSession', 'room', 'dispatch', 'mark']);
@@ -546,6 +548,29 @@ describe('D: the bridge is over', () => {
   });
 });
 
+describe('R4: the same request again after the bridge was given', () => {
+  it('a database that is slow or fails, or closing time, does not take the bridge back', async () => {
+    for (const change of [{ value: NEVER }, { value: FAIL }, { ms: 4_000, value: BOT }, null] as const) {
+      const t = world();
+      expect((await t.answer()).answer).toEqual(BRIDGE);
+      if (change !== null) t.w.sql = change;
+      const again = await t.answer(change === null ? { now: new Date('2026-12-26T15:30:01Z') } : {});
+      expect(again.answer).toEqual(BRIDGE);
+      expect(again.ms).toBeLessThanOrEqual(2_000);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect([t.did('end'), t.did('release'), t.did('delete')]).toEqual([[], [], []]);
+      expect(t.did('dispatch')).toHaveLength(1);
+    }
+  });
+  it('once the call is over the bridge is not given again', async () => {
+    const t = world();
+    await t.answer();
+    t.calls.hungUp(CALL_UUID);
+    t.w.sql = { value: FAIL };
+    expect((await t.answer()).answer).toEqual({ kind: 'today_bounded' });
+  });
+});
+
 describe('L: the bot is lost after the hand-over', () => {
   const live = { ms: 10, value: [{ sessionId: SESSION, found: true, kind: 'inbound', state: 'human', endedAt: null }] };
   /** Bridged, the caller in the room with the bot; after `ms` the bot is gone without a word to anybody. */
@@ -611,6 +636,40 @@ describe('L: the bot is lost after the hand-over', () => {
     await vi.advanceTimersByTimeAsync(12_000);
     expect(t.did('delete')).toEqual([]);
     expect(await end(t)).toBe('answered');
+  });
+  it('L3 the bot goes twice for 11 seconds and is back in between: the call goes on', async () => {
+    for (const shift of [0, 1_000, 2_000, 3_000, 4_000]) {
+      const t = await lost({}, 20_000 + shift);
+      for (let i = 0; i < 2; i += 1) {
+        t.w.joinMs = Number.POSITIVE_INFINITY;
+        await vi.advanceTimersByTimeAsync(11_000);
+        t.w.joinMs = 0;
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect([shift, t.did('delete').length]).toEqual([shift, 0]);
+    }
+  });
+  it('L7 the room could not be deleted and the bot came back: a finished conversation ends without the message', async () => {
+    const t = await lost({ deleting: { value: FAIL }, end: [{ value: { status: 'answered', roomName: null } }] });
+    for (let ms = 0; ms < 25_000 && t.did('delete').length === 0; ms += 100) await vi.advanceTimersByTimeAsync(100);
+    expect(t.did('delete')).toHaveLength(1);
+    t.w.joinMs = 0;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(t.did('delete')).toHaveLength(1);
+    expect(await end(t)).toBe('answered');
+    expect(t.did('keys')).toEqual([]);
+  });
+  it('L9 the caller hung up at the other machine: our bot alone goes too, but only when they never talked', async () => {
+    for (const [state, goes] of [['abandoned', true], ['admitted', false], ['completed', false], ['human', false]] as const) {
+      const t = world({ orphans: { value: [{ ...live.value[0]!, state }] } });
+      expect((await t.answer()).answer).toEqual(BRIDGE);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(t.did('delete')).toEqual([]);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect([state, t.did('delete').length]).toEqual([state, goes ? 1 : 0]);
+      expect(t.notes).not.toContain('phone_inbound_bot_lost');
+    }
   });
   it('L4 the same room serves another kind of call now, or nobody can say: it stays', async () => {
     for (const orphans of [{ value: [{ ...live.value[0]!, kind: 'outbound' }] }, { value: [] }, { value: FAIL }, { value: NEVER }] as const) {

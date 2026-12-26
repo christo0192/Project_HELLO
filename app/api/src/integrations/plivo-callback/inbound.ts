@@ -73,8 +73,10 @@ export const SQL_WAIT_MS = 2_000;
 export const TODAY_WAIT_MS = 1_000;
 export const DIAL_RESULT_WAIT_MS = 2_000;
 export const MAX_AT_ONCE = 20;
-/** How often the room of a bridged call is looked at, and for how long at most: the bridge's own limit is 30 minutes. */
+/** How often the room of a bridged call is looked at; while the caller is alone in it; and for how long at most. */
 const LOOK_MS = 5_000;
+const LOOK_ALONE_MS = 1_000;
+/** The bridge's own limit is 30 minutes. */
 const LOOK_UNTIL_MS = 31 * 60_000;
 /** A "registered" older than this is read again before the dispatch: the caller may have hung up since. */
 const REGISTERED_FRESH_MS = 250;
@@ -132,7 +134,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
   /** Calls whose bot was lost after the hand-over: they hear the message, also after a first word. `keys` = and its keys count. */
   const lostBot = createRecent<'lost' | 'keys'>(3_600_000);
   /** Bridged by this process and not known to be over. The looks run only while there is one. */
-  const open = new Map<string, { readonly sessionId: string; readonly until: number }>();
+  const open = new Map<string, { readonly sessionId: string; readonly attemptId: string; readonly until: number; next: number }>();
   let looks: ReturnType<typeof setInterval> | undefined;
   let looking = false;
 
@@ -146,8 +148,15 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
     if (looking) return;
     looking = true;
     try {
-      await Promise.all([...open].map(async ([callUuid, { sessionId, until }]) => {
-        if (Date.now() > until || await d.rooms.takeAwayIfAlone(sessionId, () => lostBot.set(callUuid, 'lost'))) over(callUuid);
+      await Promise.all([...open].map(async ([callUuid, call]) => {
+        const now = Date.now();
+        if (now > call.until) return over(callUuid);
+        if (now < call.next) return;
+        const seen = await d.rooms.lookAt(call.sessionId, () => lostBot.set(callUuid, 'lost'));
+        if (seen === 'gone') return over(callUuid);
+        // The room could not be deleted, and the bot came back.
+        if (seen === 'company' && open.has(callUuid)) lostBot.forget(callUuid);
+        call.next = now + (seen === 'alone' ? LOOK_ALONE_MS : LOOK_MS);
       }));
     } catch {
       d.note('phone_inbound_cleanup_failed');
@@ -155,11 +164,20 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       looking = false;
     }
   }
-  function lookAfter(callUuid: string, sessionId: string): void {
-    open.set(callUuid, { sessionId, until: Date.now() + LOOK_UNTIL_MS });
+  function lookAfter(callUuid: string, sessionId: string, attemptId: string): void {
+    const now = Date.now();
+    open.set(callUuid, { sessionId, attemptId, until: now + LOOK_UNTIL_MS, next: now + LOOK_MS });
     if (looks !== undefined) return;
-    looks = setInterval(() => { void look(); }, LOOK_MS);
+    looks = setInterval(() => { void look(); }, LOOK_ALONE_MS);
     looks.unref?.();
+  }
+
+  /** The bridge this process gave this call, while it is not known to be over: a repeat gets the same one. */
+  function given(callUuid: string): InboundAnswer | null {
+    const call = open.get(callUuid);
+    if (call === undefined) return null;
+    d.note('phone_inbound_bridged_again');
+    return { kind: 'bridge', sessionId: call.sessionId, attemptId: call.attemptId };
   }
 
   function beside(work: () => Promise<unknown>): void {
@@ -272,7 +290,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
     if (typeof outcome !== 'string') {
       d.note('phone_inbound_bridged');
       if (way.room?.ours) sentIn.set(i.callUuid, true);
-      lookAfter(i.callUuid, outcome.sessionId);
+      lookAfter(i.callUuid, outcome.sessionId, route.attemptId);
       return { kind: 'bridge', sessionId: outcome.sessionId, attemptId: route.attemptId };
     }
     d.note(`phone_inbound_unbridged_${outcome}`);
@@ -285,7 +303,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
     i: InboundAnswerInput, state: { left: boolean; stop?: () => void; counted?: boolean }, again: boolean,
   ): Promise<InboundAnswer> {
     const gate = inboundGate(i, d.server);
-    if (!gate.ask) return { kind: 'today' };
+    if (!gate.ask) return given(i.callUuid) ?? { kind: 'today' };
     if (!again) {
       if (workedOn >= MAX_AT_ONCE) {
         d.note('phone_inbound_too_many_here');
@@ -306,6 +324,8 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
     d.step('sql', Date.now() - i.startedAt);
     if (first.state !== 'ok') {
       d.note(first.state === 'late' ? 'phone_inbound_sql_late' : 'phone_inbound_sql_failed');
+      const same = given(i.callUuid);
+      if (same !== null) return same;
       // It may still say "bot", or have said it to nobody: the caller hears the message, so the attempt ends.
       beside(async () => {
         await within(() => asked, ANSWER_GIVE_UP_MS);
@@ -329,7 +349,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
     if (route.replay && route.existingSessionId !== null) {
       // The first request got the bot into the room and its reply was lost: the same reply again.
       d.note('phone_inbound_bridged_again');
-      lookAfter(i.callUuid, route.existingSessionId);
+      lookAfter(i.callUuid, route.existingSessionId, route.attemptId);
       return { kind: 'bridge', sessionId: route.existingSessionId, attemptId: route.attemptId };
     }
     const gone = state.left || left.get(i.callUuid) === true;
