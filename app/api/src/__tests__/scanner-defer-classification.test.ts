@@ -16,10 +16,15 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   classifyScanStatus,
   isScanVerdict,
+  CAPABILITY_LAST_PROOF_MS,
+  CAPABILITY_RETRY_MS,
+  CAPABILITY_TTL_MS,
   ClamScanGate,
+  createCapabilityReader,
   probeClamAvCapability,
   TestScanner,
   type ScanResult,
+  type ScannerCapabilityState,
 } from '../lib/malware-scanner.js';
 import { runResumeIngestion, type IngestionPorts } from '../integrations/ashby/resume-ingestion.js';
 import {
@@ -317,6 +322,99 @@ describe('capability probe gate contention', () => {
     expect(gate.tryAcquire()).toBeNull();
     first!();
     expect(gate.tryAcquire()).not.toBeNull();
+  });
+});
+
+describe('the capability proof behind the health page', () => {
+  const proven: ScannerCapabilityState = { ready: true, reason: null };
+  const broken: ScannerCapabilityState = { ready: false, reason: 'capability_failed' };
+  const busy: ScannerCapabilityState = { ready: false, reason: 'capability_unverified' };
+
+  /** A reader whose probes answer when the test says so. */
+  function setup() {
+    let time = 1_000_000;
+    const probes: Array<(state: ScannerCapabilityState | Error) => void> = [];
+    const read = createCapabilityReader(() => new Promise((resolve, reject) => {
+      probes.push((state) => (state instanceof Error ? reject(state) : resolve(state)));
+    }), () => time);
+    const settle = async () => { await new Promise((resolve) => setImmediate(resolve)); };
+    return {
+      read,
+      probes,
+      after: (ms: number) => { time += ms; },
+      answer: async (index: number, state: ScannerCapabilityState | Error) => { probes[index]!(state); await settle(); },
+    };
+  }
+
+  /** What a caller has at once: the state, or 'waits'. */
+  const atOnce = (answer: Promise<ScannerCapabilityState>) =>
+    Promise.race([answer, new Promise<'waits'>((resolve) => { setImmediate(() => resolve('waits')); })]);
+
+  it('waits for the first proof, once for all callers, and keeps it for an hour', async () => {
+    const { read, probes, after, answer } = setup();
+    const first = read();
+    const second = read();
+    expect(await atOnce(first)).toBe('waits');
+    expect(probes).toHaveLength(1);
+    await answer(0, proven);
+    expect([await first, await second]).toEqual([proven, proven]);
+    after(CAPABILITY_TTL_MS - 1);
+    expect(await atOnce(read())).toEqual(proven);
+    expect(probes).toHaveLength(1);
+  });
+
+  it('answers with the last good proof while one new one runs, then with the new one', async () => {
+    const { read, probes, after, answer } = setup();
+    void read();
+    await answer(0, proven);
+    after(CAPABILITY_TTL_MS);
+    expect(await atOnce(read())).toEqual(proven);
+    expect(await atOnce(read())).toEqual(proven);
+    expect(probes).toHaveLength(2);
+    await answer(1, broken);
+    expect(await atOnce(read())).toEqual(broken);
+    // A failure is never kept for long, and never answered with an older good proof.
+    after(CAPABILITY_RETRY_MS);
+    expect(await atOnce(read())).toBe('waits');
+    expect(probes).toHaveLength(3);
+  });
+
+  it('a renewal that throws is a failure', async () => {
+    const { read, after, answer } = setup();
+    void read();
+    await answer(0, proven);
+    after(CAPABILITY_TTL_MS);
+    void read();
+    await answer(1, new Error('spawn failed'));
+    expect(await atOnce(read())).toEqual(broken);
+  });
+
+  it('a renewal that found the scanner busy leaves the good proof and is asked again soon', async () => {
+    const { read, probes, after, answer } = setup();
+    void read();
+    await answer(0, proven);
+    after(CAPABILITY_TTL_MS);
+    void read();
+    await answer(1, busy);
+    expect(await atOnce(read())).toEqual(proven);
+    expect(probes).toHaveLength(2);
+    after(CAPABILITY_RETRY_MS);
+    expect(await atOnce(read())).toEqual(proven);
+    expect(probes).toHaveLength(3);
+  });
+
+  it('a proof older than a day counts for nothing, also when the scanner was busy ever since', async () => {
+    const { read, after, answer } = setup();
+    void read();
+    await answer(0, proven);
+    after(CAPABILITY_LAST_PROOF_MS - CAPABILITY_RETRY_MS);
+    void read();
+    await answer(1, busy);
+    after(CAPABILITY_RETRY_MS);
+    const late = read();
+    expect(await atOnce(late)).toBe('waits');
+    await answer(2, busy);
+    expect(await late).toEqual(busy);
   });
 });
 
