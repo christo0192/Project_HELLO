@@ -598,6 +598,65 @@ describe('GOV-05: DSAR Export', () => {
     expect(exportRes.body.data.recordings.length).toBe(0);
   });
 
+  const ALICE_ID = '11111111-1111-4111-8111-111111111111';
+  const askFor = async (app: any, type = 'export') => (await request(app).post('/api/dsar').set('Authorization', VALID_TOKEN)
+    .send({ candidate_id: ALICE_ID, request_type: type })).body.data.id as string;
+
+  it('holds the words of the calls and the resume, and the request is fulfilled by the person who asked', async () => {
+    const { app } = createGovApp(makeInterviewer());
+    const dsarId = await askFor(app);
+    const { body } = await request(app).post(`/api/dsar/${dsarId}/export`).set('Authorization', VALID_TOKEN);
+    expect(body.data.transcripts).toEqual([expect.objectContaining({ speaker: 'bot', text: 'Tell me about your experience.' })]);
+    expect(body.data.resumes).toEqual([expect.objectContaining({ file_name: 'alice_resume.pdf' })]);
+    const row = tables.dsarRequests.find((r) => r.id === dsarId);
+    expect(row).toMatchObject({ request_status: 'fulfilled', reviewed_by: row.requested_by });
+  });
+
+  // `skip` steps over the reads that come before: the session list is read before the recordings of those sessions.
+  it.each([
+    ['call_sessions', 0], ['call_sessions', 1], ['assessments', 0], ['transcript_turns', 0], ['resumes', 0],
+  ])('answers 500 and is not fulfilled when a part of it cannot be read (%s, read %i)', async (table, skip) => {
+    const { app } = createGovApp(makeInterviewer());
+    const dsarId = await askFor(app);
+    failNext = { table: table as string, op: 'select', skip: skip as number };
+    const res = await request(app).post(`/api/dsar/${dsarId}/export`).set('Authorization', VALID_TOKEN);
+    expect(res.status).toBe(500);
+    expect(failNext).toBeNull();
+    expect(tables.dsarRequests.find((r) => r.id === dsarId).request_status).toBe('in_progress');
+  });
+
+  it('a failed look at who owns the candidate is an error, not a refusal on record', async () => {
+    const { app } = createGovApp(makeInterviewer());
+    const dsarId = await askFor(app);
+    const audited: string[] = [];
+    setAuditSink(async (row: any) => { audited.push(row.event ?? row.action); });
+    failNext = { table: 'candidates', op: 'select' };
+    const res = await request(app).get(`/api/dsar/${dsarId}`).set('Authorization', VALID_TOKEN);
+    expect(res.status).toBe(500);
+    expect(audited).not.toContain('rbac.ownership_denied');
+  });
+
+  it('an unread request is not "not found", and an unread list is not "no requests"', async () => {
+    const { app } = createGovApp(makeInterviewer());
+    const dsarId = await askFor(app);
+    failNext = { table: 'data_subject_requests', op: 'select' };
+    expect((await request(app).get(`/api/dsar/${dsarId}`).set('Authorization', VALID_TOKEN)).status).toBe(500);
+    failNext = { table: 'data_subject_requests', op: 'select' };
+    expect((await request(app).get(`/api/dsar/candidate/${ALICE_ID}`).set('Authorization', VALID_TOKEN)).status).toBe(500);
+  });
+
+  it('a correction that is saved but not marked done is a success with a log line', async () => {
+    const { app } = createGovApp(makeInterviewer());
+    const dsarId = await askFor(app, 'correct');
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    failNext = { table: 'data_subject_requests', op: 'update' };
+    const res = await request(app).post(`/api/dsar/${dsarId}/correct`).set('Authorization', VALID_TOKEN)
+      .send({ corrections: [{ field: 'name', value: 'Alice Corrected' }] });
+    expect(res.status).toBe(200);
+    expect(tables.candidates[0].name).toBe('Alice Corrected');
+    expect(logged.mock.calls.flat().join('\n')).toContain('dsar_status_update_failed');
+  });
+
   it('should include v2 scorecard fields in the assessment export projection (v1 rows intact)', async () => {
     const { app } = createGovApp(makeInterviewer());
     const ALICE = '11111111-1111-4111-8111-111111111111';

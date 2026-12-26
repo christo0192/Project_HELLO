@@ -38,7 +38,7 @@ export function dbErrorCode(error: unknown): string | null {
  * `.single()` answers "no such row" as an error (PGRST116). That is an answer, not a failure. The same code with
  * several rows is a failure: the caller asked for the one row and there is no one row.
  */
-function isNoRow(error: unknown): boolean {
+export function isNoRow(error: unknown): boolean {
   if (dbErrorCode(error) !== 'PGRST116') return false;
   const details = (error as { details?: unknown }).details;
   return !(typeof details === 'string' && /\b[1-9]\d* rows\b/.test(details));

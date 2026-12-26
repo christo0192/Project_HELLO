@@ -23,6 +23,7 @@
 
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { mustRead } from '../lib/db-checked.js';
 import { validateBody, validateParams, validateQuery } from '../lib/validation.js';
 import { requireRole } from '../lib/rbac.js';
 import { recordAudit } from '../lib/audit.js';
@@ -169,6 +170,7 @@ const DELETE_REFUSALS: Record<string, string | undefined> = {
 /**
  * Check that the requesting user (if interviewer) owns the given candidate.
  * Admins bypass this check. Returns true if authorized.
+ * A failed read throws (500): it says nothing about who owns the candidate, so it is not recorded as a refusal.
  */
 async function checkCandidateOwnership(
   candidateId: string,
@@ -186,11 +188,11 @@ async function checkCandidateOwnership(
 
   // Interviewer must own the candidate
   if (user.appRole === 'interviewer') {
-    const { data: candidate } = await supabase
+    const candidate = await mustRead('dsar_owner_read_failed', supabase
       .from('candidates')
       .select('owner_id')
       .eq('id', candidateId)
-      .single();
+      .single());
 
     if (!candidate || candidate.owner_id !== user.id) {
       await recordAudit(req, 'rbac.ownership_denied', 403, {
@@ -426,11 +428,11 @@ dsarRouter.post(
       if (!authorized) return;
 
       // Check consent boundary: job_application consent cannot unlock recording/outbound
-      const { data: candidate } = await supabase
+      const candidate = await mustRead('dsar_consent_read_failed', supabase
         .from('candidates')
         .select('consent_source')
         .eq('id', dsar.candidateId)
-        .single();
+        .single());
 
       if (candidate) {
         const consentSource = candidate.consent_source as string | null;

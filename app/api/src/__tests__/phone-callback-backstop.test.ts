@@ -200,6 +200,18 @@ describe('post-call callback backstop', () => {
     })).toBe(true);
   });
 
+  it('a recovery record the database refuses is logged, and the scorecard still stands', async () => {
+    mockRpc.mockResolvedValue({ data: { status: 'engagement_terminal' }, error: null });
+    setDefault('audit_events', { data: null, error: { code: '57014', message: 'made-up' } });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect((await runAssessment(SESSION_ID, { source: 'phone' })).id).toBeDefined();
+      expect(warn.mock.calls.flat().join('\n')).toContain('callback_recovery_audit');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it.each(['engagement_terminal', 'slot_not_yet_eligible', 'daily_attempt_exists'])(
     '0114 (C5): a %s refusal leaves a recovery record whose metadata.reason names it',
     async (status) => {

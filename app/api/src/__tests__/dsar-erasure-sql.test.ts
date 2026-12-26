@@ -1,6 +1,6 @@
 /**
- * The candidate deletion (lib/dsar.ts) on real SQL: every migration applied to a real Postgres
- * (PGlite), and the real deleteDSAR through a small PostgREST-shaped client. The in-memory doubles
+ * The candidate deletion and the candidate export (lib/dsar.ts) on real SQL: every migration applied to a real Postgres
+ * (PGlite), and the real deleteDSAR and exportDSAR through a small PostgREST-shaped client. The in-memory doubles
  * accept any column name; here a column that does not exist, a foreign key and a trigger answer as in
  * production. No real service and no real person.
  *
@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { deleteDSAR, UNDELETABLE_TABLES } from '../lib/dsar.js';
+import { deleteDSAR, exportDSAR, UNDELETABLE_TABLES } from '../lib/dsar.js';
 import { getActiveLegalHolds, isErasureBlocked, isUnderLegalHold } from '../lib/retention.js';
 
 const PGLITE_DIR = process.env.WHATSAPP_E2E_PGLITE;
@@ -66,7 +66,7 @@ const takeFailure = (target: string, op: Op): boolean => {
   return true;
 };
 
-/** The part of the service-role client the deletion uses, over PGlite: one statement per call, as PostgREST does. */
+/** The part of the service-role client these two use, over PGlite: one statement per call, as PostgREST does. */
 function sqlClient(db: Db): SupabaseClient {
   const answer = (error: unknown) => ({ data: null, error: { code: (error as { code?: string }).code, message: (error as Error).message } });
   const from = (table: string) => {
@@ -104,7 +104,9 @@ function sqlClient(db: Db): SupabaseClient {
       eq: (c: string, v: unknown) => { where.push(`${c} = ${bind(v)}`); return q; },
       is: (c: string, v: null) => { where.push(`${c} is ${String(v)}`); return q; },
       in: (c: string, vs: unknown[]) => { where.push(vs.length > 0 ? `${c} in (${vs.map(bind).join(', ')})` : 'false'); return q; },
-      order: (c: string, o?: { ascending?: boolean }) => { order = ` order by ${c}${o?.ascending === false ? ' desc' : ''}`; return q; },
+      order: (c: string, o?: { ascending?: boolean }) => { order = `${order ? `${order},` : ' order by'} ${c}${o?.ascending === false ? ' desc' : ''}`; return q; },
+      not: (c: string, _is: string, v: null) => { where.push(`${c} is not ${String(v)}`); return q; },
+      range: (from: number, to: number) => { tail = ` limit ${to - from + 1} offset ${from}`; return q; },
       limit: (n: number) => { tail = ` limit ${n}`; return q; },
       single: () => { one = 'single'; return q; },
       maybeSingle: () => { one = 'maybeSingle'; return q; },
@@ -362,5 +364,41 @@ describe.skipIf(!PGLITE_DIR)('candidate deletion on real SQL (PGlite, every migr
     expect(await audits(p)).toEqual([expect.objectContaining({ action: 'data_deleted', outcome: 'failure' })]);
     expect(await run(p)).toMatchObject({ success: true });
     expect(await left(p)).toEqual(NONE);
+  });
+
+  describe('the export', () => {
+    async function exportable() {
+      const p = await person();
+      const file = await id(`insert into screening_v2.data_subject_requests (candidate_id, request_type, requested_by) values ($1, 'export', $2) returning id`, [p.candidate, STAFF]);
+      await db.query(`update screening_v2.candidates set consent_source = 'recording_consent' where id = $1`, [p.candidate]);
+      return { ...p, file };
+    }
+    const state = async (dsar: string) => (await rows(`select request_status, reviewed_by, fulfilled_at from screening_v2.data_subject_requests where id = $1`, [dsar]))[0]!;
+
+    it('holds every part of the person, the words of every call and the resume included, and is then fulfilled', async () => {
+      const p = await exportable();
+      await person();
+      const result = await exportDSAR(p.file, client);
+      expect(result!.sessions).toHaveLength(2);
+      expect(result!.assessments).toHaveLength(2);
+      expect(result!.transcripts.map((t: Row) => t.text).sort()).toEqual(['a', 'a', 'q', 'q']);
+      expect(result!.resumes).toEqual([expect.objectContaining({ id: p.resume, file_name: 'cv.pdf', text_extracted: 'invented' })]);
+      expect(await state(p.file)).toMatchObject({ request_status: 'fulfilled', reviewed_by: STAFF });
+    });
+
+    it('opened again, it stays fulfilled with its first date', async () => {
+      const p = await exportable();
+      await exportDSAR(p.file, client);
+      const first = await state(p.file);
+      expect((await exportDSAR(p.file, client))!.transcripts).toHaveLength(4);
+      expect(await state(p.file)).toEqual(first);
+    });
+
+    it.each(['candidates', 'call_sessions', 'assessments', 'transcript_turns', 'resumes'])('%s cannot be read: no file, and the request stays in progress', async (table) => {
+      const p = await exportable();
+      failOnce = { target: table, op: 'select' };
+      await expect(exportDSAR(p.file, client)).rejects.toThrow(/^dsar_\w+_read_failed$/);
+      expect(await state(p.file)).toMatchObject({ request_status: 'in_progress', fulfilled_at: null });
+    });
   });
 });
