@@ -28,10 +28,16 @@
 --   candidate's newest typed message that says a language is Hinglish; a yes to the Hinglish closing question closes (N50)
 --   whatsapp_natural_settle_led (N70): the approved AI line in front of the fixed text a turn sends. No switch: it acts
 --   only when the API calls it
+-- WITHOUT A SWITCH, one correction of today (ruling N81): a person taps "Not interested", we say we won't call, and a call
+-- booked by voice or by the team went out all the same. Now every call of that application planned or booked before the
+-- "no" is refused in the gate (wa_declined), whoever booked it. Free again only by something later: a press of "Call me
+-- now", a booking of theirs, a call the team books, a new cycle. The candidate page says it (whatsapp_said_no).
+--
 -- RE-DECLARED, each body as it was plus hunks marked 0261 that only add lines (the strip-back test takes them out again):
 --   from 0260: whatsapp_natural_voice_set, whatsapp_natural_switch_state, whatsapp_natural_kind, whatsapp_natural_open_ask,
 --              whatsapp_natural_wish, whatsapp_natural_pick, whatsapp_natural_route, whatsapp_natural_claim,
---              whatsapp_natural_lexy_claim, whatsapp_natural_settle
+--              whatsapp_natural_lexy_claim, whatsapp_natural_settle,
+--              whatsapp_book_gate
 --   one changed line, marked `ai line` (a reply with the AI line in front of it counts as its fixed text too):
 --              whatsapp_natural_history (0260), whatsapp_chat_claim (0235), whatsapp_lexy_chat_claim (0231)
 -- Lock order: threads of the number in id order (never a wait for a second one), then each engagement, as a booking does.
@@ -707,6 +713,31 @@ begin
   update screening_v2.whatsapp_messages set chat_message_id = v_line, led = true where id = v_reply;
   return v_res || jsonb_build_object('led', true);
 end;
+$$;
+
+-- N81: did they tap "Not interested" after this cycle's call was planned or booked, with nothing later that asks for a
+-- call? Later is: a press of "Call me now" that was not refused, a live booking made since (theirs or the team's), a new
+-- cycle. True: no call of this cycle goes out, whoever booked it, and the candidate page says why. Read only; no switch.
+-- A cold lead is as today: after the "no" only a yes of theirs frees a call, so nothing else is looked at.
+create or replace function screening_v2.whatsapp_said_no(p_engagement_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select exists (
+    select 1 from screening_v2.phone_engagements e
+      join screening_v2.ashby_application_links l on l.id = e.application_link_id
+      join screening_v2.whatsapp_threads t on t.application_link_id = l.id
+      cross join lateral (select coalesce(t.answer_at, t.closed_at) as said_at) n
+     where e.id = p_engagement_id and t.lane in ('warm', 'cold') and t.answer = 'no'
+       and (l.call_lane is not distinct from 'cold' or (
+       e.created_at <= n.said_at
+       and not coalesce(t.tap_outcome in ('stamped', 'soon', 'out_of_hours', 'tomorrow', 'booked') and t.tap_outcome_at > n.said_at, false)
+       and not exists (select 1 from screening_v2.phone_appointments ap
+                        where ap.engagement_id = e.id and ap.status in ('scheduled', 'confirmed') and ap.source <> 'system_deferral'
+                          and ap.created_at > n.said_at))));
 $$;
 
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
@@ -2482,6 +2513,100 @@ begin
 end;
 $$;
 
+create or replace function screening_v2.whatsapp_book_gate(p_engagement_id uuid, p_kind text, p_now timestamptz)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_ap    screening_v2.phone_appointments%rowtype;
+  v_cand  uuid;
+  v_phone text;
+  v_n     integer;
+  v_end   timestamptz;
+begin
+  if p_engagement_id is null or p_kind is null or p_now is null or not isfinite(p_now) then
+    return null;
+  end if;
+  -- ▼ 0260 natural hold
+  -- N25, N26, N45: while a question of ours is open, no call of any kind to this application, or for a STOP question
+  -- to any application of the number. With the switch off: null for every row but a warm one held when it went off.
+  if p_kind in ('initial', 'no_answer_retry', 'scheduled')
+     and screening_v2.whatsapp_natural_hold(p_engagement_id, p_now) is not null then
+    return 'wa_confirm';
+  end if;
+  -- N57, N65: "no" to the STOP question today: a call nobody booked waits for the next calling day.
+  if p_kind in ('initial', 'no_answer_retry') and screening_v2.whatsapp_natural_not_today(p_engagement_id, p_now) then
+    return 'wa_deferred';
+  end if;
+  -- ▲ 0260 natural hold
+  -- ▼ 0261 times said no
+  -- N81: they said "not interested" after this call was planned or booked, whoever booked it: it does not go out.
+  if p_kind in ('initial', 'no_answer_retry', 'scheduled') and screening_v2.whatsapp_said_no(p_engagement_id) then
+    return 'wa_declined';
+  end if;
+  -- ▲ 0261 times said no
+  if p_kind = 'scheduled' then
+    select ap.* into v_ap from screening_v2.phone_appointments ap
+     where ap.engagement_id = p_engagement_id and ap.status in ('scheduled', 'confirmed')
+       and ap.source = 'candidate_whatsapp'
+     limit 1;
+    if v_ap.id is null then
+      return null;
+    end if;
+    if v_ap.ends_at <= p_now then
+      return 'wa_book_passed';
+    end if;
+    if exists (select 1 from screening_v2.phone_engagements e
+                 join screening_v2.whatsapp_threads t on t.application_link_id = e.application_link_id
+                where e.id = p_engagement_id and t.pending_confirm = 'no' and t.lane = 'warm') then
+      return 'wa_confirm';
+    end if;
+    select e.candidate_id, c.phone_e164 into v_cand, v_phone
+      from screening_v2.phone_engagements e
+      left join screening_v2.candidates c on c.id = e.candidate_id
+     where e.id = p_engagement_id;
+    select count(*) into v_n
+      from screening_v2.phone_call_attempts a
+     where a.engagement_id in (select e2.id from screening_v2.phone_engagements e2
+                                where e2.candidate_id = v_cand
+                               union
+                               select e2.id from screening_v2.candidates c2
+                                 join screening_v2.phone_engagements e2 on e2.candidate_id = c2.id
+                                where c2.phone_e164 = v_phone)
+       and a.ist_date = screening_v2.phone_ist_date(p_now)
+       and a.kind = any (array['initial', 'no_answer_retry', 'scheduled'])
+       and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred');
+    if v_n >= 2 then
+      return 'wa_book_day_full';
+    end if;
+    return null;
+  end if;
+  if p_kind in ('initial', 'no_answer_retry') then
+    select ap.* into v_ap from screening_v2.phone_appointments ap
+     where ap.engagement_id = p_engagement_id and ap.status <> 'superseded'
+     order by ap.created_at desc, ap.id desc
+     limit 1;
+    if v_ap.id is not null and v_ap.source = 'candidate_whatsapp' and v_ap.status in ('missed', 'cancelled') then
+      v_end := least(v_ap.ends_at, v_ap.updated_at);
+      if p_now < screening_v2.whatsapp_ist_at(v_end, 1, screening_v2.phone_ist_window_open_at())
+                 + make_interval(mins => screening_v2.whatsapp_wait_minutes())
+         and not exists (
+               select 1 from screening_v2.phone_engagements e
+                 join screening_v2.whatsapp_threads t on t.application_link_id = e.application_link_id
+                where e.id = p_engagement_id
+                  and ((t.tap_outcome in ('stamped', 'soon', 'out_of_hours', 'tomorrow') and t.tap_outcome_at > v_end)
+                       or (t.tap_asked_engagement_id = p_engagement_id and t.tap_asked_at > v_end))) then
+        return 'wa_deferred';
+      end if;
+    end if;
+  end if;
+  return null;
+end;
+$$;
+
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 -- Comments and privileges.
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
@@ -2523,6 +2648,9 @@ comment on function screening_v2.whatsapp_natural_voice_for(uuid) is
   '0261 "Hinglish replies": the language of a chat, from the candidate''s newest typed message that says one.';
 comment on function screening_v2.whatsapp_natural_settle_led(uuid, timestamptz, text, jsonb, text, timestamptz) is
   '0261 (N70): whatsapp_natural_settle, with the approved AI line in front of the fixed text it sends.';
+comment on function screening_v2.whatsapp_said_no(uuid) is
+  '0261 (N81): they tapped "Not interested" after this cycle''s call was planned or booked, and nothing later asks for a '
+  'call. The gate refuses every call of the cycle; the candidate page says it.';
 do $$
 declare f regprocedure;
 begin
@@ -2530,7 +2658,7 @@ begin
     select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
      where n.nspname = 'screening_v2'
        and (p.proname like 'whatsapp\_natural\_%' or p.proname like 'set\_whatsapp\_natural\_%'
-            or p.proname in ('whatsapp_chat_claim', 'whatsapp_lexy_chat_claim'))
+            or p.proname in ('whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_said_no', 'whatsapp_book_gate'))
   loop
     execute format('revoke all on function %s from public, anon, authenticated', f);
     execute format('grant execute on function %s to service_role', f);

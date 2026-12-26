@@ -942,6 +942,82 @@ begin
 end;
 $$;
 
+-- ═════════════════════════════════════════════════════════════════════
+-- T12 (N81, no switch) "Not interested": no call planned or booked before it goes out, whoever booked it
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'T12_N81_said_no'; e uuid; v uuid; d integer := 700; n integer := 0; q jsonb; src text; k text; m boolean; b boolean; f text; at17 timestamptz;
+begin
+  foreach b in array array[true, false] loop foreach m in array array[false, true] loop
+    foreach src in array array['candidate_voice', 'hr_manual', 'none'] loop
+      foreach k in array array['stays', 'press', 'press_refused', 'team_books', 'voice_books', 'system_books', 'new_cycle', 'missed'] loop
+        continue when src = 'none' and k in ('press', 'press_refused', 'missed', 'stays', 'system_books', 'voice_books', 'team_books');
+        d := d + 4; n := n + 1; f := concat_ws('/', case when m then 'on' else 'off' end, case when not b then 'booking off' end, src, k); at17 := _wn.ist(d, '17:00');
+        e := _wn.warm('wt-t12' || n, '12' || (100 + n), _wn.at(d, 0));
+        perform _wn.on(m); perform _wn.tap(k <> 'press_refused'); perform _wn.book(b);
+        if src <> 'none' then
+          perform _wn.booked(e, at17, src, _wn.at(d, 5));
+          perform _wn.ok(s, f || '/before', _wn.gate(e, at17, 'scheduled') = 'ok' and not screening_v2.whatsapp_said_no(e), _wn.gate(e, at17, 'scheduled'));
+        end if;
+        q := _wn.tap_btn(e, 'no', _wn.at(d, 10)); perform _wn.send_all(_wn.at(d, 10));
+        perform _wn.ok(s, f || '/told', _wn.last_reply(e) = 'not_interested', q::text || _wn.last_reply(e));
+        if src <> 'none' then
+          perform _wn.ok(s, f || '/blocked', _wn.gate(e, at17, 'scheduled') = 'wa_declined' and _wn.dial(e, 'scheduled', at17) <> 'ok'
+            and not screening_v2.phone_due_row_dialable(e, at17) and screening_v2.whatsapp_said_no(e) and (_wn.thread(e)).needs_team
+            and (_wn.live(e)).id is not null and _wn.untrue(e, _wn.at(d, 10)) is null, _wn.gate(e, at17, 'scheduled') || coalesce(_wn.untrue(e, _wn.at(d, 10)), ''));
+        end if;
+        case k
+          when 'stays' then
+            q := _wn.say(e, 'hello', _wn.at(d, 20));
+            perform _wn.ok(s, f, _wn.gate(e, at17, 'scheduled') = 'wa_declined', q::text);
+          when 'press' then
+            q := _wn.say(e, 'now', _wn.at(d, 20));
+            perform _wn.ok(s, f, _wn.gate(e, at17, 'scheduled') = 'ok' and not screening_v2.whatsapp_said_no(e) and _wn.last_reply(e) = 'tap_booked', q::text || _wn.last_reply(e));
+          when 'press_refused' then   -- the button is switched off: nothing is promised, nothing goes out
+            q := _wn.say(e, 'now', _wn.at(d, 20));
+            perform _wn.ok(s, f, _wn.gate(e, at17, 'scheduled') = 'wa_declined' and _wn.last_reply(e) not like 'tap\_%', q::text || _wn.last_reply(e));
+          when 'team_books', 'voice_books', 'system_books' then
+            q := screening_v2.schedule_phone_appointment(e, _wn.ist(d, '18:00'), _wn.ist(d, '18:30'),
+              case k when 'team_books' then 'hr_manual' when 'voice_books' then 'candidate_voice' else 'system_deferral' end,
+              case when k = 'team_books' then _wn.actor() end, (_wn.live(e)).version, _wn.at(d, 30));
+            perform _wn.ok(s, f || '/moved', q ->> 'status' = 'ok', q::text);
+            perform _wn.ok(s, f, (_wn.gate(e, _wn.ist(d, '18:00'), 'scheduled') = 'ok') = (k <> 'system_books')
+              and screening_v2.whatsapp_said_no(e) = (k = 'system_books'), _wn.gate(e, _wn.ist(d, '18:00'), 'scheduled'));
+          when 'new_cycle' then
+            if src = 'none' then perform _wn.ok(s, f || '/closed', (_wn.cyc(e)).terminal_at is not null);
+            else update screening_v2.phone_engagements set state = 'cancelled', terminal_at = _wn.at(d, 30) where id = e; end if;
+            v := _wn.eng(_wn.link_of(e), 'eligible', 2);
+            update screening_v2.phone_engagements set created_at = _wn.at(d, 40), updated_at = _wn.at(d, 40) where id = v;
+            perform _wn.ok(s, f, not screening_v2.whatsapp_said_no(v) and _wn.gate(v, _wn.at(d, 60)) <> 'wa_declined', _wn.gate(v, _wn.at(d, 60)));
+          when 'missed' then          -- the booked time passed: the next dial of that cycle is no other call
+            update screening_v2.phone_appointments set status = 'missed', updated_at = _wn.ist(d, '18:00') where engagement_id = e;
+            update screening_v2.phone_engagements set state = 'eligible', next_eligible_at = null where id = e;
+            perform _wn.ok(s, f, _wn.gate(e, _wn.ist(d, '18:30')) = 'wa_declined' and _wn.gate(e, _wn.ist(d + 1, '11:00'), 'no_answer_retry') = 'wa_declined'
+              and _wn.gate(e, _wn.ist(d + 1, '11:00'), 'reconnect') = 'ok');
+        end case;
+        perform _wn.quiet();
+      end loop;
+    end loop;
+
+    -- a "no" they tapped before the call was booked, and that reaches us after: the booking is the later word
+    d := d + 4; n := n + 1; e := _wn.warm('wt-t12' || n, '12' || (100 + n), _wn.at(d, 0)); perform _wn.on(m); perform _wn.book(b);
+    perform _wn.booked(e, _wn.ist(d, '17:00'), 'candidate_voice', _wn.at(d, 12));
+    q := _wn.item(e, jsonb_build_object('kind', 'button', 'choice', 'no', 'label', 'no', 'thread_hint', _wn.tid(e), 'nat', '{"v":1}'::jsonb), _wn.at(d, 10), _wn.at(d, 13));
+    perform _wn.ok(s, concat_ws('/', case when m then 'on' else 'off' end, case when not b then 'booking off' end, 'older_no'), _wn.gate(e, _wn.ist(d, '17:00'), 'scheduled') = 'ok', q::text);
+    perform _wn.quiet();
+
+    -- cold: as today, only a yes of theirs frees it; the page says it also when the team has booked since
+    d := d + 4; n := n + 1; e := _wn.cold('wt-t12' || n, '12' || (100 + n), _wn.at(d, 0)); perform _wn.on(m); perform _wn.book(b);
+    perform _wn.tap_btn(e, 'yes', _wn.at(d, 3)); perform _wn.booked(e, _wn.ist(d, '17:00'), 'candidate_voice', _wn.at(d, 5));
+    perform _wn.tap_btn(e, 'no', _wn.at(d, 10)); 
+    q := screening_v2.schedule_phone_appointment(e, _wn.ist(d, '18:00'), _wn.ist(d, '18:30'), 'hr_manual', _wn.actor(), (_wn.live(e)).version, _wn.at(d, 30));
+    perform _wn.ok(s, 'cold/moved', q ->> 'status' = 'ok', q::text);
+    perform _wn.ok(s, concat_ws('/', case when m then 'on' else 'off' end, case when not b then 'booking off' end, 'cold'), _wn.gate(e, _wn.ist(d, '18:00'), 'scheduled') = 'wa_declined' and screening_v2.whatsapp_said_no(e), _wn.gate(e, _wn.ist(d, '18:00'), 'scheduled'));
+    perform _wn.quiet();
+  end loop; end loop;
+end;
+$$;
+
 do $$
 declare n integer;
 begin

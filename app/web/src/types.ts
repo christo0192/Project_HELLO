@@ -2602,6 +2602,8 @@ export interface PhoneScreeningCycle {
   updated_at: string | null;
   has_session: boolean;
   has_assessment: boolean;
+  /** They said on WhatsApp that they are not interested after this call was planned or booked: it does not go out. */
+  whatsapp_said_no?: true;
   appointment: PhoneScreeningCycleAppointment | null;
 }
 

@@ -60,6 +60,7 @@ const NEW_FUNCTIONS = [
   'whatsapp_natural_when_hold', 'whatsapp_natural_time_route', 'whatsapp_natural_soft', 'whatsapp_natural_hinglish_on',
   'set_whatsapp_natural_hinglish_switch', 'whatsapp_natural_text_voice', 'whatsapp_natural_voice_for', 'whatsapp_natural_settle_led',
   'whatsapp_natural_callable', 'whatsapp_natural_now_said',
+  'whatsapp_said_no',
 ];
 
 const REDECLARED: [name: string, from: string, tags: string[]][] = [
@@ -71,6 +72,7 @@ const REDECLARED: [name: string, from: string, tags: string[]][] = [
   ['whatsapp_natural_open_threads', '0260', ['callable']],
   ['whatsapp_natural_once', '0260', ['once']],
   ['whatsapp_natural_tap', '0260', ['now declare', 'now once', 'now again']],
+  ['whatsapp_book_gate', '0260', ['said no']],
   ['whatsapp_natural_pick', '0260', ['pick declare', 'pick', 'pick acts', 'pick notice', 'pick quiet']],
   ['whatsapp_natural_route', '0260', ['route declare', 'route', 'hinglish yes']],
   ['whatsapp_natural_claim', '0260', ['claim planned', 'claim', 'hinglish claim']],
@@ -166,7 +168,7 @@ describe('the prod drift checks, the docker harness and CI', () => {
   const checks = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
   const DRIFT = ['whatsapp_natural_pick', 'whatsapp_natural_route', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim',
     'whatsapp_natural_settle', 'whatsapp_natural_hold_until', 'set_whatsapp_natural_part', 'set_whatsapp_natural_hinglish_switch',
-    'whatsapp_natural_settle_led', 'whatsapp_chat_claim', 'whatsapp_lexy_chat_claim'];
+    'whatsapp_natural_settle_led', 'whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_said_no', 'whatsapp_book_gate'];
   it('appends its checks at the end, each token in the new body and in no earlier body', () => {
     const ours = checks.slice(-DRIFT.length).map((c) => /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c)!);
     expect(ours.map((m) => m[1])).toEqual(DRIFT);

@@ -1515,6 +1515,11 @@ function PhoneCycleCard({
                     </span>
                   )}
                 </p>
+                {cycle.whatsapp_said_no && (
+                  <p className="mt-1 text-sm text-ink-secondary">
+                    They said on WhatsApp that they are not interested.
+                  </p>
+                )}
               </li>
             ))}
           </ul>

@@ -521,10 +521,10 @@ begin
     when c in ('nat_ack', 'tap_soon', 'nat_when_call') or c like 'yes\_%' then e.terminal_at is null and not v_ap and v_day = 'ok' and not v_none
     when c = 'tap_booked' or c like 'bkhave%' or c like 'bkok%' then v_ap
     when c in ('nat_none', 'tap_closed', 'late_yes') then e.terminal_at is not null or e.no_answer_attempts >= e.no_answer_limit
-    -- "We won't call you about this role". The last line is the way of today (0216, 0246), switch on or off: a call that
-    -- rings already, or that was booked by voice or by the team, is not cancelled; the team is told
+    -- "We won't call you about this role". Whoever booked the call, it does not go out (N81, 0261); one that rings already is
+    -- not cut off; the team is told
     when c = 'not_interested' then e.terminal_at is not null or e.no_answer_attempts >= e.no_answer_limit or v_next <> 'ok'
-      or (t.needs_team and e.state in ('dialing', 'scheduled'))
+      or (t.needs_team and e.state = 'dialing')
     when c in ('fallback', 'fallback_buttons', 'no_more_deferrals', 'bknone') then t.needs_team   -- "our hiring team will see your message"
     when c like 'bktaken%' then v_ap and t.needs_team
     when c = 'bkcancelled' then e.terminal_at is null and not v_ap and v_day <> 'ok' and v_next = 'ok'

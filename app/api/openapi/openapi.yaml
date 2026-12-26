@@ -6986,6 +6986,7 @@ paths:
                         updated_at: { type: string, nullable: true }
                         has_session: { type: boolean }
                         has_assessment: { type: boolean }
+                        whatsapp_said_no: { type: boolean, enum: [true], description: 'They said on WhatsApp that they are not interested, after this call was planned or booked; it does not go out. Left out otherwise.' }
                         appointment:
                           type: object
                           nullable: true

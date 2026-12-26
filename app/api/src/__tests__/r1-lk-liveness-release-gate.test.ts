@@ -486,11 +486,11 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // other two bodies are 0256's hold and clear, which keep their lines); then 0260 (M066, a
     // natural WhatsApp chat) six: the inbound record and the booking gate it re-declares, the
     // open question, both chat claims and the settle (whatsapp-natural-migration.test.ts); then
-    // 0261 (M066, everyday times) eleven (whatsapp-natural-times-migration.test.ts), and
+    // 0261 (M066, everyday times) thirteen (whatsapp-natural-times-migration.test.ts), and
     // nothing else follows.
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 6 + 11);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 6 + 13);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -659,6 +659,8 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'whatsapp_natural_settle_led',
       'whatsapp_chat_claim',
       'whatsapp_lexy_chat_claim',
+      'whatsapp_said_no',
+      'whatsapp_book_gate',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');
