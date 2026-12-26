@@ -11,6 +11,8 @@ import { LONG_TEXT } from './SourceParts';
 
 /** A page of prices can hold back 200 lines: the first few, and the rest on request. */
 const HELD_SHOWN = 5;
+/** Subjects that differ from job to job (the codes of the second check). */
+const JOB_TO_JOB: ReadonlySet<string> = new Set(['place', 'hours', 'weekly_off', 'notice', 'training']);
 
 export interface SourceSectionItemProps {
   section: SourceSection;
@@ -31,13 +33,24 @@ export const SourceSectionItem = memo(function SourceSectionItem({ section, use,
   const held = section.held ?? [];
   const shown = all ? held : held.slice(0, HELD_SHOWN);
   const on = use && !section.locked;
+  // What the second check says (S39). A section without usable text was never asked about.
+  const judged = section.judged ?? [];
+  const jobToJob = judged.some((code) => JOB_TO_JOB.has(code));
+  const interview = !section.locked && judged.includes('interview');
+  // For all jobs such a section stays off until it is checked (S46); for one job staff may decide.
+  const mustCheck = section.lock_reason === 'not_judged';
+  const notChecked = mustCheck || (!section.locked && section.body !== null && section.judged === null);
   const why = section.locked
-    ? section.lock_reason
-      ? `${SOURCES_COPY.lockedBadge}: ${heldWords(section.lock_reason)}. ${SOURCES_COPY.writeNote}`
-      : `${SOURCES_COPY.allHeld} ${SOURCES_COPY.writeNote}`
-    : held.length > 0
-      ? SOURCES_COPY.heldRest
-      : null;
+    ? section.lock_reason === 'jobs_differ'
+      ? `${SOURCES_COPY.lockedBadge}: ${heldWords(section.lock_reason)}.`
+      : mustCheck
+        ? SOURCES_COPY.mustCheckNote
+        : section.lock_reason
+          ? `${SOURCES_COPY.lockedBadge}: ${heldWords(section.lock_reason)}. ${SOURCES_COPY.writeNote}`
+          : `${SOURCES_COPY.allHeld} ${SOURCES_COPY.writeNote}`
+    : [held.length > 0 && SOURCES_COPY.heldRest, interview && SOURCES_COPY.interviewNote, notChecked && SOURCES_COPY.notCheckedNote]
+        .filter(Boolean)
+        .join(' ') || null;
   return (
     <li className="min-w-0 border-t border-line py-4 first:border-t-0" data-section-id={section.id}>
       <div className="flex min-w-0 items-start justify-between gap-4">
@@ -45,12 +58,15 @@ export const SourceSectionItem = memo(function SourceSectionItem({ section, use,
           <Title id={titleId} className={`${LONG_TEXT} text-body font-medium text-ink`}>
             {section.title}
           </Title>
-          {(section.hidden || section.locked || (showMark && section.mark !== 'same')) && (
+          {(section.hidden || section.locked || jobToJob || interview || notChecked || (showMark && section.mark !== 'same')) && (
             <div className="flex flex-wrap gap-2">
               {showMark && section.mark === 'new' && <StatusBadge tone="warning">{SOURCES_COPY.newBadge}</StatusBadge>}
               {showMark && section.mark === 'changed' && <StatusBadge tone="warning">{SOURCES_COPY.changedBadge}</StatusBadge>}
               {section.hidden && <StatusBadge tone="neutral">{SOURCES_COPY.hiddenBadge}</StatusBadge>}
-              {section.locked && <StatusBadge tone="neutral">{SOURCES_COPY.lockedBadge}</StatusBadge>}
+              {section.locked && !mustCheck && <StatusBadge tone="neutral">{SOURCES_COPY.lockedBadge}</StatusBadge>}
+              {jobToJob && <StatusBadge tone="neutral">{SOURCES_COPY.jobToJobBadge}</StatusBadge>}
+              {interview && <StatusBadge tone="warning">{SOURCES_COPY.interviewBadge}</StatusBadge>}
+              {notChecked && <StatusBadge tone="warning">{mustCheck ? SOURCES_COPY.mustCheckBadge : SOURCES_COPY.notCheckedBadge}</StatusBadge>}
             </div>
           )}
         </div>

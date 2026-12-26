@@ -36,16 +36,20 @@ export interface SourceReadSection {
   held: Array<{ text: string; reason: string }>;
   hidden: boolean;
   lock_reason: string | null;
+  /** The judge's codes (source-judge.ts), added by the queue. Missing or null: not judged. */
+  judged?: string[] | null;
 }
 
 export interface SourceList {
   switches: SourceSwitches; sources: SourceRow[]; open: number; archived: number; pools: SourcePool[];
   limits: { max_open: number; max_sections: number; max_live_chars: number };
 }
-export interface SourceCountsAnswer { switches: SourceSwitches; waiting: number; needs_review: number; page_changed: number }
+export interface SourceCountsAnswer { switches: SourceSwitches; waiting: number; needs_review: number; page_changed: number; cannot_check: number }
 
-/** What the reading queue may use: three calls that no person makes. */
+/** What the reading queue may use: calls that no person makes. */
 export interface SourceReadStore {
+  /** For each section: is this very text in a stored version (`known`), and what the judge said of it there. */
+  judged(id: string, sections: ReadonlyArray<{ title: string; body: string | null }>): Promise<SourceAnswer<{ sections: Array<{ known: boolean; judged: string[] | null }> }>>;
   readStart(id: string, attempt: number, now: string): Promise<SourceAnswer<{ kind: SourceKind; url: string | null; all_jobs: boolean }>>;
   readDone(r: { id: string; attempt: number; kind: SourceKind; fileLabel: string | null; sections: SourceReadSection[]; cut: boolean; now: string }): Promise<SourceAnswer<{ outcome: string }>>;
   readFailed(id: string, attempt: number, code: string, host: string | null, now: string): Promise<SourceAnswer<object>>;
@@ -58,7 +62,7 @@ export interface SourceCheckItem { id: string; attempt: number; url: string | nu
 export interface SourceStore extends SourceReadStore {
   list(includeArchived: boolean, now: string): Promise<SourceAnswer<SourceList>>;
   get(id: string, now: string): Promise<SourceAnswer<{ switches: SourceSwitches; source: Source; events: SourceEvent[] }>>;
-  overview(): Promise<SourceAnswer<SourceCountsAnswer>>;
+  overview(now: string): Promise<SourceAnswer<SourceCountsAnswer>>;
   add(a: SourceAdd, actorId: string, now: string): Promise<SourceAnswer<{ source: SourceRow; attempt: number }>>;
   readAgain(id: string, actorId: string, now: string): Promise<SourceAnswer<{ source: SourceRow; attempt: number }>>;
   sectionUse(id: string, sectionId: string, use: boolean, waitingVersionId: string, p: SourcePress): Promise<SourceAnswer<{ source: SourceRow }>>;
@@ -105,7 +109,7 @@ const version = z.object({
 });
 const section = z.object({
   id: text, position: count, title: text, body: maybe, held: z.array(z.object({ text, reason: text })),
-  use: z.boolean(), locked: z.boolean(), lock_reason: maybe, hidden: z.boolean(), mark: z.enum(['same', 'new', 'changed']),
+  use: z.boolean(), locked: z.boolean(), lock_reason: maybe, judged: z.array(text).nullable(), hidden: z.boolean(), mark: z.enum(['same', 'new', 'changed']),
   // No usable text (only held lines were there): SQL refuses the switch as `locked`, so the screen must show it so.
 }).transform((s) => ({ ...s, locked: s.locked || s.body === null }));
 const versionFull = version.extend({ sections: z.array(section) });
@@ -118,7 +122,7 @@ const base = {
   read: z.object({
     state: z.enum(['idle', 'waiting', 'reading', 'failed']), code: maybe, host: maybe, attempt: count, queued_at: maybe, started_at: maybe,
   }),
-  last_read_at: maybe, check_failed_since: maybe, archived_at: maybe, created_at: text, created_by_name: maybe,
+  last_read_at: maybe, check_failed_since: maybe, check_failed_code: maybe, check_failed_host: maybe, archived_at: maybe, created_at: text, created_by_name: maybe,
   updated_at: text, updated_by_name: maybe,
 };
 const row = z.object({ ...base, live: version.nullable(), waiting: version.nullable() });
@@ -134,13 +138,14 @@ const SHAPES = {
     switches, source: full,
     events: z.array(z.object({ at: text, action: text, by_name: maybe, code: maybe, sections_on: count.nullable(), chars: count.nullable() })),
   }),
-  overview: z.object({ switches, waiting: count, needs_review: count, page_changed: count }),
+  overview: z.object({ switches, waiting: count, needs_review: count, page_changed: count, cannot_check: count }),
   started: z.object({ source: row, attempt: count }),
   source: z.object({ source: row }),
   switches: z.object({ switches }),
   id: z.object({ id: text }),
   readStart: z.object({ kind: KIND, url: maybe, all_jobs: z.boolean() }),
   readDone: z.object({ outcome: text }),
+  judged: z.object({ sections: z.array(z.object({ known: z.boolean(), judged: z.array(text).nullable() })) }),
   checkClaim: z.object({ items: z.array(z.object({ id: text, attempt: count, url: maybe, all_jobs: z.boolean() })) }),
   nothing: z.object({}),
   // The sections themselves are re-checked one by one (source-pages.ts), so one bad row never costs the others.
@@ -177,7 +182,7 @@ export function createSupabaseSourceStore(client: SupabaseClient): SourceStore &
   return {
     list: (includeArchived, now) => call('whatsapp_source_list', { p_include_archived: includeArchived, ...role, p_now: now }, SHAPES.list),
     get: (id, now) => call('whatsapp_source_get', { p_id: id, ...role, p_now: now }, SHAPES.get),
-    overview: () => call('whatsapp_source_overview', { ...role }, SHAPES.overview),
+    overview: (now) => call('whatsapp_source_overview', { ...role, p_now: now }, SHAPES.overview),
     add: (a, actorId, now) => call('whatsapp_source_add', {
       p_kind: a.kind, p_label: a.label, p_url: a.url, p_file_label: a.fileLabel, p_bot: a.bot, p_job_mapping_id: a.jobMappingId,
       p_actor: actorId, ...role, p_now: now,
@@ -195,6 +200,7 @@ export function createSupabaseSourceStore(client: SupabaseClient): SourceStore &
     remove: (id, p) => call('whatsapp_source_delete', { p_id: id, ...press(p) }, SHAPES.id),
     settingsWrite: (enabled, p) => call('whatsapp_source_settings_write', { p_enabled: enabled, ...press(p) }, SHAPES.switches),
     readStart: (id, attempt, now) => call('whatsapp_source_read_start', { p_id: id, p_attempt: attempt, p_now: now }, SHAPES.readStart),
+    judged: (id, sections) => call('whatsapp_source_judged', { p_id: id, p_sections: sections.map(({ title, body }) => ({ title, body })) }, SHAPES.judged),
     readDone: (r) => call('whatsapp_source_read_done', {
       p_id: r.id, p_attempt: r.attempt, p_kind: r.kind, p_file_label: r.fileLabel, p_sections: r.sections, p_cut: r.cut, p_now: r.now,
     }, SHAPES.readDone),

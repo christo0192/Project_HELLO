@@ -77,7 +77,9 @@ export function sourceLines(row: SourceRow): Line[] {
   } else if (!archived && row.live && row.waiting) {
     lines.push({ id: 'edits', text: SOURCES_COPY.editsWaiting, strong: true });
   }
-  if (!archived && row.check_failed_since) lines.push({ id: 'check', text: checkFailedLine(formatDate(row.check_failed_since)), strong: true });
+  if (!archived && row.check_failed_since) {
+    lines.push({ id: 'check', text: checkFailedLine(formatDate(row.check_failed_since), row.check_failed_code, row.check_failed_host), strong: true });
+  }
   const text = row.waiting ?? row.live;
   if (text) {
     const held = heldLine(text.counts.held_lines);

@@ -1036,7 +1036,7 @@ describe('the Bot knowledge item (M057)', () => {
   });
 
   it('M067: shows how many sources wait for a review, and follows the page', async () => {
-    const answer = (waiting: number | null) => ({ armed: true, deployed: true, role: 'admin', sources: { armed: true, deployed: true, enabled: true, in_use: true, waiting, needs_review: waiting, page_changed: 0 } });
+    const answer = (waiting: number | null) => ({ armed: true, deployed: true, role: 'admin', sources: { armed: true, deployed: true, enabled: true, in_use: true, waiting, needs_review: waiting, page_changed: 0, cannot_check: 0 } });
     getBotKnowledgeOverview.mockResolvedValue(answer(2));
     renderLayout();
     const link = await screen.findByRole('link', { name: 'Bot knowledge , 2 sources to review' });

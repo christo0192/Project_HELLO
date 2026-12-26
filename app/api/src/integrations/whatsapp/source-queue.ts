@@ -13,17 +13,21 @@
  * The daily check (source-watch.ts) reads here too, in the same one place and only when nobody of the staff
  * reads, waits or has a place; who comes during a check is next.
  *
+ * A page that was read is judged before it is saved (source-judge.ts, ruling S39): only text that was not judged
+ * before, and at night only new and changed text. Without an answer the section is saved as "not judged".
+ *
  * Logs hold a code and nothing else: never an address, a file name, a text or an id.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '../../lib/logger.js';
 import { supabase } from '../../lib/supabase.js';
 import type { SourceKind } from '../../routes/whatsapp-sources-types.js';
+import { createSourceJudge, SOURCE_JUDGE_LIMIT_MS, type SourceJudge } from './source-judge.js';
 import { createSupabaseSourceStore, type SourceAnswer, type SourceCheckItem, type SourceReadSection, type SourceReadStore } from './source-store.js';
 
 export const SOURCE_QUEUE_MAX_WAITING = 3;
-/** Under the database's 10 minutes, so the code staff see is ours and not "interrupted". */
-export const SOURCE_READ_LIMIT_MS = 9 * 60_000;
+/** With the judge's own limit under the database's 10 minutes, so the code staff see is ours and not "interrupted". */
+export const SOURCE_READ_LIMIT_MS = 8 * 60_000;
 /** Waits before a result is sent again when the database did not take it. */
 const RETRY_MS: readonly number[] = [1_000, 5_000];
 /** At a shutdown: how long to wait for the database before leaving. Its own limits then say "interrupted". */
@@ -80,6 +84,8 @@ export interface SourceQueue {
 export interface SourceQueueDeps {
   store: SourceReadStore;
   reader: SourceReader;
+  /** Absent (tests): every section is saved as not judged. */
+  judge?: SourceJudge;
   clock?: () => Date;
   sleep?: (ms: number) => Promise<void>;
   log?: (code: string) => void;
@@ -164,13 +170,35 @@ export function createSourceQueue(deps: SourceQueueDeps): SourceQueue {
       await fail(job, code, code === 'other_site' ? result.host ?? null : null);
       return;
     }
-    const { kind, sections, cut } = result;
+    const { kind, cut } = result;
+    const sections = await judged(job, result.sections, allJobs);
+    if (stopped) return;
     const done = await persist(() => store.readDone({
       id: job.id, attempt: job.attempt, kind, fileLabel: job.fileLabel, sections, cut, now: now(),
     }));
     if (!done.ok && done.status !== 'stale_attempt' && done.status !== 'not_found') {
       log(`done_${codeOf(done.status)}`);
       await fail(job, SOURCE_READ_ERROR, null);
+    }
+  }
+
+  /** The sections with the judge's codes. Whatever goes wrong here leaves a section "not judged", never the reading undone. */
+  async function judged(job: Reading, sections: SourceReadSection[], allJobs: boolean): Promise<SourceReadSection[]> {
+    if (deps.judge === undefined) return sections;
+    try {
+      const before = await store.judged(job.id, sections);
+      if (!before.ok) log(`judged_${codeOf(before.status)}`);
+      const known = before.ok && before.sections.length === sections.length ? before.sections : [];
+      // Staff who read a page again get another try for what was not judged; the night's check does not repeat it.
+      const ask = sections.flatMap((s, i) => (
+        s.body === null || Array.isArray(known[i]?.judged) || (job.check === true && known[i]?.known === true) ? [] : [i]));
+      const answers = ask.length === 0 || stopped ? []
+        : await within(deps.judge.judge(ask.map((i) => sections[i]!), { allJobs }), SOURCE_JUDGE_LIMIT_MS + 5_000, []);
+      const fresh = new Map(ask.map((i, k) => [i, answers[k] ?? null]));
+      return sections.map((s, i) => ({ ...s, judged: s.body === null ? null : known[i]?.judged ?? fresh.get(i) ?? null }));
+    } catch {
+      log('judge_fault');
+      return sections;
     }
   }
 
@@ -275,10 +303,9 @@ let shared: SourceQueue | null = null;
 /** The one queue of this process, for staff and the daily check, built on first use (only while WHATSAPP_SOURCES_ENABLED is on). */
 export function sharedSourceQueue(reader: SourceReader): SourceQueue {
   const logger = createLogger('whatsapp');
+  const log = (code: string): void => { logger.warn('unknown_event', { error_category: 'whatsapp_source_read', error_type: code.slice(0, 48) }); };
   shared ??= createSourceQueue({
-    store: createSupabaseSourceStore(supabase as unknown as SupabaseClient),
-    reader,
-    log: (code) => logger.warn('unknown_event', { error_category: 'whatsapp_source_read', error_type: code.slice(0, 48) }),
+    store: createSupabaseSourceStore(supabase as unknown as SupabaseClient), reader, judge: createSourceJudge({ log }), log,
   });
   return shared;
 }

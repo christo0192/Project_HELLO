@@ -293,7 +293,8 @@ describe('0245 accent scores: the functions', () => {
     const drift = readFileSync(path.resolve(here, '../../../../scripts/verify-prod-function-drift.sh'), 'utf8').replace(/\r\n/g, '\n');
     const list = drift.slice(drift.indexOf('CHECKS=(\n'), drift.indexOf('\n)\n', drift.indexOf('CHECKS=(\n')));
     const lines = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
-    // 0246 (WhatsApp call booking) appends its eight after these (whatsapp-book-migration.test.ts), then M064's five (0250 to 0253), 0254's one, 0255's one and 0256's thirty-one, then the six of Sources (M067).
+    // 0246 (WhatsApp call booking) appends its eight after these (whatsapp-book-migration.test.ts), then M064's five (0250 to 0253), 0254's one, 0255's one, 0256's thirty-one and 0257's thirteen.
+    // then the six of Sources (M067).
     const start = lines.indexOf('"screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"');
     expect(start).toBeGreaterThan(0);
     const ours = lines.slice(start, start + 5);
@@ -310,6 +311,9 @@ describe('0245 accent scores: the functions', () => {
       'phone_inbound_clear_marker', 'end_phone_inbound_attempt_unbridged', 'end_phone_inbound_attempt_for_call', 'open_phone_inbound_cycle',
       'phone_inbound_admit', 'phone_inbound_answer', 'phone_inbound_set_session', 'phone_inbound_mark_barrier',
       'phone_session_inbound_context', 'phone_inbound_orphan_read',
+      'phone_callback_hangup', 'phone_callback_digits', 'phone_callback_report', 'phone_callback_press',
+      'whatsapp_tap_press', 'partner_press_call_now', 'schedule_phone_appointment', 'request_phone_rescreen',
+      'whatsapp_plan', 'confirm_candidate_voice_callback', 'phone_inbound_mark_bridged', 'phone_inbound_bot_lost', 'phone_inbound_guard_hold',
       'whatsapp_source_read_done', 'whatsapp_source_make_live', 'whatsapp_source_check_claim',
       'whatsapp_source_pages', 'whatsapp_source_for_thread', 'whatsapp_source_for_invite',
       // 0260 (M066, a natural WhatsApp chat): whatsapp-natural-migration.test.ts

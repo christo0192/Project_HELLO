@@ -245,7 +245,7 @@ begin
                                           '00000000-0000-4000-8099-000000000067', 'admin', now());
     insert into public.so_race values (k, (v -> 'source' ->> 'id')::uuid);
     v := screening_v2.whatsapp_source_read_done((v -> 'source' ->> 'id')::uuid, 1, 'pdf', k || '.pdf',
-      (select jsonb_agg(jsonb_build_object('title', 'T' || lpad(g::text, 3, '0'), 'body', repeat('a', 996))) from generate_series(1, 15) g),
+      (select jsonb_agg(jsonb_build_object('title', 'T' || lpad(g::text, 3, '0'), 'body', repeat('a', 996), 'judged', '[]'::jsonb)) from generate_series(1, 15) g),
       false, now());
     if v ->> 'outcome' <> 'new' then raise exception 'race fixture: %', v; end if;
   end loop;
@@ -294,7 +294,7 @@ race 'section switched meanwhile' \
 # 5b. A new reading arrives while another admin presses Make live.
 docker exec "$CTR" psql -U postgres -q -v ON_ERROR_STOP=1 -c "select screening_v2.whatsapp_source_read_again(id, $WHO) from public.so_race where k = 'one'" >/dev/null
 race 'page read again meanwhile' \
-  "select screening_v2.whatsapp_source_read_done(id, 2, 'pdf', 'one.pdf', '[{\"title\": \"New\", \"body\": \"New words.\"}]'::jsonb, false, now()) from public.so_race where k = 'one'" \
+  "select screening_v2.whatsapp_source_read_done(id, 2, 'pdf', 'one.pdf', '[{\"title\": \"New\", \"body\": \"New words.\", \"judged\": []}]'::jsonb, false, now()) from public.so_race where k = 'one'" \
   "$(make_live one)" waiting_changed
 [ "$(docker exec "$CTR" psql -U postgres -q -tAc "select count(*) from screening_v2.whatsapp_source_versions where state = 'live'")" = "0" ] \
   || { log 'ERROR: a refused Make live published something.'; exit 1; }
@@ -313,7 +313,7 @@ begin
     v := screening_v2.whatsapp_source_add('link', k, 'https://race.example/' || right(k, 3), null, 'christy', null, who, 'admin', now());
     i := (v -> 'source' ->> 'id')::uuid;
     insert into public.so_race values (k, i);
-    perform screening_v2.whatsapp_source_read_done(i, 1, 'link', null, '[{"title": "About", "body": "We teach."}]'::jsonb, false, now());
+    perform screening_v2.whatsapp_source_read_done(i, 1, 'link', null, '[{"title": "About", "body": "We teach.", "judged": []}]'::jsonb, false, now());
     v := (select screening_v2.whatsapp_source_make_live(s.id, w.id, s.version, who, 'admin', now())
             from screening_v2.whatsapp_sources s
             join screening_v2.whatsapp_source_versions w on w.source_id = s.id and w.state = 'waiting' where s.id = i);

@@ -1,6 +1,7 @@
 /**
  * lib/funnel/refresh.ts — one recompute of the funnel roll-up, for the timer
- * loop and (M045 S6) for the summary read.
+ * loop and (M045 S6) for every read of the stored figures: the two summary
+ * routes and Ask Hiku's funnel views.
  *
  * `FUNNEL_ROLLUP_MODE` (lib/funnel/config.ts) picks the RPC:
  *

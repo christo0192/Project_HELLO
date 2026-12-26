@@ -7,11 +7,13 @@
  *
  *   yes      a clear yes (`plain` only for the English words yes, yeah, yep, yup: ruling N6)
  *   ok       ok, theek hai, ji: agreement to our own fresh question, or only a closing word
- *            (the whole messages of N43 are never `plain`: none of them can close an application)
+ *            (the whole messages of N43 are never `plain`: none of them can close an application); `call` when it
+ *            speaks of a call ("yes call", "yes you can"): never a yes to "stop all calls?" (N56)
  *   want     they ask for the call or say they are interested ("call me", "I am interested")
  *   no       a plain no
  *   not_int  words that say not interested
  *   thumb    a thumbs up, or a yes or no typed as a question ("yes?"): the question goes once more
+ *   filler   not an answer at all ("hmm", "umm", "..."): straight after our question it gets no reply (N59)
  *   (none)   anything else: the chat answers it
  *
  * Unsure means none, or one more short question; never an action. No model, no network, never throws, never logs.
@@ -23,7 +25,9 @@ export type NaturalAnswer = 'yes' | 'ok' | 'want' | 'no' | 'not_int' | 'thumb';
 export interface NaturalRead {
   ans?: NaturalAnswer;
   plain?: true;
+  call?: true;
   role?: 'a' | 'b' | 'c';
+  filler?: true;
 }
 
 const keys = (words: readonly string[]): ReadonlySet<string> => new Set(words.flatMap((w) => normaliseInbound(w)));
@@ -56,6 +60,9 @@ const WHOLE: ReadonlyMap<string, NaturalAnswer> = new Map(([
 const MAX_SHORT_WORDS = 6;
 /** One or more thumbs up in any skin tone, nothing else. */
 const THUMBS_UP = /^(?:\s*\u{1F44D}[\u{1F3FB}-\u{1F3FF}]?\uFE0F?\s*)+$/u;
+/** A sound of thinking, or dots alone (N59). "mhm" and "uh huh" can mean yes, so they are not here: the chat answers. */
+const FILLER_WORD = /^(?:h+m+|u+m+|u+h+|e+r+m*|m{2,}|हम(?:्म)+)$/;
+const DOTS = /^[\s.\u2026]+$/;
 const ROLE = /^\s*(?:(?:option|number|no\.?|role)\s*)?([123])\s*[.)]?\s*$/i;
 
 export function isThumbsUp(text: unknown): boolean {
@@ -81,6 +88,7 @@ export function readNatural(text: string): NaturalRead {
     if (isThumbsUp(text)) return { ans: 'thumb' };
     const role = ROLE.exec(text);
     if (role !== null) return { role: role[1] === '1' ? 'a' : role[1] === '2' ? 'b' : 'c' };
+    if (text.length <= 64 && DOTS.test(text)) return { filler: true };
     const cls = classifyInbound(text);
     if (cls === 'stop' || cls === 'stop_maybe' || cls === 'tomorrow') return {};
     if (asksForCallNow(text)) return { ans: 'want' };
@@ -89,8 +97,11 @@ export function readNatural(text: string): NaturalRead {
     if (question) return cls === 'yes' || cls === 'no' ? { ans: 'thumb' } : {};
     const words = normaliseInbound(text).filter((t) => !POLITE_WORDS.has(t));
     if (words.length === 0) return {};
+    if (cls === 'other' && words.length <= 3 && words.every((w) => FILLER_WORD.test(w))) {
+      return text.includes('\u{1F44D}') ? { ans: 'thumb' } : { filler: true };   // the thumb is the answer (N64)
+    }
     const whole = readWhole(text);
-    if (whole !== null) return { ans: whole };
+    if (whole !== null) return whole === 'yes' && /\byou can\b/.test(words.join(' ')) ? { ans: whole, call: true } : { ans: whole };
     const has = (set: ReadonlySet<string>): boolean => words.some((w) => set.has(w));
     const only = (...sets: ReadonlySet<string>[]): boolean => words.every((w) => sets.some((s) => s.has(w)));
     if (cls === 'no') return { ans: has(INTEREST) ? 'not_int' : 'no' };
@@ -108,7 +119,10 @@ export function readNatural(text: string): NaturalRead {
     }
     if (!has(YES_WORDS) && !has(OK_WORDS)) return {};
     if (!all(YES_WORDS, OK_WORDS, BESIDE)) return {};
-    if (has(YES_WORDS)) return only(PLAIN_YES) ? { ans: 'yes', plain: true } : { ans: 'yes' };
+    if (has(YES_WORDS)) {
+      if (only(PLAIN_YES)) return { ans: 'yes', plain: true };
+      return has(CALL_WORDS) ? { ans: 'yes', call: true } : { ans: 'yes' };
+    }
     return { ans: 'ok' };
   } catch {
     return {};

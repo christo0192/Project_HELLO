@@ -76,6 +76,8 @@ export function SourceReview(props: SourceReviewProps) {
         setReadDuring(true);
         onAnnounce(SOURCES_COPY.readDuring);
       }
+      // S36: nothing waits any more, so there is no new text to look at.
+      if (!next.waiting) setReadDuring(false);
       current.current = { source: next, events: Array.isArray(detail.events) ? detail.events : [] };
       setState({ status: 'ready', ...current.current });
     },

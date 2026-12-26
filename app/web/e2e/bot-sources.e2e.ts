@@ -58,7 +58,7 @@ test.describe('Sources', () => {
     await card.getByRole('button', { name: /^Review/ }).click();
     await expect(page.getByRole('heading', { level: 2, name: 'www.example.com' })).toBeFocused();
     await expect(page.locator('del', { hasText: 'The sum insured is Rs 5,00,000 for each family.' })).toBeVisible();
-    await expect(page.getByText('Hidden on the page')).toBeVisible();
+    await expect(page.getByText('May be hidden on the page')).toBeVisible();
     await expect(page.getByRole('switch', { name: 'Health insurance' })).not.toBeChecked();
     await auditA11y(page, testInfo, 'bot-sources-review', { strict: true });
     await noSideways(app);
@@ -86,7 +86,8 @@ test.describe('Sources', () => {
     await app.goto(LIST);
     await expect(page.getByRole('article')).toHaveCount(7);
     if ((page.viewportSize()?.width ?? 1440) >= 1024) {
-      await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: /^Bot knowledge\s*, 2 sources to review$/ })).toBeVisible();
+      // Two with text to review, and the live link that could not be read for days (S33).
+      await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: /^Bot knowledge\s*, 3 sources to review$/ })).toBeVisible();
     }
     await auditA11y(page, testInfo, 'bot-sources-list', { strict: true });
     await noSideways(app);

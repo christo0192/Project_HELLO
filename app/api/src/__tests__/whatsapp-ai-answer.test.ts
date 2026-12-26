@@ -361,6 +361,8 @@ describe('N70: the worker sends one message, the line in front', () => {
     expect(await tick('christy', { action: 'yes', reply: 'Great.' }, 'are you a bot? ok call me')).toEqual([{ fn: 'led', args: ['again', { xpp: false }, LINE.christy, NOW] }]);
     // An open time question: her words do not go, so the question they asked decides.
     expect(await tick('christy', { action: 'reply', reply: "Yes, I'm an AI assistant." }, 'you are a bot right', { item: { time_open: true } })).toEqual([{ fn: 'led', args: ['again', { xpp: false }, LINE.christy, NOW] }]);
+    // N54, N100: the model fails and they said more: the open question goes again behind the line, and the team is told.
+    expect(await tick('christy', null, ['you are a bot right', 'I can only join in January.'], { item: { time_open: true } })).toEqual([{ fn: 'led', args: ['again', { xpp: false, team: true }, LINE.christy, NOW] }]);
     // Neither can be settled: the no-detail line, with the answer in front of it, listed for staff.
     const broken = await tick('christy', { action: 'schedule', reply: '' }, 'are you a bot? call me at 5 pm', { book: true, led: { status: 'db_error' } });
     expect(broken.at(-1)).toMatchObject({ fn: 'chat', args: ['reply', expect.stringContaining(`${LINE.christy} `), 'handoff', NOW] });

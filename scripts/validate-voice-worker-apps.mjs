@@ -70,6 +70,14 @@
 //      per-machine name pattern accepts, and WORKER_ORCHESTRATION = "worker"),
 //      since without it the worker reads the flag and silently stays on the
 //      shared name.
+//  13. THE INBOUND PHONE APP (M065). fly.phone-inbound.toml is the phone worker
+//      that answers calls made to us. It must equal fly.phone.toml in build,
+//      machine size, region, kill_timeout and every [env] value, except the
+//      named list in INBOUND_OWN / INBOUND_ABSENT, so a screening setting can
+//      never be changed for one lane only. It must be named, never
+//      orchestrated, restarted by Fly after a crash only, and start its own
+//      entry file. Its dispatch name must be the API's PHONE_INBOUND_AGENT_NAME
+//      when the API states one (the same silent failure as rule 6).
 
 import { readFileSync } from "node:fs";
 import { APPROVED_WORKER_REGIONS, assertPolicyConsistent, checkPrimaryRegion } from "./fly-region-policy.mjs";
@@ -288,6 +296,97 @@ export function checkPhoneDrainBudget({ killTimeout, drain, shutdown }) {
   return problems;
 }
 
+/** Keys the inbound app sets by itself: fixed value, or a rule for it. */
+export const INBOUND_OWN = {
+  PHONE_AGENT_NAME: /^phone-inbound$/,
+  PHONE_INBOUND_MODE: /^true$/,
+  PHONE_INBOUND_TIME_GREETING: /^(on|off)$/,
+  PHONE_PARTICIPANT_WAIT_SEC: /^20$/,
+  WORKER_CONTEXT_RESOLVE_BACKOFF_SEC: /^[0-9]+(\.[0-9]+)?$/,
+};
+const INBOUND_OPTIONAL = ["WORKER_CONTEXT_RESOLVE_BACKOFF_SEC"];
+/** Keys of the outbound app that must not exist on the inbound app. */
+export const INBOUND_ABSENT = ["WORKER_ORCHESTRATION", "PHONE_PER_MACHINE_AGENT_NAME"];
+
+/** Everything outside [env] and comments, one trimmed line per entry, by table. */
+function tables(text) {
+  const out = { "": [] };
+  let at = "";
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\r$/, "").trim();
+    if (line === "" || line.startsWith("#")) continue;
+    if (/^\[[^=]*\]$/.test(line)) { at = line; out[at] = [...(out[at] ?? []), "+"]; continue; }
+    out[at].push(line.replace(/\s+#[^"]*$/, "").replace(/\s*=\s*/, " = "));
+  }
+  return out;
+}
+
+/**
+ * Rule 13, pure and exported for the test: the inbound config against the outbound one.
+ * `apiName` is the API's PHONE_INBOUND_AGENT_NAME, "" or undefined when it states none.
+ */
+export function checkInboundConfig({ text, phoneText, apiName }) {
+  const problems = [];
+  const L = "fly.phone-inbound.toml";
+  const mine = tables(text);
+  const theirs = tables(phoneText);
+  if (JSON.stringify(topLevelStringAll(text, "app")) !== '["project-hello-phone-inbound"]') {
+    problems.push(`${L} app must be project-hello-phone-inbound, stated once`);
+  }
+  const flat = (t) => t.filter((l) => !/^app\s*=/.test(l)).sort();
+  for (const [name, a, b] of [
+    ["the top-level keys", flat(mine[""]), flat(theirs[""])],
+    ["[build]", mine["[build]"], theirs["[build]"]],
+    ["[[vm]]", mine["[[vm]]"], theirs["[[vm]]"]],
+  ]) {
+    if (JSON.stringify([...(a ?? [])].sort()) !== JSON.stringify([...(b ?? [])].sort())) {
+      problems.push(`${L} ${name} must equal fly.phone.toml`);
+    }
+  }
+  const extra = Object.keys(mine).filter((t) => !["", "[build]", "[[vm]]", "[env]", "[experimental]", "[[restart]]"].includes(t));
+  if (extra.length) problems.push(`${L} must not declare ${extra.join(", ")} (a private worker, no service, no swap)`);
+  if (JSON.stringify(mine["[experimental]"]) !== JSON.stringify(["+", 'entrypoint = ["python", "phone_inbound_worker.py", "start"]'])) {
+    problems.push(`${L} must start phone_inbound_worker.py by [experimental] entrypoint and set nothing else there`);
+  }
+  if (JSON.stringify(mine["[[restart]]"]) !== JSON.stringify(["+", 'policy = "on-failure"', "retries = 100"])) {
+    problems.push(`${L} must restart on-failure with retries = 100: a crash of the parent is restarted, and with exit 0 the machine must stay stopped`);
+  }
+
+  const envLines = (t) => (t["[env]"] ?? []).filter((l) => l !== "+");
+  const parse = (lines) => {
+    const map = new Map();
+    for (const line of lines) {
+      const m = line.match(/^([A-Za-z0-9_]+) = "([^"]*)"$/);
+      if (!m) problems.push(`${L} or fly.phone.toml has an [env] line this check cannot read: ${line.split("=")[0].trim()}`);
+      else if (map.has(m[1])) problems.push(`${m[1]} is stated twice in one [env]`);
+      else map.set(m[1], m[2]);
+    }
+    return map;
+  };
+  const env = parse(envLines(mine));
+  const phone = parse(envLines(theirs));
+  for (const [key, rule] of Object.entries(INBOUND_OWN)) {
+    if (!env.has(key)) {
+      if (!INBOUND_OPTIONAL.includes(key)) problems.push(`${L} must set ${key}`);
+    } else if (!rule.test(env.get(key))) {
+      problems.push(`${L} ${key} has a value that is not allowed (${JSON.stringify(env.get(key))})`);
+    }
+  }
+  for (const key of INBOUND_ABSENT) {
+    if (env.has(key)) problems.push(`${L} must NOT set ${key}: it belongs to the outbound pool`);
+  }
+  const special = new Set([...Object.keys(INBOUND_OWN), ...INBOUND_ABSENT]);
+  for (const key of new Set([...env.keys(), ...phone.keys()])) {
+    if (special.has(key) || env.get(key) === phone.get(key)) continue;
+    problems.push(`${key} must be the same in ${L} and fly.phone.toml (got ${JSON.stringify(env.get(key))} and ${JSON.stringify(phone.get(key))})`);
+  }
+  const wanted = (apiName ?? "").trim();
+  if (wanted !== "" && wanted !== env.get("PHONE_AGENT_NAME")) {
+    problems.push(`phone_inbound_agent_name_mismatch: the API dispatches inbound calls to ${JSON.stringify(wanted)} but the worker registers as ${JSON.stringify(env.get("PHONE_AGENT_NAME"))}`);
+  }
+  return problems;
+}
+
 /**
  * R1 has its own shutdown budget and is never valid on the phone app.
  *
@@ -327,6 +426,12 @@ export function checkR1DrainBudget({ killTimeout, drain, shutdown, mode }) {
 if (isMain) {
 const browser = read("fly.toml");
 const phoneCfg = read("fly.phone.toml");
+// Fixtures of the older rules carry two files; the real folder must hold all three.
+const inboundCfg = (() => {
+  try { return readFileSync(path.join(dir, "fly.phone-inbound.toml"), "utf8"); } catch { return null; }
+})();
+ok(inboundCfg !== null || Boolean(process.argv[2]), "missing config: app/voice-livekit/fly.phone-inbound.toml");
+const INBOUND = inboundCfg === null ? [] : [["fly.phone-inbound.toml", inboundCfg]];
 
 // ── 1 & 2. App identity and named/unnamed posture ────────────────────────
 const browserApp = topLevelString(browser, "app");
@@ -386,8 +491,8 @@ ok(typeof phoneName === "string" && phoneName.trim().length > 0, "fly.phone.toml
 // ── 3. Distinct apps ──────────────────────────────────────────────────────
 ok(browserApp && phoneApp && browserApp !== phoneApp, "browser and phone workers must be distinct Fly apps");
 
-// ── 4. No public service on either worker ────────────────────────────────
-for (const [label, text] of [["fly.toml", browser], ["fly.phone.toml", phoneCfg]]) {
+// ── 4. No public service on any worker ───────────────────────────────────
+for (const [label, text] of [["fly.toml", browser], ["fly.phone.toml", phoneCfg], ...INBOUND]) {
   ok(!/^\s*\[http_service\]/m.test(text), `${label} must not declare an [http_service] (worker, no public ingress)`);
   ok(!/^\s*\[\[services\]\]/m.test(text), `${label} must not declare [[services]] (worker, no public ingress)`);
 }
@@ -408,7 +513,7 @@ const FORBIDDEN_SECRET_KEYS = [
   // caught where the old value-shape regex could not.
   "PHONE_SIP_TRUNK_ID",
 ];
-for (const [label, text] of [["fly.toml", browser], ["fly.phone.toml", phoneCfg]]) {
+for (const [label, text] of [["fly.toml", browser], ["fly.phone.toml", phoneCfg], ...INBOUND]) {
   for (const key of FORBIDDEN_SECRET_KEYS) {
     ok(!hasEnvKey(text, key), `${label} must not bake secret env ${key} (inject as a runtime Fly app secret)`);
   }
@@ -572,6 +677,7 @@ const REGION_SCOPED = [
   ...(watchFlyText !== null ? [["app/r1-watch/fly.toml", watchFlyText]] : []),
   ...(brainFlyText !== null ? [["app/hiku-brain/fly.toml", brainFlyText]] : []),
   ...(scorerFlyText !== null ? [["app/accent-scorer/fly.toml", scorerFlyText]] : []),
+  ...INBOUND,
 ];
 for (const [label, text] of REGION_SCOPED) {
   const declared = topLevelStringAll(text, "primary_region");
@@ -684,6 +790,16 @@ ok(AGREEMENT_OK,
 // Surface the state as a stable code even on success — the pre-canary silent
 // state must be visible/auditable, not merely absent (H-1 was invisible before).
 notes.push(`phone_agent_name_state=${agreementState}`);
+
+// ── 13. The inbound phone app (M065) ─────────────────────────────────────
+// Its drain budget, kill_timeout and region values are fly.phone.toml's own (equality), which
+// the rules above have already checked.
+if (inboundCfg !== null) {
+  const flyName = envValue(readApiOptional("fly.toml") ?? "", "PHONE_INBOUND_AGENT_NAME");
+  const inboundApiName = flyName !== undefined ? flyName : envFileValue(readApiOptional(".env.example"), "PHONE_INBOUND_AGENT_NAME");
+  for (const problem of checkInboundConfig({ text: inboundCfg, phoneText: phoneCfg, apiName: inboundApiName })) ok(false, problem);
+  notes.push(`phone_inbound_agent_name_state=${(inboundApiName ?? "").trim() === "" ? "api_silent" : "names_agree"}`);
+}
 
 // ── 9. Orchestration posture (deliverable 2) ─────────────────────────────
 // An app that declares on-demand orchestration must be able to scale to zero

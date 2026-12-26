@@ -92,6 +92,12 @@ export async function hasConsentFor(
   return { ok: missing.length === 0, missing };
 }
 
+/**
+ * `consent_records.source` of an entry a staff member makes here. The address and browser on such a row are the
+ * staff member's, and `proof.recorded_by` is their id: it never reads as the candidate's own answer.
+ */
+const STAFF_ENTRY = 'staff_entry';
+
 // ── POST /api/consent/submit ─────────────────────────────────────────
 // Submit a consent record (accept or decline specific consent types).
 
@@ -126,10 +132,11 @@ consentRouter.post(
           proof: {
             ...(proof ?? {}),
             captured_at: proof?.captured_at ?? now,
+            recorded_by: req.authUser?.id ?? null,
           },
           expires_at: expires_at ?? null,
           classification_level: 3, // Confidential PII (proof may contain PII)
-          source: 'candidate_portal',
+          source: STAFF_ENTRY,
           ip_address: req.ip ?? null,
           user_agent: req.headers['user-agent'] ?? null,
         })
@@ -306,9 +313,10 @@ consentRouter.post(
             withdrawn_at: now,
             withdrawn_types: toRemove,
             reason: reason ?? null,
+            recorded_by: req.authUser?.id ?? null,
           },
           classification_level: 3,
-          source: 'candidate_portal',
+          source: STAFF_ENTRY,
           ip_address: req.ip ?? null,
           user_agent: req.headers['user-agent'] ?? null,
         })
