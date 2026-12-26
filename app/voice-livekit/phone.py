@@ -5818,6 +5818,13 @@ _CALLBACK_NEGATION_RE = re.compile(
 )
 
 
+#: "don't call me at 5 pm": that clock is refused, never the one to book.
+_CALLBACK_CLOCK_REFUSED_RE = re.compile(
+    r"\bdo(?:n'?t|\s+not)\s+call\s+(?:me\s+)?(?:back\s+)?(?:(?:at|around|by)\s+)?$",
+    re.IGNORECASE,
+)
+
+
 def _callback_day_mentions(low: str) -> tuple[list[str], int]:
     """Review fix: the day words a reply names, minus the negated ones.
 
@@ -6006,6 +6013,8 @@ def parse_callback_time_ist(
         if negated_days and clocks > 1:
             return None
         if resolved_hm is not None:
+            continue
+        if _CALLBACK_CLOCK_REFUSED_RE.search(time_search[:m_time.start()]):
             continue
         hour_text = m_time.group("hour")
         hour = int(hour_text)

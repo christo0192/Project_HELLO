@@ -5502,6 +5502,77 @@ _OPT_OUT_RE = re.compile(
     r"remove (?:my|this) number|take me off",
     re.IGNORECASE,
 )
+
+#: "Don't call me NOW": the pattern above also matches a turn that only refuses
+#: a TIME ("don't call me tomorrow, call me on Monday"), and an opt-out writes a
+#: permanent do-not-call row. `_opt_out_is_not_now` reads those turns as the
+#: call-back request they are. Rule for doubt: a clear "never" beside a time, or
+#: a bare "don't call me" with no other time, stays an opt-out.
+_NOT_NOW_DAY = (
+    r"(?:today|tonight|tomorrow|(?:on\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)days?|"
+    r"(?:on\s+)?week(?:days?|ends?)|(?:this|next)\s+(?:morning|afternoon|evening|night|week|month)|"
+    r"(?:in\s+the|in|during(?:\s+the)?)\s+(?:morning|afternoon|evening|night|"
+    r"(?:office|working|work|business|college|class|lunch)\s+(?:hours?|times?|timings?)))\b"
+)
+_NOT_NOW_TIME = (
+    r"(?:" + _NOT_NOW_DAY + r"|(?:(?:right|just)\s+)?now\b|at\s+the\s+moment\b|"
+    r"(?:at\s+)?this\s+(?:time|moment)\b|at\s+(?:night|noon|lunch|work|\d)|"
+    r"(?:before|till|until|while|during|after)\s+"
+    r"(?!i\s+(?:call|say|tell|ask)\b|(?<=after\s)(?:today|this|that|now)\b)\w|"
+    r"for\s+(?:now|some\s+time)\b)"
+)
+#: The refused time right after the "don't call me" (not across a comma, and
+#: never "now onwards") ...
+_NOT_NOW_AFTER_RE = re.compile(
+    r"\s+(?:(?:please|sir|madam|ma'?am)\s+)?" + _NOT_NOW_TIME
+    + r"(?!\s+(?:itself\s+)?on\s?wards?\b)", re.IGNORECASE)
+#: ... or opening its clause ("today please don't call me"; never "from today").
+_NOT_NOW_BEFORE_RE = re.compile(
+    r"(?:^|[,.;!?])\s*(?:(?:please|sir|so|but|and)\s+)?" + _NOT_NOW_DAY
+    + r"\s+(?:please\s+)?$", re.IGNORECASE)
+#: ... or a call ASKED FOR at another time in the rest of the turn. It opens its
+#: clause or follows a polite form: "every day you call me at 9" is a complaint.
+_NOT_NOW_AT = (
+    r"(?:only\s+)?(?:later\b|any\s?time\s+(?:after|before|on|in)\b|" + _NOT_NOW_TIME + r")"
+)
+_NOT_NOW_CALL_AT_RE = re.compile(
+    r"(?:^|[|,.;!?]\s*|\b(?:please|kindly|just|instead|sir|but|"
+    r"(?:can|could|will|would|may)\s+you)\s+)"
+    r"call\s+(?:me\s+)?(?:back\s+)?(?:again\s+)?" + _NOT_NOW_AT, re.IGNORECASE)
+_NOT_NOW_CALL_AGAIN_AT_RE = re.compile(
+    r"\bcall\s+(?:me\s+)?(?:back\s+)?again\s+" + _NOT_NOW_AT, re.IGNORECASE)
+#: A "never", or a refusal of the job itself, anywhere in the turn.
+_NOT_NOW_NEVER_RE = re.compile(
+    r"\b(?:again|ever|never(?!\s+mind)|forever|any\s?more|permanently|for\s+good|at\s+all|"
+    r"in\s+(?:the\s+)?future|or\s+(?:later|any\w*)|leave\s+me\s+alone|fed\s+up|no\s+need|"
+    r"(?:stop|remove|delete)\s+(?:me|my|this|it|call\w*|contact\w*|disturb\w*|bother\w*)|"
+    r"(?:complain|harass)\w*|spam|scam|fraud|withdraw\w*|not\s+looking|no\s+interest|uninterested|"
+    r"(?:not|no\s+longer|no\s+more|n't)\s+(?:(?:at\s+all|really|very|even|that|so)\s+)?interested|"
+    r"(?:some|any)(?:one|body)\s+else|many\s+times|disturbing|placed|take\s+my\s+number|"
+    r"(?:another|other)\s+(?:job|company|offer)|"
+    r"(?:don'?t|do\s+not|no\s+longer)\s+(?:want|need)(?!\s+to\s+(?:talk|speak|discuss|disturb|miss)\b)|"
+    r"(?:got|found|have|joined)\s+(?:(?:a|an|another|one|some|new|other)\s+)*"
+    r"(?:job|company|organi[sz]ation|offer)\b(?!\s+(?:interview|meeting|call)))\b",
+    re.IGNORECASE)
+
+
+def _opt_out_is_not_now(value: str) -> bool:
+    """True when every "don't call me" in the turn only refuses a time."""
+    bare = list(_OPT_OUT_RE.finditer(value))
+    if not bare or any(
+            re.search(r"again|ever|stop|remove|take", m.group(), re.IGNORECASE) for m in bare):
+        return False
+    # What is left when the refusals are cut out: a "call me later" found in it
+    # is a request, never the tail of "don't call me later".
+    rest = _OPT_OUT_RE.sub(" | ", value)
+    # "Call me again tomorrow" asks for a call; every other "again" is a never.
+    if _NOT_NOW_NEVER_RE.search(_NOT_NOW_CALL_AGAIN_AT_RE.sub(" ", rest)):
+        return False
+    return bool(_NOT_NOW_CALL_AT_RE.search(rest)) or all(
+        _NOT_NOW_AFTER_RE.match(value, m.end())
+        or _NOT_NOW_BEFORE_RE.search(value[:m.start()]) for m in bare)
+
+
 #: Checked BEFORE the affirmative, so anything matching here ends the call.
 #:
 #: THE `no problem` DEFECT. `^\s*(?:no|...)` matched the leading "no" of
@@ -5893,11 +5964,12 @@ def classify_answer_text(
         return phone.CLASSIFY_MACHINE
     if _WRONG_NUMBER_RE.search(value):
         return phone.CLASSIFY_WRONG_NUMBER
-    if _OPT_OUT_RE.search(value):
+    not_now = _opt_out_is_not_now(value)
+    if _OPT_OUT_RE.search(value) and not not_now:
         return phone.CLASSIFY_OPT_OUT
     if phone.phone_preconsent_end_requested(value):
         return phone.CLASSIFY_END_REQUESTED
-    if (phone.phone_preconsent_callback_requested(value)
+    if ((not_now or phone.phone_preconsent_callback_requested(value))
             and not _RECORDING_CONFLICT_RE.search(value)
             and not re.search(r"\bnot interested\b", value, re.IGNORECASE)):
         # M036 S08: a carrier message is never scheduled around (re-ask).
