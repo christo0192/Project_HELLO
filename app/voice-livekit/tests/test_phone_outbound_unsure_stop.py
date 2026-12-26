@@ -134,12 +134,17 @@ KEEP_ME = (
     "Please do not delete my details.", "Don't take me off your list.", "Don't take my number off the list.",
     "Never delete my number.", "Don't block my number.", "Please don't remove me from the list, I want this job.",
     "I don't want you to remove my number.", "You should not delete my number.", "Mera number delete mat karo.",
-    "Mera number mat hatao.", "Did you delete my number?")
+    "Mera number mat hatao.", "Did you delete my number?",
+    # Hopes and fears.
+    "I hope you didn't delete my number.", "I hope you won't delete my number.", "I hope you don't remove me from the list.",
+    "I am afraid you deleted my number.", "I'm worried you will remove my number.", "Hopefully you didn't block my number.")
 REMOVE_ME = (
     "Why don't you just remove my number.", "You don't remove my number, stop calling me.",
     "Don't call me and remove my number.", "Don't call me again, delete my number.",
     "Please remove my number, don't call.", "Remove my number from your list.",
-    "Don't delete my number, just stop calling me.")
+    "Don't delete my number, just stop calling me.",
+    "I never want you to call me again.", "I don't ever want you to call me again.", "I hope you delete my number.",
+    "I hope you never call me again.", "I hope you stop calling me.")
 
 
 class TestKeepMyNumber(unittest.TestCase):

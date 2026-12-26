@@ -11444,8 +11444,10 @@ _ASKS_ABOUT_NUMBER_RE = re.compile(
 
 
 def _without_keep_number(value: str) -> str:
-    """The turn without what asks us to KEEP them: "don't delete my number"."""
-    return _ASKS_ABOUT_NUMBER_RE.sub(" ", phone_inbound.without_keep_requests(value))
+    """The turn without what asks us to KEEP them ("don't delete my number"),
+    and "I never want you to call me" in plain words."""
+    return _ASKS_ABOUT_NUMBER_RE.sub(
+        " ", phone_inbound.in_plain_words(phone_inbound.without_keep_requests(value)))
 
 
 #: ONE READER FOR BOTH MOMENTS. `_ask_clean` first writes a turn the same way
@@ -11907,7 +11909,7 @@ def _only_a_stop(text: Any, *, sure: bool = False) -> bool:
     if re.search(r"\bsa(?:id|y) sorry\b", str(text), re.IGNORECASE):
         return False
     if not sure:  # "why don't you delete my number?" is an order, in a tone worth a question
-        clean = re.sub(r"\bwhy do not you (?=(?:just )?(?:delete|remove|take|stop)\b)", "please ", clean)
+        clean = re.sub(r"\b(?:why do not|i hope) you (?=(?:just )?(?:delete|remove|take|stop)\b)", "please ", clean)
     if "?" in clean and not re.search(r"\b(?:(?:can|could|will|would) you|please)\b", clean):
         return False
     clean, said = _ASK_SAID_RE.subn(" ", clean)
