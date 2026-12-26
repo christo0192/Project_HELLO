@@ -273,10 +273,10 @@ ok(!/\bwrite\b/.test(perm), "permissions must not grant any write scope");
 
 // 10. Manual recovery valve exposes the full service matrix
 ok(/workflow_dispatch:/.test(wf), "must expose a workflow_dispatch recovery valve");
-ok(/options:\s*\[api, browser-voice, phone-voice, both, all\]/.test(wf), "manual dispatch must offer api|browser-voice|phone-voice|both|all");
+ok(/options:\s*\[api, browser-voice, phone-voice, phone-inbound, both, all\]/.test(wf), "manual dispatch must offer api|browser-voice|phone-voice|phone-inbound|both|all");
 // 'both' = api + browser-voice (no phone); 'all' = every app including phone.
 ok(/both\)\s*api=true; voice=true ;;/.test(detect), "'both' must select api + browser-voice only (never phone)");
-ok(/all\)\s*api=true; voice=true; phone=true ;;/.test(detect), "'all' must select api + browser-voice + phone-voice");
+ok(/all\)\s*api=true; voice=true; phone=true; phone_inbound=true ;;/.test(detect), "'all' must select api + browser-voice + phone-voice + phone-inbound");
 ok(/phone-voice\)\s*phone=true ;;/.test(detect), "'phone-voice' must select only the phone app");
 
 // ── 11. On-demand orchestration deploy reconciliation ────────────────────
@@ -880,13 +880,14 @@ const posixPath = (p) => p.replace(/\\/g, "/");
   };
 
   const r1Only = select(["app/voice-livekit/r1_session.py"]);
+  ok(r1Only !== null && r1Only.phone_inbound === "true", "a worker change must also select the inbound phone app: it runs the same image");
   ok(r1Only !== null && r1Only.voice === "true" && r1Only.phone === "true" && r1Only.api === "false",
     "a merge that changes only an R1 module under app/voice-livekit must select BOTH voice apps (and not the api): it is a phone release");
   const apiOnly = select(["app/api/src/app.ts"]);
-  ok(apiOnly !== null && apiOnly.api === "true" && apiOnly.voice === "false" && apiOnly.phone === "false",
+  ok(apiOnly !== null && apiOnly.api === "true" && apiOnly.voice === "false" && apiOnly.phone === "false" && apiOnly.phone_inbound === "false",
     "an api-only merge must NOT select the voice apps (the decision is not constant)");
   const docsOnly = select(["docs/runbooks/r1-operations.md"]);
-  ok(docsOnly !== null && docsOnly.api === "false" && docsOnly.voice === "false" && docsOnly.phone === "false",
+  ok(docsOnly !== null && docsOnly.api === "false" && docsOnly.voice === "false" && docsOnly.phone === "false" && docsOnly.phone_inbound === "false",
     "a docs-only merge must select no app");
 
   const runbook = readFileSync(path.join(root, "docs/runbooks/r1-operations.md"), "utf8").replace(/\r/g, "");
@@ -915,6 +916,125 @@ const posixPath = (p) => p.replace(/\\/g, "/");
       ok(pattern.test(section), `the PR-4a phone-release section must ${what}`);
     }
   }
+}
+
+// ── 14. M065: the inbound phone app ───────────────────────────────────────
+{
+  const inbound = jobBlock("deploy-phone-inbound");
+  ok(Boolean(inbound), "deploy-phone-inbound must exist");
+  const job = inbound || "";
+  ok(/phone_inbound:\s*\$\{\{\s*steps\.decide\.outputs\.phone_inbound\s*\}\}/.test(detect), "detect must output phone_inbound");
+  ok(/phone-inbound\)\s*phone_inbound=true ;;/.test(detect), "'phone-inbound' must select only the inbound app");
+
+  // It waits for the API (its worker needs the API's route), and a failed API deploy stops it.
+  ok(/needs:\s*\[detect, migrate-production, deploy-api\]/.test(job), "deploy-phone-inbound must wait for the migrations and the API");
+  const cond = (job.match(/\n    if: >-\n([\s\S]*?)\n    runs-on:/) || ["", ""])[1].replace(/\s+/g, " ").trim();
+  ok(cond !== "", "deploy-phone-inbound must carry a condition of its own");
+  // Evaluate the real condition: GitHub's operators are JavaScript's for these strings.
+  const runs = (selected, migrate, apiResult, cancelled = false) => {
+    const js = cond.replace(/!cancelled\(\)/g, String(!cancelled))
+      .replace(/needs\.detect\.outputs\.phone_inbound/g, JSON.stringify(selected))
+      .replace(/needs\.migrate-production\.result/g, JSON.stringify(migrate))
+      .replace(/needs\.deploy-api\.result/g, JSON.stringify(apiResult));
+    if (/needs\.|\(\)/.test(js)) return null;
+    return new Function(`return (${js});`)();
+  };
+  ok(runs("true", "success", "success") === true, "it must run after a successful API deploy");
+  ok(runs("true", "success", "skipped") === true, "it must run when the API had nothing to deploy");
+  ok(runs("true", "success", "failure") === false, "it must NOT run after a failed API deploy");
+  ok(runs("true", "success", "cancelled") === false, "it must NOT run after a cancelled API deploy");
+  ok(runs("true", "failure", "skipped") === false, "it must NOT run after a failed migration");
+  ok(runs("false", "success", "success") === false && runs("", "success", "success") === false, "it must NOT run when it is not selected");
+  ok(runs("true", "success", "success", true) === false, "it must NOT run in a cancelled workflow");
+
+  // Token isolation, both ways, and its own queue.
+  ok(/secrets\.FLY_API_TOKEN_PHONE_INBOUND\b/.test(job), "deploy-phone-inbound must use FLY_API_TOKEN_PHONE_INBOUND");
+  ok([...job.matchAll(/secrets\.(\w+)/g)].every((m) => m[1] === "FLY_API_TOKEN_PHONE_INBOUND"), "deploy-phone-inbound must reference no other secret");
+  ok(!/FLY_API_TOKEN_PHONE_INBOUND/.test(api + voice + phone + migration + detect), "no other job may reference the inbound token");
+  ok(!/SUPABASE_DB_URL/.test(job), "deploy-phone-inbound must not receive the database credential");
+  ok(/group:\s*fly-deploy-phone-inbound\n/.test(job) && /cancel-in-progress:\s*false/.test(job), "deploy-phone-inbound needs its own concurrency group with cancel-in-progress: false");
+  ok(/flyctl deploy --remote-only --config fly\.phone-inbound\.toml -a project-hello-phone-inbound/.test(job), "it must deploy its own config to its own app");
+  ok(!/deploy-voice-orchestration|WORKER_ORCHESTRATION/.test(job), "it must never run the on-demand orchestration script");
+  ok(!/project-hello-(voice|phone-voice|api)\b/.test(job), "it must not name another app");
+
+  // The count: read-only, never failing the migration job.
+  ok(/phone_inbound_live:\s*\$\{\{\s*steps\.inboundlive\.outputs\.count\s*\}\}\s*\n\s*phone_inbound_live_checked_at:\s*\$\{\{\s*steps\.inboundlive\.outputs\.checked_at\s*\}\}/.test(migration),
+    "migrate-production must export the inbound count and its timestamp");
+  ok(/id: inboundlive\s*\n\s*if: needs\.detect\.outputs\.phone_inbound == 'true'/.test(migration), "the inbound count must run when the inbound app deploys");
+  const count = stepScript(migration, "Count live inbound calls") || "";
+  ok(/kind = 'inbound'/.test(count) && /'admitted','ringing','answered_unclassified','human','machine'/.test(count) && /ended_at > now\(\) - interval '5 minutes'/.test(count),
+    "the inbound count must count live calls and calls whose recording may still be uploading");
+  ok(!/\b(insert|update|delete|alter|drop|truncate)\b/i.test(count.replace(/--db-url/g, "")) && !/exit 1/.test(count), "the inbound count must be a SELECT that never fails the job");
+  const runScript = (script, files, env) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "inbound-stub-"));
+    try {
+      for (const [name, body] of Object.entries(files)) {
+        writeFileSync(path.join(dir, name), body);
+        chmodSync(path.join(dir, name), 0o755);
+      }
+      writeFileSync(path.join(dir, "github_output"), "");
+      const full = { ...process.env, PATH: prependPath(dir), STUB: posixPath(dir), GITHUB_OUTPUT: posixPath(path.join(dir, "github_output")), ...env };
+      const r = spawnSync("bash", ["-c", script], { encoding: "utf8", env: full });
+      let calls = "";
+      try { calls = readFileSync(path.join(dir, "calls"), "utf8"); } catch { /* none */ }
+      return { code: r.status, out: (r.stdout || "") + (r.stderr || ""), outputs: readFileSync(path.join(dir, "github_output"), "utf8"), calls };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const npx = (answer) => ({ npx: `#!/usr/bin/env bash\n${answer}\n` });
+  for (const [answer, want] of [["echo '[{\"live_inbound\": 2}]'", "2"], ["echo '[{\"live_inbound\":0}]'", "0"], ["echo nonsense", "unknown"], ["exit 1", "unknown"]]) {
+    const r = runScript(count, npx(answer), { SUPABASE_DB_URL: "postgres://stub" });
+    ok(r.code === 0 && new RegExp(`^count=${want}$`, "m").test(r.outputs) && /^checked_at=\d+$/m.test(r.outputs),
+      `inbound count for [${answer}] must be ${want}, got ${r.code}: ${r.outputs}`);
+  }
+
+  // The guard comes first and passes only a fresh, exact 0.
+  const steps = job.split("\n").filter((l) => /^\s*- (name|uses):/.test(l));
+  ok(/Refuse while an inbound call is live/.test(steps[0] || ""), `the inbound guard must be the first step, got: ${steps[0]}`);
+  ok(/INBOUND_LIVE:\s*\$\{\{\s*needs\.migrate-production\.outputs\.phone_inbound_live\s*\}\}/.test(job), "the guard must read the count of migrate-production");
+  const guard = stepScript(job, "Refuse while an inbound call is live") || "exit 9";
+  const now = Math.floor(Date.now() / 1000);
+  for (const [live, at, pass] of [["0", now - 30, true], ["1", now - 30, false], ["unknown", now, false], ["", now, false], ["0", "", false], ["0", now - 901, false], ["-1", now, false]]) {
+    const r = runScript(guard, {}, { INBOUND_LIVE: live, INBOUND_LIVE_CHECKED_AT: String(at), INBOUND_LIVE_MAX_AGE_SEC: "900" });
+    ok((r.code === 0) === pass, `inbound guard with live=${live || "(empty)"} at=${at}: expected ${pass ? "pass" : "refusal"}, got ${r.code}: ${r.out}`);
+  }
+
+  // The proof: started if asleep, parked AFTER the release, then suspended by the API.
+  const verify = stepScript(job, "Verify the new image parks and is suspended") || "exit 9";
+  const hasJq = spawnSync("bash", ["-c", "command -v jq"], { encoding: "utf8" }).status === 0;
+  // Where jq is missing (a Windows checkout) a stand-in answers the two filters this step uses.
+  const jq = hasJq ? {} : { jq: [
+    "#!/usr/bin/env bash", 'm=""; [ "$2" = "--arg" ] && m="$4"',
+    "node -e 'const l=JSON.parse(require(\"fs\").readFileSync(0,\"utf8\"));const m=process.argv[1];for(const x of l){if(m){if(x.id===m)console.log(x.state)}else if(x.state!==\"destroyed\")console.log(x.id)}' \"$m\"",
+  ].join("\n") };
+  const prove = ({ first, after, log, sleepsAt = 3, watermark = "2026-01-01T00:00:00", wait = "90" }) => runScript(verify, {
+    ...jq,
+    sleep: "#!/usr/bin/env bash\nexec /usr/bin/sleep 0.2\n",
+    flyctl: [
+      "#!/usr/bin/env bash",
+      'echo "$*" >> "$STUB/calls"',
+      'n=$(cat "$STUB/n" 2>/dev/null || echo 0)',
+      'case "$1 $2" in',
+      `  "machine list") echo $((n+1)) > "$STUB/n"; s=${JSON.stringify(first)}; if [ "$n" -ge 2 ]; then s=started; fi; if [ "$n" -ge ${sleepsAt} ]; then s=${JSON.stringify(after)}; fi`,
+      '    if [ "$s" = none ]; then echo "[]"; else echo "[{\\"id\\":\\"m1\\",\\"state\\":\\"$s\\"}]"; fi ;;',
+      `  logs*) echo ${JSON.stringify(log)} ;;`,
+      "esac",
+    ].join("\n"),
+  }, { WATERMARK: watermark, APP: "stub-app", WAIT_SEC: wait, POLL_SEC: "1" });
+  const parkedLine = "2026-02-01T00:00:00Z app[m1] sin [info] phone_inbound inbound_parked sockets=0";
+  const asleep = prove({ first: "suspended", after: "suspended", log: parkedLine });
+  ok(asleep.code === 0 && /machine start m1 -a stub-app/.test(asleep.calls), `a machine that was asleep must be started and proven, got ${asleep.code}: ${asleep.out}`);
+  const awake = prove({ first: "started", after: "suspended", log: parkedLine });
+  ok(awake.code === 0 && !/machine start/.test(awake.calls), `a machine that is up must not be started again, got ${awake.code}: ${awake.out}`);
+  const old = prove({ first: "suspended", after: "suspended", log: parkedLine, watermark: "2026-03-01T00:00:00", wait: "2" });
+  ok(old.code !== 0 && /did not park and go to sleep/.test(old.out), `a parking of the previous image must not count, got ${old.code}: ${old.out}`);
+  const stays = prove({ first: "suspended", after: "started", log: parkedLine, wait: "2" });
+  ok(stays.code !== 0 && /state: started/.test(stays.out), `a machine that never sleeps must fail the job, got ${stays.code}: ${stays.out}`);
+  const none = prove({ first: "none", after: "none", log: "" });
+  ok(none.code !== 0 && /has no machine/.test(none.out), `an app without a machine must fail the job, got ${none.code}: ${none.out}`);
+  const blank = prove({ first: "suspended", after: "suspended", log: parkedLine, watermark: "" });
+  ok(blank.code !== 0 && blank.calls === "", `an empty watermark must be refused before anything is touched, got ${blank.code}: ${blank.out}`);
 }
 
 if (failures.length) {

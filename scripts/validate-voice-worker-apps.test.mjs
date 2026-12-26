@@ -691,6 +691,58 @@ for (const [label, phone, apiEnv, apiFly] of AGREE_NEG) {
   }
 }
 
+// Rule 13 (M065): the inbound phone app equals the outbound one except the named list.
+{
+  const mod = await import(pathToFileURL(validator).href);
+  const real = (name) => readFileSync(path.join(here, "../app/voice-livekit", name), "utf8").replace(/\r/g, "");
+  const inbound = real("fly.phone-inbound.toml");
+  const phone = real("fly.phone.toml");
+  const check = (text, phoneText = phone, apiName) => mod.checkInboundConfig({ text, phoneText, apiName });
+  const all = check(inbound);
+  ok(all.length === 0, `the shipped inbound config must pass, got: ${all.join(" | ")}`);
+  ok(check(inbound, phone, "phone-inbound").length === 0, "an API that names the inbound worker agrees");
+
+  const out = spawnSync(process.execPath, [validator], { encoding: "utf8" });
+  ok(/region_configs_checked=[^\n]*fly\.phone-inbound\.toml/.test(out.stderr), "the region rule must cover the inbound config");
+  ok(/phone_inbound_agent_name_state=(api_silent|names_agree)/.test(out.stderr), "the inbound name state must be surfaced");
+
+  const swap = (from, to) => { ok(inbound.includes(from), `fixture text is gone: ${from}`); return inbound.replace(from, to); };
+  for (const [what, text, pattern] of [
+    ["another app name", swap("project-hello-phone-inbound", "project-hello-phone-voice"), /app must be project-hello-phone-inbound/],
+    ["another region", swap('primary_region = "sin"', 'primary_region = "ams"'), /top-level keys must equal/],
+    ["a shorter kill_timeout", swap("kill_timeout = 300", "kill_timeout = 60"), /top-level keys must equal/],
+    ["another machine size", swap("memory_mb = 2048", "memory_mb = 4096"), /\[\[vm\]\] must equal/],
+    ["another build", swap('dockerfile = "Dockerfile"', 'dockerfile = "Other"'), /\[build\] must equal/],
+    ["swap memory", swap("[build]", "swap_size_mb = 512\n\n[build]"), /top-level keys must equal/],
+    ["a public service", `${inbound}\n[http_service]\n  internal_port = 8080\n`, /must not declare \[http_service\]/],
+    ["agent.py as entry", swap('"phone_inbound_worker.py"', '"agent.py"'), /must start phone_inbound_worker\.py/],
+    ["no restart", swap('policy = "always"', 'policy = "on-failure"'), /must restart always/],
+    ["orchestration", swap("[env]\n", '[env]\n  WORKER_ORCHESTRATION = "worker"\n'), /must NOT set WORKER_ORCHESTRATION/],
+    ["a per-machine name", swap("[env]\n", '[env]\n  PHONE_PER_MACHINE_AGENT_NAME = "true"\n'), /must NOT set PHONE_PER_MACHINE_AGENT_NAME/],
+    ["inbound mode off", swap('PHONE_INBOUND_MODE = "true"', 'PHONE_INBOUND_MODE = "false"'), /PHONE_INBOUND_MODE has a value/],
+    ["the outbound name", swap('PHONE_AGENT_NAME = "phone-inbound"', 'PHONE_AGENT_NAME = "phone-screener"'), /PHONE_AGENT_NAME has a value/],
+    ["a screening value of its own", swap('SARVAM_TTS_VOICE = "simran"', 'SARVAM_TTS_VOICE = "other"'), /SARVAM_TTS_VOICE must be the same/],
+    ["a key the outbound app lacks", swap("[env]\n", '[env]\n  PHONE_NEW_SWITCH = "on"\n'), /PHONE_NEW_SWITCH must be the same/],
+    ["a bare value", swap('SARVAM_TTS_VOICE = "simran"', "SARVAM_TTS_VOICE = 1"), /cannot read: SARVAM_TTS_VOICE/],
+  ]) {
+    const got = check(text);
+    ok(got.some((p) => pattern.test(p)), `the inbound config with ${what} must be refused, got: ${got.join(" | ")}`);
+  }
+  // The other direction: a setting changed on the outbound app only.
+  ok(check(inbound, phone.replace('PHONE_TURN_MODE = "toolless"', 'PHONE_TURN_MODE = "tools"')).some((p) => /PHONE_TURN_MODE must be the same/.test(p)),
+    "a setting changed only in fly.phone.toml must be refused");
+  ok(check(inbound, phone, "phone-screener").some((p) => /phone_inbound_agent_name_mismatch/.test(p)),
+    "an API that dispatches inbound calls to another name must be refused");
+
+  // A secret or a public service in the inbound file is caught by the rules the three files share.
+  const dir = fixture(GOOD_BROWSER, phone);
+  writeFileSync(path.join(dir, "fly.phone-inbound.toml"), swap("[env]\n", '[env]\n  SARVAM_API_KEY = "x"\n  PHONE_SIP_TRUNK = "x"\n'));
+  const bad = run(dir);
+  ok(bad.code !== 0 && /fly\.phone-inbound\.toml must not bake secret env SARVAM_API_KEY/.test(bad.out)
+    && /fly\.phone-inbound\.toml must not carry a SIP trunk key/.test(bad.out), `secrets in the inbound config must be refused, got:\n${bad.out}`);
+  rmSync(dir, { recursive: true, force: true });
+}
+
 if (failures.length) {
   console.error(`validate-voice-worker-apps.test FAILED (${failures.length}):`);
   for (const f of failures) console.error(" - " + f);
