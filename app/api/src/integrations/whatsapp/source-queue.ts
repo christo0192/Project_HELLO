@@ -10,13 +10,16 @@
  * staying at "Reading": a time limit here, a code for every error, and the database's own 10-minute limit.
  * The attempt number (S13) makes a late result of an older reading harmless.
  *
+ * The daily check (source-watch.ts) reads here too, in the same one place and only when nobody of the staff
+ * reads, waits or has a place; who comes during a check is next.
+ *
  * Logs hold a code and nothing else: never an address, a file name, a text or an id.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '../../lib/logger.js';
 import { supabase } from '../../lib/supabase.js';
 import type { SourceKind } from '../../routes/whatsapp-sources-types.js';
-import { createSupabaseSourceStore, type SourceAnswer, type SourceReadSection, type SourceReadStore } from './source-store.js';
+import { createSupabaseSourceStore, type SourceAnswer, type SourceCheckItem, type SourceReadSection, type SourceReadStore } from './source-store.js';
 
 export const SOURCE_QUEUE_MAX_WAITING = 3;
 /** Under the database's 10 minutes, so the code staff see is ours and not "interrupted". */
@@ -25,6 +28,8 @@ export const SOURCE_READ_LIMIT_MS = 9 * 60_000;
 const RETRY_MS: readonly number[] = [1_000, 5_000];
 /** At a shutdown: how long to wait for the database before leaving. Its own limits then say "interrupted". */
 export const SOURCE_STOP_LIMIT_MS = 5_000;
+/** The daily check holds the one place while it claims a link: a database that does not answer gives it back. */
+export const SOURCE_CLAIM_LIMIT_MS = 30_000;
 
 /** Codes of this file, next to the reader's own. */
 export const SOURCE_READ_ERROR = 'read_error';
@@ -61,6 +66,11 @@ export interface SourceQueuePlace {
 export interface SourceQueue {
   /** A place, or null while one runs and three wait, and after `stop`. */
   reserve(): SourceQueuePlace | null;
+  /**
+   * The daily check: claim one link and read it. Resolves when it is done, or at a shutdown. False: nothing was
+   * claimed, or staff are using the queue and `claim` was not called.
+   */
+  check(claim: () => Promise<SourceCheckItem | null>): Promise<boolean>;
   /** Close the queue and mark what waits or runs as interrupted. Resolves in at most SOURCE_STOP_LIMIT_MS. */
   stop(): Promise<void>;
   /** Resolves when nothing runs or waits. */
@@ -75,7 +85,11 @@ export interface SourceQueueDeps {
   log?: (code: string) => void;
   readLimitMs?: number;
   stopLimitMs?: number;
+  claimLimitMs?: number;
 }
+
+/** A reading in the one place; `check`: started by the daily check. */
+type Reading = SourceReadJob & { check?: true };
 
 const delay = (ms: number): Promise<void> => new Promise((done) => { setTimeout(done, ms); });
 
@@ -99,8 +113,13 @@ export function createSourceQueue(deps: SourceQueueDeps): SourceQueue {
   const log = deps.log ?? (() => undefined);
   const waiting: SourceReadJob[] = [];
   let reserved = 0;
-  let running: SourceReadJob | null = null;
+  /** 'claim': the daily check holds the place and asks the database for a link. */
+  let running: Reading | 'claim' | null = null;
+  /** The claim on its way, with the mark a shutdown needs when a link still comes back. */
+  let claiming: Promise<unknown> = Promise.resolve();
   let stopped = false;
+  let leave: () => void = () => undefined;
+  const left = new Promise<false>((done) => { leave = () => done(false); });
   let idlers: Array<() => void> = [];
 
   /** Sent again when the database could not be reached. A result it did take answers `stale_attempt` the second time. */
@@ -122,11 +141,15 @@ export function createSourceQueue(deps: SourceQueueDeps): SourceQueue {
       if (started.status !== 'stale_attempt' && started.status !== 'not_found') await fail(job, SOURCE_READ_ERROR, null);
       return;
     }
+    await readText(job, started.url, started.all_jobs);
+  }
+
+  async function readText(job: Reading, url: string | null, allJobs: boolean): Promise<void> {
     let result: SourceReading;
     try {
-      const options = { allJobs: started.all_jobs };
+      const options = { allJobs };
       const work = job.file !== null ? reader.readFile(job.file, options)
-        : started.url !== null ? reader.readLink(started.url, options)
+        : url !== null ? reader.readLink(url, options)
           : Promise.resolve<SourceReading>({ ok: false, code: SOURCE_READ_ERROR });
       result = await within(work, deps.readLimitMs ?? SOURCE_READ_LIMIT_MS, { ok: false, code: SOURCE_READ_TOO_SLOW });
     } catch {
@@ -151,8 +174,8 @@ export function createSourceQueue(deps: SourceQueueDeps): SourceQueue {
     }
   }
 
-  async function fail(job: SourceReadJob, code: string, host: string | null): Promise<void> {
-    log(`failed_${code}`);
+  async function fail(job: Reading, code: string, host: string | null): Promise<void> {
+    log(`${job.check === true ? 'check_' : ''}failed_${code}`);
     await persist(() => store.readFailed(job.id, job.attempt, code, host, now()));
   }
 
@@ -175,6 +198,25 @@ export function createSourceQueue(deps: SourceQueueDeps): SourceQueue {
   const interrupt = async (job: SourceReadJob): Promise<void> => {
     await store.readFailed(job.id, job.attempt, SOURCE_READ_INTERRUPTED, null, now()).catch(() => undefined);
   };
+
+  /** The claimed link, or null. A link that comes back after `stop` has begun is marked and not read. */
+  async function claimed(claim: () => Promise<SourceCheckItem | null>): Promise<SourceCheckItem | null> {
+    const item = await claim().catch(() => null);
+    if (item === null || !stopped) return item;
+    await interrupt({ id: item.id, attempt: item.attempt, file: null, fileLabel: null });
+    return null;
+  }
+
+  async function checkOne(claim: () => Promise<SourceCheckItem | null>): Promise<boolean> {
+    const asked = claimed(claim);
+    claiming = asked;
+    const item = await within(asked, deps.claimLimitMs ?? SOURCE_CLAIM_LIMIT_MS, null);
+    if (item === null || stopped) return false;
+    const job: Reading = { id: item.id, attempt: item.attempt, file: null, fileLabel: null, check: true };
+    running = job;
+    await readText(job, item.url, item.all_jobs);
+    return true;
+  }
 
   return {
     reserve() {
@@ -200,19 +242,34 @@ export function createSourceQueue(deps: SourceQueueDeps): SourceQueue {
         release() { close(); },
       };
     },
+    async check(claim) {
+      if (stopped || running !== null || reserved > 0 || waiting.length > 0) return false;
+      running = 'claim';
+      try {
+        // A page cannot be stopped: at a shutdown the check is left behind, so the loop that waits for it can end.
+        return await Promise.race([checkOne(claim), left]);
+      } catch {
+        log('check_failed_throw');
+        return false;
+      } finally {
+        running = null;
+        next();
+      }
+    },
     async stop() {
       if (stopped) return;
       stopped = true;
-      const left = [...(running === null ? [] : [running]), ...waiting.splice(0)];
-      if (left.length > 0) log('interrupted');
-      await within(Promise.all(left.map(interrupt)).then(() => undefined), deps.stopLimitMs ?? SOURCE_STOP_LIMIT_MS, undefined);
+      const open = [...(running === null || running === 'claim' ? [] : [running]), ...waiting.splice(0)];
+      if (open.length > 0) log('interrupted');
+      await within(Promise.all([claiming, ...open.map(interrupt)]).then(() => undefined), deps.stopLimitMs ?? SOURCE_STOP_LIMIT_MS, undefined);
+      leave();
     },
     idle: () => (running === null && waiting.length === 0 ? Promise.resolve() : new Promise((done) => { idlers.push(done); })),
   };
 }
 
 let shared: SourceQueue | null = null;
-/** The one queue of this process, built on first use (only while WHATSAPP_SOURCES_ENABLED is on). */
+/** The one queue of this process, for staff and the daily check, built on first use (only while WHATSAPP_SOURCES_ENABLED is on). */
 export function sharedSourceQueue(reader: SourceReader): SourceQueue {
   const logger = createLogger('whatsapp');
   shared ??= createSourceQueue({

@@ -34,7 +34,8 @@
  *     a file, read it, review it, Make live) for admins. Default off: /api/bot-knowledge/sources answers 503
  *     not_armed, the overview has no `sources`, and nothing is read or fetched. The bots use a live source only
  *     while the database switch (whatsapp_source_settings.enabled) is on as well. Bot knowledge off
- *     (WHATSAPP_KNOWLEDGE_ENABLED) closes Sources too: it is a tab of that page.
+ *     (WHATSAPP_KNOWLEDGE_ENABLED) closes Sources too: it is a tab of that page. With both, the runtime also has
+ *     the daily check of live links (source-watch.ts), which reads only while the database switch is on.
  *   - M063 "book a call time": WHATSAPP_BOOK_ENABLED=true arms the API side (the typed-time reader, the
  *     chat's schedule action, the booked-call urgent read, the staff switch). The database switch
  *     (whatsapp_control.book_on) must be on as well. Off: every request body and reply is today's.
@@ -214,6 +215,10 @@ export function whatsappFirstMessagesActive(c: WhatsappConfig, source: NodeJS.Pr
 export function whatsappLexyFirstMessagesActive(c: WhatsappConfig): boolean {
   return c.enabled && whatsappCanSend(c);
 }
+
+/** M067: Sources is open on this server: its own switch, on a page (Bot knowledge) that is itself open. */
+export const sourcesArmed = (c: Pick<WhatsappConfig, 'sourcesEnabled' | 'knowledgeEnabled'>): boolean =>
+  c.sourcesEnabled === true && c.knowledgeEnabled === true;
 
 /** Which rows the dialler would dial, read per tick (F8, F12): the due read's phone-parsing hold and,
  *  under the allowlist scope, the allowlisted digests. */

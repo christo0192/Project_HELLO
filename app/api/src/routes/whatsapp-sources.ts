@@ -16,7 +16,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import type { SupabaseClient } from '@supabase/supabase-js';
 import multer from 'multer';
 import { z } from 'zod';
-import { loadWhatsappConfig, type WhatsappConfig } from '../integrations/whatsapp/config.js';
+import { loadWhatsappConfig, sourcesArmed, type WhatsappConfig } from '../integrations/whatsapp/config.js';
 import { cleanKnowledgeText } from '../integrations/whatsapp/knowledge-check.js';
 import { SOURCE_QUEUE_MAX_WAITING, sharedSourceQueue, type SourceQueue, type SourceQueuePlace } from '../integrations/whatsapp/source-queue.js';
 import { SOURCE_FILE_MAX_BYTES, SOURCE_PAGE_MAX_BYTES } from '../integrations/whatsapp/source-read.js';
@@ -38,10 +38,6 @@ export interface WhatsappSourcesRouterDeps {
 export const SOURCE_READS_PER_HOUR = 10;
 const LABEL_MAX = 120;
 const URL_MAX = 2_000;
-
-/** The tab is open: its own server switch, on a page that is itself open. */
-export const sourcesArmed = (c: Pick<WhatsappConfig, 'sourcesEnabled' | 'knowledgeEnabled'>): boolean =>
-  c.sourcesEnabled === true && c.knowledgeEnabled === true;
 
 const ID = z.string().uuid();
 const VERSION = z.number().int().min(0).max(2_147_483_647);
