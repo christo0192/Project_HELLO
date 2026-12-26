@@ -717,6 +717,8 @@ for (const [label, phone, apiEnv, apiFly] of AGREE_NEG) {
     ["a public service", `${inbound}\n[http_service]\n  internal_port = 8080\n`, /must not declare \[http_service\]/],
     ["agent.py as entry", swap('"phone_inbound_worker.py"', '"agent.py"'), /must start phone_inbound_worker\.py/],
     ["a machine that can never stay stopped", swap('policy = "on-failure"', 'policy = "always"'), /must restart on-failure/],
+    ["Fly's own number of restarts", swap('  retries = 100\n', ""), /must restart on-failure/],
+    ["few restarts", swap("retries = 100", "retries = 10"), /must restart on-failure/],
     ["no restart", swap('policy = "on-failure"', 'policy = "never"'), /must restart on-failure/],
     ["orchestration", swap("[env]\n", '[env]\n  WORKER_ORCHESTRATION = "worker"\n'), /must NOT set WORKER_ORCHESTRATION/],
     ["a per-machine name", swap("[env]\n", '[env]\n  PHONE_PER_MACHINE_AGENT_NAME = "true"\n'), /must NOT set PHONE_PER_MACHINE_AGENT_NAME/],

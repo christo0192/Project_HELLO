@@ -348,8 +348,8 @@ export function checkInboundConfig({ text, phoneText, apiName }) {
   if (JSON.stringify(mine["[experimental]"]) !== JSON.stringify(["+", 'entrypoint = ["python", "phone_inbound_worker.py", "start"]'])) {
     problems.push(`${L} must start phone_inbound_worker.py by [experimental] entrypoint and set nothing else there`);
   }
-  if (JSON.stringify(mine["[[restart]]"]) !== JSON.stringify(["+", 'policy = "on-failure"'])) {
-    problems.push(`${L} must restart on-failure: the worker ends with a code that is not 0 to be started again, and with 0 to stay stopped`);
+  if (JSON.stringify(mine["[[restart]]"]) !== JSON.stringify(["+", 'policy = "on-failure"', "retries = 100"])) {
+    problems.push(`${L} must restart on-failure with retries = 100: the worker ends with a code that is not 0 to be started again, and with 0 to stay stopped`);
   }
 
   const envLines = (t) => (t["[env]"] ?? []).filter((l) => l !== "+");

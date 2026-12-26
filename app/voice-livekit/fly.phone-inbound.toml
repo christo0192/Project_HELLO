@@ -31,8 +31,11 @@ kill_timeout = 300
 # itself, parked and fresh. With exit 0 the machine stays stopped: the worker ends like that
 # when the API has refused it for ten minutes, so that nothing stays awake for nobody. A
 # machine that the API stopped stays stopped too: a stop is not an exit.
+# `retries` must be written out: without it the machine gets 3, and the fourth call in a
+# short time leaves it stopped. The deploy job reads the machine's own setting back.
 [[restart]]
   policy = "on-failure"
+  retries = 100
 
 [env]
   # ── Inbound only ──

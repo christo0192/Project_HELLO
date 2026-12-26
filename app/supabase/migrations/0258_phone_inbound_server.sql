@@ -609,6 +609,12 @@ begin
       v.claim_call_uuid := null; v.claim_kind := null; v.claimed_at := null;
     end if;
 
+    -- Stopped is not asleep: its memory is gone, or its process ends again and again until Fly gives up. Nobody
+    -- gets it until a worker has parked again.
+    if m.state = 'stopped' and v_quiet and v.phase = 'suspended' then
+      v.phase := 'stopped'; v.phase_at := p_now; v.want_start := true;
+    end if;
+
     -- 3. Left awake. The time is the row's own, never "since the wake": a long call is not a fault.
     if m.state = 'started' and v.phase <> 'claimed' then
       v_left := case v.phase
@@ -631,7 +637,7 @@ begin
         v.alarm := 'phone_inbound_server_awake'; v.alarm_at := p_now;
         v_act := 'stop';
       elsif v.phase = 'stopped' then
-        if v.last_start_at is null or v.last_start_at <= v.phase_at then
+        if v.last_start_at is null or v.last_start_at < v.phase_at then
           -- The stop did not work.
           if v.phase_at <= p_now - interval '60 seconds' then
             v.phase_at := p_now; v_act := 'stop';
@@ -647,7 +653,7 @@ begin
     -- 4. Fly says stopped (not suspended): its memory is gone. Start it, so that it loads and sleeps again.
     --    Each try without a parked worker doubles the wait, up to 15 minutes.
     if v_act is null and m.state = 'stopped' and v.claim_call_uuid is null
-       and ((v.phase = 'stopped' and v.want_start) or (v.phase = 'suspended' and v_quiet))
+       and v.phase = 'stopped' and v.want_start
        and (v.last_start_at is null
             or v.last_start_at <= p_now - least(interval '1 minute' * power(2, least(v.start_tries, 4)), interval '15 minutes')) then
       v_act := 'start';

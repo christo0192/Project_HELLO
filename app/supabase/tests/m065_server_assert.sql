@@ -227,6 +227,37 @@ begin
   end loop;
   perform _m065s.ok('S10 the first time counts', (_m065s.r()).phase_at = _m065s.at(129) and _m065s.sweep('started', 730) = 'stop');
 
+  perform _m065s.ok('S10 told', (_m065s.r()).alarm = 'phone_inbound_server_awake' and not _m065s.take('a', 731));
+  -- It crashes while it loads: nobody gets it at any moment, also when Fly has given up and it is down.
+  perform _m065s.parked();
+  for i in 1..5 loop
+    perform _m065s.post('loading', 100 + i * 5, 'b00000' || (10 + i));
+    perform _m065s.ok('S10 a crash loop is no server ' || i, not _m065s.take('a', 101 + i * 5));
+  end loop;
+  perform _m065s.ok('S10 Fly has given up: started', _m065s.sweep('stopped', 160) = 'start');
+  perform _m065s.ok('S10 a machine that is down is no server', (_m065s.r()).phase = 'stopped' and not _m065s.take('a', 161));
+  perform _m065s.ok('S10 the start is left alone', _m065s.sweep('started', 180) = '-' and _m065s.sweep('started', 240) = '-');
+  k := 0;
+  for i in 5..60 loop
+    if _m065s.sweep('stopped', i * 60) = 'start' then k := k + 1; end if;
+    if i % 7 = 0 then perform _m065s.post('loading', i * 60 + 5, 'c00000' || (10 + i)); end if;
+    if _m065s.take('a', i * 60 + 6) then raise exception 'm065_server FAIL S10 a machine that never parks was given to a caller at %', i; end if;
+  end loop;
+  perform _m065s.ok('S10 seen: it does not start', k between 3 and 8 and (_m065s.r()).alarm = 'phone_inbound_server_no_start', k::text);
+  -- It crashes before it can say anything, after a deploy on a machine that slept.
+  perform _m065s.fresh();
+  perform _m065s.ok('S10 silent: stopped within a minute or so', _m065s.sweep('started', 61) = 'stop' and not _m065s.take('a', 62)
+                    and _m065s.sweep('stopped', 70) = 'start' and not _m065s.take('a', 71)
+                    and _m065s.sweep('started', 680) = 'stop' and not _m065s.take('a', 681)
+                    and (_m065s.r()).alarm = 'phone_inbound_server_awake' and _m065s.sweep('stopped', 5000) = '-');
+  -- Down, started, and it parks: a server again.
+  perform _m065s.fresh();
+  perform _m065s.sweep('stopped', 60);
+  perform _m065s.ok('S10 down is not ready', not _m065s.take('a', 61));
+  perform _m065s.post('loading', 63, 'b0000002');
+  perform _m065s.post('parked', 80, 'b0000002');
+  perform _m065s.ok('S10 ready once it has parked', _m065s.take('a', 81) and (_m065s.r()).start_tries = 0);
+
   -- ── S11 awake for 45 minutes: told, never cut ──────────────────────
   perform _m065s.parked();
   for i in 1..30 loop
