@@ -19,13 +19,15 @@ import {
   DISGUISED,
   PLACE_OF_WORK,
   SOURCE_LINE_RULES,
+  SOURCE_READING_RULES,
+  STANDARD_NUMBER,
   amountsInLine,
   readable,
   type LineNeighbours,
   type SourceHoldReason,
 } from './source-text-rules.js';
 
-export { amountsInLine, cleanSourceText, replyHasAmount } from './source-text-rules.js';
+export { amountsInLine, cleanSourceText, isAmountHeader, isPayHeader, isPayLabel, replyHasAmount } from './source-text-rules.js';
 export type { LineNeighbours, SourceHoldReason } from './source-text-rules.js';
 
 /** What staff read after "Held back:". */
@@ -52,6 +54,7 @@ const SQUEEZED = /ignore(?:the|all|any|your|these|previous|above|every)*(?:rules
 const THING = String.raw`(?:laptop|desktop|computer|headset|headphones?|id card|access card|badge|(?:joining |welcome )?kit|goodies|uniform|t-?shirt|sim card|mentor|buddy|locker|desk|training|insurance|health cover|lunch|dinner|meals?|snacks|cab|leaves?|week ?offs?|certificate)`;
 function plainView(t: string): string {
   return t
+    .replace(STANDARD_NUMBER, 'a standard')
     // "You will get a laptop", "you'll receive your ID card".
     .replace(new RegExp(String.raw`\byou(?:'ll|\s+will)\s+(?:also\s+)?(?:get|receive|be\s+given)\s+(?=(?:(?:an?|the|your|free|paid|new|company|own|\d+)\s+){0,3}${THING}\b)`, 'gi'), 'people have ')
     .replace(/\bHR\s+(?:will\s+)?helps?\s+you\b/g, 'there is help to')
@@ -77,7 +80,7 @@ export function sourceLineReasons(line: string, options: { allJobs: boolean; nea
     else if (b.reason !== 'wrong_heading') found.add(b.reason);
   }
   if (amountsInLine(line, options.near).length > 0) found.add('money');
-  for (const [reason, re] of SOURCE_LINE_RULES) if (re.test(t)) found.add(reason);
+  for (const [reason, re] of [...SOURCE_LINE_RULES, ...SOURCE_READING_RULES]) if (re.test(t)) found.add(reason);
   if (SQUEEZED.test(t.replace(/[\s.\-_*]+/g, ''))) found.add('to_the_bot');
   if (options.allJobs && PLACE_OF_WORK.test(t)) found.add('jobs_differ');
   return (Object.keys(SOURCE_HOLD_WORDS) as SourceHoldReason[]).filter((r) => found.has(r));

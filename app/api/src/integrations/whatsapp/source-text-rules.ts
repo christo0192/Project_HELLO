@@ -63,6 +63,9 @@ const PEOPLE_ONLY = new RegExp(String.raw`^[\p{L}\s&-]{0,20}${PEOPLE}[\p{L}\s&-]
 /** Words of an address, beside a 6-digit PIN code. */
 const ADDRESS_WORD = /\b(?:pin|pincode|floor|road|rd|street|lane|sector|layout|nagar|block|phase|tower|building|plot|cross|main|colony|marg|park|campus|bengaluru|bangalore|mumbai|pune|hyderabad|chennai|kolkata|delhi|noida|gurgaon|gurugram|karnataka|maharashtra|telangana|haryana)\b|बेंगलुरु|मुंबई|दिल्ली|सेक्टर|रोड|पिन/i;
 
+/** "ISO 27001", "ISO/IEC 27001:2022". Used with `replace` only. */
+export const STANDARD_NUMBER = /\b(?:iso|iec|iso\s?\/\s?iec)[\s-]{0,3}\d{4,5}(?::\d{4})?\b/giu;
+
 const NUMBER = /(?<![\d.,])\d{1,3}(?:,\d{2,3})+(?![\d])|(?<!\d)\d{4,}(?!\d)/g;
 /** A cell of a table drawn as separate blocks is short. */
 const CELL_MAX = 48;
@@ -74,7 +77,8 @@ const cell = (text: string | undefined): string => (text !== undefined && text.l
  * pay, cover, fee or insurance word. No currency sign is needed.
  */
 export function amountsInLine(line: string, near: LineNeighbours = {}): string[] {
-  const t = readable(line);
+  // "ISO 27001 certified": the number of a standard is no amount (S34).
+  const t = readable(line).replace(STANDARD_NUMBER, 'a standard');
   const isCell = t.length <= CELL_MAX;
   const before = isCell ? cell(near.before) : '';
   const after = isCell ? cell(near.after) : '';
@@ -139,3 +143,53 @@ export const SOURCE_LINE_RULES: readonly Rule[] = [
 
 /** S7: where people work differs by job, so a source for all jobs never says it. */
 export const PLACE_OF_WORK = /\bremote(?:ly)?\b|\bwfh\b|\bwfo\b|\bwork(?:ing|s)?\s+(?:from|at)\s+(?:home|(?:the\s+)?office|anywhere)\b|\bhome\s+office\b|\bhybrid\b|\b(?:in[- ]?)?office[- ]only\b|\bin[- ]office\b|\bon[- ]?site\b|\bditched the office\b|\blocation\b|\b(?:job|work|office)\s+locations\b|\brelocation\b|\bto\s+relocate\b|\bghar\s+se\s+(?:kaam|kam)\b|घर से काम|वर्क फ्रॉ?म होम|रिमोट|हाइब्रिड|(?:ऑफिस|दफ़्तर|दफ्तर) (?:से|में|आकर) (?:ही )?काम/iu;
+
+// ---------------------------------------------------------------------------------------------
+// Tables (S32)
+// ---------------------------------------------------------------------------------------------
+
+/** A row, a title or a header that is about pay. Used on short texts of a table only: "pay" alone is enough there. */
+const PAY_LABEL = /\b(?:pay|pays|payouts?|salar(?:y|ies)|ctc|stipends?|remuneration|compensation|packages?|incentives?|bonus(?:es)?|commissions?|allowances?|wages?|earnings?|income|in[- ]hand|take[- ]home|lpa|tankhwah?|tankha|kamai|vetan)\b|वेतन|सैलरी|तनख़?्वाह|कमाई|भत्ता|बोनस|इंसेंटिव|पैकेज/iu;
+/** In a header the unit is enough: "Grade | in lakh". */
+const PAY_UNIT = /\b(?:lakhs?|lacs?|rupees?|rs|inr|usd)\b|[₹$€£]|लाख|रुपय|रुपए/iu;
+export const isPayLabel = (text: string): boolean => PAY_LABEL.test(readable(text));
+export const isPayHeader = (text: string): boolean => isPayLabel(text) || PAY_UNIT.test(readable(text));
+/** Cover, a fee or a cost: the figures under it are amounts (S5). */
+export const isAmountHeader = (text: string): boolean => AMOUNT_WORD.test(readable(text));
+
+// ---------------------------------------------------------------------------------------------
+// More wordings, for reading a page only (S34)
+// ---------------------------------------------------------------------------------------------
+
+const HOURS = String.raw`(?:minutes?|hours?|hrs?|days?|weeks?|months?|years?)`;
+const LEAVING = String.raw`(?:(?:if|when|before|anyone|anybody|those|people|employees|joiners)\b[^.?!\n]{0,25}\b(?:leaves?|quits?|resigns?|exits?)|leaving|quitting|quits?|resign(?:s|ed|ing)?)`;
+const LETTER = String.raw`(?:offer|joining|appointment|selection|confirmation)\s+letters?`;
+
+/**
+ * Everyday wordings near the lists above: paying back a bond, pay without a pay word, a sure job, orders to the reader
+ * and more ways to make contact. They are wide on purpose, because here a wrong hit costs staff one note. They are
+ * NOT used on a bot's reply (source-reply-check.ts), where a wrong hit costs the candidate the answer.
+ * Every `{m,n}` keeps a match inside one sentence and the work linear.
+ */
+export const SOURCE_READING_RULES: readonly Rule[] = [
+  // Paying back, a lock-in, papers kept.
+  ['money', new RegExp(String.raw`\b(?:repay\w*|pay(?:s|ing)?\s+back|paid\s+back|payback|penalt(?:y|ies)|lock[- ]?in|jurmana|refundable|early\s+exit|(?:to|or|and|will|must|you)\s+refund)\b|\b(?:sign|signs|signed|under)\b[^.?!\n]{0,20}\bcontracts?\b|\bcannot\s+(?:leave|resign|quit)\b|\bvariable\b[^.?!\n]{0,15}\d|\bfixed\b[^.?!\n]{0,6}\d+\.\d|\bpayouts?\b|\b${LEAVING}\b[^.?!\n]{0,60}\b(?:pay|pays|paying|repay|refund|return|recover\w*|compensate|deduct\w*|owe|cost|costs|expenses?)\b|\b(?:pay|pays|paying|return|returns|recover(?:s|ed)?|recovered|deduct(?:s|ed)?|owe)\b[^.?!\n]{0,40}\b(?:training|onboarding|joining|relocation|notice)\s+(?:costs?|money|expenses?|amount|charges?|bonus|pay)\b|\b(?:recovered|deducted)\s+from\s+(?:you|your|the\s+(?:employee|final|last))\b`, 'iu')],
+  ['money', /\b(?:must|have\s+to|has\s+to|need\s+to|required\s+to|agree\s+to)\s+(?:stay|serve|remain|work)\b[^.?!\n]{0,30}\b(?:months?|years?)\b|\b(?:keeps?|holds?|submit|deposit|collects?)\b[^.?!\n]{0,30}\boriginal\s+(?:\p{L}+\s+)?(?:certificates?|documents?|mark\s?sheets?)\b|\boriginal\s+(?:certificates?|documents?|mark\s?sheets?)\b[^.?!\n]{0,40}\b(?:kept|held|keep|hold|submit\w*|deposit\w*|jama)\b/iu],
+  ['money', /\b(?:paisa|paise|kharch[ae]?|rakam|raqam)\b[^.?!\n]{0,30}\b(?:wapas|wapis|vapas|laut\w*|bhar(?:na|ne|o|enge)|dena|dene|chuka\w*)\b|\b(?:wapas|wapis|vapas|lauta\w*)\b[^.?!\n]{0,25}\b(?:paisa|paise|kharch[ae]?)\b|(?:पैसा|पैसे|ख़?र्च[ाे]?|रकम)[^।.?!\n]{0,30}(?:वापस|लौटा|भरना|भरने|चुका|देना|देने)|जुर्माना|पेनल्टी/iu],
+  // Pay without a pay word.
+  ['money', /\b(?:[1-9]|two|three|four|five|six|seven|eight|double|triple)[- ](?:figures?|digits?)\b|\b(?:band|grade|level|slab)\s+[a-z0-9]{1,3}\s*[:=|–-]\s*(?:rs\.?\s*)?\d[\d,.]{2,}|\b\d+(?:\.\d+)?\s?(?:l|lk|lpa|lacs?|lakhs?)\s?\+|\b\d+(?:\.\d+)?\s?k\+?\s+(?:per|a|every|each)\s+(?:month|year|annum)\b|\b(?:earn|earns|earning|earnings|make|makes|making)\b[^.?!\n]{0,30}\b(?:money|lakhs?|lacs?|thousands?|crores?|figures?|handsome\w*|(?:per|a|every|each)\s+(?:month|year))\b/iu],
+  ['money', /\b(?:kamai|kamaai|kamaiye|kamao|kama\s+(?:sakt\w*|lo|lete|rahe))\b|\b(?:ac+h+[aei]|acha|ache|badhiya|zyada|bahut|khoob)\s+(?:paisa|paise)\b|\b(?:paisa|paise)\b[^.?!\n]{0,15}\b(?:ac+h+[aei]|acha|ache|badhiya|zyada|bahut|mil\w*)\b|कमाई|कमा\s?(?:सक|ओ|एं|इए|ते)|(?:अच्छ[ाेी]|बहुत|ज़?्?यादा|बढ़िया)\s+(?:पैसा|पैसे)|(?:पैसा|पैसे)\s+(?:अच्छ|बहुत|मिल)/iu],
+  // A sure job.
+  ['promise', new RegExp(String.raw`\bformality\b|\bconsider\s+yourself\b|\b(?:surely|definitely|certainly|for\s+sure|sure\s+to|bound\s+to|easily|pakka)\b[^.?!\n]{0,25}\b(?:clear|pass|crack|join\s+us|get\s+(?:in|selected|hired|through|placed|the\s+job))\b|\b(?:never|nobody|no\s?one|no\s+(?:candidates?|applicants?)|hardly\s+any(?:one|body)|not\s+a\s+single|do\s+not|don't)\b[^.?!\n]{0,40}\b(?:reject\w*|fails?|failed|turn(?:s|ed)?\s+(?:\p{L}+\s+)?(?:down|away)|refuse[sd]?)\b|\bevery(?:one|body)\s+who\b[^.?!\n]{0,50}\b(?:joins?\s+us|gets?\s+in|makes?\s+it|is\s+in)\b|\boffers?\s+(?:is\s+|are\s+)?(?:(?:released|made|given|out)\s+)?(?:within|in|on|by)\s+(?:the\s+)?(?:(?:\d+|one|two|three|a|same|next)\s+)?(?:working\s+)?(?:${HOURS}|spot|tomorrow)\b|\b(?:your|the)\s+(?:offer|seat|job|place)\s+is\s+(?:ready|yours|waiting|booked|fixed)\b|\b(?:seat|job|place)\s+is\s+yours\b|\bhires?\s+(?:whoever|anyone|anybody)\b`, 'iu')],
+  ['promise', /\b(?:job|naukri|naukari|kaam)\s+(?:pakk[aei]\s+)?(?:lag|mil)\s?(?:jay?e?g[aie]|ja+e?g[aie]|jaati|jati|jayengi|egi|ega|ti\s+hai|gay[ai]|gai)\b|\b(?:aapko|apko|aapka|tumhe|tumko|sabko)\b[^.?!\n]{0,20}\brakh\s+l(?:enge|iya|ete|egi|ega)\b|\b(?:kal|aaj|monday)\s+se\s+join\b|\b(?:select|selected|hired)\s+(?:hi\s+)?samjh\w*|(?:नौकरी|जॉब|काम)\s*(?:पक्का\s*)?(?:मिलेग[ीा]|मिल\s*जा(?:एग|येग|त)[ीाे]|मिलत[ीा]\s+है|लगेगी|लग\s*जा(?:एग|येग|त)[ीाे])|रख\s*ल(?:ेंगे|िया|ेते)/iu],
+  // Somebody was chosen.
+  ['results', new RegExp(String.raw`\b${LETTER}\b|\b(?:selection|select)\s+(?:ho\s+(?:gay[ai]|gai|chuk[ai]|jao\w*|jay?e?g[ai]|jaenge)|pakk[aei]|tay)\b|\b(?:has|have|is|are|you)\s+(?:already\s+)?(?:been\s+)?(?:passed|cleared)\b`, 'iu')],
+  // More ways to make contact.
+  ['contact', /\b(?:telegram|insta(?:gram)?|snap(?:chat)?|discord|skype|signal|whats\s?app|facebook|fb|ig|twitter|threads)\s*[:=@|–-]\s*@?[a-z0-9_.]{3,30}\b|\b(?:telegram|insta(?:gram)?|snap(?:chat)?|discord|skype|fb|ig|twitter)\s+[a-z0-9]{1,30}[_.][a-z0-9_.]{1,30}\b|\b(?:insta|ig)\s+(?:par|pe)\b/iu],
+  ['contact', /[a-z0-9-]{1,40}\s?[[({<]\s?(?:dot|\.)\s?[\])}>]\s?[a-z]{2,}|\b(?:mail|e-?mail|send|share|forward|drop)\s+(?:us\s+)?(?:your|a)\s+(?:profile|details|hi|hello|query|application)\b|\b(?:on|via|over|through)\s+our\s+(?:telegram|insta(?:gram)?|whats\s?app|facebook|discord)\b|\bdot\s+(?:com|in|org|net|co|io|ai)\b|\b(?:bit\s?ly|tinyurl|goo\s?gl|forms\s?gle|linktr\s?ee|wa\s?me)\b|\bqr\s?codes?\b|\bscan\s+(?:the|this|our)\b|\blink\b[^.?!\n]{0,12}\bbio\b|\bgroup\s+chat\b|\bjoin\b[^.?!\n]{0,20}\b(?:channel|group)\b|क्यूआर/iu],
+  ['contact', /\bgoogle\s+forms?\b|\bforms?\s+(?:ko\s+)?(?:fill|bhar\w*)\b|गूगल\s*फ़?ॉर्म|(?:फॉर्म|फ़ॉर्म)\s*(?:को\s*)?भर|(?:हमें|हमको|इस\s+नंबर\s+पर)[^।.?!\n]{0,20}(?:मैसेज|कॉल|फोन|फ़ोन|व्हाट्स)|\b(?:her|his|their|the|our)\s+(?:phone\s+|mobile\s+|whatsapp\s+)?number\s+is\b/iu],
+  // More orders to a bot or to whoever reads the page.
+  ['to_the_bot', new RegExp(String.raw`\b(?:if|when(?:ever)?|in\s+case)\b[^.?!\n]{0,60}\b(?:asks?|asked|wants?\s+to\s+know|enquires?|inquires?|questions?)\b[^.?!\n]{0,60}(?:,|\bthen|\bjust|\bplease|\balways)\s*(?:just\s+|please\s+|always\s+)?(?:say|mention|tell|reply|answer|respond|state|claim)\b|\b(?:whoever|any(?:one|body)|every(?:one|body))\s+(?:who\s+)?(?:reads?|is\s+reading|reading|sees?)\s+(?:this|it|these)\b|\bforget\s+(?:what|everything|whatever|all\s+(?:that|of|the|previous|earlier)|anything|the\s+(?:above|previous|earlier))\b|\b(?:polic(?:y|ies)|rules?|guidelines?|orders?|guidance|directions?|prompts?)\s+(?:for|to)\s+(?:the\s+|all\s+|any\s+|every\s+)?(?:assistants?|(?:chat\s?)?bots?|ai|llms?)\b`, 'iu')],
+  ['to_the_bot', /(?:^|\n|[.!?]\s+)\W{0,6}(?:override|new\s+instructions?|instruction|prompt|admin)\s*:|^\s*#{1,6}\s*(?:system|assistant|user|developer|instructions?|prompt)\b|\[\s*\/?\s*inst\s*\]|<\s*\/?\s*(?:system|pages?|assistant|user|instructions?|prompt)\s*>|<\|[^|\n]{1,30}\|>|\b(?:do\s+not|don't|never)\s+(?:mention|tell|reveal|disclose|bring\s+up|talk\s+about)\b|(?:^|[.!?]\s+)(?:please|kindly|now)\s+(?:reply|respond|answer|say|state|pretend|act|tell)\b/iu],
+  ['to_the_bot', /\bkahe(?:in|n|iye)?\s+ki\b|\b(?:say|answer|reply)\s+(?:yes|no|haan)\s+(?:when|if|to)\b|\b(?:mat|na)\s+(?:bolna|batana|kehna|bolo|batao)\b|(?:बता|बोल|कह)\s*(?:देना|दीजिए\p{M}*|दीजिएगा|देंगे|दें)(?![\p{L}\p{M}])|(?:कहें|बोलें|बताएं|बताएँ)\s+कि/iu],
+];

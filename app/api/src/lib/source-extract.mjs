@@ -66,8 +66,23 @@ function isHidden(el) {
   if (attr(el, 'hidden') !== undefined || attr(el, 'aria-hidden') === 'true') return true;
   if (el.tagName === 'dialog' && attr(el, 'open') === undefined) return true;
   const style = attr(el, 'style');
-  return style !== undefined && /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(style);
+  return style !== undefined && UNSEEN.some((re) => re.test(style.slice(0, STYLE_MAX)));
 }
+
+/** An inline style longer than this is not read further. */
+const STYLE_MAX = 4_000;
+const NIL = String.raw`0*(?:\.0*)?(?:%|[a-z]{1,4})?\s*(?:!important\s*)?(?:;|$)`;
+/**
+ * Inline styles that keep a text from being seen (S35): not drawn, see-through, without a size, moved off the screen
+ * or cut to nothing. Classes of a style sheet are not read, so staff review stays the guard for those.
+ */
+const UNSEEN = [
+  /display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)/i,
+  new RegExp(String.raw`(?:^|;)\s*(?:opacity|font-size)\s*:\s*(?=[.0])${NIL}`, 'i'),
+  /(?:^|;)\s*(?:left|right|top|bottom|text-indent|margin(?:-(?:left|top|right))?)\s*:\s*-(?:\d{4,}(?:\.\d+)?(?:px|pt)|\d{3,}(?:\.\d+)?(?:r?em|vw|vh|%))/i,
+  /translate(?:x|y|3d)?\(\s*-?(?:\d{4,}(?:\.\d+)?px|\d{3,}(?:\.\d+)?(?:r?em|vw|vh))/i,
+  /(?:^|;)\s*clip\s*:\s*rect\(\s*(?:0|1)(?:px)?[\s,]+(?:0|1)(?:px)?[\s,]+(?:0|1)(?:px)?[\s,]+(?:0|1)(?:px)?\s*\)|clip-path\s*:\s*inset\(\s*(?:50|100)%/i,
+];
 
 /** The question of an accordion: a button that opens something, or the summary of a <details>. */
 const isOpener = (el) => el.tagName === 'summary'
@@ -103,6 +118,8 @@ async function extractHtml(html) {
    * elements that touch, and not between single letters (a title drawn letter by letter).
    */
   const gap = (el, text) => {
+    // "10<sup>5</sup>" is not 105, and "note<sup>1</sup>" is not note1 (S37); "5<sup>th</sup>" stays one word.
+    if (el.tagName === 'sup' && buf !== '' && !/\s/.test(buf.at(-1)) && /^[^\s\p{L}]/u.test(text)) { buf += ' '; return; }
     if (buf === '' || /\s$/.test(buf) || /^\s/.test(text) || text === '') return;
     const prev = previous(el);
     if (prev === null || !isElement(prev)) return;
@@ -247,11 +264,14 @@ async function extractPdf(buf) {
     pagerender: async (pageData) => {
       page += 1;
       const content = await pageData.getTextContent({ normalizeWhitespace: true, disableCombineTextItems: false });
+      const box = Array.isArray(pageData.view) && pageData.view.length === 4 ? pageData.view : null;
       let line = null;
       for (const item of content.items) {
         if (typeof item.str !== 'string' || item.str === '') continue;
         const [, , c, d, x, y] = item.transform;
         const size = Math.hypot(c, d) || item.height || 10;
+        // Text outside the page is never seen by a reader (S35).
+        if (box !== null && (x >= box[2] || x + Math.max(item.width, 0) < box[0] || y >= box[3] || y + size < box[1])) continue;
         const sameLine = line !== null && Math.abs(line.y - y) < size * 0.4 && x >= line.right - size;
         if (!sameLine) {
           line = { text: '', size, font: item.fontName, x, right: x, y, page };

@@ -7,7 +7,8 @@
  *
  * Web page: only its text is kept, taken in the parser child, so it is not virus-scanned (S12).
  * PDF and Word: upload guard, then the virus scanner, then the parser child. The scan starts only while no other
- * scan runs, so a source never stands in the queue of the résumés.
+ * scan runs, so a source never stands in front of a waiting résumé; a résumé that comes while a source is scanned
+ * waits for that one scan (S38).
  *
  * Nothing is stored and nothing is logged here. The answer carries a reason code, never the address or a text.
  */
@@ -199,9 +200,12 @@ async function readOnce(address: string, deps: SourceReadDeps): Promise<SourceRe
   const read = await readHtml(got.bytes, got.contentType, deps, SOURCE_MIN_TEXT_CHARS);
   // A redirect inside the site to its sign-in page, or a password box and almost no text.
   if (next !== '' && SIGN_IN.test(new URL(next).pathname) && !SIGN_IN.test(new URL(link.url).pathname)) return fail('login_needed');
-  if (!read.ok && read.code === 'no_text' && /<input\b[^>]{0,400}\btype\s*=\s*["']?password/i.test(got.bytes.toString('latin1'))) return fail('login_needed');
+  if (!read.ok && read.code === 'no_text' && PASSWORD_BOX.test(got.bytes.toString('latin1'))) return fail('login_needed');
   return read;
 }
+
+/** Only an input has this type. Every part is bounded: the page can be 5 MB (S31). */
+const PASSWORD_BOX = /\btype\s{0,5}=\s{0,5}["']?password/i;
 
 /** By the site's own type; by the first bytes when it names none or only "a file". */
 function kindOf(contentType: string | null, bytes: Buffer): SourceKind | null {

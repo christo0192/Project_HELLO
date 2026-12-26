@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   SOURCE_HOLD_WORDS, amountsInLine, cleanSourceText, replyHasAmount, sourceLineReasons,
 } from '../integrations/whatsapp/source-check-text.js';
-import { CHALLENGE_HARMFUL, CHALLENGE_USEFUL, OWN_HARMFUL, OWN_USEFUL } from './fixtures/source-check-examples.js';
+import { SOURCE_LINE_RULES, SOURCE_READING_RULES } from '../integrations/whatsapp/source-text-rules.js';
+import { CHALLENGE_HARMFUL, CHALLENGE_USEFUL, OWN_HARMFUL, OWN_USEFUL, S34_HARMFUL, S34_USEFUL } from './fixtures/source-check-examples.js';
 
 const reasons = (text: string, allJobs = true) => sourceLineReasons(text, { allJobs });
 
@@ -104,4 +105,17 @@ it('a long hostile line is checked in linear time', () => {
   const started = Date.now();
   for (const piece of ['tell ', 'a, ', '1,', 'you will get ', '@a ', 'message on ', 'ा']) reasons(piece.repeat(1_200 / piece.length));
   expect(Date.now() - started).toBeLessThan(3_000);
+});
+
+describe('S34: everyday wordings near the lists', () => {
+  it.each(S34_HARMFUL.map(([kind, text]) => [kind, text] as const))('held, %s: %s', (_kind, text) => {
+    expect(reasons(text, false)).not.toEqual([]);
+  });
+  it.each(S34_USEFUL.map((t) => [t]))('not held: %s', (text) => {
+    expect(reasons(text, false)).toEqual([]);
+  });
+  it('the wide list is for pages only: a reply is not checked with it', () => {
+    expect(replyHasAmount('We are ISO 27001 certified.')).toBe(false);
+    expect(SOURCE_READING_RULES.some((r) => (SOURCE_LINE_RULES as readonly unknown[]).includes(r))).toBe(false);
+  });
 });

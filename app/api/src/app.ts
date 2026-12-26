@@ -618,9 +618,10 @@ export function createApp(opts: CreateAppOptions = {}) {
     config: strictRateLimit, prefix: 'bot-knowledge-try:', useUserKey: true,
   }));
   // M067 Sources: a link, a file and Read again share one small hourly bucket per person (each is a fetch or an
-  // upload, a scan and a parse), after the area's own. Reads and presses take the area's bucket only.
+  // upload, a scan and a parse), after the area's own. Only a reading that was accepted counts (S37): a wrong
+  // address or a full queue costs nothing. Reads and presses take the area's bucket only.
   const sourceReads = createRateLimitMiddleware({
-    config: { limit: SOURCE_READS_PER_HOUR, windowSec: 3_600, maxKeys: 100_000 }, prefix: 'bot-knowledge-source-read:', useUserKey: true,
+    config: { limit: SOURCE_READS_PER_HOUR, windowSec: 3_600, maxKeys: 100_000 }, prefix: 'bot-knowledge-source-read:', useUserKey: true, countsOnly: 202,
   });
   app.post('/api/bot-knowledge/sources/link', sourceReads);
   app.post('/api/bot-knowledge/sources/file', sourceReads);

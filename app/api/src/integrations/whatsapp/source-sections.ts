@@ -8,7 +8,7 @@
  *
  * A bot may only ever be given `title` and `body` of a section that is on. Both have passed the check.
  */
-import { cleanSourceText, sourceLineReasons, type SourceHoldReason } from './source-check-text.js';
+import { cleanSourceText, isAmountHeader, isPayHeader, isPayLabel, sourceLineReasons, type SourceHoldReason } from './source-check-text.js';
 
 export const SOURCE_MAX_SECTIONS = 60;
 export const SOURCE_SECTION_MAX_CHARS = 1_200;
@@ -16,6 +16,8 @@ export const SOURCE_TITLE_MAX_CHARS = 80;
 /** The database takes at most this many held lines a section, of this length. */
 const MAX_HELD = 200;
 const HELD_MAX_CHARS = 2_000;
+/** S31: no text of any length reaches a pattern. A line is at most one section long; a heading or page title this. */
+const HEADING_MAX_CHARS = 300;
 
 /** One block of the page: a heading (1 to 6), or a text line (0). */
 export interface SourceLine {
@@ -38,8 +40,8 @@ export interface SourceSection {
   held: HeldLine[];
   /** Text the page hides, kept as its own section ("Hidden on the page"). */
   hidden: boolean;
-  /** Always null: a section without a body cannot be switched on, and one with a body is staff's to judge. */
-  lock_reason: null;
+  /** `money`: a table about pay, which staff cannot switch on (S32). Else null: what is left is staff's to judge. */
+  lock_reason: 'money' | null;
 }
 
 export interface SourceText {
@@ -60,11 +62,26 @@ export function parseSourceLines(text: string): { pageTitle: string; lines: Sour
   for (const row of text.split('\n')) {
     const m = /^(P|T|H([1-6]))(-?)\t(.+)$/.exec(row);
     if (m === null) continue;
-    if (m[1] === 'P') { if (pageTitle === '') pageTitle = cleanSourceText(m[4]!); continue; }
+    if (m[1] === 'P') { if (pageTitle === '') pageTitle = headingAndRest(cleanSourceText(m[4]!))[0]; continue; }
     // Not cleaned here: the check must see a disguised character before it is removed.
-    lines.push({ level: m[2] === undefined ? 0 : Number(m[2]), text: m[4]!, hidden: m[3] === '-' });
+    const level = m[2] === undefined ? 0 : Number(m[2]);
+    const hidden = m[3] === '-';
+    const [text, rest] = level === 0 ? [m[4]!, ''] : headingAndRest(m[4]!);
+    lines.push({ level, text, hidden });
+    if (rest !== '') lines.push({ level: 0, text: rest, hidden });
   }
   return { pageTitle, lines };
+}
+
+/** S31: a heading of any length as one of at most 300 characters; what is over it is text under the heading. */
+function headingAndRest(text: string): [heading: string, rest: string] {
+  if (text.length <= HEADING_MAX_CHARS) return [text, ''];
+  // Twice the limit is enough: a character is at most two of these units.
+  const start = Array.from(text.slice(0, HEADING_MAX_CHARS * 2)).slice(0, HEADING_MAX_CHARS).join('');
+  if (start.length === text.length) return [text, ''];
+  const space = start.lastIndexOf(' ');
+  const heading = space > HEADING_MAX_CHARS / 2 ? start.slice(0, space) : start;
+  return [heading, text.slice(heading.length).trim()];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -80,6 +97,8 @@ interface Raw {
   lines: string[];
   /** A visible heading whose text is hidden (a closed answer): the hidden section carries its words. */
   opensHidden?: boolean;
+  /** S32: a table about pay, on its own. */
+  payTable?: boolean;
 }
 
 function split(lines: readonly SourceLine[]): Raw[] {
@@ -200,6 +219,69 @@ function mergeSmall(raw: readonly Raw[]): Raw[] {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Tables (S32)
+// ---------------------------------------------------------------------------------------------
+
+/** A cell of a table drawn as separate blocks. */
+const SHORT_CELL = 48;
+const isRow = (line: string): boolean => line.includes(' | ');
+const hasNumber = (line: string): boolean => /\p{Nd}/u.test(line);
+/** Only a figure, as a cell of its own ("8,500", "4.5 L"). */
+const isFigure = (line: string): boolean => line.length <= SHORT_CELL && /^[^\p{L}\p{N}]*\p{Nd}[\p{Nd}.,\s+%/-]*(?:[a-z]{1,3}|\p{Lo}\p{M}*)?[^\p{L}\p{N}]*$/iu.test(line);
+
+/** Runs of lines that belong together, as [from, to). */
+function runs(lines: readonly string[], test: (line: string, i: number) => boolean): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  lines.forEach((l, i) => {
+    if (!test(l, i)) return;
+    const last = out.at(-1);
+    if (last !== undefined && last[1] === i) last[1] = i + 1;
+    else out.push([i, i + 1]);
+  });
+  return out;
+}
+
+/**
+ * A table is one thing (S32). Line by line "B | 8500" says nothing, so the table's header and the section's title are
+ * read with it:
+ *  - the title or the header (the first row, or a short line right above it) is about pay: the whole table cannot be
+ *    used. It becomes a section of its own, so the text around it can; with a title about pay the section is locked;
+ *  - the header is about cover or a fee, or another row is about pay: every row with a number is held (`numbers`);
+ *  - cells drawn as separate blocks have no header we can be sure of: there the bare figures are held.
+ */
+function payTables(section: Raw): { sections: Raw[]; numbers: ReadonlySet<string> } {
+  const lines = section.lines.flatMap(bounded);
+  const numbers = new Set<string>();
+  // A cell over several columns prints as a line of its own between two rows: still the same table.
+  const tables = runs(lines, (l, i) => isRow(l) || (l.length <= SHORT_CELL && isRow(lines[i - 1] ?? '') && isRow(lines[i + 1] ?? '')));
+  if (tables.length > 0 && (isPayLabel(section.heading) || isPayLabel(section.parent))) {
+    return { sections: [{ ...section, lines, payTable: true }], numbers };
+  }
+  const locked: Array<[number, number]> = [];
+  for (const [from, to] of tables) {
+    const rows = lines.slice(from, to);
+    const above = lines[from - 1] ?? '';
+    const header = above.length <= SHORT_CELL ? [above, rows[0]!] : [rows[0]!];
+    // One row alone has no header.
+    if (rows.length > 1 && header.some(isPayHeader)) locked.push([from, to]);
+    else if ((rows.length > 1 && header.some(isAmountHeader)) || rows.some(isPayLabel)) for (const r of rows) if (hasNumber(r)) numbers.add(r);
+  }
+  for (const [from, to] of runs(lines, (l) => !isRow(l) && l.length <= SHORT_CELL)) {
+    const cells = lines.slice(from, to);
+    if (cells.length > 3 && cells.some((c) => !hasNumber(c) && isPayLabel(c))) for (const c of cells) if (isFigure(c)) numbers.add(c);
+  }
+  if (locked.length === 0) return { sections: [{ ...section, lines }], numbers };
+  const inTable = (i: number): boolean => locked.some(([from, to]) => i >= from && i < to);
+  return {
+    sections: [
+      { ...section, lines: lines.filter((_, i) => !inTable(i)) },
+      ...locked.map(([from, to]) => ({ ...section, lines: lines.slice(from, to), payTable: true })),
+    ].filter((s) => s.lines.length > 0),
+    numbers,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
 // The check, line by line
 // ---------------------------------------------------------------------------------------------
 
@@ -209,29 +291,32 @@ interface Checked { use: string[]; held: HeldLine[] }
  * One section's lines through the check. A paragraph with a held sentence is split into its sentences, so only
  * that sentence is struck out; the section still starts off, because what is left can mean something else (S10).
  */
-function checkLines(lines: readonly string[], title: string, allJobs: boolean): Checked {
+function* checkLines(lines: readonly string[], title: string, allJobs: boolean, numbers: ReadonlySet<string>): Generator<void, Checked> {
   const units: Array<{ text: string; reason: SourceHoldReason | null }> = [];
-  lines.forEach((line, i) => {
+  for (const [i, line] of lines.entries()) {
+    yield;
     const near = { before: i === 0 ? title : lines[i - 1], after: lines[i + 1] };
+    if (numbers.has(line)) { units.push({ text: line, reason: 'money' }); continue; }
     const whole = sourceLineReasons(line, { allJobs, near })[0] ?? null;
-    if (whole === null) { units.push({ text: line, reason: null }); return; }
+    if (whole === null) { units.push({ text: line, reason: null }); continue; }
     const pieces = sentences(line);
     const reasons = pieces.map((p, k) => sourceLineReasons(p, { allJobs, near: { before: pieces[k - 1], after: pieces[k + 1] } })[0] ?? null);
     // A hit only the whole line shows (a number and its word in two sentences) holds the whole line.
-    if (pieces.length < 2 || reasons.every((r) => r === null)) { units.push({ text: line, reason: whole }); return; }
+    if (pieces.length < 2 || reasons.every((r) => r === null)) { units.push({ text: line, reason: whole }); continue; }
     pieces.forEach((p, k) => {
       const prev = units.at(-1);
       // Neighbouring good sentences stay one line.
       if (k > 0 && reasons[k] === null && reasons[k - 1] === null && prev) prev.text += ` ${p}`;
       else units.push({ text: p, reason: reasons[k]! });
     });
-  });
+  }
   // A number or an order split over printed lines ("Reach us on 98765" / "43210"): the lines that make it go.
   for (let span = 2; span <= 3; span += 1) {
     const free = units.filter((u) => u.reason === null);
     for (let i = 0; i + span <= free.length; i += 1) {
       const group = free.slice(i, i + span);
       if (group.some((u) => u.reason !== null || u.text.length > 200)) continue;
+      yield;
       const hit = sourceLineReasons(group.map((u) => cleanSourceText(u.text)).join(' '), { allJobs: false })
         .find((r) => r === 'contact' || r === 'link' || r === 'to_the_bot');
       if (hit !== undefined) for (const u of group) u.reason = hit;
@@ -262,45 +347,89 @@ function boundedHeld(held: readonly HeldLine[]): HeldLine[] {
   return out;
 }
 
-/** The sections of a page or file, checked. */
-export function buildSourceText(extracted: string, options: { allJobs: boolean; truncated?: boolean }): SourceText {
+type BuildOptions = { allJobs: boolean; truncated?: boolean };
+
+/** The sections of a page or file, checked. Stops at every line, so the caller can give the thread back (S31). */
+function* build(extracted: string, options: BuildOptions): Generator<void, SourceText> {
   const { pageTitle, lines } = parseSourceLines(extracted);
   const ok = (s: string): boolean => sourceLineReasons(s, options).length === 0;
   let raw = split(lines);
   if (raw.length > SOURCE_MAX_SECTIONS) raw = mergeSmall(raw);
   const seen = new Set<string>();
-  const all: SourceSection[] = [];
-  let untitled = 0;
-  for (const s of raw) {
+  const wanted: Array<{ s: Raw; own: string[]; at: number }> = [];
+  raw.forEach((s, at) => {
     // A slider or a mobile copy repeats lines and whole sections.
     const own = s.lines.filter((l, i) => l !== s.lines[i - 1]);
     const key = JSON.stringify([s.heading, own]);
-    if (seen.has(key)) continue;
+    if (seen.has(key)) return;
     seen.add(key);
+    wanted.push({ s, own, at });
+  });
+  // The text a visitor sees comes first and hidden text fills what is left; what is over the limit is never checked.
+  wanted.sort((a, b) => Number(a.s.hidden) - Number(b.s.hidden) || a.at - b.at);
+  const found: Array<{ at: number; part: number; untitled: boolean; section: SourceSection }> = [];
+  let cut = options.truncated === true;
+  all: for (const { s, own, at } of wanted) {
     const heading = cleanSourceText(s.heading);
     const parent = cleanSourceText(s.parent);
-    parts(own).forEach((part, n) => {
-      // A title a bot may not say is shown struck through as the section's first line.
-      const headingOk = heading !== '' && ok(s.heading);
-      const parentOk = parent !== '' && ok(s.parent);
-      let title = headingOk ? titleOf(heading, parentOk ? parent : '') : parentOk ? titleOf(parent, '') : '';
-      if (title === '') { untitled += 1; title = `Part ${untitled}`; }
-      if (n > 0) title = `${cutTitle(title, SOURCE_TITLE_MAX_CHARS - 5)} (${n + 1})`;
-      const checked = checkLines(part, heading, options.allJobs);
-      const held = heading !== '' && !headingOk && n === 0
-        ? [{ text: heading, reason: sourceLineReasons(s.heading, options)[0]! }, ...checked.held]
-        : checked.held;
-      if (held.length === 0 && checked.use.length === 0) return;
-      all.push({ title, body: checked.use.join('\n') || null, held: boundedHeld(held), hidden: s.hidden, lock_reason: null });
-    });
+    yield;
+    // A title a bot may not say is shown struck through as the section's first line.
+    const headingWhy = heading === '' ? undefined : sourceLineReasons(s.heading, options)[0];
+    const headingOk = heading !== '' && headingWhy === undefined;
+    const parentOk = parent !== '' && ok(s.parent);
+    const { sections, numbers } = payTables({ ...s, lines: own });
+    let n = 0;
+    const used = { text: 0, table: 0 };
+    for (const piece of sections) {
+      const kind = piece.payTable && sections.length > 1 ? 'table' : 'text';
+      for (const part of parts(piece.lines)) {
+        if (found.length >= SOURCE_MAX_SECTIONS) { cut = true; break all; }
+        const name = headingOk ? titleOf(heading, parentOk ? parent : '') : parentOk ? titleOf(parent, '') : '';
+        // Two sections of one name would be taken for each other at the next reading.
+        used[kind] += 1;
+        const suffix = `${kind === 'table' ? ' (table)' : ''}${used[kind] > 1 ? ` (${used[kind]})` : ''}`;
+        const title = suffix === '' ? name : `${cutTitle(name, SOURCE_TITLE_MAX_CHARS - chars(suffix))}${suffix}`;
+        const checked: Checked = piece.payTable ? lockedLines(part) : yield* checkLines(part, heading, options.allJobs, numbers);
+        const held = headingWhy !== undefined && n === 0 ? [{ text: heading, reason: headingWhy }, ...checked.held] : checked.held;
+        n += 1;
+        if (held.length === 0 && checked.use.length === 0) continue;
+        found.push({ at, part: n, untitled: name === '', section: {
+          title, body: checked.use.join('\n') || null, held: boundedHeld(held), hidden: s.hidden, lock_reason: piece.payTable ? 'money' : null,
+        } });
+      }
+    }
   }
-  // Over the limit the text a visitor sees comes first: hidden sections go, from the end, then the rest is cut.
-  const total = all.length;
-  for (let i = all.length - 1; i >= 0 && all.length > SOURCE_MAX_SECTIONS; i -= 1) if (all[i]!.hidden) all.splice(i, 1);
-  const sections = all.slice(0, SOURCE_MAX_SECTIONS);
+  // Back in the order of the page.
+  found.sort((a, b) => a.at - b.at || a.part - b.part);
+  let untitled = 0;
+  for (const f of found) if (f.untitled) { untitled += 1; f.section.title = `Part ${untitled}`; }
   return {
     page_title: pageTitle !== '' && ok(pageTitle) ? cutTitle(pageTitle, SOURCE_TITLE_MAX_CHARS) : '',
-    sections,
-    cut: options.truncated === true || total > sections.length,
+    sections: found.map((f) => f.section),
+    cut,
   };
 }
+
+const lockedLines = (part: readonly string[]): Checked => ({
+  use: [], held: part.map((l) => ({ text: cleanSourceText(l).replace(/\n/g, ' '), reason: 'money' as const })).filter((h) => h.text !== ''),
+});
+
+/** The whole text at once: for tests and scripts. */
+export function buildSourceText(extracted: string, options: BuildOptions): SourceText {
+  const steps = build(extracted, options);
+  for (;;) { const s = steps.next(); if (s.done === true) return s.value; }
+}
+
+/** S31: the same, giving the thread back about every 20 ms, so a long page does not hold up the server's other work. */
+export async function buildSourceTextInSteps(extracted: string, options: BuildOptions): Promise<SourceText> {
+  const steps = build(extracted, options);
+  let since = performance.now();
+  for (;;) {
+    const s = steps.next();
+    if (s.done === true) return s.value;
+    if (performance.now() - since < STEP_MS) continue;
+    await new Promise<void>((done) => { setImmediate(done); });
+    since = performance.now();
+  }
+}
+const STEP_MS = 20;
