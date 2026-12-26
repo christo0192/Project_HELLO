@@ -7,7 +7,7 @@
 
 import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, chmodSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -49,12 +49,26 @@ ok(/workflow_run:/.test(wf) && /workflows:\s*\["Quality"\]/.test(wf), "must trig
 ok(/types:\s*\[completed\]/.test(wf), "workflow_run must listen to completed");
 
 // 3. Path selection
-ok(/grep -qE '\^app\/api\//.test(detect), "detect must select the API service by app/api/ path");
-ok(/grep -qE '\^app\/voice-livekit\//.test(detect), "detect must select the voice services by app/voice-livekit/ path");
+// The paths live in scripts/deploy-scope.mjs, which has its own self-test. Section 9 runs the real step.
+ok(/^ {10}node \.deploy-tools\/scripts\/deploy-scope\.mjs$/m.test(detect), "detect must take the push-path decision from scripts/deploy-scope.mjs");
+ok(!/deploy-scope\.mjs.*(?:\|\||;|\|)/.test(detect) && !/continue-on-error/.test(detect), "a decision that failed must stop the deploy, not be passed over");
+{
+  const steps = detect.split(/\n(?=      - )/);
+  const tools = steps.find((s) => /sparse-checkout: scripts\/deploy-scope\.mjs\n/.test(s)) ?? "";
+  ok(/ref: \$\{\{ github\.workflow_sha \}\}\n\s+path: \.deploy-tools\n/.test(tools) && /persist-credentials: false/.test(tools),
+    "detect must take the decision script from the commit of the workflow file: the commit to deploy may be older than the script");
+  const target = steps.find((s) => /ref: \$\{\{ steps\.sha\.outputs\.sha \}\}/.test(s)) ?? "";
+  ok(/fetch-depth: 0/.test(target), "detect needs the whole history: the last deployed commit can be far back");
+}
+ok(/^ {10}TARGET_SHA: \$\{\{ steps\.sha\.outputs\.sha \}\}\r?\n {10}GH_TOKEN: \$\{\{ github\.token \}\}\r?$/m.test(detect), "the decision must be about the commit this run deploys, and must be able to ask GitHub");
+ok(/^run-name: Deploy \(Fly\) \$\{\{ github\.event\.workflow_run\.head_sha \|\| github\.sha \}\}$/m.test(wf.replace(/\r/g, "")),
+  "the run title must carry the deployed commit: later runs read it to know what is live");
+ok(/^ {4}permissions:\n {6}contents: read\n {6}actions: read\n {4}outputs:/m.test(detect.replace(/\r/g, "")), "detect may read the earlier runs, and nothing more");
+ok((wf.match(/^ {4}permissions:/gm) || []).length === 1, "no other job may change its permissions");
+ok((wf.match(/github\.token|GITHUB_TOKEN/g) || []).length === 1, "only the decision step may use the workflow's own token");
 ok(/if:\s*needs\.detect\.outputs\.api == 'true'/.test(api), "deploy-api must gate on detect.outputs.api == true");
 ok(/if:\s*needs\.detect\.outputs\.voice == 'true'/.test(voice), "deploy-browser-voice must gate on detect.outputs.voice == true");
 ok(/if:\s*needs\.detect\.outputs\.phone == 'true'/.test(phone), "deploy-phone-voice must gate on detect.outputs.phone == true");
-ok(/\^app\/supabase\/migrations\//.test(detect), "detect must select production migrations by app/supabase/migrations/ path");
 ok(/database=true/.test(detect), "application/manual deploys must request migration convergence");
 // PR-SFU-1: the disposable/self-hosted SFU is intentionally manual-only. An
 // infra/livekit-r1-only change must select no existing app, no migration, and
@@ -68,12 +82,7 @@ ok(!/project-hello-r1-rtc/.test(wf), "automatic deploy workflow must not add an 
 ok(/api:\s*\$\{\{\s*steps\.decide\.outputs\.api\s*\}\}/.test(detect), "detect must output api");
 ok(/voice:\s*\$\{\{\s*steps\.decide\.outputs\.voice\s*\}\}/.test(detect), "detect must output voice");
 ok(/phone:\s*\$\{\{\s*steps\.decide\.outputs\.phone\s*\}\}/.test(detect), "detect must output phone");
-// In the push path, a voice-livekit change sets BOTH voice=true and phone=true
-// in the same branch (shared source → both apps).
-ok(
-  /grep -qE '\^app\/voice-livekit\/';\s*then\s*\n\s*echo "voice=true"[\s\S]*?echo "phone=true"/.test(detect),
-  "a app/voice-livekit change must set BOTH voice=true and phone=true",
-);
+// That a voice-livekit change selects BOTH voice apps in the push path is run for real in section 9.
 
 // 4. Database-before-application ordering and secret isolation
 ok(/needs:\s*\[detect, migrate-production\]/.test(api), "deploy-api must require successful production migrations");
@@ -852,15 +861,14 @@ const posixPath = (p) => p.replace(/\\/g, "/");
 // The two voice apps share that source, so ANY such merge redeploys the phone worker from
 // main HEAD. Round-5 review of PR #343 (the R1 worker core): the merge would have shipped
 // the not-yet-deployed phone changes of #334 (fd40050c) without saying so. (a) Run the REAL
-// push-path decision on a throwaway commit and prove the premise, and that the decision is
-// not constant. (b) Pin the runbook procedure for that consequence: the PR body cannot be
-// tested, the runbook it points at can.
+// push-path step on throwaway commits, with GitHub's answers from a file, and prove the
+// premise, and that the decision is not constant. (b) Pin the runbook procedure for that
+// consequence: the PR body cannot be tested, the runbook it points at can.
 {
   const decide = (stepScript(detect, "Decide which services changed") || "").replace(/\r/g, "");
-  ok(/git diff --name-only "\$\{sha\}\^" "\$\{sha\}"/.test(decide),
-    "the push-path decision must diff the merge commit alone (that is what makes #334 ride along)");
 
-  const select = (changedPaths) => {
+  // Commits: base (live on every app), then one per entry of `merges`. The last one is deployed.
+  const select = (merges, { answers = true } = {}) => {
     const repo = mkdtempSync(path.join(tmpdir(), "detect-repo-"));
     const scratch = mkdtempSync(path.join(tmpdir(), "detect-out-"));
     try {
@@ -869,17 +877,29 @@ const posixPath = (p) => p.replace(/\\/g, "/");
         ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args],
         { cwd: repo, encoding: "utf8" },
       );
+      const commit = (files) => {
+        for (const changed of files) {
+          mkdirSync(path.dirname(path.join(repo, changed)), { recursive: true });
+          writeFileSync(path.join(repo, changed), "changed\n");
+        }
+        git("add", "-A");
+        git("commit", "-q", "-m", "change");
+        return (git("rev-parse", "HEAD").stdout || "").trim();
+      };
       git("init", "-q");
-      writeFileSync(path.join(repo, "README.md"), "base\n");
-      git("add", "-A");
-      git("commit", "-q", "-m", "base");
-      for (const changed of changedPaths) {
-        mkdirSync(path.dirname(path.join(repo, changed)), { recursive: true });
-        writeFileSync(path.join(repo, changed), "changed\n");
-      }
-      git("add", "-A");
-      git("commit", "-q", "-m", "change");
-      const sha = (git("rev-parse", "HEAD").stdout || "").trim();
+      const live = commit(["README.md"]);
+      let sha = live;
+      for (const files of merges) sha = commit(files);
+      mkdirSync(path.join(repo, ".deploy-tools/scripts"), { recursive: true });
+      writeFileSync(path.join(repo, ".deploy-tools/scripts/deploy-scope.mjs"), readFileSync(path.join(root, "scripts/deploy-scope.mjs")));
+      const jobs = ["migrate-production", "deploy-api", "deploy-browser-voice", "deploy-phone-voice"].map((name) => (
+        { name, status: "completed", conclusion: "success", completed_at: "2026-01-01T00:00:00Z", run_attempt: 1, steps: [{}] }));
+      const github = path.join(scratch, "github.mjs");
+      writeFileSync(github, `globalThis.setTimeout = ((real) => (fn, ms) => real(fn, Math.min(ms, 5)))(globalThis.setTimeout);
+globalThis.fetch = async (url) => (${answers} ? { ok: true, json: async () => (url.includes("/jobs?") ? ${JSON.stringify({ jobs })}
+  : { workflow_runs: url.includes("status=success&") ? [{ id: 1, updated_at: "2026-01-01T00:00:00Z", display_title: "Deploy (Fly) ${live}" }] : [] }) }
+  : { ok: false, status: 500 });
+`);
       const scriptPath = path.join(scratch, "decide.sh").replace(/\\/g, "/");
       const outPath = path.join(scratch, "github_output").replace(/\\/g, "/");
       writeFileSync(scriptPath, decide.split("${{ steps.sha.outputs.sha }}").join(sha));
@@ -887,7 +907,10 @@ const posixPath = (p) => p.replace(/\\/g, "/");
       const run = spawnSync("bash", [scriptPath], {
         cwd: repo,
         encoding: "utf8",
-        env: { ...process.env, SVC: "", EVENT: "push", GITHUB_OUTPUT: outPath },
+        env: {
+          ...process.env, SVC: "", EVENT: "workflow_run", GITHUB_OUTPUT: outPath, GITHUB_STEP_SUMMARY: "", TARGET_SHA: sha, GH_TOKEN: "t",
+          GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "9", GITHUB_RUN_ATTEMPT: "1", NODE_OPTIONS: `--import ${pathToFileURL(github).href}`,
+        },
       });
       if (run.status !== 0) return null;
       const outputs = {};
@@ -901,16 +924,23 @@ const posixPath = (p) => p.replace(/\\/g, "/");
       rmSync(scratch, { recursive: true, force: true });
     }
   };
+  const chosen = (outputs) => (outputs === null ? "the step failed"
+    : ["api", "voice", "phone", "database"].filter((key) => outputs[key] === "true").join(" ") || "nothing");
+  const expect = (merges, wanted, why, options) => {
+    const got = chosen(select(merges, options));
+    ok(got === wanted, `${why} (wanted ${wanted}, got ${got})`);
+  };
 
-  const r1Only = select(["app/voice-livekit/r1_session.py"]);
-  ok(r1Only !== null && r1Only.voice === "true" && r1Only.phone === "true" && r1Only.api === "false",
+  expect([["app/voice-livekit/r1_session.py"]], "voice phone database",
     "a merge that changes only an R1 module under app/voice-livekit must select BOTH voice apps (and not the api): it is a phone release");
-  const apiOnly = select(["app/api/src/app.ts"]);
-  ok(apiOnly !== null && apiOnly.api === "true" && apiOnly.voice === "false" && apiOnly.phone === "false",
-    "an api-only merge must NOT select the voice apps (the decision is not constant)");
-  const docsOnly = select(["docs/runbooks/r1-operations.md"]);
-  ok(docsOnly !== null && docsOnly.api === "false" && docsOnly.voice === "false" && docsOnly.phone === "false",
-    "a docs-only merge must select no app");
+  expect([["app/api/src/app.ts"]], "api database", "an api-only merge must NOT select the voice apps (the decision is not constant)");
+  expect([["docs/runbooks/r1-operations.md"]], "nothing", "a docs-only merge must select no app");
+  expect([["app/supabase/migrations/0300_x.sql"]], "database", "a migration-only merge must run the migrations and no app");
+  expect([["infra/livekit-r1/fly.toml"]], "nothing", "the SFU is deployed by hand only");
+  expect([["app/voice-livekit/phone.py", "app/supabase/migrations/0300_x.sql"], ["app/web/src/App.tsx"]], "voice phone database",
+    "a merge that was never deployed must ride along with the next one");
+  expect([["app/voice-livekit/tests/test_x.py", "app/api/src/__tests__/x.test.ts"]], "nothing", "a merge of tests alone must select no app");
+  expect([["app/web/src/App.tsx"]], "api voice phone database", "when the earlier deployments cannot be read, everything must be selected", { answers: false });
 
   const runbook = readFileSync(path.join(root, "docs/runbooks/r1-operations.md"), "utf8").replace(/\r/g, "");
   const heading = "### PR-4a (#343) is also the production release of #334";
@@ -924,7 +954,7 @@ const posixPath = (p) => p.replace(/\\/g, "/");
       [/fd40050c/, "name the undeployed commit"],
       [/#334/, "name the PR whose phone changes ride along"],
       [/BOTH voice apps/, "say that both voice apps redeploy"],
-      [/git diff <sha>\^ <sha>/, "say why: the deploy decision diffs the merge commit alone"],
+      [/commit each app was last deployed from/, "say why: whatever was not deployed yet rides along"],
       [/never attributed to R1/, "say a phone regression is not charged to R1"],
       [/service=phone-voice/, "give the release-#334-first path as a dispatch"],
       [/explicitly accepts/, "give the owner-accepts path"],

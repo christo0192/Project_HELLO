@@ -195,10 +195,10 @@ Phone tests that stay green and unmodified: `test_phone_gate`,
 gains additive `livekit_host` cases only.
 ### PR-4a (#343) is also the production release of #334
 
-`Deploy (Fly)` decides what to deploy from the merge commit alone
-(`git diff <sha>^ <sha>`), and any change under `app/voice-livekit/` redeploys BOTH
-voice apps, browser and phone, from `main` HEAD, because they share that source
-(`scripts/deploy-fly-workflow.test.mjs` runs that decision against a real commit). The
+`Deploy (Fly)` compares the merge with the commit each app was last deployed from
+(`scripts/deploy-scope.mjs`), and any change under `app/voice-livekit/` that reaches the
+image redeploys BOTH voice apps, browser and phone, because they share that source
+(`scripts/deploy-fly-workflow.test.mjs` runs that decision against real commits). The
 newest commit on `main` that changed `app/voice-livekit/` before PR-4a is `fd40050c`
 (#334, "natural opening, pre-consent scheduling, and Q&A closing": 271 changed lines in
 `agent.py` and 213 in `phone.py`), and it has not been confirmed live. Merging PR-4a

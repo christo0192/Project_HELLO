@@ -173,6 +173,21 @@ and cold dependency downloads can exceed this estimate. Verify it on Actions.
 
 ---
 
+## 7b. What a merge deploys
+
+`deploy-fly.yml` starts after main's Quality run is green. `scripts/deploy-scope.mjs` compares the merge with the commit each app was last deployed from, and the migrations with the commit of the last successful migration job. A change whose own Quality run failed, or whose deploy failed or was cancelled, is picked up by the next merge that passes, whatever that merge changes. When the last deployed commit cannot be read or is not known, the app is deployed. A commit that is already part of what is live is not deployed again.
+
+Tests and `.md` files that reach no image do not cause a deploy. `scripts/deploy-scope.test.mjs` compares that list with the build files. The run summary shows the former rule (the merge commit alone) next to the decision.
+
+What this means for the operator:
+
+- Cancelling an automatic deploy does not hold an app back for longer than the next merge. To keep an app on its version, do not merge until it may be deployed.
+- The same is true after a manual deploy of an older commit: the next merge brings the app forward again. To go back for good, revert the change on main.
+- Re-running a finished deploy run deploys nothing, because its commit is already live. Use the manual run of `Deploy (Fly)` to deploy again.
+- A release made with `flyctl` alone leaves no trace in the workflow, so it is not seen.
+
+---
+
 ## 8. Non-goals honoured
 
 No staging/prod deploy stages; no hosted branch-protection application; no real E2E/WebRTC; no measured load; no DR/restore drill; no SLSA signing; no OpenAPI for not-yet-built routes; no fabricated approvals; no secrets/`.env`/real candidate data; no provider/cloud calls; no AI-attribution markers anywhere in this PR.
