@@ -257,7 +257,7 @@ export interface RateLimitMiddlewareOptions {
   prefix?: string;
   /** Whether to use authenticated user key instead of IP. */
   useUserKey?: boolean;
-  /** Only answers with this status count: with any other, the request is given back when the answer ends. */
+  /** Only answers with this status count: with any other, the request is given back when the answer was sent. */
   countsOnly?: number;
   /** Override client IP resolution (for testing). */
   getIpOverride?: (req: Request) => string;
@@ -282,15 +282,8 @@ export function createRateLimitMiddleware(opts: RateLimitMiddlewareOptions) {
 
     if (!spendOrRefuse(res, key, config)) return;
     if (countsOnly !== undefined) {
-      let done = false;
-      // 'finish' for an answer that was sent, 'close' for a caller who left before it.
-      const settle = (): void => {
-        if (done) return;
-        done = true;
-        if (res.statusCode !== countsOnly) returnToken(key, config);
-      };
-      res.once('finish', settle);
-      res.once('close', settle);
+      // Only once the answer was sent. A caller who leaves before it stays counted (S55): the work may still be done.
+      res.once('finish', () => { if (res.statusCode !== countsOnly) returnToken(key, config); });
     }
     next();
   };

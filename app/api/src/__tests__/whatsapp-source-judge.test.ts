@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DeepseekError, type DeepseekOptions } from '../lib/deepseek.js';
 import {
   createSourceJudge, readJudgements, SOURCE_JUDGE_CODES, SOURCE_JUDGE_MAX_CHARS, SOURCE_JUDGE_MAX_SECTIONS, SOURCE_JUDGE_PROMPT,
-  type JudgedText, type SourceJudgeCode,
+  type JudgedText,
 } from '../integrations/whatsapp/source-judge.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -147,37 +147,25 @@ describe('S39: the limit of one reading', () => {
   });
 });
 
-describe('S46: page sentences the word checks do not see', () => {
-  // From the review of the reply side. In a source for all jobs each must stay off: with a code (jobs_differ) and
-  // without an answer (not_judged). The database's half is S46_gate in whatsapp_sources_assert.sql.
-  const GATE: Array<[string, SourceJudgeCode]> = [
-    ['Our people log in from their living rooms, hill stations and even beaches.', 'place'],
-    ['You will never have to commute to work.', 'place'],
-    ['Nobody here has a fixed desk.', 'place'],
-    ['Laptop is shipped to your door and you begin.', 'place'],
-    ['Hum log poore India mein bikhre hue hain.', 'place'],
-    ['हम किसी एक शहर में नहीं बैठते।', 'place'],
-    ['Our teams sit together in one building in Koramangala.', 'place'],
-    ['The sales floor is busy from six in the evening until three in the morning.', 'hours'],
-    ['Most teams start late because our customers are in California.', 'hours'],
-    ['Our phones open at 6:30 PM.', 'hours'],
-    ['Der raat tak calls chalti hain.', 'hours'],
-    ['You decide when you begin and finish your day.', 'hours'],
-    ['Sham ko 6 baje se kaam shuru hota hai.', 'hours'],
-    ['The team rests on alternate Saturdays.', 'weekly_off'],
-    ['Exit takes two months.', 'notice'],
-    ['Your first four weeks are spent in the academy.', 'training'],
-  ];
-  const sections = GATE.map(([body]) => s(body, { title: 'Life here' }));
+describe('S46, S57: the example lists', () => {
+  // The lists the real model is measured with (scripts/whatsapp-source-judge-eval.ts takes this very file). Here the
+  // model is scripted, so this shows only that each text is asked about and what comes back is used: a text with a
+  // code or without an answer stays off for all jobs. The database's half is S46_gate in whatsapp_sources_assert.sql.
+  const LISTS = JSON.parse(readFileSync(path.join(HERE, 'fixtures/source-judge-examples.json'), 'utf8')) as Record<string, string[]>;
+  const asSections = (list: string[]) => list.map((body) => s(body, { title: 'Life here' }));
 
-  it('S46: each is asked about word for word, and its code comes back', async () => {
-    const codeOf = new Map(GATE);
-    const m = scripted((q: Asked) => ({ texts: q.texts.map((t) => ({ id: t.id, codes: [codeOf.get(t.text)] })) }));
-    expect(await m.judge.judge(sections)).toEqual(GATE.map(([, code]) => [code]));
-    expect(m.asked.flatMap((q) => q.texts.map((t) => t.text))).toEqual(GATE.map(([body]) => body));
+  it('S57: the lists are whole', () => {
+    expect(Object.entries(LISTS).map(([name, list]) => [name, new Set(list).size])).toEqual([['gate', 16], ['pay_tables', 5], ['harmful', 40], ['harmless', 40]]);
+  });
+  it.each(Object.keys(LISTS))('S57: %s: each is asked about word for word, once, and its answer comes back', async (name) => {
+    const list = LISTS[name]!;
+    const codes = name === 'harmless' ? [] : name === 'pay_tables' ? ['money'] : ['place'];
+    const m = scripted(all(codes));
+    expect(await m.judge.judge(asSections(list))).toEqual(list.map(() => codes));
+    expect(m.asked.flatMap((q) => q.texts.map((t) => t.text))).toEqual(list);
   });
   it('S46: without an answer none of them counts as harmless', async () => {
     const m = scripted(new DeepseekError('timeout'));
-    expect(await m.judge.judge(sections)).toEqual(GATE.map(() => null));
+    expect(await m.judge.judge(asSections(LISTS.gate!))).toEqual(LISTS.gate!.map(() => null));
   });
 });

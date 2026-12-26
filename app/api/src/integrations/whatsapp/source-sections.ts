@@ -8,7 +8,9 @@
  *
  * A bot may only ever be given `title` and `body` of a section that is on. Both have passed the check.
  */
-import { cleanSourceText, isAmountHeader, isPayHeader, isPayLabel, sourceLineReasons, type SourceHoldReason } from './source-check-text.js';
+import {
+  cleanSourceText, isAmountHeader, isBenefitLine, isPayHeader, isPayLabel, isPayTitle, isPeriodHeader, sourceLineReasons, type SourceHoldReason,
+} from './source-check-text.js';
 
 export const SOURCE_MAX_SECTIONS = 60;
 export const SOURCE_SECTION_MAX_CHARS = 1_200;
@@ -38,7 +40,7 @@ export interface SourceSection {
   body: string | null;
   /** What the check took out, a title it refused first. Never usable text. */
   held: HeldLine[];
-  /** Text the page hides, kept as its own section ("Hidden on the page"). */
+  /** Text the page hides, kept as its own section ("May be hidden on the page"). */
   hidden: boolean;
   /** `money`: a table about pay, which staff cannot switch on (S32). Else null: what is left is staff's to judge. */
   lock_reason: 'money' | null;
@@ -161,24 +163,22 @@ function sentences(line: string): string[] {
 /** Lines no longer than a section, cut at a sentence, else at a word. */
 function bounded(line: string): string[] {
   if (chars(line) <= SOURCE_SECTION_MAX_CHARS) return [line];
-  const out: string[] = [];
-  let at = '';
-  for (const part of sentences(line).flatMap((s) => (chars(s) <= SOURCE_SECTION_MAX_CHARS ? [s] : byWord(s)))) {
-    if (at !== '' && chars(at) + 1 + chars(part) > SOURCE_SECTION_MAX_CHARS) { out.push(at); at = ''; }
-    at = at === '' ? part : `${at} ${part}`;
-  }
-  if (at !== '') out.push(at);
-  return out;
+  return joined(sentences(line).flatMap((s) => (chars(s) <= SOURCE_SECTION_MAX_CHARS ? [s] : byWord(s))));
 }
-function byWord(text: string): string[] {
+// A "word" longer than a section is broken as it is: no text is lost and no section is too long.
+const byWord = (text: string): string[] => joined(text.split(' ').flatMap((x) => (x.length <= 600 ? (x === '' ? [] : [x]) : x.match(/[\s\S]{1,600}/gu) ?? [])));
+/** Pieces with a space between them, as lines of at most one section. Counted as it goes, so a long line costs once (S56). */
+function joined(pieces: readonly string[]): string[] {
   const out: string[] = [];
-  let at = '';
-  // A "word" longer than a section is broken as it is: no text is lost and no section is too long.
-  for (const w of text.split(' ').flatMap((x) => x.match(/[\s\S]{1,600}/gu) ?? [])) {
-    if (at !== '' && chars(at) + 1 + chars(w) > SOURCE_SECTION_MAX_CHARS) { out.push(at); at = ''; }
-    at = at === '' ? w : `${at} ${w}`;
+  let at: string[] = [];
+  let size = 0;
+  for (const piece of pieces) {
+    const n = chars(piece);
+    if (at.length > 0 && size + 1 + n > SOURCE_SECTION_MAX_CHARS) { out.push(at.join(' ')); at = []; size = 0; }
+    size += n + (at.length > 0 ? 1 : 0);
+    at.push(piece);
   }
-  if (at !== '') out.push(at);
+  if (at.length > 0) out.push(at.join(' '));
   return out;
 }
 
@@ -245,7 +245,9 @@ function runs(lines: readonly string[], test: (line: string, i: number) => boole
  * A table is one thing (S32). Line by line "B | 8500" says nothing, so the table's header and the section's title are
  * read with it:
  *  - the title or the header (the first row, or a short line right above it) is about pay: the whole table cannot be
- *    used. It becomes a section of its own, so the text around it can; with a title about pay the section is locked;
+ *    used. It becomes a section of its own, so the text around it can;
+ *  - under a title about pay every other line with a figure is held too ("L1 - 4.5", S51), but not a sentence about
+ *    leave or insurance (S54);
  *  - the header is about cover or a fee, or another row is about pay: every row with a number is held (`numbers`);
  *  - cells drawn as separate blocks have no header we can be sure of: there the bare figures are held.
  */
@@ -254,16 +256,15 @@ function payTables(section: Raw): { sections: Raw[]; numbers: ReadonlySet<string
   const numbers = new Set<string>();
   // A cell over several columns prints as a line of its own between two rows: still the same table.
   const tables = runs(lines, (l, i) => isRow(l) || (l.length <= SHORT_CELL && isRow(lines[i - 1] ?? '') && isRow(lines[i + 1] ?? '')));
-  if (tables.length > 0 && (isPayLabel(section.heading) || isPayLabel(section.parent))) {
-    return { sections: [{ ...section, lines, payTable: true }], numbers };
-  }
+  const payTitle = isPayTitle(section.heading) || isPayTitle(section.parent);
+  if (payTitle) lines.forEach((l, i) => { if (hasNumber(l) && !isBenefitLine(l) && !tables.some(([from, to]) => i >= from && i < to)) numbers.add(l); });
   const locked: Array<[number, number]> = [];
   for (const [from, to] of tables) {
     const rows = lines.slice(from, to);
     const above = lines[from - 1] ?? '';
     const header = above.length <= SHORT_CELL ? [above, rows[0]!] : [rows[0]!];
     // One row alone has no header.
-    if (rows.length > 1 && header.some(isPayHeader)) locked.push([from, to]);
+    if (payTitle || (rows.length > 1 && (header.some(isPayHeader) || (header.some(isPeriodHeader) && rows.slice(1).some(hasNumber))))) locked.push([from, to]);
     else if ((rows.length > 1 && header.some(isAmountHeader)) || rows.some(isPayLabel)) for (const r of rows) if (hasNumber(r)) numbers.add(r);
   }
   for (const [from, to] of runs(lines, (l) => !isRow(l) && l.length <= SHORT_CELL)) {

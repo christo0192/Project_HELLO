@@ -49,7 +49,7 @@ export interface SourceSection {
   locked: boolean;               // the switch cannot be on
   lock_reason: string | null;    // null with locked = only held lines were there
   judged: string[] | null;       // subjects the second check found: [] none, null not checked (or no usable text)
-  hidden: boolean;               // "Hidden on the page"
+  hidden: boolean;               // "May be hidden on the page"
   mark: SourceMark;
 }
 export interface SourceVersionFull extends SourceVersion { sections: SourceSection[] }

@@ -141,6 +141,23 @@ describe('S31: no text of any length reaches a pattern', () => {
   });
 });
 
+describe('S56: one very long line', () => {
+  it('S56: is cut without counting it again for every word, and no text is lost', () => {
+    const words = 'We help engineers grow in their careers and '.repeat(3_400).trim();
+    const at = performance.now();
+    const lines = build(`T ${words}`).map((s) => s.body);
+    expect(performance.now() - at).toBeLessThan(5_000);
+    expect(lines).toHaveLength(60);
+    expect(lines.every((l) => l !== null && l.length <= 1_200 && l.length > 1_150)).toBe(true);
+    expect(words.startsWith(lines.join(' '))).toBe(true);
+  });
+  it('S56: a line of short sentences and a word longer than a section', () => {
+    const long = `${'Aa b. '.repeat(400)}${'x'.repeat(1_500)}`;
+    const got = build(`T ${long}`).map((s) => s.body ?? '').join(' ');
+    expect(got.replace(/\s/g, '')).toBe(long.replace(/\s/g, ''));
+  });
+});
+
 describe('S32: a table about pay is one thing', () => {
   const locked = (...rows: string[]) => build(...rows).map((s) => [s.title, s.body, s.lock_reason, s.held.length, new Set(s.held.map((h) => h.reason)).size]);
   it.each([
@@ -185,5 +202,59 @@ describe('S32: a table about pay is one thing', () => {
     const s = build('H2 Pay', 'T Grade | Amount', ...rows);
     expect(s.length).toBeGreaterThan(1);
     expect(s.every((x) => x.body === null && x.lock_reason === 'money')).toBe(true);
+  });
+  it.each([
+    ['H2 What you earn', 'T Grade | Per month', 'T A | 9000', 'T B | 8500'],
+    ['H2 Grades', 'T Grade | Slab', 'T A | 4.5', 'T B | 6'],
+    ['H2 Grades', 'T Grade | OTE', 'T A | 6.5', 'T B | 8'],
+    ['H2 Grades', 'T Grade | Fixed | Variable', 'T A | 4.5 | 1', 'T B | 6 | 2'],
+    ['H2 Grade', 'T Grade | Mahine ka', 'T A | 9000', 'T B | 8500'],
+    ['H2 Grades', 'T Grade | Monthly', 'T A | 9000', 'T B | 8500'],
+    ['H2 Grades', 'T Grade | Per annum', 'T A | 4.5', 'T B | 6'],
+    ['H2 Grades', 'T Grade | A year', 'T A | 4.5', 'T B | 6'],
+    ['H2 Grades', 'T Grade | Maasik', 'T A | 9000', 'T B | 8500'],
+    ['H2 \u0917\u094d\u0930\u0947\u0921', 'T \u0917\u094d\u0930\u0947\u0921 | \u092e\u093e\u0938\u093f\u0915', 'T A | 9000', 'T B | 8500'],
+    ['H2 \u0917\u094d\u0930\u0947\u0921', 'T \u0917\u094d\u0930\u0947\u0921 | \u092e\u0939\u0940\u0928\u0947 \u0915\u093e', 'T A | 9000', 'T B | 8500'],
+    ['H2 Per month', 'T A | 9000', 'T B | 8500'],
+    ['H2 Grades', 'T Role | Package', 'T Sales | 4.5', 'T Lead | 6'],
+  ])('S51: %s / %s: a pay table without a pay word cannot be used', (...rows) => {
+    const s = build(...rows);
+    expect(s.map((x) => [x.body, x.lock_reason])).toEqual([[null, 'money']]);
+  });
+  it('S51: under a title about pay every line with a figure is held, in a list too', () => {
+    const [bands] = build('H2 Salary bands', 'T L1 - 4.5', 'T L2 - 6', 'T L3 - 8.2');
+    expect(bands).toMatchObject({ body: null });
+    expect(bands!.held.map((h) => h.text)).toEqual(['Salary bands', 'L1 - 4.5', 'L2 - 6', 'L3 - 8.2']);
+    expect(build('H2 What we pay', 'T Grade A: 9000', 'T Grade B: 8500')[0]!.body).toBeNull();
+    expect(build('H2 Pay', 'H3 Sales team', 'T Associate', 'T 4.5', 'T Lead', 'T 6')[0]!.body).toBe('Associate\nLead');
+  });
+  it('S54: a title about pay locks the table and lines with a figure, not what is said about insurance and leave', () => {
+    const s = build('H2 Pay and benefits', 'T We cover health insurance for the whole family.', 'T You get 18 paid leaves.', 'T Raises: 12', 'T Benefit | Who', 'T Laptop | Everybody', 'T Gym | Bengaluru');
+    expect(s.map((x) => [x.title, x.body, x.lock_reason])).toEqual([
+      ['Pay and benefits', 'We cover health insurance for the whole family.\nYou get 18 paid leaves.', null], ['Pay and benefits (table)', null, 'money'],
+    ]);
+    // A benefit that is itself pay is no way around it.
+    expect(build('H2 Pay and benefits', 'T Medical allowance 1250')[0]!.body).toBeNull();
+  });
+  it.each([
+    ['H2 Weekly plan', 'T Day | Class | Pay attention to', 'T Monday | SQL | Joins', 'T Friday | Python | Lists, 2 hours'],
+    ['H2 Leave', 'T Type | Days | With pay', 'T Sick | 12 | Yes', 'T Casual | 7 | Yes'],
+    ['H2 Leave policy', 'T Leave | Days a year', 'T Earned leave | 18', 'T Sick leave | 12'],
+    ['H2 Course packages', 'T Package | Weeks | Mentors', 'T Basic | 8 | 2', 'T Full | 16 | 5'],
+    ['H2 Our learning packages', 'T Name | Live classes', 'T Starter | 12', 'T Pro | 40'],
+    ['H2 Team rhythm', 'T Team | Calls per month', 'T Sales | 12', 'T Tech | 4'],
+  ])('S54: %s / %s is no pay table', (...rows) => {
+    const s = build(...rows);
+    expect(s.map((x) => [x.lock_reason, x.held.length])).toEqual([[null, 0]]);
+  });
+  it.each([
+    ['H2 Our reach', 'T Country | Learners in lakh', 'T India | 2', 'T USA | 1'],
+    ['H2 Class plan', 'T Week | Class | Bonus session', 'T 1 | Arrays | Yes', 'T 2 | Trees | No'],
+    ['H2 Marketing team', 'T Area | Pay per click | SEO', 'T People | 6 | 4', 'T Offices | 1 | 2'],
+  ])('S54: %s / %s: the rows stay usable', (...rows) => {
+    const [s] = build(...rows);
+    expect(s!.lock_reason).toBeNull();
+    expect(s!.body).toContain(rows[2]!.slice(2));
+    expect(s!.body).toContain(rows[3]!.slice(2));
   });
 });

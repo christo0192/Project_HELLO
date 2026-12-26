@@ -357,6 +357,32 @@ describe('S37: only an accepted reading counts towards the hourly limit', () => 
     const send = limited([]);
     expect(await send(6)).toEqual([202, 202, 202, 429, 429, 429]);
   });
+  it('S55: a caller who leaves before the answer stays counted, because the reading may still be accepted', async () => {
+    setRateLimitStore(new MemoryRateLimitStore());
+    const app = express();
+    app.use((req: Request, _res: Response, next: NextFunction) => { (req as unknown as { authUser: unknown }).authUser = { id: ADMIN }; next(); });
+    let left = 0;
+    app.post('/read', createRateLimitMiddleware({ config: { limit: 3, windowSec: 3_600, maxKeys: 100 }, prefix: 't:', useUserKey: true, countsOnly: 202 }), (req, res) => {
+      if (req.query.wait === undefined) { res.status(202).json({}); return; }
+      res.once('close', () => { left += 1; });
+    });
+    const server = app.listen(0, '127.0.0.1');
+    try {
+      await new Promise((done) => { server.once('listening', done); });
+      const { port } = server.address() as { port: number };
+      for (let i = 1; i <= 3; i += 1) {
+        const stop = new AbortController();
+        const sent = fetch(`http://127.0.0.1:${port}/read?wait=1`, { method: 'POST', signal: stop.signal }).catch(() => null);
+        setTimeout(() => { stop.abort(); }, 60);
+        await sent;
+        await vi.waitFor(() => { expect(left).toBe(i); });
+      }
+      expect((await fetch(`http://127.0.0.1:${port}/read`, { method: 'POST' })).status).toBe(429);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((done) => { server.close(done); });
+    }
+  });
   it('app.ts uses it for the three routes that read', () => {
     const app = readFileSync(new URL('../app.ts', import.meta.url), 'utf8');
     expect(app).toMatch(/limit: SOURCE_READS_PER_HOUR[^\n]{0,160}countsOnly: 202/);

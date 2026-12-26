@@ -1326,7 +1326,7 @@ declare
   v_outcome text;
   v_drop    boolean := false;
   v_keep    boolean := true;
-  v_copy    boolean := false;
+  v_chosen  boolean := false;
   v_judged  boolean := false;
   v_rows    jsonb;
   v_new     uuid;
@@ -1355,15 +1355,24 @@ begin
   select * into v_live from screening_v2.whatsapp_source_versions where source_id = p_id and state = 'live';
   select * into v_wait from screening_v2.whatsapp_source_versions where source_id = p_id and state = 'waiting';
 
-  -- While staff edit a copy of the live text, a section they switched on there counts as on (ruling S36): when the
-  -- page no longer says it, that is news, or Make live would publish the old text.
-  v_copy := v_wait.id is not null and v_wait.body_sha256 = v_live.body_sha256 and exists (
+  -- What staff switched on in the waiting text and what is not on in the live text counts as on (rulings S36, S52):
+  -- when the page no longer says it, that is news, or Make live would publish the old text and the choice would be
+  -- lost without a word. In a text that is no copy of the live one it is news in any case, because the quiet answers
+  -- below would delete that text. A section that is on in both was not chosen now, so it does not undo
+  -- "Keep the old text".
+  v_chosen := v_wait.id is not null and exists (
     select 1 from screening_v2.whatsapp_source_sections x
-     where x.version_id = v_wait.id and x.use and not exists (
-       select 1 from jsonb_array_elements(v_clean) a(e)
-        where lower(btrim(a.e ->> 'title')) = lower(btrim(x.title))
-          and screening_v2.whatsapp_source_section_key(a.e ->> 'body', a.e -> 'held', (a.e ->> 'hidden')::boolean)
-              = screening_v2.whatsapp_source_section_key(x.use_body, x.held, x.hidden)));
+     where x.version_id = v_wait.id and x.use
+       and not exists (
+         select 1 from screening_v2.whatsapp_source_sections o
+          where o.version_id = v_live.id and o.use and lower(btrim(o.title)) = lower(btrim(x.title))
+            and screening_v2.whatsapp_source_section_key(o.use_body, o.held, o.hidden)
+                = screening_v2.whatsapp_source_section_key(x.use_body, x.held, x.hidden))
+       and (v_wait.body_sha256 is distinct from v_live.body_sha256 or not exists (
+         select 1 from jsonb_array_elements(v_clean) a(e)
+          where lower(btrim(a.e ->> 'title')) = lower(btrim(x.title))
+            and screening_v2.whatsapp_source_section_key(a.e ->> 'body', a.e -> 'held', (a.e ->> 'hidden')::boolean)
+                = screening_v2.whatsapp_source_section_key(x.use_body, x.held, x.hidden))));
 
   -- The same text again. A section nobody had judged gets its answer now, and what that forbids goes off. In the live
   -- version only sections that are off: what is live changes by Make live and by nothing else (ruling S17).
@@ -1382,13 +1391,13 @@ begin
     v_outcome := 'same';
     v_keep := false;
     v_drop := v_wait.id is not null;
-  elsif s.read_by_check and v_live.id is not null and v_copy is not true
+  elsif s.read_by_check and v_live.id is not null and v_chosen is not true
         and not screening_v2.whatsapp_source_is_news(v_live.id, v_clean) then
     -- Only sections staff had switched off are different. A copy staff are editing stays.
     v_outcome := 'same';
     v_keep := false;
     v_drop := v_wait.id is not null and v_wait.body_sha256 <> v_live.body_sha256;
-  elsif s.read_by_check and v_live.id is not null and v_copy is not true
+  elsif s.read_by_check and v_live.id is not null and v_chosen is not true
         and s.kept_sha256 = screening_v2.whatsapp_source_news_fingerprint(v_live.id, v_clean) then
     v_outcome := 'kept';
     v_drop := v_wait.id is not null and v_wait.body_sha256 <> v_live.body_sha256;

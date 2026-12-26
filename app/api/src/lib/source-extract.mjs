@@ -66,7 +66,9 @@ function isHidden(el) {
   if (attr(el, 'hidden') !== undefined || attr(el, 'aria-hidden') === 'true') return true;
   if (el.tagName === 'dialog' && attr(el, 'open') === undefined) return true;
   const style = attr(el, 'style');
-  return style !== undefined && UNSEEN.some((re) => re.test(style.slice(0, STYLE_MAX)));
+  if (style === undefined) return false;
+  const css = style.slice(0, STYLE_MAX);
+  return UNSEEN.some((re) => re.test(css)) || (SEE_THROUGH.test(css) && !FADES_IN.test(css));
 }
 
 /** An inline style longer than this is not read further. */
@@ -78,11 +80,15 @@ const NIL = String.raw`0*(?:\.0*)?(?:%|[a-z]{1,4})?\s*(?:!important\s*)?(?:;|$)`
  */
 const UNSEEN = [
   /display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)/i,
-  new RegExp(String.raw`(?:^|;)\s*(?:opacity|font-size)\s*:\s*(?=[.0])${NIL}`, 'i'),
+  new RegExp(String.raw`(?:^|;)\s*font-size\s*:\s*(?=[.0])${NIL}`, 'i'),
   /(?:^|;)\s*(?:left|right|top|bottom|text-indent|margin(?:-(?:left|top|right))?)\s*:\s*-(?:\d{4,}(?:\.\d+)?(?:px|pt)|\d{3,}(?:\.\d+)?(?:r?em|vw|vh|%))/i,
   /translate(?:x|y|3d)?\(\s*-?(?:\d{4,}(?:\.\d+)?px|\d{3,}(?:\.\d+)?(?:r?em|vw|vh))/i,
   /(?:^|;)\s*clip\s*:\s*rect\(\s*(?:0|1)(?:px)?[\s,]+(?:0|1)(?:px)?[\s,]+(?:0|1)(?:px)?[\s,]+(?:0|1)(?:px)?\s*\)|clip-path\s*:\s*inset\(\s*(?:50|100)%/i,
 ];
+
+const SEE_THROUGH = new RegExp(String.raw`(?:^|;)\s*opacity\s*:\s*(?=[.0])${NIL}`, 'i');
+/** S53: a block that a script fades in when it is scrolled to. Visitors see it. */
+const FADES_IN = /(?:^|;)\s*(?:-webkit-)?(?:transform|transition(?:-[a-z]{1,20})?)\s*:/i;
 
 /** The question of an accordion: a button that opens something, or the summary of a <details>. */
 const isOpener = (el) => el.tagName === 'summary'

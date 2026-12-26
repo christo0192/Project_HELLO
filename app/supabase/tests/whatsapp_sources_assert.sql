@@ -917,7 +917,7 @@ $$;
 -- S36: a section switched on in the edit copy counts as on for the night's check.
 -- ═════════════════════════════════════════════════════════════════════
 do $$
-declare s text := 'S33_cannot_check'; i uuid; v jsonb; n integer; w uuid;
+declare s text := 'S33_cannot_check'; i uuid; v jsonb; q jsonb; n integer; w uuid;
         p constant jsonb := jsonb_build_array(_so.sec('About', 'Since 2014.'), _so.sec('Team', 'A small team.'));
 begin
   i := _so.add('L9'); perform _so.read(i, p); perform _so.live(i);
@@ -977,6 +977,37 @@ begin
   perform screening_v2.whatsapp_source_edit_live(i, _so.ver(i), _so.ta(1), 'admin', _so.at(0, 5));
   w := _so.vid(i, 'waiting');
   perform _so.ok(s, 'off_in_both_is_quiet', _so.check(i, 1, jsonb_set(p, '{1,body}', '"A team of 300."')) ->> 'outcome' = 'same' and _so.vid(i, 'waiting') = w);
+  perform _so.wipe();
+  -- S52 (b): "Keep the old text" holds when staff then open "Change sections" and switch something else off.
+  s := 'S52_choices';
+  i := _so.add('L12'); perform _so.read(i, p); perform _so.live(i);
+  q := jsonb_set(p, '{0,body}', '"We teach other things."');
+  v := _so.check(i, 1, q);
+  perform _so.ok(s, 'the_page_changed', v ->> 'outcome' = 'changed', v::text);
+  v := screening_v2.whatsapp_source_keep_old(i, _so.vid(i, 'waiting'), _so.ver(i), _so.ta(1), 'admin', _so.at(1, 5));
+  perform _so.ok(s, 'kept', _so.st(v) = 'ok' and _so.check(i, 2, q) ->> 'outcome' = 'kept', v::text);
+  perform screening_v2.whatsapp_source_edit_live(i, _so.ver(i), _so.ta(1), 'admin', _so.at(2, 5));
+  perform _so.use(i, 'Team', false); w := _so.vid(i, 'waiting');
+  v := _so.check(i, 3, q);
+  perform _so.ok(s, 'still_kept_beside_an_open_copy', v ->> 'outcome' = 'kept' and _so.vid(i, 'waiting') = w and _so.on(i) = 'About', v::text || _so.on(i));
+  -- And a next change of the page is news again.
+  v := _so.check(i, 4, jsonb_set(p, '{0,body}', '"We teach a third thing."'));
+  perform _so.ok(s, 'the_next_change_counts', v ->> 'outcome' = 'changed', v::text);
+  perform _so.wipe();
+  -- S52 (a): a section staff switched on is not dropped when the page changes it a second night, or changes another one.
+  i := _so.add('L13'); perform _so.read(i, p); perform _so.use(i, 'Team', false); perform _so.live(i);
+  perform screening_v2.whatsapp_source_edit_live(i, _so.ver(i), _so.ta(1), 'admin', _so.at(0, 5));
+  perform _so.use(i, 'Team', true);
+  q := jsonb_set(p, '{1,body}', '"A team of 300."');
+  perform _so.ok(s, 'first_night', _so.check(i, 1, q) ->> 'outcome' = 'changed' and _so.on(i) = 'About,Team');
+  w := _so.vid(i, 'waiting');
+  perform _so.ok(s, 'the_same_page_again_is_quiet', _so.check(i, 2, q) ->> 'outcome' = 'same' and _so.vid(i, 'waiting') = w and _so.on(i) = 'About,Team');
+  v := _so.check(i, 3, jsonb_set(p, '{1,body}', '"A team of 400."'));
+  perform _so.ok(s, 'second_change', v ->> 'outcome' = 'changed' and _so.on(i) = 'About,Team' and _so.status(i) = 'page_changed', v::text || _so.on(i));
+  perform _so.ok(s, 'with_the_newest_text', exists (select 1 from screening_v2.whatsapp_source_sections x where x.version_id = _so.vid(i, 'waiting') and x.use_body = 'A team of 400.'));
+  -- The page is back to the live text: nothing waits any more, and the old text stays as it was.
+  v := _so.check(i, 4, p);
+  perform _so.ok(s, 'back_to_the_live_text', v ->> 'outcome' = 'same' and _so.vid(i, 'waiting') is null and _so.christy_reads(_so.k('T')) = 'About', v::text);
   perform _so.wipe();
 end;
 $$;

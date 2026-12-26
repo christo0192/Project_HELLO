@@ -27,7 +27,7 @@ import {
   type SourceHoldReason,
 } from './source-text-rules.js';
 
-export { amountsInLine, cleanSourceText, isAmountHeader, isPayHeader, isPayLabel, replyHasAmount } from './source-text-rules.js';
+export { amountsInLine, cleanSourceText, isAmountHeader, isBenefitLine, isPayHeader, isPayLabel, isPayTitle, isPeriodHeader, replyHasAmount } from './source-text-rules.js';
 export type { LineNeighbours, SourceHoldReason } from './source-text-rules.js';
 
 /** What staff read after "Held back:". */

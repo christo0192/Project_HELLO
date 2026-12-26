@@ -58,7 +58,7 @@ test.describe('Sources', () => {
     await card.getByRole('button', { name: /^Review/ }).click();
     await expect(page.getByRole('heading', { level: 2, name: 'www.example.com' })).toBeFocused();
     await expect(page.locator('del', { hasText: 'The sum insured is Rs 5,00,000 for each family.' })).toBeVisible();
-    await expect(page.getByText('Hidden on the page')).toBeVisible();
+    await expect(page.getByText('May be hidden on the page')).toBeVisible();
     await expect(page.getByRole('switch', { name: 'Health insurance' })).not.toBeChecked();
     await auditA11y(page, testInfo, 'bot-sources-review', { strict: true });
     await noSideways(app);

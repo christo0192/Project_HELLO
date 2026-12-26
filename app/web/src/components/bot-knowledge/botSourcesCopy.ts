@@ -238,7 +238,7 @@ export const SOURCES_COPY = {
   noneHeld: 'No section has held lines.',
   heldBack: 'Held back',
   heldRest: 'Switch this on only if the rest is still true without the lines that were held back.',
-  hiddenBadge: 'Hidden on the page',
+  hiddenBadge: 'May be hidden on the page',
   hiddenNote: 'Visitors may not see this text on the page. Check that it is right before you switch it on.',
   // The second check of a page (ruling S39).
   jobToJobBadge: 'Says something that differs from job to job',

@@ -149,13 +149,43 @@ export const PLACE_OF_WORK = /\bremote(?:ly)?\b|\bwfh\b|\bwfo\b|\bwork(?:ing|s)?
 // ---------------------------------------------------------------------------------------------
 
 /** A row, a title or a header that is about pay. Used on short texts of a table only: "pay" alone is enough there. */
-const PAY_LABEL = /\b(?:pay|pays|payouts?|salar(?:y|ies)|ctc|stipends?|remuneration|compensation|packages?|incentives?|bonus(?:es)?|commissions?|allowances?|wages?|earnings?|income|in[- ]hand|take[- ]home|lpa|tankhwah?|tankha|kamai|vetan)\b|वेतन|सैलरी|तनख़?्वाह|कमाई|भत्ता|बोनस|इंसेंटिव|पैकेज/iu;
+const PAY_LABEL = /\b(?:pay|pays|payouts?|salar(?:y|ies)|ctc|stipends?|remuneration|compensation|incentives?|bonus(?:es)?|commissions?|allowances?|wages?|earnings?|income|in[- ]hand|take[- ]home|lpa|tankhwah?|tankha|kamai|vetan)\b|वेतन|सैलरी|तनख़?्वाह|कमाई|भत्ता|बोनस|इंसेंटिव/iu;
 /** In a header the unit is enough: "Grade | in lakh". */
 const PAY_UNIT = /\b(?:lakhs?|lacs?|rupees?|rs|inr|usd)\b|[₹$€£]|लाख|रुपय|रुपए/iu;
-export const isPayLabel = (text: string): boolean => PAY_LABEL.test(readable(text));
-export const isPayHeader = (text: string): boolean => isPayLabel(text) || PAY_UNIT.test(readable(text));
+/** S54: the same words where they are not about pay. Taken out before a label is read. */
+const NOT_PAY = new RegExp([
+  String.raw`\b(?:pay(?:s|ing)?\s+(?:\p{L}+\s+)?attention|with(?:out)?\s+pay|pay[- ]per[- ]click|bonus\s+(?:sessions?|class(?:es)?|lectures?|modules?|lessons?))\b`,
+  String.raw`\bincome[- ](?:tax|certificates?)\b|\bcompensat(?:ion|ory)[- ](?:leaves?|offs?)\b`,
+  String.raw`\b(?:learners?|people|students?|users?)\b[^|\n]{0,12}\b(?:lakhs?|lacs?)\b|\b(?:lakhs?|lacs?)\b[^|\n]{0,12}\b(?:learners?|people|students?|users?)\b`,
+].join('|'), 'giu');
+/** "Package" is pay only beside a grade or a role: "Role | Package", not "Our learning packages" (S54). */
+const PACKAGE = /\bpackages?\b|पैकेज/iu;
+const PACKAGES = new RegExp(PACKAGE.source, 'giu');
+const GRADE = /\b(?:grades?|levels?|bands?|roles?|designations?|positions?|offers?|experience|joining)\b|ग्रेड|पद/iu;
+/** S51: these stand over the figures of a pay table too. */
+const PAY_HEAD = /\b(?:earns?|slabs?|ote)\b|\bfixed\b[^\n]{0,80}\bvariable\b|\bvariable\b[^\n]{0,80}\bfixed\b/iu;
+const PERIOD = String.raw`(?:(?:per|a|every|each)\s+(?:month|year|annum)|monthly|p\.\s?a\.?|(?:har\s+)?mahine(?:\s+(?:ka|ki|ke|mein|me))?|maa?sik|मासिक|(?:हर\s+)?महीने(?:\s+(?:का|की|के|में))?|सालाना|वार्षिक)`;
+/** A period with a word that is counted is no pay: "Days a year", "Classes per month". */
+const PERIOD_CELL = new RegExp(String.raw`(?<![\p{L}\p{M}])${PERIOD}(?![\p{L}\p{M}])`, 'iu');
+const PERIOD_ONLY = new RegExp(String.raw`^[^\p{L}]*(?:(?:amount|figure|total|fixed|what\s+you\s+get|राशि|रकम)\s+)?${PERIOD}(?:\s+(?:amount|figure|total|fixed|राशि|रकम))?[^\p{L}]*$`, 'iu');
+const COUNTED = /\b(?:days?|hours?|minutes?|times|leaves?|leave|holidays?|offs?|class(?:es)?|sessions?|calls?|meetings?|meets?|lunch(?:es)?|learners?|people|students?|users?|visitors?|seats?|batch(?:es)?|reviews?|tests?|events?|workshops?|lessons?|modules?|targets?|sales|reports?|dates?|topics?|visits?|articles?|joiners?|hires?|town\s+halls?|chutti\w*|din)\b|दिन|छुट्ट|क्लास/iu;
+
+const payText = (text: string): string => readable(text).replace(NOT_PAY, ' ');
+export const isPayLabel = (text: string): boolean => {
+  const t = payText(text);
+  return PAY_LABEL.test(t) || (PACKAGE.test(t) && (GRADE.test(t) || PAY_UNIT.test(t)));
+};
+/** A table's header, or a short line right above it. */
+export const isPayHeader = (text: string): boolean => isPayLabel(text) || PAY_UNIT.test(payText(text)) || PAY_HEAD.test(payText(text));
+/** "Per month", "Mahine ka" in one cell of a header: pay, when figures stand below it (S51). */
+export const isPeriodHeader = (text: string): boolean => payText(text).split('|').some((cell) => PERIOD_CELL.test(cell) && !COUNTED.test(cell));
+/** A section's title, or the one above it. A period counts here only when the title says nothing else. */
+export const isPayTitle = (text: string): boolean => isPayLabel(text) || PAY_HEAD.test(payText(text)) || PERIOD_ONLY.test(readable(text));
+/** Leave, insurance and the like: a figure in such a line is no pay, also under a title about pay (S54). */
+export const isBenefitLine = (text: string): boolean => BENEFIT.test(readable(text)) && !isPayLabel(text);
+const BENEFIT = /\b(?:leaves?|holidays?|insurance|insured|cover(?:s|ed|age)?|medical|health|maternity|paternity|weekly\s+offs?|vacation)\b|छुट्ट|अवकाश|बीमा/iu;
 /** Cover, a fee or a cost: the figures under it are amounts (S5). */
-export const isAmountHeader = (text: string): boolean => AMOUNT_WORD.test(readable(text));
+export const isAmountHeader = (text: string): boolean => AMOUNT_WORD.test(payText(text).replace(PACKAGES, ' ')) || isPayLabel(text);
 
 // ---------------------------------------------------------------------------------------------
 // More wordings, for reading a page only (S34)
