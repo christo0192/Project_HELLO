@@ -24,7 +24,7 @@ import { Link, MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Layout, pageTitleFor } from './Layout';
 import { resetPhoneHaltReadForTests } from '../lib/phone-halt-read';
-import { resetBotKnowledgeArmedCache } from '../lib/bot-knowledge';
+import { readBotKnowledgeOverview, resetBotKnowledgeArmedCache } from '../lib/bot-knowledge';
 import type { MeResponse } from '../types';
 
 const mockListR1Queue = vi.hoisted(() => vi.fn());
@@ -1033,6 +1033,25 @@ describe('the Bot knowledge item (M057)', () => {
       await Promise.resolve();
     });
     expect(screen.queryByRole('link', { name: 'Bot knowledge' })).toBeNull();
+  });
+
+  it('M067: shows how many sources wait for a review, and follows the page', async () => {
+    const answer = (waiting: number | null) => ({ armed: true, deployed: true, role: 'admin', sources: { armed: true, deployed: true, enabled: true, in_use: true, waiting, needs_review: waiting, page_changed: 0 } });
+    getBotKnowledgeOverview.mockResolvedValue(answer(2));
+    renderLayout();
+    const link = await screen.findByRole('link', { name: 'Bot knowledge , 2 sources to review' });
+    expect(getBotKnowledgeOverview).toHaveBeenCalledTimes(1);
+    // The page read the overview again after a source was made live.
+    getBotKnowledgeOverview.mockResolvedValue(answer(1));
+    await act(async () => {
+      await readBotKnowledgeOverview('u1', { fresh: true });
+    });
+    await waitFor(() => expect(link).toHaveAccessibleName('Bot knowledge , 1 source to review'));
+    getBotKnowledgeOverview.mockResolvedValue(answer(0));
+    await act(async () => {
+      await readBotKnowledgeOverview('u1', { fresh: true });
+    });
+    await waitFor(() => expect(link).toHaveAccessibleName('Bot knowledge'));
   });
 
   it('titles the page Bot knowledge', async () => {
