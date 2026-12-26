@@ -96,7 +96,7 @@ vi.hoisted(() => {
     R1_STRUCTURED_BUILDER: 'on', R1_STRUCTURED_INTERVIEWS: 'on',
     R1_MEET_ENABLED: 'true', R1_MEET_ARM_AT_CREATE: 'true', R1_MEET_INTEGRITY: 'on', R1_MEET_SERVICE_USER_ID: id(6), R1_MEET_ASHBY_DEX_USER_ID: id(7),
     RECALL_BASE_URL: 'https://us-west-2.recall.ai', RECALL_API_KEY: 'a'.repeat(40), RECALL_WEBHOOK_SECRET: `whsec_${Buffer.from(made).toString('base64')}`,
-    WHATSAPP_ENABLED: 'true', WHATSAPP_CHAT_ENABLED: 'true', WHATSAPP_TAP_ENABLED: 'true', WHATSAPP_ACCESS_TOKEN: made, WHATSAPP_APP_SECRET: made, WHATSAPP_VERIFY_TOKEN: made,
+    WHATSAPP_ENABLED: 'true', WHATSAPP_CHAT_ENABLED: 'true', WHATSAPP_TAP_ENABLED: 'true', WHATSAPP_SOURCES_ENABLED: 'true', WHATSAPP_ACCESS_TOKEN: made, WHATSAPP_APP_SECRET: made, WHATSAPP_VERIFY_TOKEN: made,
     WHATSAPP_PHONE_NUMBER_ID: '1'.repeat(12), WHATSAPP_TEMPLATE_WARM: 'warm', WHATSAPP_TEMPLATE_COLD: 'cold', WHATSAPP_TEMPLATE_LANG: 'en', WHATSAPP_TEMPLATE_LEXY_INVITE: 'lexy',
     WHATSAPP_TEMPLATE_LEXY_REMINDER: 'lexy_reminder', WHATSAPP_TEMPLATE_WARM_TAP: 'warm_tap', WHATSAPP_HANDOFF_CONTACT: 'the team',
     HIKU_ENABLED: 'true', HIKU_CHAT_MODEL: 'some-model', DEEPSEEK_MODEL: 'some-model', HIKU_DIGEST_ENABLED: 'true', HIKU_PILOT_USER_IDS: '*', HIKU_WRITES_ENABLED: 'true', HIKU_LIVE_EDITS_ENABLED: 'true', HIKU_ASHBY_GO_LIVE_ENABLED: 'true', HIKU_LEXY_GO_LIVE_ENABLED: 'true',
@@ -195,8 +195,11 @@ async function call(app: Express, key: string, spec: RouteCase, principal: Princ
   const query = typeof spec.query === 'function' ? spec.query(id) : spec.query;
   if (query) r = r.query(query);
   if (spec.headers) r = r.set(spec.headers);
-  if (spec.file) r = r.attach(spec.file.field, Buffer.from(spec.file.content, spec.file.encoding ?? 'utf8'), { filename: spec.file.name, contentType: spec.file.type });
-  else if (method !== 'GET') r = r.send((typeof spec.body === 'function' ? spec.body(id) : spec.body) ?? {});
+  if (spec.file) {
+    // The text parts of a form go before its file.
+    for (const [name, value] of Object.entries((typeof spec.body === 'function' ? spec.body(id) : spec.body) ?? {})) r = r.field(name, String(value));
+    r = r.attach(spec.file.field, Buffer.from(spec.file.content, spec.file.encoding ?? 'utf8'), { filename: spec.file.name, contentType: spec.file.type });
+  } else if (method !== 'GET') r = r.send((typeof spec.body === 'function' ? spec.body(id) : spec.body) ?? {});
   const res = await r;
   await settle();
   return {
