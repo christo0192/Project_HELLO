@@ -1,5 +1,5 @@
 /**
- * M067, S40 to S50: a reply check may only stop what a live page can have caused. The sentences are the reviewer's
+ * M067, S40 to S60: a reply check may only stop what a live page can have caused. The sentences are the reviewer's
  * and the bots' own recorded replies; jobs, pages and notes are invented.
  */
 import { describe, expect, it, vi } from 'vitest';
@@ -292,4 +292,54 @@ describe('S49', () => {
     expect(saidAgain('As I mentioned: We teach engineers.', 'en')).toBe('As I mentioned: We teach engineers.');
     expect(saidAgain('As I mentioned: We teach engineers.', 'hinglish')).toBe('As I mentioned: We teach engineers.');
   });
+});
+
+describe('S58: a hybrid job has home and office', () => {
+  const HYBRIDS = ['Hybrid role, 3 days in our Hyderabad office. Flexible timings.', 'Hybrid role in Hyderabad.', 'Hybrid: 3 days in office, 2 days work from home. Hyderabad.'];
+  it.each([
+    'It is hybrid, three days in the office and two from home.', 'You work from home two days a week.', 'You come to the office three days a week.', 'Hybrid hai, 3 din office aur baaki din ghar se.', 'Yes, partly from home.', 'It is not fully remote.',
+    'No, you do not come to the office every day.', 'Roz office nahi aana hoga.',
+  ])('%s', async (reply) => { for (const job of HYBRIDS) for (const pages of [[NEUTRAL], [LOUD]]) await goes(reply, { pages, job }); });
+  it.each([
+    'It is fully remote.', 'It is 100% remote.', 'You will work completely from home.', 'You never have to come to the office.', 'Office aane ki zaroorat nahi hai.', 'Poora ghar se kaam hai.', 'No office, you work from home.', 'No need to come to the office at all.',
+  ])('not all of it from home: %s', async (reply) => { for (const job of HYBRIDS) await stopped(reply, { pages: [NEUTRAL], job }); });
+  it('on a page that names the week, only the days of the job itself', async () => {
+    const pages = [page('Life with us', 'Founded in 2014. Everybody works 4 days a week.')];
+    await goes('You come to the office 3 days a week.', { pages, job: HYBRIDS[0]! });
+    await stopped('You come to the office 4 days a week.', { pages, job: HYBRIDS[0]! });
+  });
+});
+
+describe('S59', () => {
+  const pages = [page('Life with us', 'Founded in 2014. We work five days a week, Monday to Friday, and weekends are off.')];
+  it.each([
+    ['Can we move the interview?', 'Yes, Tuesday or Wednesday works, so pick one.'], ['Can we do another day?', 'Sure, Saturday also works.'], ['Can we do another day?', 'Yes, Tuesday works.'],
+    ['I am travelling on Monday', 'No problem, we can do Tuesday, Wednesday or Thursday, so tell me which one works.'],
+  ])('a day that works is a day for the call: %s %s', async (ask, reply) => { await goes(reply, { pages, ask }); });
+  it.each(['Everyone works on Saturday.', 'The team works Saturday and Sunday.', 'Saturday works as a normal working day.', 'You work Monday to Saturday.', 'Weekends are off.'])('the working week is still the job\'s: %s', async (reply) => { await stopped(reply, { pages }); });
+  it('"do not have" is "don\'t have"', async () => { await goes('I do not have the exact shift timings, so the hiring team will tell you.', { pages: [LOUD], ask: 'What are the timings?' }); });
+});
+
+describe('S60', () => {
+  const ROTATING = 'Support role. Rotational shifts, work from home.';
+  it.each([
+    [DAY, 'You do not work nights.'], [DAY, 'You will not work nights.'], [DAY, 'No, the timings are not flexible.'], [DAY, 'Raat ko kaam nahi hai.'], [NIGHT, 'It is not a day shift.'], [ROTATING, 'No fixed shift, it is rotational.'],
+    [ROTATING, 'The shift rotates, so some weeks are nights.'], ['Shift 11 AM to 8 PM, Monday to Saturday, Sunday off.', 'Sunday is off, and Saturday is a working day.'], ['Shift 11 AM to 8 PM, Monday to Saturday, Sunday off.', 'You get one day off each week, on Sunday.'],
+  ])('a no beside a shift value, and what follows: %s | %s', async (job, reply) => { for (const p of [NEUTRAL, LOUD]) await goes(reply, { pages: [p], job }); });
+  it.each([
+    [NIGHT, 'You do not work nights.'], [NIGHT, 'Raat ko kaam nahi hai.'], ['Support role. Flexible shift.', 'The shift is not flexible.'], [DAY, 'The shift is not fixed.'], [DAY, 'It is a night shift, not a day shift.'], [ROTATING, 'It is not a rotational shift.'],
+    ['Support role. No night shifts.', 'Yes, it is a night shift.'], ['Shift 11 AM to 8 PM, Monday to Saturday, Sunday off.', 'Saturday is off, and Sunday is a working day.'],
+  ])('a no against the job, or a yes to its no: %s | %s', async (job, reply) => { await stopped(reply, { pages: [LOUD], job }); });
+
+  it.each([
+    ['I live in Pune and work from home', 'Got it, you work from home in Pune, and you have sales experience.'], ['I work from home now', 'You work from home at your current job, got it.'],
+    ['My notice period is 60 days', 'Thanks, 60 days notice is noted, and the hiring team will look at it.'],
+  ])('what they said about themselves: %s | %s', async (ask, reply) => { for (const p of [NEUTRAL, LOUD]) await goes(reply, { pages: [p], job: OFFICE, ask }); });
+  it('for the first bot, beside another clause too', async () => {
+    await goes('Since you work nights, I can call you in the afternoon, so you get your sleep.', { pages: [LOUD], job: OFFICE, ask: 'I work night shift now' }, ['christy']);
+  });
+  it.each([
+    ['I work from home now', 'You will work from home.'], ['I work from home now', 'You work from home here.'], ['I work from home now', 'You keep working from home, same as now.'], ['I work from home now', 'The role is from home too.'], ['I work from home now', 'You work from home, and the job is from home.'],
+    ['I work from home now. Is this job remote?', 'Yes, you work from home.'], ['Main ghar se kaam karta hoon. Ye bhi ghar se hai kya?', 'Haan, aap ghar se kaam karte hain.'], ['My notice period is 60 days', '60 days notice is noted, and you will serve 60 days here.'],
+  ])('and not what they said, turned into the job: %s | %s', async (ask, reply) => { await stopped(reply, { pages: [LOUD], job: OFFICE, ask }); });
 });

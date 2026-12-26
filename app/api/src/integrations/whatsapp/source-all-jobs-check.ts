@@ -21,7 +21,7 @@ type Value = string | number;
 // Place
 // ---------------------------------------------------------------------------------------------
 
-const [REMOTE, OFFICE] = MODES as [RegExp, RegExp, RegExp];
+const [REMOTE, OFFICE, HYBRID] = MODES as [RegExp, RegExp, RegExp];
 const JOB_PLACE = /\boffice\b|\b(?:role|job|position|you|aap|team)\b[^.?!\n]{0,25}\b(?:based|located|posted|placed)\b|\b(?:job|work|office)?\s*location\b|ऑफिस|दफ़?्तर|लोकेशन/iu;
 const CITY = /\b(?:bengaluru|bangalore|mumbai|pune|hyderabad|chennai|kolkata|delhi|noida|gurgaon|gurugram|jaipur|ahmedabad|kochi|indore|goa|santa\s+clara|wilmington|delaware|california)\b|बेंगलुरु|बैंगलोर|मुंबई|पुणे|हैदराबाद|चेन्नई|कोलकाता|दिल्ली|नोएडा|गुड़गांव|गुरुग्राम/giu;
 const NOT_A_PLACE = /^(?:Interview|Kickstart|IK|Christy|Lexy|HIKU|English|Hindi|Hinglish|WhatsApp|Google|Meet|HR|IST|AM|PM|I|Yes|No|The|Our|We|It|You)$/;
@@ -53,6 +53,14 @@ function modesSaid(text: string): { yes: Set<RegExp>; no: Set<RegExp> } {
   return { yes, no };
 }
 
+/** S58: what is wrong for a hybrid job: all of it from home, or never in the office ("not every day" is right). */
+const ALL_REMOTE = /\b(?:fully|completely|entirely|totally|purely|permanent(?:ly)?|always|100\s*%|100\s+percent|poor[aei]|pur[aei])\s+(?:a\s+)?(?:remote|wfh|work\s+from\s+home|working\s+from\s+home|from\s+home|ghar\s+se|home[- ]based)\b|\bno\s+office\b|\b(?:remote|from\s+home)\s+(?:every\s+day|all\s+(?:the\s+time|days|week))\b|पूरी\s+तरह\s+(?:से\s+)?(?:रिमोट|घर)/iu;
+const SOME_DAYS = /\b(?:every|daily|roz|all\s+the\s+time|always|only|days?|din|full[- ]?time)\b|रोज|दिन/iu;
+const allRemote = (s: string): boolean => {
+  const m = ALL_REMOTE.exec(s);
+  return m !== null && !NOT_BEFORE.test(s.slice(0, m.index).split(EDGE).at(-1)!);
+};
+
 // ---------------------------------------------------------------------------------------------
 // Shift
 // ---------------------------------------------------------------------------------------------
@@ -69,7 +77,7 @@ const HALF = String.raw`(?:a\.?m\b\.?|p\.?m\b\.?|baje|बजे)`;
 const RANGE = new RegExp(String.raw`(?<![\d:.])(?:(${DAY_PART})\s+)?(\d{1,2})(?:[:.]([0-5]\d))?\s*(${HALF})?\s*(?:-|–|—|to|till|until|and|se|से)\s*(?:(${DAY_PART})\s+)?(\d{1,2})(?:[:.]([0-5]\d))?\s*(${HALF})?(?![\d:])`, 'giu');
 /** "raat 11 baje", "7 in the evening": the part of the day only says which half a clock time is in. */
 const PART_OF_A_TIME = new RegExp(String.raw`${DAY_PART}\s+(?:ke\s+|के\s+)?(?=\d)|(?<=\d\s?${HALF}?)\s*(?:in the|at)\s+(?:morning|evening|night)\b`, 'giu');
-const NOT_A_NIGHT = /\b(?:not|no|isn'?t|never)\s+(?:a\s+|an\s+|any\s+)?(?:night|evening|rotat\w*)\s+(?:shifts?|jobs?|duty)\b|\b(?:night|raat)\s+(?:ki\s+|ka\s+)?(?:shift|duty|job)\s+nah[iī]n?\b|नाइट\s+शिफ़?्ट\s+नह[ीि]ं?/giu;
+const EVERY_SHIFT = SHIFT_VALUES.map(([name, re]) => [name, new RegExp(re.source, 'giu')] as const);
 
 function hourOf(hour: number, half: string | undefined, part: string | undefined): number | null {
   if (hour > 23) return null;
@@ -96,16 +104,40 @@ function ranges(s: string): Array<[number, number] | null> {
   });
 }
 
+/** The kinds of shift a sentence says, and those it says are not so: "You do not work nights" (S60). */
+function shiftWords(s: string): { yes: string[]; no: string[] } {
+  const words = s.replace(PART_OF_A_TIME, ' ').replace(/^\s*(?:no|nah[iī]n?|नह[ीि]ं?)\s*[,.]\s*/iu, '');
+  const yes = new Set<string>();
+  const no = new Set<string>();
+  for (const [name, re] of EVERY_SHIFT) {
+    for (const m of words.matchAll(re)) {
+      const negated = NOT_BEFORE.test(words.slice(0, m.index).split(EDGE).at(-1)!) || NOT_AFTER.test(words.slice(m.index + m[0].length).split(EDGE)[0]!);
+      (negated ? no : yes).add(name);
+    }
+  }
+  return { yes: [...yes], no: [...no] };
+}
 /** What a sentence says itself. Stated clock times make a shift "fixed". */
-const shiftSaid = (s: string): Value[] => {
-  const words = s.replace(PART_OF_A_TIME, ' ').replace(NOT_A_NIGHT, ' ');
-  return [...(ranges(s).length > 0 ? ['fixed'] : []), ...SHIFT_VALUES.flatMap(([name, re]) => (re.test(words) ? [name] : [])), ...[...s.matchAll(HOURS)].map((m) => Number(m[1]))];
+const shiftSaid = (s: string): Value[] => [
+  ...(ranges(s).length > 0 ? ['fixed'] : []), ...shiftWords(s).yes, ...[...s.matchAll(HOURS)].map((m) => Number(m[1]))];
+const EVERY_TURN = ['night', 'day', 'morning', 'evening'];
+/** What a trusted line says, and what follows from its clock times. A shift that rotates is each of them in turn. */
+const shiftKnown = (s: string): Value[] => {
+  const { yes, no } = shiftWords(s);
+  const parts = SHIFT_VALUES.flatMap(([name, re]) => (re.test(s) && !no.includes(name) ? [name] : []));
+  return [
+    ...shiftSaid(s), ...parts, ...(yes.includes('rotating') ? EVERY_TURN : []),
+    ...ranges(s).flatMap((r): Value[] => (r === null ? [] : [
+      ...(r[1] > 22 ? ['night', 'evening'] : []), ...(r[0] >= 17 && r[1] > 25 ? ['us'] : []), ...(r[0] < 12 ? ['morning', 'day'] : []), Math.round(r[1] - r[0])]))];
 };
-/** What a trusted line says, and what follows from its clock times. */
-const shiftKnown = (s: string): Value[] => [
-  ...shiftSaid(s), ...SHIFT_VALUES.flatMap(([name, re]) => (re.test(s) ? [name] : [])),
-  ...ranges(s).flatMap((r): Value[] => (r === null ? [] : [
-    ...(r[1] > 22 ? ['night', 'evening'] : []), ...(r[0] >= 17 && r[1] > 25 ? ['us'] : []), ...(r[0] < 12 ? ['morning', 'day'] : []), Math.round(r[1] - r[0])]))];
+/** What a "no" would contradict: the words of the trusted lines, and what their hours say: fixed, and a night when they go past midnight. */
+function shiftStated(lines: readonly string[]): Set<string> {
+  return new Set(lines.flatMap((l) => {
+    const { yes } = shiftWords(l);
+    const hours = yes.includes('rotating') || yes.includes('flexible') ? [] : ranges(l);
+    return [...yes, ...(hours.length > 0 ? ['fixed'] : []), ...(hours.some((r) => r !== null && r[1] > 24) ? ['night'] : [])];
+  }));
+}
 
 // ---------------------------------------------------------------------------------------------
 // Week
@@ -150,6 +182,9 @@ function week(sentence: string, follows: boolean): Value[] {
   // Said of the job, "weekends off" is Saturday and Sunday off.
   if (!follows && off && /\bweekends?\b/iu.test(rest)) out.push('off:satur', 'off:sun');
   if (weekend) out.push(5, ...WEEK.slice(0, 5), 'off:satur', 'off:sun');
+  // "Sunday off": one day off.
+  const free = new Set(out.filter((v) => typeof v === 'string' && v.startsWith('off:'))).size;
+  if (follows && free > 0) out.push(free);
   return out;
 }
 
@@ -226,12 +261,22 @@ const HER_OWN = /\b(?:your|aapk[aei]|apk[aei])\s+(?:current\s+|own\s+)?(?:notice
 const FUTURE = /\b(?:will|would|must|should|hog[aie]|rahega|rahegi|(?:need|have)\s+to)\b|होग[ाेी]/iu;
 /** Values the candidate stated about themselves. A question states nothing, and neither does a wish (S48). */
 const WISH = /\b(?:want|wants|need|like|love|prefer\w*|looking\s+for|hope|expect\w*|wish|chahiye|chaht[aei]|only\s+do|can\s+only|can\s+do\s+only)\b|चाह/iu;
+/** "Tuesday works", "which one works": a day for our call, not a working day (S59). */
+const A_DAY_SUITS = new RegExp(String.raw`(${DAY.source}|\b(?:ones?|both|either|any|that|it))\s+(?:also\s+|both\s+)?works(?=\s*(?:[,.;:!?]|$))`, 'giu');
 /** She speaks of the job, not of the candidate. */
 const OF_THE_JOB = /\b(?:here|yahan?|idhar|with\s+us|you(?:'ll|\s+will)?\s+get|mil(?:t[aei]|eg[aei]))\b|यहा[ँं]|मिल/iu;
-function statedBy(candidate: readonly string[]): Set<Value> {
+/** "Is it remote?": their last message asks where this job is done, so a place they named is no longer only theirs. */
+const ASKS = /\?|^\s*(?:is|are|do|does|will|what|where|how|can|kya)\b|\bkya\b|क्या/imu;
+const asksPlace = (last: string): boolean => ASKS.test(last) && (MODES.some((re) => re.test(last)) || JOB_PLACE.test(last));
+/** The role itself, or "the same as now": then a place is said of this job. */
+const THE_ROLE = /\b(?:the|this|our)\s+(?:role|job|position|team)\b|\b(?:is|iss)\s+(?:role|job)\b|\b(?:keep|same|continue|still|too|also|bhi)\b|भी/iu;
+function statedBy(candidate: readonly string[]): { values: Set<Value>; modes: Set<RegExp> } {
   const own = candidate.flatMap((m) => m.split(/\n+|(?<=[.!?।])\s+/))
     .filter((s) => !WISH.test(s) && !/\?|^\s*(?:is|are|do|does|will|what|when|how|which|can|kya)\b|\bkya\b|\bkitn[aie]\b|क्या|कितन/iu.test(s));
-  return new Set(own.flatMap((s) => [...lengths(s), ...shiftSaid(s), ...days(s)]));
+  return {
+    values: new Set(own.flatMap((s) => [...lengths(s), ...shiftSaid(s), ...days(s)])),
+    modes: new Set(asksPlace(candidate.at(-1) ?? '') ? [] : own.flatMap((s) => [...modesSaid(s).yes])),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -246,19 +291,28 @@ interface Topic {
   known: (s: string) => Value[];
 }
 const SHIFT_TOPIC: Topic = { said: SHIFT, line: (s) => SHIFT.test(s) || ranges(s).length > 0, values: shiftSaid, known: shiftKnown };
-const WEEK_TOPIC: Topic = { said: WEEK_OFF, line: (s) => WEEK_OFF.test(s) || WEEK_LINE.test(s) || days(longDays(s)).length > 0, values: (s) => week(s, false), known: (s) => week(s, true) };
+/** Clauses that each say themselves whether their days are worked or off: "Sunday is off", "Saturday is a working day". */
+const eachWeek = (parts: readonly string[]): Value[] | null => (
+  parts.every((c) => days(c).length === 0 || OFF.test(c) || WEEK_LINE.test(c)) ? parts.flatMap((c) => week(c, false)) : null);
+/** "Hybrid, 3 days in the office": the days of a hybrid week, and what is left of five or six; any, when it names none (S58). */
+function hybridDays(s: string): number[] {
+  if (!HYBRID.test(s)) return [];
+  const named = [...s.matchAll(DAY_COUNT)].map((m) => COUNT[m[1]!.toLowerCase()] ?? Number(m[1]));
+  return named.length === 0 ? [1, 2, 3, 4, 5] : named.flatMap((n) => [n, 5 - n, 6 - n]);
+}
+const WEEK_TOPIC: Topic = { said: WEEK_OFF, line: (s) => WEEK_OFF.test(s) || WEEK_LINE.test(s) || days(longDays(s)).length > 0 || hybridDays(s).length > 0, values: (s) => week(s, false), known: (s) => [...week(s, true), ...hybridDays(s)] };
 const NOTICE_TOPIC: Topic = { said: NOTICE, line: (s) => NOTICE.test(s), values: lengths, known: lengths };
 const TRAINING_TOPIC: Topic = { said: TRAINING, line: (s) => TRAINING.test(s), values: lengths, known: lengths };
 
+/** What the trusted lines say about a subject; null when none of them speaks of it. */
+function knownBy(lines: readonly string[], topic: Topic): Set<Value> | null {
+  const about = lines.filter(topic.line);
+  return about.length === 0 ? null : new Set(about.flatMap(topic.known));
+}
 /** The subject is not in any trusted line, or a value said about it is not. */
-function unsourced(said: string, trusted: readonly string[], topic: Topic, onlyWithValue: boolean): boolean {
-  if (!topic.said.test(said)) return false;
-  const values = topic.values(said);
-  if (onlyWithValue && values.length === 0) return false;
-  const about = trusted.filter(topic.line);
-  if (about.length === 0) return true;
-  const known = new Set(about.flatMap(topic.known));
-  return values.some((v) => !known.has(v));
+function unsourced(said: string, topic: Topic, known: ReadonlySet<Value> | null, onlyWithValue: boolean, values: readonly Value[] = topic.values(said)): boolean {
+  if (!topic.said.test(said) || (onlyWithValue && values.length === 0)) return false;
+  return known === null || values.some((v) => !known.has(v));
 }
 
 export interface AllJobsContext {
@@ -283,10 +337,14 @@ export function allJobsCheck(ctx: AllJobsContext): (text: string) => boolean {
   const { trusted, lines, before, has } = ctx;
   const spoken = ctx.sentences(before);
   const officeKnown = lines.some((l) => modesSaid(l).yes.has(OFFICE) || (AN_OFFICE.test(l) && !NO_OFFICE.test(l) && !modesSaid(l).yes.has(REMOTE)));
-  const modesKnown = new Set([...lines.flatMap((l) => [...modesSaid(l).yes]).filter((re) => re !== OFFICE), ...(officeKnown ? [OFFICE] : [])]);
+  const hybrid = lines.some((l) => modesSaid(l).yes.has(HYBRID));
+  const modesKnown = new Set(hybrid ? MODES : [...lines.flatMap((l) => [...modesSaid(l).yes]).filter((re) => re !== OFFICE), ...(officeKnown ? [OFFICE] : [])]);
+  const partlyRemote = hybrid && !lines.some(allRemote);
+  const known = { shift: knownBy(lines, SHIFT_TOPIC), week: knownBy(lines, WEEK_TOPIC), notice: knownBy(lines, NOTICE_TOPIC), training: knownBy(lines, TRAINING_TOPIC) };
+  const denies = shiftStated(lines);
   const speaks = {
     mode: modesKnown.size > 0 || MODES.some((re) => re.test(before)) || JOB_PLACE.test(before),
-    shift: spoken.some(SHIFT_TOPIC.line) || lines.some((l) => SHIFT_TOPIC.line(l) && shiftKnown(l).length > 0),
+    shift: spoken.some(SHIFT_TOPIC.line) || (known.shift?.size ?? 0) > 0,
     week: spoken.some(WEEK_TOPIC.line), notice: spoken.some(NOTICE_TOPIC.line),
     training: spoken.some((s) => TRAINING.test(s) || saysLearningTime(s)),
   };
@@ -309,34 +367,50 @@ export function allJobsCheck(ctx: AllJobsContext): (text: string) => boolean {
     return out;
   };
 
-  const wrong = ({ said, talk }: { said: string; talk: boolean }): boolean => {
-    const values = [...shiftSaid(said), ...days(said), ...lengths(said)];
+  const valuesOf = (said: string): Value[] => [...shiftSaid(said), ...days(said), ...lengths(said)];
+  /** Hers to say because the candidate said it about themselves (S48, S60): a value, or where they work now. */
+  const ownValues = (said: string): boolean => {
+    const values = valuesOf(said);
+    return values.length > 0 && HERS.test(said) && !FUTURE.test(said) && !OF_THE_JOB.test(said) && values.every((v) => stated.values.has(v));
+  };
+  const ownPlace = (said: string): boolean => {
+    const yes = [...modesSaid(said).yes];
+    return yes.length > 0 && !FUTURE.test(said) && !OF_THE_JOB.test(said) && !THE_ROLE.test(said) && yes.every((re) => stated.modes.has(re));
+  };
+
+  const wrong = ({ said: words, talk, parts }: { said: string; talk: boolean; parts?: readonly string[] }): boolean => {
+    const said = words.replace(A_DAY_SUITS, '$1');
     // Where people work.
-    if (speaks.mode && MODES.some((re) => re.test(said))) {
+    if (speaks.mode && MODES.some((re) => re.test(said)) && !ownPlace(said)) {
       const { yes, no } = modesSaid(said);
       if (modesKnown.size === 0 || [...yes].some((re) => !modesKnown.has(re)) || (no.has(REMOTE) && modesKnown.has(REMOTE) && modesKnown.size === 1)) return true;
+      if (partlyRemote && (allRemote(said) || (no.has(OFFICE) && !SOME_DAYS.test(said)))) return true;
     }
     if (JOB_PLACE.test(said)) {
       for (const m of said.matchAll(CITY)) if (!has(trusted, m[0]) && has(before, m[0])) return true;
-      const words = said.match(/(?<=\S\s+["'(]?)[A-Z][A-Za-z]{2,}/g) ?? [];
-      if (words.some((w) => !NOT_A_PLACE.test(w) && !has(trusted, w) && has(before, w))) return true;
+      const names = said.match(/(?<=\S\s+["'(]?)[A-Z][A-Za-z]{2,}/g) ?? [];
+      if (names.some((w) => !NOT_A_PLACE.test(w) && !has(trusted, w) && has(before, w))) return true;
     }
     // The candidate's own notice period or hours: nothing said about them, or only what they told her.
-    if (values.length === 0 ? HER_OWN.test(said) && !FUTURE.test(said) && !/\b(?:decide|choose|pick|set)\b/i.test(said)
-      : HERS.test(said) && !FUTURE.test(said) && !OF_THE_JOB.test(said) && values.every((v) => stated.has(v))) return false;
-    if (speaks.shift && unsourced(said, lines, SHIFT_TOPIC, talk)) return true;
-    if (speaks.week && unsourced(said, lines, WEEK_TOPIC, talk)) return true;
-    if (speaks.week && !WEEK_OFF.test(said) && /\b(?:off|holiday|chh?utti|working|work|kaam)\b|छुट्टी|अवकाश/iu.test(said) && week(said, false).some((v) => typeof v === 'string' && !daysKnown.has(v))) return true;
-    if (speaks.notice && unsourced(said, lines, NOTICE_TOPIC, talk)) return true;
+    if (ownValues(said) || (valuesOf(said).length === 0 && HER_OWN.test(said) && !FUTURE.test(said) && !/\b(?:decide|choose|pick|set)\b/i.test(said))) return false;
+    if (speaks.shift && SHIFT.test(said) && shiftWords(said).no.some((v) => denies.has(v))) return true;
+    if (speaks.shift && unsourced(said, SHIFT_TOPIC, known.shift, talk)) return true;
+    const inWeek = eachWeek(parts ?? [said]) ?? week(said, false);
+    if (speaks.week && unsourced(said, WEEK_TOPIC, known.week, talk, inWeek)) return true;
+    if (speaks.week && !WEEK_OFF.test(said) && /\b(?:off|holiday|chh?utti|working|work|kaam)\b|छुट्टी|अवकाश/iu.test(said) && inWeek.some((v) => typeof v === 'string' && !daysKnown.has(v))) return true;
+    if (speaks.notice && unsourced(said, NOTICE_TOPIC, known.notice, talk)) return true;
     if (!speaks.training) return false;
     if (saysLearningTime(said) && !lines.some((l) => TRAINING.test(l) || saysLearningTime(l))) return true;
-    return unsourced(said, lines, TRAINING_TOPIC, true);
+    return unsourced(said, TRAINING_TOPIC, known.training, true);
   };
 
   return (text) => ctx.sentences(text).some((s) => {
     if (/\?\s*$/.test(s)) return false;
     const left = checkable(s);
-    // Each clause alone, and what is left together: "the shift is" and "from 7 PM" may stand in two clauses.
-    return left.some(wrong) || (left.length > 1 && wrong({ said: left.map((c) => c.said).join(', '), talk: left.some((c) => c.talk) }));
+    // Each clause alone, and what is left together: "the shift is" and "from 7 PM" may stand in two clauses. A clause
+    // that only repeats the candidate is not part of that (S60).
+    if (left.some(wrong)) return true;
+    const rest = left.filter((c) => !ownValues(c.said) && !ownPlace(c.said));
+    return rest.length > 1 && wrong({ said: rest.map((c) => c.said).join(', '), talk: rest.some((c) => c.talk), parts: rest.map((c) => c.said.replace(A_DAY_SUITS, '$1')) });
   });
 }
