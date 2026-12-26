@@ -53,8 +53,13 @@ export function mapDbError(error: { code?: string; message?: string }): HikuDbQu
   return { ok: false, code: 'db_unavailable' };
 }
 
+/** The views that show STORED figures (the funnel roll-up), not live rows. */
+const HIKU_FUNNEL_VIEWS: ReadonlySet<string> = new Set(['funnel_daily_by_agent', 'funnel_daily_by_job']);
+
 export interface HikuDbReaderOptions {
   now?: () => number;
+  /** Bring the funnel roll-up up to date; awaited before a query that reads a funnel view, and only then. */
+  freshenFunnel?: () => Promise<void>;
   /** Test seam for the delayed release. */
   setTimer?: (fn: () => void, ms: number) => void;
 }
@@ -63,11 +68,13 @@ export class HikuDbReader {
   readonly #rpc: HikuDbRpc;
   readonly #now: () => number;
   readonly #setTimer: (fn: () => void, ms: number) => void;
+  readonly #freshenFunnel: (() => Promise<void>) | undefined;
   #busy = false;
 
   constructor(rpc: HikuDbRpc, options: HikuDbReaderOptions = {}) {
     this.#rpc = rpc;
     this.#now = options.now ?? Date.now;
+    this.#freshenFunnel = options.freshenFunnel;
     this.#setTimer = options.setTimer ?? ((fn, ms) => {
       const t = setTimeout(fn, ms);
       if (typeof t.unref === 'function') t.unref();
@@ -86,6 +93,10 @@ export class HikuDbReader {
     if (!checked.ok) return { ok: false, code: 'db_query_refused', reason: `compiled_${checked.reason}`.slice(0, 63) };
     if (this.#busy) return { ok: false, code: 'db_busy' };
     this.#busy = true;
+    if (this.#freshenFunnel && compiled.query.views.some((v) => HIKU_FUNNEL_VIEWS.has(v))) {
+      // A refresh that fails leaves the stored figures, which is what the query then answers from.
+      try { await this.#freshenFunnel(); } catch { /* serve what is stored */ }
+    }
     const started = this.#now();
     let answered = false;
     try {

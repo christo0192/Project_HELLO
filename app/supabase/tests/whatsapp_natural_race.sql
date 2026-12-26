@@ -14,7 +14,8 @@ create table _wn.race (
 
 create function _wn.race_cases() returns text[] language sql immutable as $$
   select array['claim_then_message', 'message_then_claim', 'settle_then_message', 'message_then_settle', 'two_claims',
-               'two_settles', 'claim_then_stop', 'stop_then_claim', 'settle_then_stop', 'stop_then_settle', 'two_roles'];
+               'two_settles', 'claim_then_stop', 'stop_then_claim', 'settle_then_stop', 'stop_then_settle', 'two_roles',
+               'two_alike'];   -- N68: the same words twice at the same moment
 $$;
 create function _wn.race_claim(p_bot text, p_now timestamptz) returns jsonb language sql as $$
   select case p_bot when 'lexy' then screening_v2.whatsapp_natural_lexy_claim(p_now, 5, 300)
@@ -40,7 +41,7 @@ begin
     o := _wn.second(e, tag || 'b', 'Second job', _wn.at(60 + n, 1));
     perform _wn.put(_wn.tid(e), 'chat', _wn.at(60 + n, 2), 'Hello.');
     perform _wn.put(_wn.tid(o), 'chat', _wn.at(60 + n, 2), 'Hello again.');
-  else
+  elsif p_case <> 'two_alike' then
     r := _wn.say(e, 'first question', x);
     if p_case like '%settle%' then
       i := _wn.race_claim(p_bot, x + interval '5 seconds') -> 'items' -> 0;
@@ -60,12 +61,14 @@ begin
   c := split_part(p_k, '/', 1);
   op := case when c in ('two_claims') then 'claim' when c = 'two_settles' then 'settle'
              when c = 'two_roles' then case when p_first then 'role_a' else 'role_b' end
+             when c = 'two_alike' then 'alike'
              else split_part(c, '_then_', case when p_first then 1 else 2 end) end;
   v := case op
     when 'claim' then _wn.race_claim(r.bot, r.x + interval '6 seconds')
     when 'settle' then _wn.race_settle(r.bot, r.item, case when p_first then 'Answer one.' else 'Answer two.' end, r.x + interval '7 seconds')
     when 'message' then _wn.say(r.eng, 'second question', r.x + make_interval(secs => case when p_first then 6 else 8 end))
     when 'stop' then _wn.say(r.eng, 'stop', r.x + make_interval(secs => case when p_first then 6 else 8 end))
+    when 'alike' then _wn.say(r.eng, 'notint', r.x + make_interval(secs => case when p_first then 6 else 7 end))
     when 'role_a' then _wn.race_quote(r.other, 'where is it', r.x)
     else _wn.race_quote(r.eng, 'stop', r.x) end;
   return v;
@@ -87,6 +90,13 @@ begin
   c := split_part(p_k, '/', 1);
   if p_two then
     perform _wn.ok(s, p_k || '/really_at_the_same_time', r.b_start < r.a_end, r.b_start::text || ' ' || r.a_end::text);
+  end if;
+  if c = 'two_alike' then
+    n := _wn.replies(r.eng, case r.bot when 'lexy' then 'lexy_confirm_no' else 'confirm_no' end);
+    th := _wn.thread(r.eng);
+    perform _wn.ok('N68', p_k || '/one_question', n = 1 and _wn.all_replies(r.eng) = 1 and th.pending_confirm = 'no' and th.closed_reason is null,
+                   n::text || r.a::text || r.b::text);
+    return 'ok ' || p_k;
   end if;
   if c = 'two_claims' then
     perform _wn.ok(s, p_k || '/one_lease', coalesce(jsonb_array_length(r.a -> 'items'), 0) + coalesce(jsonb_array_length(r.b -> 'items'), 0) = 1,

@@ -114,6 +114,7 @@ import {
   PHONE_ASSESSMENT_QUEUE,
   phoneAssessmentDedupKey,
   describePhoneRuntimeConfig,
+  loadPhoneDialMinGapSec,
   loadPhoneDueStarvationAlertSec,
   loadPhoneDueModes,
   loadPhoneRuntimeConfig,
@@ -122,6 +123,7 @@ import {
 } from './config.js';
 import { createPhoneDueRpcReader, type PhoneDueRpcReader } from './due-read.js';
 import { composeUrgentRead } from './urgent-read.js';
+import { createPhoneDialPace } from './dial-pace.js';
 // M064: the caller-line pool and the dial stamp (both off unless their env
 // switch is `on`), and the re-dial slot applied to the legacy read when it is
 // the fallback of a failed dialable read.
@@ -142,8 +144,11 @@ import {
 } from './read.js';
 import { createPhoneRoomClients } from './livekit-clients.js';
 import {
+  PHONE_DUE_HELD,
   createPhoneDueStarvationTracker,
   phoneDueDiagSummary,
+  phoneDueHeldNobodyDialled,
+  phoneDueHeldSummary,
   runPhoneDuePass,
   type PhoneDueResult,
   type PhoneDueStarvationState,
@@ -168,6 +173,11 @@ export interface PhoneRuntimeOptions {
    * `PHONE_DUE_STARVATION_ALERT_SEC` (1800, clamped 300..21600).
    */
   readonly starvationAlertSec?: number;
+  /**
+   * The minimum gap between ordinary dials, in seconds; 0 is off. Defaults to
+   * `PHONE_DIAL_MIN_GAP_SEC` (0, clamped 0..600).
+   */
+  readonly dialMinGapSec?: number;
   /**
    * 0114 (C10d). The clock the starvation tracker measures episodes with, in
    * epoch ms. Defaults to the host clock; injected so a test can drive an
@@ -927,6 +937,38 @@ export function createPhoneRuntime(
       error_category: 'phone_due_call_now',
     });
   };
+  // The separate call-back read and the dial gap's clock (2026-12-26). A failed
+  // read is warned about at most once a minute each (a fixed code, no ids).
+  const paceWarnedAtMs = { callbacks: 0, clock: 0 };
+  const warnPaceRead = (kind: 'callbacks' | 'clock'): void => {
+    const nowMs = Date.now();
+    if (paceWarnedAtMs[kind] !== 0 && nowMs - paceWarnedAtMs[kind] < PHONE_DUE_FALLBACK_WARN_MS) return;
+    paceWarnedAtMs[kind] = nowMs;
+    logger.warn('unknown_event', {
+      error_type: kind === 'callbacks' ? 'phone_due_callback_read_failed' : 'phone_dial_gap_read_failed',
+      error_category: 'phone_dial_pace',
+    });
+  };
+  // Built ONCE, not per pass: it remembers this process's last dial. At 0
+  // (the default) it is not built, so nothing is read and nothing is held.
+  const dialMinGapSec = options.dialMinGapSec ?? loadPhoneDialMinGapSec();
+  const pace = dialMinGapSec > 0
+    ? createPhoneDialPace({
+      gapSec: dialMinGapSec,
+      readLastDialStart: async () => {
+        if (reader.lastDialStart === undefined) throw new Error('phone_runtime_last_dial_read_error');
+        return reader.lastDialStart();
+      },
+      onReadFailed: () => warnPaceRead('clock'),
+    })
+    : undefined;
+  if (pace !== undefined) {
+    // Once, at boot, and only when it is on: the gap this process keeps.
+    logger.info('unknown_event', {
+      error_type: 'phone_dial_gap',
+      error_category: `gap.${pace.gapSec}`,
+    });
+  }
   const onDueFallback = (kind: 'gate' | 'read'): void => {
     dueFallbacks[kind] += 1;
     const nowMs = Date.now();
@@ -1260,6 +1302,8 @@ export function createPhoneRuntime(
               : (input) => dueReader.dueGate(input),
             listDialableDue: (input) => dueReader.listDialableDue(input),
             onFallback: onDueFallback,
+            onCallbackReadFailed: () => warnPaceRead('callbacks'),
+            ...(pace === undefined ? {} : { pace }),
             // Call now (0214) and the WhatsApp tap (0230, M053): one urgent
             // read, each half only while its own switch is on. Both off (or no
             // reader for an on half): no urgent reader, the pass is today's.
@@ -1344,16 +1388,28 @@ export function createPhoneRuntime(
         // to admission (dialled, or refused at admission). While it does, it
         // keeps today's cadence; a pass that offered nothing waits for the
         // probe (or an event, or the safety net). Read only with PHONE_PROBE on.
-        probe.didWork('phone-due', result.status === 'ok' && result.offered > 0);
+        // Rows held by the dial gap are work still owed: the pass must come back
+        // at today's cadence, or the gap would end with nobody looking.
+        const held = result.skipped[PHONE_DUE_HELD] ?? 0;
+        probe.didWork('phone-due', result.status === 'ok' && (result.offered > 0 || held > 0));
+        if (pace !== undefined && held > 0) {
+          logger.info('unknown_event', {
+            error_type: 'phone_due_held',
+            error_category: phoneDueHeldSummary(pace.gapSec, held, result.offered, result.dialing),
+          });
+        }
         await warnStuckSessions();
         // ── 0114 (C10d): THE STARVATION ALARM ───────────────────────
         // Observed on EVERY completed pass (a throw never reaches here and
-        // changes nothing). Lines carry codes from the closed vocabulary and
-        // integers only — never a row, an id or a number.
+        // changes nothing), except one that only held rows for the dial gap:
+        // it neither starts, extends nor ends an episode. Lines carry codes from
+        // the closed vocabulary and integers only — never a row, an id or a number.
         try {
-          const transition = starvation.observe(result, starvationNow());
+          const transition = phoneDueHeldNobodyDialled(result)
+            ? null
+            : starvation.observe(result, starvationNow());
           const state = starvation.state();
-          if (transition.warn) {
+          if (transition?.warn) {
             logger.warn('unknown_event', {
               error_type: 'phone_due_starved',
               error_category: 'phone_due_starvation',
@@ -1366,13 +1422,13 @@ export function createPhoneRuntime(
               });
             }
           }
-          if (transition.cleared) {
+          if (transition?.cleared) {
             logger.info('unknown_event', {
               error_type: 'phone_due_starvation_cleared',
               error_category: 'phone_due_starvation',
             });
           }
-          if (transition.alarmRaised) {
+          if (transition?.alarmRaised) {
             // ONE durable row per episode, FAIL-OPEN: an audit outage must
             // never disturb the due pass. `phone_due_starved` is in 0114's
             // chk_audit_action.
@@ -1456,7 +1512,9 @@ export function createPhoneRuntime(
           const summary = phoneDueDiagSummary(
             diagGate !== null, result.examined, result.offered, result.dialing,
           );
-          const skipCodes = Object.keys(result.skipped ?? {});
+          // Held rows have their own line above, so a pass that only held rows
+          // does not write these as well.
+          const skipCodes = Object.keys(result.skipped ?? {}).filter((code) => code !== PHONE_DUE_HELD);
           const refusalCodes = Object.keys(result.refusals ?? {});
           if (
             diagGate !== null

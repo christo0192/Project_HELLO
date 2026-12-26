@@ -125,8 +125,8 @@ describe('the guard decides for a shared viewer before any shell', () => {
   });
 
   it('gives a shared viewer the REAL candidate page and R1 review, lazily', () => {
-    expect(guard).toMatch(/lazy\(async \(\) => \(\{\s*default: \(await import\('\.\.\/pages\/CandidateDetailPage'\)\)\.CandidateDetailPage,/);
-    expect(guard).toMatch(/lazy\(async \(\) => \(\{\s*default: \(await import\('\.\.\/pages\/R1ReviewPage'\)\)\.R1ReviewPage,/);
+    expect(guard).toMatch(/lazyPage\(\(\) => import\('\.\.\/pages\/CandidateDetailPage'\), 'CandidateDetailPage'\)/);
+    expect(guard).toMatch(/lazyPage\(\(\) => import\('\.\.\/pages\/R1ReviewPage'\), 'R1ReviewPage'\)/);
     // The bare shell has no way out but Sign out: no router link, no anchor, no Layout.
     expect(guard).not.toMatch(/\b(Link|NavLink)\b/);
     expect(guard).not.toMatch(/<a[\s>]/);

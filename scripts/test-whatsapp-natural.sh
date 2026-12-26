@@ -315,7 +315,7 @@ for bot in christy lexy; do
     run_case '' "$c/$bot" "_wn.race_setup('$c', '$bot')"
   done
 done
-[ "$n" -eq 22 ] || { log "ERROR: expected 22 two-connection cases, ran $n."; exit 1; }
+[ "$n" -eq 24 ] || { log "ERROR: expected 24 two-connection cases, ran $n."; exit 1; }
 
 cases="$(one -c "select string_agg(c, ' ' order by o) from unnest(_wn.times_race_cases()) with ordinality x(c, o)" </dev/null)"
 n=0

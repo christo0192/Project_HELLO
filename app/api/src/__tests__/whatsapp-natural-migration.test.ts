@@ -66,6 +66,8 @@ const NEW_FUNCTIONS = [
   'whatsapp_natural_settle', 'whatsapp_natural_hold', 'whatsapp_natural_expire', 'whatsapp_natural_settle_held', 'whatsapp_natural_wish',
   'whatsapp_natural_not_stop', 'whatsapp_natural_chosen', 'whatsapp_natural_elsewhere', 'whatsapp_natural_later_word',
   'whatsapp_natural_seen', 'whatsapp_natural_once', 'whatsapp_natural_tap',
+  'whatsapp_natural_rang_in', 'whatsapp_natural_rang', 'whatsapp_natural_ringing', 'whatsapp_natural_talking',
+  'whatsapp_natural_not_today', 'whatsapp_natural_yes_held',
 ];
 
 describe('placement', () => {
@@ -92,7 +94,7 @@ describe('N13: the two re-declared functions are 0246 byte for byte plus marked 
 
   it('strips back exactly; the hunks only add', () => {
     const s = stripHunks(bodyIn(SQL, 'whatsapp_record_inbound'));
-    expect(s.tags).toEqual(['declare', 'react', 'pick', 'route', 'book', 'after']);
+    expect(s.tags).toEqual(['declare', 'react', 'pick', 'route', 'held', 'book', 'after']);
     expect(s.residue).toBe(bodyIn(prior, 'whatsapp_record_inbound'));
   });
 
@@ -103,7 +105,7 @@ describe('N13: the two re-declared functions are 0246 byte for byte plus marked 
     expect(s.tags).toEqual(['hold']);
     expect(s.residue).toBe(bodyIn(prior, 'whatsapp_book_gate'));
     expect(code(hunk(bodyIn(SQL, 'whatsapp_book_gate'), 'hold')).trim()).toBe(
-      "if p_kind in ('initial', 'no_answer_retry', 'scheduled')\n     and screening_v2.whatsapp_natural_hold(p_engagement_id, p_now) is not null then\n    return 'wa_confirm';\n  end if;");
+      "if p_kind in ('initial', 'no_answer_retry', 'scheduled')\n     and screening_v2.whatsapp_natural_hold(p_engagement_id, p_now) is not null then\n    return 'wa_confirm';\n  end if;\n  if p_kind in ('initial', 'no_answer_retry') and screening_v2.whatsapp_natural_not_today(p_engagement_id, p_now) then\n    return 'wa_deferred';\n  end if;");
     const expire = code(bodyIn(SQL, 'whatsapp_natural_expire'));
     const first = expire.slice(expire.indexOf('\nbegin\n') + 7).trimStart();
     expect(first.slice(0, first.indexOf('end if;'))).toContain('not screening_v2.whatsapp_natural_on() then');
@@ -126,6 +128,8 @@ describe('N13: the two re-declared functions are 0246 byte for byte plus marked 
       "v_nat := coalesce(jsonb_typeof(v_item -> 'nat') = 'object', false) and screening_v2.whatsapp_natural_on();");
     expect(hunk(b, 'react')).toContain("if v_nat and v_kind = 'reaction' then");
     for (const t of ['pick', 'route', 'book', 'after']) expect(code(hunk(b, t)).trim().startsWith('if v_nat then'), t).toBe(true);
+    // N76: the one hunk that acts while natural chat is off, only where our own question still holds a warm call
+    expect(code(hunk(b, 'held')).trim().startsWith("if not v_nat and v_kind = 'text' and v_action = 'yes'\n       and screening_v2.whatsapp_natural_yes_held(")).toBe(true);
     // set for every item before any use, before a reaction is skipped
     expect(b.indexOf(`-- ▲ ${N} natural react`)).toBeLessThan(b.indexOf("continue when v_kind = 'reaction';"));
   });
@@ -135,6 +139,14 @@ describe('N13: the two re-declared functions are 0246 byte for byte plus marked 
     expect([...names].sort()).toEqual([...NEW_FUNCTIONS, 'whatsapp_record_inbound', 'whatsapp_book_gate'].sort());
     const before = files().filter((f) => f < FILE).map(read);
     expect(names.filter((n) => before.some((t) => t.includes(`function screening_v2.${n}(`)))).toEqual(['whatsapp_record_inbound', 'whatsapp_book_gate']);
+  });
+
+  it('N27: every read of the newest cycle skips an open one that only a call from the person opened (0256)', () => {
+    for (const n of NEW_FUNCTIONS.filter((x) => x !== 'whatsapp_natural_rang_in')) {
+      const reads = code(bodyIn(SQL, n)).split(/order by \w+\.cycle_number desc/).slice(0, -1);
+      for (const r of reads) expect(r.slice(-140).replace(/\s+/g, ' '), n).toMatch(/and not \((\w+)\.inbound_only and \1\.terminal_at is null\) $/);
+    }
+    expect(code(bodyIn(SQL, 'whatsapp_natural_rang_in'))).toContain('inbound_only');
   });
 
   it('never re-declares the functions the rulings keep closed', () => {
@@ -241,10 +253,10 @@ describe('the docker harness, its CI job, the assert files and the counts', () =
   it('N20: eleven two-connection cases, both bots, each proven to overlap', () => {
     const RACE = repoFile('app/supabase/tests/whatsapp_natural_race.sql');
     for (const c of ['claim_then_message', 'message_then_claim', 'settle_then_message', 'message_then_settle', 'two_claims',
-      'two_settles', 'claim_then_stop', 'stop_then_claim', 'settle_then_stop', 'stop_then_settle', 'two_roles']) expect(RACE, c).toContain(`'${c}'`);
+      'two_settles', 'claim_then_stop', 'stop_then_claim', 'settle_then_stop', 'stop_then_settle', 'two_roles', 'two_alike']) expect(RACE, c).toContain(`'${c}'`);
     expect(RACE).toContain('/really_at_the_same_time');
     expect(HARNESS).toContain('for bot in christy lexy; do');
-    expect(HARNESS).toContain('[ "$n" -eq 22 ]');
+    expect(HARNESS).toContain('[ "$n" -eq 24 ]');
     expect(HARNESS).toContain("_wn.race_check('$k', true)");
   });
 

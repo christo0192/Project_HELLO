@@ -1187,7 +1187,7 @@ begin
     'unmatched','opted_out','opt_out_no_candidate','opt_out_failed','opt_out_cancelled','no_key','rate_limited'] loop
     perform _m064cb.ok(s, 'outcome_key_' || v_code, v_day -> 'outcomes' ? v_code and v_null -> 'outcomes' ? v_code);
   end loop;
-  perform _m064cb.ok(s, 'every_key_counted', (select count(*) from jsonb_object_keys(v_day -> 'outcomes')) = 15);
+  perform _m064cb.ok(s, 'every_key_counted', (select count(*) from jsonb_object_keys(v_day -> 'outcomes')) = 17);
   -- counts only: no digest, no id, no number
   perform _m064cb.ok(s, 'no_identifier', r::text !~ '[0-9a-f]{64}'
     and r::text !~ '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' and position('+' in r::text) = 0, r::text);
@@ -1323,15 +1323,15 @@ begin
   select count(*) into n
     from screening_v2.phone_inbound_calls i, _m064cb.nums k
    where position(substr(k.n, 2) in concat_ws('|', i.plivo_call_uuid, i.greeting, i.caller_sha256, i.step,
-                                                  i.key_pressed, i.outcome)) > 0;
+                                                  i.key_pressed, i.outcome, i.route, i.bot_fallback)) > 0;
   perform _m064cb.ok(s, 'no_built_number_stored', n = 0, n::text);
   select count(*) into n from screening_v2.phone_inbound_calls i
-   where position('+' in concat_ws('|', i.plivo_call_uuid, i.greeting, i.caller_sha256, i.step, i.key_pressed, i.outcome)) > 0;
+   where position('+' in concat_ws('|', i.plivo_call_uuid, i.greeting, i.caller_sha256, i.step, i.key_pressed, i.outcome, i.route, i.bot_fallback)) > 0;
   perform _m064cb.ok(s, 'no_plus_anywhere', n = 0, n::text);
-  -- every text column of the table is one of those six (a new column would need a look here)
+  -- every text column of the table is one of those eight (0256 added route and bot_fallback; a new column would need a look here)
   select count(*) into n from information_schema.columns
    where table_schema = 'screening_v2' and table_name = 'phone_inbound_calls' and data_type = 'text';
-  perform _m064cb.ok(s, 'six_text_columns', n = 6, n::text);
+  perform _m064cb.ok(s, 'eight_text_columns', n = 8, n::text);
   perform _m064cb.ok(s, 'rows_written', (select count(*) from screening_v2.phone_inbound_calls) > 150);
 end;
 $$;
