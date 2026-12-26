@@ -346,6 +346,8 @@ export class Scene {
     const phone = o.same?.phone ?? `9199993${String(n).padStart(5, '0')}`;
     const r = await this.one(`select * from _wi.app($1, $2, $3, $4, $5, $6)`,
       [`wi${n}`, title, phone, lane, o.same?.cand ?? null, o.state === undefined ? 'eligible' : o.state]);
+    // As old as the scene, not as the wall clock (N53 compares the cycle with the time of our question).
+    if (r.eng) await this.w.db.query('update screening_v2.phone_engagements set created_at = $2 where id = $1', [r.eng, this.now.toISOString()]);
     return { eng: String(r.eng), link: String(r.link), cand: String(r.cand), phone, lane, title };
   }
 

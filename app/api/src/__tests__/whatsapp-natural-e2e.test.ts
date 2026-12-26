@@ -229,10 +229,13 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       from screening_v2.phone_engagements e left join screening_v2.whatsapp_threads t on t.application_link_id = e.application_link_id
      where e.id = $1`, [p.eng, now.toISOString()]);
   let n = 0;
+  /** The cycle is as old as the scene, not as the wall clock (N53 compares it with the time of our question). */
+  const born = (eng: string) => db.query('update screening_v2.phone_engagements set created_at = $2 where id = $1', [eng, now.toISOString()]);
   const person = async (lane: 'warm' | 'cold'): Promise<P> => {
     n += 1;
     const d5 = `08${String(100 + n)}`;
     const eng = String((await one(`select _wa.fx($1, $2, $3) as id`, [`nc-${n}`, d5, lane === 'cold' ? 'cold' : null])).id);
+    await born(eng);
     current = `9199992${d5}`;
     expect(await send()).toEqual([lane === 'cold' ? '[template christy_cold_interest_v1]' : '[template christy_warm_tap_v1]']);
     min(3);
@@ -243,6 +246,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
     const c = lane === 'cold';
     const r = await one(`select _wa.eng(_wa.link($1, 'b', _wa.mapping($1, _wa.r('legacy'), ${c ? `_wa.r('cold')` : 'null'}), _wa.cand_of($2), ${c ? `'cold'` : 'null'})) as id`, [`nc-${n}`, p.eng]);
     await db.query(`update screening_v2.ashby_job_mappings set label = 'Sales Advisor' where external_job_id = $1`, [`nc-${n}-job`]);
+    await born(String(r.id));
     await send();
     return { eng: String(r.id), phone: p.phone };
   };
@@ -477,7 +481,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
         expect(await state(p), word).toMatchObject({ closed_reason: null, closed: false, pending_confirm: 'no', dialable: false });
       }
       const q = await person('warm');
-      const asked = await talk(q, 'please dont call me again');
+      const asked = await talk(q, 'dont call me for Sales Advisor');
       expect(asked).toHaveLength(1); expect(asked[0]).toContain('stop all calls');
       expect(await talk(q, 'yes call')).toEqual(asked);
       expect(await state(q)).toMatchObject({ pending_confirm: 'stop', closed: false, dialable: false });
