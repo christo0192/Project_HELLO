@@ -177,6 +177,8 @@ export interface PhoneInboundConfig {
   readonly sipPassword: string;
   readonly sipSubdomain: string;
   readonly liveKitReady: boolean;
+  /** Plivo's signature can be checked. The bridge XML holds the trunk's password, so the URL key is not enough. */
+  readonly signatureReady: boolean;
 }
 
 const DEADLINE_MIN_MS = 3_000;
@@ -219,10 +221,11 @@ export function loadPhoneInboundConfig(source: NodeJS.ProcessEnv = process.env):
     ? 'phone-inbound' : matching(source.PHONE_INBOUND_AGENT_NAME, /^[A-Za-z0-9_-]{1,64}$/);
   const liveKitReady = [source.LIVEKIT_URL, source.LIVEKIT_API_KEY, source.LIVEKIT_API_SECRET]
     .every((v) => (v ?? '').trim() !== '');
+  const signatureReady = provisionedToken(source.PLIVO_AUTH_TOKEN) !== null;
 
   return {
     enabled,
-    on: enabled && timingOk && liveKitReady && sipUser !== '' && sipPassword !== '' && sipSubdomain !== ''
+    on: enabled && timingOk && liveKitReady && signatureReady && sipUser !== '' && sipPassword !== '' && sipSubdomain !== ''
       && agentName !== '',
     audience: source.PHONE_INBOUND_AUDIENCE === 'all' ? 'all' : 'pilot',
     allowDigests,
@@ -239,13 +242,14 @@ export function loadPhoneInboundConfig(source: NodeJS.ProcessEnv = process.env):
     sipPassword,
     sipSubdomain,
     liveKitReady,
+    signatureReady,
   };
 }
 
 /** For health and the start-up log: booleans, counts and milliseconds, never a value that is secret. */
 export function describePhoneInboundConfig(c: PhoneInboundConfig): {
   enabled: boolean; on: boolean; audience: 'pilot' | 'all'; pilot_setting_count: number; bad_digests: number;
-  inbound_timing_bad: boolean; sip_ready: boolean; livekit_ready: boolean; agent_name_ok: boolean;
+  inbound_timing_bad: boolean; sip_ready: boolean; livekit_ready: boolean; signature_ready: boolean; agent_name_ok: boolean;
   unknown_clips: boolean; info_calls: boolean; honour_halt: boolean; deadline_ms: number; barrier_ms: number } {
   return {
     enabled: c.enabled,
@@ -256,6 +260,7 @@ export function describePhoneInboundConfig(c: PhoneInboundConfig): {
     inbound_timing_bad: !c.timingOk,
     sip_ready: c.sipUser !== '' && c.sipPassword !== '' && c.sipSubdomain !== '',
     livekit_ready: c.liveKitReady,
+    signature_ready: c.signatureReady,
     agent_name_ok: c.agentName !== '',
     unknown_clips: c.unknownClips,
     info_calls: c.infoCalls,

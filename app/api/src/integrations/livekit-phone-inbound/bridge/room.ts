@@ -7,6 +7,20 @@
  * to the same conversation. It holds two participants: the bot and the caller. The caller is only sent into
  * it once a NEW bot is there and a place is free; otherwise they would hear silence.
  *
+ * ── NOBODY IS THROWN OUT ──────────────────────────────────────────────
+ * A room is never taken away because somebody is in it. When it is occupied the caller hears the recorded
+ * message and the room stays. After a call that did not reach the bot the room goes only if it was seen
+ * empty before our bot was sent, or if it is empty now.
+ *
+ * ── THE LONGEST A CALLER SITS ALONE ───────────────────────────────────
+ * The bot dies right after the hand-over: the caller hears nothing until they hang up, or until the room goes.
+ *   - it had not said a word to the API: 60 s lease from the admission + 30 s until the lease is collected
+ *     + 15 s rule of the look at the rooms + 60 s until the next look = 165 s after the call was admitted;
+ *   - it had reported the caller and died then: 240 s lease from its last heartbeat (PHONE_LEASE_SECONDS)
+ *     + 120 s grace of an answered call + the same 30 + 15 + 60 s = 465 s after that heartbeat.
+ * With the default settings, the database answering, and an API process running. Above all of it stands the
+ * bridge's own time limit of 1800 s.
+ *
  * Every wait has an end and nothing here rejects.
  */
 import {
@@ -23,6 +37,9 @@ import { sleep, within } from './within.js';
 /** The reasons of `end_phone_inbound_attempt_unbridged` that this side gives. */
 export type UnbridgedReason =
   | 'caller_left' | 'deadline' | 'barrier' | 'room_error' | 'session_error' | 'dial_failed' | 'replay' | 'worker_no_join';
+
+/** `occupied`: somebody is in the room. The database knows only `room_error` for it. */
+export type NotBridged = UnbridgedReason | 'occupied';
 
 export interface AdmittedCall {
   readonly callUuid: string;
@@ -71,6 +88,8 @@ export interface PreparedRoom {
   readonly sessionId: string;
   readonly roomName: string;
   readonly agentsBefore: ReadonlySet<string>;
+  /** Seen empty before our bot was sent, and no caller seen in it since: whoever is in it is ours. */
+  ours: boolean;
 }
 
 export const SESSION_WAIT_MS = 1_500;
@@ -85,6 +104,7 @@ const PHONE_ROOM_RE = /^phone-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
 const LIVE_STATES: ReadonlySet<string> = new Set(['admitted', 'ringing', 'answered_unclassified', 'human', 'machine']);
 const isAgent = (p: PhoneRoomParticipantLike): boolean => p.kind === 4 || p.kind === 'AGENT';
 const isSip = (p: PhoneRoomParticipantLike): boolean => p.kind === 3 || p.kind === 'SIP';
+const isRecorder = (p: PhoneRoomParticipantLike): boolean => p.kind === 2 || p.kind === 'EGRESS';
 
 export const sessionOfRoom = (roomName: string): string | null => PHONE_ROOM_RE.exec(roomName)?.[1] ?? null;
 
@@ -112,7 +132,7 @@ export function createInboundRooms(d: InboundRoomDeps) {
    * that a room made late can still be taken away.
    */
   function prepare(call: AdmittedCall, stopped: () => boolean): {
-    readonly result: Promise<PreparedRoom | UnbridgedReason>; readonly work: Promise<unknown>;
+    readonly result: Promise<PreparedRoom | NotBridged>; readonly work: Promise<unknown>;
   } {
     const sent: Array<Promise<unknown>> = [];
     const track = <T>(run: () => Promise<T>) => (): Promise<T> => {
@@ -120,7 +140,7 @@ export function createInboundRooms(d: InboundRoomDeps) {
       sent.push(p.catch(() => undefined));
       return p;
     };
-    const run = async (): Promise<PreparedRoom | UnbridgedReason> => {
+    const run = async (): Promise<PreparedRoom | NotBridged> => {
       const start = Date.now();
       const session = await within(track(() => d.sessions.ensureSession({
         engagementId: call.engagementId, candidateId: call.candidateId, roleId: call.roleId,
@@ -144,8 +164,9 @@ export function createInboundRooms(d: InboundRoomDeps) {
       // Who was there before: a bot left from an earlier leg must not count as the one about to come.
       const before = (await list(roomName)) ?? (stopped() ? null : await list(roomName));
       d.step('room', Date.now() - roomStart);
-      if (before === null || before.length >= PHONE_ROOM_MAX_PARTICIPANTS) return 'room_error';
-      return { sessionId, roomName, agentsBefore: new Set(before.map((p) => p.identity ?? '')) };
+      if (before === null) return 'room_error';
+      if (before.length >= PHONE_ROOM_MAX_PARTICIPANTS || before.some(isSip)) return 'occupied';
+      return { sessionId, roomName, agentsBefore: new Set(before.map((p) => p.identity ?? '')), ours: before.length === 0 };
     };
     const result = run().catch(() => 'room_error' as const);
     return { result, work: result.then(() => Promise.all(sent)) };
@@ -166,23 +187,28 @@ export function createInboundRooms(d: InboundRoomDeps) {
     };
   }
 
-  /** `joined`: a new bot of ours is in the room and the caller has a place. */
-  async function waitForBot(room: PreparedRoom, untilMs: number, stopped: () => boolean): Promise<'joined' | 'barrier' | 'room_error'> {
+  /** `joined`: a new bot of ours is in the room and the caller has a place. `occupied`: it is, and they have not. */
+  async function waitForBot(
+    room: PreparedRoom, untilMs: number, stopped: () => boolean,
+  ): Promise<'joined' | 'barrier' | 'room_error' | 'occupied'> {
     const start = Date.now();
     let seen = false;
+    let noPlace = false;
     for (;;) {
       const now = await list(room.roomName);
       if (now !== null) {
         seen = true;
         const joined = now.some((p) => isAgent(p) && typeof p.identity === 'string' && !room.agentsBefore.has(p.identity)
           && [undefined, d.agentName].includes(readAgentNameAttribute(p.attributes)));
-        if (joined && now.length < PHONE_ROOM_MAX_PARTICIPANTS) {
+        if (now.some(isSip)) room.ours = false;
+        noPlace = joined && now.length >= PHONE_ROOM_MAX_PARTICIPANTS;
+        if (joined && !noPlace) {
           d.step('join', Date.now() - start);
           return 'joined';
         }
       }
       const left = untilMs - Date.now();
-      if (left <= 0 || stopped()) return seen ? 'barrier' : 'room_error';
+      if (left <= 0 || stopped()) return noPlace ? 'occupied' : seen ? 'barrier' : 'room_error';
       await sleep(Math.min(JOIN_POLL_MS, left));
     }
   }
@@ -201,32 +227,37 @@ export function createInboundRooms(d: InboundRoomDeps) {
 
   /**
    * The same room serves the person's next call. When some time passed since the attempt ended, the
-   * room goes only if the newest attempt is an inbound one that is over. No answer: the room stays (it
-   * closes by itself when it is empty).
+   * room goes only if the newest attempt is an inbound one that is over; and if we do not know that whoever
+   * is in it is ours, only when it is empty. No answer: the room stays (it closes by itself when it is empty).
    */
-  async function deleteRoomIfOver(roomName: string): Promise<void> {
+  async function deleteRoomIfOver(roomName: string, ours: boolean): Promise<void> {
     const sessionId = sessionOfRoom(roomName);
     if (sessionId === null) return;
     const read = await within(() => d.calls.orphanRead([sessionId]), LIST_WAIT_MS * 2);
     const row = read.state === 'ok' ? read.value.find((r) => r.sessionId === sessionId) : undefined;
     if (row === undefined || !row.found || row.kind !== 'inbound' || row.state === null || LIVE_STATES.has(row.state)) return;
+    if (!ours && (await list(roomName))?.length !== 0) return;
     await deleteRoom(roomName);
   }
 
   /**
    * One pass over all rooms, for a caller's leg that was left behind (the bot is gone, or somebody else made
-   * the room). Deletes only the room of an inbound call that ended more than 90 seconds ago; the closing
-   * line is spoken after the end is written. Any other caller leg without a live attempt is only counted
-   * in the log: it may be outbound's. Unsure means keep.
+   * the room). Deletes only the room of an inbound call that ended more than 15 seconds ago, and only when
+   * that caller is alone in it: with a bot there the call may still be closing. Any other caller leg without
+   * a live attempt is only counted in the log: it may be outbound's. Unsure means keep.
    */
   async function sweepLeftLegs(): Promise<void> {
     const rooms = await within(() => d.admin.listRooms(), DELETE_WAIT_MS);
     if (rooms.state !== 'ok') return d.note('phone_inbound_orphan_list_failed');
     const withCaller: string[] = [];
+    const alone = new Set<string>();
     for (const room of rooms.value) {
       const sessionId = sessionOfRoom(room.name);
       if (sessionId === null || !(Date.now() - room.createdAtMs > 60_000) || room.participants < 1) continue;
-      if ((await list(room.name))?.some(isSip)) withCaller.push(sessionId);
+      const inside = (await list(room.name))?.filter((p) => !isRecorder(p)) ?? [];
+      if (!inside.some(isSip)) continue;
+      withCaller.push(sessionId);
+      if (inside.length === 1) alone.add(sessionId);
     }
     if (withCaller.length === 0) return;
     const read = await within(() => d.calls.orphanRead(withCaller), DELETE_WAIT_MS);
@@ -235,7 +266,7 @@ export function createInboundRooms(d: InboundRoomDeps) {
       const row = read.value.find((r) => r.sessionId === sessionId);
       if (row?.found && row.state !== null && LIVE_STATES.has(row.state)) continue;
       const endedAt = row?.endedAt == null ? Number.NaN : Date.parse(row.endedAt);
-      if (row?.found && row.kind === 'inbound' && row.state !== null && Date.now() - endedAt > 90_000) {
+      if (alone.has(sessionId) && row?.found && row.kind === 'inbound' && row.state !== null && Date.now() - endedAt > 15_000) {
         d.note('phone_inbound_orphan_room_deleted');
         await deleteRoom(`phone-${sessionId}`);
       } else {

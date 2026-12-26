@@ -9,7 +9,7 @@ import { createInboundCalls, type InboundAnswer } from '../../integrations/plivo
 import type { InboundCallStore, InboundRoute } from '../../integrations/plivo-callback/inbound-store.js';
 import { createInboundRooms, type ListedRoom, type OrphanRow } from '../../integrations/livekit-phone-inbound/bridge/room.js';
 import type { PhoneInboundServer, TakeOutcome, WaitOutcome } from '../../integrations/livekit-phone-inbound/server/index.js';
-import { CALL_UUID, FROM, LINE, NOW, ON_ENV } from './plivo-callback-cases.js';
+import { CALL_UUID, FROM, LINE, NOW, ON_ENV, SIGNING_TOKEN } from './plivo-callback-cases.js';
 
 const id = (n: number): string => `${String(n).repeat(8)}-0000-4000-8000-${'0'.repeat(12)}`;
 export const SESSION = id(1);
@@ -24,6 +24,7 @@ export const DIGEST = createHash('sha256').update(CALLER, 'utf8').digest('hex');
 
 export const INBOUND_ENV: Record<string, string> = {
   ...ON_ENV,
+  PLIVO_AUTH_TOKEN: SIGNING_TOKEN,
   PHONE_INBOUND_BOT_ENABLED: 'on',
   PHONE_INBOUND_SIP_USER: 'trunkuser',
   PHONE_INBOUND_SIP_PASSWORD: ['Pw', 'x'.repeat(20)].join(''),

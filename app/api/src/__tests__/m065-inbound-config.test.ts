@@ -12,7 +12,7 @@ it('nothing set: everything is off or at its safe value', () => {
   expect(loadPhoneInboundConfig({})).toEqual({
     enabled: false, on: false, audience: 'pilot', allowDigests: [], badDigests: 0, unknownClips: false, infoCalls: false,
     honourHalt: false, deadlineMs: 5_500, barrierMs: 3_000, timingOk: true, agentName: 'phone-inbound', showOurLine: false,
-    sipUser: '', sipPassword: '', sipSubdomain: '', liveKitReady: false,
+    sipUser: '', sipPassword: '', sipSubdomain: '', liveKitReady: false, signatureReady: false,
   });
 });
 
@@ -65,7 +65,8 @@ it('the digest of a caller is one, however Plivo writes the number, and as sha25
 it('the description holds no list, name or secret', () => {
   const text = JSON.stringify(describePhoneInboundConfig(inboundConfig({ PHONE_INBOUND_ALLOW_DIGESTS: `${DIGEST} bad` })));
   for (const secret of [DIGEST, INBOUND_ENV.PHONE_INBOUND_SIP_PASSWORD!, 'trunkuser', 'example-sub']) expect(text).not.toContain(secret);
-  expect(JSON.parse(text)).toMatchObject({ pilot_setting_count: 1, bad_digests: 1, sip_ready: true, on: true });
+  expect(JSON.parse(text)).toMatchObject({ pilot_setting_count: 1, bad_digests: 1, sip_ready: true, on: true, signature_ready: true });
+  expect(describePhoneInboundConfig(inboundConfig({ PLIVO_AUTH_TOKEN: '' }))).toMatchObject({ on: false, enabled: true, signature_ready: false });
 });
 
 it('calling hours are 09:00 to 21:00 in India at any date', () => {

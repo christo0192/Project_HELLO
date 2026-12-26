@@ -11,16 +11,18 @@
  * ── THE PROMISES ──────────────────────────────────────────────────────
  * The caller always gets an answer by the deadline: the bot, or the recorded message. Nothing rejects, no
  * wait is without an end (this process also dials), and what is left to do after the reply runs beside it.
- * A call that does not reach the bot is put back: the attempt is ended in the database, its room is deleted,
- * and the server is given back once both questions have been answered, never before.
+ * A call that does not reach the bot is put back: the attempt is ended in the database, its room is deleted
+ * unless somebody who is not ours is in it, and the server is given back once both questions have been
+ * answered, never before. At most 20 calls are worked on at once; the next one gets today's path.
  *
  * Log lines are fixed codes and milliseconds. The number and its digest are only passed on.
  */
 import { createHash } from 'node:crypto';
-import type { AdmittedCall, InboundRooms, PreparedRoom, UnbridgedReason } from '../livekit-phone-inbound/bridge/room.js';
+import type { AdmittedCall, InboundRooms, NotBridged, PreparedRoom, UnbridgedReason } from '../livekit-phone-inbound/bridge/room.js';
 import { sleep, within } from '../livekit-phone-inbound/bridge/within.js';
 import type { PhoneInboundServer } from '../livekit-phone-inbound/server/index.js';
 import type { PhoneInboundConfig } from './config.js';
+import { createRecent } from './recent.js';
 import { ANSWER_GIVE_UP_MS, type InboundCallStore, type InboundRoute } from './inbound-store.js';
 import type { CallbackGreeting } from './stores.js';
 
@@ -45,13 +47,16 @@ export interface InboundAnswerInput {
   readonly config: PhoneInboundConfig;
   /** Both clips for unknown callers can be played right now. */
   readonly clipsUsable: boolean;
+  /** A retry of a call whose question was asked before: it gets that answer, however busy we are. */
+  readonly askedBefore?: boolean;
 }
 
 export interface InboundCalls {
   answer(i: InboundAnswerInput): Promise<InboundAnswer>;
   /** The bridge is over. `fallback`: they never talked, so the recorded message follows. */
   dialResult(callUuid: string): Promise<'answered' | 'fallback' | 'goodbye'>;
-  hungUp(callUuid: string): void;
+  /** `saidToday`: this process answered the call with today's path, so there is nothing to put back. */
+  hungUp(callUuid: string, saidToday?: boolean): void;
   /** Resolves when nothing is running after a reply any more. */
   idle(): Promise<void>;
 }
@@ -67,6 +72,7 @@ export interface InboundCallsDeps {
 export const SQL_WAIT_MS = 2_000;
 export const TODAY_WAIT_MS = 1_000;
 export const DIAL_RESULT_WAIT_MS = 2_000;
+export const MAX_AT_ONCE = 20;
 /** A "registered" older than this is read again before the dispatch: the caller may have hung up since. */
 const REGISTERED_FRESH_MS = 250;
 const RECHECK_MS = 300;
@@ -103,12 +109,23 @@ export async function withLimit<T>(work: () => Promise<T>, ms = TODAY_WAIT_MS): 
   return r.state === 'ok' ? { value: r.value } : null;
 }
 
+/** The way to the bot has ended; what was sent; the room, once our bot was sent into it. */
+interface Over { is: boolean; sent?: Promise<unknown>; room?: PreparedRoom }
+
+/** Who is in the room is not known here: it goes only when it is empty. */
+const notKnown = (): boolean => false;
+/** After a bridge: they never talked, and a caller is only sent to a room that holds nobody but our bot. */
+const justEnded = (status: string): boolean => status === 'ended';
+
 export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
   const running = new Set<Promise<unknown>>();
   /** The calls this process is answering right now, and how to stop one. */
   const answering = new Map<string, { left: boolean; stop?: () => void }>();
   /** Hang-ups of the last minute, for one that comes before the database has said what the call is. */
-  const left = new Map<string, number>();
+  const left = createRecent<true>(60_000);
+  /** Calls this process sent into a room that held nobody but our bot. */
+  const sentIn = createRecent<true>(3_600_000);
+  let workedOn = 0;
 
   function beside(work: () => Promise<unknown>): void {
     const p: Promise<unknown> = work().catch(() => d.note('phone_inbound_cleanup_failed')).finally(() => running.delete(p));
@@ -123,9 +140,10 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
   /**
    * Ends the attempt, then gives the server back and takes the room away. `made` settles when no request
    * that could still make the room is on its way. Tried twice; if both fail the lease ends the attempt.
+   * `ours`: nobody but our own bot can be in the room.
    */
   async function putBack(
-    callUuid: string, reason: UnbridgedReason, taken: Promise<unknown>, made: Promise<unknown>,
+    callUuid: string, reason: UnbridgedReason, taken: Promise<unknown>, made: Promise<unknown>, ours: (ended: string) => boolean,
     first?: Awaited<ReturnType<InboundCallStore['end']>>,
   ): Promise<void> {
     let end = first;
@@ -140,17 +158,17 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
     const removeRoom = async (): Promise<void> => {
       await within(() => made, ANSWER_GIVE_UP_MS);
       if (end === undefined || end.roomName === null) return;
-      if (end.status === 'ended' && Date.now() - endedAt <= SAME_ACT_MS) await d.rooms.deleteRoom(end.roomName);
-      else await d.rooms.deleteRoomIfOver(end.roomName);
+      const known = ours(end.status);
+      if (known && end.status === 'ended' && Date.now() - endedAt <= SAME_ACT_MS) await d.rooms.deleteRoom(end.roomName);
+      else await d.rooms.deleteRoomIfOver(end.roomName, known);
     };
     await Promise.all([giveBack(callUuid, taken), removeRoom()]);
   }
 
   /** From "bot" to the bridge. Gives the reason when it does not get there. */
   async function toTheBot(
-    call: AdmittedCall, config: PhoneInboundConfig, deadlineAt: number, over: { is: boolean; sent?: Promise<unknown> },
-    room: Promise<PreparedRoom | UnbridgedReason>,
-  ): Promise<{ readonly sessionId: string } | UnbridgedReason> {
+    call: AdmittedCall, config: PhoneInboundConfig, deadlineAt: number, over: Over, room: Promise<PreparedRoom | NotBridged>,
+  ): Promise<{ readonly sessionId: string } | NotBridged> {
     const start = Date.now();
     const registered = async (untilMs: number): Promise<UnbridgedReason | null> => {
       const r = await within(() => d.server.waitRegistered(call.callUuid, untilMs), untilMs - Date.now() + 50);
@@ -159,7 +177,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
     };
     // Whichever fails first decides; neither waits for the other to fail.
     let registeredAt = 0;
-    const ready = await new Promise<PreparedRoom | UnbridgedReason>((resolve) => {
+    const ready = await new Promise<PreparedRoom | NotBridged>((resolve) => {
       let prepared: PreparedRoom | null = null;
       const both = (): void => { if (prepared !== null && registeredAt > 0) resolve(prepared); };
       void room.then((r) => {
@@ -180,6 +198,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       if (failed !== null) return failed;
     }
     if (over.is) return 'deadline';
+    over.room = ready;
     const bot = d.rooms.dispatch(call, ready);
     over.sent = bot.work;
     if (!(await bot.result)) return 'room_error';
@@ -202,7 +221,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       candidateId: route.candidateId, roleId: route.roleId, existingSessionId: route.existingSessionId,
     };
     const deadlineAt = i.startedAt + i.config.deadlineMs;
-    const over: { is: boolean; sent?: Promise<unknown> } = { is: false };
+    const over: Over = { is: false };
     const made = d.rooms.prepare(call, () => over.is);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const outcome = await Promise.race([
@@ -217,16 +236,28 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
     d.step('total', Date.now() - i.startedAt);
     if (typeof outcome !== 'string') {
       d.note('phone_inbound_bridged');
+      if (over.room?.ours) sentIn.set(i.callUuid, true);
       return { kind: 'bridge', sessionId: outcome.sessionId, attemptId: route.attemptId };
     }
     d.note(`phone_inbound_unbridged_${outcome}`);
-    beside(() => putBack(i.callUuid, outcome, taken, Promise.all([made.work, over.sent])));
+    beside(() => putBack(i.callUuid, outcome === 'occupied' ? 'room_error' : outcome, taken,
+      Promise.all([made.work, over.sent]), () => outcome !== 'occupied' && over.room?.ours === true));
     return { kind: 'greeting', greeting: 'open' };
   }
 
-  async function answer(i: InboundAnswerInput, state: { left: boolean; stop?: () => void }): Promise<InboundAnswer> {
+  async function answer(
+    i: InboundAnswerInput, state: { left: boolean; stop?: () => void; counted?: boolean }, again: boolean,
+  ): Promise<InboundAnswer> {
     const gate = inboundGate(i, d.server);
     if (!gate.ask) return { kind: 'today' };
+    if (!again) {
+      if (workedOn >= MAX_AT_ONCE) {
+        d.note('phone_inbound_too_many_here');
+        return { kind: 'today' };
+      }
+      workedOn += 1;
+      state.counted = true;
+    }
     const nothing = Promise.resolve();
     // An own handler: whatever `take` does, it can neither reject here nor be left unhandled.
     const taken: Promise<unknown> = gate.wake
@@ -242,7 +273,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       // It may still say "bot", or have said it to nobody: the caller hears the message, so the attempt ends.
       beside(async () => {
         await within(() => asked, ANSWER_GIVE_UP_MS);
-        await putBack(i.callUuid, 'deadline', taken, nothing);
+        await putBack(i.callUuid, 'deadline', taken, nothing, notKnown);
       });
       return { kind: 'today_bounded' };
     }
@@ -254,7 +285,7 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       const roomName = route.kind === 'recorded' ? route.roomName : null;
       if (gate.wake || roomName !== null) {
         beside(() => Promise.all([
-          giveBack(i.callUuid, taken), roomName === null ? nothing : d.rooms.deleteRoomIfOver(roomName),
+          giveBack(i.callUuid, taken), roomName === null ? nothing : d.rooms.deleteRoomIfOver(roomName, false),
         ]));
       }
       return route.kind === 'recorded' ? { kind: 'greeting', greeting: route.greeting } : { kind: route.kind };
@@ -264,11 +295,11 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       d.note('phone_inbound_bridged_again');
       return { kind: 'bridge', sessionId: route.existingSessionId, attemptId: route.attemptId };
     }
-    const gone = state.left || left.has(i.callUuid);
+    const gone = state.left || left.get(i.callUuid) === true;
     if (route.replay || gone) {
       const reason = gone ? 'caller_left' : 'replay';
       d.note(`phone_inbound_unbridged_${reason}`);
-      beside(() => putBack(i.callUuid, reason, taken, nothing));
+      beside(() => putBack(i.callUuid, reason, taken, nothing, notKnown));
       return { kind: 'greeting', greeting: 'open' };
     }
     return bridge(i, route, taken, state);
@@ -276,14 +307,16 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
 
   return {
     async answer(i) {
-      const state: { left: boolean; stop?: () => void } = { left: false };
+      const state: { left: boolean; stop?: () => void; counted?: boolean } = { left: false };
+      const again = i.askedBefore === true || answering.has(i.callUuid);
       answering.set(i.callUuid, state);
       try {
-        return await answer(i, state);
+        return await answer(i, state, again);
       } catch {
         d.note('phone_inbound_answer_failed');
         return { kind: 'today_bounded' };
       } finally {
+        if (state.counted) workedOn -= 1;
         if (answering.get(i.callUuid) === state) answering.delete(i.callUuid);
       }
     },
@@ -296,7 +329,8 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
         d.note('phone_inbound_dial_result_failed');
         beside(async () => {
           const later = await within(() => asked, ANSWER_GIVE_UP_MS);
-          await putBack(callUuid, 'dial_failed', nothing, nothing, later.state === 'ok' ? later.value : undefined);
+          const end = later.state === 'ok' ? later.value : undefined;
+          await putBack(callUuid, 'dial_failed', nothing, nothing, justEnded, end);
         });
         return 'goodbye';
       }
@@ -309,14 +343,12 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
         return 'answered';
       }
       if (status === 'not_found' || status === 'invalid') return 'goodbye';
-      beside(() => putBack(callUuid, 'dial_failed', nothing, nothing, r.value));
+      beside(() => putBack(callUuid, 'dial_failed', nothing, nothing, justEnded, r.value));
       return 'fallback';
     },
 
-    hungUp(callUuid) {
-      const now = Date.now();
-      for (const [id, at] of left) if (now - at > 60_000) left.delete(id);
-      left.set(callUuid, now);
+    hungUp(callUuid, saidToday = false) {
+      left.set(callUuid, true);
       const state = answering.get(callUuid);
       if (state) {
         // The answer is still being worked out here: it puts everything back itself.
@@ -324,8 +356,9 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
         state.stop?.();
         return;
       }
+      if (saidToday) return;
       const nothing = Promise.resolve();
-      beside(() => putBack(callUuid, 'caller_left', nothing, nothing));
+      beside(() => putBack(callUuid, 'caller_left', nothing, nothing, (ended) => justEnded(ended) && sentIn.get(callUuid) === true));
     },
 
     async idle() {

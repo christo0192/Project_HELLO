@@ -27,11 +27,19 @@ async function sweep(over: Partial<World>) {
 }
 
 describe('the look at the rooms', () => {
-  it('the room of an inbound call that ended more than 90 seconds ago goes when a caller is still in it', async () => {
-    const t = await sweep({});
+  it('a caller who is alone goes 15 seconds after the end of an inbound call', async () => {
+    const t = await sweep({ orphans: { ms: 0, value: [row({}, 16)] } });
     expect(t.deleted).toEqual([ROOM]);
     expect(t.notes).toEqual(['phone_inbound_orphan_room_deleted']);
-    expect((await sweep({ orphans: { ms: 0, value: [row({}, 89)] } })).deleted).toEqual([]);
+    expect((await sweep({ orphans: { ms: 0, value: [row({}, 14)] } })).deleted).toEqual([]);
+    // The recorder is not company.
+    expect((await sweep({ inRoom: [callerLeg, { identity: 'EG_x', kind: 2 }] })).deleted).toEqual([ROOM]);
+  });
+  it('a room with a bot in it stays, however long ago the call ended; so does one with somebody else in it', async () => {
+    for (const other of [agent('a'), agent('a', null), { identity: 'sip-y', kind: 3 }, { identity: 'person', kind: 0 }]) {
+      const t = await sweep({ inRoom: [callerLeg, other], orphans: { ms: 0, value: [row({}, 9_999)] } });
+      expect([t.deleted, t.notes]).toEqual([[], ['phone_inbound_orphan_sip_leg']]);
+    }
   });
   it('a live call is never touched, and is not in the log', async () => {
     for (const state of ['admitted', 'ringing', 'answered_unclassified', 'human', 'machine']) {
@@ -64,9 +72,9 @@ describe('the look at the rooms', () => {
 });
 
 describe('taking one room away', () => {
-  const ifOver = async (over: Partial<World>) => {
+  const ifOver = async (over: Partial<World>, ours = false) => {
     const t = world(over);
-    void t.rooms.deleteRoomIfOver(ROOM);
+    void t.rooms.deleteRoomIfOver(ROOM, ours);
     await vi.advanceTimersByTimeAsync(20_000);
     return t.did('delete').length;
   };
@@ -77,6 +85,12 @@ describe('taking one room away', () => {
     }
     expect(await ifOver({ orphans: { value: FAIL } })).toBe(0);
     expect(await ifOver({ orphans: { value: NEVER } })).toBe(0);
+    // Somebody in it: only when we know that it was empty before our own bot came.
+    for (const inRoom of [[agent('a')], [callerLeg]]) {
+      expect(await ifOver({ inRoom })).toBe(0);
+      expect(await ifOver({ inRoom }, true)).toBe(1);
+    }
+    expect(await ifOver({ list: { value: FAIL } })).toBe(0);
   });
   it('only a phone room of a session, and a delete that fails or hangs is one line', async () => {
     const t = world({ deleting: { value: FAIL } });

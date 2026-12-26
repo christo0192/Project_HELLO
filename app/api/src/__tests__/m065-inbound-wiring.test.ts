@@ -6,7 +6,8 @@
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BASE, CALL_UUID, FROM, KEY, LINE, MOUNT, withLogs } from './support/plivo-callback-cases.js';
+import { plivoV3Signature } from '../integrations/plivo-phone/verify.js';
+import { BASE, CALL_UUID, FROM, KEY, LINE, MOUNT, SIGNING_TOKEN, withLogs } from './support/plivo-callback-cases.js';
 import { agent, ATTEMPT, BOT, CANDIDATE, DIGEST, ENGAGEMENT, INBOUND_ENV, ROOM, SESSION } from './support/inbound-world.js';
 
 const out = vi.hoisted(() => ({
@@ -60,7 +61,9 @@ async function app(env: Record<string, string | undefined>) {
   a.use(MOUNT, router.createPlivoCallbackRouter());
   // As after the start of the API: the parts are in memory (compiling them here takes longer than a caller is kept).
   const load = () => import('../integrations/plivo-callback/inbound-wiring.js');
-  const post = (route: string) => request(a).post(`${MOUNT}/${KEY}/${route}`).type('form').send({ CallUUID: CALL_UUID, From: FROM, To: LINE });
+  const params = { CallUUID: CALL_UUID, From: FROM, To: LINE };
+  const post = (route: string) => request(a).post(`${MOUNT}/${KEY}/${route}`).type('form').send(params)
+    .set('X-Plivo-Signature-V3', plivoV3Signature(SIGNING_TOKEN, `${BASE}/${KEY}/${route}`, params, 'n')).set('X-Plivo-Signature-V3-Nonce', 'n');
   return { post, load, prime: router.primePlivoCallbackAudio };
 }
 const names = (): string[] => out.rpc.map(([n]) => n);
@@ -156,6 +159,20 @@ describe('switched on', () => {
     for (const code of ['inbound_timing_bad', 'inbound_settings_bad', 'inbound_allow_digest_bad']) {
       expect(lines.filter((l) => l.includes(code))).toHaveLength(1);
     }
+  });
+  it('no token for Plivo\'s signature: as switched off, with a code of its own', async () => {
+    const { lines } = await withLogs(async () => {
+      const t = await app({ PLIVO_AUTH_TOKEN: undefined });
+      await t.load();
+      t.prime();
+      for (const route of ['answer', 'inbound-dial-result']) expect((await t.post(route)).text).toContain('<GetDigits');
+      await t.post('hangup');
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1), 20_000);
+    });
+    expect(names()).toEqual(['phone_callback_answer', 'phone_callback_hangup']);
+    expect(out.server).toEqual([]);
+    expect(lines.filter((l) => l.includes('inbound_'))).toHaveLength(1);
+    expect(lines.join('\n')).toContain('inbound_signature_missing');
   });
   it('the start loads the parts before the first caller, and looks at the rooms once a minute', async () => {
     const t = await app({});
