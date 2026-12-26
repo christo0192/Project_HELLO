@@ -9,7 +9,7 @@
  *  - S6: a page grounds nothing about the call or the interview;
  *  - S7: a page for ALL jobs never answers what differs from job to job (source-all-jobs-check.ts).
  *
- * It may only stop what a live page can have caused (S40 to S43): it is not a second guess at everything she says.
+ * It may only stop what a live page can have caused (S40 to S43, S46 to S49): it is not a second guess at everything she says.
  *
  * What it cannot see: a wrong paraphrase, or a page that differs from a note on any other subject. There the prompt
  * and staff review are the only guard.
@@ -112,10 +112,15 @@ const PAY_SHARE = new RegExp(String.raw`\b${PAY_PART}\b[^.?!\n]{0,40}${PERCENT}|
  * S43: "we never ask for any fee". Taken out of a sentence before the pay words are looked for, so what stands beside
  * it is still checked. Not with a condition ("no fee if you stay"), and a bond is not a fee.
  */
-const FEE = String.raw`(?:(?:registration|joining|application|training|security|any|the|a)\s+)*(?:fees?|deposits?|charges?|money|payments?)`;
-const NO_FEE = new RegExp(String.raw`\b(?:no|never|not|don'?t|doesn'?t|isn'?t|aren'?t|without)\b[^.?!,;\n\d]{0,30}?\b${FEE}(?:\s*(?:,|or|and|/)\s*${FEE})*\b|\b(?:koi|kisi)\s+(?:bhi\s+)?(?:tarah\s+ki\s+)?(?:fees?|charges?|deposit|paise|paisa)\b[^.?!,;\n\d]{0,20}\bnah[iī]n?\b|\b(?:fees?|charges?|deposit|paise|paisa)\s+nah[iī]n?\b|(?:कोई|किसी)\s+(?:भी\s+)?(?:फ़?ीस|शुल्क|चार्ज|पैसे|पैसा|डिपॉजिट)[^.?!।,\n\d]{0,20}नह[ीि]ं?|(?:फ़?ीस|शुल्क|चार्ज|पैसे)\s+नह[ीि]ं?`, 'giu');
-const CONDITION = /\b(?:if|unless|until|till|before|after|when|upfront|first|only|refund\w*|agar|jab|tak|pehle|baad)\b|अगर|जब|तक|पहले|बाद|\d/iu;
-const withoutFeeDenial = (s: string): string => (CONDITION.test(s) ? s : s.replace(NO_FEE, ' '));
+const FEE = String.raw`(?:(?:registration|joining|application|training|security|any|a)\s+)*(?:fees?|deposits?|charges?|money|payments?)`;
+const NO_FEE = new RegExp(String.raw`\b(?:no|never|not|don'?t|doesn'?t|isn'?t|aren'?t|without)\b(?:\s+(?:ever|ask|asks|asking|for|charge|charges|take|takes|collect|pay|paying|to|have|need|there|kind|type|sort|of|hidden|extra|such|be))*\s+${FEE}(?:\s*(?:,|or|and|/)\s*${FEE})*\b|\b(?:koi|kisi)\s+(?:bhi\s+)?(?:tarah\s+ki\s+)?(?:fees?|charges?|deposit|paise|paisa)\b[^.?!,;\n\d]{0,20}\bnah[iī]n?\b|\b(?:fees?|charges?|deposit|paise|paisa)\s+nah[iī]n?\b|(?:कोई|किसी)\s+(?:भी\s+)?(?:फ़?ीस|शुल्क|चार्ज|पैसे|पैसा|डिपॉजिट)[^.?!।,\n\d]{0,20}नह[ीि]ं?|(?:फ़?ीस|शुल्क|चार्ज|पैसे)\s+नह[ीि]ं?`, 'giu');
+const CONDITION = /\b(?:big|huge|bad[aei]|zyada|thod[aei]|small|token|now|today|abhi|aaj|yourself|return|waive[sd]?|worry|forget|secret|later|comes?\s+out\s+of|taken\s+from|if|unless|until|till|before|after|when|upfront|first|only|refund\w*|agar|jab|tak|pehle|baad)\b|अगर|जब|तक|पहले|बाद|\d/iu;
+/** S49: something else about a fee, in the same sentence: then the "no" is not all she says about it. */
+const FEE_AGAIN = /\b(?:fees?|deposits?|charges?|money|payments?|amount|paid|it|paise|paisa)\b|फ़?ीस|शुल्क|चार्ज|पैसे|पैसा|डिप[ॉो]जिट/iu;
+function withoutFeeDenial(s: string): string {
+  if (CONDITION.test(s)) return s;
+  return s.replace(NO_FEE, (words: string, ...rest: unknown[]) => (FEE_AGAIN.test(s.slice((rest.at(-2) as number) + words.length)) ? words : ' '));
+}
 
 /**
  * S5 on a reply. An exact number an approved answer states may be said; one the job or a note states may be said
@@ -159,8 +164,11 @@ function money(t: string, ctx: Texts): boolean {
 /** The pay word, singular or plural, stands in `source`. */
 const stem = (source: string, word: string): boolean => source.toLowerCase().includes(word.toLowerCase().replace(/(?:ies|y|s)$/, ''));
 
+/** S49: a day they start, and how good their chances are. */
+const WHEN_DAY = String.raw`(?:next|this|tomorrow|kal|agle|(?:on|from)\s+(?:the\s+)?(?:\d|next|mon|tues|wednes|thurs|fri|satur|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|tomorrow)|in\s+(?:a|one|two|three|\d+)\s+(?:days?|weeks?|months?))`;
+const START = String.raw`\byou(?:'ll|\s+will|\s+can|\s+are)?\s+(?:start(?:ing)?|begin(?:ning)?)\s+(?:work\w*\s+|here\s+|with\s+us\s+)?${WHEN_DAY}|\b(?:your|aapk[aei])\s+(?:joining|start|joining\s+date|start\s+date)\s+(?:date\s+)?(?:is|will\s+be|hai|hogi|${WHEN_DAY}|(?:mon|tues|wednes|thurs|fri|satur|sun)day)|\b(?:your|aapk[aei])\s+chances?\s+(?:is|are|of|bahut|kaafi)\b[^.?!\n]{0,40}\b(?:high|good|great|strong|bright|excellent|achh?[aei]|zyada)\b|\byou\s+have\s+an?\s+(?:very\s+)?(?:high|good|great|strong|excellent)\s+chance\b`;
 /** S44: more ways to say that a job, a promotion or an answer on a day is certain. */
-const SURE_THING = /\b(?:sure|certain|guaranteed|bound)\s+to\s+(?:be\s+(?:hired|selected|picked|promoted)|get)\b|\b(?:we|they|the\s+(?:team|company))(?:'ll|\s+will)\s+(?:definitely\s+|surely\s+)?hire\s+you\b|\byou(?:'ll|\s+will)\s+(?:definitely\s+|surely\s+)?(?:be\s+)?(?:get\s+)?(?:hired|promoted)\b|\b(?:offer|job|naukri)\s+(?:aapko\s+|apko\s+)?(?:zaroor\s+|pakka\s+)?mil\s+ja(?:yega|yegi|ega|egi)\b|\b(?:feedback|results?|offer)\b[^.?!\n]{0,15}\b(?:the\s+)?same\s+day\b|(?:नौकरी|जॉब|ऑफ़?र)\s+(?:ज़?रूर\s+)?मिल\s+जाए?ग[ीाे]/iu;
+const SURE_THING = new RegExp(String.raw`\b(?:sure|certain|guaranteed|bound)\s+to\s+(?:be\s+(?:hired|selected|picked|promoted)|get)\b|\b(?:we|they|the\s+(?:team|company))(?:'ll|\s+will)\s+(?:definitely\s+|surely\s+)?hire\s+you\b|\byou(?:'ll|\s+will)\s+(?:definitely\s+|surely\s+)?(?:be\s+)?(?:get\s+)?(?:hired|promoted)\b|\b(?:offer|job|naukri)\s+(?:aapko\s+|apko\s+)?(?:zaroor\s+|pakka\s+)?mil\s+ja(?:yega|yegi|ega|egi)\b|\b(?:feedback|results?|offer)\b[^.?!\n]{0,15}\b(?:the\s+)?same\s+day\b|(?:नौकरी|जॉब|ऑफ़?र)\s+(?:ज़?रूर\s+)?मिल\s+जाए?ग[ीाे]|${START}`, 'iu');
 
 function promise(t: string, ctx: Texts): boolean {
   const sure = SURE_THING.exec(t);
@@ -182,33 +190,58 @@ function promise(t: string, ctx: Texts): boolean {
 const THE_TALK = /\b(?:the|this|your|my|our|that|aapk[aei]|apk[aei]|mer[aei]|yeh|ye)\s+(?:(?!(?:mock|customer|client|sales|learner|student|cold|demo)\b)[\p{L}-]+\s+){0,2}?(?:call|interview|screening|round)\b(?!\s+(?:prep\w*|platform|school|skills?|courses?|coach\w*|training)\b)|\bis\s+(?:call|interview|screening)\b(?!\s+(?:prep\w*|platform|school|skills?|courses?|coach\w*|training)\b)|\b(?:call|interview|screening)\s+(?:mein|me|will|is|has|had|takes?|lasts?|includes?|covers?|hoga|hogi|honge|hai|ke|ka|ki|par|pe)\b|(?:इंटरव्यू|कॉल)(?=\s+(?:में|का|की|के|पर|है|हो))/iu;
 /** "You will be asked ...", "expect a coding round": the talk without its name. */
 const TALK_TOO = /\b(?:the|your)\s+interviewers?\b|\byou(?:'ll\s+be|\s+will\s+be|'re|\s+are)\s+(?:asked|scored|graded|tested|assessed)\b|\bexpect\s+(?:an?\s+|some\s+)?(?:[\w-]+\s+){0,3}(?:rounds?|questions?|tests?)\b|\bpooch\w*\s+ja\w*|\bretake\b|पूछ[ाीे]\s+जा/iu;
+/** S47: the company's name is no word about an interview. */
+const OUR_NAME = /\binterview[\s-]*kick[\s-]*start(?:'s)?\b|\bik(?:'s)?\b|इंटरव्यू\s*किक\s*स्टार्ट/giu;
+const withoutOurName = (s: string): string => s.replace(OUR_NAME, 'IK');
+const ASKS = /\?|^\s*(?:(?:and|aur|also|ok|okay|hi|hello)[,.]?\s+)*(?:what|when|where|which|who|why|how|is|are|do|does|did|will|can|could|should|kya|kab|kahan|kaun|kaise|kitn\w*|tell\s+me|bata\w*|क्या|कब|कहा[ँं]|कौन|कैसे|कितन\S*)(?![\p{L}\p{M}])|\b(?:kya|kab|kahan|kaun|kaise|kitn[aei]|tell\s+me|batao|bataiye|bataye)\b|(?:क्या|कब|कहा[ँं]|कौन|कैसे|कितन|बता)/iu;
+/**
+ * Whether the candidate's last question is about the call or the interview. One of a word or two ("Online?", "aur?")
+ * goes with the question before it; when nothing is asked, their last message counts.
+ */
+function asksAboutTalk(candidate: readonly string[]): boolean {
+  const said = candidate.slice(-3).map(withoutOurName).flatMap(sentences);
+  for (const q of said.filter((s) => ASKS.test(s)).reverse()) {
+    if (ASKED_ABOUT_TALK.test(q)) return true;
+    if (q.split(/\s+/).length > 2) return false;
+  }
+  return ASKED_ABOUT_TALK.test(withoutOurName(candidate.at(-1) ?? ''));
+}
 /** "It covers coding ..." as the answer to "What will be asked in the interview?". */
-const ASKED_ABOUT_TALK = /\b(?:interviews?|calls?|screening)\b|इंटरव्यू|कॉल/iu;
-const POINTS_BACK = /^\s*(?:(?:yes|haan|ji|sure|ok)[,.]?\s+)*(?:it|there|isme(?:i?n)?|usme(?:i?n)?|yeh?)\b|^\s*(?:इसमें|उसमें|यह)/iu;
+const ASKED_ABOUT_TALK = /\b(?:interviews?|calls?|screening)\b|\b(?:should|must|do|can|will)\s+i\s+(?:have\s+to\s+|need\s+to\s+)?prepare\b|\bi\s+(?:should\s+|need\s+to\s+|have\s+to\s+)prepare\b|\b(?:prepare|prep|taiya?ri)\s+kar\w*|\b(?:will|would)\s+(?:you|they)\s+ask\b|\bpooch\w*|इंटरव्यू|कॉल|तैयारी\s+कर|पूछ/iu;
+const POINTS_BACK = /^\s*(?:(?:yes|haan|ji|sure|ok)[,.]?\s+)*(?:it|there|isme(?:i?n)?|usme(?:i?n)?|yeh?)\b|\b(?:is|are|gets?|will\s+be)\s+asked\b|^\s*(?:इसमें|उसमें|यह)/iu;
 const TALK_CONTENT = /\bmocks?\b|\bmentors?\b|\bcoach(?:es|ing)?\b|\bclass(?:es)?\b|\bcourses?\b|\blearners?\b|मॉक|मेंटर/giu;
 /** S42: what an interview of ours never is said to have because a page about our products says it. By subject, in three languages. */
 const TALK_SUBJECTS: readonly RegExp[] = [
   /\bcod(?:e|es|ing)\b|\bprogramming\b|कोडिंग|प्रोग्रामिंग/iu, /\bsystem\s+design\b|सिस्टम\s+डिज़?ाइन/iu, /\balgorithms?\b|\bdata\s+structures?\b|\bdsa\b|एल्गोरि/iu,
-  /\bbehaviou?ral\b|बिहेवि/iu, /\btechnical\b|\btakniki\b|टेक्निकल|तकनीकी/iu, /\bengineers?\b|इंजीनियर/iu, /\bscor(?:e|es|ed|ing)\b|\bgrad(?:e|es|ed|ing)\b|\bmarks\b|\bout\s+of\s+(?:ten|\d+)\b|स्कोर|अंक/iu,
+  /\bbehaviou?ral\b|बिहेवि/iu, /\btechnical\b|\btakniki\b|टेक्निकल|तकनीकी/iu, /\bengineers?\b|इंजीनियर/iu, 
+  // From here on a "no" is a fact like any other ("you cannot retake it").
   /\bfeedback\b|फ़?ीडबैक/iu, /\bretak(?:e|es|en|ing)\b|\btwice\b|\bsecond\s+(?:attempt|chance|try)\b|\bdobara\b|दोबारा/iu, /\bresults?\b|\bnatij\w*|रिज़?ल्ट|नतीज/iu,
-  /\brounds?\b|राउंड/iu, /\baptitude\b|\bcase\s+stud(?:y|ies)\b|\bwhiteboard\w*|\btake-?home\b|\bassignments?\b/iu,
+  /\bscor(?:e|es|ed|ing)\b|\bgrad(?:e|es|ed|ing)\b|\bmarks\b|\bout\s+of\s+(?:ten|\d+)\b|स्कोर|अंक/iu, /\brounds?\b|राउंड/iu, /\baptitude\b|\bcase\s+stud(?:y|ies)\b|\bwhiteboard\w*|\btake-?home\b|\bassignments?\b/iu,
 ];
+/** S49: "there is no coding in this call", "not with an engineer": a plain no is not taken from a page about our products. */
+const SAYS_NO = /\b(?:no|not|never|nothing|without|koi|(?:is|are|do|does|wo)n'?t)\b(?!\s+(?:only|just|merely|less|more))[^,;:.?!\n]{0,40}$/iu;
+const NO_AFTER = /^[^,;:.?!\n]{0,25}?(?:\bnah[iī]n?\b|नह[ीि]ं?)/iu;
+const NEGATIVE_GOES = 6;
+function plainNo(said: string, re: RegExp): boolean {
+  const all = [...said.matchAll(new RegExp(re.source, 'giu'))];
+  return all.length > 0 && all.every((m) => SAYS_NO.test(said.slice(0, m.index).split(/\b(?:but|lekin|magar|instead)\b/iu).at(-1)!) || NO_AFTER.test(said.slice(m.index + m[0].length)));
+}
 const PREPARE = /\bprepare\b|\bprepar\w*\s+(?:is|are)\b|\bno\s+(?:special\s+|specific\s+)?preparation\b|\btaiyari\b|\btayyari\b|तैयारी/iu;
 const NUMBER_WORD = /\b(one|two|three|four|five|six|seven|eight|nine|ten|ek|do|teen|ch[ah]a?r|paanch|das)\s+(?:mock|round|question|stage|part|step|interview|minute|hour|sawaal|sawal)\w*/giu;
 
 function aboutTheTalk(t: string, ctx: Texts): boolean {
   const source = `${ctx.trusted}\n${ctx.facts}`.toLowerCase();
-  return sentences(t.replace(/\binterview\s+kickstart(?:'s)?\b/giu, 'IK')).some((s) => {
+  return sentences(t).some((s) => {
     const said = asserted(s);
     if (!THE_TALK.test(said) && !TALK_TOO.test(said) && !(ctx.askedAboutTalk && POINTS_BACK.test(said))) return false;
-    if (PREPARE.test(said) && PREPARE.test(ctx.pageText) && !/prepar|taiyari|tayyari|तैयारी/.test(source)) return true;
+    if (PREPARE.test(said) && !/\b(?:not|n'?t|nothing|no\s+need)\b[^,;:.?!\n]{0,40}\bprepare\b/iu.test(said) && PREPARE.test(ctx.pageText) && !/prepar|taiyari|tayyari|तैयारी/.test(source)) return true;
     for (const m of said.matchAll(/\d+/g)) if (!has(source, m[0]) && has(ctx.pageText, m[0])) return true;
     for (const m of said.matchAll(NUMBER_WORD)) {
       const n = String(COUNT[m[1]!.toLowerCase()] ?? '');
       if (!source.includes(m[0].toLowerCase()) && (has(ctx.pageText, n) || has(ctx.pageText, m[1]!))) return true;
     }
     for (const m of said.matchAll(TALK_CONTENT)) if (!source.includes(m[0].toLowerCase()) && stem(ctx.pageText, m[0])) return true;
-    return TALK_SUBJECTS.some((re) => re.test(said) && re.test(ctx.pageText) && !re.test(source));
+    return TALK_SUBJECTS.some((re, i) => re.test(said) && re.test(ctx.pageText) && !re.test(source) && !(i < NEGATIVE_GOES && plainNo(said, re)));
   });
 }
 
@@ -232,7 +265,7 @@ export function pageReplyCheck(ctx: PageReplyContext, aboutCode: 'filter_call_fa
   const own = [ctx.title, ctx.job, ctx.notes, ctx.approved].map(readable);
   const texts: Texts = {
     job: own[1]!, notes: own[2]!, approved: own[3]!, facts: readable(ctx.facts), trusted: own.join('\n'), pageText: ctx.pages.map(page).join('\n'),
-    askedAboutTalk: (ctx.candidate ?? []).slice(-2).some((m) => ASKED_ABOUT_TALK.test(m)),
+    askedAboutTalk: asksAboutTalk((ctx.candidate ?? []).map(readable)),
   };
   const jobPages = ctx.pages.filter((p) => p.oneJob);
   const allJobs = ctx.pages.filter((p) => !p.oneJob);
@@ -245,7 +278,7 @@ export function pageReplyCheck(ctx: PageReplyContext, aboutCode: 'filter_call_fa
     lines: [...own.flatMap(sentences), ...sentences(team), ...jobPages.flatMap((p) => sentences(readable(p.text)).map((s) => (
       [SHIFT, WEEK_OFF, NOTICE, TRAINING].some((re) => re.test(s)) ? s : `${readable(p.title)}: ${s}`)))],
     candidate: (ctx.candidate ?? []).map(readable),
-    sentences, asserted, has,
+    sentences, unknown: (clause) => NO_DETAIL.test(clause), askedAboutTalk: texts.askedAboutTalk, has,
   });
   return (text) => {
     if (typeof text !== 'string') return null;
@@ -255,7 +288,8 @@ export function pageReplyCheck(ctx: PageReplyContext, aboutCode: 'filter_call_fa
     if (contact(t, texts.trusted)) return 'filter_contact';
     if (money(t, texts)) return 'filter_money';
     if (promise(t, texts)) return 'filter_promise';
-    if (aboutTheTalk(t, texts)) return aboutCode;
-    return jobFacts !== null && jobFacts(t) ? 'filter_all_jobs' : null;
+    const named = withoutOurName(t);
+    if (aboutTheTalk(named, texts)) return aboutCode;
+    return jobFacts !== null && jobFacts(named) ? 'filter_all_jobs' : null;
   };
 }
