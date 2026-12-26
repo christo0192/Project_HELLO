@@ -56,11 +56,16 @@ describe('against the SQL', () => {
     ['phone_inbound_bot_lost', (s) => s.botLost(CALL_UUID, NOW)],
   ] as typeof each) {
     const declared = new RegExp(`create or replace function screening_v2\\.${name}\\(([^)]*)\\)`, 'i').exec(later);
-    it.skipIf(declared === null)(`${name}: is called with exactly its arguments`, async () => {
+    it.skipIf(declared === null)(`${name}: is called with its arguments, and with no other`, async () => {
       const t = setup(null);
       await run(t.store).catch(() => undefined);
       expect(t.calls.map(([n]) => n)).toEqual([name]);
-      expect(Object.keys(t.calls[0]![1]).sort()).toEqual([...declared![1]!.matchAll(/\bp_[a-z_]+/g)].map((m) => m[0]).sort());
+      const args = declared![1]!.split(',').map((a) => a.trim());
+      const nameOf = (a: string) => a.split(/\s+/)[0]!;
+      const sent = Object.keys(t.calls[0]![1]);
+      // An argument with a default may be left out: `p_now timestamptz default now()`.
+      expect(sent).toEqual(expect.arrayContaining(args.filter((a) => !/\bdefault\b/i.test(a)).map(nameOf)));
+      expect(args.map(nameOf)).toEqual(expect.arrayContaining(sent));
     });
   }
   it('every reason this side gives is one the SQL accepts', () => {
