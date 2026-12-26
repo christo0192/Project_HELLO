@@ -23,22 +23,37 @@ properties of the real Dockerfile and prove each one non-vacuously:
      /srv, dying with `can't open file '/srv/agent.py'`);
   5. no secret/env file is COPY'd.
 
+The container starts ``worker_main.py``, a launcher that imports ``agent``, so
+that agent.py is read from its compiled copy. ``LauncherTest`` pins what that
+file may do and ``CompiledPythonTest`` pins that the image's compiled files are
+made in a way Python really uses.
+
 Pure static analysis: no LiveKit SDK import, no network, no Docker. Runs under
 the same `unittest discover` as every other worker test (quality.yml).
 """
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import os
+import re
+import runpy
+import shutil
+import subprocess
+import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CTX = os.path.dirname(HERE)  # app/voice-livekit
 REPO = os.path.dirname(os.path.dirname(CTX))
 DOCKERFILE = os.path.join(CTX, "Dockerfile")
 ANALYZER = os.path.join(REPO, "scripts", "docker_import_closure.py")
+COMPILED_CHECK = os.path.join(REPO, "scripts", "check_compiled_python.py")
+LAUNCHER = os.path.join(CTX, "worker_main.py")
 
 
 def _load_analyzer():
@@ -111,12 +126,31 @@ class DockerPackagingTest(unittest.TestCase):
         self.assertEqual(self.result["final_workdir"], "/app")
         self.assertEqual(
             dic.entrypoint_start_path(self.entry_script, self.result["final_workdir"]),
-            "/app/agent.py",
+            "/app/worker_main.py",
         )
 
     def test_closure_root_is_derived_from_the_entrypoint(self) -> None:
         # Not hardcoded: the root is whatever the container actually starts.
-        self.assertEqual(self.entry, "agent")
+        self.assertEqual(self.entry, "worker_main")
+
+    def test_the_launcher_does_not_shrink_what_the_closure_protects(self) -> None:
+        # Rooted at the launcher, the check must still cover everything it
+        # covered when agent.py was the root: agent's closure plus one file.
+        self.assertEqual(self.closure, dic.import_closure(CTX, "agent") | {"worker_main"})
+        # And it goes red when either half of the pair is not shipped.
+        for name in ("worker_main.py", "agent.py"):
+            with self.subTest(dropped=name), tempfile.TemporaryDirectory() as fixture:
+                shipped = [n for n in ("agent.py", "helper.py", "worker_main.py") if n != name]
+                _write_fixture(fixture, {
+                    "Dockerfile": _fixture_dockerfile(
+                        f"COPY {' '.join(shipped)} ./",
+                        entrypoint='ENTRYPOINT ["python", "worker_main.py", "start"]',
+                    ),
+                    "worker_main.py": _read(LAUNCHER),
+                    "agent.py": "import helper\n",
+                    "helper.py": "X = 1\n",
+                })
+                self.assertEqual(dic.analyze(fixture)["missing"], [name])
 
     def test_closure_is_non_trivial(self) -> None:
         self.assertIn("agent", self.closure)
@@ -432,6 +466,122 @@ class DockerPackagingTest(unittest.TestCase):
                 "helper.py": "X = 1\n",
             })
             self.assertEqual(dic.analyze(fixture)["missing"], ["helper.py"])
+
+
+class LauncherTest(unittest.TestCase):
+    """worker_main.py is run twice over: once as the main process, and once more
+    in every job process under the name ``__mp_main__``."""
+
+    def _run_as(self, run_name: str) -> int:
+        started = []
+        agent = types.ModuleType("agent")
+        agent.run_worker_app = lambda: started.append(1)
+        with mock.patch.dict(sys.modules, {"agent": agent}):
+            runpy.run_path(LAUNCHER, run_name=run_name)
+        return len(started)
+
+    def test_it_starts_the_worker_exactly_once(self) -> None:
+        self.assertEqual(self._run_as("__main__"), 1)
+
+    def test_it_starts_nothing_in_a_job_process_or_on_import(self) -> None:
+        self.assertEqual(self._run_as("__mp_main__"), 0)
+        self.assertEqual(self._run_as("worker_main"), 0)
+
+    def test_it_holds_nothing_but_the_guard(self) -> None:
+        # Anything else here would be compiled again at every start, and would
+        # run in every job process.
+        body = ast.parse(_read(LAUNCHER)).body
+        self.assertEqual([type(node) for node in body], [ast.Expr, ast.If])
+        self.assertEqual(ast.unparse(body[1].test), "__name__ == '__main__'")
+        self.assertEqual(
+            [ast.unparse(node) for node in body[1].body],
+            ["from agent import run_worker_app", "run_worker_app()"],
+        )
+
+
+class CompiledPythonTest(unittest.TestCase):
+    """The image must ship compiled files AND let Python read them."""
+
+    def setUp(self) -> None:
+        text = re.sub(r"\\\s*\n", " ", _read(DOCKERFILE))
+        lines = [line.strip() for line in text.splitlines()]
+        lines = [line for line in lines if line and not line.startswith("#")]
+        last_from = max(i for i, line in enumerate(lines) if line.startswith("FROM "))
+        self.builder, self.runtime = lines[:last_from], lines[last_from:]
+
+    def _compile_steps(self, stage: list, target: str) -> list:
+        return [
+            i for i, line in enumerate(stage)
+            if line.startswith("RUN ") and "-m compileall" in line
+            and target in line.split("||")[0].split()
+        ]
+
+    def test_nothing_hides_the_compiled_files(self) -> None:
+        for line in self.builder + self.runtime:
+            self.assertNotIn("PYTHONPYCACHEPREFIX", line)
+
+    def test_packages_standard_library_and_own_files_are_compiled(self) -> None:
+        for stage, target in (
+            (self.builder, "/opt/venv/lib"),
+            (self.runtime, "/usr/local/lib/python3.12"),
+            (self.runtime, "/app"),
+        ):
+            with self.subTest(target=target):
+                steps = self._compile_steps(stage, target)
+                self.assertEqual(len(steps), 1)
+                self.assertIn(" -f --invalidation-mode unchecked-hash ", stage[steps[0]])
+
+    def test_the_order_is_install_or_copy_then_compile_then_leave_root(self) -> None:
+        (venv,) = self._compile_steps(self.builder, "/opt/venv/lib")
+        self.assertGreater(venv, max(i for i, l in enumerate(self.builder) if "pip install" in l))
+        (own,) = self._compile_steps(self.runtime, "/app")
+        copies = [i for i, l in enumerate(self.runtime) if l.startswith("COPY ")]
+        user = next(i for i, l in enumerate(self.runtime) if l.startswith("USER "))
+        self.assertGreater(own, max(copies))
+        self.assertLess(own, user)
+        # Our own files: a failed compile must stop the build.
+        self.assertNotIn("||", self.runtime[own])
+
+    def test_the_image_check_sees_used_missing_and_hidden_files(self) -> None:
+        # The check that validate-container.sh --docker runs in the image, on a
+        # small folder: green when used, red when missing, hidden or time-based,
+        # and Python itself still starts from source in every red case.
+        def check(folder: str, **env: str) -> subprocess.CompletedProcess:
+            clean = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+            with open(COMPILED_CHECK, encoding="utf-8") as script:
+                return subprocess.run(
+                    [sys.executable, "-B", "-", "--app-dir", folder, "--import", "agent"],
+                    stdin=script, capture_output=True, text=True, env={**clean, **env},
+                    timeout=120,
+                )
+
+        def compile_all(folder: str, mode: str) -> None:
+            subprocess.run(
+                [sys.executable, "-m", "compileall", "-q", "-f", "--invalidation-mode", mode, folder],
+                check=True, timeout=120,
+                env={k: v for k, v in os.environ.items() if k != "PYTHONPYCACHEPREFIX"},
+            )
+
+        if getattr(os, "getuid", lambda: 1000)() == 0:
+            self.skipTest("the check refuses to run as root")
+        with tempfile.TemporaryDirectory() as folder:
+            folder = os.path.realpath(folder)
+            _write_fixture(folder, {"agent.py": "import helper\n", "helper.py": "X = 1\n"})
+            missing = check(folder)
+            compile_all(folder, "unchecked-hash")
+            used = check(folder)
+            hidden = check(folder, PYTHONPYCACHEPREFIX=os.path.join(folder, "elsewhere"))
+            compile_all(folder, "timestamp")
+            time_based = check(folder)
+            shutil.rmtree(os.path.join(folder, "__pycache__"))
+        self.assertEqual(used.returncode, 0, used.stdout + used.stderr)
+        self.assertIn(" 0 compiled from source", used.stdout)
+        for name, result in (("missing", missing), ("hidden", hidden)):
+            with self.subTest(name):
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("compiled from source at import", result.stdout)
+        self.assertEqual(time_based.returncode, 1)
+        self.assertIn("depends on file times", time_based.stdout)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,8 @@
 # Static checks (always run, offline, no network, no third-party tools):
 #  1. requirements.txt is present and every dependency is exactly `==` pinned.
 #  2. Dockerfile is multi-stage on python:3.12-slim, non-root (USER 1000:1000),
-#     production ENTRYPOINT (`python agent.py start`, not `dev`), no
+#     production ENTRYPOINT (`python worker_main.py start`, not `dev`), no
+#     PYTHONPYCACHEPREFIX (it hides the image's compiled files), no
 #     HEALTHCHECK and no fake readiness/health server, no blanket `COPY . .`,
 #     no .env copy, pip install with --no-cache-dir.
 #  3. .dockerignore excludes .env/.git/venv/caches/tests.
@@ -24,7 +25,9 @@
 # or verifier) — `--docker` requires Docker and a bounded build:
 #   - docker build app/voice-livekit
 #   - non-root identity check (uid != 0)
-#   - import/entrypoint shape check
+#   - import/entrypoint shape check (`start --help`: never connects)
+#   - the compiled Python files are really used, offline and as uid 1000
+#     (scripts/check_compiled_python.py, with a control that must fail)
 # No provider commands, model downloads, auth, or network egress are ever run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -77,6 +80,7 @@ if [ -n "$dockerfile" ]; then
   echo "$dockerfile" | grep -q 'COPY \. \.' && fail "Dockerfile must not blanket COPY the whole context"
   echo "$dockerfile" | grep -qE 'COPY .*\.env' && fail "Dockerfile must not COPY .env"
   echo "$dockerfile" | grep -q -- '--no-cache-dir' || fail "Dockerfile pip install must use --no-cache-dir"
+  echo "$dockerfile" | grep -v '^[[:space:]]*#' | grep -q 'PYTHONPYCACHEPREFIX' && fail "Dockerfile must not set PYTHONPYCACHEPREFIX (Python would ignore every compiled file in the image)"
   pass "Dockerfile: multi-stage python:3.12-slim, non-root, prod entrypoint, no healthcheck"
 fi
 
@@ -164,6 +168,25 @@ if [ "$docker_flag" = "1" ]; then
       pass "in-container import OK (network none): phone + agent import from /app"
     else
       fail "in-container import check failed (phone/agent did not import from /app)"
+    fi
+    # The real ENTRYPOINT through the launcher and the SDK's command line, as far
+    # as it goes without connecting to anything.
+    if docker run --rm --network none "$image" --help >/dev/null; then
+      pass "ENTRYPOINT reaches the worker's 'start' command (--help, network none)"
+    else
+      fail "ENTRYPOINT did not reach the worker's 'start' command"
+    fi
+    if docker run --rm -i --network none --entrypoint python "$image" - < "$root/scripts/check_compiled_python.py"; then
+      pass "compiled Python files are used (network none, image user)"
+    else
+      fail "the image compiles Python from source at start (see the list above)"
+    fi
+    # Control: with the old setting every file is compiled from source, so the
+    # same check MUST fail. If it passes, it proves nothing.
+    if docker run --rm -i --network none -e PYTHONPYCACHEPREFIX=/tmp/none --entrypoint python "$image" - < "$root/scripts/check_compiled_python.py" >/dev/null; then
+      fail "control: the compiled-Python check passed with the compiled files hidden"
+    else
+      pass "control: the compiled-Python check fails when the compiled files are hidden"
     fi
   fi
 fi

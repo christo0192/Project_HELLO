@@ -102,20 +102,25 @@ await checkAsync("Dockerfile contract", async () => {
   assert.match(dockerfile, /USER 1000:1000/);
   assert.match(dockerfile, /groupadd --gid 1000 agent/);
   assert.match(dockerfile, /useradd --uid 1000 --gid 1000/);
-  assert.match(dockerfile, /ENTRYPOINT \["python", "agent\.py", "start"\]/);
+  assert.match(dockerfile, /^ENTRYPOINT \["python", "worker_main\.py", "start"\]$/m);
   assert.doesNotMatch(dockerfile, /"dev"/);
   assert.doesNotMatch(dockerfile, /"console"/);
   assert.doesNotMatch(dockerfile, /^[ \t]*HEALTHCHECK/m);
   assert.doesNotMatch(dockerfile, /COPY \. \./);
   assert.doesNotMatch(dockerfile, /COPY .*\.env/);
   assert.match(dockerfile, /--no-cache-dir/);
-  assert.match(dockerfile, /PYTHONPYCACHEPREFIX/);
+  // The image ships compiled Python. PYTHONPYCACHEPREFIX also moves where Python
+  // READS compiled files from, so setting it makes every start compile again.
+  assert.doesNotMatch(dockerfile, /^(?!\s*#).*PYTHONPYCACHEPREFIX/m);
+  assert.match(dockerfile, /PYTHONDONTWRITEBYTECODE=1/);
+  assert.match(dockerfile, /^RUN python -m compileall -q -f --invalidation-mode unchecked-hash \/app$/m);
   // The worker sources must land in the interpreter's search path. A COPY to
   // any other destination ships every module and still dies at startup with
   // the PR102 `ModuleNotFoundError`, so the destination is pinned here as well
   // as being resolved by scripts/docker_import_closure.py.
   assert.match(dockerfile, /^WORKDIR \/app$/m);
   assert.match(dockerfile, /^COPY agent\.py .*\.\/$/m);
+  assert.match(dockerfile, /^COPY worker_main\.py \.\/$/m);
   // The EFFECTIVE final WORKDIR — a later `WORKDIR` in the runtime stage would
   // leave the modules in /app and start the interpreter elsewhere, which is
   // why "a WORKDIR /app line exists" is not the property worth asserting.
@@ -125,8 +130,8 @@ await checkAsync("Dockerfile contract", async () => {
 });
 check("Dockerfile production command is start (not dev)", async () => {
   const dockerfile = await read("app/voice-livekit/Dockerfile");
-  assert.match(dockerfile, /python", "agent\.py", "start"/);
-  assert.doesNotMatch(dockerfile, /python", "agent\.py", "dev"/);
+  assert.match(dockerfile, /python", "worker_main\.py", "start"/);
+  assert.doesNotMatch(dockerfile, /python", "worker_main\.py", "dev"/);
 });
 
 // ── .dockerignore ─────────────────────────────────────────────────────────
@@ -292,6 +297,21 @@ await checkAsync("validate-container passes when COPY covers the import closure 
     const result = spawnSync("bash", [CONTAINER_VALIDATOR, fixture], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.match(result.stdout, /import closure/);
+  });
+});
+
+await checkAsync("validate-container rejects PYTHONPYCACHEPREFIX (it hides the image's compiled files)", async () => {
+  await withFixture({
+    ...closureBaseFiles,
+    // The same green fixture as above, plus the one setting.
+    "Dockerfile": closureDockerfile("COPY agent.py helper.py ./")
+      .replace("WORKDIR /app\n", "ENV PYTHONPYCACHEPREFIX=/tmp/pycache\nWORKDIR /app\n"),
+    "agent.py": "import helper\n",
+    "helper.py": "X = 1\n",
+  }, async (fixture) => {
+    const result = spawnSync("bash", [CONTAINER_VALIDATOR, fixture], { encoding: "utf8" });
+    assert.notEqual(result.status, 0, "PYTHONPYCACHEPREFIX must be rejected");
+    assert.match(result.stderr, /must not set PYTHONPYCACHEPREFIX/);
   });
 });
 

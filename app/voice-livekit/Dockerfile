@@ -5,7 +5,8 @@
 # Truthful boundaries:
 #  - Non-root runtime (uid/gid 1000), writable bounded HOME/cache, minimal copy
 #    context (worker sources only; no .env, VCS, venv, caches, tests, docs).
-#  - Production entrypoint is `python agent.py start` (not `dev`).
+#  - Production entrypoint is `python worker_main.py start` (not `dev`), a tiny
+#    launcher that imports agent.py so that agent.py is read compiled.
 #  - No HEALTHCHECK and no fake readiness server: the SDK worker does not
 #    expose an HTTP readiness endpoint, and provider-connected behavior (job
 #    drain on SIGTERM) is owner-verified at runtime, not claimed here.
@@ -39,13 +40,24 @@ RUN python -m venv /opt/venv \
 # requirements line cannot carry --no-deps (see the note there).
 RUN /opt/venv/bin/pip install --no-cache-dir --no-deps pyrnnoise==0.4.5
 
+# COMPILED PYTHON (1 of 3): the packages. Every start used to compile all Python
+# again, in three processes in turn. pip's own compiled files depend on file
+# times; `unchecked-hash` ones do not, so -f replaces them. Done in this stage so
+# that the venv enters the image once. A third-party file that does not compile
+# must not stop a deploy: Python then reads that one from source, as before.
+RUN /opt/venv/bin/python -m compileall -q -j 0 -f --invalidation-mode unchecked-hash /opt/venv/lib \
+    || echo "NOTE: some third-party files did not compile; they load from source"
+
 # Stage 2: minimal runtime image with the venv and worker sources only.
 FROM python:3.12-slim AS runtime
 
+# No PYTHONPYCACHEPREFIX here: it also moves where Python READS compiled files
+# from, so all the ones in this image would be ignored. PYTHONDONTWRITEBYTECODE
+# stays: the image brings its compiled files, and uid 1000 cannot (and should not)
+# write next to the sources. A missing or unreadable one is read from source.
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONPYCACHEPREFIX=/tmp/pycache \
     HOME=/home/agent \
     XDG_CACHE_HOME=/home/agent/.cache
 
@@ -56,6 +68,11 @@ RUN groupadd --gid 1000 agent \
     && useradd --uid 1000 --gid 1000 --create-home --home-dir /home/agent agent \
     && mkdir -p /home/agent/.cache \
     && chown -R 1000:1000 /home/agent
+
+# COMPILED PYTHON (2 of 3): the standard library. python:3.12-slim ships it
+# without compiled files. Before the worker sources, so this layer is reused.
+RUN python -m compileall -q -j 0 -f --invalidation-mode unchecked-hash \
+    -x '/(site-packages|idlelib|turtledemo|tkinter|lib2to3|ensurepip)/' /usr/local/lib/python3.12
 
 COPY --from=builder /opt/venv /opt/venv
 
@@ -105,8 +122,17 @@ COPY --from=builder /opt/venv /opt/venv
 # statically and must be added here by hand.
 COPY agent.py closing.py noise_suppression.py endpointing_phase.py gate_judge.py observability.py persistence.py phone.py phone_canary.py phone_m036_bundle.py phone_question_slots.py phone_recovery.py phone_repair_ledger.py phone_speech_admission.py phone_speech_yield.py phone_answer_assembly.py phone_early_answers.py phone_missed_answer.py phone_doubt_ask.py phone_candidate_qna_hold.py phone_part_gates.py phone_auto_parts.py phone_part_rules.py phone_interest.py phone_stale_cancel.py phone_stt.py phone_tts.py phone_stt_shadow.py phone_warm_facts.py phone_casual_acks.py prompting.py provenance.py provider_resilience.py recording.py recording_api.py worker_ready_api.py r1_context.py r1_lines.py r1_llm.py r1_persistence.py r1_phases.py r1_structured_script.py r1_structured_conductor.py r1_structured_estimate.py r1_structured_lines.py r1_structured_prompts.py r1_structured_guard.py r1_structured_session.py r1_routing.py r1_session.py r1_commitment.py r1_content.py r1_stages.py r1_staged_content.py r1_end_intent.py r1_turn_reader.py r1_guard.py r1_icebreaker.py r1_negotiation.py r1_personas.py r1_temperament.py r1_prompts.py r1_replies.py r1_roleplay.py r1_scheduler.py r1_script.py r1_text.py r1_tracker.py r1_world.py r1_latency.py r1_linecache.py r1_face_lines.py r1_face_presence.py r1_face_episode.py r1_identity_episode.py r1_identity_presence.py r1_tts.py r1_sarvam.py r1_inworld.py r1_recorder.py r1_video_encoder.py r1_speculate.py r1_meet.py r1_meet_media.py r1_meet_integrity.py r1_lexy_sight.py r1_lexy_scene.py r1_lexy_compliment.py ./
 
+# The launcher (root of the import closure above). On its own line: the COPY of
+# agent.py must stay one line, and other branches change that line.
+COPY worker_main.py ./
+
+# COMPILED PYTHON (3 of 3): our own files, as root, after the last COPY. A file
+# that does not compile stops the build here instead of the worker at its start.
+# `unchecked-hash`: a .py edited inside a running machine is NOT picked up.
+RUN python -m compileall -q -f --invalidation-mode unchecked-hash /app
+
 USER 1000:1000
 
 # Production worker command. `dev`/`console` are development modes and are not
 # exposed as the container default.
-ENTRYPOINT ["python", "agent.py", "start"]
+ENTRYPOINT ["python", "worker_main.py", "start"]
