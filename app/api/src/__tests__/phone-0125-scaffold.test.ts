@@ -69,6 +69,7 @@ const REVIEWED: Record<string, string> = {
   '0232_livekit_cloud_usage_warning.sql': 'one nullable column and one CHECK on phone_call_attempts, no writer',
   '0250_phone_caller_lines.sql': 'new columns, CHECKs and one index on phone_call_attempts; no column of 0125 changes',
   '0256_phone_inbound_screening.sql': 'the attempt kind CHECK plus five nullable inbound_* columns on phone_call_attempts; no column of 0125 changes',
+  '0262_closed_rights_bounded_deletes.sql': 'closes functions to the public role and gives the server its own right, function by function; no body, column or row of these objects changes (closed_rights_assert.sql)',
 };
 
 /** Section numbers present, in file order, each with its BEGIN/END pair. */

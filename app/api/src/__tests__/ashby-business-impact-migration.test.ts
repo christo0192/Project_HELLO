@@ -68,6 +68,7 @@ const REVIEWED: Record<string, string> = {
   '0209_impact_routing_lane.sql': 're-declares the view with the routing lane added (impact-routing-lane-migration.test.ts)',
   '0216_whatsapp.sql': 'a trigger on the erasure list that also erases the WhatsApp threads; the list itself is not changed',
   '0222_whatsapp_lexy.sql': 'a trigger on the erasure list that also erases the Lexy threads; the list itself is not changed',
+  '0262_closed_rights_bounded_deletes.sql': 'closes functions to the public role and gives the server its own right, function by function; no body, column or row of these objects changes (closed_rights_assert.sql)',
 };
 
 function functionBody(name: string): string {

@@ -124,6 +124,7 @@ const REVIEWED: Record<string, string> = {
   '0255_phone_put_back_slot.sql': 'registered: lifts abandon_phone_attempt_infra plus one marked hunk (phone-put-back-slot-migration.test.ts)',
   '0256_phone_inbound_screening.sql': 'registered: lifts apply_phone_event, admit, ensure and the lease sweep plus marked blocks, and widens the attempt kind CHECK (support/m065-inbound-hunks.ts)',
   '0257_phone_inbound_requests.sql': 'registered: lifts schedule_phone_appointment, request_phone_rescreen and confirm_candidate_voice_callback plus marked blocks (m065-requests-migration.test.ts)',
+  '0262_closed_rights_bounded_deletes.sql': 'closes functions to the public role and gives the server its own right, function by function; no body, column or row of these objects changes (closed_rights_assert.sql)',
 };
 
 /** Later migrations that touch a phone body declared after 0114 and are not registered, each with the reason. */
@@ -134,6 +135,8 @@ const LATER_NOT_REGISTERED: Record<string, string> = {
   '0156_r1_own_status.sql': 'the relabel of 0125, read by r1-0156-migration.test.ts and never through the extractors',
   '0190_impact_application_facts.sql': REVIEWED['0190_impact_application_facts.sql'],
   '0216_whatsapp.sql': 'lifts phone_route_admit and phone_due_row_dialable from 0208 plus marked hunks (whatsapp-migration.test.ts); the extractors still read the 0208 bodies',
+  '0258_phone_inbound_server.sql': 'gives the two hooks of 0256, phone_inbound_server_take and phone_inbound_server_release, their bodies; no other phone body changes and no extractor reads these two (m065-inbound-server-migration.test.ts)',
+  '0262_closed_rights_bounded_deletes.sql': REVIEWED['0262_closed_rights_bounded_deletes.sql'],
 };
 
 const NEW_AUDIT_ACTIONS = [

@@ -145,6 +145,7 @@ const REVIEWED: Record<string, string> = {
   '0208_phone_routing_lanes.sql': 'registered: lifts admit (0199) and ensure (0130) plus marked hunks (phone-routing-migration.test.ts)',
   '0212_ashby_tag_new_application.sql': 'registered: lifts ensure from 0208 plus two marked hunks (ashby-tag-new-application-migration.test.ts)',
   '0256_phone_inbound_screening.sql': 'registered: lifts admit (0208) and ensure (0212) plus marked blocks (support/m065-inbound-hunks.ts)',
+  '0262_closed_rights_bounded_deletes.sql': 'closes functions to the public role and gives the server its own right, function by function; no body, column or row of these objects changes (closed_rights_assert.sql)',
 };
 
 /** The `CHECKS=( ... )` entries of the drift script: `<regprocedure>|<token>`. */

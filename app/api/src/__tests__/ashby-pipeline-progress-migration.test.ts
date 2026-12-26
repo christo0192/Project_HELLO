@@ -61,6 +61,8 @@ const REVIEWED: Record<string, string> = {
   '0190_impact_application_facts.sql': 'its functions, run by an operator and not by the migration, put dirty-mark triggers on the tables impact_facts_sources() lists; they change no column, row or function (impact-facts-migration.test.ts)',
   '0198_candidate_ta_decision.sql': 'dirty-mark triggers on ashby_application_progress for the Candidates list; the source row is not changed',
   '0207_candidate_list_groups.sql': 'dirty-mark triggers on ashby_stage_catalog for the Candidates list; the source row is not changed',
+  '0262_closed_rights_bounded_deletes.sql': 'closes functions to the public role and gives the server its own right, function by function; no body, column or row of these objects changes (closed_rights_assert.sql)',
+  '0263_progress_lease_duplicate_indexes.sql': 'the lease of a claim gets its own column (no index, no trigger) and four worker functions use it; the columns, CHECKs, indexes and rights of this file stay (ashby-progress-lease-migration.test.ts)',
 };
 
 /** The body of `create table if not exists screening_v2.<name> ( ... );`. */
