@@ -1977,6 +1977,54 @@ describe('GET /api/recordings/attempts/:attemptId/download (0107)', () => {
     );
   });
 
+  it('reads the recording once and its manifest once, side by side', async () => {
+    configureAttempt();
+    const answer = mockDownload.getMockImplementation()!;
+    let release = () => {};
+    const audio = new Promise<void>((resolve) => { release = resolve; });
+    mockDownload.mockImplementation(async (key: string) => {
+      // The recording comes only after the manifest was asked for.
+      if (key.endsWith('.json')) release(); else await audio;
+      return answer(key);
+    });
+    const app = createTestApp(authAs('admin', 'admin-1'));
+    const res = await request(app)
+      .get(`/api/recordings/attempts/${ATTEMPT}/download`)
+      .set('Authorization', AUTH_HEADER);
+    expect(res.status).toBe(200);
+    expect(mockDownload.mock.calls.map(([key]) => key).sort()).toEqual([`phone-${ATTEMPT}-egress.mp3`, `phone-${ATTEMPT}-egress.mp3.json`]);
+  });
+
+  it('a manifest that cannot be read hides no tampered recording: it is quarantined', async () => {
+    configureAttempt();
+    mockDownload.mockImplementation(async (key: string) => {
+      if (key.endsWith('.json')) throw new Error('storage down');
+      return { data: Buffer.concat([bytes, Buffer.from('tampered')]), error: null };
+    });
+    const app = createTestApp(authAs('admin', 'admin-1'));
+    const res = await request(app)
+      .get(`/api/recordings/attempts/${ATTEMPT}/download`)
+      .set('Authorization', AUTH_HEADER);
+    expect(res.status).toBe(409);
+    expect(mockRpc).toHaveBeenCalledWith('quarantine_phone_attempt_recording', expect.objectContaining({ p_attempt_id: ATTEMPT }));
+    expect(mockCreateSignedUrl).not.toHaveBeenCalled();
+  });
+
+  it('a good recording whose manifest cannot be read is refused, not quarantined', async () => {
+    configureAttempt();
+    mockDownload.mockImplementation(async (key: string) => {
+      if (key.endsWith('.json')) throw new Error('storage down');
+      return { data: bytes, error: null };
+    });
+    const app = createTestApp(authAs('admin', 'admin-1'));
+    const res = await request(app)
+      .get(`/api/recordings/attempts/${ATTEMPT}/download`)
+      .set('Authorization', AUTH_HEADER);
+    expect(res.status).toBe(500);
+    expect(mockRpc).not.toHaveBeenCalledWith('quarantine_phone_attempt_recording', expect.anything());
+    expect(mockCreateSignedUrl).not.toHaveBeenCalled();
+  });
+
   it.each([['nobody', null], ['someone else', 'someone-else']])('lets an interviewer download an attempt of a session owned by %s (M056)', async (_label, owner) => {
     configureAttempt({}, { owner_id: owner });
     const app = createTestApp(authAs('interviewer', 'interviewer-1'));

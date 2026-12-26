@@ -128,37 +128,34 @@ async function reverifyAttemptIntegrity(attempt: {
   recording_content_type: 'audio/ogg' | 'audio/mpeg';
   egress_id: string | null;
 }): Promise<AttemptIntegrityOutcome> {
-  const verified = await verifyRecordingBytes(
-    {
-      objectKey: attempt.recording_object_key,
-      expectedSha256: attempt.recording_sha256,
-      knownSizeBytes: attempt.recording_size_bytes,
-      maxBytes: env.recordingMaxBytes,
-    },
-    supabaseRecordingBytesStorage(env.recordingsBucket),
-  );
+  const storage = supabaseRecordingBytesStorage(env.recordingsBucket);
+  // Side by side, because somebody waits to hear the recording. The verdict about the recording comes first:
+  // a manifest that cannot be read must not hide a recording that has to be quarantined.
+  const [verified, manifestRead] = await Promise.all([
+    verifyRecordingBytes(
+      {
+        objectKey: attempt.recording_object_key,
+        expectedSha256: attempt.recording_sha256,
+        knownSizeBytes: attempt.recording_size_bytes,
+        maxBytes: env.recordingMaxBytes,
+      },
+      storage,
+    ),
+    storage.download(attempt.recording_manifest_key).catch(() => null),
+  ]);
   if (verified.ok) {
-    const { data: object, error: objectError } = await supabase.storage
-      .from(env.recordingsBucket)
-      .download(attempt.recording_object_key);
-    if (objectError || !object) return { status: 'storage_unavailable' };
+    // The bytes that matched the digest. Without a digest nothing was read, and nothing is vouched for.
+    if (!verified.bytes) return { status: 'storage_unavailable' };
     try {
-      const objectBytes = Buffer.isBuffer(object)
-        ? object
-        : object instanceof ArrayBuffer
-          ? Buffer.from(object)
-          : Buffer.from(await object.arrayBuffer());
-      if (objectBytes.length === 0 || objectBytes.length > env.recordingMaxBytes
-        || verifiedPhoneContentType(objectBytes) !== attempt.recording_content_type) {
+      if (verified.bytes.length === 0
+        || verifiedPhoneContentType(verified.bytes) !== attempt.recording_content_type) {
         return { status: 'integrity_failed' };
       }
     } catch {
       return { status: 'integrity_failed' };
     }
-    const { data: manifest, error: manifestError } = await supabase.storage
-      .from(env.recordingsBucket)
-      .download(attempt.recording_manifest_key);
-    if (manifestError || !manifest) return { status: 'storage_unavailable' };
+    const manifest = manifestRead?.data;
+    if (manifestRead?.error || !manifest) return { status: 'storage_unavailable' };
     try {
       const manifestBytes = Buffer.isBuffer(manifest)
         ? manifest
