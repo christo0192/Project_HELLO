@@ -38,6 +38,7 @@ ASSUMPTIONS.  Align with the builder here; the assertions stay.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import io
 import sys
@@ -164,12 +165,27 @@ class LedgerSim(NoTimeSim):
         self.ctx_structured = multi_section_context(self.core)
         if production_path:
             self.writer = NoLedgerWriter(self.order)
-            patcher = mock.patch("r1_context._request_json", api.request_json)
+            post = api.request_json
+            real_to_thread = asyncio.to_thread
+
+            async def to_thread(fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+                # Polish P1: the fake API answers in the loop, with no thread and no real waiting, so
+                # the post's limit (on the loop clock, which the test ticks) can never run out first.
+                if fn is post:
+                    inline.append(args[0])
+                    return fn(*args, **kwargs)
+                return await real_to_thread(fn, *args, **kwargs)
+
+            inline: list[str] = []
+            self.inline_posts = inline
+
+            patchers = [mock.patch("r1_context._request_json", post), mock.patch("asyncio.to_thread", to_thread)]
         else:
             self.writer.structured_ledger = api.structured_ledger  # type: ignore[attr-defined]
-            patcher = mock.patch.dict({})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+            patchers = []
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
         sim = await self.boot(meet=False)
         await self.until_said(sim, lambda t: self.core[0]["question"] in t)
         first_at = self.first_at(sim)
@@ -294,10 +310,12 @@ class TestARefusedLedgerIsPostedOnceMoreClamped(LedgerSim):
 
     async def test_the_production_post_path_is_covered_too(self) -> None:
         """Through ``r1_context._request_json`` (no ``structured_ledger`` on the writer): its
-        ``HTTPError`` 400 brings the same single clamped re-post."""
+        ``HTTPError`` 400 brings the same single clamped re-post.  Polish P1: the fake answers in the
+        loop (no thread), so no post can time out on the ticked loop clock; every post is answered."""
         api = FakeLedgerApi("old")
         sim = await self.run_interview(api, self.LONG, core_count=self.LONG_CORE, production_path=True)
         self.assertEqual(await self.outcome(sim), "complete")
+        self.assertEqual(len(self.inline_posts), len(api.posts), "a ledger post went through a real thread")
         self.assertTrue([p for p in api.posts if p["code"] == 400 and p["final"]], "the final must pass the old bounds")
         self.assertRefusedPostsComeBackClamped(api)
         computed = next(p["ledger"] for p in api.posts if p["final"])
