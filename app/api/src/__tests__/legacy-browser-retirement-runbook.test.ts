@@ -61,10 +61,11 @@ describe('PR-L runbook section', () => {
     expect(section).toContain('410');
   });
 
-  it('documents what stays open for the drain', () => {
-    for (const open of ['worker-context', '/:id/complete', '/:id/recording', '/grant/recording']) {
+  it('documents what stays open, and the two routes closed since the drain ended', () => {
+    for (const open of ['worker-context', '/grant/recording']) {
       expect(section).toContain(open);
     }
+    expect(section).toContain('| `POST /api/livekit/:id/complete` and `/:id/recording` | 410 before anything is read');
   });
 
   it('orders the close-out before R1_LANE_MODE=r1_only', () => {

@@ -1793,6 +1793,7 @@ the lane running (the code default), and any other value fails closed
 | `POST /api/livekit/invite` | 410; no invite minted |
 | `POST /api/livekit/preflight` | 410; no diagnostic room |
 | `POST /api/livekit/exchange` | 410, except the same-bearer re-exchange of an invite consumed within the last 5 minutes (the drain exception below) |
+| `POST /api/livekit/:id/complete` and `/:id/recording` | 410 before anything is read (since 2026-12-26, after the drain ended; see below) |
 | `POST /api/candidate-consent/status` and `/submit` | 410 before validation; no invite read and no `consent_records` write, for a grant or a decline. `GET .../template` stays open (invite-free, read-only) |
 | Ashby Mission Control `POST .../workflows/:id/invite` | 410 after the admin role check |
 | Ashby import (`runImport`) for non-`phone_primary` mappings | enqueues no browser `invite_delivery`; logs `ashby_legacy_browser_invite_skipped`; the application is still linked and ingested |
@@ -1805,11 +1806,17 @@ the lane running (the code default), and any other value fails closed
 The response body is `{"error":"browser_screening_retired"}` (plus `"ok":false`
 on Mission Control), status 410, `Cache-Control: no-store`.
 
-The drain, meaning what an already-started legacy session still needs, is left
-open on purpose: `POST /api/livekit/worker-context`, `/:id/complete`,
-`/:id/recording`, `/grant/recording`, the agent worker, scoring and recording
-finalization, plus the one join-path step, the same-bearer re-exchange of an
-invite consumed within the last 5 minutes.
+The drain, meaning what an already-started legacy session still needed, was left
+open on purpose. It is over: the last upload on the browser path was on
+2026-08-05, and a grant lives at most 15 minutes and comes only from the retired
+exchange. So `/:id/complete` and `/:id/recording` are now closed with the lane.
+`POST /api/livekit/worker-context`, `/grant/recording`, the agent worker, scoring
+and recording finalization stay open, and so does the same-bearer re-exchange of
+an invite consumed within the last 5 minutes. With the lane switched back on,
+both routes work again, and the upload checks the caller and the session before
+it reads the file. Switching the lane off again later cuts off any browser
+interview still running, because its upload and hang-up then answer 410: check
+with Q3 first that none is live.
 
 The candidate consent routes are NOT part of the drain. They validate the
 invite, and validation rejects a consumed one, so they only ever serve a link
@@ -1953,8 +1960,8 @@ secret above has restarted the API).
    - The R1 settings page and the phone pages still load, and the next phone
      Canary-1 dry run is unaffected.
 4. Live-session drain. Re-run Q3 until no `in_progress` row remains. Those
-   sessions keep working through worker-context, /complete and the recording
-   routes, and are scored normally. A stuck room ends on the worker residency
+   sessions kept working through worker-context, /complete and the recording
+   routes, and were scored normally (the last two are closed since 2026-12-26). A stuck room ends on the worker residency
    cap (`failed` with `residency_timeout`). Do not cancel an `in_progress`
    session by hand.
 5. Invite drain. Invites last 24 hours (`lib/invite-token.ts`), and no new one
@@ -7136,8 +7143,9 @@ per process. The commands never use the cache: a booking or move always checks a
 a booking, move or cancel the process answers clears its cached grid. A new notice shows within 30 s
 (at once on the process that answered a `consent_stale`).
 
-The IP is `getClientIp(req)` under the existing `TRUSTED_PROXY` (Fly: `loopback`). No forwarded
-header is trusted beyond that. Behind the Vercel `/api` rewrite, the address Fly sees may be a Vercel
+The IP is `getClientIp(req)`: with `RATE_LIMIT_PER_CALLER=true` the client address Fly's proxy reports,
+otherwise the socket address under `TRUSTED_PROXY` (Fly: `loopback`). `X-Forwarded-For` as sent is
+never trusted. Behind the Vercel `/api` rewrite, the address Fly sees may be a Vercel
 egress shared by many candidates, so the IP bucket is best effort: if it is shared, 20 lookups in an
 hour from that egress refuse the rest of the hour. The email, phone and global buckets carry the load
 either way. Before go-live the owner checks which address reaches the API through the real chain. Do

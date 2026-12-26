@@ -865,10 +865,15 @@ describe('POST /api/livekit/:sessionId/recording (hardened upload)', () => {
 
   // ── 413 oversize (multer LIMIT_FILE_SIZE mapped, not 500) ─────────
   it('returns 413 for an upload above the reduced cap (never 500)', async () => {
+    configureTables({
+      candidate_access_grants: GRANT_PAYLOAD,
+      call_sessions: UPLOAD_SESSION,
+    });
     const app = uploadApp();
     const bigBuf = Buffer.alloc(26 * 1024 * 1024, 0x41); // > 25 MiB default cap
     const res = await request(app)
       .post(`/api/livekit/${VALID_SESSION}/recording`)
+      .set('x-grant-token', GRANT_TOKEN)
       .attach('file', bigBuf, { filename: 'big.webm', contentType: 'audio/webm' });
     expect(res.status).toBe(413);
     expect(res.body.error.type).toBe('payload_too_large');

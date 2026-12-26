@@ -271,7 +271,7 @@ describe('deleteDSAR with R1 recordings', () => {
     expect(result.blockedByLegalHolds).toEqual([expect.objectContaining({ id: 'hold-recording', holdReason: 'litigation' })]);
     expect(s.store.has(keysOf(1).stream)).toBe(true);
     expect(dsarRow(s.tables)).toMatchObject({ legal_hold_blocked: true, request_status: 'pending' });
-    expect(s.tables.governance_audit).toEqual([expect.objectContaining({ action: 'erasure_blocked_legal_hold', outcome: 'blocked', details: expect.objectContaining({ stage: 'r1_recordings' }) })]);
+    expect(s.tables.governance_audit).toEqual([expect.objectContaining({ action: 'erasure_blocked_legal_hold', outcome: 'blocked', details: expect.objectContaining({ hold_count: 1, hold_ids: ['hold-recording'] }) })]);
     expect(s.tables.candidates).toHaveLength(2);
   });
 
