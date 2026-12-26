@@ -487,6 +487,56 @@ begin
 end;
 $$;
 
+-- N63: our newest reply against what the gate and the dialler would really do at p_at. Null: it is true.
+create function _wn.untrue(p_eng uuid, p_at timestamptz) returns text language plpgsql as $$
+declare
+  c      text := _wn.last_reply(p_eng);
+  e      screening_v2.phone_engagements%rowtype;
+  t      screening_v2.whatsapp_threads%rowtype := _wn.thread(p_eng);
+  v_ap   boolean;
+  v_kind text;
+  v_ring boolean;
+  v_now  text;   -- one dial at this moment, or the word of the halt
+  v_day  text;   -- the gate at the end of the calling day
+  v_next text;   -- one dial tomorrow at 10:30
+  v_none boolean; -- the dialler refuses it for the rest of the day (N85)
+  v_used integer;
+  v_true boolean;
+begin
+  select x.* into e from screening_v2.phone_engagements x where x.application_link_id = _wn.link_of(p_eng)
+   order by x.cycle_number desc, x.created_at desc, x.id desc limit 1;
+  v_ap := (_wn.live(e.id)).id is not null;
+  v_kind := case when v_ap then 'scheduled' when e.state = 'reconnecting' then 'reconnect' else 'initial' end;
+  v_ring := e.state = 'dialing' or exists (select 1 from screening_v2.phone_call_attempts a
+             where a.engagement_id = e.id and a.state in ('admitted', 'ringing') and a.lease_expires_at > p_at);
+  v_now := case when screening_v2.whatsapp_warm_hold(p_at) then 'hold' else _wn.dial(e.id, v_kind, p_at) end;
+  v_day := _wn.gate(e.id, greatest(p_at, screening_v2.whatsapp_ist_at(p_at, 0, time '20:59')), v_kind);
+  v_next := _wn.gate(e.id, screening_v2.whatsapp_ist_at(p_at, 1, time '10:30'), v_kind);
+  v_none := _wn.dial(e.id, v_kind, greatest(p_at, screening_v2.whatsapp_ist_at(p_at, 0, time '20:50'))) in ('daily_attempt_exists', 'candidate_daily_attempt_exists');
+  select count(*) into v_used from screening_v2.phone_call_attempts a where a.engagement_id = e.id and a.ist_date = screening_v2.phone_ist_date(p_at);
+  v_true := case
+    when c = 'tap_calling' then v_ring or (screening_v2.whatsapp_tap_honoured(e.id, p_at) and v_now = 'ok')
+    when c in ('tomorrow', 'tap_tomorrow') then e.terminal_at is null and not v_ap and (v_day <> 'ok' or v_used > 0 or v_none) and v_next = 'ok'
+    when c = 'tap_out_of_hours' then e.terminal_at is null and not v_ap and v_next = 'ok' and not screening_v2.phone_ist_window_open(p_at)
+    when c in ('nat_ack', 'tap_soon', 'nat_when_call') or c like 'yes\_%' then e.terminal_at is null and not v_ap and v_day = 'ok' and not v_none
+    when c = 'tap_booked' or c like 'bkhave%' or c like 'bkok%' then v_ap
+    when c in ('nat_none', 'tap_closed', 'late_yes') then e.terminal_at is not null or e.no_answer_attempts >= e.no_answer_limit
+    -- "We won't call you about this role". The last line is the way of today (0216, 0246), switch on or off: a call that
+    -- rings already, or that was booked by voice or by the team, is not cancelled; the team is told
+    when c = 'not_interested' then e.terminal_at is not null or e.no_answer_attempts >= e.no_answer_limit or v_next <> 'ok'
+      or (t.needs_team and e.state in ('dialing', 'scheduled'))
+    when c in ('fallback', 'fallback_buttons', 'no_more_deferrals', 'bknone') then t.needs_team   -- "our hiring team will see your message"
+    when c like 'bktaken%' then v_ap and t.needs_team
+    when c = 'bkcancelled' then e.terminal_at is null and not v_ap and v_day <> 'ok' and v_next = 'ok'
+    when c in ('confirm_no', 'confirm_stop') then _wn.gate(e.id, p_at, v_kind) = 'wa_confirm'
+    when c = 'nat_done' then e.state = 'completed'
+    when c = 'nat_now' then not v_none
+    when c in ('nat_call', 'nat_when', 'nat_still', 'nat_role') or c like 'bkask%' or c like 'bkpick%' or c like 'bklist%' then true
+  end;
+  if v_true then return null; end if;
+  return concat_ws(' ', 'untrue:', coalesce(c, '-'), 'state', e.state, 'now', v_now, 'day', v_day, 'next', v_next, 'booked', v_ap, 'used', v_used, case when v_true is null then '(no rule for this code)' end);
+end;
+$$;
 -- @helpers end
 
 -- ═════════════════════════════════════════════════════════════════════
@@ -2395,53 +2445,6 @@ $$;
 create function _wn.sec(p_day integer, p_min integer, p_sec integer) returns timestamptz language sql immutable as $$
   select _wn.at(p_day, p_min) + make_interval(secs => p_sec);
 $$;
--- N63: our newest reply against what the gate and the dialler would really do at p_at. Null: it is true.
-create function _wn.untrue(p_eng uuid, p_at timestamptz) returns text language plpgsql as $$
-declare
-  c      text := _wn.last_reply(p_eng);
-  e      screening_v2.phone_engagements%rowtype;
-  t      screening_v2.whatsapp_threads%rowtype := _wn.thread(p_eng);
-  v_ap   boolean;
-  v_kind text;
-  v_ring boolean;
-  v_now  text;   -- one dial at this moment, or the word of the halt
-  v_day  text;   -- the gate at the end of the calling day
-  v_next text;   -- one dial tomorrow at 10:30
-  v_used integer;
-  v_true boolean;
-begin
-  select x.* into e from screening_v2.phone_engagements x where x.application_link_id = _wn.link_of(p_eng)
-   order by x.cycle_number desc, x.created_at desc, x.id desc limit 1;
-  v_ap := (_wn.live(e.id)).id is not null;
-  v_kind := case when v_ap then 'scheduled' else 'initial' end;
-  v_ring := e.state = 'dialing' or exists (select 1 from screening_v2.phone_call_attempts a
-             where a.engagement_id = e.id and a.state in ('admitted', 'ringing') and a.lease_expires_at > p_at);
-  v_now := case when screening_v2.whatsapp_warm_hold(p_at) then 'hold' else _wn.dial(e.id, v_kind, p_at) end;
-  v_day := _wn.gate(e.id, greatest(p_at, screening_v2.whatsapp_ist_at(p_at, 0, time '20:59')), v_kind);
-  v_next := _wn.gate(e.id, screening_v2.whatsapp_ist_at(p_at, 1, time '10:30'), v_kind);
-  select count(*) into v_used from screening_v2.phone_call_attempts a where a.engagement_id = e.id and a.ist_date = screening_v2.phone_ist_date(p_at);
-  v_true := case
-    when c = 'tap_calling' then v_ring or (screening_v2.whatsapp_tap_honoured(e.id, p_at) and v_now = 'ok')
-    when c in ('tomorrow', 'tap_tomorrow') then e.terminal_at is null and not v_ap and (v_day <> 'ok' or v_used > 0) and v_next = 'ok'
-    when c = 'tap_out_of_hours' then e.terminal_at is null and not v_ap and v_next = 'ok' and not screening_v2.phone_ist_window_open(p_at)
-    when c in ('nat_ack', 'tap_soon', 'nat_when_call') or c like 'yes\_%' then e.terminal_at is null and not v_ap and v_day = 'ok'
-    when c = 'tap_booked' or c like 'bkhave%' or c like 'bkok%' then v_ap
-    when c in ('nat_none', 'tap_closed', 'late_yes') then e.terminal_at is not null or e.no_answer_attempts >= e.no_answer_limit
-    -- "We won't call you about this role". The last line is the way of today (0216, 0246), switch on or off: a call that
-    -- rings already, or that was booked by voice or by the team, is not cancelled; the team is told
-    when c = 'not_interested' then e.terminal_at is not null or e.no_answer_attempts >= e.no_answer_limit or v_next <> 'ok'
-      or (t.needs_team and e.state in ('dialing', 'scheduled'))
-    when c in ('fallback', 'fallback_buttons', 'no_more_deferrals', 'bknone') then t.needs_team   -- "our hiring team will see your message"
-    when c like 'bktaken%' then v_ap and t.needs_team
-    when c = 'bkcancelled' then e.terminal_at is null and not v_ap and v_day <> 'ok' and v_next = 'ok'
-    when c in ('confirm_no', 'confirm_stop') then _wn.gate(e.id, p_at, v_kind) = 'wa_confirm'
-    when c = 'nat_done' then e.state = 'completed'
-    when c in ('nat_call', 'nat_now', 'nat_when', 'nat_still') or c like 'bkask%' or c like 'bkpick%' or c like 'bklist%' then true
-  end;
-  if v_true then return null; end if;
-  return concat_ws(' ', 'untrue:', coalesce(c, '-'), 'state', e.state, 'now', v_now, 'day', v_day, 'next', v_next, 'booked', v_ap, 'used', v_used, case when v_true is null then '(no rule for this code)' end);
-end;
-$$;
 do $$
 declare s constant text := 'S33_never_silent'; e uuid; a uuid; b uuid; d integer := 900; n integer := 0; q jsonb; r jsonb;
         k text; l text; w text; f text; it jsonb; x integer; y integer; btn jsonb; m text;
@@ -3101,6 +3104,140 @@ begin
   q := _wn.item(e, _wn.word('yes') - 'nat', _wn.at(d, 5));
   perform _wn.ok(s, 'not_held/as_today', q -> 'actions' ? 'ack' and not (_wn.thread(e)).needs_team and _wn.gate(e, _wn.at(d, 65)) = 'ok', q::text);
   perform _wn.quiet();
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- S37 (N82 to N86) the third review: a press from before the "no", a press after it, a dropped call during a halt,
+-- another application called today, a time typed during the call
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'S37_third_review'; e uuid; b uuid; d integer := 3000; n integer := 0; q jsonb; f text; k text; l text; m integer; i integer; t timestamptz; it jsonb; r jsonb;
+begin
+  -- N82: pressed (or typed, or a late Yes to the first question) before the "no", handled after it: nothing goes out today
+  foreach l in array array['same', 'other', 'before_question'] loop
+    foreach k in array array['press', 'now', 'tomorrow', 'at', 'cold_yes', 'cold_yes_typed'] loop
+      foreach i in array array[1, 5, 60] loop
+        continue when k like 'cold%' and l <> 'other';
+        d := d + 4; n := n + 1; f := concat_ws('/', 'N82', l, k, i);
+        e := _wn.warm('wn-s37a' || n, '37' || (100 + n), _wn.at(d, 0)); perform _wn.on(true); perform _wn.tap(true); perform _wn.book(true); b := e;
+        if l = 'other' then perform _wn.titled(e, 'Sales Associate'); b := _wn.second(e, 'wn-s37ab' || n, 'Support Associate', _wn.at(d, 1), case when k like 'cold%' then 'cold' else 'warm' end); end if;
+        perform _wn.item(e, _wn.word('stopish') || jsonb_build_object('thread_hint', _wn.tid(e)), _wn.at(d, 22)); perform _wn.send_all(_wn.at(d, 22));
+        perform _wn.say(e, 'no', _wn.at(d, 24)); perform _wn.send_all(_wn.at(d, 24));
+        t := case when l = 'before_question' then _wn.at(d, 21) else _wn.at(d, 24) end - make_interval(secs => i);
+        it := case k when 'press' then '{"kind":"button","choice":"yes","tap":true,"label":"Call me now"}'
+                     when 'at' then jsonb_build_object('kind', 'button', 'choice', 'at', 'label', '5 pm', 'book_slot', _wn.s12(_wn.ist(d, '17:00')))
+                     when 'cold_yes' then '{"kind":"button","choice":"yes","label":"Yes"}'
+                     when 'cold_yes_typed' then _wn.word('yes') else _wn.word(k) end || jsonb_build_object('thread_hint', _wn.tid(b), 'nat', coalesce(_wn.word(k) -> 'nat', '{"v":1}'));
+        m := _wn.all_replies(b); q := _wn.item(b, it, t, _wn.sec(d, 24, 5));
+        perform _wn.ok(s, f || '/not_called_today', _wn.dial(b, 'initial', _wn.at(d, 26)) <> 'ok' and _wn.dial(b, 'initial', _wn.ist(d, '20:50')) <> 'ok'
+          and _wn.gate(b, _wn.ist(d, '17:00')) <> 'ok' and _wn.appts(b) = 0, q::text || _wn.dial(b, 'initial', _wn.at(d, 26)));
+        perform _wn.ok(s, f || '/nothing_promised', _wn.last_reply(b) is distinct from 'tap_calling' and (_wn.all_replies(b) = m or _wn.untrue(b, _wn.at(d, 26)) is null), _wn.last_reply(b));
+        perform _wn.quiet();
+      end loop;
+    end loop;
+  end loop;
+
+  -- N83: pressed, "don't call me", "no", pressed again inside the ten minutes of the first press: a new request
+  foreach l in array array['same', 'other'] loop
+    foreach k in array array['press', 'now'] loop
+      foreach i in array array[24, 26, 28, 33] loop
+        d := d + 4; n := n + 1; f := concat_ws('/', 'N83', l, k, i);
+        e := _wn.warm('wn-s37b' || n, '37' || (100 + n), _wn.at(d, 0)); perform _wn.on(true); perform _wn.tap(true); perform _wn.book(true); b := e;
+        if l = 'other' then perform _wn.titled(e, 'Sales Associate'); b := _wn.second(e, 'wn-s37bb' || n, 'Support Associate', _wn.at(d, 1)); end if;
+        perform _wn.press(b, _wn.at(d, 20)); perform _wn.send_all(_wn.at(d, 20));
+        perform _wn.item(e, _wn.word('stopish') || jsonb_build_object('thread_hint', _wn.tid(e)), _wn.at(d, 21)); perform _wn.send_all(_wn.at(d, 21));
+        perform _wn.say(e, 'no', _wn.at(d, 23)); perform _wn.send_all(_wn.at(d, 23));
+        perform _wn.ok(s, f || '/waits', _wn.dial(b, 'initial', _wn.at(d, 23)) = 'wa_deferred', _wn.dial(b, 'initial', _wn.at(d, 23)));
+        t := _wn.at(d, i);
+        q := case k when 'press' then _wn.press(b, t) else _wn.item(b, _wn.word('now') || jsonb_build_object('thread_hint', _wn.tid(b)), t) end;
+        if l = 'other' and k = 'now' then      -- typed, with two applications: which one, then what is true for it; the button calls
+          perform _wn.ok(s, f || '/asks_which', q -> 'actions' ? 'nat_role', q::text); perform _wn.send_all(t);
+          t := t + interval '1 minute'; q := _wn.say(b, 'Support Associate', t);
+          perform _wn.ok(s, f || '/true_for_that_one', _wn.last_reply(b) = 'tomorrow' and _wn.dial(b, 'initial', t) = 'wa_deferred' and _wn.untrue(b, t) is null, q::text || _wn.last_reply(b));
+          perform _wn.send_all(t); t := t + interval '1 minute'; q := _wn.press(b, t);
+        end if;
+        perform _wn.ok(s, f || '/called', q -> 'actions' ? 'tap_stamped' and _wn.last_reply(b) = 'tap_calling' and (_wn.thread(b)).tap_outcome_at = t
+          and _wn.dial(b, 'initial', t + interval '1 minute') = 'ok' and _wn.untrue(b, t) is null, q::text || _wn.last_reply(b) || _wn.dial(b, 'initial', t));
+        if l = 'other' then perform _wn.ok(s, f || '/the_other_one_waits', _wn.gate(e, _wn.ist(d, '20:50')) = 'wa_deferred'); end if;
+        perform _wn.send_all(t); q := _wn.press(b, t + interval '1 minute');
+        perform _wn.ok(s, f || '/twice_is_the_same_one', q -> 'actions' ? 'tap_again' and (_wn.thread(b)).tap_outcome_at = t, q::text);
+        perform _wn.quiet();
+      end loop;
+    end loop;
+  end loop;
+
+  -- N84: the line dropped and nobody can call back (a halt, or after hours): an answer, never silence for days
+  foreach l in array array['reconnecting', 'in_call'] loop
+    foreach k in array array['press', 'now', 'keep', 'yes_button', 'yes', 'ok'] loop
+      foreach i in array array[4, 20, 1440, 2880, 725] loop
+        continue when l = 'in_call' and i = 4;
+        d := d + 6; n := n + 1; f := concat_ws('/', 'N84', l, k, i);
+        e := _wn.warm('wn-s37c' || n, '37' || (100 + n), _wn.at(d, 0)); perform _wn.on(true); perform _wn.tap(true); perform _wn.book(true);
+        perform _wn.attempt(e, _wn.at(d, 28), 'ended', 'disconnected', true); update screening_v2.phone_call_attempts set ended_at = _wn.at(d, 30) where engagement_id = e;
+        update screening_v2.phone_engagements set state = 'dialing' where id = e; update screening_v2.phone_engagements set state = 'in_call' where id = e;
+        if l = 'reconnecting' then update screening_v2.phone_engagements set state = 'reconnecting' where id = e; end if;
+        if i <> 725 then perform _wn.halt(_wn.at(d, 31)); end if;
+        t := _wn.at(d, 30 + i); m := _wn.all_replies(e); update screening_v2.whatsapp_threads set needs_team = false where id = _wn.tid(e);
+        q := case k when 'press' then _wn.press(e, t) when 'keep' then _wn.tap_btn(e, 'keep', t, '{"label":"Call me"}') when 'yes_button' then _wn.tap_btn(e, 'yes', t) else _wn.say(e, k, t) end;
+        if i = 4 then
+          perform _wn.ok(s, f || '/just_dropped_is_quiet', _wn.all_replies(e) = m, q::text || coalesce(_wn.last_reply(e), '-'));
+        else
+          perform _wn.ok(s, f || '/answered', _wn.all_replies(e) = m + 1 and _wn.last_reply(e) = case when i = 725 then 'tap_out_of_hours' else 'tap_soon' end
+            and _wn.untrue(e, t) is null, q::text || coalesce(_wn.last_reply(e), '-') || coalesce(_wn.untrue(e, t), ''));
+        end if;
+        perform _wn.halt(null); update screening_v2.phone_engagements set state = 'cancelled', terminal_at = t where id = e; perform _wn.quiet();
+      end loop;
+    end loop;
+  end loop;
+
+  -- N85: another application of the number was called once today, so the dialler refuses this one until tomorrow
+  foreach l in array array['no_press_before', 'pressed_before'] loop
+    foreach k in array array['press', 'now', 'keep', 'want', 'yes', 'ok'] loop
+      d := d + 4; n := n + 1; f := concat_ws('/', 'N85', l, k);
+      e := _wn.warm('wn-s37d' || n, '37' || (100 + n), _wn.at(d, 0)); perform _wn.on(true); perform _wn.tap(true); perform _wn.book(true); perform _wn.titled(e, 'Sales Associate');
+      b := _wn.second(e, 'wn-s37db' || n, 'Support Associate', _wn.at(d, 1));
+      if l = 'pressed_before' then perform _wn.press(b, _wn.at(d, 20)); perform _wn.send_all(_wn.at(d, 20)); end if;
+      perform _wn.attempt(e, _wn.at(d, 21), 'ended', 'no_answer', false);
+      perform _wn.ok(s, f || '/refused_all_day', _wn.dial(b, 'initial', _wn.ist(d, '20:50')) = 'candidate_daily_attempt_exists', _wn.dial(b, 'initial', _wn.ist(d, '20:50')));
+      m := _wn.all_replies(b);
+      q := case k when 'press' then _wn.press(b, _wn.at(d, 27)) when 'keep' then _wn.tap_btn(b, 'keep', _wn.at(d, 27), '{"label":"Call me"}')
+                  else _wn.item(b, _wn.word(k) || jsonb_build_object('thread_hint', _wn.tid(b)), _wn.at(d, 27)) end;
+      if q -> 'actions' ? 'nat_role' then      -- typed, with two applications: which one, then its answer
+        perform _wn.send_all(_wn.at(d, 27)); m := _wn.all_replies(b); q := _wn.say(b, 'Support Associate', _wn.at(d, 27) + interval '20 seconds');
+      end if;
+      if l = 'pressed_before' and k in ('yes', 'ok') then      -- a closing word after "Calling you now": no reply, as between people
+        perform _wn.ok(s, f || '/quiet', _wn.all_replies(b) = m, q::text); perform _wn.quiet(); continue;
+      end if;
+      perform _wn.ok(s, f || '/tomorrow', _wn.all_replies(b) = m + 1 and _wn.last_reply(b) = 'tap_tomorrow' and _wn.untrue(b, _wn.at(d, 27)) is null, q::text || coalesce(_wn.last_reply(b), '-'));
+      perform _wn.quiet();
+    end loop;
+  end loop;
+  -- ... and Christy does not offer "Shall I call you now?" in the chat
+  d := d + 4; e := _wn.warm('wn-s37e', '37900', _wn.at(d, 0)); perform _wn.on(true); perform _wn.tap(true); perform _wn.titled(e, 'Sales Associate');
+  b := _wn.second(e, 'wn-s37eb', 'Support Associate', _wn.at(d, 1)); perform _wn.attempt(e, _wn.at(d, 21), 'ended', 'no_answer', false);
+  perform _wn.item(b, _wn.word('can you call today?') || jsonb_build_object('thread_hint', _wn.tid(b)), _wn.at(d, 27));
+  r := _wn.claim(_wn.at(d, 28)) -> 'items' -> 0;
+  q := _wn.settle(r, 'tap', '{"kind":"offer","text":"Shall I call you now?"}', _wn.at(d, 28));
+  perform _wn.ok(s, 'N85/no_offer_in_the_chat', q ->> 'status' = 'no_offer' and _wn.all_replies(b) = 0, q::text);
+  perform _wn.quiet();
+
+  -- N86: a time typed while they are on the phone: no words, the team sees it
+  foreach k in array array['in_call', 'reconnecting', 'dialing', 'rang_in'] loop
+    d := d + 4; n := n + 1; f := 'N86/' || k;
+    e := _wn.warm('wn-s37f' || n, '37' || (100 + n), _wn.at(d, 0)); perform _wn.on(true); perform _wn.tap(true); perform _wn.book(true);
+    b := case k when 'rang_in' then _wn.rings_in(e, _wn.at(d, 5)) else e end;
+    perform _wn.attempt(b, _wn.at(d, 29), case k when 'dialing' then 'ringing' else 'human' end, null, k <> 'dialing', _wn.at(d, 60));
+    update screening_v2.phone_engagements set state = 'dialing' where id = b;
+    if k <> 'dialing' then update screening_v2.phone_engagements set state = 'in_call' where id = b; end if;
+    if k = 'reconnecting' then update screening_v2.phone_engagements set state = 'reconnecting' where id = b; end if;
+    update screening_v2.whatsapp_threads set needs_team = false where id = _wn.tid(e); m := _wn.all_replies(e);
+    q := _wn.item(e, jsonb_build_object('text', 'tomorrow 5 pm', 'class', 'other', 'nat', '{"v":1}'::jsonb, 'book', jsonb_build_object('kind', 'at', 'slot', _wn.s12(_wn.ist(d + 1, '17:00')))), _wn.at(d, 30));
+    perform _wn.ok(s, f, _wn.all_replies(e) = m and (_wn.thread(e)).needs_team and _wn.appts(e) = 0, q::text || coalesce(_wn.last_reply(e), '-'));
+    update screening_v2.phone_call_attempts set state = 'ended', lease_expires_at = null, lease_owner = null, ended_at = _wn.at(d, 31) where engagement_id = b;
+    update screening_v2.phone_engagements set state = 'cancelled', state_reason = 'test', terminal_at = _wn.at(d, 31) where id = b;
+    perform _wn.quiet();
+  end loop;
 end;
 $$;
 

@@ -511,12 +511,16 @@ security definer
 set search_path = pg_catalog, screening_v2
 as $$
   select case
-    when e.state in ('in_call', 'reconnecting') or exists (
+    when exists (
            select 1 from screening_v2.phone_call_attempts a
-            where a.engagement_id = e.id and a.state in ('answered_unclassified', 'human') and a.lease_expires_at > p_now) then 'talking'
+            where a.engagement_id = e.id
+              and ((a.state in ('answered_unclassified', 'human') and a.lease_expires_at > p_now)
+                   or (e.state in ('in_call', 'reconnecting')
+                       and (a.lease_expires_at > p_now or a.ended_at > p_now - interval '5 minutes')))) then 'talking'
     when e.state = 'dialing' or exists (
            select 1 from screening_v2.phone_call_attempts a
             where a.engagement_id = e.id and a.state in ('admitted', 'ringing') and a.lease_expires_at > p_now) then 'calling'
+    when e.state in ('in_call', 'reconnecting') then 'waiting'   -- N84: dropped, and nobody called back yet (a halt)
     when screening_v2.whatsapp_tap_honoured(e.id, p_now) then
       case when not screening_v2.whatsapp_warm_hold(p_now)
                 and screening_v2.phone_due_row_dialable(
@@ -586,6 +590,7 @@ declare
   v_hold  jsonb;
   v_today date := screening_v2.phone_ist_date(p_now);
   v_n     integer;
+  v_other integer;
   v_ring  text;
 begin
   select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id;
@@ -632,7 +637,7 @@ begin
     return 'tomorrow';
   end if;
   -- the person's and the line's counted dials today (admission's predicate)
-  select count(*) into v_n
+  select count(*), count(*) filter (where a.engagement_id <> v_eng.id) into v_n, v_other
     from screening_v2.phone_call_attempts a
    where a.engagement_id in (select e2.id from screening_v2.phone_engagements e2
                               where e2.candidate_id = v_eng.candidate_id
@@ -644,7 +649,9 @@ begin
      and a.ist_date = v_today
      and a.kind = any (array['initial', 'no_answer_retry', 'scheduled'])
      and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred');
-  if v_n >= 2 or (v_n >= 1 and screening_v2.phone_ist_date(v_eng.next_eligible_at) = v_today + 1) then
+  -- N85: one dial today on another application of the number is enough. A dropped call is taken up again whatever the count
+  if v_eng.state not in ('in_call', 'reconnecting')
+     and (v_n >= 2 or v_other >= 1 or (v_n >= 1 and screening_v2.phone_ist_date(v_eng.next_eligible_at) = v_today + 1)) then
     return 'tap_tomorrow';
   end if;
   if not screening_v2.phone_ist_window_open(p_now) then
@@ -794,7 +801,15 @@ declare
   v_inv  screening_v2.whatsapp_lexy_invites%rowtype;
   v_code text;
 begin
-  if p_item ->> 'kind' is distinct from 'button' or p_done in ('opted_out', 'no_thread', 'chat', 'interviewed_chat', 'stop') then
+  -- N86: a time typed while the call rings or is on: no words now, but the team sees it
+  if p_item ->> 'kind' = 'text' and p_item -> 'book' ->> 'kind' in ('at', 'refused')
+     and (p_done like '%\_in\_call' or (p_done = 'nat_quiet' and screening_v2.whatsapp_natural_talking(p_thread_id, p_now))) then
+    update screening_v2.whatsapp_threads set needs_team = true, updated_at = p_now where id = p_thread_id;
+  end if;
+  -- a button; and a typed "call me now" when no call rings or is about to: the line dropped and nobody can call back
+  -- (N84), or their press of before can no longer go out (N85)
+  if (p_item ->> 'kind' is distinct from 'button' and coalesce(p_done, '') not in ('tap_in_call', 'tap_again'))
+     or p_done in ('opted_out', 'no_thread', 'chat', 'interviewed_chat', 'stop') then
     return;
   end if;
   select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id;
@@ -828,6 +843,9 @@ begin
     v_code := screening_v2.whatsapp_natural_ack_code(v_thr.id, coalesce(p_item ->> 'book_xpp', '') = 'true', p_now);
     if v_code in ('confirm_stop', 'lexy_confirm_stop') then
       perform screening_v2.whatsapp_natural_ack(v_thr.id, false, p_now);   -- on the thread that asked it
+      return;
+    end if;
+    if v_code is null and p_item ->> 'kind' is distinct from 'button' then
       return;
     end if;
     v_code := coalesce(v_code, 'tap_calling');   -- null: their phone is ringing, or about to (whatsapp_natural_ringing)
@@ -1622,6 +1640,7 @@ declare
   v_code   text;
   v_held   boolean;
   v_rang   boolean;
+  v_not    timestamptz;   -- their newest "no" to the STOP question, on any application of the number
   -- a time or "tomorrow" in this message, kept if we must ask which application it is about (N39)
   v_wish   jsonb := case when p_item -> 'book' ->> 'kind' in ('at', 'refused') then p_item -> 'book'
                          when p_item ->> 'class' = 'tomorrow' then '{"kind":"tomorrow"}'::jsonb end;
@@ -1655,10 +1674,17 @@ begin
        order by e.cycle_number desc, e.created_at desc, e.id desc limit 1) x), false);
 
   -- N25, N26, N30, N45: a wish for a call from BEFORE the open question (it arrives late) never frees the call
-  if v_thr.pending_confirm_at > p_at and (v_thr.pending_confirm = 'stop' or v_thr.pending_confirm = 'no')
+  -- N82: nor one from before their "no" to the STOP question (either bot asked it), however late we handle it
+  select max(n.not_stop_at) into v_not from screening_v2.whatsapp_threads n where n.recipient_sha256 = v_thr.recipient_sha256;
+  if ((v_thr.pending_confirm_at > p_at and (v_thr.pending_confirm = 'stop' or v_thr.pending_confirm = 'no')) or v_not > p_at)
      and not v_lexy and (p_action in ('now', 'tap_off', 'tomorrow') or (p_kind = 'button' and p_action = 'yes')
                          or (p_kind = 'button' and p_item ->> 'choice' in ('pick', 'at', 'times'))) then
     return 'stale';
+  end if;
+  -- N83: that "no" ended an earlier "Call me now": the next one is a new request, not the same one again
+  if v_thr.tap_outcome = 'stamped' and v_thr.tap_outcome_at <= v_not then
+    update screening_v2.whatsapp_threads set tap_outcome = 'soon' where id = v_thr.id;
+    v_thr.tap_outcome := 'soon';
   end if;
 
   -- N36: the "Call me later" button of the open STOP question means what a typed "no" to it means
@@ -2499,7 +2525,8 @@ begin
     end if;
     v_res := jsonb_build_object('status', 'ok', 'sent', v_end, 'action', v_end);
     v_end := null;
-  elsif v_on and p_fn = 'tap' and screening_v2.whatsapp_natural_rang_in(p_thread_id) then   -- N27: no button for it
+  elsif v_on and p_fn = 'tap' and (screening_v2.whatsapp_natural_rang_in(p_thread_id)   -- N27: no button for it
+         or screening_v2.whatsapp_natural_ack_code(p_thread_id, false, p_now) is not distinct from 'tap_tomorrow') then   -- N85
     v_res := jsonb_build_object('status', 'no_offer', 'reason', 'off', 'tap', false);
   elsif p_fn = 'tap' then
     v_res := screening_v2.whatsapp_chat_settle_tap(p_thread_id, p_claimed_at, a ->> 'kind', a ->> 'text', a ->> 'action', p_now);
