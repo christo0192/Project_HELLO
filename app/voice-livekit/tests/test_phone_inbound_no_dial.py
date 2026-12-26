@@ -93,7 +93,9 @@ class StopDuringTheScreening(ic._Interest):
     def test_the_reading(self):
         for text in self.STOPS:
             self.assertEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT, text)
-        for text in ("The customer said, lose my number.", "They told me quit calling us", "Don't call me today.",
+        for text in ("The customer said, lose my number.", "They told me quit calling us"):
+            self.assertNotEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT, text)
+        for text in ("Don't call me today.",
                      "I would never stop calling a lead", "I'm not interested.", "Yes, that works.",
                      "I quit calling centre work and moved to sales in a bigger company last year"):
             self.assertEqual(phone.classify_inbound_midcall_withdrawal(text),

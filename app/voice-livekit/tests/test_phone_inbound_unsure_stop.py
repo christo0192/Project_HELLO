@@ -19,10 +19,29 @@ ASK, ASK_AGAIN, BYE = (phone.PHONE_WITHDRAWAL_CONFIRM_TEXT, phone.PHONE_WITHDRAW
                        phone.PHONE_OPT_OUT_TEXT)
 STORY = "The first thing I heard every day was please don't call me again."
 SURE = ("Stop calling me.", "Don't call me again, thank you.", "I'm not interested, please remove my number from your list.",
-        "Well, I did five years of sales there. Please don't call me again.", "Mujhe dobara call mat karna.",
-        "कृपया मुझे कॉल न करें.", "Stop calling me. Thank you, bye.")
+        "I'm not interested. Please don't call me again.", "Mujhe dobara call mat karna.", "Please call na karein.",
+        "कृपया मुझे कॉल न करें.", "मुझे दोबारा कॉल मत कीजिए.", "Stop calling me. Thank you, bye.")
 UNSURE = (STORY, "I am happy where I am with my family, so please stop calling me.", "Don't call me again please tonight.",
-          "I want to withdraw my application.", "Not interested, don't call me again. That is what I hear every day.")
+          "I want to withdraw my application.", "Not interested, don't call me again. That is what I hear every day.",
+          # The teller pauses behind the quote, or a real stop behind an answer: only the whole turn can be sure.
+          "He was rude. Don't call me again.", "It was very late. Stop calling me.",
+          "Well, I did five years of sales there. Please don't call me again.",
+          # A complete Hindi sentence about somebody else's request.
+          "उसने बोला मुझे कॉल मत करो.", "ग्राहक ने कहा कॉल मत करो.", "Bola mujhe call mat karo.",
+          # Explicit requests in other words.
+          "Please put me on your do not call list.", "Mark this number as DND.", "No more calls from your side please.",
+          "I would like not to be called again.", "I don't want to be contacted by your company.",
+          "My number should be taken off your list.", "Please get my number deleted.", "Kindly delete my contact details.",
+          "Mera number apni list se nikal do.", "मेरा नंबर सिस्टम से डिलीट कर दीजिए.",
+          "Please ab call na karein yahan.", "मुझे कॉल नहीं चाहिए.",
+          "Not interested in anything, so please stop calling me.", "If you call me once more I'll complain about it.",
+          "Listen, I'm at a wedding, everybody is waiting, don't call me again, okay?",
+          "He is my brother and he answered, but stop calling me.")
+NEITHER = ("I called forty people a day.", "I never stop calling until I get a clear answer.", "I call them again after two days.",
+           "I would remove the lead from the list and move on.", "I don't call after nine at night.", "We had no calls on Sundays.",
+           "I handled complaints from customers for two years.", "I delete old leads from the CRM each month.",
+           "I was not called for the second round.", "I have no problem with more calls.", "मैं रोज सौ कॉल करता था.",
+           "Mujhe calling ka do saal ka experience hai.", "Don't call me now, call me tomorrow.", "Can you call me later?")
 
 
 class Unsure(mid._OrchestratorCase):
@@ -49,7 +68,7 @@ class Unsure(mid._OrchestratorCase):
     async def test_the_three_results(self):
         for texts, klass in ((SURE, phone.MIDCALL_OPT_OUT), (UNSURE, phone.MIDCALL_UNSURE),
                              (("I'm not interested in this role.",), phone.MIDCALL_DECLINE),
-                             (("I called forty people a day.", "The customer said, lose my number."), None)):
+                             (NEITHER, None)):
             for text in texts:
                 with self.subTest(text=text):
                     self.assertEqual(phone.classify_inbound_midcall_withdrawal(text), klass)
@@ -128,12 +147,19 @@ class Unsure(mid._OrchestratorCase):
 
     async def test_a_fragment_that_makes_it_sure_ends_the_call(self):
         c = await self.call()
+        await self.says(c, "No calls from you", ASK)
+        await self.says(c, "people, please don't call me again.", BYE, continuation=True)
+        await self._deliver_and_finish(c)
+        self._assert_opted_out(c)
+
+    async def test_a_fragment_behind_other_words_leaves_the_question(self):
+        c = await self.call()
         await self.says(c, "I am happy where I am with my family, so stop calling me.", ASK)
         # One clause cut in two stays one clause: the question stands ...
         self.assertTrue(await self.says(c, "and please don't call me again.", None, continuation=True))
-        # ... and a sentence of its own ends the call.
-        await self.says(c, "Really. Please don't call me again.", BYE, continuation=True)
-        await self._deliver_and_finish(c)
+        # ... and so it does with a sentence of its own: the joined turn counts as a whole.
+        self.assertTrue(await self.says(c, "Really. Please don't call me again.", None, continuation=True))
+        await self._hang_up(c)
         self._assert_opted_out(c)
 
     async def test_a_fragment_that_makes_it_harmless_releases_the_question(self):

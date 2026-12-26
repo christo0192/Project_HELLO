@@ -449,7 +449,8 @@ def _order_after_now(said: str) -> bool:
     """"Okay now, and please remove my number": no yes to the screening."""
     clauses = _clauses(said)
     now = [at for at, part in enumerate(clauses) if len(clauses) > 1 and takes_the_call_now(part)]
-    return bool(now) and any(asks_to_stop_calls(part) for part in clauses[now[0] + 1:])
+    return bool(now) and any(
+        asks_to_stop_calls(part) and not _TIME_IN_TURN_RE.search(part) for part in clauses[now[0] + 1:])
 
 
 def without_wrong_number(text: Any) -> str:
@@ -738,22 +739,80 @@ _ORDER_WORDS = frozenset(
     "alone bother bothering disturb disturbing harassing for good every day mujhe hume humein dobara phir se kabhi bhi aage ab mat na "
     "nahi karo karna kare karein kijiye kijiyega kiya kar band mera hamara hata do dijiye dijiyega apni aapki aap log is iss pe par ko "
     "ki roz bas ye yeh yah".split())
-_COURTESY_WORDS = frozenset("please ok okay thank thanks you bye goodbye sir madam ma'am sorry so much very yaar ji".split())
+#: The same words in Devanagari.
+_ORDER_WORDS_HINDI = frozenset((
+    "\u0915\u0943\u092a\u092f\u093e \u092a\u094d\u0932\u0940\u091c \u092a\u094d\u0932\u0940\u091c\u093c "
+    "\u092e\u0941\u091d\u0947 \u092e\u0941\u091d\u0915\u094b \u0939\u092e\u0947\u0902 \u0939\u092e\u0915\u094b "
+    "\u092e\u0947\u0930\u093e \u092e\u0947\u0930\u0947 \u0939\u092e\u093e\u0930\u093e \u0928\u0902\u092c\u0930 "
+    "\u0928\u092e\u094d\u092c\u0930 \u0915\u094b \u092a\u0930 \u0938\u0947 \u0926\u094b\u092c\u093e\u0930\u093e "
+    "\u0926\u0941\u092c\u093e\u0930\u093e \u092b\u093f\u0930 \u0935\u093e\u092a\u0938 \u0915\u092d\u0940 \u092d\u0940 "
+    "\u0906\u0917\u0947 \u0905\u092c \u0914\u0930 \u092c\u0938 \u091c\u0940 \u092f\u0939 \u092f\u0947 \u0907\u0938 "
+    "\u0905\u092a\u0928\u0940 \u0906\u092a\u0915\u0940 \u0932\u093f\u0938\u094d\u091f \u0915\u0949\u0932 \u0915\u093e\u0932 "
+    "\u092b\u094b\u0928 \u092b\u093c\u094b\u0928 \u092e\u0924 \u0928 \u0928\u093e \u0928\u0939\u0940\u0902 "
+    "\u0915\u0930\u0947\u0902 \u0915\u0930\u0947 \u0915\u0930\u094b \u0915\u0930\u0928\u093e \u0915\u0940\u091c\u093f\u090f "
+    "\u0915\u0940\u091c\u093f\u092f\u0947 \u0915\u0940\u091c\u093f\u090f\u0917\u093e "
+    "\u0915\u0940\u091c\u093f\u092f\u0947\u0917\u093e \u0915\u0930\u093f\u090f \u0915\u0930\u093f\u090f\u0917\u093e "
+    "\u0915\u0930 \u092c\u0902\u0926 \u0939\u091f\u093e \u0939\u091f\u093e\u0913 \u0939\u091f\u093e\u0907\u090f "
+    "\u0939\u091f\u093e\u090f\u0902 \u0926\u094b \u0926\u0947\u0902 \u0926\u0940\u091c\u093f\u090f "
+    "\u0926\u0940\u091c\u093f\u092f\u0947 \u0926\u0940\u091c\u093f\u090f\u0917\u093e \u0921\u093f\u0932\u0940\u091f "
+    "\u092c\u094d\u0932\u0949\u0915 \u0930\u093f\u092e\u0942\u0935 \u0906\u092a \u0932\u094b\u0917 \u0930\u094b\u091c\u093c "
+    "\u0930\u094b\u091c \u0938\u0930 \u092e\u0948\u0921\u092e \u0927\u0928\u094d\u092f\u0935\u093e\u0926 \u0920\u0940\u0915 "
+    "\u0939\u0948 \u0939\u0948\u0932\u094b \u0928\u092e\u0938\u094d\u0924\u0947 "
+).split())
 
 
 def nothing_but_the_order(text: Any) -> bool:
-    """Is the turn, or its last sentence, an order to us and nothing else?"""
+    """Is the WHOLE turn an order to us and nothing else? A story whose teller
+    pauses behind the quoted words must not count, so its last sentence alone
+    never does."""
     said = str(text or "").replace("\u2019", "'").lower()
-    sentences = [re.findall(r"[^\s,:\-]+", part) for part in re.split(r"[.!?;\n\u0964]+", said)]
-    sentences = [words for words in sentences if words]
-    while len(sentences) > 1 and set(sentences[-1]) <= _COURTESY_WORDS:
-        sentences.pop()
-    if not sentences:
-        return False
-    last = sentences[-1]
-    if not (set(last) <= _ORDER_WORDS or (len(last) <= 8 and _STOP_CALLS_HINDI_RE.search(" ".join(last)))):
-        return False
-    return asks_to_stop_calls(" ".join(last))
+    words = re.findall(r"[^\s,:\-.!?;\u0964\"]+", said)
+    return bool(words) and all(word in _ORDER_WORDS or word in _ORDER_WORDS_HINDI for word in words) and (
+        asks_to_stop_calls(said))
+
+
+_CALL_WORDS = r"(?:call|calls|calling|called|phone|phoned|phoning|ring|rung|ringing|contact|contacted|contacting|message|messages|disturb|bother)"
+_HINDI_CALL = "(?:\u0915\u0949\u0932|\u0915\u093e\u0932|\u092b\u094b\u0928|\u092b\u093c\u094b\u0928|\u095e\u094b\u0928)"
+#: Anything that sounds like a wish to hear no more from us. Wide on purpose:
+#: it only ever costs the confirmation question, once in a call.
+_SOUNDS_LIKE_A_STOP_RE = re.compile(
+    r"\b(?:on|in|to|into|onto) (?:your |the |a )?(?:\w+ )?(?:do[- ]not[- ](?:call|contact|disturb)|don't[- ]call|dnd|dnc|no[- ]call) (?:list|registry|register|service)\b|"
+    r"\b(?:put|add|register|mark|place) (?:me|my number|this number) (?:\w+ ){0,3}(?:dnd|dnc|do not (?:call|contact|disturb))\b|"
+    r"\b(?:no|any|further|these|such|your|stop (?:all|the)) (?:\w+ )?(?:phone )?calls (?:from (?:you|your|this)|to (?:me|this|my)|please|again|anymore|any more|"
+    r"in (?:the )?future)\b|(?:^|[.,;!] *|\b(?:want|and|so|but|please) )no (?:more|further) (?:phone )?calls?\b|"
+    r"\b(?:enough|end|stop|with) (?:of |with |to )?(?:these|your|all these|the|all the) (?:\w+ )?calls\b|"
+    r"\b(?:not|never|n't)(?: \w+){0,4} (?:be|get|being|getting) (?:called|contacted|phoned|rung|disturbed|bothered)\b|"
+    r"\b(?:my|this|mera|mere|hamara|yeh|ye) (?:\w+ )?(?:number|details|name|contact|data)\b(?: [\w']+){0,6} "
+    r"(?:off|out of|removed|deleted|erased|blocked|taken (?:off|out)|hata\w*|nikal\w*|mita\w*|delete|remove|block|erase)\b|"
+    r"\b(?:remove|delete|erase|block|forget|lose|take|scrap|clear|drop|strike)(?: \w+)? (?:me|my|this|mera)(?: (?!resume|cv|profile)\w+)?(?: \w+)? "
+    r"(?:number|details|contact|data|off|from (?:your|the|this)|out of)\b|"
+    r"\b(?:stop|quit|cease|avoid|refrain from|enough)(?: \w+){0,2} "
+    r"(?:calling|phoning|ringing|contacting|messaging|bothering|disturbing|harassing|troubling)(?: (?:me|us|here|this|my|again|please|now)\b(?! names)|$|[.,!;])|"
+    rf"\b(?:do not|don't|dont|never|not to|without)(?: (?:ever|you|dare|please|kindly|want|you to|to|anyone|to be))* {_CALL_WORDS} "
+    r"(?:me|us|my|here|again|on this|this number|anymore|any more)\b|"
+    r"\b(?:call|phone|contact|ring) (?:me|us|here|this number)(?: \w+){0,2} (?:again|anymore|any more|once more)\b.{0,40}"
+    r"\b(?:complain\w*|complaint|police|legal|report|sue|court|consumer|trai)\b|"
+    r"\b(?:i'll|i will|i am going to|i'm going to|going to|have to) (?:\w+ )?(?:complain|report (?:you|this|your)|sue|file a|lodge a|go to the police|"
+    r"call the police|take legal)\b|(?<!would )(?<!to )\bleave (?:me|us) (?:alone|in peace)\b(?! with)|\bunsubscribe\b|\bopt(?:ing)?[- ]out\b|"
+    r"\bnot interested\b.{0,40}\b(?:stop|don't|do not|never)\b.{0,20}\bcall\w*|"
+    r"\b(?:call|calls|phone|fone|contact|message)(?: (?:karna|mujhe|aap|please|ab|dobara|phir|yahan|is number pe))* (?:mat|na|nahi|nahin|band)"
+    r"(?: (?:hi|bhi|se))? (?:kar\w*|ki\w*|kij\w*|aan\w*|chahi\w*|ho\w*|do|diya)\b|"
+    r"\b(?:mat|na|nahi) (?:call|phone|fone|contact) (?:kar\w*|kij\w*|kiya)\b|\bpareshan (?:mat|na)\b|"
+    + _HINDI_CALL + "(?: \\S+){0,3} (?:\u092e\u0924|\u0928|\u0928\u093e|\u0928\u0939\u0940\u0902|\u092c\u0902\u0926)(?: |$)|"
+    "(?:\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930)(?: \\S+){0,5} (?:\u0939\u091f\u093e|\u0921\u093f\u0932\u0940\u091f|\u0928\u093f\u0915\u093e\u0932|\u092c\u094d\u0932\u0949\u0915|\u092e\u093f\u091f\u093e)|"
+    "\u092a\u0930\u0947\u0936\u093e\u0928 (?:\u092e\u0924|\u0928)", re.IGNORECASE)
+#: The speaker's own work: "I never call again", "we don't call them again".
+_MY_OWN_CALLS_RE = re.compile(
+    r"\b(?:i|we)(?: (?:would|will|usually|always|also|just|then|should|can))* (?:do not|don't|dont|never|stop|quit|remove|delete|block)(?: ever)? "
+    r"(?:call|calling|phone|contact|contacting|message|bother|disturb|the|that|this|their|his|her)\b|"
+    r"\b(?:main|hum) (?:\w+ ){0,6}?(?:call|phone) band kar", re.IGNORECASE)
+
+
+def sounds_like_a_stop(text: Any) -> bool:
+    """Worth the question "stop here, or carry on?" on an inbound call."""
+    said = " ".join(str(text or "").replace("\u2019", "'").split())
+    return _SOUNDS_LIKE_A_STOP_RE.search(_MY_OWN_CALLS_RE.sub(
+        " ", _CUTS_THE_CALL_RE.sub(" ", without_a_passing_no(said)))) is not None
 
 
 def tells_of_others(text: Any) -> bool:

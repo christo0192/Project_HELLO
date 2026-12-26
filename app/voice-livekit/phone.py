@@ -11141,8 +11141,8 @@ def _inbound_order(value: str) -> bool:
 def classify_inbound_midcall_withdrawal(text: Any) -> str | None:
     """M065: `classify_midcall_withdrawal` on a call they made.
 
-    ``opt_out`` only when the turn, or its last sentence, is nothing but an
-    order to stop the calls: a false stop blocks a number for good. Everything
+    ``opt_out`` only when the whole turn (a joined one as a whole too) is
+    nothing but an order to stop the calls: a false stop blocks a number for good. Everything
     else that sounds like a stop or a withdrawal, to us or to the shared
     reader, is ``unsure`` and gets the confirmation question."""
     value = _wd_normalise(text)
@@ -11152,6 +11152,9 @@ def classify_inbound_midcall_withdrawal(text: Any) -> str | None:
     found = classify_midcall_withdrawal(value)
     if ours or found in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT):
         return MIDCALL_UNSURE
+    if found is None and phone_inbound.sounds_like_a_stop(value) and not (
+            is_callback_request(value) or phone_inbound.time_in_the_same_turn(value)):
+        return MIDCALL_UNSURE  # another time has its own road
     return found
 
 
