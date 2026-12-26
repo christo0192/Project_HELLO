@@ -127,6 +127,33 @@ class Readers(unittest.TestCase):
                 self.assertFalse(inbound.says_somebody_else(text, "Priya"))
 
 
+class NotAStop(unittest.TestCase):
+    """Before the questions a false stop blocks the number for good."""
+
+    def test_to_call_is_to_name_something(self):
+        for text in ("Don't call this a wrong number.", "Don't call it a wrong number, I'm Priya.",
+                     "You can't call this a wrong number.", "Never call that a wrong number."):
+            with self.subTest(text=text):
+                self.assertNotIn(read(text), (phone.CLASSIFY_OPT_OUT, phone.CLASSIFY_WRONG_NUMBER, phone.CLASSIFY_HUMAN))
+        for text in ("Don't call this a wrong number, and don't call me again.", "Don't call me a second time.",
+                     "Stop calling this wrong number.", "Do not call this number."):
+            with self.subTest(text=text):
+                self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT)
+
+    def test_speak_now_instead_of_calling_again(self):
+        for text in ("Dobara call mat karna, abhi boliye.", "Phir se call mat karo, abhi baat karte hain.",
+                     "Main free hoon, dobara call mat karna.", "Baad mein call mat karna, abhi baat karo.",
+                     "दोबारा कॉल मत करना, अभी बोलिए.", "फिर कॉल मत करना, अभी बात करते हैं."):
+            with self.subTest(text=text):
+                self.assertNotIn(read(text), (phone.CLASSIFY_OPT_OUT, phone.CLASSIFY_REFUSED, phone.CLASSIFY_HUMAN))
+                self.assertTrue(inbound.takes_the_call_now(text))
+        for text in ("Abhi busy hoon, call mat karo.", "Abhi baat nahi kar sakta, dobara call mat karna.",
+                     "Main free nahi hoon, call mat karo.", "Dobara call mat karna."):
+            with self.subTest(text=text):
+                self.assertFalse(inbound.takes_the_call_now(text))
+                self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT)
+
+
 class TheirRecording(_Gate):
     """Owner and Legal: a recording is kept whatever the answer, and destroyed
     only when the speaker is somebody else or it is a wrong number."""
@@ -153,7 +180,7 @@ class TheirRecording(_Gate):
     async def test_kept_when_nobody_said_that_they_are_somebody_else(self):
         for replies, event in (
                 (["Stop calling me."], "candidate.opt_out"),
-                (["Hello?", "No, stop calling me."], "candidate.opt_out"),
+                (["No, and don't call again."], "candidate.opt_out"),
                 (["This is Priya. Stop calling me."], "candidate.opt_out"),
                 (["Hello?", "Call me later."], DEFER),
                 (["Hello?"], DEFER),
@@ -165,6 +192,35 @@ class TheirRecording(_Gate):
                 (["This is Priya, I'm driving, call me later."], DEFER)):
             with self.subTest(replies=replies):
                 await self.ends(replies, event, kept=True, verdicts=["unclear", "unclear"])
+
+    STRANGERS = (
+        "Wrong number again, stop calling.", "You keep calling the wrong person, stop calling me.",
+        "It's a wrong number yaar, stop calling me.", "That's not me, take this number off your list.",
+        "This is my number now, not hers, stop calling.", "It is not her number any more, stop calling me.",
+        "She is not here, don't call again.", "Rong number, call mat karo.", "Ye Priya ka number nahi hai, call mat karo.",
+        "Priya yahan nahi rehti, call mat karo.", "Main Priya nahi hoon, call mat karo.",
+        "गलत नंबर है, कॉल मत करो.", "मैं प्रिया नहीं हूँ, कॉल मत करो.", "यहाँ कोई प्रिया नहीं है, कॉल मत करो.",
+        "मैं उसका भाई हूँ, कॉल मत करो.")
+    THE_CANDIDATE = (
+        "Stop calling me.", "This is Priya, stop calling me.", "I'm not interested, stop calling me.",
+        "Do not record me, and don't call me again.", "Mujhe call mat karo, main interested nahi hoon.",
+        "मैं इंटरेस्टेड नहीं हूँ, कॉल मत करो.", "मुझे जॉब नहीं चाहिए, कॉल मत करो.")
+
+    async def test_a_stop_with_wrong_number_or_not_her_anywhere_in_it(self):
+        for texts, kept in ((self.STRANGERS, False), (self.THE_CANDIDATE, True)):
+            for text in texts:
+                with self.subTest(text=text):
+                    self.assertEqual(inbound.stranger_in_a_stop(text, ("Priya", "Sharma")), not kept)
+        for text in (self.STRANGERS[0], self.STRANGERS[3], self.STRANGERS[9], self.STRANGERS[11]):
+            with self.subTest(call=text):
+                await self.ends([text], "candidate.opt_out")
+                await self.ends(["Hello?", text], "candidate.opt_out")
+
+    async def test_a_no_with_a_stop_means_not_her_only_at_the_name_question(self):
+        await self.ends(["Hello?", "No, and don't call again."], "candidate.opt_out")
+        await self.ends(["Hello?", "Stop calling me."], "candidate.opt_out", kept=True)
+        await self.ends(["Priya"], "candidate.opt_out", kept=True, consent=phone.CLASSIFY_OPT_OUT,
+                        consent_reply_out=["No, and don't call again."])
 
     async def test_at_the_consent_question(self):
         for words, kept in (("No, I'm her father. Don't record me.", False), ("No, don't record me.", True),

@@ -165,6 +165,27 @@ class Unsure(mid._OrchestratorCase):
         await self._deliver_and_finish(c)
         self._assert_opted_out(c)
 
+    async def test_the_reply_in_either_language(self):
+        def read(text):
+            return phone.classify_unsure_confirm_reply(text, phone.classify_inbound_midcall_withdrawal(text))
+        for verdict, texts in (
+                (phone.WITHDRAWAL_REPLY_STOP, (
+                    "Haan, band kar dijiye.", "Yahin rok dijiye.", "Nahi chahiye.", "Haan, bas karo.", "हाँ, बंद कर दीजिए.",
+                    "रोक दीजिए.", "नहीं चाहिए.", "Yes, close it.", "That's enough.", "I'd rather not be called again.")),
+                (phone.WITHDRAWAL_REPLY_CONTINUE, (
+                    "Carry on.", "Nahi nahi, band mat karo.", "Band mat kijiye, aage badhiye.", "जारी रखिए.",
+                    "बंद मत कीजिए.", "No, don't stop.", "Haan, continue karo.")),
+                (phone.WITHDRAWAL_REPLY_AMBIGUOUS, (
+                    "Yes.", "Haan.", "Okay.", "Kya?", "I said customers say stop.", "He told me to stop."))):
+            for text in texts:
+                with self.subTest(text=text):
+                    self.assertEqual(read(text), verdict)
+        c = await self.call()
+        await self.says(c, STORY, ASK)
+        await self.says(c, "Haan, band kar dijiye.", BYE)
+        await self._deliver_and_finish(c)
+        self._assert_opted_out(c)
+
     async def test_a_hang_up_on_the_question_is_a_stop(self):
         c = await self.call()
         await self.says(c, STORY, ASK)

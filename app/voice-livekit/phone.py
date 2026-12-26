@@ -8936,8 +8936,13 @@ async def run_phone_gate(
         if inbound is not None:
             # M065: the recording of somebody who said they are not the
             # candidate is not kept, whatever ends the call. Any other is kept.
+            line, ended_on = inbound_last
             for heard in consent_reply_out or []:
                 _note_who_spoke(heard)
+            if decision == CLASSIFY_OPT_OUT:
+                ended_on = ended_on or (consent_reply_out or [""])[-1]
+                not_the_candidate = not_the_candidate or phone_inbound.stranger_in_a_stop(ended_on, inbound_names) or (
+                    line in inbound_name_lines and phone_inbound.opens_with_no(ended_on))
             not_the_candidate = not_the_candidate or inbound_stranger[0]
         # T08a: a terminal never reaches the consent question.
         _discard_consent_draft("terminal")
@@ -9762,6 +9767,9 @@ async def run_phone_gate(
     inbound_name_passed: list[bool] = [False]
     #: M065: somebody who is not the candidate spoke on this leg.
     inbound_stranger: list[bool] = [False]
+    #: The last fixed line and the reply to it, and the lines that ask who it is.
+    inbound_last: list[str] = ["", ""]
+    inbound_name_lines: set[str] = set()
     #: The name on record without initials and titles, the one we say first.
     inbound_names = phone_inbound.record_names(candidate_name) if inbound is not None else ()
     #: The judge's own word on the closed question, None when it gave none.
@@ -9774,8 +9782,10 @@ async def run_phone_gate(
         """M065: only the speaker's own words that they are not the candidate
         throw the recording away. Latched at once, so a hang-up right after
         them does it too."""
-        if inbound is not None and isinstance(reply, str) and reply and (
-                phone_inbound.says_somebody_else(reply, inbound_names)):
+        if inbound is None or not isinstance(reply, str) or not reply:
+            return
+        inbound_last[1] = reply
+        if phone_inbound.says_somebody_else(reply, inbound_names):
             inbound_stranger[0] = True
             _phase("not_the_candidate")
 
@@ -9870,6 +9880,7 @@ async def run_phone_gate(
 
         async def _read_or_now() -> str:
             reply = await read_reply()  # type: ignore[misc]
+            inbound_last[0] = ""
             _note_who_spoke(reply)
             if (
                 may_go_on and phone_inbound.takes_the_call_now(reply)
@@ -10031,6 +10042,7 @@ async def run_phone_gate(
     async def _inbound_ask(line: str) -> str:
         """One fixed inbound line, then the caller's reply ("" on silence)."""
         _ask_barrier()
+        inbound_last[:] = [line, ""]
         await _say(line)
         gate_turns.append({"speaker": "bot", "text": line})
         reply = await next_candidate_turn()  # type: ignore[misc]
@@ -10169,6 +10181,8 @@ async def run_phone_gate(
             return await _defer_with_goodbye(GATE_BUDGET_EXHAUSTED_SCHEMA)
         question = phone_inbound.closed_question_text(first_name, inbound)  # type: ignore[arg-type]
         for asked in (1, 2):
+            if inbound_names:
+                inbound_name_lines.add(question)  # a "no" here means "not her"
             answer = await _inbound_ask(question)
             if not answer:
                 return await _defer_with_goodbye("inbound_no_reply")
@@ -11247,6 +11261,19 @@ _WD_PLAIN_STOP_RE = re.compile(
     r"(?:the\s+)?(?:screening|call|interview|questions)))*\s*(?:[.,!;]|$)", re.IGNORECASE)
 
 
+_WD_STOP_WIDE_RE = re.compile(
+    r"\b(?:stop|end|finish|quit|cancel|close|enough|done|hang up|disconnect|cut|no more|not continue|don't continue|do not continue|leave it|"
+    r"band|bandh|bnd|rok|roko|rokiye|rok do|ruk|ruko|rukiye|khatam|khatm|bas|chhodo|chodo|chhod|rehne do|rahne do|mat)\b|"
+    r"\b(?:nahi|nahin|nai) (?:chahiye|chahie|karna|karni|baat karni)\b|"
+    "\u092c\u0902\u0926|\u092c\u0928\u094d\u0926|\u0930\u094b\u0915|\u0930\u0941\u0915|\u0916\u0924\u094d\u092e|\u0916\u093c\u0924\u094d\u092e|\u092c\u0938|\u092e\u0924|\u091b\u094b\u0921\u093c|\u0930\u0939\u0928\u0947 \u0926|\u0928\u0939\u0940\u0902 (?:\u091a\u093e\u0939\u093f\u090f|\u091a\u093e\u0939\u093f\u092f\u0947|\u0915\u0930\u0928\u093e|\u0915\u0930\u0928\u0940)|\u0938\u094d\u091f\u0949\u092a", re.IGNORECASE)
+_WD_NO_STOP_HINDI_RE = re.compile(
+    r"\b(?:band|bandh|stop|cut|rok|ruk|end|khatam) (?:mat|na|nahi|nahin)\b(?: \w+)?|\b(?:mat|na) (?:roko|rokiye|ruko|rukiye|band karo|kaato|kato)\b|"
+    "(?:\u092c\u0902\u0926|\u092c\u0928\u094d\u0926|\u0938\u094d\u091f\u0949\u092a|\u0915\u091f|\u0916\u0924\u094d\u092e) (?:\u092e\u0924|\u0928|\u0928\u093e|\u0928\u0939\u0940\u0902)(?: \\S+)?|\u092e\u0924 (?:\u0930\u094b\u0915\u094b|\u0930\u094b\u0915\u093f\u090f|\u0930\u0941\u0915\u094b|\u0930\u0941\u0915\u093f\u090f|\u0915\u093e\u091f\u094b|\u0915\u093e\u091f\u093f\u090f)|(?:\u0930\u094b\u0915\u093f\u090f|\u0930\u094b\u0915\u094b|\u0930\u0941\u0915\u093f\u090f|\u0930\u0941\u0915\u094b) \u092e\u0924", re.IGNORECASE)
+_WD_GO_ON_HINDI_RE = re.compile(
+    r"\b(?:jaari|jari|chalu|aage (?:badh\w*|chal\w*|puch\w*|bol\w*)|continue|carry on|go on|go ahead|chalne do|chalta rahe|boliye|pucho|puchiye|poochiye)\b|"
+    "\u091c\u093e\u0930\u0940|\u091a\u093e\u0932\u0942|\u0906\u0917\u0947 (?:\u092c\u0922\u093c|\u091a\u0932|\u092a\u0942\u091b|\u092c\u094b\u0932)|\u0915\u0902\u091f\u093f\u0928\u094d\u092f\u0942|\u0915\u0902\u091f\u0940\u0928\u094d\u092f\u0942|\u092a\u0942\u091b\u093f\u090f|\u092a\u0942\u091b\u094b|\u092c\u094b\u0932\u093f\u090f", re.IGNORECASE)
+
+
 def classify_unsure_confirm_reply(text: Any, heard: str | None) -> str:
     """The reply to the confirmation after a turn that was only `unsure`.
 
@@ -11257,6 +11284,13 @@ def classify_unsure_confirm_reply(text: Any, heard: str | None) -> str:
     if heard in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) or _WD_PLAIN_STOP_RE.search(value):
         return WITHDRAWAL_REPLY_STOP
     verdict = classify_withdrawal_confirm_reply(value)
+    if verdict == WITHDRAWAL_REPLY_AMBIGUOUS and heard != MIDCALL_UNSURE:
+        # The question is open, so a stop word in either language answers it.
+        rest = _WD_DONT_STOP_RE.sub(" ", _WD_NO_STOP_HINDI_RE.sub(" ", value))
+        go_on = rest != value or _WD_GO_ON_HINDI_RE.search(rest) is not None
+        stop = _WD_STOP_WIDE_RE.search(rest) is not None
+        if go_on != stop and not (stop and phone_inbound.tells_of_others(value)):
+            return WITHDRAWAL_REPLY_STOP if stop else WITHDRAWAL_REPLY_CONTINUE
     if verdict == WITHDRAWAL_REPLY_CONTINUE or (verdict != WITHDRAWAL_REPLY_STOP and heard != MIDCALL_UNSURE):
         return verdict
     if heard == MIDCALL_UNSURE:
