@@ -256,6 +256,26 @@ export const M065_REQUEST_HUNKS: Readonly<Record<string, readonly string[]>> = {
   -- ▲ M065 inbound hold
 `,
   ],
+  phone_inbound_clear_marker: [
+    `  -- ▼ M065 inbound wait
+  -- apply_phone_event asks at the moment of consent, when the engagement is in_call. A wait from before this call
+  -- is over then: if the line drops, the reconnect is due at once, as on a call of ours. On every cycle, marked or
+  -- not; never for a person who asked not to be called, and never on a call we placed.
+  update screening_v2.phone_engagements e
+     set next_eligible_at = null
+   where e.id = p_engagement_id and e.terminal_at is null and e.state = 'in_call'
+     and e.next_eligible_at > p_now
+     and exists (select 1 from screening_v2.phone_call_attempts a
+                  where a.engagement_id = e.id and a.kind = 'inbound' and a.ended_at is null
+                    and a.state in ('answered_unclassified','human'))
+     and not exists (select 1
+                       from screening_v2.candidates c
+                       join screening_v2.phone_suppressions s
+                         on s.candidate_id = c.id or s.phone_sha256 = screening_v2.sha256_hex(c.phone_e164)
+                      where c.id = e.candidate_id);
+  -- ▲ M065 inbound wait
+`,
+  ],
   phone_callback_hangup: [
     `-- ▼ M065 inbound declare
 declare
@@ -352,8 +372,9 @@ declare
             -- ▲ M065 inbound press clear
 `,
     `            -- ▼ M065 inbound press line
-            -- Their line may still be busy with the message or our closing words: no dial before the wait is over.
-            if v_guard and v_eng.next_eligible_at > p_now then
+            -- Their line may still be busy with the message or our closing words: no dial before the wait is over,
+            -- nor in the 20 seconds after the request.
+            if v_guard then
               update screening_v2.phone_engagements
                  set next_eligible_at = greatest(v_eng.next_eligible_at, p_now + interval '20 seconds')
                where id = v_eng.id;
@@ -398,8 +419,9 @@ declare
             -- ▲ M065 inbound tap clear
 `,
     `            -- ▼ M065 inbound tap line
-            -- Their line may still be busy with the message or our closing words: no dial before the wait is over.
-            if v_guard and v_eng.next_eligible_at > p_now then
+            -- Their line may still be busy with the message or our closing words: no dial before the wait is over,
+            -- nor in the 20 seconds after the request.
+            if v_guard then
               update screening_v2.phone_engagements
                  set next_eligible_at = greatest(v_eng.next_eligible_at, p_now + interval '20 seconds')
                where id = v_eng.id;

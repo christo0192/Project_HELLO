@@ -10,7 +10,7 @@
 -- every path. After "wrong person" on an inbound call only the team can start calls again, or a later call on which
 -- the person consents, books, or asks to be called another time.
 --
--- RE-DECLARED (11 functions): each is its newest body byte for byte plus the lines between
+-- RE-DECLARED (12 functions): each is its newest body byte for byte plus the lines between
 -- `▼ M065 inbound` and `▲ M065 inbound` (app/api/src/__tests__/m065-inbound-migration.test.ts). Every added
 -- line tests something no row has while the inbound screening is off, so today's answers do not change.
 --
@@ -201,6 +201,54 @@ begin
   end if;
   -- ▲ M065 inbound hold
   return null;
+end;
+$$;
+
+-- phone_inbound_clear_marker: 0256, line 423.
+create or replace function screening_v2.phone_inbound_clear_marker(
+  p_engagement_id uuid, p_now timestamptz, p_by_ta boolean)
+returns text
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_hold text;
+begin
+  -- ▼ M065 inbound wait
+  -- apply_phone_event asks at the moment of consent, when the engagement is in_call. A wait from before this call
+  -- is over then: if the line drops, the reconnect is due at once, as on a call of ours. On every cycle, marked or
+  -- not; never for a person who asked not to be called, and never on a call we placed.
+  update screening_v2.phone_engagements e
+     set next_eligible_at = null
+   where e.id = p_engagement_id and e.terminal_at is null and e.state = 'in_call'
+     and e.next_eligible_at > p_now
+     and exists (select 1 from screening_v2.phone_call_attempts a
+                  where a.engagement_id = e.id and a.kind = 'inbound' and a.ended_at is null
+                    and a.state in ('answered_unclassified','human'))
+     and not exists (select 1
+                       from screening_v2.candidates c
+                       join screening_v2.phone_suppressions s
+                         on s.candidate_id = c.id or s.phone_sha256 = screening_v2.sha256_hex(c.phone_e164)
+                      where c.id = e.candidate_id);
+  -- ▲ M065 inbound wait
+  perform 1 from screening_v2.phone_engagements e
+    where e.id = p_engagement_id and e.terminal_at is null and e.inbound_only
+    for update;
+  if not found then
+    return 'not_marked';
+  end if;
+  v_hold := screening_v2.phone_inbound_marker_hold(p_engagement_id, p_by_ta);
+  if v_hold is not null then
+    return v_hold;
+  end if;
+  update screening_v2.phone_engagements
+     set inbound_only = false,
+         -- The two reasons below describe a marked cycle only.
+         state_reason = case when state_reason in ('inbound_waiting','inbound_opted_out') then null else state_reason end,
+         version = version + 1, updated_at = p_now
+   where id = p_engagement_id;
+  return 'cleared';
 end;
 $$;
 
@@ -776,8 +824,9 @@ begin
               -- ▲ 0253 callback raise-dialable
             end if;
             -- ▼ M065 inbound press line
-            -- Their line may still be busy with the message or our closing words: no dial before the wait is over.
-            if v_guard and v_eng.next_eligible_at > p_now then
+            -- Their line may still be busy with the message or our closing words: no dial before the wait is over,
+            -- nor in the 20 seconds after the request.
+            if v_guard then
               update screening_v2.phone_engagements
                  set next_eligible_at = greatest(v_eng.next_eligible_at, p_now + interval '20 seconds')
                where id = v_eng.id;
@@ -1075,8 +1124,9 @@ begin
               raise exception using errcode = 'PWT01', message = 'tap: not dialable';
             end if;
             -- ▼ M065 inbound tap line
-            -- Their line may still be busy with the message or our closing words: no dial before the wait is over.
-            if v_guard and v_eng.next_eligible_at > p_now then
+            -- Their line may still be busy with the message or our closing words: no dial before the wait is over,
+            -- nor in the 20 seconds after the request.
+            if v_guard then
               update screening_v2.phone_engagements
                  set next_eligible_at = greatest(v_eng.next_eligible_at, p_now + interval '20 seconds')
                where id = v_eng.id;
@@ -2322,6 +2372,7 @@ end;
 $$;
 
 revoke all on function screening_v2.phone_inbound_marker_hold(uuid, boolean) from public, anon, authenticated, service_role;
+revoke all on function screening_v2.phone_inbound_clear_marker(uuid, timestamptz, boolean) from public, anon, authenticated, service_role;
 revoke all on function screening_v2.phone_callback_hangup(text, integer, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.phone_callback_hangup(text, integer, timestamptz) to service_role;
 revoke all on function screening_v2.phone_callback_digits(text, text, text, timestamptz) from public, anon, authenticated;

@@ -511,7 +511,7 @@ begin
   e := _m065.failed('N', 147); r := _m065.key('N147', '1', 147, 135);
   perform _m065.chk('P a late press', r->>'outcome' = 'stamped' and not _m065.offered(e, 154) and _m065.offered(e, 155), r::text || _m065.st(e));
   e := _m065.failed('N', 148); r := _m065.key('N148', '1', 148, 150);
-  perform _m065.chk('P after the wait: as for any press', r->>'outcome' = 'stamped' and _m065.offered(e, 150), r::text || _m065.st(e));
+  perform _m065.chk('P after the wait: twenty seconds too', r->>'outcome' = 'stamped' and not _m065.offered(e, 169) and _m065.offered(e, 170), r::text || _m065.st(e));
   -- Without a press nothing ends or uses the wait: no read of ours clears the marker.
   e := _m065.failed('N', 149);
   perform _m065.chk('P nobody asked', not _m065.offered(e, 141) and not _m065.offered(e, 90000) and (_m065.eng(e)).inbound_only);
@@ -950,6 +950,95 @@ begin
 end;
 $$;
 
+-- ═══ N. Consent ends the wait an earlier call left ═══════════════════════════════════════════
+do $$
+declare e uuid; a uuid; r jsonb; k integer := 900; l text; ev text; w timestamptz; tomorrow timestamptz := _m065.at(1, -7200);
+begin
+  update screening_v2.phone_inbound_calls set created_at = created_at - interval '2 hours' where created_at > _m065.at(0, -3600);
+  -- A call that ended before consent leaves "tomorrow at nine". They ring again, consent, and the line drops: the
+  -- reconnect is due now. E an ordinary cycle, N one an inbound call opened, R a conversation that is taken up again.
+  foreach l in array array['E','N','R'] loop
+    k := k + 1; ev := case when l = 'R' then 'consent.resumed' else 'disclosure.delivered' end;
+    e := _m065.prior(l, k);
+    if l = 'R' then
+      update screening_v2.phone_engagements set next_eligible_at = tomorrow where id = e;
+    else
+      a := _m065.ring1(l, k, true); e := (_m065.att(a)).engagement_id;
+      perform _m065.must('N before consent ' || l, _m065.post(a, 'candidate.deferred_pre_disclosure', _m065.at(0, 20)));
+    end if;
+    perform _m065.chk('N the wait ' || l, (_m065.eng(e)).next_eligible_at = tomorrow, _m065.st(e));
+    a := _m065.again('N' || k || 'b', k, 60, true);
+    perform _m065.chk('N answered is not consent ' || l, (_m065.att(a)).engagement_id = e and (_m065.eng(e)).next_eligible_at = tomorrow, _m065.st(e));
+    perform _m065.must('N consent ' || l, _m065.post(a, ev, _m065.at(0, 80)));
+    perform _m065.chk('N the wait is over ' || l, (_m065.eng(e)).state = 'in_call' and (_m065.eng(e)).next_eligible_at is null and not (_m065.eng(e)).inbound_only, _m065.st(e));
+    if (_m065.eng(e)).session_id is null then perform _m065.bind(e, a, _m065.at(0, 80)); end if;
+    perform _m065.must('N drop ' || l, _m065.post(a, 'sip.participant_left', _m065.at(0, 200), null, 'reconciliation'));
+    perform _m065.chk('N reconnect offered ' || l, (_m065.eng(e)).state = 'reconnecting' and _m065.offered(e, 260), _m065.st(e));
+    r := screening_v2.admit_phone_attempt(e, 'reconnect', 'm065-out', 180, _m065.at(0, 261));
+    perform _m065.chk('N reconnect admitted ' || l, r->>'status' = 'ok', r::text);
+    perform screening_v2.reclaim_phone_attempt_leases(50, _m065.at(0, 3000));
+  end loop;
+
+  -- The other ends of such a call keep their own times.
+  foreach l in array array['late drop','call me later','no consent'] loop
+    k := k + 1; e := _m065.prior('E', k);
+    update screening_v2.phone_engagements set next_eligible_at = tomorrow where id = e;
+    a := _m065.ring1('E', k, true);
+    if l = 'no consent' then
+      perform _m065.must('N left early', _m065.post(a, 'sip.participant_left', _m065.at(0, 30), null, 'reconciliation'));
+      w := tomorrow;
+    else
+      perform _m065.must('N consent', _m065.post(a, 'disclosure.delivered', _m065.at(0, 20))); perform _m065.bind(e, a, _m065.at(0, 20));
+      if l = 'late drop' then
+        perform _m065.must('N late drop', _m065.post(a, 'sip.participant_left', _m065.at(0, 11 * 3600), null, 'reconciliation'));
+        w := screening_v2.phone_next_window_open(_m065.at(0, 11 * 3600));
+      else
+        perform _m065.must('N call me later', _m065.post(a, 'callback.deferred_in_call', _m065.at(0, 60)));
+        w := (_m065.eng(e)).next_eligible_at;
+      end if;
+    end if;
+    perform _m065.chk('N ' || l, (_m065.eng(e)).next_eligible_at = w and w > _m065.at(0, 3600) and not _m065.offered(e, 3600), _m065.st(e));
+  end loop;
+
+  -- On the do-not-call list, on a cycle the call opened and on an ordinary one: the time stays and nobody dials.
+  foreach l in array array['O','E'] loop
+    k := k + 1; e := _m065.prior(l, k);
+    if l = 'E' then perform _m065.dnc(e); end if;
+    a := _m065.ring1(l, k, true); e := (_m065.att(a)).engagement_id;
+    update screening_v2.phone_engagements set next_eligible_at = tomorrow where id = e;
+    perform _m065.must('N listed consent ' || l, _m065.post(a, 'disclosure.delivered', _m065.at(0, 20))); perform _m065.bind(e, a, _m065.at(0, 20));
+    perform _m065.chk('N listed keeps the wait ' || l, (_m065.eng(e)).next_eligible_at = tomorrow, _m065.st(e));
+    perform _m065.must('N listed drop ' || l, _m065.post(a, 'sip.participant_left', _m065.at(0, 200), null, 'reconciliation'));
+    perform _m065.chk('N listed, nobody dials ' || l, (l = 'E' or (_m065.eng(e)).state_reason = 'inbound_opted_out')
+      and not _m065.offered(e, 260) and not _m065.offered(e, 24 * 3600), _m065.st(e));
+  end loop;
+
+  -- A call of ours: the time stays as it is, whoever asks.
+  k := k + 1; e := _m065.prior('E', k); a := _m065.dial(e, 'initial', _m065.at(0));
+  perform _m065.must('N out answered', _m065.post(a, 'call.answered', _m065.at(0, 9)));
+  update screening_v2.phone_engagements set next_eligible_at = tomorrow where id = e;
+  perform _m065.must('N out consent', _m065.post(a, 'disclosure.delivered', _m065.at(0, 20)));
+  perform _m065.chk('N outbound as today', screening_v2.phone_inbound_clear_marker(e, _m065.at(0, 21), false) = 'not_marked'
+    and (_m065.eng(e)).state = 'in_call' and (_m065.eng(e)).next_eligible_at = tomorrow, _m065.st(e));
+end;
+$$;
+
+-- ═══ G. A request after the two minutes: twenty seconds before we ring ═══════════════════════
+do $$
+declare e uuid; r jsonb; v text; k integer := 930; l text; how text;
+begin
+  foreach l in array array['E','N'] loop
+    foreach how in array array['key','tap'] loop
+      k := k + 1; e := _m065.failed(l, k);     -- ended at 20 s: the wait runs to 140 s, the keys to 200 s
+      if how = 'key' then r := _m065.key(l || k, '1', k, 150); v := r->>'outcome';
+      else v := screening_v2.whatsapp_tap_press(_m065.thread(e), _m065.at(0, 150)); end if;
+      perform _m065.chk('G ' || how || ' ' || l, v = 'stamped' and (_m065.eng(e)).next_eligible_at = _m065.at(0, 170)
+        and not screening_v2.phone_due_row_dialable(e, _m065.at(0, 169)) and screening_v2.phone_due_row_dialable(e, _m065.at(0, 170)), v || ' ' || _m065.st(e));
+    end loop;
+  end loop;
+end;
+$$;
+
 -- ═══ Z. The rollback file, and the older bodies beside the new ones ═════════════════════════
 -- What people we ring get from the re-declared functions, as text without generated ids and hashes.
 create function _m065.scenes() returns text language plpgsql as $$
@@ -1010,7 +1099,7 @@ do $$
 declare
   v_names constant text[] := array['phone_callback_hangup','phone_callback_digits','phone_callback_report','phone_callback_press',
     'whatsapp_tap_press','partner_press_call_now','schedule_phone_appointment','request_phone_rescreen','whatsapp_plan',
-    'confirm_candidate_voice_callback','phone_inbound_marker_hold'];
+    'confirm_candidate_voice_callback','phone_inbound_marker_hold','phone_inbound_clear_marker'];
   v_sql text; v_new text; v_old text; v_before jsonb; v_after jsonb; v_want text; v_name text; e uuid; i integer; a text[]; b text[];
 begin
   if to_regclass('pg_temp._m065_rollback') is null then

@@ -1,12 +1,13 @@
 -- =====================================================================
--- m065_pr1b_rollback.sql: puts back the eleven function bodies 0257 re-declared
+-- m065_pr1b_rollback.sql: puts back the twelve function bodies 0257 re-declared
 --
 -- NOT a migration: it sits outside supabase/migrations, so no deploy applies it. To use it, copy it there
 -- under the next free number.
 --
 -- The bodies go back verbatim. The two CHECKs keep their wider lists, and the three new functions stay: they are
 -- harmless without a caller, and rows that carry the new values stay valid. phone_inbound_marker_hold goes back to
--- its 0256 body, which reads the note of the last inbound call only.
+-- its 0256 body, which reads the note of the last inbound call only; phone_inbound_clear_marker to its own, after which
+-- a reconnect waits for the time an earlier call left.
 --
 -- BEFORE THE PULL REQUEST (the guard below fails the migration otherwise, and a failed migration blocks
 -- every deploy):
@@ -15,8 +16,9 @@
 --   3. close or convert every open inbound-only cycle: the older bodies take a request on such a cycle and
 --      leave its marker, so the person is promised a call that nothing makes. This step cannot be undone;
 --   4. check, read-only, that the guard's three queries return no row.
--- IN THE SAME PULL REQUEST: take the eleven functions' `M065 inbound` lines out of
--- scripts/verify-prod-function-drift.sh (phone_inbound_marker_hold goes back to `held_wrong_person`) and out of support/m065-inbound-hunks.ts.
+-- IN THE SAME PULL REQUEST: take the twelve functions' `M065 inbound` lines out of
+-- scripts/verify-prod-function-drift.sh (phone_inbound_marker_hold goes back to `held_wrong_person`,
+-- phone_inbound_clear_marker to `not_marked`) and out of support/m065-inbound-hunks.ts.
 -- ORDER: before m065_pr1a_rollback.sql when both go back. Roll the API back first: it reads the answers of 0257.
 -- =====================================================================
 
@@ -71,6 +73,37 @@ begin
     return 'held_wrong_person';
   end if;
   return null;
+end;
+$$;
+
+-- phone_inbound_clear_marker: 0256, line 423.
+create or replace function screening_v2.phone_inbound_clear_marker(
+  p_engagement_id uuid, p_now timestamptz, p_by_ta boolean)
+returns text
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_hold text;
+begin
+  perform 1 from screening_v2.phone_engagements e
+    where e.id = p_engagement_id and e.terminal_at is null and e.inbound_only
+    for update;
+  if not found then
+    return 'not_marked';
+  end if;
+  v_hold := screening_v2.phone_inbound_marker_hold(p_engagement_id, p_by_ta);
+  if v_hold is not null then
+    return v_hold;
+  end if;
+  update screening_v2.phone_engagements
+     set inbound_only = false,
+         -- The two reasons below describe a marked cycle only.
+         state_reason = case when state_reason in ('inbound_waiting','inbound_opted_out') then null else state_reason end,
+         version = version + 1, updated_at = p_now
+   where id = p_engagement_id;
+  return 'cleared';
 end;
 $$;
 
