@@ -1,0 +1,41 @@
+name: Voice image
+
+# Builds the voice workers' image once and checks it from the inside: it runs as uid 1000 and starts with
+# every Python file already compiled. The build downloads a large runtime, so it runs only when a pull request
+# changes what the image is made of; without it the first build of such a change would be the deployment.
+# The image is thrown away: nothing is pushed, no secret is used.
+
+on:
+  pull_request:
+    paths:
+      - 'app/voice-livekit/Dockerfile'
+      - 'app/voice-livekit/.dockerignore'
+      - 'app/voice-livekit/requirements*.txt'
+      - 'app/voice-livekit/worker_main.py'
+      - 'scripts/validate-container.sh'
+      - 'scripts/docker_import_closure.py'
+      - 'scripts/check_compiled_python.py'
+      - '.github/workflows/voice-image.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voice-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  voice-image:
+    name: voice-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build the image and check it from the inside
+        run: bash scripts/validate-container.sh --docker
+      - name: Size of the image
+        if: always()
+        run: docker image ls --format 'table {{.Repository}}\t{{.Tag}}\t{{.Size}}'

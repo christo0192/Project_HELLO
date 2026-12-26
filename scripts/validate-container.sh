@@ -147,7 +147,7 @@ if [ -n "$dockerfile" ]; then
   fi
 fi
 
-# ── Optional bounded Docker execution (local only, never CI) ─────────────
+# ── Optional bounded Docker execution (locally, and in voice-image.yml) ───
 if [ "$docker_flag" = "1" ]; then
   if ! command -v docker >/dev/null 2>&1; then
     fail "--docker requested but docker is unavailable"

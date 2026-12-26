@@ -2,11 +2,11 @@ name: Hosting validate
 
 # Bounded, offline, static validation for the managed-hosting foundations lane.
 # No provider commands, no model downloads, no auth, no cloud applies, no
-# secrets. Docker image builds are intentionally NOT run in CI: pip installing
+# secrets. Docker image builds are intentionally NOT run here: pip installing
 # the pinned runtime closure (onnxruntime/transformers/av wheels) is
-# heavyweight and network-bound; the container contract is validated statically
-# here and the owner/verifier runs the bounded Docker checks locally
-# (scripts/validate-container.sh --docker).
+# heavyweight and network-bound; the container contract is validated statically.
+# voice-image.yml builds the image (scripts/validate-container.sh --docker) when
+# a pull request changes what it is made of.
 
 on:
   pull_request:
