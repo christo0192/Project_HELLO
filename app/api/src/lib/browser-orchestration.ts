@@ -92,7 +92,7 @@ import {
   type WorkerOrchestrationService,
   type EnsureReadyResult,
 } from './worker-orchestration.js';
-import { BROWSER_FLY_APP } from './worker-orchestration-runtime.js';
+import { BROWSER_FLY_APP } from './fly-apps.js';
 import { meetBridgeIdentityValid, roomNameForSession } from './room-provisioning.js';
 import { createLogger } from './logger.js';
 import {

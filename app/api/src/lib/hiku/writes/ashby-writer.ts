@@ -258,7 +258,7 @@ export class HikuAshbyWriter {
       let cursor: string | undefined;
       for (let page = 0; page < 10; page += 1) {
         const res = await runInAshbyLane('interactive', () => this.#client.candidateListNotes({ candidateId: args.candidate_id, limit: 50, ...(cursor ? { cursor } : {}) }, { deadlineAt }));
-        if ((Array.isArray(res.results) ? res.results : []).some((n) => typeof rec(n)?.content === 'string' && (rec(n)?.content as string).includes(marker))) return true;
+        if ((Array.isArray(res.results) ? res.results : []).some((n) => typeof rec(n)?.content === 'string' && String(rec(n)?.content).includes(marker))) return true;
         const next = (res as { nextCursor?: unknown }).nextCursor;
         if ((res as { moreDataAvailable?: unknown }).moreDataAvailable !== true) return false;
         if (typeof next !== 'string' || next.length === 0) return null;
