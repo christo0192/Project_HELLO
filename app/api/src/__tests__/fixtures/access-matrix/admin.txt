@@ -2646,7 +2646,7 @@ mine: 201, handler ran
   > id = <id>
   > status = granted
   > version = text
-  insert consent_records {"candidate_id":"<candidate:target>","classification_level":3,"consents":["ai_interview","recording"],"expires_at":null,"ip_address":"::ffff:127.0.0.1","proof":{"captured_at":"<time>"},"source":"candidate_portal","status":"granted","user_agent":null,"version":"1.0"}
+  insert consent_records {"candidate_id":"<candidate:target>","classification_level":3,"consents":["ai_interview","recording"],"expires_at":null,"ip_address":"::ffff:127.0.0.1","proof":{"captured_at":"<time>","recorded_by":"<user:admin>"},"source":"staff_entry","status":"granted","user_agent":null,"version":"1.0"}
   read candidates where id eq <candidate:target>
 other: same as mine
 nobody: same as mine
@@ -2656,7 +2656,7 @@ mine: 200, handler ran
   > id = <id>
   > status = withdrawn
   > updated_at = <time>
-  insert consent_records {"candidate_id":"<candidate:target>","classification_level":3,"consents":[],"ip_address":"::ffff:127.0.0.1","proof":{"reason":"Asked","withdrawn_at":"<time>","withdrawn_types":["ai_interview","recording","purpose","data_processing","retention","rights"]},"source":"candidate_portal","status":"withdrawn","user_agent":null,"version":"1.0"}
+  insert consent_records {"candidate_id":"<candidate:target>","classification_level":3,"consents":[],"ip_address":"::ffff:127.0.0.1","proof":{"reason":"Asked","recorded_by":"<user:admin>","withdrawn_at":"<time>","withdrawn_types":["ai_interview","recording","purpose","data_processing","retention","rights"]},"source":"staff_entry","status":"withdrawn","user_agent":null,"version":"1.0"}
   read candidates where id eq <candidate:target>
   read consent_records where candidate_id eq <candidate:target> and status eq granted
 other: same as mine
