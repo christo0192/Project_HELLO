@@ -10100,9 +10100,12 @@ async def run_phone_gate(
         if in_doubt and routed == PHONE_IDENTITY_SELF:
             inbound_yes_doubted[0] = True
             return PHONE_IDENTITY_UNCLEAR  # "Priya aunty speaking", "yes, father speaking"
-        if reading == phone_inbound.IDENTITY_UNCLEAR and routed != PHONE_IDENTITY_SELF and (
-                _inbound_another_time(answer, None)):
-            return PHONE_IDENTITY_UNAVAILABLE
+        if reading == phone_inbound.IDENTITY_UNCLEAR and routed != PHONE_IDENTITY_SELF:
+            if phone_inbound.only_says_not_now(answer, inbound_names):
+                # "No, not now" names nobody, whatever the judge heard: asked once more.
+                return PHONE_IDENTITY_UNAVAILABLE if asked_again else PHONE_IDENTITY_UNCLEAR
+            if _inbound_another_time(answer, None):
+                return PHONE_IDENTITY_UNAVAILABLE
         said_yes = reading == phone_inbound.IDENTITY_YES and not in_doubt
         if routed == PHONE_IDENTITY_UNAVAILABLE:
             # Busy says nothing about who they are: the words decide that.
