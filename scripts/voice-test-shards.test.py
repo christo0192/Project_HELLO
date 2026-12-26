@@ -49,6 +49,28 @@ class UnionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 shards.assigned(rows, invalid)
 
+    def test_files_are_dealt_by_their_time(self):
+        rows = self.expected['tests']
+        times = {'test_3': 90, 'test_5': 40, 'test_1': 40, 'test_0': 35, 'unknown': 500}
+        dealt = [{r['file'] for r in shards.assigned(rows, n, times)} for n in range(1, 5)]
+        self.assertEqual(dealt[0], {'test_3'}, 'the slowest file runs alone')
+        self.assertEqual(sorted(name for part in dealt for name in part), sorted(r['file'] for r in rows))
+        load = [sum(times.get(name, 1) for name in part) for part in dealt]
+        self.assertLess(max(load[1:]) - min(load[1:]), 5)
+
+    def test_the_recorded_times_are_used_by_both_sides(self):
+        slow = max(shards.recorded('worker').items(), key=lambda row: row[1])[0]
+        rows = [{'id': f'{name}.Case.test_ok', 'file': name} for name in ('test_a', 'test_b', 'test_c', slow)]
+        self.assertEqual([r['file'] for r in shards.assigned(rows, 1, shards.recorded('worker'))], [slow])
+        self.expected['tests'] = rows
+        self.reports = []
+        for n in range(1, 5):
+            selected = shards.assigned(rows, n, shards.recorded('worker'))
+            ids = [r['id'] for r in selected]
+            self.reports.append(dict(self.expected, shard=n, selected=selected, successful=True, skipped=[],
+                                     started=ids, finished=list(ids)))
+        shards.verify(self.expected, self.reports)
+
     def test_missing_duplicate_failed_drift_and_incomplete_are_rejected(self):
         mutations = [
             lambda r: r.pop(),
@@ -141,6 +163,8 @@ class Case(unittest.TestCase):
                 reports = [run('run', suite, evidence / f'{suite}-{n}.json',
                                ['--shard', str(n)]) for n in range(1, 5)]
                 shards.verify(expected, reports)
+                timed = [name for report in reports for name in report['seconds']]
+                self.assertEqual(sorted(timed), sorted({row['file'] for row in expected['tests']}))
             command = [sys.executable, str(SCRIPT), 'verify', '--artifacts', str(evidence)]
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

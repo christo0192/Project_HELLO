@@ -5,15 +5,22 @@ Use the original unittest arguments after --. Collection uses unittest's own CLI
 parser/loader, including discover's import order and load_tests hooks. Each shard
 collects the FULL suite before filtering, preserving import-time stub behaviour.
 Only test execution is partitioned. No test result or environment is cached.
+
+Files are dealt by the time they took, from voice-test-times.json (seconds; a file that is not listed counts
+as one second). A wrong or old time makes a shard slower, never incomplete: `verify` proves that every test
+ran once. To refresh the times, download the voice-* artifacts of a Quality run into one folder and run
+`python3 scripts/voice-test-shards.py times --artifacts <folder>`.
 """
 import argparse
 from collections import Counter
 import json
 from pathlib import Path
 import sys
+import time
 import unittest
 
 SHARDS = 4
+TIMES = Path(__file__).resolve().with_name('voice-test-times.json')
 
 
 class Collection(unittest.TestProgram):
@@ -48,9 +55,20 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def assigned(rows, shard):
+def recorded(suite):
+    return json.loads(TIMES.read_text(encoding='utf-8')).get(suite, {})
+
+
+def assigned(rows, shard, times=None):
     require(shard in range(1, SHARDS + 1), 'invalid shard')
-    files = sorted({row['file'] for row in rows})[shard - 1::SHARDS]
+    times = times or {}
+    # The slowest file first, each to the shard with the least time so far.
+    load, dealt = [0] * SHARDS, [set() for _ in range(SHARDS)]
+    for file in sorted({row['file'] for row in rows}, key=lambda name: (-times.get(name, 1), name)):
+        least = load.index(min(load))
+        load[least] += times.get(file, 1)
+        dealt[least].add(file)
+    files = dealt[shard - 1]
     return [row for row in rows if row['file'] in files]
 
 
@@ -73,6 +91,11 @@ class RecordedResult(unittest.TextTestResult):
         super().__init__(*args, **kwargs)
         self.started = []
         self.finished = []
+        self.seconds = Counter()
+
+    def startTestRun(self):
+        self.clock = time.monotonic()
+        super().startTestRun()
 
     def startTest(self, test):
         self.started.append(test.id())
@@ -80,13 +103,17 @@ class RecordedResult(unittest.TextTestResult):
 
     def stopTest(self, test):
         self.finished.append(test.id())
+        # Since the last test, so the class and module fixtures before this one count for its file.
+        now = time.monotonic()
+        self.seconds[file_key(test)] += now - self.clock
+        self.clock = now
         super().stopTest(test)
 
 
 def save(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+    path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8', newline='\n')
 
 
 def verify(expected, reports):
@@ -99,7 +126,7 @@ def verify(expected, reports):
         for key in ('suite', 'args', 'python'):
             require(report[key] == expected[key], f'{key} mismatch')
         require(report['tests'] == rows, 'collection drift')
-        selected = assigned(rows, report['shard'])
+        selected = assigned(rows, report['shard'], recorded(expected['suite']))
         require(report['selected'] == selected, 'assignment drift')
         ids = [row['id'] for row in selected]
         require(report['successful'] is True, 'failed/error/unexpected-success suite')
@@ -122,9 +149,22 @@ def verify(expected, reports):
     require(Counter(seen) == Counter(row['id'] for row in rows), 'union mismatch')
 
 
+def refresh(root):
+    """Whole seconds would tie too many files; below one second is the default anyway."""
+    times = {}
+    for suite in ('worker', 'r1-sdk'):
+        total = Counter()
+        for shard in range(1, SHARDS + 1):
+            found = list(root.rglob(f'{suite}-{shard}.json'))  # each artifact downloads into a folder of its own
+            require(len(found) == 1, f'{suite}-{shard}.json: found {len(found)} times')
+            total.update(json.loads(found[0].read_text(encoding='utf-8'))['seconds'])
+        times[suite] = {name: round(took, 1) for name, took in sorted(total.items()) if took > 1}
+    save(TIMES, times)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=['collect', 'run', 'verify'])
+    parser.add_argument('mode', choices=['collect', 'run', 'verify', 'times'])
     parser.add_argument('--suite', choices=['worker', 'r1-sdk'])
     parser.add_argument('--output')
     parser.add_argument('--shard', type=int)
@@ -133,6 +173,9 @@ def main():
     split = raw.index('--') if '--' in raw else len(raw)
     args = parser.parse_args(raw[:split])
     test_args = raw[split + 1:]
+    if args.mode == 'times':
+        refresh(Path(args.artifacts))
+        return 0
     if args.mode == 'verify':
         root = Path(args.artifacts)
         expected_names = {f'{suite}-expected.json' for suite in ('worker', 'r1-sdk')}
@@ -159,7 +202,7 @@ def main():
         save(args.output, data)
         print(f'{args.suite}: collected {len(rows)} IDs')
         return 0
-    chosen = assigned(rows, args.shard)
+    chosen = assigned(rows, args.shard, recorded(args.suite))
     result = unittest.TextTestRunner(verbosity=program.verbosity,
                                     failfast=program.failfast, buffer=program.buffer,
                                     warnings=program.warnings, tb_locals=program.tb_locals,
@@ -167,7 +210,7 @@ def main():
         select(program.test, {row['id'] for row in chosen}))
     data.update(shard=args.shard, selected=chosen, started=result.started,
                 finished=result.finished, skipped=[test.id() for test, _ in result.skipped],
-                successful=result.wasSuccessful())
+                successful=result.wasSuccessful(), seconds=result.seconds)
     save(args.output, data)
     return int(not result.wasSuccessful() or (args.suite == 'r1-sdk' and bool(result.skipped)))
 

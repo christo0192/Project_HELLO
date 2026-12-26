@@ -211,8 +211,8 @@ describe('migration 0131: r1_admit_attempt', () => {
   });
 
   it("counts the pool the API orchestrates: the browser app's lease rows of pipeline browser, in every state", () => {
-    const runtime = readRepo('../lib/worker-orchestration-runtime.ts');
-    expect(runtime).toMatch(/export const BROWSER_FLY_APP = 'project-hello-voice';/);
+    const apps = readRepo('../lib/fly-apps.ts');
+    expect(apps).toMatch(/export const BROWSER_FLY_APP = 'project-hello-voice';/);
     expect(readRepo('../routes/voice-worker.ts')).toMatch(/const BROWSER_APP = 'project-hello-voice';/);
     expect(readRepo('../lib/browser-orchestration.ts')).toContain("pipeline: 'browser',");
     const pool = codeLines(ADMIT.hunks['concurrent-limit'])[1];

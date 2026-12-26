@@ -21,11 +21,11 @@ function jobs(text) {
     .map(([, name, body]) => [name, body]));
 }
 const graph = jobs(workflow);
-const required = ['scope', 'node', 'voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union', 'r1-watch', 'hiku-brain', 'accent-scorer'];
+const required = ['scope', 'node', 'web', 'voice-worker', 'voice-rigs', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union', 'r1-watch', 'hiku-brain', 'accent-scorer'];
 // The order of the jobs in the file. accent-scorer sits before r1-watch because the watcher's own structure test
 // reads everything from `r1-watch:` to the verdict job as the watcher job; a job placed between them would be
 // judged by the watcher's install rules.
-const fileOrder = ['scope', 'node', 'voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union', 'accent-scorer', 'r1-watch', 'hiku-brain'];
+const fileOrder = ['scope', 'node', 'web', 'voice-worker', 'voice-rigs', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union', 'accent-scorer', 'r1-watch', 'hiku-brain'];
 
 function assertGraph(text) {
   const graph = jobs(text);
@@ -42,8 +42,8 @@ function assertGraph(text) {
   const verdict = graph.quality;
   assert.match(verdict, /^    name: quality$/m);
   assert.match(verdict, /^    if: always\(\)$/m);
-  assert.match(verdict, /^    needs: \[scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain, accent-scorer\]$/m);
-  const vars = ['SCOPE_RESULT', 'NODE_RESULT', 'WORKER_RESULT', 'R1_RESULT', 'SHARDS_RESULT', 'COLLECT_RESULT', 'UNION_RESULT', 'WATCH_RESULT', 'HIKU_BRAIN_RESULT', 'ACCENT_SCORER_RESULT'];
+  assert.match(verdict, /^    needs: \[scope, node, web, voice-worker, voice-rigs, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain, accent-scorer\]$/m);
+  const vars = ['SCOPE_RESULT', 'NODE_RESULT', 'WEB_RESULT', 'WORKER_RESULT', 'RIGS_RESULT', 'R1_RESULT', 'SHARDS_RESULT', 'COLLECT_RESULT', 'UNION_RESULT', 'WATCH_RESULT', 'HIKU_BRAIN_RESULT', 'ACCENT_SCORER_RESULT'];
   for (const [index, name] of required.entries()) {
     assert.ok(verdict.includes(`${vars[index]}: \${{ needs.${name}.result }}`));
   }
@@ -56,7 +56,7 @@ function assertGraph(text) {
 check('parallel jobs feed the unchanged, always-running quality check', () => assertGraph(workflow));
 check('a missing dependency, bypassed verdict or conditional job is rejected', () => {
   for (const bad of [
-    workflow.replace('needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain, accent-scorer]', 'needs: [scope, node, voice-worker]'),
+    workflow.replace('needs: [scope, node, web, voice-worker, voice-rigs, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain, accent-scorer]', 'needs: [scope, node, voice-worker]'),
     workflow.replace('voice-union, r1-watch, hiku-brain, accent-scorer]', 'voice-union, r1-watch, hiku-brain]'),
     workflow.replace('test "$ACCENT_SCORER_RESULT" = success', 'true'),
     workflow.replace('  accent-scorer:\n', '  accent-scorer:\n    if: false\n'),
@@ -65,6 +65,9 @@ check('a missing dependency, bypassed verdict or conditional job is rejected', (
     workflow.replace('  hiku-brain:\n', '  hiku-brain:\n    if: false\n'),
     workflow.replaceAll('if: always()', 'if: success()'),
     workflow.replace('test "$NODE_RESULT" = success', 'true'),
+    workflow.replace('test "$WEB_RESULT" = success', 'true'),
+    workflow.replace('test "$RIGS_RESULT" = success', 'true'),
+    workflow.replace('  web:\n', '  web:\n    if: false\n'),
     workflow.replace('needs.node.result', 'needs.scope.result'),
     workflow.replace('  voice-r1:\n', '  voice-r1:\n    if: false\n'),
     workflow.replace('    name: quality\n', '    name: renamed\n'),
@@ -74,14 +77,14 @@ check('one decision is forwarded verbatim to all voice consumers', () => {
   assert.equal(workflow.match(/run: node scripts\/ci-voice-test-scope\.mjs/g)?.length, 1);
   assert.match(graph.scope, /fetch-depth: 2/);
   assert.ok(graph.scope.includes('voice_tests: ${{ steps.scope.outputs.voice_tests }}'));
-  for (const name of ['voice-worker', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union']) {
+  for (const name of ['voice-worker', 'voice-rigs', 'voice-r1', 'voice-shards', 'voice-collect', 'voice-union']) {
     assert.ok(graph[name].includes('VOICE_TESTS: ${{ needs.scope.outputs.voice_tests }}'));
     assert.ok(graph[name].includes('run: echo "voice_tests=$VOICE_TESTS" >> "$GITHUB_OUTPUT"'));
     assert.equal(graph[name].match(/id: scope/g)?.length, 1);
     assert.ok(graph[name].indexOf('id: scope') < graph[name].indexOf('if: steps.scope.outputs.voice_tests'));
   }
 });
-check('the compile stays unconditional and the shared SDK venv stays in one job', () => {
+check('the compile stays unconditional and every real-SDK suite runs once, on the pinned SDK', () => {
   const compile = graph['voice-worker'].match(/      - name: Compile LiveKit worker\n([\s\S]*?)(?=      - name:)/)?.[1];
   assert.ok(compile);
   assert.doesNotMatch(compile, /        if:/);
@@ -103,7 +106,7 @@ check('the compile stays unconditional and the shared SDK venv stays in one job'
                       'm036_caller_audit', 'm036_caller_cards', 'm036_caller_rig']) {
     assert.ok(compile.includes(`app/voice-livekit/tools/${tool}.py`));
   }
-  for (const test of ['test_noise_suppression', 'test_recorder_flush', 'test_gate_sdk_contract', 'test_endpointing_sdk_contract', 'test_stt_shadow_sdk_contract', 'test_m036_simulator_sdk', 'test_m036_saaras_v4_sdk', 'test_m036_bulbul_v4_sdk', 'test_m036_stale_reply_sdk', 'test_m036_tail_sdk_contract', 'test_m036_speech_yield_sdk', 'test_m036_speech_admission_sdk', 'test_m036_live_rig_sdk', 'test_m036_s15_fixed_reinvite_sdk', 'test_m036_s15_unheard_invite_sdk']) {
+  for (const test of ['test_noise_suppression', 'test_recorder_flush', 'test_gate_sdk_contract', 'test_endpointing_sdk_contract', 'test_stt_shadow_sdk_contract', 'test_m036_simulator_sdk', 'test_m036_saaras_v4_sdk', 'test_m036_bulbul_v4_sdk', 'test_m036_stale_reply_sdk', 'test_m036_tail_sdk_contract', 'test_m036_speech_yield_sdk', 'test_m036_speech_admission_sdk', 'test_m036_s15_fixed_reinvite_sdk', 'test_m036_s15_unheard_invite_sdk']) {
     assert.ok(graph['voice-worker'].includes(`tests.${test}`));
     assert.ok(!graph['voice-r1'].includes(`tests.${test}`));
   }
@@ -121,36 +124,49 @@ check('the compile stays unconditional and the shared SDK venv stays in one job'
   assert.match(graph['voice-worker'], /grep -Eq .*speech-yield-contract\.log/);
   assert.match(graph['voice-worker'], /PHONE_SPEECH_ADMISSION_SDK_REQUIRED=1 .*tests\.test_m036_speech_admission_sdk/);
   assert.match(graph['voice-worker'], /grep -Eq .*speech-admission-contract\.log/);
-  assert.match(graph['voice-worker'], /M036_LIVE_RIG_SDK_REQUIRED=1 .*tests\.test_m036_live_rig_sdk/);
-  assert.match(graph['voice-worker'], /for module in test_m036_caller_sim_sdk test_m036_caller_rig_sdk test_m036_caller_cli; do/);
-  assert.match(graph['voice-worker'], /M036_CALLER_SDK_REQUIRED=1 .*tests\.\$module/);
-  assert.match(graph['voice-worker'], /grep -Eq .*m036-caller\.log/);
-  assert.ok(!graph['voice-r1'].includes('test_m036_caller_sim_sdk'));
-  assert.match(graph['voice-worker'], /grep -Eq .*live-rig-sdk\.log/);
+  assert.match(graph['voice-rigs'], /M036_LIVE_RIG_SDK_REQUIRED=1 .*tests\.test_m036_live_rig_sdk/);
+  assert.match(graph['voice-rigs'], /for module in test_m036_caller_sim_sdk test_m036_caller_rig_sdk test_m036_caller_cli; do/);
+  assert.match(graph['voice-rigs'], /M036_CALLER_SDK_REQUIRED=1 .*tests\.\$module/);
+  assert.match(graph['voice-rigs'], /grep -Eq .*m036-caller\.log/);
+  for (const test of ['test_m036_live_rig_sdk', 'test_m036_g_rig_playout_sdk', 'test_m036_caller_sim_sdk']) {
+    assert.equal(workflow.split(test).length - 1, 1, `${test} runs once`);
+  }
+  assert.match(graph['voice-rigs'], /grep -Eq .*live-rig-sdk\.log/);
   assert.match(graph['voice-worker'], /M036_FIXED_REPLY_SDK_REQUIRED=1 .*tests\.test_m036_s15_fixed_reinvite_sdk/);
   assert.match(graph['voice-worker'], /grep -Eq .*m036-fixed-reply\.log/);
   assert.match(graph['voice-worker'], /M036_UNHEARD_INVITE_SDK_REQUIRED=1 .*tests\.test_m036_s15_unheard_invite_sdk/);
   assert.match(graph['voice-worker'], /grep -Eq .*m036-unheard-invite\.log/);
-  assert.ok(graph['voice-worker'].includes('python3 -m venv /tmp/ns-venv'));
+  const venv = name => graph[name].match(/python3 -m venv \/tmp\/ns-venv\n(?: +\/tmp\/ns-venv\/bin\/pip install .*\n)+/)?.[0];
+  assert.ok(venv('voice-worker'));
+  assert.equal(venv('voice-rigs'), venv('voice-worker'), 'the rigs run on the same pins');
   assert.ok(graph['voice-shards'].includes('python3 -m venv /tmp/r1-sdk-venv'));
 });
 check('both apps run the identical coverage CLI once with unchanged config', () => {
-  for (const app of ['api', 'web']) {
+  for (const [app, job] of [['api', 'node'], ['web', 'web']]) {
     const pkg = JSON.parse(read(`app/${app}/package.json`));
     assert.equal(`${pkg.scripts.test} --coverage`, pkg.scripts['test:coverage']);
     assert.equal(pkg.scripts['test:coverage'], 'vitest run --coverage');
-    const step = graph.node.match(new RegExp(`working-directory: app/${app}\\n        run: ([^\\n]+)`))?.[1];
+    const step = graph[job].match(new RegExp(`working-directory: app/${app}\\n        run: ([^\\n]+)`))?.[1];
     assert.ok(step?.includes('npm test -- --coverage'));
+    assert.ok(step?.includes('npm run lint'));
     assert.ok(read(`app/${app}/vitest.config.ts`).includes("reporter: ['text', 'json-summary']"));
+    assert.equal(graph[job].match(/npm test -- --coverage/g)?.length, 1);
+    assert.equal(graph[job].match(/run: node \.\.\/\.\.\/scripts\/report-ci-coverage\.mjs/g)?.length, 1);
+    assert.ok(graph[job].includes(`bash scripts/audit-deps.sh --dir app/${app}`));
   }
-  assert.equal(graph.node.match(/npm test -- --coverage/g)?.length, 2);
-  assert.equal(graph.node.match(/run: node \.\.\/\.\.\/scripts\/report-ci-coverage\.mjs/g)?.length, 2);
-  assert.doesNotMatch(graph.node, /run: npm run test:coverage/);
+  assert.ok(graph.web.includes('run: node scripts/smoke-test-csp.mjs'));
+  assert.doesNotMatch(workflow, /run: npm run test:coverage/);
+});
+check('the API linter refuses files that import each other', () => {
+  const { rules } = JSON.parse(read('app/api/.oxlintrc.json'));
+  assert.equal(rules['import/no-cycle'], 'error');
+  assert.equal(JSON.parse(read('app/api/package.json')).scripts.lint, 'oxlint src');
 });
 check('caches contain only dependency downloads and are keyed on dependency files', () => {
-  assert.ok(graph.node.includes('cache: npm'));
-  for (const app of ['api', 'web']) assert.ok(graph.node.includes(`app/${app}/package-lock.json`));
-  for (const name of ['voice-worker', 'voice-shards', 'voice-collect']) {
+  for (const [app, job] of [['api', 'node'], ['web', 'web']]) {
+    assert.ok(graph[job].includes(`cache: npm\n          cache-dependency-path: app/${app}/package-lock.json`));
+  }
+  for (const name of ['voice-worker', 'voice-rigs', 'voice-shards', 'voice-collect']) {
     const cache = graph[name].match(/      - name: Cache voice dependency downloads\n([\s\S]*?)(?=      - name:)/)?.[1];
     assert.ok(cache?.includes('path: ~/.cache/pip'));
     assert.ok(cache.includes("hashFiles('app/voice-livekit/requirements*.txt', 'app/voice-livekit/*lock*', '.github/workflows/quality.yml')"));
