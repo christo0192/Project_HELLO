@@ -877,7 +877,9 @@ describe('OpenAPI document integrity', () => {
     // M064 call-back line (dark) adds THREE public Plivo callbacks under
     //   /api/integrations/plivo-callback/{key}: answer, digits and hangup. Inline bodies, no new
     //   schema (the 503 reuses PhoneWorkerError). 326 + 3 = 329.
-    expect(Object.keys(paths).length).toBe(329);
+    // M067 Sources (dark) adds THIRTEEN under /api/bot-knowledge/sources: the list, one source, link, file,
+    //   read, sections/{sid}, live, edit, dismiss, job, archive, restore and switch. 329 + 13 = 342.
+    expect(Object.keys(paths).length).toBe(342);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1047,7 +1049,9 @@ describe('OpenAPI document integrity', () => {
     //   answer), and for the later slices the structured worker context (R1StructuredTopic,
     //   R1StructuredAnswerLine, R1StructuredContext; S6) and the review's structured block
     //   (R1StructuredReview; S7). 329 + 59 = 388.
-    expect(Object.keys(schemas).length).toBe(388);
+    // M067 Sources adds FOUR: WhatsappSourceSwitches, WhatsappSourceVersion, WhatsappSource and
+    //   WhatsappSourceError, each used by most of its thirteen paths. 388 + 4 = 392.
+    expect(Object.keys(schemas).length).toBe(392);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.

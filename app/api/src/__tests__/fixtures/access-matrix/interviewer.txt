@@ -1,3 +1,7 @@
+## DELETE /api/bot-knowledge/sources/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
 ## DELETE /api/buckets/:id
 own: 200, handler ran
   > ok = true
@@ -230,6 +234,14 @@ own: 403, stopped before the handler
 own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
   function whatsapp_knowledge_settings_read {}
+
+## GET /api/bot-knowledge/sources
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/bot-knowledge/sources/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
 ## GET /api/bucket-notifications
 own: 200, handler ran
@@ -2084,6 +2096,46 @@ own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
   function whatsapp_knowledge_settings_read {}
 
+## POST /api/bot-knowledge/sources/:id/archive
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/dismiss
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/edit
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/job
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/live
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/read
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/restore
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/sections/:sid
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/file
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/link
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
 ## POST /api/bot-knowledge/try
 own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
@@ -3410,6 +3462,10 @@ own: 403, stopped before the handler
 own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
   function whatsapp_knowledge_settings_read {}
+
+## PUT /api/bot-knowledge/sources/switch
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
 ## PUT /api/hiku/conversations/:id/agent
 own: 200, handler ran

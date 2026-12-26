@@ -32,6 +32,10 @@ describe('the API loads in real Node', () => {
     'routes/whatsapp-knowledge.ts',
     'integrations/whatsapp/knowledge-check.ts',
     'integrations/whatsapp/knowledge-try.ts',
+    // M067 Sources: the route, the reading queue and the reader, each first.
+    'routes/whatsapp-sources.ts',
+    'integrations/whatsapp/source-queue.ts',
+    'integrations/whatsapp/source-reader.ts',
     'integrations/whatsapp/runtime.ts',
   ])('%s', async (entry) => {
     const { stdout } = await run(process.execPath,

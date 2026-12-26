@@ -605,9 +605,12 @@ export function createApp(opts: CreateAppOptions = {}) {
   }));
   // M067 Sources: a link, a file and Read again share one small hourly bucket per person (each is a fetch or an
   // upload, a scan and a parse), after the area's own. Reads and presses take the area's bucket only.
-  app.post(['/api/bot-knowledge/sources/link', '/api/bot-knowledge/sources/file', '/api/bot-knowledge/sources/:id/read'], createRateLimitMiddleware({
+  const sourceReads = createRateLimitMiddleware({
     config: { limit: SOURCE_READS_PER_HOUR, windowSec: 3_600, maxKeys: 100_000 }, prefix: 'bot-knowledge-source-read:', useUserKey: true,
-  }));
+  });
+  app.post('/api/bot-knowledge/sources/link', sourceReads);
+  app.post('/api/bot-knowledge/sources/file', sourceReads);
+  app.post('/api/bot-knowledge/sources/:id/read', sourceReads);
   app.use('/api/candidates', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'candidates:', useUserKey: true }));
   app.use('/api/interview-rounds', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'r1-rounds:', useUserKey: true }));
   // R1 candidate routes (link-token authenticated): their own per-IP bucket for
