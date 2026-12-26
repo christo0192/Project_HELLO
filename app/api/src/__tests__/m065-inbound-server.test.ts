@@ -9,12 +9,13 @@ import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FlyMachinesClient } from '../lib/fly-machines.js';
 import { inboundModeAt, loadInboundServerConfig } from '../integrations/livekit-phone-inbound/server/config.js';
-import { bodyBoundTransport, createInboundFly, FLY_CALL_LIMIT_MS, type InboundFly } from '../integrations/livekit-phone-inbound/server/fly.js';
+import { bodyBoundTransport, createInboundFly, FLY_CALL_LIMIT_MS, refusalDetail, type InboundFly } from '../integrations/livekit-phone-inbound/server/fly.js';
 import { callerDigest, createPilotList, PILOT_MAX_AGE_MS } from '../integrations/livekit-phone-inbound/server/pilot.js';
 import { createInboundServerRuntime, inboundServerRuntime, setInboundServerRuntimeForTest } from '../integrations/livekit-phone-inbound/server/runtime.js';
 import { createInboundServer, LATE_RELEASE_MS } from '../integrations/livekit-phone-inbound/server/server.js';
 import { phoneInboundServer } from '../integrations/livekit-phone-inbound/server/index.js';
 import { putToSleep } from '../integrations/livekit-phone-inbound/server/sleep.js';
+import { createInboundStarter } from '../integrations/livekit-phone-inbound/server/starter.js';
 import { createInboundServerStore, STORE_ERROR, type InboundServerStore } from '../integrations/livekit-phone-inbound/server/store.js';
 import { runInboundSweep } from '../integrations/livekit-phone-inbound/server/sweep.js';
 
@@ -58,6 +59,8 @@ function fakeStore(over: Partial<InboundServerStore> = {}): InboundServerStore {
     release: async () => {},
     post: async () => ({ status: 'ok', phase: 'parked', sleep: false, claim: null }),
     suspended: async () => true,
+    startRefused: async () => {},
+    startAgain: async () => true,
     sweepLease: async () => true,
     sweep: async () => [],
     flyAuth: async () => {},
@@ -75,7 +78,9 @@ function server(over: { store?: Partial<InboundServerStore>; fly?: Partial<Inbou
   const c = over.c ?? clock();
   const log = fakeLog();
   const { fly, calls } = fakeFly(over.fly);
-  return { c, log, calls, s: createInboundServer({ store: fakeStore(over.store), fly, digests: () => ['d'], log, now: c.now, sleep: c.sleep }) };
+  const store = fakeStore(over.store);
+  const starter = createInboundStarter({ store, fly, log, now: c.now, sleep: c.sleep });
+  return { c, log, calls, s: createInboundServer({ store, starter, digests: () => ['d'], log, now: c.now, sleep: c.sleep }) };
 }
 
 describe('take', () => {
@@ -94,7 +99,7 @@ describe('take', () => {
       const { s, log } = server({ fly: { start } });
       await expect(s.take(CALL, FROM)).resolves.toEqual({ claimed: true });
       await flush();
-      expect(log.lines).toEqual(['inbound_start_failed:unknown']);
+      expect(log.lines).toContain('inbound_start_failed:unknown');
     }
   });
 
@@ -260,8 +265,9 @@ describe('the sweep', () => {
     const c = clock();
     const log = fakeLog();
     const { fly, calls } = fakeFly(over.fly);
+    const store = fakeStore(over.store);
     return { log, calls, done: runInboundSweep({
-      store: fakeStore(over.store), fly, log, mode: 'suspend', owner: 'test', now: c.now, sleep: c.sleep, stopping: () => false,
+      store, fly, starter: createInboundStarter({ store, fly, log, now: c.now, sleep: c.sleep }), log, mode: 'suspend', owner: 'test', now: c.now, sleep: c.sleep, stopping: () => false,
     }, over.memory ?? { authTold: false }) };
   };
 
@@ -290,7 +296,7 @@ describe('the sweep', () => {
     ]) await expect(run(over).done).resolves.toBe('failed');
     const r = run({ store: { sweep: async () => [{ machineId: 'aaaaaa1', action: 'start' }] }, fly: { start: reject } });
     await expect(r.done).resolves.toBe('acted');
-    expect(r.log.lines).toEqual(['inbound_sweep_start_failed:unknown']);
+    expect(r.log.lines).toEqual(['inbound_start_failed:unknown']);
   });
 
   it('three refusals of the key raise the alarm once; the next good answer ends it', async () => {
@@ -307,6 +313,142 @@ describe('the sweep', () => {
     status = 200;
     await pass(); await pass();
     expect(told).toEqual([true, false]);
+  });
+});
+
+describe('a start that Fly refuses', () => {
+  const T0 = Date.parse('2027-03-01T05:30:00Z');
+  const RUNNING = ['starting', 'started'];
+
+  /** Fly with one machine that refuses its first `noes` starts from sleep, and the row of 0258 in short. */
+  function world(noes: number, o: { flyMs?: number; startAgain?: () => Promise<boolean>; startRefused?: () => Promise<void>; status?: number } = {}) {
+    const c = clock(T0);
+    const log = fakeLog();
+    const w = { c, log, state: 'suspended', starts: [] as Array<[number, number]>, atOnce: 0, most: 0, refused: [] as Array<number | null>, sweeps: 0, stopped: false };
+    const fly = createInboundFly({ app: APP, token: TOKEN, sleep: c.sleep, transport: async (req) => {
+      const what = req.url.split('/').pop() as string;
+      const answer = (status: number, body: object) => ({ status, ok: status === 200, headers: { get: () => null }, text: async () => JSON.stringify(body) });
+      if (what === 'stop') { w.state = 'stopped'; return answer(200, {}); }
+      if (what === 'machines') return answer(200, [{ id: 'aaaaaa1', state: w.state }] as unknown as object);
+      if (what !== 'start') return answer(200, { id: 'aaaaaa1', state: w.state });
+      w.atOnce += 1; w.most = Math.max(w.most, w.atOnce);
+      const at = c.now() - T0;
+      if (o.flyMs) await c.sleep(o.flyMs); else await Promise.resolve();
+      w.atOnce -= 1;
+      const no = w.state === 'suspended' && w.starts.filter(([, s]) => s !== 200).length < noes;
+      const status = no ? (o.status ?? 412) : 200;
+      w.starts.push([at, status]);
+      if (!no) w.state = 'started';
+      return answer(status, no ? { error: 'failed_precondition: machine 78475e3c105498 is suspending' } : {});
+    } });
+    const store = fakeStore({
+      startRefused: async (_m, status) => { w.refused.push(status); await o.startRefused?.(); },
+      startAgain: o.startAgain ?? (async () => !RUNNING.includes(w.state)),
+    });
+    const starter = createInboundStarter({ store, fly, log, now: c.now, sleep: c.sleep, stopping: () => w.stopped, sweepNow: () => { w.sweeps += 1; } });
+    return Object.assign(w, { fly, store, starter });
+  }
+
+  it('once: the second try after half a second is for the caller who waits', async () => {
+    const w = world(1);
+    await w.starter.forCall('aaaaaa1', CALL);
+    expect(w.starts).toEqual([[0, 412], [500, 200]]);
+    expect(w.refused).toEqual([412]);
+    expect(w.sweeps).toBe(0);
+    expect(w.log.lines).toEqual(['inbound_start_refused:412:failed_precondition_machine_x_is_suspending']);
+  });
+
+  it('three times: again after 5 and 20 seconds, for the next caller', async () => {
+    const w = world(3);
+    await w.starter.forCall('aaaaaa1', CALL);
+    expect(w.starts).toEqual([[0, 412], [500, 412], [5_000, 412], [20_000, 200]]);
+    expect(w.refused).toEqual([412, 412, 412]);
+    expect(w.sweeps).toBe(0);
+    expect(w.log.lines.at(-1)).toBe('inbound_start_healed');
+  });
+
+  it('always: the sweep is asked at once, stops the machine and starts it cold', async () => {
+    const w = world(Number.POSITIVE_INFINITY);
+    await w.starter.forCall('aaaaaa1', CALL);
+    expect(w.starts.map(([at]) => at)).toEqual([0, 500, 5_000, 20_000]);
+    expect(w.state).toBe('suspended');
+    expect(w.sweeps).toBe(1);
+    // What phone_inbound_server_sweep answers here is S21 of m065_server_assert.sql.
+    const sweep: InboundServerStore['sweep'] = async ({ machines }) => machines.flatMap((m) =>
+      (m.state === 'suspended' ? [{ machineId: m.id, action: 'stop' as const }]
+        : m.state === 'stopped' ? [{ machineId: m.id, action: 'start' as const }] : []));
+    await runInboundSweep({ store: { ...w.store, sweep }, fly: w.fly, starter: w.starter, log: w.log, mode: 'suspend', owner: 't',
+      now: w.c.now, sleep: w.c.sleep, stopping: () => false }, { authTold: false });
+    expect(w.state).toBe('started');
+    expect(w.starts.at(-1)?.[1]).toBe(200);
+    expect(w.log.lines.slice(-2)).toEqual(['inbound_sweep_stopped', 'inbound_sweep_started']);
+  });
+
+  it('the runtime wakes the sweep loop, not a minute later', async () => {
+    vi.useFakeTimers({ now: T0 });
+    const w = world(Number.POSITIVE_INFINITY);
+    const lease = vi.fn(async () => false);
+    const rt = createInboundServerRuntime({ config: { state: 'ok', app: APP, token: TOKEN, mode: 'suspend' }, fly: w.fly, log: w.log,
+      store: { ...w.store, sweepLease: lease } });
+    rt.start();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(rt.server.take(CALL, FROM)).resolves.toEqual({ claimed: true });
+    await vi.advanceTimersByTimeAsync(19_000);
+    const before = lease.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(lease.mock.calls.length).toBe(before + 1);
+    const stopped = rt.stop(); await vi.advanceTimersByTimeAsync(1); await stopped;
+  });
+
+  it('never two starts at once, whoever asks, and one series only', async () => {
+    const w = world(Number.POSITIVE_INFINITY, { flyMs: 300 });
+    await Promise.all([w.starter.forCall('aaaaaa1', CALL), w.starter.forCall('aaaaaa1', `${CALL.slice(0, -1)}b`), w.starter.once('aaaaaa1')]);
+    expect(w.most).toBe(1);
+    expect(w.sweeps).toBe(1);
+  });
+
+  it('stops trying once the worker spoke, another call holds the machine, or this process ends', async () => {
+    const w = world(9, { startAgain: async () => false });
+    await w.starter.forCall('aaaaaa1', CALL);
+    expect(w.starts.map(([at]) => at)).toEqual([0, 500]);
+    const end = world(9);
+    end.stopped = true;
+    await end.starter.forCall('aaaaaa1', CALL);
+    expect(end.starts.map(([at]) => at)).toEqual([0, 500]);
+    expect(end.sweeps).toBe(0);
+  });
+
+  it('a slow refusal leaves the caller no second try; a key that is refused gets none at all', async () => {
+    const slow = world(1, { flyMs: 1_600 });
+    await slow.starter.forCall('aaaaaa1', CALL);
+    expect(slow.starts.map(([at]) => at)).toEqual([0, 5_000]);
+    const key = world(9, { status: 401 });
+    await key.starter.forCall('aaaaaa1', CALL);
+    expect(key.starts.map(([at]) => at)).toEqual([0]);
+    expect([key.refused, key.sweeps]).toEqual([[], 0]);
+  });
+
+  it('no answer from Fly is written down without a status and tried again as well', async () => {
+    const w = world(0);
+    const fly = { ...w.fly, start: reject };
+    await createInboundStarter({ store: w.store, fly, log: w.log, now: w.c.now, sleep: w.c.sleep, sweepNow: () => { w.sweeps += 1; } }).forCall('aaaaaa1', CALL);
+    expect(w.refused).toEqual([null, null, null]);
+    expect(w.sweeps).toBe(1);
+  });
+
+  it('a database that is down changes nothing for the caller and nothing throws', async () => {
+    const w = world(9, { startRefused: reject, startAgain: reject });
+    await expect(w.starter.forCall('aaaaaa1', CALL)).resolves.toBeUndefined();
+    expect(w.starts.map(([at]) => at)).toEqual([0, 500]);
+    expect(w.sweeps).toBe(1);
+  });
+
+  it('of what Fly says only letters reach the log', () => {
+    expect(refusalDetail(412, '{"error":"no capacity for +919000000001 at https://x.example/a?token=abc by me@example.com, id 0a1b2c"}'))
+      .toBe('412:no_capacity_for_x_at_x_by_x_id_x');
+    expect(refusalDetail(412, '')).toBe('412:no_text');
+    expect(refusalDetail(409, `{"message":"${'lease held '.repeat(40)}"}`)).toHaveLength(64);
+    expect(refusalDetail(412, 'machine is suspending')).toMatch(/^[a-zA-Z0-9_:.-]{1,64}$/);
   });
 });
 

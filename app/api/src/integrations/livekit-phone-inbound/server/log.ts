@@ -1,4 +1,5 @@
-/** Fixed codes only: never a number, a digest, a call id, a machine id, an address or a provider's text. */
+/** Fixed codes only: never a number, a digest, a call id, a machine id, or an address. Of Fly's own words only the
+ *  letters of a refused start (fly.ts, refusalDetail). */
 import { createLogger } from '../../../lib/logger.js';
 
 export interface Logger {

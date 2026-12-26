@@ -11,6 +11,7 @@
 import type { Logger } from './log.js';
 import { inboundModeAt, type InboundServerMode } from './config.js';
 import { flyErrorCode, type InboundFly } from './fly.js';
+import type { InboundStarter } from './starter.js';
 import type { InboundServerStore } from './store.js';
 
 /** Longer than one pass can take, so a second API machine does not start one beside it. */
@@ -23,6 +24,7 @@ const POLL_MS = 1_500;
 export interface SweepDeps {
   store: InboundServerStore;
   fly: InboundFly;
+  starter: InboundStarter;
   log: Logger;
   mode: InboundServerMode;
   owner: string;
@@ -56,11 +58,16 @@ export async function runInboundSweep(deps: SweepDeps, memory: { authTold: boole
       for (const order of orders) {
         acted = true;
         try {
-          await (order.action === 'stop' ? fly.stop(order.machineId) : fly.start(order.machineId));
-          log.info(order.action === 'stop' ? 'inbound_sweep_stopped' : 'inbound_sweep_started');
-          if (order.action === 'stop') stops.push(order.machineId);
+          if (order.action === 'start') {
+            // A failure is told and written down by the starter.
+            if (await deps.starter.once(order.machineId)) log.info('inbound_sweep_started');
+            continue;
+          }
+          await fly.stop(order.machineId);
+          log.info('inbound_sweep_stopped');
+          stops.push(order.machineId);
         } catch (err) {
-          log.warn(order.action === 'stop' ? 'inbound_sweep_stop_failed' : 'inbound_sweep_start_failed', flyErrorCode(err));
+          log.warn('inbound_sweep_stop_failed', flyErrorCode(err));
         }
       }
       if (stops.length === 0 || !await allDown(stops, deps)) break;

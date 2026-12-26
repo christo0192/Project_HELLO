@@ -14,6 +14,10 @@ export interface InboundServerStore {
   release(callUuid: string, timeoutMs: number): Promise<void>;
   post(i: WorkerPost, timeoutMs: number): Promise<WorkerPostAnswer>;
   suspended(machineId: string, nowMs: number, timeoutMs: number): Promise<boolean>;
+  /** A start did not work; `status` is Fly's, or null when it gave none. */
+  startRefused(machineId: string, status: number | null, nowMs: number, timeoutMs: number): Promise<void>;
+  /** Whether the refused start may be tried again for this call. */
+  startAgain(machineId: string, callUuid: string, nowMs: number, timeoutMs: number): Promise<boolean>;
   sweepLease(owner: string, ttlSeconds: number, nowMs: number, timeoutMs: number): Promise<boolean>;
   sweep(i: { machines: ReadonlyArray<{ id: string; state: string }>; mode: string; flyReadAtMs: number; nowMs: number }, timeoutMs: number):
     Promise<Array<{ machineId: string; action: 'start' | 'stop' }>>;
@@ -111,6 +115,13 @@ export function createInboundServerStore(rpc: InboundRpc): InboundServerStore {
     },
     async suspended(machineId, nowMs, timeoutMs) {
       return (await call('phone_inbound_server_suspended', { p_machine_id: machineId, p_now: iso(nowMs) }, timeoutMs)) === true;
+    },
+    async startRefused(machineId, status, nowMs, timeoutMs) {
+      await call('phone_inbound_server_start_refused', { p_machine_id: machineId, p_status: status, p_now: iso(nowMs) }, timeoutMs);
+    },
+    async startAgain(machineId, callUuid, nowMs, timeoutMs) {
+      return (await call('phone_inbound_server_start_again',
+        { p_machine_id: machineId, p_call_uuid: callUuid, p_now: iso(nowMs) }, timeoutMs)) === true;
     },
     async sweepLease(owner, ttlSeconds, nowMs, timeoutMs) {
       const row = asRow(await call('claim_phone_sweep',

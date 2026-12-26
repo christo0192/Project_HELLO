@@ -85,7 +85,7 @@ describe('0258', () => {
   });
 
   it('every function is closed, has a fixed path and swallows nothing', () => {
-    expect(functions.length).toBe(16);
+    expect(functions.length).toBe(18);
     for (const f of functions) {
       expect(f.head, f.name).toContain('set search_path = pg_catalog, screening_v2');
       expect(f.whole, f.name).not.toMatch(/when\s+others/i);

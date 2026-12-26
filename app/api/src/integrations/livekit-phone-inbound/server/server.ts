@@ -6,12 +6,13 @@
  * awake machine does nothing.
  *
  * WHY NOTHING HERE WAITS FOR FLY. The caller waits on one thing, the row reading `registered`. The start is
- * sent and its failure becomes a log code; the deadline then gives the caller the recorded message.
+ * sent; when Fly refuses it, starter.ts goes on in the background and the deadline gives the caller the
+ * recorded message.
  *
  * This process also runs the outbound dialler, so every method ends by its own deadline and none throws.
  */
 import type { Logger } from './log.js';
-import { flyErrorCode, type InboundFly } from './fly.js';
+import type { InboundStarter } from './starter.js';
 import type { InboundServerStore } from './store.js';
 import { TAKE_TIMEOUT_MS, type PhoneInboundServer, type TakeOutcome, type WaitOutcome } from './types.js';
 
@@ -27,7 +28,7 @@ const NUMBER_RE = /^\+91[6-9][0-9]{9}$/;
 
 export interface InboundServerDeps {
   readonly store: InboundServerStore;
-  readonly fly: InboundFly;
+  readonly starter: InboundStarter;
   readonly digests: () => readonly string[];
   readonly log: Logger;
   readonly now?: () => number;
@@ -37,7 +38,7 @@ export interface InboundServerDeps {
 const realSleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms).unref?.(); });
 
 export function createInboundServer(deps: InboundServerDeps): PhoneInboundServer {
-  const { store, fly, log } = deps;
+  const { store, starter, log } = deps;
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? realSleep;
   /** Takes still running, so that a release waits for its own. */
@@ -51,8 +52,8 @@ export function createInboundServer(deps: InboundServerDeps): PhoneInboundServer
     const at = now();
     for (const [key, sentAt] of started) if (at - sentAt > STARTED_KEPT_MS) started.delete(key);
     started.set(callUuid, at);
-    void Promise.resolve().then(() => fly.start(machineId)).catch((err: unknown) => {
-      log.warn('inbound_start_failed', flyErrorCode(err));
+    void Promise.resolve().then(() => starter.forCall(machineId, callUuid)).catch(() => {
+      log.warn('inbound_start_failed', 'unknown');
     });
   }
 

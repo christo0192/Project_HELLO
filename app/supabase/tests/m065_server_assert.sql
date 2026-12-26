@@ -12,6 +12,7 @@
 --   S05 a lost snapshot     S10 a crash loop         S17 the pilot list
 --   S06 the wrong phase     S11 45 minutes           S18 the early claim, and the real answer
 --                           S12 the daily check      S19 health     S20 catalog
+--   S21 a start that Fly refuses
 -- =====================================================================
 \set ON_ERROR_STOP on
 set client_min_messages = notice;
@@ -638,6 +639,87 @@ begin
 end;
 $$;
 
+-- ── S21 a start that Fly refuses ─────────────────────────────────────
+create function _m065s.refused(p_s numeric, p_status integer default 412) returns boolean language sql as $$
+  select screening_v2.phone_inbound_server_start_refused('aaaaaa1', p_status, _m065s.at(p_s)); $$;
+create function _m065s.again(p text, p_s numeric) returns boolean language sql as $$
+  select screening_v2.phone_inbound_server_start_again('aaaaaa1', _m065s.cu(p), _m065s.at(p_s)); $$;
+do $$
+declare
+  v screening_v2.phone_inbound_server;
+  r jsonb;
+begin
+  -- Refused once, then accepted: the worker speaks, and nothing of the refusal is left but the count.
+  perform _m065s.fresh();
+  perform _m065s.ok('S21 take', _m065s.take('r1', 100));
+  perform _m065s.ok('S21 noted', _m065s.refused(100.1));
+  v := _m065s.r();
+  perform _m065s.ok('S21 one', v.refused_since = _m065s.at(100.1) and v.refused_tries = 1 and v.last_refused_status = 412
+                    and v.phase = 'claimed', to_jsonb(v)::text);
+  r := screening_v2.phone_inbound_server_health(_m065s.at(101))->'servers'->0;
+  perform _m065s.ok('S21 health at once', (r->>'last_start_refused_at')::timestamptz = _m065s.at(100.1)
+                    and (r->>'last_start_refused_status')::integer = 412 and (r->>'starts_refused_24h')::integer = 1, r::text);
+  perform _m065s.post('parked', 101); v := _m065s.r();
+  perform _m065s.ok('S21 a word of the worker ends it', v.refused_since is null and v.refused_tries = 0, to_jsonb(v)::text);
+  perform _m065s.ok('S21 no more tries then', not _m065s.again('r1', 105));
+
+  -- Who may try again: the call that was refused, or nobody's call; never beside a call that holds the machine.
+  perform _m065s.fresh(); perform _m065s.take('r2', 100); perform _m065s.refused(100.1); perform _m065s.refused(100.7);
+  perform _m065s.ok('S21 again with its own claim', _m065s.again('r2', 105));
+  perform screening_v2.phone_inbound_server_release(_m065s.cu('r2'));
+  v := _m065s.r();
+  perform _m065s.ok('S21 the next caller may come at once', v.phase = 'suspended' and v.claim_call_uuid is null, to_jsonb(v)::text);
+  perform _m065s.ok('S21 again without a claim', _m065s.again('r2', 106) and (_m065s.r()).last_start_at = _m065s.at(106));
+  perform _m065s.ok('S21 taken by the next', _m065s.take('r3', 107));
+  perform _m065s.ok('S21 not beside another call', not _m065s.again('r2', 120));
+  perform _m065s.ok('S21 but after its claim is void', _m065s.again('r2', 127.5));
+
+  -- Refused every time: stopped, and started cold as soon as Fly says stopped.
+  perform _m065s.fresh(); perform _m065s.take('r4', 100);
+  perform _m065s.refused(100.1); perform _m065s.refused(100.7); perform _m065s.refused(105);
+  perform _m065s.ok('S21 not while a caller holds it', _m065s.sweep('suspended', 106) = '-');
+  perform screening_v2.phone_inbound_server_release(_m065s.cu('r4'));
+  perform _m065s.ok('S21 not after three', _m065s.sweep('suspended', 107) = '-' and (_m065s.r()).phase = 'suspended');
+  perform _m065s.refused(120);
+  perform _m065s.ok('S21 after four', _m065s.sweep('suspended', 120.5) = 'stop');
+  v := _m065s.r();
+  perform _m065s.ok('S21 nobody can take it now', v.phase = 'stopped' and v.want_start and v.refused_since is null
+                    and v.alarm = 'phone_inbound_start_refused' and not _m065s.take('r5', 121), to_jsonb(v)::text);
+  perform _m065s.ok('S21 cold at once', _m065s.sweep('stopped', 124) = 'start');
+  perform _m065s.post('loading', 126, 'b0000002'); perform _m065s.post('parked', 137, 'b0000002');
+  perform _m065s.ok('S21 it sleeps again', (_m065s.post('ask_sleep', 142, 'b0000002')->>'sleep')::boolean
+                    and screening_v2.phone_inbound_server_suspended('aaaaaa1', _m065s.at(146)));
+  perform _m065s.ok('S21 the next caller gets it', _m065s.take('r6', 150));
+  r := screening_v2.phone_inbound_server_health(_m065s.at(151))->'servers'->0;
+  perform _m065s.ok('S21 all four counted', (r->>'starts_refused_24h')::integer = 4, r::text);
+  r := screening_v2.phone_inbound_server_health(_m065s.at(86400 + 110))->'servers'->0;
+  perform _m065s.ok('S21 a day later only the last', (r->>'starts_refused_24h')::integer = 1, r::text);
+
+  -- The API died after one refusal: the sweep alone does it, a minute later.
+  perform _m065s.fresh(); perform _m065s.take('r7', 100); perform _m065s.refused(100.1);
+  perform _m065s.ok('S21 alone, not yet', _m065s.sweep('suspended', 155) = '-');
+  perform _m065s.ok('S21 alone', _m065s.sweep('suspended', 161) = 'stop');
+  -- Fly refuses the stop too: asked again every minute, and nobody waits for this machine meanwhile.
+  perform _m065s.ok('S21 the stop again, not at once', _m065s.sweep('suspended', 190) = '-');
+  perform _m065s.ok('S21 the stop again', _m065s.sweep('suspended', 222) = 'stop' and _m065s.sweep('suspended', 283) = 'stop');
+  perform _m065s.ok('S21 then cold', _m065s.sweep('stopped', 290) = 'start');
+  -- The cold start is refused as well: the usual growing pauses, the machine stays stopped.
+  perform _m065s.refused(290.2);
+  perform _m065s.ok('S21 refused cold', _m065s.sweep('stopped', 300) = '-' and _m065s.sweep('stopped', 415) = 'start');
+
+  -- Never on a machine Fly calls started, and a call that was refused is not a call that is on.
+  perform _m065s.fresh(); perform _m065s.take('r8', 100); perform _m065s.refused(100.1);
+  perform screening_v2.phone_inbound_server_release(_m065s.cu('r8'));
+  -- (S08 left a call on record. It protects a machine that runs, and did not hold back the ones asleep above.)
+  perform _m065s.ok('S21 a call is on record', exists (select 1 from screening_v2.phone_call_attempts a
+                    where a.kind = 'inbound' and (a.ended_at is null or a.ended_at > _m065s.at(-139))));
+  perform _m065s.ok('S21 not when it runs', _m065s.sweep('started', 161) = '-' and (_m065s.r()).phase = 'suspended'
+                    and (_m065s.r()).refused_tries = 1);
+  perform _m065s.ok('S21 an unknown machine', not screening_v2.phone_inbound_server_start_refused('zzzzzz9', 412, _m065s.at(1)));
+  perform _m065s.ok('S21 no status', _m065s.refused(170, null) and (_m065s.r()).last_refused_status is null);
+end;
+$$;
+
 -- ── S20 catalog ──────────────────────────────────────────────────────
 do $$
 declare f record; n integer := 0;
@@ -653,11 +735,11 @@ begin
     perform _m065s.ok('S20 closed ' || f.proname, not has_function_privilege('anon', f.oid, 'execute')
                       and not has_function_privilege('authenticated', f.oid, 'execute'));
     perform _m065s.ok('S20 path ' || f.proname, 'search_path=pg_catalog, screening_v2' = any (f.proconfig));
-    perform _m065s.ok('S20 no clock ' || f.proname, 
+    perform _m065s.ok('S20 no clock ' || f.proname,
                       f.prosrc !~* '\m(now\(\)|clock_timestamp|current_timestamp|localtimestamp|statement_timestamp)');
     perform _m065s.ok('S20 no catch-all ' || f.proname, f.prosrc !~* 'when\s+others');
   end loop;
-  perform _m065s.ok('S20 all found', n = 16, n::text);
+  perform _m065s.ok('S20 all found', n = 18, n::text);
   perform _m065s.ok('S20 lock limit is the function''s own', (select 'lock_timeout=300ms' = any (proconfig) from pg_proc
                     where oid = 'screening_v2.phone_inbound_server_take(text,timestamptz)'::regprocedure));
   perform _m065s.ok('S20 tables closed', (select bool_and(c.relrowsecurity) and count(*) = 2 from pg_class c

@@ -77,6 +77,10 @@ create table if not exists screening_v2.phone_inbound_server (
   alarm                   text        null,
   alarm_at                timestamptz null,
   fly_auth_failed_at      timestamptz null,
+  refused_since           timestamptz null,
+  refused_tries           integer     not null default 0,
+  last_refused_status     integer     null,
+  refused_times           timestamptz[] not null default '{}',
   updated_at              timestamptz not null,
   constraint chk_phone_inbound_server_machine check (machine_id ~ '^[a-z0-9]{6,32}$'),
   constraint chk_phone_inbound_server_boot check (boot_id is null or boot_id ~ '^[0-9a-f-]{8,64}$'),
@@ -107,6 +111,9 @@ comment on column screening_v2.phone_inbound_server.last_wake_ms is
   'the first message of the woken worker.';
 comment on column screening_v2.phone_inbound_server.idle_since is
   '0258: awake since then with no call and no sleep, whatever the phase was in between.';
+comment on column screening_v2.phone_inbound_server.refused_since is
+  '0258: the first start Fly refused since the worker was last heard, with refused_tries of them. refused_times '
+  'keeps those of the last 24 hours, at most 100. last_refused_status is empty when Fly gave no answer.';
 comment on column screening_v2.phone_inbound_server.unclaimable_max_seconds is
   '0258: the longest stretch of unclaimable_day (IST, 09:00 to 21:00) in which the machine was loading, '
   'falling asleep, finishing or stopped. Time spent on a call is not counted.';
@@ -508,6 +515,7 @@ begin
          last_check_ok = v.last_check_ok, last_check_code = v.last_check_code,
          alarm = v.alarm, alarm_at = v.alarm_at,
          want_start = v.want_start, start_tries = v.start_tries, idle_since = v.idle_since,
+         refused_since = null, refused_tries = 0,
          last_post_at = p_now, updated_at = p_now
    where s.machine_id = p_machine_id;
 
@@ -541,6 +549,57 @@ $$;
 -- a server that stays awake. Answers what the API must do at Fly, [{"machine_id","action":"start"|"stop"}].
 -- The row is changed first and in this one statement, so an order to stop exists only for a machine no
 -- caller can take any more. A row someone else is writing is left for the next pass.
+-- A start did not work. The row stays as it is: the claim runs out or is given back, and the next caller may
+-- try at once. What follows is phone_inbound_server_start_again and, in the end, the sweep.
+create or replace function screening_v2.phone_inbound_server_start_refused(p_machine_id text, p_status integer, p_now timestamptz)
+returns boolean
+language plpgsql
+volatile
+security definer
+set search_path = pg_catalog, screening_v2
+set lock_timeout = '300ms'
+as $$
+begin
+  if p_now is null or not isfinite(p_now) then
+    return false;
+  end if;
+  update screening_v2.phone_inbound_server s
+     set refused_since       = coalesce(s.refused_since, p_now),
+         refused_tries       = s.refused_tries + 1,
+         last_refused_status = p_status,
+         refused_times       = array(select t from unnest(s.refused_times || p_now) t
+                                      where t > p_now - interval '24 hours' order by t desc limit 100),
+         updated_at          = p_now
+   where s.machine_id = p_machine_id;
+  return found;
+end;
+$$;
+
+-- May this API try the refused start again? Not once the worker has been heard, and not beside a call that
+-- holds the machine by now: that call sends its own start.
+create or replace function screening_v2.phone_inbound_server_start_again(p_machine_id text, p_call_uuid text, p_now timestamptz)
+returns boolean
+language plpgsql
+volatile
+security definer
+set search_path = pg_catalog, screening_v2
+set lock_timeout = '300ms'
+as $$
+begin
+  if p_now is null or not isfinite(p_now) then
+    return false;
+  end if;
+  update screening_v2.phone_inbound_server s
+     set last_start_at = p_now, updated_at = p_now
+   where s.machine_id = p_machine_id
+     and s.refused_since is not null
+     and s.phase in ('suspended','claimed')
+     and (s.claim_call_uuid is null or s.claim_call_uuid = p_call_uuid
+          or s.claimed_at <= p_now - screening_v2.phone_inbound_claim_ttl());
+  return found;
+end;
+$$;
+
 create or replace function screening_v2.phone_inbound_server_sweep(
   p_machines    jsonb,
   p_mode        text,
@@ -634,6 +693,22 @@ begin
       end if;
       v.phase := 'suspended'; v.phase_at := p_now;
       v.claim_call_uuid := null; v.claim_kind := null; v.claimed_at := null;
+    end if;
+
+    -- Asleep, and Fly will not start it: four refusals, or a minute without a word after the first (the API that
+    -- was to try again is gone). It is stopped, which drops its memory, and started cold. Nothing runs in a
+    -- machine that is asleep, so there is no call and no recording here to wait for.
+    if m.state = 'suspended' and v.phase = 'suspended' and v.claim_call_uuid is null
+       and (v.refused_since <= p_now - interval '60 seconds'
+            or (v.refused_tries >= 4 and v.refused_since <= p_now - interval '15 seconds')) then
+      v.phase := 'stopped'; v.phase_at := p_now;
+      v.want_start := true; v.start_tries := 0; v.last_start_at := null;
+      v.refused_since := null; v.refused_tries := 0;
+      v.alarm := 'phone_inbound_start_refused'; v.alarm_at := p_now;
+      v_act := 'stop';
+    elsif m.state = 'suspended' and v.phase = 'stopped' and v.phase_at <= p_now - interval '60 seconds' then
+      -- That stop did not work.
+      v.phase_at := p_now; v_act := 'stop';
     end if;
 
     -- Stopped is not asleep: its memory is gone, or its process ends again and again until Fly gives up. Nobody
@@ -733,6 +808,7 @@ begin
            claim_seen_ms = v.claim_seen_ms,
            last_start_at = v.last_start_at, start_tries = v.start_tries, want_start = v.want_start,
            restarts_hour = v.restarts_hour, restart_at = v.restart_at,
+           refused_since = v.refused_since, refused_tries = v.refused_tries,
            last_check_at = v.last_check_at, last_check_ok = v.last_check_ok, last_check_code = v.last_check_code,
            alarm = v.alarm, alarm_at = v.alarm_at, updated_at = p_now
      where s.machine_id = m.id;
@@ -793,6 +869,9 @@ begin
                       case when s.unclaimable_since is not null
                            then screening_v2.phone_inbound_calling_seconds(s.unclaimable_since, p_now) else 0 end),
            'restarts_hour', case when s.restart_at > p_now - interval '1 hour' then s.restarts_hour else 0 end,
+           'last_start_refused_at', (select max(t) from unnest(s.refused_times) t),
+           'last_start_refused_status', s.last_refused_status,
+           'starts_refused_24h', (select count(*) from unnest(s.refused_times) t where t > p_now - interval '24 hours'),
            'alarm', s.alarm,
            'alarm_at', s.alarm_at,
            'fly_auth_failed_at', s.fly_auth_failed_at) order by s.machine_id), '[]'::jsonb)
@@ -884,6 +963,8 @@ revoke all on function screening_v2.phone_inbound_wake(text, text, timestamptz) 
 revoke all on function screening_v2.phone_inbound_server_claim(text) from public, anon, authenticated;
 revoke all on function screening_v2.phone_inbound_server_post(text, text, text, text, boolean, timestamptz) from public, anon, authenticated;
 revoke all on function screening_v2.phone_inbound_server_suspended(text, timestamptz) from public, anon, authenticated;
+revoke all on function screening_v2.phone_inbound_server_start_refused(text, integer, timestamptz) from public, anon, authenticated;
+revoke all on function screening_v2.phone_inbound_server_start_again(text, text, timestamptz) from public, anon, authenticated;
 revoke all on function screening_v2.phone_inbound_server_sweep(jsonb, text, timestamptz, timestamptz) from public, anon, authenticated;
 revoke all on function screening_v2.phone_inbound_server_fly_auth(boolean, timestamptz) from public, anon, authenticated;
 revoke all on function screening_v2.phone_inbound_server_health(timestamptz) from public, anon, authenticated;
@@ -896,6 +977,8 @@ grant execute on function screening_v2.phone_inbound_wake(text, text, timestampt
 grant execute on function screening_v2.phone_inbound_server_claim(text) to service_role;
 grant execute on function screening_v2.phone_inbound_server_post(text, text, text, text, boolean, timestamptz) to service_role;
 grant execute on function screening_v2.phone_inbound_server_suspended(text, timestamptz) to service_role;
+grant execute on function screening_v2.phone_inbound_server_start_refused(text, integer, timestamptz) to service_role;
+grant execute on function screening_v2.phone_inbound_server_start_again(text, text, timestamptz) to service_role;
 grant execute on function screening_v2.phone_inbound_server_sweep(jsonb, text, timestamptz, timestamptz) to service_role;
 grant execute on function screening_v2.phone_inbound_server_fly_auth(boolean, timestamptz) to service_role;
 grant execute on function screening_v2.phone_inbound_server_health(timestamptz) to service_role;

@@ -17,6 +17,7 @@ import { inboundServerLogger, type Logger } from './log.js';
 import { createPilotList, type PilotList } from './pilot.js';
 import { createInboundServer, SERVER_OFF } from './server.js';
 import { putToSleep } from './sleep.js';
+import { createInboundStarter } from './starter.js';
 import { createInboundServerStore, type InboundServerStore, type WorkerPost, type WorkerPostAnswer } from './store.js';
 import { runInboundSweep, type SweepResult } from './sweep.js';
 import type { PhoneInboundServer } from './types.js';
@@ -65,15 +66,17 @@ export function createInboundServerRuntime(deps: InboundServerRuntimeDeps = {}):
   const store = deps.store ?? defaultStore();
   const fly = deps.fly ?? createInboundFly({ app: config.app ?? 'none', token: config.token });
   const pilot = deps.pilot ?? createPilotList(() => store.pilotDigests(now(), 5_000), now);
+  let stopping = false;
+  let sweepNow = (): void => {};
+  const starter = createInboundStarter({ store, fly, log, now, sleep, stopping: () => stopping, sweepNow: () => { sweepNow(); } });
   const server = config.state === 'ok'
-    ? createInboundServer({ store, fly, digests: () => pilot.digests(), log, now, sleep }) : SERVER_OFF;
+    ? createInboundServer({ store, starter, digests: () => pilot.digests(), log, now, sleep }) : SERVER_OFF;
   // The lease check allows letters, digits, dot, colon, dash.
   const owner = `inbound-${process.pid}-${randomUUID()}`;
   const memory = { authTold: false };
-  let stopping = false;
 
   const sweepOnce = (): Promise<SweepResult> => runInboundSweep(
-    { store, fly, log, mode: config.mode, owner, now, sleep, stopping: () => stopping }, memory);
+    { store, fly, starter, log, mode: config.mode, owner, now, sleep, stopping: () => stopping }, memory);
 
   const scheduler = config.app === null ? null : createLoopScheduler({
     ...deps.scheduler,
@@ -84,6 +87,8 @@ export function createInboundServerRuntime(deps: InboundServerRuntimeDeps = {}):
       { name: PILOT_LOOP, intervalMs: PILOT_INTERVAL_MS, idleCeilingMs: SWEEP_INTERVAL_MS, tick: async () => { await pilot.refresh(); return true; } },
     ],
   });
+
+  sweepNow = () => { scheduler?.wake(SERVER_LOOP); };
 
   return {
     config,
