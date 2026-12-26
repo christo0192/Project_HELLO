@@ -600,10 +600,19 @@ jobs:
             echo "::error::empty pre-release watermark - the deploy step's output did not arrive; refusing to verify"; exit 1
           fi
           end=$(( $(date -u +%s) + WAIT_SEC ))
-          machines="$(flyctl machine list -a "$APP" --json | jq -r '.[] | select(.state != "destroyed") | .id')"
+          list="$(flyctl machine list -a "$APP" --json)"
+          machines="$(printf '%s' "$list" | jq -r '.[] | select(.state != "destroyed") | .id')"
           if [ -z "$machines" ]; then
             echo "::error::$APP has no machine"; exit 1
           fi
+          # The machine's own setting, not the file's: with Fly's 3 restarts the fourth call in a
+          # short time would leave it stopped, and with another policy it could not stay stopped.
+          for m in $machines; do
+            restart="$(printf '%s' "$list" | jq -r --arg m "$m" '.[] | select(.id == $m) | "\(.config.restart.policy // "none") \(.config.restart.max_retries // "none")"')"
+            if [ "$restart" != "on-failure 100" ]; then
+              echo "::error::$m runs with restart '$restart', fly.phone-inbound.toml says 'on-failure 100'"; exit 1
+            fi
+          done
           for m in $machines; do
             state="$(flyctl machine list -a "$APP" --json | jq -r --arg m "$m" '.[] | select(.id == $m) | .state')"
             case "$state" in

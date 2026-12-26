@@ -1006,9 +1006,10 @@ const posixPath = (p) => p.replace(/\\/g, "/");
   // Where jq is missing (a Windows checkout) a stand-in answers the two filters this step uses.
   const jq = hasJq ? {} : { jq: [
     "#!/usr/bin/env bash", 'm=""; [ "$2" = "--arg" ] && m="$4"',
-    "node -e 'const l=JSON.parse(require(\"fs\").readFileSync(0,\"utf8\"));const m=process.argv[1];for(const x of l){if(m){if(x.id===m)console.log(x.state)}else if(x.state!==\"destroyed\")console.log(x.id)}' \"$m\"",
+    'r=""; case "$*" in *restart*) r=1 ;; esac',
+    "node -e 'const l=JSON.parse(require(\"fs\").readFileSync(0,\"utf8\"));const m=process.argv[1];const r=process.argv[2];for(const x of l){if(r){if(x.id===m)console.log((x.config?.restart?.policy??\"none\")+\" \"+(x.config?.restart?.max_retries??\"none\"))}else if(m){if(x.id===m)console.log(x.state)}else if(x.state!==\"destroyed\")console.log(x.id)}' \"$m\" \"$r\"",
   ].join("\n") };
-  const prove = ({ first, after, log, sleepsAt = 3, watermark = "2026-01-01T00:00:00", wait = "90" }) => runScript(verify, {
+  const prove = ({ first, after, log, sleepsAt = 3, watermark = "2026-01-01T00:00:00", wait = "90", restart = { policy: "on-failure", max_retries: 100 } }) => runScript(verify, {
     ...jq,
     sleep: "#!/usr/bin/env bash\nexec /usr/bin/sleep 0.2\n",
     flyctl: [
@@ -1017,11 +1018,11 @@ const posixPath = (p) => p.replace(/\\/g, "/");
       'n=$(cat "$STUB/n" 2>/dev/null || echo 0)',
       'case "$1 $2" in',
       `  "machine list") echo $((n+1)) > "$STUB/n"; s=${JSON.stringify(first)}; if [ "$n" -ge 2 ]; then s=started; fi; if [ "$n" -ge ${sleepsAt} ]; then s=${JSON.stringify(after)}; fi`,
-      '    if [ "$s" = none ]; then echo "[]"; else echo "[{\\"id\\":\\"m1\\",\\"state\\":\\"$s\\"}]"; fi ;;',
+      '    if [ "$s" = none ]; then echo "[]"; else printf \'[{"id":"m1","state":"%s","config":%s}]\\n\' "$s" "$CONFIG"; fi ;;',
       `  logs*) printf '%b\\n' ${JSON.stringify(log)} ;;`,
       "esac",
     ].join("\n"),
-  }, { WATERMARK: watermark, APP: "stub-app", WAIT_SEC: wait, POLL_SEC: "1" });
+  }, { WATERMARK: watermark, APP: "stub-app", WAIT_SEC: wait, POLL_SEC: "1", CONFIG: JSON.stringify(restart ? { restart } : {}) });
   const parkedLine = "2026-02-01T00:00:00Z app[m1] sin [info] phone_inbound inbound_parked sockets=0";
   const asleep = prove({ first: "suspended", after: "suspended", log: parkedLine });
   ok(asleep.code === 0 && /machine start m1 -a stub-app/.test(asleep.calls), `a machine that was asleep must be started and proven, got ${asleep.code}: ${asleep.out}`);
@@ -1032,6 +1033,15 @@ const posixPath = (p) => p.replace(/\\/g, "/");
   const stays = prove({ first: "suspended", after: "started", log: parkedLine, wait: "2" });
   ok(stays.code !== 0 && /state: started/.test(stays.out), `a machine that never sleeps must fail the job, got ${stays.code}: ${stays.out}`);
   const none = prove({ first: "none", after: "none", log: "" });
+  // What the machine runs with, not what the file says: without a number Fly's own 3 applied.
+  const toml = readFileSync(path.join(root, "app/voice-livekit/fly.phone-inbound.toml"), "utf8");
+  const written = `${(toml.match(/^\s*policy = "([^"]+)"/m) || [])[1]} ${(toml.match(/^\s*retries = (\d+)/m) || [])[1]}`;
+  ok(written === "on-failure 100" && verify.includes(`!= "${written}"`), `the job must compare with what the file says (${written})`);
+  for (const [name, restart] of [["3 restarts", { policy: "on-failure", max_retries: 3 }], ["another policy", { policy: "always", max_retries: 100 }],
+    ["no number", { policy: "on-failure" }], ["no setting", null]]) {
+    const r = prove({ first: "suspended", after: "suspended", log: parkedLine, restart });
+    ok(r.code !== 0 && /runs with restart/.test(r.out) && !/machine start/.test(r.calls), `a machine with ${name} must fail the job before it is started, got ${r.code}: ${r.out}`);
+  }
   // The Actions log is public: of the machine's log only the worker's own code lines are printed.
   const noisy = prove({ first: "suspended", after: "started", wait: "2",
     log: `2026-02-01T00:00:00Z app[m1] sin [info] secret-looking text\n2026-02-01T00:00:00Z app[m1] sin [info] {\"message\": \"phone_inbound words and more\"}\n${parkedLine}` });
