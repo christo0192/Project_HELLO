@@ -38,7 +38,7 @@ supabase_cli start
 bash scripts/test-m065-migration-lock.sh
 bash scripts/test-m065-inbound.sh
 for file in m045_phone_due_assert m064_0250_assert m064_slot_assert m064_reject_assert \
-            phone_optout_pre_consent_assert; do
+            phone_optout_pre_consent_assert phone_optout_indep_assert; do
   log "Running ${file}..."
   docker exec -i "$SUPABASE_DB_CONTAINER" psql -U postgres -d postgres -q -v ON_ERROR_STOP=1 < "$TESTS/$file.sql"
 done
