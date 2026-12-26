@@ -14,8 +14,8 @@
  *                                                is read on every visit as today (one audit row per real
  *                                                view), shown from the cache while it reads; never on
  *                                                focus, never prefetched.
- * The call recordings list (`/phone-attempts`, paged by its own hook) and the R1 rounds (`R1Section`) are
- * not moved here; they read on each visit as before.
+ * The call list (`/phone-attempts`, first page, `usePhoneAttemptHistory`) and the R1 rounds (`R1Section`)
+ * read through the cache imperatively, from their own files: unaudited, fresh 15 s, under this candidate's key.
  *
  * Every key holds EXACTLY what the `api.*` function answered (pages that share a key share one answer);
  * the component picks what it shows. The one exception: an answer of undefined (a malformed adapter) is
@@ -28,7 +28,7 @@ import { api } from '../../api';
 import type { AppealListResponse, AshbyCandidateWorkflowResponse, CandidateDetail, HikuReviewResponse, NoteListResponse, PhoneScreeningsResponse } from '../../types';
 import { areaKeys, FRESH, queryKeys } from './keys';
 import type { QueryPrefix } from './keys';
-import { useAppQuery, useQueryPrefix } from './scope';
+import { markOld, useAppQuery, useQueryPrefix } from './scope';
 import type { AppQueryClient } from './scope';
 
 /** `GET /api/candidates/:id`, as the page and the row prefetch both read it (one key, one shape). */
@@ -120,12 +120,13 @@ export function useCandidatePhoneCyclesQuery(candidateId: string) {
 
 /**
  * After a write on this candidate's phone cycle (call request, re-screen, booking, move, cancel, release,
- * number check), design 4d: the record and every Candidates list read are marked stale, so the next
- * visit reads them again. Nothing is read again now: the page re-reads the card as it always did, and
+ * number check), design 4d: the record, the call list and every Candidates list read are marked stale, so
+ * the next visit reads them again. Nothing is read again now: the page re-reads the card as it always did, and
  * the header keeps what it shows until the next visit, as before the cache.
  */
 export function markCandidateWritten(client: QueryClient, prefix: QueryPrefix, candidateId: string): void {
-  void client.invalidateQueries({ queryKey: queryKeys.candidate(prefix, candidateId), exact: true, refetchType: 'none' });
+  markOld(client, queryKeys.candidate(prefix, candidateId));
+  markOld(client, queryKeys.candidateSub(prefix, candidateId, 'phone-attempts'));
   void client.invalidateQueries({ queryKey: areaKeys.candidates(prefix), refetchType: 'none' });
   void client.invalidateQueries({ queryKey: areaKeys.dashboard(prefix), refetchType: 'none' });
 }
