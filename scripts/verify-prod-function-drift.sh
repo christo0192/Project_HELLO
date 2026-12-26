@@ -172,6 +172,9 @@
 # of its own body, the rule constants on their value. A migration that changes such a value, or gives one of the
 # two server hooks a body, changes its line here. Appended at the end only.
 #
+# 0257 (M065, requests on an inbound screening) re-declares ten more the same way, on the same marker, and adds
+# three functions, each pinned on a word of its own body. Appended at the end only.
+#
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
 # regprocedure cast" means in the notes above. No PII is queried or printed.
@@ -324,6 +327,19 @@ CHECKS=(
   "screening_v2.phone_inbound_mark_barrier(text,timestamptz)|not_live"
   "screening_v2.phone_session_inbound_context(uuid)|inbound_dialled_before"
   "screening_v2.phone_inbound_orphan_read(uuid[])|unnest"
+  "screening_v2.phone_callback_hangup(text,integer,timestamptz)|M065 inbound"
+  "screening_v2.phone_callback_digits(text,text,text,timestamptz)|M065 inbound"
+  "screening_v2.phone_callback_report(date,date)|M065 inbound"
+  "screening_v2.phone_callback_press(uuid,timestamptz)|M065 inbound"
+  "screening_v2.whatsapp_tap_press(uuid,timestamptz)|M065 inbound"
+  "screening_v2.partner_press_call_now(uuid,uuid,timestamptz)|M065 inbound"
+  "screening_v2.schedule_phone_appointment(uuid,timestamptz,timestamptz,text,uuid,integer,timestamptz)|M065 inbound"
+  "screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)|M065 inbound"
+  "screening_v2.whatsapp_plan(timestamptz,integer,integer,integer,boolean,text[])|M065 inbound"
+  "screening_v2.confirm_candidate_voice_callback(uuid,timestamptz,timestamptz)|M065 inbound"
+  "screening_v2.phone_inbound_mark_bridged(text,timestamptz)|not_answered"
+  "screening_v2.phone_inbound_bot_lost(text,timestamptz)|greeted_at = p_now"
+  "screening_v2.phone_inbound_guard_hold(uuid)|phone_inbound_unbridged_guard"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

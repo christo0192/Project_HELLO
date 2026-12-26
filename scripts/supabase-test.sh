@@ -1482,15 +1482,16 @@ log '0255: PASS — the put-back assertions ran against the complete migration c
 # =====================================================================
 # 0256 (M065): a candidate calls in - with inbound off every outbound event gives the same answer and the same
 # rows as without the new lines; who is calling, the decision, the admission, every way an inbound call can end,
-# the counters and the sweeps; then the rollback file itself. Self-contained, one rolled-back transaction.
+# the counters and the sweeps. 0257: every request on such a screening, and a lost bot. Each with its rollback file.
+# Self-contained, one rolled-back transaction each.
 # =====================================================================
-log '0256: inbound screening assertions...'
+log '0256 and 0257: inbound screening assertions...'
 env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m065-inbound.sh 2>&1 | tee -a "$RESULTS_FILE"
 if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-  log 'ERROR: 0256 inbound screening assertions FAILED.'
+  log 'ERROR: 0256 / 0257 inbound screening assertions FAILED.'
   exit 1
 fi
-log '0256: PASS — the inbound screening assertions ran against the complete migration chain in supabase-check.'
+log '0256 and 0257: PASS — the inbound screening assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # 0256 (M065), independent assertions, written from the promise and not from the migration: scripted outbound
@@ -1521,6 +1522,18 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0165: PASS — Ashby partner API assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0257 (M065): two callbacks of one inbound call at the same moment, with two real sessions. Its rows are
+# committed too, so it runs here, after every other suite, and the TST-15 reset below removes them.
+# =====================================================================
+log '0257: races on an inbound call...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m065-inbound-race.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0257 races on an inbound call FAILED.'
+  exit 1
+fi
+log '0257: PASS — the races on an inbound call ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # TST-15 rollback rehearsal — clean reset / roll-forward / restore

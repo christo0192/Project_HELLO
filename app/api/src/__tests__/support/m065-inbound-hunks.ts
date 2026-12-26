@@ -223,3 +223,237 @@ export const M065_HUNKS: Readonly<Record<string, readonly string[]>> = {
 `,
   ],
 };
+
+/** The hunks of 0257, the same way. See m065-requests-migration.test.ts. */
+export const M065_REQUEST_HUNKS: Readonly<Record<string, readonly string[]>> = {
+  phone_callback_hangup: [
+    `-- ▼ M065 inbound declare
+declare
+  v_end text;
+-- ▲ M065 inbound declare
+`,
+    `  -- ▼ M065 inbound hang-up
+  -- A call the bot took. The call row is locked before the engagement, as a key press does: a caller who presses
+  -- 1 and hangs up at once must not make the two wait for each other. Answered: a conversation took place,
+  -- whatever order the callbacks came in. Not answered: the caller left before the bridge and everything goes
+  -- back. An outcome another path wrote is never changed.
+  perform 1 from screening_v2.phone_inbound_calls i
+    where i.plivo_call_uuid = p_call_uuid and i.outcome is null and i.step <> 'confirm_9'
+      and i.inbound_attempt_id is not null
+      and (i.route = 'bot' or i.bot_fallback = 'caller_left')
+    for update;
+  if found then
+    v_end := screening_v2.end_phone_inbound_attempt_for_call(p_call_uuid, 'caller_left', p_now) ->> 'status';
+    update screening_v2.phone_inbound_calls
+       set outcome = case when v_end = 'answered' then 'bridged' else 'caller_left' end,
+           route   = 'bot'
+     where plivo_call_uuid = p_call_uuid
+       and outcome is null
+       and (v_end = 'answered'
+            or (v_end in ('ended','already_ended') and bot_fallback = 'caller_left'));
+  end if;
+  -- ▲ M065 inbound hang-up
+`,
+  ],
+  phone_callback_digits: [
+    `  -- ▼ M065 inbound keys
+  -- After a bot call that failed the message starts late: the 180 seconds below run from that moment.
+  v_in.created_at := coalesce(v_in.greeted_at, v_in.created_at);
+  -- ▲ M065 inbound keys
+`,
+  ],
+  phone_callback_report: [
+    `                     -- ▼ M065 inbound outcomes
+                     'bridged', count(*) filter (where i.outcome = 'bridged'),
+                     'caller_left', count(*) filter (where i.outcome = 'caller_left'),
+                     -- ▲ M065 inbound outcomes
+`,
+  ],
+  phone_callback_press: [
+    `  -- ▼ M065 inbound press declare
+  v_guard   boolean;
+  -- ▲ M065 inbound press declare
+`,
+    `    -- ▼ M065 inbound press lost bot
+    -- The bot of this very call is gone, but its leg is not reported yet. The answer stays "in a call"; the
+    -- person asked for a call, so a cycle an inbound call opened becomes a normal one and is dialled once the leg ends.
+    if v_in.route = 'bot' and v_in.bot_fallback = 'bot_lost'
+       and screening_v2.phone_inbound_clear_marker(v_peek.id, p_now, false) = 'cleared' then
+      -- The end of the leg puts the saved reason back; this one describes a marked cycle only.
+      update screening_v2.phone_call_attempts
+         set inbound_prior_state_reason = null
+       where id = v_in.inbound_attempt_id and inbound_prior_state_reason = 'inbound_waiting';
+    end if;
+    -- ▲ M065 inbound press lost bot
+`,
+    `    -- ▼ M065 inbound press hold
+    -- "Wrong person" on the last inbound call: a key press from the same phone does not start calls again.
+    elsif screening_v2.phone_inbound_marker_hold(v_eng.id, false) is not null then
+      v_out := 'closed';
+    -- ▲ M065 inbound press hold
+`,
+    `                                     -- ▼ M065 inbound infra read
+                                     -- A call of theirs that never reached the bot is not a dial of ours that failed.
+                                     and a.kind <> 'inbound'
+                                     -- ▲ M065 inbound infra read
+`,
+    `                             -- ▼ M065 inbound infra read
+                             -- A call of theirs that never reached the bot is not a dial of ours that failed.
+                             and a.kind <> 'inbound'
+                             -- ▲ M065 inbound infra read
+`,
+    `        -- ▼ M065 inbound press guard
+        -- The two minutes our own end of a failed bridge leaves behind do not refuse a request: it is honoured
+        -- now, and the wait itself stays (below).
+        v_guard := screening_v2.phone_inbound_guard_hold(v_eng.id);
+        v_shape := v_shape or v_guard;
+        -- ▲ M065 inbound press guard
+`,
+    `            -- ▼ M065 inbound press clear
+            -- An honoured request makes an inbound-only cycle a normal one. Any refusal below undoes it.
+            perform screening_v2.phone_inbound_clear_marker(v_eng.id, p_now, false);
+            -- ▲ M065 inbound press clear
+`,
+    `            -- ▼ M065 inbound press line
+            -- Their line may still be busy with the message or our closing words: no dial before the wait is over.
+            if v_guard and v_eng.next_eligible_at > p_now then
+              update screening_v2.phone_engagements
+                 set next_eligible_at = greatest(v_eng.next_eligible_at, p_now + interval '20 seconds')
+               where id = v_eng.id;
+            end if;
+            -- ▲ M065 inbound press line
+`,
+  ],
+  whatsapp_tap_press: [
+    `  -- ▼ M065 inbound tap declare
+  v_guard   boolean;
+  -- ▲ M065 inbound tap declare
+`,
+    `    -- ▼ M065 inbound tap hold
+    -- "Wrong person" on the last inbound call: a tap from the same phone does not start calls again.
+    elsif screening_v2.phone_inbound_marker_hold(v_eng.id, false) is not null then
+      v_out := 'closed';
+    -- ▲ M065 inbound tap hold
+`,
+    `                                     -- ▼ M065 inbound infra read
+                                     -- A call of theirs that never reached the bot is not a dial of ours that failed.
+                                     and a.kind <> 'inbound'
+                                     -- ▲ M065 inbound infra read
+`,
+    `        -- ▼ M065 inbound tap guard
+        -- The two minutes our own end of a failed bridge leaves behind do not refuse a request: it is honoured
+        -- now, and the wait itself stays (below).
+        v_guard := screening_v2.phone_inbound_guard_hold(v_eng.id);
+        v_park := v_park or v_guard;
+        -- ▲ M065 inbound tap guard
+`,
+    `            -- ▼ M065 inbound tap clear
+            -- An honoured request makes an inbound-only cycle a normal one. Any refusal below undoes it.
+            perform screening_v2.phone_inbound_clear_marker(v_eng.id, p_now, false);
+            -- ▲ M065 inbound tap clear
+`,
+    `            -- ▼ M065 inbound tap line
+            -- Their line may still be busy with the message or our closing words: no dial before the wait is over.
+            if v_guard and v_eng.next_eligible_at > p_now then
+              update screening_v2.phone_engagements
+                 set next_eligible_at = greatest(v_eng.next_eligible_at, p_now + interval '20 seconds')
+               where id = v_eng.id;
+            end if;
+            -- ▲ M065 inbound tap line
+`,
+  ],
+  partner_press_call_now: [
+    `              -- ▼ M065 inbound call now read
+              -- A marked cycle is decided by the test in the block below, after the marker is cleared.
+              and not v_eng.inbound_only
+              -- ▲ M065 inbound call now read
+`,
+    `            -- ▼ M065 inbound call now clear
+            -- An honoured request makes an inbound-only cycle a normal one. Any refusal below undoes it.
+            perform screening_v2.phone_inbound_clear_marker(v_eng.id, p_now, true);
+            -- ▲ M065 inbound call now clear
+`,
+  ],
+  schedule_phone_appointment: [
+    `  -- ▼ M065 inbound booking declare
+  v_hold    text;
+  -- ▲ M065 inbound booking declare
+`,
+    `  -- ▼ M065 inbound booking hold
+  -- A cycle opened by an inbound call: no slot for a person who asked not to be called, nor (unless the team
+  -- books it) after "wrong person". A booking on any other engagement is unchanged.
+  if v_eng.inbound_only then
+    v_hold := screening_v2.phone_inbound_marker_hold(v_eng.id, p_source = 'hr_manual');
+    if v_hold is not null then
+      return jsonb_build_object('status', 'engagement_terminal',
+                                'state', case when v_hold = 'suppressed' then 'opted_out' else v_eng.state end);
+    end if;
+  end if;
+  -- ▲ M065 inbound booking hold
+`,
+    `  -- ▼ M065 inbound booking clear
+  if v_eng.inbound_only then
+    perform screening_v2.phone_inbound_clear_marker(v_eng.id, p_now, p_source = 'hr_manual');
+  end if;
+  -- ▲ M065 inbound booking clear
+`,
+  ],
+  request_phone_rescreen: [
+    `    -- ▼ M065 inbound convert
+    if v_prev.inbound_only then
+      if screening_v2.phone_inbound_clear_marker(v_prev.id, p_now, true) = 'suppressed' then
+        return jsonb_build_object('status', 'opted_out');
+      end if;
+      insert into screening_v2.audit_events
+        (actor_id, actor_type, action, target_type, target_id, result, metadata)
+      values
+        (coalesce(p_actor_id, '00000000-0000-0000-0000-000000000000'::uuid),
+         case when p_actor_id is null then 'system' else 'recruiter' end,
+         'phone_rescreen_requested', 'phone_engagement', v_prev.id::text, 'success',
+         jsonb_build_object('application_link_id', v_link.id, 'cycle_number', v_prev.cycle_number,
+           'source', p_source, 'reason', p_reason, 'converted_inbound_only', true));
+      return jsonb_build_object('status', 'ok', 'engagement_id', v_prev.id,
+        'cycle_number', v_prev.cycle_number, 'predecessor_engagement_id',
+        (select e.id from screening_v2.phone_engagements e
+          where e.application_link_id = v_link.id and e.cycle_number < v_prev.cycle_number
+          order by e.cycle_number desc, e.created_at desc, e.id desc limit 1),
+        'prerequisite_status', 'eligible');
+    end if;
+    -- ▲ M065 inbound convert
+`,
+  ],
+  whatsapp_plan: [
+    `         -- ▼ M065 inbound cold question
+         -- Nothing dials a cycle an inbound call opened, so nobody is asked whether we may.
+         and not e.inbound_only
+         -- ▲ M065 inbound cold question
+`,
+  ],
+  confirm_candidate_voice_callback: [
+    `  -- ▼ M065 inbound booking hold
+  -- On a call the person placed: no slot for somebody who asked not to be called, whichever screening is
+  -- open, nor after "wrong person". Nothing is written; the call goes on.
+  if v_attempt.kind = 'inbound' then
+    if exists (select 1
+                 from screening_v2.candidates c
+                 join screening_v2.phone_suppressions s
+                   on s.candidate_id = c.id or s.phone_sha256 = screening_v2.sha256_hex(c.phone_e164)
+                where c.id = v_eng.candidate_id) then
+      return jsonb_build_object('status', 'engagement_terminal', 'state', 'opted_out');
+    end if;
+    if screening_v2.phone_inbound_marker_hold(v_eng.id, false) is not null then
+      return jsonb_build_object('status', 'engagement_terminal', 'state', v_eng.state);
+    end if;
+  end if;
+  -- ▲ M065 inbound booking hold
+`,
+    `  -- ▼ M065 inbound booking clear
+  -- Every refusal is behind us: the booking is honoured, so an inbound-only cycle becomes a normal one.
+  if v_eng.inbound_only
+     and screening_v2.phone_inbound_clear_marker(v_eng.id, p_now, false) not in ('cleared','not_marked') then
+    return jsonb_build_object('status', 'engagement_terminal', 'state', v_eng.state);
+  end if;
+  -- ▲ M065 inbound booking clear
+`,
+  ],
+};
