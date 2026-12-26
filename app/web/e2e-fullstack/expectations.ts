@@ -185,6 +185,10 @@ export const CALLS: Record<string, CallRow[]> = {
     call('what the bots know', 'GET', '/api/bot-knowledge/items', per(200, 403, 403, 403)),
     call('writing what the bots know', 'POST', '/api/bot-knowledge/items', per(400, 403, 403, 403)),
     call('who may use Bot knowledge', 'PUT', '/api/bot-knowledge/settings', per(400, 403, 403, 403)),
+    // M067: the server setting is off here, so an admin is told so and everybody else is refused before that.
+    call('the sources the bots read', 'GET', '/api/bot-knowledge/sources', per(503, 403, 403, 403)),
+    call('adding a source', 'POST', '/api/bot-knowledge/sources/link', per(503, 403, 403, 403)),
+    call('the Sources switch', 'PUT', '/api/bot-knowledge/sources/switch', per(503, 403, 403, 403)),
     call('Hiku’s change log', 'GET', '/api/hiku/changes', per(200, 404, 404, 403)),
     call('Hiku’s database reads', 'POST', '/api/hiku/reads/db-query', per(400, 404, 403, 403)),
     call('Hiku’s email drafts', 'POST', '/api/hiku/email-draft', per(400, 404, 403, 403)),
