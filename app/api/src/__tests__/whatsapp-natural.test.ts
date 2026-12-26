@@ -19,7 +19,7 @@ import { readNatural } from '../integrations/whatsapp/natural-read.js';
 import { createTickMemory, TICK_MEMORY } from '../integrations/whatsapp/natural-ticks.js';
 import { NATURAL_WAKE_MS, wakeChatAfterQuiet, withNaturalLexyTurns, withNaturalTurns } from '../integrations/whatsapp/natural-turns.js';
 import { panelMessages, parseRolePayload, renderReply } from '../integrations/whatsapp/render.js';
-import { showTypingWith } from '../integrations/whatsapp/runtime.js';
+import { createWhatsappRuntime, showTypingWith } from '../integrations/whatsapp/runtime.js';
 import { runSenderTick, sha256Hex } from '../integrations/whatsapp/sender.js';
 import { voicesOf, type ClaimedChat, type ClaimedLexyChat, type LexyStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
 import * as texts from '../integrations/whatsapp/texts-natural.js';
@@ -371,5 +371,32 @@ describe('N13: the webhook and Try it', () => {
       expect(await run(true, bot)).toBe(texts.NATURAL_FALLBACK);
       expect(await run(false, bot)).not.toBe(texts.NATURAL_FALLBACK);
     }
+  });
+});
+
+describe('N13: the running service', () => {
+  /** A store that only counts calls; every read answers "nothing". */
+  const counting = (calls: string[]) => {
+    const target: Record<string, unknown> = {};
+    for (const k of ['plan', 'claim', 'heartbeat', 'reconcile', 'chatClaim', 'chatSettle', 'naturalClaim', 'naturalSettle', 'firstToday']) {
+      target[k] = async () => { calls.push(k); return { status: 'ok', items: [], count: 0 }; };
+    }
+    return target;
+  };
+  it.each([[undefined, 'chatClaim'], ['false', 'chatClaim'], ['true', 'naturalClaim']] as const)('WHATSAPP_NATURAL_ENABLED=%s: both chat loops claim with %s', async (value, claim) => {
+    const christy: string[] = [];
+    const lexy: string[] = [];
+    const rt = createWhatsappRuntime({
+      env: {
+        WHATSAPP_ENABLED: 'true', WHATSAPP_CHAT_ENABLED: 'true', WHATSAPP_ACCESS_TOKEN: 'token-invented-unit', WHATSAPP_PHONE_NUMBER_ID: PHONE_ID,
+        WHATSAPP_APP_SECRET: SECRET, WHATSAPP_VERIFY_TOKEN: 'verify-token-invented-unit', ...(value === undefined ? {} : { WHATSAPP_NATURAL_ENABLED: value }),
+      } as NodeJS.ProcessEnv,
+      store: counting(christy) as unknown as WhatsappStore, lexyStore: counting(lexy) as unknown as LexyStore, lexyPreflight: null,
+      lexyBooking: () => ({ publicOn: false, bookUrl: null, requireR1Stage: false }), client: { sendTemplate: vi.fn(), sendReply: vi.fn() },
+    })!;
+    await rt.tickAll();
+    await rt.stop();
+    const claims = (c: string[]) => c.filter((k) => k === 'chatClaim' || k === 'naturalClaim');
+    expect([claims(christy), claims(lexy)]).toEqual([[claim], [claim]]);
   });
 });

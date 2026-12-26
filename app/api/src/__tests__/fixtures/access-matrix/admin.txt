@@ -2196,6 +2196,7 @@ own: 200, handler ran
   > caller = {"can_edit_answers":true,"can_invite":true,"can_switch":true,"role":"admin"}
   > config = {"can_send":true,"chat_enabled":true,"lexy_reminder_on":true,"public_booking_on":false,"webhook":true}
   > jobs_without_r1 = []
+  > natural = {"armed":false,"on":false,"version":1}
   > needs_team = 0
   > open_questions = 0
   > sender = {"healthy":false,"last_beat_at":null}
