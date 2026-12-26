@@ -63,7 +63,7 @@ const NEW_FUNCTIONS = [
   'whatsapp_natural_again', 'whatsapp_natural_after', 'whatsapp_natural_chat', 'whatsapp_natural_ask_role',
   'whatsapp_natural_choose', 'whatsapp_natural_pick', 'whatsapp_natural_thumb', 'whatsapp_natural_react',
   'whatsapp_natural_route', 'whatsapp_natural_history', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim',
-  'whatsapp_natural_settle', 'whatsapp_natural_hold', 'whatsapp_natural_expire', 'whatsapp_natural_settle_held',
+  'whatsapp_natural_settle', 'whatsapp_natural_hold', 'whatsapp_natural_expire', 'whatsapp_natural_settle_held', 'whatsapp_natural_wish',
   'whatsapp_natural_not_stop', 'whatsapp_natural_chosen', 'whatsapp_natural_elsewhere',
 ];
 
@@ -103,12 +103,15 @@ describe('N13: the two re-declared functions are 0246 byte for byte plus marked 
     expect(s.residue).toBe(bodyIn(prior, 'whatsapp_book_gate'));
     expect(code(hunk(bodyIn(SQL, 'whatsapp_book_gate'), 'hold')).trim()).toBe(
       "if p_kind in ('initial', 'no_answer_retry', 'scheduled')\n     and screening_v2.whatsapp_natural_hold(p_engagement_id, p_now) is not null then\n    return 'wa_confirm';\n  end if;");
-    for (const [n, off] of [['whatsapp_natural_hold', 'return null;'], ['whatsapp_natural_expire', 'return 0;']] as const) {
-      const b = code(bodyIn(SQL, n));
-      const first = b.slice(b.indexOf('\nbegin\n') + 7).trimStart();
-      expect(first.slice(0, first.indexOf('end if;')), n).toContain('not screening_v2.whatsapp_natural_on() then');
-      expect(first.slice(0, first.indexOf('end if;')), n).toContain(off);
-    }
+    const expire = code(bodyIn(SQL, 'whatsapp_natural_expire'));
+    const first = expire.slice(expire.indexOf('\nbegin\n') + 7).trimStart();
+    expect(first.slice(0, first.indexOf('end if;'))).toContain('not screening_v2.whatsapp_natural_on() then');
+    expect(first.slice(0, first.indexOf('end if;'))).toContain('return 0;');
+    // N45: with the switch off the only hold is a warm application whose question was open when the switch went off
+    const hold = code(bodyIn(SQL, 'whatsapp_natural_hold')).replace(/\s+/g, ' ');
+    const off = hold.slice(hold.indexOf('if not screening_v2.whatsapp_natural_on() then'), hold.indexOf('select e.application_link_id'));
+    expect(off).toContain('return (select');
+    for (const only of ["t.lane = 'warm'", "t.pending_confirm = 'no'", 't.confirm_team_at = t.pending_confirm_at']) expect(off, only).toContain(only);
   });
 
   it('every hunk that acts is behind both arms (the item has `nat`, natural_on is true)', () => {
@@ -239,9 +242,23 @@ describe('the docker harness, its CI job, the assert files and the counts', () =
     expect(HARNESS).toContain("_wn.race_check('$k', true)");
   });
 
+  it('N46: every end-to-end file of natural chat runs in that job, and one that skips itself fails it', () => {
+    const CI = repoFile('.github/workflows/supabase-ci.yml');
+    const job = CI.slice(CI.indexOf('\n  whatsapp-natural-test:'));
+    const step = job.slice(0, job.slice(4).search(/\n {2}[a-z][a-z0-9-]*:\n/) + 4);
+    const suites = readdirSync(fileURLToPath(new URL('.', import.meta.url))).filter((f) => /^whatsapp-indep-.*\.test\.ts$/.test(f));
+    expect(suites).toHaveLength(6);
+    for (const f of ['whatsapp-natural-e2e.test.ts', ...suites]) {
+      // once for vitest, once for the check that it ran in full
+      expect(step.split(`src/__tests__/${f}`).length - 1, f).toBe(2);
+    }
+    expect(step).toContain('WHATSAPP_E2E_PGLITE:');
+    expect(step).toContain('if (!t || passed === 0 || other.length > 0) bad = true;');
+  });
+
   it('has its own Supabase CI job; both path filters name the script and both SQL files', () => {
     const CI = repoFile('.github/workflows/supabase-ci.yml');
-    expect(CI).toMatch(/\n {2}whatsapp-natural-test:\n {4}runs-on: ubuntu-latest\n {4}timeout-minutes: 30\n/);
+    expect(CI).toMatch(/\n {2}whatsapp-natural-test:\n {4}runs-on: ubuntu-latest\n {4}timeout-minutes: 45\n/);
     expect(CI).toContain('        run: bash scripts/test-whatsapp-natural.sh');
     for (const f of ['scripts/test-whatsapp-natural.sh', 'app/supabase/tests/whatsapp_natural_assert.sql', 'app/supabase/tests/whatsapp_natural_race.sql']) {
       expect(CI.split(`      - '${f}'\n`).length - 1, f).toBe(2);

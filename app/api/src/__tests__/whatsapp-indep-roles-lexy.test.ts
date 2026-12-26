@@ -60,7 +60,7 @@ describe.skipIf(!PGLITE_DIR)('two roles, two bots and Lexy, natural chat on', ()
       expect(words(await say(s, a, '2'))).toEqual(['It is a full-time role.']);
       expect(s.turns.at(-1)!.raw).toContain(second);
     }));
-    it.fails('"tomorrow 5 pm": which one; the tap asks that time for that role; "yes" books only that one (the time is lost: "Shall I call you now?" goes instead)', scene(TUE, async (s) => {
+    it('"tomorrow 5 pm": which one; the tap asks that time for that role; "yes" books only that one (N39)', scene(TUE, async (s) => {
       const { a, b } = await two(s);
       const ask = await say(s, a, 'tomorrow 5 pm');
       expect(last(ask).text).toMatch(ROLE);
@@ -94,7 +94,7 @@ describe.skipIf(!PGLITE_DIR)('two roles, two bots and Lexy, natural chat on', ()
       expect((await s.call(a)).list).not.toBe('tap');
       expect((await s.call(b)).list).not.toBe('tap');
     }));
-    it.fails('ignores "which one?" and asks something else: answered, not asked in a loop (N29: v_acting is null, it asks for ever)', scene(TUE, async (s) => {
+    it('ignores "which one?" and asks something else: answered, not asked in a loop (N29)', scene(TUE, async (s) => {
       const { a } = await two(s);
       await say(s, a, 'is it full time?');
       const out = await say(s, a, 'and where is the office?');

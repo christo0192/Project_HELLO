@@ -62,7 +62,7 @@ describe.skipIf(!PGLITE_DIR)('Christy, natural chat on, as candidates type', () 
         expect((await s.thread(p)).opted_out_at ?? null).toBeNull();
       }));
     }
-    it.fails('"no" and the question left unanswered: the automatic call does not ring over it (no ruling: N25 names cold only; it rings about 30 minutes later, as before 0260)', scene(TUE, async (s) => {
+    it('"no" and the question left unanswered: the automatic call does not ring over it (N45)', scene(TUE, async (s) => {
       const p = await plain(s);
       await say(s, p, 'no');
       await neverRings(s, p, '2026-11-03 20:59');
@@ -185,7 +185,7 @@ describe.skipIf(!PGLITE_DIR)('Christy, natural chat on, as candidates type', () 
       expect(last(out).buttons).toContain('Call me now');
       expect((await s.call(p)).list).not.toBe('tap');
     }));
-    it.fails('a thumbs up on the notice and one on the repeat: asked once, not twice (N11: the repeat has another code, so it counts as new)', scene(TUE, async (s) => {
+    it('a thumbs up on the notice and one on the repeat: asked once, not twice, though the repeat has another code (N11, N42)', scene(TUE, async (s) => {
       const p = await s.asked();
       s.advance(30);
       await s.reacts(p, s.shown()[0]!, '👍');
@@ -226,24 +226,24 @@ describe.skipIf(!PGLITE_DIR)('Christy, natural chat on, as candidates type', () 
       }));
     }
     for (const t of ['hanji', 'bilkul', 'done', 'fine', 'yes that works']) {
-      it.fails(`"${t}" books it (the reader does not know the word: it goes to the model)`, scene(TUE, async (s) => {
+      it(`"${t}" books it (N43)`, scene(TUE, async (s) => {
         const { p } = await asked(s);
         await say(s, p, t);
         expect(await s.booking(p)).toBe('2026-11-04 17:00');
       }));
     }
-    it('an unread yes ("hanji") and a model that says "I will call you then": no promise without a booking', scene(TUE, async (s) => {
+    it('an unread yes ("haan bilkul") and a model that says "I will call you then": no promise without a booking', scene(TUE, async (s) => {
       const { p } = await asked(s);
       s.model({ action: 'reply', reply: "Great, I'll call you tomorrow at 5 PM." });
-      const out = await say(s, p, 'hanji');
+      const out = await say(s, p, 'haan bilkul');
       expect(out).toHaveLength(1);
       expect(last(out).text).not.toMatch(/call you tomorrow at 5/);
       expect(await s.booking(p)).toBeNull();
     }));
-    it.fails('an unread yes ("hanji") that the model reads as yes: the ask goes again (only the words "Great." go: they think it is booked)', scene(TUE, async (s) => {
+    it('an unread yes ("haan bilkul") that the model reads as yes: the ask goes again, never only "Great." (N44)', scene(TUE, async (s) => {
       const { p } = await asked(s);
       s.model({ action: 'yes', reply: 'Great.' });
-      const out = await say(s, p, 'hanji');
+      const out = await say(s, p, 'haan bilkul');
       expect(out).toHaveLength(1);
       expect(last(out).buttons.length).toBeGreaterThan(0);
     }));
@@ -762,7 +762,7 @@ describe.skipIf(!PGLITE_DIR)('Christy, natural chat on, as candidates type', () 
       expect(words(await say(s, p, 'call me'))).toEqual([T.T8]);
       await neverRings(s, p);
     }));
-    it.fails('cold and done: "yes" hours after the call gets T8 (silence: the last text was her "I will call you shortly" from before the call)', scene(TUE, async (s) => {
+    it('cold and done: "yes" hours after the call gets T8, though her last text is from before the call (N41)', scene(TUE, async (s) => {
       const p = await s.asked({ lane: 'cold' });
       await say(s, p, 'yes');
       await s.screened(p);

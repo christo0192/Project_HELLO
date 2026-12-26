@@ -60,6 +60,8 @@ export interface ClaimedChat {
   call?: string | null;
   /** M066: the hash of the candidate's newest message, for the ticks. */
   mid_sha?: string | null;
+  /** M066 (N44): "Shall I call you on <day> at <time>?" is still open on this thread. */
+  time_open?: boolean | null;
 }
 
 export interface InboundItem {
@@ -185,9 +187,11 @@ export interface WhatsappStore {
   naturalVoices?(ids: readonly string[]): Promise<Record<string, NaturalVoice>>;
   /** End a turn with nothing sent (set by natural-turns.ts only). */
   chatFinish?(threadId: string, claimedAt: string, now: string): Promise<Json>;
+  /** N44: end a turn with the open question again, or what is true about the call (set by natural-turns.ts only). */
+  chatSettleAgain?(threadId: string, claimedAt: string, xpp: boolean, now: string): Promise<Json>;
 }
 
-export type NaturalSettleFn = 'chat' | 'tap' | 'book' | 'lexy' | 'finish';
+export type NaturalSettleFn = 'chat' | 'tap' | 'book' | 'lexy' | 'again' | 'finish';
 
 /** M066: `whatsapp_natural_voices`'s answer; anything unreadable is left out. */
 export function voicesOf(j: unknown): Record<string, NaturalVoice> {

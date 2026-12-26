@@ -114,7 +114,7 @@ describe('N8, N22: the words of each code', () => {
   });
   it('every nat_ code of the database has words; an unknown one renders nothing', () => {
     const sql = readFileSync(resolve(__dirname, '../../../supabase/migrations/0260_whatsapp_natural_chat.sql'), 'utf8');
-    const codes = [...new Set([...sql.matchAll(/'(nat_[a-z_]+)'/g)].map((m) => m[1]!))].filter((c) => !['nat_quiet', 'nat_media_again', 'nat_role', 'nat_role_act'].includes(c));
+    const codes = [...new Set([...sql.matchAll(/'(nat_[a-z_]+)'/g)].map((m) => m[1]!))].filter((c) => !['nat_quiet', 'nat_media_again', 'nat_role', 'nat_role_act', 'nat_chat'].includes(c));
     expect(codes.length).toBeGreaterThanOrEqual(12);
     for (const code of codes) expect(renderReply(code, null), `0260 sends ${code}`).not.toBeNull();
     expect(renderReply('nat_unknown', null)).toBeNull();

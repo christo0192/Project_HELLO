@@ -304,6 +304,7 @@ describe('0245 accent scores: the functions', () => {
       'phone_callback_press',
       // 0260 (M066, a natural WhatsApp chat): whatsapp-natural-migration.test.ts
       'whatsapp_record_inbound', 'whatsapp_natural_open_ask', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim', 'whatsapp_natural_settle',
+      'whatsapp_book_gate',
     ]);
     expect(ours).toEqual([
       '"screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"',

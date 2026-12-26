@@ -40,6 +40,7 @@ on:
       - 'app/api/src/lib/retention.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-natural-e2e.test.ts'
+      - 'app/api/src/__tests__/**/whatsapp-indep-*'
       - 'app/api/src/integrations/whatsapp/**'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
@@ -131,6 +132,7 @@ on:
       - 'app/api/src/lib/retention.ts'
       - 'app/api/src/__tests__/whatsapp-staff-reply-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-natural-e2e.test.ts'
+      - 'app/api/src/__tests__/**/whatsapp-indep-*'
       - 'app/api/src/integrations/whatsapp/**'
       - 'scripts/test-r1-scorer.sh'
       - 'scripts/test-r1-recordings.sh'
@@ -535,7 +537,7 @@ jobs:
 
   whatsapp-natural-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       # 0260 (M066 release A, a natural WhatsApp chat) re-declares the inbound record every message and button
@@ -546,8 +548,9 @@ jobs:
       # connections at the same moment, that no message is lost, answered twice or deadlocked.
       - name: WhatsApp natural chat 0260 (isolated real Postgres, two connections)
         run: bash scripts/test-whatsapp-natural.sh
-      # Its end-to-end suite (the API against the real chain in PGlite, Meta faked, a scripted model) skips itself
-      # unless WHATSAPP_E2E_PGLITE is set. Here it MUST run in full: a skipped or failed test fails the job.
+      # Its end-to-end suites (the builder's walks and the independent tester's; the API against the real chain in
+      # PGlite, Meta faked, a scripted model) skip themselves unless WHATSAPP_E2E_PGLITE is set. Here every one of
+      # them MUST run in full: a file that is missing, skips or fails a test fails the job (N46).
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -564,23 +567,40 @@ jobs:
         working-directory: app/api
         env:
           WHATSAPP_E2E_PGLITE: ${{ runner.temp }}/pglite
+          WHATSAPP_INDEP_CACHE: ${{ runner.temp }}/indep-cache
         run: |
           npx vitest run --maxWorkers=1 --testTimeout=120000 --reporter=default --reporter=json \
             --outputFile.json="$RUNNER_TEMP/whatsapp-natural-e2e.json" \
-            src/__tests__/whatsapp-natural-e2e.test.ts
+            src/__tests__/whatsapp-natural-e2e.test.ts \
+            src/__tests__/whatsapp-indep-christy.test.ts \
+            src/__tests__/whatsapp-indep-roles-lexy.test.ts \
+            src/__tests__/whatsapp-indep-edges.test.ts \
+            src/__tests__/whatsapp-indep-flip.test.ts \
+            src/__tests__/whatsapp-indep-off.test.ts \
+            src/__tests__/whatsapp-indep-words.test.ts
           cat > "$RUNNER_TEMP/whatsapp-natural-e2e-check.mjs" <<'JS'
           import { readFileSync } from 'node:fs';
-          const [report, file] = process.argv.slice(2);
+          const [report, ...files] = process.argv.slice(2);
           const r = JSON.parse(readFileSync(report, 'utf8'));
-          const t = (r.testResults ?? []).find((x) => String(x.name).replace(/\\/g, '/').endsWith(file));
-          const results = t?.assertionResults ?? [];
-          const passed = results.filter((a) => a.status === 'passed').length;
-          const other = results.filter((a) => a.status !== 'passed').map((a) => a.status);
-          console.log(`${file}: ${passed} passed, ${other.length} not passed (${[...new Set(other)].join(', ') || 'none'})`);
-          if (!t || passed === 0 || other.length > 0) { console.error('the natural chat e2e suite must run in full here'); process.exit(1); }
+          let bad = files.length === 0;
+          for (const file of files) {
+            const t = (r.testResults ?? []).find((x) => String(x.name).replace(/\\/g, '/').endsWith(file));
+            const results = t?.assertionResults ?? [];
+            const passed = results.filter((a) => a.status === 'passed').length;
+            const other = results.filter((a) => a.status !== 'passed').map((a) => a.status);
+            console.log(`${file}: ${passed} passed, ${other.length} not passed (${[...new Set(other)].join(', ') || 'none'})`);
+            if (!t || passed === 0 || other.length > 0) bad = true;
+          }
+          if (bad) { console.error('the natural chat e2e suites must run in full here'); process.exit(1); }
           JS
           node "$RUNNER_TEMP/whatsapp-natural-e2e-check.mjs" "$RUNNER_TEMP/whatsapp-natural-e2e.json" \
-            src/__tests__/whatsapp-natural-e2e.test.ts
+            src/__tests__/whatsapp-natural-e2e.test.ts \
+            src/__tests__/whatsapp-indep-christy.test.ts \
+            src/__tests__/whatsapp-indep-roles-lexy.test.ts \
+            src/__tests__/whatsapp-indep-edges.test.ts \
+            src/__tests__/whatsapp-indep-flip.test.ts \
+            src/__tests__/whatsapp-indep-off.test.ts \
+            src/__tests__/whatsapp-indep-words.test.ts
 
   phone-hangup-cap-test:
     runs-on: ubuntu-latest

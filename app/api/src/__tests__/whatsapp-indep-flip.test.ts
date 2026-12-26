@@ -57,7 +57,7 @@ describe.skipIf(!PGLITE_DIR)('natural chat switched in the middle', () => {
   }
 
   for (const bot of ['Christy', 'Lexy'] as const) {
-    it.fails(`${bot}: switched off while she types, on again an hour later: the message she answered is not answered twice (its "awaiting" mark is left behind)`, scene(true, async (s) => {
+    it(`${bot}: switched off while she types, on again an hour later: the message she answered is not answered twice (N40)`, scene(true, async (s) => {
       const p = await (bot === 'Lexy' ? s.invited() : s.asked());
       let n = 0;
       s.model(async () => { n += 1; if (n === 1) { s.advance(1); await s.pressNatural(false); } return { action: 'reply', reply: n === 1 ? 'It is a full-time role.' : 'Your manager will meet you later.' }; });
@@ -85,7 +85,7 @@ describe.skipIf(!PGLITE_DIR)('natural chat switched in the middle', () => {
     expect(words(await say(s, p, 'yes'))).toEqual([T.BOOKED('Wed 4 Nov', '5 PM')]);
     expect(await s.booking(p)).toBe('2026-11-04 17:00');
   }));
-  it.fails('cold, said yes, typed "no" (held), switched off: the switch does not start the call (N34: it rings within a minute)', scene(true, async (s) => {
+  it('cold, said yes, typed "no" (held), switched off: the switch does not start the call (N34)', scene(true, async (s) => {
     const p = await s.asked({ lane: 'cold' });
     await say(s, p, 'yes');
     await say(s, p, 'no');

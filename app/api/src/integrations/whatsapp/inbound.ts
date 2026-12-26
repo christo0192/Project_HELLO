@@ -21,7 +21,7 @@
  */
 import { readCallTime } from './book-time.js';
 import { asksForCall, asksForCallNow, classifyInbound } from './classify.js';
-import { isThumbsUp, readNatural } from './natural-read.js';
+import { asksForCallShort, isThumbsUp, readNatural } from './natural-read.js';
 import { parseButtonPayload, parseRolePayload } from './render.js';
 import { sha256Hex } from './sender.js';
 import type { InboundItem, InboundNatural, StatusItem } from './store.js';
@@ -121,6 +121,7 @@ function withNatural(item: InboundItem, m: Record<string, unknown>): InboundItem
   const type = str(m.type, 32);
   if (item.kind === 'text') {
     Object.assign(nat, readNatural(item.text ?? ''));
+    if (asksForCallShort(item.text ?? '')) return { ...item, call_ask: true, nat };
   } else if (item.kind === 'button') {
     if (item.choice === undefined) {
       const interactive = obj(m.interactive);

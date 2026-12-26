@@ -21,6 +21,9 @@
  * M066 "Natural chat" (natural-turns.ts swaps the claim and settle calls while WHATSAPP_NATURAL_ENABLED): an item
  * marked `natural` carries every unanswered message last, the words its codes were sent with, and its call's real
  * state. A settle that answers `superseded` ends the turn at once: nothing else is settled or sent.
+ * N44: the words of an action the model was not offered never go alone (`again`), and while "Shall I call you on <day>
+ * at <time>?" is open (`time_open`), an answer to a message that asked nothing is that question again with its
+ * buttons: nobody is left believing the time is agreed. The database decides and checks what goes (`chatSettleAgain`).
  *
  * M053 "Call me now" (rulings R-1), only while `tapEnabled` (WHATSAPP_TAP_ENABLED): per thread the store is
  * asked `tapOfferable` (a missing method or an error = false). With it, the model is told about Call me now
@@ -38,7 +41,7 @@
  * `chatSettleBook` (kind at / refused / none). Without `chatSettleBook` the turn settles as a handoff.
  */
 import { readCallTime } from './book-time.js';
-import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal } from './chat.js';
+import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal, type ChatResult } from './chat.js';
 import { mayAskForNoCalls, mentionsCallNow } from './classify.js';
 import { modelTemplateText, renderReply } from './render.js';
 import {
@@ -280,11 +283,17 @@ export async function runChatTick(deps: {
         ...(tapSwitch ? { tapSwitch: true } : {}),
         ...(book ? { book: true } : {}),
         ...(booked ? { booked: true } : {}),
+        ...(item.natural === true ? { natural: { timeOpen: item.time_open === true } } : {}),
       },
       deps.chatDeps ?? {},
     );
     if (proposal.kind === 'book') {
       const key = await settleBook(deps, item, history, clock);
+      result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
+      continue;
+    }
+    if (item.natural === true && asksAgain(proposal, item, history)) {
+      const key = await settleAgain(deps, item, clock);
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
       continue;
     }
@@ -421,6 +430,45 @@ export async function runChatTick(deps: {
   return result;
 }
 
+/** M066 (N44): does the open question go again instead of this answer? Only for a natural turn. */
+function asksAgain(proposal: ChatResult, item: ClaimedChat, history: readonly ChatMessage[]): boolean {
+  if (proposal.kind === 'again') return true;
+  if (item.time_open !== true) return false;
+  if (proposal.kind === 'confirm') return proposal.action === 'yes';
+  if (proposal.kind === 'fallback') return true;
+  if (proposal.kind !== 'reply' && proposal.kind !== 'handoff') return false;
+  // Something was asked: the answer goes (one reply), it agrees to nothing.
+  for (let i = history.length - 1; i >= 0 && history[i]!.from === 'candidate'; i -= 1) {
+    if (candidateAsked(history[i]!.text)) return false;
+  }
+  return true;
+}
+
+async function settleAgain(
+  deps: { store: WhatsappStore; bookExcludePhoneParsing?: () => boolean; log?: (event: string, fields: Record<string, string | number | boolean>) => void },
+  item: ClaimedChat,
+  clock: () => Date,
+): Promise<string> {
+  const now = clock().toISOString();
+  if (typeof deps.store.chatSettleAgain === 'function') {
+    const settled = await deps.store.chatSettleAgain(item.thread_id, item.claimed_at, phoneParsingHeld(deps), now);
+    if (settled.status === 'ok') return `again_${typeof settled.sent === 'string' && /^[a-z0-9_]{1,40}$/.test(settled.sent) ? settled.sent : 'unknown'}`;
+    if (settled.status === 'superseded') return 'superseded';
+    deps.log?.('whatsapp_chat_again_unsettled', { code: typeof settled.status === 'string' ? settled.status : 'bad_answer' });
+  }
+  const fallback = await deps.store.chatSettle(item.thread_id, item.claimed_at, 'handoff', null, null, now);
+  return fallback.status === 'ok' ? String(fallback.sent) : fallback.status === 'superseded' ? 'superseded' : `error_${String(fallback.status)}`;
+}
+
+/** The dialler holds phone_parsing links (a throw = false). */
+function phoneParsingHeld(deps: { bookExcludePhoneParsing?: () => boolean }): boolean {
+  try {
+    return deps.bookExcludePhoneParsing?.() === true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * M063: settle a `schedule` turn. The model's words are never used: the strict reader reads the candidate's
  * trailing messages, newest first; the first that is not `none` decides. One `chatSettleBook`; without it
@@ -449,12 +497,7 @@ async function settleBook(
     }
   }
   deps.log?.('whatsapp_chat_book', { code: kind });
-  let xpp = false;
-  try {
-    xpp = deps.bookExcludePhoneParsing?.() === true;
-  } catch {
-    xpp = false;
-  }
+  const xpp = phoneParsingHeld(deps);
   if (typeof deps.store.chatSettleBook === 'function') {
     const settled = await deps.store.chatSettleBook(item.thread_id, item.claimed_at, kind, arg, xpp, now);
     if (settled.status === 'ok') {

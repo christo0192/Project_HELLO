@@ -52,7 +52,7 @@ describe.skipIf(!PGLITE_DIR)('corners, natural chat on', () => {
       expect(last(out).text).not.toMatch(/call you shortly/);
       expect((await s.call(p)).rings).toBe(false);
     }));
-    it.fails('the same, then 48 hours: they wrote after the question, so it is not closed (N32)', scene(TUE, async (s) => {
+    it('the same, then 48 hours: they wrote after the question, so it is not closed (N32)', scene(TUE, async (s) => {
       const p = await s.asked({ lane: 'cold' });
       await say(s, p, 'yes');
       await say(s, p, 'no');
@@ -62,7 +62,7 @@ describe.skipIf(!PGLITE_DIR)('corners, natural chat on', () => {
       await never(s, p, '2026-11-05 21:00');
       expect((await s.thread(p)).answer).toBe('yes');
     }));
-    it.fails('cold, never said yes, "no" after an answer, 48 hours: only the question ends, not the application (N32)', scene(TUE, async (s) => {
+    it('cold, never said yes, "no" after an answer, 48 hours: only the question ends, not the application (N32)', scene(TUE, async (s) => {
       const p = await s.asked({ lane: 'cold' });
       await say(s, p, 'is it full time?');
       await say(s, p, 'no');
@@ -80,7 +80,7 @@ describe.skipIf(!PGLITE_DIR)('corners, natural chat on', () => {
       await never(s, a, '2026-11-07 21:00');
       await never(s, b, '2026-11-07 21:00');
     }));
-    it.fails('cold and not answered yet, a half-meant stop, "no": T7, still open, no call (N36: "Sorry, I did not get that" goes)', scene(TUE, async (s) => {
+    it('cold and not answered yet, a half-meant stop, "no": T7, still open, no call (N36)', scene(TUE, async (s) => {
       const p = await s.asked({ lane: 'cold' });
       expect(last(await say(s, p, 'please stop calling me during office hours')).text).toMatch(CONFIRM_STOP);
       const out = await say(s, p, 'no');
@@ -206,14 +206,14 @@ describe.skipIf(!PGLITE_DIR)('corners, natural chat on', () => {
       expect(words(await say(s, a, 'sales advisor'))).toEqual(['It is a full-time role.']);
       expect(s.turns.at(-1)!.raw).toContain('Sales Advisor');
     }));
-    it.fails('"please stop calling me about the sales advisor role": the STOP question, not a choice of role (N28)', scene(TUE, async (s) => {
+    it('"please stop calling me about the sales advisor role": the STOP question, not a choice of role (N28)', scene(TUE, async (s) => {
       const { a, b } = await open(s);
       const out = await say(s, a, 'please stop calling me about the sales advisor role');
       expect(last(out).text).toMatch(CONFIRM_STOP);
       await never(s, a, '2026-11-04 21:00');
       await never(s, b, '2026-11-04 21:00');
     }));
-    it.fails('"what is the salary for the sales advisor role": the words are not lost (N28)', scene(TUE, async (s) => {
+    it('"what is the salary for the sales advisor role": the words are not lost (N28)', scene(TUE, async (s) => {
       const { a } = await open(s);
       await say(s, a, 'what is the pay for the sales advisor role');
       expect(s.turns.at(-1)?.raw ?? '').toContain('what is the pay for the sales advisor role');

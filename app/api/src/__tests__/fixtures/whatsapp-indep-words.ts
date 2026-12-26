@@ -18,7 +18,7 @@ export const WORDS: Array<[string, Meaning]> = [
   // plain yes, with the spellings people use
   ['yes', 'yes'], ['Yes', 'yes'], ['YES', 'yes'], ['yes.', 'yes'], ['yes!', 'yes'], ['yes!!', 'yes'],
   ['yess', 'yes'], ['yesss', 'yes'], ['yea', 'yes'], ['yeah', 'yes'], ['yep', 'yes'], ['yup', 'yes'],
-  ['ya', 'yes'], ['yaa', 'yes'], ['ys', 'yes'], ['yse', 'yes'], ['y', 'yes'], ['yes pls', 'yes'],
+  ['ya', 'yes'], ['yaa', 'yes'], ['ys', 'yes'], ['yse', 'yes'], ['y', 'none'], ['yes pls', 'yes'],
   ['yes please', 'yes'], ['yes plz', 'yes'], ['yes sir', 'yes'], ['yes mam', 'yes'], ["yes ma'am", 'yes'],
   ['yes madam', 'yes'], ['yes maam', 'yes'], ['yes sure', 'yes'], ['sure', 'yes'], ['sure sir', 'yes'],
   ['yes thank you', 'yes'], ['yes thanks', 'yes'], ['yes ok', 'yes'], ['ok yes', 'yes'], ['okay yes', 'yes'],
@@ -47,7 +47,7 @@ export const WORDS: Array<[string, Meaning]> = [
   ['k', 'ok'], ['kk', 'ok'], ['ok sir', 'ok'], ['ok mam', 'ok'], ['ok maam', 'ok'], ["ok ma'am", 'ok'], ['ok ji', 'ok'],
   ['okay thanks', 'ok'], ['ok thanks', 'ok'], ['ok thank you', 'ok'], ['ok sure', 'yes'], ['ok done', 'ok'], ['done', 'ok'],
   ['fine', 'ok'], ["that's fine", 'ok'], ['thats fine', 'ok'], ['ok fine', 'ok'], ['theek hai', 'ok'], ['thik hai', 'ok'],
-  ['thik h', 'ok'], ['tik hai', 'ok'], ['theek h', 'ok'], ['ok theek hai', 'ok'], ['accha', 'ok'], ['acha', 'ok'],
+  ['thik h', 'ok'], ['tik hai', 'ok'], ['theek h', 'ok'], ['ok theek hai', 'ok'], ['accha', 'none'], ['acha', 'ok'],
   ['acha thik hai', 'ok'], ['ठीक है', 'ok'], ['alright', 'ok'], ['ok great', 'ok'], ['cool', 'ok'], ['chalega', 'ok'],
   ['ok 👍', 'ok'], ['noted', 'ok'], ['hmm', 'none'], ['hm', 'none'],
   // thumbs up
@@ -86,23 +86,14 @@ export const WORDS: Array<[string, Meaning]> = [
   ['yes i got a job', 'none'], ['already got a job', 'none'], ['yes i want to stop', 'none'],
 ];
 
-/** The code reads another meaning, and the table is right. Text, why it matters. */
-export const WRONG: Array<[string, string]> = [
-  ['yes please call', 'read as a plain yes, not as "I want a call": a cold lead is asked once more'],
-];
+/** The code reads another meaning, and the table is right (none is left since N43). Text, why it matters. */
+export const WRONG: Array<[string, string]> = [];
 /** The code gives no answer: the text goes to the chat model. Nothing wrong is done, but nothing is done either. */
 export const UNREAD: Array<[string]> = [
-  // plain yes in everyday Hinglish and short English
-  ['haanji'], ['hanji'], ['ha'], ['jee haan'], ['bilkul'], ['ji bilkul'], ['haan bilkul'], ['zaroor'], ['haan kar dijiye'],
-  ['yaa'], ['ys'], ['yse'], ['y'], ['yes that works'], ['that works'], ['works for me'], ['yes you can'], ['yes u can'],
-  ['yes i am free'], ['yes confirm'], ['confirmed'], ['yes confirmed'],
-  // asks for the call
-  ['please call'], ['you can call'], ['call kar lijiye'], ['pls call'],
-  // ok
-  ['k'], ['done'], ['fine'], ["that's fine"], ['thats fine'], ['thik h'], ['tik hai'], ['theek h'], ['accha'], ['acha'],
-  ['acha thik hai'], ['alright'], ['ok great'], ['cool'], ['chalega'],
-  // no
-  ['noo'], ['na'], ['mat karo'], ['ok not interested'],
+  // Not in ruling N43, so the chat answers them.
+  ['ji bilkul'], ['haan bilkul'], ['yaa'], ['yse'], ['that works'], ['works for me'], ['yes i am free'],
+  ['yes confirmed'], ['call kar lijiye'], ["that's fine"], ['thats fine'], ['tik hai'], ['acha'],
+  ['acha thik hai'], ['ok great'],
 ];
 /** The code differs and is right on second look. Text, the code's meaning, why. */
 export const CODE_IS_RIGHT: Array<[string, Meaning, string]> = [

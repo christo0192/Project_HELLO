@@ -7,6 +7,7 @@
  *
  *   yes      a clear yes (`plain` only for the English words yes, yeah, yep, yup: ruling N6)
  *   ok       ok, theek hai, ji: agreement to our own fresh question, or only a closing word
+ *            (the whole messages of N43 are never `plain`: none of them can close an application)
  *   want     they ask for the call or say they are interested ("call me", "I am interested")
  *   no       a plain no
  *   not_int  words that say not interested
@@ -38,6 +39,20 @@ const BESIDE = new Set([...CALL_WORDS, ...keys(['karo', 'kar', 'do', 'lo', 'me',
 /** Interest or looking for a job: with a "no" it is "not interested", with a "yes" it is "interested". */
 const INTEREST = keys(['interested', 'interest', 'looking', 'chahiye', 'चाहिए', 'रुचि', 'दिलचस्पी', 'इंटरेस्टेड']);
 
+/**
+ * Short answers of everyday Indian chat (N43). The WHOLE message only (after sir, please and the like), so none of
+ * these words changes what a longer sentence says. Left out on purpose: "y" (often "why?") and "accha" (often only
+ * "I see"); the chat answers those.
+ */
+const WHOLE: ReadonlyMap<string, NaturalAnswer> = new Map(([
+  ['yes', ['hanji', 'haanji', 'ha', 'jee haan', 'bilkul', 'zaroor', 'haan kar dijiye',
+    'ys', 'yes that works', 'yes you can', 'yes confirm', 'confirm', 'confirmed']],
+  ['ok', ['done', 'fine', 'k', 'chalega', 'alright', 'cool', 'thik h']],
+  ['no', ['na', 'noo', 'mat karo']],
+  ['not_int', ['ok not interested']],
+  ['want', ['call', 'you can call', 'yes call']],
+] as [NaturalAnswer, string[]][]).flatMap(([ans, all]) => all.map((x) => [normaliseInbound(x).join(' '), ans] as const)));
+
 const MAX_SHORT_WORDS = 6;
 /** One or more thumbs up in any skin tone, nothing else. */
 const THUMBS_UP = /^(?:\s*\u{1F44D}[\u{1F3FB}-\u{1F3FF}]?\uFE0F?\s*)+$/u;
@@ -45,6 +60,19 @@ const ROLE = /^\s*(?:(?:option|number|no\.?|role)\s*)?([123])\s*[.)]?\s*$/i;
 
 export function isThumbsUp(text: unknown): boolean {
   return typeof text === 'string' && text.length <= 64 && THUMBS_UP.test(text);
+}
+
+/** N43: "please call" asks for the call; "call" and "yes call" without the please are read as before. */
+function readWhole(text: string): NaturalAnswer | null {
+  const all = normaliseInbound(text);
+  const words = all.filter((t) => !POLITE_WORDS.has(t)).join(' ');
+  if ((words === 'call' || words === 'yes call') && !all.includes('please')) return null;
+  return WHOLE.get(words) ?? null;
+}
+
+/** N43: "please call", "you can call": the call itself is asked for, as in "call me". */
+export function asksForCallShort(text: string): boolean {
+  return readNatural(text).ans === 'want' && readWhole(text) === 'want';
 }
 
 export function readNatural(text: string): NaturalRead {
@@ -61,6 +89,8 @@ export function readNatural(text: string): NaturalRead {
     if (question) return cls === 'yes' || cls === 'no' ? { ans: 'thumb' } : {};
     const words = normaliseInbound(text).filter((t) => !POLITE_WORDS.has(t));
     if (words.length === 0) return {};
+    const whole = readWhole(text);
+    if (whole !== null) return { ans: whole };
     const has = (set: ReadonlySet<string>): boolean => words.some((w) => set.has(w));
     const only = (...sets: ReadonlySet<string>[]): boolean => words.every((w) => sets.some((s) => s.has(w)));
     if (cls === 'no') return { ans: has(INTEREST) ? 'not_int' : 'no' };

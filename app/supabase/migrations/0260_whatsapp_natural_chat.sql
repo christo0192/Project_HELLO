@@ -12,10 +12,11 @@
 --   6. voice notes, files and other types get one honest line per 60 seconds;
 --   7. whatsapp_messages.voice says which words a stored code was sent with (null = the old words, en = the new).
 --
---   8. no call goes out while a question of ours holds it: a cold application asked "Are you not interested in this
---      role?", until it is answered (after 48 hours, or when the switch goes off, whatsapp_natural_settle_held: ended
---      as a cold "no" only if they had said Yes and wrote nothing since; else never closed); and every application of
---      a number asked "Do you want us to stop all calls and messages?", at most 48 hours.
+--   8. no call goes out while a question of ours holds it: an application asked "Are you not interested in this
+--      role?", cold or warm, until it is answered (after 48 hours, or when the switch goes off,
+--      whatsapp_natural_settle_held: a cold one ends as a cold "no" only if they had said Yes and wrote nothing since;
+--      every other one is never closed, and a warm one stays held); and every application of a number asked "Do you
+--      want us to stop all calls and messages?", at most 48 hours.
 --
 -- WHAT IT RE-DECLARES: whatsapp_record_inbound and whatsapp_book_gate, their newest bodies (0246) byte for byte plus hunks marked
 -- `-- ▼ 0260 natural <tag>` / `-- ▲ 0260 natural <tag>`. Every other rule stays in the functions that own it:
@@ -30,7 +31,8 @@
 -- Forward only, re-runnable. With natural_on false every hunk is skipped and the trigger writes nothing.
 -- ROLLBACK: natural_on off (at once), then unset the env arm. To take it out: a forward migration re-declares
 -- both functions from 0246 (these bodies with their hunks stripped) and drops the trigger. Switching off
--- settles the cold holds of item 8 in the same call: nobody who typed "no" is dialled because of it.
+-- settles the holds of item 8 in the same call: nobody who typed "no" is dialled because of it. The warm ones
+-- held at that moment stay held (one read of the thread per gate call, nothing for any other row).
 
 set local lock_timeout = '10s';
 
@@ -44,7 +46,8 @@ create sequence if not exists screening_v2.whatsapp_chat_messages_seq as bigint;
 grant usage, select on sequence screening_v2.whatsapp_chat_messages_seq to service_role;
 alter table screening_v2.whatsapp_chat_messages
   add column if not exists seq      bigint null,
-  add column if not exists awaiting boolean not null default false;
+  add column if not exists awaiting boolean not null default false,
+  add column if not exists wish     jsonb null;
 -- The default comes after the column, so the table is not rewritten (older rows keep null).
 alter table screening_v2.whatsapp_chat_messages
   alter column seq set default nextval('screening_v2.whatsapp_chat_messages_seq'::regclass);
@@ -58,7 +61,8 @@ alter table screening_v2.whatsapp_threads
   add column if not exists chat_discards   integer not null default 0,
   add column if not exists role_slot       integer null,
   add column if not exists role_until      timestamptz null,
-  add column if not exists confirm_team_at timestamptz null;
+  add column if not exists confirm_team_at timestamptz null,
+  add column if not exists thumb_message_id uuid null;
 alter table screening_v2.whatsapp_threads drop constraint if exists chk_whatsapp_threads_natural;
 alter table screening_v2.whatsapp_threads
   add constraint chk_whatsapp_threads_natural check (
@@ -96,11 +100,17 @@ comment on column screening_v2.whatsapp_chat_messages.seq is
   'The order the messages were stored in (Meta''s times are whole seconds). Null on rows older than the column.';
 comment on column screening_v2.whatsapp_chat_messages.awaiting is
   'A candidate''s message no chat reply has answered yet. Written only while natural_on; ignored after 24 hours.';
+comment on column screening_v2.whatsapp_chat_messages.wish is
+  'Set while a message waits for the answer to "Which one is this about?": {} an ordinary message, else the time they '
+  'named (the API''s book object) or {"kind":"tomorrow"}, which is asked or done for the application they choose. '
+  '{"kind":"role"}: this message was that answer itself (kept for the team, not sent to the model).';
 comment on column screening_v2.whatsapp_messages.voice is
   'Which words a stored reply_code was sent with: null the words of its day, en the natural-chat English words, '
   'hi Hinglish (later). Set when the row is created; reply_code is never rewritten.';
 comment on column screening_v2.whatsapp_threads.confirm_team_at is
   'The pending_confirm_at of the unanswered "Are you not interested?" the team was already flagged for (once per question).';
+comment on column screening_v2.whatsapp_threads.thumb_message_id is
+  'The question of ours that already is the repeat of a thumbs up: a second thumbs up does not repeat it again.';
 comment on column screening_v2.whatsapp_threads.role_until is
   'The candidate chose this application when several were open; messages with no context come here until then.';
 
@@ -156,9 +166,11 @@ begin
   if p_expected_version is distinct from v_ctl.version then
     return jsonb_build_object('status', 'version_conflict', 'version', v_ctl.version);
   end if;
-  -- N34: going off, the held cold applications are settled first, while their questions still count
+  -- N34: going off, the held applications are settled first, while their questions still count. No mark outlives the
+  -- switch (N40): the chat of before answers what waits in its queue, and nothing is answered twice when it is back.
   if v_ctl.natural_on and not p_on then
     perform screening_v2.whatsapp_natural_settle_held(p_now, true);
+    update screening_v2.whatsapp_chat_messages set awaiting = false where awaiting;
   end if;
   update screening_v2.whatsapp_control
      set natural_on = p_on, version = version + 1, updated_at = p_now, updated_by = p_actor
@@ -184,7 +196,7 @@ begin
       update screening_v2.whatsapp_threads set tap_followup_at = new.created_at
        where id in (select t.id from screening_v2.whatsapp_threads t
                      where t.recipient_sha256 = new.recipient_sha256
-                       and (new.reply_code <> 'confirm_no' or (t.id = new.thread_id and t.lane = 'cold'))
+                       and (new.reply_code <> 'confirm_no' or t.id = new.thread_id)
                        and t.tap_at is not null and t.tap_followup_at is null
                      order by t.id for update skip locked);
     end if;
@@ -369,20 +381,23 @@ begin
       'slot', case when v_k = 'book' then substr(r.reply_code, 7) end,
       'old', r.created_at <= p_now - interval '24 hours',
       'else', v_k = 'chat_q' and screening_v2.whatsapp_natural_else_form(r.body),
-      'newest_here', v_new.thread_id = p_thread_id, 'newest_code', v_new.reply_code, 'said', v_said);
+      'newest_here', v_new.thread_id = p_thread_id, 'newest_code', v_new.reply_code, 'said', v_said, 'said_at', v_new.created_at);
   end loop;
   return jsonb_build_object('state', 'none', 'newest_here', coalesce(v_new.thread_id = p_thread_id, false),
-                            'newest_code', v_new.reply_code, 'said', v_said);
+                            'newest_code', v_new.reply_code, 'said', v_said, 'said_at', v_new.created_at);
 end;
 $$;
 
 -- The unanswered question that holds every call of this cycle (N25, N26): {ask, thread, lane}; null: none.
---   no    a cold application, asked "Are you not interested in this role?" after its Yes
+--   no    a cold or warm application, asked "Are you not interested in this role?" (N25, N45)
 --   stop  any thread of the number this cycle would dial, asked "Do you want us to stop all calls and messages?"
 -- Only while the switch is on. The STOP question holds at most whatsapp_question_hours(): the reconcile then closes the
 -- application that was asked. The other one holds until it is answered or whatsapp_natural_expire has ended the
--- application, however late that runs: a cold application that typed "no" is never called because time went by. Only
+-- application, however late that runs: an application that typed "no" is never called because time went by. Only
 -- a question asked with the switch on (its row has a voice) holds; an older one holds nothing, as before 0260.
+-- With the switch off one thing is left (N34, N45): a warm application held when the switch went off. The cold rule of
+-- before has a place for a "no" that is not a closing (no answer yet), the warm rule has none, so its hold stays until
+-- they answer. confirm_team_at names that very question; a question asked later holds nothing while the switch is off.
 create or replace function screening_v2.whatsapp_natural_hold(p_engagement_id uuid, p_now timestamptz)
 returns jsonb
 language plpgsql
@@ -396,8 +411,15 @@ declare
   v_since timestamptz;
   v_res   jsonb;
 begin
-  if p_engagement_id is null or p_now is null or not screening_v2.whatsapp_natural_on() then
+  if p_engagement_id is null or p_now is null then
     return null;
+  end if;
+  if not screening_v2.whatsapp_natural_on() then
+    return (select jsonb_build_object('ask', 'no', 'thread', t.id, 'lane', t.lane)
+              from screening_v2.phone_engagements e
+              join screening_v2.whatsapp_threads t on t.application_link_id = e.application_link_id
+             where e.id = p_engagement_id and t.lane = 'warm' and t.pending_confirm = 'no'
+               and t.confirm_team_at = t.pending_confirm_at);
   end if;
   select e.application_link_id, c.phone_e164 into v_link, v_phone
     from screening_v2.phone_engagements e
@@ -415,7 +437,7 @@ begin
   if v_res is null then
     select jsonb_build_object('ask', 'no', 'thread', t.id, 'lane', t.lane) into v_res
       from screening_v2.whatsapp_threads t
-     where t.application_link_id = v_link and t.lane = 'cold'
+     where t.application_link_id = v_link and t.lane in ('cold', 'warm')
        and t.pending_confirm = 'no'
        and exists (select 1 from screening_v2.whatsapp_messages m
                     where m.thread_id = t.id and m.reply_code = 'confirm_no' and m.voice is not null
@@ -585,7 +607,8 @@ end;
 $$;
 
 -- "Are you not interested in this role?" with its two buttons. On a warm or Lexy thread today's action does it (it
--- also holds a WhatsApp-booked call, and knows a booked interview); on a cold one a typed "no" would close at once, so the question goes here.
+-- knows a booked interview, and a "no" older than their booking); a warm one is then held like a cold one (N45). On a
+-- cold one a typed "no" would close at once, so the question goes here.
 create or replace function screening_v2.whatsapp_natural_ask_no(p_thread_id uuid, p_at timestamptz, p_now timestamptz)
 returns text
 language plpgsql
@@ -593,11 +616,19 @@ security definer
 set search_path = pg_catalog, screening_v2
 as $$
 declare
-  v_thr screening_v2.whatsapp_threads%rowtype;
+  v_thr  screening_v2.whatsapp_threads%rowtype;
+  v_done text;
 begin
   select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id for update;
   if v_thr.lane <> 'cold' and v_thr.answer is distinct from 'no' then
-    return screening_v2.whatsapp_apply_action(p_thread_id, 'no', 'text', p_at, false, false, p_now);
+    v_done := screening_v2.whatsapp_apply_action(p_thread_id, 'no', 'text', p_at, false, false, p_now);
+    if v_done = 'confirm_no' and v_thr.lane = 'warm'
+       and (v_thr.book_tap_at is null or p_at is null or p_at >= v_thr.book_tap_at) then
+      update screening_v2.whatsapp_threads
+         set pending_confirm = 'no', pending_confirm_at = p_now
+       where id = p_thread_id and pending_confirm is distinct from 'stop';
+    end if;
+    return v_done;
   end if;
   update screening_v2.whatsapp_threads
      set pending_confirm = 'no', pending_confirm_at = p_now
@@ -734,6 +765,13 @@ begin
   if v_row.id is null or v_row.kind <> 'text' or coalesce(btrim(v_row.body), '') = '' then
     return;
   end if;
+  -- N40: no lease means no turn of ours is waiting or being written: whatever is still marked was answered on another
+  -- path (the chat of before, a colleague). Only the ones that wait for the choice of an application stay.
+  if v_lease is null then
+    update screening_v2.whatsapp_chat_messages set awaiting = false
+     where thread_id = p_thread_id and awaiting and wish is null;
+    v_first := null;
+  end if;
   update screening_v2.whatsapp_chat_messages set awaiting = true where id = v_row.id and not awaiting;
   if v_first is null or v_first < p_now - interval '10 minutes' then
     v_first := p_now;
@@ -776,9 +814,11 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 -- "Which one is this about?" with the newest three open applications (one per title), numbered. The finished
 -- text is stored as a chat row, as the call offer is, so the sender, the panel and the history show one text.
--- p_waiting: the message that raised it is an ordinary one; it waits (marked, not in the chat queue) and goes to
--- the application they choose, or to the next answer of the chat. An earlier choice is over: they are asked again.
-create or replace function screening_v2.whatsapp_natural_ask_role(p_thread_id uuid, p_waiting boolean, p_now timestamptz)
+-- p_waiting: the message that raised it is an ordinary one, or names a time (p_wish, N39); it waits (marked, not in
+-- the chat queue) and goes to the application they choose, or to the next answer of the chat. An earlier choice is
+-- over: they are asked again.
+create or replace function screening_v2.whatsapp_natural_ask_role(
+  p_thread_id uuid, p_waiting boolean, p_wish jsonb, p_now timestamptz)
 returns text
 language plpgsql
 security definer
@@ -806,7 +846,7 @@ begin
     update screening_v2.whatsapp_threads set role_slot = v_n where id = v_id;
   end loop;
   if coalesce(p_waiting, false) then
-    update screening_v2.whatsapp_chat_messages set awaiting = true
+    update screening_v2.whatsapp_chat_messages set awaiting = true, wish = coalesce(p_wish, '{}'::jsonb)
      where id = (select cm.id from screening_v2.whatsapp_chat_messages cm
                   where cm.thread_id = p_thread_id and cm.direction = 'in'
                   order by cm.seq desc nulls last, cm.created_at desc limit 1)
@@ -822,6 +862,42 @@ begin
 end;
 $$;
 
+-- What a waiting message wished for (N39), now that the application is known: exactly what the inbound does with the
+-- same words on one application. A time is asked ("Shall I call you on ...?") or answered with the list; "tomorrow"
+-- moves the call. Null: nothing code can do with it here, the chat reads it.
+create or replace function screening_v2.whatsapp_natural_wish(
+  p_thread_id uuid, p_wish jsonb, p_at timestamptz, p_xpp boolean, p_paused boolean, p_chat boolean, p_now timestamptz)
+returns text
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_thr  screening_v2.whatsapp_threads%rowtype;
+  v_kind text := p_wish ->> 'kind';
+begin
+  select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id;
+  if v_thr.lane = 'lexy' or v_kind is null or v_kind not in ('at', 'refused', 'tomorrow')
+     or (v_kind <> 'tomorrow' and not screening_v2.whatsapp_book_on()) then
+    return null;
+  end if;
+  if screening_v2.whatsapp_natural_call_state(v_thr.application_link_id) = 'done' then
+    return screening_v2.whatsapp_natural_say(p_thread_id, 'nat_done', p_now);
+  end if;
+  if (select screening_v2.whatsapp_natural_hold(e.id, p_now) from screening_v2.phone_engagements e
+       where e.application_link_id = v_thr.application_link_id
+       order by e.cycle_number desc, e.created_at desc, e.id desc limit 1) ->> 'ask' = 'stop' then
+    return screening_v2.whatsapp_natural_ack(p_thread_id, p_xpp, p_now);
+  end if;
+  if v_kind = 'tomorrow' then
+    return screening_v2.whatsapp_apply_action(p_thread_id, 'tomorrow', 'text', p_at, p_paused, p_chat, p_now);
+  end if;
+  return screening_v2.whatsapp_book_apply(
+    p_thread_id, case v_kind when 'at' then 'book_ask' else 'book_refused' end,
+    case v_kind when 'at' then p_wish ->> 'slot' else p_wish ->> 'why' end, 'text', p_at, coalesce(p_xpp, false), p_now);
+end;
+$$;
+
 -- They chose application p_thread_id: it takes this number's messages with no context for 24 hours, the waiting
 -- messages move there and are answered; with none waiting, that application's own open question goes again.
 create or replace function screening_v2.whatsapp_natural_choose(
@@ -834,6 +910,7 @@ as $$
 declare
   v_thr  screening_v2.whatsapp_threads%rowtype;
   v_n    integer;
+  v_wish jsonb;
   v_done text;
 begin
   select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id for update;
@@ -848,17 +925,35 @@ begin
     update screening_v2.whatsapp_threads set needs_team = true where id = p_thread_id;
     return 'opted_out';
   end if;
-  -- the waiting ones only: a thread whose chat turn is queued or being written keeps its messages
+  -- the waiting ones only: a thread whose chat turn is queued or being written keeps its messages, and one that a chat
+  -- answer or a colleague already answered there is not answered again (N40)
   update screening_v2.whatsapp_chat_messages cm
      set thread_id = p_thread_id
     from screening_v2.whatsapp_threads t
-   where t.id = cm.thread_id and t.recipient_sha256 = v_thr.recipient_sha256 and cm.awaiting
+   where t.id = cm.thread_id and t.recipient_sha256 = v_thr.recipient_sha256 and cm.awaiting and cm.wish is not null
      and cm.created_at > p_now - interval '24 hours'
      and t.chat_pending_at is null
+     and not exists (select 1 from screening_v2.whatsapp_messages x
+                      where x.thread_id = cm.thread_id and x.created_at > cm.created_at
+                        and x.reply_code in ('chat', 'chat_tap', 'handoff', 'staff') and x.status not in ('failed', 'skipped'))
      and not exists (select 1 from screening_v2.whatsapp_lexy_invites i
                       where i.thread_id = t.id and i.chat_pending_at is not null);
   get diagnostics v_n = row_count;
   if v_n > 0 then
+    -- N39: only a time or "tomorrow" waits: that is what they want for this application. With an ordinary message
+    -- waiting too, one chat answer takes them all.
+    select cm.wish into v_wish from screening_v2.whatsapp_chat_messages cm
+     where cm.thread_id = p_thread_id and cm.awaiting and cm.wish ->> 'kind' is not null
+     order by cm.seq desc nulls last limit 1;
+    if v_wish is not null and (not coalesce(p_chat, false) or not exists (
+         select 1 from screening_v2.whatsapp_chat_messages cm
+          where cm.thread_id = p_thread_id and cm.awaiting and cm.wish ->> 'kind' is null)) then
+      v_done := screening_v2.whatsapp_natural_wish(p_thread_id, v_wish, p_at, p_xpp, p_paused, p_chat, p_now);
+      if v_done is not null then
+        update screening_v2.whatsapp_chat_messages set awaiting = false where thread_id = p_thread_id and awaiting;
+        return v_done;
+      end if;
+    end if;
     v_done := screening_v2.whatsapp_natural_chat(p_thread_id, p_at, p_paused, p_chat, p_now);
     if v_done not in ('chat', 'interviewed_chat') then
       update screening_v2.whatsapp_chat_messages set awaiting = false where thread_id = p_thread_id and awaiting;
@@ -881,9 +976,10 @@ as $$
 declare
   v_done text := screening_v2.whatsapp_natural_choose(p_thread_id, p_mid, p_at, p_xpp, p_paused, p_chat, p_now);
 begin
-  insert into screening_v2.whatsapp_chat_messages (thread_id, direction, kind, body, created_at)
+  insert into screening_v2.whatsapp_chat_messages (thread_id, direction, kind, body, created_at, wish)
   values (p_thread_id, 'in', case when p_item ->> 'kind' = 'button' then 'button' else 'text' end,
-          case when p_item ->> 'kind' = 'button' then left(p_item ->> 'label', 64) else left(p_item ->> 'text', 2000) end, p_at);
+          case when p_item ->> 'kind' = 'button' then left(p_item ->> 'label', 64) else left(p_item ->> 'text', 2000) end, p_at,
+          '{"kind": "role"}');
   return jsonb_build_object('done', v_done);
 end;
 $$;
@@ -915,6 +1011,7 @@ declare
   v_to     uuid;
   v_titles integer;
   v_id     uuid;
+  v_ask    jsonb;
 begin
   for v_id in select t.id from screening_v2.whatsapp_threads t
                where t.recipient_sha256 = p_from order by t.id for update loop
@@ -954,7 +1051,7 @@ begin
     end if;
     update screening_v2.whatsapp_inbound_receipts set thread_id = v_to where provider_sha256 = p_mid;
     update screening_v2.whatsapp_threads set last_inbound_at = greatest(coalesce(last_inbound_at, p_at), p_at) where id = v_to;
-    return jsonb_build_object('done', screening_v2.whatsapp_natural_ask_role(v_to, false, p_now));
+    return jsonb_build_object('done', screening_v2.whatsapp_natural_ask_role(v_to, false, null, p_now));
   end if;
 
   -- a quoted message or a button always names its own application
@@ -998,9 +1095,13 @@ begin
     end if;
   end if;
 
-  -- an answer, a time or "tomorrow" belongs to the question it answers: the newest message on their phone (N31)
-  if v_acting and not v_asked
-     and screening_v2.whatsapp_natural_open_ask(v_new.thread_id, p_at, p_mid, p_now) ->> 'state' = 'fresh' then
+  -- an answer, a time or "tomorrow" belongs to the question it answers: the newest message on their phone (N31). The
+  -- notice with buttons offers now, tomorrow or no call: a clock time answers none of them, so it asks which (N39)
+  if v_acting and not v_asked then
+    v_ask := screening_v2.whatsapp_natural_open_ask(v_new.thread_id, p_at, p_mid, p_now);
+  end if;
+  if v_ask ->> 'state' = 'fresh'
+     and not (v_ask ->> 'kind' = 'tap_notice' and coalesce(p_item -> 'book' ->> 'kind', '') in ('at', 'refused')) then
     return jsonb_build_object('thread', v_new.thread_id, 'action', null);
   end if;
   select t.id into v_to from screening_v2.whatsapp_threads t
@@ -1025,9 +1126,13 @@ begin
                                            where t.recipient_sha256 = p_from and t.staff_quiet_until > p_now) then
     return jsonb_build_object('thread', v_open[1], 'action', 'ambiguous');
   end if;
-  -- They wrote on without choosing: the question is never asked twice in a row. The message goes to the chat of the
-  -- newest application, whatever it says: words that act may not act on an application nobody named (N29).
-  if v_asked then
+  -- They wrote on without choosing: ordinary words go to the chat of the newest application, the question is not asked
+  -- again (N29). Words that act may not act on an application nobody named: "yes" to "which one?" gets the question once
+  -- more, and only once in a row; after that the chat takes those too.
+  if v_asked and (not v_acting or coalesce((
+       select m.reply_code from screening_v2.whatsapp_threads t join screening_v2.whatsapp_messages m on m.thread_id = t.id
+        where t.recipient_sha256 = p_from and m.status not in ('failed', 'skipped') and m.id <> v_new.id
+        order by m.created_at desc, m.id desc limit 1), '') = 'nat_role') then
     return jsonb_build_object('thread', case when v_new.thread_id = any (v_open) then v_new.thread_id else v_open[1] end,
                               'action', case when v_acting then 'nat_chat' end);
   end if;
@@ -1046,7 +1151,8 @@ $$;
 -- §6. What a typed word means.
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 -- A thumbs up (typed, or a reaction to our newest question) on a fresh question: the same question once more.
--- It never books, dials, stops or closes. Null when there is nothing to repeat.
+-- It never books, dials, stops or closes. Once per question (N42): the repeat may carry another code, so the repeat
+-- itself is remembered. Null when there is nothing to repeat.
 create or replace function screening_v2.whatsapp_natural_thumb(
   p_thread_id uuid, p_ask jsonb, p_xpp boolean, p_now timestamptz)
 returns text
@@ -1054,17 +1160,29 @@ language plpgsql
 security definer
 set search_path = pg_catalog, screening_v2
 as $$
+declare
+  v_done text;
 begin
   if p_ask ->> 'state' is distinct from 'fresh' or p_ask ->> 'kind' in ('chat_q', 'role', 'lx_first') then
     return null;
   end if;
-  if exists (select 1 from screening_v2.whatsapp_messages m
+  if exists (select 1 from screening_v2.whatsapp_threads t
+              where t.id = p_thread_id and t.thumb_message_id = (p_ask ->> 'id')::uuid) or exists (select 1 from screening_v2.whatsapp_messages m
               where m.thread_id = p_thread_id and m.id <> (p_ask ->> 'id')::uuid
                 and m.reply_code = p_ask ->> 'code' and m.status not in ('failed', 'skipped')
                 and m.created_at > p_now - interval '24 hours') then
     return null;
   end if;
-  return screening_v2.whatsapp_natural_again(p_thread_id, p_ask, p_xpp, p_now);
+  v_done := screening_v2.whatsapp_natural_again(p_thread_id, p_ask, p_xpp, p_now);
+  -- (a STOP question goes again on its own thread)
+  update screening_v2.whatsapp_threads w set thumb_message_id = x.id
+    from (select m.id, m.thread_id from screening_v2.whatsapp_threads t
+            join screening_v2.whatsapp_messages m on m.thread_id = t.id
+           where t.recipient_sha256 = (select t0.recipient_sha256 from screening_v2.whatsapp_threads t0 where t0.id = p_thread_id)
+             and m.created_at = p_now
+           order by m.id desc limit 1) x
+   where w.id = x.thread_id;
+  return v_done;
 end;
 $$;
 
@@ -1154,6 +1272,9 @@ declare
   v_done   text;
   v_code   text;
   v_held   boolean;
+  -- a time or "tomorrow" in this message, kept if we must ask which application it is about (N39)
+  v_wish   jsonb := case when p_item -> 'book' ->> 'kind' in ('at', 'refused') then p_item -> 'book'
+                         when p_item ->> 'class' = 'tomorrow' then '{"kind":"tomorrow"}'::jsonb end;
 begin
   if jsonb_typeof(v_nat) is distinct from 'object' or p_action in ('stop', 'stop_maybe') then
     return null;
@@ -1166,7 +1287,7 @@ begin
     -- an ordinary message, a time or "tomorrow" waits for the choice and is answered after it; "yes", "call me" and
     -- the like are asked again there
     return screening_v2.whatsapp_natural_ask_role(
-      p_thread_id, p_action = 'nat_role' or (v_ans is null and coalesce(p_chat, false)), p_now);
+      p_thread_id, p_action = 'nat_role' or (v_ans is null and (coalesce(p_chat, false) or v_wish is not null)), v_wish, p_now);
   end if;
   if p_action = 'nat_chat' then
     return screening_v2.whatsapp_natural_chat(p_thread_id, p_at, p_paused, p_chat, p_now);
@@ -1181,8 +1302,8 @@ begin
        where e.application_link_id = v_thr.application_link_id
        order by e.cycle_number desc, e.created_at desc, e.id desc limit 1) x), false);
 
-  -- N25, N26, N30: a wish for a call from BEFORE the open question (it arrives late) never frees the call
-  if v_thr.pending_confirm_at > p_at and (v_thr.pending_confirm = 'stop' or (v_thr.pending_confirm = 'no' and v_thr.lane = 'cold'))
+  -- N25, N26, N30, N45: a wish for a call from BEFORE the open question (it arrives late) never frees the call
+  if v_thr.pending_confirm_at > p_at and (v_thr.pending_confirm = 'stop' or v_thr.pending_confirm = 'no')
      and not v_lexy and (p_action in ('now', 'tap_off', 'tomorrow') or (p_kind = 'button' and p_action = 'yes')
                          or (p_kind = 'button' and p_item ->> 'choice' in ('pick', 'at', 'times'))) then
     return 'stale';
@@ -1278,7 +1399,8 @@ begin
          where id = v_thr.id;
         return 'kept';
       end if;
-      return screening_v2.whatsapp_natural_ask_role(v_thr.id, v_ans is null and coalesce(p_chat, false), p_now);
+      return screening_v2.whatsapp_natural_ask_role(
+        v_thr.id, v_ans is null and (coalesce(p_chat, false) or v_wish is not null), v_wish, p_now);
     end if;
     return null;
   end if;
@@ -1291,6 +1413,13 @@ begin
   if not v_fresh and v_thr.pending_confirm in ('stop', 'no') then
     v_k := case when v_lexy then 'lx_' else '' end || case v_thr.pending_confirm when 'stop' then 'stop' else 'not_int' end;
     v_q := v_q || jsonb_build_object('kind', v_k);
+    v_said := false;
+  end if;
+  -- N41: a "yes" after the screening is no closing word to what we said before that call
+  if v_said and v_ans = 'yes' and v_call = 'done' and (v_q ->> 'said_at')::timestamptz < (
+       select e.terminal_at from screening_v2.phone_engagements e
+        where e.application_link_id = v_thr.application_link_id
+        order by e.cycle_number desc, e.created_at desc, e.id desc limit 1) then
     v_said := false;
   end if;
 
@@ -1317,7 +1446,7 @@ begin
 
   -- 8. the newest message on their phone is about another application: ask which one
   if v_ans <> 'thumb' and screening_v2.whatsapp_natural_elsewhere(v_thr.id, p_now) then
-    return screening_v2.whatsapp_natural_ask_role(v_thr.id, false, p_now);
+    return screening_v2.whatsapp_natural_ask_role(v_thr.id, false, null, p_now);
   end if;
 
   -- 9. thumbs up
@@ -1552,7 +1681,8 @@ as $$
       from thr join screening_v2.whatsapp_chat_messages cm on cm.thread_id = thr.id
       left join screening_v2.whatsapp_messages s
         on s.thread_id = cm.thread_id and s.chat_message_id = cm.id and s.reply_code = 'staff'
-     where s.id is null or s.status not in ('failed', 'skipped')
+     where (s.id is null or s.status not in ('failed', 'skipped'))
+       and coalesce(cm.wish ->> 'kind', '') <> 'role'   -- the answer to "which one?" is no message to answer
     union all
     select jsonb_strip_nulls(jsonb_build_object(
              'from', thr.who, 'kind', case when wm.purpose = 'reply' then 'reply' else 'template' end,
@@ -1571,15 +1701,17 @@ as $$
     from last l;
 $$;
 
--- "Are you not interested in this role?" on a cold application, never answered (N25, N32, N34). One rule, two callers:
+-- "Are you not interested in this role?", never answered (N25, N32, N34, N45). One rule, two callers:
 -- whatsapp_natural_expire (p_off false: questions of whatsapp_question_hours() less five minutes, 50 at a time) and the
 -- switch going off (p_off true: every one of them, now).
---   had said Yes, wrote nothing since   ends exactly as a cold "no" ends it today (whatsapp_apply_action: the booking,
+--   warm                                never closed. The hold stays, off or on, and the team is flagged, once per
+--                                       question. Off, only an answer frees it (whatsapp_natural_hold)
+--   cold: had said Yes, wrote nothing   ends exactly as a cold "no" ends it today (whatsapp_apply_action: the booking,
 --                                       the cycle, the marks, the words; those go out only inside Meta's 24 hours)
---   wrote something since (on any       never closed. The hold stays and the team is flagged, once per question. Going
+--   cold: wrote something since (on any never closed. The hold stays and the team is flagged, once per question. Going
 --   application of the number)          off there is no hold: their Yes is taken back, so the cold rule of today waits
 --                                       for a new one; nobody who typed "no" is dialled because the switch went off
---   never said Yes                      only the question is cleared: the cold rule of today does not call them. After a
+--   cold: never said Yes                only the question is cleared: the cold rule of today does not call them. After a
 --                                       call that reached them it would, so then it is the case above
 --   no live cycle                       only the question is cleared, so it can never end a later cycle
 -- Only a question asked with the switch on (its row has a voice): an older one held nothing. A row that cannot be ended
@@ -1600,11 +1732,11 @@ begin
   if p_off then
     -- going off, a busy row is waited for, never skipped (in id order, as everywhere)
     perform 1 from screening_v2.whatsapp_threads t
-     where t.lane = 'cold' and t.pending_confirm = 'no' order by t.id for update;
+     where t.lane in ('cold', 'warm') and t.pending_confirm = 'no' order by t.id for update;
   end if;
   for r in
-    select t.id, t.application_link_id, t.recipient_sha256, t.answer, t.pending_confirm_at from screening_v2.whatsapp_threads t
-     where t.lane = 'cold' and t.pending_confirm = 'no'
+    select t.id, t.lane, t.application_link_id, t.recipient_sha256, t.answer, t.pending_confirm_at from screening_v2.whatsapp_threads t
+     where t.lane in ('cold', 'warm') and t.pending_confirm = 'no'
        and (p_off or (t.pending_confirm_at <= p_now - make_interval(hours => screening_v2.whatsapp_question_hours(), mins => -5)
                       and t.confirm_team_at is distinct from t.pending_confirm_at))
        and exists (select 1 from screening_v2.whatsapp_messages m
@@ -1623,7 +1755,9 @@ begin
                                 order by e.cycle_number desc, e.created_at desc, e.id desc limit 1), false);
         v_wrote := exists (select 1 from screening_v2.whatsapp_threads o
                             where o.recipient_sha256 = r.recipient_sha256 and o.last_inbound_at > r.pending_confirm_at);
-        if r.answer is not distinct from 'yes' and not v_wrote then
+        if r.lane = 'warm' then
+          v_keep := true;
+        elsif r.answer is not distinct from 'yes' and not v_wrote then
           perform screening_v2.whatsapp_apply_action(r.id, 'no', 'button', p_now, false, false, p_now);
           update screening_v2.whatsapp_threads set answer_source = 'text' where id = r.id and answer = 'no';
         else
@@ -1640,8 +1774,10 @@ begin
       v_keep := true;
       v_reached := true;
     end;
-    if v_keep and not p_off then
-      update screening_v2.whatsapp_threads set needs_team = true, confirm_team_at = pending_confirm_at where id = r.id;
+    if v_keep and (r.lane = 'warm' or not p_off) then
+      update screening_v2.whatsapp_threads
+         set needs_team = needs_team or confirm_team_at is distinct from pending_confirm_at, confirm_team_at = pending_confirm_at
+       where id = r.id;
     elsif v_keep then
       -- not callable by the rule of today and not closed: no answer; after a call that reached them only a stored "no"
       -- keeps the dialler away (their word was "no"; a later Yes is taken as today's late Yes)
@@ -1684,6 +1820,7 @@ declare
   v_item  jsonb;
   v_id    uuid;
   v_call  text;
+  v_q     jsonb;
 begin
   if p_now is null or not isfinite(p_now) or not screening_v2.whatsapp_natural_on() then
     return screening_v2.whatsapp_chat_claim(p_now, p_limit, p_daily_turns);
@@ -1699,6 +1836,10 @@ begin
   update screening_v2.whatsapp_threads
      set chat_pending_at = null, chat_lease_until = null, needs_team = true
    where id = any (v_ids) and closed_reason = 'whatsapp_not_interested' and closed_at >= chat_pending_at;
+  -- N40: a queued message with no lease was not marked by us: marks still standing there were answered on another path
+  update screening_v2.whatsapp_chat_messages cm set awaiting = false
+    from screening_v2.whatsapp_threads t
+   where t.id = any (v_ids) and t.chat_lease_until is null and cm.thread_id = t.id and cm.awaiting and cm.wish is null;
   v_res := screening_v2.whatsapp_chat_claim(p_now, p_limit, p_daily_turns);
   for v_item in select * from jsonb_array_elements(coalesce(v_res -> 'items', '[]'::jsonb)) loop
     v_id := (v_item ->> 'thread_id')::uuid;
@@ -1716,9 +1857,12 @@ begin
                              order by e.cycle_number desc, e.created_at desc, e.id desc limit 1) is not null then
       v_call := 'held';
     end if;
+    -- "Shall I call you on <day> at <time>?" is still open: an answer that settles nothing asks it again (N44)
+    v_q := screening_v2.whatsapp_natural_open_ask(v_id, p_now, null, p_now);
     v_items := v_items || jsonb_build_array(v_item || jsonb_build_object(
       'natural', true,
       'call', v_call,
+      'time_open', v_call = 'live' and v_q ->> 'kind' = 'book' and not (v_q ->> 'old')::boolean and screening_v2.whatsapp_book_on(),
       'chat', screening_v2.whatsapp_natural_history(v_id, p_now),
       'mid_sha', (select r.provider_sha256 from screening_v2.whatsapp_inbound_receipts r
                    where r.thread_id = v_id and r.kind <> 'reaction' order by r.received_at desc, r.provider_sha256 limit 1)));
@@ -1763,6 +1907,10 @@ begin
      set chat_pending_at = null, chat_lease_until = null
    where i.id = any (v_ids) and i.chat_pending_at is not null
      and (i.closed_reason = 'not_interested' and i.closed_at >= i.chat_pending_at);
+  -- N40: a queued message with no lease was not marked by us: marks still standing there were answered on another path
+  update screening_v2.whatsapp_chat_messages cm set awaiting = false
+    from screening_v2.whatsapp_lexy_invites t
+   where t.id = any (v_ids) and t.chat_lease_until is null and cm.thread_id = t.thread_id and cm.awaiting and cm.wish is null;
   v_res := screening_v2.whatsapp_lexy_chat_claim(p_now, p_limit, p_daily_turns);
   -- N37: her daily limit keeps its old words: another way of saying it gets no answer today
   update screening_v2.whatsapp_messages m set voice = null
@@ -1793,7 +1941,8 @@ end;
 $$;
 
 -- One end of a chat turn, whichever of today's settle functions it needs. p_fn: chat, tap, book, lexy (p_args are
--- that function's own arguments, thread, claim and time left out) or finish (nothing to send, the turn is over).
+-- that function's own arguments, thread, claim and time left out), again (N44: the model's words must not go alone; the
+-- open question goes again, or what is true about the call) or finish (nothing to send, the turn is over).
 -- Answers `superseded` when this draft must not go: another worker holds the turn, or the candidate wrote again
 -- while it was being written (once per turn: the draft is written again with the new message in it), or tapped Yes.
 -- A STOP or a Not interested during the writing ends the turn with nothing sent.
@@ -1818,10 +1967,11 @@ declare
   v_disc    integer;
   v_newer   boolean;
   v_end     text;
+  v_code    text;
   v_res     jsonb;
 begin
   if p_thread_id is null or p_claimed_at is null or p_now is null or not isfinite(p_now)
-     or p_fn is null or p_fn not in ('chat', 'tap', 'book', 'lexy', 'finish') or jsonb_typeof(a) <> 'object' then
+     or p_fn is null or p_fn not in ('chat', 'tap', 'book', 'lexy', 'again', 'finish') or jsonb_typeof(a) <> 'object' then
     return jsonb_build_object('status', 'invalid_request');
   end if;
   select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id for update;
@@ -1900,6 +2050,21 @@ begin
     end if;
   elsif p_fn = 'chat' then
     v_res := screening_v2.whatsapp_chat_settle(p_thread_id, p_claimed_at, a ->> 'kind', a ->> 'text', a ->> 'action', p_now);
+  elsif p_fn = 'again' then
+    update screening_v2.whatsapp_threads
+       set chat_lease_until = null,
+           chat_pending_at = case when chat_pending_at <= p_claimed_at then null else chat_pending_at end
+     where id = v_thr.id;
+    v_end := screening_v2.whatsapp_natural_again(
+      p_thread_id, screening_v2.whatsapp_natural_open_ask(p_thread_id, p_now, null, p_now),
+      coalesce((a ->> 'xpp')::boolean, false), p_now);
+    if v_end = 'nat_quiet' then
+      -- said within 6 hours: once more, their message is never left without an answer (only a ringing phone is)
+      v_code := screening_v2.whatsapp_natural_ack_code(p_thread_id, coalesce((a ->> 'xpp')::boolean, false), p_now);
+      v_end := case when v_code is null then 'none' else screening_v2.whatsapp_natural_say(p_thread_id, v_code, p_now) end;
+    end if;
+    v_res := jsonb_build_object('status', 'ok', 'sent', v_end);
+    v_end := null;
   elsif p_fn = 'tap' then
     v_res := screening_v2.whatsapp_chat_settle_tap(p_thread_id, p_claimed_at, a ->> 'kind', a ->> 'text', a ->> 'action', p_now);
   elsif p_fn = 'book' then
@@ -2252,8 +2417,8 @@ begin
     return null;
   end if;
   -- ▼ 0260 natural hold
-  -- N25, N26: while a question of ours is open (at most 48 hours), no call of any kind to this application, or for a
-  -- STOP question to any application of the number. Null with the switch off: every rule below as before.
+  -- N25, N26, N45: while a question of ours is open, no call of any kind to this application, or for a STOP question
+  -- to any application of the number. With the switch off: null for every row but a warm one held when it went off.
   if p_kind in ('initial', 'no_answer_retry', 'scheduled')
      and screening_v2.whatsapp_natural_hold(p_engagement_id, p_now) is not null then
     return 'wa_confirm';
@@ -2347,12 +2512,12 @@ comment on function screening_v2.whatsapp_natural_open_ask(uuid, timestamptz, te
   '0260 "Natural chat": the last open question on a thread and whether a typed word may answer it (fresh only when '
   'it is the newest message sent to the number and this is the first message since). Read only; codes only.';
 comment on function screening_v2.whatsapp_natural_hold(uuid, timestamptz) is
-  '0260 "Natural chat": the unanswered question that holds every call of a cycle (no: this cold application, until it '
-  'is answered or ended; stop: any application of its number, at most whatsapp_question_hours()); null while the '
-  'switch is off. Read only.';
+  '0260 "Natural chat": the unanswered question that holds every call of a cycle (no: this application, until it is '
+  'answered or ended; stop: any application of its number, at most whatsapp_question_hours()). With the switch off '
+  'only a warm application held when it went off. Read only.';
 comment on function screening_v2.whatsapp_natural_settle_held(timestamptz, boolean) is
-  '0260 "Natural chat": how an unanswered "Are you not interested?" on a cold application ends: as a cold "no" only '
-  'after a Yes and with nothing written since; else never closed and never freed. True: the switch is going off.';
+  '0260 "Natural chat": how an unanswered "Are you not interested?" ends: a cold application as a cold "no" only '
+  'after a Yes and with nothing written since; else, and always when warm, never closed and never freed. True: the switch is going off.';
 comment on function screening_v2.whatsapp_natural_expire(timestamptz) is
   '0260 "Natural chat": whatsapp_natural_settle_held for the questions of 48 hours. Run by the reconcile tick; 0 while '
   'the switch is off.';
@@ -2378,8 +2543,10 @@ comment on function screening_v2.whatsapp_natural_after(uuid, text, timestamptz)
   '0260 "Natural chat": marks a message that waits for the chat and sets the short wait in the chat lease.';
 comment on function screening_v2.whatsapp_natural_chat(uuid, timestamptz, boolean, boolean, timestamptz) is
   '0260 "Natural chat": hands a message to the chat (the action `other`), marked.';
-comment on function screening_v2.whatsapp_natural_ask_role(uuid, boolean, timestamptz) is
+comment on function screening_v2.whatsapp_natural_ask_role(uuid, boolean, jsonb, timestamptz) is
   '0260 "Natural chat": asks which application a message is about (at most three, numbered).';
+comment on function screening_v2.whatsapp_natural_wish(uuid, jsonb, timestamptz, boolean, boolean, boolean, timestamptz) is
+  '0260 "Natural chat": a time or "tomorrow" that waited for the choice of an application, done for the one they chose.';
 comment on function screening_v2.whatsapp_natural_choose(uuid, text, timestamptz, boolean, boolean, boolean, timestamptz) is
   '0260 "Natural chat": the chosen application takes the number''s messages for 24 hours and the waiting ones.';
 comment on function screening_v2.whatsapp_natural_pick(text, uuid, text, jsonb, text, timestamptz, boolean, boolean, timestamptz) is
