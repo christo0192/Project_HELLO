@@ -1025,9 +1025,13 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/bot-knowledge/history': 'one SQL function; bounded in SQL (a page of at most 100 revisions by a keyset cursor); no id-list read',
   '/api/bot-knowledge/items': 'one SQL function; bounded in SQL (at most 500 items, the table cap); no id-list read',
   '/api/bot-knowledge/items/:id/history': 'one SQL function; bounded in SQL (one item, a page of at most 100 revisions); no id-list read',
-  '/api/bot-knowledge/overview': 'one SQL function; bounded in SQL (one settings row, counts, the job mappings and pools); no id-list read',
+  '/api/bot-knowledge/overview': 'one SQL function, for an admin with Sources on a second one (four counts over at most 30 open sources); bounded in SQL (one settings row, counts, the job mappings and pools); no id-list read',
   '/api/bot-knowledge/questions': 'one SQL function; bounded in SQL (last 30 days, groups by topic, at most 20 refs a group); no id-list read',
   '/api/bot-knowledge/questions/:id/words': 'one SQL function; bounded in SQL (one question by key, its words cut to 1,000 characters); no id-list read',
+  // 0259 (M067 Sources): ONE SQL function per read. Company pages staff add by hand: at most 30 open; the list
+  // carries counts and no texts; archived ones are added only when asked for.
+  '/api/bot-knowledge/sources': 'one SQL function; at most 30 open sources by the cap in SQL (archived ones on request), counts only, no texts; no id-list read',
+  '/api/bot-knowledge/sources/:id': 'one SQL function; one source by key (two versions of at most 60 sections, the last 10 events); no id-list read',
   // 0225 (candidate buckets): ONE SQL function per read, the limit inside it (a person's buckets 200, a bucket's
   // rows 500 and shares 50, a thread 300 messages, the bell 30 items); the candidate id and the login are keys;
   // no id-list read.
@@ -1333,6 +1337,7 @@ const BOUNDED_LISTS: ReadonlyArray<{ file: string; values: string; sites: number
   { file: 'lib/attempt-consent-stage.ts', values: 'ids', sites: 2, why: "one candidate's call legs, and past the limit the read fails closed to unknown" },
   { file: 'lib/dsar.ts', values: 'sessionIds', sites: 1, why: "one data subject's sessions" },
   { file: 'lib/phone-runtime/read.ts', values: 'ids', sites: 1, why: 'one due pass, at most PHONE_RUNTIME_MAX_ROWS (200) candidates' },
+  { file: 'lib/phone-runtime/read.ts', values: '[...input.onlyEngagementIds]', sites: 1, why: 'the booked call-backs due now, read with .limit(): the loop asks for PHONE_DUE_CALLBACK_WINDOW (50), and never more than PHONE_RUNTIME_MAX_ROWS (200)' },
   { file: 'lib/question-parts-store.ts', values: '[DERIVER_VERSION, ...PREVIOUS_DERIVER_VERSIONS]', sites: 1, why: 'the current deriver version and the fixed list of older ones (S27 K8): two values' },
   { file: 'lib/r1/queue.ts', values: '[...ids]', sites: 1, why: 'M045 S13: one page of a SQL search, at most R1_QUEUE_MAX_PAGE_SIZE (50) round ids' },
   // Structured Lexy bots: the send dialog's suggestion (GET /api/r1-bots/suggest).

@@ -6,11 +6,12 @@
  * (`AUDITED_READS`), so it is never warmed: the page reads it on the visit itself.
  */
 import { hasFullAccess } from '../../roles';
+import { loadPhoneCalendarPage } from '../../first-page';
 import { registerRoutePrefetch } from '../route-registry';
 import { rolesQuery } from '../page-reads';
 
 registerRoutePrefetch('/phone-calendar', {
-  chunk: () => import('../../../pages/PhoneCalendarPage'),
+  chunk: loadPhoneCalendarPage,
   reads: ['GET /api/roles'],
   data: ({ client, prefix, me }) => {
     if (!me || !hasFullAccess(me.role) || me.principal === 'shared_viewer') return undefined;

@@ -27,7 +27,7 @@
 #      phone_dial_limit_close_assert.sql.
 # A failed check raises, so ON_ERROR_STOP fails the job.
 #
-# Requires docker. CI: .github/workflows/supabase-ci.yml (phone-dial-limit-test).
+# Requires docker. CI: .github/workflows/supabase-ci.yml (isolated-sql-phone-r1).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

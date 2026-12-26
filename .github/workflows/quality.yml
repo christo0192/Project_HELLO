@@ -52,9 +52,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: |
-            app/api/package-lock.json
-            app/web/package-lock.json
+          cache-dependency-path: app/api/package-lock.json
       - name: Validate the voice test scope
         run: node scripts/ci-voice-test-scope.test.mjs
       - name: Validate parallel quality workflow
@@ -128,9 +126,11 @@ jobs:
       #    gate growing both fail here. ──
       - name: Phone Canary-0 evidence-count agreement (ADR-0013)
         run: node scripts/check-phone-canary-evidence.test.mjs
-      - name: Install, typecheck, and test API
+      # The linter has fault rules only (app/api/.oxlintrc.json), first of all: no two files import each other. The
+      # tests cannot see such a circle, and the built server can fail to start on it.
+      - name: Install, lint, typecheck, and test API
         working-directory: app/api
-        run: npm ci && npm run typecheck && npm test -- --coverage
+        run: npm ci && npm run lint && npm run typecheck && npm test -- --coverage
       # ── Phase 6 lane L4 — TST-01 coverage ratchet (L1 snippet; floors
       #    committed in app/api/vitest.config.ts; fail-closed below floor) ──
       - name: API coverage ratchet (TST-01)
@@ -147,17 +147,6 @@ jobs:
       # --exceptions would resolve under app/web and 404).
       - name: Audit API dependencies
         run: bash scripts/audit-deps.sh --dir app/api
-      - name: Install, lint, test, and build web
-        working-directory: app/web
-        run: npm ci && npm run lint && npm run test:typecheck && npm test -- --coverage && npm run build
-      # ── Phase 6 lane L4 — TST-01 web coverage ratchet (L1 snippet) ──
-      - name: Web coverage ratchet (TST-01)
-        working-directory: app/web
-        run: node ../../scripts/report-ci-coverage.mjs
-      - name: Smoke-test CSP header
-        run: node scripts/smoke-test-csp.mjs
-      - name: Audit web dependencies
-        run: bash scripts/audit-deps.sh --dir app/web --exceptions "$GITHUB_WORKSPACE/.github/audit-exceptions.web.json"
       - name: Run seeded dependency-policy test
         run: node scripts/audit-seeded-vuln.test.mjs
       # ── Phase 6 lane L4 — TST-05 offline deterministic SAST (repo-owned
@@ -181,6 +170,33 @@ jobs:
           name: sboms
           path: sbom-artifacts/*.cdx.json
           retention-days: 90
+
+  web:
+    name: quality-web
+    needs: scope
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out web sources
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Set up web Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/web/package-lock.json
+      - name: Install, lint, test, and build web
+        working-directory: app/web
+        run: npm ci && npm run lint && npm run test:typecheck && npm test -- --coverage && npm run build
+      # ── Phase 6 lane L4 — TST-01 web coverage ratchet (L1 snippet) ──
+      - name: Web coverage ratchet (TST-01)
+        working-directory: app/web
+        run: node ../../scripts/report-ci-coverage.mjs
+      - name: Smoke-test CSP header
+        run: node scripts/smoke-test-csp.mjs
+      - name: Audit web dependencies
+        run: bash scripts/audit-deps.sh --dir app/web --exceptions "$GITHUB_WORKSPACE/.github/audit-exceptions.web.json"
 
   voice-worker:
     name: quality-voice-worker
@@ -208,7 +224,7 @@ jobs:
           path: ~/.cache/pip
           key: ${{ runner.os }}-${{ runner.arch }}-voice-pip-${{ hashFiles('app/voice-livekit/requirements*.txt', 'app/voice-livekit/*lock*', '.github/workflows/quality.yml') }}
       - name: Compile LiveKit worker
-        run: python3 -m py_compile app/voice-livekit/agent.py app/voice-livekit/gate_judge.py app/voice-livekit/noise_suppression.py app/voice-livekit/endpointing_phase.py app/voice-livekit/phone.py app/voice-livekit/phone_canary.py app/voice-livekit/phone_m036_bundle.py app/voice-livekit/phone_question_slots.py app/voice-livekit/phone_recovery.py app/voice-livekit/phone_repair_ledger.py app/voice-livekit/phone_speech_admission.py app/voice-livekit/phone_speech_yield.py app/voice-livekit/phone_answer_assembly.py app/voice-livekit/phone_early_answers.py app/voice-livekit/phone_missed_answer.py app/voice-livekit/phone_doubt_ask.py app/voice-livekit/phone_candidate_qna_hold.py app/voice-livekit/phone_stale_cancel.py app/voice-livekit/phone_stt.py app/voice-livekit/phone_tts.py app/voice-livekit/phone_stt_shadow.py app/voice-livekit/phone_warm_facts.py app/voice-livekit/phone_casual_acks.py app/voice-livekit/persistence.py app/voice-livekit/prompting.py app/voice-livekit/observability.py app/voice-livekit/provenance.py app/voice-livekit/provider_resilience.py app/voice-livekit/r1_context.py app/voice-livekit/r1_lines.py app/voice-livekit/r1_llm.py app/voice-livekit/r1_persistence.py app/voice-livekit/r1_phases.py app/voice-livekit/r1_structured_script.py app/voice-livekit/r1_structured_conductor.py app/voice-livekit/r1_structured_estimate.py app/voice-livekit/r1_structured_lines.py app/voice-livekit/r1_structured_prompts.py app/voice-livekit/r1_structured_guard.py app/voice-livekit/r1_structured_session.py app/voice-livekit/r1_routing.py app/voice-livekit/r1_session.py app/voice-livekit/r1_commitment.py app/voice-livekit/r1_content.py app/voice-livekit/r1_stages.py app/voice-livekit/r1_staged_content.py app/voice-livekit/r1_end_intent.py app/voice-livekit/r1_turn_reader.py app/voice-livekit/r1_guard.py app/voice-livekit/r1_icebreaker.py app/voice-livekit/r1_negotiation.py app/voice-livekit/r1_personas.py app/voice-livekit/r1_temperament.py app/voice-livekit/r1_prompts.py app/voice-livekit/r1_roleplay.py app/voice-livekit/r1_scheduler.py app/voice-livekit/r1_script.py app/voice-livekit/r1_text.py app/voice-livekit/r1_tracker.py app/voice-livekit/r1_world.py app/voice-livekit/r1_replies.py app/voice-livekit/r1_latency.py app/voice-livekit/r1_linecache.py app/voice-livekit/r1_face_lines.py app/voice-livekit/r1_face_presence.py app/voice-livekit/r1_face_episode.py app/voice-livekit/r1_tts.py app/voice-livekit/r1_sarvam.py app/voice-livekit/r1_inworld.py app/voice-livekit/r1_recorder.py app/voice-livekit/r1_video_encoder.py app/voice-livekit/r1_speculate.py app/voice-livekit/r1_meet.py app/voice-livekit/r1_meet_media.py app/voice-livekit/r1_meet_integrity.py app/voice-livekit/r1_lexy_sight.py app/voice-livekit/r1_lexy_scene.py app/voice-livekit/r1_lexy_compliment.py app/voice-livekit/r1_identity_presence.py app/voice-livekit/r1_identity_episode.py app/voice-livekit/tools/m036_phone_simulator.py app/voice-livekit/tools/m036_simulator_session.py app/voice-livekit/tools/m036_simulator_sdk.py app/voice-livekit/tools/m036_simulator_api.py app/voice-livekit/tools/m036_simulator_audit.py app/voice-livekit/tools/m036_simulator_provider.py app/voice-livekit/tools/m036_simulator_scenarios.py app/voice-livekit/tools/m036_simulator_evidence.py app/voice-livekit/tools/m036_simulator_clock.py app/voice-livekit/tools/m036_simulator_eval.py app/voice-livekit/tools/m036_live_audio.py app/voice-livekit/tools/m036_live_evidence.py app/voice-livekit/tools/m036_live_providers.py app/voice-livekit/tools/m036_live_rig.py app/voice-livekit/tools/m036_live_scenarios.py app/voice-livekit/tools/m036_caller_validity.py app/voice-livekit/tools/m036_caller_persona.py app/voice-livekit/tools/m036_caller_generate.py app/voice-livekit/tools/m036_caller_responsive.py app/voice-livekit/tools/m036_caller_audit.py app/voice-livekit/tools/m036_caller_cards.py app/voice-livekit/tools/m036_caller_rig.py app/voice-livekit/tools/m036_combined_eval.py
+        run: python3 -m py_compile app/voice-livekit/agent.py app/voice-livekit/gate_judge.py app/voice-livekit/noise_suppression.py app/voice-livekit/endpointing_phase.py app/voice-livekit/phone.py app/voice-livekit/phone_canary.py app/voice-livekit/phone_inbound_worker.py app/voice-livekit/phone_m036_bundle.py app/voice-livekit/phone_question_slots.py app/voice-livekit/phone_recovery.py app/voice-livekit/phone_repair_ledger.py app/voice-livekit/phone_speech_admission.py app/voice-livekit/phone_speech_yield.py app/voice-livekit/phone_answer_assembly.py app/voice-livekit/phone_early_answers.py app/voice-livekit/phone_missed_answer.py app/voice-livekit/phone_doubt_ask.py app/voice-livekit/phone_candidate_qna_hold.py app/voice-livekit/phone_stale_cancel.py app/voice-livekit/phone_stt.py app/voice-livekit/phone_tts.py app/voice-livekit/phone_stt_shadow.py app/voice-livekit/phone_warm_facts.py app/voice-livekit/phone_casual_acks.py app/voice-livekit/persistence.py app/voice-livekit/prompting.py app/voice-livekit/observability.py app/voice-livekit/provenance.py app/voice-livekit/provider_resilience.py app/voice-livekit/r1_context.py app/voice-livekit/r1_lines.py app/voice-livekit/r1_llm.py app/voice-livekit/r1_persistence.py app/voice-livekit/r1_phases.py app/voice-livekit/r1_structured_script.py app/voice-livekit/r1_structured_conductor.py app/voice-livekit/r1_structured_estimate.py app/voice-livekit/r1_structured_lines.py app/voice-livekit/r1_structured_prompts.py app/voice-livekit/r1_structured_guard.py app/voice-livekit/r1_structured_session.py app/voice-livekit/r1_routing.py app/voice-livekit/r1_session.py app/voice-livekit/r1_commitment.py app/voice-livekit/r1_content.py app/voice-livekit/r1_stages.py app/voice-livekit/r1_staged_content.py app/voice-livekit/r1_end_intent.py app/voice-livekit/r1_turn_reader.py app/voice-livekit/r1_guard.py app/voice-livekit/r1_icebreaker.py app/voice-livekit/r1_negotiation.py app/voice-livekit/r1_personas.py app/voice-livekit/r1_temperament.py app/voice-livekit/r1_prompts.py app/voice-livekit/r1_roleplay.py app/voice-livekit/r1_scheduler.py app/voice-livekit/r1_script.py app/voice-livekit/r1_text.py app/voice-livekit/r1_tracker.py app/voice-livekit/r1_world.py app/voice-livekit/r1_replies.py app/voice-livekit/r1_latency.py app/voice-livekit/r1_linecache.py app/voice-livekit/r1_face_lines.py app/voice-livekit/r1_face_presence.py app/voice-livekit/r1_face_episode.py app/voice-livekit/r1_tts.py app/voice-livekit/r1_sarvam.py app/voice-livekit/r1_inworld.py app/voice-livekit/r1_recorder.py app/voice-livekit/r1_video_encoder.py app/voice-livekit/r1_speculate.py app/voice-livekit/r1_meet.py app/voice-livekit/r1_meet_media.py app/voice-livekit/r1_meet_integrity.py app/voice-livekit/r1_lexy_sight.py app/voice-livekit/r1_lexy_scene.py app/voice-livekit/r1_lexy_compliment.py app/voice-livekit/r1_identity_presence.py app/voice-livekit/r1_identity_episode.py app/voice-livekit/tools/m036_phone_simulator.py app/voice-livekit/tools/m036_simulator_session.py app/voice-livekit/tools/m036_simulator_sdk.py app/voice-livekit/tools/m036_simulator_api.py app/voice-livekit/tools/m036_simulator_audit.py app/voice-livekit/tools/m036_simulator_provider.py app/voice-livekit/tools/m036_simulator_scenarios.py app/voice-livekit/tools/m036_simulator_evidence.py app/voice-livekit/tools/m036_simulator_clock.py app/voice-livekit/tools/m036_simulator_eval.py app/voice-livekit/tools/m036_live_audio.py app/voice-livekit/tools/m036_live_evidence.py app/voice-livekit/tools/m036_live_providers.py app/voice-livekit/tools/m036_live_rig.py app/voice-livekit/tools/m036_live_scenarios.py app/voice-livekit/tools/m036_caller_validity.py app/voice-livekit/tools/m036_caller_persona.py app/voice-livekit/tools/m036_caller_generate.py app/voice-livekit/tools/m036_caller_responsive.py app/voice-livekit/tools/m036_caller_audit.py app/voice-livekit/tools/m036_caller_cards.py app/voice-livekit/tools/m036_caller_rig.py app/voice-livekit/tools/m036_combined_eval.py
       # Phone RNNoise (noise_suppression.py): bare-python worker discovery SKIPS
       # its DSP tests (no numpy/livekit/librnnoise), so the FIFO, frame-length
       # and real-library equivalence tests would otherwise never run in CI. Run
@@ -262,6 +278,17 @@ jobs:
           ENDPOINTING_SDK_CONTRACT_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_endpointing_sdk_contract -v > /tmp/ep-contract.log 2>&1 || { cat /tmp/ep-contract.log; exit 1; }
           cat /tmp/ep-contract.log
           if grep -Eq "\.\.\. skipped|skipped=" /tmp/ep-contract.log; then echo "::error::endpointing SDK contract tests skipped"; exit 1; fi
+      # M065 inbound call server (phone_inbound_worker.py): parking before the SDK
+      # connects and leaving through drain() and aclose() rest on livekit-agents
+      # 1.6.4 behaviours that the bare-python step cannot show. The whole file runs
+      # against the REAL pinned SDK in the same venv; a skip is a failure.
+      - name: Inbound worker real-SDK contract (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          INBOUND_SDK_CONTRACT_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_phone_inbound_worker -v > /tmp/inbound-contract.log 2>&1 || { cat /tmp/inbound-contract.log; exit 1; }
+          cat /tmp/inbound-contract.log
+          if grep -Eq "\.\.\. skipped|skipped=" /tmp/inbound-contract.log; then echo "::error::inbound worker SDK contract tests skipped"; exit 1; fi
       # M015 PR-1 STT shadow (phone_stt_shadow.py): the stt_node tee rests on
       # livekit-agents 1.6.4 behaviours the bare-python step stubs away (the SDK
       # reuses its STT pipeline only while `stt_node` is NOT overridden, `_stt_pump`
@@ -285,20 +312,6 @@ jobs:
           M036_SIMULATOR_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.test_m036_simulator_sdk -v > /tmp/m036-sim.log 2>&1 || { cat /tmp/m036-sim.log | grep -v '^{"timestamp' ; exit 1; }
           grep -v '^{"timestamp' /tmp/m036-sim.log
           if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-sim.log; then echo "::error::M036 simulator SDK tests skipped"; exit 1; fi
-
-      # M036 responsive caller (test tools only): the simulator caller that
-      # answers what the bot actually said, on the REAL SDK (deterministic fake
-      # provider), the rig path with vendor fakes, and the card CLI with a fake
-      # transport. One module per process; a skip is a failure.
-      - name: M036 responsive caller real-SDK suites (livekit-agents 1.6.4)
-        if: steps.scope.outputs.voice_tests != 'skip'
-        run: |
-          cd app/voice-livekit
-          for module in test_m036_caller_sim_sdk test_m036_caller_rig_sdk test_m036_caller_cli; do
-            M036_CALLER_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.$module -v > /tmp/m036-caller.log 2>&1 || { grep -v '^{"timestamp' /tmp/m036-caller.log; exit 1; }
-            grep -v '^{"timestamp' /tmp/m036-caller.log
-            if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-caller.log; then echo "::error::M036 responsive caller tests skipped"; exit 1; fi
-          done
 
       # M036 S15 fixed re-invite (lane A): `llm_node` streams fixed copy as a
       # plain `str` chunk through the SDK's own perform_llm_inference and reads
@@ -389,11 +402,58 @@ jobs:
           cat /tmp/speech-admission-contract.log
           if grep -Eq "\.\.\. skipped|skipped=" /tmp/speech-admission-contract.log; then echo "::error::speech admission SDK contract tests skipped"; exit 1; fi
 
+  # The two real-time call rigs, on a machine of their own: together they take as long as the other suites of
+  # voice-worker do. The same pins as there; a skip is a failure.
+  voice-rigs:
+    name: quality-voice-rigs
+    needs: scope
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out voice rig sources
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Set up voice rig Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Receive the voice test scope
+        id: scope
+        env:
+          VOICE_TESTS: ${{ needs.scope.outputs.voice_tests }}
+        run: echo "voice_tests=$VOICE_TESTS" >> "$GITHUB_OUTPUT"
+      # Download cache only: fresh venvs and pip resolution still run every time.
+      - name: Cache voice dependency downloads
+        if: steps.scope.outputs.voice_tests != 'skip'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-${{ runner.arch }}-voice-pip-${{ hashFiles('app/voice-livekit/requirements*.txt', 'app/voice-livekit/*lock*', '.github/workflows/quality.yml') }}
+      - name: Install the production pins for the rigs
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          python3 -m venv /tmp/ns-venv
+          /tmp/ns-venv/bin/pip install -q -r app/voice-livekit/requirements.txt
+          /tmp/ns-venv/bin/pip install -q --no-deps pyrnnoise==0.4.5
+      # M036 responsive caller (test tools only): the simulator caller that
+      # answers what the bot actually said, on the REAL SDK (deterministic fake
+      # provider), the rig path with vendor fakes, and the card CLI with a fake
+      # transport. One module per process; a skip is a failure.
+      - name: M036 responsive caller real-SDK suites (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          for module in test_m036_caller_sim_sdk test_m036_caller_rig_sdk test_m036_caller_cli; do
+            M036_CALLER_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.$module -v > /tmp/m036-caller.log 2>&1 || { grep -v '^{"timestamp' /tmp/m036-caller.log; exit 1; }
+            grep -v '^{"timestamp' /tmp/m036-caller.log
+            if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-caller.log; then echo "::error::M036 responsive caller tests skipped"; exit 1; fi
+          done
+
       # M036 S17 live-like audio rig (tools/m036_live_*.py): a whole phone call on
       # the REAL livekit-agents 1.6.4 AgentSession with production's provider
       # session builder, phone Agent, gate and native coordinator; only the vendors
       # are fakes (offline, no keys). Pins full duplex barge-in timing, the per-turn
-      # timeline and the arm profile refusal. Same venv as above; a skip is a failure.
+      # timeline and the arm profile refusal. Same venv; a skip is a failure.
       - name: Live audio rig real-SDK test (livekit-agents 1.6.4)
         if: steps.scope.outputs.voice_tests != 'skip'
         run: |
@@ -444,7 +504,7 @@ jobs:
           cat /tmp/r1-content-test.log
           if grep -Eq '\.\.\. skipped|skipped=[0-9]+' /tmp/r1-content-test.log; then echo "::error::R1 content tests skipped"; exit 1; fi
 
-  # Four shards, with sorted files dealt round-robin; collect before filtering to
+  # Four shards, with files dealt by their recorded time; collect before filtering to
   # retain the original unittest import/stub order on every runner.
   voice-shards:
     name: quality-voice-shard-${{ matrix.shard }}
@@ -661,8 +721,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgles2 libegl1
       - name: Install watcher dependencies (fully pinned)
         run: python -m venv /tmp/r1-watch-venv && /tmp/r1-watch-venv/bin/pip install --require-hashes -r app/r1-watch/requirements-test.txt
+      # 368 MB from four outside servers. Each file's sha256 is checked on every run, from the cache too.
+      - name: Cache watcher model downloads
+        uses: actions/cache@v4
+        with:
+          path: /tmp/r1-watch-downloads
+          key: ${{ runner.os }}-r1-watch-models-${{ hashFiles('app/r1-watch/models.json') }}
       - name: Fetch watcher models (pinned URLs, sha256 checked)
-        run: /tmp/r1-watch-venv/bin/python app/r1-watch/tools/fetch_models.py --dest /tmp/r1-watch-models
+        run: |
+          /tmp/r1-watch-venv/bin/python app/r1-watch/tools/fetch_models.py --dest /tmp/r1-watch-downloads/models
+          cp -r /tmp/r1-watch-downloads/models /tmp/r1-watch-models
       # The two speaker models have no official ONNX file: export them here exactly as the image
       # build does (PyTorch CPU in its own venv, never in the watcher's), with the parity gate
       # against the original PyTorch models. The identity-engine tests below then run on them.
@@ -672,7 +740,9 @@ jobs:
           /tmp/r1-watch-export/bin/pip install --require-hashes --no-deps --index-url https://download.pytorch.org/whl/cpu -r app/r1-watch/requirements-export-torch.txt
           /tmp/r1-watch-export/bin/pip install --require-hashes -r app/r1-watch/requirements-export.txt
       - name: Export the speaker models to ONNX (parity gate against PyTorch)
-        run: /tmp/r1-watch-export/bin/python app/r1-watch/tools/export_voice_models.py --dest /tmp/r1-watch-models --engines ecapa,redimnet2
+        env:
+          PYTHONDONTWRITEBYTECODE: "1" # only checked files go into the cache
+        run: /tmp/r1-watch-export/bin/python app/r1-watch/tools/export_voice_models.py --dest /tmp/r1-watch-models --work /tmp/r1-watch-downloads/sources --engines ecapa,redimnet2
       - name: Test the watcher, engine tests included (no skips)
         working-directory: app/r1-watch
         env:
@@ -753,7 +823,7 @@ jobs:
 
   quality:
     name: quality
-    needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain, accent-scorer]
+    needs: [scope, node, web, voice-worker, voice-rigs, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain, accent-scorer]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -761,7 +831,9 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           NODE_RESULT: ${{ needs.node.result }}
+          WEB_RESULT: ${{ needs.web.result }}
           WORKER_RESULT: ${{ needs.voice-worker.result }}
+          RIGS_RESULT: ${{ needs.voice-rigs.result }}
           R1_RESULT: ${{ needs.voice-r1.result }}
           SHARDS_RESULT: ${{ needs.voice-shards.result }}
           COLLECT_RESULT: ${{ needs.voice-collect.result }}
@@ -772,7 +844,9 @@ jobs:
         run: |
           test "$SCOPE_RESULT" = success
           test "$NODE_RESULT" = success
+          test "$WEB_RESULT" = success
           test "$WORKER_RESULT" = success
+          test "$RIGS_RESULT" = success
           test "$R1_RESULT" = success
           test "$SHARDS_RESULT" = success
           test "$COLLECT_RESULT" = success

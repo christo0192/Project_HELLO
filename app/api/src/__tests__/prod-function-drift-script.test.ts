@@ -39,13 +39,13 @@ beforeAll(() => {
 });
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-function run(answer: string, exit = 0) {
+function run(answer: string, exit = 0, more: Record<string, string> = {}) {
   const calls = path.join(dir, 'calls');
   rmSync(calls, { force: true });
   writeFileSync(path.join(dir, 'answer'), answer);
   const env = {
     ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH ?? ''}`,
-    SUPABASE_DB_URL: 'postgres://stand-in', SUPABASE_WORKDIR: '', STAND_IN_EXIT: String(exit),
+    SUPABASE_DB_URL: 'postgres://stand-in', SUPABASE_WORKDIR: '', STAND_IN_EXIT: String(exit), SUPABASE_CLI_BIN: '', ...more,
   };
   const r = spawnSync('bash', [posix(SCRIPT)], { encoding: 'utf8', env });
   return {
@@ -71,6 +71,14 @@ describe('one query', () => {
     );
     const quoted = (s: string) => `'${s.replace(/'/g, "''")}'`;
     expect(values).toBe(`${CHECKS.map((c, i) => `(${i + 1},${quoted(c.fn)},${quoted(c.token)})`).join(',')}) as c(n, fn, token) order by c.n`);
+  }, 60_000);
+
+  it('goes to the checked command line when the deploy job hands one over, and to nothing else', () => {
+    const { calls, code } = run(json(good()), 0, { SUPABASE_CLI_BIN: posix(path.join(dir, 'npx')) });
+    expect(code).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatch(/^db query --db-url postgres:\/\/stand-in --output-format json select /);
+    expect(run(json(good()), 0, { SUPABASE_CLI_BIN: posix(path.join(dir, 'gone')) }).code).toBe(1);
   }, 60_000);
 
   it('only reads', () => {

@@ -159,6 +159,26 @@
 # No earlier body contains either token. 0253's call-back digits and press are new, pinned on
 # `suppress_candidate_phone` (press 9 stops calls) and `PCB01` (the press's own refusal code). Appended at the end only.
 #
+# 0254 (the opt-out said before consent) re-declares the event apply (0252 + four marked hunks: a dialing
+# opt-out on an answered attempt is applied without a consented-live session, and a lost opt-out still writes
+# the do-not-call row), pinned on `v_optout_pre_consent`. No earlier body contains it. The 0252 line stays: 0254
+# still carries the rejection rule. Appended at the end only.
+# Sources (0259, M067) adds new functions only (a missing one answers `missing`): the reading result (pinned on
+# `stale_attempt`), Make live (`waiting_guard`), the daily check's claim (`skip locked`), the page read
+# (`max_live_chars`) and the two bot reads (`in_use`, both switches). Appended at the end only.
+#
+# 0255 re-declares the put-back (0083 + one marked hunk: the booked slot goes back too), pinned on
+# `phone_slot_not_put_back` (its warning). The 0083 body does not contain it. Appended at the end only.
+# 0256 (M065, a candidate calls in) re-declares eight functions, each its newest body plus blocks marked
+# `M065 inbound`, all pinned on that marker: no earlier body contains it, and a later re-declaration that starts
+# from an older body loses it. Its new functions fail the regprocedure cast when missing; each is pinned on a word
+# of its own body, the rule constants on their value. A migration that changes such a value, or gives one of the
+# two server hooks a body, changes its line here. Appended at the end only.
+#
+# 0257 (M065, requests on an inbound screening) re-declares ten more the same way, on the same marker, and adds
+# three functions, each pinned on a word of its own body. It also re-declares 0256's phone_inbound_marker_hold
+# and phone_inbound_clear_marker, whose lines now carry that marker. Appended at the end only.
+#
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
 # regprocedure cast" means in the notes above. No PII is queried or printed.
@@ -174,6 +194,12 @@
 set -euo pipefail
 
 CLI_VERSION="${SUPABASE_CLI_VERSION_DRIFT:-2.118.0}"
+# The deploy job hands over the checked file of scripts/fetch-supabase-cli.sh; an operator shell uses npx.
+if [ -n "${SUPABASE_CLI_BIN:-}" ]; then
+  cli=("$SUPABASE_CLI_BIN")
+else
+  cli=(npx --yes "supabase@${CLI_VERSION}")
+fi
 
 # One line per check: <regprocedure>|<token the live body must contain>.
 CHECKS=(
@@ -278,6 +304,58 @@ CHECKS=(
   "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|phone_max_rejections_per_cycle"
   "screening_v2.phone_callback_digits(text,text,text,timestamptz)|suppress_candidate_phone"
   "screening_v2.phone_callback_press(uuid,timestamptz)|PCB01"
+  "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|v_optout_pre_consent"
+  "screening_v2.abandon_phone_attempt_infra(uuid,integer,timestamptz)|phone_slot_not_put_back"
+  "screening_v2.admit_phone_attempt(uuid,text,text,integer,timestamptz)|M065 inbound"
+  "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|M065 inbound"
+  "screening_v2.ensure_ashby_phone_engagement(uuid,timestamptz)|M065 inbound"
+  "screening_v2.phone_due_row_dialable(uuid,timestamptz)|M065 inbound"
+  "screening_v2.phone_due_sibling_blocked(uuid,timestamptz,integer,boolean)|M065 inbound"
+  "screening_v2.phone_engagement_reached_dials(uuid)|M065 inbound"
+  "screening_v2.reclaim_phone_attempt_leases(integer,timestamptz)|M065 inbound"
+  "screening_v2.release_ashby_number_after_identity_mismatch(uuid,timestamptz)|M065 inbound"
+  "screening_v2.phone_inbound_max_live()|select 1"
+  "screening_v2.phone_inbound_postcall_hold()|0 seconds"
+  "screening_v2.phone_inbound_unbridged_guard()|120 seconds"
+  "screening_v2.phone_inbound_refusal_is_opt_out()|select true"
+  "screening_v2.phone_inbound_reopen_closed()|select true"
+  "screening_v2.phone_inbound_mismatch_releases_number()|select false"
+  "screening_v2.phone_inbound_preconsent_next_at(text,timestamptz,timestamptz)|phone_next_window_open"
+  "screening_v2.phone_inbound_server_take(text,timestamptz)|phone_inbound_claim_ttl"
+  "screening_v2.phone_inbound_server_release(text)|RETURNS void"
+  "screening_v2.phone_inbound_pick_engagement(text,timestamptz)|closed_out"
+  "screening_v2.phone_inbound_capacity_full(timestamptz)|phone_inbound_max_live"
+  "screening_v2.phone_inbound_hour_full(text,timestamptz)|least(c.calls, 6)"
+  "screening_v2.phone_inbound_marker_hold(uuid,boolean)|M065 inbound"
+  "screening_v2.phone_inbound_clear_marker(uuid,timestamptz,boolean)|M065 inbound"
+  "screening_v2.end_phone_inbound_attempt_unbridged(uuid,text,timestamptz)|worker_no_join"
+  "screening_v2.end_phone_inbound_attempt_for_call(text,text,timestamptz)|end_phone_inbound_attempt_unbridged"
+  "screening_v2.open_phone_inbound_cycle(uuid,timestamptz)|application_not_live"
+  "screening_v2.phone_inbound_admit(uuid,text,boolean,timestamptz)|consent_subset_missing"
+  "screening_v2.phone_inbound_answer(text,text,text,timestamptz,text,boolean,text,text[],boolean,boolean)|phone_callback_answer"
+  "screening_v2.phone_inbound_set_session(text,uuid)|inbound_attempt_id"
+  "screening_v2.phone_inbound_mark_barrier(text,timestamptz)|not_live"
+  "screening_v2.phone_session_inbound_context(uuid)|inbound_dialled_before"
+  "screening_v2.phone_inbound_orphan_read(uuid[])|unnest"
+  "screening_v2.phone_callback_hangup(text,integer,timestamptz)|M065 inbound"
+  "screening_v2.phone_callback_digits(text,text,text,timestamptz)|M065 inbound"
+  "screening_v2.phone_callback_report(date,date)|M065 inbound"
+  "screening_v2.phone_callback_press(uuid,timestamptz)|M065 inbound"
+  "screening_v2.whatsapp_tap_press(uuid,timestamptz)|M065 inbound"
+  "screening_v2.partner_press_call_now(uuid,uuid,timestamptz)|M065 inbound"
+  "screening_v2.schedule_phone_appointment(uuid,timestamptz,timestamptz,text,uuid,integer,timestamptz)|M065 inbound"
+  "screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)|M065 inbound"
+  "screening_v2.whatsapp_plan(timestamptz,integer,integer,integer,boolean,text[])|M065 inbound"
+  "screening_v2.confirm_candidate_voice_callback(uuid,timestamptz,timestamptz)|M065 inbound"
+  "screening_v2.phone_inbound_mark_bridged(text,timestamptz)|not_answered"
+  "screening_v2.phone_inbound_bot_lost(text,timestamptz)|greeted_at = p_now"
+  "screening_v2.phone_inbound_guard_hold(uuid)|phone_inbound_unbridged_guard"
+  "screening_v2.whatsapp_source_read_done(uuid,integer,text,text,jsonb,boolean,timestamptz)|stale_attempt"
+  "screening_v2.whatsapp_source_make_live(uuid,uuid,integer,uuid,text,timestamptz)|waiting_guard"
+  "screening_v2.whatsapp_source_check_claim(timestamptz,integer)|skip locked"
+  "screening_v2.whatsapp_source_pages(text,uuid,boolean,boolean)|max_live_chars"
+  "screening_v2.whatsapp_source_for_thread(uuid)|in_use"
+  "screening_v2.whatsapp_source_for_invite(uuid)|in_use"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then
@@ -305,7 +383,7 @@ done
 sql="select c.n || ':' || coalesce(position(c.token in pg_get_functiondef(to_regprocedure(c.fn)))::text, 'missing') as drift_row from (values ${values}) as c(n, fn, token) order by c.n"
 
 failures=0
-if ! out=$(npx --yes "supabase@${CLI_VERSION}" db query "${target[@]}" "${workdir[@]}" \
+if ! out=$("${cli[@]}" db query "${target[@]}" "${workdir[@]}" \
              --output-format json "$sql" 2>/dev/null); then
   echo "::error::drift check could not query the ${#CHECKS[@]} functions (${target_label}); none was checked" >&2
   failures=$((failures + 1))

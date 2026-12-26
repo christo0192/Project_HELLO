@@ -65,9 +65,11 @@ sessions. (implemented in PR-6/PR-7)
 
 The automated zero-live pre-step named in the plan (section 9) covers live R1
 only (PR #378): `migrate-production` counts live R1 sessions read-only, and
-`deploy-browser-voice` refuses unless that count is 0 and fresh. Nothing in CI
-checks live phone calls or screenings, so the operator still runs the gate above
-by hand and records the result on the PR before squashing.
+`deploy-browser-voice` refuses unless that count is 0 and fresh. Since M065 a
+second count covers calls that came in, for the deploy of the `phone-inbound`
+app only. Nothing in CI checks live outbound phone calls or screenings, so the
+operator still runs the gate above by hand and records the result on the PR
+before squashing.
 
 One merge of this PR does all of the following:
 
@@ -7230,9 +7232,10 @@ is sent, and settles when it is booked.
 - **Credit.** The orb is "AI Glow" by alexrengised, CC BY 4.0, the file the Meet tile already
   bundles: credited in `app/web/THIRD_PARTY_NOTICES.md` and in
   `app/web/src/components/r1-meet-glow/assets/ai-glow.riv.NOTICE.txt`.
-- **Headers.** No change: the site serves no Content-Security-Policy header in production
-  (`app/web/vercel.json` sets none), exactly as for the Meet bridge page, so WASM compiles and the
-  same-origin `.wasm` and `.riv` fetches are allowed. If a CSP is ever enforced, it needs
+- **Headers.** The only Content-Security-Policy in production is `frame-ancestors 'none'`
+  (`app/web/vercel.json`; not on the Meet bridge page), which does not touch scripts or fetches, so
+  WASM compiles and the same-origin `.wasm` and `.riv` fetches are allowed. If a full policy is ever
+  enforced, it needs
   `'wasm-unsafe-eval'` in `script-src` for the orb and the tile; without it the orb falls back to
   the plain core on its own.
 - **Rollback.** There is no switch. Revert the squash commit of this change; the pages go back to

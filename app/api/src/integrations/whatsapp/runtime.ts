@@ -13,6 +13,8 @@
  *                       verdicts close their calls, STOP confirmations expire, retention (W7).
  *   whatsapp-chat       every 10 s while WHATSAPP_CHAT_ENABLED and a sender: the model's turns
  *                       (chat-worker.ts); with WHATSAPP_TAP_ENABLED also the Call me now offer (M053).
+ *   whatsapp-source-check  every quarter hour, only while WHATSAPP_SOURCES_ENABLED (with Bot knowledge on): the
+ *                       daily check of live Sources links, 01:00 to 06:00 IST (source-watch.ts, M067). Off: no loop.
  *
  * M052 Lexy, inside the same runtime (nothing new is built while WhatsApp is not configured):
  *   - the sender also plans and sends Lexy's invites and reminders (lexy-sender.ts), with the Ashby
@@ -32,7 +34,7 @@
  * old delay.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { createLoopScheduler, type LoopSchedulerHandle, type LoopSchedulerOptions } from '../../lib/scheduler.js';
+import { BEAT_PERIOD_MS, createLoopScheduler, type LoopSchedulerHandle, type LoopSchedulerOptions } from '../../lib/scheduler.js';
 import { createLogger } from '../../lib/logger.js';
 import { wake } from '../../lib/wake-bus.js';
 import { supabase } from '../../lib/supabase.js';
@@ -43,6 +45,7 @@ import { runChatTick } from './chat-worker.js';
 import { createWhatsappClient, type WhatsappClient } from './client.js';
 import {
   loadWhatsappConfig,
+  sourcesArmed,
   whatsappCanSend,
   whatsappFirstMessagesActive,
   whatsappLexyFirstMessagesActive,
@@ -57,11 +60,16 @@ import { runSenderTick } from './sender.js';
 import { createSupabaseLexyStore, createSupabaseWhatsappStore, type LexyStore, type WhatsappStore } from './store.js';
 import { knowledgeReader } from './knowledge.js';
 import { createSupabaseKnowledgeStore, type KnowledgeStore } from './knowledge-store.js';
+import { sharedSourceQueue, type SourceQueue } from './source-queue.js';
+import { sourceReader } from './source-reader.js';
+import { createSupabaseSourceStore, type SourceStore } from './source-store.js';
+import { createSourceWatch } from './source-watch.js';
 
 export const WHATSAPP_RUNTIME_BOUNDS = Object.freeze({
   senderPollMs: 15_000,
   reconcilePollMs: 60_000,
   chatPollMs: 10_000,
+  sourceCheckPollMs: BEAT_PERIOD_MS,
   reconcileBatch: 200,
 });
 
@@ -91,6 +99,8 @@ export interface WhatsappRuntimeOptions {
   wakeSender?: () => void;
   /** M057 test seam: the Bot knowledge reads (one per chat turn). */
   knowledgeStore?: Pick<KnowledgeStore, 'forThread' | 'forInvite'>;
+  /** M067 test seam: the claim and the reading queue of the daily check. */
+  sources?: { store: Pick<SourceStore, 'checkClaim'>; queue: Pick<SourceQueue, 'check'> };
 }
 
 /**
@@ -290,6 +300,15 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
     }
   };
 
+  // M067: built only while Sources is armed. The queue is the process's one queue, which index.ts closes first.
+  const sourceCheckTick = sourcesArmed(config())
+    ? createSourceWatch({
+        ...(options.sources ?? { store: createSupabaseSourceStore(supabase as unknown as SupabaseClient), queue: sharedSourceQueue(sourceReader) }),
+        armed: () => sourcesArmed(config()),
+        clock,
+        log: (code) => log('whatsapp_source_read', { code }),
+      })
+    : null;
 
   const scheduler = createLoopScheduler({
     ...(options.scheduler ?? {}),
@@ -298,6 +317,10 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
       { name: 'whatsapp-sender', intervalMs: WHATSAPP_RUNTIME_BOUNDS.senderPollMs, idleCeilingMs: 60_000, tick: senderTick, wakeKeys: WHATSAPP_LOOP_WAKE_KEYS['whatsapp-sender'] },
       { name: 'whatsapp-reconcile', intervalMs: WHATSAPP_RUNTIME_BOUNDS.reconcilePollMs, idleCeilingMs: 60_000, tick: reconcileTick },
       { name: 'whatsapp-chat', intervalMs: WHATSAPP_RUNTIME_BOUNDS.chatPollMs, idleCeilingMs: 60_000, tick: chatTick, wakeKeys: WHATSAPP_LOOP_WAKE_KEYS['whatsapp-chat'] },
+      // On the shared quarter hours, not on its interval: the default interval mode would run it every minute.
+      ...(sourceCheckTick === null ? [] : [{
+        name: 'whatsapp-source-check', intervalMs: WHATSAPP_RUNTIME_BOUNDS.sourceCheckPollMs, beatOffsetMs: 10_000, tick: sourceCheckTick,
+      }]),
     ],
   });
 
@@ -307,6 +330,7 @@ export function createWhatsappRuntime(options: WhatsappRuntimeOptions = {}): Wha
       await senderTick();
       await chatTick();
       await reconcileTick();
+      await sourceCheckTick?.();
     },
     async stop() {
       await scheduler.stop();

@@ -199,6 +199,7 @@ const VOICE_STEPS = [
   'Test recording tail flush (real SDK)',
   'Gate real-SDK contract (livekit-agents 1.6.4)',
   'Endpointing real-SDK contract (livekit-agents 1.6.4)',
+  'Inbound worker real-SDK contract (livekit-agents 1.6.4)',
   'STT shadow real-SDK contract (livekit-agents 1.6.4)',
   'M036 phone simulator real-SDK suite (livekit-agents 1.6.4)',
   'M036 responsive caller real-SDK suites (livekit-agents 1.6.4)',
@@ -225,13 +226,13 @@ const steps = quality
     return { name: code[0].trim(), code: code.join('\n') };
   });
 
-check('exactly the voice tests and their download caches carry the guard', () => {
+check('exactly the voice tests and what only they need carry the guard', () => {
   const guarded = steps.filter(({ code }) => code.includes(GUARD));
   const caches = guarded.filter(({ name }) => name === 'Cache voice dependency downloads');
-  assert.equal(caches.length, 3);
+  assert.equal(caches.length, 4); // worker, rigs, R1 SDK, shards
   for (const { code } of caches) assert.match(code, /uses: actions\/cache@v4/);
   assert.deepEqual(guarded.filter(({ name }) => name !== 'Cache voice dependency downloads').map(({ name }) => name).sort(),
-    [...VOICE_STEPS, 'Collect LiveKit worker inventory', 'Collect R1 SDK inventory', 'Download voice evidence', 'Verify voice test union'].sort());
+    [...VOICE_STEPS, 'Install the production pins for the rigs', 'Collect LiveKit worker inventory', 'Collect R1 SDK inventory', 'Download voice evidence', 'Verify voice test union'].sort());
 });
 
 check('every step that runs the worker test suites is guarded, so none is left running alone', () => {

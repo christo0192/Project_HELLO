@@ -207,6 +207,14 @@ const PHONE_IN_PROGRESS_DETAIL: Readonly<Record<string, string>> = {
   completed: 'Call completed, awaiting score',
 };
 
+/**
+ * "Redial next day" says what the queue does next. The reason stays on the row until the next dial, so it is true
+ * only while the row waits for one: a finished call never reads as "redial next day".
+ */
+function queueReasonIsOver(state: string | null, reason: string | null | undefined): boolean {
+  return reason === 'callback_deferred_in_call' && state !== null && state !== 'eligible' && state !== 'awaiting_retry';
+}
+
 /** Reached dials, or null when unknown (absent, null or malformed). */
 function knownDialCount(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null;
@@ -245,7 +253,7 @@ export function candidateDisplayStatus(c: CandidateDisplayInput): CandidateDispl
   // reason instead, when the caller has it.
   const reason = abandoned
     ? screeningAbandonedEvidenceWords(c.evidence_reason)
-    : engagementReasonLabel(c.phone_state_reason);
+    : queueReasonIsOver(phoneState, c.phone_state_reason) ? '' : engagementReasonLabel(c.phone_state_reason);
   // The phone cycle's own words, unless the badge already says them.
   const phoneStateWords = phoneState && !phoneKey
     ? PHONE_IN_PROGRESS_DETAIL[phoneState] ?? `Phone cycle – ${engagementStateTerm(phoneState).label}`
@@ -460,6 +468,11 @@ const ENGAGEMENT_REASON_LABELS: Readonly<Record<string, string>> = {
   whatsapp_undeliverable: 'The WhatsApp message could not be delivered, so Christy did not call.',
   whatsapp_opt_out: 'Stopped on WhatsApp',
   rejected_twice: 'Declined our calls twice',
+  // 0256: the candidate called us. The first two are an open cycle nobody dials.
+  inbound_waiting: 'Called in after being closed; waiting for a call request',
+  inbound_opted_out: 'Opted out; called in; never dialled',
+  inbound_wrong_person: 'Inbound caller said wrong person',
+  inbound_opt_out: 'Opted out on an inbound call',
 };
 
 /** Why a screening cycle is in its state, in a recruiter's words. */

@@ -100,8 +100,14 @@ const SCORING_CONFIG_SOURCE = [
   '../lib/scorecards/phone-bundle.ts',
 ].map((relative) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), 'utf8')).join('\n');
 
+// M065: the bridge for calls to our line reads its settings with the call-back line's.
+const CALLBACK_CONFIG_SOURCE = readFileSync(
+  fileURLToPath(new URL('../integrations/plivo-callback/config.ts', import.meta.url)),
+  'utf8',
+);
+
 const ALL_CONFIG_SOURCE =
-  `${CONFIG_SOURCE}\n${DIAL_CONFIG_SOURCE}\n${RUNTIME_CONFIG_SOURCE}\n${PLIVO_CONFIG_SOURCE}\n${SCORING_CONFIG_SOURCE}`;
+  `${CONFIG_SOURCE}\n${DIAL_CONFIG_SOURCE}\n${RUNTIME_CONFIG_SOURCE}\n${PLIVO_CONFIG_SOURCE}\n${SCORING_CONFIG_SOURCE}\n${CALLBACK_CONFIG_SOURCE}`;
 
 const SCHEMA = JSON.parse(
   readFileSync(fileURLToPath(new URL('../../../../config/environment.schema.json', import.meta.url)), 'utf8'),
@@ -410,10 +416,29 @@ describe('the env contract holds in BOTH directions', () => {
     // read in `lib/phone-runtime/config.ts`. Both default to today's reads.
     'PHONE_DUE_GATE_MODE',
     'PHONE_DUE_READ_MODE',
+    // The minimum gap between ordinary dials (default 0 = off), read in
+    // `lib/phone-runtime/config.ts`.
+    'PHONE_DIAL_MIN_GAP_SEC',
     // M045 S5b: the phone loops under the work probe (default off), read in
     // `lib/phone-runtime/config.ts` (and functionally through the work probe's
     // `probeSwitch('phone')`).
     'PHONE_PROBE',
+    // M065: a caller to our line is put through to the bot, OFF unless exactly
+    // `on` or `true`, read in `plivo-callback/config.ts`.
+    'PHONE_INBOUND_BOT_ENABLED',
+    'PHONE_INBOUND_AUDIENCE',
+    'PHONE_INBOUND_ALLOW_DIGESTS',
+    'PHONE_INBOUND_UNKNOWN_CLIPS',
+    'PHONE_INBOUND_INFO_CALLS',
+    'PHONE_INBOUND_HONOUR_HALT',
+    'PHONE_INBOUND_WAIT_LIMIT_MS',
+    'PHONE_INBOUND_BRIDGE_ALLOWANCE_MS',
+    'PHONE_INBOUND_ANSWER_DEADLINE_MS',
+    'PHONE_INBOUND_BARRIER_MS',
+    'PHONE_INBOUND_AGENT_NAME',
+    'PHONE_INBOUND_CALLER_ID_OVERRIDE',
+    'PHONE_INBOUND_SIP_USER',
+    'PHONE_INBOUND_SIP_PASSWORD',
   ];
 
   it('every variable is declared, exampled, and read', () => {
@@ -442,7 +467,13 @@ describe('the env contract holds in BOTH directions', () => {
     // phone keys. It is read in `lib/scheduler-modes.ts` with the other
     // scheduler switches, not in a phone-config source file, and it changes no
     // phone config value. Out of scope here for the same reason.
-    const OUT_OF_SCOPE = new Set(['PHONE_WORKER_READY_TIMEOUT_SEC', 'PHONE_WAKE_MODE']);
+    // The three settings of the inbound call server (M065) are read in
+    // `integrations/livekit-phone-inbound/server/config.ts`: a server of its own,
+    // off without them, and no phone config value depends on them.
+    const OUT_OF_SCOPE = new Set([
+      'PHONE_WORKER_READY_TIMEOUT_SEC', 'PHONE_WAKE_MODE',
+      'PHONE_INBOUND_SERVER_APP', 'PHONE_INBOUND_FLY_TOKEN', 'PHONE_INBOUND_SERVER_MODE',
+    ]);
     const notOOS = (k: string): boolean => !OUT_OF_SCOPE.has(k);
     const inSchema = Object.keys(SCHEMA.components.api.variables)
       .filter((k) => k.startsWith('PHONE_')).filter(notOOS);

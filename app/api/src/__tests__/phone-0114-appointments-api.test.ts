@@ -42,6 +42,7 @@ import {
   MIGRATION_0246,
   PHONE_MIGRATIONS,
   functionBody,
+  withoutInboundBlocks,
   functionStatuses,
 } from './support/phone-migration.js';
 
@@ -67,18 +68,25 @@ describe('the migration registry', () => {
     // 0215 (the 1,500-character job description) re-declares get_phone_assessment_state, so it sits first.
     // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment and the appointment source CHECK, so it sits first.
     // 0252 (M064, the rejection rule) re-declares apply_phone_event, so it sits first.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0252');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0246');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0215');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0212');
-    expect(PHONE_MIGRATIONS[4].name).toBe('0208');
-    expect(PHONE_MIGRATIONS[5].name).toBe('0199');
-    expect(PHONE_MIGRATIONS[6].name).toBe('0195');
-    expect(PHONE_MIGRATIONS[7].name).toBe('0168');
-    expect(PHONE_MIGRATIONS[8].name).toBe('0130');
-    expect(PHONE_MIGRATIONS[9].name).toBe('0125');
-    expect(PHONE_MIGRATIONS[10].name).toBe('0114');
-    expect(PHONE_MIGRATIONS[10].sql).toBe(MIGRATION_0114);
+    // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits third.
+    // 0255 (the put-back of a booked call) re-declares abandon_phone_attempt_infra, so it sits second.
+    // 0256 (a candidate calls in) re-declares eight phone bodies plus marked blocks, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0257');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0256');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0255');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0254');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0252');
+    expect(PHONE_MIGRATIONS[5].name).toBe('0246');
+    expect(PHONE_MIGRATIONS[6].name).toBe('0215');
+    expect(PHONE_MIGRATIONS[7].name).toBe('0212');
+    expect(PHONE_MIGRATIONS[8].name).toBe('0208');
+    expect(PHONE_MIGRATIONS[9].name).toBe('0199');
+    expect(PHONE_MIGRATIONS[10].name).toBe('0195');
+    expect(PHONE_MIGRATIONS[11].name).toBe('0168');
+    expect(PHONE_MIGRATIONS[12].name).toBe('0130');
+    expect(PHONE_MIGRATIONS[13].name).toBe('0125');
+    expect(PHONE_MIGRATIONS[14].name).toBe('0114');
+    expect(PHONE_MIGRATIONS[14].sql).toBe(MIGRATION_0114);
     const names = PHONE_MIGRATIONS.map((m) => m.name);
     expect(names.indexOf('0114')).toBeLessThan(names.indexOf('0113'));
     expect(names.indexOf('0114')).toBeLessThan(names.indexOf('0112'));
@@ -88,7 +96,8 @@ describe('the migration registry', () => {
   it('resolves schedule_phone_appointment to its 0246 body (0114 plus the source hunk) and expire_phone_appointments to its 0114 body', () => {
     // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment from 0114 byte for byte plus one
     // marked `0246 book source` hunk (whatsapp-book-migration.test.ts); the expiry stays 0114's.
-    expect(MIGRATION_0246, 'schedule_phone_appointment is not the 0246 body').toContain(functionBody('schedule_phone_appointment'));
+    // 0257 (requests on an inbound screening) re-declares it from there plus marked blocks.
+    expect(MIGRATION_0246, 'schedule_phone_appointment is not the 0246 body').toContain(withoutInboundBlocks(functionBody('schedule_phone_appointment')));
     expect(functionBody('schedule_phone_appointment')).toContain('-- ▼ 0246 book source');
     expect(functionBody('schedule_phone_appointment')).toContain('-- ▼ 0114 C5-b booking refusals');
     expect(MIGRATION_0114, 'expire_phone_appointments is not the 0114 body').toContain(functionBody('expire_phone_appointments'));

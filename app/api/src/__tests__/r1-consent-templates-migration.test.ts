@@ -137,7 +137,7 @@ function planSection(heading: string): string {
 }
 
 describe('0123 file frame', () => {
-  it('is an R1-lane migration (phone-0114-scaffold lets only `_r1_` files follow 0114)', () => {
+  it('is an R1-lane migration', () => {
     expect(MIGRATION_FILE).toMatch(/^0123_.*\.sql$/);
     expect(MIGRATION_FILE).toContain('_r1_');
   });

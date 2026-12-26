@@ -16,6 +16,7 @@ import { createMetadataLogger } from '../../../integrations/ashby/logging.js';
 import { HikuAshbyReader, type HikuAshbyBlocks } from './ashby-reader.js';
 import { HikuDbReader } from './db-reader.js';
 import { chunkIds } from '../../id-batches.js';
+import { getFunnelRefresher } from '../../funnel/refresh.js';
 
 export interface HikuReadsDeps {
   db: HikuDbReader | null;
@@ -33,7 +34,7 @@ export function createHikuReadsDeps(supabase: SupabaseClient | undefined, env: N
       ? new HikuDbReader(async (sql, signal) => {
         const { data, error } = await supabase.rpc('hiku_read_query', { p_sql: sql }).abortSignal(signal);
         return { data, error: error ? { code: error.code, message: error.message } : null };
-      })
+      }, { freshenFunnel: () => getFunnelRefresher().ensureFresh() })
       : null,
     ashby: () => {
       if (ashby !== undefined) return ashby;

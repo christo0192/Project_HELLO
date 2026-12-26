@@ -30,6 +30,9 @@ export type OverviewRead =
 
 export const ARMED_CACHE_MS = 60_000;
 
+/** Who wants to know when a newer overview answered (the sidebar's count of sources to review, M067). */
+const listeners = new Set<(key: string, read: OverviewRead) => void>();
+
 let cache: { key: string; at: number; read: Promise<OverviewRead> } | null = null;
 
 /** Tests only: forget the cached overview read. */
@@ -68,6 +71,7 @@ export function readBotKnowledgeOverview(key: string, options: { fresh?: boolean
       if (cache && cache.read === read) cache = null;
     } else if (options.fresh) {
       cache = { key, at: now, read: Promise.resolve(result) };
+      listeners.forEach((tell) => tell(key, result));
     }
     return result;
   });
@@ -87,30 +91,49 @@ function accessOf(read: OverviewRead): boolean {
   return read.kind === 'error';
 }
 
-function useOverviewFlag(enabled: boolean, decide: (read: OverviewRead) => boolean): boolean | null {
+function useOverviewValue<T extends boolean | number>(enabled: boolean, off: T, decide: (read: OverviewRead) => T, follow = false): T | null {
   const { user } = useAuth();
   const key = user?.id ?? 'session';
-  const [answer, setAnswer] = useState<{ key: string; value: boolean } | null>(null);
+  const [answer, setAnswer] = useState<{ key: string; value: T } | null>(null);
   useEffect(() => {
     if (!enabled) return undefined;
     let live = true;
     void readBotKnowledgeOverview(key).then((read) => {
       if (live) setAnswer({ key, value: decide(read) });
     });
+    const tell = (forKey: string, read: OverviewRead) => {
+      if (live && forKey === key) setAnswer({ key, value: decide(read) });
+    };
+    if (follow) listeners.add(tell);
     return () => {
       live = false;
+      listeners.delete(tell);
     };
-    // `decide` is one of the two module functions below, never a new closure.
+    // `decide` is one of the module functions of this file, never a new closure.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, key]);
-  if (!enabled) return false;
+  if (!enabled) return off;
   return answer && answer.key === key ? answer.value : null;
 }
 
 /** The sidebar entry: admins only; `null` while the answer is out (nothing flashes in). */
 export function useBotKnowledgeArmed(role: MembershipRole | null): boolean | null {
   const { principal } = useAuth();
-  return useOverviewFlag(role === 'admin' && principal !== 'shared_viewer', armedOf);
+  return useOverviewValue(role === 'admin' && principal !== 'shared_viewer', false, armedOf);
+}
+
+function sourcesWaitingOf(read: OverviewRead): number {
+  return read.kind === 'ok' && read.overview.armed === true ? (read.overview.sources?.waiting ?? 0) : 0;
+}
+
+/**
+ * M067: how many sources wait for somebody to review them, for the sidebar. Admins only, from the read the
+ * entry itself already makes: no extra request. 0 without the key `sources`. It follows the Bot knowledge
+ * page, which reads the overview again after every change.
+ */
+export function useSourcesToReview(role: MembershipRole | null): number {
+  const { principal } = useAuth();
+  return useOverviewValue(role === 'admin' && principal !== 'shared_viewer', 0, sourcesWaitingOf, true) ?? 0;
 }
 
 /**
@@ -120,7 +143,7 @@ export function useBotKnowledgeArmed(role: MembershipRole | null): boolean | nul
  */
 export function useBotKnowledgeAccess(role: MembershipRole | null): boolean | null {
   const { principal } = useAuth();
-  return useOverviewFlag((role === 'admin' || role === 'interviewer') && principal !== 'shared_viewer', accessOf);
+  return useOverviewValue((role === 'admin' || role === 'interviewer') && principal !== 'shared_viewer', false, accessOf);
 }
 
 // ── Sums ──────────────────────────────────────────────────────────────────

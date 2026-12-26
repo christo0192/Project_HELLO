@@ -123,7 +123,7 @@ describe('1. CI wiring: what this PR adds is collected and executed', () => {
     const workflow = read('.github/workflows/supabase-ci.yml');
     const pullRequest = between(workflow, '  pull_request:', '  push:');
     expect(pullRequest).toContain("- 'app/supabase/**'");
-    expect(between(workflow, '  supabase-check:', '  funnel-views-test:')).toContain(
+    expect(between(workflow, '  supabase-check:', '  isolated-sql-screening:')).toContain(
       'bash scripts/supabase-test.sh',
     );
     expect(read('scripts/supabase-test.sh')).toContain(
@@ -477,10 +477,18 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // read and its take
     // (whatsapp-book-migration.test.ts), then 0250 (M064) appends one: the dial stamp; 0251 one:
     // the due read it re-declares; 0252 one: the event apply it re-declares; 0253 two: the
-    // call-back digits and press, and nothing else follows.
+    // call-back digits and press; then 0254 (the opt-out said before consent) one: the event
+    // apply it re-declares (m0254-opt-out-migration.test.ts); then 0255 (the put-back of a
+    // booked call) one: the put-back it re-declares; then 0256 (a candidate calls in)
+    // thirty-one: the eight bodies it re-declares and its new functions
+    // (m065-inbound-migration.test.ts); then 0257 (requests on an inbound screening)
+    // thirteen: ten bodies and three new functions (m065-requests-migration.test.ts; its
+    // other two bodies are 0256's hold and clear, which keep their lines); then Sources (M067) six
+    // new functions: the reading result, Make live, the daily claim, the page read and the two bot
+    // reads (whatsapp-sources-migration.test.ts), and nothing else follows.
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 6);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -587,6 +595,53 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'apply_phone_event',
       'phone_callback_digits',
       'phone_callback_press',
+      'apply_phone_event', 'abandon_phone_attempt_infra',
+      'admit_phone_attempt',
+      'apply_phone_event',
+      'ensure_ashby_phone_engagement',
+      'phone_due_row_dialable',
+      'phone_due_sibling_blocked',
+      'phone_engagement_reached_dials',
+      'reclaim_phone_attempt_leases',
+      'release_ashby_number_after_identity_mismatch',
+      'phone_inbound_max_live',
+      'phone_inbound_postcall_hold',
+      'phone_inbound_unbridged_guard',
+      'phone_inbound_refusal_is_opt_out',
+      'phone_inbound_reopen_closed',
+      'phone_inbound_mismatch_releases_number',
+      'phone_inbound_preconsent_next_at',
+      'phone_inbound_server_take',
+      'phone_inbound_server_release',
+      'phone_inbound_pick_engagement',
+      'phone_inbound_capacity_full',
+      'phone_inbound_hour_full',
+      'phone_inbound_marker_hold',
+      'phone_inbound_clear_marker',
+      'end_phone_inbound_attempt_unbridged',
+      'end_phone_inbound_attempt_for_call',
+      'open_phone_inbound_cycle',
+      'phone_inbound_admit',
+      'phone_inbound_answer',
+      'phone_inbound_set_session',
+      'phone_inbound_mark_barrier',
+      'phone_session_inbound_context',
+      'phone_inbound_orphan_read',
+      'phone_callback_hangup',
+      'phone_callback_digits',
+      'phone_callback_report',
+      'phone_callback_press',
+      'whatsapp_tap_press',
+      'partner_press_call_now',
+      'schedule_phone_appointment',
+      'request_phone_rescreen',
+      'whatsapp_plan',
+      'confirm_candidate_voice_callback',
+      'phone_inbound_mark_bridged',
+      'phone_inbound_bot_lost',
+      'phone_inbound_guard_hold',
+      'whatsapp_source_read_done', 'whatsapp_source_make_live', 'whatsapp_source_check_claim',
+      'whatsapp_source_pages', 'whatsapp_source_for_thread', 'whatsapp_source_for_invite',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');
@@ -596,7 +651,9 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     expect(GATE_SECTION).toContain('PROD FUNCTION DRIFT');
     expect(DEPLOY).toMatch(/^name: Deploy \(Fly\)$/m);
     expectFlatContains(GATE_SECTION, '`Deploy (Fly)` with service `all`');
-    expect(DEPLOY).toMatch(/options: \[api, browser-voice, phone-voice, both, all\]/);
+    expect(DEPLOY).toMatch(
+      /options: \[api, browser-voice, phone-voice, phone-inbound, both, all\]/,
+    );
     expect(DEPLOY).toContain('--include-all');
   });
 
@@ -609,7 +666,11 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     );
     expect(DEPLOY).toContain('where interview_round_id is not null');
     expect(DEPLOY.match(/call_sessions/g) ?? []).toHaveLength(1);
-    for (const table of ['phone_call_attempts', 'job_queue', 'phone_appointments']) {
+    // M065: one count of calls that came in, for the phone-inbound app alone.
+    expect(DEPLOY.match(/phone_call_attempts/g)).toHaveLength(1);
+    expect(DEPLOY).toContain("phone_call_attempts where kind = 'inbound' and (state in (");
+    expectFlatContains(GATE_SECTION, 'for the deploy of the `phone-inbound` app only');
+    for (const table of ['job_queue', 'phone_appointments']) {
       expect(DEPLOY, `deploy-fly.yml mentions ${table}`).not.toContain(table);
     }
   });

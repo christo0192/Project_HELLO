@@ -242,6 +242,16 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** The consent notice versions a worker may state (addendum 1, W2.3). */
 export const PHONE_CONSENT_NOTICE_VERSIONS = ['phone_consent_v3_generated', 'phone_consent_v3_fixed'] as const;
 
+/** Why an inbound call ended before consent, when it was not a plain hang-up (0256). */
+export const PHONE_INBOUND_DEFERRALS = ['busy', 'wrong_person'] as const;
+
+/** Why an inbound call never became a conversation, as the worker saw it (0256). */
+export const PHONE_INBOUND_UNBRIDGED_REASONS = ['worker_no_join', 'worker_refused', 'header_mismatch'] as const;
+
+export type PhoneInboundUnbridgedReason = (typeof PHONE_INBOUND_UNBRIDGED_REASONS)[number];
+
+const inboundUnbridgedSchema = z.object({ reason: z.enum(PHONE_INBOUND_UNBRIDGED_REASONS) }).strict();
+
 const workerEventSchema = z
   .object({
     attempt_id: z.string().regex(UUID_RE),
@@ -271,6 +281,9 @@ const workerEventSchema = z
     // sent only with `disclosure.delivered` and stored as that event's ledger
     // metadata. Absent = the earlier wording (every consent before it).
     notice_version: z.enum(PHONE_CONSENT_NOTICE_VERSIONS).optional(),
+    // 0256: read ONLY with `candidate.deferred_pre_disclosure`. The ledger reads
+    // it only for an inbound attempt, so on any other call it changes nothing.
+    inbound_deferral: z.enum(PHONE_INBOUND_DEFERRALS).optional(),
   })
   .strict();
 
@@ -617,6 +630,14 @@ export interface PhoneWorkerRouterDeps {
    * first mismatch, which keeps the number for one more try).
    */
   readonly releaseAshbyNumberOnMismatch?: (attemptId: string) => Promise<string | null | void>;
+  /** 0256: ends an inbound attempt that never reached the bot. Production calls the RPC. */
+  readonly endInboundUnbridged?: (input: {
+    attemptId: string;
+    reason: PhoneInboundUnbridgedReason;
+    now: Date;
+  }) => Promise<{ status: string; roomName: string | null }>;
+  /** 0256: deletes the room of a call that was just ended that way (best effort). */
+  readonly deletePhoneRoom?: (roomName: string) => Promise<void>;
   /**
    * Move the candidate to `screening` when a PHONE assessment starts.
    *
@@ -908,7 +929,8 @@ function nearestFreeAlternatives(input: {
   }));
 }
 
-function requireWorkerPhoneAuth(
+/** The one bearer check of every internal phone route; exported for the routers beside this one. */
+export function requireWorkerPhoneAuth(
   req: import('express').Request,
   res: import('express').Response,
   next: import('express').NextFunction,
@@ -1070,6 +1092,9 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
         epoch: parsed.data.epoch ?? undefined,
         ...(parsed.data.event_type === 'disclosure.delivered' && parsed.data.notice_version !== undefined
           ? { metadata: { notice_version: parsed.data.notice_version } }
+          : {}),
+        ...(parsed.data.event_type === 'candidate.deferred_pre_disclosure' && parsed.data.inbound_deferral !== undefined
+          ? { metadata: { inbound_deferral: parsed.data.inbound_deferral } }
           : {}),
         now: now(),
       });
@@ -1448,8 +1473,8 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
       // engagement `eligible`. Only then is the booking attempted, from a
       // state the RPC accepts. If that first step does not succeed, we refuse
       // — we do NOT book, and we do NOT confirm.
-      let engagementState = resolved.engagementState;
-      if (engagementState === 'dialing') {
+      let callersOwnSlot = false;
+      if (resolved.engagementState === 'dialing') {
         const ended = await stores().applyEvent({
           source: 'internal',
           eventType: 'candidate.deferred_pre_disclosure',
@@ -1459,7 +1484,9 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
         if (ended.status !== 'applied') {
           return res.json({ ok: false, status: 'attempt_in_flight' });
         }
-        engagementState = 'eligible';
+        // A person who rang us while a slot of theirs was booked goes back to `scheduled`, the slot still
+        // live. A deferral of an outbound call always leaves `eligible`.
+        callersOwnSlot = ended.engagementState === 'scheduled';
         // ── AND THE SLOT MUST BE ONE ADMISSION CAN ACTUALLY DIAL ──────
         // 0043's pre-disclosure edge moves `next_eligible_at` to the next IST
         // day, and the ended attempt keeps TODAY's `ist_date` and its
@@ -1479,17 +1506,23 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
       }
 
       const endsAt = new Date(startsAt.getTime() + parsed.data.duration_seconds * 1000);
-      const booked = await stores().scheduleAppointment({
+      const booking = {
         engagementId: resolved.engagementId,
         startsAt,
         endsAt,
-        source: 'candidate_voice',
+        source: 'candidate_voice' as const,
         // The SYSTEM actor. A candidate speaking on a call is not an operator
         // identity, and 0042 falls back to the recruiter sentinel for a null
         // actor, which would misattribute the booking to a human recruiter.
         actorId: PHONE_SYSTEM_ACTOR,
         now: at,
-      });
+      };
+      let booked = await stores().scheduleAppointment(booking);
+      // The caller asks for another time than the one booked: the refusal names the slot's version, and
+      // the second request replaces exactly that slot. Every other refusal stays a refusal.
+      if (callersOwnSlot && booked.status === 'appointment_exists' && booked.version !== undefined) {
+        booked = await stores().scheduleAppointment({ ...booking, expectedVersion: booked.version });
+      }
 
       // THE LOAD-BEARING LINE. Only these two statuses are a booking. Anything
       // else — including `unknown_status`, which means we never got an answer
@@ -1599,6 +1632,44 @@ export function createPhoneWorkerRouter(deps: PhoneWorkerRouterDeps = {}): Route
       return res.json({ ok: true, answered: state.answered === true, terminal: state.terminal === true });
     } catch {
       return res.status(500).json({ ok: false, error: 'phone_answered_state_error' });
+    }
+  });
+
+  // ── POST /attempt/:attemptId/inbound-unbridged ────────────────────
+  // 0256: an INBOUND dispatch that never became a conversation (nobody joined,
+  // the call named another attempt, or this worker takes no inbound calls). The
+  // RPC puts the screening back exactly as it was and frees the line; it answers
+  // `not_found` for an outbound attempt and changes nothing once the caller was
+  // answered. The room goes only when THIS call ended the attempt: on a repeat it
+  // may already serve the next call. A room that could not be deleted is not a
+  // failure: the ledger is right, and LiveKit removes an empty room by itself.
+  router.post('/attempt/:attemptId/inbound-unbridged', requireWorkerPhoneAuth, async (req, res) => {
+    try {
+      if (!config().screeningEnabled) {
+        return res.status(503).json({ ok: false, error: 'phone_screening_disabled' });
+      }
+      const attemptId = req.params.attemptId;
+      const parsed = inboundUnbridgedSchema.safeParse(req.body);
+      if (typeof attemptId !== 'string' || !UUID_RE.test(attemptId) || !parsed.success) {
+        return res.status(400).json({ ok: false, error: 'invalid_request' });
+      }
+      if (deps.endInboundUnbridged === undefined) {
+        return res.status(503).json({ ok: false, error: 'phone_inbound_unavailable' });
+      }
+      const ended = await deps.endInboundUnbridged({ attemptId, reason: parsed.data.reason, now: now() });
+      if (ended.status === 'ended' && ended.roomName !== null && deps.deletePhoneRoom !== undefined) {
+        try {
+          await deps.deletePhoneRoom(ended.roomName);
+        } catch {
+          phoneWorkerLog.warn('unknown_event', {
+            error_category: 'phone_inbound',
+            error_type: 'inbound_room_delete_failed',
+          });
+        }
+      }
+      return res.json({ ok: true, status: ended.status });
+    } catch {
+      return res.status(500).json({ ok: false, error: 'phone_inbound_unbridged_error' });
     }
   });
 
@@ -2643,6 +2714,23 @@ export const phoneWorkerRouter = createPhoneWorkerRouter({
   },
   async releaseAshbyNumberOnMismatch(attemptId) {
     return releaseAshbyNumberAfterIdentityMismatch(attemptId);
+  },
+  async endInboundUnbridged({ attemptId, reason, now }) {
+    const { data, error } = await (supabase as never as {
+      rpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: unknown }>;
+    }).rpc('end_phone_inbound_attempt_unbridged', {
+      p_attempt_id: attemptId,
+      p_reason: reason,
+      p_now: now.toISOString(),
+    });
+    const row = data as { status?: unknown; room_name?: unknown } | null;
+    if (error || typeof row?.status !== 'string') throw new Error('phone_inbound_unbridged_error');
+    return { status: row.status, roomName: typeof row.room_name === 'string' ? row.room_name : null };
+  },
+  async deletePhoneRoom(roomName) {
+    if (!env.livekitUrl || !env.livekitApiKey || !env.livekitApiSecret) return;
+    const { RoomServiceClient } = await import('livekit-server-sdk');
+    await new RoomServiceClient(env.livekitUrl, env.livekitApiKey, env.livekitApiSecret).deleteRoom(roomName);
   },
   async purgeRecordings(input) {
     return purgePhoneEngagementRecordings(

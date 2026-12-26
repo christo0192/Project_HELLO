@@ -236,6 +236,7 @@ import type {
   KnowledgeTryRequest,
   KnowledgeTryResponse,
 } from './lib/bot-knowledge-types';
+import type { SourceBot, SourceDetail, SourceList, SourceRow, SourceSwitches } from './lib/bot-sources-types';
 
 export { ApiError };
 
@@ -1195,6 +1196,80 @@ export const api = {
     request<{ settings: KnowledgeSettings }>('/api/bot-knowledge/settings', { method: 'PUT', body: JSON.stringify(body) }),
   tryBotKnowledge: (body: KnowledgeTryRequest, signal?: AbortSignal) =>
     request<KnowledgeTryResponse>('/api/bot-knowledge/try', { method: 'POST', body: JSON.stringify(body), signal }),
+
+  // ── M067: Sources, a tab of Bot knowledge. Admins only, reads too. Adding and reading again answer 202:
+  // the reading itself runs afterwards, and its result is in `read` of the next GET. ──
+  listBotSources: (q: { archived?: boolean } = {}, signal?: AbortSignal) =>
+    request<SourceList>(`/api/bot-knowledge/sources${q.archived ? '?archived=1' : ''}`, { signal }),
+  getBotSource: (id: string, signal?: AbortSignal) =>
+    request<SourceDetail>(`/api/bot-knowledge/sources/${encodeURIComponent(id)}`, { signal }),
+  addBotSourceLink: (body: { url: string; label?: string; bot: SourceBot; job_mapping_id: string | null }) =>
+    request<{ source: SourceRow }>('/api/bot-knowledge/sources/link', { method: 'POST', body: JSON.stringify(body) }),
+  addBotSourceFile: (body: { file: File; label?: string; bot: SourceBot; job_mapping_id: string | null }) => {
+    // The text parts go before the file, so the server knows what the file is for when it arrives.
+    const form = new FormData();
+    form.append('bot', body.bot);
+    form.append('job_mapping_id', body.job_mapping_id ?? 'all');
+    if (body.label) form.append('label', body.label);
+    form.append('file', body.file);
+    return request<{ source: SourceRow }>('/api/bot-knowledge/sources/file', { method: 'POST', body: form });
+  },
+  addBotSourceCopy: (id: string, file: File) => {
+    const form = new FormData();
+    form.append('source_id', id);
+    form.append('file', file);
+    return request<{ source: SourceRow }>('/api/bot-knowledge/sources/file', { method: 'POST', body: form });
+  },
+  readBotSourceAgain: (id: string) =>
+    request<{ source: SourceRow }>(`/api/bot-knowledge/sources/${encodeURIComponent(id)}/read`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  setBotSourceSection: (id: string, sectionId: string, body: { use: boolean; waiting_version_id: string; expected_version: number }) =>
+    request<{ source: SourceRow }>(
+      `/api/bot-knowledge/sources/${encodeURIComponent(id)}/sections/${encodeURIComponent(sectionId)}`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  makeBotSourceLive: (id: string, body: { waiting_version_id: string; expected_version: number }) =>
+    request<{ source: SourceRow }>(`/api/bot-knowledge/sources/${encodeURIComponent(id)}/live`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  editLiveBotSource: (id: string, expectedVersion: number) =>
+    request<{ source: SourceRow }>(`/api/bot-knowledge/sources/${encodeURIComponent(id)}/edit`, {
+      method: 'POST',
+      body: JSON.stringify({ expected_version: expectedVersion }),
+    }),
+  keepOldBotSource: (id: string, body: { waiting_version_id: string; expected_version: number }) =>
+    request<{ source: SourceRow }>(`/api/bot-knowledge/sources/${encodeURIComponent(id)}/dismiss`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  setBotSourceJob: (id: string, jobId: string, expectedVersion: number) =>
+    request<{ source: SourceRow }>(`/api/bot-knowledge/sources/${encodeURIComponent(id)}/job`, {
+      method: 'POST',
+      body: JSON.stringify({ job_mapping_id: jobId, expected_version: expectedVersion }),
+    }),
+  archiveBotSource: (id: string, expectedVersion: number) =>
+    request<{ source: SourceRow }>(`/api/bot-knowledge/sources/${encodeURIComponent(id)}/archive`, {
+      method: 'POST',
+      body: JSON.stringify({ expected_version: expectedVersion }),
+    }),
+  restoreBotSource: (id: string, expectedVersion: number) =>
+    request<{ source: SourceRow }>(`/api/bot-knowledge/sources/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ expected_version: expectedVersion }),
+    }),
+  deleteBotSource: (id: string, expectedVersion: number) =>
+    request<{ id: string }>(
+      `/api/bot-knowledge/sources/${encodeURIComponent(id)}?expected_version=${encodeURIComponent(String(expectedVersion))}`,
+      { method: 'DELETE' },
+    ),
+  saveBotSourcesSwitch: (enabled: boolean, expectedVersion: number) =>
+    request<{ switches: SourceSwitches }>('/api/bot-knowledge/sources/switch', {
+      method: 'PUT',
+      body: JSON.stringify({ enabled, expected_version: expectedVersion }),
+    }),
 
   getAshbyScopedReviewWorkflow: (applicationLinkId: string) =>
     request<AshbyCandidateWorkflowResponse>(
