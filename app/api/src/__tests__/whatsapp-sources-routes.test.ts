@@ -119,7 +119,8 @@ describe('who may open Sources (S20)', () => {
 
 describe('the server switch (S25)', () => {
   it.each(ROUTES)('%s %s: 503 not_armed while it is off, unset or Bot knowledge is off, with no database call', async (method, path, body) => {
-    for (const env of [{}, { WHATSAPP_SOURCES_ENABLED: 'false' }, { WHATSAPP_SOURCES_ENABLED: '1' }, { ...ON, WHATSAPP_KNOWLEDGE_ENABLED: 'false' }]) {
+    const off: Array<Record<string, string>> = [{}, { WHATSAPP_SOURCES_ENABLED: 'false' }, { WHATSAPP_SOURCES_ENABLED: '1' }, { ...ON, WHATSAPP_KNOWLEDGE_ENABLED: 'false' }];
+    for (const env of off) {
       const s = setup({ env });
       const r = await send(s.app, method, path, body);
       expect(r.status).toBe(503);
