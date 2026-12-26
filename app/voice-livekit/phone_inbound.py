@@ -1607,19 +1607,24 @@ def asks_if_we_will(text: Any) -> bool:
 _ANOTHER_ONE = r"(?:other|old|older|previous|second|former|alternate|office|work|landline|(?!today|tomorrow|tonight|it|that|let|what|here|there|who)[a-z]+'s)"
 _ROLE_WORD = r"(?:roles?|jobs?|positions?|openings?|shifts?|vacancy|vacancies|batch|interview)"
 _ABOUT_SOMETHING_ELSE_RE = re.compile(
-    r"\b(?:(?:please|kindly) )?(?:remove|delete|erase|strike|drop|take) (?:me|us|my (?:\w+ )?\w+) (?:off|from|out of)(?: of)? (?:(?:the|that|this|your) )?"
-    rf"(?:(?!(?:all|any|every|your|list|lists|and|or|calling|calls?|contact|phone|database)\b)[\w'-]+ ){{0,3}}?{_ROLE_WORD}(?: (?:list|role|application))?\b|"
+    r"\b(?:(?:please|kindly) )?(?!(?:remove|delete|erase|strike|drop|take) my (?:\w+ )?(?:number|phone|contact|mobile|details) (?:off|from|out of) this\b)"
+    r"(?:remove|delete|erase|strike|drop|take) (?:me|us|my (?:\w+ )?\w+) (?:off|from|out of)(?: of)? (?:(?:the|that|this|your) )?"
+    rf"(?:(?!(?:all|any|every|your|list|lists|and|or|calling|calls?|contact|phone|database)\b)[\w'-]+ ){{0,3}}?{_ROLE_WORD}\b(?!'s| (?:calls?|calling|contact|phone)\b)(?: (?:list|role|application))?\b|"
     rf"\b(?:(?:please|kindly) )?(?:(?:do not|don't|dont|never|stop)(?: (?:ever|please))? (?:call|calling|ring|ringing|phone|phoning|contact|contacting))(?: (?:me|us))?(?: please)?(?: (?:on|at))? "
-    rf"(?:(?:my|the) {_ANOTHER_ONE}|that|his|her|their|{_ANOTHER_ONE}) (?:\w+ )?(?:number|phone|line|mobile)\b(?! (?:or|and) (?:this|any|me|my)\b)(?: again\b)?|"
+    rf"(?:(?:my|the) {_ANOTHER_ONE}|that|his|her|their|{_ANOTHER_ONE}) (?:\w+ )?(?:number|phone|line|mobile)\b(?!(?: again)?,? (?:or|and) (?:this|any|me|my)\b)(?: again\b)?|"
     rf"\b(?:(?:please|kindly) )?(?:remove|delete|erase|block) (?:my|the) {_ANOTHER_ONE} (?:\w+ )?(?:number|phone|contact)\b|"
     r"\b(?:i|we) (?:had|needed) to (?:block|change|delete) (?:my|our) (?:own )?(?:number|phone)\b(?! (?:from|on|in|with) your\b)|"
-    rf"(?<!when )(?<!finally )\bare you going to(?! (?:please|kindly|finally)\b)(?: (?:also|just|then|now|people|guys))* {_REMOVING}(?![\w'])(?!(?: me| us)? or\b)(?!.{{0,120}}\b(?:please|kindly)\b)(?: *\?)?|"
+    rf"(?<!when )(?<!finally )\bare you going to(?! (?:please|kindly|finally)\b)(?: (?:also|just|then|now|people|guys))* {_REMOVING}(?![\w'])(?!(?: me| us)? or\b)(?!.{{0,120}}\b(?:please|kindly|i said|i told|stop now|just stop|stop it)\b)(?: *\?)?|"
     rf"\bwill you(?! (?:please|kindly|finally)\b)(?: (?:also|just|then|now))* {_REMOVING} (?:if|after|once|when|unless|as soon as)\b(?! (?:i|we) (?:ask|tell|beg))(?!.{{0,120}}\b(?:please|kindly)\b)[^.!?]*(?:\?)?",
     re.IGNORECASE)
 #: "Don't call me after nine", "never call me on Sundays": the hours, not the calls.
 _ONLY_THE_HOURS_RE = re.compile(
     r"\b(?:do not|don't|dont|never|stop) (?:ever )?(?:call|calling|ring|ringing|phone|phoning) (?:me|us)(?: please)? "
     r"(?:(?:after|before|between) (?!this\b|that\b|today\b|now\b|tomorrow\b|all\b|the end\b)\w+|on (?:weekends?|weekdays?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)|at night)\b", re.IGNORECASE)
+
+#: "The customer said don't call my office number": told, not asked of us.
+_OTHERS_SAID_RE = re.compile(
+    r"\b(?!i\b|i've\b|i'm\b|you\b|we\b|have\b|already\b|just\b|ever\b|never\b)[a-z']+ (?:told|said|says|say|asked|asks|saying|bola|bole|boli|bolta|bolti|bolte)(?: (?:me|us|him|her|them|that|to|please|why|hai|ki))*[ ,:\"']*$", re.IGNORECASE)
 
 
 def without_another_matter(text: Any) -> str:
@@ -1632,11 +1637,13 @@ def without_what_we_ask_about(text: Any) -> str:
     """The text without an order about something else or for some hours, and
     without "I never told you to stop calling"."""
     said = " ".join(str(text or "").replace("\u2019", "'").split())
-    rest = _ONLY_THE_HOURS_RE.sub(" ", said)
+    def dropped(found: re.Match[str]) -> str:
+        return found[0] if _OTHERS_SAID_RE.search(said[:found.start()]) else " "
+    rest = _ONLY_THE_HOURS_RE.sub(dropped, said)
     if says_now_is_fine(said) or re.search(r"(?<!n't )(?<!not )(?<!never )\bcall me\b", rest, re.IGNORECASE):
         rest = said  # "..., call me after that": they named their time
     for pattern in (_NEVER_SAID_NOT_TO_RE, _DENIES_TO_US_RE, _ABOUT_SOMETHING_ELSE_RE):
-        rest = pattern.sub(" ", rest)
+        rest = pattern.sub(dropped if rest == said else " ", rest)
     return said if rest == said else " ".join(rest.split())
 
 
@@ -1669,6 +1676,60 @@ def no_to_the_job_and_the_calls(text: Any) -> str:
     if not refuses_the_job(said) or _NOT_INTERESTED_NOW_RE.search(said) or _HINDI_TIME_RE.search(said) or re.search("\u092c\u093e\u0926|\u0915\u0932|\u0936\u093e\u092e|\u0938\u0941\u092c\u0939", said):
         return said
     return _HINDI_NOT_NOW_CALL_RE.sub(lambda found: found["b"] or found["c"] or "", said)
+
+
+# \u2500\u2500 a yes to the consent line with a question behind it \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+#
+# "Okay, that works. Which job is this?": answered like any question. When no
+# further round is left the agreement in it counts, or a caller who agreed three
+# times loses the call. A question without one is no consent, and so is a yes
+# that is limited or taken back ("fine, but don't record").
+
+_AGREES_RE = re.compile(
+    r"\b(?:that(?:'s| is|'ll be| will be)?|it(?:'s| is)|this is|all|totally|absolutely|perfectly|sounds|yes|yeah|okay|ok|sure|yep) (?:(?:totally|absolutely|perfectly|all|very) )?"
+    r"(?:fine|okay|ok|good|great|alright|all right|right with me|cool|perfect)\b|\b(?:that|this|it) works\b|\bno (?:problem|problems|issue|issues|worries|objection)\b|\bnot a problem\b|"
+    r"\b(?:go ahead|carry on|i agree|i'm okay|i am okay|i'm fine|i am fine|i'm good|i don't mind|you can record|we can continue|we can (?:start|talk)|please continue)\b|"
+    r"\b(?:theek|thik) hai\b|\b(?:chalega|koi (?:dikkat|problem|baat) nahi|bilkul|zaroor)\b|\u0920\u0940\u0915 \u0939\u0948|\u0915\u094b\u0908 \u092c\u093e\u0924 \u0928\u0939\u0940\u0902|\u0915\u094b\u0908 \u0926\u093f\u0915\u094d\u0915\u0924 \u0928\u0939\u0940\u0902|\u092c\u093f\u0932\u094d\u0915\u0941\u0932|\u091a\u0932\u0947\u0917\u093e", re.IGNORECASE)
+#: A bare yes agrees too, unless what they ask is what this call is at all.
+_BARE_YES_RE = re.compile(r"^\W*(?:(?:okay|ok)\W+)?(?:(?:yes|yeah|yep|yup|sure|of course|certainly|definitely|absolutely|haan|haan ji|ji|ji haan|\u0939\u093e\u0901|\u0939\u093e\u0902|\u091c\u0940)\W*)+$", re.IGNORECASE)
+_WHAT_IS_THIS_RE = re.compile(
+    r"\b(?:who|what|why|kaun|kya|kyun)\b(?!.{0,40}\b(?:role|job|position|salary|pay|company|location|questions?|long|time|timing)\b)|\brecord", re.IGNORECASE)
+_LIMITS_THE_YES_RE = re.compile(
+    r"\b(?:no|not|never|without|unless|if|until|depends|rather|instead|stop|delete|except|nahi|nahin|mat|bina|cannot)\b|n't\b|\u0928\u0939\u0940\u0902|\u092e\u0924|\u092c\u093f\u0928\u093e", re.IGNORECASE)
+_NOT_A_LIMIT_RE = re.compile(
+    r"\bno (?:problem|problems|issue|issues|worries|objection)\b|\bnot a problem\b|\b(?:don't|do not) mind\b|\bwhy not\b|\bkoi (?:dikkat|problem|baat) nahi\b|\u0915\u094b\u0908 (?:\u092c\u093e\u0924|\u0926\u093f\u0915\u094d\u0915\u0924) \u0928\u0939\u0940\u0902", re.IGNORECASE)
+_ASKS_TO_LIMIT_RE = re.compile(
+    r"\b(?:without|necessary|mandatory|compulsory|required|have to|need to be|delete|opt out|turn off|switch off|stop|not (?:be )?record\w*|"
+    r"(?:can|could|will|would) (?:you|we) (?:please )?not|later|tomorrow|tonight|call (?:me|back)|another time|some other time|reschedule|bina|mat|baad)\b|(?:can't|couldn't|won't) (?:you|we)\b", re.IGNORECASE)
+
+_ASKS_BEHIND_RE = re.compile(r"[,;] *(?:(?:and|but|so) )?(?:who|what|which|how|when|where|why|kaun\w*|kitna|kitni|kab|kahan)\b")
+
+
+def agrees_and_asks(text: Any) -> bool:
+    """A clear agreement to the consent line and a question in one reply."""
+    said = " ".join(str(text or "").replace("\u2019", "'").split())[:600]
+    stated, asked = [], []
+    for sentence in re.findall(r"[^.!?\u0964]+[.!?\u0964]*", said):
+        at = 0
+        if "?" in sentence or _ASKS_BEHIND_RE.search(sentence.lower()) or _ASKS_RE.match(
+                re.sub(rf"^\W*(?:(?:{_YES_WORD}|and|but|so|okay|ok|first|just)\W+)*", "", sentence.lower())):
+            found = re.search(
+                r"\b(?:who|who's|what|what's|when|where|why|which|how|is|are|am i|do|does|did|can|could|will|would|may i|kaun\w*|kya|kitna|kitni|kab|kahan|kyun)\b(?![^,]*\bfine,)|\u0915\u094c\u0928|\u0915\u094d\u092f\u093e|\u0915\u093f\u0924\u0928|\u0915\u092c |\u0915\u0939\u093e|\u0915\u094d\u092f\u094b\u0902",
+                sentence, re.IGNORECASE)
+            at = found.start() if found else 0
+            asked.append(sentence[at:])
+        else:
+            at = len(sentence)
+        if sentence[:at].strip(" ,.!"):
+            stated.append(re.sub(r"[\s,]*\b(?:but|and|so|first|before that|just|also|tell me|aur|lekin|par|pehle)\b[\s,]*$", "", sentence[:at], flags=re.IGNORECASE))
+    if not asked or not stated:
+        return False
+    agreed, question = " ".join(stated), " ".join(asked)
+    if _LIMITS_THE_YES_RE.search(_NOT_A_LIMIT_RE.sub(" ", agreed)) or _ASKS_TO_LIMIT_RE.search(question) or (
+            _STILL_BUSY_RE.search(agreed) or states_not_them(agreed, None) or sounds_like_a_stop(said)):
+        return False
+    return _AGREES_RE.search(agreed) is not None or (
+        _BARE_YES_RE.match(agreed) is not None and _WHAT_IS_THIS_RE.search(question) is None)
 
 
 def heard_as_a_stop(text: Any, classify: Callable[..., Any], *, during: bool = False) -> bool:
@@ -2002,7 +2063,7 @@ def somebody_behind_the_yes(text: Any, record_first_name: Any) -> bool:
 def doubts_the_yes(text: Any, record_first_name: Any, *, asked_again: bool = False) -> bool:
     """The words speak against a yes, whoever read one in them."""
     return only_family_name(text, record_first_name, asked_again=asked_again) or any(
-        reads(text, record_first_name) for reads in (name_in_doubt, says_somebody_else, somebody_behind_the_yes))
+        reads(text, record_first_name) for reads in (name_in_doubt, says_somebody_else, about_them, _nobody_there, somebody_behind_the_yes))
 
 
 #: Questions about this call itself. Any other question ("which Priya?", "who
@@ -2035,7 +2096,11 @@ _IN_LATIN = {word: latin for latin, words in (
     ("meeting", "\u092e\u0940\u091f\u093f\u0902\u0917"), ("class", "\u0915\u094d\u0932\u093e\u0938"), ("busy", "\u092c\u093f\u091c\u0940 \u092c\u093f\u091c\u093c\u0940 \u0935\u094d\u092f\u0938\u094d\u0924"), ("chala", "\u091a\u0932\u093e \u091a\u0932\u0940 \u091a\u0932\u0947"), ("nikal", "\u0928\u093f\u0915\u0932"),
     ("gaya", "\u0917\u092f\u093e \u0917\u092f\u0940 \u0917\u0908 \u0917\u090f \u0917\u092f\u0947"), ("hai", "\u0939\u0948 \u0939\u0948\u0902"), ("raha", "\u0930\u0939\u093e \u0930\u0939\u0940 \u0930\u0939\u0947"), ("pe", "\u092a\u0930 \u092a\u0947"), ("mein", "\u092e\u0947\u0902"), ("abhi", "\u0905\u092d\u0940"),
     ("aayega", "\u0906\u090f\u0917\u093e \u0906\u090f\u0917\u0940 \u0906\u090f\u0902\u0917\u0947 \u0906\u090f\u0902\u0917\u0940 \u0906\u092f\u0947\u0902\u0917\u0947"), ("call", "\u0915\u0949\u0932"), ("phone", "\u092b\u094b\u0928 \u092b\u093c\u094b\u0928"), ("number", "\u0928\u0902\u092c\u0930 \u0928\u092e\u094d\u092c\u0930"), ("mera", "\u092e\u0947\u0930\u093e \u092e\u0947\u0930\u0940 \u092e\u0941\u091d\u0947"),
-    ("baad", "\u092c\u093e\u0926"), ("ji", "\u091c\u0940")) for word in words.split()}
+    ("baad", "\u092c\u093e\u0926"), ("ji", "\u091c\u0940"), ("haan", "\u0939\u093e\u0901 \u0939\u093e\u0902"), ("hoon", "\u0939\u0942\u0901 \u0939\u0942\u0902 \u0939\u0941\u0901"),
+    ("madam", "\u092e\u0948\u0921\u092e"), ("sir", "\u0938\u0930"), ("bhaiya", "\u092d\u0948\u092f\u093e \u092d\u0907\u092f\u093e"), ("didi", "\u0926\u0940\u0926\u0940"), ("uska", "\u0909\u0938\u0915\u093e \u0909\u0928\u0915\u093e"), ("uske", "\u0909\u0938\u0915\u0947 \u0909\u0928\u0915\u0947"), ("mere", "\u092e\u0947\u0930\u0947"), ("paas", "\u092a\u093e\u0938"),
+    ("chhod", "\u091b\u094b\u0921\u093c \u091b\u094b\u0921"), ("bhool", "\u092d\u0942\u0932"), ("laga", "\u0932\u0917\u093e"), ("galat", "\u0917\u0932\u0924 \u0917\u093c\u0932\u0924"), ("wrong", "\u0930\u0949\u0928\u094d\u0917 \u0930\u0949\u0902\u0917"), ("number", "\u0928\u0902\u092c\u0930 \u0928\u092e\u094d\u092c\u0930"), ("samjha", "\u0938\u092e\u091d\u093e"), ("samjhi", "\u0938\u092e\u091d\u0940"),
+    ("sorry", "\u0938\u0949\u0930\u0940"), ("boliye", "\u092c\u094b\u0932\u093f\u090f \u092c\u094b\u0932\u093f\u092f\u0947"), ("bataiye", "\u092c\u0924\u093e\u0907\u090f \u092c\u0924\u093e\u0907\u092f\u0947"), ("mujhe", "\u092e\u0941\u091d\u0947"), ("mera", "\u092e\u0947\u0930\u093e"), ("naam", "\u0928\u093e\u092e"), ("ke", "\u0915\u0947"), ("kar", "\u0915\u0930"), ("yahan", "\u092f\u0939\u093e\u0901 \u092f\u0939\u093e\u0902"), ("kahin", "\u0915\u0939\u0940\u0902"), ("shaam", "\u0936\u093e\u092e"), ("tak", "\u0924\u0915"),
+    ("aa", "\u0906"), ("jayega", "\u091c\u093e\u090f\u0917\u093e \u091c\u093e\u092f\u0947\u0917\u093e \u091c\u093e\u090f\u0902\u0917\u0947"), ("jayegi", "\u091c\u093e\u090f\u0917\u0940 \u091c\u093e\u092f\u0947\u0917\u0940"), ("tha", "\u0925\u093e \u0925\u0940 \u0925\u0947")) for word in words.split()}
 _BEHIND_NO_PLACE = (
     r"(?:office|house|residence|shop|store|stores|clinic|hospital|school|college|hostel|hotel|company|reception|front desk|help ?desk|"
     r"landline|security|restaurant|cafe|bank|salon|gym|garage|factory|warehouse|pharmacy|bakery|library|(?:police )?station|showroom|studio|"
@@ -2043,9 +2108,9 @@ _BEHIND_NO_PLACE = (
     r"coaching|cent(?:er|re)|customer (?:care|support|service)|helpline|dukaan|dukan|society|lodge)")
 _NAMES_A_PLACE_RE = re.compile(
     r"(?:this is|it's|its|it is|yeh|ye|you(?: have|'ve)? called) "
-    rf"(?:(?!(?:from|at|in|me|my|our|about|regarding|for|near|on|not|too|so|very|different|another)\b)[\w&'-]+ ){{0,3}}{_BEHIND_NO_PLACE}(?: (?:desk|counter|guard|warden|manager|owner|staff))?(?: (?:here|speaking|this side|hai|only))?|"
+    rf"(?:(?!(?:from|at|in|me|my|our|about|regarding|for|near|on|not|too|so|very|different|another)\b)[\w&'-]+ ){{0,3}}{_BEHIND_NO_PLACE}(?: (?:desk|counter|guard|warden|manager|owner|staff))?(?: (?:here|speaking|this side|hai|only|ji))*|"
     r"you(?: have|'ve)? reached (?!(?:me|us|him|her|late|too|at|in|on|here|out|(?:the )?(?:right|correct))\b).+|"
-    rf"(?:the )?{_BEHIND_NO_PLACE} (?:speaking|here|this side)|(?:the )?(?:reception|front desk|help ?desk|security|customer (?:care|support|service))")
+    rf"(?:the )?{_BEHIND_NO_PLACE} (?:speaking|here|this side)|(?:the )?(?:reception|front desk|help ?desk|security|customer (?:care|support|service))(?: desk| counter)?")
 _BEHIND_NO_FETCH = r"\b(?:hold|wait|moment|minute|min|second|sec|give|giving|pass|passing|hand|bula\w*|deta|deti|coming (?:now|here)|right here)\b"
 #: "He called me", "she told me": our call, and nobody who is away.
 _OUR_CALL_RE = re.compile(
@@ -2069,51 +2134,198 @@ _NO_NAME_HERE_RE = re.compile(
     r"loud|noisy|raining|crowded|difficult|impossible|private|personal|confidential|enough|ridiculous|spam|fraud|nothing|something|just|only|all|\w+ (?:time|hours?))\b")
 
 
+_TITLE_WORD = r"(?:madam|ma'am|maam|mam|memsaab|sir|saab|sahab|boss|didi|bhaiya|bhabhi|uncle|aunty|auntie|bhai sahab)"
+#: "I told you", "I'm afraid": in front of what they say about the candidate.
+_I_SAID_RE = re.compile(
+    r"(?:(?:(?:like |as )?i(?: have|'ve)?(?: already| just)? (?:said|told you|mentioned)(?: that)?|i think|i guess|i believe|i'm afraid|i am afraid|i'm sorry|i am sorry|actually|unfortunately|"
+    r"but|and|because|right now|currently|at the moment|still|today|now|just|(?:maine |mene )?(?:bola|bataya|kaha)(?: na| tha| toh| to| ki)*|abhi|aaj|toh|to|kahin|lekin|kyunki)(?: |$))+")
+_WHEN_FIRST_RE = re.compile(r"(?:after|before|by|at|in|till|until|around|from|today|tomorrow|tonight|these days|this)(?: (?!she\b|he\b|they\b)\w+){0,3} (?=(?:she|he|they)\b)")
+_IS_ELSEWHERE = (
+    r"(?:(?:is|'s|are|was|has|had|will be|'ll be|isn't|hasn't|won't be)(?: (?:not|just|already|still|also|now|currently|been|gone))* "
+    r"(?:out|outside|away|in|at|on|with|busy|gone|left|back|home|available|around|here|asleep|unwell|ill|sick|abroad|off|to|\w+ing)|went|left|goes|comes|forgot|(?:doesn't|does not|didn't|did not|can't|cannot|won't) \w+|"
+    r"(?:will|'ll|has|had) (?!this\b|that\b|it\b|do\b)\w+)\b")
+_HINDI_PLACE = r"(?:ghar|office|kaam|school|college|market|bazaar|bazar|dukaan|dukan|hospital|gym|meeting|class|bank|mandir|duty|chh?utti|gaon|shaadi|canteen|kitchen|bathroom|factory|site|lunch|dinner|break|tour|leave)"
+_HINDI_GONE = r"(?:gaya|gayi|gaye|gayin|gai|gyi)"
+_HINDI_AWAY_RE = re.compile(
+    rf"\b(?:{_HINDI_PLACE}(?: (?:pe|par|mein|me|ke liye|se))?(?: (?:bahar|abhi|hi))? (?:(?:chala|chali|chale|nikal) )?{_HINDI_GONE}|{_HINDI_PLACE} (?:pe|par|mein|me)(?: (?:abhi|hi))?(?: (?:nahi|nahin))? (?:hai|hain)|"
+    rf"(?:yahan|yaha|idhar)(?: (?:abhi|pe|par))? (?:nahi|nahin) (?:hai|hain)|(?:nahi|nahin) (?:hai|hain) (?:yahan|yaha|ghar|office|abhi)|"
+    rf"(?:nahane|khane|khelne|sone|lene|dene|padhne|milne|ghumne|chhodne) {_HINDI_GONE}|bahar (?:hi )?(?:hai|hain|{_HINDI_GONE}|nikal\w*|chal[aei]\w*)|(?:so|naha|kha|khana kha|gaadi chala|drive kar|kaam kar|padh|padha|khel|travel kar) (?:raha|rahi|rahe) (?:hai|hain)|so {_HINDI_GONE}|"
+    rf"(?:chala|chali|chale|nikal) {_HINDI_GONE}|(?:aa|wapas aa|laut) (?:jaa?ye?ga|jaa?ye?gi|jaa?yenge|jaega|jaegi|jaenge)|(?:aayega|aayegi|aayenge|aaega|aaegi|aaenge|aayengi|lautega|lautegi|lautenge)|"
+    rf"(?:chh?od|bhool|rakh) (?:ke |kar )?{_HINDI_GONE}(?= (?:hai|hain)))\b")
+#: A family word used as a name, as a child says it: "papa is not at home".
+_AT_HOME_WORD = r"(?:mummy|mommy|mumma|mum|mom|papa|dad|daddy|mother|father|dadi|dada|nani|nana|amma|appa|mamma|mama|chachi|chacha|mami|maa)"
+_HINDI_SUBJECT = rf"(?:woh|wo|vo|voh|vah|{_AT_HOME_WORD}(?: ji)?|{_TITLE_WORD}(?: (?:ji|log))?)"
+_ABOUT_ME_HINDI_RE = re.compile(r"\b(?:main|mai|mera|meri|mujhe|mujhse|hum|ham|hamara|hoon|hun|hu|call|number|nambar|baat|network|line|awaaz|kaun|tha|thi|thay)\b")
+_HINDI_THEIR_PHONE_RE = re.compile(
+    r"(?:uska|uski|unka|unki|{name} ka) (?:phone|mobile|fone)\b|(?:uske|unke) paas (?:abhi )?(?:phone|mobile|fone) (?:nahi|nahin)\b|(?:phone|mobile|fone) (?:abhi )?(?:uske|unke) paas (?:nahi|nahin)\b")
+
+
+def _in_latin(text: Any) -> str:
+    said = " ".join(str(text or "").replace("\u2019", "'").lower().split())[:600]
+    return re.sub(r"[\u0900-\u0963]+", lambda word: _IN_LATIN.get(word.group(0), word.group(0)), said)
+
+
+def _statements(said: str) -> list[str]:
+    """The parts of a turn in one script, "?" for a question."""
+    return ["?" if "?" in raw else words for raw, words in (
+        (raw, " ".join(re.findall(r"[a-z0-9&'-]+|[\u0900-\u0963]+", raw))) for raw in re.findall(r"[^.,!?;:\u0964\u2026]+[.,!?;:\u0964\u2026]*", said)) if words]
+
+
 def _behind_the_no(text: Any) -> list[str]:
     """The statements behind an opening "no", without the small words around
-    them, in one script; [] when the turn does not open with a "no"."""
-    said = " ".join(str(text or "").replace("\u2019", "'").lower().split())[:600]
-    said = re.sub(r"[\u0900-\u0963]+", lambda word: _IN_LATIN.get(word.group(0), word.group(0)), said)
+    them; [] when the turn does not open with a "no"."""
+    said = _in_latin(text)
     if not re.match(rf"\W*(?:(?:oh|hello|hi|arre|sorry|ji)\W+)*{_NO_WORD}\b", said):
         return []
     out = []
-    for raw in re.findall(r"[^.,!?;:\u0964\u2026]+[.,!?;:\u0964\u2026]*", said):
-        words = " ".join(re.findall(r"[a-z0-9&'-]+|[\u0900-\u0963]+", raw))
+    for words in _statements(said):
         lead = _BEHIND_NO_LEAD_RE.match(words)
         words = words[lead.end():].strip() if lead else words
         if words:
-            out.append("?" if "?" in raw else words)
+            out.append(words)
     return out
 
 
-def _away_or_busy(clause: str, names: tuple[str, ...]) -> bool:
-    """"She went out", "woh so rahi hai": the candidate, as somebody else."""
-    name = _any_name(names)
-    if _OUR_CALL_RE.search(clause) or re.search(_BEHIND_NO_FETCH, clause) or re.match(rf"(?:she|he)(?:'s| is) {name}\b", clause):
+_WRONG_CALL = r"(?:wrong|galat|rong|\u0917\u0932\u0924|\u0917\u093c\u0932\u0924|\u0930\u0949\u0928\u094d\u0917) (?:number|nambar|call|person|\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930|\u0915\u0949\u0932)"
+_THOUGHT_WRONG_RE = re.compile(
+    rf"\b(?:thought|assumed|figured|felt|guessed|(?:looked|sounded|seemed) like)\b[^.?!]{{0,40}}?{_WRONG_CALL}|(?:\blaga\b|\bsamjh\w*|\u0932\u0917\u093e|\u0938\u092e\u091d)[^.?!]{{0,40}}?{_WRONG_CALL}|"
+    rf"{_WRONG_CALL} (?:(?:hai|hoga|\u0939\u0948) )?(?:\blaga\b|\bsamjh\w*|\u0932\u0917\u093e|\u0938\u092e\u091d\w*)|{_WRONG_CALL}\W+(?:(?:oh|no|sorry)\W+)*(?:no no|wait|hold on|actually|my mistake|my bad|nahi nahi|oh sorry)\b", re.IGNORECASE)
+_YES_BEHIND_RE = re.compile(
+    r"^(?:(?:oh|no|wait|hold on|actually|my mistake|my bad|sorry|so|but|okay|ok|nahi|ji|maaf|kijiye|\u0915\u0930\u093f\u090f|\u0938\u0949\u0930\u0940) )*"
+    r"(?:(?:yes|yeah|yep|yup|haan|haanji|\u0939\u093e\u0901|\u0939\u093e\u0902)(?: (?:yes|yeah|ji|haan|\u091c\u0940|sorry|please|sir|ma'am|madam))*(?: (?:go ahead|tell me|speaking|i am|continue|carry on|bol\w*|bata\w*|\u092c\u094b\u0932\w*|\u092c\u0924\u093e\w*|it's me|that's me|this is (?:me|she|he)|i'm (?:here|listening)))?|"
+    r"(?:it's me|that's me|speaking|this is (?:me|she|he)))(?: (?:please|sorry|now|ji))*$", re.IGNORECASE)
+
+
+def says_i_am_them(text: Any, record_first_name: Any) -> bool:
+    """"I'm {name on record}" as a statement of its own: the candidate, whatever
+    else the turn says about somebody else. Not "I'm Priya's mother"."""
+    names = _names(record_first_name)
+    if not names:
         return False
+    given = rf"(?:{re.escape(names[0])}|{_any_name(names[:1])})(?: {_any_name(names)})?"
+    return any(re.search(
+        rf"(?:^|\b(?:and|but|so|because|sorry|yes|yeah|no|haan|here) )(?:(?:i'm|i am|my name is|my name's|myself|mera naam) {given}(?: hai)?|main {given} (?:hoon|hun|hu|bol|baat)|main {given})"
+        rf"(?: (?:here|speaking|only|itself|herself|himself|and|but|so|actually|from|raha|rahi|hoon|hun|hu)\b.*)?$", words)
+        for words in _statements(_in_latin(text)))
+
+
+def takes_the_wrong_number_back(text: Any, record_first_name: Any) -> bool:
+    """"I thought it was the wrong number, sorry, yes, go ahead.": the last
+    thing they say is a yes, and nobody else is named."""
+    names = _names(record_first_name)
+    said = _in_latin(text)
+    found = _THOUGHT_WRONG_RE.search(said)
+    if found is None or re.search(rf"\bnot {_WRONG_CALL}|{_WRONG_CALL}\?", said):
+        return False
+    parts = [" ".join(re.findall(r"[a-z']+|[\u0900-\u0963]+", part)) for part in re.split(r"[.,!;:\u0964\u2026]+", said[found.end():])]
+    parts = [part for part in parts if part]
+    if not parts or "?" in said[found.end():] or not any(_YES_BEHIND_RE.match(part) or _says_first_name(part, names) for part in parts):
+        return False
+    rest = " ".join(parts)
+    return not (
+        re.search(rf"\b(?:no|not|n't|nahi|nahin|she|he|her|him|his|{_WRONG_CALL}|woh)\b(?! no\b| wait\b)|\u0928\u0939\u0940\u0902", re.sub(r"\b(?:no no|oh no|no wait|nahi nahi)\b", " ", rest))
+        or re.search(rf"\b{_RELATIVE}\b", rest) or about_them(said, names) or _gives_an_unknown_name(parts, names))
+
+
+def _gives_an_unknown_name(parts: list[str], names: tuple[str, ...]) -> bool:
+    return any((name := _name_in(_after_yes(part))) and not _is_named(name, names) for part in parts)
+
+
+def _tells_where_they_are(clause: str, names: tuple[str, ...]) -> bool:
+    """"She went out", "her phone is with me", "woh so rahi hai"."""
+    name = _any_name(names)
+    if re.match(rf"(?:her|his|{name}'?s) (?:phone|mobile|cell|cellphone)\b(?! (?:number|called))", clause) or re.match(
+            _HINDI_THEIR_PHONE_RE.pattern.replace("{name}", name), clause):
+        return True
+    if _OUR_CALL_RE.search(clause) or re.search(_BEHIND_NO_FETCH, clause) or re.match(
+            rf"(?:she|he)(?:'s| is) (?:{name}\b|(?:right |still )?here\b|coming$|my\b|asking\b|saying\b|telling\b|speaking\b)|(?:she|he)\b.*(?<!with )(?<!near )(?<!for )\b(?:me|us)\b|(?:she|he)(?: \w+)? (?:mentioned|sounded|explained|promised|offered|picked|never picked)\b|(?:she|he) (?:was|is|seemed) (?:very|so|really|quite)\b", clause) or re.match(
+            rf"{name} is (?:(?:right |now )?here|available|around|back|on (?:the )?(?:line|phone|call))\b(?! (?:after|at|from|only|by|in)\b)", clause):
+        return False
+    when = _WHEN_FIRST_RE.match(clause)
+    clause = clause[when.end():] if when else clause
     if re.match(r"(?:she|he)(?:'s|'ll|'d)? \w|(?:please )?(?:call|try|ring|contact|phone) (?:him|her)\b", clause):
         return True
     if re.match(r"they(?: are|'re| have|'ve| will|'ll)? (?:(?:not|all|just|both) )?(?:at|in|on|out|away|gone|went|left|busy|travell?ing|sleeping|working|driving)\b", clause):
         return True
-    if re.match(rf"(?:her|his|{name}(?:'s)?|uska|unka) (?:phone|mobile) (?:is|was left|has|yahan|mere|yahin)\b", clause):
+    if re.match(r"(?:(?:please )?you (?:can|could|may|should|will have to|have to|need to)|better|please) (?:to )?(?:talk to|speak to|speak with|call|reach|try|ask|catch|contact|find) (?:her|him)\b", clause):
         return True
-    if re.match(rf"{name}(?:'s (?:in|at|on|out|not|busy|away|gone|just|still|\w+ing)|(?:'ll)? (?:is|was|has|had|will|won't|went|left|isn't|hasn't|can't|cannot|"
-                rf"doesn't|does|just|already|still))\b(?! (?:(?:here|me)$|my\b|fine\b|right\b|correct\b|okay\b|the name\b))", clause):
+    if re.match(rf"(?:{name}|(?:{name} )?{_TITLE_WORD}(?: ji)?|{name} ji|{_AT_HOME_WORD}(?: ji)?) ?(?=[a-z']){_IS_ELSEWHERE}(?! (?:(?:here|me)$|my\b|fine\b|right\b|correct\b|okay\b|the name\b))", clause):
         return True
-    return bool(re.match(rf"(?:woh|wo|vo|voh|vah|{name})\b", clause) and _HINDI_ELSEWHERE_RE.search(clause)
-                and not _NOT_ABOUT_THEM_HINDI_RE.search(clause))
+    if re.match(r"(?:(?:has|is) )?(?:just )?(?:gone|went|stepped) (?:out|to|home|for|outside|on)\b", clause):
+        return True
+    away = _HINDI_AWAY_RE.search(clause)
+    if away is None and not (re.match(rf"(?:{_HINDI_SUBJECT}|{name}) ", clause) and _HINDI_ELSEWHERE_RE.search(clause)):
+        return False
+    if _ABOUT_ME_HINDI_RE.search(clause):
+        return False
+    return away is None or away.start() == 0 or re.match(rf"(?:{_HINDI_SUBJECT}|{name}|phone|mobile|shaam|subah|raat|kal|baad|thodi|der) ", clause) is not None
 
 
-def somebody_behind_the_no(text: Any, record_first_name: Any) -> bool:
-    """"No, he's in the canteen", "no, this is the reception"."""
+#: "I'm her colleague", "call later": says nothing yet about where they are.
+_NOT_YET_RE = re.compile(
+    rf"\?|not {_AWAY}|(?:this is|i am|i'm) (?:her|his|their) .*|(?:please )?(?:call|try|phone|ring)(?: back)?(?: again)?(?: (?:later|tomorrow|after|in|at|tonight).*)?|no idea")
+
+#: Words that may bring in the person a later "she" is about, or the speaker.
+_MAY_MEAN_ANOTHER_RE = re.compile(
+    r"\b(?:i|i'm|i've|i'll|me|my|mine|we|our|us|you|your|someone|somebody|anyone|lady|gentleman|man|woman|girl|boy|guy|person|people|team|hr|baby|kid|kids|child|doctor|teacher|"
+    r"is|was|calls?|called|main|mai|mera|meri|mere|mujhe|hum|ham|hoon|aap|aapka|aapke|kisi|koi|ek)\b")
+
+
+def about_them(text: Any, record_first_name: Any) -> bool:
+    """Somebody else at the phone, who shows it only by speaking about the
+    candidate ("he's in the canteen", "woh bahar gayi hain") or by answering for
+    a place ("yes, this is the reception"). Not when they give the name as their
+    own, fetch the candidate, or tell of another person ("my son is sleeping")."""
     names = _names(record_first_name)
-    clauses = _behind_the_no(text)
-    if any(_WHOLE_YES_RE.fullmatch(clause) or _says_first_name(clause, names) for clause in clauses if clause != "?"):
+    known = {bones for bones in map(_consonants, names) if len(bones) > 1}
+    said = re.sub(r"[\u0900-\u0963]+", lambda word: names[0] if word.group(0) not in _HINDI_SMALL and _consonants(word.group(0)) in known else word.group(0),
+                  _in_latin(text))  # the name in either script
+    if hands_over_the_phone(said):
         return False
-    first = next((clause for clause in clauses if not re.fullmatch(rf"not {_AWAY}", clause)), None)
-    if first is not None and re.search(rf"\breached {_any_name(names)}$", first):
+    if says_i_am_them(said, names) or re.search(r"\bnow (?:i'm|i am) (?:here|back)\b|\b(?:i'm|i am) (?:here|back) now\b", said):
         return False
-    return first is not None and (_NAMES_A_PLACE_RE.fullmatch(first) is not None or _away_or_busy(first, names))
+    clauses = []
+    for words in _statements(said):
+        plain = re.sub(rf"^(?:(?:{_NO_WORD}|{_YES_WORD}|okay|ok|oh|hello|hi|hey|arre|sorry|look|see|well|no no)(?: |$))+", "", words)
+        lead = _I_SAID_RE.match(plain)
+        plain = plain[lead.end():] if lead else plain
+        bare = _BEHIND_NO_LEAD_RE.match(plain)
+        clauses.append((plain, plain[bare.end():].strip() if bare else plain))
+    if any(_WHOLE_YES_RE.fullmatch(bare) or _says_first_name(plain, names) for plain, bare in clauses):
+        return False
+    for plain, bare in clauses:
+        if not plain or not bare and _BEHIND_NO_LEAD_RE.fullmatch(plain + " "):
+            continue
+        for clause in (plain, bare):
+            if re.search(rf"\breached {_any_name(names)}$", clause):
+                return False
+            if _NAMES_A_PLACE_RE.fullmatch(clause) or _tells_where_they_are(clause, names):
+                return True
+        if not _NOT_YET_RE.fullmatch(plain) and (_MAY_MEAN_ANOTHER_RE.search(plain) or _RELATIVE_WORD_RE.search(plain)):
+            return False
+    return False
+
+
+def _nobody_there(text: Any, _names_on_record: Any) -> bool:
+    """"Not at home.": says who is away by nothing but the place."""
+    return any(re.fullmatch(rf"(?:{_NO_WORD} )*not {_AWAY}(?: (?:right now|now|today|at the moment))?", words) for words in _statements(_in_latin(text)))
+
+
+def opens_with_yes(text: Any) -> bool:
+    return re.match(rf"\W*(?:(?:hello|hi|oh|ok|okay)\W+)*{_YES_WORD}\b", _in_latin(text)) is not None
+
+
+def _without_talk_of_others(parts: list[tuple[str, bool]], names: tuple[str, ...]) -> list[tuple[str, bool]]:
+    """"My daughter is sick, she's sleeping": "she" is the daughter."""
+    out, other = [], False
+    for part, asks in parts:
+        if re.match(rf"(?:(?:{_NO_WORD}|{_YES_WORD}|but|and|sorry) )*(?:my|our|mera|meri|mere|hamara|hamari) (?!name\b|number\b)", part) and not re.search(
+                rf"\b{_any_name(names)}\b", part):
+            other = True
+        elif other and re.match(r"(?:(?:and|but|so|because) )*(?:she|he|woh|wo|vo)\b", part):
+            continue
+        out.append((part, asks))
+    return out
 
 
 def only_says_not_now(text: Any, record_first_name: Any) -> bool:
@@ -2174,9 +2386,11 @@ def _read_identity_reply(text: Any, record_first_name: Any, *, asked_again: bool
     if name_in_doubt(text, record_first_name):
         return IDENTITY_UNCLEAR
     first = _names(record_first_name)
-    if somebody_behind_the_no(text, first):
+    if says_i_am_them(text, first) and not states_not_them(text, first):
+        return IDENTITY_YES
+    if about_them(text, first) and (asked_again or not opens_with_yes(text)):
         return IDENTITY_NO
-    parts = _identity_parts(text)
+    parts = _without_talk_of_others(_identity_parts(text), first)
     if not parts:
         return IDENTITY_UNCLEAR
     if _takes_the_no_back(parts, first):
@@ -2427,9 +2641,10 @@ def says_somebody_else(text: Any, record_first_name: Any) -> bool:
     it: a bare "no", "bye", "stop calling me" or "I'll get her" say neither."""
     names = _names(record_first_name)
     raw = str(text or "")
-    if name_in_doubt(raw, names):
+    if name_in_doubt(raw, names) or takes_the_wrong_number_back(raw, names) or (
+            says_i_am_them(raw, names) and not states_not_them(raw, names)):
         return False
-    parts = _without_own_family(_identity_parts(raw), names)
+    parts = _without_talk_of_others(_without_own_family(_identity_parts(raw), names), names)
     own_first = _own_name_first(parts, names)
     for part, asks in parts:
         if asks or part == "no idea":
@@ -2443,7 +2658,7 @@ def says_somebody_else(text: Any, record_first_name: Any) -> bool:
         # "This is urgent" gives no name: a name is written with a capital.
         if given and names and given.capitalize() in raw and not _is_named(given, names) and not _close_to(given, names):
             return True
-    return somebody_behind_the_no(raw, names) or states_not_them(raw, record_first_name)
+    return about_them(raw, names) and not opens_with_yes(raw) or states_not_them(raw, record_first_name)
 
 
 _KIN_HINDI = "(?:\u092d\u093e\u0908|\u092c\u0939\u0928|\u092e\u093e\u0901|\u092e\u093e\u0902|\u092e\u092e\u094d\u092e\u0940|\u092a\u093e\u092a\u093e|\u092a\u093f\u0924\u093e|\u092a\u0924\u093f|\u092a\u0924\u094d\u0928\u0940|\u092c\u0947\u091f\u093e|\u092c\u0947\u091f\u0940|\u0926\u094b\u0938\u094d\u0924|\u091a\u093e\u091a\u093e|\u091a\u093e\u091a\u0940|\u092e\u093e\u092e\u093e|\u092e\u093e\u092e\u0940|\u0926\u0940\u0926\u0940|\u092d\u093e\u092d\u0940|\u0926\u093e\u0926\u093e|\u0926\u093e\u0926\u0940)"

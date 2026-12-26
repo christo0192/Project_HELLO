@@ -9775,6 +9775,7 @@ async def run_phone_gate(
     inbound_judged: list[Optional[str]] = [None]
     #: The judge heard a yes that the words speak against: asked once more.
     inbound_yes_doubted: list[bool] = [False]
+    inbound_took_it_back: list[bool] = [False]  # "wrong number … sorry, yes"
     if inbound is not None and classify_gate_reply is not None:
         # M065: read as what somebody who rang US says (`inbound_reader`).
         classify_gate_reply = phone_inbound.inbound_reader(classify_gate_reply)
@@ -10097,6 +10098,25 @@ async def run_phone_gate(
         routed = await _identity_route(answer, stage="reask")
         if isinstance(routed, PhoneGateResult):
             return routed
+        if phone_inbound.about_them(answer, inbound_names) and routed != PHONE_IDENTITY_OTHER:
+            # "She's in a meeting", "yes, this is the reception": never the busy
+            # goodbye. Said a second time it settles who is on the line.
+            if asked_again or (reading == phone_inbound.IDENTITY_NO and routed != PHONE_IDENTITY_SELF):
+                return PHONE_IDENTITY_OTHER
+            inbound_yes_doubted[0] = True
+            return PHONE_IDENTITY_UNCLEAR
+        if not in_doubt:
+            if reading == phone_inbound.IDENTITY_YES and phone_inbound.says_i_am_them(answer, inbound_names):
+                return PHONE_IDENTITY_SELF  # "I'm Priya", whoever else the reply is about
+            if phone_inbound.takes_the_wrong_number_back(answer, inbound_names):
+                # The yes came last: asked once more at most, whatever the judge heard.
+                if asked_again or routed == PHONE_IDENTITY_SELF:
+                    return PHONE_IDENTITY_SELF
+                inbound_took_it_back[0] = True
+                return PHONE_IDENTITY_UNCLEAR
+            if asked_again and inbound_took_it_back[0] and phone_inbound.is_plain_yes(
+                    answer, inbound_names, asked_again=True):
+                return PHONE_IDENTITY_SELF  # their second yes
         if in_doubt and routed == PHONE_IDENTITY_SELF:
             inbound_yes_doubted[0] = True
             return PHONE_IDENTITY_UNCLEAR  # "Priya aunty speaking", "yes, father speaking"
@@ -10234,7 +10254,8 @@ async def run_phone_gate(
             wants_another_time = False
             question = phone_inbound.repeat_question_text(first_name)
         _the_candidate_speaks()
-        busy_reply = answer if _inbound_another_time(answer, inbound_judged[0]) else (
+        busy_reply = answer if _inbound_another_time(
+                answer, None if phone_inbound.takes_the_wrong_number_back(answer, inbound_names) else inbound_judged[0]) else (
             reply if wants_another_time and not phone_inbound.says_now_is_fine(answer) else None)
         if busy_reply is not None:
             ended = await _schedule_unless_now(busy_reply)

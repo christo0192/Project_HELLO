@@ -499,8 +499,8 @@ _PASSED = (
     "Don't call me today, tomorrow is fine.", "Don't call me today.", "Don't call me tomorrow, now is fine.",
     "Don't call me until six.", "Don't call me, I am driving.", "Don't call me, I will call you back in the evening.",
     "Don't call me, you know, right now.", "Don't call on weekdays.", "Don't call this a scam, I was only asking.",
-    "I am free now but don't call me after six.", "I do not call again after three tries.",
-    "I don't call after nine at night.", "I don't call on Sundays.",
+    "He told me don't call me on Sundays.", "I am free now but don't call me after six.",
+    "I do not call again after three tries.", "I don't call after nine at night.", "I don't call on Sundays.",
     "I never stop calling until I get a clear answer.", "I would never stop calling a lead",
     "I'm driving, don't call me now.", "If you remove my number I will miss the call later.",
     "My manager told me to stop calling on Sundays.", "No, don't call back, now is fine.",
@@ -508,7 +508,7 @@ _PASSED = (
     "Now is fine, don't call me later.", "Please don't call me before six, call me after that.",
     "Please don't call me in the morning, evening is better.", "Please don't call me madam, I'm Priya.",
     "Remove my number from my resume later.", "Stop calling and tell me what you want.",
-    "Stop, don't call back later, we can talk now.",
+    "Stop, don't call back later, we can talk now.", "The client said don't call me after nine.",
 )
 #: These get the check question during the questions.
 PASSED_BEFORE = _PASSED + (

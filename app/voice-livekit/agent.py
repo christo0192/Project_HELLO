@@ -6582,6 +6582,32 @@ async def _classify_phone_answer(
             # most two re-asks in all), still inside the budget check below.
             question_extension_used = True
             limit += 1
+        if (
+            inbound and attempt + 1 >= limit
+            and (not judged_valid or reask_reason == phone.CONSENT_REASK_QUESTION)
+            and gate_judge.turn_is_grant_evidence(evidence_item)
+            and _turn_started_after(evidence_item, recording_anchor_ms())
+            and not _RECORDING_CONFLICT_RE.search(text)
+            and phone_inbound.agrees_and_asks(text)
+        ):
+            # M065: they agreed and asked, and no round is left. This reply
+            # answers the consent line, so it counts; the question is answered
+            # first, as before.
+            _log.info("unknown_event", error_type="phone_consent_inbound",
+                      error_category="agreed_with_a_question")
+            answer = phone.phone_consent_faq_text(
+                faq_kind, role_title=role_title, cold=cold_call, inbound=True) if faq_kind else None
+            if answer and (budget is None or budget.can_ask("consent_reask")):
+                await say(answer)
+            if on_grant_evidence is not None:
+                try:
+                    on_grant_evidence(evidence_item)
+                except Exception:  # noqa: BLE001 — persistence never blocks consent
+                    _log.warn(
+                        "unknown_event", error_type="phone_gate_turn_barrier",
+                        error_category="grant_evidence_record_failed",
+                    )
+            return phone.CLASSIFY_HUMAN
         if attempt + 1 < limit:
             # THE RE-ASK IS OTHERWISE INVISIBLE. The gate transcript commits
             # exactly two rows — the LAST bot line and the LAST answer — so a

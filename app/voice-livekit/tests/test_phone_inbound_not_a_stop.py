@@ -70,7 +70,8 @@ ABOUT_THIS_NUMBER = (
     "Remove my number from your list and from the other role.", "Please remove my number and add this new number instead.",
     "Remove me from the list.", "Don't call me again.", "Don't call my office number or this one, stop calling me.",
     "Remove my number from the sales list.", "Take my name off the calling list.", "Don't call me for any role.",
-    "Take me off the other role and stop calling me.",
+    "Take me off the other role and stop calling me.", "Take me off this job's calling list.", "Remove my number from this job.",
+    "Don't call on that number again, or this one.", "Are you going to stop calling me? I said stop.",
 )
 
 
@@ -123,7 +124,8 @@ class NotAStop(unittest.TestCase):
     def test_an_order_about_something_else_is_asked_about(self):
         self.check(ABOUT_SOMETHING_ELSE + A_LIMIT, gate=False, during=(CHECK,))
         self.check(ABOUT_THIS_NUMBER, gate=True, during=(STOP, CHECK))
-        for text in ("I don't call after nine at night.", "We never call customers before ten.", "I don't call on Sundays."):
+        for text in ("I don't call after nine at night.", "We never call customers before ten.", "I don't call on Sundays.",
+                     "He told me don't call me on Sundays.", "The client said don't call me after nine."):
             self.assertIsNone(self.during(text), text)
 
 

@@ -1,0 +1,67 @@
+"""M065: "I thought it was the wrong number, sorry, yes, go ahead." is a yes.
+
+Asked once more at most; a caller who said yes twice never gets the goodbye.
+"""
+
+from __future__ import annotations
+
+import unittest
+
+from tests import test_phone_inbound_gate as gate_case
+from tests.test_phone_inbound_gate import DEFER
+
+import gate_judge
+import phone_inbound as inbound
+
+NAMES = ("Priya", "Sharma")
+BACK = (
+    "I thought this was a wrong number, stop it Rohan, sorry, yes go ahead.", "I thought it was the wrong number, sorry, yes, go ahead.",
+    "Oh, I thought wrong number, yes, speaking.", "Wrong number. Oh wait, sorry, yes, that's me.", "Sounded like a wrong call. Sorry, yes.",
+    "Wrong number, no no, sorry, yes, tell me.", "I thought it's a wrong number. Yes, Priya speaking.",
+    "Mujhe laga wrong number hai, sorry, haan boliye.", "Galat number samjha, sorry, haan ji.", "मुझे लगा गलत नंबर है, सॉरी, हाँ बोलिए।",
+)
+NOT_BACK = (
+    "Yes, wrong number.", "Wrong number, sorry.", "Sorry, wrong number, yes.", "Yes, I think it's the wrong number.", "I thought so, wrong number.",
+    "I thought it was the wrong number, and yes, it is the wrong number.", "I thought it was a wrong number. Yes, this is Rohan.",
+    "I thought it was a wrong number, yes, I'm her brother.", "I thought it was the wrong number. Yes, she's out.",
+    "I thought it was a wrong number. Who is this?", "Wrong number, wait, no.", "I thought wrong number, yes, this is not Priya.",
+    "Is this a wrong number?", "Not a wrong number, is it?",
+)
+JUDGES = (None, gate_judge.INTENT_WRONG_PERSON, gate_judge.INTENT_UNCLEAR, gate_judge.INTENT_NOT_NOW_BUSY,
+          gate_judge.INTENT_QUESTION, gate_judge.INTENT_IDENTITY_CONFIRMED)
+
+
+class TakenBack(unittest.IsolatedAsyncioTestCase):
+    async def run_call(self, *replies, judge):
+        case, phases = gate_case.InboundGate(), {}
+        judged = None if judge is None else dict.fromkeys(replies, judge)
+        result = await case.gate(["I got a missed call.", *replies, "Yes.", "Yes."], judge=judged,
+                                 verdicts=["unclear"] * 3 + ["human_affirmative"] * 3, phase_out=phases)
+        return case, result, phases
+
+    def test_the_reading(self):
+        for text in BACK:
+            self.assertTrue(inbound.takes_the_wrong_number_back(text, NAMES), text)
+        for text in NOT_BACK:
+            self.assertFalse(inbound.takes_the_wrong_number_back(text, NAMES), text)
+
+    async def test_two_yeses_are_never_a_goodbye(self):
+        for text in BACK:
+            for second in (text, "Yes, go ahead."):
+                for judge in JUDGES:
+                    with self.subTest(first=text, second=second, judge=judge):
+                        case, _, phases = await self.run_call(text, second, judge=judge)
+                        self.assertFalse(case.client.kw(DEFER))
+                        self.assertNotIn("not_the_candidate", phases)
+                        self.assertIn(gate_case.CONSENT, case.h.spoken)
+
+    async def test_a_wrong_number_that_stays_one(self):
+        for text in ("Yes, wrong number.", "I thought it was a wrong number. Yes, this is Rohan.", "I thought it was the wrong number. Yes, she's out."):
+            for judge in (None, gate_judge.INTENT_WRONG_PERSON, gate_judge.INTENT_UNCLEAR):
+                with self.subTest(text=text, judge=judge):
+                    case, _, _ = await self.run_call(text, text, judge=judge)
+                    self.assertNotIn(gate_case.CONSENT, case.h.spoken)
+
+
+if __name__ == "__main__":
+    unittest.main()
