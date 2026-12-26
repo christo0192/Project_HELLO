@@ -251,7 +251,7 @@ describe('0130 registration and frame', () => {
     expect(PHONE_MIGRATIONS[7].sql).toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
     expect(PHONE_MIGRATIONS[8].sql).toContain('create or replace function screening_v2.admit_phone_attempt(');
     expect(PHONE_MIGRATIONS[8].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
-    for (const i of [8, 9]) {
+    for (const i of [9, 10]) {
       expect(PHONE_MIGRATIONS[i].sql).not.toContain('create or replace function screening_v2.admit_phone_attempt(');
       expect(PHONE_MIGRATIONS[i].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
     }
