@@ -42,4 +42,5 @@ export const sourceSqlAnswers: Record<string, Record<string, unknown>> = {
   whatsapp_source_read_start: { status: 'ok', id: SRC, kind: 'link', url: 'https://about.example/', all_jobs: true, attempt: 1 },
   whatsapp_source_read_done: { status: 'ok', outcome: 'new' },
   whatsapp_source_read_failed: { status: 'ok' },
+  whatsapp_source_check_claim: { status: 'ok', items: [{ id: SRC, kind: 'link', url: 'https://about.example/', all_jobs: true, attempt: 2 }] },
 };

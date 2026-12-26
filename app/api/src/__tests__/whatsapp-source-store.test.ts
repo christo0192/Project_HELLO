@@ -46,6 +46,7 @@ const EVERY: Array<[string, (s: SourceStore) => Promise<{ ok: boolean }>]> = [
   ['whatsapp_source_read_start', (s) => s.readStart(SRC, 1, T)],
   ['whatsapp_source_read_done', (s) => s.readDone({ id: SRC, attempt: 1, kind: 'link', fileLabel: null, sections: [], cut: false, now: T })],
   ['whatsapp_source_read_failed', (s) => s.readFailed(SRC, 1, 'not_found', null, T)],
+  ['whatsapp_source_check_claim', (s) => s.checkClaim(1, T)],
 ];
 
 describe('the source store', () => {
@@ -85,6 +86,14 @@ describe('the source store', () => {
     for (const source of odd) expect(await client(() => ({ data: { ...list, sources: [source] } })).store.list(false, T)).toMatchObject({ ok: false, status: 'bad_answer' });
     const more = await client(() => ({ data: { ...list, sources: [sourceJson({ created_by: 'a-person', raw: 'x' })] } })).store.list(false, T);
     expect(more.ok && more.sources[0]).toEqual(sourceJson());
+  });
+
+  it('S14: a claim of the daily check gives what a reading needs; outside the hours or switched off it is empty', async () => {
+    expect(await client().store.checkClaim(1, T)).toEqual({ ok: true, items: [{ id: SRC, url: 'https://about.example/', all_jobs: true, attempt: 2 }] });
+    for (const reason of ['outside_hours', 'switched_off']) {
+      expect(await client(() => ({ data: { status: 'ok', items: [], reason } })).store.checkClaim(1, T)).toEqual({ ok: true, items: [] });
+    }
+    expect(await client(() => ({ data: { status: 'ok', items: [{ id: SRC }] } })).store.checkClaim(1, T)).toMatchObject({ ok: false, status: 'bad_answer' });
   });
 
   it('a section with only held lines is shown as locked: SQL refuses its switch (S11)', async () => {

@@ -51,6 +51,9 @@ export interface SourceReadStore {
   readFailed(id: string, attempt: number, code: string, host: string | null, now: string): Promise<SourceAnswer<object>>;
 }
 
+/** A link the daily check has claimed. Its reading counts as started: no `readStart`. */
+export interface SourceCheckItem { id: string; attempt: number; url: string | null; all_jobs: boolean }
+
 /** The staff calls. The router lets admins only through, so the role sent is always `admin`; SQL checks it again. */
 export interface SourceStore extends SourceReadStore {
   list(includeArchived: boolean, now: string): Promise<SourceAnswer<SourceList>>;
@@ -67,6 +70,8 @@ export interface SourceStore extends SourceReadStore {
   restore(id: string, p: SourcePress): Promise<SourceAnswer<{ source: SourceRow }>>;
   remove(id: string, p: SourcePress): Promise<SourceAnswer<{ id: string }>>;
   settingsWrite(enabled: boolean, p: SourcePress): Promise<SourceAnswer<{ switches: SourceSwitches }>>;
+  /** The daily check (source-watch.ts), no person: the next links that are due, now this server's. Empty outside the hours or switched off. */
+  checkClaim(limit: number, now: string): Promise<SourceAnswer<{ items: SourceCheckItem[] }>>;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -126,6 +131,7 @@ const SHAPES = {
   id: z.object({ id: text }),
   readStart: z.object({ kind: KIND, url: maybe, all_jobs: z.boolean() }),
   readDone: z.object({ outcome: text }),
+  checkClaim: z.object({ items: z.array(z.object({ id: text, attempt: count, url: maybe, all_jobs: z.boolean() })) }),
   nothing: z.object({}),
 };
 
@@ -176,5 +182,6 @@ export function createSupabaseSourceStore(client: SupabaseClient): SourceStore {
     readFailed: (id, attempt, code, host, now) => call('whatsapp_source_read_failed', {
       p_id: id, p_attempt: attempt, p_code: code, p_host: host, p_now: now,
     }, SHAPES.nothing),
+    checkClaim: (limit, now) => call('whatsapp_source_check_claim', { p_now: now, p_limit: limit }, SHAPES.checkClaim),
   };
 }
