@@ -201,6 +201,21 @@ class RecordedName(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(case.h.spoken[1:], [CLOSED, inbound.WRONG_PERSON_TEXT])
 
     async def test_the_family_name_alone_needs_a_yes(self):
+        # Asked once more even with a yes beside it; then the yes counts.
+        for reply in ("Yes, Sharma speaking.", "Yes, Mr Sharma speaking.", "Yes, this is Sharma.", "Yes, Sharma."):
+            for judge in (None, {reply: CONFIRMED}, {reply: UNSURE}):
+                for last in (reply, "Yes."):
+                    with self.subTest(reply=reply, judge=judge, last=last):
+                        case = gate_case.InboundGate()
+                        result = await case.gate(["Hello?", reply, last], judge=judge, verdicts=["unclear"] * 3)
+                        self.assertEqual(case.h.spoken[1:3], [CLOSED, inbound.repeat_question_text("Priya")])
+                        self.assertTrue(result.assessment_allowed)
+        for reply in ("Yes.", "Yes, Priya.", "Yes, Priya Sharma.", "Yes, this is Priya Sharma.", "Yes, Sharma, Priya Sharma."):
+            with self.subTest(reply=reply):
+                case = gate_case.InboundGate()
+                result = await case.gate(["Hello?", reply], judge={reply: CONFIRMED})
+                self.assertNotIn(inbound.repeat_question_text("Priya"), case.h.spoken)
+                self.assertTrue(result.assessment_allowed)
         for reply in ("Sharma here.", "This is Sharma.", "Sharma.", "Main Sharma hoon."):
             for judge in (None, {reply: CONFIRMED}):
                 with self.subTest(reply=reply, judge=judge):

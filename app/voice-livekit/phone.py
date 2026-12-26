@@ -10090,7 +10090,7 @@ async def run_phone_gate(
         """Who answered the closed question: a terminal result, or self /
         other_person / unclear, or `unavailable` (another time, asked by
         somebody who did not say who they are)."""
-        in_doubt = phone_inbound.doubts_the_yes(answer, inbound_names)
+        in_doubt = phone_inbound.doubts_the_yes(answer, inbound_names, asked_again=asked_again)
         inbound_yes_doubted[0] = False
         reading = phone_inbound.read_identity_reply(answer, inbound_names, asked_again=asked_again)
         inbound_judged[0] = None
@@ -10113,7 +10113,8 @@ async def run_phone_gate(
             return PHONE_IDENTITY_UNCLEAR
         if routed == PHONE_IDENTITY_UNCLEAR:
             if inbound_judged[0] not in (None, gate_judge.INTENT_QUESTION):
-                said_yes = said_yes and phone_inbound.is_plain_yes(answer, inbound_names)  # the judge was not sure
+                said_yes = said_yes and phone_inbound.is_plain_yes(
+                    answer, inbound_names, asked_again=asked_again)  # the judge was not sure
             if said_yes:
                 return PHONE_IDENTITY_SELF
             return PHONE_IDENTITY_OTHER if reading == phone_inbound.IDENTITY_NO else PHONE_IDENTITY_UNCLEAR

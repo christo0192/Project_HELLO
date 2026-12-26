@@ -1850,15 +1850,20 @@ def _yes_beside(parts: list[tuple[str, bool]]) -> bool:
     return any(not asks and (_YES_START_RE.match(part) or _WHOLE_YES_RE.fullmatch(part)) for part, asks in parts)
 
 
-def only_family_name(text: Any, record_first_name: Any) -> bool:
-    """"Sharma speaking." with no yes and no first name: it may be the father."""
+def only_family_name(text: Any, record_first_name: Any, *, asked_again: bool = False) -> bool:
+    """"Sharma speaking.", "yes, Sharma here.": it may be the father. At the
+    repeated question a yes beside it counts."""
     names = _names(record_first_name)
     parts = _identity_parts(text)
-    if _yes_beside(parts) or any(_says_first_name(part, names) for part, asks in parts if not asks):
+    if asked_again and _yes_beside(parts):
         return False
-    bare = _given_name(_segments(text))[0]
-    return any(not asks and _says_own_name(part, names) for part, asks in parts) or bool(
-        bare and _is_named(bare, names) and not _is_first_name(bare, " ".join(part for part, _ in parts), names))
+    said = [part for part, asks in parts if not asks]
+    bare = [words for words in (_without_titles(_after_yes(part).split()) for part in said)
+            if words and all(_is_named(word, names) for word in words)]
+    if any(_says_first_name(part, names) for part in said) or any(
+            _is_named(word, names[:1]) for words in bare for word in words):
+        return False
+    return bool(bare) or any(_says_own_name(part, names) for part in said)
 
 
 _PLACE = (r"(?:office|house|home|residence|ghar|shop|store|clinic|hospital|school|college|hostel|hotel|company|reception|"
@@ -1883,10 +1888,10 @@ def somebody_behind_the_yes(text: Any, record_first_name: Any) -> bool:
     return any(_SOMEBODY_ANSWERS_RE.search(part) or re.search(rf"\bnot {_any_name(names)}\b", part) for part in said)
 
 
-def doubts_the_yes(text: Any, record_first_name: Any) -> bool:
+def doubts_the_yes(text: Any, record_first_name: Any, *, asked_again: bool = False) -> bool:
     """The words speak against a yes, whoever read one in them."""
-    return any(reads(text, record_first_name) for reads in (
-        name_in_doubt, says_somebody_else, somebody_behind_the_yes, only_family_name))
+    return only_family_name(text, record_first_name, asked_again=asked_again) or any(
+        reads(text, record_first_name) for reads in (name_in_doubt, says_somebody_else, somebody_behind_the_yes))
 
 
 #: Questions about this call itself. Any other question ("which Priya?", "who
@@ -1939,7 +1944,7 @@ def _read_identity_reply(text: Any, record_first_name: Any, *, asked_again: bool
                    " ".join(part for part, _ in parts))
     opening = parts[0][0]
     start = _YES_START_RE.match(opening)
-    # After a plain yes the family name will do; alone it may be the father's.
+    # Beside a yes the family name will do (once asked again); alone it never does.
     says_own = _says_own_name if _yes_beside(parts) else _says_first_name
     own_at = next((i for i, (part, asks) in enumerate(parts) if not asks and says_own(part, first)), None)
     other_name = any(name and not _is_named(name, first) for name in (_name_in(_after_yes(part)) for part in said))
@@ -1962,6 +1967,7 @@ def _read_identity_reply(text: Any, record_first_name: Any, *, asked_again: bool
             or (own_at is None and not yes_first and _WONDERS_RE.search(clean)) or re.search(r"\bnot (?:me|my|mine)\b", clean)
             or re.search(r"\b(?:wrong|galat)\b", re.sub(r"\bthought .*?\bwrong\b", "", clean))
             or _name_is_somebody(clean, first) or somebody_behind_the_yes(text, first)
+            or only_family_name(text, first, asked_again=asked_again)
             or (own_at is not None and re.search(rf"\b{_RELATIVE}\b", parts[own_at][0]))
         ):
             return IDENTITY_UNCLEAR
@@ -2230,10 +2236,10 @@ def opens_with_no(text: Any) -> bool:
     return re.match(rf"(?:{_NO_WORD}|nai|nahee)\b|\u0928\u0939\u0940\u0902|\u0928\u0939\u0940", said) is not None
 
 
-def is_plain_yes(text: Any, record_first_name: Any) -> bool:
+def is_plain_yes(text: Any, record_first_name: Any, *, asked_again: bool = False) -> bool:
     """A yes and nothing else: all that counts when the judge was not sure."""
     first = _names(record_first_name)
-    if read_identity_reply(text, record_first_name) != IDENTITY_YES:
+    if read_identity_reply(text, record_first_name, asked_again=asked_again) != IDENTITY_YES:
         return False
     for part, _ in _identity_parts(text):
         rest = _after_yes(part)
