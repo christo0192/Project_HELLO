@@ -2280,6 +2280,12 @@ begin
                              order by e.cycle_number desc, e.created_at desc, e.id desc limit 1) is not null then
       v_call := 'held';
     end if;
+    -- N63: their "Call me now" still stands, so a call is planned, also on a cycle no notice was sent for (they rang in,
+    -- 0257): the model is told so, not "No call is planned"
+    if v_call = 'live' and v_item ->> 'state' not in ('notice_sent', 'deferred', 'yes')
+       and (select screening_v2.whatsapp_tap_honoured(t.tap_engagement_id, p_now) from screening_v2.whatsapp_threads t where t.id = v_id) then
+      v_item := v_item || jsonb_build_object('state', case when v_item ->> 'lane' = 'cold' then 'yes' else 'notice_sent' end);
+    end if;
     -- "Shall I call you on <day> at <time>?" is still open: an answer that settles nothing asks it again (N44)
     v_q := screening_v2.whatsapp_natural_open_ask(v_id, p_now, null, p_now);
     v_items := v_items || jsonb_build_array(v_item || jsonb_build_object(
