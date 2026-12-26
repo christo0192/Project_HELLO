@@ -1,0 +1,29 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "import"],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "import/no-cycle": "error",
+    "import/no-self-import": "error",
+    "no-async-promise-executor": "error",
+    "no-compare-neg-zero": "error",
+    "no-const-assign": "error",
+    "no-dupe-else-if": "error",
+    "no-dupe-keys": "error",
+    "no-import-assign": "error",
+    "no-loss-of-precision": "error",
+    "no-self-assign": "error",
+    "no-setter-return": "error",
+    "no-unreachable": "error",
+    "no-unsafe-finally": "error",
+    "no-unsafe-optional-chaining": "error",
+    "use-isnan": "error",
+    "valid-typeof": "error"
+  },
+  "overrides": [
+    {
+      "files": ["**/__tests__/**"],
+      "rules": { "no-unsafe-optional-chaining": "off", "no-loss-of-precision": "off" }
+    }
+  ]
+}

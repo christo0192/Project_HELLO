@@ -134,7 +134,7 @@ The `scope` job computes that decision once. Execution jobs then run in parallel
 `node` (validators, API, web, audits, SAST, migration verifier and SBOMs),
 `voice-worker` (compile, DSP and phone SDK contracts), `voice-r1` (routing and
 content), and four `voice-shards` matrix runners. Each shard runs its share of
-worker discovery and the R1 SDK suite, with sorted files dealt round-robin.
+worker discovery and the R1 SDK suite, with files dealt by their recorded time.
 Every shard collects the full suite before filtering, preserving unittest import
 order and module/class fixtures. Voice tests retain their step guards, and compilation
 still runs on web-only pull requests. No job is skipped by the scope decision.

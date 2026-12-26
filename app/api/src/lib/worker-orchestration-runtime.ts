@@ -33,17 +33,13 @@ import {
   createDefaultWorkerOrchestrationService,
   type WorkerOrchestrationService,
 } from './worker-orchestration.js';
-// NOTE: browser-orchestration.ts imports BROWSER_FLY_APP from THIS module, so
-// this is an import cycle. It is benign: both modules only read the other's
-// bindings inside function bodies (never at module evaluation), so whichever
-// module loads first, every binding is initialised before it is called.
 import { createBrowserWorkerOrchestrationService } from './browser-orchestration.js';
+import { BROWSER_FLY_APP, PHONE_FLY_APP } from './fly-apps.js';
 // M045 S4: the work probe (WORKER_ORCH_PROBE, default off).
 import { WORKER_ORCH_PROBE_LOOPS, probeGateFor, workerOrchProbeWork, type ProbeGate } from './work-probe/index.js';
 
 /** The two Fly apps the reaper sweeps. Independent pools, independent caps. */
-export const PHONE_FLY_APP = 'project-hello-phone-voice';
-export const BROWSER_FLY_APP = 'project-hello-voice';
+export { BROWSER_FLY_APP, PHONE_FLY_APP };
 
 /** Reaper cadence (ms). §2.5 says every ~1–2 min; 90s sits in that band. */
 const DEFAULT_REAP_INTERVAL_MS = 90_000;
