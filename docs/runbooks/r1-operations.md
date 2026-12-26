@@ -1814,7 +1814,9 @@ exchange. So `/:id/complete` and `/:id/recording` are now closed with the lane.
 and recording finalization stay open, and so does the same-bearer re-exchange of
 an invite consumed within the last 5 minutes. With the lane switched back on,
 both routes work again, and the upload checks the caller and the session before
-it reads the file.
+it reads the file. Switching the lane off again later cuts off any browser
+interview still running, because its upload and hang-up then answer 410: check
+with Q3 first that none is live.
 
 The candidate consent routes are NOT part of the drain. They validate the
 invite, and validation rejects a consumed one, so they only ever serve a link

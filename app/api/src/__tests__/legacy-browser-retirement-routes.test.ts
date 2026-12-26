@@ -411,6 +411,28 @@ describe('retired: POST /api/livekit/exchange', () => {
   });
 });
 
+describe('enabled: POST /api/livekit/:id/complete', () => {
+  it('completes the session for the candidate who holds its grant', async () => {
+    process.env.LEGACY_BROWSER_SCREENING_ENABLED = 'true';
+    mocks.validateGrant.mockResolvedValue({ ok: true, payload: { session_id: SESSION } });
+    mocks.transition.mockResolvedValue({ ok: true, conflict: false });
+    mocks.finalize.mockResolvedValue('pending');
+    const session = { status: 'in_progress', started_at: new Date().toISOString(), interview_round_id: null };
+    mocks.from.mockImplementation((table: string) => (table === 'call_sessions'
+      ? { select: () => ({ eq: () => ({ single: async () => ({ data: session, error: null }) }) }) }
+      : { select: () => ({ eq: () => ({ limit: async () => ({ data: [{ id: 'turn-1' }], error: null }) }) }) }));
+    const complete = await request(app())
+      .post(`/api/livekit/${SESSION}/complete`)
+      .set('x-grant-token', GRANT)
+      .send({});
+    expect(complete.status).toBe(202);
+    expect(complete.body.status).toBe('completed');
+    expect(mocks.transition).toHaveBeenCalledWith(
+      SESSION, 'in_progress', 'completed', 'conversation_complete', expect.any(Object),
+    );
+  });
+});
+
 describe('retired: the drain is over', () => {
   it('serves worker-context and refuses completion and new entry', async () => {
     retire();
