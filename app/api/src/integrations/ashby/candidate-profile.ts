@@ -106,11 +106,12 @@ function primaryFirst(sources: Record<string, unknown>[], key: string): unknown[
  * more digits (an email or a number typed into the name field); keep only
  * letters, marks, spaces and `.'-`; collapse whitespace and trim punctuation
  * from the edges. Empty, over 80 characters or over 6 tokens is refused.
+ * Exported for `lib/scorecards/candidate-name.ts`, which allows two more tokens.
  *
  * The name is what the call opens with ("am I speaking to …?"), so a value
  * that does not read as a person's name is worse than none.
  */
-function sanitizeName(value: string): string | null {
+export function sanitizeName(value: string, maxTokens = MAX_PROFILE_NAME_TOKENS): string | null {
   const visible = value.normalize('NFC').replace(INVISIBLE_RE, '');
   if (visible.includes('@') || (visible.match(DIGIT_RE)?.length ?? 0) >= 3) return null;
   const name = visible
@@ -118,7 +119,7 @@ function sanitizeName(value: string): string | null {
     .replace(/\s+/gu, ' ')
     .replace(NAME_EDGE_RE, '');
   if (name === '' || name.length > MAX_PROFILE_NAME_LEN) return null;
-  if (name.split(' ').length > MAX_PROFILE_NAME_TOKENS) return null;
+  if (name.split(' ').length > maxTokens) return null;
   return name;
 }
 
