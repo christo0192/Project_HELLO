@@ -877,7 +877,8 @@ describe('OpenAPI document integrity', () => {
     // M064 call-back line (dark) adds THREE public Plivo callbacks under
     //   /api/integrations/plivo-callback/{key}: answer, digits and hangup. Inline bodies, no new
     //   schema (the 503 reuses PhoneWorkerError). 326 + 3 = 329.
-    expect(Object.keys(paths).length).toBe(329);
+    // + POST /api/internal/phone/inbound-server: the worker of the inbound call server (M065).
+    expect(Object.keys(paths).length).toBe(330);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1047,7 +1048,8 @@ describe('OpenAPI document integrity', () => {
     //   answer), and for the later slices the structured worker context (R1StructuredTopic,
     //   R1StructuredAnswerLine, R1StructuredContext; S6) and the review's structured block
     //   (R1StructuredReview; S7). 329 + 59 = 388.
-    expect(Object.keys(schemas).length).toBe(388);
+    // + PhoneInboundServerAnswer (M065).
+    expect(Object.keys(schemas).length).toBe(389);
     expect(Object.keys(securitySchemes).length).toBe(3);
     // At least 70 of the schemas must carry additionalProperties:false —
     // the few with true are intentionally extensible envelope/record types.
@@ -1435,6 +1437,8 @@ describe('auth boundary vs spec security model', () => {
     // Finding H, same surface and same boundary: the standalone per-call
     // observability snapshot writer for non-completed exits.
     'POST /api/internal/phone/observability',
+    // M065: the inbound call server's worker, the same worker bearer.
+    'POST /api/internal/phone/inbound-server',
     // Answer-first ("bounce") readiness poll, same surface and same boundary:
     // the worker GETs it behind WORKER_CONTEXT_SECRET, answering the worker's
     // 401 `authentication_required` rather than the recruiter middleware's

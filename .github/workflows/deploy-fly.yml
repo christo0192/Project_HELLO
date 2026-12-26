@@ -581,7 +581,8 @@ jobs:
           set -euo pipefail
           # Captured BEFORE the release: only a parking after it proves the new image.
           echo "watermark=$(date -u +%Y-%m-%dT%H:%M:%S)" >> "$GITHUB_OUTPUT"
-          flyctl deploy --remote-only --config fly.phone-inbound.toml -a project-hello-phone-inbound
+          # --ha=false: without it flyctl gives a new app a second, standby machine.
+          flyctl deploy --remote-only --config fly.phone-inbound.toml -a project-hello-phone-inbound --ha=false
       # flyctl leaves a machine that was asleep as it was, so the new image may not have
       # run yet: start every machine that is not running, then wait until each has parked
       # and the API has suspended it.
