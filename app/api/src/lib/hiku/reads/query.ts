@@ -161,6 +161,8 @@ type Condition = z.infer<typeof condition>;
 
 export interface HikuCompiledQuery {
   sql: string;
+  /** Every view the query reads, `from` first. */
+  views: string[];
   columns: Array<{ name: string; class: HikuColumnClass }>;
 }
 export type HikuCompileResult = { ok: true; query: HikuCompiledQuery } | { ok: false; reason: string };
@@ -405,5 +407,5 @@ function compile(spec: HikuQuerySpec): HikuCompiledQuery {
   if (order.length > 0) sql += ` order by ${order.join(', ')}`;
   // One row past the limit, so the reader can tell that there is more (it never shows that row).
   sql += ` limit ${(spec.limit ?? 50) + 1}`;
-  return { sql, columns };
+  return { sql, views, columns };
 }

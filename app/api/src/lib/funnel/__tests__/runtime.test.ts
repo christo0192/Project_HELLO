@@ -19,6 +19,36 @@ function clientReturning(result: { data?: unknown; error?: unknown }): {
 }
 
 describe('createFunnelRuntime', () => {
+  it('an idle loop rests for the configured interval, not for a minute', async () => {
+    vi.stubEnv('SCHEDULER_INTERVAL_MODE', 'honor');
+    try {
+      const { client } = clientReturning({ data: { status: 'ok', rows: 0 } });
+      const delays: number[] = [];
+      let fire: () => void = () => undefined;
+      const handle = createFunnelRuntime({
+        config: ENABLED,
+        client,
+        scheduler: {
+          setTimer: (fn, ms) => { delays.push(ms); fire = fn; return {}; },
+          clearTimer: () => undefined,
+          random: () => 0.999,
+        },
+      })!;
+      handle.scheduler.start();
+      for (let i = 1; i <= 5; i += 1) {
+        fire();
+        await vi.waitFor(() => expect(delays).toHaveLength(i + 1));
+      }
+      for (const ms of delays.slice(1)) {
+        expect(ms).toBeGreaterThan(890_000);
+        expect(ms).toBeLessThanOrEqual(900_000);
+      }
+      await handle.scheduler.stop();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('constructs nothing when the gate is closed', () => {
     const handle = createFunnelRuntime({ config: { ...ENABLED, enabled: false } });
     expect(handle).toBeNull();

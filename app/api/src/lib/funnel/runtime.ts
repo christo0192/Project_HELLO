@@ -19,7 +19,8 @@
  * M045 S6: `FUNNEL_ROLLUP_MODE=diff` makes the same loop call
  * `refresh_funnel_rollup_diff` (0184), which writes only changed rows and
  * nothing when nothing changed; the default `rebuild` is today's call exactly.
- * The interval and the scheduler are unchanged.
+ * In that mode every reader also refreshes on view, so the interval is not what
+ * keeps the figures fresh.
  *
  * With the shipped default `FUNNEL_OBSERVABILITY_ENABLED=false` nothing is
  * constructed: no scheduler, no timer, no DB call. The rollup is purely
@@ -92,11 +93,11 @@ export function createFunnelRuntime(
     loops: [
       {
         name: 'funnel-rollup-refresh',
+        // The configured interval is the real one under SCHEDULER_INTERVAL_MODE=honor.
+        // Whoever looks at the figures brings them up to date first (`ensureFresh()`
+        // in lib/funnel/refresh.ts), so this timer only keeps the roll-up moving
+        // while nobody looks.
         intervalMs: config.refreshIntervalMs,
-        // M045 S3: pinned at today's 60 s under SCHEDULER_INTERVAL_MODE=honor.
-        // The timer IS the freshness of the Dashboard KPI tiles (15-minute
-        // interval in production); S6's refresh-on-view replaces it.
-        idleCeilingMs: 60_000,
         tick,
       },
     ],

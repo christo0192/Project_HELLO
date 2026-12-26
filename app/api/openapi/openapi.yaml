@@ -16876,6 +16876,7 @@ paths:
       tags: [admin]
       operationId: getFunnelSummary
       summary: Funnel topline over a date window from the stored rollup — totals, step conversions, per-day series. Counts only, no PII.
+      description: 'With FUNNEL_ROLLUP_MODE=diff the stored rollup is brought up to date first (at most 2 s waited); when that fails the stored figures are served. meta.rollup_refreshed_at is when the figures were last recalculated or checked and found unchanged.'
       parameters:
         - name: from
           in: query
