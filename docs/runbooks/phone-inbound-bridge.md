@@ -1,0 +1,70 @@
+# Runbook: calls to our line that are put through to the voice bot (M065)
+
+**Off by default.** Without `PHONE_INBOUND_BOT_ENABLED=on` the call-back line answers exactly as before.
+
+## 1. The addresses in the Plivo application
+
+Plivo reads how long it may wait from the part after `#`. That part is never sent to us.
+Without it Plivo waits 40 seconds for a silent answer address, and the caller has hung up long before.
+
+| Address | Ends with | Why |
+|---|---|---|
+| Answer | `#ct=2000&rt=8000&rc=0` | Our slowest answer takes 5.6 s, so 8 s never cuts one off. No second try: the fallback is better. |
+| Hang-up | `#ct=2000&rt=5000&rc=1&rp=all` | Asked twice it does the same thing once. |
+| Dial action | `#ct=2000&rt=5000&rc=1&rp=all` | Written by our own XML. Asked twice it gives the same answer. |
+
+- `rt` of the answer address must stay above `PHONE_INBOUND_ANSWER_DEADLINE_MS`. With 3000 a slow but good
+  answer went to the fallback in a real call.
+- The values are in `PLIVO_WAITS` (`app/api/src/integrations/plivo-callback/config.ts`). A test compares this table
+  with them. `PLIVO_CALLBACK_BASE_URL` itself must stay without a `#`.
+- **The fallback answer address must not be on the API**: it is asked when the API does not answer. Use
+  `<web host>/phone-callback/fallback.xml` with method **GET** (a static file cannot take a POST). It lies beside
+  the recorded clips, says the closing line and hangs up. It offers no key press: a key needs the API, and the
+  address of the key press holds the secret key, which must never be in a public file.
+- The key press address of today's greeting has no such part, so that the greeting stays byte for byte the same.
+
+### Go-live steps for the live application
+
+One change, at night, with no call on the line. Write down the four old values first; they are the way back.
+
+1. Open `<web host>/phone-callback/fallback.xml` in a browser: one `Speak`, one `Hangup`.
+2. Set `fallback_answer_url` to that address and `fallback_method` to `GET`.
+3. Set `answer_url` to the same address as before plus `#ct=2000&rt=8000&rc=0`. Do step 2 first: without a
+   fallback, `rc=0` only takes away the second try.
+4. Set `hangup_url` to the same address as before plus `#ct=2000&rt=5000&rc=1&rp=all`.
+5. Read the application back and compare all four values. Never print them: they hold the key.
+6. Call the line: today's greeting, and no `plivo_callback_signature_rejected` in the log. This call also shows
+   whether Plivo signs the part after `#`; both forms pass.
+7. On a test application (never the live one) with an answer address that does not exist, and this fallback:
+   the closing line must be heard about 8 seconds after dialling.
+
+The dispatch rule for these calls has `hide_phone_number` on: then the caller's number is not in the participant's
+name or identity.
+
+## 2. The signature
+
+`PLIVO_AUTH_TOKEN` must be set, or nobody is put through: the bridge XML holds the password of the SIP trunk.
+Once it is set, every route of the call-back line refuses a request without a good signature, also with the switch off.
+Plivo's documentation says the scheme, port and query are signed and does not mention the part after `#`. Both of its
+libraries that we read (Node, Python) leave it out. We accept the address without it, or with exactly the part from
+the table. Nothing else passes.
+
+## 3. What the log says
+
+All lines are fixed codes in `error_category`.
+
+| Code | Meaning |
+|---|---|
+| `inbound_signature_missing`, `inbound_settings_bad`, `inbound_timing_bad` | At the start: a setting keeps the bridge off. |
+| `phone_inbound_bridged` | A caller was sent to the bot. |
+| `phone_inbound_unbridged_<reason>` | Not sent to the bot; the caller heard the recorded message. |
+| `phone_inbound_unbridged_occupied` | Somebody was in the room already. The room was left alone. |
+| `phone_inbound_too_many_here` | 20 calls were being answered already. |
+| `phone_inbound_bot_lost` | The bot was gone after the hand-over; the caller got the recorded message. |
+| `phone_inbound_orphan_sip_leg` | A caller's leg in a room without a live call. Kept, look at it. |
+
+Never write a participant's name, identity or attributes to a log: they can hold the caller's number.
+
+## 4. Switch it off
+
+Unset `PHONE_INBOUND_BOT_ENABLED` and restart the API. Calls that are in the bridge go on and end well.

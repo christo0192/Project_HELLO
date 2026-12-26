@@ -4,12 +4,20 @@
  *   POST /api/integrations/plivo-callback/:key/answer   (Plivo answer_url)
  *   POST /api/integrations/plivo-callback/:key/digits   (the GetDigits action)
  *   POST /api/integrations/plivo-callback/:key/hangup   (Plivo hangup_url)
+ *   POST /api/integrations/plivo-callback/:key/inbound-dial-result   (the bridge's Dial action)
  *
  * Someone rings one of our caller numbers back. Plivo asks /answer what to do;
  * we answer with a recorded greeting in Christy's voice and one key press
  * (1 = call me back through the normal dialler, 9 = stop calls, confirmed by a
  * second 9). No AI agent is on this call. Mounted by the integration package
  * ABOVE the authentication middleware: Plivo sends no session.
+ *
+ * With inbound calls switched on (`PHONE_INBOUND_BOT_ENABLED` and its settings)
+ * a known caller is put through to the bot instead: inbound.ts decides, and
+ * everybody else, and every fault, still gets the greeting. Switched off,
+ * /answer, /digits and /hangup do exactly what they did before: reading the
+ * settings is all that is added. /inbound-dial-result works whatever that
+ * switch says, so a call that was bridged before it was turned off still ends well.
  *
  * ── THE GATES, IN ORDER (design §5.2) ─────────────────────────────────
  *   1. Not `active` (switch off, key invalid, base URL invalid) → 503 JSON,
@@ -23,7 +31,8 @@
  *   3. When `PLIVO_AUTH_TOKEN` is provisioned, the Plivo V3 signature over
  *      `${baseUrl}/${key}/<route>` (from config, never from request headers)
  *      is mandatory; failure → the hangup XML (or `{"ok":true}` on /hangup),
- *      no store call. Not provisioned → the key alone authenticates.
+ *      no store call. Not provisioned → the key alone authenticates, and nothing
+ *      of the bridge is reachable: its XML holds the trunk's password.
  *   4. Parameters are validated before use: `CallUUID` must be a lowercase
  *      uuid (after lower-casing); `From`/`To` are accepted only as Indian
  *      numbers (`91` + ten digits, one optional leading `+`) and normalised to
@@ -51,7 +60,16 @@ import {
   PLIVO_SIGNATURE_HEADER,
   PLIVO_NONCE_HEADER,
 } from '../plivo-phone/verify.js';
-import { loadPlivoCallbackConfig, type PlivoCallbackConfig } from './config.js';
+import {
+  describePhoneInboundConfig,
+  loadPhoneInboundConfig,
+  loadPlivoCallbackConfig,
+  PLIVO_WAITS,
+  type PhoneInboundConfig,
+  type PlivoCallbackConfig,
+} from './config.js';
+import { withLimit, type InboundCalls } from './inbound.js';
+import { createRecent } from './recent.js';
 import { createCallbackAudio, type CallbackAudio, type RefreshingCallbackAudio } from './audio.js';
 import {
   createPlivoCallbackStore,
@@ -61,6 +79,8 @@ import {
 import {
   buildCallbackGreetingXml,
   buildCallbackSayXml,
+  buildInboundBridgeXml,
+  buildUnknownCallerXml,
   CALLBACK_STALE_XML,
   type CallbackXmlContext,
 } from './xml.js';
@@ -80,7 +100,13 @@ const DIGITS_RE = /^[0-9*#]{1,32}$/;
 /** Plivo's BillDuration: whole seconds. */
 const BILL_RE = /^[0-9]{1,9}$/;
 
-type RouteName = 'answer' | 'digits' | 'hangup';
+type RouteName = 'answer' | 'digits' | 'hangup' | 'inbound-dial-result';
+
+/** Plivo's words for how a Dial ended; anything else is logged as `other`. */
+const DIAL_STATUSES: readonly string[] = ['completed', 'busy', 'failed', 'cancel', 'timeout', 'no-answer'];
+
+/** Longer than any call. */
+const SEEN_MS = 3_600_000;
 
 const DISABLED_BODY = Object.freeze({ ok: false, error: 'plivo_callback_disabled' });
 
@@ -115,7 +141,7 @@ function parseCallUuid(raw: string | undefined): string | null {
 }
 
 /** `91XXXXXXXXXX` or `+91XXXXXXXXXX` → `+91XXXXXXXXXX`; anything else → null. */
-function parseNumber(raw: string | undefined): string | null {
+export function parseNumber(raw: string | undefined): string | null {
   if (raw === undefined) return null;
   const digits = raw.startsWith('+') ? raw.slice(1) : raw;
   return IN_NUMBER_DIGITS_RE.test(digits) ? `+${digits}` : null;
@@ -145,8 +171,10 @@ export interface PlivoCallbackAudioHolder {
   stop(): void;
 }
 
+const wantsInboundClips = (c: PhoneInboundConfig): boolean => c.enabled && c.unknownClips;
+
 export function createPlivoCallbackAudioHolder(make: (baseUrl: string) => RefreshingCallbackAudio =
-  (baseUrl) => createCallbackAudio({ baseUrl })): PlivoCallbackAudioHolder {
+  (baseUrl) => createCallbackAudio({ baseUrl, inboundClips: wantsInboundClips(loadPhoneInboundConfig()) })): PlivoCallbackAudioHolder {
   let current: { readonly baseUrl: string; readonly audio: RefreshingCallbackAudio } | undefined;
   return {
     get(audioBaseUrl: string): RefreshingCallbackAudio {
@@ -185,6 +213,19 @@ export interface PlivoCallbackRouterDeps {
   audio?: CallbackAudio;
   /** Where the router keeps its probe; a fresh holder per router when absent. */
   audioHolder?: PlivoCallbackAudioHolder;
+  /** Inbound calls (tests): the settings, and what stands in for the real parts. */
+  inbound?: { readonly config?: PhoneInboundConfig; readonly calls?: InboundCalls; readonly load?: () => Promise<InboundCalls> };
+}
+
+/** The process's one set of real parts for inbound calls, loaded on first need. A failed load is tried again. */
+let inboundWiring: Promise<import('./inbound-wiring.js').InboundWiring> | undefined;
+function loadInboundWiring(): Promise<import('./inbound-wiring.js').InboundWiring> {
+  if (inboundWiring === undefined) {
+    const loading = import('./inbound-wiring.js').then((m) => m.createInboundWiring(loadPhoneInboundConfig()));
+    inboundWiring = loading;
+    loading.catch(() => { if (inboundWiring === loading) inboundWiring = undefined; });
+  }
+  return inboundWiring;
 }
 
 export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Router {
@@ -220,6 +261,81 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
       audioBaseUrl: config.audioBaseUrl,
       audio: resolveAudio(config),
     };
+  }
+
+  /**
+   * How this process answered a call while inbound calls are on: with today's path, or by asking the
+   * inbound side. A retry stays on the path of the first answer, and a hang-up after today's path needs no
+   * question.
+   */
+  const seen = createRecent<'today' | 'asked'>(SEEN_MS);
+
+  /** Loaded at the start already; a caller who comes sooner waits a second for it, not longer. */
+  const inboundCalls = async (): Promise<InboundCalls> => {
+    const ready = await withLimit(async () => d.inbound?.calls ?? await (d.inbound?.load?.()
+      ?? loadInboundWiring().then((w) => w.calls)));
+    if (ready === null) throw new Error('plivo_callback_inbound_not_loaded');
+    return ready.value;
+  };
+
+  /**
+   * The XML for a caller while inbound calls are on; null for today's path. A fault here never decides
+   * anything but "today's greeting".
+   */
+  async function inboundXml(
+    req: { callUuid: string; from: string | null; to: string | null; startedAt: number; askedBefore: boolean },
+    config: PlivoCallbackConfig, inbound: PhoneInboundConfig,
+  ): Promise<string | null> {
+    const ctx = xmlContext(config);
+    let answer: Awaited<ReturnType<InboundCalls['answer']>>;
+    try {
+      const clipsUsable = inbound.unknownClips && ctx.audioBaseUrl !== ''
+        && ctx.audio.usable('inbound_pickup') && ctx.audio.usable('inbound_unknown');
+      answer = await (await inboundCalls()).answer({ ...req, now: clock(), config: inbound, clipsUsable });
+    } catch {
+      logger.error('unknown_event', { error_category: 'plivo_callback_inbound_error' });
+      return null;
+    }
+    switch (answer.kind) {
+      case 'today':
+        return null;
+      case 'today_bounded': {
+        const today = await withLimit(async () => (await resolveStore()).answer({
+          callUuid: req.callUuid, from: req.from, to: req.to, now: clock(),
+        }));
+        if (today === null) throw new Error('plivo_callback_store_error');
+        return today.value === null ? buildCallbackSayXml('goodbye', ctx) : buildCallbackGreetingXml(today.value.greeting, ctx);
+      }
+      case 'greeting':
+        return buildCallbackGreetingXml(answer.greeting, ctx);
+      case 'unknown_clips':
+        return buildUnknownCallerXml(ctx.audioBaseUrl);
+      case 'bridge': {
+        const xml = buildInboundBridgeXml({
+          baseUrl: config.baseUrl, key: config.key, sipUser: inbound.sipUser, sipPassword: inbound.sipPassword,
+          sipSubdomain: inbound.sipSubdomain, sessionId: answer.sessionId, attemptId: answer.attemptId,
+          ourLine: inbound.showOurLine ? req.to : null,
+        });
+        if (xml !== null) return xml;
+        // Cannot happen with ids of ours. The caller hears the greeting and the attempt is ended.
+        logger.error('unknown_event', { error_category: 'plivo_callback_inbound_error' });
+        await (await inboundCalls()).dialResult(req.callUuid);
+        return buildCallbackGreetingXml('open', ctx);
+      }
+      default:
+        logger.warn('unknown_event', { error_category: 'plivo_callback_bad_params' });
+        return buildCallbackSayXml('goodbye', ctx);
+    }
+  }
+
+  /** After the hang-up is stored. Never waited for, never throws. */
+  function inboundHangup(callUuid: string, config: PlivoCallbackConfig): void {
+    // Without a signature anybody with the URL key could end a live call here.
+    if (config.authToken === null || !(d.inbound?.config ?? loadPhoneInboundConfig()).enabled) return;
+    const saidToday = seen.get(callUuid) === 'today';
+    void inboundCalls().then((calls) => calls.hungUp(callUuid, saidToday)).catch(() => {
+      logger.error('unknown_event', { error_category: 'plivo_callback_inbound_error' });
+    });
   }
 
   const parseForm = express.urlencoded({ extended: false, limit: BODY_LIMIT });
@@ -281,13 +397,17 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
       if (typeof v === 'string') params[k] = v;
       else if (Array.isArray(v) && v.every((x) => typeof x === 'string')) params[k] = v as string[];
     }
-    const verdict = verifyPlivoSignature(config.authToken, {
-      signedUrl: `${config.baseUrl}/${config.key}/${route}`,
-      params,
-      signatureHeader: req.header(PLIVO_SIGNATURE_HEADER),
-      nonceHeader: req.header(PLIVO_NONCE_HEADER),
-    });
-    return verdict.ok;
+    // The part after `#` that tells Plivo how long to wait: its libraries do not sign it, its documentation
+    // does not say. Both forms are our own fixed addresses, so accepting either gives nobody a way in.
+    const address = `${config.baseUrl}/${config.key}/${route}`;
+    const wait = route === 'digits' ? '' : PLIVO_WAITS[route];
+    return (wait === '' ? [address] : [address, `${address}${wait}`]).some((signedUrl) =>
+      verifyPlivoSignature(config.authToken!, {
+        signedUrl,
+        params,
+        signatureHeader: req.header(PLIVO_SIGNATURE_HEADER),
+        nonceHeader: req.header(PLIVO_NONCE_HEADER),
+      }).ok);
   }
 
   function handler(route: RouteName) {
@@ -306,6 +426,7 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
   }
 
   async function handle(route: RouteName, req: Request, res: Response): Promise<void> {
+    const startedAt = Date.now();
     const config = res.locals.plivoCallbackConfig as PlivoCallbackConfig;
 
     if (!signatureOk(req, route, config)) {
@@ -322,6 +443,38 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
     }
 
     try {
+      if (route === 'answer') {
+        const inbound = d.inbound?.config ?? loadPhoneInboundConfig();
+        const before = seen.get(callUuid);
+        // The reply can hold the trunk's password: only for a request whose signature was checked.
+        if (inbound.on && config.authToken !== null && before !== 'today') {
+          const xml = await inboundXml({
+            callUuid, from: parseNumber(readParam(body, 'from')), to: parseNumber(readParam(body, 'to')), startedAt,
+            askedBefore: before === 'asked',
+          }, config, inbound);
+          if (xml !== null) {
+            seen.set(callUuid, 'asked');
+            return sendXml(res, xml);
+          }
+        }
+        if (inbound.enabled && seen.get(callUuid) !== 'asked') seen.set(callUuid, 'today');
+      }
+      if (route === 'inbound-dial-result') {
+        // No signature, so no bridge was ever given out: nothing is asked and nothing is ended.
+        if (config.authToken === null) return sendXml(res, buildCallbackGreetingXml('open', xmlContext(config)));
+        const said = readParam(body, 'dialstatus')?.toLowerCase() ?? '';
+        const cause = readParam(body, 'dialhangupcause') ?? 'none';
+        logger.info('unknown_event', {
+          error_type: 'plivo_callback_inbound_dial', error_category: DIAL_STATUSES.includes(said) ? said : 'other',
+          phase: /^[A-Za-z_]{1,40}$/.test(cause) ? cause.toLowerCase() : 'other',
+        });
+        // What counts is whether they talked, not Plivo's word: the far side picks up before the bot speaks.
+        const result = await (await inboundCalls()).dialResult(callUuid);
+        if (result === 'answered') return sendXml(res, CALLBACK_STALE_XML);
+        if (result === 'fallback') return sendXml(res, buildCallbackGreetingXml('open', xmlContext(config)));
+        return sendGoodbye(res, route, config);
+      }
+
       const store = await resolveStore();
       if (route === 'answer') {
         const answer = await store.answer({
@@ -358,11 +511,15 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
         return sendXml(res, buildCallbackSayXml(answer.say, xmlContext(config)));
       }
 
-      await store.hangup({
-        callUuid,
-        billSeconds: parseBillSeconds(readParam(body, 'billduration')),
-        now: clock(),
-      });
+      try {
+        await store.hangup({
+          callUuid,
+          billSeconds: parseBillSeconds(readParam(body, 'billduration')),
+          now: clock(),
+        });
+      } finally {
+        inboundHangup(callUuid, config);
+      }
       return sendHangupAck(res);
     } catch {
       // The error is discarded: a driver error can quote the statement.
@@ -371,7 +528,7 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
     }
   }
 
-  for (const route of ['answer', 'digits', 'hangup'] as const) {
+  for (const route of ['answer', 'digits', 'hangup', 'inbound-dial-result'] as const) {
     router.post(`/:key/${route}`, gate, parseBody(route), handler(route));
   }
 
@@ -414,5 +571,34 @@ export function primePlivoCallbackAudio(env: NodeJS.ProcessEnv = process.env,
   } catch {
     // Start-up must never be affected by the clip probe; the routes still
     // start a round on first use.
+  }
+  primePhoneInbound(env);
+}
+
+/** How often the rooms are looked at for a caller's leg that was left behind. */
+export const INBOUND_SWEEP_MS = 60_000;
+
+/**
+ * The start of inbound calls, only with the switch on: one log line for each setting that keeps it from
+ * working, the parts loaded before the first caller needs them, and the look at the rooms every minute.
+ * Never throws and never waits.
+ */
+function primePhoneInbound(env: NodeJS.ProcessEnv): void {
+  try {
+    const config = loadPhoneInboundConfig(env);
+    if (!config.enabled) return;
+    const logger = createLogger('plivo-callback');
+    const health = describePhoneInboundConfig(config);
+    if (health.inbound_timing_bad) logger.error('unknown_event', { error_category: 'inbound_timing_bad' });
+    if (!health.sip_ready || !health.livekit_ready || !health.agent_name_ok) {
+      logger.error('unknown_event', { error_category: 'inbound_settings_bad' });
+    }
+    if (!health.signature_ready) logger.error('unknown_event', { error_category: 'inbound_signature_missing' });
+    if (health.bad_digests > 0) logger.error('unknown_event', { error_category: 'inbound_allow_digest_bad' });
+    if (!health.livekit_ready) return;
+    const failed = (): void => logger.error('unknown_event', { error_category: 'plivo_callback_inbound_error' });
+    void loadInboundWiring().then((w) => w.start(INBOUND_SWEEP_MS)).catch(failed);
+  } catch {
+    // Start-up must never be affected.
   }
 }

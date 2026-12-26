@@ -42,6 +42,17 @@ const _contractVisibleEnvReads = [
 ];
 void _contractVisibleEnvReads;
 
+/**
+ * How long Plivo waits for each address, written after a `#` at its end. Plivo keeps that part to itself. The
+ * answer address and the hang-up address are set in the Plivo application (docs/runbooks/phone-inbound-bridge.md),
+ * the Dial action by our XML. The answer must stay longer than our own deadline (at most 5.6 s of work).
+ */
+export const PLIVO_WAITS = {
+  answer: '#ct=2000&rt=8000&rc=0',
+  hangup: '#ct=2000&rt=5000&rc=1&rp=all',
+  'inbound-dial-result': '#ct=2000&rt=5000&rc=1&rp=all',
+} as const;
+
 /** The path key grammar: URL-safe base64 alphabet, 43 to 128 characters. */
 const URL_KEY_RE = /^[A-Za-z0-9_-]{43,128}$/;
 
@@ -123,5 +134,149 @@ export function describePlivoCallbackConfig(c: PlivoCallbackConfig): {
     audioConfigured: c.audioBaseUrl !== '',
     tokenProvisioned: c.authToken !== null,
     active: c.active,
+  };
+}
+
+// ── A candidate who calls in and is put through to the bot ────────────────────────────────────
+/**
+ * The settings of the inbound bridge. None of them can stop the API or throw: this process also runs the
+ * outbound dialler. Anything missing, unreadable or out of bounds means "inbound is off": the caller hears
+ * today's recorded message, and `describePhoneInboundConfig` says why.
+ *
+ * Switches count as on only for exactly `on` or `true`. The audience is the pilot unless it is exactly
+ * `all`. The settings of the inbound server itself live in `livekit-phone-inbound/server`.
+ */
+const _inboundEnvReads = [
+  process.env.PHONE_INBOUND_BOT_ENABLED,
+  process.env.PHONE_INBOUND_AUDIENCE,
+  process.env.PHONE_INBOUND_ALLOW_DIGESTS,
+  process.env.PHONE_INBOUND_UNKNOWN_CLIPS,
+  process.env.PHONE_INBOUND_INFO_CALLS,
+  process.env.PHONE_INBOUND_HONOUR_HALT,
+  process.env.PHONE_INBOUND_WAIT_LIMIT_MS,
+  process.env.PHONE_INBOUND_BRIDGE_ALLOWANCE_MS,
+  process.env.PHONE_INBOUND_ANSWER_DEADLINE_MS,
+  process.env.PHONE_INBOUND_BARRIER_MS,
+  process.env.PHONE_INBOUND_AGENT_NAME,
+  process.env.PHONE_INBOUND_CALLER_ID_OVERRIDE,
+  process.env.PHONE_INBOUND_SIP_USER,
+  process.env.PHONE_INBOUND_SIP_PASSWORD,
+  process.env.LIVEKIT_SIP_SUBDOMAIN,
+];
+void _inboundEnvReads;
+
+export interface PhoneInboundConfig {
+  /** The switch alone. */
+  readonly enabled: boolean;
+  /** The switch, and every setting the bridge needs. Only this lets a call off today's path. */
+  readonly on: boolean;
+  readonly audience: 'pilot' | 'all';
+  /** Pilot callers from the setting, beside the list the server keeps. Never logged. */
+  readonly allowDigests: readonly string[];
+  readonly badDigests: number;
+  readonly unknownClips: boolean;
+  readonly infoCalls: boolean;
+  readonly honourHalt: boolean;
+  /** The most time /answer may take. 0 when the timing settings are not usable. */
+  readonly deadlineMs: number;
+  /** The most time spent waiting for the bot in the room; the deadline still cuts it. */
+  readonly barrierMs: number;
+  readonly timingOk: boolean;
+  readonly agentName: string;
+  readonly showOurLine: boolean;
+  readonly sipUser: string;
+  readonly sipPassword: string;
+  readonly sipSubdomain: string;
+  readonly liveKitReady: boolean;
+  /** Plivo's signature can be checked. The bridge XML holds the trunk's password, so the URL key is not enough. */
+  readonly signatureReady: boolean;
+}
+
+const DEADLINE_MIN_MS = 3_000;
+const DEADLINE_START_MS = 5_500;
+
+const isOn = (raw: string | undefined): boolean => raw === 'on' || raw === 'true';
+
+/** A whole number inside the bounds; the default when unset; null for anything else. */
+function wholeMs(raw: string | undefined, unset: number, min: number, max: number): number | null {
+  if (raw === undefined || raw.trim() === '') return unset;
+  if (!/^[0-9]{1,6}$/.test(raw.trim())) return null;
+  const n = Number(raw.trim());
+  return n >= min && n <= max ? n : null;
+}
+
+const matching = (raw: string | undefined, shape: RegExp): string => {
+  const value = (raw ?? '').trim();
+  return shape.test(value) ? value : '';
+};
+
+export function loadPhoneInboundConfig(source: NodeJS.ProcessEnv = process.env): PhoneInboundConfig {
+  const waitLimit = wholeMs(source.PHONE_INBOUND_WAIT_LIMIT_MS, 8_000, 4_000, 15_000);
+  const allowance = wholeMs(source.PHONE_INBOUND_BRIDGE_ALLOWANCE_MS, 2_500, 500, 10_000);
+  const barrier = wholeMs(source.PHONE_INBOUND_BARRIER_MS, 3_000, 1_000, 6_000);
+  // The caller waits for our reply and then for the bridge, so the reply gets what the bridge leaves.
+  const latest = waitLimit !== null && allowance !== null ? waitLimit - allowance : 0;
+  const deadline = latest < DEADLINE_MIN_MS ? null : wholeMs(
+    source.PHONE_INBOUND_ANSWER_DEADLINE_MS, Math.min(DEADLINE_START_MS, latest), DEADLINE_MIN_MS, latest);
+  const timingOk = deadline !== null && barrier !== null;
+
+  const listed = (source.PHONE_INBOUND_ALLOW_DIGESTS ?? '').split(/[\s,]+/).filter((d) => d !== '');
+  const allowDigests = listed.map((d) => d.toLowerCase()).filter((d) => /^[0-9a-f]{64}$/.test(d));
+
+  const enabled = isOn(source.PHONE_INBOUND_BOT_ENABLED);
+  // Letters and digits only: they travel in the bridge XML, and Plivo refuses other characters there.
+  const sipUser = matching(source.PHONE_INBOUND_SIP_USER, /^[A-Za-z0-9]{1,64}$/);
+  const sipPassword = matching(source.PHONE_INBOUND_SIP_PASSWORD, /^[A-Za-z0-9]{16,128}$/);
+  const sipSubdomain = matching(source.LIVEKIT_SIP_SUBDOMAIN, /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/);
+  const agentName = (source.PHONE_INBOUND_AGENT_NAME ?? '').trim() === ''
+    ? 'phone-inbound' : matching(source.PHONE_INBOUND_AGENT_NAME, /^[A-Za-z0-9_-]{1,64}$/);
+  const liveKitReady = [source.LIVEKIT_URL, source.LIVEKIT_API_KEY, source.LIVEKIT_API_SECRET]
+    .every((v) => (v ?? '').trim() !== '');
+  const signatureReady = provisionedToken(source.PLIVO_AUTH_TOKEN) !== null;
+
+  return {
+    enabled,
+    on: enabled && timingOk && liveKitReady && signatureReady && sipUser !== '' && sipPassword !== '' && sipSubdomain !== ''
+      && agentName !== '',
+    audience: source.PHONE_INBOUND_AUDIENCE === 'all' ? 'all' : 'pilot',
+    allowDigests,
+    badDigests: listed.length - allowDigests.length,
+    unknownClips: isOn(source.PHONE_INBOUND_UNKNOWN_CLIPS),
+    infoCalls: isOn(source.PHONE_INBOUND_INFO_CALLS),
+    honourHalt: isOn(source.PHONE_INBOUND_HONOUR_HALT),
+    deadlineMs: deadline ?? 0,
+    barrierMs: barrier ?? 0,
+    timingOk,
+    agentName,
+    showOurLine: isOn(source.PHONE_INBOUND_CALLER_ID_OVERRIDE),
+    sipUser,
+    sipPassword,
+    sipSubdomain,
+    liveKitReady,
+    signatureReady,
+  };
+}
+
+/** For health and the start-up log: booleans, counts and milliseconds, never a value that is secret. */
+export function describePhoneInboundConfig(c: PhoneInboundConfig): {
+  enabled: boolean; on: boolean; audience: 'pilot' | 'all'; pilot_setting_count: number; bad_digests: number;
+  inbound_timing_bad: boolean; sip_ready: boolean; livekit_ready: boolean; signature_ready: boolean; agent_name_ok: boolean;
+  unknown_clips: boolean; info_calls: boolean; honour_halt: boolean; deadline_ms: number; barrier_ms: number } {
+  return {
+    enabled: c.enabled,
+    on: c.on,
+    audience: c.audience,
+    pilot_setting_count: c.allowDigests.length,
+    bad_digests: c.badDigests,
+    inbound_timing_bad: !c.timingOk,
+    sip_ready: c.sipUser !== '' && c.sipPassword !== '' && c.sipSubdomain !== '',
+    livekit_ready: c.liveKitReady,
+    signature_ready: c.signatureReady,
+    agent_name_ok: c.agentName !== '',
+    unknown_clips: c.unknownClips,
+    info_calls: c.infoCalls,
+    honour_halt: c.honourHalt,
+    deadline_ms: c.deadlineMs,
+    barrier_ms: c.barrierMs,
   };
 }
