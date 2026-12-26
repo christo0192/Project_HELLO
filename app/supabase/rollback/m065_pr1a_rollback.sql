@@ -1828,7 +1828,7 @@ begin
 end;
 $$;
 
--- apply_phone_event: 0254, line 69.
+-- apply_phone_event: 0254, line 71.
 create or replace function screening_v2.apply_phone_event(
   p_source            text,
   p_event_type        text,
@@ -2730,12 +2730,12 @@ begin
   -- applied left the engagement terminal, so its replay is `terminal`, not
   -- null. Not taken: an epoch above the
   -- engagement's, an engagement-scoped post, an attempt nobody answered or a
-  -- machine answered, any other source, and the one shape C7 refuses on
-  -- purpose (R5): `scheduled/window_closed` with a live appointment a person
-  -- booked after the drop (not system_deferral). A live slot in any other
-  -- state does not hold the row back. A stale epoch is held back only by a
-  -- live slot the CANDIDATE booked (never HR) after this attempt was
-  -- answered: they changed their mind later.
+  -- machine answered, and any other source.
+  -- ONE booking holds the row back, whatever the ignored reason: a live slot
+  -- the CANDIDATE booked (never HR, never the system) after the named attempt
+  -- had ended. Then the booking is their later word. A slot booked before or
+  -- during that call is not (an in-call booking carries the attempt's own
+  -- ended_at), nor is any slot while the attempt has not ended.
   if (v_ignored in ('unexpected_event','terminal','stale_epoch')
       or (v_ignored is null and v_row_id is null))
      and p_event_type = 'candidate.opt_out'
@@ -2747,17 +2747,13 @@ begin
      and v_att.state is distinct from 'machine'
      and v_att.outcome_class is distinct from 'voicemail'
      and (p_epoch is null or p_epoch <= v_eng.epoch)
-     and not ((coalesce(v_ignored, '') = 'stale_epoch'
-               or (v_eng.state = 'scheduled'
-                   and v_eng.state_reason is not distinct from 'window_closed'))
+     and not (v_att.ended_at is not null
               and exists (
                 select 1 from screening_v2.phone_appointments ap
                  where ap.engagement_id = v_eng.id
                    and ap.status in ('scheduled','confirmed')
-                   and ap.source <> 'system_deferral'
-                   and (coalesce(v_ignored, '') <> 'stale_epoch'
-                        or (ap.source in ('candidate_voice','candidate_whatsapp')
-                            and ap.created_at > v_att.answered_at)))) then
+                   and ap.source in ('candidate_voice','candidate_whatsapp')
+                   and ap.created_at > v_att.ended_at)) then
     select phone_e164 into v_phone
       from screening_v2.candidates where id = v_eng.candidate_id;
     if v_phone is not null then

@@ -113,6 +113,17 @@ describe('0256: every re-declared function is its newest earlier body plus marke
     expect(code.trimEnd().endsWith("notify pgrst, 'reload schema';")).toBe(true);
   });
 
+  it('locks its tables before it alters one, together and without ever waiting', () => {
+    const code = MIGRATION.replace(/--[^\n]*/g, '');
+    const lock = /lock table ([^;]*?)\s+in access exclusive mode nowait;/.exec(code);
+    expect(lock).not.toBeNull();
+    const locked = lock![1]!.split(',').map((t) => t.trim());
+    const altered = [...code.matchAll(/^(?:alter table|create index[^\n]*? on) (screening_v2\.\w+)/gm)];
+    expect(altered.length).toBeGreaterThan(10);
+    expect([...new Set(altered.map((m) => m[1]!))].sort()).toEqual([...locked].sort());
+    expect(lock!.index).toBeLessThan(altered[0]!.index);
+  });
+
   it('ships switched off', () => {
     expect(MIGRATION).toMatch(/inbound_bot_on\s+boolean not null default false/);
   });
@@ -159,11 +170,12 @@ describe('0256: the rollback file', () => {
     expect(all.sort()).toEqual([...back].sort());
   });
 
-  it('refuses before it changes anything while an inbound-only cycle or a live inbound attempt exists', () => {
+  it('refuses before it changes anything while the switch is on or an inbound-only cycle or a live inbound attempt exists', () => {
     const guard = ROLLBACK.slice(ROLLBACK.indexOf('do $$'), ROLLBACK.indexOf('$$;', ROLLBACK.indexOf('do $$')));
+    expect(guard).toContain('phone_dial_rules where inbound_bot_on');
     expect(guard).toContain('terminal_at is null and inbound_only');
     expect(guard).toContain("kind = 'inbound'");
-    expect(guard.match(/raise exception/g)).toHaveLength(2);
+    expect(guard.match(/raise exception/g)).toHaveLength(3);
     expect(ROLLBACK.indexOf('do $$')).toBeLessThan(ROLLBACK.indexOf('create or replace function'));
   });
 
