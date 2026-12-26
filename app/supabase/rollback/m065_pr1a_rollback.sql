@@ -2711,7 +2711,7 @@ begin
   -- line opt-out without touching the attempt, and without moving the
   -- engagement either. Idempotent: an existing row for the line is kept, and
   -- the audit row is written only when this statement added the row.
-  -- It also runs when the CASE takes the event now (v_ignored is null) but
+  -- It also runs when the CASE accepts the event (v_ignored is null) but
   -- the ledger already holds its id (v_row_id is null). A re-post carries the
   -- id of the first delivery, so an opt-out recorded as ignored before
   -- call.answered landed, or by the 0252 body, is only read back below and
