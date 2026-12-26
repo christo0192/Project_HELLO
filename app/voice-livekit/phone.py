@@ -18731,6 +18731,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             self._attempt_id = attempt_id
             self._say = say
             self._on_user_turn = on_user_turn
+            self._on_turn_words: Callable[[str], Callable[[], None]] | None = None
             self._on_booking = on_booking
             self._on_reply_expected: Callable[[], Any] | None = None
             self._on_reply_delivered: Callable[[bool], Any] | None = None
@@ -20111,9 +20112,18 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         error_category="turn_ctx_binding_unavailable_failsafe",
                     )
                 if self._on_user_turn is not None and text:
-                    observed = self._on_user_turn(text, new_message, bindable_turn_ctx)
-                    if inspect.isawaitable(observed):
-                        await observed
+                    acted = self._on_turn_words(text) if self._on_turn_words is not None else None
+                    try:
+                        observed = self._on_user_turn(text, new_message, bindable_turn_ctx)
+                        if inspect.isawaitable(observed):
+                            await observed
+                    except Exception as exc:
+                        # StopResponse: the turn was handled, no reply is owed.
+                        if acted is not None and type(exc).__name__ == "StopResponse":
+                            acted()
+                        raise
+                    if acted is not None:
+                        acted()
                     if self._on_reply_expected is not None:
                         expected = self._on_reply_expected()
                         if inspect.isawaitable(expected):

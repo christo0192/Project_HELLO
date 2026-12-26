@@ -19908,10 +19908,9 @@ async def _run_native_phone_screening(
     # The same fully instructed Agent instance was installed at SIP answer.
     # Consent changes authorization only; there is no post-start prompt
     # mutation, read-back verifier, or scheduler swap.
-    handle_turn = on_native_turn
-
-    async def on_turn_words(text: str, *args: Any, **kwargs: Any) -> None:
-        """Run the turn hook, then mark its words as acted on.
+    def on_turn_words(text: str) -> Callable[[], None]:
+        """Called as a turn's hook starts; the agent calls the result once the
+        hook has handled the turn.
 
         A hook the closing session cut off acted on nothing, so its words stay
         for the teardown. A stop said after the last question (where the
@@ -19919,23 +19918,18 @@ async def _run_native_phone_screening(
         """
         continued = not speech_first_audio.is_set()
         all_asked = state.question_at(cursor) is None
-        acted = False
-        try:
-            await handle_turn(text, *args, **kwargs)
-            acted = True
-        except Exception as exc:
-            acted = type(exc).__name__ == "StopResponse"  # handled, no reply owed
-            raise
-        finally:
-            if acted:
-                if (
-                    all_asked and phone.phone_midcall_opt_out_enabled()
-                    and caller_words.is_midcall_stop(text, continued=continued)
-                ):
-                    caller_words.stop_noted = True
-                caller_words.acted_on(text, continued=continued)
 
-    on_native_turn = on_turn_words
+        def acted() -> None:
+            if (
+                all_asked and phone.phone_midcall_opt_out_enabled()
+                and caller_words.is_midcall_stop(text, continued=continued)
+            ):
+                caller_words.stop_noted = True
+            caller_words.acted_on(text, continued=continued)
+
+        return acted
+
+    setattr(agent, "_on_turn_words", on_turn_words)
     setattr(agent, "_on_user_turn", m036_recovery.track_turn(  # M036 S02
         _s27_turn_with_hold_release if auto_question_parts else on_native_turn))
     setattr(agent, "_on_booking", on_booking)
@@ -21896,7 +21890,6 @@ async def _run_phone_session(
                     "unknown_event", error_type="voice_phone_boundary",
                     error_category="stt_final_arrived",
                 )
-                caller_words.on_final(getattr(event, "transcript", None))
                 # M013 S01: every final reaches the gate, including one whose
                 # turn the SDK will drop for committing during a gate line.
                 try:
@@ -21915,6 +21908,7 @@ async def _run_phone_session(
                     qna_close_window.on_final(str(getattr(event, "transcript", "") or ""))
                 except Exception:  # noqa: BLE001 — never breaks the transcript hook
                     pass
+                caller_words.on_final(getattr(event, "transcript", None))
 
     @session.on("agent_state_changed")
     def _on_phone_agent_state_changed(event):  # noqa: ANN001

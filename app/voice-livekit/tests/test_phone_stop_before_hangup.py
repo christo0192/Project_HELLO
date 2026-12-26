@@ -89,6 +89,13 @@ _HARMLESS_GATE = (
 )
 
 
+def _hook_like_the_sdk(agent):
+    """The turn hook as the SDK calls it: through the agent's own method."""
+    async def run(text, message, turn_ctx):
+        await agent.on_user_turn_completed(turn_ctx, message)
+    return run
+
+
 def _final(text, final=True):
     return types.SimpleNamespace(transcript=text, is_final=final)
 
@@ -105,6 +112,15 @@ class _ScreeningCase(midcall._OrchestratorCase):
             c = await midcall._make_coordinator(**kwargs)
         c.speech_first_audio.set()  # the bot's question was heard
         return c
+
+    async def _turn(self, c, text):
+        hook = c.agent._on_user_turn
+        real, c.agent = c.agent, types.SimpleNamespace(_on_user_turn=_hook_like_the_sdk(c.agent))
+        try:
+            return await super()._turn(c, text)
+        finally:
+            c.agent = real
+            self.assertIs(c.agent._on_user_turn, hook)
 
     def _codes(self, c):
         return self._categories(c.log, "phone_unacted_stop")
@@ -173,7 +189,7 @@ class TestStopThenHangUpDuringTheQuestions(_ScreeningCase):
         with patch.object(phone, "classify_midcall_withdrawal",
                           side_effect=asyncio.CancelledError):
             with self.assertRaises(asyncio.CancelledError):
-                await c.agent._on_user_turn(
+                await _hook_like_the_sdk(c.agent)(
                     _STOP, types.SimpleNamespace(text_content=_STOP),
                     types.SimpleNamespace(items=[]),
                 )
@@ -253,6 +269,7 @@ class TestStopAfterTheLastQuestion(unittest.IsolatedAsyncioTestCase):
         client.complete_assessment = complete_assessment
         client.post_event = post_event
         hooks["speech_first_audio"].set()
+        hooks["on_native_turn"] = _hook_like_the_sdk(agent)
         self.case = case
         self.addCleanup(hooks["log_patch"].stop)
         return client, hooks
