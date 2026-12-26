@@ -20315,6 +20315,20 @@ paths:
                       pay_body_max: { type: integer }
                       question_max: { type: integer }
                   open_questions: { type: integer }
+                  sources:
+                    type: object
+                    description: "M067: admins only, and only while WHATSAPP_SOURCES_ENABLED is on. The counts are null when they could not be read."
+                    additionalProperties: false
+                    required: [armed, deployed, enabled, in_use, waiting, needs_review, page_changed, cannot_check]
+                    properties:
+                      armed: { type: boolean }
+                      deployed: { type: boolean }
+                      enabled: { type: boolean }
+                      in_use: { type: boolean }
+                      waiting: { type: integer, nullable: true }
+                      needs_review: { type: integer, nullable: true }
+                      page_changed: { type: integer, nullable: true }
+                      cannot_check: { type: integer, nullable: true, description: 'Live links that could not be read for three days and are not counted as changed (ruling S33).' }
         '401':
           description: Missing or invalid token (the global auth middleware).
           content:
@@ -22550,6 +22564,946 @@ paths:
                   chars: { type: integer }
                   max_items: { type: integer }
                   max_chars: { type: integer }
+  /api/bot-knowledge/sources:
+    get:
+      tags: [whatsapp]
+      operationId: listBotKnowledgeSources
+      summary: 'M067 Sources: every open source with its status and counts, never its texts (admin only, whatever ta_access says).'
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: archived, in: query, required: false, schema: { type: string, enum: ['0', '1', 'true', 'false'] } }
+      responses:
+        '200':
+          description: 'The switches, the sources, the characters in use per bot and job, and the limits.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [switches, sources, open, archived, pools, limits]
+                properties:
+                  switches: { $ref: '#/components/schemas/WhatsappSourceSwitches' }
+                  sources: { type: array, items: { $ref: '#/components/schemas/WhatsappSource' } }
+                  open: { type: integer }
+                  archived: { type: integer }
+                  pools:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [bot, job_mapping_id, chars]
+                      properties:
+                        bot: { type: string, enum: [christy, lexy] }
+                        job_mapping_id: { type: string, nullable: true }
+                        chars: { type: integer }
+                  limits:
+                    type: object
+                    additionalProperties: false
+                    required: [max_open, max_sections, max_live_chars, label_max, url_max, file_max_bytes, page_max_bytes, reads_per_hour]
+                    properties:
+                      max_open: { type: integer }
+                      max_sections: { type: integer }
+                      max_live_chars: { type: integer }
+                      label_max: { type: integer }
+                      url_max: { type: integer }
+                      file_max_bytes: { type: integer }
+                      page_max_bytes: { type: integer }
+                      reads_per_hour: { type: integer }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+  /api/bot-knowledge/sources/link:
+    post:
+      tags: [whatsapp]
+      operationId: addBotKnowledgeSourceLink
+      summary: 'M067: add a web page. Answers at once; the page is read afterwards. Shares ten readings an hour per person with file and read.'
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url, bot, job_mapping_id]
+              properties:
+                url: { type: string }
+                label: { type: string }
+                bot: { type: string, enum: [christy, lexy, both] }
+                job_mapping_id: { type: string, format: uuid, nullable: true, description: 'null = all jobs' }
+      responses:
+        '202':
+          description: 'Saved; the reading waits or runs.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [source]
+                properties:
+                  source: { $ref: '#/components/schemas/WhatsappSource' }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'not_found, with what is missing.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '409':
+          description: 'duplicate (with the id), busy, queue_full or over_limit. Nothing is saved.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '422':
+          description: 'refused_address: not an https address of a public site. The address is not repeated.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+  /api/bot-knowledge/sources/file:
+    post:
+      tags: [whatsapp]
+      operationId: addBotKnowledgeSourceFile
+      summary: 'M067: add a PDF, Word or HTML file of at most 10 MB, or a new copy of a file source (source_id and file only). The file is read from memory and never stored.'
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file]
+              properties:
+                source_id: { type: string, format: uuid }
+                label: { type: string }
+                bot: { type: string, enum: [christy, lexy, both] }
+                job_mapping_id: { type: string, description: 'a job mapping id, or the word all' }
+                file: { type: string, format: binary }
+      responses:
+        '202':
+          description: 'Saved; the reading waits or runs.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [source]
+                properties:
+                  source: { $ref: '#/components/schemas/WhatsappSource' }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'not_found, with what is missing.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '409':
+          description: 'busy, queue_full, over_limit or invalid_state (not_a_file, archived). Nothing is saved.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '413':
+          description: 'too_big, with max_bytes.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '422':
+          description: 'wrong_type (not PDF, Word or HTML by its name) or empty_file.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+  /api/bot-knowledge/sources/switch:
+    put:
+      tags: [whatsapp]
+      operationId: setBotKnowledgeSourcesSwitch
+      summary: 'M067: the switch that lets the bots use live sources (audited; compare-and-set).'
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled, expected_version]
+              properties:
+                enabled: { type: boolean }
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: 'The switches as they are now.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [switches]
+                properties:
+                  switches: { $ref: '#/components/schemas/WhatsappSourceSwitches' }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '409':
+          description: 'version_conflict.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+  /api/bot-knowledge/sources/{id}:
+    get:
+      tags: [whatsapp]
+      operationId: getBotKnowledgeSource
+      summary: 'M067: one source with the texts of its live and waiting versions and its last ten events (admin only).'
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: 'The source with sections.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [switches, source, events]
+                properties:
+                  switches: { $ref: '#/components/schemas/WhatsappSourceSwitches' }
+                  source: { $ref: '#/components/schemas/WhatsappSource' }
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [at, action, by_name, code, sections_on, chars]
+                      properties:
+                        at: { type: string }
+                        action: { type: string }
+                        by_name: { type: string, nullable: true }
+                        code: { type: string, nullable: true }
+                        sections_on: { type: integer, nullable: true }
+                        chars: { type: integer, nullable: true }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'not_found, with what is missing.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+    delete:
+      tags: [whatsapp]
+      operationId: deleteBotKnowledgeSource
+      summary: 'M067: delete an archived source with its texts and address for good. The events stay.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: expected_version, in: query, required: true, schema: { type: integer, minimum: 0 } }
+      responses:
+        '200':
+          description: 'Deleted.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id]
+                properties:
+                  id: { type: string }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'not_found, with what is missing.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '409':
+          description: 'invalid_state (not_archived) or version_conflict.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+  /api/bot-knowledge/sources/{id}/read:
+    post:
+      tags: [whatsapp]
+      operationId: readBotKnowledgeSourceAgain
+      summary: 'M067: read a link again. The live text stays as it is until somebody presses Make live.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '202':
+          description: 'The new reading waits or runs.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [source]
+                properties:
+                  source: { $ref: '#/components/schemas/WhatsappSource' }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'not_found, with what is missing.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '409':
+          description: 'busy, queue_full or invalid_state (not_a_link, archived).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+  /api/bot-knowledge/sources/{id}/sections/{sid}:
+    post:
+      tags: [whatsapp]
+      operationId: useBotKnowledgeSourceSection
+      summary: 'M067: use a section of the waiting version, or not.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: sid, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [use, waiting_version_id, expected_version]
+              properties:
+                use: { type: boolean }
+                waiting_version_id: { type: string, format: uuid }
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: 'The source as it is now, without its texts.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [source]
+                properties:
+                  source: { $ref: '#/components/schemas/WhatsappSource' }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'not_found, with what is missing.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '409':
+          description: 'locked, waiting_changed or version_conflict.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+  /api/bot-knowledge/sources/{id}/live:
+    post:
+      tags: [whatsapp]
+      operationId: makeBotKnowledgeSourceLive
+      summary: 'M067: make the waiting version live. The version shown on the screen must still be the waiting one.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [waiting_version_id, expected_version]
+              properties:
+                waiting_version_id: { type: string, format: uuid }
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: 'The source as it is now, without its texts.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [source]
+                properties:
+                  source: { $ref: '#/components/schemas/WhatsappSource' }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'not_found, with what is missing.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '409':
+          description: 'waiting_changed, already_live, nothing_on, job_removed, over_limit (live_chars), invalid_state or version_conflict.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+  /api/bot-knowledge/sources/{id}/edit:
+    post:
+      tags: [whatsapp]
+      operationId: editLiveBotKnowledgeSource
+      summary: 'M067: open a copy of the live version for other section choices. The live one stays in use.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              properties:
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: 'The source as it is now, without its texts.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [source]
+                properties:
+                  source: { $ref: '#/components/schemas/WhatsappSource' }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'not_found, with what is missing.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '409':
+          description: 'invalid_state (waiting, not_live) or version_conflict.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+  /api/bot-knowledge/sources/{id}/dismiss:
+    post:
+      tags: [whatsapp]
+      operationId: dismissBotKnowledgeSourceVersion
+      summary: 'M067: keep the live version and drop the waiting one.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [waiting_version_id, expected_version]
+              properties:
+                waiting_version_id: { type: string, format: uuid }
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: 'The source as it is now, without its texts.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [source]
+                properties:
+                  source: { $ref: '#/components/schemas/WhatsappSource' }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'not_found, with what is missing.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '409':
+          description: 'waiting_changed, invalid_state or version_conflict.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+  /api/bot-knowledge/sources/{id}/job:
+    post:
+      tags: [whatsapp]
+      operationId: setBotKnowledgeSourceJob
+      summary: 'M067: another job for a source that is not live, or whose job was removed.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [job_mapping_id, expected_version]
+              properties:
+                job_mapping_id: { type: string, format: uuid }
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: 'The source as it is now, without its texts.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [source]
+                properties:
+                  source: { $ref: '#/components/schemas/WhatsappSource' }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'not_found, with what is missing.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '409':
+          description: 'invalid_state (live, archived) or version_conflict.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+  /api/bot-knowledge/sources/{id}/archive:
+    post:
+      tags: [whatsapp]
+      operationId: archiveBotKnowledgeSource
+      summary: 'M067: take a source out of use. Its text waits for a new review after a restore.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              properties:
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: 'The source as it is now, without its texts.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [source]
+                properties:
+                  source: { $ref: '#/components/schemas/WhatsappSource' }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'not_found, with what is missing.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '409':
+          description: 'invalid_state (archived) or version_conflict.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+  /api/bot-knowledge/sources/{id}/restore:
+    post:
+      tags: [whatsapp]
+      operationId: restoreBotKnowledgeSource
+      summary: 'M067: bring an archived source back, not live.'
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expected_version]
+              properties:
+                expected_version: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: 'The source as it is now, without its texts.'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [source]
+                properties:
+                  source: { $ref: '#/components/schemas/WhatsappSource' }
+        '400':
+          description: 'invalid_request, with the field at fault when it is known.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '401':
+          description: 'Missing or invalid token (the global auth middleware).'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthErrorBody'
+        '403':
+          description: 'Not an admin (the requireRole body); admin_only when the database refuses.'
+          content:
+            application/json:
+              schema:
+                type: object
+        '404':
+          description: 'not_found, with what is missing.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '409':
+          description: 'invalid_state (not_archived), duplicate, over_limit or version_conflict.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
+        '429': { description: 'Rate limited.' }
+        '503':
+          description: 'not_armed (WHATSAPP_SOURCES_ENABLED or Bot knowledge is off), not_deployed (the migration is missing) or sources_unavailable.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WhatsappSourceError'
   /api/bot-knowledge/try:
     post:
       tags: [whatsapp]
@@ -22768,6 +23722,136 @@ components:
       description: Worker bearer credential (env WORKER_CONTEXT_SECRET, timing-safe compare).
 
   schemas:
+    # -- M067 Sources (Bot knowledge) --
+    WhatsappSourceSwitches:
+      description: 'Whether the bots use live sources: this switch and Bot knowledge itself (in_use = both).'
+      type: object
+      additionalProperties: false
+      required: [enabled, version, updated_at, updated_by_name, knowledge_enabled, in_use]
+      properties:
+        enabled: { type: boolean }
+        version: { type: integer }
+        updated_at: { type: string, nullable: true }
+        updated_by_name: { type: string, nullable: true }
+        knowledge_enabled: { type: boolean }
+        in_use: { type: boolean }
+    WhatsappSourceVersion:
+      description: 'One reading of a source. sections only in the answer for one source.'
+      type: object
+      additionalProperties: false
+      required: [version_id, read_at, live_at, live_by_name, cut, counts, same_text_as_live]
+      properties:
+        version_id: { type: string }
+        read_at: { type: string }
+        live_at: { type: string, nullable: true }
+        live_by_name: { type: string, nullable: true }
+        cut: { type: boolean }
+        counts:
+          type: object
+          additionalProperties: false
+          required: [sections, on, locked, held_lines, new, changed, chars]
+          properties:
+            sections: { type: integer }
+            on: { type: integer }
+            locked: { type: integer }
+            held_lines: { type: integer }
+            new: { type: integer }
+            changed: { type: integer }
+            chars: { type: integer }
+        same_text_as_live: { type: boolean }
+        sections:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, position, title, body, held, use, locked, lock_reason, hidden, mark]
+            properties:
+              id: { type: string }
+              position: { type: integer }
+              title: { type: string }
+              body: { type: string, nullable: true }
+              held:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [text, reason]
+                  properties:
+                    text: { type: string }
+                    reason: { type: string }
+              use: { type: boolean }
+              locked: { type: boolean }
+              lock_reason: { type: string, nullable: true }
+              hidden: { type: boolean }
+              mark: { type: string, enum: [same, new, changed] }
+    WhatsappSource:
+      description: 'A web page or a file the bots may answer from once an admin made it live.'
+      type: object
+      additionalProperties: false
+      required: [id, kind, label, url, file_label, bot, all_jobs, job_mapping_id, job_title, job_removed, status, in_use, version, read, last_read_at, check_failed_since, check_failed_code, check_failed_host, live, waiting, archived_at, created_at, created_by_name, updated_at, updated_by_name]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [link, pdf, word, html] }
+        label: { type: string }
+        url: { type: string, nullable: true }
+        file_label: { type: string, nullable: true }
+        bot: { type: string, enum: [christy, lexy, both] }
+        all_jobs: { type: boolean }
+        job_mapping_id: { type: string, nullable: true }
+        job_title: { type: string, nullable: true }
+        job_removed: { type: boolean }
+        status: { type: string, enum: [waiting, reading, failed, needs_review, live, page_changed, archived] }
+        in_use: { type: boolean }
+        version: { type: integer }
+        read:
+          type: object
+          additionalProperties: false
+          required: [state, code, host, attempt, queued_at, started_at]
+          properties:
+            state: { type: string, enum: [idle, waiting, reading, failed] }
+            code: { type: string, nullable: true }
+            host: { type: string, nullable: true }
+            attempt: { type: integer }
+            queued_at: { type: string, nullable: true }
+            started_at: { type: string, nullable: true }
+        last_read_at: { type: string, nullable: true }
+        check_failed_since: { type: string, nullable: true }
+        check_failed_code: { type: string, nullable: true, description: 'Why the last check of the live page failed (ruling S33).' }
+        check_failed_host: { type: string, nullable: true }
+        live:
+          allOf: [{ $ref: '#/components/schemas/WhatsappSourceVersion' }]
+          nullable: true
+        waiting:
+          allOf: [{ $ref: '#/components/schemas/WhatsappSourceVersion' }]
+          nullable: true
+        archived_at: { type: string, nullable: true }
+        created_at: { type: string }
+        created_by_name: { type: string, nullable: true }
+        updated_at: { type: string }
+        updated_by_name: { type: string, nullable: true }
+    WhatsappSourceError:
+      description: 'A code and the facts the screen needs. Never the address, the file name or a text of the request.'
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { type: string, enum: [invalid_request, admin_only, not_found, version_conflict, waiting_changed, already_live, invalid_state, job_removed, nothing_on, locked, duplicate, busy, queue_full, over_limit, too_big, refused_address, wrong_type, empty_file, not_armed, not_deployed, sources_unavailable] }
+        field: { type: string }
+        what: { type: string, enum: [source, section, job] }
+        version: { type: integer }
+        waiting_version_id: { type: string, nullable: true }
+        reason: { type: string }
+        lock_reason: { type: string, nullable: true }
+        id: { type: string }
+        max_waiting: { type: integer }
+        max_open: { type: integer }
+        max_bytes: { type: integer }
+        bot: { type: string, enum: [christy, lexy] }
+        job_mapping_id: { type: string, nullable: true }
+        job_title: { type: string, nullable: true }
+        chars: { type: integer }
+        this_source_chars: { type: integer }
+        max_chars: { type: integer }
     # ── Common errors ────────────────────────────────────────────────
     FunnelSummaryBody:
       type: object

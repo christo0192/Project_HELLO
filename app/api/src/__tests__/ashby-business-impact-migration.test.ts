@@ -349,6 +349,8 @@ describe('0140 shape', () => {
       '0254_phone_opt_out_before_consent.sql',
       // 0255_phone_put_back_slot.sql (dial pace review) re-declares abandon_phone_attempt_infra plus one marked hunk; it alters none of these tables.
       '0255_phone_put_back_slot.sql',
+      // 0259_whatsapp_sources.sql (M067, Sources) adds the whatsapp_source tables and functions; it alters none of these tables.
+      '0259_whatsapp_sources.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);

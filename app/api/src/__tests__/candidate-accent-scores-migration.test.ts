@@ -293,7 +293,7 @@ describe('0245 accent scores: the functions', () => {
     const drift = readFileSync(path.resolve(here, '../../../../scripts/verify-prod-function-drift.sh'), 'utf8').replace(/\r\n/g, '\n');
     const list = drift.slice(drift.indexOf('CHECKS=(\n'), drift.indexOf('\n)\n', drift.indexOf('CHECKS=(\n')));
     const lines = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
-    // 0246 (WhatsApp call booking) appends its eight after these (whatsapp-book-migration.test.ts), then M064's five (0250 to 0253), 0254's one and 0255's one.
+    // 0246 (WhatsApp call booking) appends its eight after these (whatsapp-book-migration.test.ts), then M064's five (0250 to 0253), 0254's one, 0255's one, then the six of Sources (M067).
     const start = lines.indexOf('"screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"');
     expect(start).toBeGreaterThan(0);
     const ours = lines.slice(start, start + 5);
@@ -302,6 +302,8 @@ describe('0245 accent scores: the functions', () => {
       'phone_whatsapp_gate', 'whatsapp_chat_settle', 'whatsapp_plan',
       'stamp_phone_attempt_dial', 'list_phone_due', 'apply_phone_event', 'phone_callback_digits',
       'phone_callback_press', 'apply_phone_event', 'abandon_phone_attempt_infra',
+      'whatsapp_source_read_done', 'whatsapp_source_make_live', 'whatsapp_source_check_claim',
+      'whatsapp_source_pages', 'whatsapp_source_for_thread', 'whatsapp_source_for_invite',
     ]);
     expect(ours).toEqual([
       '"screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"',

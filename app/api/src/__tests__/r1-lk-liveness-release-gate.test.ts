@@ -479,10 +479,12 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // the due read it re-declares; 0252 one: the event apply it re-declares; 0253 two: the
     // call-back digits and press; then 0254 (the opt-out said before consent) one: the event
     // apply it re-declares (m0254-opt-out-migration.test.ts); then 0255 (the put-back of a
-    // booked call) one: the put-back it re-declares, and nothing else follows.
+    // booked call) one: the put-back it re-declares; then Sources (M067) six new
+    // functions: the reading result, Make live, the daily claim, the page read and the two bot
+    // reads (whatsapp-sources-migration.test.ts), and nothing else follows.
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1 + 1);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 6);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -590,6 +592,8 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'phone_callback_digits',
       'phone_callback_press',
       'apply_phone_event', 'abandon_phone_attempt_infra',
+      'whatsapp_source_read_done', 'whatsapp_source_make_live', 'whatsapp_source_check_claim',
+      'whatsapp_source_pages', 'whatsapp_source_for_thread', 'whatsapp_source_for_invite',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

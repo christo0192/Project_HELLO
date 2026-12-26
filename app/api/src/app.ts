@@ -40,6 +40,7 @@ import { whatsappWebhookRouter } from './routes/whatsapp-webhook.js';
 import { whatsappStaffRouter } from './routes/whatsapp-staff.js';
 import { whatsappStaffReplyRouter } from './routes/whatsapp-staff-reply.js';
 import { whatsappKnowledgeRouter } from './routes/whatsapp-knowledge.js';
+import { SOURCE_READS_PER_HOUR, whatsappSourcesRouter } from './routes/whatsapp-sources.js';
 import { ashbyPartnerRouter } from './integrations/ashby-partner/routes.js';
 import { ashbyMissionControlRouter } from './routes/ashby-mission-control.js';
 import { ashbyReviewRouter } from './routes/ashby-review.js';
@@ -616,6 +617,15 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.post('/api/bot-knowledge/try', createRateLimitMiddleware({
     config: strictRateLimit, prefix: 'bot-knowledge-try:', useUserKey: true,
   }));
+  // M067 Sources: a link, a file and Read again share one small hourly bucket per person (each is a fetch or an
+  // upload, a scan and a parse), after the area's own. Only a reading that was accepted counts (S37): a wrong
+  // address or a full queue costs nothing. Reads and presses take the area's bucket only.
+  const sourceReads = createRateLimitMiddleware({
+    config: { limit: SOURCE_READS_PER_HOUR, windowSec: 3_600, maxKeys: 100_000 }, prefix: 'bot-knowledge-source-read:', useUserKey: true, countsOnly: 202,
+  });
+  app.post('/api/bot-knowledge/sources/link', sourceReads);
+  app.post('/api/bot-knowledge/sources/file', sourceReads);
+  app.post('/api/bot-knowledge/sources/:id/read', sourceReads);
   app.use('/api/candidates', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'candidates:', useUserKey: true }));
   app.use('/api/interview-rounds', createRateLimitMiddleware({ config: defaultRateLimit, prefix: 'r1-rounds:', useUserKey: true }));
   // R1 candidate routes (link-token authenticated): their own per-IP bucket for
@@ -926,6 +936,9 @@ export function createApp(opts: CreateAppOptions = {}) {
   app.use('/api/whatsapp', whatsappStaffRouter);
   // M054 TA replies to WhatsApp chats (dark: staff_reply_on is false; F9 404 / off before 0231 applies).
   app.use('/api/whatsapp', whatsappStaffReplyRouter);
+  // M067 Sources (dark: 503 not_armed unless WHATSAPP_SOURCES_ENABLED=true; admins only). BEFORE Bot knowledge, whose
+  // own gate lets interviewers in while ta_access is on.
+  app.use('/api/bot-knowledge/sources', whatsappSourcesRouter);
   // M057 Bot knowledge (on by default; admin only until ta_access; WHATSAPP_KNOWLEDGE_ENABLED=false answers armed false / 503 not_armed).
   app.use('/api/bot-knowledge', whatsappKnowledgeRouter);
   // Ask Hiku (M047, dark): mounted only with the runtime; the router checks role, pilot list and

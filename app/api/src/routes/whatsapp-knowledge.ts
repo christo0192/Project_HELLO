@@ -44,7 +44,8 @@ import {
 import { createSupabaseKnowledgeStore, type KnowledgeRole, type KnowledgeStore } from '../integrations/whatsapp/knowledge-store.js';
 import { runKnowledgeTry } from '../integrations/whatsapp/knowledge-try.js';
 import type { DeepseekRunner } from '../lib/deepseek.js';
-import { requireRole } from '../lib/rbac.js';
+import { createSupabaseSourceStore, type SourceStore } from '../integrations/whatsapp/source-store.js';
+import { hasRoleAtLeast, requireRole } from '../lib/rbac.js';
 import { supabase } from '../lib/supabase.js';
 import type { Json } from '../integrations/whatsapp/store.js';
 import type {
@@ -60,10 +61,13 @@ import type {
   KnowledgeRevision,
   KnowledgeSettings,
 } from './whatsapp-knowledge-types.js';
+import type { SourcesSummary } from './whatsapp-sources-types.js';
 
 export interface WhatsappKnowledgeRouterDeps {
   store?: () => KnowledgeStore;
   config?: () => WhatsappConfig;
+  /** M067: the count of the Sources tab in the overview (admins only, WHATSAPP_SOURCES_ENABLED). */
+  sources?: () => Pick<SourceStore, 'overview'>;
   clock?: () => Date;
   /** Try it's own runner (its own breaker); default created lazily once per process. */
   tryRunner?: () => Pick<DeepseekRunner, 'runDeepseek'>;
@@ -335,6 +339,7 @@ export function createWhatsappKnowledgeRouter(deps: WhatsappKnowledgeRouterDeps 
   const router = Router();
   const store = deps.store ?? (() => createSupabaseKnowledgeStore(supabase as unknown as SupabaseClient));
   const config = deps.config ?? (() => loadWhatsappConfig(process.env));
+  const sources = deps.sources ?? (() => createSupabaseSourceStore(supabase as unknown as SupabaseClient));
   const clock = deps.clock ?? (() => new Date());
   const tryRunner = deps.tryRunner ?? defaultTryRunner;
   const nowIso = () => clock().toISOString();
@@ -390,14 +395,33 @@ export function createWhatsappKnowledgeRouter(deps: WhatsappKnowledgeRouterDeps 
     fail(res, 503, 'not_armed');
   });
 
+  /**
+   * M067: `{ sources }` for an admin while the Sources switch is on, else nothing at all (no database call). A
+   * count that cannot be read is null and never costs the page its overview.
+   */
+  const sourcesPart = async (req: Request): Promise<{ sources?: SourcesSummary }> => {
+    if (config().sourcesEnabled !== true || !hasRoleAtLeast(req.authUser?.appRole, 'admin')) return {};
+    const r = await sources().overview(nowIso());
+    if (r.ok) {
+      return { sources: {
+        armed: true, deployed: true, enabled: r.switches.enabled, in_use: r.switches.in_use,
+        waiting: r.waiting, needs_review: r.needs_review, page_changed: r.page_changed, cannot_check: r.cannot_check,
+      } };
+    }
+    return { sources: {
+      armed: true, deployed: r.status !== 'not_deployed', enabled: false, in_use: false, waiting: null, needs_review: null, page_changed: null, cannot_check: null,
+    } };
+  };
+
   router.get('/overview', safe(async (req, res) => {
     const role = roleOf(req);
-    const j = await store().overview(nowIso());
+    const [j, part] = await Promise.all([store().overview(nowIso()), sourcesPart(req)]);
     if (j.status === 'not_deployed') {
       return res.json({
         armed: true, deployed: false, role, settings: { ...OFF_SETTINGS },
         counts: { draft: 0, live: 0, live_with_changes: 0, archived: 0 },
         jobs: [], pools: [], limits: { ...LIMITS }, open_questions: 0,
+        ...part,
       } satisfies KnowledgeOverview);
     }
     if (sqlFailure(res, j)) return;
@@ -418,6 +442,7 @@ export function createWhatsappKnowledgeRouter(deps: WhatsappKnowledgeRouterDeps 
       }),
       limits: { ...LIMITS },
       open_questions: num(j.open_questions),
+      ...part,
     } satisfies KnowledgeOverview);
   }));
 

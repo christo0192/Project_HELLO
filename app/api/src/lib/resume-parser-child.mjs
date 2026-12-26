@@ -105,6 +105,11 @@ function readBinaryStdin(maxBytes) {
 }
 
 async function extractText(buf, mime) {
+  // "Sources" of Bot knowledge: its own type names and its own file, never loaded for a résumé.
+  if (mime.startsWith('application/x-source-')) {
+    const { extractSource } = await import('./source-extract.mjs');
+    return extractSource(buf, mime);
+  }
   if (mime === 'application/pdf') {
     // Dynamic import avoids pdf-parse's debug self-test at module load.
     const pdfParse = (await import('pdf-parse/lib/pdf-parse.js')).default;

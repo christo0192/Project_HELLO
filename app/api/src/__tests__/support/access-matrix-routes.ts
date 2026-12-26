@@ -71,6 +71,7 @@ const requestIs = (type: string): World => (t) => { for (const r of t.data_subje
 const archivedAgents: World = (t) => { for (const a of t.hiku_user_agents!) a.archived_at = '2026-12-22T01:00:00.000Z'; };
 /** A chat can be hidden only once every action confirmed in it has reported back. */
 const actionsReported: World = (t) => { for (const a of t.hiku_pending_actions!) a.result = { ok: true }; };
+const SOURCE_PRESS = (id: Id) => ({ waiting_version_id: id('entry', 'own'), expected_version: 1 });
 const KNOWLEDGE = { bot: 'both', job_mapping_id: null, heading: 'other', question: null, body: 'The office has a canteen.' };
 
 const PICTURE = readFileSync(new URL('../../../scripts/hiku-eval/fixtures/pictures/note-with-order.png', import.meta.url)).toString('base64');
@@ -295,6 +296,19 @@ export const CASES: Record<string, RouteCase> = {
   'POST /api/bot-knowledge/check': { body: { heading: 'other', bot: 'both', question: null, body: 'The office has a canteen.' } },
   'PUT /api/bot-knowledge/settings': { body: { enabled: true, pay_allowed: false, website: 'https://company.example', ta_access: true, expected_version: 1 } },
   'POST /api/bot-knowledge/try': { body: { bot: 'christy', job_mapping_id: null, use: 'live', christy_situation: 'warm_before_call', chat: [{ from: 'candidate', text: 'Is there a canteen?' }] } },
+
+  // Sources (M067): admins only, whatever ta_access says; company records with no owner
+  'POST /api/bot-knowledge/sources/link': { body: { url: 'https://about.example/', bot: 'both', job_mapping_id: null } },
+  'POST /api/bot-knowledge/sources/file': { body: { bot: 'both', job_mapping_id: 'all' }, file: { field: 'file', name: 'handbook.pdf', type: 'application/pdf', content: '%PDF-1.7' } },
+  'POST /api/bot-knowledge/sources/:id/sections/:sid': { body: (id) => ({ ...SOURCE_PRESS(id), use: false }) },
+  'POST /api/bot-knowledge/sources/:id/live': { body: (id) => SOURCE_PRESS(id) },
+  'POST /api/bot-knowledge/sources/:id/edit': { body: { expected_version: 1 } },
+  'POST /api/bot-knowledge/sources/:id/dismiss': { body: (id) => SOURCE_PRESS(id) },
+  'POST /api/bot-knowledge/sources/:id/job': { body: (id) => ({ job_mapping_id: id('mapping'), expected_version: 1 }) },
+  'POST /api/bot-knowledge/sources/:id/archive': { body: { expected_version: 1 } },
+  'POST /api/bot-knowledge/sources/:id/restore': { body: { expected_version: 1 } },
+  'DELETE /api/bot-knowledge/sources/:id': { query: { expected_version: '1' } },
+  'PUT /api/bot-knowledge/sources/switch': { body: { enabled: true, expected_version: 1 } },
 
   // Ashby
   'POST /api/integrations/ashby/mission-control/mappings': { body: (id) => ({ external_job_id: 'job-new', role_id: id('role', 'mine') }) },

@@ -220,6 +220,15 @@ export function consumeToken(
   return { allowed: false, remaining: 0, retryAfterSec };
 }
 
+/** Give back a request that was spent from `key` and turned out not to count. */
+export function returnToken(key: string, config: RateLimitConfig, nowMs: number = Date.now()): void {
+  const entry = _store.get(key);
+  // No entry: it was idle for so long that the bucket is full again.
+  if (!entry) return;
+  const now = refillBucket(entry, nowMs, config);
+  _store.set(key, { ...now, tokens: Math.min(config.limit, now.tokens + 1) });
+}
+
 /** Spend one request from `key`. Over the limit: answer 429 with Retry-After and return false. */
 export function spendOrRefuse(res: Response, key: string, config: RateLimitConfig): boolean {
   const result = consumeToken(key, config);
@@ -248,6 +257,8 @@ export interface RateLimitMiddlewareOptions {
   prefix?: string;
   /** Whether to use authenticated user key instead of IP. */
   useUserKey?: boolean;
+  /** Only answers with this status count: with any other, the request is given back when the answer ends. */
+  countsOnly?: number;
   /** Override client IP resolution (for testing). */
   getIpOverride?: (req: Request) => string;
 }
@@ -258,7 +269,7 @@ export interface RateLimitMiddlewareOptions {
  * Responds with 429 + Retry-After header when limit exceeded.
  */
 export function createRateLimitMiddleware(opts: RateLimitMiddlewareOptions) {
-  const { config, prefix = 'rl:', useUserKey = false, getIpOverride } = opts;
+  const { config, prefix = 'rl:', useUserKey = false, countsOnly, getIpOverride } = opts;
 
   return (req: Request, res: Response, next: NextFunction): void => {
     let key: string;
@@ -269,6 +280,18 @@ export function createRateLimitMiddleware(opts: RateLimitMiddlewareOptions) {
       key = `${prefix}${ip}`;
     }
 
-    if (spendOrRefuse(res, key, config)) next();
+    if (!spendOrRefuse(res, key, config)) return;
+    if (countsOnly !== undefined) {
+      let done = false;
+      // 'finish' for an answer that was sent, 'close' for a caller who left before it.
+      const settle = (): void => {
+        if (done) return;
+        done = true;
+        if (res.statusCode !== countsOnly) returnToken(key, config);
+      };
+      res.once('finish', settle);
+      res.once('close', settle);
+    }
+    next();
   };
 }
