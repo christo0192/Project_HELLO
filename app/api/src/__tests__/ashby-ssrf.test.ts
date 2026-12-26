@@ -123,6 +123,7 @@ describe('isPublicAddress — IPv4 classification', () => {
     '239.255.255.255',
     '240.0.0.1', // reserved
     '255.255.255.255', // broadcast
+    '168.63.129.16', // answered inside Azure's own network
   ];
   it('blocks every private/reserved IPv4 range', () => {
     for (const ip of blockedV4) {
@@ -130,7 +131,7 @@ describe('isPublicAddress — IPv4 classification', () => {
     }
   });
   it('allows genuinely public IPv4 addresses', () => {
-    for (const ip of ['8.8.8.8', '1.1.1.1', '93.184.216.34', '172.15.0.1', '172.32.0.1', '100.63.255.255', '100.128.0.0']) {
+    for (const ip of ['8.8.8.8', '1.1.1.1', '93.184.216.34', '172.15.0.1', '172.32.0.1', '100.63.255.255', '100.128.0.0', '168.63.129.17']) {
       expect(isPublicAddress(ip), `expected ${ip} public`).toBe(true);
     }
   });
@@ -157,6 +158,15 @@ describe('isPublicAddress — IPv6 classification', () => {
     '64:ff9b::7f00:1', // NAT64 -> 127.0.0.1
     '64:ff9b::a00:1', // NAT64 -> 10.0.0.1
     '2001:db8::1', // documentation
+    '2002:7f00:1::', // 6to4 -> 127.0.0.1
+    '2002:a9fe:a9fe::1', // 6to4 -> cloud metadata
+    '64:ff9b:1::7f00:1', // local-use NAT64
+    '2001:0:7f00:1::1', // Teredo
+    'fec0::1', // site-local
+    '100::1', // discard-only
+    '5f00::1', // segment routing
+    '3fff::1', // documentation
+    '4000::1', // not given out
   ];
   it('blocks loopback/link-local/ULA/multicast/mapped/NAT64/doc IPv6', () => {
     for (const ip of blockedV6) {
@@ -164,7 +174,7 @@ describe('isPublicAddress — IPv6 classification', () => {
     }
   });
   it('allows genuinely public IPv6 addresses', () => {
-    for (const ip of ['2606:4700:4700::1111', '2001:4860:4860::8888', '::ffff:8.8.8.8']) {
+    for (const ip of ['2606:4700:4700::1111', '2001:4860:4860::8888', '2a00:1450:4001::1', '3000::1', '::ffff:8.8.8.8', '64:ff9b::808:808']) {
       expect(isPublicAddress(ip), `expected ${ip} public`).toBe(true);
     }
   });

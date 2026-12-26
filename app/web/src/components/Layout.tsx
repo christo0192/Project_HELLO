@@ -62,7 +62,7 @@ import { routePrefetchTask } from '../lib/query/route-prefetch';
 import { hikuEnabledFor } from '../lib/hiku/flag';
 import { calibrationPageFor } from '../lib/calibration';
 import { hasFullAccess } from '../lib/roles';
-import { useBotKnowledgeArmed } from '../lib/bot-knowledge';
+import { useBotKnowledgeArmed, useSourcesToReview } from '../lib/bot-knowledge';
 import { BotKnowledgeIcon } from './bot-knowledge/BotKnowledgeIcon';
 import {
   Brand,
@@ -362,6 +362,8 @@ export function Layout() {
   // M057: Bot knowledge, for admins only, while the API answers `armed: true` (an interviewer's and a
   // viewer's shell make no request: rulings 00:30, the interviewer sidebar stays as it is).
   const showBotKnowledge = useBotKnowledgeArmed(role) === true;
+  // M067: sources somebody has to review; 0 (nothing drawn) unless the same answer has the key `sources`.
+  const sourcesToReview = useSourcesToReview(role);
   // The chat fills the sheet edge to edge (its own columns carry the padding).
   const fullBleed = showHiku && location.pathname.startsWith('/ask-hiku');
   // M045 S14 (design 4c): a sidebar link warms its route (chunk and first reads) after 100 ms of hover or
@@ -562,6 +564,8 @@ export function Layout() {
               <NavLinkItem
                 to="/bot-knowledge"
                 label="Bot knowledge"
+                count={sourcesToReview}
+                countLabel={`${sourcesToReview} ${sourcesToReview === 1 ? 'source' : 'sources'} to review`}
                 icon={<BotKnowledgeIcon className="h-4 w-4" />}
                 onNavigate={closeDrawer}
               />
