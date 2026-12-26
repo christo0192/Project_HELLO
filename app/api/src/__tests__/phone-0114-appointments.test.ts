@@ -105,8 +105,11 @@ describe('0114 §5 — ownership and lift source', () => {
       .sort();
     // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment from 0114 plus one marked source
     // hunk (pinned below and in whatsapp-book-migration.test.ts); nothing re-declares the expiry.
+    // 0257 (requests on an inbound screening) re-declares it from 0246 plus marked blocks; the comparison is in
+    // phone-0114-appointments-api.test.ts and m065-requests-migration.test.ts.
     const declaringExpected: Record<string, string[]> = {
-      schedule_phone_appointment: ['0042_phone_screening.sql', '0114_phone_outcome_integrity.sql', '0246_whatsapp_book_call.sql'],
+      schedule_phone_appointment: ['0042_phone_screening.sql', '0114_phone_outcome_integrity.sql', '0246_whatsapp_book_call.sql',
+        '0257_phone_inbound_requests.sql'],
       expire_phone_appointments: ['0042_phone_screening.sql', '0114_phone_outcome_integrity.sql'],
     };
     for (const name of ['schedule_phone_appointment', 'expire_phone_appointments']) {
