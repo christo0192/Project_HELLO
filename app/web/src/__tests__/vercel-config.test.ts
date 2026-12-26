@@ -16,7 +16,7 @@
  * Vercel does, for the parts this config uses; it does not prove what Vercel
  * itself answers. After changing this file check a preview with `curl -I`: a
  * real chunk is immutable, a missing one is 404 and no-store, /api and app paths
- * still work.
+ * still work, and every page but the Meet bridge carries the two frame headers.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
@@ -66,11 +66,42 @@ function resolve(path: string, { fileExists }: { fileExists: boolean }): Outcome
   return { servedFile: false, cacheControl };
 }
 
+/** Every header the rules before the filesystem check put on `path`. */
+function pageHeaders(path: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const route of config.routes) {
+    if ('handle' in route) break;
+    if (route.continue && new RegExp(route.src, 'i').test(path)) Object.assign(headers, route.headers);
+  }
+  return headers;
+}
+
 describe('app/web/vercel.json', () => {
   it('keeps every rule in `routes`, the only form with a rule after the filesystem check', () => {
     expect(config.headers).toBeUndefined();
     expect(config.rewrites).toBeUndefined();
     expect(config.routes.filter((route) => 'handle' in route)).toEqual([{ handle: 'filesystem' }]);
+  });
+
+  describe('the protection headers', () => {
+    const EVERYWHERE = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin' };
+    const NOT_IN_A_FRAME = { 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' };
+
+    it('are on every page: no other site can show it inside its own', () => {
+      for (const path of ['/', '/index.html', '/dashboard', '/candidates/1', '/candidate/r1', '/candidate/r1/meeting', '/book', '/apis', '/favicon.svg',
+        // The app itself answers these two as well: any address that is not a file and not under /api/.
+        '/api', '/candidate/r1/meet/other']) {
+        expect(pageHeaders(path), path).toEqual({ ...EVERYWHERE, ...NOT_IN_A_FRAME });
+      }
+    });
+
+    it('leave the Meet bridge free of the frame rule: the meeting bot decides how it opens that page', () => {
+      for (const path of ['/candidate/r1/meet', '/candidate/r1/meet/']) expect(pageHeaders(path), path).toEqual(EVERYWHERE);
+    });
+
+    it('are not added to /api/, which sends its own (a stored picture has a stricter policy)', () => {
+      for (const path of ['/api/', '/api/me', '/API/me', '/api/hiku/pictures/1']) expect(pageHeaders(path), path).toEqual({});
+    });
   });
 
   describe('a file that exists', () => {

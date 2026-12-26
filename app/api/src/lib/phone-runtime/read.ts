@@ -46,7 +46,8 @@ import {
 } from '../../integrations/livekit-phone-dial/dialable-number.js';
 import { phoneRoomName } from '../../integrations/livekit-phone-dial/phone-room.js';
 import { chunkIds } from '../id-batches.js';
-import type { ConsentReader } from '../phone-screening/index.js';
+import { PHONE_LIVE_APPOINTMENT_STATUSES, type ConsentReader } from '../phone-screening/index.js';
+import { PHONE_DIAL_CLOCK_KINDS } from './dial-pace.js';
 
 /**
  * The engagement states a due sweep may act on. `dialing` and `in_call` are
@@ -152,6 +153,11 @@ export const RESUMABLE_SESSION_STATUSES = ['created', 'waiting', 'in_progress'] 
 const CONSENT_RECORD_COLUMNS = 'status,consents,expires_at,created_at,id';
 const CONSENT_TEMPLATE_COLUMNS = 'required_consents,updated_at,id';
 
+/** Which engagements have a live appointment that has started (`listDueCallbacks`). */
+const DUE_APPOINTMENT_COLUMNS = 'engagement_id,starts_at';
+/** One instant: when the newest real dial started (`lastDialStart`). */
+const LAST_DIAL_COLUMNS = 'admitted_at';
+
 /** Hard ceiling on any single read, whatever a caller asks for. */
 export const PHONE_RUNTIME_MAX_ROWS = 200;
 
@@ -219,6 +225,32 @@ export interface PhoneRuntimeReader {
      */
     excludePhoneParsing?: boolean;
   }): Promise<readonly DuePhoneEngagement[]>;
+
+  /**
+   * Due CALL-BACKS only: `scheduled` engagements whose live appointment has
+   * started, the earliest booked first, bounded by `limit`.
+   *
+   * Separate from `listDueEngagements` because that read is one bounded list,
+   * oldest `updated_at` first, so a call-back booked after a large import sat
+   * behind every imported row for hours (2026-12-26). The appointment's start
+   * is asked for in SQL because the engagement does not carry it: read by state
+   * alone, call-backs booked for later would fill the limit.
+   *
+   * The rows come through `readDueBatch`, so every filter of the due read
+   * applies here too. Optional only so test doubles of the due pass need not
+   * grow a method; the production reader always implements it.
+   */
+  listDueCallbacks?(
+    input: Parameters<PhoneRuntimeReader['listDueEngagements']>[0],
+  ): Promise<readonly DuePhoneEngagement[]>;
+
+  /**
+   * When the newest REAL outbound dial started, or null: `admitted_at` of the
+   * newest attempt that carries a `dial_started_at`, of the kinds in
+   * `PHONE_DIAL_CLOCK_KINDS`. Read only while the dial gap is on. Optional for
+   * the same reason as above.
+   */
+  lastDialStart?(): Promise<string | null>;
 
   /**
    * Dialable numbers for the given candidates, as opaque wrapped values.
@@ -518,6 +550,8 @@ async function readDueBatch(
     onlyState: PhoneDueState | null;
     reconnectBackoffSeconds: number;
     onlyEngagementId?: string;
+    /** Only these engagements (the call-back read). Never empty: see `listDueCallbacks`. */
+    onlyEngagementIds?: readonly string[];
     excludePhoneParsing?: boolean;
   },
 ): Promise<DuePhoneEngagement[]> {
@@ -538,9 +572,12 @@ async function readDueBatch(
   const narrowed = input.onlyState === null
     ? base.in('state', PHONE_DUE_STATES as unknown as string[])
     : base.eq('state', input.onlyState);
-  const scoped = input.onlyEngagementId === undefined
+  const one = input.onlyEngagementId === undefined
     ? narrowed
     : narrowed.eq('id', input.onlyEngagementId);
+  const scoped = input.onlyEngagementIds === undefined
+    ? one
+    : one.in('id', [...input.onlyEngagementIds]);
   // ── THE RECONNECT BATCH NEEDS ITS OWN CLOCK, IN SQL ────────────────
   // `dueClockPredicate`'s first disjunct is `state.eq.reconnecting`, which
   // is trivially TRUE for every row of the reconnect-only read — so that
@@ -662,6 +699,53 @@ export function createPhoneRuntimeReader(client: SupabaseClient): PhoneRuntimeRe
         if (merged.length >= limit) break;
       }
       return merged;
+    },
+
+    async listDueCallbacks(input): Promise<readonly DuePhoneEngagement[]> {
+      const limit = boundedRowLimit(input.limit);
+      const live = client
+        .from('phone_appointments')
+        .select(DUE_APPOINTMENT_COLUMNS)
+        .in('status', [...PHONE_LIVE_APPOINTMENT_STATUSES])
+        .lte('starts_at', isoInstant(input.nowIso));
+      const { data, error } = await (input.onlyEngagementId === undefined
+        ? live
+        : live.eq('engagement_id', input.onlyEngagementId))
+        .order('starts_at', { ascending: true })
+        .limit(limit);
+      if (error) throw new Error('phone_runtime_due_read_error');
+      const ids = [...new Set((Array.isArray(data) ? (data as Row[]) : [])
+        .map((row) => str(row, 'engagement_id'))
+        .filter((id): id is string => id !== undefined))];
+      // The ordinary pass: nobody is due a call-back, and one small read said so.
+      if (ids.length === 0) return [];
+      const rows = await readDueBatch(client, {
+        nowIso: input.nowIso,
+        limit,
+        onlyState: 'scheduled',
+        reconnectBackoffSeconds: input.reconnectBackoffSeconds,
+        onlyEngagementIds: ids,
+        excludePhoneParsing: input.excludePhoneParsing,
+      });
+      // Earliest booked first, not oldest updated first.
+      const at = new Map(ids.map((id, i) => [id, i]));
+      return rows.sort((a, b) => (at.get(a.engagementId) ?? 0) - (at.get(b.engagementId) ?? 0));
+    },
+
+    async lastDialStart(): Promise<string | null> {
+      const { data, error } = await client
+        .from('phone_call_attempts')
+        .select(LAST_DIAL_COLUMNS)
+        .in('kind', [...PHONE_DIAL_CLOCK_KINDS])
+        .not('dial_started_at', 'is', null)
+        .order('admitted_at', { ascending: false })
+        .limit(1);
+      if (error || !Array.isArray(data)) throw new Error('phone_runtime_last_dial_read_error');
+      const row = (data as Row[])[0];
+      if (row === undefined) return null;
+      const at = str(row, 'admitted_at');
+      if (at === undefined) throw new Error('phone_runtime_last_dial_read_error');
+      return at;
     },
 
     async listDialableNumbers(input): Promise<ReadonlyMap<string, DialableNumber>> {
