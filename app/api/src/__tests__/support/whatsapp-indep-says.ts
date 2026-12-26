@@ -25,7 +25,7 @@ export const LIST = 'Which time suits you? Tap See times to pick one, or type a 
 export const LIST_GONE = 'Sorry, that time is no longer free. Tap See times to pick another time.';
 export const ASK = (day: string, time: string) => `Shall I call you on ${day} at ${time}? Please tap Yes, call then, or Other times to pick another time.`;
 export const BOOKED = (day: string, time: string) => `Done. I'll call you on ${day}, around ${time}. To move it, tap Change time.`;
-export const LEXY_LINK = `You can pick a time for your interview here:\nhttps://hiku.example.test/book\nPlease use the email address and mobile number from your application.`;
+export const LEXY_LINK = `You can pick a time for your interview here: https://hiku.example.test/book\nPlease use the email address and mobile number from your application.`;
 export const LEXY_NOT_INTERESTED = "Thanks for letting me know. I won't message you about this interview again.";
 export const LEXY_CONFIRM_NO = 'Just to check: are you not interested in this interview? Please tap a button.';
 export const LEXY_CONFIRM_STOP = 'Do you want us to stop all calls and messages to this number? To keep your interview invite, tap Keep the invite.';

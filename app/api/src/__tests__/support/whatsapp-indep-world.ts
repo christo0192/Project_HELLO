@@ -327,6 +327,12 @@ export class Scene {
     const has = await this.one(`select 1 as y from information_schema.columns where table_schema = 'screening_v2' and table_name = 'whatsapp_control' and column_name = 'natural_on'`);
     if (has.y === 1) await this.w.db.query(`update screening_v2.whatsapp_control set natural_on = $1 where control_key = 'default'`, [on]);
   }
+  /** The switch as the owner presses it, through its own function. */
+  async pressNatural(on: boolean): Promise<void> {
+    const st = await this.one(`select screening_v2.whatsapp_natural_switch_state() as s`);
+    const r = await this.one(`select screening_v2.set_whatsapp_natural_switch($1, $2, _wb.actor(), $3) as r`, [on, Number((st.s as Row).version), this.now.toISOString()]);
+    if ((r.r as Row).status !== 'ok') throw new Error(`switch: ${JSON.stringify(r.r)}`);
+  }
   setTap(on: boolean) { return this.w.db.query(`select _wb.tap($1)`, [on]); }
   setBook(on: boolean) { return this.w.db.query(`select _wb.book($1)`, [on]); }
 
@@ -361,6 +367,8 @@ export class Scene {
 
   /** The person invited by Lexy for the AI interview (the real request, planner and sender). */
   async invited(o: { same?: Person; title?: string } = {}): Promise<Person> {
+    // One first message per number and day.
+    if (o.same) this.at(`${new Date(this.now.getTime() + 330 * 60_000 + 86_400_000).toISOString().slice(0, 10)} 11:00`);
     const p = await this.person({ ...(o.same ? { same: o.same } : {}), title: o.title ?? 'Account Executive', state: null });
     const n = this.w.nextPerson();
     await this.w.db.query(`update screening_v2.ashby_application_links set external_application_id = _wl.uid(71, $2::int)::text, external_candidate_id = _wl.uid(72, $2::int)::text where id = $1`, [p.link, n]);
@@ -370,7 +378,7 @@ export class Scene {
     this.advance(2);
     await this.tick();
     const inv = await this.one(`select status from screening_v2.whatsapp_messages m join screening_v2.whatsapp_lexy_invites i on i.thread_id = m.thread_id where i.application_link_id = $1 and m.purpose = 'lexy_invite'`, [p.link]);
-    if (inv.status !== 'sent') throw new Error(`invite not sent: ${JSON.stringify(inv)}`);
+    if (inv.status !== 'sent') throw new Error(`invite not sent: ${JSON.stringify(await this.invite(p))}`);
     this.fresh();
     return { ...p, lane: 'lexy' };
   }
@@ -407,6 +415,7 @@ export class Scene {
   /** Meta delivers the last webhook once more, the same bytes. */
   async again(p: Person): Promise<void> { await this.post(p.phone, this.lastPost); }
   /** Tap a button of a message on the phone, by its label. */
+  // A tap, a file and a reaction come 3 seconds after what they answer: with the same instant, two rows tie on time.
   async taps(p: Person, shown: Shown, label: string): Promise<void> {
     const i = shown.buttons.indexOf(label);
     if (i < 0) throw new Error(`no button "${label}" on: ${shown.text} [${shown.buttons.join(' | ')}]`);
@@ -415,12 +424,15 @@ export class Scene {
       : (shown.raw.interactive as Row).type === 'list'
         ? { type: 'interactive', interactive: { type: 'list_reply', list_reply: { id: shown.payloads[i], title: label } } }
         : { type: 'interactive', interactive: { type: 'button_reply', button_reply: { id: shown.payloads[i], title: label } } };
+    this.advance(3);
     await this.post(p.phone, [this.msg({ ...inter, context: { id: shown.id } })]);
   }
   async sendsMedia(p: Person, type: 'audio' | 'image' | 'document' | 'video' | 'sticker' | 'location' | 'contacts' | 'unsupported' | 'edit'): Promise<void> {
+    this.advance(3);
     await this.post(p.phone, [this.msg({ type, [type]: { id: 'media-invented' } })]);
   }
   async reacts(p: Person, shown: Shown, emoji: string): Promise<void> {
+    this.advance(3);
     await this.post(p.phone, [this.msg({ type: 'reaction', reaction: { message_id: shown.id, emoji } })]);
   }
 
@@ -557,6 +569,7 @@ export class Scene {
   /** The screening call took place: the cycle is completed. */
   async screened(p: Person, state = 'completed'): Promise<void> {
     await this.w.db.query(`update screening_v2.phone_call_attempts set state = 'ended', outcome_class = 'completed_call', ended_at = $2, lease_owner = null, lease_expires_at = null where engagement_id = $1 and state not in ('ended','abandoned')`, [p.eng, this.now.toISOString()]).catch(async () => undefined);
+    if (state === 'abandoned_no_answer') await this.w.db.query(`update screening_v2.phone_engagements set state = 'dialing' where id = $1`, [p.eng]);
     await this.w.db.query(`update screening_v2.phone_engagements set state = $2, terminal_at = $3, updated_at = $3 where id = $1`, [p.eng, state, this.now.toISOString()]);
   }
   /** A call that nobody answered, `minutesAgo` ago. */
@@ -569,7 +582,7 @@ export class Scene {
     const t = await this.thread(p);
     const now = this.now.toISOString();
     const c = await this.one(`insert into screening_v2.whatsapp_chat_messages (thread_id, direction, kind, body, created_at) values ($1, 'out', 'text', $2, $3) returning id`, [t.id, text, now]);
-    await this.w.db.query(`insert into screening_v2.whatsapp_messages (thread_id, purpose, reply_code, status, chat_message_id, created_at, updated_at) values ($1, 'reply', 'staff', 'queued', $2, $3, $3)`, [t.id, c.id, now]);
+    await this.w.db.query(`insert into screening_v2.whatsapp_messages (thread_id, purpose, reply_code, status, chat_message_id, recipient_sha256, ist_date, created_at, status_at) values ($1, 'reply', 'staff', 'queued', $2, $4, ($3::timestamptz at time zone 'Asia/Kolkata')::date, $3, $3)`, [t.id, c.id, now, t.recipient_sha256]);
     await this.tick();
   }
 }
