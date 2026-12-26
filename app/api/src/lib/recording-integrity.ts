@@ -69,7 +69,8 @@ export function supabaseRecordingBytesStorage(
 }
 
 export type RecordingVerifyResult =
-  | { ok: true }
+  /** `bytes`: what was read and matched; absent when there is no digest and so nothing was read. */
+  | { ok: true; bytes?: Buffer }
   | { ok: false; reason: 'storage_download_failed' }
   | { ok: false; reason: 'object_too_large'; actualSizeBytes: number }
   | { ok: false; reason: 'digest_mismatch'; actualSha256: string };
@@ -141,5 +142,5 @@ export async function verifyRecordingBytes(
   if (actualSha256 !== ctx.expectedSha256) {
     return { ok: false, reason: 'digest_mismatch', actualSha256 };
   }
-  return { ok: true };
+  return { ok: true, bytes: buffer };
 }
