@@ -12,13 +12,19 @@
  * that the strict reader (book-time.ts) reads as a time gets `book`, and every item gets `book_xpp` when
  * the dialler holds phone-parsing links. Without `book` every item is today's, byte for byte.
  *
+ * M066 "Natural chat": only when the caller passes `natural` (the env arm WHATSAPP_NATURAL_ENABLED is on) does
+ * every item get `nat`: what a short typed answer says (natural-read.ts), what kind of unreadable message came,
+ * which application a role button names, a thumbs-up reaction and the message it is on. Without it every item is
+ * today's, byte for byte.
+ *
  * Pure: no I/O, never throws.
  */
 import { readCallTime } from './book-time.js';
 import { asksForCall, asksForCallNow, classifyInbound } from './classify.js';
-import { parseButtonPayload } from './render.js';
+import { isThumbsUp, readNatural } from './natural-read.js';
+import { parseButtonPayload, parseRolePayload } from './render.js';
 import { sha256Hex } from './sender.js';
-import type { InboundItem, StatusItem } from './store.js';
+import type { InboundItem, InboundNatural, StatusItem } from './store.js';
 import { LATER_FAILURE_CODES, RECIPIENT_FAILURE_CODES } from './client.js';
 
 const MEDIA = new Set(['image', 'audio', 'video', 'document', 'sticker', 'location', 'contacts', 'voice']);
@@ -45,6 +51,8 @@ export interface ParsedWebhook {
   statuses: StatusItem[];
   /** Entries for a number that is not ours, or every entry when our number id is not set (ignored). */
   foreign: number;
+  /** M066 (armed only): the messages' raw ids by their hash, for the ticks. Memory only, never stored or logged. */
+  rawIds?: Map<string, string>;
 }
 
 /** M063: what the booking side of the webhook needs; null / absent = booking not armed (today's items). */
@@ -55,8 +63,8 @@ export interface WebhookBookOptions {
   excludePhoneParsing: boolean;
 }
 
-export function parseWebhook(body: unknown, ownPhoneNumberId: string | null, book?: WebhookBookOptions | null): ParsedWebhook {
-  const out: ParsedWebhook = { messages: [], statuses: [], foreign: 0 };
+export function parseWebhook(body: unknown, ownPhoneNumberId: string | null, book?: WebhookBookOptions | null, natural = false): ParsedWebhook {
+  const out: ParsedWebhook = { messages: [], statuses: [], foreign: 0, ...(natural ? { rawIds: new Map<string, string>() } : {}) };
   const root = obj(body);
   if (root === null || root.object !== 'whatsapp_business_account') return out;
   for (const entry of arr(root.entry)) {
@@ -72,8 +80,16 @@ export function parseWebhook(body: unknown, ownPhoneNumberId: string | null, boo
         continue;
       }
       for (const raw of arr(value.messages)) {
-        const item = parseMessage(obj(raw));
-        if (item !== null) out.messages.push(book ? withBook(item, book) : item);
+        const m = obj(raw);
+        const item = parseMessage(m);
+        if (item === null) continue;
+        const booked = book ? withBook(item, book) : item;
+        if (!natural) {
+          out.messages.push(booked);
+          continue;
+        }
+        out.messages.push(withNatural(booked, m!));
+        if (item.kind !== 'reaction') out.rawIds!.set(item.mid_sha, m!.id as string);
       }
       for (const raw of arr(value.statuses)) {
         const item = parseStatus(obj(raw));
@@ -93,6 +109,37 @@ function withBook(item: InboundItem, book: WebhookBookOptions): InboundItem {
     else if (read.kind === 'refused') out = { ...out, book: { kind: 'refused', why: read.why } };
   }
   return book.excludePhoneParsing ? { ...out, book_xpp: true } : out;
+}
+
+const FILES = new Set(['image', 'video', 'document']);
+/** Not something the candidate said: no reply of ours fits. */
+const NOT_A_MESSAGE = new Set(['system', 'request_welcome']);
+
+/** M066: `nat` on an item, read from Meta's message (only while natural chat is armed). */
+function withNatural(item: InboundItem, m: Record<string, unknown>): InboundItem {
+  const nat: InboundNatural = { v: 1 };
+  const type = str(m.type, 32);
+  if (item.kind === 'text') {
+    Object.assign(nat, readNatural(item.text ?? ''));
+  } else if (item.kind === 'button') {
+    if (item.choice === undefined) {
+      const interactive = obj(m.interactive);
+      const role = parseRolePayload(obj(interactive?.button_reply)?.id);
+      if (role !== null) return { ...item, thread_hint: role.threadId, nat: { ...nat, role: role.role, pick: true } };
+    }
+  } else if (item.kind === 'reaction') {
+    const r = obj(m.reaction);
+    const on = str(r?.message_id, 256);
+    if (on !== null && isThumbsUp(r?.emoji)) {
+      nat.ans = 'thumb';
+      nat.on_sha = sha256Hex(on);
+    }
+  } else if (item.kind === 'media') {
+    nat.mtype = type === 'audio' || type === 'voice' ? 'voice' : type !== null && FILES.has(type) ? 'file' : 'other';
+  } else if (type === null || !NOT_A_MESSAGE.has(type)) {
+    nat.mtype = 'other';
+  }
+  return { ...item, nat };
 }
 
 function parseMessage(m: Record<string, unknown> | null): InboundItem | null {

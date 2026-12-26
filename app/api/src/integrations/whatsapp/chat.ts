@@ -54,6 +54,7 @@ import {
   websiteLine,
   type ChatLanguage,
 } from './texts.js';
+import { NATURAL_CALL_DONE_STATUS } from './texts-natural.js';
 import {
   KNOWLEDGE_PAY_NOTE,
   KNOWLEDGE_PAY_SENT_NOTE,
@@ -365,6 +366,8 @@ export function callStatusFor(lane: 'warm' | 'cold', state: string, tap = false)
     return 'You call only after the candidate taps Yes, call me. Until then never say you will call.';
   }
   if (lane === 'cold' && state === 'yes') return 'The candidate said yes. You will call soon, within calling hours.';
+  // M066: the claim says the screening call took place (natural-turns.ts); no other path sends this state.
+  if (state === 'call_done') return NATURAL_CALL_DONE_STATUS;
   return 'No call is planned. Never say or hint that you will call.';
 }
 

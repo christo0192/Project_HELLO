@@ -2203,6 +2203,7 @@ own: 200, handler ran
   > tap = {"on":false,"template_ready":true,"today":{"dialled_2min":0,"lapsed":0,"missed":0,"taps":0},"version":1,"wait_minutes":120}
   > today = {"christy":{"cold":0,"warm":0},"lexy":{"invites":0,"reminders":0},"lexy_cap":100,"reserve":100,"total_cap":200,"used":0}
   function whatsapp_book_switch_state {}
+  function whatsapp_natural_switch_state {}
   function whatsapp_overview_v2 {"p_now":"<time>"}
   function whatsapp_tap_overview {"p_now":"<time>"}
 

@@ -40,7 +40,15 @@ export type FetchLike = (url: string, init: { method: string; headers: Record<st
 export interface WhatsappClient {
   sendTemplate(to: string, key: WhatsappTemplateKey, threadId: string, firstName: string | null, jobTitle: string | null): Promise<SendResult>;
   sendReply(to: string, threadId: string, reply: OutgoingReply): Promise<SendResult>;
+  /**
+   * M066 (N15): mark the candidate's message read and show "typing...". One try, 2 seconds, never throws; false =
+   * it did not go (nothing depends on it). `messageId` is Meta's raw id, from memory only.
+   */
+  showTyping?(messageId: string): Promise<boolean>;
 }
+
+/** M066: how long the ticks call may take. */
+export const TYPING_TIMEOUT_MS = 2_000;
 
 export const RECIPIENT_FAILURE_CODES: ReadonlySet<number> = new Set([131026, 131050, 131021]);
 /** Not delivered now, maybe later: 131049 (ecosystem protection), 130472 (Meta experiment). */
@@ -234,6 +242,25 @@ export function createWhatsappClient(
       const d = digits(to);
       if (d === null) return { ok: false, kind: 'recipient', code: 'bad_number' };
       return post(buildReplyBody(d, threadId, reply));
+    },
+    async showTyping(messageId) {
+      if (config.accessToken === null || config.phoneNumberId === null || messageId === '') return false;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, TYPING_TIMEOUT_MS));
+      timer.unref?.();
+      try {
+        const res = await doFetch(`${config.baseUrl}/${config.graphVersion}/${config.phoneNumberId}/messages`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${config.accessToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ messaging_product: 'whatsapp', status: 'read', message_id: messageId, typing_indicator: { type: 'text' } }),
+          signal: controller.signal,
+        });
+        return res.status >= 200 && res.status < 300;
+      } catch {
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
     },
   };
 }

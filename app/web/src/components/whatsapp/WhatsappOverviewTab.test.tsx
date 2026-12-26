@@ -15,12 +15,13 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../lib/api-client';
 import type { WhatsappOverview, WhatsappOverviewBook, WhatsappOverviewTap } from '../../lib/whatsapp';
-import { BOOK_NOT_ARMED_HINT, BOOK_NOT_ARMED_LINE, EXTRA_SWITCH_COPY } from '../../lib/whatsapp-staff-reply';
+import { BOOK_NOT_ARMED_HINT, BOOK_NOT_ARMED_LINE, EXTRA_SWITCH_COPY, NATURAL_NOT_ARMED_HINT, NATURAL_NOT_ARMED_LINE } from '../../lib/whatsapp-staff-reply';
 
 const fns = vi.hoisted(() => ({
   setWhatsappSwitch: vi.fn(),
   setWhatsappTapSwitch: vi.fn(),
   setWhatsappBookSwitch: vi.fn(),
+  setWhatsappNaturalSwitch: vi.fn(),
   getWhatsappStaffReplySettings: vi.fn(),
   setWhatsappStaffReplySwitch: vi.fn(),
   addLexyTestNumber: vi.fn(),
@@ -69,6 +70,7 @@ beforeEach(() => {
   fns.setWhatsappStaffReplySwitch.mockResolvedValue({ status: 'ok', version: 10 });
   fns.setWhatsappTapSwitch.mockResolvedValue({ status: 'ok', version: 5 });
   fns.setWhatsappBookSwitch.mockResolvedValue({ status: 'ok', version: 7 });
+  fns.setWhatsappNaturalSwitch.mockResolvedValue({ status: 'ok', version: 7 });
   fns.setWhatsappSwitch.mockResolvedValue({ status: 'ok', version: 8 });
 });
 
@@ -322,5 +324,57 @@ describe('book row (M063): Book a call time', () => {
     const { container } = renderTab(overview({ book: { ...BOOK, armed: false } }));
     await screen.findByRole('switch', { name: 'Book a call time' });
     await expect(container).toHaveNoViolations();
+  });
+});
+
+describe('natural chat row (M066): Natural chat', () => {
+  const COPY = EXTRA_SWITCH_COPY.natural;
+  const NATURAL = { on: false, version: 9, armed: true };
+
+  it('is drawn in the Both bots panel only when the overview carries it', async () => {
+    const { unmount } = renderTab();
+    await screen.findByRole('switch', { name: 'Book a call time' });
+    expect(screen.queryByRole('switch', { name: 'Natural chat' })).toBeNull();
+    unmount();
+    renderTab(overview({ natural: NATURAL }));
+    const sw = await screen.findByRole('switch', { name: 'Natural chat' });
+    expect(screen.getByRole('region', { name: 'Both bots' })).toContainElement(sw);
+    expect(screen.getByText(COPY.whileOff)).toBeInTheDocument();
+    for (const line of [COPY.title, COPY.on, COPY.off, COPY.whileOff, NATURAL_NOT_ARMED_HINT, NATURAL_NOT_ARMED_LINE]) {
+      expect(line).toMatch(/^[\x20-\x7e]+$/);
+    }
+  });
+
+  it('asks first with the on and off words, and sends the natural version', async () => {
+    const user = userEvent.setup();
+    const { unmount } = renderTab(overview({ natural: NATURAL }));
+    await user.click(await screen.findByRole('switch', { name: 'Natural chat' }));
+    const dialog = screen.getByRole('dialog', { name: 'Switch on: Natural chat?' });
+    expect(within(dialog).getByText(COPY.on)).toBeInTheDocument();
+    expect(fns.setWhatsappNaturalSwitch).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('button', { name: 'Switch on' }));
+    expect(fns.setWhatsappNaturalSwitch).toHaveBeenCalledWith(true, 9);
+    expect(fns.setWhatsappSwitch).not.toHaveBeenCalled();
+    expect(await screen.findByText('Natural chat is now on.')).toBeInTheDocument();
+    unmount();
+    renderTab(overview({ natural: { ...NATURAL, on: true } }));
+    await user.click(await screen.findByRole('switch', { name: 'Natural chat' }));
+    const off = screen.getByRole('dialog', { name: 'Switch off: Natural chat?' });
+    expect(within(off).getByText(COPY.off)).toBeInTheDocument();
+    await user.click(within(off).getByRole('button', { name: 'Switch off' }));
+    expect(fns.setWhatsappNaturalSwitch).toHaveBeenLastCalledWith(false, 9);
+  });
+
+  it('not armed: the hint under the row, and its own sentence on a 409, never the code', async () => {
+    const e = new ApiError('refused', 409, 'refused');
+    e.refusal = 'not_armed';
+    fns.setWhatsappNaturalSwitch.mockRejectedValueOnce(e);
+    const user = userEvent.setup();
+    renderTab(overview({ natural: { ...NATURAL, armed: false } }));
+    expect(await screen.findByText(NATURAL_NOT_ARMED_HINT)).toBeInTheDocument();
+    await user.click(await screen.findByRole('switch', { name: 'Natural chat' }));
+    await user.click(screen.getByRole('button', { name: 'Switch on' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(NATURAL_NOT_ARMED_LINE);
+    expect(document.body.textContent).not.toContain('not_armed');
   });
 });
