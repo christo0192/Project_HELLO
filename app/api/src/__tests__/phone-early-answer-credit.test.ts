@@ -62,7 +62,7 @@ interface Fixture {
 const FIXTURE: Fixture = JSON.parse(readFileSync(fileURLToPath(
   new URL('../../../voice-livekit/tests/fixtures/m036_s23_progress_rows.json', import.meta.url)), 'utf8'));
 
-const CHAIN = ['select', 'insert', 'update', 'upsert', 'delete', 'eq', 'neq', 'in', 'order', 'limit', 'single',
+const CHAIN = ['select', 'insert', 'update', 'upsert', 'delete', 'eq', 'neq', 'in', 'is', 'order', 'limit', 'single',
   'maybeSingle'] as const;
 interface Call { table: string; method: string; args: unknown[] }
 type Result = { data: unknown; error: unknown };

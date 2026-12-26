@@ -260,7 +260,7 @@ beforeEach(() => {
     const builder: Record<string, unknown> = {};
     let write = false;
     let selection = '';
-    for (const method of ['select', 'insert', 'update', 'upsert', 'delete', 'eq', 'neq', 'order', 'limit', 'single', 'maybeSingle']) {
+    for (const method of ['select', 'insert', 'update', 'upsert', 'delete', 'eq', 'neq', 'is', 'order', 'limit', 'single', 'maybeSingle']) {
       builder[method] = (...args: unknown[]) => {
         calls.push({ table, method, args });
         if (method === 'insert') write = true;
@@ -296,6 +296,18 @@ function enable() {
   vi.stubEnv('PHONE_M036_BUNDLE', 'on'); vi.stubEnv('PHONE_SCORE_STT_AWARE', 'on'); vi.stubEnv('PHONE_DATED_ROLE_FACTS', 'on');
 }
 const provenanceReads = () => calls.filter((c) => c.table === 'phone_session_progress' && c.method === 'select' && String(c.args[0]).includes('question_key'));
+/**
+ * The candidate's appeal block was a read of its own before the status write; it is now a condition of that write.
+ * This puts that one step back as the baseline had it, so the pins below still prove that nothing else moved.
+ */
+function asBaseline(trace: typeof calls): typeof calls {
+  const isBlock = (c: (typeof calls)[number]) => c.table === 'candidates' && c.method === 'is' && c.args[0] === 'decision_use_blocked_at';
+  expect(trace.filter(isBlock)).toHaveLength(1);
+  const rest = trace.filter((c) => !isBlock(c));
+  const write = rest.findIndex((c) => c.table === 'candidates' && c.method === 'update');
+  const read = [['select', ['decision_use_blocked_at']], ['eq', rest[write + 1]!.args], ['maybeSingle', []]] as const;
+  return [...rest.slice(0, write), ...read.map(([method, args]) => ({ table: 'candidates', method, args: [...args] })), ...rest.slice(write)];
+}
 const writes = () => calls.filter((c) => ['insert', 'update', 'upsert', 'delete'].includes(c.method));
 
 describe('future-only production assessment wiring (mock IO)', () => {
@@ -393,7 +405,7 @@ describe('future-only production assessment wiring (mock IO)', () => {
       calls = []; infer.mockClear(); notify.mockClear(); ashby.mockClear();
       await runAssessment('session-1');
       const trace = JSON.stringify({
-        calls: calls.map(({ table, method, args }) => ({ table, method, args })),
+        calls: asBaseline(calls).map(({ table, method, args }) => ({ table, method, args })),
         inference: infer.mock.calls.map(([p, opts]) => [normalized(String(p)), opts]),
         notify: notify.mock.calls.length, ashby: ashby.mock.calls.length,
       }).replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, 'TS');

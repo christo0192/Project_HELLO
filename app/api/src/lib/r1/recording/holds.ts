@@ -5,7 +5,7 @@
  * RECORDING itself (entity id = `session_id`; `legal_holds.entity_type = 'recording'`). A hold is active
  * while `released_at` is NULL, exactly like `retention.ts` `isUnderLegalHold`.
  *
- * Unlike that helper this one FAILS CLOSED: a read error throws instead of answering "no hold".
+ * Like that helper this one FAILS CLOSED: a read error throws instead of answering "no hold".
  * Erasing is irreversible, so an unreadable hold table must stop the erase (the job retries) rather
  * than let it proceed. The legal-hold check for the DSAR candidate/session gates still runs in
  * `dsar.ts`; this adds the `recording` entity type for R1 rows and re-checks the rest per recording.
