@@ -74,6 +74,9 @@ describe('N48: nobody asked, so she does not say she is an AI', () => {
     ['Main ek AI assistant hoon. Role Bengaluru mein hai.', 'Role Bengaluru mein hai.'],
     ['मैं एक AI असिस्टेंट हूँ। रोल बेंगलुरु में है।', 'रोल बेंगलुरु में है।'],
     ['This is an automated message. The role is in sales.', 'The role is in sales.'],
+    ["Being an AI, I don't have that detail.", "I don't have that detail."],
+    ["Since I'm an AI assistant, I can't open files.", "I can't open files."],
+    ["I'm Christy (an AI assistant). How can I help?", "I'm Christy. How can I help?"],
   ])('%s', (text, want) => { expect(withoutAiLine(text, sentencesOf)).toBe(want); });
   it('nothing left: null', () => {
     for (const t of ["I'm an AI assistant.", 'Main AI hoon.', "Hi, I'm Christy, an AI assistant."]) expect([t, withoutAiLine(t, sentencesOf)]).toEqual([t, t.includes('Christy') ? "Hi, I'm Christy." : null]);
@@ -191,7 +194,7 @@ describe('N48, N51: T14 and T15 wait for the owner', () => {
 describe('N8, N50: the Hinglish texts', () => {
   const SLOT = '202611041530';
   const CODES = ['fallback', 'fallback_buttons', 'handoff', 'yes_in_hours', 'yes_soon', 'yes_out_of_hours', 'tomorrow', 'no_more_deferrals', 'not_interested', 'stop', 'late_yes', 'confirm_no', 'confirm_yes', 'confirm_tomorrow', 'confirm_stop',
-    'tap_calling', 'tap_soon', 'tap_out_of_hours', 'tap_tomorrow', 'tap_booked', 'tap_closed', 'tap_missed', 'tap_lapsed', ...Object.keys(NATURAL_TEXT_CODES), 'nat_fb_b', `bkask_${SLOT}`, `bkok_${SLOT}`, `bkmoved_${SLOT}`, `bkhave_${SLOT}`, `bktaken_${SLOT}`, 'bknone', 'bkcancelled',
+    'tap_calling', 'tap_soon', 'tap_out_of_hours', 'tap_tomorrow', 'tap_booked', 'tap_closed', 'tap_missed', 'tap_lapsed', ...Object.keys(NATURAL_TEXT_CODES), 'nat_fb_b', 'nat_call', 'nat_now', `bkask_${SLOT}`, `bkok_${SLOT}`, `bkmoved_${SLOT}`, `bkhave_${SLOT}`, `bktaken_${SLOT}`, 'bknone', 'bkcancelled',
     'lexy_fallback', 'lexy_link', 'lexy_booked', 'lexy_confirm_no', 'lexy_confirm_stop', 'lexy_not_interested'];
   const ctx = { firstName: 'Asha', jobTitle: 'Sales Associate' } as never as object;
   const words = (code: string, voice: string | null) => renderReply(code, null, code === 'nat_role' ? 'You have more than one application with us. Which one is this about?\n1. Sales Associate\n2. Support Lead' : 'x', { ...ctx, voice } as never);

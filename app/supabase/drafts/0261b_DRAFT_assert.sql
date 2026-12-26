@@ -10,8 +10,10 @@ create function _wn.voice_of(p_eng uuid) returns text language sql stable as $$
   select m.voice from screening_v2.whatsapp_messages m where m.thread_id = _wn.tid(p_eng) and m.purpose = 'reply'
    order by m.created_at desc, m.id desc limit 1;
 $$;
+-- One message of theirs, with the 24-hour window it opens: without it our question would not be sent.
 create function _wn.typed(p_eng uuid, p_text text, p_at timestamptz, p_kind text default 'text') returns void language sql as $$
   insert into screening_v2.whatsapp_chat_messages (thread_id, direction, kind, body, created_at) values (_wn.tid(p_eng), 'in', p_kind, p_text, p_at);
+  update screening_v2.whatsapp_threads set last_inbound_at = p_at where id = _wn.tid(p_eng);
 $$;
 
 do $$
@@ -72,7 +74,8 @@ begin
     perform _wn.typed(e, case r.lang when 'hi' then 'kya kaam hai ye?' else 'What is the work about?' end, _wn.at(d, 1));
     perform screening_v2.whatsapp_natural_ask_no(_wn.tid(e), _wn.at(d, 2), _wn.at(d, 2));
     perform _wn.send_all(_wn.at(d, 2));
-    perform _wn.ok(s, 'n50/' || r.lang || '_' || r.w || '/asked', _wn.last_reply(e) = 'confirm_no' and _wn.voice_of(e) = r.lang, _wn.last_reply(e) || _wn.voice_of(e));
+    perform _wn.ok(s, 'n50/' || r.lang || '_' || r.w || '/asked', _wn.last_reply(e) = 'confirm_no' and _wn.voice_of(e) = r.lang
+      and exists (select 1 from screening_v2.whatsapp_messages m where m.thread_id = _wn.tid(e) and m.reply_code = 'confirm_no' and m.status = 'sent'), _wn.last_reply(e) || _wn.voice_of(e));
     perform _wn.say(e, r.w, _wn.at(d, 3));
     perform _wn.ok(s, 'n50/' || r.lang || '_' || r.w, ((_wn.thread(e)).answer is not distinct from 'no') = r.closes, coalesce((_wn.thread(e)).answer, 'null') || '/' || _wn.last_reply(e));
     if r.w = 'no' then
@@ -92,9 +95,10 @@ begin
   select version into v from screening_v2.whatsapp_control where control_key = 'default';
   perform _wn.ok(s, 'switch/conflict', screening_v2.set_whatsapp_natural_hinglish_switch(false, v - 1, _wn.actor(), _wn.at(d)) ->> 'status' = 'version_conflict');
   perform _wn.ok(s, 'switch/invalid', screening_v2.set_whatsapp_natural_hinglish_switch(null, v, _wn.actor(), _wn.at(d)) ->> 'status' = 'invalid_request');
-  perform _wn.ok(s, 'switch/off', screening_v2.set_whatsapp_natural_hinglish_switch(false, v, _wn.actor(), _wn.at(d)) = jsonb_build_object('status', 'ok', 'version', v + 1)
+  j := screening_v2.set_whatsapp_natural_hinglish_switch(false, v, _wn.actor(), _wn.at(d));
+  perform _wn.ok(s, 'switch/off', j = jsonb_build_object('status', 'ok', 'version', v + 1)
     and not screening_v2.whatsapp_natural_hinglish_on()
-    and (select count(*) from screening_v2.whatsapp_control_events where switch_name = 'natural_hinglish' and not turned_on) = 1);
+    and (select count(*) from screening_v2.whatsapp_control_events where switch_name = 'natural_hinglish' and not turned_on) = 1, j::text);
   perform _wn.ok(s, 'grants', not exists (
     select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace, unnest(array['anon', 'authenticated']) who
      where n.nspname = 'screening_v2' and (p.proname like 'whatsapp\_natural\_%' or p.proname like 'set\_whatsapp\_natural%') and has_function_privilege(who, p.oid, 'execute')));

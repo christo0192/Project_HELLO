@@ -78,7 +78,7 @@ const NAMED = String.raw`(?:christy|lexy)\b[^.?!\n]{0,45}?\s`;
 /** Only what she says of HERSELF: a job about AI, or the interview's own description, is not touched. */
 const SAYS_AI = new RegExp([
   String.raw`\bi(?:'m| am)\s+(?:${NAMED}|(?:just|only|actually|really|in fact|also|indeed)[, ]+){0,2}(?:${OWNER}\s+)?(?:${AI_SELF}|${AI_ALONE})`,
-  String.raw`\bas ${OWNER}\s+(?:${AI_SELF}|${AI_ALONE})`,
+  String.raw`\b(?:as|being) ${OWNER}\s+(?:${AI_SELF}|${AI_ALONE})`,
   String.raw`\b(?:this|it)(?:'s| is)\s+(?:${NAMED})?${OWNER}\s+(?:${AI_SELF}|${AI_ALONE})`,
   String.raw`\b(?:this|it)(?:'s| is)\s+an?\s+automated\s+(?:message|reply|chat|response)\b`,
   String.raw`\byou(?:'re| are)\s+(?:chatting|talking|speaking|texting)\s+(?:with|to)\b[^.?!\n]{0,30}?\b(?:${AI_SELF}|${AI_ALONE})`,
@@ -95,10 +95,12 @@ export function saysSheIsAi(text: string): boolean {
 
 const capital = (s: string): string => s.replace(/^\s*(\p{Ll})/u, (_m, c: string) => c.toUpperCase());
 
+/** "I'm Christy (an AI assistant)." */
+const IN_BRACKETS = new RegExp(String.raw`\s*\(${OWNER}\s+${AI_SELF}(?:\s+${CORP})?\)`, 'gi');
 /** "I'm Lexy, Interview Kickstart's AI interviewer, and ..." : the words between the commas only. */
 const APPOSITION = new RegExp(String.raw`,\s*${OWNER}\s+${AI_SELF}(\s+${CORP})?(?:\s*,(?=\s*\w)|(?=\s*[.!?]|\s*$))`, 'gi');
-/** "As an AI assistant, I ..." */
-const AS_AN_AI = new RegExp(String.raw`^\s*as ${OWNER}\s+(?:${AI_SELF}|ai|a\.i\.)(?:\s+${CORP})?\s*,\s*`, 'i');
+/** "As an AI assistant, I ...", "Being an AI, I ...", "Since I'm an AI assistant, I ..." */
+const AS_AN_AI = new RegExp(String.raw`^\s*(?:as|being|(?:since|because|as)\s+i(?:'m| am))\s+${OWNER}\s+(?:${AI_SELF}|ai|a\.i\.)(?:\s+${CORP})?\s*,\s*`, 'i');
 /** "I'm an AI assistant, so I can't ..." : what follows stands on its own. */
 const I_AM_AN_AI = new RegExp(String.raw`^\s*(?:(?:hi|hello|hey|sorry)[,!]?\s+)?i(?:'m| am)\s+(?:just\s+|only\s+)?${OWNER}\s+(?:${AI_SELF}|ai|a\.i\.)(?:\s+${CORP})?\s*,?\s+(?:and|so|but)\s+(?=\w+\s)`, 'i');
 
@@ -115,7 +117,7 @@ export function withoutAiLine(text: string, sentencesOf: (t: string) => string[]
       kept.push(raw.trim());
       continue;
     }
-    const rest = capital(plain.replace(AS_AN_AI, '').replace(I_AM_AN_AI, '')
+    const rest = capital(plain.replace(AS_AN_AI, '').replace(I_AM_AN_AI, '').replace(IN_BRACKETS, '')
       .replace(APPOSITION, (_m, corp: string | undefined) => (corp === undefined ? '' : ' from Interview Kickstart')));
     if (rest.trim() !== '' && !SAYS_AI.test(rest)) kept.push(rest.trim());
   }
