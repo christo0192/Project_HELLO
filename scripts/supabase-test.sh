@@ -1335,6 +1335,18 @@ fi
 log '0245: PASS - candidate accent scores assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0262: nobody but the server executes a function of screening_v2 (four row-rule helpers excepted), a new
+# function starts closed, and the three functions that empty a table run over the login of the API.
+# =====================================================================
+log '0262: closed rights and bounded deletes assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-closed-rights.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0262 closed rights and bounded deletes assertions FAILED.'
+  exit 1
+fi
+log '0262: PASS - closed rights and bounded deletes assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0232: LiveKit Cloud usage meter - the SIP and WebRTC sums, the start-up seconds, the selfhost exclusion,
 # live and abandoned attempts, the UTC month edge, the settings and livekit_target CHECKs, the posture and a
 # re-apply, in one rolled-back transaction.

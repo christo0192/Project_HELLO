@@ -155,6 +155,8 @@ values ('20000000-0000-0000-0000-000000000001', 'Synthetic RLS Test Role')
 on conflict (id) do nothing;
 
 begin;
+-- 0262 took this right away. The row rule stays, and is tested with the right given back (rolled back below).
+grant select on screening_v2.roles, screening_v2.recruiter_memberships to authenticated;
 set local role authenticated;
 select set_config(
   'request.jwt.claims',
@@ -177,6 +179,8 @@ values ('10000000-0000-0000-0000-000000000001', 'viewer', true)
 on conflict (user_id) do update set role = excluded.role, active = excluded.active;
 
 begin;
+-- 0262 took this right away. The row rule stays, and is tested with the right given back (rolled back below).
+grant select on screening_v2.roles, screening_v2.recruiter_memberships to authenticated;
 set local role authenticated;
 select set_config(
   'request.jwt.claims',
@@ -207,6 +211,8 @@ update screening_v2.recruiter_memberships
  where user_id = '10000000-0000-0000-0000-000000000001';
 
 begin;
+-- 0262 took this right away. The row rule stays, and is tested with the right given back (rolled back below).
+grant select on screening_v2.roles, screening_v2.recruiter_memberships to authenticated;
 set local role authenticated;
 select set_config(
   'request.jwt.claims',
@@ -1817,6 +1823,9 @@ begin
   ) on conflict (id) do nothing
   returning id into v_candidate_id;
 
+  -- 0262 took this right away. The row rules stay, and are tested with the right given back (until the cleanup).
+  grant select on screening_v2.roles, screening_v2.candidates to authenticated;
+
   -- Test 1: Interviewer 1 sees their owned role
   begin
     set local role authenticated;
@@ -1902,6 +1911,7 @@ $$;
 -- Cleanup in a separate DO block (resets role to postgres automatically)
 do $$
 begin
+  revoke select on screening_v2.roles, screening_v2.candidates from authenticated;
   set local app.allow_audit_mutation to 'true';
   delete from screening_v2.candidates where id = '20000000-0000-4000-a000-000000000020';
   delete from screening_v2.roles where id = '20000000-0000-4000-a000-000000000010';
@@ -2442,10 +2452,10 @@ select _policy_tests.assert(
 );
 
 select _policy_tests.assert(
-  'authenticated can SELECT on recruiter_memberships',
-  has_table_privilege('authenticated',
+  'authenticated has no direct SELECT on recruiter_memberships (0262)',
+  not has_table_privilege('authenticated',
     'screening_v2.recruiter_memberships'::regclass, 'SELECT'),
-  'authenticated must have SELECT grant on recruiter_memberships'
+  'staff read their membership through the API only'
 );
 
 -- ── Realtime publication assertions ────────────────────────────────────
@@ -26078,6 +26088,8 @@ end;
 $$;
 
 begin;
+-- 0262 took this right away. The row rule stays, and is tested with the right given back (rolled back below).
+grant select on screening_v2.candidates to authenticated;
 set local role authenticated;
 select set_config(
   'request.jwt.claims',

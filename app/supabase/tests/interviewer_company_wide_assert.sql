@@ -26,6 +26,9 @@ begin
   end loop;
 end $$;
 
+-- 0262 took this right away. The row rules of roles and candidates stay, and are tested with the right given back.
+grant select on screening_v2.roles, screening_v2.candidates to authenticated;
+
 create schema _iw;
 
 create function _iw.ok(p_cond boolean, p_msg text) returns void language plpgsql as $$
