@@ -236,6 +236,8 @@ describe('isolation of the retirement switch', () => {
 
   it('is read by exactly the documented call sites and nothing else', () => {
     expect(referencing(/legacy-browser-screening/)).toEqual([
+      // The two session routes' 410, ahead of the shared JSON parser.
+      'app.ts',
       'integrations/ashby/operation-worker.ts',
       'integrations/ashby/runtime-workers.ts',
       'lib/legacy-browser-screening.ts',

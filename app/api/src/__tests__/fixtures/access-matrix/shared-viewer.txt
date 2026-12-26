@@ -1509,7 +1509,7 @@ own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
 ## POST /api/livekit/:sessionId/recording
-mine: 403, handler ran
+mine: 403, stopped before the handler
   > error = access_denied
   function resolve_allowlist_access {"p_email":"shared.person@dexity.com","p_user_id":"<user:shared>"}
 other: same as mine

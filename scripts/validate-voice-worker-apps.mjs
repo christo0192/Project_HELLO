@@ -75,7 +75,7 @@
 //      machine size, region, kill_timeout and every [env] value, except the
 //      named list in INBOUND_OWN / INBOUND_ABSENT, so a screening setting can
 //      never be changed for one lane only. It must be named, never
-//      orchestrated, restarted by Fly after every call, and start its own
+//      orchestrated, restarted by Fly after a crash only, and start its own
 //      entry file. Its dispatch name must be the API's PHONE_INBOUND_AGENT_NAME
 //      when the API states one (the same silent failure as rule 6).
 
@@ -349,7 +349,7 @@ export function checkInboundConfig({ text, phoneText, apiName }) {
     problems.push(`${L} must start phone_inbound_worker.py by [experimental] entrypoint and set nothing else there`);
   }
   if (JSON.stringify(mine["[[restart]]"]) !== JSON.stringify(["+", 'policy = "on-failure"', "retries = 100"])) {
-    problems.push(`${L} must restart on-failure with retries = 100: a crash is restarted, and with exit 0 the machine must stay stopped`);
+    problems.push(`${L} must restart on-failure with retries = 100: a crash of the parent is restarted, and with exit 0 the machine must stay stopped`);
   }
 
   const envLines = (t) => (t["[env]"] ?? []).filter((l) => l !== "+");

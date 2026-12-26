@@ -43,11 +43,10 @@
  * success forgets the grid, and any consent_stale answer forgets the notice, so this process never
  * shows its own change late. Answers stay `Cache-Control: no-store`.
  *
- * CLIENT IP (D-S06-5). `getClientIp(req)`, unchanged: Express's trusted-proxy resolution under the
- * existing TRUSTED_PROXY, never a raw forwarded header. Behind Fly and the Vercel rewrite it can be a
- * shared egress address, so the per-IP throttle bucket is best effort; the email, phone and global
- * buckets are the dependable controls. The user agent is passed as null when empty (the consent
- * proof accepts null or 1..256 characters).
+ * CLIENT IP (D-S06-5). `getClientIp(req)` (lib/rate-limit.ts): never X-Forwarded-For as sent. Behind
+ * the Vercel rewrite it can be a shared egress address, so the per-IP throttle bucket is best effort;
+ * the email, phone and global buckets are the dependable controls. The user agent is passed as null
+ * when empty (the consent proof accepts null or 1..256 characters).
  */
 
 import express, { Router, type NextFunction, type Request, type Response } from 'express';

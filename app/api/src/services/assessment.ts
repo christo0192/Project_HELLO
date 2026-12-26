@@ -71,6 +71,12 @@ export const ERR_RESCORE_NO_SCORECARD = 'ERR_RESCORE_NO_SCORECARD';
  */
 export const ERR_RESCORE_REVISION_CONFLICT = 'rescore_revision_conflict';
 
+/**
+ * The transcript could not be read. Scoring stops before any model call: an unread transcript is not an
+ * empty one. Nothing was written, so the caller's retry scores the call normally.
+ */
+export const ERR_TRANSCRIPT_READ = 'transcript_read_failed';
+
 // ── Runner abstraction for testability ──────────────────────────────────
 
 /**
@@ -276,12 +282,13 @@ async function runAssessmentImpl(
   // exist for the recruiter transcript, not for the model. Excluded here so the
   // score is computed over the assessment proper. The column defaults to false,
   // so legacy rows (and every browser session) are unaffected.
-  const { data: turns } = await supabase
+  const { data: turns, error: turnsErr } = await supabase
     .from('transcript_turns')
     .select('speaker,text')
     .eq('session_id', sessionId)
     .eq('is_gate', false)
     .order('turn_index', { ascending: true });
+  if (turnsErr) throw new Error(ERR_TRANSCRIPT_READ);
 
   const transcript: TranscriptTurn[] = (turns ?? []).map((t) => ({
     speaker: t.speaker as 'bot' | 'candidate',
@@ -770,58 +777,57 @@ async function runAssessmentImpl(
   // assessment row (and its intent) stays truthful, but the candidate status
   // is NOT silently rewritten while an appeal blocks decision use. The status
   // before the appeal remains for human review (runbook documents this).
-  const { data: candidateRow } = await supabase
-    .from('candidates')
-    .select('decision_use_blocked_at')
-    .eq('id', session.candidate_id)
-    .maybeSingle();
-  const decisionBlocked =
-    candidateRow?.decision_use_blocked_at != null &&
-    candidateRow.decision_use_blocked_at !== '';
-  if (!decisionBlocked) {
-    // C3: ONE status rule, keyed on INTERVIEW coverage, never overwriting a
-    // human `advanced`.
-    //   * insufficient evidence -> `screened`, and only from new/queued/
-    //     screening: a thin or infra-killed call never moves a candidate a
-    //     human (or an earlier full screening) already placed;
-    //   * decision -> `rejected` ONLY when canAutoReject holds (a COMPLETE
-    //     reject — a PROVISIONAL incomplete_evidence reject never qualifies —
-    //     and, on the phone, a MEASURED answered*2 >= planned); otherwise
-    //     `screened`, so a human confirms before the candidate is rejected.
-    //   * 0125 (M013 D1/D3): a PHONE row whose candidate answered NONE of
-    //     the planned questions — a MEASURED `evidence.answered === 0`, never
-    //     an unmeasured null — was not screened at all. The status is left
-    //     where it is (`screening`, set when the call started), and the
-    //     phone assessment handler relabels the engagement
-    //     failed/screening_abandoned through
-    //     `relabel_zero_answer_phone_engagement`; when the engagement is
-    //     completed LATER (the stranded sweep, or the C2-P5 late
-    //     completion), 0125 §5c runs the same relabel inside that sweep, so
-    //     every path converges on Abandoned. Browser rows (answered is
-    //     always null) and unmeasured phone rows keep the rule above
-    //     unchanged.
-    if (evidence.grade === 'insufficient') {
-      if (!(isPhone && evidence.answered === 0)) {
-        await supabase
-          .from('candidates')
-          .update({ status: 'screened' })
-          .eq('id', session.candidate_id)
-          .in('status', ['new', 'queued', 'screening'])
-          .neq('status', 'advanced');
-      }
-    } else {
-      const terminalReject = canAutoReject({
-        source: isPhone ? 'phone' : 'browser',
-        recommendation: recommendationValue,
-        scoringStatus: isProvisionalRecommendation ? 'incomplete_evidence' : null,
-        evidence,
-      });
-      await supabase
+  // The block is a condition of the write itself, so there is no moment
+  // between reading it and writing, and no read that can fail. The write never
+  // throws: the assessment is saved, and the steps below must still run.
+  let statusWriteErr: unknown = null;
+  // C3: ONE status rule, keyed on INTERVIEW coverage, never overwriting a
+  // human `advanced`.
+  //   * insufficient evidence -> `screened`, and only from new/queued/
+  //     screening: a thin or infra-killed call never moves a candidate a
+  //     human (or an earlier full screening) already placed;
+  //   * decision -> `rejected` ONLY when canAutoReject holds (a COMPLETE
+  //     reject — a PROVISIONAL incomplete_evidence reject never qualifies —
+  //     and, on the phone, a MEASURED answered*2 >= planned); otherwise
+  //     `screened`, so a human confirms before the candidate is rejected.
+  //   * 0125 (M013 D1/D3): a PHONE row whose candidate answered NONE of
+  //     the planned questions — a MEASURED `evidence.answered === 0`, never
+  //     an unmeasured null — was not screened at all. The status is left
+  //     where it is (`screening`, set when the call started), and the
+  //     phone assessment handler relabels the engagement
+  //     failed/screening_abandoned through
+  //     `relabel_zero_answer_phone_engagement`; when the engagement is
+  //     completed LATER (the stranded sweep, or the C2-P5 late
+  //     completion), 0125 §5c runs the same relabel inside that sweep, so
+  //     every path converges on Abandoned. Browser rows (answered is
+  //     always null) and unmeasured phone rows keep the rule above
+  //     unchanged.
+  if (evidence.grade === 'insufficient') {
+    if (!(isPhone && evidence.answered === 0)) {
+      ({ error: statusWriteErr } = await supabase
         .from('candidates')
-        .update({ status: terminalReject ? 'rejected' : 'screened' })
+        .update({ status: 'screened' })
         .eq('id', session.candidate_id)
-        .neq('status', 'advanced');
+        .in('status', ['new', 'queued', 'screening'])
+        .neq('status', 'advanced')
+        .is('decision_use_blocked_at', null));
     }
+  } else {
+    const terminalReject = canAutoReject({
+      source: isPhone ? 'phone' : 'browser',
+      recommendation: recommendationValue,
+      scoringStatus: isProvisionalRecommendation ? 'incomplete_evidence' : null,
+      evidence,
+    });
+    ({ error: statusWriteErr } = await supabase
+      .from('candidates')
+      .update({ status: terminalReject ? 'rejected' : 'screened' })
+      .eq('id', session.candidate_id)
+      .neq('status', 'advanced')
+      .is('decision_use_blocked_at', null));
+  }
+  if (statusWriteErr) {
+    assessmentLog.warn('unknown_event', { error_category: 'assessment_candidate_status_write_failed' });
   }
 
   // VOI-08: best-effort non-concurrent repeat guard — transition the session's

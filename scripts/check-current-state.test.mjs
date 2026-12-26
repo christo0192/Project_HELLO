@@ -36,6 +36,8 @@ const fixturePaths = [
   "PLAN.md",
 ];
 
+// With no expectedMessage the checker must PASS: the fixture then also gets the
+// component folders and documents the manifest names.
 async function withFixture(change, expectedMessage) {
   const fixture = await mkdtemp(path.join(os.tmpdir(), "hello-current-state-"));
   try {
@@ -52,13 +54,25 @@ async function withFixture(change, expectedMessage) {
         }
       }
     }
+    if (!expectedMessage) {
+      const manifest = JSON.parse(await readFile(path.join(projectRoot, manifestPath), "utf8"));
+      for (const component of Object.values(manifest.runtime.activeComponents)) {
+        await mkdir(path.join(fixture, component.path), { recursive: true });
+      }
+      for (const doc of manifest.docsStatus.mandatoryDocsPresent) {
+        await mkdir(path.dirname(path.join(fixture, doc)), { recursive: true });
+        await cp(path.join(projectRoot, doc), path.join(fixture, doc));
+      }
+    }
     await change(fixture);
     const result = spawnSync(process.execPath, [checker], {
       cwd: fixture,
       encoding: "utf8",
     });
-    assert.notEqual(result.status, 0, `Expected failure for: ${expectedMessage}`);
-    if (expectedMessage) {
+    if (!expectedMessage) {
+      assert.equal(result.status, 0, `Expected a pass: ${result.stderr}`);
+    } else {
+      assert.notEqual(result.status, 0, `Expected failure for: ${expectedMessage}`);
       assert.match(
         result.stderr + result.stdout,
         new RegExp(expectedMessage.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
@@ -243,6 +257,27 @@ await withFixture(async (fixture) => {
 }, "docs/HANDOVER.md missing current-state marker");
 
 // ---------------------------------------------------------------------------
+// Test 17: README must name the roadmap
+// ---------------------------------------------------------------------------
+await withFixture(async (fixture) => {
+  await writeFile(path.join(fixture, "README.md"), "# Project HIKU\n");
+}, "README.md missing current-state marker");
+
+// ---------------------------------------------------------------------------
+// Passes: an old evidence date (time passing must never stop every pull
+// request), and a README that does not call the product a prototype
+// ---------------------------------------------------------------------------
+await withFixture(async (fixture) => {
+  const target = path.join(fixture, manifestPath);
+  const m = JSON.parse(await readFile(target, "utf8"));
+  m.evidenceDate = "2020-01-01";
+  await writeFile(target, `${JSON.stringify(m, null, 2)}\n`);
+});
+await withFixture(async (fixture) => {
+  await writeFile(path.join(fixture, "README.md"), "# Project HIKU\n\nLive. See PLAN.md.\n");
+});
+
+// ---------------------------------------------------------------------------
 // Report
 // ---------------------------------------------------------------------------
 if (testErrors.length) {
@@ -252,4 +287,4 @@ if (testErrors.length) {
 }
 
 // Count actual tests run (exclude baseline)
-console.log(`All 16 negative current-state tests passed.`);
+console.log(`All 17 negative and 2 passing current-state tests passed.`);

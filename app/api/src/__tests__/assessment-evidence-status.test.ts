@@ -39,7 +39,7 @@ vi.mock('../lib/scorecards/store.js', () => ({ loadActiveRoleScorecard }));
 
 const CHAIN = [
   'select', 'insert', 'update', 'upsert', 'delete',
-  'eq', 'neq', 'in', 'order', 'limit', 'single', 'maybeSingle',
+  'eq', 'neq', 'in', 'is', 'order', 'limit', 'single', 'maybeSingle',
 ] as const;
 
 interface Call { table: string; method: string; args: unknown[] }
@@ -124,13 +124,19 @@ const EVIDENCE_KEYS = ['evidence_grade', 'evidence_reason', 'evidence_answered',
 function insertPayloads(): Array<Record<string, unknown>> {
   return callsFor('assessments', 'insert').map((c) => c.args[0] as Record<string, unknown>);
 }
+/**
+ * The status write that reached the candidate row, with its filters; null when none was sent, or when its
+ * `is null` filters do not match the configured row (the write then changes nothing, as in the database).
+ */
 function candidateUpdate(): { status: unknown; filters: Array<[string, unknown[]]> } | null {
   const idx = calls.findIndex((c) => c.table === 'candidates' && c.method === 'update');
   if (idx < 0) return null;
   const filters: Array<[string, unknown[]]> = [];
-  for (let i = idx + 1; i < calls.length && calls[i].table === 'candidates' && ['eq', 'neq', 'in'].includes(calls[i].method); i += 1) {
+  for (let i = idx + 1; i < calls.length && calls[i].table === 'candidates' && ['eq', 'neq', 'in', 'is'].includes(calls[i].method); i += 1) {
     filters.push([calls[i].method, calls[i].args]);
   }
+  const row = (defaults.get('candidates')?.data ?? {}) as Record<string, unknown>;
+  if (filters.some(([method, [column]]) => method === 'is' && row[String(column)] != null)) return null;
   return { status: (calls[idx].args[0] as { status?: unknown }).status, filters };
 }
 
@@ -218,6 +224,7 @@ describe('phone first score — grade persisted, one status rule', () => {
         ['eq', ['id', CANDIDATE_ID]],
         ['in', ['status', ['new', 'queued', 'screening']]],
         ['neq', ['status', 'advanced']],
+        ['is', ['decision_use_blocked_at', null]],
       ],
     });
   });
@@ -244,7 +251,7 @@ describe('phone first score — grade persisted, one status rule', () => {
     });
     expect(candidateUpdate()).toEqual({
       status: 'rejected',
-      filters: [['eq', ['id', CANDIDATE_ID]], ['neq', ['status', 'advanced']]],
+      filters: [['eq', ['id', CANDIDATE_ID]], ['neq', ['status', 'advanced']], ['is', ['decision_use_blocked_at', null]]],
     });
     expect(observeAshbyCompletion).toHaveBeenCalledWith(SESSION_ID, expect.anything(), { evidenceGrade: 'decision' });
   });
@@ -279,6 +286,52 @@ describe('phone first score — grade persisted, one status rule', () => {
     await runAssessment(SESSION_ID, { source: 'phone' });
     expect(candidateUpdate()).toBeNull();
   });
+
+  it('the appeal block is part of the status write itself: no separate read decides it', async () => {
+    await runAssessment(SESSION_ID, { source: 'phone' });
+    expect(candidateUpdate()?.filters).toContainEqual(['is', ['decision_use_blocked_at', null]]);
+    expect(callsFor('candidates', 'select').map((c) => String(c.args[0]))).not.toContainEqual(expect.stringContaining('decision_use_blocked_at'));
+  });
+
+  it.each([
+    ['a decision', {}],
+    ['a thin call', { partial: true, covered: 2, total: 4, disconnectReason: 'candidate_hangup' as const }],
+  ])('a failed status write after %s is logged without personal data, and the session and Ashby steps still run', async (_name, over) => {
+    if ('partial' in over) setDefault('phone_session_progress', progress('asked_answered', 'asked_declined'));
+    const logged: string[] = [];
+    for (const m of ['log', 'warn', 'error'] as const) vi.spyOn(console, m).mockImplementation((...args) => { logged.push(args.map(String).join(' ')); });
+    const writes = process.stdout.write.bind(process.stdout);
+    const out = vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...rest) => { logged.push(String(chunk)); return writes(chunk as string, ...(rest as [])); });
+    try {
+      // The candidate row is read once for the prompt; the next use of the table is the status write.
+      queue('candidates', ok({ name: 'Asha', parsed: null }), { data: null, error: { message: 'down for Asha', code: 'XX000' } });
+      await expect(runAssessment(SESSION_ID, { source: 'phone', ...over })).resolves.toBeDefined();
+    } finally {
+      out.mockRestore();
+      vi.restoreAllMocks();
+    }
+    const line = logged.filter((l) => l.includes('assessment_candidate_status_write_failed'));
+    expect(line).toHaveLength(1);
+    expect(line[0]).not.toContain('Asha');
+    expect(line[0]).not.toContain(CANDIDATE_ID);
+    expect(callsFor('call_sessions', 'update').map((c) => c.args[0])).toContainEqual({ terminal_reason: 'assessment_done' });
+    expect(observeAshbyCompletion).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('transcript read', () => {
+  it.each([['a phone call', { source: 'phone' as const }], ['a browser interview', {}]])(
+    'a failed read stops %s before any model call and before anything is written; a second run scores it', async (_name, options) => {
+      queue('transcript_turns', { data: null, error: { message: 'down', code: 'XX000' } });
+      await expect(runAssessment(SESSION_ID, options)).rejects.toThrow('transcript_read_failed');
+      expect(runClaudeJSONWithProvenance).not.toHaveBeenCalled();
+      expect(insertPayloads()).toEqual([]);
+      expect(calls.filter((c) => c.method === 'update')).toEqual([]);
+      expect(observeAshbyCompletion).not.toHaveBeenCalled();
+
+      await runAssessment(SESSION_ID, options);
+      expect(insertPayloads()).toHaveLength(1);
+    });
 });
 
 describe('browser — payload byte-identical, no coverage reads', () => {
@@ -292,7 +345,7 @@ describe('browser — payload byte-identical, no coverage reads', () => {
     expect(callsFor('phone_session_progress')).toHaveLength(0);
     expect(candidateUpdate()).toEqual({
       status: 'rejected',
-      filters: [['eq', ['id', CANDIDATE_ID]], ['neq', ['status', 'advanced']]],
+      filters: [['eq', ['id', CANDIDATE_ID]], ['neq', ['status', 'advanced']], ['is', ['decision_use_blocked_at', null]]],
     });
     expect(observeAshbyCompletion).toHaveBeenCalledWith(SESSION_ID, expect.anything(), { evidenceGrade: 'decision' });
   });
@@ -411,11 +464,12 @@ describe('structural', () => {
     expect(src).toContain("const validationCode = err instanceof ScorecardValidationError ? err.code : undefined;");
     expect(src).toContain("throw validationCode !== undefined ? new Error(validationCode, { cause: err }) : err;");
   });
-  it('every candidate status write excludes advanced', () => {
+  it('every candidate status write excludes advanced and a decision block', () => {
     const writes = src.split(".from('candidates')").slice(1).filter((chunk) => /^\s*\.update\(/.test(chunk));
     expect(writes.length).toBeGreaterThanOrEqual(2);
     for (const chunk of writes) {
       expect(chunk.slice(0, 400)).toContain(".neq('status', 'advanced')");
+      expect(chunk.slice(0, 400)).toContain(".is('decision_use_blocked_at', null)");
     }
   });
   it('SCORECARD_ASSESSMENT_COLUMNS does not carry evidence_grade', () => {

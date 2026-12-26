@@ -364,6 +364,12 @@ describe('0138 shape', () => {
       '0252_phone_rejections.sql',
       // 0253_phone_callback_line.sql (M064, the call-back line) adds phone_callback_* functions and the call-back due read; it alters none of these tables.
       '0253_phone_callback_line.sql',
+      // 0254_phone_opt_out_before_consent.sql (the opt-out said before consent) re-declares apply_phone_event plus marked hunks; it alters none of these tables.
+      '0254_phone_opt_out_before_consent.sql',
+      // 0255_phone_put_back_slot.sql (dial pace review) re-declares abandon_phone_attempt_infra plus one marked hunk; it alters none of these tables.
+      '0255_phone_put_back_slot.sql',
+      // 0256_phone_inbound_screening.sql (M065, a candidate calls in) adds columns to the phone tables and re-declares eight phone functions plus marked blocks; it alters none of these tables.
+      '0256_phone_inbound_screening.sql',
       // 0258_phone_inbound_server.sql (M065, the inbound call server) adds two tables and phone_inbound_* functions; it alters none of these tables.
       '0258_phone_inbound_server.sql',
     ]);

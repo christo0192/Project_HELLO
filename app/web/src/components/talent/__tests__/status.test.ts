@@ -265,7 +265,7 @@ describe('engagementReasonLabel', () => {
       'callback_deferral_limit', 'late_score_after_stranded_abort', 'screening_abandoned',
       'identity_unconfirmed', 'pre_consent_hangup_limit', 'cancelled_in_ashby',
       'whatsapp_not_interested', 'whatsapp_no_reply', 'whatsapp_undeliverable', 'whatsapp_opt_out',
-      'rejected_twice',
+      'rejected_twice', 'inbound_waiting', 'inbound_opted_out', 'inbound_wrong_person', 'inbound_opt_out',
     ]) {
       const label = engagementReasonLabel(reason);
       expect(label, reason).not.toMatch(/_/);
@@ -277,6 +277,13 @@ describe('engagementReasonLabel', () => {
     const label = engagementReasonLabel('screening_abandoned');
     expect(label).toBe('Abandoned: dropped before screening');
     expect(label).not.toMatch(/queued|screened/i);
+  });
+
+  it('0256: names the four inbound-call reasons in the agreed wording', () => {
+    expect(engagementReasonLabel('inbound_waiting')).toBe('Called in after being closed; waiting for a call request');
+    expect(engagementReasonLabel('inbound_opted_out')).toBe('Opted out; called in; never dialled');
+    expect(engagementReasonLabel('inbound_wrong_person')).toBe('Inbound caller said wrong person');
+    expect(engagementReasonLabel('inbound_opt_out')).toBe('Opted out on an inbound call');
   });
 
   it('0195: names the hang-up cap in the wording the owner was given', () => {

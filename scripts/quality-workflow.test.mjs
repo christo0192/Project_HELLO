@@ -243,4 +243,50 @@ check('deploy and branch governance still consume the same public check names', 
   assert.ok(read('.github/workflows/deploy-fly.yml').includes('workflows: ["Quality"]'));
   assert.ok(read('.github/branch-governance-policy.json').includes('"quality"'));
 });
+// GitHub's `&&`, `||`, `==` and format() give the same answers as JavaScript's for these values, so the
+// expressions in the files are evaluated here as they stand.
+function concurrencyOf(text, github) {
+  const blocks = [...text.matchAll(/^( *)concurrency:\n\1  group: (.+)\n\1  cancel-in-progress: (.+)$/gm)];
+  assert.equal(blocks.length, 1, 'exactly one concurrency block');
+  assert.equal(blocks[0][1], '', 'on the whole workflow, not on a job');
+  const format = (template, ...values) => template.replace(/\{(\d)\}/g, (_, index) => String(values[index]));
+  const evaluate = source => new Function('github', 'format', `return (${source})`)(github, format);
+  return {
+    group: blocks[0][2].replace(/\$\{\{(.+?)\}\}/g, (_, source) => evaluate(source)),
+    cancel: evaluate(blocks[0][3].match(/^\$\{\{(.+)\}\}$/)[1]),
+  };
+}
+const cancelling = ['quality.yml', 'web-e2e.yml', 'supabase-ci.yml'];
+const pullRequest = (number, run_id, workflow = 'Quality') => ({ workflow, run_id, event_name: 'pull_request', event: { pull_request: { number } } });
+const other = (event_name, run_id) => ({ workflow: 'Quality', run_id, event_name, ref: 'refs/heads/main', event: {} });
+check('a newer push cancels the older run of the same pull request, and of no other', () => {
+  for (const file of cancelling) {
+    const text = read(`.github/workflows/${file}`);
+    const first = concurrencyOf(text, pullRequest(7, 100));
+    assert.deepEqual(concurrencyOf(text, pullRequest(7, 101)), first, file);
+    assert.equal(first.cancel, true);
+    assert.notEqual(concurrencyOf(text, pullRequest(8, 102)).group, first.group);
+    assert.notEqual(concurrencyOf(text, pullRequest(7, 103, 'Web E2E')).group, first.group);
+  }
+});
+check('a run on main or a manual run is never cancelled and never waits', () => {
+  for (const file of cancelling) {
+    const text = read(`.github/workflows/${file}`);
+    // Run ids 7 and 8 match pull request numbers on purpose.
+    const runs = [other('push', 7), other('push', 8), other('workflow_dispatch', 9), other('workflow_dispatch', 10)];
+    const seen = [...runs, pullRequest(7, 11), pullRequest(8, 12)].map(run => concurrencyOf(text, run));
+    assert.equal(new Set(seen.map(item => item.group)).size, seen.length, `${file}: every one alone in its group`);
+    for (const item of seen.slice(0, runs.length)) assert.equal(item.cancel, false, file);
+    // The usual shorter form would put two pushes to main in one group: it must fail here.
+    const shared = text.replace(/^  group: .+$/m, '  group: ${{ github.workflow }}-${{ github.ref }}');
+    assert.equal(concurrencyOf(shared, runs[0]).group, concurrencyOf(shared, runs[1]).group);
+  }
+});
+check('the three workflows start only on pull requests, main and by hand', () => {
+  for (const file of cancelling) {
+    const triggers = read(`.github/workflows/${file}`).match(/^on:\n([\s\S]*?)^permissions:/m)[1];
+    assert.deepEqual([...triggers.matchAll(/^  ([\w-]+):/gm)].map(match => match[1]), ['pull_request', 'push', 'workflow_dispatch'], file);
+    assert.match(triggers, /^  push:\n    branches: \[main\]$/m);
+  }
+});
 console.log(`${checks} checks passed`);

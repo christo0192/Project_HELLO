@@ -73,6 +73,8 @@ interface TableStore {
   ashbyApplicationLinks: any[];
   /** 0140 `ashby_erased_application_links`: the link ids an erasure listed. */
   ashbyErasedLinks: string[];
+  /** Tables by their own name, for the few the erasure only looks at (the phone tables, the reconciliation log). */
+  other: Record<string, any[]>;
 }
 
 /**
@@ -95,7 +97,7 @@ function freshTables(): TableStore {
     dsarRequests: [],
     governanceAudits: [],
     candidates: [
-      { id: '11111111-1111-4111-8111-111111111111', name: 'Alice Applicant', email: 'alice@example.com', skills: ['JavaScript', 'Python'], consent_source: 'recording_consent', owner_id: '22222222-2222-4222-8222-222222222222', created_at: ts(), updated_at: ts(), role_id: nextId(), phone_e164: '+919876543210', phone_valid: true, status: 'active', experience_years: 5, phone_raw: '+91 98765-43210', parsed: null, consent_at: ts(), ats_external_id: null, ats_source: null, resume_id: null },
+      { id: '11111111-1111-4111-8111-111111111111', name: 'Alice Applicant', email: 'alice@example.com', skills: ['JavaScript', 'Python'], consent_source: 'recording_consent', owner_id: '22222222-2222-4222-8222-222222222222', created_at: ts(), updated_at: ts(), role_id: nextId(), phone_e164: '+919876543210', phone_valid: true, status: 'active', experience_years: 5, phone_raw: '+91 98765-43210', parsed: null, consent_at: ts(), ats_external_id: null, ats_source: null, resume_id: 'aaaaaaaa-0000-4000-8000-000000000001' },
       { id: '33333333-3333-4333-8333-333333333333', name: 'Bob Builder', email: 'bob@example.com', skills: ['Go', 'Rust'], consent_source: 'job_application', owner_id: '22222222-2222-4222-8222-222222222222', created_at: ts(), updated_at: ts(), role_id: nextId(), phone_e164: null, phone_valid: false, status: 'active', experience_years: 3, phone_raw: null, parsed: null, consent_at: ts(), ats_external_id: null, ats_source: null, resume_id: null },
     ],
     callSessions: [
@@ -105,13 +107,14 @@ function freshTables(): TableStore {
       { id: nextId(), candidate_id: '11111111-1111-4111-8111-111111111111', overall_score: 85, recommendation: 'advance', summary: 'Strong candidate', created_at: ts() },
     ],
     transcriptTurns: [
-      { id: nextId(), candidate_id: '11111111-1111-4111-8111-111111111111', speaker: 'bot', text: 'Tell me about your experience.', turn_index: 1, created_at: ts() },
+      { id: nextId(), session_id: '44444444-4444-4444-8444-444444444444', speaker: 'bot', text: 'Tell me about your experience.', turn_index: 1, created_at: ts() },
     ],
     resumes: [
-      { id: nextId(), candidate_id: '11111111-1111-4111-8111-111111111111', file_name: 'alice_resume.pdf', mime_type: 'application/pdf', text_extracted: 'Alice Applicant - 5 years experience', created_at: ts() },
+      { id: 'aaaaaaaa-0000-4000-8000-000000000001', file_name: 'alice_resume.pdf', mime_type: 'application/pdf', text_extracted: 'Alice Applicant - 5 years experience', created_at: ts() },
     ],
     ashbyApplicationLinks: [],
     ashbyErasedLinks: [],
+    other: {},
   };
 }
 
@@ -126,6 +129,8 @@ let queryLog: Array<{ table: string; method: string; args: unknown[] }> = [];
 let sessionEraseFails: string | null = null;
 /** 0241: when set, hiku_pictures_erase_all answers a database error with this code. */
 let pictureEraseFails: string | null = null;
+/** The next operation of this kind on this table answers a database error; `skip` lets that many through first. */
+let failNext: { table: string; op: 'select' | 'update' | 'delete'; skip?: number } | null = null;
 
 function makeFrom(tableName: string) {
   const source: any[] = (() => {
@@ -141,7 +146,7 @@ function makeFrom(tableName: string) {
       case 'transcript_turns': return tables.transcriptTurns;
       case 'resumes': return tables.resumes;
       case 'ashby_application_links': return tables.ashbyApplicationLinks;
-      default: return [];
+      default: return (tables.other[tableName] ??= []);
     }
   })();
 
@@ -185,6 +190,14 @@ function makeFrom(tableName: string) {
   };
 
   function exec() {
+    const op = isInsert ? 'insert' : isUpdate ? 'update' : isDelete ? 'delete' : 'select';
+    if (failNext?.table === tableName && failNext.op === op) {
+      if (!failNext.skip) {
+        failNext = null;
+        return { data: null, error: { message: 'injected', code: 'XX000' } };
+      }
+      failNext.skip -= 1;
+    }
     // INSERT
     if (isInsert) {
       const payloads = Array.isArray(insertPayload) ? insertPayload : [insertPayload];
@@ -240,6 +253,8 @@ function makeFrom(tableName: string) {
 
     if (limitCount !== undefined) matched = matched.slice(rangeStart, rangeStart + limitCount);
 
+    // As PostgREST: asking for one row and matching several is an error.
+    if ((single || maybeSingle) && matched.length > 1) return { data: null, error: { message: 'multiple rows', code: 'PGRST116' } };
     if (single || maybeSingle) {
       return { data: matched[0] ?? null, error: matched.length === 0 && single ? { message: 'not found', code: 'PGRST116' } : null };
     }
@@ -305,6 +320,7 @@ function createGovApp(user: AuthUser) {
   mockRpcImpl = fakeRpc;
   auditEntries = [];
   queryLog = [];
+  failNext = null;
 
   const app = createApp({
     authDeps: { getUser: mockAuthGetUser(user, JWT_AAL2) },
@@ -517,6 +533,21 @@ describe('GOV-05: DSAR — Create and Status', () => {
     const fulfillRes = await request(app).post(`/api/dsar/${dsarId}/fulfill`).set('Authorization', VALID_TOKEN).send({ status: 'fulfilled' });
     expect(fulfillRes.status).toBe(200);
     expect(fulfillRes.body.data.requestStatus).toBe('fulfilled');
+  });
+
+  it('a deletion request cannot be marked fulfilled by hand, but can be cancelled', async () => {
+    const { app } = createGovApp(makeInterviewer());
+    const made = await request(app).post('/api/dsar').set('Authorization', VALID_TOKEN).send({
+      candidate_id: '11111111-1111-4111-8111-111111111111', request_type: 'delete',
+    });
+    expect(made.status).toBe(201);
+    const send = (status: string) => request(app).post(`/api/dsar/${made.body.data.id}/fulfill`).set('Authorization', VALID_TOKEN).send({ status });
+    const byHand = await send('fulfilled');
+    expect(byHand.status).toBe(409);
+    expect(byHand.body.error.code).toBe('deletion_not_run');
+    const cancelled = await send('cancelled');
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.body.data.requestStatus).toBe('cancelled');
   });
 
   it('should reject a DSAR request with reason', async () => {
@@ -943,6 +974,188 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
     expect(tables.ashbyErasedLinks).toEqual(['link-withdrawn']);
     expect(tables.candidates.map(c => c.id)).not.toContain(bob);
     expect(tables.dsarRequests.find(r => r.id === dsarId)).toMatchObject({ request_status: 'fulfilled' });
+  });
+});
+
+describe('GOV-05: DSAR Delete stops safely', () => {
+  const alice = '11111111-1111-4111-8111-111111111111';
+  const session = '44444444-4444-4444-8444-444444444444';
+  const resume = 'aaaaaaaa-0000-4000-8000-000000000001';
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    setRateLimitStore(new MemoryRateLimitStore());
+    setAuditSink(async () => {});
+  });
+
+  /** An open deletion request for a person with a session, a transcript, an assessment and a resume, no file stored. */
+  async function openRequest() {
+    const ctx = createGovApp(makeInterviewer());
+    ctx.tables.callSessions.find(c => c.id === session)!.recording_object_key = null;
+    const created = await request(ctx.app).post('/api/dsar').set('Authorization', VALID_TOKEN).send({ candidate_id: alice, request_type: 'delete' });
+    expect(created.status).toBe(201);
+    const dsarId = created.body.data.id as string;
+    return {
+      ...ctx,
+      dsarId,
+      run: () => request(ctx.app).post(`/api/dsar/${dsarId}/delete`).set('Authorization', VALID_TOKEN),
+      dsar: () => ctx.tables.dsarRequests.find(r => r.id === dsarId),
+      /** Rows of the person, in the order the erasure deletes them. */
+      left: () => ({
+        turns: ctx.tables.transcriptTurns.filter(t => t.session_id === session).length,
+        assessments: ctx.tables.assessments.filter(a => a.candidate_id === alice).length,
+        sessions: ctx.tables.callSessions.filter(c => c.candidate_id === alice).length,
+        resume: ctx.tables.resumes.filter(r => r.id === resume).length,
+        candidate: ctx.tables.candidates.filter(c => c.id === alice).length,
+      }),
+      failures: () => ctx.tables.governanceAudits.filter(a => a.action === 'data_deleted' && a.outcome === 'failure'),
+      successes: () => ctx.tables.governanceAudits.filter(a => a.action === 'data_deleted' && a.outcome === 'success'),
+    };
+  }
+  const WHOLE = { turns: 1, assessments: 1, sessions: 1, resume: 1, candidate: 1 };
+  const GONE = { turns: 0, assessments: 0, sessions: 0, resume: 0, candidate: 0 };
+  const hold = (entityType: string, entityId: string) => ({
+    id: nextId(), entity_type: entityType, entity_id: entityId, hold_reason: 'case', hold_source: 'litigation_hold',
+    placed_by: 'admin', placed_at: ts(), released_at: null, released_by: null, release_reason: null,
+  });
+
+  it('a person without phone records is deleted with transcript and resume, and the request is fulfilled', async () => {
+    const t = await openRequest();
+    const res = await t.run();
+    expect(res.status).toBe(200);
+    expect(t.left()).toEqual(GONE);
+    expect(t.dsar()).toMatchObject({ request_status: 'fulfilled' });
+    expect(t.successes()).toHaveLength(1);
+    expect(t.failures()).toEqual([]);
+  });
+
+  it.each<[string, NonNullable<typeof failNext>, string, string]>([
+    ['the session list', { table: 'call_sessions', op: 'select' }, 'session_list', 'session_list_read_error'],
+    ['the assessment list', { table: 'assessments', op: 'select' }, 'assessment_list', 'assessment_list_read_error'],
+    ['the legal holds of the candidate', { table: 'legal_holds', op: 'select' }, 'legal_holds', 'legal_hold_check_error'],
+    ['the legal holds of a session', { table: 'legal_holds', op: 'select', skip: 1 }, 'legal_holds', 'legal_hold_check_error'],
+    ['the resume row', { table: 'resumes', op: 'select' }, 'resume_read', 'resume_read_error'],
+    ['the erasure exceptions', { table: 'erasure_exceptions', op: 'select' }, 'erasure_exceptions', 'erasure_exception_check_error'],
+    ['the phone records', { table: 'phone_engagements', op: 'select' }, 'undeletable_records', 'undeletable_records_check_error'],
+    ['the reconciliation log of the sessions', { table: 'reconciliation_log', op: 'select', skip: 1 }, 'undeletable_records', 'undeletable_records_check_error'],
+  ])('a failed read of %s stops before anything is deleted; a second run completes', async (_name, fail, stage, code) => {
+    const t = await openRequest();
+    failNext = { ...fail };
+    const res = await t.run();
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe(code);
+    expect(t.left()).toEqual(WHOLE);
+    expect(t.dsar()).toMatchObject({ request_status: 'in_progress', notes: expect.stringContaining(code) });
+    expect(t.failures()).toEqual([expect.objectContaining({ entity_id: alice, details: { dsar_id: t.dsarId, stage, code } })]);
+
+    expect((await t.run()).status).toBe(200);
+    expect(t.left()).toEqual(GONE);
+    expect(t.successes()).toHaveLength(1);
+  });
+
+  it('a failed read of the candidate row stops before anything is deleted', async () => {
+    const t = await openRequest();
+    // The route reads the candidate once for its ownership check; the erasure's own read is the next one.
+    failNext = { table: 'candidates', op: 'select', skip: 1 };
+    const res = await t.run();
+    expect(res.body.error.code).toBe('candidate_read_error');
+    expect(t.left()).toEqual(WHOLE);
+    expect(t.dsar()).toMatchObject({ request_status: 'in_progress' });
+  });
+
+  it.each<[string, NonNullable<typeof failNext>, string, Partial<typeof WHOLE>]>([
+    ['Ashby link', { table: 'ashby_application_links', op: 'update' }, 'ashby_link_terminate_error', WHOLE],
+    ['transcript', { table: 'transcript_turns', op: 'delete' }, 'transcript_delete_error', { turns: 1, assessments: 1, candidate: 1 }],
+    ['assessment', { table: 'assessments', op: 'delete' }, 'assessment_delete_error', { assessments: 1, sessions: 1, candidate: 1 }],
+    ['invite', { table: 'candidate_invites', op: 'delete' }, 'invite_delete_error', { sessions: 1, resume: 1, candidate: 1 }],
+    ['session', { table: 'call_sessions', op: 'delete' }, 'session_delete_error', { sessions: 1, resume: 1, candidate: 1 }],
+    ['resume', { table: 'resumes', op: 'delete' }, 'resume_delete_error', { resume: 1, candidate: 1 }],
+    ['candidate', { table: 'candidates', op: 'delete' }, 'candidate_delete_error', { candidate: 1 }],
+  ])('a failed %s step stops, is never reported as done, and a second run completes', async (_name, fail, code, still) => {
+    const t = await openRequest();
+    failNext = { ...fail };
+    const res = await t.run();
+    expect(res.status).toBe(500);
+    expect(res.body.error.code).toBe(code);
+    expect(t.left()).toMatchObject(still);
+    expect(t.dsar()).toMatchObject({ request_status: 'in_progress', fulfilled_at: null });
+    expect(t.failures()).toEqual([expect.objectContaining({ details: expect.objectContaining({ code }) })]);
+    expect(t.successes()).toEqual([]);
+
+    expect((await t.run()).status).toBe(200);
+    expect(t.left()).toEqual(GONE);
+    expect(t.dsar()).toMatchObject({ request_status: 'fulfilled' });
+  });
+
+  it.each(['phone_engagements', 'phone_number_verifications', 'phone_rescreen_requests', 'phone_test_gates', 'reconciliation_log'])(
+    'a row in %s: 409 with a clear answer, nothing deleted, the request stays in progress', async (table) => {
+      const t = await openRequest();
+      t.tables.other[table] = [{ id: nextId(), candidate_id: alice }];
+      const res = await t.run();
+      expect(res.status).toBe(409);
+      expect(res.body.error).toMatchObject({ code: 'undeletable_records_present', holds: [], message: expect.stringContaining('Nothing was deleted') });
+      expect(t.left()).toEqual(WHOLE);
+      expect(t.dsar()).toMatchObject({ request_status: 'in_progress' });
+      expect(t.failures()).toEqual([expect.objectContaining({
+        details: { dsar_id: t.dsarId, stage: 'undeletable_records', code: 'undeletable_records_present', tables: [table] },
+      })]);
+    });
+
+  it.each<[string, 'callSessions' | 'resumes', string, Record<string, unknown>]>([
+    ['call recording', 'callSessions', session, { recording_object_key: 'recordings/session-001.webm' }],
+    ['uploaded resume', 'resumes', resume, { file_path: 'uploads/cv.pdf' }],
+  ])('a stored %s: 409 with a clear answer, nothing deleted, the pointer to the file stays', async (_name, table, id, file) => {
+    const t = await openRequest();
+    const row = t.tables[table].find(r => r.id === id)!;
+    Object.assign(row, file);
+    const res = await t.run();
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatchObject({ code: 'stored_files_present', message: expect.stringContaining('must be removed first') });
+    expect(t.left()).toEqual(WHOLE);
+    expect(row).toMatchObject(file);
+    expect(t.dsar()).toMatchObject({ request_status: 'in_progress' });
+  });
+
+  it.each([
+    ['two holds on the candidate', [['candidate', alice], ['candidate', alice]]],
+    ['two holds on a session', [['session', session], ['session', session]]],
+    ['a hold on the transcript', [['transcript', session]]],
+    ['a hold on the recording', [['recording', session]]],
+    ['a hold on the resume', [['resume', resume]]],
+  ])('%s: 409 with every hold, nothing deleted', async (_name, holds) => {
+    const t = await openRequest();
+    t.tables.legalHolds.push(...holds.map(([type, id]) => hold(type!, id!)));
+    const res = await t.run();
+    expect(res.status).toBe(409);
+    expect(res.body.error.holds).toHaveLength(holds.length);
+    expect(t.left()).toEqual(WHOLE);
+    expect(t.dsar()).toMatchObject({ request_status: 'pending', legal_hold_blocked: true });
+  });
+
+  it('a rejected request deletes nothing and stays rejected', async () => {
+    const t = await openRequest();
+    Object.assign(t.dsar(), { request_status: 'rejected', rejection_reason: 'not the person' });
+    const res = await t.run();
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('request_closed');
+    expect(t.left()).toEqual(WHOLE);
+    expect(t.dsar()).toMatchObject({ request_status: 'rejected' });
+  });
+
+  it('the hold status route says two holds are a hold, and never says "no hold" when it cannot read them', async () => {
+    const { app, tables } = createGovApp(makeAdmin());
+    const check = () => request(app).get(`/api/dsar/legal-holds/check?entity_type=candidate&entity_id=${alice}`).set('Authorization', VALID_TOKEN);
+    for (const fail of [{ table: 'legal_holds', op: 'select' as const }, { table: 'erasure_exceptions', op: 'select' as const }]) {
+      failNext = fail;
+      const res = await check();
+      expect(res.status).toBe(503);
+      expect(res.body.data).toBeUndefined();
+    }
+    tables.legalHolds.push(hold('candidate', alice), hold('candidate', alice));
+    const held = await check();
+    expect(held.status).toBe(200);
+    expect(held.body.data).toMatchObject({ under_legal_hold: true, erasure_blocked: true });
+    expect(held.body.data.active_holds).toHaveLength(2);
   });
 });
 

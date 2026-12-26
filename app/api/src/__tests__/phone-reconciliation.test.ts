@@ -484,7 +484,7 @@ describe('P3 reconciliation — idempotent and epoch-fenced', () => {
 });
 
 describe('P3 reconciliation — it cannot dial, and it cannot see a number', () => {
-  it('the room reader projects identity ONLY', async () => {
+  it('the room reader projects identity and the numeric participant kind ONLY', async () => {
     // A LiveKit SIP participant carries sip.phoneNumber / sip.trunkPhoneNumber
     // automatically. They must not survive the port boundary.
     const reader = createLiveKitRoomReader({
@@ -499,12 +499,12 @@ describe('P3 reconciliation — it cannot dial, and it cannot see a number', () 
       ],
     });
     const participants = await reader.listParticipants('room');
-    expect(participants).toEqual([{ identity: `phone-${A1}` }, { identity: 'agent-1' }]);
+    expect(participants).toEqual([{ identity: `phone-${A1}`, kind: 3 }, { identity: 'agent-1' }]);
     const rendered = JSON.stringify(participants);
     expect(rendered).not.toContain('+910000000000');
     expect(rendered).not.toContain('sip.');
     expect(rendered).not.toContain('SCL_x');
-    for (const p of participants) expect(Object.keys(p)).toEqual(['identity']);
+    for (const p of participants) expect(['identity', 'kind']).toEqual(expect.arrayContaining(Object.keys(p)));
   });
 
   it('never writes anything except through applyEvent', async () => {

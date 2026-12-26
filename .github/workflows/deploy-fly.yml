@@ -235,8 +235,8 @@ jobs:
           test -n "$SUPABASE_DB_URL" || { echo "::error::SUPABASE_DB_URL is not configured"; exit 1; }
           npx --yes supabase@2.110.0 db push --db-url "$SUPABASE_DB_URL" --include-all
       # 0114 C6: prove the body prod RUNS, not the repo text (PR #145 edited an
-      # applied migration and prod silently kept the old function). Read-only
-      # SELECTs; fails the job, and so every app deploy, on any drift.
+      # applied migration and prod silently kept the old function). One read-only
+      # SELECT; fails the job, and so every app deploy, on any drift.
       - name: Verify production function bodies (read-only drift check)
         env:
           SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
@@ -605,8 +605,9 @@ jobs:
           if [ -z "$machines" ]; then
             echo "::error::$APP has no machine"; exit 1
           fi
-          # The machine's own setting, not the file's: with Fly's 3 restarts a few crashes in a
-          # row would leave it stopped, and with another policy it could not stay stopped.
+          # The machine's own setting, not the file's: with Fly's 3 restarts a few crashes of
+          # the parent would leave it stopped for good (a start does not reset the count), and with
+          # another policy it could not stay stopped.
           for m in $machines; do
             restart="$(printf '%s' "$list" | jq -r --arg m "$m" '.[] | select(.id == $m) | "\(.config.restart.policy // "none") \(.config.restart.max_retries // "none")"')"
             if [ "$restart" != "on-failure 100" ]; then

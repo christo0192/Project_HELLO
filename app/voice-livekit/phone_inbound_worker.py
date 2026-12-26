@@ -18,9 +18,8 @@ THE EXIT CODE decides what follows. RESTART_EXIT: the parent starts a fresh work
 a crash: the same, but FAULTS_MAX of these in a row, with no call and no sleep between them, and the parent
 ends with 0. 0: the parent ends with 0 too. A worker ends with 0 when it has had no good answer from the API
 for ten minutes (nobody could put it to sleep or give it a caller), or when it carries another agent's name.
-After exit 0 Fly (restart policy on-failure)
-leaves the machine stopped, so nothing stays awake for nobody. The API's sweep finds the stopped machine,
-starts it a few times and then waits for the next morning.
+After exit 0 Fly (restart policy on-failure) leaves the machine stopped, so nothing stays awake for nobody. The
+API's sweep finds the stopped machine, starts it a few times and then waits for the next morning.
 
 THE CLOCKS. The monotonic clock stands still during a pause and the wall clock jumps, which is how a wake is
 seen at once. Should the wall clock lag, the plain questions to the API still find the caller.

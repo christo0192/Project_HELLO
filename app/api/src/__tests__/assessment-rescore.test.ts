@@ -58,7 +58,7 @@ vi.mock('../lib/scorecards/store.js', () => ({ loadActiveRoleScorecard }));
 // post-hoc read of the recorded reference would show only the final value.
 const CHAIN = [
   'select', 'insert', 'update', 'upsert', 'delete',
-  'eq', 'neq', 'order', 'limit', 'single', 'maybeSingle',
+  'eq', 'neq', 'is', 'order', 'limit', 'single', 'maybeSingle',
 ] as const;
 
 interface Call { table: string; method: string; args: unknown[] }
