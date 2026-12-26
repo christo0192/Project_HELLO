@@ -10123,7 +10123,7 @@ async def run_phone_gate(
             if phone_inbound.only_says_goodbye(answer):
                 return await _end_before_consent()
             if asked == 1 and phone_inbound.hands_over_the_phone(answer):
-                ended = await _inbound_wait_for_new_voice()
+                ended = await _inbound_wait_for_new_voice() if first_name else None
                 if ended is not None:
                     return ended
                 routed = PHONE_IDENTITY_UNCLEAR
@@ -10139,9 +10139,10 @@ async def run_phone_gate(
                 # Another time, from somebody we do not know: nothing is
                 # arranged with them, and they are not kept on the line.
                 return await _defer_with_goodbye("inbound_busy_unidentified")
-            if asked == 2 or phone_inbound.gives_another_name(answer, inbound_names):
-                # Still nobody identified: nothing about the screening may be
-                # said, so the call ends kindly.
+            if asked == 2 or not first_name or phone_inbound.gives_another_name(answer, inbound_names):
+                # Still nobody identified (or no name on record to ask for once
+                # more): nothing about the screening may be said, so the call
+                # ends kindly.
                 return await _defer_with_goodbye("inbound_name_unreadable")
             if not _budget_allows("inbound_repeat_question"):
                 return await _defer_with_goodbye(GATE_BUDGET_EXHAUSTED_SCHEMA)

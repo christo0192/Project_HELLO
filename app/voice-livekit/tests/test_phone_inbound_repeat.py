@@ -106,15 +106,23 @@ class RepeatLine(unittest.IsolatedAsyncioTestCase):
                         gate_budget=phone.GateBudget(150.0, clock=lambda: clock[0]))
         self.assertEqual(case.h.spoken[1:], [CLOSED, BYE])
 
-    async def test_without_a_usable_name(self):
-        await self.run_gate("Who is this?", "Yes", candidate_name="")
-        self.assertEqual(self.case.h.spoken[2], "Sorry, I just need to check I have the right person first. "
-                                                "Am I speaking to the right person?")
-
     def test_it_is_fixed_copy(self):
-        for name in ("Priya", ""):
-            self.assertTrue(inbound.is_inbound_copy(inbound.repeat_question_text(name)))
-            self.assertFalse(inbound.is_inbound_copy(inbound.repeat_question_text(name) + " And more."))
+        self.assertTrue(inbound.is_inbound_copy(REPEAT))
+        self.assertFalse(inbound.is_inbound_copy(REPEAT + " And more."))
+
+
+class NoNameOnRecord(unittest.IsolatedAsyncioTestCase):
+    async def test_the_question_is_not_repeated(self):
+        for record in (None, "", "12345"):
+            for reply in ("Who is this?", "Hmm.", "I'll give her the phone."):
+                with self.subTest(record=record, reply=reply):
+                    case = gate_case.InboundGate()
+                    result = await case.gate([FIRST, reply, "Yes."], candidate_name=record, verdicts=["unclear"] * 3)
+                    self.assertFalse(result.assessment_allowed)
+                    self.assertEqual(len(case.h.spoken), 3)
+                    self.assertEqual(case.h.spoken[-1], BYE)
+                    self.assertEqual(case.h.replies, ["Yes."])  # nobody is waited for
+                    self.assertFalse(any("check I have the right person" in line for line in case.h.spoken))
 
 
 class Goodbye(unittest.IsolatedAsyncioTestCase):

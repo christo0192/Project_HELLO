@@ -208,9 +208,9 @@ def closed_question_text(first_name: str, opening: InboundOpening) -> str:
 
 
 def repeat_question_text(first_name: str) -> str:
-    """Once, when the reply to the closed question was neither a yes nor a no."""
-    who = first_name or "the right person"
-    return f"Sorry, I just need to check I have the right person first. Am I speaking to {who}?"
+    """Once, when the reply to the closed question was neither a yes nor a no.
+    Only with a name on record: without one the question is not repeated."""
+    return f"Sorry, I just need to check I have the right person first. Am I speaking to {first_name}?"
 
 
 def confirmed_text(first_name: str, opening: InboundOpening) -> Optional[str]:
