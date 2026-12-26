@@ -84,6 +84,15 @@ export const MIGRATION_0246_PATH = fileURLToPath(
 
 export const MIGRATION_0246 = readFileSync(MIGRATION_0246_PATH, 'utf8');
 
+// 0254 (the opt-out said before consent) re-declares apply_phone_event from
+// 0252 BYTE FOR BYTE plus four marked hunks (m0254-opt-out-migration.test.ts).
+// It is the newest apply_phone_event body, so it sits FIRST.
+export const MIGRATION_0254_PATH = fileURLToPath(
+  new URL('../../../../supabase/migrations/0254_phone_opt_out_before_consent.sql', import.meta.url),
+);
+
+export const MIGRATION_0254 = readFileSync(MIGRATION_0254_PATH, 'utf8');
+
 // 0252 (M064, the rejection rule) re-declares apply_phone_event from 0195 BYTE
 // FOR BYTE plus three marked hunks (m064-rejections-migration.test.ts). It is
 // the newest apply_phone_event body, so it sits FIRST.
@@ -507,6 +516,9 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0254 — the opt-out said before consent: apply_phone_event (0252 + four
+    // marked hunks), so it precedes 0252 and everything else.
+    { name: '0254', sql: MIGRATION_0254 },
     // 0252 — the rejection rule: apply_phone_event (0195 + three marked hunks),
     // so it precedes 0246 and everything else.
     { name: '0252', sql: MIGRATION_0252 },

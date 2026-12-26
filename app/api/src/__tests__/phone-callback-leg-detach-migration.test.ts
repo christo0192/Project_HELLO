@@ -29,6 +29,7 @@ import {
   MIGRATION_0168,
   MIGRATION_0195,
   MIGRATION_0252,
+  MIGRATION_0254,
   functionBody,
   functionParameters,
 } from './support/phone-migration.js';
@@ -41,6 +42,7 @@ const M0125 = lf(MIGRATION_0125);
 const M0168 = lf(MIGRATION_0168);
 const M0195 = lf(MIGRATION_0195);
 const M0252 = lf(MIGRATION_0252);
+const M0254 = lf(MIGRATION_0254);
 const POLICY_TESTS = lf(
   readFileSync(
     fileURLToPath(new URL('../../../supabase/tests/policy_tests.sql', import.meta.url)),
@@ -139,8 +141,9 @@ describe('0113 E4 — every lifted body is its source plus additions only', () =
         sql.includes(`create or replace function screening_v2.${lift.name}(`);
       // 0168 (the interest check) re-lifts apply_phone_event from 0114, and
       // 0195 (the pre-consent hang-up cap) re-lifts it from 0168.
-      // 0252 (M064, the rejection rule) re-lifts it from 0195 plus three marked hunks.
-      const newest = declares(M0252) ? M0252 : declares(M0195) ? M0195 : declares(M0168) ? M0168 : declares(M0125) ? M0125 : declares(M0114) ? M0114 : M0113;
+      // 0252 (M064, the rejection rule) re-lifts it from 0195 plus three marked hunks,
+      // and 0254 (the opt-out said before consent) from 0252 plus four.
+      const newest = declares(M0254) ? M0254 : declares(M0252) ? M0252 : declares(M0195) ? M0195 : declares(M0168) ? M0168 : declares(M0125) ? M0125 : declares(M0114) ? M0114 : M0113;
       expect(lf(functionBody(lift.name))).toBe(bodyIn(newest, lift.name).slice(0, -'\n$$;'.length));
     });
   }
