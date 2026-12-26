@@ -13811,6 +13811,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DSARNotFound'
+        '409':
+          description: A deletion request cannot be marked fulfilled by hand (code `deletion_not_run`). Run the deletion instead.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
         '500':
           description: Failed to update DSAR status.
           content:
@@ -13900,7 +13906,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DSARNotFound'
         '409':
-          description: Deletion blocked by active legal hold(s).
+          description: Nothing was deleted in this run. Active legal hold(s), or (with `code`) a closed request, an active erasure exception, or records or stored files that cannot be deleted yet. A transcript or recording is held under its session's id.
           content:
             application/json:
               schema:
@@ -14064,6 +14070,12 @@ paths:
                 $ref: '#/components/schemas/LegalHoldCheck'
         '400':
           description: Missing or invalid query parameters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '503':
+          description: The hold status could not be read; it is unknown, not "no hold".
           content:
             application/json:
               schema:
@@ -28298,6 +28310,9 @@ components:
               type: string
             message:
               type: string
+            code:
+              type: string
+              enum: [undeletable_records_present, stored_files_present, erasure_exception_active, request_closed]
             holds:
               type: array
               items:

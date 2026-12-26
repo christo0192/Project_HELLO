@@ -268,6 +268,7 @@ export class MemoryDb {
       if (row.ended_at === undefined) row.ended_at = null;
       if (row.waiting_at === undefined) row.waiting_at = null;
     }
+    if (table === 'candidates' && row.decision_use_blocked_at === undefined) row.decision_use_blocked_at = null;
     this.store[table].push(row);
     return clone(row);
   }
