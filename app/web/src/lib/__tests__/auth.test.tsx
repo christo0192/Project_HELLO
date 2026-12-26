@@ -18,6 +18,7 @@ import {
   isCompanyEmail,
   ALLOWED_EMAIL_DOMAINS,
   COMPANY_EMAIL_DOMAINS_LABEL,
+  SHARE_QUESTION_MS,
 } from '../auth';
 
 // ── Fixtures ──────────────────────────────────────────────────────────
@@ -1250,17 +1251,81 @@ describe('AuthProvider asks one question at a time', () => {
     expect(screen.getByTestId('who')).toHaveTextContent('none:null');
   });
 
-  it('another person is asked for on their own', async () => {
+  const viewer = { ...admin, userId: 'user-2', role: 'viewer' };
+  const who = () => screen.getByTestId('who');
+  const answer = async (index: number, value: unknown) => {
+    await act(async () => answers[index]!.resolve(value));
+    await settle();
+  };
+  const fail = async (index: number) => {
+    await act(async () => answers[index]!.reject(Object.assign(new Error('no answer'), { status: 503 })));
+    await settle();
+  };
+
+  it('another person is asked for on their own, and a late answer about the first one is dropped', async () => {
     await open();
     await announce('SIGNED_IN', userTwo);
     await waitFor(() => expect(answers).toHaveLength(2));
+    await answer(0, admin);
+    expect(who()).toHaveTextContent('gating');
+    await answer(1, viewer);
+    expect(who()).toHaveTextContent('user-2:viewer');
   });
 
-  it('after a sign-out the same person is asked for again', async () => {
+  it('the late answer is dropped as well when it comes last', async () => {
+    await open();
+    await announce('SIGNED_IN', userTwo);
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await answer(1, viewer);
+    await answer(0, admin);
+    expect(who()).toHaveTextContent('user-2:viewer');
+  });
+
+  it('after a sign-out the same person is asked for again, and the old answer opens nothing', async () => {
     await open();
     await announce('SIGNED_OUT', null);
     await announce('SIGNED_IN', mockSession);
     await waitFor(() => expect(answers).toHaveLength(2));
+    await answer(0, admin);
+    expect(who()).toHaveTextContent('gating');
+    await answer(1, { ...admin, role: 'viewer' });
+    expect(who()).toHaveTextContent('user-1:viewer');
+  });
+
+  it('back to the first person while the second is still asked for: the gate opens for the first', async () => {
+    await open();
+    await answer(0, admin);
+    await announce('SIGNED_IN', userTwo);
+    await announce('SIGNED_IN', mockSession);
+    await waitFor(() => expect(answers).toHaveLength(3));
+    await answer(1, viewer);
+    expect(who()).toHaveTextContent('gating');
+    await answer(2, admin);
+    expect(who()).toHaveTextContent('user-1:admin');
+  });
+
+  it('a question that hangs does not hold back the next one, and its late failure closes nothing', async () => {
+    await open();
+    await fail(0);
+    expect(who()).toHaveTextContent('none:null');
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const start = Date.now();
+      now.mockReturnValue(start);
+      await announce('SIGNED_IN', mockSession);
+      now.mockReturnValue(start + SHARE_QUESTION_MS);
+      await announce('SIGNED_IN', mockSession);
+      expect(answers).toHaveLength(2);
+      now.mockReturnValue(start + SHARE_QUESTION_MS + 1);
+      await announce('SIGNED_IN', mockSession);
+      expect(answers).toHaveLength(3);
+      await answer(2, admin);
+      expect(who()).toHaveTextContent('user-1:admin');
+      await fail(1);
+      expect(who()).toHaveTextContent('user-1:admin');
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('tells the page once that there is a session, before the answer; never without one', async () => {

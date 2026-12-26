@@ -27,7 +27,20 @@ import {
 import { EmptyPanel, GlassPanel, LoadingPanel, PageHeader } from './components/design';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { useAuth } from './lib/auth';
-import { loadCandidatesPage, loadLayout, loadRolesPage, warmStaffPages } from './lib/first-page';
+import {
+  loadBucketPage,
+  loadCandidateDetailPage,
+  loadCandidatesPage,
+  loadDashboardPage,
+  loadLayout,
+  loadPhoneCalendarPage,
+  loadR1InterviewsPage,
+  loadR1MeetBookingsPage,
+  loadR1ReviewPage,
+  loadRolesPage,
+  useFirstFilesHere,
+  warmStaffPages,
+} from './lib/first-page';
 import { lazyPage } from './lib/lazy-page';
 import { consumeReturnTo } from './lib/return-to';
 import { LoginPage } from './pages/LoginPage';
@@ -52,7 +65,7 @@ import { useBotKnowledgeAccess } from './lib/bot-knowledge';
 const Layout = lazyPage(loadLayout, 'Layout');
 const CandidatesPage = lazyPage(loadCandidatesPage, 'CandidatesPage');
 const RolesPage = lazyPage(loadRolesPage, 'RolesPage');
-const DashboardPage = lazyPage(() => import('./pages/DashboardPage'), 'DashboardPage');
+const DashboardPage = lazyPage(loadDashboardPage, 'DashboardPage');
 // Candidate-only routes carry the LiveKit WebRTC SDK (~560 KB): keep them
 // out of the recruiter entry chunk. The typed screening console is lazy for
 // the same reason it is rarely used.
@@ -74,7 +87,7 @@ const R1BookManagePage = lazyPage(() => import('./pages/R1BookManagePage'), 'R1B
 const ScreeningPage = lazyPage(() => import('./pages/ScreeningPage'), 'ScreeningPage');
 // Keyed by the candidate's id: a move to another candidate mounts a new page (see CandidateDetailRoute).
 const CandidateDetailRoute = lazyPage(
-  () => import('./pages/CandidateDetailPage'),
+  loadCandidateDetailPage,
   'CandidateDetailRoute',
 );
 const SessionDetailPage = lazyPage(
@@ -87,11 +100,11 @@ const MissionControlPage = lazyPage(
 );
 const R1SettingsPage = lazyPage(() => import('./pages/R1SettingsPage'), 'R1SettingsPage');
 // Keyed by the round's id: a move to another round mounts a new page (see R1ReviewRoute).
-const R1ReviewRoute = lazyPage(() => import('./pages/R1ReviewPage'), 'R1ReviewRoute');
-const R1InterviewsPage = lazyPage(() => import('./pages/R1InterviewsPage'), 'R1InterviewsPage');
-const R1MeetBookingsPage = lazyPage(() => import('./pages/R1MeetBookingsPage'), 'R1MeetBookingsPage');
+const R1ReviewRoute = lazyPage(loadR1ReviewPage, 'R1ReviewRoute');
+const R1InterviewsPage = lazyPage(loadR1InterviewsPage, 'R1InterviewsPage');
+const R1MeetBookingsPage = lazyPage(loadR1MeetBookingsPage, 'R1MeetBookingsPage');
 const PhoneCalendarPage = lazyPage(
-  () => import('./pages/PhoneCalendarPage'),
+  loadPhoneCalendarPage,
   'PhoneCalendarPage',
 );
 const WhatsAppPage = lazyPage(() => import('./pages/WhatsAppPage'), 'WhatsAppPage');
@@ -108,8 +121,8 @@ const AskHikuPage = lazyPage(() => import('./pages/AskHikuPage'), 'AskHikuPage')
 // The report print view rides in the same chunk (AskHikuPage.tsx re-exports it).
 const AskHikuReportPrintPage = lazyPage(() => import('./pages/AskHikuPage'), 'AskHikuReportPrintPage');
 // Candidate buckets: the list and a bucket's own page (staff here; a shared viewer's copies sit in ProtectedRoute).
-const BucketsListPage = lazyPage(() => import('./pages/BucketPage'), 'BucketsListPage');
-const BucketPage = lazyPage(() => import('./pages/BucketPage'), 'BucketPage');
+const BucketsListPage = lazyPage(loadBucketPage, 'BucketsListPage');
+const BucketPage = lazyPage(loadBucketPage, 'BucketPage');
 const BusinessImpactPage = lazyPage(
   () => import('./pages/BusinessImpactPage'),
   'BusinessImpactPage',
@@ -224,17 +237,21 @@ export function CalibrationRoute() {
   );
 }
 
-/** The staff frame around a page, with the loading panel of the access check until its file is here. */
+/**
+ * The staff frame around a page. The panel of the access check stays until the first page's files are here too.
+ * That wait is not left to Suspense: React would keep its loading state on the screen for at least 300 ms.
+ */
 function StaffFrame() {
-  useEffect(() => warmStaffPages(), []);
+  const here = useFirstFilesHere();
+  useEffect(() => (here ? warmStaffPages() : undefined), [here]);
+  const checking = (
+    <div className="app-ground flex min-h-screen items-center justify-center">
+      <LoadingPanel label="Checking access…" />
+    </div>
+  );
+  if (!here) return checking;
   return (
-    <Suspense
-      fallback={
-        <div className="app-ground flex min-h-screen items-center justify-center">
-          <LoadingPanel label="Checking access…" />
-        </div>
-      }
-    >
+    <Suspense fallback={checking}>
       <Layout />
     </Suspense>
   );

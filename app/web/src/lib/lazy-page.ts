@@ -83,13 +83,40 @@ export function routeOf(pathname: string): string {
   return pathname.split('/').map((part) => (part === '' || /^[a-z][a-z0-9-]{0,23}$/.test(part) ? part : ':id')).join('/');
 }
 
-/** Named-export wrapper for React.lazy (pages use named exports). */
+/** A page's file. `now` is set once the file is here. */
+export interface PageFile<T = unknown> {
+  (): Promise<T>;
+  now?: T;
+}
+
+/** Remembers the file it loaded, so that `lazyPage` can draw the page without a loading state. */
+export function pageFile<T>(load: () => Promise<T>): PageFile<T> {
+  const file: PageFile<T> = () => load().then((mod) => {
+    file.now = mod;
+    return mod;
+  });
+  return file;
+}
+
+/**
+ * Named-export wrapper for React.lazy (pages use named exports).
+ *
+ * A file that is already here answers in the same moment, and React then draws the page at once. Any promise,
+ * even a settled one, would bring up the loading state, which React keeps on the screen for at least 300 ms.
+ */
 export function lazyPage<T extends { [K in string]: unknown }>(
-  loader: () => Promise<T>,
+  loader: PageFile<T>,
   name: keyof T & string,
   reload: () => void = () => window.location.reload(),
 ) {
-  return lazy(async (): Promise<{ default: ComponentType }> => {
+  return lazy((): Promise<{ default: ComponentType }> => {
+    if (!loader.now) return load();
+    forgetReload(name);
+    const page = { default: loader.now[name] as ComponentType };
+    return { then: (ok: (value: typeof page) => void) => ok(page) } as unknown as Promise<typeof page>;
+  });
+
+  async function load(): Promise<{ default: ComponentType }> {
     try {
       const mod = await loader();
       forgetReload(name);
@@ -105,5 +132,5 @@ export function lazyPage<T extends { [K in string]: unknown }>(
       }
       return { default: PageLoadFailed };
     }
-  });
+  }
 }

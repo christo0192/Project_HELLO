@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { filesFor, loadFirstPage, warmStaffPages, WARM_AFTER_MS } from './first-page';
+import * as firstPage from './first-page';
+import { filesFor, FILES_WAIT_MS, loadFirstPage, useFirstFilesHere, warmStaffPages, WARM_AFTER_MS } from './first-page';
+import { pageFile } from './lazy-page';
 
 const opened: string[] = [];
 const page = (name: string) => () => { opened.push(name); return {}; };
@@ -14,10 +17,10 @@ vi.mock('../pages/R1InterviewsPage', () => page('Interviews')());
 vi.mock('../pages/R1MeetBookingsPage', () => page('MeetBookings')());
 vi.mock('../pages/R1ReviewPage', () => page('R1Review')());
 vi.mock('../pages/BucketPage', () => page('Bucket')());
-vi.mock('../pages/PhoneCalendarPage', () => page('PhoneCalendar')());
+vi.mock('../pages/PhoneCalendarPage', () => { opened.push('PhoneCalendar'); throw new Error('gone'); });
 
-/** The loaders' own text: which files an address asks for, without loading them. */
-const names = (path: string) => filesFor(path).map((load) => /(\w+)(?:\.tsx)?["'`)]/.exec(String(load))?.[1] ?? String(load));
+/** Which files an address asks for, by the name of their loader. */
+const names = (path: string) => filesFor(path).map((load) => Object.entries(firstPage).find(([, value]) => value === load)?.[0].slice('load'.length));
 
 describe('the files an address needs', () => {
   it.each([
@@ -68,22 +71,70 @@ describe('loading them', () => {
     window.history.replaceState(null, '', '/');
   });
 
-  it('warms the two pages after a while, once', async () => {
+  it.each(['/buckets', '/phone-calendar'])('says when the files of %s have answered, also when one of them is gone', async (path) => {
+    loadFirstPage(path);
+    const { result } = renderHook(() => useFirstFilesHere());
+    expect(result.current).toBe(false);
+    await waitFor(() => expect(result.current).toBe(true));
+    expect(opened).toContain(path === '/buckets' ? 'Bucket' : 'PhoneCalendar');
+  });
+
+  it('does not wait for them for ever', () => {
+    vi.useFakeTimers();
+    loadFirstPage('/roles');
+    const { result } = renderHook(() => useFirstFilesHere());
+    act(() => { vi.advanceTimersByTime(FILES_WAIT_MS - 1); });
+    expect(result.current).toBe(false);
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(result.current).toBe(true);
+  });
+
+  it('has nothing to wait for on a page without the staff frame', () => {
+    loadFirstPage('/ashby/review/abc');
+    expect(renderHook(() => useFirstFilesHere()).result.current).toBe(true);
+  });
+
+  it('warms the two pages after a while, once, and not one that is here already', async () => {
     vi.useFakeTimers();
     const load = vi.fn(async () => ({}));
-    warmStaffPages([load]);
+    const here = vi.fn(async () => ({}));
+    const loaded = pageFile(here);
+    await loaded();
+    warmStaffPages([pageFile(load), loaded]);
     vi.advanceTimersByTime(WARM_AFTER_MS - 1);
     expect(load).not.toHaveBeenCalled();
     vi.advanceTimersByTime(60_000);
     expect(load).toHaveBeenCalledTimes(1);
+    expect(here).toHaveBeenCalledTimes(1);
   });
 
-  it('warms nothing after the frame is gone, or when the browser saves data', () => {
+  it('waits for an idle moment where the browser can tell', () => {
+    vi.useFakeTimers();
+    const idle: Array<() => void> = [];
+    const cancel = vi.fn();
+    vi.stubGlobal('requestIdleCallback', (run: () => void) => idle.push(run));
+    vi.stubGlobal('cancelIdleCallback', cancel);
+    const load = vi.fn(async () => ({}));
+    const stop = warmStaffPages([pageFile(load)]);
+    expect(idle).toHaveLength(0);
+    vi.advanceTimersByTime(WARM_AFTER_MS);
+    expect(load).not.toHaveBeenCalled();
+    idle[0]!();
+    expect(load).toHaveBeenCalledTimes(1);
+    stop();
+    expect(cancel).toHaveBeenCalledWith(1);
+  });
+
+  it('warms nothing after the frame is gone, offline, or when the browser saves data', () => {
     vi.useFakeTimers();
     const load = vi.fn(async () => ({}));
-    warmStaffPages([load])();
+    warmStaffPages([pageFile(load)])();
+    vi.advanceTimersByTime(60_000);
+    vi.stubGlobal('navigator', { onLine: false });
+    warmStaffPages([pageFile(load)]);
+    vi.advanceTimersByTime(60_000);
     vi.stubGlobal('navigator', { connection: { saveData: true } });
-    warmStaffPages([load]);
+    warmStaffPages([pageFile(load)]);
     vi.advanceTimersByTime(60_000);
     expect(load).not.toHaveBeenCalled();
   });
@@ -91,7 +142,7 @@ describe('loading them', () => {
   it('a file that is gone is nobody\'s unhandled error', async () => {
     vi.useFakeTimers();
     const load = vi.fn(() => Promise.reject(new TypeError('gone')));
-    warmStaffPages([load]);
+    warmStaffPages([pageFile(load)]);
     await vi.advanceTimersByTimeAsync(WARM_AFTER_MS);
     expect(load).toHaveBeenCalledTimes(1);
   });

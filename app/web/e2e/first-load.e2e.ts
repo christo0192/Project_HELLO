@@ -34,14 +34,30 @@ for (const [path, file, heading] of [
     await page.goto(path);
     await expect.poll(() => asked).toBe(1);
     await expect.poll(() => files.includes('Layout') && files.includes(file)).toBe(true);
+    // Until here the files were only asked for; let them arrive.
+    await page.waitForLoadState('networkidle').catch(() => undefined);
     // The files are here and the answer is not: the person sees the check, and no data was asked for.
     await expect(page.getByText(/Checking (?:access|session)…/)).toBeVisible();
     expect(await page.locator('h1').count()).toBe(0);
     expect(app.calls.filter((call) => call.url.startsWith('/api/') && call.url !== '/api/me')).toEqual([]);
     expect(files.filter((name) => name === 'AskHikuPage' || name === 'MissionControlPage')).toEqual([]);
 
+    // A loading state that React shows for a file stays for 300 ms, so none may come between the answer and the page.
+    await page.evaluate(() => {
+      const seen: string[] = [];
+      Object.assign(window, { loadingPanels: seen });
+      new MutationObserver((changes) => {
+        for (const change of changes) for (const node of change.addedNodes) {
+          if (!(node instanceof HTMLElement) || document.querySelector('h1')) continue;
+          for (const panel of [node, ...node.querySelectorAll('[role="status"]')]) {
+            if (panel.getAttribute('role') === 'status' && /^(?:Checking|Loading…)/.test(panel.textContent ?? '')) seen.push(panel.textContent ?? '');
+          }
+        }
+      }).observe(document.body, { childList: true, subtree: true });
+    });
     answer();
     await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { loadingPanels: string[] }).loadingPanels)).toEqual([]);
     await app.settle();
     expect(asked).toBe(1);
     // The two pages people move to most follow by themselves.

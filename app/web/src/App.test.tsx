@@ -572,7 +572,7 @@ describe('App route wiring: the shared viewer (M039)', () => {
   it('lands a shared viewer at / on "Shared with you", which says the same line when nothing is shared', async () => {
     renderApp('/');
     expect(
-      await screen.findByText('You only have access to shared candidate links. Open the link you were sent.'),
+      await screen.findByText('You only have access to shared candidate links. Open the link you were sent.', {}, { timeout: 5000 }),
     ).toBeInTheDocument();
     expect(window.location.pathname).toBe('/buckets');
     expectNoShell();

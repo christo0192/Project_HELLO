@@ -273,6 +273,9 @@ async function resolveAccess(): Promise<AccessAnswer> {
   }
 }
 
+/** How long an open question is shared before the next asker sends its own. */
+export const SHARE_QUESTION_MS = 10_000;
+
 /* ── Provider ──────────────────────────────────────────────────────── */
 
 export function AuthProvider({
@@ -342,21 +345,34 @@ export function AuthProvider({
    * state). `isRoleLoading` brackets the request so no data renders first.
    */
   /**
-   * The question to the server that is still open, and the user it was asked for. The sign-in library announces a
-   * return from Google while the restored session is already asking: both wait for the one answer.
+   * The question to the server that is still open, and the sign-in it was asked for. The sign-in library announces
+   * a return from Google while the restored session is already asking: both wait for the one answer. Only a young
+   * question is shared, so that one that hangs does not hold back the next.
    */
-  const openQuestionRef = useRef<{ userId: string; answer: Promise<AccessAnswer> } | null>(null);
-  const askAccess = useCallback((): Promise<AccessAnswer> => {
-    const userId = sessionUserIdRef.current;
-    if (userId === null) return resolveAccess();
-    if (openQuestionRef.current?.userId === userId) return openQuestionRef.current.answer;
-    const question = { userId, answer: resolveAccess() };
-    openQuestionRef.current = question;
-    void question.answer.then(() => {
-      if (openQuestionRef.current === question) openQuestionRef.current = null;
-    });
-    return question.answer;
-  }, []);
+  const openQuestionRef = useRef<{ number: number; signIn: string; since: number; answer: Promise<AccessAnswer> } | null>(null);
+  const questionsRef = useRef(0);
+  /** The newest question the server has decided. */
+  const decidedRef = useRef(0);
+  /** Raised by every sign-out: the same person signing in again is a new sign-in. */
+  const signOutsRef = useRef(0);
+  const currentSignIn = useCallback(() => `${signOutsRef.current}:${sessionUserIdRef.current ?? ''}`, []);
+  /**
+   * The answer, or null when there is nothing to apply: the sign-in it was asked for is over, so it is about
+   * somebody else, or the server has decided a newer question already.
+   */
+  const askAccess = useCallback(async (): Promise<AccessAnswer | null> => {
+    const signIn = currentSignIn();
+    let question = openQuestionRef.current;
+    if (question === null || question.signIn !== signIn || Date.now() - question.since > SHARE_QUESTION_MS) {
+      question = { number: (questionsRef.current += 1), signIn, since: Date.now(), answer: resolveAccess() };
+      openQuestionRef.current = question;
+    }
+    const answer = await question.answer;
+    if (openQuestionRef.current === question) openQuestionRef.current = null;
+    if (currentSignIn() !== signIn || question.number < decidedRef.current) return null;
+    if (answer.kind !== 'failed') decidedRef.current = question.number;
+    return answer;
+  }, [currentSignIn]);
 
   /** User id the current `role` was resolved for (null until resolved). */
   const roleUserIdRef = useRef<string | null>(null);
@@ -368,6 +384,7 @@ export function AuthProvider({
    */
   const applyGatedAnswer = useCallback(
     (answer: AccessAnswer, sessionUserId: string | null): void => {
+      setRoleCheckFailed(answer.kind === 'failed');
       switch (answer.kind) {
         case 'staff':
           setRole(answer.me.role);
@@ -396,7 +413,6 @@ export function AuthProvider({
           setPrincipal(null);
           setMe(null);
           roleUserIdRef.current = null;
-          setRoleCheckFailed(true);
           return;
       }
     },
@@ -406,14 +422,16 @@ export function AuthProvider({
   const refreshRole = useCallback(async (): Promise<void> => {
     setIsRoleLoading(true);
     setRoleCheckFailed(false);
-    // Whoever this was resolved for before, it is re-decided now.
+    // Whoever this was resolved for before, it is re-decided now. No quiet re-check until then: it would not
+    // open the gate again.
     setPrincipal(null);
+    roleUserIdRef.current = null;
     const sessionUserId = sessionUserIdRef.current;
-    try {
-      applyGatedAnswer(await askAccess(), sessionUserId);
-    } finally {
-      setIsRoleLoading(false);
-    }
+    const answer = await askAccess();
+    // Null: a newer sign-in or question owns the gate, or has opened it already.
+    if (answer === null) return;
+    applyGatedAnswer(answer, sessionUserId);
+    setIsRoleLoading(false);
   }, [applyGatedAnswer, askAccess, setPrincipal]);
 
   /**
@@ -432,7 +450,7 @@ export function AuthProvider({
   const refreshRoleInBackground = useCallback(async (): Promise<void> => {
     const sessionUserId = sessionUserIdRef.current;
     const answer = await askAccess();
-    if (sessionUserIdRef.current !== sessionUserId) return;
+    if (answer === null) return;
     switch (answer.kind) {
       case 'staff':
         setRole(answer.me.role);
@@ -530,8 +548,8 @@ export function AuthProvider({
     // cancelled and every cached answer forgotten, so nothing of this person's outlives the sign-out.
     if (queryClient) dropQueryCache(queryClient);
     cacheUserIdRef.current = null;
-    // An answer asked for with the old sign-in never serves the next one.
-    openQuestionRef.current = null;
+    // An answer asked for with the old sign-in neither serves the next one nor is applied to it.
+    signOutsRef.current += 1;
 
     // Unsubscribe Realtime subscriptions before clearing session.
     if (subscriptionRef.current) {
@@ -548,6 +566,7 @@ export function AuthProvider({
     setMe(null);
     sessionUserIdRef.current = null;
     setIsLoading(false);
+    setIsRoleLoading(false);
 
     await supabase.auth.signOut();
   }, [setPrincipal, setMe, queryClient]);
@@ -653,11 +672,10 @@ export function AuthProvider({
 
         // ADR-0011: role resolves for any valid session, not only aal2.
         if (!cancelled) setIsRoleLoading(true);
-        try {
-          const answer = await askAccess();
-          if (!cancelled) applyGatedAnswer(answer, sessionUserId);
-        } finally {
-          if (!cancelled) setIsRoleLoading(false);
+        const answer = await askAccess();
+        if (!cancelled && answer !== null) {
+          applyGatedAnswer(answer, sessionUserId);
+          setIsRoleLoading(false);
         }
       }
 
@@ -698,7 +716,7 @@ export function AuthProvider({
       }
 
       if (_event === 'SIGNED_OUT') {
-        openQuestionRef.current = null;
+        signOutsRef.current += 1;
         setAal(null);
         setRole(null);
         setPrincipal(null);
