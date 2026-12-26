@@ -17,7 +17,7 @@ however long it takes. Only a close that hangs with no job left is ended by os._
 THE EXIT CODE decides what follows. RESTART_EXIT: the parent starts a fresh worker. FAULT_EXIT, or any code of
 a crash: the same, but FAULTS_MAX of these in a row, with no call and no sleep between them, and the parent
 ends with 0. 0: the parent ends with 0 too. A worker ends with 0 when it has had no good answer from the API
-for ten minutes (nobody could put it to sleep or give it a caller), or when it carries another agent's name.
+for ten minutes (nobody could put it to sleep or give it a caller), or when it would register under another name.
 After exit 0 Fly (restart policy on-failure) leaves the machine stopped, so nothing stays awake for nobody. The
 API's sweep finds the stopped machine, starts it a few times and then waits for the next morning.
 
@@ -641,8 +641,10 @@ def worker() -> None:
             if http_post(body, connect_timeout=2.0, answer_timeout=2.0) is not None:
                 return
 
-    if not os.environ.get("PHONE_AGENT_NAME", "").strip().startswith(AGENT_NAME_START):
-        # A secret beats the file. Under the outbound name LiveKit would give this machine outbound calls.
+    own_name = os.environ.get("PHONE_AGENT_NAME", "").strip().startswith(AGENT_NAME_START)
+    if not own_name or os.environ.get("PHONE_PER_MACHINE_AGENT_NAME", "").strip().lower() == "true":
+        # A secret beats the file. Under the outbound name LiveKit would give this machine outbound calls;
+        # under a name of its own (agent.py adds the machine id) no caller would ever reach it.
         say("inbound_wrong_agent_name")
         report_loading()
         http_post(

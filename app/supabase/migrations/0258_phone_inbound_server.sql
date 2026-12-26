@@ -160,6 +160,7 @@ $$;
 create or replace function screening_v2.phone_inbound_server_clocks()
 returns trigger
 language plpgsql
+security definer
 set search_path = pg_catalog, screening_v2
 as $$
 declare
@@ -268,6 +269,8 @@ comment on function screening_v2.phone_inbound_server_take(text, timestamptz) is
 
 -- Gives the machine back. After `registered` only the claim goes: the worker may be on the call, so the
 -- phase stays, nothing else can take the machine, and the worker leaves by itself when no job comes.
+-- The hook of 0256 gets no time and no phone function reads the clock, so updated_at stays that of the claim:
+-- the count of awake seconds misses the seconds in between, nothing else reads it.
 create or replace function screening_v2.phone_inbound_server_release(p_call_uuid text)
 returns void
 language plpgsql
@@ -284,8 +287,7 @@ begin
          claim_kind          = null,
          claimed_at          = null,
          claim_prev_phase    = null,
-         claim_prev_phase_at = null,
-         updated_at          = greatest(s.updated_at, clock_timestamp())
+         claim_prev_phase_at = null
    where s.claim_call_uuid = p_call_uuid
      and s.claim_kind = 'call';
 end;
@@ -421,17 +423,24 @@ begin
   case v_event
     when 'loading' then
       -- A new process: whatever the old one held is gone. idle_since keeps its first time, so the sweep sees
-      -- how long a machine that starts over and over has been at it, also when it parks in between.
+      -- how long a machine that starts over and over has been at it, also when it parks in between. After
+      -- `registered` it starts again: the worker was on a call, and its goodbye was not heard.
       if v.claim_kind = 'check' then
         v.last_check_ok := null; v.last_check_code := 'cold_boot';
       end if;
       v.claim_call_uuid := null; v.claim_kind := null; v.claimed_at := null;
+      if v.phase = 'registered' then
+        v.idle_since := p_now;
+      end if;
       if v.phase <> 'loading' then
         v.phase := 'loading'; v.phase_at := p_now;
       end if;
       v.want_start := false;
     when 'parked' then
       if v.claim_call_uuid is null and v.phase <> 'parked' then
+        if v.phase = 'registered' then
+          v.idle_since := p_now;
+        end if;
         v.phase := 'parked'; v.phase_at := p_now;
       end if;
       if v.last_check_ok is null and v.last_check_at is not null and v.last_check_code = 'cold_boot' then

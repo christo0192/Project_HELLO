@@ -817,6 +817,12 @@ class ParentTest(unittest.TestCase):
                 self.assertEqual(len({p["boot_id"] for p in posts}), 1)
         self.assertIn("inbound_wrong_agent_name", self.out.getvalue())
         self.assertNotIn("phone-screener", self.out.getvalue())
+        # The same for a name per machine: the API sends the caller to the plain name.
+        with mock.patch.dict(os.environ, {"PHONE_AGENT_NAME": "phone-inbound", "PHONE_PER_MACHINE_AGENT_NAME": " True "}), mock.patch.object(
+            w, "http_post", return_value={"ok": True}
+        ), contextlib.redirect_stdout(self.out), mock.patch.dict(sys.modules, {"agent": None}), self.assertRaises(SystemExit) as end:
+            w.worker()
+        self.assertEqual(end.exception.code, 0)
         for name in ("phone-inbound", "phone-inbound-test"):
             with self.subTest(name), mock.patch.dict(os.environ, {"PHONE_AGENT_NAME": name}), mock.patch.object(
                 w, "http_post", return_value={"ok": True}

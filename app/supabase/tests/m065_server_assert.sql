@@ -212,6 +212,22 @@ begin
   perform _m065s.ok('S07 silent after the start', _m065s.sweep('started', 700) = '-' and _m065s.sweep('started', 731) = 'stop'
                     and not (_m065s.r()).want_start);
 
+  -- A call of half an hour whose end was not heard (the API was starting again): the time of the call is not idle.
+  perform _m065s.parked();
+  perform _m065s.take('a', 10);
+  perform _m065s.post('registered', 12);
+  perform _m065s.post('loading', 1900, 'b0000002');
+  perform _m065s.ok('S07 loading after a long call', _m065s.sweep('started', 1910) = '-');
+  perform _m065s.post('parked', 1930, 'b0000002');
+  perform _m065s.ok('S07 parked after a long call', _m065s.sweep('started', 1960) = '-' and _m065s.take('b', 1961));
+  perform _m065s.parked();
+  perform _m065s.take('a', 10);
+  perform _m065s.post('registered', 12);
+  perform screening_v2.phone_inbound_server_release(_m065s.cu('a'));
+  perform _m065s.post('parked', 1930, 'b0000002');
+  perform _m065s.ok('S07 the same when only parked is heard', _m065s.sweep('started', 1960) = '-' and _m065s.sweep('started', 2529) = '-');
+  perform _m065s.ok('S07 and from then on it counts', _m065s.sweep('started', 2530) = 'stop');
+
   -- ── S09 callers who come and go do not hide a machine that hangs ───
   perform _m065s.parked();
   for i in 1..9 loop
@@ -627,18 +643,18 @@ do $$
 declare f record; n integer := 0;
 begin
   for f in
-    select p.oid, p.proname, p.prosecdef, p.prosrc, p.proconfig, p.prorettype = 'trigger'::regtype as is_trigger
+    select p.oid, p.proname, p.prosecdef, p.prosrc, p.proconfig
       from pg_proc p where p.pronamespace = 'screening_v2'::regnamespace
        and (p.proname like 'phone\_inbound\_server%' or p.proname like 'phone\_inbound\_pilot%'
             or p.proname in ('phone_inbound_wake','phone_inbound_claim_ttl','phone_inbound_suspend_ttl','phone_inbound_calling_seconds'))
   loop
     n := n + 1;
-    perform _m065s.ok('S20 definer ' || f.proname, f.prosecdef or f.is_trigger);
+    perform _m065s.ok('S20 definer ' || f.proname, f.prosecdef);
     perform _m065s.ok('S20 closed ' || f.proname, not has_function_privilege('anon', f.oid, 'execute')
                       and not has_function_privilege('authenticated', f.oid, 'execute'));
     perform _m065s.ok('S20 path ' || f.proname, 'search_path=pg_catalog, screening_v2' = any (f.proconfig));
-    perform _m065s.ok('S20 no clock ' || f.proname, f.proname = 'phone_inbound_server_release'
-                      or f.prosrc !~* '\m(now\(\)|clock_timestamp|current_timestamp|localtimestamp|statement_timestamp)');
+    perform _m065s.ok('S20 no clock ' || f.proname, 
+                      f.prosrc !~* '\m(now\(\)|clock_timestamp|current_timestamp|localtimestamp|statement_timestamp)');
     perform _m065s.ok('S20 no catch-all ' || f.proname, f.prosrc !~* 'when\s+others');
   end loop;
   perform _m065s.ok('S20 all found', n = 16, n::text);
