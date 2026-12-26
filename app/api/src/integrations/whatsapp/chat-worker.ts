@@ -293,7 +293,8 @@ export async function runChatTick(deps: {
       continue;
     }
     if (item.natural === true && asksAgain(proposal, item, history)) {
-      const key = await settleAgain(deps, item, clock);
+      // N54: what the fixed line would have flagged for the team is flagged all the same
+      const key = await settleAgain(deps, item, clock, proposal.kind === 'handoff' || proposal.kind === 'fallback');
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
       continue;
     }
@@ -448,10 +449,11 @@ async function settleAgain(
   deps: { store: WhatsappStore; bookExcludePhoneParsing?: () => boolean; log?: (event: string, fields: Record<string, string | number | boolean>) => void },
   item: ClaimedChat,
   clock: () => Date,
+  team: boolean,
 ): Promise<string> {
   const now = clock().toISOString();
   if (typeof deps.store.chatSettleAgain === 'function') {
-    const settled = await deps.store.chatSettleAgain(item.thread_id, item.claimed_at, phoneParsingHeld(deps), now);
+    const settled = await deps.store.chatSettleAgain(item.thread_id, item.claimed_at, phoneParsingHeld(deps), now, team);
     if (settled.status === 'ok') return `again_${typeof settled.sent === 'string' && /^[a-z0-9_]{1,40}$/.test(settled.sent) ? settled.sent : 'unknown'}`;
     if (settled.status === 'superseded') return 'superseded';
     deps.log?.('whatsapp_chat_again_unsettled', { code: typeof settled.status === 'string' ? settled.status : 'bad_answer' });

@@ -469,6 +469,27 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await state(p)).toMatchObject({ answer: 'yes', pending_confirm: null, closed: false, dialable: true });
     });
 
+    it('N54, N55, N56: "na" never closes at once, "yes call" never stops the number, and a wish for a person is seen though the time goes again', async () => {
+      await natural(true);
+      for (const word of ['na', 'mat karo', 'ok not interested']) {
+        const p = await person('cold');
+        expect((await talk(p, word))[0], word).toContain('not interested in this role?');
+        expect(await state(p), word).toMatchObject({ closed_reason: null, closed: false, pending_confirm: 'no', dialable: false });
+      }
+      const q = await person('warm');
+      const asked = await talk(q, 'please dont call me again');
+      expect(asked).toHaveLength(1); expect(asked[0]).toContain('stop all calls');
+      expect(await talk(q, 'yes call')).toEqual(asked);
+      expect(await state(q)).toMatchObject({ pending_confirm: 'stop', closed: false, dialable: false });
+      await talk(q, 'yes');
+      expect(await state(q)).toMatchObject({ dialable: false, closed: true });
+      const r = await person('warm');
+      const time = await talk(r, 'tomorrow 5 pm');
+      await db.query("update screening_v2.whatsapp_threads set needs_team = false where id = (select id from screening_v2.whatsapp_threads order by created_at desc limit 1)");
+      expect(await talk(r, 'I want to talk to a human', { action: 'handoff', reply: '' })).toEqual(time);
+      expect(await state(r)).toMatchObject({ needs_team: true, booked: null });
+    });
+
     it('N26: an unsure stop on one application holds the calls of the other one until it is answered', async () => {
       for (const value of [false, true]) {
         await natural(value);

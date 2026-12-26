@@ -101,6 +101,10 @@ export interface InboundNatural {
   ans?: 'yes' | 'ok' | 'want' | 'no' | 'not_int' | 'thumb';
   /** `ans: 'yes'` in the plain English words only (N6). */
   plain?: true;
+  /** `ans: 'yes'` that speaks of a call: never a yes to "stop all calls?" (N56). */
+  call?: true;
+  /** Only a filler ("hmm", "..."): no answer to anything (N59). */
+  filler?: true;
   /** A message we cannot read: a voice note, a file, anything else. */
   mtype?: 'voice' | 'file' | 'other';
   /** "1", "2", "3" typed, or a tap on that application. */
@@ -188,7 +192,8 @@ export interface WhatsappStore {
   /** End a turn with nothing sent (set by natural-turns.ts only). */
   chatFinish?(threadId: string, claimedAt: string, now: string): Promise<Json>;
   /** N44: end a turn with the open question again, or what is true about the call (set by natural-turns.ts only). */
-  chatSettleAgain?(threadId: string, claimedAt: string, xpp: boolean, now: string): Promise<Json>;
+  /** `team` (N54): the turn asked for a person or could not be answered; the team sees it though the time goes again. */
+  chatSettleAgain?(threadId: string, claimedAt: string, xpp: boolean, now: string, team?: boolean): Promise<Json>;
 }
 
 export type NaturalSettleFn = 'chat' | 'tap' | 'book' | 'lexy' | 'again' | 'finish';
