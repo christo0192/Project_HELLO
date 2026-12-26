@@ -403,6 +403,7 @@ _NOT_FOR_GOOD_RE = re.compile(
     r"\b(?:do not|don't|dont) call (?:me an? (?!second\b|third\b|hundred\b)|it\b|this (?!number|phone|line|again|any ?more|ever|please)[a-z])|"
     r"\b(?:did|have|has) (?:you|they|anyone|anybody|someone|somebody)(?: (?:guys|people|already|just|not|really))* "
     r"(?:removed?|deleted?|take|taken|block(?:ed)?|stop(?:ped)?)\b[^.!?]{0,80}\?|"
+    r"\b(?:never|do not|don't|dont|not) stop (?:calling|phoning|ringing|contacting)(?: (?:me|us))?\b|"
     rf"(?:{_DONT_CALL}|\bstop calling) (?:again and again\b|and (?:tell|talk|say|explain|listen|speak)\b)|"
     rf"{_DONT_CALL} (?:again (?!now\b|right now\b)(?:please )?)?{_LIMIT}", re.IGNORECASE)
 _FOR_GOOD_RE = re.compile(r"\b(?:again|ever|anymore|any more|never|stop)\b", re.IGNORECASE)
@@ -419,7 +420,7 @@ def without_a_passing_no(text: Any) -> str:
 #: decide no stop, because a false one blocks a number for good; the judge does.
 _TIME_IN_TURN_RE = re.compile(
     r"[.,;] *(?:please |just )?call me\b(?! (?:again|any ?more|one more|once more))|"
-    r"\b(?:i(?:'ll| will| shall) (?:call|ring|phone)|(?:other|another|different|dusre|doosre|second) (?:number|phone)|later|until|till|tak|baad (?:mein|me)|for now|for (?:the )?(?:(?:next|a few|a|an|one|two|three|four|five|six|half an|"
+    r"\b(?:i(?:'ll| will| shall) (?:call|ring|phone)(?! the police| police)|(?:other|another|different|dusre|doosre|second) (?:number|phone)|later|until|till|tak|baad (?:mein|me)|for now|for (?:the )?(?:(?:next|a few|a|an|one|two|three|four|five|six|half an|"
     r"some|\d+) )+(?:minutes?|mins?|hours?|days?|weeks?|months?|time)|in (?:an?|one|two|half an|\d+) (?:hours?|minutes?|mins?))\b|"
     "\u092c\u093e\u0926 \u092e\u0947\u0902|\u0905\u092d\u0940| \u0924\u0915", re.IGNORECASE)
 #: The same beside a Hindi order, where the time stands in front of it.

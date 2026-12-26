@@ -36,14 +36,14 @@ class Readers(unittest.TestCase):
         "बाद में कॉल मत करना, अभी बात करो.", "कॉल मत काटो.", "Did you remove my number?",
         "Don't call this a scam, I was only asking.", "Don't call me, I will call you back in the evening.",
         "Don't call me on this phone, use my other number.", "Stop calling and tell me what you want.",
-        "Don't call me again and again, tell me now.", "Don't ring me during class.", "Don't call me so early.",
+        "Don't call me again and again, tell me now.", "Don't ring me during class.", "Never stop calling me.", "Don't call me so early.",
     )
     STOPS = (
         "Stop calling me.", "Don't call me.", "Don't call me again, I am driving.", "Stop calling me every day.",
         "Don't call me on this number.", "Yes it's me, I told you not to call me.",
         "Yes, this is she, and I want you to stop calling.", "Yes it's me and I don't want to get calls from you people.",
         "Would you please not call me again?", "If you call again I will complain to the police.",
-        "Don't you dare call me again.", "Mujhe call mat kiya karo.", "Band karo mujhe call karna.",
+        "Don't you dare call me again.", "Don't call me. I will call the police.", "Mujhe call mat kiya karo.", "Band karo mujhe call karna.",
         "Mera number apni list se hata dijiye.", "मुझे कॉल मत किया करो.", "कृपया मुझे कॉल न करें.",
         "मेरा नंबर हटा दीजिए.", "कॉल करना बंद कीजिए.",
     )
