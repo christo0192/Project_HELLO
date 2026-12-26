@@ -459,6 +459,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(String((given.at(-1) as { call_status?: unknown }).call_status ?? JSON.stringify(given.at(-1)))).toContain('No call goes out until they do');
       expect((await talk(p, 'ok'))[0]).toContain('not interested in this role?');
       expect(await state(p)).toMatchObject({ pending_confirm: 'no', dialable: false });
+      min(15); expect(await send()).toEqual([]);
       await tap(p, 'Call me');
       expect(await state(p)).toMatchObject({ answer: 'yes', pending_confirm: null, closed: false, dialable: true });
     });

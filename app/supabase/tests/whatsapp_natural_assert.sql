@@ -1544,6 +1544,37 @@ begin
 end;
 $$;
 
+-- a "Yes, call me now" tap, then "no": the follow-up of the tap ("I couldn't call you", "I'll call you soon") stays
+-- away while the question is open; the same for a tap on the other application of a number asked about STOP
+do $$
+declare s constant text := 'S24b_tap_followup'; e uuid; b uuid; d integer := 200; w text;
+begin
+  e := _wn.cold('wn-s24t', '24902', _wn.at(d, 0));
+  perform _wn.on(true); perform _wn.book(true); perform _wn.tap(true);
+  perform _wn.tap_btn(e, 'yes', _wn.at(d, 5), '{"tap":true}'); perform _wn.send_all(_wn.at(d, 5));
+  perform _wn.ok(s, 'stamped', (_wn.thread(e)).tap_outcome = 'stamped' and (_wn.thread(e)).tap_followup_at is null, to_jsonb(_wn.thread(e))::text);
+  begin
+    perform screening_v2.whatsapp_tap_followups(_wn.at(d, 30), 50);
+    perform _wn.ok(s, 'without_a_question_as_today', _wn.replies(e, 'tap_lapsed') = 1);
+    raise exception using errcode = 'WN002';
+  exception when sqlstate 'WN002' then null; end;
+  perform _wn.say(e, 'no', _wn.at(d, 8)); perform _wn.send_all(_wn.at(d, 8));
+  foreach w in array array['30', '700'] loop
+    perform screening_v2.whatsapp_tap_followups(_wn.at(d, w::integer), 50);
+    perform _wn.ok(s, 'no_followup/' || w, (select bool_and(m.reply_code not like 'tap_%' or m.created_at <= _wn.at(d, 5))
+      from screening_v2.whatsapp_messages m where m.thread_id = _wn.tid(e)));
+  end loop;
+  perform _wn.tap_btn(e, 'keep', _wn.at(d, 31));
+  perform _wn.ok(s, 'keep_is_dialled', screening_v2.phone_due_row_dialable(e, _wn.at(d, 32)));
+  perform _wn.tap_btn(e, 'yes', _wn.at(d, 33), '{"tap":true}');
+  perform _wn.ok(s, 'a_new_tap_is_followed_up', (_wn.thread(e)).tap_at = _wn.at(d, 33) and (_wn.thread(e)).tap_followup_at is null,
+    to_jsonb(_wn.thread(e))::text);
+  b := _wn.second(e, 'wn-s24u', 'Support Associate', _wn.at(d, 34));
+  perform screening_v2.whatsapp_queue_reply(_wn.tid(b), 'confirm_stop', _wn.at(d, 35));
+  perform _wn.ok(s, 'stop_settles_the_other_tap', (_wn.thread(e)).tap_followup_at = _wn.at(d, 35));
+end;
+$$;
+
 -- ═════════════════════════════════════════════════════════════════════
 -- S25 (N26) an open "stop all calls and messages?" holds every application of the number
 -- ═════════════════════════════════════════════════════════════════════

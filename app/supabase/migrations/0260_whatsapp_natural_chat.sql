@@ -170,6 +170,16 @@ as $$
 begin
   if new.purpose = 'reply' and new.voice is null and screening_v2.whatsapp_natural_on() then
     new.voice := 'en';
+    -- A question that holds the calls (N25, N26) settles an earlier "call me now" on the threads it holds: no "I
+    -- couldn't call you just now" and no "I'll call you soon" while it is open. Skip locked: never waits for a thread.
+    if new.reply_code in ('confirm_no', 'confirm_stop', 'lexy_confirm_stop') then
+      update screening_v2.whatsapp_threads set tap_followup_at = new.created_at
+       where id in (select t.id from screening_v2.whatsapp_threads t
+                     where t.recipient_sha256 = new.recipient_sha256
+                       and (new.reply_code <> 'confirm_no' or (t.id = new.thread_id and t.lane = 'cold'))
+                       and t.tap_at is not null and t.tap_followup_at is null
+                     order by t.id for update skip locked);
+    end if;
   end if;
   return new;
 end;
@@ -2122,7 +2132,7 @@ comment on function screening_v2.set_whatsapp_natural_switch(boolean, integer, u
   '0260 "Natural chat": the owner''s switch; version checked, audited as ''natural''. The API env flag '
   'WHATSAPP_NATURAL_ENABLED is the deploy arm.';
 comment on function screening_v2.whatsapp_natural_voice_set() is
-  '0260 "Natural chat": before insert, a reply row gets voice en while the switch is on; nothing otherwise.';
+  '0260 "Natural chat": before insert, a reply row gets voice en while the switch is on; nothing otherwise. A question that holds calls also settles an earlier tap follow-up.';
 comment on function screening_v2.whatsapp_natural_voices(uuid[]) is
   '0260 "Natural chat": the voice of up to 1000 message rows, by id. Codes only.';
 comment on function screening_v2.whatsapp_natural_kind(text, text, text, text, text) is
