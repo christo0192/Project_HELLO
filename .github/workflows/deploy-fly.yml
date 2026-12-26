@@ -298,7 +298,7 @@ jobs:
           sql="select count(*)::int as live_inbound from screening_v2.phone_call_attempts where kind = 'inbound' and (state in ('admitted','ringing','answered_unclassified','human','machine') or ended_at > now() - interval '5 minutes')"
           n=""
           if [ -n "${SUPABASE_DB_URL:-}" ] \
-             && out="$(npx --yes supabase@2.118.0 db query --db-url "$SUPABASE_DB_URL" --output-format json "$sql" 2>/dev/null)"; then
+             && out="$("$RUNNER_TEMP/supabase-cli/2.118.0/supabase" db query --db-url "$SUPABASE_DB_URL" --output-format json "$sql" 2>/dev/null)"; then
             n="$(printf '%s\n' "$out" | grep -oE '"live_inbound"[[:space:]]*:[[:space:]]*[0-9]+' \
                    | grep -oE '[0-9]+$' | head -n 1 || true)"
           fi
