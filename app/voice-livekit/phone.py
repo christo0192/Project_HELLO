@@ -8940,7 +8940,6 @@ async def run_phone_gate(
             for heard in consent_reply_out or []:
                 _note_who_spoke(heard)
             if decision == CLASSIFY_OPT_OUT:
-                ended_on = ended_on or (consent_reply_out or [""])[-1]
                 not_the_candidate = not_the_candidate or phone_inbound.stranger_in_a_stop(ended_on, inbound_names) or (
                     line in inbound_name_lines and phone_inbound.opens_with_no(ended_on))
             not_the_candidate = not_the_candidate or inbound_stranger[0]
@@ -9789,6 +9788,12 @@ async def run_phone_gate(
             inbound_stranger[0] = True
             _phase("not_the_candidate")
 
+    def _note_consent_reply() -> None:
+        """M065: from here on the last reply is the one to the consent line,
+        and a "no" in it answers that line, not the name question."""
+        if inbound is not None and consent_reply_out:
+            inbound_last[:] = ["", str(consent_reply_out[-1] or "")]
+
     def _the_candidate_speaks() -> None:
         """M065: the candidate is on the line after all, so the call is theirs."""
         inbound_name_passed[0] = True
@@ -10598,6 +10603,7 @@ async def run_phone_gate(
                     "unknown_event", error_type="phone_consent_endpointing",
                     schema="restore_failed", duration_sec=normal_max,
                 )
+    _note_consent_reply()
     if decision == CLASSIFY_END_REQUESTED:
         return await _end_before_consent()
     if inbound is not None and decision == CLASSIFY_CALLBACK_REQUESTED and consent_reply_out:
@@ -10620,6 +10626,7 @@ async def run_phone_gate(
             raise
         except Exception:  # noqa: BLE001 — a timeout or a broken reader is never consent
             decision, deferral_schema = CLASSIFY_DEFERRED_PRE_DISCLOSURE, "consent_classify_failed"
+        _note_consent_reply()
         if decision == CLASSIFY_END_REQUESTED:
             return await _end_before_consent()
     if decision == CLASSIFY_CALLBACK_REQUESTED and consent_reply_out:
@@ -10976,7 +10983,7 @@ MIDCALL_OPT_OUT = "opt_out"
 MIDCALL_WITHDRAW_EXPLICIT = "withdraw_explicit"
 MIDCALL_DECLINE = "decline"
 #: M065: it sounds like a stop and is not surely one. Nothing ends and nothing
-#: is stored: the withdrawal confirmation asks (at most once in a call).
+#: is stored: the withdrawal confirmation asks (at most twice in a call).
 MIDCALL_UNSURE = "unsure"
 
 WITHDRAWAL_REPLY_CONTINUE = "continue"

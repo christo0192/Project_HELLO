@@ -844,7 +844,7 @@ def nothing_but_the_order(text: Any) -> bool:
 _CALL_WORDS = r"(?:call|calls|calling|called|phone|phoned|phoning|ring|rung|ringing|contact|contacted|contacting|message|messages|disturb|bother)"
 _HINDI_CALL = "(?:\u0915\u0949\u0932|\u0915\u093e\u0932|\u092b\u094b\u0928|\u092b\u093c\u094b\u0928|\u095e\u094b\u0928)"
 #: Anything that sounds like a wish to hear no more from us. Wide on purpose:
-#: it only ever costs the confirmation question, once in a call.
+#: it only ever costs the confirmation question, twice in a call at most.
 _SOUNDS_LIKE_A_STOP_RE = re.compile(
     r"\b(?:on|in|to|into|onto) (?:your |the |a )?(?:\w+ )?(?:do[- ]not[- ](?:call|contact|disturb)|don't[- ]call|dnd|dnc|no[- ]call) (?:list|registry|register|service)\b|"
     r"\b(?:put|add|register|mark|place) (?:me|my number|this number) (?:\w+ ){0,3}(?:dnd|dnc|do not (?:call|contact|disturb))\b|"
@@ -1183,6 +1183,19 @@ def wants_another_time(text: Any, *, read_as_callback: bool, judged_busy: bool) 
     return not about_our_call or bool(_STILL_BUSY_RE.search(rest))
 
 
+#: "You keep calling the wrong person, stop it": no full order, and yet one.
+_WRONG_ONE_RE = re.compile(
+    r"\b(?:wrong|rong|worng|galat|ghalat) (?:number|no|num|nambar|person|banda|aadmi)\b|(?:\u0917\u0932\u0924|\u0917\u093c\u0932\u0924|\u0930\u0949\u0928\u094d\u0917|\u0930\u0949\u0902\u0917|\u0930\u093e\u0902\u0917) (?:\u0928\u0902\u092c\u0930|\u0928\u092e\u094d\u092c\u0930|\u0906\u0926\u092e\u0940|\u0907\u0902\u0938\u093e\u0928)", re.IGNORECASE)
+_BARE_STOP_RE = re.compile(
+    r"(?<!don't )(?<!do not )(?<!not )\bstop (?:it|this|that|doing (?:it|this|that))\b|\bband (?:karo|kar do|kijiye|kar dijiye|karein)\b|"
+    "(?:\u092c\u0902\u0926|\u092c\u0928\u094d\u0926) (?:\u0915\u0930\u094b|\u0915\u0930\u093f\u090f|\u0915\u0940\u091c\u093f\u090f|\u0915\u0940\u091c\u093f\u092f\u0947|\u0915\u0930\u0947\u0902|\u0915\u0930 (?:\u0926\u094b|\u0926\u0947\u0902|\u0926\u0940\u091c\u093f\u090f|\u0926\u0940\u091c\u093f\u092f\u0947))", re.IGNORECASE)
+
+
+def _complains_of_a_wrong_number(text: Any) -> bool:
+    said = str(text or "").replace("\u2019", "'")
+    return _WRONG_ONE_RE.search(said) is not None and _BARE_STOP_RE.search(said) is not None
+
+
 #: "Don't call this a wrong number": to call is to name something here.
 _NAMING_RE = re.compile(
     r"\b(?:do not|don't|dont|never|stop|wouldn't|would not|can't|cannot|won't|shouldn't)(?: (?:ever|just|please|you|dare|to))* "
@@ -1219,7 +1232,7 @@ def inbound_reader(classify: Callable[..., Any]) -> Callable[..., Any]:
             if said != str(text or "").replace("\u2019", "'"):
                 verdict = classify(said, **kwargs) if said.strip(" ,.") else phone.CLASSIFY_CALLBACK_REQUESTED
                 verdict = None if verdict == phone.CLASSIFY_HUMAN else verdict
-        if verdict == phone.CLASSIFY_OPT_OUT or asks_to_stop_calls(text):
+        if verdict == phone.CLASSIFY_OPT_OUT or asks_to_stop_calls(text) or _complains_of_a_wrong_number(text):
             return phone.CLASSIFY_OPT_OUT
         if verdict == phone.CLASSIFY_WRONG_NUMBER and classify(
                 without_wrong_number(text), **kwargs) == phone.CLASSIFY_OPT_OUT:

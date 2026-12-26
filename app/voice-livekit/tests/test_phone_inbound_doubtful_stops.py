@@ -216,12 +216,28 @@ class TheirRecording(_Gate):
             with self.subTest(call=text):
                 await self.ends([text], "candidate.opt_out")
                 await self.ends(["Hello?", text], "candidate.opt_out")
+                # At the consent line, behind another reply: this one ended the call.
+                await self.ends(["This is Priya"], "candidate.opt_out", consent=phone.CLASSIFY_OPT_OUT, consent_reply_out=[text])
+                await self.ends(["Hello?", "Yes, this is Priya."], "candidate.opt_out", consent=phone.CLASSIFY_OPT_OUT,
+                                consent_reply_out=[text])
 
     async def test_a_no_with_a_stop_means_not_her_only_at_the_name_question(self):
         await self.ends(["Hello?", "No, and don't call again."], "candidate.opt_out")
         await self.ends(["Hello?", "Stop calling me."], "candidate.opt_out", kept=True)
-        await self.ends(["Priya"], "candidate.opt_out", kept=True, consent=phone.CLASSIFY_OPT_OUT,
-                        consent_reply_out=["No, and don't call again."])
+        for before in (["Priya"], ["Hello?", "Yes, this is Priya."]):  # there a "no" answers the consent line
+            await self.ends(before, "candidate.opt_out", kept=True, consent=phone.CLASSIFY_OPT_OUT,
+                            consent_reply_out=["No, and don't call again."])
+
+    async def test_a_complaint_about_a_wrong_number_with_a_bare_stop(self):
+        for text in ("You keep calling the wrong person, stop it.", "Wrong number, stop this.", "Galat number hai, band karo.",
+                     "गलत नंबर है, बंद करो."):
+            with self.subTest(text=text):
+                self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT)
+                await self.ends([text], "candidate.opt_out")
+                await self.ends(["Hello?", text], "candidate.opt_out")
+        for text in ("Stop it.", "Wrong number.", "Is this a wrong number? Don't stop it.", "Don't call this a wrong number, stop it."):
+            with self.subTest(text=text):
+                self.assertNotEqual(read(text), phone.CLASSIFY_OPT_OUT)
 
     async def test_at_the_consent_question(self):
         for words, kept in (("No, I'm her father. Don't record me.", False), ("No, don't record me.", True),
