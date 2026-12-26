@@ -127,6 +127,24 @@ class ClosedQuestion(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(case.client.kw(DEFER)[0].get("inbound_deferral"), end)
                             self.assertFalse(any(ROLE in line for line in case.h.spoken))
 
+    async def test_a_form_of_address_behind_the_yes_is_no_relative(self):
+        for reply in ("Yes sister.", "Yes, brother.", "Yes yes brother.", "Yeah brother, go ahead.", "Haan bhaiya, boliye.",
+                      "Haan didi, bataiye.", "Yes sister, speaking.", "Haan bhai, bol raha hoon.", "Yes boss."):
+            for judge in ({reply: CONFIRMED}, None):
+                with self.subTest(reply=reply, judge=judge):
+                    self.assertEqual(await self.end(reply, judge), SELF)
+                    self.assertNotIn(inbound.repeat_question_text("Priya"), self.spoken)
+        reply = "Yes brother, who is this?"  # a yes with a question: as without the address
+        for asked_again in (False, True):
+            self.assertEqual(inbound.read_identity_reply(reply, "Priya", asked_again=asked_again),
+                             inbound.read_identity_reply("Yes, who is this?", "Priya", asked_again=asked_again))
+        for reply in ("Yes, brother speaking.", "Yes, this is the brother.", "Yes, sister this side.", "Yes, father.",
+                      "Yes, husband.", "Yes, mother."):
+            for judge in ({reply: CONFIRMED}, None):
+                with self.subTest(reply=reply, judge=judge):
+                    self.assertEqual(await self.end(reply, judge), UNCLEAR)
+            self.assertEqual(inbound.read_identity_reply(reply, "Priya", asked_again=True), inbound.IDENTITY_UNCLEAR)
+
     async def test_her_own_name_first_and_then_a_relative_is_no_no(self):
         for reply, ends in (("Yes, I'm Priya, Rahul's wife.", (SELF,)), ("Yes, this is Priya, Mr Sharma's daughter.", (SELF,)),
                             ("Priya speaking, I'm Rahul's sister.", (SELF, UNCLEAR))):

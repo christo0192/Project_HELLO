@@ -588,9 +588,14 @@ _REMINDS_US_RE = re.compile(
 #: "Take me off speaker", "you put me on hold, take me off": about this call.
 #: "Take me off the call list" is about our list.
 _ON_THE_PHONE = r"(?:(?:loud ?)?speaker(?: ?phone)?|hold|mute|bluetooth|video|camera|(?:head|ear|hand)(?:set|phones?|free)|conference|line|phone|call)"
+#: "... and off your list" lives on the same "take me": then nothing is removed.
+_AND_OFF_THE_LIST = (
+    r"(?!\W+(?:(?:and|or|also|then|now|please)\W+){0,4}(?:my (?:name|number) )?(?:(?:off|from)(?: of)? (?:your|the|this|that|all|any|every) (?:\w+ ){0,3}?"
+    r"(?:lists?|databases?|records?|systems?|registry|register|calls|calling|contacts?|directory)|your (?:\w+ )?(?:lists?|database))\b)")
 _OFF_THE_SPEAKER_RE = re.compile(
     rf"\btake (?:me|us|it|this|(?:the|my|this) (?:call|phone)) off(?: of)?(?: (?:the|this|that|your(?= (?:loud ?)?(?:speaker|hold|mute|video|camera|bluetooth|headset))))? {_ON_THE_PHONE}\b"
-    r"(?! (?:[\w']+ ){0,2}?(?:lists?|databases?|records?|systems?|registry|register|calls|calling|numbers?|book|directory|contacts?|sheet|schedule|queue|roster|logs?|campaign|rotation)\b)|"
+    r"(?! (?:[\w']+ ){0,2}?(?:lists?|databases?|records?|systems?|registry|register|calls|calling|numbers?|book|directory|contacts?|sheet|schedule|queue|roster|logs?|campaign|rotation)\b)"
+    rf"{_AND_OFF_THE_LIST}|"
     r"\bon (?:hold|mute|(?:loud ?)?speaker)\b.{0,30}?\btake (?:me|us|it) off\b(?= *(?:$|[.,!?;:]|(?:please|now|and|i|sir|madam)\b))", re.IGNORECASE)
 #: "Number hatao mat": the "not" behind the verb. "Hata do na" is an order, and
 #: in "number hatao mat call karo" the "mat" belongs to the call.
@@ -1868,9 +1873,11 @@ def only_family_name(text: Any, record_first_name: Any, *, asked_again: bool = F
 
 _PLACE = (r"(?:office|house|home|residence|ghar|shop|store|clinic|hospital|school|college|hostel|hotel|company|reception|"
           r"front desk|help ?desk|landline|security)")
+#: "Yes sister", "haan bhai" speak TO us and are no relative on the line, so
+#: brother and sister count only with "speaking" or "this is the".
 _SOMEBODY_ANSWERS_RE = re.compile(
     rf"\b(?:this is|it's|its|it is|i am|i'm|im|main|mai) (?:(?:the|a|an|his|her|their) (?:\w+ )?)?{_RELATIVE}\b|"
-    r"^(?:the )?(?:father|mother|dad|mom|mum|husband|wife|brother|sister|son|daughter|papa|mummy|pita|pati|patni)$|"
+    r"^(?:the )?(?:father|mother|dad|mom|mum|husband|wife|son|daughter|papa|mummy|pita|pati|patni)$|"
     r"\b(?:this is|it's|its|it is|you(?: have|'ve)? (?:reached|called)|yeh|ye) "
     rf"(?:(?!(?:from|at|in|me|my|about|for|near|on)\b)\w+ ){{0,3}}{_PLACE}(?: (?:number|phone|line|here|speaking|hai))?$|"
     rf"^(?:the )?{_PLACE}(?: (?:speaking|here|this side))?$")

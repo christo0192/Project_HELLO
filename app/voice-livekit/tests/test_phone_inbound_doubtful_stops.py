@@ -408,7 +408,7 @@ class HeardByTheSharedReader(unittest.TestCase):
         "Can you take me off speaker?", "Can you take me off hold?", "Please take me off hold.", "Take me off mute.",
         "Take me off the speaker please.", "Please take me off loudspeaker, I can't hear you.", "Take me off bluetooth.",
         "Can you take me off video?", "Take me off the headset.", "Take me off the line.", "Take me off the call.",
-        "Take me off your speaker.",
+        "Take me off your speaker.", "Take me off hold and off speaker please.",
         "You put me on hold, take me off.", "I am on hold. Take me off please.", "I am on speaker, please take me off.",
         "number hatao mat", "Number hatao mat yaar.", "Mera number hatao mat please sir.",
         "\u0928\u0902\u092c\u0930 \u0939\u091f\u093e\u0913 \u092e\u0924 \u0928\u093e", "Mera number hatao mat.", "Number delete karo mat.", "\u0928\u0902\u092c\u0930 \u0939\u091f\u093e\u0913 \u092e\u0924",
@@ -417,6 +417,7 @@ class HeardByTheSharedReader(unittest.TestCase):
     OFF_THE_LIST = (
         "Take me off your list.", "Take me off.", "Just take me off please.", "Take me off this thing, whatever list it is.",
         "Take me off speaker and take me off your list.", "You put me on hold, now take me off your list.",
+        "Take me off hold and off your list.", "Take me off speaker and off your calling list.",
         "Take me off your phone.", "Take me off your phone contacts.", "Take me off the call sheet.",
         "Take me off your phone calls.", "You put me on hold, take me off everything.", "Take me off the call list.", "Take me off your phone list.", "Take me off hold. Remove my number.",
         "Mera number hata do na.", "Number hatao mat call karo", "Mera number hata do, mat karo call",
