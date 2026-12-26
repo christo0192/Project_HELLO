@@ -567,8 +567,10 @@ class CompiledPythonTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             folder = os.path.realpath(folder)
             _write_fixture(folder, {
-                # Like anyio: parses its own source at import. Not a red case.
-                "agent.py": "import ast, helper\nast.parse(open(__file__).read(), __file__)\n",
+                # Like anyio: parses its own source at import (0x400 is ast's
+                # PyCF_ONLY_AST). Not a red case. Imports nothing else: whether
+                # THIS machine's standard library is compiled must not matter.
+                "agent.py": "import helper\ncompile('X = 1', __file__, 'exec', 0x400)\n",
                 "helper.py": "X = 1\n",
             })
             missing = check(folder)
