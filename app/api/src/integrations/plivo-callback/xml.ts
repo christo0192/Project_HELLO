@@ -20,6 +20,7 @@
  */
 
 import { CALLBACK_CLIPS, INBOUND_CLIPS, type CallbackAudio, type CallbackClipKey } from './audio.js';
+import { PLIVO_WAITS } from './config.js';
 import type { CallbackGreeting, CallbackSay } from './stores.js';
 
 /** Minimal XML text/attribute escaping. Covers the five predefined entities. */
@@ -108,7 +109,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export function buildInboundBridgeXml(i: InboundBridgeXmlInput): string | null {
   if (!UUID_RE.test(i.sessionId) || !UUID_RE.test(i.attemptId)) return null;
   const line = i.ourLine !== null && /^\+[0-9]{8,15}$/.test(i.ourLine) ? ` callerId="${i.ourLine.slice(1)}"` : '';
-  return `<Response><Dial action="${xmlEscape(`${i.baseUrl}/${i.key}/inbound-dial-result`)}" method="POST"`
+  return `<Response><Dial action="${xmlEscape(`${i.baseUrl}/${i.key}/inbound-dial-result${PLIVO_WAITS['inbound-dial-result']}`)}" method="POST"`
     + ` redirect="true" timeout="10" timeLimit="1800"${line}>`
     + `<User sipHeaders="HikuAttempt=${i.attemptId.replace(/-/g, '')}" sipAuthUsername="${xmlEscape(i.sipUser)}"`
     + ` sipAuthPassword="${xmlEscape(i.sipPassword)}">`

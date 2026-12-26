@@ -64,6 +64,7 @@ import {
   describePhoneInboundConfig,
   loadPhoneInboundConfig,
   loadPlivoCallbackConfig,
+  PLIVO_WAITS,
   type PhoneInboundConfig,
   type PlivoCallbackConfig,
 } from './config.js';
@@ -396,13 +397,17 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
       if (typeof v === 'string') params[k] = v;
       else if (Array.isArray(v) && v.every((x) => typeof x === 'string')) params[k] = v as string[];
     }
-    const verdict = verifyPlivoSignature(config.authToken, {
-      signedUrl: `${config.baseUrl}/${config.key}/${route}`,
-      params,
-      signatureHeader: req.header(PLIVO_SIGNATURE_HEADER),
-      nonceHeader: req.header(PLIVO_NONCE_HEADER),
-    });
-    return verdict.ok;
+    // The part after `#` that tells Plivo how long to wait: its libraries do not sign it, its documentation
+    // does not say. Both forms are our own fixed addresses, so accepting either gives nobody a way in.
+    const address = `${config.baseUrl}/${config.key}/${route}`;
+    const wait = route === 'digits' ? '' : PLIVO_WAITS[route];
+    return (wait === '' ? [address] : [address, `${address}${wait}`]).some((signedUrl) =>
+      verifyPlivoSignature(config.authToken!, {
+        signedUrl,
+        params,
+        signatureHeader: req.header(PLIVO_SIGNATURE_HEADER),
+        nonceHeader: req.header(PLIVO_NONCE_HEADER),
+      }).ok);
   }
 
   function handler(route: RouteName) {
