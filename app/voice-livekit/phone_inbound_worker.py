@@ -9,7 +9,8 @@ start of the machine continues this very process in under a second.
 
 LEAVE AND RELOAD. A process that has connected once cannot park again, so after its call it ends with exit
 code 0 and Fly's restart policy starts a fresh one. It ends through the SDK's own drain() and aclose(),
-never by a signal to itself, and drain() waits for a running call however long it takes.
+never by a signal to itself, and drain() waits for a running call however long it takes. Only a close that hangs
+with no job left is ended by os._exit.
 
 THE CLOCKS. The monotonic clock stands still during a pause and the wall clock jumps, which is how a wake is
 seen at once. Should the wall clock lag, the plain questions to the API still find the caller.
@@ -51,6 +52,8 @@ CLOCK_LAG_MAX_SEC = 60.0
 CLOCK_WAIT_SEC = 1.5
 REGISTER_WAIT_SEC = 20.0
 JOB_WAIT_SEC = 20.0
+#: The SDK's close normally takes under a second. When it hangs, no job is left that could be cut.
+CLOSE_WAIT_SEC = 30.0
 #: A dead connection costs this much; a slow answer may take longer, and the next question does not wait for it.
 CONNECT_TIMEOUT_SEC = 0.3
 ANSWER_TIMEOUT_SEC = 1.0
@@ -176,6 +179,7 @@ class Desk:
         mono: Callable[[], float] = time.monotonic,
         sockets: Callable[[], int] = open_internet_sockets,
         reachable: Callable[[], bool] = livekit_reachable,
+        end_process: Callable[[int], None] = os._exit,
     ) -> None:
         self.server = server
         self.post = post
@@ -183,6 +187,7 @@ class Desk:
         self.mono = mono
         self.sockets = sockets
         self.reachable = reachable
+        self.end_process = end_process
         self.original = server._connection_task
         self.woken = asyncio.Event()
         self.claimed = False
@@ -462,7 +467,16 @@ class Desk:
             await self.server.drain(timeout=None)
         except Exception as err:  # noqa: BLE001
             say("inbound_leave_failed", kind=type(err).__name__)
-        await self.server.aclose()
+        # drain() has waited for the job. Should it have failed, wait here: a job is on this list until its
+        # process has ended, the recording upload included.
+        while self.server.active_jobs:
+            await asyncio.sleep(ASK_EVERY_SEC)
+        # Not wait_for(): that waits for the cancelled close, which may not let itself be cancelled.
+        closing = self._spawn(self.server.aclose())
+        await asyncio.wait([closing], timeout=CLOSE_WAIT_SEC)
+        if not closing.done() or closing.cancelled() or closing.exception() is not None:
+            say("inbound_close_hung")
+            self.end_process(0)
 
 
 # --- start ------------------------------------------------------------------------------------------------

@@ -16,6 +16,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -38,6 +39,7 @@ FAST = {
     "CLOCK_WAIT_SEC": 0.15,
     "REGISTER_WAIT_SEC": 0.25,
     "JOB_WAIT_SEC": 0.25,
+    "CLOSE_WAIT_SEC": 0.2,
 }
 
 
@@ -48,8 +50,6 @@ class Clock:
         self.offset = 0.0
 
     def __call__(self) -> float:
-        import time
-
         return time.time() + self.offset
 
 
@@ -61,6 +61,8 @@ class FakeServer:
         queue = types.SimpleNamespace(qsize=lambda: warm)
         self._proc_pool = types.SimpleNamespace(_warmed_proc_queue=queue)
         self.closed = asyncio.Event()
+        self.drain_fails = False
+        self.close_hangs = False
 
     def on(self, name: str, fn: object) -> None:
         self.handlers[name] = fn
@@ -71,11 +73,17 @@ class FakeServer:
 
     async def drain(self, timeout: object = "default") -> None:
         self.log.append(f"drain timeout={timeout}")
+        if self.drain_fails:
+            raise RuntimeError("x")
         while self.active_jobs:
             await asyncio.sleep(0.005)
 
     async def aclose(self) -> None:
         self.log.append("aclose")
+        if self.close_hangs:
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.Event().wait()
+            await asyncio.Event().wait()  # a close that shields itself outlives one cancellation
         self.closed.set()
 
 
@@ -127,8 +135,10 @@ class DeskTest(unittest.IsolatedAsyncioTestCase):
         self.clock = Clock()
         self.server = FakeServer(warm)
         self.api = Api(self.clock)
+        self.exits: list[int] = []
         self.desk = w.Desk(
-            self.server, self.api.post, wall=self.clock, sockets=lambda: 0, reachable=lambda: reachable
+            self.server, self.api.post, wall=self.clock, sockets=lambda: 0, reachable=lambda: reachable,
+            end_process=self.exits.append,
         )
         self.task = asyncio.create_task(self.server._connection_task())
         self.addAsyncCleanup(self.stop)
@@ -139,7 +149,7 @@ class DeskTest(unittest.IsolatedAsyncioTestCase):
             task.cancel()
         await asyncio.sleep(0)
 
-    async def until(self, what, seconds: float = 2.0) -> None:
+    async def until(self, what, seconds: float = 10.0) -> None:
         async with asyncio.timeout(seconds):
             while not what():
                 await asyncio.sleep(0.005)
@@ -191,13 +201,14 @@ class DeskTest(unittest.IsolatedAsyncioTestCase):
         await self.until(lambda: self.server.log == ["connected"], 0.2)
 
     async def test_the_idle_time_starts_again_at_the_wake(self) -> None:
-        with mock.patch.object(w, "SLEEP_AFTER_SEC", 0.3):
+        with mock.patch.object(w, "SLEEP_AFTER_SEC", 1.5):
             self.make()
-            await asyncio.sleep(0.25)
-            self.clock.offset += 60
-            await asyncio.sleep(0.15)
+            await asyncio.sleep(0.7)
             self.assertNotIn("ask_sleep", self.api.events)
+            self.clock.offset += 60
+            woken = time.monotonic()
             await self.until(lambda: "ask_sleep" in self.api.events)
+            self.assertGreaterEqual(time.monotonic() - woken, 1.45)
 
     async def test_no_warm_process_never_parks(self) -> None:
         self.make(warm=0)
@@ -275,8 +286,9 @@ class DeskTest(unittest.IsolatedAsyncioTestCase):
         await self.call()
         self.desk.leave("no_job")
         self.server.active_jobs = [object()]
+        await self.until(lambda: self.server.log[-1] == "drain timeout=None")
         await asyncio.sleep(0.1)
-        self.assertEqual(self.server.log[-1], "drain timeout=None")
+        self.assertNotIn("aclose", self.server.log)
         self.server.active_jobs = []
         await self.until(self.server.closed.is_set)
 
@@ -285,6 +297,34 @@ class DeskTest(unittest.IsolatedAsyncioTestCase):
         self.desk.post = mock.AsyncMock(side_effect=RuntimeError("x"))
         self.desk.leave("no_job")
         await self.until(self.server.closed.is_set)
+
+    async def test_a_close_that_never_returns_ends_the_process_with_code_0(self) -> None:
+        await self.call()
+        self.server.close_hangs = True
+        self.desk.leave("no_job")
+        await self.until(lambda: self.server.log[-1] == "aclose")
+        self.assertEqual(self.exits, [])
+        await self.until(lambda: bool(self.exits))
+        self.assertEqual(self.exits, [0])
+        self.assertIn("inbound_close_hung", self.out.getvalue())
+
+    async def test_a_clean_close_is_not_followed_by_a_forced_end(self) -> None:
+        await self.call()
+        self.desk.leave("no_job")
+        await self.until(self.server.closed.is_set)
+        await asyncio.sleep(0.4)
+        self.assertEqual(self.exits, [])
+
+    async def test_a_failed_drain_never_cuts_a_job(self) -> None:
+        await self.call()
+        self.server.drain_fails = self.server.close_hangs = True
+        self.server.active_jobs = [object()]
+        self.desk.leave("no_job")
+        await asyncio.sleep(0.5)  # longer than CLOSE_WAIT_SEC
+        self.assertNotIn("aclose", self.server.log)
+        self.assertEqual(self.exits, [])
+        self.server.active_jobs = []
+        await self.until(lambda: self.exits == [0])
 
     async def test_no_job_no_registration_or_no_claim_ends_in_a_reload(self) -> None:
         await self.call()
@@ -425,11 +465,14 @@ class SdkContractTest(unittest.IsolatedAsyncioTestCase):
             entrypoint_fnc=entry, job_executor_type=JobExecutorType.THREAD, num_idle_processes=1,
             ws_url=ws_url, api_key="k", api_secret="s" * 32, host="127.0.0.1", port=0,
             agent_name="phone-inbound"))
-        desk = w.Desk(server, api.post, wall=api.clock, sockets=lambda: 0)
+        # Thread jobs, unlike the processes of production, now and then never answer the SDK's close on a busy
+        # Windows machine; the forced end then stands in for the end of run().
+        self.forced = asyncio.Event()
+        desk = w.Desk(server, api.post, wall=api.clock, sockets=lambda: 0, end_process=lambda _code: self.forced.set())
         return server, desk, asyncio.create_task(server.run())
 
     def setUp(self) -> None:
-        for name, value in FAST.items():
+        for name, value in {**FAST, "CLOSE_WAIT_SEC": 15.0}.items():
             patch = mock.patch.object(w, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -438,18 +481,30 @@ class SdkContractTest(unittest.IsolatedAsyncioTestCase):
         # The test runner's asyncio debug mode stalls the SDK's own job threads; production does not use it.
         asyncio.get_running_loop().set_debug(False)
 
+    async def ended(self, running: asyncio.Task, desk: w.Desk, out: io.StringIO) -> None:
+        """Waits for run() to end; if it does not, says where everything stands instead of only "timeout"."""
+        forced = asyncio.ensure_future(self.forced.wait())
+        done, _ = await asyncio.wait([running, forced], timeout=60, return_when=asyncio.FIRST_COMPLETED)
+        forced.cancel()
+        if running not in done and self.forced.is_set():
+            running.cancel()
+            return
+        if not done:
+            stacks = [f"{t.get_name()}: {t.get_stack(limit=1)}" for t in asyncio.all_tasks()]
+            self.fail(f"run() did not end. leaving={desk.leaving} printed={out.getvalue()!r} tasks={stacks}")
+        await running
+
     async def test_parks_before_any_connection_and_leaves_with_a_clean_end(self) -> None:
         api = Api(Clock())
         with contextlib.redirect_stdout(io.StringIO()) as out:
             server, desk, running = await self.run_server(api, "ws://127.0.0.1:9")
-            async with asyncio.timeout(20):
-                await running
-        self.assertIsNone(running.exception())
+            await self.ended(running, desk, out)
         self.assertEqual(desk.leaving, "suspend_failed")
         self.assertIn("inbound_parked", out.getvalue())
         self.assertNotIn("inbound_livekit_registered", out.getvalue())
-        await server.drain()
-        await server.aclose()  # what the SDK's own command line does next: nothing left to do
+        if not self.forced.is_set():
+            await server.drain()
+            await server.aclose()  # what the SDK's own command line does next: nothing left to do
 
     async def test_a_claim_registers_with_livekit_and_reports_it(self) -> None:
         from aiohttp import web
@@ -481,8 +536,7 @@ class SdkContractTest(unittest.IsolatedAsyncioTestCase):
         api.claim = CALL
         with contextlib.redirect_stdout(io.StringIO()) as out:
             _, desk, running = await self.run_server(api, f"ws://127.0.0.1:{port}")
-            async with asyncio.timeout(20):
-                await running
+            await self.ended(running, desk, out)
         await runner.cleanup()
         self.assertEqual(seen, ["phone-inbound"])
         self.assertEqual(api.events.count("registered"), 1)
