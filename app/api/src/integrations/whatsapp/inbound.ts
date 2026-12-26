@@ -15,13 +15,15 @@
  * M066 "Natural chat": only when the caller passes `natural` (the env arm WHATSAPP_NATURAL_ENABLED is on) does
  * every item get `nat`: what a short typed answer says (natural-read.ts), what kind of unreadable message came,
  * which application a role button names, a thumbs-up reaction and the message it is on. Without it every item is
- * today's, byte for byte.
+ * today's, byte for byte. Release B: a wish about when to call (natural-time.ts, `when`) and a message that only puts
+ * the decision off (`soft`) travel on `nat` too; the database acts on them only while its everyday times are on.
  *
  * Pure: no I/O, never throws.
  */
 import { readCallTime } from './book-time.js';
 import { asksForCall, asksForCallNow, classifyInbound } from './classify.js';
-import { asksForCallShort, isThumbsUp, readNatural } from './natural-read.js';
+import { asksForCallShort, isSoftNo, isThumbsUp, readNatural } from './natural-read.js';
+import { readTimeWish } from './natural-time.js';
 import { parseButtonPayload, parseRolePayload } from './render.js';
 import { sha256Hex } from './sender.js';
 import type { InboundItem, InboundNatural, StatusItem } from './store.js';
@@ -88,7 +90,7 @@ export function parseWebhook(body: unknown, ownPhoneNumberId: string | null, boo
           out.messages.push(booked);
           continue;
         }
-        out.messages.push(withNatural(booked, m!));
+        out.messages.push(withNatural(booked, m!, book?.nowIso ?? null));
         if (item.kind !== 'reaction') out.rawIds!.set(item.mid_sha, m!.id as string);
       }
       for (const raw of arr(value.statuses)) {
@@ -116,11 +118,19 @@ const FILES = new Set(['image', 'video', 'document']);
 const NOT_A_MESSAGE = new Set(['system', 'request_welcome']);
 
 /** M066: `nat` on an item, read from Meta's message (only while natural chat is armed). */
-function withNatural(item: InboundItem, m: Record<string, unknown>): InboundItem {
+function withNatural(item: InboundItem, m: Record<string, unknown>, nowIso: string | null): InboundItem {
   const nat: InboundNatural = { v: 1 };
   const type = str(m.type, 32);
   if (item.kind === 'text') {
     Object.assign(nat, readNatural(item.text ?? ''));
+    // Release B: only what no other reader took. The database ignores both while everyday times are off.
+    if (nat.ans === undefined && item.tap !== true && item.book === undefined) {
+      if (nowIso !== null && (item.class === 'other' || item.class === 'stop_maybe')) {
+        const when = readTimeWish(item.text ?? '', nowIso);
+        if (when.k !== 'none') nat.when = when;
+      }
+      if (nat.when === undefined && item.class === 'other' && isSoftNo(item.text ?? '')) nat.soft = true;
+    }
     if (asksForCallShort(item.text ?? '')) return { ...item, call_ask: true, nat };
   } else if (item.kind === 'button') {
     if (item.choice === undefined) {

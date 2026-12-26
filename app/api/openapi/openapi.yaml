@@ -7542,6 +7542,7 @@ paths:
                       on: { type: boolean }
                       version: { type: integer }
                       armed: { type: boolean }
+                      times: { type: boolean, description: 'Its part "Everyday times" (0261), absent while the database does not have it; works only while on is true.' }
         '401':
           description: Missing or invalid token (the global auth middleware).
           content:
@@ -7582,7 +7583,7 @@ paths:
               additionalProperties: false
               required: [switch, on, expected_version]
               properties:
-                switch: { type: string, enum: [warm, cold, tests, pause, cold_rule, lexy_manual, lexy_auto, tap, book, natural], description: 'M063 book: Christy books a call time on WhatsApp; turning it on answers 409 refused not_armed while WHATSAPP_BOOK_ENABLED is off. M066 natural: natural chat for both bots; the same while WHATSAPP_NATURAL_ENABLED is off.' }
+                switch: { type: string, enum: [warm, cold, tests, pause, cold_rule, lexy_manual, lexy_auto, tap, book, natural, natural_times], description: 'M063 book: Christy books a call time on WhatsApp; turning it on answers 409 refused not_armed while WHATSAPP_BOOK_ENABLED is off. M066 natural: natural chat for both bots; the same while WHATSAPP_NATURAL_ENABLED is off. natural_times: its part "Everyday times", with the same expected_version and the same refusal.' }
                 on: { type: boolean }
                 wait_minutes: { type: integer, minimum: 10, maximum: 480, description: 'M053, only with switch tap: the no-tap wait; absent keeps the stored wait.' }
                 expected_version: { type: integer, minimum: 0 }

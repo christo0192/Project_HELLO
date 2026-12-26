@@ -160,7 +160,7 @@ export function newestSeen(messages: readonly { at: string }[]): string {
  * The Overview switches added after M052, in the words of the other switch rows (lib/whatsapp.ts
  * SWITCH_COPY): M054's two, M063's "Book a call time" and M066's "Natural chat".
  */
-export type ExtraSwitchName = 'staff_reply' | 'tap' | 'book' | 'natural';
+export type ExtraSwitchName = 'staff_reply' | 'tap' | 'book' | 'natural' | 'natural_times';
 
 export const EXTRA_SWITCH_COPY: Readonly<Record<ExtraSwitchName, SwitchCopy>> = Object.freeze({
   staff_reply: {
@@ -191,6 +191,13 @@ export const EXTRA_SWITCH_COPY: Readonly<Record<ExtraSwitchName, SwitchCopy>> = 
     off: 'Both bots go back to the way they chatted before. Calls already booked still go ahead.',
     whileOff: 'A typed yes to a question may get no answer. Buttons work as always.',
   },
+  natural_times: {
+    title: 'Everyday times',
+    bot: 'christy',
+    on: 'Christy understands "after 6" or "tomorrow evening": she offers up to three free times to tap, and does not call before the time the candidate named that day. "Will let you know" gets a friendly line.',
+    off: 'Christy reads only exact times again, for example "tomorrow 5 pm". A call that is waiting for the time a candidate named still waits.',
+    whileOff: 'Only an exact time is understood. "Not before 6" does not hold back a call.',
+  },
 });
 
 export const TAP_NOT_ARMED_LINE = "This can't be switched on yet: the server setting for Call me now is off.";
@@ -202,6 +209,8 @@ export const BOOK_NOT_ARMED_LINE = "This can't be switched on yet: the server se
 export const NATURAL_NOT_ARMED_HINT = "The server setting for natural chat is off, so this switch can't be turned on yet.";
 /** M066: the "Natural chat" switch refused with 409 `not_armed`. */
 export const NATURAL_NOT_ARMED_LINE = "This can't be switched on yet: the server setting for natural chat is off.";
+/** M066: under a part of natural chat while "Natural chat" itself is off. */
+export const NATURAL_PART_HINT = 'Works only while Natural chat is on.';
 export const TAP_TEMPLATE_HINT = "The new WhatsApp message isn't set up yet, so warm candidates still get today's message.";
 
 export function tapWaitLine(minutes: number): string {

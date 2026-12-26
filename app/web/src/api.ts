@@ -1115,10 +1115,11 @@ export const api = {
       body: JSON.stringify({ switch: 'book', on, expected_version: expectedVersion } satisfies WhatsappBookSwitchRequest),
     }),
   // M066: the "Natural chat" switch; 409 `not_armed` while the server setting is off.
-  setWhatsappNaturalSwitch: (on: boolean, expectedVersion: number) =>
+  // `part` names one of its parts instead ("Everyday times").
+  setWhatsappNaturalSwitch: (on: boolean, expectedVersion: number, part: WhatsappNaturalSwitchRequest['switch'] = 'natural') =>
     request<WhatsappSwitchResponse>('/api/whatsapp/switches', {
       method: 'POST',
-      body: JSON.stringify({ switch: 'natural', on, expected_version: expectedVersion } satisfies WhatsappNaturalSwitchRequest),
+      body: JSON.stringify({ switch: part, on, expected_version: expectedVersion } satisfies WhatsappNaturalSwitchRequest),
     }),
   // M054: TAs reply to a candidate's WhatsApp chat (routes/whatsapp-staff-reply.ts).
   getWhatsappReplyState: (threadId: string, signal?: AbortSignal) =>

@@ -9,6 +9,7 @@
  * the staff page's reads and writes. Signatures follow C:/tmp/m051-whatsapp-both/if-data.md.
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { TimeWish } from './natural-time.js';
 import { naturalVoiceOf, type NaturalVoice } from './texts-natural.js';
 
 export type Json = Record<string, unknown>;
@@ -62,6 +63,10 @@ export interface ClaimedChat {
   mid_sha?: string | null;
   /** M066 (N44): "Shall I call you on <day> at <time>?" is still open on this thread. */
   time_open?: boolean | null;
+  /** M066 release B (0261): everyday times are on; absent = off. */
+  times?: boolean;
+  /** Release B (N16): no call before this IST slot, because they asked so. */
+  not_before?: string | null;
 }
 
 export interface InboundItem {
@@ -108,6 +113,10 @@ export interface InboundNatural {
   pick?: true;
   /** A reaction: the hash of the message it is on. */
   on_sha?: string;
+  /** Release B (0261, natural-time.ts): what an everyday wish about when to call says. Acted on only while that part is on. */
+  when?: Exclude<TimeWish, { k: 'none' }>;
+  /** Release B: the whole message only puts the decision off ("will let you know"). */
+  soft?: true;
 }
 
 /** M063 `whatsapp_book_status`: booking can be offered on this thread; a WhatsApp booking is live (and its slot). */
@@ -530,6 +539,8 @@ export interface WhatsappStaffStore {
   naturalSwitchState?(): Promise<Json>;
   /** M066 (0260) `set_whatsapp_natural_switch`. */
   setNaturalSwitch?(on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
+  /** M066 release B (0261) `set_whatsapp_natural_part`: one part of natural chat, by its name. */
+  setNaturalPart?(part: 'times', on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
   /** M066 (0260) `whatsapp_natural_voices`; {} on any error. */
   naturalVoices?(ids: readonly string[]): Promise<Record<string, NaturalVoice>>;
 }
@@ -601,6 +612,8 @@ export function createSupabaseWhatsappStaffStore(client: SupabaseClient): Whatsa
     naturalSwitchState: () => call('whatsapp_natural_switch_state', {}),
     setNaturalSwitch: (on, expectedVersion, actorId, now) =>
       call('set_whatsapp_natural_switch', { p_on: on, p_expected_version: expectedVersion, p_actor: actorId, p_now: now }),
+    setNaturalPart: (part, on, expectedVersion, actorId, now) =>
+      call('set_whatsapp_natural_part', { p_part: part, p_on: on, p_expected_version: expectedVersion, p_actor: actorId, p_now: now }),
     async naturalVoices(ids) {
       return ids.length === 0 ? {} : voicesOf(await call('whatsapp_natural_voices', { p_ids: [...ids] }));
     },

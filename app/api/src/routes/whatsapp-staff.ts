@@ -109,8 +109,9 @@ export function hasContactOrLink(text: string): boolean {
 const TEXT_OK = (max: number) => z.string().trim().min(1).max(max).refine((t) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(t));
 
 const switchBody = z.object({
-  // M063: `book` (Christy books a call time on WhatsApp). M066: `natural` (natural chat, both bots).
-  switch: z.enum(['warm', 'cold', 'tests', 'pause', 'cold_rule', 'lexy_manual', 'lexy_auto', 'tap', 'book', 'natural']),
+  // M063: `book` (Christy books a call time on WhatsApp). M066: `natural` (natural chat, both bots) and its parts:
+  // `natural_times` (everyday times); a part works only while `natural` is on.
+  switch: z.enum(['warm', 'cold', 'tests', 'pause', 'cold_rule', 'lexy_manual', 'lexy_auto', 'tap', 'book', 'natural', 'natural_times']),
   on: z.boolean(),
   // M053: only for `tap` (Christy's no-tap wait, 10 to 480 minutes; absent keeps the stored wait).
   wait_minutes: z.number().int().min(10).max(480).optional(),
@@ -237,7 +238,12 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
     let natural: WhatsappOverviewNatural | null = null;
     if (typeof s.naturalSwitchState === 'function') {
       const nt = await s.naturalSwitchState();
-      if (nt.status === 'ok') natural = { on: bool(nt.natural_on), version: num(nt.version), armed: c.naturalEnabled };
+      if (nt.status === 'ok') {
+        natural = {
+          on: bool(nt.natural_on), version: num(nt.version), armed: c.naturalEnabled,
+          ...(typeof nt.times_on === 'boolean' ? { times: nt.times_on } : {}),
+        };
+      }
     }
     const today = obj(j.today);
     const christy = obj(today.christy);
@@ -328,6 +334,14 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
       const k = await s.setNaturalSwitch(b.on, b.expected_version, actor.id, nowIso());
       const naturalFailed = writeFailure(res, k);
       if (naturalFailed) return naturalFailed;
+      return res.json({ status: 'ok', version: num(k.version) } satisfies WhatsappSwitchResponse);
+    }
+    if (b.switch === 'natural_times') {
+      if (b.on && !config().naturalEnabled) return fail(res, 409, 'refused', { code: 'not_armed' });
+      if (typeof s.setNaturalPart !== 'function') return fail(res, 503, 'whatsapp_write_error');
+      const k = await s.setNaturalPart('times', b.on, b.expected_version, actor.id, nowIso());
+      const partFailed = writeFailure(res, k);
+      if (partFailed) return partFailed;
       return res.json({ status: 'ok', version: num(k.version) } satisfies WhatsappSwitchResponse);
     }
     const j = b.switch === 'lexy_manual' || b.switch === 'lexy_auto'

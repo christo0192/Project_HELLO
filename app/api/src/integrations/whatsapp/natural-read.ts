@@ -114,3 +114,26 @@ export function readNatural(text: string): NaturalRead {
     return {};
   }
 }
+
+/**
+ * Release B (T5): the WHOLE message only puts the decision off. No yes, no no: nothing is booked, held or closed by it.
+ * A longer sentence with the same words is the chat's.
+ */
+const SOFT_NO: ReadonlySet<string> = new Set([
+  'dekhte hain', 'dekhte hai', 'dekhte h', 'dekhta hoon', 'dekhta hu', 'dekhti hoon', 'dekhti hu', 'dekhunga', 'dekhungi', 'dekhenge',
+  'will try', 'i will try', 'ill try', "i'll try", 'let me see', 'let me think', 'let me check', 'let me check and tell you',
+  'will let you know', 'i will let you know', "i'll let you know", 'let you know', 'will let u know', 'i will let u know', 'let me think about it',
+  'will tell you', 'i will tell you', 'i will think about it', 'will think about it', 'i need to think', 'i need some time to think',
+  'bata dunga', 'bata dungi', 'bata doonga', 'bata doongi', 'bataunga', 'bataungi', 'main bata dunga', 'main bata dungi', 'baad mein bata dunga',
+  'baad mein bata dungi', 'baad me bata dunga', 'baad me bata dungi', 'soch ke bata dunga', 'soch ke bata dungi', 'soch ke bataunga', 'soch ke bataungi',
+  'sochta hoon', 'sochta hu', 'sochti hoon', 'sochti hu', 'देखते हैं', 'बता दूंगा', 'बता दूंगी', 'सोचकर बताऊंगा', 'सोचकर बताऊंगी',
+].map((x) => normaliseInbound(x).filter((w) => !POLITE_WORDS.has(w)).join(' ')).filter((x) => x !== ''));
+
+export function isSoftNo(text: string): boolean {
+  try {
+    if (typeof text !== 'string' || text.length > 100 || /[?？]/.test(text)) return false;
+    return SOFT_NO.has(normaliseInbound(text).filter((w) => !POLITE_WORDS.has(w)).join(' '));
+  } catch {
+    return false;
+  }
+}
