@@ -849,16 +849,16 @@ begin
 end;
 $$;
 
--- ═══ P. "Wrong person", and the calls that come after it ════════════════════════════════════
+-- ═══ W. "Wrong person", and the calls that come after it ════════════════════════════════════
 -- Another call from the same number, some seconds later; optionally answered.
 create function _m065.again(p_call text, p_n integer, p_secs numeric, p_answer boolean) returns uuid language plpgsql as $$
 declare r jsonb;
 begin
   r := _m065.ans(p_call, _m065.phone(p_n), _m065.at(0, p_secs));
-  perform _m065.chk('P rings again', r->>'route' = 'bot' and r->>'attempt_id' is not null, r::text);
+  perform _m065.chk('W rings again', r->>'route' = 'bot' and r->>'attempt_id' is not null, r::text);
   if p_answer then
-    perform _m065.must('P answered', _m065.post((r->>'attempt_id')::uuid, 'call.answered', _m065.at(0, p_secs + 5)));
-    perform _m065.must('P human', _m065.post((r->>'attempt_id')::uuid, 'classify.human', _m065.at(0, p_secs + 5)));
+    perform _m065.must('W answered', _m065.post((r->>'attempt_id')::uuid, 'call.answered', _m065.at(0, p_secs + 5)));
+    perform _m065.must('W human', _m065.post((r->>'attempt_id')::uuid, 'classify.human', _m065.at(0, p_secs + 5)));
   end if;
   return (r->>'attempt_id')::uuid;
 end;
@@ -867,24 +867,26 @@ $$;
 create function _m065.wrong(p_n integer) returns uuid language plpgsql as $$
 declare a uuid;
 begin
+  -- The line takes 120 calls an hour, and every call of this file rings in the same one: the finished ones move back.
+  update screening_v2.phone_inbound_calls set created_at = created_at - interval '2 hours' where created_at > _m065.at(0, -3600);
   perform _m065.prior('N', p_n); a := _m065.ring1('N', p_n, true);
-  perform _m065.must('P wrong person', _m065.post(a, 'candidate.deferred_pre_disclosure', _m065.at(0, 20), '{"inbound_deferral":"wrong_person"}'));
+  perform _m065.must('W wrong person', _m065.post(a, 'candidate.deferred_pre_disclosure', _m065.at(0, 20), '{"inbound_deferral":"wrong_person"}'));
   return (_m065.att(a)).engagement_id;
 end;
 $$;
 do $$
-declare e uuid; b uuid; r jsonb; k integer := 620; before text; later text; how text; c text; s numeric; want text; d timestamptz := _m065.at(1, 3600);
+declare e uuid; b uuid; r jsonb; k integer := 800; before text; later text; how text; c text; s numeric; want text; d timestamptz := _m065.at(2, 3600);
 begin
   foreach later in array array['failed','silent','lost','swept'] loop
     foreach how in array array['key','tap','book','spoken'] loop
       k := k + 1; c := 'P' || k; s := 90;
       e := _m065.wrong(k);
       b := _m065.again(c, k, 60, later <> 'failed');
-      perform _m065.chk('P same cycle ' || later, (_m065.att(b)).engagement_id = e);
+      perform _m065.chk('W same cycle ' || later, (_m065.att(b)).engagement_id = e);
       case later
         when 'failed' then perform screening_v2.end_phone_inbound_attempt_for_call(_m065.cu(c), 'worker_no_join', _m065.at(0, 80));
         when 'silent' then
-          perform _m065.must('P silent', _m065.post(b, 'sip.participant_left', _m065.at(0, 80), null, 'reconciliation'));
+          perform _m065.must('W silent', _m065.post(b, 'sip.participant_left', _m065.at(0, 80), null, 'reconciliation'));
           perform screening_v2.phone_inbound_bot_lost(_m065.cu(c), _m065.at(0, 82));
         when 'lost' then perform screening_v2.phone_inbound_bot_lost(_m065.cu(c), _m065.at(0, 80));
         when 'swept' then
@@ -899,16 +901,16 @@ begin
         when 'spoken' then r := screening_v2.confirm_candidate_voice_callback(b, d, _m065.at(0, s)); want := r->>'status';
       end case;
       -- While the leg of the lost bot is up the usual answers stand; nothing is written either way.
-      perform _m065.chk('P ' || later || ' ' || how || ' refused', want = case
+      perform _m065.chk('W ' || later || ' ' || how || ' refused', want = case
           when how in ('key','tap') then case later when 'lost' then 'in_call' else 'closed' end
           when how = 'book' then case later when 'lost' then 'attempt_in_flight' else 'engagement_terminal' end
           else case later when 'lost' then 'engagement_terminal' else 'attempt_in_flight' end end, coalesce(want, 'null') || ' ' || r::text);
-      perform _m065.chk('P ' || later || ' ' || how || ' unchanged', before = to_jsonb(_m065.eng(e))::text || to_jsonb(_m065.att(b))::text
+      perform _m065.chk('W ' || later || ' ' || how || ' unchanged', before = to_jsonb(_m065.eng(e))::text || to_jsonb(_m065.att(b))::text
         and (_m065.eng(e)).inbound_only and _m065.live_slots(e) = 0, before || ' -> ' || _m065.st(e));
-      perform _m065.chk('P ' || later || ' the team may', screening_v2.phone_inbound_marker_hold(e, false) = 'held_wrong_person'
+      perform _m065.chk('W ' || later || ' the team may', screening_v2.phone_inbound_marker_hold(e, false) = 'held_wrong_person'
         and screening_v2.phone_inbound_marker_hold(e, true) is null);
       if later = 'lost' then perform _m065.post(b, 'sip.participant_left', _m065.at(0, 100), null, 'reconciliation'); end if;
-      perform _m065.chk('P ' || later || ' ' || how || ' nobody dials', (_m065.eng(e)).inbound_only and not _m065.offered(e, 24 * 3600), _m065.st(e));
+      perform _m065.chk('W ' || later || ' ' || how || ' nobody dials', (_m065.eng(e)).inbound_only and not _m065.offered(e, 24 * 3600), _m065.st(e));
     end loop;
   end loop;
 
@@ -918,32 +920,33 @@ begin
     perform _m065.again('P' || k || 'a', k, 60, false);
     perform screening_v2.end_phone_inbound_attempt_for_call(_m065.cu('P' || k || 'a'), 'worker_no_join', _m065.at(0, 80));
     b := _m065.again('P' || k, k, 120, true);
-    perform _m065.chk('P held until then ' || how, (_m065.eng(e)).inbound_only);
+    perform _m065.chk('W held until then ' || how, (_m065.eng(e)).inbound_only);
     case how
-      when 'consent' then perform _m065.must('P consent', _m065.post(b, 'disclosure.delivered', _m065.at(0, 140)));
+      when 'consent' then perform _m065.must('W consent', _m065.post(b, 'disclosure.delivered', _m065.at(0, 140)));
       when 'another time' then
-        perform _m065.must('P another time', _m065.post(b, 'candidate.deferred_pre_disclosure', _m065.at(0, 140), '{"inbound_deferral":"busy"}'));
-        perform _m065.chk('P the end is written', (_m065.att(b)).ended_at = _m065.at(0, 140));
+        perform _m065.must('W another time', _m065.post(b, 'candidate.deferred_pre_disclosure', _m065.at(0, 140), '{"inbound_deferral":"busy"}'));
+        perform _m065.chk('W the end is written', (_m065.att(b)).ended_at = _m065.at(0, 140));
       when 'spoken' then
         r := screening_v2.confirm_candidate_voice_callback(b, d, _m065.at(0, 140));
-        perform _m065.chk('P spoken booking', r->>'status' = 'ok' and _m065.live_slots(e) = 1, r::text);
+        perform _m065.chk('W spoken booking', r->>'status' = 'ok' and _m065.live_slots(e) = 1, r::text);
     end case;
-    perform _m065.chk('P lifted by ' || how, not (_m065.eng(e)).inbound_only, _m065.st(e));
+    perform _m065.chk('W lifted by ' || how, not (_m065.eng(e)).inbound_only, _m065.st(e));
   end loop;
   -- "Another time" from somebody on the do-not-call list lifts nothing.
   k := k + 1; e := _m065.wrong(k); b := _m065.again('P' || k, k, 60, true); perform _m065.dnc(e);
-  perform _m065.must('P listed', _m065.post(b, 'candidate.deferred_pre_disclosure', _m065.at(0, 80), '{"inbound_deferral":"busy"}'));
-  perform _m065.chk('P do-not-call stays', (_m065.eng(e)).inbound_only, _m065.st(e));
+  perform _m065.must('W listed', _m065.post(b, 'candidate.deferred_pre_disclosure', _m065.at(0, 80), '{"inbound_deferral":"busy"}'));
+  perform _m065.chk('W do-not-call stays', (_m065.eng(e)).inbound_only, _m065.st(e));
 
   -- A re-screen that is not the team's: held after "wrong person", honoured without it.
   k := k + 1; e := _m065.wrong(k); before := to_jsonb(_m065.eng(e))::text;
   r := screening_v2.request_phone_rescreen((_m065.eng(e)).candidate_id, 'incomplete_screening', 'm065p1', 'automation', null, _m065.at(0, 90));
-  perform _m065.chk('P automatic re-screen', r->>'status' = 'active_cycle' and before = to_jsonb(_m065.eng(e))::text, r::text);
+  perform _m065.chk('W automatic re-screen', r->>'status' = 'active_cycle' and before = to_jsonb(_m065.eng(e))::text, r::text);
   r := screening_v2.request_phone_rescreen((_m065.eng(e)).candidate_id, 'incomplete_screening', 'm065p2', 'hr_manual', md5('m065:owner')::uuid, _m065.at(0, 91));
-  perform _m065.chk('P the team''s re-screen', r->>'status' = 'ok' and not (_m065.eng(e)).inbound_only, r::text);
+  perform _m065.chk('W the team''s re-screen', r->>'status' = 'ok' and not (_m065.eng(e)).inbound_only, r::text);
   k := k + 1; e := _m065.failed('N', k);
   r := screening_v2.request_phone_rescreen((_m065.eng(e)).candidate_id, 'incomplete_screening', 'm065p3', 'automation', null, _m065.at(0, 90));
-  perform _m065.chk('P automatic, nothing said', r->>'status' = 'ok' and not (_m065.eng(e)).inbound_only, r::text);
+  perform _m065.chk('W automatic, nothing said', r->>'status' = 'ok' and not (_m065.eng(e)).inbound_only, r::text);
+  update screening_v2.phone_inbound_calls set created_at = created_at - interval '2 hours' where created_at > _m065.at(0, -3600);
 end;
 $$;
 
