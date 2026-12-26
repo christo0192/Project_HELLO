@@ -306,7 +306,9 @@ describe('0114 §7 — prevention controls', () => {
     expect(s).toContain(
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)|ensure_ashby_phone_engagement"',
     );
-    expect(s).toContain("select position('${token}' in pg_get_functiondef('${fn}'::regprocedure)) as drift_position");
+    // One query for the whole list; prod-function-drift-script.test.ts runs it against every kind of answer.
+    expect(s).toContain("coalesce(position(c.token in pg_get_functiondef(to_regprocedure(c.fn)))::text, 'missing') as drift_row");
+    expect(s.match(/db query "/g)).toHaveLength(1);
     expect(s).toMatch(/db query "\$\{target\[@\]\}"/);
     expect(s).toContain('target=(--db-url "$SUPABASE_DB_URL")');
     expect(s).toContain('target=(--linked)');
