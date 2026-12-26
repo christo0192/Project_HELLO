@@ -52,9 +52,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: |
-            app/api/package-lock.json
-            app/web/package-lock.json
+          cache-dependency-path: app/api/package-lock.json
       - name: Validate the voice test scope
         run: node scripts/ci-voice-test-scope.test.mjs
       - name: Validate parallel quality workflow
@@ -147,17 +145,6 @@ jobs:
       # --exceptions would resolve under app/web and 404).
       - name: Audit API dependencies
         run: bash scripts/audit-deps.sh --dir app/api
-      - name: Install, lint, test, and build web
-        working-directory: app/web
-        run: npm ci && npm run lint && npm run test:typecheck && npm test -- --coverage && npm run build
-      # ── Phase 6 lane L4 — TST-01 web coverage ratchet (L1 snippet) ──
-      - name: Web coverage ratchet (TST-01)
-        working-directory: app/web
-        run: node ../../scripts/report-ci-coverage.mjs
-      - name: Smoke-test CSP header
-        run: node scripts/smoke-test-csp.mjs
-      - name: Audit web dependencies
-        run: bash scripts/audit-deps.sh --dir app/web --exceptions "$GITHUB_WORKSPACE/.github/audit-exceptions.web.json"
       - name: Run seeded dependency-policy test
         run: node scripts/audit-seeded-vuln.test.mjs
       # ── Phase 6 lane L4 — TST-05 offline deterministic SAST (repo-owned
@@ -181,6 +168,33 @@ jobs:
           name: sboms
           path: sbom-artifacts/*.cdx.json
           retention-days: 90
+
+  web:
+    name: quality-web
+    needs: scope
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out web sources
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Set up web Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/web/package-lock.json
+      - name: Install, lint, test, and build web
+        working-directory: app/web
+        run: npm ci && npm run lint && npm run test:typecheck && npm test -- --coverage && npm run build
+      # ── Phase 6 lane L4 — TST-01 web coverage ratchet (L1 snippet) ──
+      - name: Web coverage ratchet (TST-01)
+        working-directory: app/web
+        run: node ../../scripts/report-ci-coverage.mjs
+      - name: Smoke-test CSP header
+        run: node scripts/smoke-test-csp.mjs
+      - name: Audit web dependencies
+        run: bash scripts/audit-deps.sh --dir app/web --exceptions "$GITHUB_WORKSPACE/.github/audit-exceptions.web.json"
 
   voice-worker:
     name: quality-voice-worker
@@ -286,20 +300,6 @@ jobs:
           grep -v '^{"timestamp' /tmp/m036-sim.log
           if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-sim.log; then echo "::error::M036 simulator SDK tests skipped"; exit 1; fi
 
-      # M036 responsive caller (test tools only): the simulator caller that
-      # answers what the bot actually said, on the REAL SDK (deterministic fake
-      # provider), the rig path with vendor fakes, and the card CLI with a fake
-      # transport. One module per process; a skip is a failure.
-      - name: M036 responsive caller real-SDK suites (livekit-agents 1.6.4)
-        if: steps.scope.outputs.voice_tests != 'skip'
-        run: |
-          cd app/voice-livekit
-          for module in test_m036_caller_sim_sdk test_m036_caller_rig_sdk test_m036_caller_cli; do
-            M036_CALLER_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.$module -v > /tmp/m036-caller.log 2>&1 || { grep -v '^{"timestamp' /tmp/m036-caller.log; exit 1; }
-            grep -v '^{"timestamp' /tmp/m036-caller.log
-            if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-caller.log; then echo "::error::M036 responsive caller tests skipped"; exit 1; fi
-          done
-
       # M036 S15 fixed re-invite (lane A): `llm_node` streams fixed copy as a
       # plain `str` chunk through the SDK's own perform_llm_inference and reads
       # the newest instruction via ChatMessage.text_content. Checked against the
@@ -389,11 +389,58 @@ jobs:
           cat /tmp/speech-admission-contract.log
           if grep -Eq "\.\.\. skipped|skipped=" /tmp/speech-admission-contract.log; then echo "::error::speech admission SDK contract tests skipped"; exit 1; fi
 
+  # The two real-time call rigs, on a machine of their own: together they take as long as the other suites of
+  # voice-worker do. The same pins as there; a skip is a failure.
+  voice-rigs:
+    name: quality-voice-rigs
+    needs: scope
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out voice rig sources
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Set up voice rig Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Receive the voice test scope
+        id: scope
+        env:
+          VOICE_TESTS: ${{ needs.scope.outputs.voice_tests }}
+        run: echo "voice_tests=$VOICE_TESTS" >> "$GITHUB_OUTPUT"
+      # Download cache only: fresh venvs and pip resolution still run every time.
+      - name: Cache voice dependency downloads
+        if: steps.scope.outputs.voice_tests != 'skip'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-${{ runner.arch }}-voice-pip-${{ hashFiles('app/voice-livekit/requirements*.txt', 'app/voice-livekit/*lock*', '.github/workflows/quality.yml') }}
+      - name: Install the production pins for the rigs
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          python3 -m venv /tmp/ns-venv
+          /tmp/ns-venv/bin/pip install -q -r app/voice-livekit/requirements.txt
+          /tmp/ns-venv/bin/pip install -q --no-deps pyrnnoise==0.4.5
+      # M036 responsive caller (test tools only): the simulator caller that
+      # answers what the bot actually said, on the REAL SDK (deterministic fake
+      # provider), the rig path with vendor fakes, and the card CLI with a fake
+      # transport. One module per process; a skip is a failure.
+      - name: M036 responsive caller real-SDK suites (livekit-agents 1.6.4)
+        if: steps.scope.outputs.voice_tests != 'skip'
+        run: |
+          cd app/voice-livekit
+          for module in test_m036_caller_sim_sdk test_m036_caller_rig_sdk test_m036_caller_cli; do
+            M036_CALLER_SDK_REQUIRED=1 /tmp/ns-venv/bin/python -m unittest tests.$module -v > /tmp/m036-caller.log 2>&1 || { grep -v '^{"timestamp' /tmp/m036-caller.log; exit 1; }
+            grep -v '^{"timestamp' /tmp/m036-caller.log
+            if grep -Eq "\.\.\. skipped|skipped=" /tmp/m036-caller.log; then echo "::error::M036 responsive caller tests skipped"; exit 1; fi
+          done
+
       # M036 S17 live-like audio rig (tools/m036_live_*.py): a whole phone call on
       # the REAL livekit-agents 1.6.4 AgentSession with production's provider
       # session builder, phone Agent, gate and native coordinator; only the vendors
       # are fakes (offline, no keys). Pins full duplex barge-in timing, the per-turn
-      # timeline and the arm profile refusal. Same venv as above; a skip is a failure.
+      # timeline and the arm profile refusal. Same venv; a skip is a failure.
       - name: Live audio rig real-SDK test (livekit-agents 1.6.4)
         if: steps.scope.outputs.voice_tests != 'skip'
         run: |
@@ -753,7 +800,7 @@ jobs:
 
   quality:
     name: quality
-    needs: [scope, node, voice-worker, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain, accent-scorer]
+    needs: [scope, node, web, voice-worker, voice-rigs, voice-r1, voice-shards, voice-collect, voice-union, r1-watch, hiku-brain, accent-scorer]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -761,7 +808,9 @@ jobs:
         env:
           SCOPE_RESULT: ${{ needs.scope.result }}
           NODE_RESULT: ${{ needs.node.result }}
+          WEB_RESULT: ${{ needs.web.result }}
           WORKER_RESULT: ${{ needs.voice-worker.result }}
+          RIGS_RESULT: ${{ needs.voice-rigs.result }}
           R1_RESULT: ${{ needs.voice-r1.result }}
           SHARDS_RESULT: ${{ needs.voice-shards.result }}
           COLLECT_RESULT: ${{ needs.voice-collect.result }}
@@ -772,7 +821,9 @@ jobs:
         run: |
           test "$SCOPE_RESULT" = success
           test "$NODE_RESULT" = success
+          test "$WEB_RESULT" = success
           test "$WORKER_RESULT" = success
+          test "$RIGS_RESULT" = success
           test "$R1_RESULT" = success
           test "$SHARDS_RESULT" = success
           test "$COLLECT_RESULT" = success
