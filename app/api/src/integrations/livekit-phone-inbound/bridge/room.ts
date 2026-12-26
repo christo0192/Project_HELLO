@@ -233,23 +233,27 @@ export function createInboundRooms(d: InboundRoomDeps) {
   /**
    * One look at the room of a call that was bridged and is not over: true when its bot is lost and the room
    * was taken away. A caller is only sent to a bot, so a caller who is alone for 15 seconds has lost it. The
-   * newest attempt must still be an inbound one: on an outbound call the person may come first.
+   * newest attempt must still be an inbound one: on an outbound call the person may come first. When that
+   * call is over already, its bot was not lost but left the caller behind: `onLost` is not told. False also
+   * when the room could not be deleted, so that the next look tries again.
    */
-  async function takeAwayIfAlone(sessionId: string, onTaking: () => void): Promise<boolean> {
+  async function takeAwayIfAlone(sessionId: string, onLost: () => void): Promise<boolean> {
     const inside = await list(`phone-${sessionId}`);
     if (inside === null || (aloneFor(sessionId, inside) ?? 0) < ALONE_MS) return false;
     const read = await within(() => d.calls.orphanRead([sessionId]), LIST_WAIT_MS * 2);
     const row = read.state === 'ok' ? read.value.find((r) => r.sessionId === sessionId) : undefined;
     if (!row?.found || row.kind !== 'inbound') return false;
-    d.note('phone_inbound_bot_lost');
-    onTaking();
+    if (row.state !== null && LIVE_STATES.has(row.state)) {
+      d.note('phone_inbound_bot_lost');
+      onLost();
+    }
+    if (!await deleteRoom(`phone-${sessionId}`)) return false;
     lone.delete(sessionId);
-    await deleteRoom(`phone-${sessionId}`);
     return true;
   }
 
-  async function deleteRoom(roomName: string): Promise<void> {
-    if (sessionOfRoom(roomName) === null) return;
+  async function deleteRoom(roomName: string): Promise<boolean> {
+    if (sessionOfRoom(roomName) === null) return false;
     const gone = await within(async () => {
       try {
         await d.admin.deleteRoom(roomName);
@@ -258,6 +262,7 @@ export function createInboundRooms(d: InboundRoomDeps) {
       }
     }, DELETE_WAIT_MS);
     if (gone.state !== 'ok') d.note('phone_inbound_room_delete_failed');
+    return gone.state === 'ok';
   }
 
   /**

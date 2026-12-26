@@ -50,6 +50,8 @@
  *   L1   the bot is lost before its first word                      message, by 20 s       room taken away
  *   L2   the bot is lost during the conversation                    message, by 20 s       room taken away
  *   L3   the bot is back within 15 s                                the call goes on       nothing
+ *   L6   the conversation was over, the bot left the caller behind   hang-up                room taken away
+ *   L7   the empty room cannot be deleted                           message                tried again every 5 s
  *   L4   the room serves another call, or nobody can say            -                      nothing
  *   E1   the end cannot be written the first time                   -                      written again
  */
@@ -590,6 +592,25 @@ describe('L: the bot is lost after the hand-over', () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(t.did('delete')).toEqual([]);
     }
+  });
+  it('L6 the conversation was over and the bot left the caller behind: the room goes, and no message follows', async () => {
+    const t = await lost({
+      orphans: { value: [{ ...live.value[0]!, state: 'completed', endedAt: NOW.toISOString() }] },
+      end: [{ value: { status: 'answered', roomName: null } }],
+    });
+    await vi.advanceTimersByTimeAsync(20_500);
+    expect(t.did('delete').map((l) => l.with)).toEqual([ROOM]);
+    expect(t.notes).not.toContain('phone_inbound_bot_lost');
+    expect(await end(t)).toBe('answered');
+  });
+  it('L7 the room cannot be deleted: tried again at the next look', async () => {
+    const t = await lost({});
+    t.w.deleting = { value: FAIL };
+    await vi.advanceTimersByTimeAsync(20_500);
+    const tried = t.did('delete').length;
+    expect(tried).toBeGreaterThan(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(t.did('delete').length).toBeGreaterThan(tried);
   });
   it('L5 the looks stop with the call: at its end, at the hang-up, and after half an hour', async () => {
     for (const stop of [
