@@ -243,10 +243,10 @@ describe('N3, N4, N13: the claim and settle swap', () => {
     await s.chatClaim(AT, 5, 300);
     await s.chatSettle(THREAD, AT, 'reply', 'Hello.', null, AT);
     await s.chatSettleTap!(THREAD, AT, 'offer_now', null, null, AT);
-    await s.chatSettleBook!(THREAD, AT, 'list', null, false, AT);
+    await s.chatSettleBook!(THREAD, AT, 'none', null, false, AT);
     expect(calls).toEqual([
       ['chatClaim', AT, 5, 300], ['chatSettle', THREAD, AT, 'reply', 'Hello.', null, AT],
-      ['chatSettleTap', THREAD, AT, 'offer_now', null, null, AT], ['chatSettleBook', THREAD, AT, 'list', null, false, AT],
+      ['chatSettleTap', THREAD, AT, 'offer_now', null, null, AT], ['chatSettleBook', THREAD, AT, 'none', null, false, AT],
     ]);
   });
   it('settles go through the wrapper; `again` wakes the loop once; the call that took place becomes the state', async () => {
