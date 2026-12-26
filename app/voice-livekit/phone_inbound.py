@@ -447,22 +447,87 @@ _ASKS_US_RE = re.compile(
     re.IGNORECASE)
 
 
+#: One scene with somebody else in it ("a customer got angry", "ek lady ne").
+_SCENE_RE = re.compile(
+    r"\b(?:a|an|one|the|this|that|some|another|ek|koi|kuch) (?:[a-z']+ ){0,2}?(?:customer|client|prospect|lead|parent|"
+    r"student|buyer|learner|caller|lady|ladies|gentleman|guy|man|woman|uncle|aunty)s?\b|"
+    "\u0915\u0938\u094d\u091f\u092e\u0930|\u0917\u094d\u0930\u093e\u0939\u0915|\u0915\u094d\u0932\u093e\u0907\u0902\u091f",
+    re.IGNORECASE)
+#: Too general to start a scene ("some people from HR"): these count only when
+#: the story goes on behind the quoted words.
+_ANYBODY_RE = re.compile(
+    r"\b(?:someone|somebody|some of them|one of them|(?:a|one|some|another|ek|koi|kuch) (?:[a-z']+ )?(?:person|people))\b",
+    re.IGNORECASE)
+_THIRD_RE = re.compile(
+    r"\b(?:he|she|they|him|her|them|his|their|usne|unhone|usko|unko|woh|wo|voh)\b|"
+    "\u0909\u0938\u0928\u0947|\u0909\u0928\u094d\u0939\u094b\u0902\u0928\u0947", re.IGNORECASE)
+#: Words to us or about this call, which end a story told before them.
+_TO_US_RE = re.compile(
+    r"\byou (?:keep|people|guys|all|have been|called|call|are calling)\b|\byour (?:company|people|team|office|hr|calls?)\b|"
+    r"\bthis (?:job|role|position|interview|screening)\b|\bthese calls\b|\banyway\b|\bi(?:'m| am) not looking\b|"
+    r"\bi(?:'ve| have)? (?:already )?(?:got|found|have|joined|took)(?: an?| another)?(?: new)? (?:job|role|offer)\b|"
+    r"\bnow i(?:'m| am| have)\b|\b(?:aap|tum) log\b", re.IGNORECASE)
+#: Somebody who called THEM is one of our callers, not a customer in a story.
+_CALLED_ME_RE = re.compile(
+    r"\b(?:called|calls|calling|call|phoned|phones|rang|rings|ringing|contacted|contacting)(?: up)? me\b(?! back)|"
+    r"\bmujhe (?:roz |baar baar |kal |subah )?(?:call|phone) (?:kiya|kiye|karta|karti|karte|aaya|aata|aati|aate)\b", re.IGNORECASE)
+_CUSTOMERS_RE = re.compile(r"\b(?:customer|client|prospect|lead|parent|student|buyer|learner|grahak)s?\b", re.IGNORECASE)
+#: The story goes on behind the quoted words: "I said sorry", "so I marked her".
+_GOES_ON_RE = re.compile(
+    r"^\W*(?:(?:and|so|then|but|after that|phir|toh|to) )*(?:(?:he|she|they|usne|unhone)\b|(?:i|we) (?:then |just |also )*"
+    r"(?:said|told|was|were|felt|did|had|took|put|noted|marked|removed|deleted|apologi[sz]ed|explained|replied|"
+    r"answered|asked|stayed|kept|tried|called|closed|hung|moved|convinced|listened)\b|(?:maine|main ne|humne)\b)",
+    re.IGNORECASE)
+
+
+def _with_story(text: Any) -> list[tuple[str, bool, bool]]:
+    """(sentence, told after other people were named, part of a scene with one
+    of them). A story stays open until the speaker talks to us again."""
+    sentences = re.findall(
+        r"[^.!?;\n\u0964]+[.!?;\n\u0964]*", str(text or "").replace("\u2019", "'"))
+    out: list[tuple[str, bool, bool]] = []
+    named = customers = scene = ever = False
+    for at, sentence in enumerate(sentences):
+        after = _TOLD_US_RE.sub(" ", sentences[at + 1]) if at + 1 < len(sentences) else ""
+        told_on = ever and _GOES_ON_RE.search(after) is not None
+        out.append((sentence, named or told_on, scene or told_on))
+        third = _THIRD_RE.search(sentence) is not None
+        if _TO_US_RE.search(sentence) and not third and not _SAID_RE.search(_TOLD_US_RE.sub(" ", sentence)):
+            named = customers = scene = False
+            continue
+        if not named and _CALLED_ME_RE.search(sentence) and not _CUSTOMERS_RE.search(sentence):
+            continue
+        opens = _SCENE_RE.search(sentence) is not None
+        customers = customers or opens or _CUSTOMERS_RE.search(sentence) is not None
+        named = named or customers or any(
+            one.search(sentence) for one in (_ANYBODY_RE, _OTHERS_RE, _OTHERS_HINDI_RE))
+        scene = scene or opens or (customers and third)
+        ever = ever or named
+    return out
+
+
+def without_told_scenes(text: Any) -> str:
+    """The answer without the sentences of a scene the speaker tells about
+    somebody else: "One lady picked up. She was busy. Stop calling me." """
+    return " ".join(sentence.strip() for sentence, _, scene in _with_story(text) if not scene)
+
+
 def orders_a_stop(text: str, *, vetoes: tuple[re.Pattern[str], ...]) -> bool:
     """An order to stop the calls in an answer of any length, read sentence by
-    sentence. ``vetoes``: the screening's own signs of reported speech."""
-    before = ""
-    for sentence in re.findall(r"[^.!?;]+[.!?;]*", str(text or "").replace("\u2019", "'")):
+    sentence. ``vetoes``: the screening's own signs of reported speech. An
+    order inside a story about other people is theirs: a false stop blocks a
+    candidate for good, a missed one can still be said again."""
+    for sentence, told, _ in _with_story(text):
         order = _TOLD_US_RE.sub(" ", sentence)
         if _ASKS_US_RE.search(order):
             order = order.replace("?", ".")
         plea = _SO_PLEASE_RE.search(order)
         if plea and not _SAID_RE.search(order) and not _OTHERS_RE.search(order):
             order = order[plea.start():]
-        if asks_to_stop_calls(order) and not (
+        if not told and asks_to_stop_calls(order) and not (
                 any(veto.search(order) for veto in vetoes) or _OTHERS_HINDI_RE.search(order)
-                or _MY_OWN_HABIT_RE.search(order) or _THEIR_WORDS_RE.search(order) or _OTHERS_RE.search(before)):
+                or _MY_OWN_HABIT_RE.search(order) or _THEIR_WORDS_RE.search(order)):
             return True
-        before = sentence
     return False
 
 

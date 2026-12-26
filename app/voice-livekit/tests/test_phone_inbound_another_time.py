@@ -319,6 +319,49 @@ class AStopDuringTheQuestions(unittest.TestCase):
         "Woh bolte the ki dobara call mat karna.",
     )
 
+    #: What another person said, in a story of three and more sentences.
+    STORIES = (
+        "A customer got very angry. He was rude to me. Don't call me again. I was shocked.",
+        "One lady picked up. She was busy. Stop calling me. So I marked her as not interested.",
+        "The customer got angry. Stop calling me, he said. So I took him off.",
+        "A client once shouted. Don't call me again. I said sorry and removed the number.",
+        "I had a difficult client last year. It was very late in the evening. Please stop calling me. "
+        "I apologised and called the next day.",
+        "One person was very upset. You people keep calling. Remove my number. I stayed calm and removed it.",
+        "Ek customer bahut gussa ho gaya. Usne phone kaat diya. Dobara call mat karna. Maine sorry bola.",
+        "Ek lady ne phone uthaya. Woh busy thi. Mujhe call mat karo. Phir maine note kar liya.",
+        "A customer called me at night. He was drunk. Stop calling me. I reported it.",
+        "I spoke to one customer. She was polite at first.\nThen it changed. Don't call this number again.",
+    )
+    #: Their own order behind such a story, or beside a word about customers.
+    OWN = (
+        "A customer got angry once. He was rude. Anyway, I am not interested in this job. Please stop calling me.",
+        "I handled customers for five years. Please stop calling me.",
+        "One customer complained about me. You people keep calling me at work. Stop calling me.",
+        "My wife is upset with these calls. She gets angry. Please stop calling me.",
+        "Ek customer gussa ho gaya tha. Aap log roz phone karte ho. Mujhe call mat karo.",
+        "I am the person you keep calling. Stop calling me.",
+        "One guy called me this morning. I told him I am not interested. Please stop calling me.",
+        "Somebody calls me every day from this number. Stop calling me.",
+        "A lady called me yesterday. She was from your side. Please stop calling me.",
+        "Some people from HR spoke to me. They were rude. Stop calling me.",
+        "I had a good interview with one person. Then nobody replied. I am fed up. Stop calling me.",
+        "I worked for a client in Pune. They closed. Now I have a new role. Stop calling me.",
+        "Koi mujhe roz call karta hai. Main busy hoon. Mujhe call mat karo.",
+        "Stop calling me. I told you people last week.",
+        "Please stop calling me. I had a customer on the other line.",
+    )
+
+    def test_a_story_is_not_their_own_order(self):
+        for text in self.STORIES:
+            with self.subTest(text=text):
+                self.assertNotEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
+
+    def test_their_own_order_beside_a_story_counts(self):
+        for text in self.OWN:
+            with self.subTest(text=text):
+                self.assertEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
+
     def test_an_order_counts(self):
         for text in self.STOPS:
             with self.subTest(text=text):

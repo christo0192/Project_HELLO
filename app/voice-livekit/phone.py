@@ -11055,7 +11055,10 @@ def classify_inbound_midcall_withdrawal(text: Any) -> str | None:
     An answer about sales calls ("the customer said, lose my number", "I stop
     calling after five tries") is an answer (`phone_inbound.orders_a_stop`)."""
     found = classify_midcall_withdrawal(text)
-    if found != MIDCALL_OPT_OUT and phone_inbound.orders_a_stop(
+    if found == MIDCALL_OPT_OUT:
+        # Unless it is what somebody else said in a story of the candidate's.
+        return classify_midcall_withdrawal(phone_inbound.without_told_scenes(text))
+    if phone_inbound.orders_a_stop(
             _wd_normalise(text), vetoes=(_WD_REPORTED_VETO_RE, _WD_NEGATED_VETO_RE)):
         return MIDCALL_OPT_OUT
     return found
