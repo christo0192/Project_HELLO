@@ -120,7 +120,7 @@ describe('the words of the Sources tab', () => {
 
   it('S11: every reason to hold a line back has words, and an unknown one stays plain', () => {
     expect(Object.keys(HELD_WORDS).sort()).toEqual(
-      ['money', 'promise', 'results', 'contact', 'link', 'person_name', 'to_the_bot', 'source', 'jobs_differ', 'unfair', 'hidden_characters'].sort(),
+      ['money', 'promise', 'results', 'contact', 'link', 'person_name', 'to_the_bot', 'source', 'jobs_differ', 'unfair', 'hidden_characters', 'not_judged'].sort(),
     );
     expect(copy.heldWords('brand_new')).toBe('candidates should not be told this');
     expect(copy.heldWords('toString')).toBe('candidates should not be told this');

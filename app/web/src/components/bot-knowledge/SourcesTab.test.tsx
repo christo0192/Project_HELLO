@@ -720,7 +720,9 @@ describe('the review', () => {
     const ask = await screen.findByRole('dialog', { name: COPY.makeLiveTitle });
     db.finish(s.id, { sections: [makeSection({ title: 'Fresh section' })] });
     fireEvent.click(within(ask).getByRole('button', { name: COPY.makeLive }));
-    expect(await screen.findByText(COPY.readDuring)).toBeInTheDocument();
+    // The refusal says the same words before the new text is on the screen: wait for the text itself.
+    expect(await screen.findByRole('switch', { name: 'Fresh section' })).toBeInTheDocument();
+    expect(screen.getAllByText(COPY.readDuring).length).toBeGreaterThan(0);
     fireEvent.click(within(bar()).getByRole('button', { name: COPY.keepOld }));
     const dialog = await screen.findByRole('dialog', { name: COPY.keepOldTitle });
     fireEvent.click(within(dialog).getByRole('button', { name: COPY.keepOld }));
