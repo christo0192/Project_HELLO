@@ -394,7 +394,23 @@ declare
   v_i     integer;
   v_j     integer;
   v_n     integer := 0;
+  v_b     integer;
+  v_k     integer;
 begin
+  -- 0254 re-declares apply_phone_event as this body plus four blocks marked `0254 opt-out` (the
+  -- opt-out before consent, phone_optout_pre_consent_assert.sql). They are cut first, whole lines
+  -- at any indent, so what remains is the 0252 body and the cut below gives 0195 as before.
+  loop
+    v_i := strpos(v_def, '-- ▼ 0254 opt-out');
+    exit when v_i = 0;
+    v_b := v_i;
+    while v_b > 1 and substr(v_def, v_b - 1, 1) <> E'\n' loop v_b := v_b - 1; end loop;
+    v_j := strpos(substr(v_def, v_i), '-- ▲ 0254 opt-out');
+    perform _m064d.chk('S1 reference: 0254 close marker', v_j > 0);
+    v_k := v_i + v_j - 1 + length('-- ▲ 0254 opt-out');
+    while v_k <= length(v_def) and substr(v_def, v_k, 1) <> E'\n' loop v_k := v_k + 1; end loop;
+    v_def := substr(v_def, 1, v_b - 1) || substr(v_def, v_k + 1);
+  end loop;
   loop
     v_i := strpos(v_def, v_open);
     exit when v_i = 0;
