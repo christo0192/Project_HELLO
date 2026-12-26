@@ -155,7 +155,9 @@ def refresh(root):
     for suite in ('worker', 'r1-sdk'):
         total = Counter()
         for shard in range(1, SHARDS + 1):
-            total.update(json.loads((root / f'{suite}-{shard}.json').read_text(encoding='utf-8'))['seconds'])
+            found = list(root.rglob(f'{suite}-{shard}.json'))  # each artifact downloads into a folder of its own
+            require(len(found) == 1, f'{suite}-{shard}.json: found {len(found)} times')
+            total.update(json.loads(found[0].read_text(encoding='utf-8'))['seconds'])
         times[suite] = {name: round(took, 1) for name, took in sorted(total.items()) if took > 1}
     save(TIMES, times)
 

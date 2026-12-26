@@ -491,7 +491,7 @@ jobs:
           cat /tmp/r1-content-test.log
           if grep -Eq '\.\.\. skipped|skipped=[0-9]+' /tmp/r1-content-test.log; then echo "::error::R1 content tests skipped"; exit 1; fi
 
-  # Four shards, with sorted files dealt round-robin; collect before filtering to
+  # Four shards, with files dealt by their recorded time; collect before filtering to
   # retain the original unittest import/stub order on every runner.
   voice-shards:
     name: quality-voice-shard-${{ matrix.shard }}
