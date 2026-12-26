@@ -962,6 +962,26 @@ describe('CandidateDetailPage', () => {
       expect(word.closest('[data-status-badge]')).toHaveAttribute('data-status-badge', tone);
     });
 
+    it('N69: says why a planned call is on hold, and nothing when none is', async () => {
+      const held = (whatsapp_hold?: 'no' | 'stop') => {
+        const data = cycleIn('eligible', null);
+        return { ...data, cycles: data.cycles.map((cycle) => ({ ...cycle, ...(whatsapp_hold ? { whatsapp_hold } : {}) })) };
+      };
+      for (const [hold, line] of [
+        ['no', 'On hold: we asked them on WhatsApp if they are still interested.'],
+        ['stop', 'On hold: we asked them on WhatsApp if we should stop all calls and messages.'],
+      ] as const) {
+        mockApi.getCandidatePhoneScreenings.mockResolvedValue(held(hold));
+        const { unmount } = renderDetailPage('candidate-1', '?tab=overview');
+        expect(await screen.findByText(line)).toBeInTheDocument();
+        unmount();
+      }
+      mockApi.getCandidatePhoneScreenings.mockResolvedValue(held());
+      renderDetailPage('candidate-1', '?tab=overview');
+      await screen.findByRole('list', { name: 'Phone screening cycle history' });
+      expect(screen.queryByText(/On hold/)).toBeNull();
+    });
+
     it('keeps the line about an opted-out candidate in ink: it is a rule, not a state', async () => {
       mockApi.getCandidatePhoneScreenings.mockResolvedValue(cycleIn('opted_out', '2026-08-27T10:00:00Z'));
       renderDetailPage('candidate-1', '?tab=overview');

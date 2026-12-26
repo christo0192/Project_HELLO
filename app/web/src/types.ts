@@ -2602,6 +2602,8 @@ export interface PhoneScreeningCycle {
   updated_at: string | null;
   has_session: boolean;
   has_assessment: boolean;
+  /** The WhatsApp question that holds this planned call; absent when nothing does. */
+  whatsapp_hold?: 'no' | 'stop';
   appointment: PhoneScreeningCycleAppointment | null;
 }
 
