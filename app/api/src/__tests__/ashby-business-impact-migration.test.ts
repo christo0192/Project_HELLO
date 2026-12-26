@@ -349,6 +349,8 @@ describe('0140 shape', () => {
       '0254_phone_opt_out_before_consent.sql',
       // 0255_phone_put_back_slot.sql (dial pace review) re-declares abandon_phone_attempt_infra plus one marked hunk; it alters none of these tables.
       '0255_phone_put_back_slot.sql',
+      // 0256_phone_inbound_screening.sql (M065, a candidate calls in) adds columns to the phone tables and re-declares eight phone functions plus marked blocks; it alters none of these tables.
+      '0256_phone_inbound_screening.sql',
       // 0259_whatsapp_sources.sql (M067, Sources) adds the whatsapp_source tables and functions; it alters none of these tables.
       '0259_whatsapp_sources.sql',
     ]);

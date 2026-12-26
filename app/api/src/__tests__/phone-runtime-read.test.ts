@@ -330,7 +330,7 @@ describe('A. listDueEngagements — the query it actually issues', () => {
     // on the line had the lowest priority in the system. The fix is a second
     // bounded read merged AHEAD, and the order of issue is what makes it a
     // priority rather than a duplicate.
-    expect(argsOf(reconnects, 'eq')).toEqual(['state', 'reconnecting']);
+    expect(allArgsOf(reconnects, 'eq')).toEqual([['inbound_only', false], ['state', 'reconnecting']]);
     expect(argsOf(reconnects, 'in'), 'the reconnect batch must not widen to every due state')
       .toBeUndefined();
 
@@ -340,8 +340,9 @@ describe('A. listDueEngagements — the query it actually issues', () => {
     const inArgs = argsOf(main, 'in');
     expect(inArgs?.[0]).toBe('state');
     expect(inArgs?.[1]).toEqual(['eligible', 'reconnecting', 'scheduled']);
-    expect(argsOf(main, 'eq'), 'the main batch must not be narrowed to one state')
-      .toBeUndefined();
+    // 0256: both reads leave out a cycle opened by an inbound call.
+    expect(allArgsOf(main, 'eq'), 'the main batch must not be narrowed to one state')
+      .toEqual([['inbound_only', false]]);
     // ...and the exported constant is that same set, so the assertion above
     // cannot drift away from the code by editing only one of them.
     expect([...PHONE_DUE_STATES]).toEqual(['eligible', 'reconnecting', 'scheduled']);
@@ -465,7 +466,7 @@ describe('A. listDueEngagements — the query it actually issues', () => {
 
       if (expected !== 1) {
         const reconnects = reads[0];
-        expect(argsOf(reconnects, 'eq')).toEqual(['state', 'reconnecting']);
+        expect(allArgsOf(reconnects, 'eq')).toEqual([['inbound_only', false], ['state', 'reconnecting']]);
         expect(argsOf(reconnects, 'limit')?.[0], `${why}: reconnect slots`)
           .toBe(expected - 1);
       }
@@ -666,7 +667,7 @@ describe('A. listDueEngagements — the query it actually issues', () => {
     // TWO reads, and the reconnect one is issued first — bounded at
     // `limit - 1`, not at `limit` (H-2).
     const { reconnects, main } = fake.dueQueries();
-    expect(argsOf(reconnects, 'eq')).toEqual(['state', 'reconnecting']);
+    expect(allArgsOf(reconnects, 'eq')).toEqual([['inbound_only', false], ['state', 'reconnecting']]);
     expect(argsOf(reconnects, 'limit')).toEqual([2]);
     expect(argsOf(main, 'limit')).toEqual([3]);
     // The reconnect is FIRST, and the batch is still three rows.
@@ -797,7 +798,7 @@ describe('A. listDueEngagements — the query it actually issues', () => {
     expect(allArgsOf(reconnects, 'or')).toEqual([]);
     // Spelled out at the operator level, because the shape is the finding:
     // narrow, then clock-filter, then order, then bound.
-    expect(reconnects.calls.map((c) => c.op)).toEqual(['is', 'eq', 'lte', 'order', 'limit']);
+    expect(reconnects.calls.map((c) => c.op)).toEqual(['is', 'eq', 'eq', 'lte', 'order', 'limit']);
   });
 
   it('A11: the ORDINARY batch still carries the `or` predicate unchanged, `state.eq.reconnecting` included', async () => {
@@ -817,7 +818,7 @@ describe('A. listDueEngagements — the query it actually issues', () => {
     expect(argsOf(main, 'or')).toEqual([
       `state.eq.reconnecting,next_eligible_at.is.null,next_eligible_at.lte.${NOW_ISO}`,
     ]);
-    expect(main.calls.map((c) => c.op)).toEqual(['is', 'in', 'or', 'order', 'limit']);
+    expect(main.calls.map((c) => c.op)).toEqual(['is', 'eq', 'in', 'or', 'order', 'limit']);
   });
 
   it('A12: HEAD-OF-LINE BLOCKING IS IMPOSSIBLE — five due reconnects take at most `limit - 1` slots, and the ordinary batch is still consulted with the full limit', async () => {
@@ -890,7 +891,7 @@ describe('A. listDueEngagements — the query it actually issues', () => {
     expect(fake.fromCalls()).toBe(1);
 
     const only = fake.all('phone_engagements')[0];
-    expect(argsOf(only, 'eq'), 'the one read was narrowed to reconnects').toBeUndefined();
+    expect(allArgsOf(only, 'eq'), 'the one read was narrowed to reconnects').toEqual([['inbound_only', false]]);
     expect(argsOf(only, 'in')?.[1]).toEqual(['eligible', 'reconnecting', 'scheduled']);
     expect(argsOf(only, 'limit')).toEqual([1]);
 
@@ -1012,7 +1013,7 @@ describe('A. listDueEngagements — the query it actually issues', () => {
     expect(allArgsOf(main, 'neq')).toEqual([
       ['ashby_application_links.intake_type', 'phone_parsing'],
     ]);
-    expect(main.calls.map((c) => c.op)).toEqual(['neq', 'is', 'in', 'or', 'order', 'limit']);
+    expect(main.calls.map((c) => c.op)).toEqual(['neq', 'is', 'eq', 'in', 'or', 'order', 'limit']);
     expect(argsOf(main, 'is')).toEqual(['terminal_at', null]);
     expect(argsOf(main, 'or')).toEqual([
       `state.eq.reconnecting,next_eligible_at.is.null,next_eligible_at.lte.${NOW_ISO}`,
@@ -1023,7 +1024,7 @@ describe('A. listDueEngagements — the query it actually issues', () => {
     expect(reconnects.columns).toBe(DUE_COLUMNS);
     expect(reconnects.columns).not.toContain('ashby_application_links');
     expect(allArgsOf(reconnects, 'neq')).toEqual([]);
-    expect(reconnects.calls.map((c) => c.op)).toEqual(['is', 'eq', 'lte', 'order', 'limit']);
+    expect(reconnects.calls.map((c) => c.op)).toEqual(['is', 'eq', 'eq', 'lte', 'order', 'limit']);
   });
 
   it('A18: NOT holding — `false` and absent issue the pre-M017 reads, with no embed and no filter', async () => {
@@ -1041,8 +1042,8 @@ describe('A. listDueEngagements — the query it actually issues', () => {
         expect(q.columns, `${String(excludePhoneParsing)}: embed present`).toBe(DUE_COLUMNS);
         expect(allArgsOf(q, 'neq'), `${String(excludePhoneParsing)}: filter present`).toEqual([]);
       }
-      expect(main.calls.map((c) => c.op)).toEqual(['is', 'in', 'or', 'order', 'limit']);
-      expect(reconnects.calls.map((c) => c.op)).toEqual(['is', 'eq', 'lte', 'order', 'limit']);
+      expect(main.calls.map((c) => c.op)).toEqual(['is', 'eq', 'in', 'or', 'order', 'limit']);
+      expect(reconnects.calls.map((c) => c.op)).toEqual(['is', 'eq', 'eq', 'lte', 'order', 'limit']);
     }
   });
 
@@ -1783,8 +1784,8 @@ describe('CONTROLS — the harness itself', () => {
     // about the two is identical, which is the shape the factored builder is
     // supposed to produce — and the `lte`/`or` split is H-2 itself: the `or`
     // predicate is trivially true on a reconnect-only read.
-    expect(fake.queries[0].calls.map((c) => c.op)).toEqual(['is', 'eq', 'lte', 'order', 'limit']);
-    expect(fake.queries[1].calls.map((c) => c.op)).toEqual(['is', 'in', 'or', 'order', 'limit']);
+    expect(fake.queries[0].calls.map((c) => c.op)).toEqual(['is', 'eq', 'eq', 'lte', 'order', 'limit']);
+    expect(fake.queries[1].calls.map((c) => c.op)).toEqual(['is', 'eq', 'in', 'or', 'order', 'limit']);
     expect(fake.queries[2].calls.map((c) => c.op)).toEqual(['in', 'limit']);
     expect(fake.fromCalls()).toBe(3);
   });

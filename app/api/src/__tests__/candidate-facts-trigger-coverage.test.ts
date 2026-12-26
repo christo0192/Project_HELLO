@@ -192,10 +192,14 @@ describe('each UPDATE trigger watches every column the code reads', () => {
     const progress = read('lib/candidate-phone-progress.ts');
     const reached = progress.slice(progress.indexOf('export function isReachedDial('), progress.indexOf('export function projectPhoneStateReason('));
     expect([...reached.matchAll(/\ba\.([a-z_]+)/g)].map((m) => m[1]).sort()).toEqual(
-      ['abandon_reason', 'answered_at', 'answered_at', 'outcome_class', 'outcome_class', 'outcome_class', 'state'].sort());
+      ['abandon_reason', 'answered_at', 'answered_at', 'kind', 'outcome_class', 'outcome_class', 'outcome_class', 'state'].sort());
     expect(reached).toContain("a.state === 'abandoned'");
     expect(reached).toMatch(/a\.answered_at === null \|\| a\.answered_at === undefined/);
-    expect(embedded(PHONE_PROGRESS_SELECT, 'phone_call_attempts').sort()).toEqual(['abandon_reason', 'admitted_at', 'answered_at', 'outcome_class', 'state']);
+    // 0256 adds two reads the trigger need not watch: `kind` never changes after the insert (which marks the
+    // row), and `inbound_note` is only written by the event that ends the attempt, in the same transaction as
+    // the watched outcome (asserted in app/supabase/tests/m065_pr1a_assert.sql).
+    expect(embedded(PHONE_PROGRESS_SELECT, 'phone_call_attempts').sort()).toEqual(
+      ['abandon_reason', 'admitted_at', 'answered_at', 'inbound_note', 'kind', 'outcome_class', 'state']);
     // The trigger and the stamp watch exactly those.
     const at = CODE_SQL.indexOf('create trigger trg_candidate_list_dirty_upd\n  after update on screening_v2.phone_call_attempts\n');
     const clause = CODE_SQL.slice(at, CODE_SQL.indexOf('execute function', at)).replace(/\s+/g, ' ');

@@ -69,7 +69,7 @@ function store(tables: Record<string, Rec[] | 'fails'>) {
 
 const engagement = (id: string, over: Rec = {}): Rec => ({
   id, state: 'scheduled', candidate_id: `c-${id}`, role_id: null, session_id: null,
-  next_eligible_at: null, no_answer_attempts: 0, updated_at: at(-1_000), terminal_at: null,
+  next_eligible_at: null, no_answer_attempts: 0, updated_at: at(-1_000), terminal_at: null, inbound_only: false,
   ashby_application_links: { intake_type: 'form' }, ...over,
 });
 const appointment = (id: string, startsIn: number, status = 'scheduled'): Rec =>
@@ -82,12 +82,14 @@ describe('listDueCallbacks', () => {
       phone_appointments: [
         appointment('late', -60), appointment('early', -600), appointment('future', 3_600),
         appointment('confirmed', -300, 'confirmed'), appointment('cancelled', -900, 'cancelled'),
-        appointment('dialling', -30), appointment('closed', -30),
+        appointment('dialling', -30), appointment('closed', -30), appointment('calls-in-only', -700),
       ],
       phone_engagements: [
         engagement('late', { updated_at: at(-9_000) }), engagement('early'), engagement('future'),
         engagement('confirmed'), engagement('cancelled'),
         engagement('dialling', { state: 'dialing' }), engagement('closed', { terminal_at: at(-5) }),
+        // 0256: a cycle an inbound call opened is never dialled, booked or not.
+        engagement('calls-in-only', { inbound_only: true }),
       ],
     });
     const rows = await createPhoneRuntimeReader(s.client).listDueCallbacks!(input);
@@ -145,7 +147,8 @@ describe('lastDialStart', () => {
     createPhoneRuntimeReader(store({ phone_call_attempts: rows }).client).lastDialStart!();
 
   it('is the admission time of the newest attempt that was really dialled, of every outbound kind', async () => {
-    for (const kind of PHONE_ATTEMPT_KINDS) {
+    expect([...PHONE_DIAL_CLOCK_KINDS].sort()).toEqual(PHONE_ATTEMPT_KINDS.filter((k) => k !== 'inbound').sort());
+    for (const kind of PHONE_DIAL_CLOCK_KINDS) {
       expect(await last([attempt('initial', -500), attempt(kind, -90)]), kind).toBe(at(-90));
     }
     expect(await last([])).toBeNull();
