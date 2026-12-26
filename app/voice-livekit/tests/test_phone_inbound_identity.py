@@ -109,6 +109,32 @@ class ClosedQuestion(unittest.IsolatedAsyncioTestCase):
                              ("This is Priya's father.", CONFIRMED)):
             self.assertEqual(await self.end(reply, {reply: wrong}), UNCLEAR)
 
+    async def test_a_yes_from_somebody_else_is_asked_once_more(self):
+        for reply in ("Yes, father speaking.", "Yes, I am the husband.", "Yes, this is the office.",
+                      "Yes, it is, but not Priya.", "Yes, reception.", "Yes, this is Vikram."):
+            for judge in ({reply: CONFIRMED}, None):
+                if judge is None and "Vikram" in reply:
+                    continue  # the judge down: another name ends the call kindly
+                for last, end in (("No, she is my daughter.", "wrong_person"), ("Yes, speaking.", None)):
+                    with self.subTest(reply=reply, judge=judge, last=last):
+                        case, phases = gate_case.InboundGate(), {}
+                        result = await case.gate(["Hello?", reply, last], judge=judge, verdicts=["unclear"] * 3,
+                                                 phase_out=phases)
+                        self.assertEqual(case.h.spoken[1:3], [CLOSED, inbound.repeat_question_text("Priya")])
+                        self.assertEqual(result.assessment_allowed, end is None)
+                        self.assertEqual("not_the_candidate" in phases, end is not None)
+                        if end:
+                            self.assertEqual(case.client.kw(DEFER)[0].get("inbound_deferral"), end)
+                            self.assertFalse(any(ROLE in line for line in case.h.spoken))
+
+    async def test_a_yes_of_their_own_stays_one(self):
+        for reply in ("Yes, speaking.", "Yes, this is Priya.", "Yes, I'm at the office.", "Yes, this is she.",
+                      "Yes, it's my office number.", "Haan bhai, bol rahi hoon.", "Yes, Priya here, I am a manager."):
+            for judge in ({reply: CONFIRMED}, None):
+                self.assertEqual(await self.end(reply, judge), SELF, reply)
+        reply = "Yes, Priya speaking, my father picked up first."
+        self.assertEqual(await self.end(reply, {reply: CONFIRMED}), SELF)
+
     async def test_the_identity_model_has_no_name_backstop_here(self):
         case = gate_case.InboundGate()
         reply = "Hello this is Priya mother only"
@@ -135,7 +161,7 @@ class RecordedName(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_person_is_known_and_called_by_the_real_name(self):
         for record, given in (("K. S. Rahul", "Rahul"), ("S Priya", "Priya"), ("Mohd Irfan", "Irfan"),
-                              ("Dr Priya", "Priya"), ("M Karthik Raja", "Raja")):
+                              ("Dr Priya", "Priya"), ("M Karthik Raja", "Karthik")):
             spoken_name = inbound.record_names(record)[0]
             case = gate_case.InboundGate()
             result = await case.gate([f"This is {given}."], candidate_name=record)
@@ -160,6 +186,24 @@ class RecordedName(unittest.IsolatedAsyncioTestCase):
             case = gate_case.InboundGate()
             await case.gate(["Hello?", reply], verdicts=["unclear"] * 2)
             self.assertEqual(case.h.spoken[1:], [CLOSED, inbound.WRONG_PERSON_TEXT])
+
+    async def test_the_family_name_alone_needs_a_yes(self):
+        for reply in ("Sharma here.", "This is Sharma.", "Sharma.", "Main Sharma hoon."):
+            for judge in (None, {reply: CONFIRMED}):
+                with self.subTest(reply=reply, judge=judge):
+                    case = gate_case.InboundGate()
+                    result = await case.gate([reply, reply, "Yes, Sharma speaking."], judge=judge, verdicts=["unclear"] * 3)
+                    self.assertEqual(case.h.spoken[1:3], [CLOSED, inbound.repeat_question_text("Priya")])
+                    self.assertTrue(result.assessment_allowed)
+                    result = await case.gate([reply, reply, reply], judge=judge, verdicts=["unclear"] * 3)
+                    self.assertFalse(result.assessment_allowed)
+                    self.assertFalse(any(ROLE in line for line in case.h.spoken))
+        for record, reply, known in (("Priya Sharma", "Sharma Priya here.", True), ("Sharma", "Sharma here.", True),
+                                     ("S Priya", "This is Priya.", True), ("K. Rahul", "Rahul here.", True),
+                                     ("K. Rahul Nair", "Nair here.", False)):
+            names = inbound.record_names(record)
+            self.assertEqual(inbound.read_caller_name(reply, names)[0] == inbound.NAME_MATCH, known, reply)
+            self.assertEqual(inbound.read_identity_reply(reply, names) == inbound.IDENTITY_YES, known, reply)
 
     def test_spellings_of_one_name(self):
         for given, record in (("Preeya", "Priya"), ("Pooja", "Puja"), ("Swathi", "Swati")):

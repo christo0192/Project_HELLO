@@ -93,6 +93,34 @@ class Unsure(mid._OrchestratorCase):
             with self.subTest(text=text):
                 self.assertNotEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
 
+    async def test_plain_orders_in_other_words_get_the_question(self):
+        shared = agent_mod.classify_answer_text
+        for text in ("I don't want calls from you.", "I want to be removed from your list.", "Please opt me out of this.",
+                     "Do not reach out to me again.", "Opt me out.", "I'd like to be taken off your list.",
+                     "Never reach out again.", "I need my name removed from your database.",
+                     "Don't get in touch with me again."):
+            with self.subTest(text=text):
+                self.assertEqual(phone.classify_inbound_midcall_withdrawal(text, shared=shared), phone.MIDCALL_UNSURE)
+                self.assertEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_UNSURE)
+        for text in ("I don't want to be removed from your list.", "Please don't opt me out.", "I never opted out.",
+                     "Did I ask to be removed from your list?", "I asked to be removed from the project.",
+                     "Customers say I don't want calls from you.", "They don't reach out to me again.",
+                     "Why did you not reach out to me again?", "I don't want calls to drop.",
+                     "I don't want to miss calls from you.", "I don't want calls from you to stop.",
+                     "I want to be removed from the night shift.", "Don't contact me tomorrow, call on Monday."):
+            with self.subTest(text=text):
+                self.assertIsNone(phone.classify_inbound_midcall_withdrawal(text, shared=shared))
+        c = await self.call()
+        await self.says(c, "I want to be removed from your list.", ASK)
+        await self._hang_up(c)
+
+    def test_a_bare_opt_me_out_is_an_order_before_the_questions(self):
+        read = inbound.inbound_reader(agent_mod.classify_answer_text)
+        for text in ("Opt me out.", "opt me out", "Please opt me out.", "Hello, opt me out please."):
+            self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT, text)
+        for text in ("Don't opt me out.", "Can you opt me out?", "They opt me out."):
+            self.assertNotEqual(read(text), phone.CLASSIFY_OPT_OUT, text)
+
     async def test_a_sure_stop_ends_the_call_at_once(self):
         c = await self.call()
         await self.says(c, SURE[3], BYE)
