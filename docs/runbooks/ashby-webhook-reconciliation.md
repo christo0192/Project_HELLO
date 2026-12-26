@@ -294,6 +294,7 @@ decides whether a gate below is executable.
 | --- | --- | --- |
 | `reconcile` object on Mission Control `GET /health` | HTTP, interviewer+ | **yes** — the primary gate |
 | `warn` logs: `ashby_reconcile_aborted` (`enqueue_cap` / `unclassified_cap`), `ashby_reconcile_mapping_index_truncated` | app logs | **yes** |
+| `warn` logs of component `metrics`: `ashby_reconcile_halted`, `_stalled`, `_token_rejected`, `_cursor_rejected`, with the reason or code; at most one line per fault in 5 minutes | app logs | **yes** |
 | `reconcileNoProgressRuns`, `reconcileLastSuccessAt` on `GET /health` | HTTP, from the DB | **yes** — fleet-wide |
 | DB verify queries (below) | psql | **yes** — fleet-wide |
 | `ashby_reconcile_*` counters via `lib/metrics.ts` | **a no-op sink** | **no** — see below |
@@ -302,8 +303,8 @@ decides whether a gate below is executable.
 `_unclassified`, `_skipped_mapping`, `_skipped_stage`, `_skipped_ambiguous`,
 `_skipped_no_application`, and `_mapping_index_truncated`. **These are wired but
 not yet collected:** there is no production `setMetricSink` caller in this
-deployment, so `counter()` reaches `NOOP_SINK` and a debug log line carrying
-only the metric name. They become the alerting path the moment a sink is
+deployment, so `counter()` reaches `NOOP_SINK` and, when the count is above
+zero, a debug log line carrying only the metric name (`schema`). They become the alerting path the moment a sink is
 installed — **do not write an alert against them today and assume it fires.**
 
 Because of that, the counts are also published to the health surface, which is
