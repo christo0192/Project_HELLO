@@ -407,9 +407,20 @@ def confirms_identity(text: Any) -> bool:
     return bool(_YES_RE.match(clean)) and not _NOT_ME_RE.search(clean)
 
 
+_RELATIVE = (r"(?:father|mother|dad|mom|mum|brother|sister|wife|husband|son|daughter|uncle|aunt|cousin|friend|"
+             r"roommate|colleague)")
+#: Somebody else on the line, said plainly: "I am her mother", "she is not here", "wrong number".
+_SOMEBODY_ELSE_RE = re.compile(
+    rf"\b(?:i am|i'm|this is|it's|its) (?:her|his|their|the|[a-z]+'s) {_RELATIVE}\b|"
+    r"\b(?:he|she)(?:'s| is|) (?:not|isn't|out)\b|\bwrong number\b")
+
+
 def denies_identity(text: Any, record_first_name: Any) -> bool:
-    """A bare "no" to the closed question, or a no that gives another name."""
-    clean = " ".join(_tokens(str(text or "").lower()))
+    """A bare "no" to the closed question, a no that gives another name, or
+    somebody who says plainly that they are not the candidate."""
+    clean = " ".join(_tokens(str(text or "").lower().replace("\u2019", "'")))
+    if _SOMEBODY_ELSE_RE.search(clean):
+        return True
     if re.fullmatch(r"(?:no|nope|nahi|nahin)(?: (?:no|nope|nahi|nahin|sir|madam|sorry|ji))*", clean):
         return True
     return clean.startswith(("no ", "nope ", "nahi ")) and (

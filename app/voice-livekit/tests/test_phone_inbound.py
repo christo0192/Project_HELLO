@@ -359,5 +359,19 @@ class HeaderTest(unittest.TestCase):
                 self.assertEqual(inbound.attempt_header_verdict(self.P(attributes), self.ATTEMPT), want)
 
 
+
+class DeniedIdentity(unittest.TestCase):
+    def test_a_relative_or_a_wrong_number_is_a_no_without_the_judge(self):
+        for text in ("No, I am her mother. What is this about?", "This is his brother.", "No, she's not here.",
+                     "He is not at home.", "Wrong number.", "No, you have the wrong number.", "No.",
+                     "No, this is Vikram.", "Yes, this is her mother.", "This is Asha's father."):
+            self.assertTrue(inbound.denies_identity(text, "Asha"), text)
+
+    def test_the_candidate_is_never_read_as_somebody_else(self):
+        for text in ("No problem, this is Asha.", "Yes, speaking.", "Sorry?", "What is this about?",
+                     "Yes, my mother told me you called.", "No, no, it's fine, I'm Asha.", "My brother is not here."):
+            self.assertFalse(inbound.denies_identity(text, "Asha"), text)
+
+
 if __name__ == "__main__":
     unittest.main()

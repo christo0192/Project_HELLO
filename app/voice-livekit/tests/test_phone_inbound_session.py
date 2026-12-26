@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from tests import test_phone_gate as fixtures
-from tests.test_phone_sip_left import _FAKE_RTC, _KIND_SIP, _Room
+from tests.test_phone_sip_left import _BY_NAME, _FAKE_RTC, _KIND_SIP, _Room
 
 import persistence
 import phone_inbound as inbound
@@ -70,6 +70,7 @@ class Session(fixtures._FakePhoneSession):
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+        self.closed = False
         self.tts = types.SimpleNamespace(synthesize=self._synthesize)
 
     def _synthesize(self, text):
@@ -77,7 +78,15 @@ class Session(fixtures._FakePhoneSession):
             yield types.SimpleNamespace(frame=f"frame:{text}")
         return stream()
 
+    async def _aclose_impl(self, *, reason=None, **_kwargs):
+        self.closed = True
+
+    async def aclose(self):
+        await self._aclose_impl(reason="user_initiated")
+
     def say(self, text, **kwargs):
+        if self.closed:
+            raise RuntimeError("AgentSession isn't running")
         if "audio" in kwargs:
             Session.audio_lines.append(text)
         return super().say(text, **kwargs)
@@ -153,6 +162,8 @@ class Call:
             result = await asyncio.wait_for(agent._run_phone_session(
                 ctx, fixtures._PHONE_ROOM, fixtures._ATTEMPT_ID, fixtures._EPOCH,
                 client=self.client, instruction_context=self.context), timeout=8)
+            for _ in range(20):  # a scheduled guarded close finishes its step
+                await asyncio.sleep(0.005)
         self.session = Session.instances[-1] if Session.instances else fixtures._FakePhoneSession.instances[-1]
         return result
 
@@ -195,10 +206,27 @@ class InboundCall(unittest.IsolatedAsyncioTestCase):
             await kw["wait_for_participant"]()
             kw["gate_phase_out"]["answer_observed"] = True
             call.room.emit("participant_disconnected", list(call.room.remote_participants.values())[0])
-            raise phone.PhoneParticipantGone("gone")
+            await asyncio.Event().wait()  # mid-line, as on a real call: only the close ends it
         call.gate = gate
         await call.run()
         self.assertEqual(call.client.event_types, ["sip.participant_left"])
+
+    async def test_a_hang_up_while_the_header_is_awaited_is_seen(self):
+        call = Call(["This is Asha."], participants=[caller(attempt=None)])
+        leg = list(call.room.remote_participants.values())[0]
+        leg.disconnect_reason = _BY_NAME["USER_UNAVAILABLE"]
+        real = inbound.attempt_header_verdict
+
+        def verdict(participant, attempt_id):
+            if call.room.remote_participants:
+                call.room.remote_participants.clear()
+                call.room.emit("participant_disconnected", leg)
+            return real(participant, attempt_id)
+        with patch.object(inbound, "attempt_header_verdict", verdict):
+            await call.run()
+        self.assertEqual(call.client.event_types[-1], "sip.participant_left")
+        self.assertNotIn("assessment.aborted", call.client.event_types)
+        self.assertEqual(call.session.spoken, [])
 
     async def test_nobody_joins(self):
         call = Call(participants=[])

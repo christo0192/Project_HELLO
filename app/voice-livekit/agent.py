@@ -22338,6 +22338,10 @@ async def _run_phone_session(
         )
         if inbound_opening is not None:
             unbridged = None
+            # First, so a hang-up while the header is awaited is recognised.
+            identity = getattr(participant, "identity", None)
+            if isinstance(identity, str) and identity:
+                leg_identity[0] = identity
             if participant is None:
                 unbridged = "worker_no_join"
             else:
@@ -22353,9 +22357,6 @@ async def _run_phone_session(
                 _log.warn("unknown_event", error_type=phone_inbound.LOG_TYPE, error_category=unbridged)
                 await events.end_inbound_unbridged(attempt_id, unbridged)
                 return None
-            identity = getattr(participant, "identity", None)
-            if isinstance(identity, str) and identity:
-                leg_identity[0] = identity
         if participant is None:
             return None
         participant_present_anchor[0] = int(round(time.time() * 1000))
