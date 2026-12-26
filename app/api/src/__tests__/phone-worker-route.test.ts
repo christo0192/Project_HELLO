@@ -1056,6 +1056,38 @@ describe('P5 worker route — the pre-disclosure path ends the attempt FIRST', (
     });
   });
 
+  // A person with a booked slot rings us and asks for another time: the deferral puts the engagement back
+  // to `scheduled` with that slot still live, so the booking must supersede it.
+  const bookedCaller = (second: SchedulePhoneAppointmentResult, engagementState = 'scheduled') => build({
+    engagementState: 'dialing',
+    applyEvent: async () => ({ status: 'applied', applied: true, engagementState }) as ApplyPhoneEventResult,
+    scheduleAppointment: vi.fn<(input: unknown) => Promise<SchedulePhoneAppointmentResult>>()
+      .mockResolvedValueOnce({ status: 'appointment_exists', appointmentId: 'appt-old', version: 4 } as SchedulePhoneAppointmentResult)
+      .mockResolvedValueOnce(second),
+  });
+  const ask = { attempt_id: ATTEMPT, starts_at: GOOD_SLOT, duration_seconds: 1800 };
+
+  it('supersedes the live slot of a caller whose engagement went back to `scheduled`', async () => {
+    const h = bookedCaller({ status: 'ok', appointmentId: 'appt-new', version: 1 } as SchedulePhoneAppointmentResult);
+    const res = await post(h, '/appointments', ask);
+    expect(res.body).toMatchObject({ ok: true, appointment_id: 'appt-new' });
+    expect(h.scheduleAppointment).toHaveBeenCalledTimes(2);
+    expect(h.scheduleAppointment.mock.calls[0][0]).not.toHaveProperty('expectedVersion');
+    expect(h.scheduleAppointment.mock.calls[1][0]).toMatchObject({ expectedVersion: 4, startsAt: new Date(GOOD_SLOT) });
+  });
+
+  it('asks once more only, and reports a second refusal as a refusal', async () => {
+    const h = bookedCaller({ status: 'version_conflict', version: 5 } as SchedulePhoneAppointmentResult);
+    expect((await post(h, '/appointments', ask)).body).toEqual({ ok: false, status: 'version_conflict' });
+    expect(h.scheduleAppointment).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the refusal of a live slot on every other call', async () => {
+    const h = bookedCaller({ status: 'ok' } as SchedulePhoneAppointmentResult, 'eligible');
+    expect((await post(h, '/appointments', ask)).body).toEqual({ ok: false, status: 'appointment_exists' });
+    expect(h.scheduleAppointment).toHaveBeenCalledTimes(1);
+  });
+
   it('does NOT post the deferral when the engagement is not `dialing`', async () => {
     const h = build({ engagementState: 'eligible' });
     const res = await post(h, '/appointments', {
