@@ -62,6 +62,7 @@ import phone_warm_facts
 import phone_casual_acks  # M036 S25 (pure; imports no phone module)
 import phone_early_answers  # M036 S23 (pure; imports no phone module)
 import phone_part_gates  # M036 S27 (pure, stdlib only; imports no phone module)
+import phone_inbound  # M065 (pure; imports phone only at call time)
 from observability import StructuredLogger, get_correlation_id
 from provider_resilience import (
     BusinessError,
@@ -798,11 +799,14 @@ def _consent_faq_role_text(role_title: Any) -> str:
     return f"{_CONSENT_FAQ_ROLE_PREFIX}{role}{_CONSENT_FAQ_ROLE_SUFFIX}"
 
 
-def phone_consent_faq_text(kind: Any, *, role_title: Any = None, cold: bool = False) -> Optional[str]:
+def phone_consent_faq_text(
+    kind: Any, *, role_title: Any = None, cold: bool = False, inbound: bool = False,
+) -> Optional[str]:
     """The fixed answer to a consent-turn question of ``kind``, or None.
 
     ``cold`` (addendum 1, W3): the opening interest check is on; the role
-    answer never says the candidate applied.
+    answer never says the candidate applied. ``inbound`` (M065): they rang us,
+    so the AI answer does not say we are calling.
 
     ``None`` (an ``other`` question, or anything unknown) means no fixed
     answer exists: the caller speaks the question re-ask
@@ -815,7 +819,7 @@ def phone_consent_faq_text(kind: Any, *, role_title: Any = None, cold: bool = Fa
     if kind == CONSENT_FAQ_WHAT_ROLE:
         return phone_cold_consent_faq_role_text(role_title) if cold else _consent_faq_role_text(role_title)
     if kind == CONSENT_FAQ_IS_AI:
-        return phone_ai_identity_sentence()
+        return phone_inbound.AI_IDENTITY_TEXT if inbound else phone_ai_identity_sentence()
     return None
 
 
@@ -987,7 +991,35 @@ def _identity_purpose_clause(reason_role: Any) -> str:
     return clause.strip() + " "
 
 
-def phone_identity_instruction(candidate_name: Any, reason_role: Any = None) -> str:
+_NO_TIME_GREETING_RULE = (
+    # THE MODEL CANNOT SEE A CLOCK. Left free to "greet warmly" it reaches
+    # for "good morning" regardless of the hour: on the live 2026-09-15
+    # call it opened "Hi there, good morning!" at 17:48 IST. The calling
+    # window is 09:00-21:00 IST, so a wrong guess is not a corner case —
+    # it is wrong for most of the window, and it is the FIRST thing the
+    # candidate hears. A plain greeting is correct at every hour.
+    "Do NOT use a time-of-day greeting: no \"good morning\", \"good "
+    "afternoon\" or \"good evening\". You do not know the local time. "
+    "Open with a plain greeting such as \"Hi\" or \"Hello\". "
+)
+
+
+def _greeting_rule(greeting: Any) -> str:
+    """M065: our own clock picks the word; the model is told it, never asked."""
+    word = getattr(greeting, "word", None)
+    if not word:
+        return _NO_TIME_GREETING_RULE
+    late = (
+        "Right after saying who you are and the company, say exactly "
+        f"\"{phone_inbound.LATE_APOLOGY_TEXT}\" as its own short sentence. "
+        if getattr(greeting, "late", False) else ""
+    )
+    return f"Open with exactly \"{word}\". Use no other greeting. {late}"
+
+
+def phone_identity_instruction(
+    candidate_name: Any, reason_role: Any = None, greeting: Any = None,
+) -> str:
     """The per-turn prompt for the STREAMED identity turn.
 
     Constrained the way every other gate instruction is: one question, and it is
@@ -1007,16 +1039,8 @@ def phone_identity_instruction(candidate_name: Any, reason_role: Any = None) -> 
         f"you are calling from, and then ask whether you are speaking to {who}. "
         f"Introduce yourself simply as Christy from {_COMPANY}: do NOT call "
         "yourself an AI, a bot, a voice assistant or an assistant in this line. "
-        + _identity_purpose_clause(reason_role) +
-        # THE MODEL CANNOT SEE A CLOCK. Left free to "greet warmly" it reaches
-        # for "good morning" regardless of the hour: on the live 2026-09-15
-        # call it opened "Hi there, good morning!" at 17:48 IST. The calling
-        # window is 09:00-21:00 IST, so a wrong guess is not a corner case —
-        # it is wrong for most of the window, and it is the FIRST thing the
-        # candidate hears. A plain greeting is correct at every hour.
-        "Do NOT use a time-of-day greeting: no \"good morning\", \"good "
-        "afternoon\" or \"good evening\". You do not know the local time. "
-        "Open with a plain greeting such as \"Hi\" or \"Hello\". "
+        + _identity_purpose_clause(reason_role)
+        + _greeting_rule(greeting) +
         "Ask EXACTLY ONE question and it MUST be that identity question — your "
         "reply MUST END with it so a simple yes or no answers it. "
         "Do NOT mention recording. Do NOT ask for permission or consent to "
@@ -1357,6 +1381,9 @@ def gate_copy_texts() -> frozenset[str]:
         PHONE_CALLBACK_NOTHING_BOOKED_TEXT,
         # M036 S16: the resumed leg's continuity line (spoken only when ON).
         PHONE_RECONNECT_CONTINUITY_TEXT,
+        # M065: the inbound opening and endings. Lines that carry a name or a
+        # role are matched by patterns anchored at both ends (`is_gate_copy`).
+        *phone_inbound.FIXED_TEXTS,
     ])
 
 
@@ -1388,12 +1415,20 @@ def is_gate_copy(text: Any) -> bool:
         # Does that work?").
         clean.endswith(_CALLBACK_OFFER_SUFFIX)
         and any(clean.startswith(p) for p in _CALLBACK_OFFER_PREFIXES.values())
-    )
+    ) or phone_inbound.is_inbound_copy(clean)
 
 
 # ── Worker event API ──────────────────────────────────────────────────
 
 EVENTS_PATH = "/api/internal/phone/events"
+#: M065: an inbound dispatch that never became a conversation (nobody joined,
+#: the wrong call joined, or this worker takes no inbound calls).
+INBOUND_UNBRIDGED_PATH = "/api/internal/phone/attempt/{attempt_id}/inbound-unbridged"
+INBOUND_UNBRIDGED_REASONS = frozenset({"worker_no_join", "worker_refused", "header_mismatch"})
+#: M065: why an inbound call ended before consent, when the server must know.
+INBOUND_DEFERRAL_BUSY = "busy"
+INBOUND_DEFERRAL_WRONG_PERSON = "wrong_person"
+INBOUND_DEFERRALS = frozenset({INBOUND_DEFERRAL_BUSY, INBOUND_DEFERRAL_WRONG_PERSON})
 APPOINTMENTS_PATH = "/api/internal/phone/appointments"
 CALLBACK_PROPOSE_PATH = "/api/internal/phone/callbacks/propose"
 CALLBACK_CONFIRM_PATH = "/api/internal/phone/callbacks/confirm"
@@ -3200,8 +3235,15 @@ class PhoneEventClient:
         session_id: str | None = None,
         recording_discarded: bool = False,
         notice_version: str | None = None,
+        inbound_deferral: str | None = None,
     ) -> PhoneApiOutcome:
         """Post one worker event. Fails closed on anything but a confirmed 200.
+
+        ``inbound_deferral`` (M065): ONLY on `candidate.deferred_pre_disclosure`
+        from an inbound call, one of ``INBOUND_DEFERRALS``: the caller asked for
+        another time, or was not the candidate. An API that does not know the
+        field answers 400; the post is then repeated once without it, because
+        an attempt that never ends would hold the one inbound line.
 
         ``notice_version`` (addendum 1, W2.3): ONLY on `disclosure.delivered`,
         the consent wording the candidate heard, a fixed code. An older API
@@ -3250,8 +3292,16 @@ class PhoneEventClient:
             body["recording_discarded"] = True
         if notice_version is not None and event_type == "disclosure.delivered":
             body["notice_version"] = str(notice_version)
+        if (inbound_deferral in INBOUND_DEFERRALS
+                and event_type == "candidate.deferred_pre_disclosure"):
+            body["inbound_deferral"] = inbound_deferral
 
         response = await self._post(EVENTS_PATH, body, "event")
+        if isinstance(response, str) and response == _ERR_BUSINESS and "inbound_deferral" in body:
+            _log.warn("unknown_event", error_type=phone_inbound.LOG_TYPE,
+                      error_category="deferral_field_refused_retry_without")
+            body.pop("inbound_deferral")
+            response = await self._post(EVENTS_PATH, body, "event")
         if isinstance(response, str) and response == _ERR_BUSINESS and "notice_version" in body:
             _log.warn("unknown_event", error_type="phone_consent_notice",
                       error_category="notice_version_refused_retry_without")
@@ -3311,6 +3361,25 @@ class PhoneEventClient:
                 str(data["ignored_reason"]) if data.get("ignored_reason") else None
             ),
         )
+
+    async def end_inbound_unbridged(self, attempt_id: str, reason: str) -> bool:
+        """M065: this inbound dispatch never became a conversation.
+
+        The server puts the screening back exactly as it was and deletes the
+        room. ``reason`` is one of ``INBOUND_UNBRIDGED_REASONS``. Never raises;
+        False when the server did not confirm (its lease reclaim is the net)."""
+        if reason not in INBOUND_UNBRIDGED_REASONS:
+            return False
+        for _ in range(2):  # the server function is safe to repeat
+            response = await self._post(
+                INBOUND_UNBRIDGED_PATH.format(attempt_id=str(attempt_id)),
+                {"reason": reason}, "inbound_unbridged",
+            )
+            if not isinstance(response, str):
+                return True
+            if response != _ERR_TRANSPORT:
+                break
+        return False
 
     async def heartbeat_attempt(
         self,
@@ -6751,9 +6820,16 @@ class CallbackFlowState:
     __slots__ = (
         "phase", "alternatives", "conversational", "max_clarifications",
         "clarifications", "max_offers", "offers", "day", "pending_slot", "heard",
+        "inbound",
     )
 
-    def __init__(self, *, conversational: bool = False) -> None:
+    def __init__(
+        self, *, conversational: bool = False,
+        inbound: Optional["phone_inbound.InboundOpening"] = None,
+    ) -> None:
+        #: M065: set on an inbound call only. Somebody who opted out never
+        #: enters the conversation, and the plain ending is the inbound one.
+        self.inbound = inbound
         self.phase = CALLBACK_PHASE_AWAITING_TIME
         self.alternatives: list[CallbackAlternative] = []
         self.conversational = bool(conversational)
@@ -6813,6 +6889,8 @@ CALLBACK_DEFERRAL_SUB_REASONS: frozenset[str] = frozenset({
     "confirm_refusal_spent",  # confirm refused a candidate-fixable status, re-ask spent
     "alt_unpicked",           # no clear pick from the offered alternatives
 })
+#: M065, inbound calls only: they opted out, so no call may be arranged.
+INBOUND_NO_DIAL_SUB_REASON = "inbound_no_dial"
 _PROPOSE_STATUS_PREFIX = "propose_status_"
 _SUB_REASON_CODE_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 
@@ -6827,7 +6905,7 @@ def _bounded_deferral_sub_reason(raw: Any) -> str:
     """
     if isinstance(raw, str):
         value = raw.strip().lower()
-        if value in CALLBACK_DEFERRAL_SUB_REASONS:
+        if value in CALLBACK_DEFERRAL_SUB_REASONS or value == INBOUND_NO_DIAL_SUB_REASON:
             return value
         if value.startswith(_PROPOSE_STATUS_PREFIX):
             code = value[len(_PROPOSE_STATUS_PREFIX):]
@@ -6859,13 +6937,26 @@ def _deferral_decision(
     )
 
 
-def _confirmation_failure_decision() -> CallbackDecision:
-    """Validated time but infrastructure could not prove the booking."""
+def _confirmation_failure_decision(flow: Optional[CallbackFlowState] = None) -> CallbackDecision:
+    """Validated time but infrastructure could not prove the booking.
+
+    M065: on a call they made nothing promises a call then. The person may
+    have come onto the do-not-call list during this very call."""
     return CallbackDecision(
-        PHONE_CALLBACK_DEFERRAL_TEXT,
+        PHONE_CALLBACK_DEFERRAL_TEXT if flow is None or flow.inbound is None
+        else phone_inbound.BUSY_NO_DIAL_TEXT,
         terminal=True,
         terminal_reason=HALT_CALLBACK_RECOVERY,
     )
+
+
+#: M065: how many answer windows a hand-over of the phone may take in silence.
+INBOUND_HAND_OVER_WINDOWS = 2
+
+
+def inbound_no_dial_decision() -> CallbackDecision:
+    """M065: they opted out, so no call is offered, arranged or promised."""
+    return _deferral_decision(INBOUND_NO_DIAL_SUB_REASON, phone_inbound.BUSY_NO_DIAL_TEXT)
 
 
 def _retry_refusal_text(status: str, flow: CallbackFlowState, now: Optional[datetime]) -> str:
@@ -6938,7 +7029,7 @@ async def _propose_and_confirm(
                 "unknown_event", error_type="phone_callback_confirm_failed",
                 error_category=_ERR_TRANSPORT,
             )
-            return _confirmation_failure_decision()
+            return _confirmation_failure_decision(flow)
         if confirm.ok and confirm.status in {"ok", "already_confirmed"}:
             return CallbackDecision(
                 _callback_booked_text(starts_at),
@@ -6991,7 +7082,7 @@ async def _propose_and_confirm(
             "unknown_event", error_type="phone_callback_confirm_failed",
             error_category=confirm_status or (confirm.error_category or _ERR_MALFORMED),
         )
-        return _confirmation_failure_decision()
+        return _confirmation_failure_decision(flow)
     # ONE normalization for BOTH refusal branches below. They used to differ
     # (raw here, lowercased there), so a case-variant status skipped the
     # alternatives round and still hit the re-ask — offering the candidate a
@@ -7313,6 +7404,14 @@ async def _resolved_slot_turn(
     return _callback_clarify(flow, _callback_ask_text(flow, now))
 
 
+def _inbound_callback_ending(spoken: str) -> str:
+    """M065: on a call they made, the plain "we will reach out" ending is the
+    approved inbound one. An ending that gives a reason is kept as it is."""
+    if spoken in (PHONE_CALLBACK_DEFERRAL_TEXT, PHONE_CALLBACK_NOTHING_BOOKED_TEXT):
+        return phone_inbound.BUSY_TEXT
+    return spoken
+
+
 async def run_callback_turn(
     flow: CallbackFlowState,
     client: PhoneEventClient,
@@ -7344,6 +7443,15 @@ async def run_callback_turn(
     alternatives round → end (`CALLBACK_GATE_MAX_TURNS` replies). A plain
     deferral it ends in is spoken as `PHONE_CALLBACK_NOTHING_BOOKED_TEXT`.
     """
+    if flow.inbound is not None:
+        if flow.inbound.no_dial:
+            return inbound_no_dial_decision()
+        decision = await _run_callback_phase(
+            flow, client, attempt_id, candidate_text, now,
+            judged if flow.conversational else None)
+        if decision.terminal and not decision.booked:
+            decision.spoken = _inbound_callback_ending(decision.spoken)
+        return decision
     if flow.conversational:
         decision = await _run_callback_phase(
             flow, client, attempt_id, candidate_text, now, judged)
@@ -7463,6 +7571,10 @@ async def _judge_callback_reply(
             error_category="judge_seam_failed",
         )
         return None
+
+
+class _TalksNow(Exception):
+    """M065: in the call-back talk the caller said that now is fine."""
 
 
 async def converse_callback_before_consent(
@@ -8125,6 +8237,7 @@ async def phone_classify_identity(
     candidate_name: Any,
     *,
     infer: Callable[[str], Awaitable[Any]] | None = None,
+    record_name_backstop: bool = True,
 ) -> str:
     """Decide WHO answered, using the model. Returns one of the four verdicts.
 
@@ -8167,6 +8280,9 @@ async def phone_classify_identity(
        verdict it already handles on every live call.
 
     ``infer`` is injectable so the tests drive real verdicts without a network.
+
+    ``record_name_backstop`` False (M065, a call they made): property 2 is off,
+    because "this is Priya's mother" carries the record's name too.
     """
     if not isinstance(reply, str) or not reply.strip():
         return PHONE_IDENTITY_UNCLEAR
@@ -8240,7 +8356,7 @@ async def phone_classify_identity(
     # would downgrade EVERY other_person verdict to self, screening whoever
     # answered. The backstop may only overrule the model when the record has a
     # name to overrule it WITH.
-    if _identity_reply_names_the_record(reply, candidate_name):
+    if record_name_backstop and _identity_reply_names_the_record(reply, candidate_name):
         _log.info(
             "unknown_event", error_type="phone_identity_verdict",
             error_category="other_downgraded_record_name_spoken",
@@ -8372,8 +8488,23 @@ def phone_opening_draft_verified(text: Any, *, identity_done: bool = False) -> b
     return False
 
 
+_TIME_GREETING_RE = re.compile(r"\bgood\s+(morning|afternoon|evening|night|day)\b", re.IGNORECASE)
+
+
+def _wrong_time_greeting(text: str, greeting: Any) -> bool:
+    """M065: the draft carries another time greeting, or lacks ours."""
+    word = getattr(greeting, "word", None)
+    heard = [" ".join(m.group(0).lower().split()) for m in _TIME_GREETING_RE.finditer(text)]
+    if not word:
+        return bool(heard)
+    if heard != [word.lower()] or not " ".join(text.split()).lower().startswith(word.lower()):
+        return True
+    return bool(getattr(greeting, "late", False)) and (
+        phone_inbound.LATE_APOLOGY_TEXT.lower().rstrip(".") not in " ".join(text.split()).lower())
+
+
 def phone_identity_draft_rejection(
-    text: Any, *, introduced: bool, role_title: Any = None,
+    text: Any, *, introduced: bool, role_title: Any = None, greeting: Any = None,
 ) -> Optional[str]:
     """Why an UNSPOKEN identity-ask draft is rejected, or None when it passes.
 
@@ -8399,6 +8530,9 @@ def phone_identity_draft_rejection(
     # The opening interest check: the greeting must name the exact role.
     if role_title and not phone_role_opening_faithful(text, role_title):
         return "no_role"
+    # M065 (`PHONE_OUTBOUND_TIME_GREETING`; None = off: not looked at).
+    if greeting is not None and not introduced and _wrong_time_greeting(text, greeting):
+        return "wrong_time_greeting"
     return None
 
 
@@ -8591,6 +8725,14 @@ async def run_phone_gate(
     # consent line; `speak_role_opening` then uses the draft when the title
     # the RPC returns is the same one.
     start_role_compose: Optional[Callable[[], Any]] = None,
+    # ── M065 (both optional; absent ⇒ today's behaviour, byte-identical) ──
+    # The candidate rang us. The gate then speaks first ("Hello? Who's
+    # this?"), finds out who is on the line in the approved inbound words, and
+    # joins the normal order at the consent line. See `_run_inbound_opening`.
+    inbound: Optional["phone_inbound.InboundOpening"] = None,
+    # OUTBOUND only: the opener's time greeting (`phone_inbound.Greeting`),
+    # asked for ONCE per call, when the opener is about to be composed.
+    pick_outbound_greeting: Optional[Callable[[], Any]] = None,
 ) -> PhoneGateResult:
     """Run the phone screening's opening, in the ONLY order that is safe.
 
@@ -8651,6 +8793,17 @@ async def run_phone_gate(
     4xx or ``unexpected_event`` ⇒ fail open: the resumed screening proceeds
     exactly as before 0114.
     """
+    if inbound is not None:
+        # M065: somebody rang us, so the line is answered (no ring to wait
+        # out), every opening line is fixed approved copy (nothing to compose
+        # or render ahead), and "is now a good time?" for a call-back we made
+        # does not apply.
+        bounce_mode = False
+        wait_for_answer = None
+        speak_opening = compose_opening = None
+        speak_role_opening = speak_interest_line = None
+        start_role_prerender = start_role_compose = None
+        interest_return = False
     events: list[str] = []
     spoken: list[str] = []
     # T03: when the gate (and with it the ring) began, on the budget's clock,
@@ -8743,8 +8896,15 @@ async def run_phone_gate(
         answer_post_out if answer_post_out is not None else {}
     )
 
+    #: M065: `classify.human`, posted early on an inbound call.
+    inbound_human_post: list[Optional["asyncio.Future[Any]"]] = [None]
+
     async def _await_answered_post() -> None:
         await await_answered_post(answer_post)
+        human_task = inbound_human_post[0]
+        if human_task is not None and not human_task.done():
+            # Bounded, and a timeout never cancels the post itself.
+            await asyncio.wait({human_task}, timeout=_answered_post_wait_sec())
 
     async def _say(text: str) -> None:
         spoken.append(text)
@@ -8753,6 +8913,7 @@ async def run_phone_gate(
     async def _terminal_outcome(
         decision: str, *, schema: str | None = None,
         not_the_candidate: bool = False,
+        inbound_deferral: str | None = None,
     ) -> PhoneGateResult:
         """Post the outcome event, speak its closing, and return the result.
 
@@ -8765,6 +8926,20 @@ async def run_phone_gate(
         outcomes have never done so, and a caller that needs to commit does it
         explicitly before calling here.
         """
+        if inbound is not None and decision == CLASSIFY_WRONG_NUMBER:
+            # M065: a wrong number on a call THEY made never closes the
+            # screening or suppresses the number.
+            return await _inbound_wrong_person(schema or decision)
+        if inbound is not None and decision == CLASSIFY_MACHINE:
+            # M065: a caller is never a voicemail.
+            return await _defer_with_goodbye("inbound_never_machine")
+        if inbound is not None and decision == CLASSIFY_OPT_OUT:
+            # M065: the order counts for anybody, but a stranger's recording is
+            # not kept.
+            heard = [turn["text"] for turn in gate_turns if turn.get("speaker") == "candidate"][-1:]
+            not_the_candidate = not_the_candidate or any(
+                phone_inbound.is_somebody_else(text, inbound_names)
+                for text in heard + list((consent_reply_out or [])[-1:]))
         # T08a: a terminal never reaches the consent question.
         _discard_consent_draft("terminal")
         # Privacy disposition is content-free and must be latched before any
@@ -8782,10 +8957,16 @@ async def run_phone_gate(
             # `candidate.deferred_pre_disclosure`, which an ordinary deferral
             # — whose audio is KEPT — also posts. Without it the attempt sat
             # at "processing" forever for a call whose audio we destroyed.
+            inbound_kwargs: dict[str, Any] = {}
+            if inbound_deferral is not None:
+                inbound_kwargs["inbound_deferral"] = inbound_deferral
+                if gate_phase_out is not None:
+                    # The worker's own retry of this terminal says the same.
+                    gate_phase_out["inbound_deferral"] = inbound_deferral  # type: ignore[assignment]
             await _await_answered_post()
             outcome = await client.post_event(
                 attempt_id, event_type, epoch=epoch,
-                recording_discarded=discarded,
+                recording_discarded=discarded, **inbound_kwargs,
             )
             if event_applied(outcome):
                 events.append(event_type)
@@ -8995,6 +9176,13 @@ async def run_phone_gate(
         # post-answer exit must never be charged as a no-answer.
         _phase("answer_observed")
 
+    if inbound is not None:
+        _phase("answer_observed")
+        if fetch_durable_consent is not None:
+            # Read while the pick-up line plays; used once we know who it is.
+            durable_task = asyncio.ensure_future(fetch_durable_consent())
+            durable_task.add_done_callback(_consume_task_result)
+
     # T03: the conversation's budget is measured from the answer, on every
     # path that reaches one (seam, bounce, presence).
     if gate_budget is not None:
@@ -9048,7 +9236,7 @@ async def run_phone_gate(
     # egress from the top of the call. `applied`/`duplicate` proceed; anything
     # else (`ignored`, transport failure) logs loudly with FIXED strings and the
     # call continues — a best-effort recording start must never kill a call.
-    if post_call_answered and answer_seam:
+    if post_call_answered and (answer_seam or inbound is not None):
         # M009 E6: BACKGROUNDED. A real answer means a human is on the line
         # now, and a Fly round trip here is silence they hear. The NEXT ledger
         # post (classify.human, disclosure.*, consent, any terminal) awaits
@@ -9083,6 +9271,34 @@ async def run_phone_gate(
                 )
 
         answered_task.add_done_callback(_answered_done)
+        if inbound is not None:
+            async def _post_inbound_human() -> None:
+                """`classify.human` right after the answer: a caller is a
+                person. ONLY once `call.answered` is confirmed (re-posted once
+                if it was lost): an ignored `classify.human` would keep its
+                deterministic id and make the consent write refuse later."""
+                await asyncio.wait({answered_task})
+                confirmed = False
+                try:
+                    first = answered_task.result()
+                    confirmed = bool(event_applied(first) or first.duplicate)
+                except (Exception, asyncio.CancelledError):  # noqa: BLE001
+                    confirmed = False
+                if not confirmed:
+                    again = await _post_call_answered()
+                    if not (event_applied(again) or again.duplicate):
+                        return
+                    if "call.answered" not in events:
+                        events.append("call.answered")
+                    _phase("answered")
+                    _fire_begin_recording_at_answer()
+                human = await client.post_event(attempt_id, "classify.human", epoch=epoch)
+                if event_applied(human) and "classify.human" not in events:
+                    events.append("classify.human")
+
+            human_task = asyncio.ensure_future(_post_inbound_human())
+            inbound_human_post[0] = human_task
+            human_task.add_done_callback(_consume_task_result)
     elif post_call_answered:
         answered = await client.post_event(
             attempt_id, "call.answered", epoch=epoch, session_id=session_id,
@@ -9295,14 +9511,18 @@ async def run_phone_gate(
         )
         return CONSENT_RESUME_FAIL_OPEN
 
-    if fetch_durable_consent is not None:
+    #: M065: the inbound opening has already read the durable state.
+    inbound_durable: list[Any] = []
+
+    async def _read_durable_consent() -> Any:
+        """The one durable-consent read; None when it cannot be known."""
         try:
             # M009 E6: on the answer-seam path the read was started during the
             # ring (`durable_task`); awaiting it here keeps its old position in
             # the order while its round trip has already overlapped the ring.
-            durable = await (
+            return await (
                 durable_task if durable_task is not None
-                else fetch_durable_consent()
+                else fetch_durable_consent()  # type: ignore[misc]
             )
         except asyncio.CancelledError:
             # Awaiting a Task forwards OUR cancellation into it, so
@@ -9318,9 +9538,14 @@ async def run_phone_gate(
                 or not callable(cancelling) or cancelling()
             ):
                 raise
-            durable = None
+            return None
         except Exception:  # noqa: BLE001
-            durable = None
+            return None
+
+    async def _resume_if_already_consented() -> Optional[PhoneGateResult]:
+        if fetch_durable_consent is None:
+            return None
+        durable = inbound_durable[0] if inbound_durable else await _read_durable_consent()
         if durable is not None and durable.ok and durable.gate_recorded:
             _phase("consent_durable")
             _log.info(
@@ -9341,7 +9566,17 @@ async def run_phone_gate(
             return PhoneGateResult(
                 CLASSIFY_HUMAN, assessment_allowed=True, recording_allowed=True,
                 events=events, spoken=spoken, assessment_state=durable,
+                # M065: the inbound resume line has been said; no second one.
+                role_opening_spoken=inbound is not None,
             )
+        return None
+
+    if inbound is None:
+        # M065: on an inbound call this waits until the caller is known, in
+        # the identity step below.
+        resumed = await _resume_if_already_consented()
+        if resumed is not None:
+            return resumed
 
     # ── Fix 2 (2026-09-09): pre-render the deterministic role line NOW ─────────
     # Kicked off before a word of the disclosure is spoken, so the fixed role
@@ -9366,14 +9601,16 @@ async def run_phone_gate(
     # EVERYTHING BELOW IS SKIPPED ENTIRELY under the default flow, so the
     # deterministic gate stays byte-identical.
     identity_verdict = PHONE_IDENTITY_UNCLEAR
-    identity_ran = (
+    identity_ran = inbound is not None or (
         phone_gate_flow() == "conversational"
         and next_candidate_turn is not None
     )
     # Addendum 1 W2: the fixed availability consent line, conversational flow
     # only (the legacy combined opening is not spoken there). On, the consent
     # line is never model-composed: no draft is started or taken.
-    consent_availability = identity_ran and phone_consent_availability_enabled()
+    # M065: an inbound call always hears that line, as written.
+    consent_availability = inbound is not None or (
+        identity_ran and phone_consent_availability_enabled())
     if consent_availability:
         # Addendum 2 X2: model-worded through `compose_opening` only (its own
         # floor check), composed while the identity line plays.
@@ -9411,6 +9648,9 @@ async def run_phone_gate(
             # the pre-existing shared-queue behaviour. Never fail the gate.
             pass
 
+    # M065: the outbound time greeting, once per call and only for an opener
+    # that names the role (there is no approved wording for the other one).
+    outbound_greeting: Any = None
     identity_role = (
         reason_role_title.strip()
         if interest_check and isinstance(reason_role_title, str) and reason_role_title.strip()
@@ -9451,7 +9691,8 @@ async def run_phone_gate(
             # draft (None, "") is the compose's own timeout/unavailable log.
             rejection = phone_identity_draft_rejection(
                 draft, introduced=bool(gate_turns),
-                role_title=identity_role if not gate_turns else None)
+                role_title=identity_role if not gate_turns else None,
+                greeting=outbound_greeting)
             if rejection is not None and rejection != "empty":
                 _log.info(
                     "unknown_event", error_type="phone_gate_compose",
@@ -9518,12 +9759,45 @@ async def run_phone_gate(
             gate_turns.append({"speaker": "candidate", "text": reply})
         return reply
 
+    #: M065: the caller is the candidate (gave the name, or said yes to it).
+    inbound_name_passed: list[bool] = [False]
+    #: The name on record without initials and titles, the one we say first.
+    inbound_names = phone_inbound.record_names(candidate_name) if inbound is not None else ()
+    #: The judge's own word on the closed question, None when it gave none.
+    inbound_judged: list[Optional[str]] = [None]
+    if inbound is not None and classify_gate_reply is not None:
+        # M065: read as what somebody who rang US says (`inbound_reader`).
+        classify_gate_reply = phone_inbound.inbound_reader(classify_gate_reply)
+
     async def _end_before_consent() -> PhoneGateResult:
         result = await _terminal_outcome(CLASSIFY_DEFERRED_PRE_DISCLOSURE)
         await _say(PHONE_CANDIDATE_END_TEXT)
         return result
 
-    async def _defer_with_goodbye(schema: str) -> PhoneGateResult:
+    async def _say_courtesy(text: str, category: str) -> None:
+        """A closing spoken after its terminal was posted: a hang-up during it
+        is the expected ending and never a second terminal."""
+        try:
+            await _say(text)
+        except PhoneParticipantGone:
+            _log.info(
+                "unknown_event", error_type="phone_gate_outcome", error_category=category,
+            )
+
+    async def _inbound_wrong_person(schema: str) -> PhoneGateResult:
+        """M065: somebody else rang us. This leg's audio and words are
+        discarded; the screening and the number are left as they were."""
+        result = await _terminal_outcome(
+            CLASSIFY_DEFERRED_PRE_DISCLOSURE, schema=schema, not_the_candidate=True,
+            inbound_deferral=INBOUND_DEFERRAL_WRONG_PERSON,
+        )
+        await _say_courtesy(
+            phone_inbound.WRONG_PERSON_TEXT, "closing_unheard_participant_gone")
+        return result
+
+    async def _defer_with_goodbye(
+        schema: str, *, inbound_deferral: str | None = None,
+    ) -> PhoneGateResult:
         """M013 S01 T02: the deferral every "a person may be here" exit ends in.
 
         Posts `candidate.deferred_pre_disclosure` (uncharged, next IST-day
@@ -9534,28 +9808,65 @@ async def run_phone_gate(
         """
         result = await _terminal_outcome(
             CLASSIFY_DEFERRED_PRE_DISCLOSURE, schema=schema,
+            inbound_deferral=inbound_deferral,
         )
-        try:
-            await _say(PHONE_GATE_DEFERRAL_GOODBYE_TEXT)
-        except PhoneParticipantGone:
-            _log.info(
-                "unknown_event", error_type="phone_gate_outcome",
-                error_category="deferral_goodbye_unheard_participant_gone",
-            )
+        await _say_courtesy(
+            PHONE_GATE_DEFERRAL_GOODBYE_TEXT if inbound is None
+            else phone_inbound.DEFERRAL_GOODBYE_TEXT,
+            "deferral_goodbye_unheard_participant_gone",
+        )
         return result
 
-    async def _schedule_before_consent(first_reply: str) -> PhoneGateResult:
+    async def _schedule_unless_now(first_reply: str) -> Optional[PhoneGateResult]:
+        """M065: the call-back talk with a caller who may still say that now is
+        fine: then None, nothing was arranged and the call goes on."""
+        try:
+            return await _schedule_before_consent(first_reply, may_go_on=True)
+        except _TalksNow:
+            return None
+
+    async def _schedule_before_consent(
+        first_reply: str, *, may_go_on: bool = False,
+    ) -> PhoneGateResult:
         """Use the existing calendar pipeline without authorizing screening.
 
         M013 S01 T06: the conversation itself is
         `converse_callback_before_consent`; this posts and speaks its end.
+        ``may_go_on`` (M065): "now is fine" leaves it with `_TalksNow`.
         """
         _discard_consent_draft("callback")  # T08a: no consent question follows
+        if inbound is not None and not inbound_name_passed[0]:
+            # M065: nothing is arranged with somebody we have not identified.
+            return await _defer_with_goodbye("inbound_busy_unidentified")
+        if inbound is not None and inbound.no_dial:
+            # M065: they opted out, so no call may be arranged or promised.
+            result = await _terminal_outcome(
+                CLASSIFY_DEFERRED_PRE_DISCLOSURE, schema="inbound_no_dial")
+            await _say_courtesy(
+                phone_inbound.BUSY_NO_DIAL_TEXT, "closing_unheard_participant_gone")
+            return result
+        # M065: "busy" tells the server a KNOWN caller asked for another time,
+        # so a call may follow.
+        busy = INBOUND_DEFERRAL_BUSY if inbound is not None else None
         await _await_answered_post()
+        read_reply = next_callback_turn or next_candidate_turn
+
+        async def _read_or_now() -> str:
+            reply = await read_reply()  # type: ignore[misc]
+            if (
+                phone_inbound.takes_the_call_now(reply)
+                and not re.search(r"\brecord\w*\b|\bnot interested\b", reply, re.IGNORECASE)
+                and not phone_preconsent_end_requested(reply)
+                and (classify_gate_reply is None or classify_gate_reply(reply) not in (
+                    CLASSIFY_OPT_OUT, CLASSIFY_WRONG_NUMBER))
+            ):
+                raise _TalksNow
+            return reply
+
         end = await converse_callback_before_consent(
             first_reply,
             client=client, attempt_id=attempt_id, say=_say,
-            read_reply=next_callback_turn or next_candidate_turn,
+            read_reply=_read_or_now if may_go_on and read_reply else read_reply,
             ask_barrier=_ask_barrier, budget_allows=_budget_allows,
             gate_budget=gate_budget, classify_gate_reply=classify_gate_reply,
             judge_callback=judge_callback,
@@ -9565,12 +9876,14 @@ async def run_phone_gate(
         if end.kind == GATE_CALLBACK_END_REQUESTED:
             return await _end_before_consent()
         if end.kind == GATE_CALLBACK_END_BUDGET:
-            return await _defer_with_goodbye(GATE_BUDGET_EXHAUSTED_SCHEMA)
+            return await _defer_with_goodbye(
+                GATE_BUDGET_EXHAUSTED_SCHEMA, inbound_deferral=busy)
         decision = end.decision
         if end.kind != GATE_CALLBACK_END_DECISION or decision is None:
             # Silence after a callback question, or the turn bound: still a
             # goodbye, never a silent hang-up (S01 T02).
-            return await _defer_with_goodbye(end.schema or "callback_turns_exhausted")
+            return await _defer_with_goodbye(
+                end.schema or "callback_turns_exhausted", inbound_deferral=busy)
         if decision.booked:
             # Confirmation has durably ended the attempt. Latch before
             # farewell: a hangup must never post a second terminal.
@@ -9583,10 +9896,17 @@ async def run_phone_gate(
             if event_applied(outcome):
                 events.append("consent.failed")
                 _phase("terminal_posted")
-            await _say(decision.spoken)
+            await _say(decision.spoken if inbound is None
+                       else _inbound_callback_ending(decision.spoken))
             return PhoneGateResult(HALT_CALLBACK_RECOVERY, events=events, spoken=spoken)
-        result = await _terminal_outcome(CLASSIFY_DEFERRED_PRE_DISCLOSURE)
-        await _say(decision.spoken)
+        result = await _terminal_outcome(
+            CLASSIFY_DEFERRED_PRE_DISCLOSURE, inbound_deferral=busy)
+        if inbound is None:
+            await _say(decision.spoken)
+        else:
+            await _say_courtesy(
+                _inbound_callback_ending(decision.spoken),
+                "closing_unheard_participant_gone")
         return result
 
     async def _judge_identity_reply(reply: str) -> Optional[str]:
@@ -9619,6 +9939,11 @@ async def run_phone_gate(
         applies to a judged `wrong_person`, and only ever moves toward
         continuing.
         """
+        if inbound is not None and classify_gate_reply is not None and (
+                classify_gate_reply(reply) == CLASSIFY_OPT_OUT):
+            # M065: before the judge, who may hear only the "wrong number" in
+            # "No, this isn't her. Please stop calling this number."
+            return await _terminal_outcome(CLASSIFY_OPT_OUT)
         judged = await _judge_identity_reply(reply)
         if judged is not None:
             if judged == gate_judge.INTENT_OPT_OUT:
@@ -9626,7 +9951,9 @@ async def run_phone_gate(
             if judged in (gate_judge.INTENT_END_CALL, gate_judge.INTENT_CONSENT_DECLINED):
                 return await _end_before_consent()
             verdict = _IDENTITY_VERDICT_FOR_INTENT.get(judged, PHONE_IDENTITY_UNCLEAR)
-            if verdict == PHONE_IDENTITY_OTHER and _identity_reply_names_the_record(
+            if inbound is not None:
+                inbound_judged[0] = judged
+            elif verdict == PHONE_IDENTITY_OTHER and _identity_reply_names_the_record(
                     reply, candidate_name):
                 _log.info(
                     "unknown_event", error_type="phone_identity_verdict",
@@ -9639,6 +9966,10 @@ async def run_phone_gate(
             )
             return verdict
         gate_verdict = classify_gate_reply(reply) if classify_gate_reply else None
+        if inbound is not None and gate_verdict == CLASSIFY_WRONG_NUMBER:
+            # M065: "I thought this was a wrong number" is no denial; the
+            # opening reads the whole reply itself (`read_identity_reply`).
+            gate_verdict = None
         if gate_verdict in {CLASSIFY_OPT_OUT, CLASSIFY_WRONG_NUMBER}:
             _note_identity_route(
                 gate_judge.INTENT_OPT_OUT if gate_verdict == CLASSIFY_OPT_OUT
@@ -9649,8 +9980,12 @@ async def run_phone_gate(
             return await _end_before_consent()
         if gate_verdict == CLASSIFY_CALLBACK_REQUESTED:
             _note_identity_route(gate_judge.INTENT_NOT_NOW_BUSY)
+            if inbound is not None:
+                return PHONE_IDENTITY_UNAVAILABLE  # M065: the opening checks the name first
             return await _schedule_before_consent(reply)
-        verdict = await phone_classify_identity(reply, candidate_name)
+        verdict = await phone_classify_identity(
+            reply, candidate_name if inbound is None else " ".join(inbound_names),
+            **({} if inbound is None else {"record_name_backstop": False}))
         if stage == "first" and carrier_callback_veto is not None:
             # M036 S08: no person has been confirmed before the first identity
             # reply. The predicate is asked whatever the verdict, so carrier
@@ -9675,14 +10010,213 @@ async def run_phone_gate(
             _INTENT_FOR_IDENTITY_VERDICT.get(verdict, gate_judge.INTENT_UNCLEAR))
         return verdict
 
+    async def _inbound_ask(line: str) -> str:
+        """One fixed inbound line, then the caller's reply ("" on silence)."""
+        _ask_barrier()
+        await _say(line)
+        gate_turns.append({"speaker": "bot", "text": line})
+        reply = await next_candidate_turn()  # type: ignore[misc]
+        reply = reply.strip() if isinstance(reply, str) else ""
+        if reply:
+            gate_turns.append({"speaker": "candidate", "text": reply})
+        return reply
+
+    async def _inbound_say(line: Optional[str]) -> None:
+        if line is not None:
+            await _say(line)
+            gate_turns.append({"speaker": "bot", "text": line})
+
+    def _inbound_another_time(text: str, judged: Optional[str]) -> bool:
+        return phone_inbound.wants_another_time(
+            text, judged_busy=judged == gate_judge.INTENT_NOT_NOW_BUSY,
+            read_as_callback=classify_gate_reply is not None
+            and classify_gate_reply(text) == CLASSIFY_CALLBACK_REQUESTED)
+
+    async def _inbound_wait_for_new_voice() -> Optional[PhoneGateResult]:
+        """The phone is being handed over: listen, say nothing. Whatever the
+        new person says first is not an answer; only an order to stop counts."""
+        for _ in range(INBOUND_HAND_OVER_WINDOWS):
+            if not _budget_allows("inbound_hand_over"):
+                break
+            heard = await next_candidate_turn()  # type: ignore[misc]
+            heard = heard.strip() if isinstance(heard, str) else ""
+            if heard:
+                gate_turns.append({"speaker": "candidate", "text": heard})
+                if classify_gate_reply is not None and classify_gate_reply(heard) == CLASSIFY_OPT_OUT:
+                    return await _terminal_outcome(CLASSIFY_OPT_OUT)
+                break
+        return None
+
+    async def _inbound_name_verdict(answer: str, *, asked_again: bool) -> "PhoneGateResult | str":
+        """Who answered the closed question: a terminal result, or self /
+        other_person / unclear, or `unavailable` (another time, asked by
+        somebody who did not say who they are)."""
+        reading = phone_inbound.read_identity_reply(answer, inbound_names, asked_again=asked_again)
+        inbound_judged[0] = None
+        routed = await _identity_route(answer, stage="reask")
+        if isinstance(routed, PhoneGateResult):
+            return routed
+        if reading == phone_inbound.IDENTITY_UNCLEAR and routed != PHONE_IDENTITY_SELF and (
+                _inbound_another_time(answer, None)):
+            return PHONE_IDENTITY_UNAVAILABLE
+        said_yes = reading == phone_inbound.IDENTITY_YES
+        if routed == PHONE_IDENTITY_UNAVAILABLE:
+            # Busy says nothing about who they are: the words decide that.
+            if said_yes:
+                return PHONE_IDENTITY_SELF
+            if reading == phone_inbound.IDENTITY_NO:
+                return PHONE_IDENTITY_OTHER
+            return PHONE_IDENTITY_UNCLEAR
+        if routed == PHONE_IDENTITY_UNCLEAR:
+            if inbound_judged[0] not in (None, gate_judge.INTENT_QUESTION):
+                said_yes = phone_inbound.is_plain_yes(answer, inbound_names)  # the judge was not sure
+            if said_yes:
+                return PHONE_IDENTITY_SELF
+            return PHONE_IDENTITY_OTHER if reading == phone_inbound.IDENTITY_NO else PHONE_IDENTITY_UNCLEAR
+        if (routed, reading) in (
+                (PHONE_IDENTITY_SELF, phone_inbound.IDENTITY_NO),
+                (PHONE_IDENTITY_OTHER, phone_inbound.IDENTITY_YES)):
+            return PHONE_IDENTITY_UNCLEAR  # the two readings contradict each other
+        return routed
+
+    async def _run_inbound_opening() -> Optional[PhoneGateResult]:
+        """M065: "Hello? Who's this?" and what follows, up to the consent line.
+
+        Returns a result when the call ends here, or None when the caller is
+        known and has heard why we called (or, on a call that was cut off
+        after consent, that we pick up where we left off). The role is said
+        only after the name check; every reply is first read for a wish to
+        stop, end or postpone, and only then for a name.
+        """
+        first_name = inbound_names[0] if inbound_names else ""
+        greeting = inbound.pick_greeting()  # type: ignore[union-attr]
+        reply = await _inbound_ask(phone_inbound.PICKUP_TEXT)
+        for nudge in (phone_inbound.PICKUP_SILENCE_TEXT, PHONE_SILENCE_PROMPT_TEXT,
+                      PHONE_SILENCE_SECOND_NUDGE_TEXT):
+            if reply:
+                break
+            if not _budget_allows("inbound_pickup"):
+                return await _defer_with_goodbye(GATE_BUDGET_EXHAUSTED_SCHEMA)
+            reply = await _inbound_ask(nudge)
+        if not reply:
+            result = await _terminal_outcome(
+                CLASSIFY_DEFERRED_PRE_DISCLOSURE, schema="inbound_pickup_silence")
+            await _say_courtesy(PHONE_SILENCE_GOODBYE_TEXT, "closing_unheard_participant_gone")
+            return result
+
+        # ── a wish to stop, end or postpone, before anything else ──
+        verdict = classify_gate_reply(reply) if classify_gate_reply else None
+        if verdict == CLASSIFY_OPT_OUT:
+            return await _terminal_outcome(CLASSIFY_OPT_OUT)
+        if phone_preconsent_end_requested(reply) or phone_inbound.only_says_goodbye(reply):
+            return await _end_before_consent()
+        judged = None
+        if verdict == CLASSIFY_REFUSED or phone_inbound.reply_needs_judge(reply):
+            judged = await _judge_identity_reply(reply)
+            if judged == gate_judge.INTENT_OPT_OUT:
+                return await _terminal_outcome(CLASSIFY_OPT_OUT)
+            if judged in (gate_judge.INTENT_END_CALL, gate_judge.INTENT_CONSENT_DECLINED):
+                return await _end_before_consent()
+        wants_another_time = _inbound_another_time(reply, judged)
+
+        kind, _ = phone_inbound.read_caller_name(reply, inbound_names)
+        _log.info("unknown_event", error_type=phone_inbound.LOG_TYPE,
+                  error_category=f"pickup_name_{kind}")
+        durable = await _read_durable_consent() if fetch_durable_consent is not None else None
+        inbound_durable.append(durable)
+        resuming = bool(durable is not None and durable.ok and durable.gate_recorded)
+
+        if kind == phone_inbound.NAME_MATCH and judged != gate_judge.INTENT_WRONG_PERSON:
+            inbound_name_passed[0] = True
+            if resuming and wants_another_time:
+                ended = await _schedule_unless_now(reply)
+                if ended is not None:
+                    return ended
+                wants_another_time = False
+            await _inbound_say(
+                phone_inbound.RESUME_TEXT if resuming
+                else phone_inbound.matched_text(first_name, inbound, greeting=greeting))  # type: ignore[arg-type]
+            if wants_another_time:
+                return await _schedule_unless_now(reply)
+            return None
+
+        # ── no name, another name, or an unclear one: the closed question, and
+        # once more in other words when the reply was neither yes nor no ──
+        if not _budget_allows("inbound_closed_question"):
+            return await _defer_with_goodbye(GATE_BUDGET_EXHAUSTED_SCHEMA)
+        question = phone_inbound.closed_question_text(first_name, inbound)  # type: ignore[arg-type]
+        for asked in (1, 2):
+            answer = await _inbound_ask(question)
+            if not answer:
+                return await _defer_with_goodbye("inbound_no_reply")
+            if classify_gate_reply is not None and classify_gate_reply(answer) == CLASSIFY_OPT_OUT:
+                # Before anything else is read in it: "No, stop calling this number".
+                return await _terminal_outcome(CLASSIFY_OPT_OUT)
+            if phone_inbound.only_says_goodbye(answer):
+                return await _end_before_consent()
+            if asked == 1 and phone_inbound.hands_over_the_phone(answer):
+                ended = await _inbound_wait_for_new_voice() if first_name else None
+                if ended is not None:
+                    return ended
+                routed = PHONE_IDENTITY_UNCLEAR
+            else:
+                routed = await _inbound_name_verdict(answer, asked_again=asked == 2)
+            if isinstance(routed, PhoneGateResult):
+                return routed
+            if routed == PHONE_IDENTITY_OTHER:
+                return await _inbound_wrong_person("inbound_wrong_person")
+            if routed == PHONE_IDENTITY_SELF:
+                break
+            if routed == PHONE_IDENTITY_UNAVAILABLE:
+                # Another time, from somebody we do not know: nothing is
+                # arranged with them, and they are not kept on the line.
+                return await _defer_with_goodbye("inbound_busy_unidentified")
+            if asked == 2 or not first_name or phone_inbound.gives_another_name(answer, inbound_names):
+                # Still nobody identified (or no name on record to ask for once
+                # more): nothing about the screening may be said, so the call
+                # ends kindly.
+                return await _defer_with_goodbye("inbound_name_unreadable")
+            if not _budget_allows("inbound_repeat_question"):
+                return await _defer_with_goodbye(GATE_BUDGET_EXHAUSTED_SCHEMA)
+            # Another person may answer now, so nothing of the earlier replies
+            # counts.
+            wants_another_time = False
+            question = phone_inbound.repeat_question_text(first_name)
+        inbound_name_passed[0] = True
+        busy_reply = answer if _inbound_another_time(answer, inbound_judged[0]) else (
+            reply if wants_another_time and not phone_inbound.says_now_is_fine(answer) else None)
+        if busy_reply is not None:
+            ended = await _schedule_unless_now(busy_reply)
+            if ended is not None:
+                return ended
+        await _inbound_say(
+            phone_inbound.RESUME_TEXT if resuming
+            else phone_inbound.confirmed_text(first_name, inbound))  # type: ignore[arg-type]
+        return None
+
+    if inbound is not None:
+        ended = await _run_inbound_opening()
+        if ended is not None:
+            return ended
+        resumed = await _resume_if_already_consented()
+        if resumed is not None:
+            return resumed
+
     identity_reply = ""
-    if identity_ran:
+    if identity_ran and inbound is None:
+        if identity_role and pick_outbound_greeting is not None:
+            try:
+                outbound_greeting = pick_outbound_greeting()
+            except Exception:  # noqa: BLE001 — no greeting is today's opener
+                outbound_greeting = None
         if consent_availability:
             # X2.3: the consent line does not depend on the identity reply.
             _start_consent_draft()
         first_reply = await _ask_identity(
-            phone_identity_instruction(candidate_name, reason_role=identity_role),
-            (phone_interest.identity_text_with_reason(phone_safe_first_name(candidate_name), identity_role)
+            phone_identity_instruction(
+                candidate_name, reason_role=identity_role, greeting=outbound_greeting),
+            (phone_interest.identity_text_with_reason(
+                phone_safe_first_name(candidate_name), identity_role, outbound_greeting)
              if identity_role else phone_identity_text(candidate_name)),
         )
         identity_reply = first_reply
@@ -10029,6 +10563,27 @@ async def run_phone_gate(
                 )
     if decision == CLASSIFY_END_REQUESTED:
         return await _end_before_consent()
+    if inbound is not None and decision == CLASSIFY_CALLBACK_REQUESTED and consent_reply_out:
+        ended = await _schedule_unless_now(consent_reply_out[-1])
+        if ended is not None:
+            return ended
+        # M065: now is fine after all. That is no yes to the recording, so the
+        # consent question comes once more.
+        if not _budget_allows("consent_again", line_sec=GATE_DISCLOSURE_LINE_ESTIMATE_SEC):
+            return await _defer_with_goodbye(
+                GATE_BUDGET_EXHAUSTED_SCHEMA, inbound_deferral=INBOUND_DEFERRAL_BUSY)
+        _ask_barrier()
+        await _say_consent_line(PHONE_CONSENT_AVAILABILITY_TEXT)
+        opening_spoken.append(PHONE_CONSENT_AVAILABILITY_TEXT)
+        try:
+            decision = await asyncio.wait_for(classify(), timeout=(
+                timeout if gate_budget is None else max(1.0, min(timeout, gate_budget.remaining()))))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — a timeout or a broken reader is never consent
+            decision, deferral_schema = CLASSIFY_DEFERRED_PRE_DISCLOSURE, "consent_classify_failed"
+        if decision == CLASSIFY_END_REQUESTED:
+            return await _end_before_consent()
     if decision == CLASSIFY_CALLBACK_REQUESTED and consent_reply_out:
         return await _schedule_before_consent(consent_reply_out[-1])
     if decision not in PHONE_CLASSIFICATIONS:
@@ -10046,6 +10601,16 @@ async def run_phone_gate(
             )
             deferral_schema = "consent_verdict_unknown"
         return await _defer_with_goodbye(deferral_schema)
+
+    if inbound is not None and decision == CLASSIFY_WRONG_NUMBER and consent_reply_out:
+        heard = consent_reply_out[-1]
+        if classify_gate_reply is not None and classify_gate_reply(heard) == CLASSIFY_OPT_OUT:
+            decision = CLASSIFY_OPT_OUT
+        elif phone_inbound.read_identity_reply(
+                heard, inbound_names) != phone_inbound.IDENTITY_NO:
+            # M065: "I thought this was a wrong number" from a caller who has
+            # passed the name check is no wrong number.
+            return await _defer_with_goodbye("inbound_wrong_number_unclear")
 
     if decision != CLASSIFY_HUMAN:
         return await _terminal_outcome(decision)
@@ -10126,7 +10691,9 @@ async def run_phone_gate(
             await _report_consent_failed("consent_start_failed")
             return PhoneGateResult(CLASSIFY_HUMAN, events=events, spoken=spoken)
         _phase("consent_durable")
-        events.extend(["classify.human", "disclosure.delivered"])
+        if "classify.human" not in events:  # M065: an inbound call posted it at the answer
+            events.append("classify.human")
+        events.append("disclosure.delivered")
         # T08b: the plan is known now, a whole role line before Q1 is due, so
         # Q1's rephrase (and its audio) is prepared underneath the role line.
         q1_prefetch = None
@@ -10188,6 +10755,12 @@ async def run_phone_gate(
             # the candidate may have just heard is the double-opener this lane
             # has shipped before, so the uncertain case says nothing further.
             has_role = isinstance(role_title, str) and bool(role_title.strip())
+            if inbound is not None and interest_role is not None:
+                # M065: why we called, in the approved inbound words.
+                _log.info("unknown_event", error_type="phone_interest", error_category="asked",
+                          schema=f"inbound_{gate_opener or phone_interest.COLD}")
+                await _say(phone_inbound.reason_text(gate_opener, interest_role))  # type: ignore[arg-type]
+                return True
             if interest_role is not None and interest_return:
                 _log.info("unknown_event", error_type="phone_interest", error_category="asked", schema="return")
                 await _say(phone_interest.interest_return_text(interest_role))
@@ -10527,6 +11100,23 @@ def _wd_first_unvetoed(
         if not _wd_vetoed(value, match, now_scope=now_scope):
             return match
     return None
+
+
+def classify_inbound_midcall_withdrawal(text: Any) -> str | None:
+    """M065: `classify_midcall_withdrawal` on a call they made, where every
+    plain order to stop the calls counts ("quit calling me", "don't call me"),
+    also with a reason or a "not interested" next to it.
+
+    An answer about sales calls ("the customer said, lose my number", "I stop
+    calling after five tries") is an answer (`phone_inbound.orders_a_stop`)."""
+    found = classify_midcall_withdrawal(text)
+    if found == MIDCALL_OPT_OUT:
+        # Unless it is what somebody else said in a story of the candidate's.
+        return classify_midcall_withdrawal(phone_inbound.without_told_scenes(text))
+    if phone_inbound.orders_a_stop(
+            _wd_normalise(text), vetoes=(_WD_REPORTED_VETO_RE, _WD_NEGATED_VETO_RE)):
+        return MIDCALL_OPT_OUT
+    return found
 
 
 def classify_midcall_withdrawal(text: Any) -> str | None:
@@ -20673,6 +21263,10 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
         @_tool
         async def propose_callback(self, starts_at: str) -> str:
             """Validate and read back a callback without booking it."""
+            if getattr(self, "_inbound_no_dial", False):  # M065
+                await self._say(phone_inbound.BUSY_NO_DIAL_TEXT)
+                self._tool_resolved = True
+                return phone_inbound.BUSY_NO_DIAL_TEXT
             turn, proposal = await propose_callback_turn(
                 self._client, self._attempt_id, starts_at
             )
