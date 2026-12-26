@@ -128,6 +128,16 @@ describe('taking one room away', () => {
     expect(await ifOver({ list: { value: FAIL } }, 'bots')).toBe(0);
     expect(await ifOver({ inRoom: [agent('a')] }, 'bots')).toBe(1);
   });
+  it('the same person rings again while the room is read: the room of the new call stays', async () => {
+    for (const [mayHold, inRoom] of [['nobody', []], ['bots', [agent('a')]]] as Array<[MayHold, World['inRoom']]>) {
+      const t = world({ inRoom, list: { ms: 500 } });
+      void t.rooms.deleteRoomIfOver(ROOM, mayHold);
+      await vi.advanceTimersByTimeAsync(300);
+      t.w.orphans = { value: [row({ state: 'admitted', endedAt: null })] };
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect([t.did('orphans').length, t.did('delete')]).toEqual([1, []]);
+    }
+  });
   it('only a phone room of a session, and a delete that fails or hangs is one line', async () => {
     const t = world({ deleting: { value: FAIL } });
     for (const name of ['', 'x', `phone-info-${SESSION}`, `${ROOM} `]) {

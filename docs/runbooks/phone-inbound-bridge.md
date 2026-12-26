@@ -1,8 +1,8 @@
 # Runbook: calls to our line that are put through to the voice bot (M065)
 
 **Off by default.** Without `PHONE_INBOUND_BOT_ENABLED=on` the call-back line answers exactly as before.
-Do not switch it on before the database has `phone_inbound_bot_lost`: without it a caller whose bot was lost in the
-middle of a conversation hears only the closing line and cannot press 9.
+**Order: migration 0257 must be live before the switch is set to on.** It brings `phone_inbound_bot_lost`; without it
+a caller whose bot was lost in the middle of a conversation hears only the closing line and cannot press 9.
 
 ## 1. The addresses in the Plivo application
 

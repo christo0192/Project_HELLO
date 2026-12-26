@@ -289,17 +289,18 @@ export function createInboundRooms(d: InboundRoomDeps) {
    * The same room serves the person's next call. When some time passed since the attempt ended, the
    * room goes only if the newest attempt is an inbound one that is over, and nobody is in it but who
    * `mayHold` allows. No answer: the room stays (it closes by itself when it is empty).
-   * `bots` waits a few seconds for the caller's leg to leave, and asks about the attempt again each time.
+   * `bots` waits a few seconds for the caller's leg to leave.
    */
   async function deleteRoomIfOver(roomName: string, mayHold: MayHold): Promise<void> {
     const sessionId = sessionOfRoom(roomName);
     if (sessionId === null) return;
     for (let look = 1; ; look += 1) {
-      const read = await within(() => d.calls.orphanRead([sessionId]), LIST_WAIT_MS * 2);
-      const row = read.state === 'ok' ? read.value.find((r) => r.sessionId === sessionId) : undefined;
-      if (row === undefined || !row.found || row.kind !== 'inbound' || row.state === null || LIVE_STATES.has(row.state)) return;
       const inside = mayHold === 'anybody' ? [] : await list(roomName);
       if (inside?.length === 0 || (mayHold === 'bots' && inside?.every((p) => isAgent(p) || isRecorder(p)))) {
+        // Asked last, right before the delete: the same person may have rung again while the room was read.
+        const read = await within(() => d.calls.orphanRead([sessionId]), LIST_WAIT_MS * 2);
+        const row = read.state === 'ok' ? read.value.find((r) => r.sessionId === sessionId) : undefined;
+        if (!row?.found || row.kind !== 'inbound' || row.state === null || LIVE_STATES.has(row.state)) return;
         await deleteRoom(roomName);
         return;
       }

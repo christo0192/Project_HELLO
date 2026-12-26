@@ -427,7 +427,7 @@ describe('R: the same request again', () => {
     const t = world({ sql: { ms: 100, value: recorded('open', ROOM) } });
     expect((await t.answer()).answer).toEqual(MESSAGE);
     await t.after();
-    expect(t.order()).toEqual(['take', 'sql', 'orphans', 'release', 'delete']);
+    expect(t.order()).toEqual(['take', 'sql', 'release', 'orphans', 'delete']);
     const live = world({
       sql: { ms: 100, value: recorded('open', ROOM) },
       orphans: { value: [{ sessionId: SESSION, found: true, kind: 'inbound', state: 'admitted', endedAt: null }] },
