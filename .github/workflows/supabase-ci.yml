@@ -526,7 +526,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # 0260 (M066 release A, a natural WhatsApp chat) re-declares the inbound record every message and button
-      # runs through and wraps the chat claim and settle of both bots. Only a real Postgres running the
+      # runs through and the booking rules every dial is checked by, and wraps the chat claim and settle of both bots. Only a real Postgres running the
       # production RPCs proves that the seven earlier WhatsApp assert files still pass with it applied (as a
       # non-superuser role, twice), every ruling on real rows (a call or a booking only on a clear yes to
       # exactly that, STOP always wins, an unclear word never closes, switch off = as before), and, with two

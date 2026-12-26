@@ -8,8 +8,8 @@ import { resolve } from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { callStatusFor } from '../integrations/whatsapp/chat.js';
-import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
+import { callStatusFor, mayPromiseCall } from '../integrations/whatsapp/chat.js';
+import { allowedFor, runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { createWhatsappClient } from '../integrations/whatsapp/client.js';
 import { loadWhatsappConfig } from '../integrations/whatsapp/config.js';
 import { parseWebhook } from '../integrations/whatsapp/inbound.js';
@@ -256,10 +256,10 @@ describe('N3, N4, N13: the claim and settle swap', () => {
     const item = { thread_id: THREAD, claimed_at: AT, state: 'waiting', natural: true, call: 'done' } as unknown as ClaimedChat;
     const s = withNaturalTurns({
       ...store,
-      naturalClaim: async () => ({ status: 'ok', items: [item, { ...item, call: 'ended' }, { ...item, call: 'none' }, { ...item, natural: false }] }),
+      naturalClaim: async () => ({ status: 'ok', items: [item, { ...item, call: 'ended' }, { ...item, call: 'none' }, { ...item, natural: false }, { ...item, call: 'held' }] }),
       naturalSettle: async (...a: unknown[]) => { settled.push(a); return { status: 'superseded', again: true }; },
     } as unknown as WhatsappStore, () => { woken += 1; });
-    expect((await s.chatClaim(AT, 5, 300)).items.map((i) => i.state)).toEqual(['call_done', 'call_ended', 'waiting', 'waiting']);
+    expect((await s.chatClaim(AT, 5, 300)).items.map((i) => i.state)).toEqual(['call_done', 'call_ended', 'waiting', 'waiting', 'call_held']);
     expect(await s.chatSettle(THREAD, AT, 'reply', 'Hello.', null, AT)).toMatchObject({ status: 'superseded' });
     expect(settled).toEqual([[THREAD, AT, 'chat', { kind: 'reply', text: 'Hello.', action: null }, AT]]);
     expect(woken).toBe(1);
@@ -329,6 +329,13 @@ describe('N4: the workers on `superseded`', () => {
   it('after the screening call the model is told so, and only then', () => {
     expect(callStatusFor('warm', 'call_done')).toBe(texts.NATURAL_CALL_DONE_STATUS);
     expect(callStatusFor('warm', 'call_ended')).toBe('No call is planned. Never say or hint that you will call.');
+  });
+  it('N25, N26: while an open question holds the call, neither bot text nor the model may promise one', () => {
+    for (const lane of ['warm', 'cold'] as const) {
+      for (const tap of [true, false]) expect(callStatusFor(lane, 'call_held', tap)).toBe(texts.NATURAL_CALL_HELD_STATUS);
+      expect(mayPromiseCall(lane, 'call_held')).toBe(false);
+      expect(allowedFor(lane, 'call_held', 2)).toEqual(['stop']);
+    }
   });
 });
 

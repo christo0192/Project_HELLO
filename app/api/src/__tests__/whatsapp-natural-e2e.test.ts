@@ -443,6 +443,42 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await state(s)).toMatchObject({ closed_reason: null, closed: false, pending_confirm: null });
     });
 
+    it('N25: a cold yes, then "no": off it closes at once, on no call goes out until they answer, and the chat promises none', async () => {
+      await natural(false);
+      const o = await person('cold'); await tap(o, 'Yes'); await send();
+      await talk(o, 'no');
+      expect(await state(o)).toMatchObject({ answer: 'no', closed: true, dialable: false });
+      await natural(true);
+      const p = await person('cold'); await tap(p, 'Yes'); await send();
+      expect(await state(p)).toMatchObject({ answer: 'yes', dialable: true });
+      min(8);
+      const asked = await talk(p, 'no');
+      expect(asked).toHaveLength(1); expect(asked[0]).toContain('not interested in this role?');
+      expect(await state(p)).toMatchObject({ answer: 'yes', pending_confirm: 'no', closed: false, dialable: false });
+      expect(await talk(p, 'what are the working hours?', HOURS)).toEqual([HOURS.reply]);
+      expect(String((given.at(-1) as { call_status?: unknown }).call_status ?? JSON.stringify(given.at(-1)))).toContain('No call goes out until they do');
+      expect((await talk(p, 'ok'))[0]).toContain('not interested in this role?');
+      expect(await state(p)).toMatchObject({ pending_confirm: 'no', dialable: false });
+      await tap(p, 'Call me');
+      expect(await state(p)).toMatchObject({ answer: 'yes', pending_confirm: null, closed: false, dialable: true });
+    });
+
+    it('N26: an unsure stop on one application holds the calls of the other one until it is answered', async () => {
+      for (const value of [false, true]) {
+        await natural(value);
+        const a = await person('warm');
+        const b = await secondApplication(a, 'warm');
+        min(20); await send();
+        const before = (await state(b)).dialable;
+        await db.query(`update screening_v2.whatsapp_threads set pending_confirm = 'stop', pending_confirm_at = $2
+          where application_link_id = (select application_link_id from screening_v2.phone_engagements where id = $1)`, [a.eng, now.toISOString()]);
+        const gate = async (p: P) => (await one(`select screening_v2.phone_whatsapp_gate($1, 'initial', $2) as g`, [p.eng, now.toISOString()])).g;
+        expect(await gate(a)).toBe('wa_confirm');
+        if (value) { expect(await gate(b)).toBe('wa_confirm'); expect((await state(b)).dialable).toBe(false); }
+        else { expect(await gate(b)).not.toBe('wa_confirm'); expect((await state(b)).dialable).toBe(before); }
+      }
+    });
+
     it('C1, walk 12: a cold "no" to "anything else?": off it closes the application, on it stays open', async () => {
       const ask = async (p: P) => {
         await say(p, 'is there a cab facility?'); await answerOf({ action: 'unknown', reply: '' }); min(1);

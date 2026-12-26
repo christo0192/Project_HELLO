@@ -1,8 +1,8 @@
 /**
  * 0260 "Natural chat" on WhatsApp (M066 release A): the migration text.
  *
- * It re-declares ONE earlier function, whatsapp_record_inbound: the newest earlier body (0246) byte for byte plus
- * hunks marked `-- ▼ 0260 natural <tag>` / `-- ▲ 0260 natural <tag>`; stripping them must give that body back
+ * It re-declares TWO earlier functions, whatsapp_record_inbound and whatsapp_book_gate: the newest earlier bodies (0246) byte for byte plus
+ * hunks marked `-- ▼ 0260 natural <tag>` / `-- ▲ 0260 natural <tag>`; stripping them must give those bodies back
  * (N13). Everything else is new and wraps the functions of 0216 to 0246 by calling them. The behaviour on rows is
  * proven by app/supabase/tests/whatsapp_natural_assert.sql and, with two connections (N20), whatsapp_natural_race.sql
  * (scripts/test-whatsapp-natural.sh).
@@ -63,7 +63,7 @@ const NEW_FUNCTIONS = [
   'whatsapp_natural_again', 'whatsapp_natural_after', 'whatsapp_natural_chat', 'whatsapp_natural_ask_role',
   'whatsapp_natural_choose', 'whatsapp_natural_pick', 'whatsapp_natural_thumb', 'whatsapp_natural_react',
   'whatsapp_natural_route', 'whatsapp_natural_history', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim',
-  'whatsapp_natural_settle',
+  'whatsapp_natural_settle', 'whatsapp_natural_hold', 'whatsapp_natural_expire',
 ];
 
 describe('placement', () => {
@@ -80,7 +80,7 @@ describe('placement', () => {
   });
 });
 
-describe('N13: the one re-declared function is 0246 byte for byte plus marked hunks', () => {
+describe('N13: the two re-declared functions are 0246 byte for byte plus marked hunks', () => {
   const prior = read('0246_whatsapp_book_call.sql');
   it('0246 is the newest earlier declaration of the inbound record', () => {
     const with_ = files().filter((f) => f < FILE && read(f).includes('function screening_v2.whatsapp_record_inbound(')
@@ -94,6 +94,22 @@ describe('N13: the one re-declared function is 0246 byte for byte plus marked hu
     expect(s.residue).toBe(bodyIn(prior, 'whatsapp_record_inbound'));
   });
 
+  it('N25, N26: whatsapp_book_gate strips back exactly to 0246 too; its one hunk asks the switch before anything', () => {
+    const older = files().filter((f) => f < FILE && declared(read(f)).includes('whatsapp_book_gate'));
+    expect(older).toEqual(['0246_whatsapp_book_call.sql']);
+    const s = stripHunks(bodyIn(SQL, 'whatsapp_book_gate'));
+    expect(s.tags).toEqual(['hold']);
+    expect(s.residue).toBe(bodyIn(prior, 'whatsapp_book_gate'));
+    expect(code(hunk(bodyIn(SQL, 'whatsapp_book_gate'), 'hold')).trim()).toBe(
+      "if p_kind in ('initial', 'no_answer_retry', 'scheduled')\n     and screening_v2.whatsapp_natural_hold(p_engagement_id, p_now) is not null then\n    return 'wa_confirm';\n  end if;");
+    for (const [n, off] of [['whatsapp_natural_hold', 'return null;'], ['whatsapp_natural_expire', 'return 0;']] as const) {
+      const b = code(bodyIn(SQL, n));
+      const first = b.slice(b.indexOf('\nbegin\n') + 7).trimStart();
+      expect(first.slice(0, first.indexOf('end if;')), n).toContain('not screening_v2.whatsapp_natural_on() then');
+      expect(first.slice(0, first.indexOf('end if;')), n).toContain(off);
+    }
+  });
+
   it('every hunk that acts is behind both arms (the item has `nat`, natural_on is true)', () => {
     const b = bodyIn(SQL, 'whatsapp_record_inbound');
     expect(hunk(b, 'react')).toContain(
@@ -104,16 +120,17 @@ describe('N13: the one re-declared function is 0246 byte for byte plus marked hu
     expect(b.indexOf(`-- ▲ ${N} natural react`)).toBeLessThan(b.indexOf("continue when v_kind = 'reaction';"));
   });
 
-  it('declares exactly the new functions plus that one, each once; no new name existed before', () => {
+  it('declares exactly the new functions plus those two, each once; no new name existed before', () => {
     const names = declared(SQL);
-    expect([...names].sort()).toEqual([...NEW_FUNCTIONS, 'whatsapp_record_inbound'].sort());
+    expect([...names].sort()).toEqual([...NEW_FUNCTIONS, 'whatsapp_record_inbound', 'whatsapp_book_gate'].sort());
     const before = files().filter((f) => f < FILE).map(read);
-    expect(names.filter((n) => before.some((t) => t.includes(`function screening_v2.${n}(`)))).toEqual(['whatsapp_record_inbound']);
+    expect(names.filter((n) => before.some((t) => t.includes(`function screening_v2.${n}(`)))).toEqual(['whatsapp_record_inbound', 'whatsapp_book_gate']);
   });
 
   it('never re-declares the functions the rulings keep closed', () => {
     for (const n of ['whatsapp_plan', 'whatsapp_tap_press', 'schedule_phone_appointment', 'whatsapp_tap_overview',
-      'phone_due_row_dialable', 'phone_due_sibling_blocked', 'phone_engagement_reached_dials', 'whatsapp_book_gate']) {
+      'phone_due_row_dialable', 'phone_due_sibling_blocked', 'phone_engagement_reached_dials', 'phone_whatsapp_gate',
+      'phone_route_admit', 'whatsapp_reconcile']) {
       expect(declared(SQL), n).not.toContain(n);
     }
   });
@@ -183,15 +200,16 @@ describe('N14: posture', () => {
 describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => {
   const list = /CHECKS=\(\n([\s\S]*?)\n\)/.exec(repoFile('scripts/verify-prod-function-drift.sh'))?.[1] ?? '';
   const checks = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
-  it('appends five checks at the end, each token in the new body and in no earlier body', () => {
-    const ours = checks.slice(-5).map((c) => /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c)!);
+  it('appends six checks at the end, each token in the new body and in no earlier body', () => {
+    const ours = checks.slice(-6).map((c) => /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c)!);
     expect(ours.map((m) => m[1])).toEqual(['whatsapp_record_inbound', 'whatsapp_natural_open_ask', 'whatsapp_natural_claim',
-      'whatsapp_natural_lexy_claim', 'whatsapp_natural_settle']);
+      'whatsapp_natural_lexy_claim', 'whatsapp_natural_settle', 'whatsapp_book_gate']);
     for (const m of ours) {
       expect(code(bodyIn(SQL, m[1]!)), m[0]).toContain(m[2]!);
       expect(m[2], m[0]).not.toContain("'");
     }
     expect(bodyIn(read('0246_whatsapp_book_call.sql'), 'whatsapp_record_inbound')).not.toContain(ours[0]![2]!);
+    expect(bodyIn(read('0246_whatsapp_book_call.sql'), 'whatsapp_book_gate')).not.toContain(ours[5]![2]!);
   });
 });
 

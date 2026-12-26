@@ -6,6 +6,8 @@
 --   chats_*            WhatsApp chats in the window: all, with a booking the candidate made there, and ended (quiet
 --                      for 24 hours) right after a message the bot could not answer
 --   reply_*            how often each fixed text went out; `*_en` = with the natural words (whatsapp_messages.voice)
+--   calls_held_*       questions open now that hold calls (switch on): `no` = "Are you not interested?" on a cold
+--                      application, `stop` = "Do you want us to stop?". Switching off frees their calls: look first
 --   waiting_now        messages that wait for an answer now (more than a few means the chat worker is behind)
 with w as (select now() - interval '7 days' as since),
 msgs as (
@@ -42,5 +44,9 @@ union all select 'chats_all', count(*)::text from chats
 union all select 'chats_with_a_booking', count(*)::text from booked
 union all select 'chats_ended_after_no_answer', count(*)::text from ended
 union all select 'waiting_now', count(*)::text from screening_v2.whatsapp_chat_messages where awaiting and created_at > now() - interval '24 hours'
+union all select 'calls_held_no', count(*)::text from screening_v2.whatsapp_threads
+ where lane = 'cold' and pending_confirm = 'no' and pending_confirm_at > now() - interval '48 hours'
+union all select 'calls_held_stop', count(*)::text from screening_v2.whatsapp_threads
+ where pending_confirm = 'stop' and pending_confirm_at > now() - interval '48 hours'
 union all select 'reply_' || reply_code || coalesce('_' || voice, ''), count(*)::text from replies group by reply_code, voice
 order by 1;

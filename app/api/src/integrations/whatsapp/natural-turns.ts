@@ -32,9 +32,13 @@ const again = (r: Json, onAgain: () => void): Json => {
   return r;
 };
 
-/** Christy's turn state after the screening call: the model never says she will call (design 2.3). */
+/**
+ * Christy's turn state after the screening call, or while an open question of ours holds the call (N25, N26): the
+ * model never says she will call (design 2.3).
+ */
 export function naturalChatState(item: Pick<ClaimedChat, 'natural' | 'call' | 'state'>): string {
   if (item.natural !== true) return item.state;
+  if (item.call === 'held') return 'call_held';
   return item.call === 'done' ? 'call_done' : item.call === 'ended' ? 'call_ended' : item.state;
 }
 

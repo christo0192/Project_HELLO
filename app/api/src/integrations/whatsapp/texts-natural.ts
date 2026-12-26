@@ -105,3 +105,7 @@ export function roleLines(text: string): { slot: 1 | 2 | 3; line: string }[] {
 /** What the model is told after the screening call (state `call_done`). Never shown to a candidate. */
 export const NATURAL_CALL_DONE_STATUS =
   'Your screening call with this candidate is done. You do not know the result, who decides or when. Never say you will call again. Never promise news or a contact.';
+
+/** What the model is told while an open question of ours holds the call (state `call_held`). Never shown to a candidate. */
+export const NATURAL_CALL_HELD_STATUS =
+  'We asked the candidate a question with two buttons (are they not interested, or should we stop all calls) and they have not answered it. No call goes out until they do. Never say or hint that you will call. Answer what they ask, then ask them to tap one of the two buttons.';
