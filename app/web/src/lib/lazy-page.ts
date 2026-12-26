@@ -4,8 +4,9 @@
  * Every build renames its files, so a tab opened before a release asks for page files that are gone. When a
  * page's file does not load, the tab is reloaded once, which brings the new version at the same address. It is
  * never reloaded by itself on a page a candidate, or the Meet tile, is looking at, nor while typed text is
- * still on the screen: there, and when the reload did not help, the page shows a short message with a Reload
- * button instead (components/PageLoadFailed.tsx).
+ * still on the screen, nor offline, where a reload would replace a working app with the browser's own error
+ * page: there, and when the reload did not help, the page shows a short message with a Reload button instead
+ * (components/PageLoadFailed.tsx).
  *
  * One reload per page and tab: the page's name is kept in sessionStorage until that page loads. When the
  * storage is blocked nothing would remember the reload, so there is none.
@@ -26,11 +27,13 @@ const NOT_TEXT = new Set(['search', 'checkbox', 'radio', 'range', 'color', 'butt
 const typedIn = new Set<Element>();
 
 /** Remembers the fields a person typed in. React keeps a field's default equal to its value, so the page cannot be asked afterwards. */
-export function watchTypedText(target: Document = document): () => void {
+export function watchTypedText(target: Document = document, fields: Set<Element> = typedIn): () => void {
   const onInput = (event: Event) => {
     const field = event.target;
+    // A field that left the page would keep that whole page in memory for as long as the tab is open.
+    for (const f of fields) if (!f.isConnected) fields.delete(f);
     if (field instanceof HTMLTextAreaElement || (field instanceof HTMLInputElement && !NOT_TEXT.has(field.type))
-      || (field instanceof HTMLElement && field.getAttribute('contenteditable') !== null)) typedIn.add(field);
+      || (field instanceof HTMLElement && field.getAttribute('contenteditable') !== null)) fields.add(field);
   };
   target.addEventListener('input', onInput, true);
   return () => target.removeEventListener('input', onInput, true);
@@ -93,7 +96,7 @@ export function lazyPage<T extends { [K in string]: unknown }>(
       return { default: mod[name] as ComponentType };
     } catch {
       const { pathname } = window.location;
-      const reloads = !NEVER_RELOAD.test(pathname) && !hasTypedText() && claimReload(name);
+      const reloads = navigator.onLine !== false && !NEVER_RELOAD.test(pathname) && !hasTypedText() && claimReload(name);
       // Fixed words, the page's name and the route: no address, no id, no text of the error.
       console.warn('page_file_load_failed', { page: name, route: routeOf(pathname), action: reloads ? 'reload' : 'message' });
       if (reloads) {

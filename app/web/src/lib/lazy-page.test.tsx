@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { lazyPage, RELOAD_GRACE_MS, routeOf } from './lazy-page';
+import { lazyPage, RELOAD_GRACE_MS, routeOf, watchTypedText } from './lazy-page';
 
 const ID = '3b0c1b52-0000-4000-8000-000000000001';
 const gone = () => Promise.reject(new TypeError(`Failed to fetch dynamically imported module: https://app.example/assets/Page-a1b2.js?x=${ID}`));
@@ -94,6 +94,28 @@ describe('a page whose file is gone after a release', () => {
     form.unmount();
     await open(gone, 'Third');
     expect(reload).toHaveBeenCalledTimes(2);
+  });
+
+  it('offline: the message, and the one reload is kept for when the connection is back', async () => {
+    const line = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    (await open(gone)).unmount();
+    expect(reload).not.toHaveBeenCalled();
+    expect(warn.mock.calls[0][1]).toMatchObject({ action: 'message' });
+    line.mockReturnValue(true);
+    await open(gone);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds only the typed-in fields that are still on the page', () => {
+    const held = new Set<Element>();
+    const stop = watchTypedText(document, held);
+    for (let i = 0; i < 20; i += 1) {
+      const view = render(<label>Note<textarea /></label>);
+      fireEvent.input(screen.getByLabelText('Note'), { target: { value: `note ${i}` } });
+      expect([...held]).toEqual([screen.getByLabelText('Note')]);
+      view.unmount();
+    }
+    stop();
   });
 
   it.each(['getItem', 'setItem'] as const)('storage that refuses %s: the message, no reload, no crash', async (method) => {
