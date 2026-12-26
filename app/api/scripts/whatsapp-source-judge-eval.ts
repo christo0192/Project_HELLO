@@ -3,9 +3,10 @@
  * and prints the codes it gives.
  *
  *   DEEPSEEK_API_KEY=... tsx scripts/whatsapp-source-judge-eval.ts <file.json> [more files] [--times 1] [--model <id>]
- *                                                               [--out <file>] [--runner <module>]
+ *                                                               [--out <file>] [--runner <module>] [--one-job]
  *
  * A file holds a json list of sentences, or an object of such lists; each list is counted on its own.
+ * Asked as for a source for all jobs: one sentence a question (ruling S61). --one-job: ten a question.
  * --runner: any other model. The module exports `runDeepseek(prompt, { system, model, maxTokens, ... })`, by name or
  *   on its default export, and answers the model's raw text. Without it the bots' own DeepSeek runner is used.
  *
@@ -37,7 +38,8 @@ function listsOf(file: string): Array<{ name: string; sentences: string[] }> {
 }
 
 async function main(): Promise<number> {
-  const files = args.filter((a, i) => !a.startsWith('--') && !(args[i - 1] ?? '').startsWith('--'));
+  const files = args.filter((a, i) => !a.startsWith('--') && (args[i - 1] === '--one-job' || !(args[i - 1] ?? '').startsWith('--')));
+  const allJobs = !args.includes('--one-job');
   if (files.length === 0) {
     say('Name at least one json file with sentences; nothing was run.');
     return 2;
@@ -62,14 +64,14 @@ async function main(): Promise<number> {
   const notes: string[] = [];
   const judge = createSourceJudge({ ...(runner ? { runner } : {}), ...(model ? { model } : {}), log: (code) => { notes.push(code); } });
   const times = Math.min(10, Math.max(1, Math.floor(Number(argValue('--times') ?? 1)) || 1));
-  const lines: string[] = [SOURCE_JUDGE_VERSION];
+  const lines: string[] = [`${SOURCE_JUDGE_VERSION}, ${allJobs ? 'one text a question' : 'ten texts a question'}`];
   let missing = 0;
   for (const list of files.flatMap(listsOf)) {
     for (let time = 1; time <= times; time += 1) {
       // As many as one reading may hold; the limits are the judge's own.
       const answers: Array<string[] | null> = [];
       for (let i = 0; i < list.sentences.length; i += 40) {
-        answers.push(...await judge.judge(list.sentences.slice(i, i + 40).map((body) => ({ title: 'About us', body }))));
+        answers.push(...await judge.judge(list.sentences.slice(i, i + 40).map((body) => ({ title: 'About us', body })), { allJobs }));
       }
       const none = answers.filter((a) => a?.length === 0).length;
       const not = answers.filter((a) => a === null).length;

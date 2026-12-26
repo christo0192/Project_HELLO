@@ -1024,7 +1024,7 @@ create function _so.part(p_id uuid, p_title text) returns jsonb language sql set
   select e from jsonb_array_elements(_so.show(p_id) #> '{waiting,sections}') e where e ->> 'title' = p_title;
 $$;
 do $$
-declare s text := 'S39_all_jobs'; i uuid; v jsonb; n integer; t text; q jsonb;
+declare s text := 'S39_all_jobs'; i uuid; v jsonb; n integer; t text; q jsonb; p2 jsonb; w uuid;
         p constant jsonb := jsonb_build_array(
           _so.jsec('Books', '{}'), _so.jsec('Desk', '{place}'), _so.jsec('Phones', '{hours}'), _so.jsec('Rest', '{weekly_off}'),
           _so.jsec('Exit', '{notice}'), _so.jsec('Academy', '{training}'), _so.jsec('Rounds', '{interview}'), _so.jsec('Unknown', null),
@@ -1113,6 +1113,77 @@ begin
   perform _so.ok(s, 'the_bots_keep_the_old', _so.christy_reads(_so.k('T')) = 'Books,Rounds' and _so.status(i) = 'page_changed');
   v := _so.check(i, 2, jsonb_set(p, '{0}', _so.jsec('Books', '{hours}', 'A newer text.')));
   perform _so.ok(s, 'new_text_that_is_forbidden_is_off', _so.on(i) = 'Rounds' and _so.part(i, 'Books') ->> 'lock_reason' = 'jobs_differ', _so.on(i));
+  perform _so.wipe();
+
+  -- S62: "Read again" on unchanged text finds what is forbidden in a live section: a waiting text with it off, the
+  -- page counts as changed, the live text stays as it is.
+  s := 'S62_live_section_forbidden';
+  p2 := jsonb_build_array(_so.jsec('A', null), _so.jsec('B', '{}'), _so.jsec('C', null));
+  i := _so.add('J8', 'both', _so.k('A')); perform _so.read(i, p2); perform _so.use(i, 'A', true); perform _so.use(i, 'C', true); perform _so.live(i);
+  v := _so.read(i, jsonb_set(jsonb_set(p2, '{0,judged}', '["money"]'), '{2,judged}', '["place"]'));
+  perform _so.ok(s, 'a_waiting_text_with_it_off', v ->> 'outcome' = 'changed' and _so.on(i) = 'B,C' and _so.marks(i) = 'changed,same,same'
+                 and _so.part(i, 'A') ->> 'lock_reason' = 'money' and _so.part(i, 'C') -> 'judged' = '["place"]'::jsonb, v::text || _so.on(i) || _so.marks(i));
+  perform _so.ok(s, 'the_page_counts_as_changed', _so.status(i) = 'page_changed' and _so.show(i) #>> '{waiting,same_text_as_live}' = 'false'
+                 and screening_v2.whatsapp_source_overview('admin', _so.at(1)) ->> 'page_changed' = '1');
+  perform _so.ok(s, 'the_live_text_stays', _so.christy_reads(_so.k('T')) = 'A,B,C' and _so.show(i) #>> '{live,sections,0,use}' = 'true');
+  perform _so.ok(s, 'switching_it_on_is_refused', _so.use(i, 'A', true) ->> 'lock_reason' = 'money');
+  w := _so.vid(i, 'waiting');
+  perform _so.ok(s, 'the_night_leaves_it', _so.check(i, 1, p2) ->> 'outcome' = 'same' and _so.vid(i, 'waiting') = w and _so.status(i) = 'page_changed');
+  v := _so.live(i);
+  perform _so.ok(s, 'make_live_takes_it_out', _so.st(v) = 'ok' and _so.christy_reads(_so.k('T')) = 'B,C' and _so.status(i) = 'live', v::text);
+  perform screening_v2.whatsapp_source_edit_live(i, _so.ver(i), _so.ta(1), 'admin', _so.at(1, 5));
+  perform _so.ok(s, 'a_copy_after_that_is_only_a_copy', _so.status(i) = 'live' and _so.show(i) #>> '{waiting,same_text_as_live}' = 'true');
+  perform _so.wipe();
+  -- Staff keep the old text: allowed, and the next Read again says it again.
+  i := _so.add('J9', 'both', _so.k('A')); perform _so.read(i, p2); perform _so.use(i, 'A', true); perform _so.live(i);
+  q := jsonb_set(p2, '{0,judged}', '["promise"]');
+  perform _so.read(i, q);
+  v := screening_v2.whatsapp_source_keep_old(i, _so.vid(i, 'waiting'), _so.ver(i), _so.ta(1), 'admin', _so.at(0, 5));
+  perform _so.ok(s, 'keep_the_old_text', _so.st(v) = 'ok' and _so.status(i) = 'live' and _so.check(i, 1, p2) ->> 'outcome' = 'same' and _so.vid(i, 'waiting') is null);
+  perform _so.ok(s, 'told_again', _so.read(i, q) ->> 'outcome' = 'changed' and _so.status(i) = 'page_changed' and _so.on(i) = 'B');
+  perform _so.wipe();
+  -- A copy staff have open gets the answer, and counts as a changed page too.
+  i := _so.add('J10', 'both', _so.k('A')); perform _so.read(i, p2); perform _so.use(i, 'A', true); perform _so.live(i);
+  perform screening_v2.whatsapp_source_edit_live(i, _so.ver(i), _so.ta(1), 'admin', _so.at(0, 5)); w := _so.vid(i, 'waiting');
+  v := _so.read(i, q);
+  perform _so.ok(s, 'in_an_open_copy', _so.vid(i, 'waiting') = w and _so.on(i) = 'B' and _so.status(i) = 'page_changed' and _so.christy_reads(_so.k('T')) = 'A,B', v::text || _so.on(i));
+  perform _so.wipe();
+  -- Nothing forbidden: the answer is stored on the live section, nothing else changes.
+  i := _so.add('J11', 'both', _so.k('A')); perform _so.read(i, p2); perform _so.use(i, 'A', true); perform _so.live(i);
+  v := _so.read(i, jsonb_set(p2, '{0,judged}', '[]'));
+  perform _so.ok(s, 'nothing_forbidden', v ->> 'outcome' = 'same' and _so.vid(i, 'waiting') is null and _so.status(i) = 'live'
+                 and _so.show(i) #> '{live,sections,0,judged}' = '[]'::jsonb and _so.christy_reads(_so.k('T')) = 'A,B', v::text);
+  perform _so.wipe();
+
+  -- S63: the page goes back to the live text while the waiting text holds a decision about it.
+  s := 'S63_page_is_back';
+  p2 := jsonb_build_array(_so.sec('A', 'alpha'), _so.sec('B', 'beta'), _so.sec('C', 'gamma'));
+  q := jsonb_set(p2, '{0,body}', '"alpha new"');
+  i := _so.add('J12'); perform _so.read(i, p2); perform _so.use(i, 'B', false); perform _so.live(i);
+  perform _so.check(i, 1, q); perform _so.use(i, 'C', false); perform _so.use(i, 'B', true);
+  v := _so.check(i, 2, p2);
+  perform _so.ok(s, 'a_copy_with_the_choices', v ->> 'outcome' = 'same' and _so.on(i) = 'A,B' and _so.marks(i) = 'same,same,same'
+                 and _so.part(i, 'A') ->> 'body' = 'alpha' and _so.show(i) #>> '{waiting,same_text_as_live}' = 'true' and _so.status(i) = 'live', v::text || _so.on(i));
+  perform _so.ok(s, 'the_bots_keep_the_old', _so.christy_reads(_so.k('T')) = 'A,C');
+  w := _so.vid(i, 'waiting');
+  perform _so.ok(s, 'and_it_stays', _so.check(i, 3, p2) ->> 'outcome' = 'same' and _so.vid(i, 'waiting') = w and _so.on(i) = 'A,B');
+  perform _so.ok(s, 'make_live', _so.st(_so.live(i)) = 'ok' and _so.christy_reads(_so.k('T')) = 'A,B');
+  perform _so.wipe();
+  -- A choice about the new text only: nothing to keep.
+  i := _so.add('J13'); perform _so.read(i, p2); perform _so.live(i); perform _so.check(i, 1, q); perform _so.use(i, 'A', false);
+  perform _so.ok(s, 'no_choice_no_copy', _so.check(i, 2, p2) ->> 'outcome' = 'same' and _so.vid(i, 'waiting') is null and _so.christy_reads(_so.k('T')) = 'A,B,C');
+  perform _so.wipe();
+  -- The quiet answers of the night do not delete such a choice either: the new text was switched off, and C.
+  i := _so.add('J14'); perform _so.read(i, p2); perform _so.use(i, 'B', false); perform _so.live(i);
+  perform _so.check(i, 1, q); perform _so.use(i, 'A', false); perform _so.use(i, 'C', false);
+  v := _so.check(i, 2, jsonb_set(p2, '{1,body}', '"beta 9"'));
+  perform _so.ok(s, 'not_lost_in_a_quiet_night', v ->> 'outcome' = 'changed' and _so.part(i, 'C') ->> 'use' = 'false' and _so.status(i) = 'page_changed', v::text || _so.on(i));
+  perform _so.wipe();
+  -- Two sections with the same title and text, one on and one off: no choice is made up.
+  p2 := jsonb_build_array(_so.sec('A', 'alpha'), _so.sec('Twin', 'same'), _so.sec('Twin', 'same'));
+  i := _so.add('J15'); perform _so.read(i, p2); perform _so.use(i, 'Twin', false, 3); perform _so.live(i);
+  perform _so.check(i, 1, jsonb_set(p2, '{0,body}', '"alpha new"'));
+  perform _so.ok(s, 'twins', _so.check(i, 2, p2) ->> 'outcome' = 'same' and _so.vid(i, 'waiting') is null and _so.christy_reads(_so.k('T')) = 'A,Twin');
   perform _so.wipe();
   -- The page sentences the word checks do not see (gate.mts of the review): judged or not, off for all jobs.
   s := 'S46_gate';

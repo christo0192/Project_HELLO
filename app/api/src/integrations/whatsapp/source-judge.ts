@@ -28,9 +28,15 @@ export type SourceJudgement = SourceJudgeCode[] | null;
 /** For one reading: the most sections and characters that are judged. What is over it is "not judged". */
 export const SOURCE_JUDGE_MAX_SECTIONS = 60;
 export const SOURCE_JUDGE_MAX_CHARS = 24_000;
-/** One question to the model holds at most this much, so that no section is lost in a long list. */
+/**
+ * One question to the model holds at most this much, so that no section is lost in a long list. In a source for all
+ * jobs it holds one section (ruling S61): a sentence of the page about "the other texts" then reaches no other section,
+ * and there an empty answer is what lets a section go on.
+ */
 const BATCH_SECTIONS = 10;
 const BATCH_CHARS = 6_000;
+/** Questions at the same time, for all jobs. One by one otherwise. */
+export const SOURCE_JUDGE_LANES = 4;
 export const SOURCE_JUDGE_TIMEOUT_MS = 15_000;
 /** All questions of one reading together. */
 export const SOURCE_JUDGE_LIMIT_MS = 90_000;
@@ -67,7 +73,7 @@ export interface JudgedText { title: string; body: string | null; hidden?: boole
 
 export interface SourceJudge {
   /** One judgement for each section, in order. Never throws. A section without usable text is not asked: null. */
-  judge(sections: readonly JudgedText[]): Promise<SourceJudgement[]>;
+  judge(sections: readonly JudgedText[], options: { allJobs: boolean }): Promise<SourceJudgement[]>;
 }
 
 export interface SourceJudgeDeps {
@@ -118,7 +124,7 @@ export function createSourceJudge(deps: SourceJudgeDeps = {}): SourceJudge {
   const log = deps.log ?? (() => undefined);
 
   return {
-    async judge(sections) {
+    async judge(sections, { allJobs }) {
       const out: SourceJudgement[] = sections.map(() => null);
       const size = (s: JudgedText): number => s.title.length + (s.body ?? '').length;
       // Shown text first: when the limit is reached, it is hidden text that stays unjudged.
@@ -134,15 +140,26 @@ export function createSourceJudge(deps: SourceJudgeDeps = {}): SourceJudge {
         count += 1;
         chars += n;
         const last = batches.at(-1);
-        if (last === undefined || last.length >= BATCH_SECTIONS || room + n > BATCH_CHARS) { batches.push([one]); room = n; }
+        if (last === undefined || last.length >= (allJobs ? 1 : BATCH_SECTIONS) || room + n > BATCH_CHARS) { batches.push([one]); room = n; }
         else { last.push(one); room += n; }
       }
       const until = clock() + (deps.limitMs ?? SOURCE_JUDGE_LIMIT_MS);
       let failed = 0;
-      for (const batch of batches) {
-        const left = until - clock();
-        // Two failures in a row: the model is not there now. The rest stays "not judged".
-        if (left < 1_000 || failed >= 2) { log('judge_stopped'); break; }
+      let next = 0;
+      let stopped = false;
+      const lane = async (): Promise<void> => {
+        for (let batch = batches[next++]; batch !== undefined; batch = batches[next++]) {
+          const left = until - clock();
+          // Two failures in a row: the model is not there now. The rest stays "not judged".
+          if (left < 1_000 || failed >= 2) {
+            if (!stopped) log('judge_stopped');
+            stopped = true;
+            return;
+          }
+          await ask(batch, left);
+        }
+      };
+      const ask = async (batch: typeof asked, left: number): Promise<void> => {
         try {
           own ??= createWhatsappChatRunner();
           const raw = await own.runDeepseek(JSON.stringify({ texts: batch.map(({ s }, k) => ({ id: k + 1, title: s.title, text: s.body })) }), {
@@ -161,7 +178,8 @@ export function createSourceJudge(deps: SourceJudgeDeps = {}): SourceJudge {
           failed += 1;
           log(`judge_${failure(err)}`);
         }
-      }
+      };
+      await Promise.all(Array.from({ length: allJobs ? SOURCE_JUDGE_LANES : 1 }, lane));
       return out;
     },
   };

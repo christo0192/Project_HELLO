@@ -171,7 +171,7 @@ export function createSourceQueue(deps: SourceQueueDeps): SourceQueue {
       return;
     }
     const { kind, cut } = result;
-    const sections = await judged(job, result.sections);
+    const sections = await judged(job, result.sections, allJobs);
     if (stopped) return;
     const done = await persist(() => store.readDone({
       id: job.id, attempt: job.attempt, kind, fileLabel: job.fileLabel, sections, cut, now: now(),
@@ -183,7 +183,7 @@ export function createSourceQueue(deps: SourceQueueDeps): SourceQueue {
   }
 
   /** The sections with the judge's codes. Whatever goes wrong here leaves a section "not judged", never the reading undone. */
-  async function judged(job: Reading, sections: SourceReadSection[]): Promise<SourceReadSection[]> {
+  async function judged(job: Reading, sections: SourceReadSection[], allJobs: boolean): Promise<SourceReadSection[]> {
     if (deps.judge === undefined) return sections;
     try {
       const before = await store.judged(job.id, sections);
@@ -193,7 +193,7 @@ export function createSourceQueue(deps: SourceQueueDeps): SourceQueue {
       const ask = sections.flatMap((s, i) => (
         s.body === null || Array.isArray(known[i]?.judged) || (job.check === true && known[i]?.known === true) ? [] : [i]));
       const answers = ask.length === 0 || stopped ? []
-        : await within(deps.judge.judge(ask.map((i) => sections[i]!)), SOURCE_JUDGE_LIMIT_MS + 5_000, []);
+        : await within(deps.judge.judge(ask.map((i) => sections[i]!), { allJobs }), SOURCE_JUDGE_LIMIT_MS + 5_000, []);
       const fresh = new Map(ask.map((i, k) => [i, answers[k] ?? null]));
       return sections.map((s, i) => ({ ...s, judged: s.body === null ? null : known[i]?.judged ?? fresh.get(i) ?? null }));
     } catch {

@@ -27,12 +27,13 @@ function harness(over: Partial<SourceQueueDeps> & { readStore?: Partial<SourceRe
 /** Three sections, the judge that is asked about them, and what is saved. */
 function judging(over: { known?: Array<{ known: boolean; judged: string[] | null }>; judge?: SourceJudge['judge']; store?: Partial<SourceReadStore> } = {}) {
   const asked: string[][] = [];
+  const forAll: boolean[] = [];
   const saved: unknown[][] = [];
   const part = (title: string, body: string | null) => ({ title, body, held: body === null ? [{ text: 'Pay', reason: 'money' }] : [], hidden: false, lock_reason: null });
   const judge = over.judge ?? (async (s) => s.map(() => ['place'] as SourceJudgement));
   const h = harness({
     reader: { readLink: async () => ({ ...GOOD, sections: [part('Pay', null), part('Desk', 'Nobody has a fixed desk.'), part('Books', 'We like books.')] }), readFile: async () => GOOD },
-    judge: { judge: (s) => { asked.push(s.map((x) => x.title)); return judge(s); } },
+    judge: { judge: (s, o) => { asked.push(s.map((x) => x.title)); forAll.push(o.allJobs); return judge(s, o); } },
     readStore: {
       ...(over.known ? { judged: async () => ({ ok: true, sections: over.known! }) } : {}),
       readDone: async (r) => { saved.push(r.sections.map((s) => s.judged ?? null)); return { ok: true, outcome: 'new' }; },
@@ -41,7 +42,7 @@ function judging(over: { known?: Array<{ known: boolean; judged: string[] | null
   });
   const staff = async () => { h.queue.reserve()!.start(job(1)); await h.queue.idle(); };
   const night = () => h.queue.check(async () => ({ id: 's1', attempt: 2, url: URL_, all_jobs: true }));
-  return { ...h, asked, saved, staff, night };
+  return { ...h, asked, forAll, saved, staff, night };
 }
 /** A reader that waits until told. */
 function slowReader() {
@@ -57,6 +58,13 @@ describe('S39: every reading is judged before it is saved', () => {
     await j.staff();
     expect(j.asked).toEqual([['Desk', 'Books']]);
     expect(j.saved).toEqual([[null, ['place'], ['place']]]);
+  });
+  it('S61: the judge is told whether the source is for all jobs', async () => {
+    for (const allJobs of [true, false]) {
+      const j = judging({ store: { readStart: async () => ({ ok: true, kind: 'link', url: URL_, all_jobs: allJobs }) } });
+      await j.staff();
+      expect(j.forAll).toEqual([allJobs]);
+    }
   });
   it('S39: at night only new and changed text is asked, and what nobody judged then stays not judged', async () => {
     const j = judging({ known: [{ known: false, judged: null }, { known: true, judged: null }, { known: false, judged: null }] });

@@ -509,6 +509,7 @@ declare
   v_wait    screening_v2.whatsapp_source_versions%rowtype;
   v_read    text;
   v_removed boolean;
+  v_copy    boolean;
   v_status  text;
 begin
   select * into s from screening_v2.whatsapp_sources where id = p_id;
@@ -519,10 +520,12 @@ begin
   select * into v_wait from screening_v2.whatsapp_source_versions where source_id = p_id and state = 'waiting';
   v_read := screening_v2.whatsapp_source_read_view(s.read_state, s.read_by_check, s.read_queued_at, s.read_started_at, p_now);
   v_removed := screening_v2.whatsapp_source_job_removed(s.all_jobs, s.job_mapping_id);
+  v_copy := coalesce(v_wait.body_sha256 = v_live.body_sha256, false) and not exists (
+    select 1 from screening_v2.whatsapp_source_sections x where x.version_id = v_wait.id and x.mark <> 'same');
   v_status := case
     when s.archived_at is not null then 'archived'
-    -- A waiting copy of the live text (edit live) is not a changed page.
-    when v_live.id is not null and v_wait.id is not null and v_wait.body_sha256 <> v_live.body_sha256 then 'page_changed'
+    -- A waiting copy of the live text (edit live) is not a changed page, unless the judge forbade a section (S62).
+    when v_live.id is not null and v_wait.id is not null and not v_copy then 'page_changed'
     when v_live.id is not null then 'live'
     when v_wait.id is not null then 'needs_review'
     when v_read in ('waiting', 'reading') then v_read
@@ -547,7 +550,7 @@ begin
     'check_failed_host', case when s.check_failed_since is not null then s.read_host end,
     'live', screening_v2.whatsapp_source_version_json(v_live.id, p_with_sections),
     'waiting', screening_v2.whatsapp_source_version_json(v_wait.id, p_with_sections)
-               || jsonb_build_object('same_text_as_live', coalesce(v_wait.body_sha256 = v_live.body_sha256, false)),
+               || jsonb_build_object('same_text_as_live', v_copy),
     'archived_at', s.archived_at, 'created_at', s.created_at,
     'created_by_name', screening_v2.whatsapp_staff_first_name(s.created_by),
     'updated_at', s.updated_at, 'updated_by_name', screening_v2.whatsapp_staff_first_name(s.updated_by));
@@ -673,7 +676,8 @@ begin
          count(*) filter (where x.stuck and not x.changed)
     into v_review, v_changed, v_stuck
     from (select w.id is not null and l.id is null as review,
-                 w.id is not null and l.id is not null and l.body_sha256 <> w.body_sha256 as changed,
+                 w.id is not null and l.id is not null and (l.body_sha256 <> w.body_sha256 or exists (
+                   select 1 from screening_v2.whatsapp_source_sections m where m.version_id = w.id and m.mark <> 'same')) as changed,
                  l.id is not null and s.kind = 'link'
                    and coalesce(s.check_failed_since < p_now - interval '3 days', false)
                    and not screening_v2.whatsapp_source_job_removed(s.all_jobs, s.job_mapping_id) as stuck
@@ -1305,9 +1309,10 @@ $$;
 
 -- A finished reading. It writes the waiting version only, never the live one. outcome:
 --   new      the first text of this source (needs review)
---   changed  another text than the one that is live or waits
+--   changed  another text than the one that is live or waits, or the live text with a section the judge now forbids
 --   same     nothing new. A waiting version with this very text stays, with its id and its choices; a waiting
---            version the page has moved away from again is dropped.
+--            version the page has moved away from again is dropped, or becomes a copy of the live text when staff
+--            had switched a section with the live text on or off in it (ruling S63).
 --   kept     the daily check found only what staff chose to keep the old text for.
 create or replace function screening_v2.whatsapp_source_read_done(
   p_id uuid, p_attempt integer, p_kind text, p_file_label text, p_sections jsonb, p_cut boolean, p_now timestamptz)
@@ -1373,24 +1378,55 @@ begin
           where lower(btrim(a.e ->> 'title')) = lower(btrim(x.title))
             and screening_v2.whatsapp_source_section_key(a.e ->> 'body', a.e -> 'held', (a.e ->> 'hidden')::boolean)
                 = screening_v2.whatsapp_source_section_key(x.use_body, x.held, x.hidden))));
+  -- The same for a section with the live text that is on in one version and off in the other: staff, or the judge,
+  -- decided that, and the quiet answers below would delete it (rulings S62, S63). A copy of the live text stays anyway.
+  if not v_chosen and v_live.id is not null and v_wait.body_sha256 <> v_live.body_sha256 then
+    v_rows := screening_v2.whatsapp_source_version_sections(v_live.id);
+    v_chosen := exists (
+      select 1 from screening_v2.whatsapp_source_compare(v_wait.id, v_rows) w
+        join screening_v2.whatsapp_source_compare(v_live.id, v_rows) l on l.pos = w.pos
+       where w.mark = 'same' and w.was_on <> l.was_on);
+    v_rows := null;
+  end if;
 
   -- The same text again. A section nobody had judged gets its answer now, and what that forbids goes off. In the live
-  -- version only sections that are off: what is live changes by Make live and by nothing else (ruling S17).
+  -- version an answer that forbids a section that is on is not written: what is live changes by Make live and by
+  -- nothing else (ruling S17). It goes into the waiting text (ruling S62): the open copy, or the one made below.
   update screening_v2.whatsapp_source_sections x
-     set judged = j.judged, use = x.use and screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, j.judged) is null
+     set judged = j.judged, use = x.use and screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, j.judged) is null,
+         mark = case when x.use and v_wait.body_sha256 = v_live.body_sha256
+                          and screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, j.judged) is not null
+                     then 'changed' else x.mark end
     from (select a.o, array(select jsonb_array_elements_text(a.e -> 'judged')) as judged
             from jsonb_array_elements(v_clean) with ordinality a(e, o) where jsonb_typeof(a.e -> 'judged') = 'array') j
    where x.position = j.o and x.judged is null and x.use_body is not null
      and ((x.version_id = v_wait.id and v_wait.body_sha256 = v_sha)
-          or (x.version_id = v_live.id and v_live.body_sha256 = v_sha and not x.use));
+          or (x.version_id = v_live.id and v_live.body_sha256 = v_sha
+              and (not x.use or screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, j.judged) is null)));
   v_judged := found;
 
   if v_wait.id is not null and v_wait.body_sha256 = v_sha then
     v_outcome := 'same';
   elsif v_live.id is not null and v_live.body_sha256 = v_sha then
-    v_outcome := 'same';
     v_keep := false;
     v_drop := v_wait.id is not null;
+    -- The live text again. What was decided about a section with this very text is kept in a copy of the live text
+    -- (rulings S62, S63): switched on or off in the waiting text, or forbidden by the judge ('changed': the page
+    -- counts as changed). Nothing decided: no waiting text.
+    select case when bool_or((c.want and c.lock is null) <> c.live_use) then jsonb_agg(c.e || jsonb_build_object(
+             'judged', to_jsonb(c.judged), 'use', c.want and c.lock is null,
+             'mark', case when c.live_use and c.lock is not null then 'changed' else 'same' end) order by c.o) end,
+           case when bool_or(c.live_use and c.lock is not null) then 'changed' else 'same' end
+      into v_rows, v_outcome
+      from (select a.e, a.o, x.use as live_use, j.judged,
+                   case when w.mark = 'same' and w.was_on <> l.was_on then w.was_on else x.use end as want,
+                   screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, j.judged) as lock
+              from jsonb_array_elements(v_clean) with ordinality a(e, o)
+              join screening_v2.whatsapp_source_sections x on x.version_id = v_live.id and x.position = a.o
+              join screening_v2.whatsapp_source_compare(v_wait.id, v_clean) w on w.pos = a.o
+              join screening_v2.whatsapp_source_compare(v_live.id, v_clean) l on l.pos = a.o
+              cross join lateral (select coalesce(x.judged, case when jsonb_typeof(a.e -> 'judged') = 'array'
+                then array(select jsonb_array_elements_text(a.e -> 'judged')) end) as judged) j) c;
   elsif s.read_by_check and v_live.id is not null and v_chosen is not true
         and not screening_v2.whatsapp_source_is_news(v_live.id, v_clean) then
     -- Only sections staff had switched off are different. A copy staff are editing stays.
