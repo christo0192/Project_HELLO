@@ -171,14 +171,51 @@ function Sources({ jobs, jobName, openId, onOpen, onChanged, onAnnounce, onOpenS
     const button = cards.find((el) => el.dataset.sourceId === id)?.querySelector<HTMLElement>('button');
     (button ?? document.getElementById(ADD_ID))?.focus();
   }, []);
-  // After every draw: if what had focus was taken away, hand focus on.
+  // Whenever something here is taken off the page: if it had focus, hand focus on. A moment later, so that a
+  // question that closes can give focus back to the button it came from first.
+  const openIdRef = useRef(openId);
+  /** The source the last question was about ('' while a new one is added). */
+  const aboutRef = useRef<string | null>(null);
+  const about = ask?.row.id ?? jobFor?.id ?? (adding ? (adding.row?.id ?? '') : null);
   useEffect(() => {
-    const last = lastFocus.current;
-    if (!last || last.el.isConnected || (document.activeElement && document.activeElement !== document.body)) return;
-    lastFocus.current = null;
-    if (openId) document.getElementById('bk-source-heading')?.focus();
-    else focusCard(last.id);
-  });
+    openIdRef.current = openId;
+    if (about !== null) aboutRef.current = about;
+  }, [openId, about]);
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Where focus ends up when its place is gone: the browser's body, or the page area (a question that
+    // closes and finds its button gone).
+    const nowhere = (el: Element | null) => el === null || el === document.body || el.id === 'main-content';
+    const watch = new MutationObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const last = lastFocus.current;
+        if (!last || last.el.isConnected || root.closest('[hidden]') || !nowhere(document.activeElement)) return;
+        lastFocus.current = null;
+        if (openIdRef.current) document.getElementById('bk-source-heading')?.focus();
+        else focusCard(last.id);
+      }, 0);
+    });
+    // The questions are drawn at the end of the page, outside this tab, so the whole page is watched.
+    watch.observe(document.body, { childList: true, subtree: true });
+    // The browser's own event: React is silent while it draws, and a question that closes gives focus back
+    // just then. Focus that went somewhere else (the menu, another tab) is no longer ours to hand on.
+    const note = (e: globalThis.FocusEvent) => {
+      const el = e.target as HTMLElement;
+      if (nowhere(el)) return;
+      const here = root.contains(el);
+      const asking = !here && !root.closest('[hidden]') && el.closest('[role="dialog"]') !== null;
+      lastFocus.current = here || asking ? { el, id: el.closest<HTMLElement>('[data-source-id]')?.dataset.sourceId ?? aboutRef.current } : null;
+    };
+    document.addEventListener('focusin', note);
+    return () => {
+      document.removeEventListener('focusin', note);
+      clearTimeout(timer);
+      watch.disconnect();
+    };
+  }, [focusCard]);
   // Opening a source goes to its name; closing it goes back to its card.
   const openedBefore = useRef(openId);
   useEffect(() => {
@@ -312,14 +349,7 @@ function Sources({ jobs, jobName, openId, onOpen, onChanged, onAnnounce, onOpenS
   const dialog = ask ? askWords(ask, switchedOn, jobName) : null;
 
   return (
-    <div
-      ref={rootRef}
-      className="min-w-0 space-y-5"
-      onFocus={(e) => {
-        const el = e.target as HTMLElement;
-        lastFocus.current = { el, id: el.closest<HTMLElement>('[data-source-id]')?.dataset.sourceId ?? (ask ?? adding)?.row?.id ?? jobFor?.id ?? null };
-      }}
-    >
+    <div ref={rootRef} className="min-w-0 space-y-5">
       {topError && (
         <InlineNotice tone="danger" role="alert">
           {topError}

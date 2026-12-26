@@ -176,6 +176,24 @@ export function SourceReview(props: SourceReviewProps) {
   const over = need !== null && need.chars > maxChars;
   const stop = !source || !editable ? null : source.job_removed ? SOURCES_COPY.jobFirst : total.on === 0 ? SOURCES_COPY.nothingOn : over ? overLimitWords(who, need.chars, maxChars, total.chars) : null;
 
+  // The browser leaves room for the bar when it scrolls to something (Tab, a link, find on the page).
+  const hasBar = editable;
+  useEffect(() => {
+    const bar = barRef.current;
+    if (!hasBar || !bar) return undefined;
+    const page = document.documentElement;
+    const before = page.style.scrollPaddingBottom;
+    const room = () => {
+      page.style.scrollPaddingBottom = `${Math.ceil(bar.getBoundingClientRect().height) + 16}px`;
+    };
+    room();
+    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(room);
+    watch?.observe(bar);
+    return () => {
+      watch?.disconnect();
+      page.style.scrollPaddingBottom = before;
+    };
+  }, [hasBar]);
   /**
    * The bar at the bottom floats over the sections: what the keyboard focuses under it is moved out. Only
    * the keyboard: moving the page under a finger or a mouse that is pressing would lose the press.
@@ -273,18 +291,20 @@ export function SourceReview(props: SourceReviewProps) {
                 {SOURCES_COPY.gone} {gone.join('; ')}
               </p>
             )}
-            <div className="flex items-start gap-2">
-              <input
-                id="bk-source-only-held"
-                type="checkbox"
-                checked={onlyHeld}
-                onChange={(e) => setOnlyHeld(e.target.checked)}
-                className="mt-0.5 h-4 w-4 shrink-0 rounded border-[var(--control)] accent-[var(--info)] focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
-              />
-              <label htmlFor="bk-source-only-held" className="text-sm text-ink">
-                {onlyHeldLabel(withHeld)}
-              </label>
-            </div>
+            {(withHeld > 0 || onlyHeld) && (
+              <div className="flex items-start gap-2">
+                <input
+                  id="bk-source-only-held"
+                  type="checkbox"
+                  checked={onlyHeld}
+                  onChange={(e) => setOnlyHeld(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-[var(--control)] accent-[var(--info)] focus:outline-none focus-visible:ring-2 focus-visible:ring-ink focus-visible:ring-offset-2"
+                />
+                <label htmlFor="bk-source-only-held" className="text-sm text-ink">
+                  {onlyHeldLabel(withHeld)}
+                </label>
+              </div>
+            )}
           </div>
           {listed.length === 0 && <p className="px-5 py-6 text-sm text-ink-secondary sm:px-6">{SOURCES_COPY.noneHeld}</p>}
           {groups.map((group) => (
@@ -296,14 +316,14 @@ export function SourceReview(props: SourceReviewProps) {
               )}
               <ul>
                 {group.sections.map((s) => (
-                  <SourceSectionItem key={s.id} section={s} use={s.use} onUse={editable ? use : undefined} showMark={compares} />
+                  <SourceSectionItem key={s.id} section={s} use={s.use} onUse={editable ? use : undefined} showMark={compares} level={group.title ? 4 : 3} />
                 ))}
               </ul>
             </div>
           ))}
           {editable && (
             <div ref={barRef} data-source-bar="" className="sticky bottom-0 z-10 space-y-2 rounded-b-control border-t border-line-strong bg-surface px-5 py-3 sm:px-6">
-              {need && <SourceMeter id="bk-source-meter" who={who} chars={need.chars} max={maxChars} prefix={SOURCES_COPY.thisWouldMake} />}
+              {need && <SourceMeter id="bk-source-meter" who={who} chars={need.chars} max={maxChars} prefix={SOURCES_COPY.thisWouldMake} quiet={over} />}
               {problem && (
                 <InlineNotice tone="danger" role="alert">
                   {problem}

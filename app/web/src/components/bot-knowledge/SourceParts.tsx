@@ -113,14 +113,17 @@ export function sourceDates(row: SourceRow): string {
 
 const FILL: Record<MeterLevel, string> = { ok: 'bg-ink-secondary', warn: 'bg-warning', full: 'bg-error' };
 
-/** How much text one bot reads for one job, against the limit. Words and a bar, never the colour alone. */
-export function SourceMeter({ who, chars, max, prefix = '', id }: { who: string; chars: number; max: number; prefix?: string; id: string }) {
+/**
+ * How much text one bot reads for one job, against the limit. Words and a bar, never the colour alone.
+ * `quiet`: the words stand right below already, so only a screen reader gets them here.
+ */
+export function SourceMeter({ who, chars, max, prefix = '', id, quiet = false }: { who: string; chars: number; max: number; prefix?: string; id: string; quiet?: boolean }) {
   const over = chars > max;
   const level: MeterLevel = over ? 'full' : meterLevel(0, chars, 0, max) === 'ok' ? 'ok' : 'warn';
   const pct = max > 0 ? Math.min(100, Math.round((chars / max) * 100)) : 0;
   return (
     <div className="min-w-0 space-y-1.5" data-level={level}>
-      <p id={`${id}-label`} className={cx(LONG_TEXT, 'text-label', over ? 'font-medium text-error-text' : 'text-ink')}>
+      <p id={`${id}-label`} className={quiet ? 'sr-only' : cx(LONG_TEXT, 'text-label', over ? 'font-medium text-error-text' : 'text-ink')}>
         {prefix}
         {poolLine(who, chars, max)}
       </p>
@@ -131,7 +134,7 @@ export function SourceMeter({ who, chars, max, prefix = '', id }: { who: string;
         aria-valuemax={100}
         aria-valuenow={pct}
         aria-valuetext={over ? SOURCES_COPY.overWords : `${pct} percent full`}
-        className="h-2 w-full overflow-hidden rounded-full bg-[var(--c-border-light)]"
+        className="h-2 w-full overflow-hidden rounded-full bg-line"
       >
         <div className={cx('h-full rounded-full', FILL[level])} style={{ width: `${pct}%` }} />
       </div>

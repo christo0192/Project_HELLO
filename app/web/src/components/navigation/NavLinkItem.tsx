@@ -94,7 +94,7 @@ export function NavLinkItem({
               >
                 {count > 99 ? '99+' : count}
               </span>
-              <span className="sr-only">, {countLabel ?? count}</span>
+              <span className="sr-only">{`, ${countLabel ?? count}`}</span>
             </>
           )}
         </>

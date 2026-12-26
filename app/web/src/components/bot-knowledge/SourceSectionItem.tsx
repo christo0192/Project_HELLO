@@ -19,9 +19,12 @@ export interface SourceSectionItemProps {
   /** Absent: the text is only shown (it is live, or the source is archived). */
   onUse?: (section: SourceSection, use: boolean) => void;
   showMark: boolean;
+  /** One below the heading above the list: 4 under a group's title, else 3. */
+  level: 3 | 4;
 }
 
-export const SourceSectionItem = memo(function SourceSectionItem({ section, use, onUse, showMark }: SourceSectionItemProps) {
+export const SourceSectionItem = memo(function SourceSectionItem({ section, use, onUse, showMark, level }: SourceSectionItemProps) {
+  const Title = level === 4 ? 'h4' : 'h3';
   const [all, setAll] = useState(false);
   const titleId = `bk-section-${section.id}`;
   const whyId = `${titleId}-why`;
@@ -39,9 +42,9 @@ export const SourceSectionItem = memo(function SourceSectionItem({ section, use,
     <li className="min-w-0 border-t border-line py-4 first:border-t-0" data-section-id={section.id}>
       <div className="flex min-w-0 items-start justify-between gap-4">
         <div className="min-w-0 space-y-1.5">
-          <h4 id={titleId} className={`${LONG_TEXT} text-sm font-medium text-ink`}>
+          <Title id={titleId} className={`${LONG_TEXT} text-body font-medium text-ink`}>
             {section.title}
-          </h4>
+          </Title>
           {(section.hidden || section.locked || (showMark && section.mark !== 'same')) && (
             <div className="flex flex-wrap gap-2">
               {showMark && section.mark === 'new' && <StatusBadge tone="warning">{SOURCES_COPY.newBadge}</StatusBadge>}
