@@ -1390,8 +1390,9 @@ _NAMING_RE = re.compile(
 
 # "Remove my number": a time beside it changes nothing. A time belongs to
 # "don't call me", never to a removal.
-_THEIR_RECORD = r"(?:my|our|this|the) (?:(?:phone|mobile|contact|own|personal) )?(?:number|name|details?|contact|data|records?|info|information)"
-_THEIR_LIST = r"(?: (?:off|from|out of|in|on|to)(?: (?:your|the|this|that|any|all|a))?(?: [\w']+){0,3}? (?:lists?|databases?|records?|systems?|registry|register))"
+_A_RECORD = r"(?:(?:phone|mobile|contact|own|personal) )?(?:number|name|details?|contact|data|records?|info|information)"
+_THEIR_LIST = r"(?: (?:off|from|out of|in|on|to)(?: (?:your|the|this|that|any|all|a))?(?: [\w']+){0,3}? (?:lists?|databases?|records?|systems?|registry|register))"#: "Block the number" alone may be about their phone: "the" needs our list.
+_THEIR_RECORD = rf"(?:(?:my|our|this) {_A_RECORD}|the {_A_RECORD}(?={_THEIR_LIST}\b))"
 _REMOVES_RE = re.compile(
     rf"\b(?:(?:remove|delete|erase|unsubscribe|block|take off|take out) |take (?=(?:me|us|{_THEIR_RECORD}) (?:off|out|from)\b))(?:{_THEIR_RECORD}(?! (?:from|on|in|of) (?:my|the|this) (?:cv|resume|profile|form|application)\b)"
     rf"|(?:me|us)(?={_THEIR_LIST}\b| off\b| (?:please|now|later|after|for now|today|tomorrow|sir|madam|and|then|thanks?|ok|okay)\b| *$))"

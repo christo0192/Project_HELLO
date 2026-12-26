@@ -381,6 +381,8 @@ class HeardByTheSharedReader(unittest.TestCase):
         "Main nahi bol raha ki number delete karo.", "Main ye nahi keh rahi hoon ki mera number hatao.",
         "I never said you should remove me from the list.",
     )
+    #: Their own phone does it.
+    NOT_US = ("My phone settings block the number, sorry.", "The app will block the number later.")
     WILL_YOU = (
         "Will you remove my number if I reschedule to later?",
         "Will you delete my number after this?", "Will you remove me from the list if I miss this?",
@@ -395,6 +397,11 @@ class HeardByTheSharedReader(unittest.TestCase):
                         self.assertEqual(read(text) == phone.CLASSIFY_OPT_OUT, ordered)
                         self.assertEqual(
                             self.during(text) in (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE), ordered)
+
+    def test_a_phone_that_blocks_a_number_is_no_order(self):
+        for text in self.NOT_US:
+            self.assertIsNone(read(text))
+        self.assertEqual(read("Delete the number from your list later."), phone.CLASSIFY_OPT_OUT)
 
     def test_will_you_is_a_question(self):
         for text in self.WILL_YOU:
