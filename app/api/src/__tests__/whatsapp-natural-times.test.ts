@@ -14,6 +14,7 @@ import { renderReply } from '../integrations/whatsapp/render.js';
 import { withNaturalTurns } from '../integrations/whatsapp/natural-turns.js';
 import type { ClaimedChat, WhatsappStore } from '../integrations/whatsapp/store.js';
 import * as texts from '../integrations/whatsapp/texts-times.js';
+import { APPROVED_OLDER, APPROVED_TIMES, APPROVED_WHICH_ROLE } from './fixtures/whatsapp-times-approved.js';
 import * as n90 from './fixtures/whatsapp-times-n90.js';
 import { metaInboundBody } from './support/fake-meta-whatsapp.js';
 
@@ -127,11 +128,40 @@ describe('N18, N22: the words and buttons of each code', () => {
     }
   });
 
-  it('plain texts: no dash, no curly quote, no emoji; each one marked for the owner', () => {
+  it('plain texts: no dash, no curly quote, no emoji; each one marked confirmed', () => {
     const src = readFileSync(resolve(__dirname, '../integrations/whatsapp/texts-times.ts'), 'utf8');
     for (const t of texts.TIMES_CANDIDATE_TEXTS) expect(t).toMatch(/^[ -~]+$/);
     for (const t of texts.TIMES_CANDIDATE_TEXTS) expect(t).not.toMatch(/ - |--/);
-    expect(src.match(/^\/\*\* not yet confirmed/gm)).toHaveLength(texts.TIMES_CANDIDATE_TEXTS.length);
+    expect(src.match(/^\/\*\* confirmed 2026-12-27 \(T/gm)).toHaveLength(texts.TIMES_CANDIDATE_TEXTS.length);
+  });
+});
+
+describe('N105: every fixed text 0261 can send is the approved wording, letter by letter', () => {
+  const body = (code: string, voice: 'en' | 'hi') => renderReply(code, null, null, { voice })?.body;
+  const sql = readFileSync(resolve(__dirname, '../../../supabase/migrations/0261_whatsapp_natural_times.sql'), 'utf8').replace(/--.*$/gm, '');
+
+  it.each(Object.entries(APPROVED_TIMES))('%s in English and Hinglish', (_id, t) => {
+    expect(body(t.code, 'en')).toBe(t.en);
+    expect(body(t.code, 'hi')).toBe(t.hi);
+  });
+
+  it.each(APPROVED_OLDER)('%s: %s', (_id, code, text) => expect(body(code, 'en')).toBe(text));
+
+  it('covers every text code named in 0261', () => {
+    const known = new Set([...Object.values(APPROVED_TIMES).map((t) => t.code), ...APPROVED_OLDER.map((r) => r[1])].map((c) => c.replace(/_\d.*$/, '')));
+    // results and marks of a turn, no words; nat_role carries the question the database writes (next test)
+    const noText = new Set(['nat_quiet', 'nat_chat', 'nat_role', 'nat_role_act', 'nat_media_again', 'tap_notice', 'tap_off', 'tap_stamped', 'tap_in_call', 'tap_again']);
+    // a prefix ('bkopth_' || ...) counts as its code; 'nat_' alone is put before voice, file or other
+    const named = [...sql.matchAll(/'((?:nat_|tap_|yes_|bk)[a-z_]*)/g)].map((m) => m[1]!.replace(/_+$/, '')).filter((c) => c !== 'nat' && !noText.has(c));
+    expect(named.length).toBeGreaterThan(20);
+    expect([...new Set(named)].filter((c) => !known.has(c))).toEqual([]);
+    for (const c of noText) if (c !== 'nat_role') expect(renderReply(c, null, null, { voice: 'en' }), c).toBeNull();
+  });
+
+  it('H49: the question the database writes', () => {
+    const m0260 = readFileSync(resolve(__dirname, '../../../supabase/migrations/0260_whatsapp_natural_chat.sql'), 'utf8');
+    expect(m0260).toContain(`'${APPROVED_WHICH_ROLE}'`);
+    expect(sql).not.toContain('Which one is this about?');
   });
 });
 

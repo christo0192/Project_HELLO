@@ -1,32 +1,32 @@
 /**
  * whatsapp/texts-times.ts: every new fixed text of M066 "Everyday times" (release B), in one place (ruling N22).
  *
- * EVERY TEXT HERE IS not yet confirmed: the owner has to read it before `natural_times_on` is switched on. English and,
+ * EVERY TEXT HERE IS confirmed 2026-12-27, word for word: a changed word needs a new yes (N105). English and,
  * for a chat in Hinglish, the same in Hinglish (N90); the Hinglish one never promises more. No dashes, no curly quotes, no emoji. The codes are written by 0261
  * and only while that switch and natural chat are both on.
  */
 import { slotDayLabel, slotInstant, slotOf, slotTimeLabel } from './book-time.js';
 
-/** not yet confirmed (T3), with up to three times as buttons. */
+/** confirmed 2026-12-27 (T3), with up to three times as buttons. */
 export const TIMES_OFFER = "Which time suits you? Tap one and I'll call you then.";
-/** not yet confirmed (T4), with up to three times: no call before the time they named. {when} = "6 PM today". */
+/** confirmed 2026-12-27 (T4), with up to three times: no call before the time they named. {when} = "6 PM today". */
 export const TIMES_OFFER_HOLD = 'Okay, not before {when}. Which time suits you?';
-/** not yet confirmed (T4b), with up to three times: a call is booked and stays unless they tap one. */
+/** confirmed 2026-12-27 (T4b), with up to three times: a call is booked and stays unless they tap one. */
 export const TIMES_OFFER_MOVE = 'Your call is booked for {day} at {time}. To move it, tap a new time.';
-/** not yet confirmed (T5), a call is planned; with Other times / Not interested. */
+/** confirmed 2026-12-27 (T5), a call is planned; with Other times / Not interested. */
 export const TIMES_SOFT = "No problem. I'll still call you within calling hours, or you can pick a time.";
-/** not yet confirmed (T5, cold question not answered); with Yes, call me / Not interested. */
+/** confirmed 2026-12-27 (T5, cold question not answered); with Yes, call me / Not interested. */
 export const TIMES_SOFT_COLD = 'No problem. Tap a button whenever you decide.';
 
-/** not yet confirmed (T3 in Hinglish). */
+/** confirmed 2026-12-27 (T3 in Hinglish). */
 export const TIMES_OFFER_HINGLISH = 'Kaunsa time aapko theek rahega? Ek time tap kijiye, main tab call karungi.';
-/** not yet confirmed (T4 in Hinglish). {when} = "aaj 6 PM". */
+/** confirmed 2026-12-27 (T4 in Hinglish). {when} = "aaj 6 PM". */
 export const TIMES_OFFER_HOLD_HINGLISH = 'Theek hai, {when} se pehle nahi. Kaunsa time aapko theek rahega?';
-/** not yet confirmed (T4b in Hinglish). */
+/** confirmed 2026-12-27 (T4b in Hinglish). */
 export const TIMES_OFFER_MOVE_HINGLISH = 'Aapki call {day} ko {time} par booked hai. Time badalna ho to naya time tap kijiye.';
-/** not yet confirmed (T5 in Hinglish). */
+/** confirmed 2026-12-27 (T5 in Hinglish). */
 export const TIMES_SOFT_HINGLISH = 'Koi baat nahi. Main aapko calling hours mein call karungi, ya aap ek time chun sakte hain.';
-/** not yet confirmed (T5, cold, in Hinglish). */
+/** confirmed 2026-12-27 (T5, cold, in Hinglish). */
 export const TIMES_SOFT_COLD_HINGLISH = 'Koi baat nahi. Jab aap decide kar lein, tab ek button tap kijiye.';
 
 export const TIMES_CANDIDATE_TEXTS: readonly string[] = Object.freeze([

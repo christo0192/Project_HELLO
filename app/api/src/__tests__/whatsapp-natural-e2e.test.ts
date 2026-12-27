@@ -19,6 +19,7 @@ import express from 'express';
 import request from 'supertest';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { APPROVED_TIMES } from './fixtures/whatsapp-times-approved.js';
 import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { createWhatsappClient } from '../integrations/whatsapp/client.js';
 import { loadWhatsappConfig, whatsappFirstMessagesActive, whatsappPlanScope } from '../integrations/whatsapp/config.js';
@@ -886,6 +887,26 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await due(p, slot)).toBe(true);
       expect(await dial(p, 'scheduled', slot)).toContain('"status":"ok"');
       expect(await state(p)).toMatchObject({ calls: 1 });
+    });
+
+    it.each(['en', 'hi'] as const)('N105: from the real database, all five texts are the approved words, letter by letter (%s)', async (voice) => {
+      await times(true, true);
+      const words = voice === 'en' ? { after6: 'after 6', after8: 'after 8', soft: 'maybe later' } : { after6: '6 ke baad', after8: '8 ke baad', soft: 'abhi sure nahi hu' };
+      const got = async (p: P, text: string) => {
+        min(1); await say(p, text);
+        expect(await send()).toHaveLength(1);
+        return (meta.requests[lastTo(p)]!.body.interactive as { body: { text: string } }).body.text;
+      };
+      const warm = await person('warm');
+      expect(await got(warm, words.after6)).toBe(APPROVED_TIMES.T4[voice]);
+      min(1); await tap(warm, buttons(warm)[0]!); await send();
+      // "Sat 26 Dec 18:00"; the approved line has its own example in these two places
+      const [, day, h, m] = /^(\w{3} \d{2} \w{3}) (\d{2}):(\d{2})$/.exec((await state(warm)).booked as string)!;
+      const clock = `${Number(h) % 12 || 12}${m === '00' ? '' : `:${m}`} ${Number(h) < 12 ? 'AM' : 'PM'}`;
+      expect(await got(warm, words.after8)).toBe(APPROVED_TIMES.T4b[voice].replace('Sat 26 Dec', day!.replace(' 0', ' ')).replace('5 PM', clock));
+      expect(await got(await person('cold'), words.after6)).toBe(APPROVED_TIMES.T3[voice]);
+      expect(await got(await person('warm'), words.soft)).toBe(APPROVED_TIMES.T5[voice]);
+      expect(await got(await person('cold'), words.soft)).toBe(APPROVED_TIMES['T5 cold'][voice]);
     });
 
     it('N103: "call me at 6 pm": asked back, no call before six while the question is open, a "yes" books it', async () => {
