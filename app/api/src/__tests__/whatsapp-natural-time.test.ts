@@ -8,6 +8,7 @@ import { classifyInbound } from '../integrations/whatsapp/classify.js';
 import { readTimeWish } from '../integrations/whatsapp/natural-time.js';
 import { NEW_FORTY } from './fixtures/whatsapp-times-new40.js';
 import * as n90 from './fixtures/whatsapp-times-n90.js';
+import * as n103 from './fixtures/whatsapp-times-n103.js';
 import { PROBE_PHRASES } from './fixtures/whatsapp-times-probe133.js';
 
 const IST = 330 * 60_000;
@@ -132,6 +133,14 @@ describe('N90: the phrases written down before they were tried', () => {
   it('no time in it stays no time', () => {
     for (const t of [...n90.N90_NO_TIMES, ...n90.N90_MORE_NONE]) expect([t, read(t, sat)]).toEqual([t, 'none']);
   });
+});
+
+describe('N103: never earlier than what they said', () => {
+  const sat = '2026-12-26T08:30:00.000Z'; // 14:00 IST
+  it.each(n103.N103_BUSY_RANGE)('a meeting is no window, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
+  it.each(n103.N103_LENGTHS)('a length of time, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
+  it.each(n103.N103_STILL_A_CALL)('still about the call, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
+  it.each(n103.N103_NOT_A_CALL)('not about the call: %s', (text) => expect(meaning(text, sat)).toBe('none'));
 });
 
 describe('N17: never', () => {

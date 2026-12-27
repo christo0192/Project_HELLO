@@ -888,6 +888,35 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await state(p)).toMatchObject({ calls: 1 });
     });
 
+    it('N103: "call me at 6 pm": asked back, no call before six while the question is open, a "yes" books it', async () => {
+      await times(true);
+      const p = await person('warm');
+      await say(p, 'call me at 6 pm');
+      const out = await send();
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatch(/6(?::00)? PM/);
+      expect(await state(p)).toMatchObject({ booked: null, dialable: false, calls: 0 });
+      expect(await due(p, ist(0, '17:59'))).toBe(false);
+      expect(await due(p, ist(0, '18:00'))).toBe(true);
+      expect(await dial(p, 'initial', new Date(now.getTime() + 60_000))).toContain('wa_deferred');
+      await say(p, 'yes');
+      await send();
+      expect((await state(p)).booked).toMatch(/18:00$/);
+      expect(await state(p)).toMatchObject({ calls: 0 });
+    });
+
+    it('N103: "I am in a meeting from 3 to 4": no call before four, and three is never offered', async () => {
+      await times(true);
+      const p = await person('warm');
+      await say(p, 'I am in a meeting from 3 to 4');
+      const out = await send();
+      expect(out).toHaveLength(1);
+      expect(out[0]).not.toMatch(/\b3(?::\d\d)? PM/);
+      expect(await state(p)).toMatchObject({ booked: null, dialable: false, calls: 0 });
+      for (const at of ['15:00', '15:30', '15:59']) expect(await due(p, ist(0, at))).toBe(false);
+      expect(await due(p, ist(0, '16:00'))).toBe(true);
+    });
+
     it('switched off: "after 6" goes to the chat as before and nothing is held', async () => {
       const p = await person('warm');
       await say(p, 'after 6');

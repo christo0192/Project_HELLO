@@ -10,8 +10,8 @@
  *            ("after 1 hour" is the window that starts then)
  *   at       one time, asked back
  *   refused  a time that cannot be a call time (why); `hold` when they asked for nothing before it ("after 9 pm")
- *   ask      a before or after sentence about a call that cannot be read: ask for a time, wait at most two hours
- *            (or until `hold`, when that much is sure)
+ *   ask      a before or after sentence about a call that cannot be read, or a meeting from 3 to 4: ask for a time, wait
+ *            at most two hours (or until `hold`, when that much is sure: never earlier than what they said, N103)
  *   none     no time in it
  *
  * `bare`: a lone number, a bare part of the day, a range with no am or pm. Those mean a call time only right after our
@@ -82,7 +82,7 @@ const BUSY: ReadonlySet<string> = new Set('busy meeting office work class drivin
 /** About the job, a result or the past: never a wish for a call time, whatever stands beside it. */
 const OTHER_TOPIC: ReadonlySet<string> = new Set(('year years yr yrs saal month months mahine week weeks lpa lakh lakhs k ctc salary experience exp join joining notice period '
   + 'round rounds interview result shift shifts graduation degree standard th st nd rd percent marks age company job last was were had got did tha thi the_ aaya aayi '
-  + 'worked missed called received started since selection offer document documents mail email').split(' '));
+  + 'worked missed called received started passed since selection offer document documents mail email').split(' '));
 
 const DAYS: Readonly<Record<string, number>> = Object.freeze({ today: 0, aaj: 0, tomorrow: 1, kal: 1, parso: 2 });
 const WEEKDAYS: Readonly<Record<string, number>> = Object.freeze({
@@ -120,6 +120,11 @@ function wordsOf(text: string): string[] | null {
     .replace(/[–—]/g, '-');
   s = s.replace(/\s+/g, ' ');
   if (/[^a-z0-9ऀ-ॿ:;.,!?\- ]/u.test(s)) return null;
+  // "1.5 hours", "1.30 ghante"
+  s = s.replace(/(?<![\d:.])(\d{1,2})[.:](\d{1,2})\s*(?:hours?|hrs?|ghant[aeo]|घंटा|घंटे)(?![a-zऀ-ॿ])/g, (_m, h: string, f: string) => {
+    const part = f.length === 2 && !/^(?:25|50|75)$/.test(f) ? Number(f) : Math.round(Number(`0.${f}`) * 60);
+    return `${Number(h) * 60 + part} min`;
+  });
   s = s.replace(/(?<![a-z])([ap])\.\s?m\b\.?/g, '$1m').replace(/(\d)\s*[:.;]\s*(\d{2})(?!\d)/g, '$1:$2');
   s = s.replace(/(\d|\d ?[ap]m)\s*-\s*(?=\d)/g, '$1 to ').replace(/[-;,!?.।]/g, ' ').replace(/(?<!\d):|:(?!\d)/g, ' ');
   s = s.replace(/(\d)([a-z])/g, '$1 $2').replace(/([a-z])(\d)/g, (m, a: string, b: string, i: number) => (a === 'b' && b === '4' && !/[a-z]/.test(s[i - 1] ?? ' ') ? m : `${a} ${b}`));
@@ -131,7 +136,24 @@ function wordsOf(text: string): string[] | null {
     && (/^(baje|thirty|am|pm|oclock|ghante|hour)$/.test(said[i + 1] ?? '') || /^(saadhe|sawa|paune)$/.test(said[i - 1] ?? '')
         || (/^(past|to)$/.test(said[i - 1] ?? '') && /^(half|quarter)$/.test(said[i - 2] ?? ''))) ? String(HOUR_WORDS[t]!) : t));
   // "7 baje free hounga", "office se 7 baje free hounga": free from then on
-  return freeFrom(hours.join(' ').replace(/\b(?:not|no) (?:earlier|sooner) than\b/g, 'not before').replace(/\bfree by (?=\d)/g, 'free after ').split(' '));
+  return freeFrom(oneLength(hours.join(' ')).replace(ADDRESS, 'flat').replace(/\b(?:not|no) (?:earlier|sooner) than\b/g, 'not before').replace(/\bfree by (?=\d)/g, 'free after ').split(' '));
+}
+
+/** "Flat no 7": the number of a house is no time. */
+const ADDRESS = /\b(?:flat|house|plot|room|block|sector|gate|shop|door|floor|street|gali|lane|building|tower)(?: (?:no|number))? \d{1,4}\b(?! (?:baje|am|pm|min|hour|ghante|to|\d))/g;
+const COUNT = '(\\d{1,2}|an?|one|two|three|four|five|six|ek|do|teen|char|chaar|paanch|chhe)';
+/** A length of time in several words as one: "one and a half hours", "2 hours 30 min", "saadhe teen ghante" (N103). */
+function oneLength(line: string): string {
+  const n = (t: string): number => (/^\d/.test(t) ? Number(t) : HOUR_WORDS[t] ?? 1);
+  const min = (all: string, value: number): string => (value > 999 ? all : `${value} min`);
+  return line
+    .replace(/\b(fifteen|twenty|thirty|forty five|forty) min\b/g, (_m, a: string) => `${{ fifteen: 15, twenty: 20, thirty: 30, forty: 40, 'forty five': 45 }[a]!} min`)
+    .replace(new RegExp(`\\b${COUNT} (?:and |aur )(?:an? )?half (?:hour|ghante)\\b`, 'g'), (m, a: string) => min(m, n(a) * 60 + 30))
+    .replace(/\b(\d{1,2}|one|two|three|four) half (?:hour|ghante)\b/g, (m, a: string) => min(m, n(a) * 60 + 30))
+    .replace(new RegExp(`\\b${COUNT} (?:hour|ghante) (?:and |aur )?(?:an? |ek )?(?:half|aadhe)\\b(?! (?:hour|ghante))`, 'g'), (m, a: string) => min(m, n(a) * 60 + 30))
+    .replace(new RegExp(`\\b${COUNT} (?:hour|ghante) (?:and |aur )?(\\d{1,2}) min\\b`, 'g'), (m, a: string, b: string) => min(m, n(a) * 60 + Number(b)))
+    .replace(new RegExp(`\\b(saadhe|sawa|paune) ${COUNT} (?:hour|ghante)\\b`, 'g'), (m, k: string, a: string) => min(m, n(a) * 60 + (k === 'saadhe' ? 30 : k === 'sawa' ? 15 : -15)))
+    .replace(/\bsawa (?:hour|ghante)\b/g, '75 min');
 }
 
 /** "I will be free": from then on, not at that minute. */
@@ -535,6 +557,49 @@ function ruledOutFirst(words: readonly string[], text: string, now: Now, nowIso:
   return { k: 'ask', hold: first };
 }
 
+const CALL_WORD = /\b(?:calls?|ring|phone|talk|speak|baat)\b/;
+/** What they can do at work, an hour somebody asks for, what they did, how old they are: no wish about a call (N103). */
+const CAN_WORK = /\b(?:can|cant|cannot|could|able to|available (?:to|for)|ready (?:to|for)|willing to) (?:(?:i|we|not|do|the|a|any) )*(?:work|job|duty|kaam)\b|\b(?:kaam|work|job|duty) (?:bhi )?(?:kar(?:ne)? )?(?:sakta|sakti|sakte|sakunga|sakungi|paunga|paungi)\b|\bkitne baje\b/;
+const I_DID = /\b(?:i|we)\s+(?:reached|came|went|left|got|returned|slept|woke|finished|completed)\b[^.,;!?\n]*\b(?:after|before|by|at|around)\s+\d/i;
+const MY_AGE = /\b(?:am|im|be|turn|turning|turned) (?:1[6-9]|[2-6]\d)\b(?! (?:min|hour|ghante|am|pm|baje|to|days?|din|\d))/;
+function notAboutACall(line: string, text: string): boolean {
+  if (CALL_WORD.test(line)) return false;
+  return CAN_WORK.test(line) || (!/\b(?:free|available|busy|meeting)\b/.test(line) && (MY_AGE.test(line) || (I_DID.test(text) && !/\bwill\b/.test(line))));
+}
+
+/**
+ * "In a meeting from 3 to 4", "busy 4 to 6", "I work from 9 to 6": why they cannot talk, never the window for the call
+ * (N103). Not before its end when that is today; on another day, or over already, only the question. Null: no such sentence.
+ */
+function busyRange(toks: readonly (Tok | string)[], words: readonly string[], now: Now): TimeWish | null {
+  const is = (c: Tok['c']): boolean => toks.some((t) => typeof t === 'object' && t.c === c);
+  const line = words.join(' ');
+  const cue = is('cue') && !/^(?!.*\b(?:calls?|ring|phone)\b).*\d.* (?:then|phir|fir) .*\bfree\b/.test(line);   // "busy from 3 to 4, then free"
+  if (!is('busy') || cue || is('no') || is('after') || is('before') || words.some((t) => /^(?:karo|karna|kariye|kijiye|karlo|kardo)$/.test(t))) return null;
+  if (/\b(?:timings?|time|hour)\b/.test(line) && !/\b(?:i|im|my|main|mera|meri|mere|mujhe)\b/.test(line)) return null;   // the office's hours
+  const at = toks.flatMap((t, i) => (typeof t === 'object' && t.c === 'num' ? [i] : []));
+  if (at.length !== 2 || at[1]! - at[0]! < 2 || toks.filter((t) => typeof t === 'string' && t !== 'and').length > 4) return null;
+  if (!toks.slice(at[0]! + 1, at[1]!).every((t) => t === 'and' || (typeof t === 'object' && t.c === 'to'))) return null;
+  if (toks.some((t) => typeof t === 'object' && (t.c === 'wd' || t.c === 'date' || (t.c === 'day' && t.k > 0)))) return { k: 'ask' };
+  const part = toks.find((t) => typeof t === 'object' && t.c === 'part') as { v: Part } | undefined;
+  const end = minutesOf((toks[at[1]!] as { v: Clock }).v, part?.v ?? null, true);
+  return end === null || end <= now.min ? { k: 'ask' } : { k: 'ask', hold: slotAt(upTo(instant(now.day, Math.min(end, CLOSE)), BOOK_SLOT_MINUTES)) };
+}
+
+/** In a sentence about a call that cannot be read: the time today they surely want to wait for, in minutes of the day (N103). */
+function surelyLater(toks: readonly (Tok | string)[], now: Now): number {
+  const is = (c: Tok['c']): boolean => toks.some((t) => typeof t === 'object' && t.c === c);
+  if (is('no') || is('day') || is('wd') || is('date') || is('days') || (is('busy') && toks.some((t) => typeof t === 'object' && t.c === 'cue' && t.free))) return 0;
+  let sure = 0;
+  toks.forEach((t, i) => {
+    if (typeof t !== 'object' || !(t.c === 'after' || (t.c === 'before' && t.till && is('busy')))) return;
+    const near = [toks[i + 1], toks[i - 1]].find((x) => typeof x === 'object' && x.c === 'num') as { v: Clock } | undefined;
+    const v = near === undefined ? null : minutesOf(near.v, null, t.c === 'before');
+    if (v !== null && v > now.min && v <= CLOSE) sure = Math.max(sure, v);
+  });
+  return sure;
+}
+
 /** Does it read like a before or after sentence about a call, with a number or a length of time in it? */
 function unreadWish(all: readonly (Tok | string)[], question: boolean): boolean {
   if (question || all.length > 16) return false;
@@ -570,6 +635,7 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
     if (/\b(?:i|main|mein) (?:will|ll|shall|can|would) (?:call|ring|phone)\b|\bill call\b|\bnot only\b/.test(words.join(' '))) return NONE;
     if (/\b(?:hour|ghante|min) (?:(?:of|ki|ka|long) )?(?:training|course|session|round|test|travel)\b/.test(words.join(' '))) return NONE;   // how long something is
     if (words.some((x) => x === 'stop' || x === 'never' || x === 'unsubscribe' || x === 'goodmorning')) return NONE;
+    if (notAboutACall(words.join(' '), text)) return NONE;
     const question = /[?？]/.test(text);
     const out = question ? null : ruledOutFirst(words, text, now, nowIso);
     if (out !== null) return out;
@@ -598,13 +664,17 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
     }
     const toks = tokensOf(words.filter((x) => !(question && (x === 'will' || x === 'would' || x === 'u'))));
     if (toks.some((t) => typeof t === 'string' && OTHER_TOPIC.has(t))) return NONE;
+    const busy = busyRange(toks, words, now);
+    if (busy !== null) return busy;
     const shape = shapeOf(toks, now, words.some((x) => /^(karo|karna|kar|karlo|kardo|krna|kro|krdo|kariye|kijiye|dijiye|talk|baat)$/.test(x)));
     if (shape === null) {
       if (!unreadWish(toks, question)) return NONE;
-      // "in a meeting, call after 1 hour" with a word we do not know: the length of time they said, not our two hours
+      // with a word we do not know: the time or the length of time they said, not our two hours. Of several the longest
       const waits = toks.filter((t) => typeof t === 'object' && t.c === 'wait') as Array<{ min: number }>;
-      const min = waits.length === 1 && toks.some((t) => typeof t === 'object' && t.c === 'after') ? waits[0]!.min : 0;
-      return min > 0 && min <= MAX_WAIT_MINUTES ? { k: 'ask', hold: slotAt(upTo(ms + min * MINUTE, BOOK_SLOT_MINUTES)) } : { k: 'ask' };
+      const min = toks.some((t) => typeof t === 'object' && t.c === 'after') ? Math.max(0, ...waits.map((x) => x.min)) : 0;
+      const sure = surelyLater(toks, now);
+      const until = Math.max(min > 0 && min <= MAX_WAIT_MINUTES ? ms + min * MINUTE : 0, sure > 0 ? instant(now.day, sure) : 0);
+      return until > 0 ? { k: 'ask', hold: slotAt(upTo(until, BOOK_SLOT_MINUTES)) } : { k: 'ask' };
     }
 
     if ('ask' in shape) return words.includes('possible') ? NONE : { k: 'ask' };   // "evening is not possible" answers us
