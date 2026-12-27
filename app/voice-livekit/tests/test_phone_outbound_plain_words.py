@@ -21,12 +21,14 @@ read = agent_mod._midcall_withdrawal_reader(inbound=False)
 
 SURE = (
     "Okay but please don't ring this mobile.", "Never call me.", "Never ring me.", "Don't phone me.", "Don't ring me.",
-    "No further calls, thank you.", "No more calls.", "No calls, no messages.", "No messages and no calls.",
-    "I want no more calls.", "I don't want any more calls.", "Stop all calls.", "Stop calling me now!", "Just stop calling, okay?",
-    "Don't call me at all.", "Don't message or call me.", "Yes this is my number but don't call it.", "Stop bothering me.",
+    "No further calls please.", "No more calls please.",
+    "I don't want any more calls.", "Stop calling me now!",
+    "Don't call me at all.", "Don't message or call me.", "Stop bothering me.",
     "Scrap my application and don't ring me.", "Cancel my application and never call me.", "Withdraw my application, no more calls.",
     "Mera application cancel karo aur phone mat karna.", "Mujhe ring mat karo.")
 ASKED = (
+    "No further calls, thank you.", "No more calls.", "I want no more calls.", "No calls, no messages.", "No messages and no calls.", "Stop all calls.",
+    "Just stop calling, okay?", "Yes this is my number but don't call it.",
     "Leave me in peace.", "Leave me alone.", "You have the right number, but don't ring it.", "Kindly refrain from calling me.",
     "Please avoid calling me.", "I'd rather not be called again.", "I don't want to be contacted by your company.",
     "Stop calling my number.", "Stop calling the wrong number.", "Take my name off and don't ring.", "Stop calling me now, I am driving.",
@@ -86,7 +88,7 @@ class OnACallWeMade(mid._OrchestratorCase):
     says, silent, logged = inbound_case.Unsure.says, inbound_case.Unsure.silent, inbound_case.Unsure.logged
 
     async def test_the_order_ends_the_call(self):
-        for text in ("Okay but please don't ring this mobile.", "No further calls, thank you.", "Scrap my application and don't ring me."):
+        for text in ("Okay but please don't ring this mobile.", "No further calls please.", "Scrap my application and don't ring me."):
             with self.subTest(text):
                 c = await self.call()
                 await self.says(c, text, BYE)
