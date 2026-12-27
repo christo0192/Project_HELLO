@@ -37,6 +37,7 @@ import {
   EXTRA_SWITCH_COPY,
   NATURAL_NOT_ARMED_HINT,
   NATURAL_NOT_ARMED_LINE,
+  NATURAL_PART_HINT,
   TAP_NOT_ARMED_LINE,
   TAP_TEMPLATE_HINT,
   tapWaitLine,
@@ -53,8 +54,13 @@ interface PendingSwitch {
   on: boolean;
 }
 
+/** M066: "Natural chat" and its parts: one version, one server setting. */
+function isNaturalSwitch(name: AnySwitch): name is 'natural' | 'natural_times' {
+  return name === 'natural' || name === 'natural_times';
+}
+
 function copyOf(name: AnySwitch): SwitchCopy {
-  return name === 'staff_reply' || name === 'tap' || name === 'book' || name === 'natural' || name === 'natural_hinglish' ? EXTRA_SWITCH_COPY[name] : SWITCH_COPY[name];
+  return name === 'staff_reply' || name === 'tap' || name === 'book' || isNaturalSwitch(name) || name === 'natural_hinglish' ? EXTRA_SWITCH_COPY[name] : SWITCH_COPY[name];
 }
 
 export function WhatsappOverviewTab({
@@ -112,8 +118,8 @@ export function WhatsappOverviewTab({
         await api.setWhatsappTapSwitch(pending.on, tap?.version ?? s.version);
       } else if (pending.name === 'book') {
         await api.setWhatsappBookSwitch(pending.on, book?.version ?? s.version);
-      } else if (pending.name === 'natural') {
-        await api.setWhatsappNaturalSwitch(pending.on, natural?.version ?? s.version);
+      } else if (isNaturalSwitch(pending.name)) {
+        await api.setWhatsappNaturalSwitch(pending.on, natural?.version ?? s.version, pending.name);
       } else if (pending.name === 'natural_hinglish') {
         await api.setWhatsappHinglishSwitch(pending.on, natural?.version ?? s.version);
       } else {
@@ -129,7 +135,7 @@ export function WhatsappOverviewTab({
           ? TAP_NOT_ARMED_LINE
           : pending.name === 'book' && isNotArmed(e)
             ? BOOK_NOT_ARMED_LINE
-            : (pending.name === 'natural' || pending.name === 'natural_hinglish') && isNotArmed(e)
+            : (isNaturalSwitch(pending.name) || pending.name === 'natural_hinglish') && isNotArmed(e)
               ? NATURAL_NOT_ARMED_LINE
               : whatsappErrorLine(e, 'switch'),
       );
@@ -231,6 +237,11 @@ export function WhatsappOverviewTab({
           {natural && (
             <SwitchRow name="natural" checked={natural.on} canSwitch={canSwitch} onAsk={ask}>
               {!natural.armed && <p className="mt-1 text-meta text-ink-secondary">{NATURAL_NOT_ARMED_HINT}</p>}
+            </SwitchRow>
+          )}
+          {natural && typeof natural.times === 'boolean' && (
+            <SwitchRow name="natural_times" checked={natural.times} canSwitch={canSwitch} onAsk={ask}>
+              {!natural.on && <p className="mt-1 text-meta text-ink-secondary">{NATURAL_PART_HINT}</p>}
             </SwitchRow>
           )}
           {natural && typeof natural.hinglish === 'boolean' && switchRow('natural_hinglish', natural.hinglish)}

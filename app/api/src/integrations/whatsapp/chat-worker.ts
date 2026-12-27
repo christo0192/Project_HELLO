@@ -24,6 +24,9 @@
  * N44: the words of an action the model was not offered never go alone (`again`), and while "Shall I call you on <day>
  * at <time>?" is open (`time_open`), an answer to a message that asked nothing is that question again with its
  * buttons: nobody is left believing the time is agreed. The database decides and checks what goes (`chatSettleAgain`).
+ * Release B (an item marked `times`): when the strict reader finds no time in a `schedule` turn, an everyday one
+ * ("after 6", "kal subah") goes to the database the same way; it answers with free times. `not_before` tells the model
+ * the one true line about a hold they asked for.
  *
  * M066 release C (N48), a natural turn: an answer equal to her last one goes again after "As I mentioned:" (staff still
  * get the question, unless a note or a page really answers it), and the no-detail lines are T14 and T15.
@@ -46,8 +49,9 @@
 import { asksBesides, isAiQuestion, ledText, saysAiPlainly } from './ai-answer.js';
 import { readCallTime } from './book-time.js';
 import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, repeatsPageAnswer, sentencesOf, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal, type ChatResult } from './chat.js';
-import { mayAskForNoCalls, mentionsCallNow } from './classify.js';
+import { classifyInbound, mayAskForNoCalls, mentionsCallNow } from './classify.js';
 import { callCanBeOffered, naturalNoDetail, repeatedAnswer, saysNaturalNoDetail, unansweredOf } from './natural-manners.js';
+import { readTimeWish } from './natural-time.js';
 import { modelTemplateText, renderReply } from './render.js';
 import {
   REPLY_AI_DISCLOSURE,
@@ -64,7 +68,7 @@ import {
   tapOfferText,
   templateBodyForModelFor,
 } from './texts.js';
-import type { ClaimedChat, Json, WhatsappStore } from './store.js';
+import type { ClaimedChat, InboundNatural, Json, WhatsappStore } from './store.js';
 import { knowledgeUnreadCode, knowledgeUnreadLogDue, type TurnKnowledge } from './knowledge.js';
 
 export const CHAT_HOURS = Object.freeze({ open: '09:00', close: '21:00' });
@@ -294,7 +298,13 @@ export async function runChatTick(deps: {
         ...(tapSwitch ? { tapSwitch: true } : {}),
         ...(book ? { book: true } : {}),
         ...(booked ? { booked: true } : {}),
-        ...(item.natural === true ? { natural: { timeOpen: item.time_open === true, ...(item.team_call === true ? { teamCall: true } : {}) } } : {}),
+        ...(item.natural === true ? {
+          natural: {
+            timeOpen: item.time_open === true,
+            ...(typeof item.not_before === 'string' ? { notBefore: item.not_before } : {}),
+            ...(item.team_call === true ? { teamCall: true } : {}),
+          },
+        } : {}),
       },
       deps.chatDeps ?? {},
     );
@@ -532,6 +542,23 @@ function phoneParsingHeld(deps: { bookExcludePhoneParsing?: () => boolean }): bo
 }
 
 /**
+ * Release B: the newest everyday time in the candidate's unanswered messages. Not a lone "6" or "evening" (it counts only
+ * right after our own question, and the database answers that before the chat), nothing in a message that refuses calls,
+ * and a sentence that cannot be read only when no other one can.
+ */
+function everydayTime(history: readonly ChatMessage[], now: string): NonNullable<InboundNatural['when']> | null {
+  let unread: NonNullable<InboundNatural['when']> | null = null;
+  for (let i = history.length - 1; i >= 0 && history[i]!.from === 'candidate'; i -= 1) {
+    const text = history[i]!.text;
+    const w = readTimeWish(text, now);
+    if (w.k === 'none' || ('bare' in w && w.bare === true) || classifyInbound(text) === 'stop_maybe') continue;
+    if (w.k !== 'ask') return w;
+    unread ??= w;
+  }
+  return unread;
+}
+
+/**
  * M063: settle a `schedule` turn. The model's words are never used: the strict reader reads the candidate's
  * trailing messages, newest first; the first that is not `none` decides. One `chatSettleBook`; without it
  * (or when it does not answer ok) the turn settles as a handoff, as today's no-detail path.
@@ -561,6 +588,14 @@ async function settleBook(
   }
   deps.log?.('whatsapp_chat_book', { code: kind });
   const xpp = phoneParsingHeld(deps);
+  const when = kind === 'none' && item.times === true ? everydayTime(history, now) : null;
+  const again = deps.store.chatSettleAgain;
+  if (when !== null && typeof again === 'function') {
+    const settled = await settleLed(deps.store, item, 'again', { xpp, when }, lead, now, () => again(item.thread_id, item.claimed_at, xpp, now, false, when));
+    if (settled.status === 'ok') return `times_${typeof settled.sent === 'string' && /^[a-z0-9_]{1,40}$/.test(settled.sent) ? settled.sent : 'unknown'}`;
+    if (settled.status === 'superseded') return 'superseded';
+    deps.log?.('whatsapp_chat_times_unsettled', { code: typeof settled.status === 'string' ? settled.status : 'bad_answer' });
+  }
   const book = deps.store.chatSettleBook;
   if (typeof book === 'function') {
     const settled = await settleLed(deps.store, item, 'book', { kind, arg, xpp }, lead, now, () => book(item.thread_id, item.claimed_at, kind, arg, xpp, now));

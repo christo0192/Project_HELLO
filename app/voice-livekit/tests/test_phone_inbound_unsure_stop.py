@@ -21,6 +21,8 @@ STORY = "The first thing I heard every day was please don't call me again."
 SURE = ("Stop calling me.", "Don't call me again, thank you.", "I'm not interested, please remove my number from your list.",
         "I'm not interested. Please don't call me again.", "Mujhe dobara call mat karna.", "Please call na karein.",
         "कृपया मुझे कॉल न करें.", "मुझे दोबारा कॉल मत कीजिए.", "Stop calling me. Thank you, bye.",
+        # A plain stop as a wish; it only got the question before.
+        "I would like not to be called again.",
         "Put me on the do not call list.", "Can you please put me on the do not call list?",
         # The order and a plain reason of their own.
         "Don't call me, I already have a job.", "I got another job, please don't call again.",
@@ -45,7 +47,7 @@ UNSURE = (STORY, "I am happy where I am with my family, so please stop calling m
           "I already have a job, stop calling me, she said.",
           "Can you please stop calling me, I am getting too many calls from your company.",
           "I want to go on your do not call list please, my wife is angry.", "Mark this number as DND.", "No more calls from your side please.",
-          "I would like not to be called again.", "I don't want to be contacted by your company.",
+          "I don't want to be contacted by your company.",
           "My number should be taken off your list.", "Please get my number deleted.", "Kindly delete my contact details.",
           "Mera number apni list se nikal do.", "मेरा नंबर सिस्टम से डिलीट कर दीजिए.",
           "Please ab call na karein yahan.", "मुझे कॉल नहीं चाहिए.",

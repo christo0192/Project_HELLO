@@ -54,10 +54,12 @@ import {
   websiteLine,
   type ChatLanguage,
 } from './texts.js';
+import { isQuarterSlot } from './book-time.js';
 import { isAiQuestion, withAiAnswer } from './ai-answer.js';
 import { CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, mayAskWhoSheIs, unansweredOf, withoutAiLine } from './natural-manners.js';
 import { hinglishTextOf } from './texts-natural-draft.js';
 import { NATURAL_CALL_DONE_STATUS, NATURAL_CALL_HELD_STATUS } from './texts-natural.js';
+import { timesHoldStatus } from './texts-times.js';
 import {
   KNOWLEDGE_PAY_NOTE,
   KNOWLEDGE_PAY_SENT_NOTE,
@@ -156,8 +158,9 @@ export interface ChatInput {
   /**
    * M066 (N44), only on a turn of natural chat. `timeOpen`: "Shall I call you on <day> at <time>?" is still open.
    * The words of an action the model was not offered are then never sent alone (`again`). Absent: as before.
+   * `notBefore` (release B, N16): they asked not to be called before this IST slot, and no call goes out before it.
    */
-  natural?: { timeOpen: boolean; teamCall?: boolean };
+  natural?: { timeOpen: boolean; notBefore?: string; teamCall?: boolean };
 }
 
 export interface ApprovedAnswer {
@@ -508,7 +511,7 @@ interface PreparedInput {
   /** M063: a WhatsApp-booked call is live (input.booked === true): BOOKED_STATUS. */
   booked: boolean;
   /** M066: input.natural; null = as before. */
-  natural: { timeOpen: boolean; teamCall: boolean } | null;
+  natural: { timeOpen: boolean; notBefore?: string; teamCall: boolean } | null;
   /** M066: every message she has not answered yet, newest first (read on a natural turn only). */
   unanswered: string[];
 }
@@ -578,7 +581,13 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
     kAnswers: split.answers,
     book: input.book === true,
     booked: input.booked === true,
-    natural: input.natural ? { timeOpen: input.natural.timeOpen === true, teamCall: input.natural.teamCall === true } : null,
+    natural: input.natural
+      ? {
+          timeOpen: input.natural.timeOpen === true,
+          ...(isQuarterSlot(input.natural.notBefore) ? { notBefore: input.natural.notBefore } : {}),
+          teamCall: input.natural.teamCall === true,
+        }
+      : null,
     unanswered: unansweredOf(recent),
   };
 }
@@ -786,7 +795,8 @@ function userPrompt(p: PreparedInput, withoutYes = false): string {
     ...(notes ? { notes } : {}),
     lane: p.lane,
     // M063 (M4): a WhatsApp-booked call is live: the model is told one is booked, never when.
-    call_status: p.booked ? BOOKED_STATUS : callStatusFor(p.lane, p.state, p.tap),
+    call_status: p.booked ? BOOKED_STATUS : p.natural?.notBefore !== undefined && !p.state.startsWith('call_')
+      ? timesHoldStatus(p.natural.notBefore, mayPromiseCall(p.lane, p.state)) : callStatusFor(p.lane, p.state, p.tap),
     buttons: buttonLabelsFor(p.lane, p.state, p.tap),
     // M053: `now` (and its rule) only with tap, and not in the re-ask that wants an answer to a question.
     // M063: `schedule` (and BOOK_RULE) the same way, only with book.

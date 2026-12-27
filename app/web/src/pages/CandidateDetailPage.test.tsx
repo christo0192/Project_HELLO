@@ -962,6 +962,19 @@ describe('CandidateDetailPage', () => {
       expect(word.closest('[data-status-badge]')).toHaveAttribute('data-status-badge', tone);
     });
 
+    it('N81: says that they are not interested on the call it stops, and nothing otherwise', async () => {
+      const line = 'They said on WhatsApp that they are not interested.';
+      const data = cycleIn('scheduled', null);
+      mockApi.getCandidatePhoneScreenings.mockResolvedValue({ ...data, cycles: data.cycles.map((cycle) => ({ ...cycle, whatsapp_said_no: true as const })) });
+      const { unmount } = renderDetailPage('candidate-1', '?tab=overview');
+      expect(await screen.findByText(line)).toBeInTheDocument();
+      unmount();
+      mockApi.getCandidatePhoneScreenings.mockResolvedValue(data);
+      renderDetailPage('candidate-1', '?tab=overview');
+      await screen.findByRole('list', { name: 'Phone screening cycle history' });
+      expect(screen.queryByText(line)).toBeNull();
+    });
+
     it('N69: says why a planned call is paused, and nothing when none is', async () => {
       const held = (whatsapp_hold?: 'no' | 'stop') => {
         const data = cycleIn('eligible', null);

@@ -186,6 +186,8 @@ export interface WhatsappOverviewNatural {
   on: boolean;
   version: number;
   armed: boolean;
+  /** Its part "Everyday times" (0261); absent while the database does not have it. Works only while `on`. */
+  times?: boolean;
   /** Release C "Hinglish replies", which works only while natural chat is on. Absent before its migration. */
   hinglish?: boolean;
 }
@@ -226,7 +228,7 @@ export interface WhatsappBookSwitchRequest {
 
 /** M066: POST /api/whatsapp/switches for the natural chat switch. 409 `not_armed` while the server setting is off. */
 export interface WhatsappNaturalSwitchRequest {
-  switch: 'natural' | 'natural_hinglish';
+  switch: 'natural' | 'natural_times' | 'natural_hinglish';
   on: boolean;
   expected_version: number;
 }

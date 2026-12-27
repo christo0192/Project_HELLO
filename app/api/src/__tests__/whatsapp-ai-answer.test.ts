@@ -480,6 +480,13 @@ describe('N70: the worker sends one message, the line in front', () => {
   });
   it('booking and asking again', async () => {
     expect(await tick('christy', { action: 'schedule', reply: '' }, ['are you a bot?', 'call me at 5 pm'], { book: true })).toEqual([{ fn: 'led', args: ['book', { kind: 'at', arg: '202611031700', xpp: false }, LINE.christy, NOW] }]);
+    // release B: an everyday time in the same turn goes behind the line too, with the wish; a database that cannot take it books as before
+    const wish = { action: 'schedule', reply: '' };
+    const said = ['are you a bot?', 'call me after 6 pm'];
+    const when = expect.objectContaining({ k: 'win' });
+    expect(await tick('christy', wish, said, { book: true, item: { times: true } })).toEqual([{ fn: 'led', args: ['again', { xpp: false, when }, LINE.christy, NOW] }]);
+    expect((await tick('christy', wish, said, { book: true, item: { times: true }, led: false })).map((c) => c.fn)).toEqual(['again']);
+    expect((await tick('christy', wish, said, { book: true, item: { times: true }, led: { status: 'invalid_request' } })).slice(0, 2).map((c) => c.args[0])).toEqual(['again', 'book']);
     expect(await tick('christy', { action: 'yes', reply: 'Great.' }, 'are you a bot? ok call me')).toEqual([{ fn: 'led', args: ['again', { xpp: false }, LINE.christy, NOW] }]);
     // An open time question: her words do not go, so the question they asked decides.
     expect(await tick('christy', { action: 'reply', reply: "Yes, I'm an AI assistant." }, 'you are a bot right', { item: { time_open: true } })).toEqual([{ fn: 'led', args: ['again', { xpp: false }, LINE.christy, NOW] }]);

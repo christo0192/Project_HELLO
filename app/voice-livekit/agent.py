@@ -9,6 +9,7 @@ import os
 import multiprocessing
 import re
 import time
+import array
 import asyncio
 import functools
 import inspect
@@ -2045,6 +2046,52 @@ async def _render_tts_frames(session: Any, text: str) -> list[Any]:
             except Exception:  # noqa: BLE001
                 pass
     return frames
+
+
+#: Silence kept behind the last audible sample of the pick-up line, and the
+#: 16-bit level below which a sample counts as silence (about -44 dBFS).
+PICKUP_TAIL_KEEP_SEC = 0.12
+PICKUP_TAIL_FLOOR = 200
+
+
+def _without_silent_tail(frames: Any) -> Any:
+    """The rendered pick-up line without the silence behind its last word.
+
+    While a line that cannot be interrupted plays, the SDK hands silence to the
+    recogniser in place of the caller's sound (`push_audio`). The provider ends
+    "Hello? Who's this?" with up to about a second of silence, so whoever
+    answered at once lost their first words, even the name. Sample for sample
+    the same up to there; anything unexpected is played as it is. Never raises.
+    """
+    try:
+        from livekit import rtc  # noqa: PLC0415 — deliberately lazy
+
+        rate, channels = frames[0].sample_rate, frames[0].num_channels
+        if any((f.sample_rate, f.num_channels) != (rate, channels) for f in frames):
+            return frames
+        samples = array.array("h")
+        for f in frames:
+            samples.frombytes(bytes(memoryview(f.data).cast("B")))
+        last = next((i for i in range(len(samples) - 1, -1, -1)
+                     if abs(samples[i]) > PICKUP_TAIL_FLOOR), None)
+        if last is None:
+            return frames
+        end = (last // channels + 1 + int(rate * PICKUP_TAIL_KEEP_SEC)) * channels
+        if end >= len(samples):
+            return frames
+        step = max(1, rate // 50) * channels
+        cut = [
+            rtc.AudioFrame(
+                data=samples[i:min(i + step, end)].tobytes(), sample_rate=rate,
+                num_channels=channels, samples_per_channel=(min(i + step, end) - i) // channels)
+            for i in range(0, end, step)
+        ]
+        _log.info(
+            "unknown_event", error_type=phone_inbound.LOG_TYPE, error_category="pickup_tail_cut",
+            duration_sec=round((len(samples) - end) / channels / rate, 2))
+        return cut
+    except Exception:  # noqa: BLE001 — the line itself matters more than its tail
+        return frames
 
 
 def _cancel_q1_prefetch(result: Any) -> None:
@@ -7937,7 +7984,8 @@ async def _run_native_phone_screening(
         "declines_dismissed": False, "stage": None,
         # M065: `origin` "unsure" marks a question asked after a turn that only
         # sounded like a stop; it is asked twice in a call at most.
-        "origin": None, "unsure_asked": 0,
+        # `unsure_order`: that turn held an order all the same.
+        "origin": None, "unsure_asked": 0, "unsure_order": False,
     }
     # M013 S01 T07: the post-consent revocation window. Open only on the leg
     # where consent was granted in this call (the gate posted
@@ -10242,6 +10290,7 @@ async def _run_native_phone_screening(
                 _end_midcall_opted_out(turn_ctx, f"{klass}_fragment")
                 return "reply"
             if klass in {phone.MIDCALL_DECLINE, phone.MIDCALL_UNSURE}:
+                withdrawal["unsure_order"] = phone.unsure_holds_an_order(joined, read_withdrawal)
                 return "swallow"  # the confirmation already in flight stands
             withdrawal["pending"] = False
             withdrawal["stage"] = None
@@ -10329,6 +10378,7 @@ async def _run_native_phone_screening(
         withdrawal["stage"] = "latched"
         withdrawal["origin"] = klass
         withdrawal["unsure_asked"] += int(unsure)
+        withdrawal["unsure_order"] = unsure and phone.unsure_holds_an_order(joined, read_withdrawal)
         withdrawal["reasks"] = 0
         withdrawal["last_verdict"] = None
         _speak_withdrawal_line(
@@ -20775,8 +20825,10 @@ async def _run_native_phone_screening(
                 )
         reason = phone.HALT_CANDIDATE_OPTED_OUT
         terminal_reason["reason"] = reason
-    if withdrawal["pending"] and withdrawal["origin"] == phone.MIDCALL_UNSURE and reason == phone.HALT_NO_ANSWER:
-        # M065: silence after a turn that only sounded like a stop is silence.
+    if (withdrawal["pending"] and withdrawal["origin"] == phone.MIDCALL_UNSURE
+            and not withdrawal["unsure_order"] and reason == phone.HALT_NO_ANSWER):
+        # M065: silence after a turn that only sounded like a stop is silence;
+        # after one that held an order to stop, the order stands.
         withdrawal["pending"] = False
         _withdrawal_log("unsure_silence")
     if (
@@ -22486,6 +22538,7 @@ async def _run_phone_session(
         if not frames:
             task.cancel()
             return {}
+        frames = _without_silent_tail(frames)
 
         async def _aiter() -> Any:
             for frame in frames:

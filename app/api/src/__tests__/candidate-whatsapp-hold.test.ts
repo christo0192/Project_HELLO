@@ -59,7 +59,7 @@ describe('N69: the hold on a planned call', () => {
     expect(now!.whatsapp_hold).toBe(ask);
     expect(now).not.toHaveProperty('thread');
     expect(before).not.toHaveProperty('whatsapp_hold');
-    expect(db.rpcs).toEqual([['whatsapp_natural_hold', { p_engagement_id: 'e2', p_now: expect.any(String) }]]);
+    expect(db.rpcs).toEqual([['whatsapp_said_no', { p_engagement_id: 'e2' }], ['whatsapp_natural_hold', { p_engagement_id: 'e2', p_now: expect.any(String) }]]);
   });
 
   it('no hold, an unknown word, a missing function or a failed read: the card as before', async () => {

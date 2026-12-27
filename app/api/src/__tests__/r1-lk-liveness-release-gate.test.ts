@@ -487,12 +487,13 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // new functions: the reading result, Make live, the daily claim, the page read and the two bot
     // reads (whatsapp-sources-migration.test.ts); then 0260 (M066, a natural
     // WhatsApp chat) six: the inbound record and the booking gate it re-declares, the
-    // open question, both chat claims and the settle (whatsapp-natural-migration.test.ts), and
+    // open question, both chat claims and the settle (whatsapp-natural-migration.test.ts); then
+    // 0261 (M066, everyday times) sixteen (whatsapp-natural-times-migration.test.ts), and
     // nothing else follows. 0265 (a caller's own time) has one line among those of 0257
     // (m065-own-time.test.ts).
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 1 + 6 + 6);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 1 + 6 + 6 + 16);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -654,6 +655,22 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'whatsapp_natural_lexy_claim',
       'whatsapp_natural_settle',
       'whatsapp_book_gate',
+      'whatsapp_natural_pick',
+      'whatsapp_natural_route',
+      'whatsapp_natural_claim',
+      'whatsapp_natural_lexy_claim',
+      'whatsapp_natural_settle',
+      'whatsapp_natural_hold_until',
+      'set_whatsapp_natural_part',
+      'set_whatsapp_natural_hinglish_switch',
+      'whatsapp_natural_settle_led',
+      'whatsapp_chat_claim',
+      'whatsapp_lexy_chat_claim',
+      'whatsapp_said_no',
+      'whatsapp_book_gate',
+      'whatsapp_natural_ack_code',
+      'whatsapp_book_ask',
+      'phone_whatsapp_gate',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');
