@@ -16,7 +16,6 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { supabase, RESUME_BUCKET } from '../lib/supabase.js';
-import { tryWrite } from '../lib/db-checked.js';
 import { structureResumeWithModel, INTERACTIVE_MODEL_RETRY_POLICY } from '../lib/resume-structurer.js';
 import {
   deriveCandidatePhone,
@@ -33,6 +32,7 @@ import { fallbackParseResumeText, hasUsefulFallbackResume } from '../lib/resume-
 import { resolveScanner } from '../lib/malware-scanner.js';
 import { uploadResumeBodySchema, type RecruiterAuthGuard } from '../schemas/candidates.js';
 import { createLogger } from '../lib/logger.js';
+import { tryWrite } from '../lib/db-checked.js';
 import type { ParsedResume } from '../lib/types.js';
 
 const resumesLogger = createLogger('resumes');
