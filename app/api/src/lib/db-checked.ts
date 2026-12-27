@@ -44,7 +44,8 @@ export function isNoRow(error: unknown): boolean {
   return !(typeof details === 'string' && /\b[1-9]\d* rows\b/.test(details));
 }
 
-function report(level: 'warn' | 'error', name: string, error: unknown): void {
+/** The one line every helper here writes; for a caller that handles the answer itself. */
+export function logDbError(level: 'warn' | 'error', name: string, error: unknown): void {
   const code = dbErrorCode(error);
   log[level]('db_error', { error_category: name, ...(code ? { error_type: code } : {}) });
 }
@@ -53,7 +54,7 @@ function report(level: 'warn' | 'error', name: string, error: unknown): void {
 export async function mustRead<R extends DbResult>(name: string, query: PromiseLike<R>): Promise<R['data']> {
   const { data, error } = await query;
   if (error && !isNoRow(error)) {
-    report('error', name, error);
+    logDbError('error', name, error);
     throw new DbCallError(name, error);
   }
   return error ? null : data;
@@ -63,7 +64,7 @@ export async function mustRead<R extends DbResult>(name: string, query: PromiseL
 export async function mustWrite<R extends DbResult>(name: string, query: PromiseLike<R>): Promise<R['data']> {
   const { data, error } = await query;
   if (error) {
-    report('error', name, error);
+    logDbError('error', name, error);
     throw new DbCallError(name, error);
   }
   return data;
@@ -78,6 +79,6 @@ export async function tryWrite(name: string, query: PromiseLike<{ error: unknown
     error = thrown ?? new Error('no reason given');
   }
   if (!error) return true;
-  report('warn', name, error);
+  logDbError('warn', name, error);
   return false;
 }
