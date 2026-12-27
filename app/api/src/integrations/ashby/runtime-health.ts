@@ -593,6 +593,10 @@ export async function readBacklog(
     queuePending, dlqDepth, scannerDeferredJobs,
     operationsPending, operationsFailed, operationsAwaitingDelivery,
     writebackPending,
+    { data: oldest, error: oldestErr },
+    { data: oldestDeferred, error: deferErr },
+    { data: checkpoint, error: cpErr },
+    { data: prereq, error: prereqErr },
   ] = await Promise.all([
     countRows(client, 'job_queue', (q) => q.in('name', names)),
     countRows(client, 'job_dlq', (q) => q.in('name', names)),
@@ -606,46 +610,53 @@ export async function readBacklog(
     operationsInState('failed'),
     operationsInState('awaiting_manual_delivery'),
     countRows(client, 'ashby_application_links', (q) => q.eq('lifecycle', 'writeback_pending')),
+    // Oldest live job — one row, scheduled_at only.
+    client
+      .from('job_queue')
+      .select('scheduled_at')
+      .in('name', names)
+      .in('status', ['pending', 'active', 'delayed'])
+      .order('scheduled_at', { ascending: true })
+      .limit(1)
+      .maybeSingle(),
+    // Longest-waiting scanner deferral — one row, `deferred_at` only, and no
+    // identifier of any kind leaves the database.
+    client
+      .from('job_queue')
+      .select('deferred_at')
+      .in('name', names)
+      .eq('status', 'delayed')
+      .like('defer_reason', 'scanner%')
+      .order('deferred_at', { ascending: true })
+      .limit(1)
+      .maybeSingle(),
+    client
+      .from('ashby_sync_checkpoints')
+      .select('no_progress_runs, last_success_at, blocked_code, blocked_since, next_retry_at, stalled_since, stalled_reason, sweep_halted_at, sweep_halt_reason, recovery_started_at, recovery_enqueued, pages_last_run, last_full_sync_at')
+      .eq('provider', 'ashby')
+      .eq('checkpoint_key', DEFAULT_CHECKPOINT_KEY)
+      .maybeSingle(),
+    // Prerequisite/stuck counters come from ONE service-role RPC: the predicates
+    // need joins across operations, links, mappings and ingestions, which a
+    // PostgREST count cannot express. Counters only — the RPC returns no
+    // application, job, candidate or tenant identifier.
+    client.rpc('ashby_prerequisite_backlog', {
+      p_stuck_after_seconds: DEGRADE_THRESHOLDS.ingestionStuckAgeSec,
+    }),
   ]);
 
-  // Oldest live job — one row, scheduled_at only.
-  const { data: oldest, error: oldestErr } = await client
-    .from('job_queue')
-    .select('scheduled_at')
-    .in('name', names)
-    .in('status', ['pending', 'active', 'delayed'])
-    .order('scheduled_at', { ascending: true })
-    .limit(1)
-    .maybeSingle();
   if (oldestErr) throw new Error('ashby_health_count_error');
   const oldestAt = (oldest as { scheduled_at?: string } | null)?.scheduled_at;
   const oldestPendingAgeSec = oldestAt
     ? Math.max(0, Math.round((nowMs - Date.parse(oldestAt)) / 1000))
     : null;
 
-  // Longest-waiting scanner deferral — one row, `deferred_at` only, and no
-  // identifier of any kind leaves the database.
-  const { data: oldestDeferred, error: deferErr } = await client
-    .from('job_queue')
-    .select('deferred_at')
-    .in('name', names)
-    .eq('status', 'delayed')
-    .like('defer_reason', 'scanner%')
-    .order('deferred_at', { ascending: true })
-    .limit(1)
-    .maybeSingle();
   if (deferErr) throw new Error('ashby_health_count_error');
   const deferredAt = (oldestDeferred as { deferred_at?: string | null } | null)?.deferred_at;
   const scannerDeferredOldestAgeSec = deferredAt
     ? Math.max(0, Math.round((nowMs - Date.parse(deferredAt)) / 1000))
     : null;
 
-  const { data: checkpoint, error: cpErr } = await client
-    .from('ashby_sync_checkpoints')
-    .select('no_progress_runs, last_success_at, blocked_code, blocked_since, next_retry_at, stalled_since, stalled_reason, sweep_halted_at, sweep_halt_reason, recovery_started_at, recovery_enqueued, pages_last_run, last_full_sync_at')
-    .eq('provider', 'ashby')
-    .eq('checkpoint_key', DEFAULT_CHECKPOINT_KEY)
-    .maybeSingle();
   if (cpErr) throw new Error('ashby_health_count_error');
   const cp = checkpoint as {
     no_progress_runs?: number; last_success_at?: string | null;
@@ -660,13 +671,6 @@ export async function readBacklog(
   const blockedSince = reconcileInstant(cp?.blocked_since);
   const lastSuccessMs = typeof cp?.last_success_at === 'string' ? Date.parse(cp.last_success_at) : NaN;
 
-  // Prerequisite/stuck counters come from ONE service-role RPC: the predicates
-  // need joins across operations, links, mappings and ingestions, which a
-  // PostgREST count cannot express. Counters only — the RPC returns no
-  // application, job, candidate or tenant identifier.
-  const { data: prereq, error: prereqErr } = await client.rpc('ashby_prerequisite_backlog', {
-    p_stuck_after_seconds: DEGRADE_THRESHOLDS.ingestionStuckAgeSec,
-  });
   if (prereqErr) throw new Error('ashby_health_count_error');
   const pq = (prereq ?? {}) as Record<string, unknown>;
   const counter = (key: string): number => {
@@ -728,7 +732,7 @@ export async function readBacklog(
 export interface ScannerHealthView {
   /** Which scanner the configuration selects. */
   mode: 'clamav' | 'test' | 'fail-closed';
-  /** True only when this scanner can currently accept a file on production evidence. */
+  /** True only with fresh signatures and production evidence, at most 3 hours old, that this scanner works. */
   ready: boolean;
   /** Age of the signature database in seconds; null when it could not be read. */
   signatureAgeSec: number | null;

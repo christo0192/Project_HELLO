@@ -12,7 +12,7 @@
  * sample address, marked as one. Separately, a trace for the tester: the items the model had, the dropped
  * sentences with plain reasons, why the pay and website lines did or did not go, and the time taken.
  *
- * WRITES NOTHING: it is given only `KnowledgeTryStore` (one read, `tryItems`), its own DeepSeek runner (never
+ * WRITES NOTHING: it is given only `KnowledgeTryStore` (one read, `tryItems`), for admins one read of the sources (M067), its own DeepSeek runner (never
  * the bots' shared runner and breaker), and it imports nothing that can send or write (no sender, client,
  * lexy-sender; store.ts for types only; the in-memory store below records and returns). It never touches
  * threads, messages, usage counters or the outbox and never calls Meta. Logs only `bot_knowledge_try` with
@@ -24,6 +24,7 @@ import { asksForPay, knowledgeTurnOf, proposeChatReply, type ChatResult } from '
 import { readAnswerRows, runChatTick } from './chat-worker.js';
 import {
   KNOWLEDGE_HEADING_LABELS,
+  KNOWLEDGE_READ_TIMEOUT_MS,
   turnKnowledgeFrom,
   type KnowledgeHeading,
   type KnowledgeTrace,
@@ -33,6 +34,7 @@ import type { KnowledgeTryStore } from './knowledge-store.js';
 import { proposeLexyReply, type LexyChatResult } from './lexy-chat.js';
 import { runLexyChatTick } from './lexy-chat-worker.js';
 import { renderReply } from './render.js';
+import { sanitizePages, type SourcePage } from './source-pages.js';
 import type { ChatHistoryItem, ClaimedChat, ClaimedLexyChat, Json, LexyChatHistoryItem, LexyStore, WhatsappStore } from './store.js';
 import { LEXY_LINK_LINE_1, bookingDomainLine, chatLanguageOf, lexyReply, noDetailText, payPointerText, tapOfferText, type ChatLanguage } from './texts.js';
 
@@ -91,6 +93,10 @@ export interface KnowledgeTryResponse {
   pay_code: KnowledgeTryPayCode;
   /** Quality round: the candidate's last message is a pay question (whatever the settings). */
   pay_asked: boolean;
+  /** M067, admins while Sources is on: the source and section the bot says it used. Empty: none. Absent: no sources were read. */
+  answer_from?: Array<{ source: string; section: string }>;
+  /** M067: the sources could not be read this time, so the bot answered without them. */
+  sources_unread?: true;
 }
 
 /**
@@ -118,6 +124,11 @@ export interface KnowledgeTryDeps {
   answers?: () => Promise<Json>;
   /** M066: natural chat is on for candidates, so the fallback lines show the words they would get. */
   natural?: boolean;
+  /**
+   * M067 "Sources", given only for an admin and only while Sources is on for this server (S20, S25): one read of the
+   * live sections, or with drafts of a source's waiting version instead. Absent: Try it is as before.
+   */
+  pages?: (bot: 'christy' | 'lexy', jobMappingId: string | null, drafts: boolean) => Promise<Record<string, unknown>>;
 }
 
 /** A dropped sentence's reason, in words a TA reads (keyed by the filter code). */
@@ -136,6 +147,7 @@ export const DROPPED_REASON_MESSAGES: Readonly<Record<string, string>> = Object.
   filter_human: 'Claims to be a person',
   filter_source: 'Says where the details came from',
   filter_leak: 'Talks about its own rules',
+  filter_all_jobs: 'Jobs differ, and only a page for all jobs says it',
   filter_gender: "Assumes the candidate's gender",
   filter_booking_claim: 'Claims a booking it cannot see',
   filter_long: 'Too long',
@@ -258,11 +270,20 @@ export async function runKnowledgeTry(
   const log = deps.log ?? defaultLog;
   const handoffContact = deps.handoffContact ?? null;
   const started = clock();
-  const answer = await deps.store.tryItems(req.bot, req.job_mapping_id, req.use === 'draft');
+  // M067: side by side, as on WhatsApp; a failed read of the pages is shown and the bot answers without them.
+  const [answer, pages] = await Promise.all([
+    deps.store.tryItems(req.bot, req.job_mapping_id, req.use === 'draft'),
+    typeof deps.pages === 'function'
+      ? pagesRead(() => (deps.pages as NonNullable<KnowledgeTryDeps['pages']>)(req.bot, req.job_mapping_id, req.use === 'draft'))
+      : Promise.resolve(undefined),
+  ]);
   if (answer.status === 'not_found') return { error: 'not_found' };
   if (answer.status !== 'ok') return { error: 'knowledge_unavailable' };
   // Try it ignores the area switch (it needs no extra arm); `enabled` is only shown.
-  const knowledge = turnKnowledgeFrom({ ...answer, enabled: true });
+  const notes = turnKnowledgeFrom({ ...answer, enabled: true });
+  const knowledge: TurnKnowledge | undefined = pages == null || pages.length === 0
+    ? notes
+    : { ...(notes ?? { items: [], payText: null, payItemId: null, website: null }), pages };
   const job = answer.job !== null && typeof answer.job === 'object' ? (answer.job as Record<string, unknown>) : {};
   const title = typeof job.title === 'string' ? job.title : '';
   const description = (typeof job.description === 'string' ? job.description : '').slice(0, CLAIM_JD_MAX);
@@ -460,7 +481,26 @@ export async function runKnowledgeTry(
     fallback_reason: outcome === 'fallback' ? fallbackReasonMessage(fallbackCode ?? 'internal') : null,
     pay_code: code,
     pay_asked: asksForPay(latest),
+    ...(pages === null ? { sources_unread: true as const } : {}),
+    // Only for words the bot wrote itself: a fixed line or a confirmation comes from no page.
+    ...(pages != null ? { answer_from: messages.some((m) => m.by === 'bot') ? (t?.from ?? []).map((f) => ({ source: f.source, section: f.title })) : [] } : {}),
   };
+}
+
+/** The pages of one try, or null when they could not be read within the bots' own time limit. */
+async function pagesRead(read: () => Promise<Record<string, unknown>>): Promise<SourcePage[] | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const answer = await Promise.race([
+      read(),
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), KNOWLEDGE_READ_TIMEOUT_MS); }),
+    ]);
+    return answer !== null && answer.status === 'ok' ? sanitizePages(answer.pages) : null;
+  } catch {
+    return null;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function renderButtons(r: ReturnType<typeof renderReply>): string[] {

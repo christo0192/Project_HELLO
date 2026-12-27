@@ -22,7 +22,7 @@ import { Router, type NextFunction, type Request, type Response } from 'express'
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { createWhatsappChatRunner } from '../integrations/whatsapp/chat.js';
-import { loadWhatsappConfig, type WhatsappConfig } from '../integrations/whatsapp/config.js';
+import { loadWhatsappConfig, sourcesArmed, type WhatsappConfig } from '../integrations/whatsapp/config.js';
 import {
   KNOWLEDGE_BODY_MAX,
   KNOWLEDGE_HEADINGS,
@@ -44,7 +44,7 @@ import {
 import { createSupabaseKnowledgeStore, type KnowledgeRole, type KnowledgeStore } from '../integrations/whatsapp/knowledge-store.js';
 import { runKnowledgeTry } from '../integrations/whatsapp/knowledge-try.js';
 import type { DeepseekRunner } from '../lib/deepseek.js';
-import { createSupabaseSourceStore, type SourceStore } from '../integrations/whatsapp/source-store.js';
+import { createSupabaseSourceStore, type SourceStore, type SourceTurnStore } from '../integrations/whatsapp/source-store.js';
 import { hasRoleAtLeast, requireRole } from '../lib/rbac.js';
 import { supabase } from '../lib/supabase.js';
 import { createSupabaseWhatsappStaffStore } from '../integrations/whatsapp/store.js';
@@ -69,6 +69,8 @@ export interface WhatsappKnowledgeRouterDeps {
   config?: () => WhatsappConfig;
   /** M067: the count of the Sources tab in the overview (admins only, WHATSAPP_SOURCES_ENABLED). */
   sources?: () => Pick<SourceStore, 'overview'>;
+  /** M067: Try it's read of the sources (admins only, the same switch). */
+  sourceTries?: () => Pick<SourceTurnStore, 'tryPages'>;
   clock?: () => Date;
   /** Try it's own runner (its own breaker); default created lazily once per process. */
   tryRunner?: () => Pick<DeepseekRunner, 'runDeepseek'>;
@@ -343,6 +345,7 @@ export function createWhatsappKnowledgeRouter(deps: WhatsappKnowledgeRouterDeps 
   const store = deps.store ?? (() => createSupabaseKnowledgeStore(supabase as unknown as SupabaseClient));
   const config = deps.config ?? (() => loadWhatsappConfig(process.env));
   const sources = deps.sources ?? (() => createSupabaseSourceStore(supabase as unknown as SupabaseClient));
+  const sourceTries = deps.sourceTries ?? (() => createSupabaseSourceStore(supabase as unknown as SupabaseClient));
   const clock = deps.clock ?? (() => new Date());
   const tryRunner = deps.tryRunner ?? defaultTryRunner;
   const naturalOn = deps.naturalOn ?? (async () => {
@@ -608,6 +611,10 @@ export function createWhatsappKnowledgeRouter(deps: WhatsappKnowledgeRouterDeps 
       // The sender adds the handoff contact to the fixed no-detail and fallback lines; Try it shows them the same.
       handoffContact: c.handoffContact,
       natural,
+      // M067 (S20, S25): drafts or live text of the sources, for an admin while Sources is on for this server.
+      ...(sourcesArmed(c) && hasRoleAtLeast(req.authUser?.appRole, 'admin')
+        ? { pages: (bot, job, drafts) => sourceTries().tryPages(bot, job, drafts) }
+        : {}),
       // Quality round: the staff-approved answers the worker would send (read only).
       ...(typeof s.answersList === 'function' ? { answers: () => (s.answersList as () => Promise<Json>)() } : {}),
     });
