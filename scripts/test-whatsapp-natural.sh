@@ -17,7 +17,8 @@
 #   3. load the Canary-0 fixture helpers (scripts/phone-canary/fixtures.sql);
 #   4. run the nine assert files (each one transaction, rolled back);
 #   5. run the two-connection cases, both bots, then those of 0261: the dialler against a hold and against a tapped
-#      time (committed: this is the last step).
+#      time (committed);
+#   6. apply 0261 once more beside a connection that holds one of its tables (N102): it waits with no lock in its hands.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -323,5 +324,98 @@ for c in $cases; do
   run_case times_ "$c/times" "_wn.times_race_setup('$c')"
 done
 [ "$n" -eq 4 ] || { log "ERROR: expected 4 two-connection cases of 0261, ran $n."; exit 1; }
+
+# ── N102: applying 0261 while the functions work ─────────────────────────────────────────────
+# The sender writes whatsapp_messages and then wants whatsapp_threads; an inbound message the other way round. 0261 must
+# wait for either without a lock in its hands, so nobody deadlocks; it gives back what it had between its tries; once it
+# has all four tables it keeps them until its commit; and it gives up with nothing changed.
+readonly F0261="$(echo "$MIG"/0261_*.sql)"
+readonly FOUR="'screening_v2.whatsapp_messages'::regclass, 'screening_v2.whatsapp_threads'::regclass, 'screening_v2.whatsapp_control'::regclass, 'screening_v2.whatsapp_control_events'::regclass"
+write_messages="update screening_v2.whatsapp_messages set led = led where id = (select id from screening_v2.whatsapp_messages order by id limit 1)"
+write_threads="update screening_v2.whatsapp_threads set updated_at = updated_at where id = (select id from screening_v2.whatsapp_threads order by id limit 1)"
+write_control="update screening_v2.whatsapp_control set updated_at = updated_at where control_key = 'default'"
+hold_events='lock table screening_v2.whatsapp_control_events in row exclusive mode'
+sleeping() { one -c "select count(*) from pg_stat_activity where state = 'active' and query like 'select pg_sleep(%' and pid <> pg_backend_pid()" </dev/null; }
+trying() { one -c "select count(*) from pg_stat_activity where state = 'active' and query like '%in access exclusive mode nowait%' and pid <> pg_backend_pid()" </dev/null; }
+until_one() { # $1 sleeping or trying, $2 what is missing when it never comes
+  for _ in $(seq 1 80); do [ "$("$1")" = "0" ] || return 0; sleep 0.1; done
+  log "ERROR: $2"; exit 1
+}
+# $1 first statement, $2 seconds to hold it, $3 second statement
+worker() {
+  one <<SQL
+begin;
+set local lock_timeout = '20s';
+$1;
+select pg_sleep($2);
+$3;
+commit;
+SQL
+}
+lock_block() { sed -n '/^-- @locks begin/,/^-- @locks end/p' "$F0261"; }
+[ -n "$(lock_block)" ] || { log 'ERROR: no lock part in 0261.'; exit 1; }
+
+n=0
+for order in messages_threads threads_messages; do
+  a="write_${order%%_*}"; b="write_${order##*_}"
+  worker "${!a}" 4 "${!b}" >/tmp/whatsapp-natural-a.log 2>&1 &
+  first=$!
+  until_one sleeping "$order: the worker never held its table."
+  (apply_as_migrator "$F0261") >/tmp/whatsapp-natural-b.log 2>&1 &
+  second=$!
+  until_one trying "$order: 0261 never waited."
+  [ "$(sleeping)" != "0" ] || { log "ERROR: $order: the two did not overlap."; exit 1; }
+  wait "$first" || { log "ERROR: $order, the worker:"; cat /tmp/whatsapp-natural-a.log; exit 1; }
+  wait "$second" || { log "ERROR: $order, 0261:"; cat /tmp/whatsapp-natural-b.log; exit 1; }
+  log "ok N102 $order: the worker went on, then 0261 was applied"
+  n=$((n + 1))
+done
+
+# The table it asks for last is busy, so every try takes the other three first: others must be able to write them.
+worker "$hold_events" 8 'select 1' >/tmp/whatsapp-natural-a.log 2>&1 &
+first=$!
+until_one sleeping 'given_back: the worker never held its table.'
+(apply_as_migrator "$F0261") >/tmp/whatsapp-natural-b.log 2>&1 &
+second=$!
+until_one trying 'given_back: 0261 never waited.'
+for i in $(seq 1 8); do
+  one -c "begin; set local lock_timeout = '1s'; $write_messages; $write_threads; $write_control; commit" </dev/null >/tmp/whatsapp-natural-c.log 2>&1 \
+    || { log "ERROR: given_back, write $i did not pass between the tries:"; cat /tmp/whatsapp-natural-c.log; exit 1; }
+done
+[ "$(trying)" != "0" ] && [ "$(sleeping)" != "0" ] || { log 'ERROR: given_back: 0261 was not waiting during the writes.'; exit 1; }
+wait "$first" || { log 'ERROR: given_back, the worker:'; cat /tmp/whatsapp-natural-a.log; exit 1; }
+wait "$second" || { log 'ERROR: given_back, 0261:'; cat /tmp/whatsapp-natural-b.log; exit 1; }
+log 'ok N102 given_back: eight writes to the other three tables passed between its tries'
+n=$((n + 1))
+
+# After the block the four locks are held until the commit, no longer and no shorter.
+{ echo 'begin;'; lock_block
+  echo "select 'held ' || count(distinct relation) from pg_locks where pid = pg_backend_pid() and granted and mode = 'AccessExclusiveLock' and relation in ($FOUR);"
+  echo 'select pg_sleep(4);'; echo 'commit;'; } | one >/tmp/whatsapp-natural-a.log 2>&1 &
+first=$!
+until_one sleeping 'kept: the block never ended.'
+for t in messages threads control control_events; do
+  if one -c "begin; lock table screening_v2.whatsapp_$t in access share mode nowait; commit" </dev/null >/tmp/whatsapp-natural-c.log 2>&1; then
+    log "ERROR: kept: whatsapp_$t was free before the commit."; exit 1
+  fi
+  grep -q 'could not obtain lock' /tmp/whatsapp-natural-c.log || { log 'ERROR: kept:'; cat /tmp/whatsapp-natural-c.log; exit 1; }
+done
+wait "$first" && grep -q '^held 4$' /tmp/whatsapp-natural-a.log || { log 'ERROR: kept:'; cat /tmp/whatsapp-natural-a.log; exit 1; }
+one -c "begin; lock table screening_v2.whatsapp_messages, screening_v2.whatsapp_threads, screening_v2.whatsapp_control, screening_v2.whatsapp_control_events in access exclusive mode nowait; commit" </dev/null
+log 'ok N102 kept: all four until the commit'
+n=$((n + 1))
+
+# It gives up (here after one second) with a clear error.
+worker "$hold_events" 4 'select 1' >/tmp/whatsapp-natural-a.log 2>&1 &
+first=$!
+until_one sleeping 'gives_up: the worker never held its table.'
+if { echo 'begin;'; lock_block | sed 's/45 seconds/1 second/g'; echo 'commit;'; } | one >/tmp/whatsapp-natural-b.log 2>&1; then
+  log 'ERROR: gives_up: it did not give up.'; exit 1
+fi
+grep -q 'Nothing was changed; apply it again' /tmp/whatsapp-natural-b.log || { log 'ERROR: gives_up:'; cat /tmp/whatsapp-natural-b.log; exit 1; }
+wait "$first" || { log 'ERROR: gives_up, the worker:'; cat /tmp/whatsapp-natural-a.log; exit 1; }
+log 'ok N102 gives_up'
+n=$((n + 1))
+[ "$n" -eq 5 ] || { log "ERROR: expected 5 lock cases, ran $n."; exit 1; }
 
 log 'PASS'
