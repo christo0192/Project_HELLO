@@ -27,6 +27,9 @@
  * Release B (an item marked `times`): when the strict reader finds no time in a `schedule` turn, an everyday one
  * ("after 6", "kal subah") goes to the database the same way; it answers with free times. `not_before` tells the model
  * the one true line about a hold they asked for.
+ * T1, T2 (natural-when.ts), same items: a turn that names or changes the time of the call, or asks when it can be, gets
+ * the question for that time or the list whatever the model answered. Her words about something else they asked go in
+ * front of it. STOP, "not interested", a press and any other open question of ours come first, as before.
  *
  * M066 release C (N48), a natural turn: an answer equal to her last one goes again after "As I mentioned:" (staff still
  * get the question, unless a note or a page really answers it), and the no-detail lines are T14 and T15.
@@ -53,6 +56,7 @@ import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswe
 import { classifyInbound, mayAskForNoCalls, mentionsCallNow } from './classify.js';
 import { callCanBeOffered, naturalNoDetail, repeatedAnswer, saysNaturalNoDetail, unansweredOf } from './natural-manners.js';
 import { readTimeWish } from './natural-time.js';
+import { callTimeAnswer, callTimeAsked, wordsBeside, type CallTimeAsked } from './natural-when.js';
 import { modelTemplateText, renderReply } from './render.js';
 import {
   REPLY_AI_DISCLOSURE,
@@ -311,6 +315,10 @@ export async function runChatTick(deps: {
     );
     // N70: they asked if she is an AI, and this turn ends in a fixed text: the approved line goes in front of it.
     const lead = 'ai' in proposal && proposal.ai === true ? REPLY_AI_DISCLOSURE : null;
+    // T1, T2 before N116 and H5: a time they name now is new, whatever an action just above has answered. A question that only
+    // asks when ("kab call karoge?") stays behind them: "I'll call you soon." stands right above it.
+    const timed = item.natural === true && item.times === true && book && item.team_call !== true ? turnTime(item, history, clock().toISOString()) : null;
+    const timeFirst = timed !== null && timed.when !== null;
     // N116, natural chat: an action (a tap, a booking) has already answered this turn.
     const acted = item.natural === true && typeof deps.store.chatFinish === 'function' ? lastBotCode(item.chat) : null;
     const theirs = unansweredOf(history);
@@ -319,17 +327,17 @@ export async function runChatTick(deps: {
       const key = done.status === 'ok' ? 'acted_quiet' : done.status === 'superseded' ? 'superseded' : `error_${String(done.status)}`;
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
     };
-    if (proposal.kind === 'book' && lead === null && asksSameTime(acted, theirs, clock().toISOString()) && !theirs.some((t) => candidateAsked(t))) {
+    if (proposal.kind === 'book' && !timeFirst && lead === null && asksSameTime(acted, theirs, clock().toISOString()) && !theirs.some((t) => candidateAsked(t))) {
       await quiet();
       continue;
     }
     // H5: "can you call me now?" beside the tap has its answer in "Calling you now."
-    if (/^(?:reply|handoff|fallback|again)$/.test(proposal.kind) && lead === null && !theirs.some((t) => asksWhatSheIs(t, true))
+    if (!timeFirst && /^(?:reply|handoff|fallback|again)$/.test(proposal.kind) && lead === null && !theirs.some((t) => asksWhatSheIs(t, true))
       && answeredByCall({ code: acted, state: item.state, unanswered: theirs, asks: candidateAsked, sentencesOf })) {
       await quiet();
       continue;
     }
-    if ((proposal.kind === 'reply' || proposal.kind === 'handoff') && !theirs.some((t) => isAiQuestion(t) || asksWhoCalls(t))) {
+    if (!timeFirst && (proposal.kind === 'reply' || proposal.kind === 'handoff') && !theirs.some((t) => isAiQuestion(t) || asksWhoCalls(t))) {
       const after = afterAction({ code: acted, state: item.state, words: proposal.text ?? '', unanswered: theirs, asks: candidateAsked, sentencesOf });
       if (after !== null) {
         if (after === 'quiet') {
@@ -341,7 +349,14 @@ export async function runChatTick(deps: {
       }
     }
     if (proposal.kind === 'book') {
-      const key = await settleBook(deps, item, history, clock, lead);
+      const key = await settleBook(deps, item, history, clock, lead, timed !== null && !timed.direct && timed.when !== null ? timed : null);
+      result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
+      continue;
+    }
+    if (timed !== null && timeWins(proposal, timed)) {
+      deps.log?.('whatsapp_chat_time_first', { code: proposal.kind });
+      const beside = besideTime(proposal, timed, lead, unansweredOf(history).some(isAiQuestion));
+      const key = await settleBook(deps, item, history, clock, beside.lead, timed, beside.team);
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
       continue;
     }
@@ -590,6 +605,68 @@ function everydayTime(history: readonly ChatMessage[], now: string): NonNullable
   return unread;
 }
 
+type TurnTime = CallTimeAsked & {
+  /** Read by the readers of whole messages (book-time.ts, natural-time.ts), not found inside a sentence. */
+  direct: boolean;
+};
+
+/** They refuse calls somewhere in the turn: no time is read out of it. */
+const REFUSES_CALLS = /\b(?:don'?t|do not|never|stop|no more)\s+(?:\w+\s+){0,2}(?:call|calling|phone|ring)\b|\b(?:call|phone)\s+(?:mat|nahi|na)\s+k\w+|\bmat\s+k\w+\s+(?:call|phone)\b|कॉल\s+(?:मत|नहीं|ना)\s+कर|मत\s+कर/i;
+
+/** T1, T2: the time the unanswered messages are about; the newest counts. Null: none, or something else comes first. */
+function turnTime(item: ClaimedChat, history: readonly ChatMessage[], now: string): TurnTime | null {
+  const said = unansweredOf(history).reverse();
+  if (said.length === 0) return null;
+  const plain = said.map((t) => t.replace(/[\u2018\u2019]/g, "'"));
+  if (plain.some((t) => ['stop', 'stop_maybe', 'no'].includes(classifyInbound(t)) || REFUSES_CALLS.test(t))) return null;
+  let at = said.length - 1;
+  let direct: CallTimeAsked['when'] = null;
+  for (; at >= 0; at -= 1) {
+    const read = readCallTime(said[at]!, now);
+    if (read.kind === 'at') direct = { k: 'at', slot: read.slot };
+    else if (read.kind === 'refused') direct = { k: 'refused', why: read.why };
+    else {
+      const w = readTimeWish(said[at]!, now);
+      if (w.k !== 'none' && w.k !== 'ask' && !('bare' in w && w.bare === true)) direct = w;
+    }
+    if (direct !== null) break;
+  }
+  const hers = [...history].reverse().find((m) => m.from !== 'candidate')?.text ?? null;
+  const open = item.chat.filter((m) => m.from !== 'candidate').slice(-2).some((m) => (m.code ?? '').startsWith('bk'));
+  const asked = callTimeAsked(said.slice(at + 1), hers, now, open);
+  const found: TurnTime | null = asked !== null && (asked.when !== null || direct === null) ? { ...asked, direct: false }
+    : direct !== null ? { when: direct, day: true, rest: said.filter((_, i) => i !== at), direct: true } : null;
+  const answer = found === null ? null : callTimeAnswer(item.chat, found, now);
+  return answer === null || found === null ? null : { ...answer, direct: found.direct };
+}
+
+/** Does the time question go instead of what the model proposed? */
+function timeWins(proposal: ChatResult, timed: TurnTime): boolean {
+  const wholeDay = timed.when?.k === 'win' && timed.when.from.endsWith('0900') && timed.when.to.endsWith('2100');
+  switch (proposal.kind) {
+    case 'confirm':
+      if (proposal.action === 'stop' || proposal.action === 'no') return false;
+      // "Shall I call you tomorrow?" is the question for that day
+      return proposal.action !== 'tomorrow' || (timed.when !== null && !wholeDay);
+    case 'offer_now':
+    case 'again':
+      return timed.when !== null;
+    default:
+      return true;
+  }
+}
+
+/** What goes in front of the time question, and whether the team must see what stays unanswered. */
+function besideTime(proposal: ChatResult, timed: TurnTime, lead: string | null, askedAi: boolean): { lead: string | null; team: boolean } {
+  const ai = lead ?? (askedAi ? REPLY_AI_DISCLOSURE : null);
+  if (!asksBesides(timed.rest, candidateAsked, sentencesOf)) return { lead: ai, team: false };
+  const text = (proposal.kind === 'reply' || proposal.kind === 'handoff') && typeof proposal.text === 'string' ? proposal.text : '';
+  const words = wordsBeside(text, sentencesOf, MAX_LEAD - (ai === null ? 0 : ai.length + 1));
+  return { lead: words === null ? ai : ledText(ai, words, MAX_LEAD), team: words === null || proposal.kind !== 'reply' };
+}
+/** 0261 whatsapp_natural_settle_led takes no longer line. */
+const MAX_LEAD = 300;
+
 /**
  * M063: settle a `schedule` turn. The model's words are never used: the strict reader reads the candidate's
  * trailing messages, newest first; the first that is not `none` decides. One `chatSettleBook`; without it
@@ -601,11 +678,14 @@ async function settleBook(
   history: readonly ChatMessage[],
   clock: () => Date,
   lead: string | null,
+  /** T1, T2: the time found in the turn (natural-when.ts); `team`: something in it stays unanswered. */
+  timed: CallTimeAsked | null = null,
+  team = false,
 ): Promise<string> {
   const now = clock().toISOString();
   let kind: 'at' | 'refused' | 'none' = 'none';
   let arg: string | null = null;
-  for (let i = history.length - 1; i >= 0 && history[i]!.from === 'candidate'; i -= 1) {
+  for (let i = history.length - 1; timed === null && i >= 0 && history[i]!.from === 'candidate'; i -= 1) {
     const read = readCallTime(history[i]!.text, now);
     if (read.kind === 'at') {
       kind = 'at';
@@ -618,15 +698,21 @@ async function settleBook(
       break;
     }
   }
-  deps.log?.('whatsapp_chat_book', { code: kind });
+  if (timed === null) deps.log?.('whatsapp_chat_book', { code: kind });
   const xpp = phoneParsingHeld(deps);
-  const when = kind === 'none' && item.times === true ? everydayTime(history, now) : null;
+  // the list alone has no mark for the team; "ask" is the list too (0261 `whatsapp_natural_when_time`)
+  const when = timed !== null ? timed.when ?? (team ? { k: 'ask' as const } : null)
+    : kind === 'none' && item.times === true ? everydayTime(history, now) : null;
   const again = deps.store.chatSettleAgain;
   if (when !== null && typeof again === 'function') {
-    const settled = await settleLed(deps.store, item, 'again', { xpp, when }, lead, now, () => again(item.thread_id, item.claimed_at, xpp, now, false, when));
+    const settled = await settleLed(deps.store, item, 'again', team ? { xpp, team, when } : { xpp, when }, lead, now, () => again(item.thread_id, item.claimed_at, xpp, now, team, when));
     if (settled.status === 'ok') return `times_${typeof settled.sent === 'string' && /^[a-z0-9_]{1,40}$/.test(settled.sent) ? settled.sent : 'unknown'}`;
     if (settled.status === 'superseded') return 'superseded';
     deps.log?.('whatsapp_chat_times_unsettled', { code: typeof settled.status === 'string' ? settled.status : 'bad_answer' });
+  }
+  if (timed?.when?.k === 'at') {
+    kind = 'at';
+    arg = timed.when.slot;
   }
   const book = deps.store.chatSettleBook;
   if (typeof book === 'function') {
