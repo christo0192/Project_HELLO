@@ -36,7 +36,7 @@
 -- RE-DECLARED, each body as it was plus hunks marked 0261 that only add lines (the strip-back test takes them out again):
 --   from 0260: whatsapp_natural_voice_set, whatsapp_natural_switch_state, whatsapp_natural_kind, whatsapp_natural_open_ask,
 --              whatsapp_natural_wish, whatsapp_natural_pick, whatsapp_natural_route, whatsapp_natural_claim,
---              whatsapp_natural_lexy_claim, whatsapp_natural_settle, whatsapp_natural_ack_code,
+--              whatsapp_natural_lexy_claim, whatsapp_natural_settle, whatsapp_natural_else_form, whatsapp_natural_ack_code,
 --              whatsapp_book_gate
 --   from 0246: whatsapp_book_ask, phone_whatsapp_gate
 --   one changed line, marked `ai line` (a reply with the AI line in front of it counts as its fixed text too):
@@ -413,6 +413,8 @@ begin
     v_held := screening_v2.whatsapp_natural_hold_until(p_thread_id, v_hold, false, p_now);
   elsif v_k = 'ask' then
     v_held := screening_v2.whatsapp_natural_hold_until(p_thread_id, coalesce(v_hold, p_now + interval '2 hours'), true, p_now);
+  elsif v_k = 'at' then   -- also when a colleague holds the chat and nobody asks "shall I call you at ...?" (N112)
+    v_held := screening_v2.whatsapp_natural_hold_until(p_thread_id, screening_v2.whatsapp_book_slot(p_when ->> 'slot'), false, p_now);
   end if;
   -- a colleague holds the chat: the call waits, they answer
   if exists (select 1 from screening_v2.whatsapp_threads t where t.id = p_thread_id and t.staff_quiet_until > p_now) then
@@ -453,6 +455,7 @@ as $$
     when 'refused' then screening_v2.whatsapp_natural_hold_until(p_thread_id, screening_v2.whatsapp_book_slot(p_when ->> 'hold'), false, p_now)
     when 'ask' then screening_v2.whatsapp_natural_hold_until(
                       p_thread_id, coalesce(screening_v2.whatsapp_book_slot(p_when ->> 'hold'), p_now + interval '2 hours'), true, p_now)
+    when 'at' then screening_v2.whatsapp_natural_hold_until(p_thread_id, screening_v2.whatsapp_book_slot(p_when ->> 'slot'), false, p_now)
     else false end;
 $$;
 
@@ -652,6 +655,7 @@ as $$
 declare
   v_words text[];
   v_hi    integer;
+  v_weak  integer;
 begin
   if p_text ~ '[ऀ-ॿ]' then
     return 'hi';
@@ -659,7 +663,9 @@ begin
   v_words := array(select m[1] from regexp_matches(lower(translate(coalesce(p_text, ''), '''’', '')), '([a-z]+)', 'g') m);
   select count(*) into v_hi from unnest(v_words) w where w = any (string_to_array(
     'hai|hain|kya|nahi|nhi|kitna|kitni|kaise|kab|kahan|mujhe|aap|aapka|batao|bataiye|hoga|hogi|karna|karu|yaar|bhai|chahiye|milega|milegi|kuch|mein|toh|bhi|abhi|kaam|theek|acha|accha|ji|haan|na|ka|ki|ke|se|ko|par|ho|gaya|gayi|gaye|hoon|hu|raha|rahi|rahe|aayega|aayegi|hone|hona|samjhu|samjha|karo|kar|lo|diya|dijiye|kijiye|sakte|sakti|wala|wali|haath|mera|meri|mere|tum|aapko|kal|aaj|pehle|baad', '|'));
-  if v_hi >= 2 then
+  -- names, English words and small words: in a message of four words or more they do not say Hinglish on their own (N80)
+  select count(*) into v_weak from unnest(v_words) w where w in ('diya', 'kar', 'lo', 'ho', 'par', 'se', 'na');
+  if v_hi >= 2 and not (cardinality(v_words) >= 4 and v_weak = v_hi) then
     return 'hi';
   end if;
   if v_hi = 0 and cardinality(v_words) >= 3 and array_to_string(v_words, ' ') not in (
@@ -690,6 +696,24 @@ as $$
      where x.v is not null
      order by x.created_at desc, x.seq desc nulls last
      limit 1), 'en');
+$$;
+
+-- N80: the newest cycle of this application has a live appointment that the candidate did not book on WhatsApp.
+create or replace function screening_v2.whatsapp_natural_team_call(p_thread_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select exists (
+    select 1 from screening_v2.phone_appointments ap
+     where ap.status in ('scheduled', 'confirmed') and ap.source is distinct from 'candidate_whatsapp'
+       and ap.engagement_id = (select e.id from screening_v2.phone_engagements e
+                                 join screening_v2.whatsapp_threads t on t.application_link_id = e.application_link_id
+                                where t.id = p_thread_id
+                                and not (e.inbound_only and e.terminal_at is null)
+                                order by e.cycle_number desc, e.created_at desc, e.id desc limit 1));
 $$;
 
 -- p_fn and p_args as for whatsapp_natural_settle, which decides everything and does everything. The line changes no state:
@@ -749,6 +773,7 @@ $$;
 -- cycle. True: no call of this cycle goes out, whoever booked it, and the candidate page says why. Read only; no switch.
 -- The "no" counts from the moment we answered it: answer_at is when they tapped, tap_outcome_at when we handled the press, so
 -- a press just before the "no" would look later (N103).
+-- A second "no" after such a press changes no answer, but we say "We won't call you" once more: that reply counts too (N112).
 -- A cold lead is as today: after the "no" only a yes of theirs frees a call, so nothing else is looked at.
 create or replace function screening_v2.whatsapp_said_no(p_engagement_id uuid)
 returns boolean
@@ -761,7 +786,9 @@ as $$
     select 1 from screening_v2.phone_engagements e
       join screening_v2.ashby_application_links l on l.id = e.application_link_id
       join screening_v2.whatsapp_threads t on t.application_link_id = l.id
-      cross join lateral (select greatest(t.answer_at, t.closed_at) as said_at) n
+      cross join lateral (select greatest(t.answer_at, t.closed_at, (
+        select max(m.created_at) from screening_v2.whatsapp_messages m
+         where m.thread_id = t.id and m.purpose = 'reply' and m.reply_code = 'not_interested')) as said_at) n
      where e.id = p_engagement_id and t.lane in ('warm', 'cold') and t.answer = 'no'
        and (l.call_lane is not distinct from 'cold' or (
        e.created_at <= n.said_at
@@ -852,6 +879,9 @@ as $$
     when p_code = 'nat_role' then 'role'
     when p_code = 'lexy_confirm_no' then 'lx_not_int'
     when p_code = 'lexy_confirm_stop' then 'lx_stop'
+    -- ▼ 0261 times no detail
+    when p_code = 'chat' and screening_v2.whatsapp_natural_else_form(p_body) then 'chat_q'
+    -- ▲ 0261 times no detail
     when p_code = 'chat' then case when p_body ~ '\?[^[:alnum:]]*$' then 'chat_q' end
     when p_code like 'bkok\_%' or p_code like 'bkmoved\_%' or p_code like 'bkhave\_%' or p_code like 'bktaken\_%'
       or p_code in ('bkcancelled', 'bknone', 'stop', 'not_interested', 'tomorrow', 'no_more_deferrals', 'late_yes',
@@ -860,6 +890,35 @@ as $$
                     'nat_still', 'nat_done', 'nat_none', 'lexy_booked', 'lexy_booked_info', 'lexy_cancel_how',
                     'lexy_not_interested', 'lexy_link') then 'said'
   end;
+$$;
+
+create or replace function screening_v2.whatsapp_natural_else_form(p_body text)
+returns boolean
+language sql
+immutable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select coalesce((regexp_match(p_body, '([^.!?' || chr(10) || ']*)\?[^[:alnum:]]*$'))[1]
+    ~* '(anything|something) else|any (other|more|further)|any questions?|other questions?|aur kuch|kuch aur|koi (aur )?sawaa?l',
+    -- ▼ 0261 times no detail
+    -- N112: the second sentence of "I don't have that detail here" and "That one I don't know either": it offers more
+    -- about the role, so a "no" to it is a goodbye. The same sentences are in the API (a test compares them).
+    exists (select 1 from unnest(array['I can tell you more about the role.',
+                               'I can tell you more about the role or set a time for the call.',
+                               'You can ask me anything else about the role.',
+                               'You can ask me about the work or the location.',
+                               'You can ask me about the work.',
+                               'You can ask me about the location.',
+                               'Main role ke baare mein aur bata sakti hoon.',
+                               'Main role ke baare mein aur bata sakti hoon, ya call ka time set kar sakti hoon.',
+                               'Aap role ke baare mein kuch aur pooch sakte hain.',
+                               'Aap kaam ya location ke baare mein pooch sakte hain.',
+                               'Aap kaam ke baare mein pooch sakte hain.',
+                               'Aap location ke baare mein pooch sakte hain.']) as x
+             where right(regexp_replace(p_body, '\s+$', ''), length(x)) = x),
+    -- ▲ 0261 times no detail
+    false);
 $$;
 
 create or replace function screening_v2.whatsapp_natural_open_ask(
@@ -1124,6 +1183,11 @@ begin
                    else 'lexy_unknown' end;
   elsif p_action = 'no' and v_thr.answer is not distinct from 'no' then
     v_code := 'not_interested';
+    -- ▼ 0261 times no kept
+    -- N112: the question "are you not interested?" is answered with it
+    update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null, updated_at = p_now
+     where id = v_thr.id and pending_confirm = 'no';
+    -- ▲ 0261 times no kept
   else
     v_code := screening_v2.whatsapp_natural_ack_code(v_thr.id, coalesce(p_item ->> 'book_xpp', '') = 'true', p_now);
     if v_code in ('confirm_stop', 'lexy_confirm_stop') then
@@ -1313,6 +1377,11 @@ begin
   if v_when is not null and (coalesce(p_paused, false) or exists (
        select 1 from screening_v2.whatsapp_threads t where t.recipient_sha256 = p_from and t.staff_quiet_until > p_now)) then
     perform screening_v2.whatsapp_natural_when_hold(v_open[1], v_when, p_now);
+  elsif v_kind = 'text' and p_item -> 'book' ->> 'kind' = 'at' and screening_v2.whatsapp_natural_times_on()
+        and screening_v2.whatsapp_book_on() and exists (
+          select 1 from screening_v2.whatsapp_threads t where t.recipient_sha256 = p_from and t.staff_quiet_until > p_now) then
+    perform screening_v2.whatsapp_natural_when_hold(
+      v_open[1], jsonb_build_object('k', 'at', 'slot', p_item -> 'book' ->> 'slot'), p_now);   -- "call me at 6 pm" (N112)
   end if;
   -- ▲ 0261 times pick quiet
   -- paused, or a colleague holds one of the threads: as before (kept for the team, no reply)
@@ -1528,6 +1597,16 @@ begin
   if v_ans is null and p_action = 'other' and coalesce(p_item -> 'book' ->> 'kind', '') not in ('at', 'refused') then
     return null;
   end if;
+  -- ▼ 0261 times route quiet
+  -- "call me at 6 pm" while a colleague holds the chat: they answer, nobody asks "shall I call you at 6?", and a due call
+  -- does not ring before 6 all the same (N112)
+  if v_ans is null and p_action in ('other', 'yes') and coalesce(p_item ->> 'tap', '') <> 'true'
+     and p_item -> 'book' ->> 'kind' = 'at' and v_thr.staff_quiet_until > p_now and not v_lexy and v_call = 'live'
+     and screening_v2.whatsapp_natural_times_on() and screening_v2.whatsapp_book_on() then
+    perform screening_v2.whatsapp_natural_when_hold(
+      v_thr.id, jsonb_build_object('k', 'at', 'slot', p_item -> 'book' ->> 'slot'), p_now);
+  end if;
+  -- ▲ 0261 times route quiet
   -- 4. messages are waiting for an answer: only a STOP acts; everything else is part of the same burst
   if coalesce(p_chat, false) and not coalesce(p_paused, false)
      and (v_thr.chat_pending_at is not null
@@ -1646,6 +1725,15 @@ begin
     -- ▲ 0261 times hinglish yes
     if v_fresh and (v_ans = 'not_int' or (v_ans = 'yes' and v_plain)) then
       v_done := screening_v2.whatsapp_apply_action(v_thr.id, 'no', 'button', p_at, p_paused, p_chat, p_now);
+      -- ▼ 0261 times no kept
+      -- N112: they had said no before (then a press or a booking freed the call): the call is off again, and they are told
+      if v_done = 'no_again' and not v_lexy then
+        update screening_v2.whatsapp_threads
+           set pending_confirm = null, pending_confirm_at = null, updated_at = p_now
+         where id = v_thr.id and pending_confirm = 'no';
+        return screening_v2.whatsapp_natural_say(v_thr.id, 'not_interested', p_now);
+      end if;
+      -- ▲ 0261 times no kept
       if not v_lexy then
         update screening_v2.whatsapp_threads set answer_source = 'confirm'
          where id = v_thr.id and v_done = 'no' and answer = 'no';
@@ -1721,6 +1809,16 @@ begin
   if v_over then
     if v_ans in ('no', 'not_int') then
       if v_thr.answer is not distinct from 'no' or v_thr.closed_reason = 'whatsapp_not_interested' then
+        -- ▼ 0261 times no again
+        -- N112: they said no, and a later press or booking freed the call: it can go out again, so this no is asked about
+        -- (the question holds every call). Else there is nothing to say.
+        if v_call = 'live' and exists (
+             select 1 from screening_v2.phone_engagements e
+              where e.application_link_id = v_thr.application_link_id and e.terminal_at is null
+                and not screening_v2.whatsapp_said_no(e.id) and not (e.inbound_only and e.terminal_at is null)) then
+          return screening_v2.whatsapp_natural_ask_no(v_thr.id, p_at, p_now);
+        end if;
+        -- ▲ 0261 times no again
         return 'nat_quiet';
       end if;
       if v_ans = 'not_int' and p_action = 'no' and v_thr.lane = 'cold' then
@@ -1936,6 +2034,10 @@ begin
       'hinglish', screening_v2.whatsapp_natural_hinglish_on(),
       -- ▲ 0261 times hinglish claim
       'call', v_call,
+      -- ▼ 0261 times team call
+      -- N80: our team set the time of the live call: the chat cannot change it, so she does not offer to
+      'team_call', screening_v2.whatsapp_natural_team_call(v_id),
+      -- ▲ 0261 times team call
       'time_open', v_call = 'live' and v_q ->> 'kind' = 'book' and not (v_q ->> 'old')::boolean and screening_v2.whatsapp_book_on(),
       'chat', screening_v2.whatsapp_natural_history(v_id, p_now),
       'mid_sha', (select r.provider_sha256 from screening_v2.whatsapp_inbound_receipts r
@@ -2968,12 +3070,14 @@ comment on function screening_v2.set_whatsapp_natural_hinglish_switch(boolean, i
   '0261 "Hinglish replies": the owner''s switch, compare-and-set on version, one audit row.';
 comment on function screening_v2.whatsapp_natural_text_voice(text) is
   '0261 "Hinglish replies": what language one typed message is in: hi, en, or null when it does not say.';
+comment on function screening_v2.whatsapp_natural_team_call(uuid) is
+  '0261 (N80): the live call of this application has a time that the candidate did not book on WhatsApp.';
 comment on function screening_v2.whatsapp_natural_voice_for(uuid) is
   '0261 "Hinglish replies": the language of a chat, from the candidate''s newest typed message that says one.';
 comment on function screening_v2.whatsapp_natural_settle_led(uuid, timestamptz, text, jsonb, text, timestamptz) is
   '0261 (N70): whatsapp_natural_settle, with the approved AI line in front of the fixed text it sends.';
 comment on function screening_v2.whatsapp_said_no(uuid) is
-  '0261 (N81): they tapped "Not interested" after this cycle''s call was planned or booked, and nothing later asks for a '
+  '0261 (N81, N112): they tapped "Not interested", or we told them so again, after this cycle''s call was planned or booked, and nothing later asks for a '
   'call. The gate refuses every call of the cycle; the candidate page says it.';
 do $$
 declare f regprocedure;

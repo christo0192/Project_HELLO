@@ -1,0 +1,45 @@
+/**
+ * The sentences of the check of the fixes of release B (N112), each with what it must mean on Saturday 26 December 2026,
+ * 14:00 IST. The rule stays: a call is never earlier than what they said.
+ */
+type Row = readonly [text: string, meaning: string];
+
+/** F3: why they are busy, then the time they want: that is the window, not the time they are busy. */
+export const N112_WISH_BESIDE_BUSY: readonly Row[] = [
+  ['busy now, 5 to 6 is good', 'win d0 17:00-18:00'], ['i am in office, 6 to 7 pm', 'win d0 18:00-19:00'], ['driving now, 4 to 5 ok', 'win d0 16:00-17:00'],
+  ['in office, 6 to 7 works', 'win d0 18:00-19:00'], ['busy now 5 to 6 is fine', 'win d0 17:00-18:00'], ['in a meeting now 5 to 6 please', 'win d0 17:00-18:00'],
+  ['office mein hoon, 5 se 6 theek hai', 'win d0 17:00-18:00'], ['office mein hoon, 5 se 6', 'win d0 17:00-18:00'], ['class hai, 5 se 6', 'win d0 17:00-18:00'],
+];
+
+/** F3: ... and without the comma or such a word it is why they cannot talk, as before. */
+export const N112_STILL_BUSY: readonly Row[] = [
+  ['i am in a meeting from 3 to 4', 'ask hold 16:00'], ['busy from 4 to 6', 'ask hold 18:00'], ['i am in office 6 to 7 pm', 'ask hold 19:00'],
+  ['sorry, i am in a meeting from 3 to 4', 'ask hold 16:00'], ['i have a class from 5 to 6, sorry', 'ask hold 18:00'], ['in a meeting, from 3 to 4', 'ask hold 16:00'],
+  // over already: only the question
+  ['in a meeting from 10 to 11', 'ask'],
+];
+
+/** F4: with a colon before "hours", "hrs" or "baje" it is a time of day, not a length of time. */
+export const N112_CLOCK_HOURS: readonly Row[] = [
+  ['call after 17:00 hours', 'after d0 17:00'], ['after 18:00 hrs', 'after d0 18:00'], ['after 5:30 hrs', 'after d0 17:30'], ['call me after 17:30hrs', 'after d0 17:30'],
+  ['after 5:30 baje', 'after d0 17:30'], ['between 17:00 hrs and 18:00 hrs', 'win d0 17:00-18:00'],
+  // a length of time stays one
+  ['call me in 1:30 hours', 'after d0 15:30'],
+  ['after 1.30 hours', 'after d0 15:30'], ['call me after 2.5 hrs', 'after d0 16:30'], ['after 2 hours', 'after d0 16:00'],
+];
+
+/** The approved second sentences of "I don't have that detail here." and "That one I don't know either." (T14, T15). */
+export const N112_NO_DETAIL_OFFERS: readonly string[] = [
+  'I can tell you more about the role.',
+  'I can tell you more about the role or set a time for the call.',
+  'You can ask me anything else about the role.',
+  'You can ask me about the work or the location.',
+  'You can ask me about the work.',
+  'You can ask me about the location.',
+  'Main role ke baare mein aur bata sakti hoon.',
+  'Main role ke baare mein aur bata sakti hoon, ya call ka time set kar sakti hoon.',
+  'Aap role ke baare mein kuch aur pooch sakte hain.',
+  'Aap kaam ya location ke baare mein pooch sakte hain.',
+  'Aap kaam ke baare mein pooch sakte hain.',
+  'Aap location ke baare mein pooch sakte hain.',
+];

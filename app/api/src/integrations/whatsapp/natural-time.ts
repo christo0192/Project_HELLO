@@ -120,6 +120,8 @@ function wordsOf(text: string): string[] | null {
     .replace(/[–—]/g, '-');
   s = s.replace(/\s+/g, ' ');
   if (/[^a-z0-9ऀ-ॿ:;.,!?\- ]/u.test(s)) return null;
+  // "17:00 hours", "5:30 hrs": with a colon it is a time of day (N112); "in 1:30 hours" is still a length of time
+  s = s.replace(/(?<!\b(?:in|within) )(?<![\d:.])(\d{1,2}:\d{2})\s*(?:hours?|hrs?)(?![a-z])/g, '$1');
   // "1.5 hours", "1.30 ghante"
   s = s.replace(/(?<![\d:.])(\d{1,2})[.:](\d{1,2})\s*(?:hours?|hrs?|ghant[aeo]|घंटा|घंटे)(?![a-zऀ-ॿ])/g, (_m, h: string, f: string) => {
     const part = f.length === 2 && !/^(?:25|50|75)$/.test(f) ? Number(f) : Math.round(Number(`0.${f}`) * 60);
@@ -567,6 +569,9 @@ function notAboutACall(line: string, text: string): boolean {
   return CAN_WORK.test(line) || (!/\b(?:free|available|busy|meeting)\b/.test(line) && (MY_AGE.test(line) || (I_DID.test(text) && !/\bwill\b/.test(line))));
 }
 
+/** "Busy now, 5 to 6 is good", "in office, 6 to 7 pm": a comma before the hours, or such a word after them: the time they want (N112). */
+const BUSY_THEN_WISH = new RegExp(`\\b(?:${[...BUSY].join('|')})\\b[^\\d,]*,(?!\\s*from\\b)[^\\d]*\\d`, 'i');
+const WISH_WORD = /\d.*\b(?:good|ok|okay|works|fine|please|theek)\b/;
 /**
  * "In a meeting from 3 to 4", "busy 4 to 6", "I work from 9 to 6": why they cannot talk, never the window for the call
  * (N103). Not before its end when that is today; on another day, or over already, only the question. Null: no such sentence.
@@ -665,9 +670,11 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
     const toks = tokensOf(words.filter((x) => !(question && (x === 'will' || x === 'would' || x === 'u'))));
     if (toks.some((t) => typeof t === 'string' && OTHER_TOPIC.has(t))) return NONE;
     const busy = busyRange(toks, words, now);
-    if (busy !== null) return busy;
-    const shape = shapeOf(toks, now, words.some((x) => /^(karo|karna|kar|karlo|kardo|krna|kro|krdo|kariye|kijiye|dijiye|talk|baat)$/.test(x)));
+    // "busy now, 5 to 6 is good": the hours alone are the wish; hours that cannot be read stay why they cannot talk
+    if (busy !== null && !(BUSY_THEN_WISH.test(text) || WISH_WORD.test(words.join(' ')))) return busy;
+    const shape = shapeOf(busy === null ? toks : toks.filter((t) => typeof t === 'string' || (t.c !== 'busy' && t.c !== 'now')), now, words.some((x) => /^(karo|karna|kar|karlo|kardo|krna|kro|krdo|kariye|kijiye|dijiye|talk|baat)$/.test(x)));
     if (shape === null) {
+      if (busy !== null) return busy;
       if (!unreadWish(toks, question)) return NONE;
       // with a word we do not know: the time or the length of time they said, not our two hours. Of several the longest
       const waits = toks.filter((t) => typeof t === 'object' && t.c === 'wait') as Array<{ min: number }>;
@@ -685,7 +692,7 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
       if ('slot' in one) return { k: 'win', from: one.slot, to: slotAt(instant(nowOf(upTo(start, BOOK_SLOT_MINUTES)).day, CLOSE)) };
       return one.why === 'too_far' ? { k: 'refused', why: one.why } : { k: 'refused', why: one.why, hold: slotAt(upTo(start, BOOK_SLOT_MINUTES)) };
     }
-    const bare = shape.bare ? { bare: true as const } : {};
+    const bare = shape.bare && busy === null ? { bare: true as const } : {};
     // between midnight and 5 AM "kal" may be the coming morning: never guess. Not before that hour today is sure
     const guess = shape.rel && shape.day === 1 && now.min < 5 * 60;
     if (shape.at !== null) {

@@ -6,10 +6,11 @@
  * is pinned here. The behaviour on rows is proven by app/supabase/tests/whatsapp_natural_times_assert.sql and, with
  * two connections, whatsapp_natural_times_race.sql (scripts/test-whatsapp-natural.sh).
  */
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { N112_NO_DETAIL_OFFERS } from './fixtures/whatsapp-times-n112.js';
 
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations/', import.meta.url));
 const FILE = '0261_whatsapp_natural_times.sql';
@@ -66,22 +67,23 @@ const NEW_FUNCTIONS = [
   'whatsapp_natural_when_hold', 'whatsapp_natural_time_route', 'whatsapp_natural_soft', 'whatsapp_natural_hinglish_on',
   'set_whatsapp_natural_hinglish_switch', 'whatsapp_natural_text_voice', 'whatsapp_natural_voice_for', 'whatsapp_natural_settle_led',
   'whatsapp_natural_callable', 'whatsapp_natural_now_said',
-  'whatsapp_said_no',
+  'whatsapp_said_no', 'whatsapp_natural_team_call',
 ];
 
 const REDECLARED: [name: string, from: string, tags: string[]][] = [
   ['whatsapp_natural_voice_set', '0260', ['hinglish voice']],
   ['whatsapp_natural_switch_state', '0260', ['state']],
-  ['whatsapp_natural_kind', '0260', ['kind']],
+  ['whatsapp_natural_kind', '0260', ['kind', 'no detail']],
+  ['whatsapp_natural_else_form', '0260', ['no detail']],
   ['whatsapp_natural_open_ask', '0260', ['hinglish ask']],
   ['whatsapp_natural_wish', '0260', ['wish']],
   ['whatsapp_natural_open_threads', '0260', ['callable']],
   ['whatsapp_natural_once', '0260', ['once']],
-  ['whatsapp_natural_tap', '0260', ['now declare', 'now once', 'now again']],
+  ['whatsapp_natural_tap', '0260', ['no kept', 'now declare', 'now once', 'now again']],
   ['whatsapp_book_gate', '0260', ['said no']],
   ['whatsapp_natural_pick', '0260', ['pick declare', 'pick', 'pick acts', 'pick notice', 'pick quiet']],
-  ['whatsapp_natural_route', '0260', ['route declare', 'route', 'hinglish yes']],
-  ['whatsapp_natural_claim', '0260', ['claim planned', 'claim', 'hinglish claim']],
+  ['whatsapp_natural_route', '0260', ['route declare', 'route', 'route quiet', 'hinglish yes', 'no again', 'no kept']],
+  ['whatsapp_natural_claim', '0260', ['claim planned', 'claim', 'hinglish claim', 'team call']],
   ['whatsapp_natural_lexy_claim', '0260', ['hinglish claim']],
   ['whatsapp_natural_settle', '0260', ['settle', 'settle end']],
   ['whatsapp_natural_ack_code', '0260', ['ack']],
@@ -139,8 +141,8 @@ describe('the re-declared functions are their newest earlier body plus marked hu
     for (const n of NEW_FUNCTIONS) expect(before, n).not.toContain(`function screening_v2.${n}(`);
   });
 
-  it('N49: leaves the planner and every rule of a call alone (N103 adds one exception to the gate)', () => {
-    for (const n of ['whatsapp_plan', 'whatsapp_tap_press', 'schedule_phone_appointment', 'whatsapp_record_inbound',
+  it('N49, N112: leaves the planner, the booking entry and every rule of a call alone (N103 adds one exception to the gate)', () => {
+    for (const n of ['whatsapp_plan', 'whatsapp_tap_press', 'schedule_phone_appointment', 'whatsapp_record_inbound', 'whatsapp_book_apply',
       'phone_due_row_dialable', 'phone_due_sibling_blocked', 'phone_engagement_reached_dials', 'phone_route_admit', 'admit_phone_attempt']) {
       expect(declared(SQL), n).not.toContain(n);
     }
@@ -154,6 +156,19 @@ describe('the rules in the text', () => {
     for (const [fn, col] of [['whatsapp_natural_times_on', 'natural_times_on'], ['whatsapp_natural_hinglish_on', 'natural_hinglish_on']] as const) {
       expect(code(bodyIn(SQL, fn)).replace(/\s+/g, ' '), fn).toMatch(new RegExp(`natural_on and (\\w+\\.)?${col}`));
     }
+  });
+
+  it('N112: a "no" to the offer in "I don\'t have that detail" is a goodbye: the database knows exactly those sentences', () => {
+    const list = /unnest\(array\[([\s\S]*?)\]\) as x/.exec(code(bodyIn(SQL, 'whatsapp_natural_else_form')))![1]!;
+    const known = [...list.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1]!.replace(/''/g, "'"));
+    expect(known).toEqual(N112_NO_DETAIL_OFFERS);
+  });
+
+  // The API sends them from the release with the new wording on. From then on its file is there and is compared too.
+  const drafts = fileURLToPath(new URL('../integrations/whatsapp/texts-natural-draft.ts', import.meta.url));
+  it.runIf(existsSync(drafts))('N112: and they are the sentences the API sends', () => {
+    const offers = [...readFileSync(drafts, 'utf8').matchAll(/^export const NATURAL_(?:NO_DETAIL_ROLE|ASK_(?:ELSE|WORK|PLACE))\w* = '([^']+)';$/gm)].map((m) => m[1]!);
+    expect([...offers].sort()).toEqual([...N112_NO_DETAIL_OFFERS].sort());
   });
 
   it('nothing new books, calls, opts out or closes: a hold only makes a call later', () => {
@@ -237,7 +252,7 @@ describe('the prod drift checks, the docker harness and CI', () => {
     expect(A).toMatch(/\nbegin;\n/);
     expect(A.trimEnd().endsWith('rollback;')).toBe(true);
     expect(A).toContain('\n-- @helpers here\n');
-    for (const s of ['T00_N47_switch', 'T01_N47_times_off', 'T02_N16_window', 'T08_soft_no', 'T09_N63_hold', 'T10_N47_hinglish', 'T11_N70_ai_line', 'T15_N103']) {
+    for (const s of ['T00_N47_switch', 'T01_N47_times_off', 'T02_N16_window', 'T08_soft_no', 'T09_N63_hold', 'T10_N47_hinglish', 'T11_N70_ai_line', 'T15_N103', 'T16_N112', 'T17_N112_no_detail', 'T18_N112_typed_no']) {
       expect(A, s).toContain(`'${s}'`);
     }
   });

@@ -9,6 +9,7 @@ import { readTimeWish } from '../integrations/whatsapp/natural-time.js';
 import { NEW_FORTY } from './fixtures/whatsapp-times-new40.js';
 import * as n90 from './fixtures/whatsapp-times-n90.js';
 import * as n103 from './fixtures/whatsapp-times-n103.js';
+import * as n112 from './fixtures/whatsapp-times-n112.js';
 import { PROBE_PHRASES } from './fixtures/whatsapp-times-probe133.js';
 
 const IST = 330 * 60_000;
@@ -141,6 +142,13 @@ describe('N103: never earlier than what they said', () => {
   it.each(n103.N103_LENGTHS)('a length of time, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
   it.each(n103.N103_STILL_A_CALL)('still about the call, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
   it.each(n103.N103_NOT_A_CALL)('not about the call: %s', (text) => expect(meaning(text, sat)).toBe('none'));
+});
+
+describe('N112: a wish beside "busy", and a clock with "hours"', () => {
+  const sat = '2026-12-26T08:30:00.000Z'; // 14:00 IST
+  it.each(n112.N112_WISH_BESIDE_BUSY)('the time they want, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
+  it.each(n112.N112_STILL_BUSY)('why they cannot talk, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
+  it.each(n112.N112_CLOCK_HOURS)('a colon is a clock, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
 });
 
 describe('N17: never', () => {
