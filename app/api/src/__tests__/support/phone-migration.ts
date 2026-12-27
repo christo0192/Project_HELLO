@@ -121,14 +121,22 @@ export const MIGRATION_0257_PATH = fileURLToPath(
 export const MIGRATION_0257 = readFileSync(MIGRATION_0257_PATH, 'utf8');
 
 // 0265 (a caller's own time before the consent line) re-declares schedule_phone_appointment from 0257 BYTE FOR
-// BYTE plus blocks marked `M065 inbound own time` (m065-own-time.test.ts), so it sits FIRST.
+// BYTE plus blocks marked `M065 inbound own time` (m065-own-time.test.ts), so it sits before 0257.
 export const MIGRATION_0265_PATH = fileURLToPath(
   new URL('../../../../supabase/migrations/0265_phone_inbound_own_time.sql', import.meta.url),
 );
 
 export const MIGRATION_0265 = readFileSync(MIGRATION_0265_PATH, 'utf8');
 
-/** A body without the blocks 0256, 0257 and 0265 added: what the tests of the earlier migrations compare against. */
+// 0266 (the same rule where the time is confirmed on the call itself) re-declares confirm_candidate_voice_callback
+// from 0257 BYTE FOR BYTE plus blocks with the same mark, so it sits FIRST.
+export const MIGRATION_0266_PATH = fileURLToPath(
+  new URL('../../../../supabase/migrations/0266_phone_inbound_own_time_confirm.sql', import.meta.url),
+);
+
+export const MIGRATION_0266 = readFileSync(MIGRATION_0266_PATH, 'utf8');
+
+/** A body without the blocks 0256, 0257, 0265 and 0266 added: what the tests of the earlier migrations compare against. */
 export const withoutInboundBlocks = (body: string): string =>
   body.replace(/[ ]*-- ▼ M065 inbound [^\n]*\n[\s\S]*?-- ▲ M065 inbound [^\n]*\n/g, '');
 
@@ -555,6 +563,8 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0266 — a caller's own time, confirmed on the call: confirm_candidate_voice_callback (0257 + marked blocks).
+    { name: '0266', sql: MIGRATION_0266 },
     // 0265 — a caller's own time: schedule_phone_appointment (0257 + marked blocks).
     { name: '0265', sql: MIGRATION_0265 },
     // 0257 — requests on an inbound screening: twelve bodies, each its newest one plus marked blocks.

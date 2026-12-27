@@ -201,31 +201,33 @@ describe('0130 registration and frame', () => {
     // 0255 (the put-back of a booked call) re-declares abandon_phone_attempt_infra, so it sits second.
     // 0256 (a candidate calls in) re-declares eight phone bodies plus marked blocks, so it sits first.
     // 0257 (requests on an inbound screening) re-declares three of these bodies plus marked blocks, so it sits first.
-    // 0265 (a caller's own time) re-declares schedule_phone_appointment from 0257 plus marked blocks, so it sits first.
-    expect(names[0]).toBe('0265');
-    expect(names[1]).toBe('0257');
-    expect(names[2]).toBe('0256');
-    expect(names[3]).toBe('0255');
-    expect(names[4]).toBe('0254');
-    expect(names[5]).toBe('0252');
-    expect(names[6]).toBe('0246');
-    expect(names[7]).toBe('0215');
-    expect(names[8]).toBe('0212');
-    expect(names[9]).toBe('0208');
-    expect(names[10]).toBe('0199');
-    expect(names[11]).toBe('0195');
-    expect(names[12]).toBe('0168');
-    expect(names[13]).toBe('0130');
-    expect(names[14]).toBe('0125');
+    // 0265 and 0266 (a caller's own time) re-declare schedule_phone_appointment and confirm_candidate_voice_callback from
+    // 0257 plus marked blocks, so they sit first.
+    expect(names[0]).toBe('0266');
+    expect(names[1]).toBe('0265');
+    expect(names[2]).toBe('0257');
+    expect(names[3]).toBe('0256');
+    expect(names[4]).toBe('0255');
+    expect(names[5]).toBe('0254');
+    expect(names[6]).toBe('0252');
+    expect(names[7]).toBe('0246');
+    expect(names[8]).toBe('0215');
+    expect(names[9]).toBe('0212');
+    expect(names[10]).toBe('0208');
+    expect(names[11]).toBe('0199');
+    expect(names[12]).toBe('0195');
+    expect(names[13]).toBe('0168');
+    expect(names[14]).toBe('0130');
+    expect(names[15]).toBe('0125');
     expect(names.filter((n) => n === '0130')).toHaveLength(1);
-    expect(PHONE_MIGRATIONS[13].sql).toBe(MIGRATION_0130);
-    expect(PHONE_MIGRATIONS[8].sql).not.toContain('create or replace function screening_v2.admit_phone_attempt(');
-    expect(PHONE_MIGRATIONS[8].sql).toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
-    expect(PHONE_MIGRATIONS[9].sql).toContain('create or replace function screening_v2.admit_phone_attempt(');
+    expect(PHONE_MIGRATIONS[14].sql).toBe(MIGRATION_0130);
+    expect(PHONE_MIGRATIONS[9].sql).not.toContain('create or replace function screening_v2.admit_phone_attempt(');
     expect(PHONE_MIGRATIONS[9].sql).toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
     expect(PHONE_MIGRATIONS[10].sql).toContain('create or replace function screening_v2.admit_phone_attempt(');
-    expect(PHONE_MIGRATIONS[10].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
-    for (const i of [11, 12]) {
+    expect(PHONE_MIGRATIONS[10].sql).toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
+    expect(PHONE_MIGRATIONS[11].sql).toContain('create or replace function screening_v2.admit_phone_attempt(');
+    expect(PHONE_MIGRATIONS[11].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
+    for (const i of [12, 13]) {
       expect(PHONE_MIGRATIONS[i].sql).not.toContain('create or replace function screening_v2.admit_phone_attempt(');
       expect(PHONE_MIGRATIONS[i].sql).not.toContain('create or replace function screening_v2.ensure_ashby_phone_engagement(');
     }

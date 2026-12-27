@@ -125,6 +125,7 @@ const REVIEWED: Record<string, string> = {
   '0256_phone_inbound_screening.sql': 'registered: lifts apply_phone_event, admit, ensure and the lease sweep plus marked blocks, and widens the attempt kind CHECK (support/m065-inbound-hunks.ts)',
   '0257_phone_inbound_requests.sql': 'registered: lifts schedule_phone_appointment, request_phone_rescreen and confirm_candidate_voice_callback plus marked blocks (m065-requests-migration.test.ts)',
   '0265_phone_inbound_own_time.sql': 'registered: lifts schedule_phone_appointment (0257) plus marked blocks; the grant is the one from before (m065-own-time.test.ts)',
+  '0266_phone_inbound_own_time_confirm.sql': 'registered: lifts confirm_candidate_voice_callback (0257) plus marked blocks; the grant is the one from before (m065-own-time.test.ts)',
   '0262_closed_rights_bounded_deletes.sql': 'closes functions to the public role and gives the server its own right, function by function; no body, column or row of these objects changes (closed_rights_assert.sql)',
 };
 
@@ -191,23 +192,25 @@ describe('0114 registration', () => {
     // 0255 (the put-back of a booked call) re-declares abandon_phone_attempt_infra, so it sits second.
     // 0256 (a candidate calls in) re-declares eight phone bodies plus marked blocks, so it sits first.
     // 0257 (requests on an inbound screening) re-declares three of these bodies plus marked blocks, so it sits first.
-    // 0265 (a caller's own time) re-declares schedule_phone_appointment from 0257 plus marked blocks, so it sits first.
-    expect(names[0]).toBe('0265');
-    expect(names[1]).toBe('0257');
-    expect(names[2]).toBe('0256');
-    expect(names[3]).toBe('0255');
-    expect(names[4]).toBe('0254');
-    expect(names[5]).toBe('0252');
-    expect(names[6]).toBe('0246');
-    expect(names[7]).toBe('0215');
-    expect(names[8]).toBe('0212');
-    expect(names[9]).toBe('0208');
-    expect(names[10]).toBe('0199');
-    expect(names[11]).toBe('0195');
-    expect(names[12]).toBe('0168');
-    expect(names[13]).toBe('0130');
-    expect(names[14]).toBe('0125');
-    expect(names[15]).toBe('0114');
+    // 0265 and 0266 (a caller's own time) re-declare schedule_phone_appointment and confirm_candidate_voice_callback from
+    // 0257 plus marked blocks, so they sit first.
+    expect(names[0]).toBe('0266');
+    expect(names[1]).toBe('0265');
+    expect(names[2]).toBe('0257');
+    expect(names[3]).toBe('0256');
+    expect(names[4]).toBe('0255');
+    expect(names[5]).toBe('0254');
+    expect(names[6]).toBe('0252');
+    expect(names[7]).toBe('0246');
+    expect(names[8]).toBe('0215');
+    expect(names[9]).toBe('0212');
+    expect(names[10]).toBe('0208');
+    expect(names[11]).toBe('0199');
+    expect(names[12]).toBe('0195');
+    expect(names[13]).toBe('0168');
+    expect(names[14]).toBe('0130');
+    expect(names[15]).toBe('0125');
+    expect(names[16]).toBe('0114');
     expect(names.indexOf('0114')).toBeLessThan(names.indexOf('0113'));
     expect(names.indexOf('0113')).toBeLessThan(names.indexOf('0112'));
     expect(names.filter((n) => n === '0114')).toHaveLength(1);
