@@ -651,10 +651,43 @@ _NOT_BEHIND_THE_VERB = (
 )
 
 
+#: "This old number", "this office line of mine": the one we called, whatever they call it.
+_OLD_OR_WORK = r"(?:other|old|older|previous|second|former|alternate|office|work|company|home)"
+_A_LINE = r"(?:(?:phone|mobile|contact) )?(?:number|phone|line|mobile|landline)"
+_THIS_OLD_ONE_RE = re.compile(
+    rf"\bthis (?:(?:{_OLD_OR_WORK} )+{_A_LINE}|landline(?: number)?)\b(?: of (?:mine|ours))?", re.IGNORECASE)
+_IT_IS_MY_OLD_ONE_RE = re.compile(
+    rf"\b(?:this(?: (?:one|number|line))? is|this's|it is|it's|its) (?:(?:my|our|the|an|a) )?(?P<which>{_OLD_OR_WORK}) (?:{_OLD_OR_WORK} )?{_A_LINE}\b(?: of (?:mine|ours))?|"
+    r"\bthis(?: (?:one|number))? is (?:(?:my|our|the|a) )?landline\b", re.IGNORECASE)
+_YEH_IS_MY_OLD_ONE_RE = re.compile(
+    r"\b(yeh|ye)(?: (?:mera|meri|mere|to|toh))* (?:puran[ai]|doosr[ai]|dusr[ai]|office|ghar|kaam|company|old|other)(?: (?:ka|ki|ke|wal[ai]|waal[ai]))*(?: (?:phone|mobile))? (number|phone|line|landline)\b", re.IGNORECASE)
+_ORDER_ABOUT_IT_RE = re.compile(
+    r"\b((?:call|calling|ring|ringing|phone|phoning|contact|contacting|dial|dialling|dialing|use|using|delete|remove|erase|block)(?: (?:on|at))?) it\b", re.IGNORECASE)
+_ANOTHER_LINE_RE = re.compile(rf"\b(?:my|the|that) {_OLD_OR_WORK} (?:{_OLD_OR_WORK} )?{_A_LINE}\b", re.IGNORECASE)
+
+
+def _this_number_plainly(text: str) -> str:
+    """"This is my old number, don't call it again" is about the number we
+    called, not about another one: read as "this is my number, don't call this
+    number again"."""
+    said = _THIS_OLD_ONE_RE.sub("this number", text.replace("\u2019", "'"))
+    said = _YEH_IS_MY_OLD_ONE_RE.sub(r"\1 mera \2", re.sub(r"\bispe\b", "is pe", said, flags=re.IGNORECASE))
+    found = _IT_IS_MY_OLD_ONE_RE.search(said)
+    # "Don't call my old number, it's my old office line": that one, not ours.
+    if found is None or not found[0].lower().startswith("this") and _ANOTHER_LINE_RE.search(said[:found.start()]):
+        return said
+    behind = _ORDER_ABOUT_IT_RE.sub(r"\1 this number", said[found.end():])
+    if found["which"]:  # "this is my old number, don't call my old number"
+        behind = re.sub(rf"\b(?:my|the) {found['which']} {_A_LINE}\b", "this number", behind, flags=re.IGNORECASE)
+    return f"{said[:found.start()]}this is my number{behind}"
+
+
 def mat_in_front(text: Any) -> str:
     """"Call karna mat" as "call mat karna", and "number rakhna mat" as the
     order it is. "Call karna mat bhoolna" and "call rakhna mat" are neither."""
     said = str(text or "")
+    plain = _this_number_plainly(said)
+    said = said if plain == said.replace("\u2019", "'") else plain
     for pattern, plain in _NOT_BEHIND_THE_VERB:
         said = pattern.sub(plain, said)
     return said
@@ -1008,6 +1041,7 @@ _ORDER_WORDS_HINDI = frozenset((
 #: word for word: single allowed words are what a story is made of too. The
 #: outbound reader uses the same list; keep it in one place.
 _OWN_JOB = r"(?:job|jobs|role|position|offer|interview|company|call|calls|screening|change)"
+_OWN_APPLICATION = r"(?:application|candidature|candidacy|interview|screening|profile|name)"
 OWN_CLAUSE = (
     r"(?:hello|bye|good bye|goodbye|good day|thanks?(?: you)?|no|yes|please|immediately|right now|leave me alone|if possible|"
     r"(?:can|could|will|would) you(?: please)?|mujhe|from (?:your|the) (?:list|system|records|database)|"
@@ -1015,6 +1049,12 @@ OWN_CLAUSE = (
     r"(?: (?:in|for) (?:(?:(?:this|the|your|any|a|new) ){0,2}" + _OWN_JOB + r"|any of this|this|it|that))?(?: (?:any more|now|at all))?|"
     r"i (?:do not|no longer) (?:want|need) (?:(?:this|the|your|any|a) ){1,2}" + _OWN_JOB + r"|"
     r"i do not want to (?:continue|talk|proceed|do this|speak)(?: to you| with you| any more)?|"
+    r"(?:(?:i (?:want|wish|would like|have decided|am going|need) to|i'd like to|i will|i|let me|kindly) )?(?:withdraw|drop out|back out|pull out|opt out|cancel|quit)(?: (?:my|this|the) " + _OWN_APPLICATION + r")?"
+    r"(?: (?:from|of|for) (?:(?:this|the|your|my) )?(?:whole |entire |hiring |interview |selection |recruitment )?(?:process|application|role|job|position|interview|screening|company))?(?: (?:now|please|today))?|"
+    r"i am (?:withdrawing|dropping out|backing out|pulling out|opting out|cancelling|quitting)(?: (?:my|this|the) " + _OWN_APPLICATION + r")?(?: (?:from|of) (?:this|the|your) (?:process|application|role|job|position|interview))?|"
+    r"i (?:have )?(?:already )?(?:took|accepted|accept) (?:a|an|another|some)(?: (?:new|better|other))? (?:job|role|offer|position)|i (?:have )?(?:already )?(?:got|been|am) (?:placed|selected|hired)(?: (?:somewhere|elsewhere))?(?: else)?|"
+    r"i (?:have )?(?:already )?(?:have|got|found) (?:a|another) (?:new )?job (?:now|already)|i am (?:very |quite )?happy (?:in|with|at) my (?:(?:current|present|new) )?(?:job|company|role|work)|"
+    r"i am not applying(?: (?:any more|for jobs|anywhere|now))*|"
     r"i (?:have )?(?:already )?(?:have|got|found|joined|taken) (?:a|an|another|some|something)"
     r"(?: (?:new|better|other))?(?: (?:job|company|offer))?|i (?:have )?(?:already )?joined somewhere|"
     r"i am (?:already )?(?:placed|employed|working (?:somewhere|elsewhere))|i (?:have )?changed my mind|"
@@ -1822,11 +1862,36 @@ def _names_ours_behind(rest: str) -> bool:
         r"[\s,]*(?:but |and |just )?not (?:off|from|out of) (?:your|the|this|our)\b", rest, re.IGNORECASE) is None
 
 
+#: "Not my old number. This one as well", "same for this one": both.
+_THIS_ONE_TOO_RE = re.compile(
+    r"(?<!\bcall )(?<!\bring )(?<!\buse )(?<!\btry )(?<!\bphone )(?<!\bdial )(?<!\bcall on )(?<!\bcall me on )\bthis (?:one |number |line )?(?:too|either|neither|as well|also)\b(?! (?:is|was|works?|fine|okay|ok)\b)|"
+    r"\b(?:don't|dont|do not|never|not|nor|stop)(?: (?:call|calling|ring|ringing|phone|phoning|contact|use|ever|me|us|on|at|to))* this (?:one|number|line)\b|\bsame (?:thing )?(?:goes |is |applies )?(?:for|to|with) this (?:one|number|line)?", re.IGNORECASE)
+_NOT_ON_ANOTHER_RE = re.compile(rf"\bnot (?:on |to )?(?:my|the) {_OLD_OR_WORK} (?:{_OLD_OR_WORK} )?{_A_LINE}\b", re.IGNORECASE)
+_DONT_RING_RE = re.compile(r"\b(?:stop|don't|dont|do not|never|no more) (?:ever )?(?:call|ring|phon|contact)", re.IGNORECASE)
+
+
+#: "... and not on any number", "aur kisi number pe bhi mat karo": ours as well.
+_NOT_ANY_NUMBER_RE = re.compile(
+    r"\bnot (?:on |to )?(?:any|either|all)(?: (?:of )?(?:my|these|the))?(?: other)? (?:numbers?|phones?|lines?)\b(?! list)|"
+    r"\b(?:do not|don't|dont|never|stop) (?:ever )?(?:call|calling|ring|ringing|phone|phoning|contact) (?:me |us )?(?:on )?(?:any|either|all)(?: (?:of )?(?:my|these))?(?: other)? (?:numbers?|phones?|lines?)\b(?! list)|"
+    r"\b(?:kisi|koi|sab|sabhi|saare|sare|dono)(?: (?:bhi|aur|doosre|dusre))* (?:number|numbers|phone) (?:pe|par|pr)(?: bhi)?(?: (?:mujhe|kabhi|dobara|ab|call|phone|fone))* (?:mat|na)\b|"
+    r"\b(?:is|iss|isi)(?: number)? (?:pe|par|pr) bhi (?:(?:call|phone|fone) )?mat (?:kar|kij)|\b(?:call|phone|fone) mat \w+,? (?:aur )?mujhe bhi (?:(?:call|phone|fone) )?mat (?:kar|kij)", re.IGNORECASE)
+
+
+def _this_one_too(said: str) -> bool:
+    if _NOT_ANY_NUMBER_RE.search(said):
+        return True
+    return _THIS_ONE_TOO_RE.search(said) is not None and (_PLAINLY_SOMETHING_ELSE_RE.search(said) is not None or (
+        _NOT_ON_ANOTHER_RE.search(said) is not None and _DONT_RING_RE.search(said) is not None))
+
+
 def names_ours_too(text: Any) -> bool:
     """An order about another number that names the one we have as well."""
     said = str(text or "").replace("\u2019", "'")
     if (_AND_OUR_LIST_HINDI_RE.search(said) and _HINDI_TAKES_OFF_RE.search(said) and _ANOTHER_JOB_HINDI_RE.search(said)
             and not re.search(r"\b(?:mat|nahi|nahin|na)\b", said, re.IGNORECASE)):
+        return True
+    if _this_one_too(said):
         return True
     return any(_names_ours_behind(said[found.end():]) for found in _PLAINLY_SOMETHING_ELSE_RE.finditer(said))
 
@@ -1911,32 +1976,38 @@ _THIS_ONE_IS_RIGHT_RE = re.compile(
     rf"{_ENDS_HERE_HI}(?! *\?)|\bthis (?:one|number) is (?:the )?(?:correct|right|new|current|active|fine|okay|ok)(?: one| number)?\b(?! *\?)", re.IGNORECASE)
 _CALL_HI = r"(?:call|calls|phone|fone|contact|message)"
 _ORDER_NOT_TO_CALL_RE = re.compile(
-    rf"[^,.!?;\u0964]*?\b(?:{_CALL_HI}(?: {_VERB_HI})? (?:mat|na)(?: (?:kiya )?{_VERB_HI})?|(?:mat|na) {_CALL_HI}(?: {_VERB_HI})?|(?:do not|don't|dont|never|stop) call(?:ing)?\b[^,.!?;\u0964]*)", re.IGNORECASE)
+    rf"\b(?:{_CALL_HI}(?: {_VERB_HI})? (?:mat|na)(?: (?:kiya )?{_VERB_HI})?|(?:mat|na) {_CALL_HI}(?: {_VERB_HI})?|(?:do not|don't|dont|never|stop) call(?:ing)?\b[^,.!?;\u0964]*)", re.IGNORECASE)
 #: The order names this number, every number, or the speaker without a number.
 _ORDER_NAMES_OURS_RE = re.compile(
     r"\b(?:is|iss|isi|yeh|ye|mere|mera)(?: (?:wal[ae]|waal[ae]|hi|bhi|apne|naye|new|current))*(?: (?:number|phone|mobile|no|line))?(?: (?:pe|par|pr))\b|\b(?:yahan|yaha|idhar)\b|"
     r"\b(?:sab|sabhi|saare|sare|kisi|kahin|kahi|koi|dono|kabhi|again|here|any|all|list)\b|\bthis (?:number|one|phone)\b|\bmy number\b", re.IGNORECASE)
-_ORDER_NAMES_ME_RE = re.compile(r"\b(?:mujhe|mujhko|mujhse|hamein|humein|hame|hume|me|us)\b(?! (?:pe|par|pr|number|wal[ae]|phone)\b)", re.IGNORECASE)
-_ORDER_NAMES_A_PLACE_RE = re.compile(r"\b(?:pe|par|pr|on)\b", re.IGNORECASE)
+#: Another number or place, named in the order itself: "papa ke number pe", "us par", "on my father's number".
+_ORDER_NAMES_ANOTHER_RE = re.compile(
+    r"\b(?!(?:is|iss|isi|yeh|ye|yahi|yehi|mere|mera|apne|apna|naye|naya|new|current|this|my|the|wal[ae]|waal[ae]|ke|ka|ki|phone|mobile|number|contact|mujhe|aap|please)\b)[^\W\d_][\w']* (?:(?:ke|ka|ki|wal[ae]|waal[ae]) )*(?:(?:phone|mobile|contact) )?(?:number|phone|line|mobile|landline) (?:pe|par|pr)\b|"
+    r"\b(?:us|uss|landline|office|ghar|dukaan|shop) (?:(?:wal[ae]|waal[ae]) )?(?:pe|par|pr)\b|\b(?:pehl[ae]|puran[ae]|doosr[ae]|dusr[ae]) (?:wal[ae] |waal[ae] )?(?:pe|par|pr)\b|\b(?:wahan|wahaan|udhar)\b|"
+    r"\b(?:my|the|his|her|their|that) (?:[\w-]+ )?(?:[a-z]+'s|old|older|other|office|work|home|previous|second|former|company) (?:\w+ )?(?:number|phone|line|mobile|landline)\b|\b(?:his|her|their|that) (?:number|phone|line|mobile)\b|\blandline\b", re.IGNORECASE)
 
 
 def _without_the_other_number(said: str) -> str:
     """"Papa ke number pe call mat karo, mere number pe karo": whoever says
     which number to use, or that this one is right, does not end our calls with
-    the "don't call" beside it. An order that names this number, all numbers or
-    simply them stays an order."""
+    a "don't call" that names another one. Every other order stays an order."""
     use, right = _USE_THIS_ONE_RE.search(said), _THIS_ONE_IS_RIGHT_RE.search(said)
     if use is None and right is None:
         return said
 
-    def dropped(found: re.Match[str]) -> str:
-        order = found[0]
-        if _ORDER_NAMES_OURS_RE.search(order):
-            return order
-        return order if _ORDER_NAMES_ME_RE.search(order) and not _ORDER_NAMES_A_PLACE_RE.search(order) else " "
-    if any(_ORDER_NAMES_OURS_RE.search(found[0]) for found in _ORDER_NOT_TO_CALL_RE.finditer(said)):
+    parts, behind = [], 0  # each order with the words before it in its clause
+    for found in _ORDER_NOT_TO_CALL_RE.finditer(said):
+        begin = behind + max(said[behind:found.start()].rfind(mark) for mark in ",.!?;\u0964") + 1
+        parts.append((begin, found.end()))
+        behind = found.end()
+    if any(_ORDER_NAMES_OURS_RE.search(said[begin:end]) for begin, end in parts):
         return said
-    return _ORDER_NOT_TO_CALL_RE.sub(dropped, said)
+    # "Yeh number sahi hai, par call mat karo" names no other number: a stop.
+    for begin, end in reversed(parts):
+        if _ORDER_NAMES_ANOTHER_RE.search(said[begin:end]):
+            said = f"{said[:begin]} {said[end:]}"
+    return said
 
 
 def without_another_number_in_hindi(text: Any) -> str:
@@ -1945,14 +2016,41 @@ def without_another_number_in_hindi(text: Any) -> str:
         lambda found: found[0] if _AND_THIS_ONE_HINDI_RE.match(said[found.end():]) else " ", said))
 
 
+#: "Take me off the weekend shift", "remove my name from the time table for Monday".
+_OFF_THE_SHIFT_RE = re.compile(
+    r"\b(?:(?:please|kindly) )?(?:take|remove|delete|strike|drop) (?:me|us|my name) (?:off|from|out of) (?:(?:the|that|this|my) )?(?:(?!(?:your|all|any|list|lists|and|or|calling|calls?|contact|phone|database)\b)[\w'-]+ ){0,2}?"
+    r"(?:shifts?|rosters?|rota|schedules?|time ?tables?)\b(?! (?:calls?|calling|contact|phone|lists?)\b)", re.IGNORECASE)
+#: "Don't text me, phone me": another channel, beside a wish to be called.
+_MESSAGES = r"(?:texts?|texting|messages?|messaging|whats ?app|whatsapping|sms|e-?mails?|e-?mailing|mails?|mailing)"
+_NO_MESSAGES_RE = re.compile(
+    rf"\b(?:(?:please|kindly) )?(?:do not|don't|dont|never|stop|no more) (?:ever )?(?:(?:contact|send|sending|contacting) (?:me |us )?(?:(?:any|more|your|on|by|via|through|over|with) )*)?{_MESSAGES}\b[^,.!?;]*?(?=[,.!?;]|$|\b(?:but|just|please|instead)\b)", re.IGNORECASE)
+_CALL_ME_INSTEAD_RE = re.compile(
+    r"(?:^|[,.!?;:]|\b(?:but|just|please|instead|rather)\b)\s*(?:(?:but|just|please|instead|rather|then|you can|you may|better) )*(?:(?:call|ring|phone) me\b(?! (?:again|names|when i)\b)|(?:give|make) (?:me )?a (?:call|ring)\b|a (?:phone )?call is (?:better|fine|okay|ok|good)\b)", re.IGNORECASE)
+_NO_CALLS_EITHER_RE = re.compile(
+    r"\b(?:do not|don't|dont|never|stop|no more|nor|or|not)(?: (?:ever|to|any|even|me|and))* (?:call|calls|calling|ring|ringing|phone|phoning)\b", re.IGNORECASE)
+
+
+def without_a_shift_or_a_message(text: Any) -> str:
+    """The text without an order that is not about our calls: a shift they want
+    to leave, or messages when they would rather be rung."""
+    said = str(text or "").replace("\u2019", "'")
+    rest = _OFF_THE_SHIFT_RE.sub(lambda found: found[0] if _names_ours_behind(said[found.end():]) else " ", said)
+    if _CALL_ME_INSTEAD_RE.search(rest) and not _NO_CALLS_EITHER_RE.search(rest):
+        rest = _NO_MESSAGES_RE.sub(" ", rest)
+    return str(text or "") if rest == said else rest
+
+
 def without_another_matter(text: Any) -> str:
     """The text without an order that plainly concerns something else; as it was
     when the same sentence also names this number, them, all calls or our list."""
     said = str(text or "").replace("\u2019", "'")
+    if _this_one_too(said):
+        return str(text or "")
 
     def dropped(found: re.Match[str]) -> str:
         return found[0] if _names_ours_behind(said[found.end():]) else " "
     rest = without_another_number_in_hindi(_PLAINLY_SOMETHING_ELSE_RE.sub(dropped, said))
+    rest = without_a_shift_or_a_message(rest)
     rest = _ASKS_WHETHER_RE.sub(" ", rest)
     return str(text or "") if rest == said else rest
 
