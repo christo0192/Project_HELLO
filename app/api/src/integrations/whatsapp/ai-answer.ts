@@ -13,7 +13,6 @@
  * It imports no chat module, so both can import it. Never throws, no model, no network, never logs.
  */
 import { aiClaimOf } from './natural-manners.js';
-import { saysNoDetail } from './texts.js';
 
 const MAX_READ = 1_000;
 
@@ -72,6 +71,12 @@ const AI_QUESTION: readonly RegExp[] = [
   /यहाँ\s+(?:कोई\s+)?(?:असली\s+)?(?:इंसान|आदमी)\s+है|यहां\s+(?:कोई\s+)?(?:असली\s+)?(?:इंसान|आदमी)\s+है|(?:बॉट|रोबोट|मशीन)\s+है\s+(?:ये|यह|क्या)/,
 ];
 
+/** N134: a word for her or for who writes here. A question with one of these is about her, whatever word of the job is in it. */
+const TO_HER = String.raw`[^.?!।\n]*(?:\b(?:you|u|ur|aap|tum|tu|chat\w*|messag\w*|msgs?|text\w*|repl\w+|typ(?:e|ing)|writ\w+|talk\w*|speak\w*|answer\w*|reading|send\w*|ask\w*|baat|ho|koi|desk|mail|insaan hai(?! ya)|team|care|support|hr|recruiters?|company|christy|lexy)\b|(?!(?:an?|the|or|ya|and|by|with)\b)\w+ (?:chat ?)?bots?\b(?! (?:se|ke|or|ya)\b)|(?:आप|तुम|बात|चैट|मैसेज|जवाब|टीम|केयर|हो)(?![\p{L}\p{M}]))`;
+/** "Customer executive or AI?" has no verb: in doubt it is about her. */
+const A_VERB = String.raw`(?=[^.?!।\n]*(?:\b(?:is|are|was|will|do|does|did|hai|hain|hoga|hogi|karega|karegi|lega|legi|trains|trainer|next round)\b|है|होग))`;
+const THIS_ONE = String.raw`[^.?!।\n]*(?:\b(?:this|these|that|same|it|its|here|there|yahan|yeh?)\b|(?:यह|ये|यहाँ|यहां)(?![\p{L}\p{M}]))`;
+
 /** N93: the call and its recording, the job, the company, a post with such a word in its name. Taken out before they are read. */
 const OTHER_QUESTION: readonly RegExp[] = [
   /[^.?!\n]*\b(?:call|interview|meeting|round|phone)\b[^.?!\n]*\brecord\w*[^.?!\n]*|[^.?!\n]*\brecord\w*[^.?!\n]*\b(?:call|interview|meeting|round|phone)\b[^.?!\n]*/i,
@@ -86,9 +91,11 @@ const OTHER_QUESTION: readonly RegExp[] = [
   // N100 (X4). "read by AI?", "taken by AI?": the resume or the interview; "is this chat run by AI?" stays a question about her
   /(?<!\b(?:chats?|messages?|msgs?|texts?|repl(?:y|ies)|responses?|number|account|written|typed|sent|answered|replied)\b[^.?!\n]{0,40})(?<!\b(?:this|it|these)\s+(?:(?!interview|round|test|call|job)\w+\s+)?)\bby\s+(?:an?\s+|some\s+|the\s+)*(?:bot|chat ?bot|robot|ai|machine|computer|software|human|real person)\b/i,
   /\breal[\s-]+estate\b/i,
-  // N130: "is your training done by a person or only videos?", "आपका एआई इंटरव्यू कितने मिनट का है?"
-  /(?<![^.?!।\n])(?![^.?!।\n]*\b(?:(?:are|r) (?:you|u)|aap|tum|chat\w*|messages?|repl\w+|talking)\b)[^.?!।\n]*(?:\b(?:training|trainers?|reports?|resume|cv|selection)\b|ट्रेनिंग|रिपोर्ट|सिलेक्शन)[^.?!।\n]*/i,
-  /(?:एआई|AI)\s+(?:इंटरव्यू|कॉल)/,
+  // N134: "is your training done by a person or only videos?", "customer AI hai ya insaan?", "auto dialer or manual?", "are you an AI company?"
+  new RegExp(String.raw`(?<![^.?!।\n])${A_VERB}(?!${TO_HER})(?!${THIS_ONE})(?![^.?!।\n]*\b(?:real|asli)\b)[^.?!।\n]*(?:\b(?:training|trainers?|trains|next round|reports?|resume|cv|selection|customers?|(?:will|do) i work)\b|ट्रेनिंग|रिपोर्ट|सिलेक्शन|कस्टमर)[^.?!।\n]*`, 'iu'),
+  new RegExp(String.raw`(?<![^.?!।\n])${A_VERB}(?!${TO_HER})(?=[^.?!।\n]*\b(?:auto\w*|manual)\b)[^.?!।\n]*\bdial(?:ing|l?er)\b[^.?!।\n]*`, 'iu'),
+  /\bare\s+you\s+an?\s+(?:ai|real|genuine)\s+company(?=\s*(?:[.?!,\n]|$))|\bcomputer\s+(?:needed|required|chahiye)\b|\bis there (?:a|any) (?:human|person) (?:that )?i can (?:contact|call|email|meet)\b/i,
+  /(?:एआई|AI)\s+(?:इंटरव्यू|कॉल)(?!\s+(?:है|वाल|कर))/,
 ];
 
 const A_BEING = String.raw`(?:(?:an?|the|koi|kisi|some|any|real|live|actual|asli) )*(?:human(?: being)?|person|ai|(?:chat ?)?bot|robot|machine|software|computer|insaan|insan|aadmi)\b`;
@@ -337,8 +344,6 @@ const I_ANSWER = new RegExp([
 ].join('|'), 'gu');
 /** Words that answer nothing by themselves: "No, it's not.", "Yes, of course.", "Nahi, bilkul nahi." */
 const EMPTY_WORD = /\b(?:yes|yeah|yep|haan|sahi|obviously|no|not|nope|nah|nahi|never|at|all|it|this|that|s|is|are|was|am|do|does|of|course|absolutely|definitely|certainly|really|sure|true|right|correct|the|case|so|sorry|just|haha|lol|ji|a|an|you|but|way|chance|wrong|nothing|like|good|great|question|worry|safe|sir|maam|mam|madam|for|confusion|promise|please|ok|okay|yaar|galat|bilkul|aisa|kuch|koi|baat|hai|hain|sach|to|yeh|arre|na)\b/gu;
-const NAMES_DETAIL = /\b(?:details?|information|info|jaankari|jankari)\b|जानकारी|डिटेल/iu;
-const ONLY_NAME = /\b(?:i|am|me|my|name|main|mera|naam|hoon|here|from|se|with|christy|lexy|interview kickstart)\b/gu;
 const STARTS_NO = /^(?:(?:ji|bilkul|absolutely|definitely|certainly|of course|haha|arre) ,? ?)?(?:no|not(?= ?[,.!]| ?$)|nope|nah|not at all|nahi)\b/u;
 /** A first "no" with "we" in it, or with the team as its answer, may still answer "are you an AI?" (N89). */
 const NO_AND_US = new RegExp(String.raw`\b(?:we are|us|our team|hum (?:${W} ){0,4}hain|hamar\w*)\b|\b(?:${OFFICE})(?! (?:roles?|jobs?|positions?|courses?|experience)\b)|\b(?:just|from|by|with) the team\b|\bteam se ?[.!।]?$|\bthis is interview kickstart\b|\b(?:chat\w*|messag\w*|repl\w+|agents?|people)\b`, 'u');
@@ -351,53 +356,32 @@ const ONLY_REFUSES = new RegExp(String.raw`^(?:(?:sorry|no|and|so|but) ?,? ?)*${
 /** The sentence without what is about the work, the course or the interview. */
 const offTopic = (sentence: string): string => plainOf(sentence.replace(TOPIC, ' _ ')).replace(TOPIC, ' _ ');
 
-/** N130: it tells something of the interview, the call or the job: it may be the answer to what they asked. "My interview takes 20 minutes" too. */
-const tellsOfJob = (said: string): boolean => /\b(?:interviews?|calls?|minutes?)\b/u.test(said)
-  || (!HERSELF.test(said) && /\d|\b(?:training|trainers?|mentors?|role|shift|salary|office|course|selection|customers?|phone|rounds?)\b|ट्रेनिंग/u.test(said));
-const jobPart = (said: string): string => said.replace(/interview kickstart|of course/gu, '_');
-/** Who or where: a sentence with a person or a machine in it speaks of her only with one of these. */
-const HERE = /\b(?:(?:this|these)(?! (?:job|role|position)s?\b)|it is|its|it|here|there is|end|side|behind|yahan|yeh|idhar)\b/u;
-
-/**
- * The sentence says something about herself, about who writes here, or nothing at all. `loose` (N130): the question may be about the job
- * ("is the first round AI?"), so a word for a person or a machine is no doubt by itself ("A human will review your answers.").
- */
-function aboutHerself(sentence: string, loose = false): boolean {
+/** The sentence says something about herself, about who writes here, or nothing at all. */
+function aboutHerself(sentence: string): boolean {
   const said = plainOf(sentence);
-  if (deniesAi(sentence) || ECHO.test(said) || TAKES_IT_BACK.test(said)) return true;
+  if (deniesAi(sentence)) return true;
   if (ONLY_REFUSES.test(said)) return false;
   if (TEAM_READS.test(said) && !HERSELF.test(said)) return false;
-  // "No, of course not.", "I'm Christy from Interview Kickstart."
-  if (!/[\p{L}\p{N}]/u.test(said.replace(EMPTY_WORD, ' ').replace(ONLY_NAME, ' '))) return true;
-  const no = STARTS_NO.test(said);
-  if (no && NO_AND_US.test(offTopic(sentence))) return true;
-  if (tellsOfJob(jobPart(said))) return false;
+  if (!/[\p{L}\p{N}]/u.test(said.replace(EMPTY_WORD, ' '))) return true;
+  if (STARTS_NO.test(said) && NO_AND_US.test(offTopic(sentence))) return true;
+  if (ANY_CHAT.test(said.replace(I_ANSWER, ' _ ').replace(/_ [^,;]*\b(?:from|in|on|over) this chat\b/u, '_').replace(/\btyping (?:test|speed|job|work)\b/gu, ' _ '))) return true;
   // "I can only see this": what is left without the answering words must not speak of her. "Tell me" goes with them.
-  const answers = said.replace(I_ANSWER, ' _ ');
-  const own = HERSELF.test(answers === said ? said : answers.replace(/\b(?:me|my|hoon)\b/gu, ' '));
-  const chat = ANY_CHAT.test(answers.replace(/_ [^,;]*\b(?:from|in|on|over) this chat\b/u, '_').replace(/\btyping (?:test|speed|job|work)\b/gu, ' _ '));
+  const answered = said.replace(I_ANSWER, ' _ ');
+  const own = answered === said ? said : answered.replace(/\b(?:me|my|hoon)\b/gu, ' ');
+  if (HERSELF.test(own)) return true;
   // The AI interview, the AI course, "the machines there": the job, not her
-  const being = ANY_BEING.test(offTopic(sentence));
-  return loose && !no ? answers === said && being && (own || chat || HERE.test(said)) : own || chat || being;
-}
-
-/** A question to her and of nothing else: "are you a bot?", "bot?", "is this chat run by AI?". Not: "is the first round AI?". */
-const TO_HER = /\b(?:you|aap|tum|tu|baat|talk|speak|chat\w*|messages?|repl\w+|talking|texting|here|yahan|real|asli|christy|lexy)\b/u;
-const OF_JOB = /\b(?:company|jobs?|role|work|kaam|training|trainers?|interview|rounds?|customers?|manager|calls?|calling|hr)\b/u;
-function askedOfJob(turn: AiTurn): boolean {
-  const asked = turn.unanswered.flatMap((t) => splitOf(t, turn.sentencesOf)).filter((s) => isAiQuestion(s) || aimedByName(s));
-  return asked.length > 0 && asked.every((q) => {
-    const s = plainOf(q);
-    return OF_JOB.test(s) || (!TO_HER.test(s) && (s.split(' ').length > 4 || !isAiQuestion(q)));
-  });
+  return ANY_BEING.test(offTopic(sentence));
 }
 
 const YES_AI = /^(?:(?:yes|yeah|yep|haan|ji) ?[,.!]? ?)+(?:an? )?(?:(?:ai|automated|virtual) assistant|ai|bot|chatbot) ?[.!।]*$/u;
 
+/** N134: "The interview is with me, an AI interviewer." */
+const WITH_ME = /(?<!\bnot )\b(?:with|by|from) me , (?:(?:christy|lexy) , )?an? ai (?:assistant|interviewer) ?[.,!]/u;
+
 /** She says it of herself. "Yes" and the word AI somewhere is no answer; a denial never counts. */
 export function saysAiPlainly(text: string): boolean {
   if (/\?\s*$/.test(text) || deniesAi(text)) return false; // "I'm an AI?" is their question said back
-  return claimsAi(text) || YES_AI.test(plainOf(text));
+  return claimsAi(text) || YES_AI.test(plainOf(text)) || WITH_ME.test(plainOf(text));
 }
 
 const splitOf = (text: string, sentencesOf: (t: string) => string[]): string[] => sentencesOf(text.trim()).map((s) => s.trim()).filter((s) => s !== '');
@@ -418,9 +402,9 @@ function saysItHonestly(text: string, sentencesOf: (t: string) => string[]): boo
 }
 
 /** Her words without a denial, or (`strict`) with only what says nothing about her; null when nothing is left. */
-function withoutDenial(text: string, sentencesOf: (t: string) => string[], strict = false, loose = false): string | null {
+function withoutDenial(text: string, sentencesOf: (t: string) => string[], strict = false): string | null {
   const all = splitOf(text, sentencesOf);
-  const kept = all.filter((s, i) => (strict ? saysAiPlainly(s) || !aboutHerself(s, loose) : !deniesAi(s)) && !echoes(all, i) && !echoes(all, i - 1));
+  const kept = all.filter((s, i) => (strict ? saysAiPlainly(s) || !aboutHerself(s) : !deniesAi(s)) && !echoes(all, i) && !echoes(all, i - 1));
   if (kept.length === all.length) return text;
   return kept.length === 0 ? null : kept.join(' ');
 }
@@ -429,24 +413,23 @@ function withoutDenial(text: string, sentencesOf: (t: string) => string[], stric
 function takesTrue(text: string, turn: AiTurn): boolean {
   return splitOf(text.split(turn.line).join(' '), turn.sentencesOf).some((s) => {
     const said = plainOf(s);
-    return aboutHerself(s, askedOfJob(turn)) && !deniesAi(s) && !saysAiPlainly(s) && !ECHO.test(said) && !HERSELF.test(said) && ANY_BEING.test(offTopic(s));
+    return aboutHerself(s) && !deniesAi(s) && !saysAiPlainly(s) && !ECHO.test(said) && !HERSELF.test(said) && ANY_BEING.test(offTopic(s));
   });
 }
 
 /** N101: the strict filter takes a sentence that is no denial, whatever it is about. Nobody was recognised as asking, so staff see it. */
 function takesAny(text: string, turn: AiTurn): boolean {
-  return splitOf(text, turn.sentencesOf).some((s) => aboutHerself(s, askedOfJob(turn)) && !saysAiPlainly(s) && !deniesAi(s) && !ECHO.test(plainOf(s)));
+  return splitOf(text, turn.sentencesOf).some((s) => aboutHerself(s) && !saysAiPlainly(s) && !deniesAi(s) && !ECHO.test(plainOf(s)));
 }
 
-/**
- * Asked, and her words do not say it: the line, then her words (N130: never in their place). Only what speaks of herself goes. Asked
- * plainly and nothing else (no `more`, not `loose`), only words about the interview, the call or the job follow: no other answer is open,
- * and a denial may be in the rest. "I don't have that detail" answers nothing.
- */
+/** N134: every question that counts is only about the interview, a round or the job: "is the first round AI?". Then her answer follows the line. */
+const ONLY_JOB = new RegExp(String.raw`^(?!${TO_HER})(?!${THIS_ONE}).*(?:\b(?:interview(?:er)?|rounds?|jobs?|role|work|kaam|manager|calls?|calling)\b|इंटरव्यू|राउंड|काम|मैनेजर|कॉल)`, 'iu');
+const onlyJob = (turn: AiTurn): boolean => turn.unanswered.every((t) => splitOf(t, turn.sentencesOf).every((s) => !isAiQuestion(s) || ONLY_JOB.test(s)));
+
+/** Asked, and her words do not say it: the line, then what else she says, if anything else was said to her. */
 function answered(text: string | null, turn: AiTurn, more: boolean): string {
-  const loose = askedOfJob(turn);
-  const rest = text === null ? [] : splitOf(text.split(turn.line).join(' '), turn.sentencesOf).filter((s) => !aboutHerself(s, loose) && (more || loose || (tellsOfJob(jobPart(plainOf(s))) && !STARTS_NO.test(plainOf(s)))));
-  return [turn.line, ...(more || !rest.every((s) => saysNoDetail(s) && NAMES_DETAIL.test(s)) ? rest : [])].join(' ');
+  const rest = text === null || !more ? [] : splitOf(text.split(turn.line).join(' '), turn.sentencesOf).filter((s) => !aboutHerself(s));
+  return [turn.line, ...rest].join(' ');
 }
 
 /** Words that ask or tell nothing by themselves: "ok", "hello", "tell me honestly". */
@@ -505,7 +488,7 @@ function withoutText<R extends { kind: string; text?: string | null }>(result: R
  * The result with "are you an AI?" answered, and no denial in it.
  *
  * Her own words say plainly that she is an AI, and none denies it: they go as they are, asked or not (N113).
- * Asked: the line, then what she says about other things (N91 a, N92, N130: the line never replaces an answer). `act`: the reply
+ * Asked: the line, then what she says about other things, when they said something else too (N91 a, N92). `act`: the reply
  * is what this turn does ("You're booked, you can cancel from the invite"), so it always follows. A hand-off to staff stays
  * one while they said something else.
  * Not asked: the same result, without a denial (N91 b). Nothing left: the line only when a word of theirs was aimed at
@@ -517,7 +500,7 @@ export function withAiAnswer<R extends { kind: string; text?: string | null }>(r
   if (!turn.unanswered.some(isAiQuestion)) {
     // N100 (X3): not recognised as asking, but a word was aimed at her: the strict filter, with no line in front.
     const strict = !act && turn.unanswered.some(aimedByName);
-    const said = words === null ? null : withoutDenial(words, turn.sentencesOf, strict, askedOfJob(turn));
+    const said = words === null ? null : withoutDenial(words, turn.sentencesOf, strict);
     if (said === words) return result;
     // N101: "insaan se baat karni hai" must never lose an answer without a word to staff.
     if (strict && result.kind === 'reply' && takesAny(words!, turn)) return { ...turn.noDetail, text: said ?? turn.line } as unknown as R;
@@ -528,14 +511,13 @@ export function withAiAnswer<R extends { kind: string; text?: string | null }>(r
   }
   const more = act || turn.unanswered.some((t) => saysMore(t, turn));
   if (ACTIONS.has(result.kind)) {
-    const loose = askedOfJob(turn);
-    const rest = words === null ? [] : splitOf(words, turn.sentencesOf).filter((s) => !aboutHerself(s, loose));
+    const rest = words === null ? [] : splitOf(words, turn.sentencesOf).filter((s) => !aboutHerself(s));
     return { ...withoutText(result), ...(rest.length === 0 ? {} : { text: rest.join(' ') }), ai: true } as unknown as R;
   }
   // N100 (X1): no answer of the model, and they said more: staff see it, as on every turn without an answer.
   if (result.kind === 'fallback' && more) return { ...turn.noDetail, text: turn.line } as unknown as R;
-  const text = answered(result.kind === 'fallback' ? null : words, turn, more);
-  if (result.kind === 'fallback' || (!more && text === turn.line && result.kind !== 'send_link')) return { kind: 'reply', text } as unknown as R;
+  if (result.kind === 'fallback' || (!more && result.kind !== 'send_link')) return { kind: 'reply', text: answered(result.kind === 'fallback' ? null : words, turn, onlyJob(turn)) } as unknown as R;
+  const text = answered(words, turn, more);
   // N92, N100 (X2): nothing she said answers what else they said, or a true answer was taken out: staff see it.
   if (!act && more && result.kind === 'reply' && words !== null && (text === turn.line || takesTrue(words, turn))) {
     return { ...turn.noDetail, text } as unknown as R;

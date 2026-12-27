@@ -488,10 +488,11 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // reads (whatsapp-sources-migration.test.ts); then 0260 (M066, a natural
     // WhatsApp chat) six: the inbound record and the booking gate it re-declares, the
     // open question, both chat claims and the settle (whatsapp-natural-migration.test.ts), and
-    // nothing else follows.
+    // nothing else follows. 0265 (a caller's own time) has one line among those of 0257
+    // (m065-own-time.test.ts).
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 6 + 6);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 1 + 6 + 6);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -640,6 +641,8 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'request_phone_rescreen',
       'whatsapp_plan',
       'confirm_candidate_voice_callback',
+      // 0265 (M065, a caller's own time), after the re-declared bodies of 0257
+      'schedule_phone_appointment',
       'phone_inbound_mark_bridged',
       'phone_inbound_bot_lost',
       'phone_inbound_guard_hold',
