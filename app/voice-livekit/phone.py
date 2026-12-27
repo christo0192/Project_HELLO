@@ -9843,6 +9843,7 @@ async def run_phone_gate(
     inbound_judged: list[Optional[str]] = [None]
     #: The judge heard a yes that the words speak against: asked once more.
     inbound_yes_doubted: list[bool] = [False]
+    inbound_took_it_back: list[bool] = [False]  # "wrong number … sorry, yes"
     if inbound is not None and classify_gate_reply is not None:
         # M065: read as what somebody who rang US says (`inbound_reader`).
         classify_gate_reply = phone_inbound.inbound_reader(classify_gate_reply)
@@ -10179,12 +10180,42 @@ async def run_phone_gate(
         routed = await _identity_route(answer, stage="reask")
         if isinstance(routed, PhoneGateResult):
             return routed
+        if routed == PHONE_IDENTITY_SELF and phone_inbound.says_it_is_them(answer, inbound_names):
+            return routed  # "Yes, speaking. Sorry, she's my little one."
+        if phone_inbound.about_them(answer, inbound_names) and routed != PHONE_IDENTITY_OTHER:
+            # "She's in a meeting", "Priya is out": never the busy goodbye. Said
+            # a second time it settles who is on the line.
+            if asked_again or (reading == phone_inbound.IDENTITY_NO and routed != PHONE_IDENTITY_SELF):
+                return PHONE_IDENTITY_OTHER
+            inbound_yes_doubted[0] = True
+            return PHONE_IDENTITY_UNCLEAR
+        if (not asked_again and routed != PHONE_IDENTITY_OTHER and phone_inbound.loosely_about_them(answer, inbound_names)) or (
+                inbound_judged[0] is None and phone_inbound.softens_the_wrong_number(answer, inbound_names)):
+            # "Papa is sleeping", "wrong number, no wait": asked once more.
+            inbound_yes_doubted[0] = True
+            return PHONE_IDENTITY_UNCLEAR
+        if not in_doubt:
+            if (reading == phone_inbound.IDENTITY_YES and routed != PHONE_IDENTITY_OTHER
+                    and phone_inbound.says_i_am_them(answer, inbound_names)):
+                return PHONE_IDENTITY_SELF  # "I'm Priya", whoever else the reply is about
+            if phone_inbound.takes_the_wrong_number_back(answer, inbound_names):
+                # The yes came last: asked once more at most, whatever the judge heard.
+                if asked_again or routed == PHONE_IDENTITY_SELF:
+                    return PHONE_IDENTITY_SELF
+                inbound_took_it_back[0] = True
+                return PHONE_IDENTITY_UNCLEAR
+            if asked_again and inbound_took_it_back[0] and phone_inbound.is_plain_yes(
+                    answer, inbound_names, asked_again=True):
+                return PHONE_IDENTITY_SELF  # their second yes
         if in_doubt and routed == PHONE_IDENTITY_SELF:
             inbound_yes_doubted[0] = True
             return PHONE_IDENTITY_UNCLEAR  # "Priya aunty speaking", "yes, father speaking"
-        if reading == phone_inbound.IDENTITY_UNCLEAR and routed != PHONE_IDENTITY_SELF and (
-                _inbound_another_time(answer, None)):
-            return PHONE_IDENTITY_UNAVAILABLE
+        if reading == phone_inbound.IDENTITY_UNCLEAR and routed != PHONE_IDENTITY_SELF:
+            if phone_inbound.only_says_not_now(answer, inbound_names):
+                # "No, not now" names nobody, whatever the judge heard: asked once more.
+                return PHONE_IDENTITY_UNAVAILABLE if asked_again else PHONE_IDENTITY_UNCLEAR
+            if _inbound_another_time(answer, None):
+                return PHONE_IDENTITY_UNAVAILABLE
         said_yes = reading == phone_inbound.IDENTITY_YES and not in_doubt
         if routed == PHONE_IDENTITY_UNAVAILABLE:
             # Busy says nothing about who they are: the words decide that.
@@ -10313,7 +10344,8 @@ async def run_phone_gate(
             wants_another_time = False
             question = phone_inbound.repeat_question_text(first_name)
         _the_candidate_speaks()
-        busy_reply = answer if _inbound_another_time(answer, inbound_judged[0]) else (
+        busy_reply = answer if _inbound_another_time(
+                answer, None if phone_inbound.takes_the_wrong_number_back(answer, inbound_names) else inbound_judged[0]) else (
             reply if wants_another_time and not phone_inbound.says_now_is_fine(answer) else None)
         if busy_reply is not None:
             ended = await _schedule_unless_now(busy_reply)
@@ -11358,7 +11390,7 @@ def classify_inbound_midcall_withdrawal(
     else that sounds like a stop or a withdrawal, to us or to the shared
     reader, is ``unsure`` and gets the confirmation question. ``shared``: the
     reply reader of the gate; a stop it hears is never passed over here."""
-    text = phone_inbound.mat_in_front(text)
+    text = phone_inbound.no_to_the_job_and_the_calls(phone_inbound.mat_in_front(text))
     value = phone_inbound.in_plain_words(phone_inbound.without_keep_requests(_wd_normalise(text)))
     ours = _inbound_order(value) or phone_inbound.asks_for_the_list(value)
     if ours and phone_inbound.nothing_but_the_order(value) and not phone_inbound.asks_if_we_will(value):
@@ -11376,6 +11408,9 @@ def classify_inbound_midcall_withdrawal(
     if found is None and shared is not None and phone_inbound.heard_as_a_stop(
             text, shared, during=True) and (
             phone_inbound.refuses_the_job(value) or not is_callback_request(value)):
+        return MIDCALL_UNSURE
+    if found is None and phone_inbound.ask_what_they_mean(text) and not is_callback_request(
+            phone_inbound.without_what_we_ask_about(text)):
         return MIDCALL_UNSURE
     return found
 
@@ -12333,6 +12368,14 @@ def classify_unsure_confirm_reply(text: Any, heard: str | None) -> str:
     been a story about customers, and so may the reply: the shared reader's
     word alone, or "stop" beside somebody else, does not end the call."""
     value = _wd_normalise(text)
+    if phone_inbound.confirms_the_stop(value):
+        return WITHDRAWAL_REPLY_STOP  # "yes, take me off that role"
+    if heard == MIDCALL_UNSURE and phone_inbound.ask_what_they_mean(value):
+        # "Don't call me after nine", "take me off the other role": asked about
+        # once, and never the stop itself. What else they said decides.
+        rest = phone_inbound.without_what_we_ask_about(value).strip(" ,.!?;:")
+        return classify_unsure_confirm_reply(
+            rest, classify_inbound_midcall_withdrawal(rest)) if rest else WITHDRAWAL_REPLY_AMBIGUOUS
     rest = phone_inbound.without_keep_requests(value)
     if rest != value and (_WD_DONT_STOP_RE.search(value) or _WD_NO_STOP_HINDI_RE.search(value)):
         rest = f"don't stop, {rest}"  # "don't stop calling me", "band mat karo": here it answers the question
