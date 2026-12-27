@@ -6379,6 +6379,7 @@ async def _classify_phone_answer(
     responsive = 0
     limit = max(1, attempts)
     question_extension_used = False
+    inbound_extra_round = False
     # Addendum 1 W2: the consent line asked availability too. A bare "no" gets
     # ONE fixed clarifier (bad time, or not recorded?); a second bare no is
     # read as unclear (today's re-ask rules); a busy "no" is never a refusal.
@@ -6581,6 +6582,15 @@ async def _classify_phone_answer(
             # A question back is not an answer: it buys ONE more round (at
             # most two re-asks in all), still inside the budget check below.
             question_extension_used = True
+            limit += 1
+        if (
+            inbound and attempt + 1 >= limit and not inbound_extra_round
+            and (not judged_valid or reask_reason == phone.CONSENT_REASK_QUESTION)
+            and phone_inbound.agrees_and_asks(text)
+        ):
+            # M065: they agreed and asked, and no round is left: one more, once
+            # a call. It is no consent; the next reply decides as always.
+            inbound_extra_round = True
             limit += 1
         if attempt + 1 < limit:
             # THE RE-ASK IS OTHERWISE INVISIBLE. The gate transcript commits
