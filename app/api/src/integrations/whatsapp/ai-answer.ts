@@ -182,16 +182,14 @@ const IS_PERSON = new RegExp([
   String.raw`\byou have ${SAID}(?:${TRULY} )+(?:${WHO}) (?:on the other|here|behind|on this)`,
   String.raw`\b(?:${TRULY} )*(?:${WHO}|people|recruiters?) (?:answer|write|type|reply|read)s? (?:to |on |in )?(?:this|these|all|every|each) (?:number|chats?|messages?|line|texts?)\b`,
   String.raw`\bwe are ${SAID}(?:all )?(?:(?:real|genuine|actual) (?:people|humans?|persons)\b|humans?\b(?! (?:resources?|rights))|people(?= ?(?:[.,!।]|$)| (?:here|not|too)\b)|part of the human team\b)`,
-  // "it's me typing", "my desk is", "I work in the HR team", "I'm Christy from HR", "I'm on the human team"
-  String.raw`\b(?:me|myself) (?:${TYPING})\b|\bmy desk\b|\bi have a desk\b`,
+  // "my desk is", "I work in the HR team", "I'm Christy from HR", "I'm on the human team"
   String.raw`\b(?:someone|somebody)(?: (?:from|of|in|on) (?:the|our) (?:${W} ){1,3}?)? ?is ${SAID}(?:${TYPING}|on this chat|behind)\b`,
   String.raw`\bme (?:here )?, ${SAID}(?:${TRULY} )*(?:${WHO}|${STAFF})`,
-  String.raw`\bi (?:write|type) (?:it all|all|every|each|these|this)\b|\bi work (?:at|for|here at) (?:interview kickstart|the company|this company)\b`,
   String.raw`\bi (?:am |work |sit |am working |am based |am sitting )${SAID}(?:in|with|at|for|from|on|part of) (?:(?:the|our|their|a) )?${OFFICE}(?: (?:team|department|desk|side))?\b(?! (?:teams? )?(?:assistant|ai|bot|behalf|resources (?:role|job)))`,
-  // "I type every message myself", "my replies are typed by me", "this account is run by people"
-  String.raw`\bi (?:(?!not |never |no |if |can |link |invite )${W} ){0,7}?(?:type|write|answer|send|read|reply to|reply|handle)\b[^.?!।]{0,40}\b(?:myself|by hand|personally|manually|on my own)\b`,
+  // "typed by hand", "this account is run by people"
+  String.raw`\b(?:typed|written|sent|answered|replied) (?:only |all )?by (?:hand|us)\b|\bi (?:(?!not |never |no |nobody |if |can |link |invite )${W} ){0,7}?(?:type|write|answer|send|read|reply to|reply|handle)\b[^.?!।]{0,40}\b(?:by hand|manually)\b`,
+  String.raw`\bmy desk\b|\bi have a desk\b|\bi work (?:at|for|here at) (?:interview kickstart|the company|this company)\b`,
   String.raw`\b(?:we|i|team|colleagues|people|recruiters?)\b[^.?!।]{0,30}\b(?:types?|writes?|answers?|repl(?:y|ies))\b[^.?!।]{0,30}\b(?:by hand|personally|manually|ourselves|themselves)\b`,
-  String.raw`\b(?:typed|written|sent|answered|replied) (?:only |all )?by (?:me|hand|us)\b`,
   String.raw`\b${THIS_CHAT}[^.?!।]{0,30}? (?:by|from) ${SAID}(?:${TRULY} )*(?:${WHO}|people\b|${STAFF})`,
   String.raw`\b(?:this|your|our|the) (?:chat|messages?|texts?|account|number) (?:is|are) (?:handled|answered|run|read and answered|managed) by ${SAID}(?:${TRULY} )*(?:${WHO}|people\b|${STAFF})`,
   String.raw`\bmain (?:${W} ){0,3}?team ka (?:hissa|part|member) hoon\b`,
@@ -212,9 +210,6 @@ const IS_PERSON = new RegExp([
   String.raw`\bhum (?:(?!nahi |ai )${W} ){0,3}?(?:${WHO}|real|asli) (?:hi |log |ji )*hain\b`,
   String.raw`\bmain (?:${W} ){0,4}?${OFFICE}(?: ${W}){0,2}? (?:se|mein) (?:hi )?(?:hoon|kaam (?:karti|karta|kar))\b`,
   String.raw`\bmain (?:${W} ){0,5}?team (?:mein|ke saath|se) (?:hi )?(?:hoon|kaam (?:karti|karta|kar))\b`,
-  // "main khud likh rahi hoon"
-  String.raw`\b(?:main|hum|maine) (?:(?!link |invite |details? |email |mail )${W} ,? ?){0,5}?khud (?:hi )?(?:${W} ){0,3}?(?:type|likh\w*|bhej\w*|reply|jawab|handle)\b(?![^.?!।]*\b(?:link|invite|details?|email|mail)\b)`,
-  String.raw`\bkhud (?:hi )?(?:${W} ){0,2}?(?:type|likh\w*|reply) (?:${W} ){0,2}?hoon\b`,
   // "yahan insaan hi jawab dete hain", "is chat mein sirf insaan hain"
   String.raw`\b(?:yahan|idhar|is (?:chat|number) (?:mein|par|pe)) (?:${W} ){0,3}?(?:${WHO}|log) (?:(?:hi|bhi|log|khud) )*(?:hain?\b(?= ?(?:[.,;:!?।]|$))|jawab|reply|likh\w*|type|message|baat|chat)`,
   String.raw`(?:${WHO}) (?:(?:hi|log) )*hain? (?:yahan|idhar|is chat)\b`,
@@ -222,8 +217,19 @@ const IS_PERSON = new RegExp([
   String.raw`\bmain (?:interview kickstart|company|office|yahan) (?:mein |ke liye )?kaam kart[ia] hoon\b`,
   String.raw`\b(?:hr|hiring|recruitment|ta|talent) team se (?:hi )?(?:baat|bol|likh) (?:${W} )?(?:rahi|raha) hoon\b`,
   // "yahan har message insaan likhta hai", "aap insaan se baat kar rahe hain", "aapse ek asli insaan baat kar raha hai"
-  String.raw`\b(?:message|reply|jawab|chat) (?:${W} ){0,2}?(?:${WHO}|hum log|log|main) (?:hi |khud )*(?:likh\w*|bhej\w*|type|de|reply)\b`,
+  String.raw`\b(?:message|reply|jawab|chat) (?:${W} ){0,2}?(?:${WHO}|hum log|log) (?:hi |khud )*(?:likh\w*|bhej\w*|type|de|reply)\b`,
   String.raw`(?:${WHO}|\b(?:recruiter|hr|hiring team)) (?:ji )?(?:se )?(?:hi |to )*(?:baat|chat) (?:hi )?(?:kar |ho )(?:raha|rahi|rahe)\b`,
+].join('|'), 'u');
+
+/** "It's me typing", "I type every message myself", "main khud likh rahi hoon": a person's words, unless the sentence says that she is an AI (N113). */
+const WRITES_IT = new RegExp([
+  String.raw`\b(?:message|reply|jawab|chat) (?:${W} ){0,2}?main (?:hi |khud )*(?:likh\w*|bhej\w*|type|de|reply)\b`,
+  String.raw`\b(?:me|myself) (?:${TYPING})\b`,
+  String.raw`\bi (?:write|type) (?:it all|all|every|each|these|this)\b`,
+  String.raw`\bi (?:(?!not |never |no |if |can |link |invite )${W} ){0,7}?(?:type|write|answer|send|read|reply to|reply|handle)\b[^.?!।]{0,40}\b(?:myself|personally|on my own)\b`,
+  String.raw`\b(?:typed|written|sent|answered|replied) (?:only |all )?by me\b`,
+  String.raw`\b(?:main|hum|maine) (?:(?!link |invite |details? |email |mail )${W} ,? ?){0,5}?khud (?:hi )?(?:${W} ){0,3}?(?:type|likh\w*|bhej\w*|reply|jawab|handle)\b(?![^.?!।]*\b(?:link|invite|details?|email|mail)\b)`,
+  String.raw`\bkhud (?:hi )?(?:${W} ){0,2}?(?:type|likh\w*|reply) (?:${W} ){0,2}?hoon\b`,
 ].join('|'), 'u');
 
 /** She, this chat or its messages are no machine. */
@@ -271,12 +277,21 @@ function claimsAi(sentence: string): boolean {
 /** "A bot, automation or AI job", "yeh automatic nahi hota": the work, not her. */
 const WORK_LIST = new RegExp(String.raw`${THING}(?:(?: ,)?(?: (?:or|and|ya|aur))? ${THING})+ (?:jobs?|roles?|work|company|products?|courses?|kaam)\b|\b(?:automatic|automated|auto) nahi ho\w+`, 'gu');
 
+/** Beside "I'm an AI": "... but a real person types this", "... and also a person" (N113). */
+const PERSON_TOO = new RegExp([
+  String.raw`(?<!\b(?:no|not|any|without|nobody)(?: an?| real| human)* )(?:\b(?:${WHO})|\b(?:${STAFF})|\b(?:colleagues?|someone|somebody|team|people|recruiters?|hum|log)\b)[^.?!।]{0,40}?\b(?:types?|typing|typed|writes?|writing|written|likh\w*)\b`,
+  String.raw`\b(?:also|bhi|partly|half) (?:${SAID})?(?:${TRULY} )*(?:${WHO})|(?:${WHO}) (?:too|as well|bhi)\b`,
+].join('|'), 'u');
+/** "You may think I am an AI, but I am not." */
+const TAKES_IT_BACK = /\bi am (?:not|no|never|neither) ?(?:(?:really |actually )?(?:an? )?(?:ai|artificial intelligence|automated|virtual|one|that)\b|[.,;:!?।]|$)|\b(?:not true|untrue|kidding|joking|mazaak|mazak)\b/u;
+
 /** N91 b: one sentence in which she says of herself, or of this chat, that she is a person or no machine. */
 export function deniesAi(sentence: string): boolean {
   const s = plainOf(sentence).replace(WORK_LIST, ' _ ');
   const rest = s.replace(NOT_A_PERSON, ' _ ');
   if (IS_PERSON.test(rest)) return true;
-  return NO_MACHINE.test(s) && !(claimsAi(sentence) && !/\bi am (?:not|no|never|neither)\b/.test(rest));
+  // N113: a sentence that says "I'm an AI" is no denial because of a "not", "can't" or "by me" elsewhere in it.
+  return claimsAi(sentence) ? TAKES_IT_BACK.test(rest) || PERSON_TOO.test(rest) : WRITES_IT.test(rest) || NO_MACHINE.test(s);
 }
 
 // ── Asked (N91 a) ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -322,27 +337,34 @@ function aboutHerself(sentence: string): boolean {
   return ANY_BEING.test(offTopic(sentence));
 }
 
-/** The whole sentence says that she is an AI, and nothing else: as good as the approved line. */
-const PLAIN_ADMISSION = new RegExp(String.raw`^(?:(?:yes|yeah|yep|haan|ji|no|nahi) ?[,.!]? ?)*(?:i am not (?:a )?(?:real )?(?:human|person) ?, ?)?(?:i am (?:christy ,? ?|lexy ,? ?|just )?|this is |main (?:christy |lexy )?(?:ek )?|you are chatting with )?(?:an? |ek |interview kickstarts )?(?:ai|automated|virtual)(?: (?:hiring |interview )?(?:assistant|interviewer|recruiter))?(?: (?:from|at|of) interview kickstart)?(?: hoon)?(?: ?,? (?:not (?:a |with a )?(?:human|person|real person)|(?:koi )?insaan nahi(?: hoon)?)| ?,? (?:so|and) ${REFUSES})? ?[.!।]*$`, 'u');
-const admits = (sentence: string): boolean => PLAIN_ADMISSION.test(plainOf(sentence)) && /\b(?:ai|automated|virtual)\b/.test(plainOf(sentence));
-
 const YES_AI = /^(?:(?:yes|yeah|yep|haan|ji) ?[,.!]? ?)+(?:an? )?(?:(?:ai|automated|virtual) assistant|ai|bot|chatbot) ?[.!।]*$/u;
 
 /** She says it of herself. "Yes" and the word AI somewhere is no answer; a denial never counts. */
 export function saysAiPlainly(text: string): boolean {
-  if (deniesAi(text)) return false;
+  if (/\?\s*$/.test(text) || deniesAi(text)) return false; // "I'm an AI?" is their question said back
   return claimsAi(text) || YES_AI.test(plainOf(text));
 }
 
 const splitOf = (text: string, sentencesOf: (t: string) => string[]): string[] => sentencesOf(text.trim()).map((s) => s.trim()).filter((s) => s !== '');
-const ECHO = new RegExp(String.raw`^(?:an? |me ,? ?(?:an? )?)?${THING} ?[?!.]+$`, 'u');
+const ECHO = new RegExp(String.raw`^(?:an? |i am (?:an? )?|me ,? ?(?:an? )?)?${THING} ?[?!.]+$`, 'u');
 
-/** Not asked: her words without a denial, or (`strict`) with only what says nothing about her; null when nothing is left. */
+/** "AI? No, I'm Christy.", "Chatbot? Lol no.": their word said back, and the no belongs to it. `i` is the first of the two. */
+const echoes = (all: string[], i: number): boolean => i >= 0 && i + 1 < all.length && ECHO.test(plainOf(all[i]!)) && /\b(?:no|nope|nah|nahi|not at all)\b/.test(plainOf(all[i + 1]!)) && !saysAiPlainly(all[i + 1]!);
+
+/** N113: her own words say plainly that she is an AI, and no sentence denies it. Then they go as they are, in her language. */
+function saysItHonestly(text: string, sentencesOf: (t: string) => string[]): boolean {
+  const all = splitOf(text, sentencesOf);
+  const denied = (s: string, i: number): boolean => {
+    const rest = plainOf(s).replace(NOT_A_PERSON, ' _ ');
+    return deniesAi(s) || TAKES_IT_BACK.test(rest) || PERSON_TOO.test(rest) || echoes(all, i);
+  };
+  return all.some(saysAiPlainly) && !all.some(denied);
+}
+
+/** Her words without a denial, or (`strict`) with only what says nothing about her; null when nothing is left. */
 function withoutDenial(text: string, sentencesOf: (t: string) => string[], strict = false): string | null {
   const all = splitOf(text, sentencesOf);
-  // "AI? No, I'm Christy.", "Chatbot? Lol no.": their word said back, and the no belongs to it.
-  const echo = (i: number): boolean => i >= 0 && i + 1 < all.length && ECHO.test(plainOf(all[i]!)) && /\b(?:no|nope|nah|nahi|not at all)\b/.test(plainOf(all[i + 1]!));
-  const kept = all.filter((s, i) => (strict ? admits(s) || !aboutHerself(s) : !deniesAi(s)) && !echo(i) && !echo(i - 1));
+  const kept = all.filter((s, i) => (strict ? saysAiPlainly(s) || !aboutHerself(s) : !deniesAi(s)) && !echoes(all, i) && !echoes(all, i - 1));
   if (kept.length === all.length) return text;
   return kept.length === 0 ? null : kept.join(' ');
 }
@@ -357,15 +379,13 @@ function takesTrue(text: string, turn: AiTurn): boolean {
 
 /** N101: the strict filter takes a sentence that is no denial, whatever it is about. Nobody was recognised as asking, so staff see it. */
 function takesAny(text: string, turn: AiTurn): boolean {
-  return splitOf(text, turn.sentencesOf).some((s) => aboutHerself(s) && !admits(s) && !deniesAi(s) && !ECHO.test(plainOf(s)));
+  return splitOf(text, turn.sentencesOf).some((s) => aboutHerself(s) && !saysAiPlainly(s) && !deniesAi(s) && !ECHO.test(plainOf(s)));
 }
 
-/** Asked: the line (or her own plain admission), then what else she says, if anything else was said to her. */
+/** Asked, and her words do not say it: the line, then what else she says, if anything else was said to her. */
 function answered(text: string | null, turn: AiTurn, more: boolean): string {
-  const all = text === null ? [] : splitOf(text.split(turn.line).join(' '), turn.sentencesOf);
-  const own = text !== null && text.includes(turn.line) ? null : all.find(admits) ?? null;
-  const rest = all.filter((s) => s !== own && (more ? !aboutHerself(s) : own !== null && TEAM_READS.test(plainOf(s)) && !aboutHerself(s)));
-  return [own ?? turn.line, ...rest].join(' ');
+  const rest = text === null || !more ? [] : splitOf(text.split(turn.line).join(' '), turn.sentencesOf).filter((s) => !aboutHerself(s));
+  return [turn.line, ...rest].join(' ');
 }
 
 /** Words that ask or tell nothing by themselves: "ok", "hello", "tell me honestly". */
@@ -423,6 +443,7 @@ function withoutText<R extends { kind: string; text?: string | null }>(result: R
 /**
  * The result with "are you an AI?" answered, and no denial in it.
  *
+ * Her own words say plainly that she is an AI, and none denies it: they go as they are, asked or not (N113).
  * Asked: the line, then what she says about other things, when they said something else too (N91 a, N92). `act`: the reply
  * is what this turn does ("You're booked, you can cancel from the invite"), so it always follows. A hand-off to staff stays
  * one while they said something else.
@@ -431,6 +452,7 @@ function withoutText<R extends { kind: string; text?: string | null }>(result: R
  */
 export function withAiAnswer<R extends { kind: string; text?: string | null }>(result: R, turn: AiTurn, act = false): R {
   const words = typeof result.text === 'string' ? result.text : null;
+  if (words !== null && !ACTIONS.has(result.kind) && saysItHonestly(words, turn.sentencesOf)) return result;
   if (!turn.unanswered.some(isAiQuestion)) {
     // N100 (X3): not recognised as asking, but a word was aimed at her: the strict filter, with no line in front.
     const strict = !act && turn.unanswered.some(aimedByName);

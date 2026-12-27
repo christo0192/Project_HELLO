@@ -70,7 +70,7 @@ export function mayAskWhoSheIs(unanswered: readonly string[]): boolean {
 const AI_WORD = String.raw`(?:a\.i\.?|ai|artificial intelligence|automated|virtual|digital)`;
 const AI_KIND = String.raw`(?:assistant|interviewer|recruiter|agent|caller|bot|chat\s?bot)`;
 /** What makes "AI agent" part of the job's own words. */
-const JOB_NOUN = String.raw`(?!\s+(?:roles?|jobs?|positions?|projects?|products?|company|team|platform|engineers?|developers?|space|startup|field|domain|tools?)\b)`;
+const JOB_NOUN = String.raw`(?!'s\b)(?!\s+(?:roles?|jobs?|positions?|projects?|products?|company|team|platform|engineers?|developers?|space|startup|field|domain|tools?)\b)`;
 /** "AI assistant", "automated hiring assistant", "chatbot". Never "AI engineer", "AI interview" or "AI agent role". */
 const AI_SELF = String.raw`(?:${AI_WORD}[- ](?:powered |based )?(?:(?:hiring|voice|chat|screening|recruiting|recruitment|interview|phone|hr)\s+)?${AI_KIND}|(?:chat\s?)?bot|robot)\b${JOB_NOUN}`;
 /** "an AI" on its own: nothing after it that makes it a word before a noun. */
@@ -94,8 +94,10 @@ const SAYS_AI = new RegExp([
   String.raw`\b(?:christy|lexy)\b${OTHER_THOUGHT}{0,20}?\b${OWNER}\s+${AI_SELF}`,
   String.raw`\bi(?:'m| am) not an?\s+(?:real\s+|actual\s+)?(?:human|person)\b`,
   String.raw`\b(?:main|mai|mein)\b[^.?!\n]{0,40}?\b(?:${AI_SELF}|ai|a\.i\.)\s+(?:hi\s+|bhi\s+)?(?:hoon|hun|hu|hoo)\b`,
+  // N113: "main Lexy hoon, Interview Kickstart ki AI interviewer", in both scripts; never "..., AI assistant nahi"
+  String.raw`(?:\b(?:main|mai|mein)|\u092e\u0948\u0902)\s+(?:christy|lexy|\u0915\u094d\u0930\u093f\u0938\u094d\u091f\u0940|\u0932\u0947\u0915\u094d\u0938\u0940)(?:[\s,\u2013\u2014-]+(?:hoon|hun|hu|Interview Kickstart|ki|ka|ke|se|taraf|ek|\u0939\u0942\u0901|\u0939\u0942\u0902|\u0915\u0940|\u0915\u093e|\u0938\u0947|\u0924\u0930\u092b|\u090f\u0915))*[\s,\u2013\u2014-]+(?:${AI_SELF}|(?:AI|\u090f\u0906\u0908)\s+(?:\u0905\u0938\u093f\u0938\u094d\u091f\u0947\u0902\u091f|\u0938\u0939\u093e\u092f\u0915|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942(?:\u0905|\u0935)\u0930))(?!\s*(?:nahi|nahin|nhi|thodi|\u0928\u0939\u0940\u0902))(?![\p{L}\p{M}])`,
   String.raw`\u092e\u0948\u0902[^\u0964?!\n]{0,40}(?:\u090f\u0906\u0908|AI|\u092c\u0949\u091f|\u0930\u094b\u092c\u094b\u091f)(?:\s+(?:\u0905\u0938\u093f\u0938\u094d\u091f\u0947\u0902\u091f|\u0938\u0939\u093e\u092f\u0915|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942\u0905\u0930|assistant))?\s+(?:\u0939\u0940\s+)?(?:\u0939\u0942\u0901|\u0939\u0942\u0902)`,
-].join('|'), 'i');
+].join('|'), 'iu');
 
 export function saysSheIsAi(text: string): boolean {
   return SAYS_AI.test(text.replace(/[\u2018\u2019]/g, "'"));
