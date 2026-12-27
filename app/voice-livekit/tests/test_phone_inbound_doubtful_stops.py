@@ -271,7 +271,7 @@ class KeepMyNumber(unittest.TestCase):
                     self.assertNotIn(midcall(text), (phone.MIDCALL_OPT_OUT,) if inbound.ask_what_they_mean(text) else (
                         phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE))
                     self.assertNotEqual(
-                        phone.classify_unsure_confirm_reply(text, midcall(text)), phone.WITHDRAWAL_REPLY_STOP)
+                        phone.classify_unsure_confirm_reply(text, midcall(text), agent_mod.classify_answer_text), phone.WITHDRAWAL_REPLY_STOP)
 
     def test_a_reminder_or_an_order_is_not_taken_for_a_question(self):
         for text in self.BUT_THESE_ASK_US:
@@ -295,7 +295,7 @@ class KeepMyNumber(unittest.TestCase):
         for text in ("Why would you stop, ask me the next question.", "Why should we stop?", "Why are you stopping, carry on.",
                      "Don't stop calling me.", "Nahi, band mat karo.", "Call karna band mat karo."):
             with self.subTest(text=text):
-                self.assertEqual(phone.classify_unsure_confirm_reply(text, midcall(text)), phone.WITHDRAWAL_REPLY_CONTINUE)
+                self.assertEqual(phone.classify_unsure_confirm_reply(text, midcall(text), agent_mod.classify_answer_text), phone.WITHDRAWAL_REPLY_CONTINUE)
         self.assertEqual(phone.classify_unsure_confirm_reply("Yes, stop.", None), phone.WITHDRAWAL_REPLY_STOP)
 
     def test_what_customers_say_beside_an_order_asks_first(self):
@@ -515,17 +515,17 @@ _PASSED = (
 )
 #: These get the check question during the questions.
 PASSED_BEFORE = _PASSED + (
-    "Are you going to stop calling if I say no?", "Don't call me after nine.",
-    "Don't call me again and again, tell me now.", "Don't call me again please tonight.",
+    "Are you going to stop calling if I say no?", "Are you going to stop calling my number after this?",
+    "Don't call me after nine.", "Don't call me again and again, tell me now.", "Don't call me again please tonight.",
     "Don't call me again, let's talk now.", "Don't call me before ten.", "Don't call me on Sundays.",
     "Don't call me please on my office number.", "Don't call my office number.",
     "Don't call my old number, use this one.", "Haan, don't call my old number.", "No, don't call my office number.",
-    "Now is fine. Don't call me again.", "Please don't call me after 9 pm.",
+    "No, take me off the other role.", "Now is fine. Don't call me again.", "Please don't call me after 9 pm.",
     "Please don't call my old number, call this one.", "Stop calling me please right now, I'm in a meeting.",
     "Stop. Take me off the other role.", "Take me off the old sales role.", "Will you remove my number after this?",
     "Will you remove my number if I reschedule to later?", "Will you stop calling me if I say no?",
-    "Yes, don't call me after nine.", "Yes, stop calling my office number.",
-    "Yes. Don't call my office number either.", "You never stop calling me.",
+    "Will you stop calling me once I have joined?", "Yes, don't call me after nine.",
+    "Yes, stop calling my office number.", "Yes. Don't call my office number either.", "You never stop calling me.",
 )
 PASSED_DURING = _PASSED + (
     "Don't call me on this number again, call my other number.",
