@@ -2525,7 +2525,7 @@ own: 200, handler ran
   > pay_code = off
   > pay_item_id = null
   > pay_reason = text
-  > prompt_version = wa-chat-8-k1-s1
+  > prompt_version = wa-chat-8-k1-s2
   > website_reason = text
   > website_sent = false
   > would_list_question = false

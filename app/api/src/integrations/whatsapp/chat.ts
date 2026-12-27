@@ -365,7 +365,7 @@ export function teamLineForModel(text: string): string {
 /**
  * The prompt version recorded with a turn: `wa-chat-8`, `-tap3` when TAP_RULE was sent, `-bk1` when BOOK_RULE
  * or BOOKED_STATUS was sent (M063), `-k1` when knowledge was sent (M057: the `knowledge` key, the
- * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json), `-s1` when page sections were sent (M067), `-n1` when CHAT_RULE was sent
+ * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json), `-s2` when page sections were sent (M067), `-n1` when CHAT_RULE was sent
  * (M066, a turn of natural chat).
  */
 export function chatPromptVersionFor(tap: boolean, knowledge = false, book = false, pages = false, manners = false): string {
