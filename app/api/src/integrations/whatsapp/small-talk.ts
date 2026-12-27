@@ -106,6 +106,7 @@ export function asksHerLife(text: string): boolean {
 
 /** Other signs that they mean HER: her speed, face, voice, maker, feelings, the way she writes, the hour. */
 const MEANS_HER = new RegExp([
+  String.raw`\bthis (?:chat|whatsapp|number)\b|\bmy messages?\b`,
   String.raw`\b(?:repl\w+|respon\w+|answer\w*|typ(?:e|ing)|jawab|messag\w+)\b[^.?!।]{0,30}\b(?:fast|quick\w*|instant\w*|jaldi|seconds?|immediately|turant)\b|\b(?:fast|quick\w*|instant\w*|jaldi|turant)\b[^.?!।]{0,20}\b(?:repl\w+|respon\w+|answer\w*|jawab)\b`,
   String.raw`\b(?:selfie|voice (?:note|message)|your (?:${W} )?(?:photo|pics?|picture|face|voice|camera|video|real name)|(?:apni|apna|aapki|tumhari) (?:${W} )?(?:photo|pic|awaaz|video)|really you)\b`,
   String.raw`\b${YOU}[^.?!।]{0,25}\b(?:feel\w*|emotions?|heart|soul|brain|dimag|dil|alive|conscious|for fun|angry|friends?|dost|bored|like your job|get paid|languages)\b|\blanguages (?:can|do) you\b|\b(?:can|will) we be friends\b|\blove you\b`,
@@ -116,17 +117,20 @@ const MEANS_HER = new RegExp([
 ].join('|'), 'u');
 const OWN_THINGS = /\b(?:my|mera|meri|apna) (?:photo|pic|resume|cv|video)\b|\b(?:photo|video) (?:with|on|in) (?:my |the )?(?:resume|cv|form)\b/u;
 
-/** N129 (D-7): a question about the job, whatever else is in it: "please reply fast, what is the notice period". */
-const ABOUT_THE_JOB = /\b(?:job|role|interview|training|salary|shift|notice|openings?|hiring|experience)\b|\bdo you (?:want|need)\b/u;
-/** N106: do they mean her, and is nothing asked about the job (N129)? Their words decide, never hers. */
-export function meansHer(turn: Pick<AiTurn, 'unanswered' | 'asks' | 'sentencesOf'>): boolean {
-  if (turn.unanswered.some((t) => isAiQuestion(t) || asksWhoCalls(t))) return true;
-  const all = turn.unanswered.flatMap((t) => turn.sentencesOf(t));
-  if (all.some((s) => turn.asks(s) && !HER_PAST.test(lifeOf(s)) && ABOUT_THE_JOB.test(lifeOf(s)))) return false;
-  return mayAskWhoSheIs(turn.unanswered) || all.some((t) => {
+/** Of the job or the company, whatever else is in the sentence: "please reply fast, what is the notice period". */
+const ABOUT_THE_JOB = /\b(?:(?<!your )jobs?|role|interview|training|salary|shift|notice|openings?|hiring|experience)\b|\bdo you (?:want|need)\b/u;
+/** The other things of a job. One that is missing here costs nothing: her honest words stay. */
+const JOB_THINGS = new RegExp(String.raw`\b(?:office|company|work|kaam|team|targets?|apply|freshers?|resume|laptop|cab|location|remote|courses?|weekends?|weekly|leaves?|bond|incentives?|join\w*|english|degree|letter|travel|provide|milt\w*|mileg[ai]|bench|calls?|manager|customers?)\b|\bfree ${MEAL}|\b${MEAL} break\b`, 'u');
+/** What a turn is about: her, this chat or who writes here; the job; or neither. Her comes first. */
+function aboutWhat(turn: Pick<AiTurn, 'unanswered' | 'asks' | 'sentencesOf'>): 'her' | 'job' | null {
+  let job = false;
+  for (const t of turn.unanswered.flatMap((m) => turn.sentencesOf(m))) {
     const s = lifeOf(t);
-    return asksHerLife(t) || (MEANS_HER.test(s) && !OWN_THINGS.test(s));
-  });
+    const ofJob = ABOUT_THE_JOB.test(s);
+    if (isAiQuestion(t) || asksWhoCalls(t) || HER_PAST.test(s) || mayAskWhoSheIs([t]) || asksHerLife(t) || (!ofJob && MEANS_HER.test(s) && !OWN_THINGS.test(s))) return 'her';
+    job ||= (ofJob || JOB_THINGS.test(s)) && turn.asks(t);
+  }
+  return job ? 'job' : null;
 }
 
 // ── What is left after a cut (N108) ──────────────────────────────────────────────────────────────────────────────
@@ -139,11 +143,11 @@ export function answersNothing(text: string, sentencesOf: (t: string) => string[
 }
 
 /**
- * N106 and N108, natural chat: her words when she says that she is an AI. They mean her: untouched. Otherwise without it;
- * null when what is left answers nothing they asked, so the turn is a "no detail" one.
+ * N106, N129 (D-7), N133, natural chat: her own "I'm an AI assistant" is taken out only when a message of the turn asks about the job and
+ * none is about her. In doubt it stays. Null when what is left answers nothing they asked, so the turn is a "no detail" one (N108).
  */
 export function aiMention(text: string, turn: Pick<AiTurn, 'unanswered' | 'asks' | 'sentencesOf'>): string | null {
-  if (text.trim() === '' || !saysSheIsAi(text) || meansHer(turn)) return text;
+  if (text.trim() === '' || !saysSheIsAi(text) || aboutWhat(turn) !== 'job') return text;
   const words = withoutAiLine(text, turn.sentencesOf);
   if (words === null || words === text) return words;
   return turn.unanswered.some((t) => turn.asks(t)) && answersNothing(words, turn.sentencesOf) ? null : words;
@@ -212,6 +216,6 @@ export function withoutLife<R extends { kind: string; text?: string | null }>(re
     // N126: small talk is no "are you an AI?". The line only when they ask that, too, or when no word of hers is left.
     return { ...result, text: turn.unanswered.some(isAiQuestion) ? ledText(turn.line, left) : left };
   }
-  if (left === '' && (alone || meansHer(turn))) return { ...result, kind: 'reply', text: turn.line } as unknown as R;
+  if (left === '' && (alone || aboutWhat(turn) === 'her')) return { ...result, kind: 'reply', text: turn.line } as unknown as R;
   return (result.kind === 'reply' ? { ...turn.noDetail } : bare) as unknown as R;
 }
