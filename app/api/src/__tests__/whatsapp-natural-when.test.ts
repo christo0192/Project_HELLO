@@ -8,7 +8,7 @@ import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { callTimeAsked } from '../integrations/whatsapp/natural-when.js';
 import type { ClaimedChat, WhatsappStore } from '../integrations/whatsapp/store.js';
 import { REPLY_AI_DISCLOSURE } from '../integrations/whatsapp/texts.js';
-import { ASKED_60, FRESH_ASKED, FRESH_NOT_ASKED, HARDER, NOT_ASKED_40, THIRD_ASKED, THIRD_NOT_ASKED, type Asked } from './fixtures/whatsapp-times-asked.js';
+import { ASKED_60, CANCELS, FRESH_ASKED, FRESH_NOT_ASKED, HARDER, NOT_ASKED_40, THIRD_ASKED, THIRD_NOT_ASKED, type Asked } from './fixtures/whatsapp-times-asked.js';
 
 const NOW = '2026-12-28T06:30:00.000Z';
 const day = (ms: number): number => Math.floor((ms + 330 * 60_000) / 86_400_000);
@@ -37,6 +37,18 @@ describe('T1, T2: they name or change the time of the call, or ask when it can b
 describe('a time that is not one for the call: her words go, as before', () => {
   it.each(NOT_ASKED_40.map(name))('%s', (_t, want, row) => expect(got(row)).toBe(want));
   it.each([...FRESH_NOT_ASKED, ...THIRD_NOT_ASKED].map(name))('fresh: %s', (_t, want, row) => expect(got(row)).toBe(want));
+});
+
+describe('a call taken back', () => {
+  it.each(CANCELS.map(name))('%s: %s', (_t, want, row) => expect(got(row)).toBe(want));
+  it('ends like any other cancel: her words, or the booking message when the model says so; never a time question', async () => {
+    for (const [said] of CANCELS.filter(([, want]) => want === '-')) {
+      for (const c of ['bkok_202612281700', 'bkhave_202612281700', TODAY_LIST]) {
+        expect(await turn([String(said)], reply('Ok.'), { before: [her(c)] }), String(said)).toEqual([['words', 'reply', 'Ok.', null]]);
+        expect(await turn([String(said)], { kind: 'book' }, { before: [her(c)] }), String(said)).toEqual([['book', 'none', null]]);
+      }
+    }
+  });
 });
 
 describe('harder ones, both ways', () => {

@@ -261,3 +261,17 @@ export const THIRD_NOT_ASKED: readonly Asked[] = [
   ['The recruiter told me 3 pm', '-'],
   ['Training 10 se 5 hoti hai?', '-', 'job'],
 ];
+
+/** A call taken back is never a wish for that time; the new time beside it is one. */
+export const CANCELS: readonly Asked[] = [
+  ['Cancel the call at 5', '-'], ['Please cancel the 5 pm call', '-'], ['Can you cancel the call at 5?', '-'], ['Drop the call at 5', '-'], ['Could you skip the 5 pm call today?', '-'],
+  ['No need for the call at 5', '-'], ['no need to call at 5 pm', '-'], ['5 wala call cancel kar do', '-'], ['5 baje ka call cancel kar sakte ho?', '-'], ['kal ka call cancel karna hai', '-'],
+  ["don't call at 5", '-'], ['5 baje call mat karna', '-'], ['5 बजे का कॉल कैंसिल कर दो', '-'], ['कल का कॉल रद्द कर दीजिए', '-'], ["Cancel tomorrow's call please", '-'],
+  ['Cancel it, I am not free at 5', '-'], ['Forget the call at 5', '-'], ['5 baje wala call rehne do', '-'],
+  ['Remove the 5 pm call', '-'], ['Delete my 5 pm booking', '-'], ['I want to withdraw from the call at 5', '-'], ['Scrap the 5 pm call please', '-'], ['5 baje ka call hata do', '-'],
+  ['please stop the 5 pm call', '-'], ['Call off the 5 pm call', '-'], ['5 pm call nahi chahiye', '-'], ['The call at 5 is not needed', '-'], ["I can't take the call at 5", '-'],
+  ['cancel 5, make it 7', 'at d0 19:00'], ["cancel the 5 o'clock call and call me at 6 instead", 'at d0 18:00'], ['Cancel the 5 pm call. Can we do 7 pm?', 'at d0 19:00'],
+  ['5 wala cancel kar do aur 7 baje call karo', 'at d0 19:00'], ['Cancel today, can you call tomorrow at 11?', 'at d1 11:00'], ['no need to call at 5, call me at 7 pm', 'at d0 19:00'],
+  ['Cancel 5 pm and make it 7 pm', 'at d0 19:00'], ['Cancel kar do, kal 11 baje rakh lo', 'at d1 11:00'], ['My cousin is here, call me at 7 pm', 'at d0 19:00'],
+  ['I am free all day tomorrow for the call', 'times'],
+];
