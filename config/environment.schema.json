@@ -406,6 +406,7 @@
         "PHONE_INBOUND_ANSWER_DEADLINE_MS": { "requiredInProduction": false, "secret": false },
         "PHONE_INBOUND_BARRIER_MS": { "requiredInProduction": false, "secret": false },
         "PHONE_INBOUND_AGENT_NAME": { "requiredInProduction": false, "secret": false },
+        "PHONE_INBOUND_EARLY_RING": { "requiredInProduction": false, "secret": false },
         "PHONE_INBOUND_CALLER_ID_OVERRIDE": { "requiredInProduction": false, "secret": false },
         "PHONE_INBOUND_SIP_USER": { "requiredInProduction": false, "secret": true },
         "PHONE_INBOUND_SIP_PASSWORD": { "requiredInProduction": false, "secret": true },
