@@ -25750,6 +25750,7 @@ begin
   -- A nudge while the worker reads the row: the read may predate the move, so
   -- the row is due again at once, the read in flight is refused, and the next
   -- pass reads it again (the lease rule of 0139, as a backfill already does).
+  -- Since 0263 a claim leaves the due time alone, so it is the earlier one here.
   v_lease := (select x->>'lease_until' from jsonb_array_elements(v_claim->'claimed') x where x->>'application_id' = 'pol141-app-1');
   v_json := screening_v2.nudge_ashby_application_progress('pol141-app-1', v_t0 + interval '10 seconds');
   v_a := screening_v2.record_ashby_application_progress(v_p1, v_lease::timestamptz, v_t0 + interval '11 seconds',
@@ -25763,7 +25764,7 @@ begin
     v_lease::timestamptz = v_t0 + interval '120 seconds'
     and v_json = '{"status": "marked"}'::jsonb
     and v_a = '{"status": "lease_lost"}'::jsonb
-    and v_row.next_check_at = v_t0 + interval '10 seconds' and v_row.status = 'Active'
+    and v_row.next_check_at <= v_t0 + interval '10 seconds' and v_row.leased_until is null and v_row.status = 'Active'
     and v_row.last_checked_at = v_t0 - interval '1 hour'
     and v_ids = array['pol141-app-1'],
     v_json::text || ' ' || v_a::text || ' ' || row_to_json(v_row)::text || ' ' || v_claim::text);
