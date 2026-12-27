@@ -208,13 +208,27 @@ class AboutThem(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_name_with_a_doubt_behind_it_is_asked_once_more(self):
         for text in ("I'm Priya, wrong number.", "I'm Priya but the other Priya.", "I'm Priya here, her sister.", "I'm Priya, another Priya.",
-                     "I'm Priya, the candidate's sister.", "I'm Priya, the applicant's elder brother."):
+                     "I'm Priya, the candidate's sister.", "I'm Priya, the applicant's elder brother.", "I'm Priya, mother speaking.",
+                     "I'm Priya, my sister is the candidate.", "I'm Priya, her mother is out.", "I'm Priya, my mother is out, wrong number.",
+                     "I'm Priya, this is my husband's phone.", "Main Priya, behen bol rahi hoon.", "Main Priya hoon, uski behen bahar gayi hai."):
             for judge in (None, WRONG, UNSURE, QUESTION, CONFIRMED):
                 with self.subTest(text=text, judge=judge):
                     _, _, thrown_away, spoken = await self.run_call(text, None, judge)
                     self.assertNotIn(gate_case.CONSENT, spoken)
                     if judge != WRONG:
                         self.assertFalse(thrown_away)
+
+    async def test_their_own_name_and_a_word_about_the_family_is_the_candidate_at_once(self):
+        again = inbound.repeat_question_text("Priya")
+        for text in ("Main Priya bol rahi hoon, mummy bahar gayi hai.", "Main Priya hoon, papa ghar pe nahi hai.", "main priya bol rahi hoon bhai so raha hai",
+                     "Main Priya bol rahi hoon, meri beti ro rahi hai.", "I'm Priya, mummy is out.", "I'm Priya. My mother is not at home.",
+                     "I am Priya and my son is crying, sorry.", "Yes, I'm Priya, he's my brother, he's at work.", "My name is Priya, my husband went out."):
+            for judge in (None, UNSURE, QUESTION, CONFIRMED, WRONG):
+                with self.subTest(text=text, judge=judge):
+                    _, wrong, thrown_away, spoken = await self.run_call(text, None, judge)
+                    self.assertFalse(wrong or thrown_away)
+                    self.assertEqual(again in spoken, judge == WRONG)  # that judge is not overruled
+                    self.assertEqual(gate_case.CONSENT in spoken, judge != WRONG)
 
     async def test_i_am_with_the_name_on_record_is_the_candidate(self):
         for text in ("He's my brother talking in the back, I'm Priya.", "No, he is my husband, I'm Priya.", "She's my colleague, she's out, I am Priya.",

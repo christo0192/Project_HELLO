@@ -2283,9 +2283,25 @@ def says_i_am_them(text: Any, record_first_name: Any) -> bool:
 _BUT_NOT_THEM_RE = re.compile(rf"\b(?:other|another|different|(?:her|his|their|uski|uska|unki|unka|(?:candidate|applicant)'?s) (?:\w+ )?{_RELATIVE})\b|\b(?:wrong|galat|rong)\b")
 
 
+#: "I'm Priya, mummy is out", "main Priya bol rahi hoon, papa so rahe hain":
+#: about their family, nothing about who they are. Not "sister speaking", and
+#: not when it is about the job, a number or the candidate.
+_ABOUT_THEIR_FAMILY_RE = re.compile(
+    r"(?P<before>^|[.,!?;:]|\b(?:and|but|because|so|sorry|actually|hoon|hun|hu|here|speaking|right now|aur|lekin|kyunki|toh|abhi)\b) *"
+    rf"(?:(?:(?:he|she|that|it|woh|wo|yeh|ye)(?:'s| is)? )?(?:my|our|mera|meri|mere|hamara|hamari|hamare) (?:(?:little|elder|younger|old|chhota|chhoti|bada|badi) )?{_RELATIVE}(?: (?:hai|hain))?(?= *(?:[.,!?;:]|$))|"
+    rf"(?:(?:my|our|mera|meri|mere|hamara|hamari|hamare) (?:(?:little|elder|younger|old|chhota|chhoti|bada|badi) )?)?{_RELATIVE}(?: ji)?"
+    r"(?:(?:'s| is| are| was| were| has| have| had| will| just| went| left| isn't| aren't| hasn't| doesn't| can't)\b|(?= [^.,!?;:]*\b(?:hai|hain|gaya|gayi|gaye|gai)\b))"
+    r"(?! (?:speaking|here|this side|on the (?:line|phone))\b)(?![^.,!?;:]*\b(?:bol|hoon|hun|hu|candidate|applicant|appl\w+|interview\w*|job|role|name|naam|number|nambar|phone|mobile|her|hers|him|his|you|priority)\b)[^.,!?;:]*)")
+
+
+def _without_their_family(behind: str, names: tuple[str, ...]) -> str:
+    return _ABOUT_THEIR_FAMILY_RE.sub(
+        lambda found: found[0] if re.search(rf"\b{_any_name(names)}\b", found[0]) else found["before"] + " ", behind)
+
+
 def _own_name_but(text: Any, record_first_name: Any, *, asked_again: bool = False) -> bool:
     """"I'm Priya, wrong number", "I'm Priya but the other Priya": asked once
-    more. "Not" or a relative of their own ("my husband is shouting") only once."""
+    more. "Not" or a bare relative ("I'm Priya, sister") only once."""
     names = _names(record_first_name)
     if not _gives_own_name(text, names):
         return False
@@ -2294,6 +2310,7 @@ def _own_name_but(text: Any, record_first_name: Any, *, asked_again: bool = Fals
     if _BUT_NOT_THEM_RE.search(behind) or re.search(_WRONG_CALL, said):
         return True
     behind = re.sub(rf"\b(?!{_any_name(names)}'s)[a-z]+'s {_RELATIVE}\b", " ", behind)  # "Rahul's wife" says who she is
+    behind = _without_their_family(behind, names)
     return not asked_again and re.search(rf"\b(?:not|nahi|nahin|{_RELATIVE})\b|n't\b", behind) is not None
 
 
