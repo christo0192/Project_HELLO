@@ -56,7 +56,7 @@ const DOUBT = new RegExp('\\b(?:' + [
 
 const CALL = /\b(?:call|phone|ring|baat|talk|speak|connect|discuss)\b/;
 /** "When can you ...", "tell me when you will ...", "kab", "what time": a question about when, not "when you call". */
-const ASKS_WHEN = /\bwhen (?:is|are|s|can|could|will|would|shall|should|do|does|may)\b|\bwhens\b|\b(?:tell|know|ask|confirm|say|share)(?: me| us)? when\b|\b(?:what|which) time\b|\bkab\b(?! (?:se|bhi)\b)|\bkitne baje\b|\b(?:kis|kaunse|kaun se|konse) time\b|\bcall (?:ka|ki) time\b|\btime kya\b/;
+const ASKS_WHEN = /\bwhen (?:is|are|s|can|could|will|would|shall|should|do|does|may)\b|\bwhens\b|\b(?:tell|know|ask|confirm|say|share)(?: me| us)? when\b|\b(?:what|which) time\b|\bkab\b(?! (?:se|bhi)\b)|\bkitne baje\b|\b(?:kis|kaunse|kaun se|konse) time\b|\bcall (?:ka|ki) time\b|\bcall timing kya\b|\btime kya\b/;
 const DOES = /\b(?:can|could|shall|may|should|would|lets|let|chance)\b.*\b(?:do|make|keep|set|fix|have (?:it|a (?:call|chat|slot)))\b|\bmake it\b|\b(?:kar|karo|kare|karen|karein|ho|rakh|mil|de|kr)\b.*\b(?:sakt\w+|skt\w+|pao\w*|paye\w*|payega|lo|loge|logi|doge|dogi|dena|lena|lijiye|dijiye|len|lein|jaye|jayega|jaega)\b|\b(?:rakho|rakhte|rakhen|rakhein|karte)\b/;
 const MOVES = /\b(?:move|moved|reschedule|postpone|prepone|push|change|badal\w*|badha\w*|late|delay|aage|peeche)\b/;
 const MOVES_WHAT = /\b(?:reschedule|postpone|prepone)\b|\b(?:it|call|time|timing|slot|day|din|baat)\b/;
@@ -78,7 +78,7 @@ const UNIT = /^(?:min|hour|ghante|days?|din)$/;
 const HOUR_WORD = /^(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|ek|do|teen|char|chaar|paanch|chhe|saat|aath|nau|das|gyarah|barah|half|saadhe|sawa|paune|dedh|dhai)$/;
 
 /** A number with no am, pm or baje is a time only before one of these, or at the end ("is 6 ok", not "5 lpa", "2 seats"). */
-const AFTER_NUMBER = /^(?:am|pm|baje|oclock|to|se|and|aur|or|ya|then|instead|please|in|on|at|for|if|ok|okay|fine|good|better|best|possible|works?|suits?|would|will|be|is|can|could|hai|ho|ko|ke|ki|par|pe|tak|baad|kar\w*|rakh\w*|call|sir|maam|maybe|chalega|chalegi|theek|thik|sahi|rahega|kya|free|available|right|hour|ghante|min|days?|din)$/;
+const AFTER_NUMBER = /^(?:am|pm|baje|oclock|to|se|and|aur|or|ya|then|instead|rather|please|in|on|at|for|if|ok|okay|fine|good|better|best|possible|works?|suits?|would|will|be|is|can|could|hai|ho|ko|ke|ki|par|pe|tak|baad|kar\w*|rakh\w*|call|sir|maam|maybe|chalega|chalegi|theek|thik|sahi|rahega|kya|free|available|right|hour|ghante|min|days?|din)$/;
 
 /** One sentence as plain small words; Hindi in Latin letters. */
 function wordsOf(sentence: string): string[] {
@@ -109,8 +109,8 @@ function timeWords(words: readonly string[], moves: boolean): string[] {
     if (t === 'day' && next === 'after' && words[i + 2] === 'tomorrow') { out.push('day', 'after', 'tomorrow'); i += 2; continue; }
     // "from 5 to 6" of a call that is moved: only where it goes to
     if (moves && t === 'from' && NUMBER.test(next ?? '')) { i += 1; while (/^(?:am|pm|baje|oclock)$/.test(words[i + 1] ?? '')) i += 1; continue; }
-    // "5 ki jagah 6", "6 instead of 5"
-    if (t === 'instead' && next === 'of') { i += 1; while (time(words[i + 1]) || /^(?:am|pm|baje)$/.test(words[i + 1] ?? '')) i += 1; continue; }
+    // "5 ki jagah 6", "6 instead of 5", "6 rather than 5"
+    if ((t === 'instead' && next === 'of') || (t === 'rather' && next === 'than')) { i += 1; while (time(words[i + 1]) || /^(?:am|pm|baje)$/.test(words[i + 1] ?? '')) i += 1; continue; }
     if ((t === 'ki' && next === 'jagah') || (t === 'ke' && next === 'bajaye')) { out.length = 0; i += 1; continue; }
     if (time(t) || /^(?:am|pm|baje|oclock|tomorrow)$/.test(t) || MONTH.test(t)) { out.push(t); continue; }
     if (HOUR_WORD.test(t) && (/^(?:baje|am|pm|oclock|hour|ghante)$/.test(next ?? '') || /^(?:saadhe|sawa|paune)$/.test(out[out.length - 1] ?? '') || (/^(?:saadhe|sawa|paune)$/.test(t) && next !== undefined))) { out.push(t); continue; }
@@ -215,6 +215,7 @@ export function callTimeAsked(messages: readonly string[], before: string | null
 /** Her last fixed text asks something that is not about a time, or a press has a call on its way: that comes first, as before. */
 const OTHER_QUESTION = /^(?:confirm_no|confirm_stop|lexy_|nat_role|tap_calling|tap_soon)/;
 const LIST_CODE = /^bklist[xghf]?_(\d{8})_/;
+const TOMORROW_CODE = /^(?:already_|tap_)?tomorrow/;
 const TIME_CODE = /^(?:bkask|bkok|bkmoved|bkhave)_(\d{12})$/;
 
 interface Said { from: string; kind?: string; code?: string | null; text?: string | null }
@@ -235,11 +236,15 @@ export function callTimeAnswer(chat: readonly Said[], asked: CallTimeAsked, nowI
     const today = slotOf(new Date(nowIso)).slice(0, 8);
     return chat.some((m) => LIST_CODE.exec(m.code ?? '')?.[1] === today) ? null : asked;
   }
+  // "Perfect, 5 PM works", "ok, tomorrow" under the line that says so: not new. "5 PM is fixed, right?" gets its answer
+  const asks = chat.slice(i + 1).some((m) => /[?？]|\bright\b/i.test(m.text ?? ''));
+  const next = slotOf(new Date(Date.parse(nowIso) + 86_400_000)).slice(0, 8);
+  if (TOMORROW_CODE.test(code) && !asks && asked.when.k === 'win' && asked.when.from === `${next}0900` && asked.when.to === `${next}2100`) return null;
   const named = TIME_CODE.exec(code)?.[1];
   if (named === undefined || asked.when.k !== 'at') return asked;
   let slot = asked.when.slot;
   if (!asked.day && named.slice(0, 8) > slot.slice(0, 8)) slot = named.slice(0, 8) + slot.slice(8);
-  return slot === named && code.startsWith('bkask') ? null : { ...asked, when: { ...asked.when, slot } };
+  return slot === named && (code.startsWith('bkask') || !asks) ? null : { ...asked, when: { ...asked.when, slot } };
 }
 
 /** In front of the list: only what answers something else. Nothing about a call, a button, a day or a promise. */

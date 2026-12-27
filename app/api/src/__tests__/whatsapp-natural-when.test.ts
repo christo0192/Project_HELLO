@@ -8,7 +8,7 @@ import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { callTimeAsked } from '../integrations/whatsapp/natural-when.js';
 import type { ClaimedChat, WhatsappStore } from '../integrations/whatsapp/store.js';
 import { REPLY_AI_DISCLOSURE } from '../integrations/whatsapp/texts.js';
-import { ASKED_60, FRESH_ASKED, FRESH_NOT_ASKED, HARDER, NOT_ASKED_40, type Asked } from './fixtures/whatsapp-times-asked.js';
+import { ASKED_60, FRESH_ASKED, FRESH_NOT_ASKED, HARDER, NOT_ASKED_40, THIRD_ASKED, THIRD_NOT_ASKED, type Asked } from './fixtures/whatsapp-times-asked.js';
 
 const NOW = '2026-12-28T06:30:00.000Z';
 const day = (ms: number): number => Math.floor((ms + 330 * 60_000) / 86_400_000);
@@ -31,12 +31,12 @@ describe('T1, T2: they name or change the time of the call, or ask when it can b
     expect(NOT_ASKED_40.length).toBeGreaterThanOrEqual(40);
   });
   it.each(ASKED_60.map(name))('%s: %s', (_t, want, row) => expect(got(row)).toBe(want));
-  it.each(FRESH_ASKED.map(name))('fresh: %s: %s', (_t, want, row) => expect(got(row)).toBe(want));
+  it.each([...FRESH_ASKED, ...THIRD_ASKED].map(name))('fresh: %s: %s', (_t, want, row) => expect(got(row)).toBe(want));
 });
 
 describe('a time that is not one for the call: her words go, as before', () => {
   it.each(NOT_ASKED_40.map(name))('%s', (_t, want, row) => expect(got(row)).toBe(want));
-  it.each(FRESH_NOT_ASKED.map(name))('fresh: %s', (_t, want, row) => expect(got(row)).toBe(want));
+  it.each([...FRESH_NOT_ASKED, ...THIRD_NOT_ASKED].map(name))('fresh: %s', (_t, want, row) => expect(got(row)).toBe(want));
 });
 
 describe('harder ones, both ways', () => {
@@ -92,12 +92,12 @@ describe('T1, T2: the turns of the real chats', () => {
     expect(await turn(said, { kind: 'handoff', text: 'Mere paas abhi yeh detail nahi hai.' }, { before: [herWords(JOB)] })).toEqual(LIST);
   });
   it('every sentence of the tables: the question or the list, and the other table: her words', async () => {
-    for (const [said, , about] of [...ASKED_60, ...FRESH_ASKED]) {
+    for (const [said, , about] of [...ASKED_60, ...FRESH_ASKED, ...THIRD_ASKED]) {
       const calls = await turn(typeof said === 'string' ? [said] : said, reply('My own words.'), about === 'job' ? { before: [herWords(JOB)] } : {});
       expect(calls.map((c) => (c as unknown[])[0]), String(said)).not.toContain('words');
       expect(calls, String(said)).toHaveLength(1);
     }
-    for (const [said, , about] of [...NOT_ASKED_40, ...FRESH_NOT_ASKED]) {
+    for (const [said, , about] of [...NOT_ASKED_40, ...FRESH_NOT_ASKED, ...THIRD_NOT_ASKED]) {
       expect(await turn([String(said)], reply('My own words.'), about === 'job' ? { before: [herWords(JOB)] } : {}), String(said)).toEqual([['words', 'reply', 'My own words.', null]]);
     }
   });
@@ -145,6 +145,18 @@ describe('no loop', () => {
     expect(await turn(['7 pm today works, right?'], reply('Ok.'), { before: [her('bkask_202612281900')] })).toEqual([['words', 'reply', 'Ok.', null]]);
     expect(await turn(['7 pm today is fixed, right?'], reply('Ok.'), { before: [her('bkok_202612281900')] })).toEqual([['again', at('202612281900'), false]]);
   });
+  it('the time that is booked, or the tomorrow she promised, is not new without a question', async () => {
+    const words = [['words', 'reply', 'Ok.', null]];
+    for (const c of ['bkok_202612281700', 'bkmoved_202612281700', 'bkhave_202612281700']) {
+      for (const t of ['Perfect, 5 pm works', 'call me at 5 pm', 'Great, talk at 5 pm today']) expect(await turn([t], reply('Ok.'), { before: [her(c)] }), `${c} ${t}`).toEqual(words);
+      expect(await turn(['Can we do 6 pm?'], reply('Ok.'), { before: [her(c)] }), c).toEqual([['again', at('202612281800'), false]]);
+      expect(await turn(['5 pm is fixed, right?'], reply('Ok.'), { before: [her(c)] }), c).toEqual([['again', at('202612281700'), false]]);
+    }
+    for (const c of ['tomorrow', 'already_tomorrow', 'tap_tomorrow']) {
+      expect(await turn(['Ok, tomorrow works for the call'], reply('Ok.'), { before: [her(c)] }), c).toEqual(words);
+      expect(await turn(['Ok, call me tomorrow at 5 pm'], reply('Ok.'), { before: [her(c)] }), c).toEqual([['again', at('202612291700'), false]]);
+    }
+  });
   it('"7 instead" behind a question for Wednesday is Wednesday', async () => {
     expect(await turn(['Can we do 7 instead?'], reply('Ok.'), { before: [her('bkask_202612301700')] })).toEqual([['again', at('202612301900'), false]]);
     expect(await turn(['Can we do 7 today instead?'], reply('Ok.'), { before: [her('bkask_202612301700')] })).toEqual([['again', at('202612281900'), false]]);
@@ -178,7 +190,7 @@ describe('a question about the job in the same turn', () => {
 
 describe('with everyday times or natural chat off: exactly the turn of before', () => {
   it('her words, for every sentence', async () => {
-    for (const [said] of [...ASKED_60, ...FRESH_ASKED, ...HARDER]) {
+    for (const [said] of [...ASKED_60, ...FRESH_ASKED, ...THIRD_ASKED, ...HARDER]) {
       for (const item of [{ times: false }, { times: undefined }, { natural: undefined, times: undefined }]) {
         expect(await turn(typeof said === 'string' ? [said] : said, reply('My own words.'), { item }), String(said)).toEqual([['words', 'reply', 'My own words.', null]]);
       }
