@@ -99,7 +99,8 @@ export interface PreparedRoom {
 }
 
 export const SESSION_WAIT_MS = 1_500;
-export const ROOM_WAIT_MS = 1_000;
+/** The room and who is in it. Making one took 0.90 to 1.33 s from Singapore (18 rooms, 27 Dec 2026). */
+export const ROOM_WAIT_MS = 2_500;
 export const DISPATCH_WAIT_MS = 1_000;
 export const LIST_WAIT_MS = 1_000;
 export const DELETE_WAIT_MS = 3_000;
