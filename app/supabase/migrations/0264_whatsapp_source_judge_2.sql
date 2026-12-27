@@ -342,7 +342,12 @@ begin
          and screening_v2.phone_engagement_reached_dials(v_eng.id) >= v_max
          and not screening_v2.phone_engagement_callback_owed(v_eng.id))
      or v_eng.no_answer_attempts >= v_eng.no_answer_limit
-     or screening_v2.phone_route_verdict(v_eng.id, 'scheduled', p_now) = 'stage_conflict'
+     or screening_v2.phone_route_verdict(v_eng.id, 'scheduled', p_now) <> 'ok'
+     -- nothing is promised that would be refused at the dial (step 12 of whatsapp_book_check)
+     or not exists (select 1 from screening_v2.ashby_job_mappings m where m.id = v_link.job_mapping_id and m.status = 'enabled')
+     or not coalesce((select cr.status = 'granted' and (cr.expires_at is null or cr.expires_at > p_now)
+                        from screening_v2.consent_records cr where cr.candidate_id = v_eng.candidate_id
+                       order by cr.created_at desc, cr.id desc limit 1), false)
      or (coalesce(p_exclude_phone_parsing, false) and v_link.intake_type = 'phone_parsing') then
     return null;
   end if;

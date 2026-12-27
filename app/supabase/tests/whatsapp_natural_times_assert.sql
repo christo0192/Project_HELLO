@@ -1560,15 +1560,19 @@ $$;
 call _wn.count_rows();
 do $$
 declare s constant text := 'T20_N132_older_button'; e uuid; d integer := 3600; n integer := 0; q jsonb; f text; m boolean; k text; r text; w text; b text;
-  at17 timestamptz; t timestamptz; w0 screening_v2.whatsapp_threads%rowtype; w1 screening_v2.whatsapp_threads%rowtype; p0 text; p1 text; want text; o uuid;
+  at17 timestamptz; t timestamptz; w0 screening_v2.whatsapp_threads%rowtype; w1 screening_v2.whatsapp_threads%rowtype; p0 text; p1 text; want text; o uuid; ctl screening_v2.phone_routing_control%rowtype;
   press constant jsonb := '{"tap":true,"label":"Call me now"}';
+  -- F1 of the review: no call can go out at all, with a booking of the team and (_free) without one
+  blocked constant text[] := array['job_paused', 'consent_gone', 'consent_over', 'no_consent', 'lane_off', 'job_paused_free', 'consent_gone_free', 'consent_over_free', 'no_consent_free', 'lane_off_free'];
 begin
+  select * into ctl from screening_v2.phone_routing_control where control_key = 'default';
   -- m: natural chat and everyday times on or off. k: what lifted the "no". r: what stands now. w: which button
   foreach m in array array[false, true] loop foreach k in array array['press', 'team_books', 'new_cycle', 'never'] loop
-    foreach r in array array['booked', 'own', 'none', 'ringing', 'talking', 'waiting', 'question', 'stop_question', 'stop', 'suppressed', 'no_calls_left', 'number', 'job_closed'] loop
+    foreach r in array array['booked', 'own', 'none', 'ringing', 'talking', 'waiting', 'question', 'stop_question', 'stop', 'suppressed', 'no_calls_left', 'number', 'job_closed',
+        'job_paused', 'consent_gone', 'consent_over', 'no_consent', 'lane_off', 'job_paused_free', 'consent_gone_free', 'consent_over_free', 'no_consent_free', 'lane_off_free'] loop
       foreach w in array array['typed', 'row', 'yes_button', 'times_button'] loop
         continue when k = 'never' and r not in ('booked', 'none', 'ringing') or k = 'team_books' and r in ('waiting', 'own')
-          or k = 'new_cycle' and r not in ('booked', 'none');
+          or k = 'new_cycle' and r not in ('booked', 'none') and not r = any (blocked);
         continue when w <> 'row' and r not in ('booked', 'none');   -- one road is enough for the rest
         continue when w = 'typed' and m;                             -- typed words with natural chat on: T19 and N128
         d := d + 4; n := n + 1; f := concat_ws('/', case when m then 'on' else 'off' end, k, r, w); at17 := _wn.ist(d, '17:00');
@@ -1581,12 +1585,12 @@ begin
           update screening_v2.phone_appointments set status = 'cancelled', cancel_reason = 'test' where id = (_wn.live(e)).id;
           update screening_v2.phone_engagements set state = 'cancelled', terminal_at = _wn.at(d, 30) where id = e;
           e := _wn.eng(_wn.link_of(e), 'eligible', 2); update screening_v2.phone_engagements set created_at = _wn.at(d, 31), updated_at = _wn.at(d, 31) where id = e;
-          if r = 'booked' then perform screening_v2.schedule_phone_appointment(e, at17, _wn.ist(d, '17:30'), 'hr_manual', _wn.actor(), null, _wn.at(d, 32)); end if;
+          if r = 'booked' or r = any (blocked) and r not like '%\_free' then perform screening_v2.schedule_phone_appointment(e, at17, _wn.ist(d, '17:30'), 'hr_manual', _wn.actor(), null, _wn.at(d, 32)); end if;
         end if;
         perform _wn.ok(s, f || '/freed', screening_v2.whatsapp_natural_freed(_wn.tid(e)) = (k <> 'never'), _wn.gate(e, at17, 'scheduled'));
         if r = 'own' then   -- a booking of theirs that is still there
           update screening_v2.phone_appointments set source = 'candidate_whatsapp' where id = (_wn.live(e)).id;
-        elsif k <> 'new_cycle' and r in ('none', 'waiting', 'ringing', 'talking', 'no_calls_left') then   -- the booked time is gone, the cycle is open
+        elsif k <> 'new_cycle' and (r in ('none', 'waiting', 'ringing', 'talking', 'no_calls_left') or r like '%\_free') then   -- the booked time is gone, the cycle is open
           update screening_v2.phone_appointments set status = case when r in ('ringing', 'talking') then 'fulfilled' else 'missed' end, updated_at = _wn.at(d, 33) where engagement_id = e;
           update screening_v2.phone_engagements set state = 'eligible', next_eligible_at = null where id = e;
         end if;
@@ -1600,7 +1604,12 @@ begin
           select p.candidate_id, _wn.digest_of(e), 'operator', 'operator' from screening_v2.phone_engagements p where p.id = e;
         elsif r = 'no_calls_left' then update screening_v2.phone_engagements set no_answer_attempts = no_answer_limit where id = e;
         elsif r = 'number' then update screening_v2.candidates set phone_valid = false where id = (select p.candidate_id from screening_v2.phone_engagements p where p.id = e);
-        elsif r = 'job_closed' then update screening_v2.ashby_application_links set lifecycle = 'cancelled' where id = _wn.link_of(e); end if;
+        elsif r = 'job_closed' then update screening_v2.ashby_application_links set lifecycle = 'cancelled' where id = _wn.link_of(e);
+        elsif r like 'job_paused%' then update screening_v2.ashby_job_mappings set status = 'paused' where id = (select job_mapping_id from screening_v2.ashby_application_links where id = _wn.link_of(e));
+        elsif r like 'consent_gone%' then update screening_v2.consent_records set status = 'withdrawn' where candidate_id = (select p.candidate_id from screening_v2.phone_engagements p where p.id = e);
+        elsif r like 'consent_over%' then update screening_v2.consent_records set expires_at = _wn.at(d, 35) where candidate_id = (select p.candidate_id from screening_v2.phone_engagements p where p.id = e);
+        elsif r like 'no_consent%' then delete from screening_v2.consent_records where candidate_id = (select p.candidate_id from screening_v2.phone_engagements p where p.id = e);
+        elsif r like 'lane_off%' then update screening_v2.phone_routing_control set warm_on = false, warm_first_on_at = _wn.at(1, 0) where control_key = 'default'; end if;
         update screening_v2.whatsapp_threads set needs_team = false where id = _wn.tid(e);
         w0 := _wn.thread(e); t := _wn.at(d, 40);
         select string_agg(to_jsonb(ap)::text, ',' order by ap.id) into p0 from screening_v2.phone_appointments ap where ap.engagement_id = e;
@@ -1614,7 +1623,7 @@ begin
         w1 := _wn.thread(e);
         select max(x.reply_code) into b from screening_v2.whatsapp_messages x where x.thread_id = _wn.tid(e) and x.purpose = 'reply' and x.created_at >= t and x.id is distinct from o;
         want := case when r = 'stop' then null when r = 'talking' and k <> 'never' then null
-          when k = 'never' or r in ('suppressed', 'no_calls_left', 'number', 'job_closed') or k = 'team_books' and r = 'none' then 'tap_closed'
+          when k = 'never' or r in ('suppressed', 'no_calls_left', 'number', 'job_closed') or r = any (blocked) or k = 'team_books' and r = 'none' then 'tap_closed'
           when r = 'question' then 'confirm_no' when r = 'stop_question' then 'confirm_stop'
           when r = 'booked' then 'bktaken_' || _wn.s12(at17) when r = 'own' then 'bkhave_' || _wn.s12(at17)
           when r in ('ringing', 'waiting') then 'tap_calling' else 'tap_soon' end;
@@ -1628,6 +1637,8 @@ begin
         perform _wn.ok(s, f || '/team', w1.needs_team = coalesce(r = 'stop' or want in ('tap_closed', 'tap_soon', 'confirm_stop', 'confirm_no') or want like 'bktaken%', false), w1.needs_team::text);
         perform _wn.quiet();
         if r = 'suppressed' then delete from screening_v2.phone_suppressions where phone_sha256 = _wn.digest_of(e); end if;
+        if r like 'job_paused%' then update screening_v2.ashby_job_mappings set status = 'enabled' where id = (select job_mapping_id from screening_v2.ashby_application_links where id = _wn.link_of(e)); end if;
+        if r like 'lane_off%' then update screening_v2.phone_routing_control c set warm_on = ctl.warm_on, warm_first_on_at = ctl.warm_first_on_at where c.control_key = 'default'; end if;
         if r in ('ringing', 'talking') then update screening_v2.phone_call_attempts set state = 'ended', ended_at = _wn.at(d, 61) where engagement_id = e;
           update screening_v2.phone_engagements set state = 'cancelled', terminal_at = _wn.at(d, 61) where id = e; end if;
       end loop;
