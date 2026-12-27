@@ -57,7 +57,7 @@ import {
 import { isQuarterSlot } from './book-time.js';
 import { isAiQuestion, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
 import { aiMention, answersNothing, stillAsking, withoutLife } from './small-talk.js';
-import { saysNoExactTime, withoutDoneClaims, withoutNoExactTime } from './one-answer.js';
+import { saysNoExactTime, takesBack, withoutDoneClaims, withoutNoExactTime } from './one-answer.js';
 import { officeWithoutSource } from './office-place.js';
 import { buttonsDo, CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
 import { hinglishTextOf } from './texts-natural-draft.js';
@@ -1901,6 +1901,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
       answer = { ...answer, reply: withoutPageRefs(answer.reply, p.pages) };
     }
     // M066 (N48, N106, N108): not asked, and nobody means her: she does not say she is an AI. No answer left: the no-detail line.
+    let claimed = false;
     if (p.natural !== null && answer.reply.trim() !== '') {
       const words = aiMention(answer.reply.replace(/\s+/g, ' '), { unanswered: p.unanswered, asks: candidateAsked, sentencesOf });
       if (words === null && answer.action === 'reply') return { kind: 'handoff', code: 'ai_line_only' };
@@ -1909,6 +1910,12 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
       const rest = withoutDoneClaims(answer.reply, p.unanswered);
       if (rest !== null) {
         turn.dropped.push({ text: rest.gone, code: 'filter_done_claim' });
+        // N147: "I withdraw" and "I noted it": the question "are you not interested in this role?" goes, and it holds the call.
+        if ((answer.action === 'reply' || answer.action === 'handoff') && takesBack(p.unanswered)) {
+          if (p.allowed.includes('no')) return honest({ kind: 'confirm', action: 'no' });
+          if (p.state === 'no') return honest({ kind: 'reply', text: REPLY_ALREADY_NO }, true);
+        }
+        claimed = true;
         answer = { ...answer, action: answer.action === 'reply' ? 'handoff' : answer.action, reply: rest.text };
       }
     }
@@ -1958,7 +1965,8 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     if (answer.action === 'handoff') {
       // Simulation round S1: her checked words go instead of the fixed line; only refused sentences drop.
       const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
-      return honest(words === null ? { kind: 'handoff' } : { kind: 'handoff', text: boldButtons(words, buttonLabelsFor(p.lane, p.state, p.tap)) });
+      // N147: no word of hers left behind "I noted it": the no-detail line, never "I'll call you"
+      return honest(words === null ? { kind: 'handoff', ...(claimed ? { code: 'filter_done_claim' } : {}) } : { kind: 'handoff', text: boldButtons(words, buttonLabelsFor(p.lane, p.state, p.tap)) });
     }
     if ((PROPOSALS as readonly string[]).includes(answer.action)) {
       const action = answer.action as ChatConfirmAction;

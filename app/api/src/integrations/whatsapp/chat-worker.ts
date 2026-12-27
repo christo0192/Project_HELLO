@@ -333,7 +333,7 @@ export async function runChatTick(deps: {
     }
     // H5: "can you call me now?" beside the tap has its answer in "Calling you now."
     if (!timeFirst && /^(?:reply|handoff|fallback|again)$/.test(proposal.kind) && lead === null && !theirs.some((t) => asksWhatSheIs(t, true))
-      && answeredByCall({ code: acted, state: item.state, unanswered: theirs, asks: candidateAsked, sentencesOf })) {
+      && answeredByCall({ code: acted, state: item.state, unanswered: theirs })) {
       await quiet();
       continue;
     }
@@ -433,7 +433,7 @@ export async function runChatTick(deps: {
       const none = (t: string) => saysNoDetail(t) || (item.natural === true && saysNaturalNoDetail(t));
       // N115: on a natural turn no fixed ending beside a sentence of hers that fits.
       const swap = words !== null && (none(words) || !asked || (item.natural === true && !needsEnding(words, trailingCandidate, candidateAsked, item.job_title ?? ''))) ? words
-        : words === null && proposal.text === undefined && !asked && !same(ack) && proposal.code !== 'acted' ? ack
+        : words === null && proposal.text === undefined && !asked && !same(ack) && proposal.code !== 'acted' && proposal.code !== 'filter_done_claim' ? ack
           : noDetailWords(proposal.text !== undefined && words === null, words);
       if (swap !== null) {
         kind = 'reply';

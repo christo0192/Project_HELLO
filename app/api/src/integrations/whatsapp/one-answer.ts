@@ -55,16 +55,37 @@ export function afterAction(o: {
 
 /** The phone rings, or will soon: then "can you call me now?" has its answer. */
 const RINGS = /^(?:tap_calling|yes_in_hours|yes_soon|tap_soon)$/;
-const OF_CALL = /\b(?:call|calling|ring|phone|baat|talk|speak)\b/u;
-const FOR_NOW = /\b(?:now|abhi|kab|when|what time|right away|immediately|turant|jaldi|free|ready|can|could|please|karo|kar (?:lo|lijiye|do|dijiye|dena|lena|sakt\w+))\b/u;
-const OTHER_THING = /\b(?:how|kitn\w+|what(?! time)|which|why|kyun|kyon|who|kaun|where|kahan|number|record\w*|language|english|hindi|not|nahi|mat|no|cancel|later|tomorrow|kal|baad|after|before|baje|job|role|salary|pay|shift|office|company|work|kaam|location|training|interview|round|process|again|missed|came|aay[ai]|aaya)\b|\d/u;
-/** H5: after "Calling you now", messages that only ask for that call: nothing more goes out. */
-export function answeredByCall(o: { code: string | null; state: string; unanswered: readonly string[]; asks: (t: string) => boolean; sentencesOf: (t: string) => string[] }): boolean {
+/** Closed lists (N147): only messages built of nothing but these words are answered by the ringing phone. No word is ever ruled out by name. */
+const DEVA_CALL: Readonly<Record<string, string>> = Object.fromEntries(Object.entries({
+  'फोन': 'phone', 'फ़ोन': 'phone', 'कब': 'kab', 'अभी': 'abhi', 'करो': 'karo', 'करें': 'karen', 'कीजिए': 'kijiye', 'करेंगे': 'karenge', 'करेंगी': 'karengi', 'करोगे': 'karoge', 'करोगी': 'karogi',
+  'दो': 'do', 'लो': 'lo', 'दीजिए': 'dijiye', 'लीजिए': 'lijiye', 'सकते': 'sakte', 'आएगा': 'aayega', 'आएगी': 'aayegi', 'प्लीज': 'please', 'प्लीज़': 'please', 'तुरंत': 'turant', 'जल्दी': 'jaldi', 'धन्यवाद': 'thanks',
+}).map(([k, v]) => [k.normalize('NFC'), v]));
+/** The words that make it "call me now" or "when will you call". */
+const CALL_ASKS = [
+  'now', 'right now', 'right away', 'immediately', 'soon', 'abhi', 'turant', 'jaldi', 'kab', 'kab tak', 'kab hai', 'what time will', 'when will', 'when can', 'when are', 'when is', 'when do i get', 'when will i get', 'can you', 'could you', 'will you', 'are you calling',
+  'please', 'plz', 'pls', 'call me', 'give me a', 'karo', 'karen', 'kijiye', 'kar (?:do|dijiye|dena|lo|lijiye|lena)', '(?:kar )?sakt[ei] (?:ho|hain)', 'kar rah[ei] (?:ho|hain)', 'karoge', 'karogi', 'karenge', 'karengi', 'karte ho', 'karti ho',
+  '(?:i am|main) (?:free|ready|available)(?: hoon)?', 'waiting for (?:the|your) call',
+];
+const CALL_NAMES = ['call', 'calling', 'ring', 'phone', 'phone call', 'talk', 'baat'];
+const CALL_FILLERS = [
+  'you', 'me', 'we', 'the', 'a', 'to me', 'on phone', 'on the phone', 'be calling', 'get the call', 'get a call', 'get your call', 'then', 'so', 'just', 'kindly', 'quickly', 'make', 'i am', 'waiting', 'it is ok', 'free', 'ready',
+  'aap', 'tum', 'aapka', 'aapki', 'mujhe', 'mujhse', 'humse', 'ko', 'to', 'toh', 'na', 'kya', 'hi', 'phone par', 'phone pe', 'call par', 'call pe', 'aayega', 'aayegi', 'ayega', 'ayegi', 'aa jayega', 'arre', 'are yaar', 'yaar', 'haan', 'ha', 'ji', 'theek hai', 'thik hai',
+  'ok', 'okay', 'yes', 'yeah', 'sure', 'hello', 'hey', 'thanks', 'thank you', 'sir', 'maam', 'mam', 'madam', 'christy',
+  // "I had asked when you can call": the asking told again
+  '(?:maine|main ne) (?:to |toh )?(?:pucha|poocha|puchha) tha', '(?:aapne|aap ne|aap hi ne) (?:to |toh |hi )?call ka offer (?:kiya|diya) tha',
+];
+const ONLY_CALL = new RegExp(`^(?:(?:${[...CALL_ASKS, ...CALL_NAMES, ...CALL_FILLERS].join('|')}) )+$`, 'u');
+const HAS_ASK = new RegExp(`(?:^| )(?:${CALL_ASKS.join('|')}) `, 'u');
+const HAS_CALL = new RegExp(`(?:^| )(?:${CALL_NAMES.join('|')}) `, 'u');
+/** H5: after "Calling you now", messages that only ask for that call: nothing more goes out. Any other word, and the turn goes its normal way. */
+export function answeredByCall(o: { code: string | null; state: string; unanswered: readonly string[] }): boolean {
   if (o.code === null || !RINGS.test(o.code) || /^call_(?:done|ended)$/.test(o.state)) return false;
-  const all = o.unanswered.flatMap((t) => o.sentencesOf(t)).filter((s) => !onlyThanks(s))
-    .map((s) => ({ s, p: plainOf(s).replace(/फोन|फ़ोन/gu, 'call').replace(/कब/gu, 'kab').replace(/अभी/gu, 'abhi') }));
-  const about = (p: string): boolean => OF_CALL.test(p) && !OTHER_THING.test(p);
-  return all.some((x) => about(x.p) && FOR_NOW.test(x.p)) && all.every((x) => about(x.p) && (FOR_NOW.test(x.p) || !o.asks(x.s)));
+  // sentence by sentence, so that no phrase of the lists is read across a full stop
+  const all = o.unanswered.flatMap((t) => t.split(/[.?!।\n]+/)).map((t) => {
+    const w = plainOf(t).replace(/[.,;:!?।]+/gu, ' ').split(/\s+/).filter((x) => x !== '').map((x) => (Object.hasOwn(DEVA_CALL, x) ? DEVA_CALL[x]! : x));
+    return w.length === 0 ? '' : `${w.join(' ')} `;
+  }).filter((s) => s !== '');
+  return all.every((s) => s.length <= 160 && ONLY_CALL.test(s)) && all.some((s) => HAS_CALL.test(s) && HAS_ASK.test(s));
 }
 
 const DONE = String.raw`(?:noted|saved|stored|updated|logged|withdrawn|withdrew|cancell?ed|removed|deleted|forwarded|passed|flagged|rescheduled)`;
@@ -84,20 +105,39 @@ const CLAIMS_DONE = new RegExp([
 ].join('|'), 'u');
 /** "If you don't join, the slot is cancelled", "I have no detail on where it is stored": no claim. */
 const CONDITION = /\b(?:if|when|once|unless|until|agar|jab|where|whether|no (?:details?|idea|information)|do not (?:know|have)|can not (?:say|tell|see|confirm))\b|अगर|जब/u;
+const MY_APPLICATION = String.raw`(?:(?:my|the|this|mera|meri|apna|apni) )?(?:job )?(?:application|candidature|candidacy|name|naam|profile|aavedan)`;
+const KAR = String.raw`(?:kar (?:do|dijiye|dena|lo|lijiye|dein|rah[aei] hoon)|karo|karen|kijiye|karna (?:hai|chaht[aei] hoon)|karwana hai)`;
+const TAKES_BACK = new RegExp(String.raw`^(?:(?:ok|okay|hi|hello|sorry|please|plz|pls|kindly|so|then|christy|lexy|sir|maam|main|mujhe|haan|ji) )*(?:${[
+  String.raw`(?:i (?:(?:am|would like to|want to|wish to|have to|need to|will|have decided to|have) )?)?(?:withdraw|withdrawing|withdrawn)(?: (?:me|myself|${MY_APPLICATION}))?(?: from (?:the|this) (?:role|job|process|position))?`,
+  String.raw`(?:(?:i (?:want|would like|wish) to|(?:can|could) you) (?:please )?)?(?:cancel|remove|delete|take back) ${MY_APPLICATION}(?: from (?:the|this) (?:role|job|process|list))?`,
+  String.raw`${MY_APPLICATION} (?:wapas|withdraw|cancel|remove|delete) (?:le (?:lo|raha hoon|rahi hoon|lijiye|na hai)|lena (?:hai|chaht[aei] hoon)|${KAR})`,
+  String.raw`${MY_APPLICATION} hata (?:do|dijiye|dena|dein)`,
+  String.raw`withdraw ${KAR}`,
+].join('|')})(?: (?:please|plz|pls|now|thanks|thank you|sir|maam|christy|lexy|ji))* $`, 'u');
+const BECAUSE = /^(?:(?:because|as|since|and|kyunki) )?(?:i (?:have |just |already )*(?:got|found|joined|accepted|took|taken) |mujhe (?:dusri |doosri |ek )?(?:job|naukri) mil )/u;
+const DEVA_BACK: Readonly<Record<string, string>> = { 'आवेदन': 'aavedan', 'वापस': 'wapas', 'मेरा': 'mera', 'ले': 'le', 'लो': 'lo', 'लेना': 'lena', 'दो': 'do', 'दीजिए': 'dijiye', 'लीजिए': 'lijiye', 'हटा': 'hata', 'कैंसिल': 'cancel', 'रद्द': 'cancel', 'विड्रॉ': 'withdraw', 'चाहता': 'chahta', 'चाहती': 'chahti' };
+/** N147: they clearly take their own application for this role back, and say nothing else but the reason or thanks. A closed shape: "the other role", "don't withdraw", "how do I withdraw" are none. */
+export function takesBack(unanswered: readonly string[]): boolean {
+  const all = unanswered.flatMap((t) => plainOf(t).replace(/ (?=(?:because|since|kyunki) )/gu, ' , ').split(/[.,;:!?।]+/u))
+    .map((c) => `${c.trim().split(/\s+/).map((w) => (Object.hasOwn(DEVA_BACK, w) ? DEVA_BACK[w]! : w)).join(' ')} `).filter((c) => c.trim() !== '');
+  return all.some((c) => TAKES_BACK.test(c)) && all.every((c) => TAKES_BACK.test(c) || BECAUSE.test(c) || onlyThanks(c) || /^(?:sorry|please|hi|hello) $/.test(c));
+}
 const WANTS_IT_DONE = /\b(?:withdraw\w*|cancel\w*|remove|delete|update|change|note|tell|inform|forward|hata\w*|nikaal\w*)\b/u;
 /** The answer without such sentences (`text`, maybe `''`) and what went; null when she claims nothing. "I noted it; I don't know the next step." keeps its second half. */
 export function withoutDoneClaims(text: string, unanswered: readonly string[]): { text: string; gone: string } | null {
   const parts = text.split(/(?<=[.!?।;])\s+/).filter((x) => x.trim() !== '');
-  const wants = unanswered.some((t) => WANTS_IT_DONE.test(plainOf(t)));
+  const wants = takesBack(unanswered) || unanswered.some((t) => WANTS_IT_DONE.test(plainOf(t)));
   const claims = (x: string): boolean => {
     const p = plainOf(x);
     const m = CLAIMS_DONE.exec(p);
     return (m !== null && !CONDITION.test(p.slice(0, m.index + m[0].length))) || (wants && /^(?:ok ,? ?)?noted\b/.test(p));
   };
-  const kept = parts.filter((x) => !claims(x));
-  if (kept.length === parts.length) return null;
+  if (!parts.some(claims)) return null;
+  // N147: beside "I noted it" to somebody who withdraws, "I'll call you later" goes as well
+  const goes = (x: string): boolean => claims(x) || (wants && PROMISES_CALL.test(plainOf(x)));
+  const kept = parts.filter((x) => !goes(x));
   const join = (xs: string[]): string => xs.map((x) => x.trim().replace(/^\p{Ll}/u, (c) => c.toUpperCase())).join(' ').replace(/;$/, '.').trim();
-  return { text: join(kept), gone: join(parts.filter(claims)) };
+  return { text: join(kept), gone: join(parts.filter(goes)) };
 }
 
 /** N116, N129 (D-6): "Shall I call you at 6:30 PM?" stands, and the strict reader reads exactly that day and hour: no second booking message. */

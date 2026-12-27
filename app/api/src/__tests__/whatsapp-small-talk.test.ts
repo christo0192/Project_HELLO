@@ -12,15 +12,16 @@ import { proposeLexyReply } from '../integrations/whatsapp/lexy-chat.js';
 import { runLexyChatTick } from '../integrations/whatsapp/lexy-chat-worker.js';
 import { buttonsDo, CHAT_RULE, withoutAiLine } from '../integrations/whatsapp/natural-manners.js';
 import { officeWithoutSource } from '../integrations/whatsapp/office-place.js';
-import { asksSameTime, needsEnding, saysNoExactTime, withoutDoneClaims } from '../integrations/whatsapp/one-answer.js';
+import { answeredByCall, asksSameTime, needsEnding, saysNoExactTime, withoutDoneClaims } from '../integrations/whatsapp/one-answer.js';
 import { aiMention, claimsLife, onlyHerLife, withoutLife } from '../integrations/whatsapp/small-talk.js';
-import { BUTTON_NOT_INTERESTED, BUTTON_PICK_A_TIME, LEXY_REPLY_AI_DISCLOSURE, REPLY_AI_DISCLOSURE } from '../integrations/whatsapp/texts.js';
+import { BUTTON_NOT_INTERESTED, BUTTON_PICK_A_TIME, LEXY_REPLY_AI_DISCLOSURE, LEXY_REPLY_CANCEL_HOW, REPLY_AI_DISCLOSURE, REPLY_ALREADY_NO } from '../integrations/whatsapp/texts.js';
 import { HER_QUESTIONS, LIFE_CLAIMS, NOT_SURELY_HER, ORDINARY_TURNS, RECORDED_CLAIMS, SHORT_CLAIMS, TRUE_LINES } from './fixtures/whatsapp-small-talk.js';
 
 type Bot = 'christy' | 'lexy';
 const BOTS: readonly Bot[] = ['christy', 'lexy'];
 const WAYS = BOTS.flatMap((bot) => [true, false].map((natural): [Bot, boolean] => [bot, natural]));
 const JOB = 'Inside sales. You will call people who asked about our courses. Shift 12 PM to 9 PM.';
+const NEXT_ANSWER = 'You will call people who asked about our courses.';
 const NOW = '2026-11-03T06:00:00.000Z';
 const LINE = { christy: REPLY_AI_DISCLOSURE, lexy: LEXY_REPLY_AI_DISCLOSURE };
 const turn = (q: string) => ({ unanswered: [q], line: REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'handoff' } });
@@ -433,5 +434,70 @@ describe('N143: repairs after the second round with the real model, natural chat
   });
   it('H7: natural chat off, her words are as before', async () => {
     for (const bot of BOTS) expect((await say(bot, 'withdraw please', "I've noted your interest.", { natural: false })).text).toBe("I've noted your interest.");
+  });
+});
+
+describe('N147: silence after "Calling you now" only for the call itself, and a withdrawal never gets a promise of a call', () => {
+  const RINGING = ['tap_calling', 'yes_in_hours', 'yes_soon', 'tap_soon'];
+  const ONLY_THE_CALL = [
+    'Can you call me now?', 'when will you call?', 'call me now please', 'pls call now, thanks', 'Abhi call kar sakti ho kya?', 'kab call karoge', 'main free hoon, abhi call karo', 'I am free now, call me',
+    'ok thanks. call me right away', 'mujhe abhi call kar do', 'मुझे अभी कॉल करो', 'आप कब कॉल करेंगे?', 'could you please give me a call now', 'What time will you call me?', 'yes please call', 'phone kab aayega',
+    'Arre maine to pucha tha call kab kar sakte ho 😅 Aap hi ne to call ka offer kiya tha. Abhi call kar sakti ho kya?',
+  ];
+  const SOMETHING_ELSE = [
+    'please stop the call', 'can I talk to a human please?', 'please call my wife instead', "don't call me now", 'can i call you now?', 'did you call me?', 'call me when I am free', 'what is this call', 'please call after some minutes', 'call me in english please',
+    'I am driving, call me please', 'please call on my other phone', 'can you call my brother now', 'abhi call mat karo', 'call kya hai', 'is this a phone call?', 'please call back later', 'call me now or never mind', 'are you free?', 'can you talk slowly please',
+    'who will call me now', 'call nahi aaya abhi', 'please cancel the call', 'kal call karo', 'call me at 6', 'mujhe call par baat nahi karni', 'can we talk on whatsapp please', 'please call, I have a doubt', 'main call karu abhi?', 'when will you call the others',
+  ];
+  it.each(ONLY_THE_CALL)('H5: "%s": nothing more goes', async (q) => {
+    for (const code of RINGING) expect([code, answeredByCall({ code, state: 'notice_sent', unanswered: [q] })]).toEqual([code, true]);
+    expect(await tick('christy', 'tap_calling', [q], "I don't have that detail.")).toEqual([['finish']]);
+  });
+  it.each(SOMETHING_ELSE)('H5: "%s": her answer goes', async (q) => {
+    for (const code of RINGING) expect([code, answeredByCall({ code, state: 'notice_sent', unanswered: [q] })]).toEqual([code, false]);
+    expect(answeredByCall({ code: 'tap_calling', state: 'notice_sent', unanswered: ['call me now', q] })).toBe(false);   // beside the ask as well
+    expect((await tick('christy', 'tap_calling', [q], NEXT_ANSWER))[0]).toEqual(expect.arrayContaining(['chat', NEXT_ANSWER]));
+  });
+  it('H5: a very long message is read at once', () => {
+    const t = Date.now();
+    for (const w of ['call me ', 'kar do ', 'phone call ', 'when will you ', 'main free hoon ']) answeredByCall({ code: 'tap_calling', state: 'notice_sent', unanswered: [`${w.repeat(400)}x`] });
+    expect(Date.now() - t).toBeLessThan(500);
+  });
+
+  const NOTED = ['I noted it.', "I've noted that. I'll call you later today.", 'Noted, thank you.', 'Aapki request note kar li hai.'];
+  const WITHDRAWS = [
+    'I withdraw', 'I want to withdraw my application', 'Please withdraw my application', 'please cancel my application', 'remove my name please', 'I would like to withdraw from this role', 'mera application withdraw kar do', 'mera naam hata do',
+    'I am withdrawing my application, thank you', 'withdraw my application because I got another job', 'Sorry, I withdraw. I have accepted an offer elsewhere.', 'मेरा आवेदन वापस ले लो',
+  ];
+  const NOT_CLEARLY = [
+    'I do not want to withdraw', "don't withdraw my application", 'how do I withdraw my application?', 'what happens if I withdraw', 'withdraw my application for the other role', 'the other role please withdraw', 'cancel the call', 'update my name please', 'maybe I will withdraw', 'I withdraw my question',
+    'Inside Sales wala application withdraw kar dijiye', 'my friend wants to withdraw his application',
+  ];
+  it.each(WITHDRAWS)('H7: "%s" and "I noted it": the question "are you not interested?" goes', async (q) => {
+    for (const noted of NOTED) {
+      for (const state of ['notice_sent', 'deferred']) expect(await say('christy', q, noted, { more: { state } })).toEqual({ kind: 'confirm', action: 'no' });
+      expect(await say('christy', q, noted, { more: { lane: 'cold', state: 'yes', allowed: ['stop', 'no'] } })).toEqual({ kind: 'confirm', action: 'no' });
+      expect(await say('lexy', q, noted)).toEqual({ kind: 'confirm', action: 'no' });
+    }
+    const [settled] = await tick('christy', null, [q], 'I noted it.');
+    expect(settled![1]).toBe('confirm');
+  });
+  it.each(NOT_CLEARLY)('H7: "%s" and "I noted it": listed, and no call is promised', async (q) => {
+    for (const noted of NOTED) {
+      for (const answer of [noted, { action: 'handoff', reply: noted }]) {
+        const [settled] = await tick('christy', null, [q], answer);
+        expect(JSON.stringify(settled)).toContain('handoff');
+        expect(JSON.stringify(settled)).not.toMatch(/call you|not interested|"confirm"/i);
+      }
+      expect((await say('lexy', q, noted)).kind).toBe('unknown');
+    }
+  });
+  it('H7: no longer interested already, or booked with Lexy', async () => {
+    expect(await say('christy', 'I withdraw', 'I noted it.', { more: { state: 'no', allowed: ['stop'] } })).toEqual({ kind: 'reply', text: REPLY_ALREADY_NO });
+    expect(await say('christy', 'I withdraw', 'I noted it.', { more: { state: 'calling', allowed: ['stop'] } })).toMatchObject({ kind: 'handoff', code: 'filter_done_claim' });
+    expect(await say('lexy', 'I withdraw', 'I noted it.', { more: { inviteStatus: 'booked' } })).toEqual({ kind: 'reply', text: LEXY_REPLY_CANCEL_HOW });
+  });
+  it('H7: natural chat off: as before', async () => {
+    for (const bot of BOTS) expect(await say(bot, 'I withdraw', 'I noted it.', { natural: false })).toEqual({ kind: 'reply', text: 'I noted it.' });
   });
 });

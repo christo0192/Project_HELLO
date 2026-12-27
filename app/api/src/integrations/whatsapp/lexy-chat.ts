@@ -86,7 +86,7 @@ import {
 import { PAGES_VERSION_SUFFIX, pageShiftText, pagesForPrompt, pagesUsed, saysShiftHours, withoutPageRefs, type SourcePage } from './source-pages.js';
 import { pageReplyCheck } from './source-reply-check.js';
 import { isAiQuestion, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
-import { withoutDoneClaims } from './one-answer.js';
+import { takesBack, withoutDoneClaims } from './one-answer.js';
 import { aiMention, stillAsking, withoutLife } from './small-talk.js';
 import { officeWithoutSource } from './office-place.js';
 import { buttonsDo, CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
@@ -837,7 +837,8 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
       if (rest !== null) {
         turn.dropped.push({ text: rest.gone, code: 'filter_done_claim' });
         text = rest.text;
-        if (action === 'reply') action = 'unknown';
+        // N147: they clearly take their application back: as if she had chosen "no", with the question for it
+        if (action === 'reply' || action === 'unknown') action = takesBack(p.unanswered) ? 'no' : 'unknown';
       }
     }
     const items = lexyItemsOf(p);
