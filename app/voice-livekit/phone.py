@@ -11700,7 +11700,7 @@ _ASK_SAID_RE = re.compile(
     r"\b(?:i|we)(?: (?:have|had|am|did|already|clearly|again|repeatedly|before|have to|need to|must))* "
     r"(?:said|say|saying|told|telling|tell|asked|asking|request|requested|requesting|informed|mentioned|warned|warning)"
     r"(?! (?:him|her|them|the|my|a|an|one|customers?|clients?|people|everyone|that customer|all)\b)"
-    r"(?: to)?(?: (?:you|your \w+))?(?: (?:people|guys|all|already|before|earlier|that|last time|last week|yesterday|once|"
+    r"(?: to)?(?: (?:your \w+|you\b))?(?: (?:people|guys|all|already|before|earlier|that|last time|last week|yesterday|once|"
     r"twice|many times|so many times|clearly|again(?= do not| stop| never)))*|"
     r"\bhow many times (?:\w+ ){0,4}(?:say|tell|told|said|repeat)(?: you)?(?: (?:people|guys|that|to))*|"
     r"\b(?:(?:maine|main|hum|humne|aapko|tumko|pehle|kitni|kai|itni|already|baar|bhi|last time|abhi) )+bola"
@@ -11720,6 +11720,25 @@ _ASK_OTHERS = frozenset(
 _ASK_THERE_ARE = frozenset("are were was is had have got get there with made".split())
 _ASK_SKIP = frozenset("always usually often normally sometimes then never again already now simply".split())
 _ASK_TO = frozenset("you them team people everyone him her company office colleagues staff".split())
+
+
+#: "I didn't say call me, I said don't call me": the first half is no invitation.
+_ASK_NOT_SAID_RE = re.compile(
+    r"\b(?:i|we) (?:did not|never|have not|have never) (?:say|said|ask|asked|tell|told)(?: you)?(?: to)? call(?: me| us)?(?: back)?(?= *(?:[,.?]|$)| (?:but|and)\b)")
+
+
+#: "Are you going to stop calling me or what?" is an order.
+_ASK_OR_WHAT_RE = re.compile(r"\bare you (?:ever |finally |just )?going to (stop (?:[a-z]+ ){1,4}?)or what\b ?\??")
+
+
+def _ask_without_said(clean: str) -> tuple[str, int]:
+    """Without "I told you" and the like: what is left is the request itself."""
+    clean = _ASK_OR_WHAT_RE.sub(lambda found: "please " + found[1], clean)
+    clean, said = _ASK_SAID_RE.subn(" ", _ASK_NOT_SAID_RE.sub(" ", clean))
+    if said:
+        clean = re.sub(r"(?:^|(?<=[ ,.]))to (?=stop\b|never\b)", "", re.sub(r" {2,}", " ", clean))
+        clean = re.sub(r"\bnever to (?=call|contact|phone|ring|message|text)", "never ", clean)
+    return re.sub(r" {2,}", " ", clean).strip(), said
 
 
 _ASK_TOLD_THEM_RE = re.compile(r"\b(?:i|we)(?: (?:have|already|also))? told (?:him|her|them) ?$")
@@ -11928,8 +11947,7 @@ def _only_a_stop(text: Any, *, sure: bool = False) -> bool:
         clean = re.sub(r"\b(?:why do not|i hope) you (?=(?:just )?(?:delete|remove|take|stop)\b)", "please ", clean)
     if "?" in clean and not re.search(r"\b(?:(?:can|could|will|would) you|please)\b", clean):
         return False
-    clean, said = _ASK_SAID_RE.subn(" ", clean)
-    clean = re.sub(r" {2,}", " ", clean).strip()
+    clean, said = _ask_without_said(clean)
     hits = () if opt_out_is_not_now(text) else _ask_hits(clean, during=True)
     rest = clean
     for match in reversed(hits):
@@ -11994,7 +12012,7 @@ def gate_reply_is_a_stop(text: Any) -> bool:
         return False
     if classify_midcall_withdrawal(text) == MIDCALL_OPT_OUT:
         return True
-    clean = re.sub(r" {2,}", " ", _ASK_SAID_RE.sub(" ", _ask_clean(text))).strip()
+    clean, _ = _ask_without_said(_ask_clean(text))
     never = phone_inbound.refuses_the_job(text) or (
         _NOT_NOW_NEVER_RE.search(_NOT_NOW_REFUSAL_RE.sub(" | ", clean)) is not None)
     for match in _ask_hits(clean, during=False):
@@ -12012,11 +12030,23 @@ def gate_reply_is_a_stop(text: Any) -> bool:
         if not never and _ASK_ELSEWHERE_RE.search(rest):
             continue
         return True
+    # "Don't call his number": a relative says that for the candidate. Before
+    # the questions a doubt goes to the caller.
+    for match in _GATE_A_NUMBER_RE.finditer(clean):
+        begin = _wd_clause_bounds(clean, match.start(), match.end())[0]
+        prefix = _ASK_TOLD_THEM_RE.sub("", clean[begin:match.start()])
+        if not _ASK_REPORTED_RE.search(prefix) and not _WD_NEGATED_VETO_RE.search(prefix):
+            return True
     # "Not interested, don't call me now": the time does not soften a "never".
     return never and any(
         not _ASK_REPORTED_RE.search(clean[:match.start()]) for match in _GATE_TIMED_RE.finditer(clean))
 
 
+_GATE_A_NUMBER_RE = re.compile(
+    r"(?<!\bi )(?<!\bwe )(?<!\bthey )(?<!\byou )(?<!\bto )(?<!\bhe )(?<!\bshe )(?<!\bplease i )"
+    r"\b(?:do not|never|stop)(?: (?:ever|please|you))? (?:call|calling|ring|ringing|phone|phoning|contact|contacting)(?: (?:me|us))?(?: (?:on|at))? "
+    r"(?:that|this|his|her|their|my (?!(?:other|old|older|previous|second|former|alternate|office|work|landline|customers?|clients?)\b)[a-z]+(?:'s| s))"
+    r"(?: (?:phone|mobile|cell|home))? (?:number|phone|mobile|line)\b")
 #: "Don't call me now", read only beside a clear "never" ("I am not interested").
 _GATE_TIMED_RE = re.compile(
     r"(?<!\bi )(?<!\bwe )(?<!\bthey )(?<!\byou )(?<!\bto )\b(?:do not call|stop calling)(?: me)?(?: please)? (?:"

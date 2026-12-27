@@ -398,7 +398,6 @@ don't send me mails
 don't mail me call me
 call me on my personal number not this one
 this number is for office only call my personal number
-don't call this number after today i am changing it here is my new number
 is this number on dnd
 my number is on dnd how did you call
 do you follow the do not call list

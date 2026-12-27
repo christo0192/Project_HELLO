@@ -197,6 +197,40 @@ class TestKeepMyNumber(unittest.TestCase):
             "Why don't you delete my number?"), phone.MIDCALL_UNSURE)
 
 
+class TestAnOrderBeforeTheQuestions(unittest.TestCase):
+    """The loose pattern of `main` heard these; before the questions the stop wins."""
+
+    STOPS = (
+        "I told you to stop calling.", "I asked you to stop calling me.", "I have told you to stop calling this number.",
+        "I already told your people to stop calling.", "I told you never to call me.", "I told you yesterday to stop calling me.",
+        "I didn't say call me, I said don't call me.", "Are you going to stop calling me or what?",
+        "Don't call that number again.", "Stop calling that number.", "Don't call his number.", "Never call her number again.",
+        "Stop calling his phone.", "Stop calling my husband's number.", "Please don't call my mother's number and mine.",
+        "Don't call that number again, and not this one either.", "Don't call me on this number again, call my other number.",
+        "Don't call me on this number, call me on my other number.",
+        "Don't call this number after today, I am changing it, here is my new number.",
+    )
+    NO_STOPS = (
+        "I told him to stop calling.", "I asked them to stop calling me sir.", "They asked me to stop calling.",
+        "I told you I stop calling after three tries.", "I asked you to call me tomorrow.", "I told you to call me in the evening.",
+        "I didn't say call me, I said call me later.", "I never told you to stop calling.", "I never call that number.",
+        "They told me don't call his number.", "He said stop calling her number.", "I stop calling that number after three tries.",
+        "If you stop calling that number I am fine.", "Don't call my customer's number.", "Don't call that number now, call after six.",
+    )
+
+    def test_an_order_is_a_stop(self):
+        for text in self.STOPS:
+            for said in (text, text.rstrip(".?").lower()):
+                with self.subTest(said):
+                    self.assertTrue(agent_mod._gate_words_are_a_stop(said))
+
+    def test_other_peoples_calls_are_no_order(self):
+        for text in self.NO_STOPS:
+            with self.subTest(text):
+                self.assertFalse(agent_mod._gate_words_are_a_stop(text))
+                self.assertNotEqual(phone.classify_outbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
+
+
 class TestTheInboundLists(unittest.TestCase):
     """What the inbound tests say about removals and times, on a call we make."""
 

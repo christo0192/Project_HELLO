@@ -158,7 +158,7 @@ HARMLESS = (
     "why did you stop calling", "Don't call me madam, I am Asha.", "Don't you call it that.",
     "Can you take me off hold?", "I don't call me a manager.", "Don't call me late.",
     "Don't call me that, I'm Asha.", "Don't call me by my full name.", "Don't call me ma'am please.",
-    "Don't call me on this number, call me on my other number.", "Do not call off the interview.",
+    "Do not call off the interview.",
     "why don't you call me", "When do you stop calling?", "I don't want you to call me madam.",
 )
 
