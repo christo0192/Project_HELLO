@@ -70,7 +70,7 @@ const NEW_FUNCTIONS = [
   'whatsapp_natural_when_hold', 'whatsapp_natural_time_route', 'whatsapp_natural_soft', 'whatsapp_natural_hinglish_on',
   'set_whatsapp_natural_hinglish_switch', 'whatsapp_natural_text_voice', 'whatsapp_natural_voice_for', 'whatsapp_natural_settle_led',
   'whatsapp_natural_callable', 'whatsapp_natural_now_said',
-  'whatsapp_said_no', 'whatsapp_natural_team_call',
+  'whatsapp_said_no', 'whatsapp_natural_team_call', 'whatsapp_natural_freed', 'whatsapp_natural_no_kept',
 ];
 
 const REDECLARED: [name: string, from: string, tags: string[]][] = [
@@ -85,7 +85,7 @@ const REDECLARED: [name: string, from: string, tags: string[]][] = [
   ['whatsapp_natural_tap', '0260', ['no kept', 'now declare', 'now once', 'now again']],
   ['whatsapp_book_gate', '0260', ['said no']],
   ['whatsapp_natural_pick', '0260', ['pick declare', 'pick', 'pick acts', 'pick notice', 'pick quiet']],
-  ['whatsapp_natural_route', '0260', ['route declare', 'route', 'route quiet', 'hinglish yes', 'no again', 'no kept']],
+  ['whatsapp_natural_route', '0260', ['route declare', 'route', 'route quiet', 'hinglish yes', 'no again', 'no kept', 'no freed', 'booked again']],
   ['whatsapp_natural_claim', '0260', ['claim planned', 'claim', 'hinglish claim', 'team call']],
   ['whatsapp_natural_lexy_claim', '0260', ['hinglish claim']],
   ['whatsapp_natural_settle', '0260', ['settle', 'settle end']],
@@ -261,7 +261,7 @@ describe('the prod drift checks, the docker harness and CI', () => {
     expect(A).toMatch(/\nbegin;\n/);
     expect(A.trimEnd().endsWith('rollback;')).toBe(true);
     expect(A).toContain('\n-- @helpers here\n');
-    for (const s of ['T00_N47_switch', 'T01_N47_times_off', 'T02_N16_window', 'T08_soft_no', 'T09_N63_hold', 'T10_N47_hinglish', 'T11_N70_ai_line', 'T15_N103', 'T16_N112', 'T17_N112_no_detail', 'T18_N112_typed_no']) {
+    for (const s of ['T00_N47_switch', 'T01_N47_times_off', 'T02_N16_window', 'T08_soft_no', 'T09_N63_hold', 'T10_N47_hinglish', 'T11_N70_ai_line', 'T15_N103', 'T16_N112', 'T17_N112_no_detail', 'T18_N112_typed_no', 'T19_N128_second_no']) {
       expect(A, s).toContain(`'${s}'`);
     }
   });

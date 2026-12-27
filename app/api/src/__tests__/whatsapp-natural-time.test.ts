@@ -149,6 +149,17 @@ describe('N112: a wish beside "busy", and a clock with "hours"', () => {
   it.each(n112.N112_WISH_BESIDE_BUSY)('the time they want, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
   it.each(n112.N112_STILL_BUSY)('why they cannot talk, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
   it.each(n112.N112_CLOCK_HOURS)('a colon is a clock, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
+  it.each(n112.N128_LENGTH_AFTER)('N128: after a length of time, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
+  it('N128: a busy word, then a range: the buttons of the range, ordinary calls only after its end', () => {
+    for (const [text, want] of n112.N112_WISH_BESIDE_BUSY) {
+      const w = readTimeWish(text, sat);
+      expect(w.k === 'win' && w.hold === w.to, `${text} ${want}`).toBe(true);
+    }
+    expect(readTimeWish('in a meeting, 3 to 4', sat)).toEqual({ k: 'win', from: '202612261500', to: '202612261600', hold: '202612261600' });
+    // without a busy word it is only their window, held until it begins
+    expect(readTimeWish('5 to 6 is good', sat)).not.toHaveProperty('hold');
+    expect(readTimeWish('call me between 5 and 6', sat)).toEqual({ k: 'win', from: '202612261700', to: '202612261800' });
+  });
 });
 
 describe('N17: never', () => {

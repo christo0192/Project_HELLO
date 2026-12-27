@@ -154,3 +154,6 @@ export const ORDINARY_TURNS: { first: readonly [string, string][]; unseen: reado
     ['Do you give joining letter?', "I'm an AI assistant, so I can't confirm that. I can tell you more about the role."],
   ],
 };
+
+/** N129 (D-1): the questions of SHORT_CLAIMS that are not surely about her alone. There a short answer goes as it is. */
+export const NOT_SURELY_HER: readonly string[] = ['where are you from?', 'which college did you go to?'];

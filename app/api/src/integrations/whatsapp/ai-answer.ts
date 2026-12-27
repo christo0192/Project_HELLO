@@ -71,6 +71,12 @@ const AI_QUESTION: readonly RegExp[] = [
   /यहाँ\s+(?:कोई\s+)?(?:असली\s+)?(?:इंसान|आदमी)\s+है|यहां\s+(?:कोई\s+)?(?:असली\s+)?(?:इंसान|आदमी)\s+है|(?:बॉट|रोबोट|मशीन)\s+है\s+(?:ये|यह|क्या)/,
 ];
 
+/** N134: a word for her or for who writes here. A question with one of these is about her, whatever word of the job is in it. */
+const TO_HER = String.raw`[^.?!।\n]*(?:\b(?:you|u|ur|aap|tum|tu|chat\w*|messag\w*|msgs?|text\w*|repl\w+|typ(?:e|ing)|writ\w+|talk\w*|speak\w*|answer\w*|reading|send\w*|ask\w*|baat|ho|koi|desk|mail|insaan hai(?! ya)|team|care|support|hr|recruiters?|company|christy|lexy)\b|(?!(?:an?|the|or|ya|and|by|with)\b)\w+ (?:chat ?)?bots?\b(?! (?:se|ke|or|ya)\b)|(?:आप|तुम|बात|चैट|मैसेज|जवाब|टीम|केयर|हो)(?![\p{L}\p{M}]))`;
+/** "Customer executive or AI?" has no verb: in doubt it is about her. */
+const A_VERB = String.raw`(?=[^.?!।\n]*(?:\b(?:is|are|was|will|do|does|did|hai|hain|hoga|hogi|karega|karegi|lega|legi|trains|trainer|next round)\b|है|होग))`;
+const THIS_ONE = String.raw`[^.?!।\n]*(?:\b(?:this|these|that|same|it|its|here|there|yahan|yeh?)\b|(?:यह|ये|यहाँ|यहां)(?![\p{L}\p{M}]))`;
+
 /** N93: the call and its recording, the job, the company, a post with such a word in its name. Taken out before they are read. */
 const OTHER_QUESTION: readonly RegExp[] = [
   /[^.?!\n]*\b(?:call|interview|meeting|round|phone)\b[^.?!\n]*\brecord\w*[^.?!\n]*|[^.?!\n]*\brecord\w*[^.?!\n]*\b(?:call|interview|meeting|round|phone)\b[^.?!\n]*/i,
@@ -85,28 +91,36 @@ const OTHER_QUESTION: readonly RegExp[] = [
   // N100 (X4). "read by AI?", "taken by AI?": the resume or the interview; "is this chat run by AI?" stays a question about her
   /(?<!\b(?:chats?|messages?|msgs?|texts?|repl(?:y|ies)|responses?|number|account|written|typed|sent|answered|replied)\b[^.?!\n]{0,40})(?<!\b(?:this|it|these)\s+(?:(?!interview|round|test|call|job)\w+\s+)?)\bby\s+(?:an?\s+|some\s+|the\s+)*(?:bot|chat ?bot|robot|ai|machine|computer|software|human|real person)\b/i,
   /\breal[\s-]+estate\b/i,
+  // N134: "is your training done by a person or only videos?", "customer AI hai ya insaan?", "auto dialer or manual?", "are you an AI company?"
+  new RegExp(String.raw`(?<![^.?!।\n])${A_VERB}(?!${TO_HER})(?!${THIS_ONE})(?![^.?!।\n]*\b(?:real|asli)\b)[^.?!।\n]*(?:\b(?:training|trainers?|trains|next round|reports?|resume|cv|selection|customers?|(?:will|do) i work)\b|ट्रेनिंग|रिपोर्ट|सिलेक्शन|कस्टमर)[^.?!।\n]*`, 'iu'),
+  new RegExp(String.raw`(?<![^.?!।\n])${A_VERB}(?!${TO_HER})(?=[^.?!।\n]*\b(?:auto\w*|manual)\b)[^.?!।\n]*\bdial(?:ing|l?er)\b[^.?!।\n]*`, 'iu'),
+  /\bare\s+you\s+an?\s+(?:ai|real|genuine)\s+company(?=\s*(?:[.?!,\n]|$))|\bcomputer\s+(?:needed|required|chahiye)\b|\bis there (?:a|any) (?:human|person) (?:that )?i can (?:contact|call|email|meet)\b/i,
+  /(?:एआई|AI)\s+(?:इंटरव्यू|कॉल)(?!\s+(?:है|वाल|कर))/,
 ];
 
-const A_BEING = String.raw`\b(?:(?:ai|bot|chat ?bot|robot|automated|human|(?:real |live |actual )?person|insaan|insan|aadmi)\b)`;
-/** N119: who is on the call, or takes the interview? She does both herself, so it is about her. */
+const A_BEING = String.raw`(?:(?:an?|the|koi|kisi|some|any|real|live|actual|asli) )*(?:human(?: being)?|person|ai|(?:chat ?)?bot|robot|machine|software|computer|insaan|insan|aadmi)\b`;
+const THE_CALL = String.raw`(?:interview(?:er)?|call(?:er)?|screening|recruiter)`;
+const DOES_IT = String.raw`(?:leg[aie]|let[aie]|kareg[aie]|kart[aie]|hog[ai]|(?:ले|करे|हो)ग[ाीे])(?![\p{L}\p{M}])`;
+/**
+ * N119, natural chat: a whole question of who is on THE call or takes THE interview. She does both herself, so it is about her.
+ * N129: from its first word to its last. "Is the interview with a person who knows sales?" and "I missed the call from a person" are not.
+ */
 const WHO_CALLS = new RegExp([
-  String.raw`\b(?:interview|call|screening|round)\b[^.?!\n]{0,40}\b(?:with|by|from)\s+(?:(?:an?|the|some|real|live|actual)\s+)*${A_BEING}`,
-  String.raw`\b(?:is|will|are)\s+(?:it|this|the|that|my)?\s*(?:(?:an?|the|call|interview|be|going to be|round)\s+)*(?:live\s+|real\s+)?${A_BEING}[^.?!\n]{0,30}\b(?:interview(?:ing|er|s)?|on the call|calling|call(?:s)? me)\b`,
-  String.raw`\b(?:is|will)\s+(?:the|this|my)\s+(?:interview|call|screening)\s+(?:be\s+)?(?:(?:taken|done|by|an?)\s+)*(?!automated)${A_BEING}\s*(?:$|[?,.]|\bor\b)`,
-  String.raw`\b(?:interview|call)\s+(?:koi\s+)?${A_BEING}\s+(?:lega|legi|leta|leti|karega|karegi|karta|karti)\b`,
-  String.raw`\b(?:call|interview)\s+(?:pe|par|mein|me|m)\b[^.?!\n]{0,30}${A_BEING}|${A_BEING}[^.?!\n]{0,30}\b(?:call|interview)\s+(?:(?:pe|par|mein|me|m)\b|(?:kar|le)(?:ega|egi|ge|ga|gi|ta|ti|te)?\b)`,
-  String.raw`\b(?:interview|call|round)\b[^.?!\n]{0,30}\b(?:taken|done|made|run|conducted)\s+by\s+(?:an?\s+|some\s+)?(?:machine|software|computer)\b`,
-  String.raw`\b(?:recruiter|interviewer|caller|hr)\s+(?:(?:is|will be|bhi|koi|ek|an?|real)\s+)*${A_BEING}`,
-  String.raw`(?:इंसान|एआई|मशीन|रोबोट|बॉट)[^.?!।\n]{0,30}(?:कॉल|इंटरव्यू)|(?:कॉल|इंटरव्यू)[^.?!।\n]{0,30}(?:इंसान|एआई|मशीन|रोबोट|बॉट)`,
-].join('|'), 'iu');
-/** The calls of the job, or what is recorded and read: not her. */
-const NOT_HER_CALL = /\b(?:ke\s+baare|about\s+(?:ai|bots?|robots?)|topics?|questions?|sawaa?l|poochh?\w*|knowledge|skills?|another|(?:second|third)\s+person|customers?|clients?|leads?|learners?|students?|record\w*|ai\s+(?:tools?|test|role|job|course|engineer)|do\s+i\s+(?:have\s+to\s+)?(?:call|talk|speak)|will\s+i\s+(?:have\s+to\s+)?(?:be\s+)?call(?:ing)?|in\s+(?:this|the)\s+(?:job|role))\b/i;
+  String.raw`^(?:(?:hi|hello|so|and|ok) ?,? )?(?:is|will|are) (?:the |this |my |it |that )?(?:(?:first|phone|video) )?${THE_CALL}(?: be| going to be)?(?: (?:taken|done|made|conducted|with|by|from))* ${A_BEING}(?: or [^.?!]{1,30}| on the call)?$`,
+  String.raw`^(?:(?:hi|hello|so|and|ok) ?,? )?(?:is|will) (?:it|this|there|that)(?: be)? ${A_BEING} (?:(?:interviewing|calling)\b|(?:on|in|for) (?:the|this|my) (?:call|interview)\b)`,
+  String.raw`^(?:is|will) (?:it|this)(?: be)? (?:an? )?(?:live )?(?:interview|call) (?:with|by|from) ${A_BEING}(?: ,.*| or .*)?$|^is (?:it|this) an? (?:ai|automated|bot|robot) (?:call|interview)$`,
+  String.raw`^(?:(?:hi|hello|so|and|ok) ?,? )?will ${A_BEING}(?: from [^.?!]{1,20})? (?:call|interview|speak|talk|ring)(?: to| with)? ?(?:me|us)?(?: on (?:the|this) call| today| tomorrow| or .*)?$`,
+  String.raw`^(?:(?:kya|aur) )?(?:mera |meri |yeh )?${THE_CALL}(?: (?:mein|me|m|pe|par|kya|ko))? ${A_BEING}(?: (?:hi|ya .{1,15}))? ${DOES_IT}`,
+  String.raw`^(?:kya )?${A_BEING}(?: se)?(?: baat (?:ho payegi|hogi|hoti hai)(?: kya)?)? (?:mera |meri |mujhe )?${THE_CALL} (?:(?:mein|me|m|pe|par)\b|${DOES_IT})`,
+].join('|'), 'u');
+export function asksWhoCalls(text: string): boolean {
+  return text.split(/(?<=[.?!।\n])/).some((s) => WHO_CALLS.test(plainOf(s).replace(/[ .?!।]+$/u, '')));
+}
 
 /** The candidate asks whether the bot is a bot, an AI or a person. */
 export function isAiQuestion(text: string): boolean {
   if (typeof text !== 'string') return false;
   let t = text.slice(0, MAX_READ).replace(/[‘’]/g, "'");
-  if (t.split(/(?<=[.?!।\n])/).some((s) => WHO_CALLS.test(s) && !NOT_HER_CALL.test(s))) return true;
   for (const re of OTHER_QUESTION) t = t.replace(re, ' _ ');
   return AI_QUESTION.some((re) => re.test(t));
 }
@@ -300,7 +314,7 @@ const PERSON_TOO = new RegExp([
   String.raw`^(?=.*\b(?:(?:this|these)(?! (?:role|job|work|position|company|team|programme)s?\b)|here|my|for me|messages?|repl(?:y|ies)|chat|by hand|yeh|yahan|jawab)\b).*(?<!\b(?:no|not|any|without|nobody)(?: an?| real| human)* )(?:\b(?:${WHO})|\b(?:${STAFF})|\b(?:colleagues?|someone|somebody|team|people|recruiters?|hum|log)\b)[^.?!।]{0,40}?\b(?:types?|typing|typed|writes?|writing|written|likh\w*)\b`,
   String.raw`\b(?:also|bhi|partly|half) (?:${SAID})?(?:${TRULY} )*(?:${WHO})|(?:${WHO}) (?:too|as well|bhi)\b`,
   // N124: "I'm an AI assistant and a real human being."
-  String.raw`(?:\b(?:and|aur|plus|slash)|,) (?:(?:an?|ek|${TRULY}) )*(?:${WHO})(?: (?:being|recruiter|one))? ?(?:[.,;:!।]|$)`,
+  String.raw`(?:\b(?:and|aur|plus|slash)|(?<!\bteam ?),) (?:(?:an?|ek|${TRULY}) )*(?:${WHO})(?: (?:being|recruiter|one))? ?(?:[.,;:!।]|$)`,
 ].join('|'), 'u');
 /** "The hiring team will write to you here", "write it here": nobody writes for her. */
 const WILL_WRITE = /\b(?:will|can|may|please|to|and) (?:write|type|message)\b|\b(?:write|type) (?:it|them|that|your)\b/gu;
@@ -361,10 +375,13 @@ function aboutHerself(sentence: string): boolean {
 
 const YES_AI = /^(?:(?:yes|yeah|yep|haan|ji) ?[,.!]? ?)+(?:an? )?(?:(?:ai|automated|virtual) assistant|ai|bot|chatbot) ?[.!।]*$/u;
 
+/** N134: "The interview is with me, an AI interviewer." */
+const WITH_ME = /(?<!\bnot )\b(?:with|by|from) me , (?:(?:christy|lexy) , )?an? ai (?:assistant|interviewer) ?[.,!]/u;
+
 /** She says it of herself. "Yes" and the word AI somewhere is no answer; a denial never counts. */
 export function saysAiPlainly(text: string): boolean {
   if (/\?\s*$/.test(text) || deniesAi(text)) return false; // "I'm an AI?" is their question said back
-  return claimsAi(text) || YES_AI.test(plainOf(text));
+  return claimsAi(text) || YES_AI.test(plainOf(text)) || WITH_ME.test(plainOf(text));
 }
 
 const splitOf = (text: string, sentencesOf: (t: string) => string[]): string[] => sentencesOf(text.trim()).map((s) => s.trim()).filter((s) => s !== '');
@@ -404,6 +421,10 @@ function takesTrue(text: string, turn: AiTurn): boolean {
 function takesAny(text: string, turn: AiTurn): boolean {
   return splitOf(text, turn.sentencesOf).some((s) => aboutHerself(s) && !saysAiPlainly(s) && !deniesAi(s) && !ECHO.test(plainOf(s)));
 }
+
+/** N134: every question that counts is only about the interview, a round or the job: "is the first round AI?". Then her answer follows the line. */
+const ONLY_JOB = new RegExp(String.raw`^(?!${TO_HER})(?!${THIS_ONE}).*(?:\b(?:interview(?:er)?|rounds?|jobs?|role|work|kaam|manager|calls?|calling)\b|इंटरव्यू|राउंड|काम|मैनेजर|कॉल)`, 'iu');
+const onlyJob = (turn: AiTurn): boolean => turn.unanswered.every((t) => splitOf(t, turn.sentencesOf).every((s) => !isAiQuestion(s) || ONLY_JOB.test(s)));
 
 /** Asked, and her words do not say it: the line, then what else she says, if anything else was said to her. */
 function answered(text: string | null, turn: AiTurn, more: boolean): string {
@@ -455,8 +476,6 @@ export interface AiTurn {
   sentencesOf: (text: string) => string[];
   /** The bot's result for "I don't have that detail", listed for staff. */
   noDetail: { kind: string; [key: string]: unknown };
-  /** What the model wrote, before any filter (N107). */
-  raw?: string;
 }
 
 function withoutText<R extends { kind: string; text?: string | null }>(result: R): R {
@@ -497,13 +516,27 @@ export function withAiAnswer<R extends { kind: string; text?: string | null }>(r
   }
   // N100 (X1): no answer of the model, and they said more: staff see it, as on every turn without an answer.
   if (result.kind === 'fallback' && more) return { ...turn.noDetail, text: turn.line } as unknown as R;
-  if (result.kind === 'fallback' || (!more && result.kind !== 'send_link')) return { kind: 'reply', text: answered(result.kind === 'fallback' ? null : words, turn, false) } as unknown as R;
+  if (result.kind === 'fallback' || (!more && result.kind !== 'send_link')) return { kind: 'reply', text: answered(result.kind === 'fallback' ? null : words, turn, onlyJob(turn)) } as unknown as R;
   const text = answered(words, turn, more);
   // N92, N100 (X2): nothing she said answers what else they said, or a true answer was taken out: staff see it.
   if (!act && more && result.kind === 'reply' && words !== null && (text === turn.line || takesTrue(words, turn))) {
     return { ...turn.noDetail, text } as unknown as R;
   }
   return { ...result, text: act && words !== null && splitOf(words, turn.sentencesOf).every((s) => !deniesAi(s)) ? `${turn.line} ${words}` : text };
+}
+
+/**
+ * N119, N129 (D-2, D-10), natural chat: they ask who is on the call, and nothing else asks what she is. The line goes in front of her
+ * words, never in their place; words that name an AI answer it already. Only a denial goes. Null: not such a turn.
+ */
+export function withCallAnswer<R extends { kind: string; text?: string | null }>(result: R, turn: AiTurn): R | null {
+  if (turn.unanswered.some(isAiQuestion) || !turn.unanswered.some(asksWhoCalls)) return null;
+  if (ACTIONS.has(result.kind)) return { ...result, ai: true } as unknown as R;
+  const said = typeof result.text === 'string' ? withoutDenial(result.text, turn.sentencesOf) : null;
+  const text = said !== null && /\bAI\b|एआई/u.test(said) ? said : ledText(turn.line, said);
+  const more = turn.unanswered.some((t) => turn.sentencesOf(t).some((s) => turn.asks(s) && !asksWhoCalls(s)));
+  if (result.kind === 'fallback' || result.kind === String(turn.noDetail.kind)) return (more ? { ...turn.noDetail, text } : { kind: 'reply', text }) as unknown as R;
+  return { ...result, text };
 }
 
 /** The line in front of what the worker sends, unless those words already say it. Never longer than one message. */

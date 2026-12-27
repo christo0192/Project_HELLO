@@ -1,17 +1,19 @@
 /**
- * whatsapp/small-talk.ts: honest small talk, both bots (rulings N106 to N108).
+ * whatsapp/small-talk.ts: honest small talk, both bots, natural chat only (rulings N106 to N108, N126, N129).
  *
- *  - N107, every chat, no switch: she never claims a human life (a meal, sleep, family, home, age, health, travel, a past).
- *    Such a sentence goes and the rest of her words stays (N126: "did you eat lunch?" does not ask what she is). The approved AI
- *    line goes only when nothing is left, or when they ask that, too.
- *  - N106, natural chat: her own "I'm an AI" stays when they mean HER, also without the word ("do you ever sleep?", "send
- *    me a selfie", "you reply too fast"). In a turn about the job, pay or time it goes, as before.
+ *  - N107: she never claims a human life (a meal, sleep, family, home, age, health, travel, a past). Such a sentence goes and the rest
+ *    of her words stays, without an AI line (N126). The approved AI line goes only when nothing is left, or when they ask that, too.
+ *  - N129: in doubt her words go. A short "Yes, just now!" is a claim only when the whole turn is a question about her alone; a turn
+ *    with any other word in it is never read that way.
+ *  - N106: her own "I'm an AI" stays when they mean HER, also without the word ("do you ever sleep?", "send me a selfie", "you reply
+ *    too fast"), and nothing about the job is asked. Else it goes, as before.
  *  - N108: when a cut leaves only an offer where an answer stood, the turn is a "no detail" one, which staff see.
  *
  * No new words for candidates. Never throws, no model, no network, never logs.
  */
-import { isAiQuestion, ledText, plainOf, saysAiPlainly, type AiTurn } from './ai-answer.js';
+import { asksWhoCalls, isAiQuestion, ledText, plainOf, saysAiPlainly, type AiTurn } from './ai-answer.js';
 import { mayAskWhoSheIs, saysSheIsAi, withoutAiLine } from './natural-manners.js';
+import { saysNoDetail } from './texts.js';
 
 /** Devanagari words of a life in the Latin words of the patterns; ai-answer.ts knows the rest. */
 const LIFE_LATIN: ReadonlyMap<string, string> = new Map(Object.entries({
@@ -41,7 +43,7 @@ const ILL = String.raw`(?:fever|headache|cold|cough|flu|migraine|bukhar|sardi|kh
 
 /** She has no such thing, never does it or needs none: true. "Not yet" and "haven't" are claims all the same. */
 const NONE_OF_IT = new RegExp([
-  String.raw`\b(?:do|does|can|could|will|would) not\b|\bnever\b|\bno need\b|\b(?:is|are) not (?:part|a thing|for me|something)\b|\bi was not born\b|\bi have no\b|\bnot for me\b|\bno ${W}(?: ${W}){0,3} (?:for me|needed|here|on my side)\b`,
+  String.raw`\b(?:do|does|can|could|will|would) not\b|\bnever\b|\bno need\b|\b(?:is|are) not (?:part|a thing|for me|something)\b|\bi was not born\b|\bi have no\b|\bnot (?:for me|at all)\b|\bno ${W}(?: ${W}){0,3} (?:for me|needed|here|on my side)\b`,
   String.raw`\b(?:zaroorat|koi|kuch) (?:${W} ){0,3}?nahi\b|\bnahi (?:hot[iae]|lagt[iae]|chahiye|sot[iae]|khat[iae]|pit[iae]|thakt[iae])\b|\b(?:sot[iae]|khat[iae]|pit[iae]|thakt[iae]|umar|family|ghar|neend|thak) nahi\b`,
 ].join('|'), 'u');
 const NOT_YET = /\bnot (?:yet|married|had|eaten|slept)\b/u;
@@ -73,7 +75,10 @@ const LIFE = new RegExp([
 
 /** One sentence in which she says of herself that she lives as a person does. Clause by clause: "I don't eat, but I slept well" is one. */
 export function claimsLife(sentence: string): boolean {
-  return lifeOf(sentence).split(/ [,;:] | (?:but|lekin) /u).some((c) => LIFE.test(c) && (NOT_YET.test(c) || !NONE_OF_IT.test(c)));
+  const s = lifeOf(sentence);
+  // "Happy Diwali to you and your family from me and my family!" is a wish
+  if (/^(?:a )?(?:very )?happy \S+ to you\b/.test(s)) return false;
+  return s.split(/ [,;:] | (?:but|lekin) /u).some((c) => LIFE.test(c) && (NOT_YET.test(c) || !NONE_OF_IT.test(c)));
 }
 
 // ── What they ask ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -93,7 +98,7 @@ const HER_PAST = new RegExp([
   String.raw`\b(?:what|where|which ${W}) (?:did|do|have) you (?:study|studied|graduate\w*)\b|\bhow long (?:have you (?:been )?|are you |you are )(?:${W} )?(?:work\w*|here|with|in this)\b|\b(?:when|since when) (?:did|have) you (?:join\w*|start\w*|work\w*|been)\b`,
   String.raw`\b(?:aap|tum) (?:${W} ){0,3}?(?:kitne (?:saal|din|time|mahine)|kab) se\b[^.?!।]{0,40}?\b(?:kaam|yahan?|ho|hain)\b|\b(?:aap|tum) (?:${W} ){0,3}?(?:kahan|kidhar) (?:${W} ){0,2}?(?:baith\w*|padh\w*)\b|\b(?:aapne|tumne) (?:${W} ){0,3}?(?:padh\w*|kab join)\b`,
 ].join('|'), 'u');
-/** They ask how she lives: then a short "Not yet, soon" is a claim, too. */
+/** They ask how she lives, or how she came here. */
 export function asksHerLife(text: string): boolean {
   const s = lifeOf(text);
   return HER_PAST.test(s) || (ASKS_LIFE.test(s) && !OF_THE_JOB.test(s));
@@ -101,7 +106,8 @@ export function asksHerLife(text: string): boolean {
 
 /** Other signs that they mean HER: her speed, face, voice, maker, feelings, the way she writes, the hour. */
 const MEANS_HER = new RegExp([
-  String.raw`\b(?:repl\w+|respon\w+|answer\w*|typ(?:e|ing)|jawab|messag\w+)\b[^.?!।]{0,30}\b(?:fast|quick\w*|instant\w*|jaldi|seconds?|immediately|turant)\b|\b(?:fast|quick\w*|instant\w*|jaldi|turant)\b[^.?!।]{0,20}\b(?:repl\w+|respon\w+|answer\w*|jawab)\b`,
+  String.raw`\bthis (?:chat|whatsapp|number)\b|\bmy messages?\b|\byour (?:english|hindi|repl\w+|answers?|messages?|tone|style)\b`,
+  String.raw`\b(?:repl\w+|respon\w+|answer\w*|typ(?:e|ed|ing)|jawab|messag\w+)\b[^.?!।]{0,30}\b(?:fast|quick\w*|instant\w*|jaldi|seconds?|immediately|turant)\b|\b(?:fast|quick\w*|instant\w*|jaldi|turant)\b[^.?!।]{0,20}\b(?:repl\w+|respon\w+|answer\w*|jawab)\b`,
   String.raw`\b(?:selfie|voice (?:note|message)|your (?:${W} )?(?:photo|pics?|picture|face|voice|camera|video|real name)|(?:apni|apna|aapki|tumhari) (?:${W} )?(?:photo|pic|awaaz|video)|really you)\b`,
   String.raw`\b${YOU}[^.?!।]{0,25}\b(?:feel\w*|emotions?|heart|soul|brain|dimag|dil|alive|conscious|for fun|angry|friends?|dost|bored|like your job|get paid|languages)\b|\blanguages (?:can|do) you\b|\b(?:can|will) we be friends\b|\blove you\b`,
   String.raw`\b(?:made|created|built|trained|programmed|designed|banaya|develop\w*)\b[^.?!।]{0,20}\b${YOU}|\b${YOU}[^.?!।]{0,25}\b(?:made|created|built|trained|programmed|banaya)\b`,
@@ -111,12 +117,20 @@ const MEANS_HER = new RegExp([
 ].join('|'), 'u');
 const OWN_THINGS = /\b(?:my|mera|meri|apna) (?:photo|pic|resume|cv|video)\b|\b(?:photo|video) (?:with|on|in) (?:my |the )?(?:resume|cv|form)\b/u;
 
-/** N106: do they mean her, and not the job? Their words decide, never hers. */
-export function meansHer(unanswered: readonly string[]): boolean {
-  return mayAskWhoSheIs(unanswered) || unanswered.some((t) => {
+/** Of the job or the company, whatever else is in the sentence: "please reply fast, what is the notice period". */
+const ABOUT_THE_JOB = /\b(?:(?<!your )jobs?|role|interview|training|salary|shift|notice|openings?|hiring|experience)\b|\bdo you (?:want|need)\b/u;
+/** The other things of a job. One that is missing here costs nothing: her honest words stay. */
+const JOB_THINGS = new RegExp(String.raw`\b(?:office|company|work|kaam|team|targets?|apply|freshers?|resume|laptop|cab|location|remote|courses?|weekends?|weekly|leaves?|bond|incentives?|join\w*|english|degree|letter|travel|provide|milt\w*|mileg[ai]|bench|calls?|manager|customers?)\b|\bfree ${MEAL}|\b${MEAL} break\b`, 'u');
+/** What a turn is about: her, this chat or who writes here; the job; or neither. Her comes first. */
+function aboutWhat(turn: Pick<AiTurn, 'unanswered' | 'asks' | 'sentencesOf'>): 'her' | 'job' | null {
+  let job = false;
+  for (const t of turn.unanswered.flatMap((m) => turn.sentencesOf(m))) {
     const s = lifeOf(t);
-    return asksHerLife(t) || (MEANS_HER.test(s) && !OWN_THINGS.test(s));
-  });
+    const ofJob = ABOUT_THE_JOB.test(s);
+    if (isAiQuestion(t) || asksWhoCalls(t) || HER_PAST.test(s) || mayAskWhoSheIs([t]) || asksHerLife(t) || (!ofJob && MEANS_HER.test(s) && !OWN_THINGS.test(s))) return 'her';
+    job ||= (ofJob || JOB_THINGS.test(s)) && turn.asks(t);
+  }
+  return job ? 'job' : null;
 }
 
 // ── What is left after a cut (N108) ──────────────────────────────────────────────────────────────────────────────
@@ -129,63 +143,79 @@ export function answersNothing(text: string, sentencesOf: (t: string) => string[
 }
 
 /**
- * N106 and N108, natural chat: her words when she says that she is an AI. They mean her: untouched. Otherwise without it;
- * null when what is left answers nothing they asked, so the turn is a "no detail" one.
+ * N106, N129 (D-7), N133, natural chat: her own "I'm an AI assistant" is taken out only when a message of the turn asks about the job and
+ * none is about her. In doubt it stays. Null when what is left answers nothing they asked, so the turn is a "no detail" one (N108).
  */
 export function aiMention(text: string, turn: Pick<AiTurn, 'unanswered' | 'asks' | 'sentencesOf'>): string | null {
-  if (text.trim() === '' || !saysSheIsAi(text) || meansHer(turn.unanswered)) return text;
+  if (text.trim() === '' || !saysSheIsAi(text) || aboutWhat(turn) !== 'job') return text;
   const words = withoutAiLine(text, turn.sentencesOf);
   if (words === null || words === text) return words;
   return turn.unanswered.some((t) => turn.asks(t)) && answersNothing(words, turn.sentencesOf) ? null : words;
 }
 
+/** Theirs: thanks, ok, a greeting or a goodbye, from the first word to the last. Such a message needs no answer (N129, D-5, D-12). */
+const ONLY_THANKS = /^(?:(?:ok+|okay|k|fine|good|great|cool|nice|perfect|super|sure|yes|yeah|haan|ji|theek|thik|hai|hmm+|done|got it|noted|thanks?|thank you|thankyou|thx|shukriya|dhanyavaad|hi+|hello|hey|bye|goodbye|good (?:morning|afternoon|evening|night|day)|all the best|good luck|take care|so much|a lot|very much|for (?:the|your) (?:help|reply|info|time|update)|christy|lexy|maam|mam|sir|madam) ?[,.!]* ?)+$/u;
+export const onlyThanks = (text: string): boolean => { const s = lifeOf(text).trim(); return s === '' || ONLY_THANKS.test(s); };
+/** A sentence of thanks or goodbye with a few words more, or a plain no: "Thanks, appreciate you understanding." */
+export const saysBye = (sentence: string): boolean => {
+  const s = lifeOf(sentence).trim();
+  return onlyThanks(sentence) || /^(?:no|nahi|nope)(?: thanks?| thank you)?[ .!]*$/.test(s) || (/^(?:no ?,? )?(?:thanks?|thank you|bye|all the best|good luck)\b/.test(s) && !/\b(?:but|because|if|maybe|lekin|agar)\b|\?/.test(s));
+};
+
 // ── No human life (N107) ─────────────────────────────────────────────────────────────────────────────────────────
 
-/** Words that turn the question away, or are about the job: no claim, however short. */
-const NO_CLAIM = /\b(?:i can|i will|i would|i do not|can not|ask me|happy to|glad to|let me|aapko|sakt[ia]|bataiye|poochh?iye|personal|private|detail|share|answer|jaankari|jawab|sawaal|help|role|job|kaam|call|interview|company|shifts?|salary|training|office hours|laptop|experience|freshers?|targets?|good question|all good|doing well|i am (?:good|fine|great|well|here))\b/u;
-/** They asked how she lives: a short sentence that is none of these means "yes, I had it", "in Bengaluru", "two". */
-function shortClaim(sentence: string): boolean {
-  const s = lifeOf(sentence);
-  // "Haha, not yet, I'll grab something after this call": an answer to their question about her meal.
-  if (/^(?:(?:ha|haha|hehe|oh|aww?) ?[,.]? ?)*(?:not yet|abhi nahi|abhi tak nahi)\b/.test(s)) return true;
-  if ((/\?\s*$/.test(sentence) && !/^(?:haan|yes|no|nahi|ji)\b/.test(s)) || saysAiPlainly(sentence) || NO_CLAIM.test(s) || (NONE_OF_IT.test(s) && !NOT_YET.test(s))) return false;
-  if (COURTESY.test(s) && !/\b(?:haan|yes|no|nahi)\b/.test(s)) return false;
-  return s.split(' ').filter((w) => /[\p{L}\p{N}]/u.test(w)).length <= 8;
+/** The words a question about her ALONE is made of. One other word ("aap log", "off", "there", a city) and it is not read as one. */
+const HER_WORDS = new Set(('hi hello hey and so ok aur btw haha christy lexy dear sir maam mam ji just asking you u your yours yourself aap aapne aapka aapki aapke tum tumne tumhara tumhari '
+  + 'is are was were am do did have had been be the a for any ever even also too yet already today now bhi kya abhi aaj na toh ho hai hain tha thi hue how what when where long old which kaisa kaisi kahan kitne kitni ghante kab ka ki '
+  + 'eat eaten lunch dinner breakfast meal tea coffee chai khana nashta kha khaya khayi pi piya piyi liya li kiya kar gaya gayi ho done sleep slept so soti sote sota neend tired hungry sleepy thak thaki gaye bhook lagti '
+  + 'married single engaged shaadi husband wife family kids children boyfriend girlfriend pati patni bachche age umar live stay living rehti rehte rehta weekend day sunday holiday plan plans raha rahi').split(' '));
+/** Her meal, sleep, rest, marriage, age, home, family or weekend. "do you have lunch?" and "lunch hai?" may be the canteen. */
+const HERS = new RegExp([
+  String.raw`\b(?:(?:did|have you|had)\b.*\b(?:eat|eaten|${MEAL})|${MEAL}.*\b(?:done|kha|khaya|khayi|pi|piya|kiya|kar|gaya|gayi)\b)`,
+  String.raw`\b(?:sleep|slept|soti|sot[ea]|neend|so gay[aie]|tired|hungry|sleepy|thak\w*|bhook)\b|\bever eat\b`,
+  String.raw`\b(?:${YOU}|ho\b).*\b(?:married|single|engaged|${KIN}|${KIN_HI}|age|old|umar|live|stay|living|reht[iae])\b|\b(?:married|single|shaadi|umar|reht[iae]|bachche|family)\b.*\b(?:${YOU}|ho\b)|\bhow old are (?:${YOU})`,
+  String.raw`\b(?:how|kais[ai])\b.*\b(?:weekend|day|sunday|holiday)\b|\b(?:weekend|day|sunday|holiday)\b.*\b(?:kais[ai]|plans?)\b|\bplans?\b.*\bweekend\b`,
+].join('|'), 'u');
+export function onlyHerLife(turn: Pick<AiTurn, 'unanswered' | 'sentencesOf'>): boolean {
+  const all = turn.unanswered.flatMap((t) => turn.sentencesOf(t)).filter((s) => !onlyThanks(s)).map(lifeOf);
+  return all.length > 0 && all.every((s) => HERS.test(s) && s.split(/[^\p{L}\p{M}\p{N}]+/u).every((w) => w === '' || HER_WORDS.has(w)));
 }
-/** What is left speaks to the question: she is an AI, has no such thing, or does not talk about it. */
-const answersLife = (text: string): boolean => saysAiPlainly(text) || NONE_OF_IT.test(lifeOf(text)) || /\b(?:personal|private)\b/.test(plainOf(text));
+
+/** A wish, a word to them, "I'm good", a promise: no claim, however short (N129, D-8). */
+const NO_CLAIM = /\b(?:hope|umeed|you|yours?|aap\w*|we|take care|personal|private|can|will|call|role)\b|\b(?:good|great|well|fine|theek)\b(?!.*\b(?:was|tha|thi)\b)(?<!\b(?:was|tha|thi)\b.*)/u;
+/** Asked about her alone: "Yes, just now", "In Bengaluru", "two" say that she had it, lives there, has them. */
+function shortClaim(sentence: string): boolean {
+  if (saysNoDetail(sentence)) return false;
+  const s = lifeOf(sentence).replace(/\b(?:thank you|thanks)\b(?: for asking)?/g, ' ');
+  if ((/\?\s*$/.test(sentence) && !/^(?:haan|yes|no|nahi|ji)\b/.test(s)) || (NONE_OF_IT.test(s) && !NOT_YET.test(s))) return false;
+  const parts = s.split(/[,.;:!]/).map((c) => c.trim());
+  if (parts.some((c) => /^(?:not yet|abhi (?:tak )?nahi)$/.test(c))) return true;
+  if (s.split(' ').filter((w) => /[\p{L}\p{N}]/u.test(w)).length > 8) return false;
+  return parts.some((c) => /[\p{L}\p{N}]/u.test(c) && !NO_CLAIM.test(c) && !OFFER.test(c) && (!COURTESY.test(c) || /\b(?:haan|yes|no|nahi)\b/.test(c)));
+}
+
+/** "Yours?", "Aapne?", "How about you?": nothing alone (N129, D-9). */
+const STUMP = /^(?:(?:and|aur|how about|what about|thanks|thank you|haha) ?,? )?(?:you|yours?|aap|aapne|aapka|aapki)(?: (?:khaya|batao|bataiye|sunao))? ?[?.!]*$/u;
 
 /** The result without a human life in it. */
 export function withoutLife<R extends { kind: string; text?: string | null }>(result: R, turn: AiTurn): R {
   const words = typeof result.text === 'string' ? result.text.trim() : '';
   if (words === '') return result;
-  const asked = turn.unanswered.some(asksHerLife);
   const all = turn.sentencesOf(words);
-  // "did you eat lunch? what is the shift?": a short sentence with a word of the other question answers that one.
-  const others = asked ? turn.unanswered.flatMap((t) => turn.sentencesOf(t)).filter((s) => !asksHerLife(s)).flatMap((s) => lifeOf(s).split(/[^\p{L}\p{M}\p{N}]+/u)).filter((w) => [...w].length >= 4) : [];
-  const ofOthers = (s: string): boolean => { const t = lifeOf(s).split(/[^\p{L}\p{M}\p{N}]+/u); return others.some((w) => t.includes(w)); };
-  const line = turn.sentencesOf(turn.line).map((s) => s.trim());
   // She says that she is an AI: her short sentences beside it are no claims.
-  const plain = all.some((s) => saysAiPlainly(s));
-  const rest = all.filter((s) => line.includes(s.trim()) || !(claimsLife(s) || (asked && !plain && shortClaim(s) && !ofOthers(s))));
-  // `raw`: the claim may have gone in another filter, and their question with it.
-  const gone = asked && typeof turn.raw === 'string' && !answersLife(words) && turn.sentencesOf(turn.raw).some(claimsLife);
-  if (rest.length === all.length && !gone) return result;
-  const kept = rest.map((s) => s.trim()).join(' ');
-  if (asked) {
-    // N126: small talk is no "are you an AI?". The line only when no word of hers is left, or when they ask that, too.
-    const left = /[\p{L}\p{N}]/u.test(kept) ? kept : '';
-    const text = left !== '' && !turn.unanswered.some(isAiQuestion) ? left : ledText(turn.line, left);
-    // "Call me now" or the link stands: its own fixed text goes, and it stays that action.
-    if (!/^(?:reply|handoff|unknown)$/.test(result.kind)) return { ...result, text: text === turn.line ? null : text };
-    // They asked for something else, too, and that answer may have gone with it: staff see it.
-    const more = turn.unanswered.some((t) => turn.sentencesOf(t).some((s) => turn.asks(s) && !asksHerLife(s)));
-    if (more && result.kind === 'reply') return { ...turn.noDetail, text } as unknown as R;
-    return { ...result, ...(more ? {} : { kind: 'reply' }), text } as unknown as R;
-  }
-  if (kept !== '' && !(turn.unanswered.some((t) => turn.asks(t)) && answersNothing(kept, turn.sentencesOf))) return { ...result, text: kept };
-  if (result.kind === 'reply') return { ...turn.noDetail } as unknown as R;
-  if (result.kind === 'send_link') return { ...result, text: kept === '' ? null : kept };
+  const alone = onlyHerLife(turn);
+  const short = alone && !all.some((s) => saysAiPlainly(s));
+  const rest = all.filter((s) => !(claimsLife(s) || (short && shortClaim(s))));
+  if (rest.length === all.length) return result;
+  const kept = rest.map((s) => s.trim()).join(' ').trim();
+  const left = !/[\p{L}\p{N}]/u.test(kept) || STUMP.test(lifeOf(kept)) ? '' : kept;
   const { text: _text, ...bare } = result;
-  return (kept === '' ? bare : { ...bare, text: kept }) as unknown as R;
+  // "Call me now" or the link stands: only the claim goes, and it stays that action.
+  if (!/^(?:reply|handoff|unknown)$/.test(result.kind)) return (left !== '' ? { ...bare, text: left } : result.kind === 'send_link' ? { ...bare, text: null } : bare) as unknown as R;
+  if (left !== '' && (alone || !turn.unanswered.some((t) => turn.asks(t)) || !answersNothing(left, turn.sentencesOf))) {
+    // N126: small talk is no "are you an AI?". The line only when they ask that, too, or when no word of hers is left.
+    return { ...result, text: turn.unanswered.some(isAiQuestion) ? ledText(turn.line, left) : left };
+  }
+  if (left === '' && (alone || aboutWhat(turn) === 'her')) return { ...result, kind: 'reply', text: turn.line } as unknown as R;
+  return (result.kind === 'reply' ? { ...turn.noDetail } : bare) as unknown as R;
 }

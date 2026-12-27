@@ -939,16 +939,6 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await due(p, ist(0, '16:00'))).toBe(true);
     });
 
-    it.each(['can we do 7 today?', 'around 7'].flatMap((q) => [true, false].map((t) => [q, t] as const)))('N118: "%s" (everyday times %s): she says she cannot fix a time, and a question about the time goes instead', async (q, part) => {
-      await times(part);
-      const p = await person('warm');
-      const out = await talk(p, q, { action: 'reply', reply: "I can't fix an exact time, sorry. I call within calling hours, 9 AM to 9 PM IST." });
-      expect(out).toHaveLength(1);
-      expect(out[0]).not.toMatch(/exact time|fix/i);
-      expect(out[0]).toMatch(/^(?:Which time suits you\?|Shall I call you on|When should I call you\?).*\{.*(?:AM|PM|See times|Yes)/s);
-      expect(await state(p)).toMatchObject({ booked: null, calls: 0 });
-    });
-
     it('switched off: "after 6" goes to the chat as before and nothing is held', async () => {
       const p = await person('warm');
       await say(p, 'after 6');
