@@ -382,6 +382,8 @@ describe('0138 shape', () => {
       '0261_whatsapp_natural_times.sql',
       // 0265_phone_inbound_own_time.sql (M065, a caller's own time) re-declares schedule_phone_appointment plus marked blocks; it alters none of these tables.
       '0265_phone_inbound_own_time.sql',
+      // 0266_phone_inbound_own_time_confirm.sql (the same rule where the call itself confirms) re-declares confirm_candidate_voice_callback; it alters none of these tables.
+      '0266_phone_inbound_own_time_confirm.sql',
     ]);
   });
 

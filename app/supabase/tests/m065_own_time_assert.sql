@@ -1,5 +1,5 @@
 -- =====================================================================
--- m065_own_time_assert.sql: a caller's own time is booked although our wait still runs (migration 0265)
+-- m065_own_time_assert.sql: a caller's own time is booked although our wait still runs (migrations 0265, 0266)
 --
 -- Run by scripts/test-m065-inbound.sh, which puts the fixtures and helpers of m065_pr1b_assert.sql (everything
 -- before its section H) in front. One rolled-back transaction. Every call goes through the real functions: the
@@ -7,6 +7,8 @@
 -- at(0) is a Monday 11:00 IST, at(1) the next day at the same hour.
 --   A booked and dialled at that time   B who still gets the refusal   C another rule refuses
 --   D a second booking   E cancelled, missed, moved   F later the same day   G waits that need no change
+-- A to G: schedule_phone_appointment. The bot itself books with confirm_candidate_voice_callback, on the live call:
+--   I confirmed, hung up, every sweep, dialled at that time   J every other refusal leaves the wait alone
 -- =====================================================================
 
 -- A person whose wait runs until p_wait rings, is answered, and asks for another time before the consent line,
@@ -265,6 +267,127 @@ begin
     exception when sqlstate 'M0650' then null; end;
   end loop;
   perform _m065.chk('A ran', n = 9, n::text);
+end;
+$$;
+
+-- Everything that runs between the end of the call and the slot: the line's events, the end of the bridge, the
+-- hang-up, and the dialler's sweeps, a minute after the call and at half past ten the next morning.
+create function _m065.after_call(p_att uuid, p_call text) returns void language plpgsql as $$
+declare t timestamptz;
+begin
+  perform _m065.post(p_att, 'sip.participant_left', _m065.at(0, 50), null, 'livekit_webhook');
+  perform screening_v2.phone_inbound_mark_bridged(_m065.cu(p_call), _m065.at(0, 51));
+  perform screening_v2.phone_callback_hangup(_m065.cu(p_call), 45, _m065.at(0, 52));
+  foreach t in array array[_m065.at(0, 110), _m065.at(1, -1800)] loop
+    perform screening_v2.reclaim_phone_attempt_leases(200, t);
+    perform screening_v2.sweep_phone_orphan_sessions(p_limit => 50, p_now => t);
+    perform screening_v2.sweep_phone_stranded_sessions(p_limit => 50, p_now => t);
+    perform screening_v2.sweep_phone_same_day_retry(p_limit => 200, p_now => t);
+    perform screening_v2.sweep_phone_day_rolled(p_limit => 200, p_now => t);
+    perform screening_v2.expire_phone_appointments(900, 200, t);
+  end loop;
+end;
+$$;
+
+do $$
+declare
+  far constant timestamptz := '2099-01-01T05:30:00Z';
+  e uuid; a uuid; x uuid; r jsonb; w timestamptz; l text; n integer := 0; k integer := 600; g integer;
+begin
+  -- ═══ I. The time is confirmed on the call ═══
+  -- Our wait ends five hours later that day, a day later, or in 2099; the person waits for a first call, for a
+  -- retry or for a reconnect, or only this call opened the screening.
+  foreach w in array array[_m065.at(1, 5 * 3600), _m065.at(2), far] loop
+    foreach l in array array['E','A','R','N'] loop
+      k := k + 1;
+      begin
+        e := _m065.prior(l, k);
+        update screening_v2.phone_engagements set next_eligible_at = w where id = e and terminal_at is null;
+        a := _m065.ring1(l, k, true); e := (_m065.att(a)).engagement_id;
+        if l = 'N' then update screening_v2.phone_engagements set next_eligible_at = w where id = e; end if;
+        perform _m065.chk('I the wait stands during the call', (_m065.eng(e)).next_eligible_at = w and (_m065.eng(e)).state = 'dialing', _m065.st(e));
+        r := screening_v2.confirm_candidate_voice_callback(a, _m065.at(1), _m065.at(0, 40));
+        perform _m065.chk('I confirmed ' || l || ' ' || w, r->>'status' = 'ok' and (_m065.eng(e)).state = 'scheduled'
+          and (_m065.eng(e)).next_eligible_at = _m065.at(1) and _m065.live_slots(e) = 1 and (_m065.att(a)).state = 'ended', r::text || _m065.st(e));
+        r := screening_v2.confirm_candidate_voice_callback(a, _m065.at(1), _m065.at(0, 41));
+        perform _m065.chk('I said twice', r->>'status' = 'already_confirmed' and (_m065.eng(e)).next_eligible_at = _m065.at(1), r::text || _m065.st(e));
+        perform _m065.after_call(a, l || k);
+        perform _m065.chk('I after the call', (_m065.eng(e)).state = 'scheduled' and (_m065.eng(e)).next_eligible_at = _m065.at(1)
+          and _m065.live_slots(e) = 1, _m065.st(e));
+        perform _m065.rings_at('I ' || l || ' ' || w, e, _m065.at(1));
+        n := n + 1;
+        perform _m065.undo();
+      exception when sqlstate 'M0650' then null; end;
+    end loop;
+  end loop;
+  -- A person with a slot tomorrow names the day after.
+  begin
+    e := _m065.prior('S', 620);
+    update screening_v2.phone_engagements set next_eligible_at = far where id = e;
+    a := _m065.ring1('S', 620, true);
+    r := screening_v2.confirm_candidate_voice_callback(a, _m065.at(2), _m065.at(0, 40));
+    perform _m065.chk('I moved', r->>'status' = 'ok' and r->>'superseded_appointment_id' is not null and _m065.live_slots(e) = 1
+      and (_m065.eng(e)).next_eligible_at = _m065.at(2), r::text || _m065.st(e));
+    perform _m065.after_call(a, 'S620');
+    perform _m065.chk('I not at the old time', not screening_v2.phone_due_row_dialable(e, _m065.at(1, 60)), _m065.st(e));
+    perform _m065.rings_at('I moved', e, _m065.at(2));
+    perform _m065.undo();
+  exception when sqlstate 'M0650' then null; end;
+  -- No wait, or one that ends before the slot: not written.
+  foreach w in array array[null, _m065.at(1, -7200)] loop
+    begin
+      e := _m065.prior('E', 621);
+      update screening_v2.phone_engagements set next_eligible_at = w where id = e;
+      a := _m065.ring1('E', 621, true);
+      r := screening_v2.confirm_candidate_voice_callback(a, _m065.at(1), _m065.at(0, 40));
+      perform _m065.chk('I wait ' || coalesce(w::text, 'none'), r->>'status' = 'ok' and (_m065.eng(e)).next_eligible_at is not distinct from w, r::text || _m065.st(e));
+      perform _m065.undo();
+    exception when sqlstate 'M0650' then null; end;
+  end loop;
+
+  -- ═══ J. Refused: the wait, the call and the calendar stay as they were ═══
+  foreach l in array array['today','at night','in three minutes','the day is used up','the slot is full','wrong person','do not call',
+                           'our call','our call after an inbound one'] loop
+    k := k + 1;
+    begin
+      if l like 'our call%' then
+        e := _m065.fx('t' || k, 'eligible', k);
+        if l <> 'our call' then
+          a := _m065.ring1('T', k, true);
+          perform _m065.must('J ended', _m065.post(a, 'sip.participant_left', _m065.at(0, 20), null, 'reconciliation'));
+          update screening_v2.phone_engagements set next_eligible_at = null where id = e;
+        end if;
+        a := _m065.dial(e, 'initial', _m065.at(0, 30));
+        perform _m065.must('J answered', _m065.post(a, 'call.answered', _m065.at(0, 35)));
+        update screening_v2.phone_engagements set next_eligible_at = far where id = e;
+      else
+        e := _m065.prior('E', k);
+        update screening_v2.phone_engagements set next_eligible_at = far where id = e;
+        a := _m065.ring1('E', k, true);
+      end if;
+      if l = 'wrong person' then update screening_v2.phone_call_attempts set inbound_note = 'wrong_person' where id = a;
+      elsif l = 'do not call' then perform _m065.dnc(e);
+      elsif l = 'the day is used up' then
+        insert into screening_v2.phone_call_attempts (engagement_id, attempt_seq, epoch, prior_engagement_state, kind, state, outcome_class, ist_date, ist_day_seq, admitted_at, dial_started_at, ended_at)
+        values (e, 90, 0, 'eligible', 'initial', 'ended', 'no_answer', screening_v2.phone_ist_date(_m065.at(1)), 1, _m065.at(-1), _m065.at(-1), _m065.at(-1, 30));
+      elsif l = 'the slot is full' then
+        for g in 1..screening_v2.phone_max_concurrent() loop
+          x := _m065.fx('full' || g, 'scheduled', 700 + g); perform _m065.slot(x, _m065.at(1));
+        end loop;
+      end if;
+      r := screening_v2.confirm_candidate_voice_callback(a,
+             case l when 'today' then _m065.at(0, 6 * 3600) when 'at night' then _m065.at(1, 11 * 3600)
+                    when 'in three minutes' then _m065.at(0, 220) else _m065.at(1) end, _m065.at(0, 40));
+      perform _m065.chk('J ' || l, r->>'status' = case l when 'at night' then 'window_closed' when 'in three minutes' then 'lead_time_too_short'
+          when 'the day is used up' then 'daily_attempt_exists' when 'the slot is full' then 'slot_full'
+          when 'do not call' then 'engagement_terminal' else 'slot_not_yet_eligible' end, r::text || _m065.st(e));
+      perform _m065.chk('J ' || l || ': untouched', (_m065.eng(e)).next_eligible_at = far and _m065.live_slots(e) = 0
+        and (_m065.att(a)).ended_at is null and (_m065.eng(e)).state = 'dialing', _m065.st(e));
+      n := n + 1;
+      perform _m065.undo();
+    exception when sqlstate 'M0650' then null; end;
+  end loop;
+  perform _m065.chk('I and J ran', n = 21, n::text);
   raise notice 'm065 own time assertions: PASS';
 end;
 $$;
