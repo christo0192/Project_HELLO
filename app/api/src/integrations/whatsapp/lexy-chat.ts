@@ -183,7 +183,7 @@ export const LEXY_PROMPT_VERSION = 'wa-lexy-8';
 
 /**
  * M057: `wa-lexy-8`, or `wa-lexy-8-k1` when knowledge was sent; M067: then `-s2` when page sections were sent; M066:
- * then `-n1` on a turn of natural chat (the system prompt never changes).
+ * then `-n2` on a turn of natural chat (the system prompt never changes).
  */
 export function lexyPromptVersionFor(knowledge = false, pages = false, manners = false): string {
   return `${knowledge === true ? `${LEXY_PROMPT_VERSION}-k1` : LEXY_PROMPT_VERSION}${pages === true ? PAGES_VERSION_SUFFIX : ''}${manners === true ? MANNERS_VERSION_SUFFIX : ''}`;

@@ -10,7 +10,7 @@ import { proposeLexyReply } from '../integrations/whatsapp/lexy-chat.js';
 import { runLexyChatTick } from '../integrations/whatsapp/lexy-chat-worker.js';
 import { withoutAiLine } from '../integrations/whatsapp/natural-manners.js';
 import { officeWithoutSource } from '../integrations/whatsapp/office-place.js';
-import { needsEnding, saysNoExactTime } from '../integrations/whatsapp/one-answer.js';
+import { asksSameTime, needsEnding, saysNoExactTime } from '../integrations/whatsapp/one-answer.js';
 import { aiMention, claimsLife, withoutLife } from '../integrations/whatsapp/small-talk.js';
 import { LEXY_REPLY_AI_DISCLOSURE, REPLY_AI_DISCLOSURE } from '../integrations/whatsapp/texts.js';
 import { HER_QUESTIONS, LIFE_CLAIMS, ORDINARY_TURNS, RECORDED_CLAIMS, SHORT_CLAIMS, TRUE_LINES } from './fixtures/whatsapp-small-talk.js';
@@ -188,6 +188,14 @@ describe('N116 to N118: one answer to one turn', () => {
     expect(await tick('christy', 'bkask_202611031830', ['Fine, tap 6:30 pm today then'], { action: 'schedule', reply: '' })).toEqual([['finish']]);
     expect((await tick('christy', 'bkask_202611031830', ['no, some other time please'], { action: 'schedule', reply: '' }))[0]![0]).toBe('book');
     expect((await tick('christy', 'bkask_202611031830', ['make it 7:30 pm'], { action: 'schedule', reply: '' }))[0]![0]).toBe('book');
+  });
+  it('N116: a new wish that names the same hour is never met with silence', async () => {
+    const code = 'bkask_202611031800';
+    for (const t of [['6 pm tomorrow'], ['kal 6 baje'], ['after 6'], ['6 ke baad'], ['not before 6'], ['before 6 pm'], ['6 PM not possible'], ['6 on Friday?'], ['शाम 6 बजे नहीं'], ['6 pm', 'actually make it 8 pm'], ['6 pm', 'nahi, kal'], ['ok']]) {
+      expect(asksSameTime(code, t, NOW), t.join(' / ')).toBe(false);
+    }
+    for (const t of [['6 pm'], ['yes 6 pm works'], ['6 baje'], ['Fine, 6 today then'], ['6 pm', 'thanks']]) expect(asksSameTime(code, t, NOW), t.join(' / ')).toBe(true);
+    expect((await tick('christy', code, ['6 pm tomorrow'], { action: 'schedule', reply: '' }))[0]!.slice(0, 2)).toEqual(['book', 'at']);
   });
   it('N121: beside the question with its own buttons she names no button', async () => {
     const q = ["Pune is a no for me. Please remove my number from your records."];

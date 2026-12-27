@@ -309,7 +309,7 @@ export async function runChatTick(deps: {
       const key = done.status === 'ok' ? 'acted_quiet' : done.status === 'superseded' ? 'superseded' : `error_${String(done.status)}`;
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
     };
-    if (proposal.kind === 'book' && lead === null && asksSameTime(acted, theirs) && !theirs.some((t) => asksBesides([t], candidateAsked, sentencesOf) && !namesTime(t))) {
+    if (proposal.kind === 'book' && lead === null && asksSameTime(acted, theirs, clock().toISOString()) && !theirs.some((t) => asksBesides([t], candidateAsked, sentencesOf) && !namesTime(t))) {
       await quiet();
       continue;
     }

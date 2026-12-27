@@ -3,6 +3,7 @@
  * already have answered; a fixed ending never stands beside a sentence that fits. Pure, no model, no new words.
  */
 import { plainOf } from './ai-answer.js';
+import { readCallTime } from './book-time.js';
 import { answersNothing } from './small-talk.js';
 import { saysNoDetail } from './texts.js';
 
@@ -45,14 +46,23 @@ export function afterAction(o: {
   return rest.length === all.length ? null : { text: kept, open };
 }
 
-/** N116: "Shall I call you at 6:30 PM?" stands, and their words name that same time: no second booking message. */
-export function asksSameTime(code: string | null, unanswered: readonly string[]): boolean {
+/** Another day, a time before or after it, or a no: "6 pm tomorrow", "after 6", "6 PM not possible" are new wishes, never the same time. */
+const OTHER_WISH = /\b(?:tomorrow|kal|parson?|next|mon|tue\w*|wed\w*|thu\w*|fri|sat|sun|\w+day(?<!today)|after|before|baad|pehle|till|until|tak|no|not|nahi|can not|instead|but|busy|late|later|other|another|different|except)\b|कल|परसों|बाद|पहले|नहीं|तक/iu;
+/**
+ * N116: "Shall I call you at 6:30 PM?" stands, and every time in their words is that same one: no second booking message.
+ * Where the strict reader reads a time, its day and hour decide. In doubt it is not the same: a wish is never met with silence.
+ */
+export function asksSameTime(code: string | null, unanswered: readonly string[], now: string): boolean {
   const m = code === null ? null : ASKED_TIME.exec(code);
   if (m === null) return false;
   const h = Number(m[1]);
   const hour = `(?:${h}|${h % 12 === 0 ? 12 : h % 12})`;
   const time = new RegExp(m[2] === '00' ? String.raw`(?<![\d:.])${hour}(?:[:.]00)?(?![\d:]|\.\d)` : String.raw`(?<![\d:.])${hour}[:.]${m[2]}(?!\d)`);
-  return unanswered.some((t) => time.test(t));
+  const timed = unanswered.filter((t) => /\d/.test(t) || namesTime(t) || OTHER_WISH.test(plainOf(t)));
+  return timed.length > 0 && timed.every((t) => {
+    const read = readCallTime(t, now);
+    return read.kind === 'at' ? `bkask_${read.slot}` === code : read.kind === 'none' && time.test(t) && !OTHER_WISH.test(plainOf(t)) && !OTHER_WISH.test(t);
+  });
 }
 
 /** She says that she does not know, cannot do it or cannot see it, in any of the words she uses. */
