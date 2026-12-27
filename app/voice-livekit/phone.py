@@ -9887,12 +9887,15 @@ async def run_phone_gate(
         if inbound is not None and consent_reply_out:
             inbound_last[:] = ["", str(consent_reply_out[-1] or "")]
 
-    def _the_candidate_speaks() -> None:
-        """M065: the candidate is on the line after all, so the call is theirs."""
-        inbound_name_passed[0] = True
+    def _keep_the_recording() -> None:
         inbound_stranger[0] = False
         if gate_phase_out is not None:
             gate_phase_out.pop("not_the_candidate", None)
+
+    def _the_candidate_speaks() -> None:
+        """M065: the candidate is on the line after all, so the call is theirs."""
+        inbound_name_passed[0] = True
+        _keep_the_recording()
 
     async def _end_before_consent() -> PhoneGateResult:
         result = await _terminal_outcome(CLASSIFY_DEFERRED_PRE_DISCLOSURE)
@@ -10208,10 +10211,12 @@ async def run_phone_gate(
             # "She's in a meeting", "Priya is out": never the busy goodbye. Said
             # a second time it settles who is on the line.
             # But never beside a yes the judge heard too, or a relative of their
-            # own ("she's crying, sorry, my daughter"): at most the goodbye.
-            may_be_them = phone_inbound.names_a_relative(answer, inbound_names) or (
-                routed == PHONE_IDENTITY_SELF and phone_inbound.opens_with_yes(answer))
-            if not may_be_them and (asked_again or (reading == phone_inbound.IDENTITY_NO and routed != PHONE_IDENTITY_SELF)):
+            # own ("she's crying, sorry, my daughter"): at most the goodbye, and
+            # with it the recording stays, whatever the words alone made of it.
+            if phone_inbound.names_a_relative(answer, inbound_names) or (
+                    routed == PHONE_IDENTITY_SELF and phone_inbound.opens_with_yes(answer)):
+                _keep_the_recording()
+            elif asked_again or (reading == phone_inbound.IDENTITY_NO and routed != PHONE_IDENTITY_SELF):
                 return PHONE_IDENTITY_OTHER
             inbound_yes_doubted[0] = True
             return PHONE_IDENTITY_UNCLEAR

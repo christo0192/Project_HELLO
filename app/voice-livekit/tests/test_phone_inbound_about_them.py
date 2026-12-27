@@ -124,7 +124,7 @@ class AboutThem(unittest.IsolatedAsyncioTestCase):
             with self.subTest(first=first, judge="confirmed"):  # a judge that hears a yes to the name
                 result, wrong, thrown_away, spoken = await self.run_call(first, second, CONFIRMED)
                 if inbound.opens_with_yes(second):  # two yeses to the name: the plain goodbye
-                    self.assertFalse(wrong)
+                    self.assertFalse(wrong or thrown_away)
                     self.assertNotIn(inbound.WRONG_PERSON_TEXT, spoken)
                     self.assertNotIn(gate_case.CONSENT, spoken)
                 else:
@@ -148,6 +148,27 @@ class AboutThem(unittest.IsolatedAsyncioTestCase):
                     _, wrong, thrown_away, spoken = await self.run_call(first, second, judge)
                     self.assertFalse(wrong or thrown_away)
                     self.assertNotIn(inbound.WRONG_PERSON_TEXT, spoken)
+
+    async def test_the_mix_up_line_and_a_discarded_recording_never_cross_with_the_goodbye(self):
+        for first, second in (
+                ("Yes, she's at college.", "Yes, she's at college."), ("Yes, she is not at home.", "Yes, she's out."),
+                ("Yes yes, he's shouting, one second.", "Yes yes, he's shouting, one second."),
+                ("Yes, she's sleeping, my daughter.", "She's asleep, my daughter."), ("Yes, she's my daughter, she's crying.", "Yes, she's my daughter, she's crying."),
+                ("Yes, she's at college.", None), ("He's sleeping, my son.", None)):
+            for judge in (CONFIRMED, UNSURE, None):
+                with self.subTest(first=first, second=second, judge=judge):
+                    result, wrong, thrown_away, spoken = await self.run_call(first, second, judge)
+                    mix_up = inbound.WRONG_PERSON_TEXT in spoken
+                    self.assertEqual((wrong, thrown_away, result.not_the_candidate), (mix_up,) * 3)
+                    self.assertEqual(inbound.DEFERRAL_GOODBYE_TEXT in spoken, not mix_up)
+                    self.assertFalse(mix_up and judge == CONFIRMED)
+
+    async def test_somebody_who_says_who_they_are_is_not_kept_by_a_judge_that_heard_a_yes(self):
+        for text in ("Yes, this is her mother.", "Yes, her brother speaking."):
+            with self.subTest(text=text):
+                _, _, thrown_away, spoken = await self.run_call(text, text, CONFIRMED)
+                self.assertTrue(thrown_away)
+                self.assertNotIn(gate_case.CONSENT, spoken)
 
     async def test_these_are_still_somebody_else(self):
         for first, second in (
