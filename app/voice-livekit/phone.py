@@ -10402,7 +10402,15 @@ async def run_phone_gate(
                 inbound_name_lines.add(question)  # a "no" here means "not her"
             answer = await _inbound_ask(question)
             if not answer:
-                return await _defer_with_goodbye("inbound_no_reply")
+                if asked == 2 or not first_name:
+                    return await _defer_with_goodbye("inbound_no_reply")
+                # They may have begun to speak just as we stopped listening:
+                # the question once more, never "can you hear me?", whose yes
+                # would read as a yes to the name.
+                if not _budget_allows("inbound_repeat_question"):
+                    return await _defer_with_goodbye(GATE_BUDGET_EXHAUSTED_SCHEMA)
+                question = phone_inbound.repeat_question_text(first_name)
+                continue
             if classify_gate_reply is not None and classify_gate_reply(answer) == CLASSIFY_OPT_OUT:
                 # Before anything else is read in it: "No, stop calling this number".
                 return await _terminal_outcome(CLASSIFY_OPT_OUT)

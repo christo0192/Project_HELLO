@@ -1595,6 +1595,8 @@ _ONE_OF_THESE = (
     r"(?:i|we) (?:really |just )*(?:want|need|wish|(?:would|'d) like) (?:this|it|these|them|that|the calls|these calls) (?:all )?(?:to )?(?:stop|end|stopped|ended))\b",
     rf"\b(?:do not|don't|dont|never)(?: ever)? (?:{_CALLS_US}|approach) (?:me|us) (?:about|for|regarding|with) (?!(?:[a-z']+ )?(?:other|old|older|previous|second|former|alternate|last)\b)(?:[a-z']+ ){{1,4}}?(?:again|any ?more|in (?:the )?future)\b",
     rf"\b(?:mujhe|mujhko|humein|hamein)\b(?: \w+){{0,4}}? (?:baat|matlab|kaam|lena dena|interest)(?: \w+)? (?:nahi|nahin|nhi)\b[^.!?]{{0,12}}?[ ,.]+(?:mera )?number {_TAKE_OUT_HI}",
+    r"\b(?:kisi bhi|isi|is|mere (?:dono|sabhi|sab|saare|sare)) (?:number|numbers|phone) (?:pe|par|pr) (?:(?:mujhe|dobara|kabhi|phir se|ab|please) )*(?:call|phone|fone) (?:mat|na) (?:karo|karna|kare|karen|karein|kariye|kijiye|kijiyega)\b",
+    r"^\W*(?:(?:please|aap|bas) )*(?:yeh|ye|is|mera yeh) number (?:ko )?(?:hata|nikal|delete kar|remove kar) (?:do|dijiye|dena)\b",
     r"\bwhen i (?:say|tell you) (?:do not|don't|stop|never) call\w*[^.!?]{0,20}?\bi mean it\b",
     r"\b(?:and|so) i (?:agree|say so too|say the same)[ ,.]+(?:(?:so|please|and|just) )*(?:stop calling|(?:do not|don't|never) call|remove my number|delete my number)\b",
 )
@@ -1881,12 +1883,12 @@ def asks_and_orders(text: Any) -> bool:
 
 # The same in Hindi: "mere purane number par call mat karna, yahi theek hai",
 # "purana number hata do", "woh wale role ke liye call mat karo".
-_OTHER_HI = r"(?:puran[aei]|doosr[aei]|dusr[aei]|pichl[aei]|old|other|second|previous)"
+_OTHER_HI = r"(?:pehl[ae] wal[ae]|puran[aei]|doosr[aei]|dusr[aei]|pichl[aei]|old|other|second|previous)"
 _VERB_HI = r"(?:karo|karna|karen|karein|kare|kariye|kijiye|kijiyega|kijie)"
 _ANOTHER_ONE_HINDI_RE = re.compile(
     r"(?<!\bis )(?<!\biss )(?<!\bisi )\b(?:"
     rf"(?:(?:mere|mera|apne|apna|us|uss|woh|wo|wal[ae]) )*(?:{_OTHER_HI}|office|ghar|dukaan|shop|company|kaam)(?: (?:ke|ka|ki|wal[aei]|waal[ae]))* (?:(?:mobile|phone|contact) )?(?:number|line|phone|mobile)|"
-    r"(?:us|uss|woh|wo)(?: (?:wal[ae]|waal[ae]))? (?:number|phone|mobile)|(?:mere |mera )?landline(?: number)?|"
+    r"(?:us|uss|woh|wo)(?: (?:wal[ae]|waal[ae]))? (?:number|phone|mobile)|(?:us|uss)(?= (?:pe|par|pr)\b)|(?:mere |mera )?landline(?: number)?|"
     rf"(?:us|uss|woh|wo|{_OTHER_HI})(?: company)?(?: (?:ke|ka|ki|wal[aei]|waal[aei]))* (?:role|job|position|naukri|opening|vacancy) (?:ke liye|ke bare (?:me|mein)|ke baare (?:me|mein)))"
     r"(?: (?:pe|par|pr|ko|me|mein))?(?: (?:mujhe|please|kabhi|dobara|phir|phir se|ab|aap))* "
     rf"(?:(?:call|calls|phone|fone|contact|message)(?: {_VERB_HI})? (?:mat|na)(?: {_VERB_HI})?|(?:mat|na) (?:call|phone|fone|contact|message)(?: {_VERB_HI})?|"
@@ -1897,10 +1899,50 @@ _AND_THIS_ONE_HINDI_RE = re.compile(
     "^[^.?!।]{0,40}?(?:इस|यह|ये|मुझे)(?= )[^.?!।]{0,25}?(?:भी(?! कर)|मत)", re.IGNORECASE)
 
 
+#: They say which number to use: "mere number pe karo", "isi pe kijiye" ...
+_ENDS_HERE_HI = r"(?= *(?:[,.!?;\u0964]|$|(?:aur|please|ji|sir|madam|bas|na|yaar|bhai)\b))"
+_USE_THIS_ONE_RE = re.compile(
+    r"(?<!\bmat )(?<!\bnahi )(?<!\bna )\b(?:(?:mere|is|iss|isi|yahi|yehi)(?: (?:hi|wal[ae]|waal[ae]|apne|naye|new|current))*(?: (?:number|phone|mobile|no|line))?|(?:mere )?(?:naye |new )?mobile(?: number)?)"
+    rf"(?: hi)? (?:pe|par|pr)(?: hi)?(?: (?:please|aap|ab|hamesha))*(?: (?:call|phone|fone|contact))? (?:{_VERB_HI}|kar (?:lo|lena|lijiye|do|dijiye|sakte ho|sakte hain)){_ENDS_HERE_HI}",
+    re.IGNORECASE)
+#: ... or that this one is right: "yeh naya hai", "yahi theek hai", "this one is correct".
+_THIS_ONE_IS_RIGHT_RE = re.compile(
+    r"\b(?:yeh|ye|yahi|yehi|is|isi)(?: (?:wal[aei]|waal[aei]|mera|hi))*(?: (?:number|phone|mobile|no|job|role))?(?: (?:hi|mera|to|toh))* (?:sahi|theek|thik|thek|naya|nayi|correct|right|new|current|active)(?: (?:number|wal[aei]))? (?:hai|he)"
+    rf"{_ENDS_HERE_HI}(?! *\?)|\bthis (?:one|number) is (?:the )?(?:correct|right|new|current|active|fine|okay|ok)(?: one| number)?\b(?! *\?)", re.IGNORECASE)
+_CALL_HI = r"(?:call|calls|phone|fone|contact|message)"
+_ORDER_NOT_TO_CALL_RE = re.compile(
+    rf"[^,.!?;\u0964]*?\b(?:{_CALL_HI}(?: {_VERB_HI})? (?:mat|na)(?: (?:kiya )?{_VERB_HI})?|(?:mat|na) {_CALL_HI}(?: {_VERB_HI})?|(?:do not|don't|dont|never|stop) call(?:ing)?\b[^,.!?;\u0964]*)", re.IGNORECASE)
+#: The order names this number, every number, or the speaker without a number.
+_ORDER_NAMES_OURS_RE = re.compile(
+    r"\b(?:is|iss|isi|yeh|ye|mere|mera)(?: (?:wal[ae]|waal[ae]|hi|bhi|apne|naye|new|current))*(?: (?:number|phone|mobile|no|line))?(?: (?:pe|par|pr))\b|\b(?:yahan|yaha|idhar)\b|"
+    r"\b(?:sab|sabhi|saare|sare|kisi|kahin|kahi|koi|dono|kabhi|again|here|any|all|list)\b|\bthis (?:number|one|phone)\b|\bmy number\b", re.IGNORECASE)
+_ORDER_NAMES_ME_RE = re.compile(r"\b(?:mujhe|mujhko|mujhse|hamein|humein|hame|hume|me|us)\b(?! (?:pe|par|pr|number|wal[ae]|phone)\b)", re.IGNORECASE)
+_ORDER_NAMES_A_PLACE_RE = re.compile(r"\b(?:pe|par|pr|on)\b", re.IGNORECASE)
+
+
+def _without_the_other_number(said: str) -> str:
+    """"Papa ke number pe call mat karo, mere number pe karo": whoever says
+    which number to use, or that this one is right, does not end our calls with
+    the "don't call" beside it. An order that names this number, all numbers or
+    simply them stays an order."""
+    use, right = _USE_THIS_ONE_RE.search(said), _THIS_ONE_IS_RIGHT_RE.search(said)
+    if use is None and right is None:
+        return said
+
+    def dropped(found: re.Match[str]) -> str:
+        order = found[0]
+        if _ORDER_NAMES_OURS_RE.search(order):
+            return order
+        return order if _ORDER_NAMES_ME_RE.search(order) and not _ORDER_NAMES_A_PLACE_RE.search(order) else " "
+    if any(_ORDER_NAMES_OURS_RE.search(found[0]) for found in _ORDER_NOT_TO_CALL_RE.finditer(said)):
+        return said
+    return _ORDER_NOT_TO_CALL_RE.sub(dropped, said)
+
+
 def without_another_number_in_hindi(text: Any) -> str:
     said = str(text or "")
-    return _ANOTHER_ONE_HINDI_RE.sub(
-        lambda found: found[0] if _AND_THIS_ONE_HINDI_RE.match(said[found.end():]) else " ", said)
+    return _without_the_other_number(_ANOTHER_ONE_HINDI_RE.sub(
+        lambda found: found[0] if _AND_THIS_ONE_HINDI_RE.match(said[found.end():]) else " ", said))
 
 
 def without_another_matter(text: Any) -> str:

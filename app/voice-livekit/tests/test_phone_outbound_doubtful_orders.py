@@ -204,6 +204,36 @@ class TestDoubtfulOrdersOnACallWeMade(unittest.TestCase):
                 with self.subTest(text, inbound=inbound):
                     self.assertTrue(agent_mod._gate_words_are_a_stop(text, inbound=inbound))
 
+    def test_whoever_says_which_number_to_use_does_not_stop_us(self):
+        for text in (
+                "Pehle wale number pe call mat karo, yeh naya hai.", "Purana number band ho gaya hai, us par call mat karna.",
+                "Papa ke number pe call mat karo, mere number pe karo.", "Papa ke number pe call mat karo mere number pe karo.",
+                "Mujhe papa ke number pe call mat karo, mere number pe karo.", "Mummy ke phone pe call mat karo, yahi number sahi hai.",
+                "Papa ke number pe call mat karo, mobile pe karo.", "Papa ke number pe call mat karo, this one is correct.",
+                "Don't call on my father's number, mere number pe karo."):
+            with self.subTest(text):
+                for inbound in (False, True):
+                    self.assertFalse(agent_mod._gate_words_are_a_stop(text, inbound=inbound))
+                self.assertNotEqual(phone.classify_outbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
+                self.assertNotEqual(phone.classify_inbound_midcall_withdrawal(text, shared=agent_mod.classify_answer_text), phone.MIDCALL_OPT_OUT)
+        for text in (
+                "Purane number pe call mat karo, is number pe bhi mat karo.", "Call mat karo, mere number pe mat karo.",
+                "Papa ke number pe call mat karo, mere number pe bhi mat karo.", "Call mat karo, yeh number delete karo.",
+                "Mujhe call mat karo, theek hai?", "Mujhe call mat karo, yeh number sahi hai.", "Yahan call mat karo, yeh number sahi hai.",
+                "Is number pe call mat karo, yeh naya hai.", "Is number pe call karna band karo.", "Don't call me again, this number is correct.",
+                "Papa ke number pe call mat karo, mere number pe karo, aur mera number list se hata do.",
+                "Mere number pe call mat karo, isi number pe message karo."):
+            for inbound in (False, True):
+                with self.subTest(text, inbound=inbound):
+                    self.assertTrue(agent_mod._gate_words_are_a_stop(text, inbound=inbound))
+
+    def test_this_number_or_every_number_in_hindi_is_asked_about(self):
+        for text in ("Kisi bhi number pe call mat karo.", "Isi number pe call mat karo.", "Mere dono number pe call mat karo.",
+                     "Yeh number hata do."):
+            with self.subTest(text):
+                self.assertEqual(phone.classify_outbound_midcall_withdrawal(text), phone.MIDCALL_UNSURE)
+                self.assertIsNotNone(phone.classify_inbound_midcall_withdrawal(text, shared=agent_mod.classify_answer_text))
+
     def test_our_list_beside_the_old_role_is_a_stop(self):
         for text in ("Take me off the old role but not off your list.", "Take me off the old role and put me on the list for this one."):
             self.assertFalse(agent_mod._gate_words_are_a_stop(text), text)

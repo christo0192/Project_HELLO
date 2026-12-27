@@ -61,11 +61,44 @@ class RepeatLine(unittest.IsolatedAsyncioTestCase):
                 await self.run_gate("Who is this?", reply, judge=judge)
                 self.assertEqual(self.after_closed()[:2], [REPEAT, YES_LINE if passes else BYE])
 
-    async def test_silence_is_as_before(self):
-        await self.run_gate("")
-        self.assertEqual(self.after_closed(), [BYE])
-        await self.run_gate("Who is this?", "")
-        self.assertEqual(self.after_closed(), [REPEAT, BYE])
+    async def test_silence_after_the_first_question_asks_once_more(self):
+        """A caller who had just begun to speak was sent away."""
+        result = await self.run_gate("", "Yes.")
+        self.assertEqual(self.after_closed()[:2], [REPEAT, YES_LINE])
+        self.assertTrue(result.assessment_allowed)
+
+    async def test_a_no_after_the_silence_is_the_wrong_person(self):
+        phases: dict = {}
+        await self.run_gate("", "No, wrong number.", phase_out=phases)
+        self.assertEqual(self.after_closed(), [REPEAT, inbound.WRONG_PERSON_TEXT])
+        self.assertEqual(self.case.client.kw(DEFER)[0].get("inbound_deferral"), "wrong_person")
+        self.assertIn("not_the_candidate", phases)
+
+    async def test_silence_twice_ends_the_call_and_notes_nobody(self):
+        for first in ("", "Who is this?"):
+            with self.subTest(first=first):
+                phases: dict = {}
+                result = await self.run_gate(first, "", phase_out=phases)
+                self.assertEqual(self.after_closed(), [REPEAT, BYE])
+                self.assertFalse(result.assessment_allowed)
+                self.assertFalse(result.not_the_candidate)
+                self.assertNotIn("not_the_candidate", phases)
+                [post] = self.case.client.kw(DEFER)
+                self.assertNotIn("inbound_deferral", post)
+                self.assertNotIn("recording_discarded", post)
+
+    async def test_a_stop_or_a_goodbye_after_the_silence(self):
+        await self.run_gate("", "Stop calling me.", "Yes")
+        self.assertIn("candidate.opt_out", self.case.client.names())
+        self.assertEqual(self.after_closed(), [REPEAT, phone.PHONE_OPT_OUT_TEXT])
+        await self.run_gate("", "Bye.", "Yes")
+        self.assertNotIn(YES_LINE, self.after_closed())
+        self.assertNotIn("candidate.opt_out", self.case.client.names())
+
+    async def test_silence_without_a_name_on_record_is_as_before(self):
+        await self.run_gate("", "Yes", candidate_name="")
+        self.assertEqual(len(self.case.h.spoken), 3)
+        self.assertEqual(self.case.h.spoken[-1], BYE)
 
     async def test_a_no_after_the_repeat_is_the_wrong_person(self):
         await self.run_gate("Who is this?", "No, I am her mother.")
