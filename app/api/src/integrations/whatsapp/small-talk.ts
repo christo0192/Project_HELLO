@@ -11,7 +11,7 @@
  *
  * No new words for candidates. Never throws, no model, no network, never logs.
  */
-import { asksWhoCalls, isAiQuestion, ledText, plainOf, saysAiPlainly, type AiTurn } from './ai-answer.js';
+import { asksWhoCalls, isAiQuestion, ledText, plainOf, saysAiPlainly, takesOwn, type AiTurn } from './ai-answer.js';
 import { mayAskWhoSheIs, saysSheIsAi, withoutAiLine } from './natural-manners.js';
 import { saysNoDetail } from './texts.js';
 
@@ -218,4 +218,23 @@ export function withoutLife<R extends { kind: string; text?: string | null }>(re
   }
   if (left === '' && (alone || aboutWhat(turn) === 'her')) return { ...result, kind: 'reply', text: turn.line } as unknown as R;
   return (result.kind === 'reply' ? { ...turn.noDetail } : bare) as unknown as R;
+}
+
+/** "ab samajh aaya, aap AI ho", "ok got it, you are a bot": from the first word to the last, they say that they took it in. */
+const TOOK_IT_IN = new RegExp([
+  String.raw`^(?:(?:ok|okay|oh|ah|ac+h+a|haan|yes|yeah|fine|cool|nice|now|ab|i|main|mai|maine|mujhe) ?,? )*(?:got it|understood|understand|know|see|samajh (?:aaya|aya|aa gaya|gaya|gayi|gya|liya)|pata (?:hai|chala|chal gaya)) ?,? ?`,
+  String.raw`(?:(?:so|that|ki|to|toh) )*(?:you|aap|tum) (?:are )?(?:(?:just|only|an?|ek) )*(?:ai|bot|chatbot|robot|machine|software)(?: (?:assistant|bot))?(?: (?:ho|hain|hai))?$|`,
+  // plainOf writes some of the Hindi words in Latin letters.
+  String.raw`^(?:(?:ओके|अच्छा|haan|हाँ|हां|अब|main|मैं|mujhe|मुझे) ?,? )*समझ (?:आया|आ गया|गया|गई) ?,? ?(?:कि )?(?:aap|tum|आप|तुम) (?:एक )?(?:ai|bot|robot|machine|एआई|बॉट|रोबोट|मशीन)(?: (?:ho|hain|हो|हैं))?$`,
+].join(''), 'u');
+/**
+ * Told already that she is an AI, "ab samajh aaya, aap AI ho. Theek hai." asks nothing: the messages without that sentence. Only when all they
+ * wrote is this and an ok or thanks, and she has an answer in which the strict filter takes nothing ("Real person, 100%."). In any other turn every word
+ * counts as before: "I think you are AI", "got it, you are a bot. prove it".
+ */
+export function stillAsking(unanswered: readonly string[], sentencesOf: (t: string) => string[], hers: string | null | undefined): string[] {
+  const took = (s: string): boolean => TOOK_IT_IN.test(plainOf(s).replace(/[ .!।]+$/u, ''));
+  if (typeof hers !== 'string' || takesOwn(hers, sentencesOf)) return [...unanswered];
+  if (!unanswered.every((t) => onlyThanks(t) || sentencesOf(t).every((s) => took(s) || onlyThanks(s)))) return [...unanswered];
+  return unanswered.map((t) => sentencesOf(t).filter((s) => !took(s)).join(' ')).filter((t) => t.trim() !== '');
 }

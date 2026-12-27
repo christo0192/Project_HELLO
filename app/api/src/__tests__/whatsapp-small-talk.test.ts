@@ -169,11 +169,27 @@ describe('N119, N124: who is on the call', () => {
     expect((await say(bot, 'Ab samajh aaya, aap AI ho. Theek hai.', 'Theek hai, role ke baare mein pooch sakte hain.', o)).text).not.toContain(LINE[bot]);
     expect((await say(bot, 'Sach mein aap AI ho?', 'Theek hai, role ke baare mein pooch sakte hain.', o)).text).toContain(LINE[bot]);
   });
+  it.each(BOTS)('%s, second review F2: told already, and any other word about it asks again', async (bot) => {
+    const o = { last: LINE[bot] };
+    for (const ask of ['I think you are AI', 'prove you are human', 'did a human write that', 'are these auto replies', 'be honest, am i texting software', 'stop lying, you are a bot', 'lagta hai tum bot ho', 'aap insaan ho', 'आप बॉट हो', 'koi insaan hai',
+      'i dont believe you are ai', 'got it, you are a bot. prove it', 'samajh aaya, aap insaan ho', 'ab samajh aaya, aap AI nahi ho', 'i know you are a bot, admit it']) {
+      for (const reply of ['Real person, 100%.', 'I sit in the Pune office.', 'Haan, main khud.']) expect([ask, reply, String((await say(bot, ask, reply, o)).text)]).toEqual([ask, reply, expect.not.stringContaining(reply)]);
+    }
+    for (const ask of ['got it, you are a bot', 'ok got it, you are an AI. thanks', 'अब समझ आया, आप AI हो']) {
+      expect([ask, (await say(bot, ask, 'You can ask about the role.', o)).text]).toEqual([ask, 'You can ask about the role.']);
+      // Her answer has something the strict filter takes: it counts as asking again.
+      for (const reply of ['Real person, 100%.', 'I sit in the Pune office.']) expect([ask, (await say(bot, ask, reply, o)).text]).toEqual([ask, LINE[bot]]);
+    }
+  });
 });
 
 describe('N111, N114: "unknown", and an office without a source', () => {
   it.each([
-    ['Yeh detail unknown hai.', 'Yeh detail mere paas nahi hai.'], ['Mere paas yeh detail unknown hai.', 'Mere paas yeh detail nahi hai.'], ['Team size ka detail mere paas nahi hai, unknown.', 'Team size ka detail mere paas nahi hai.'],
+    ['Yeh detail unknown hai.', 'Yeh detail mere paas nahi hai.'],
+    // Second review F3: about their own detail, or not at the end of the sentence: as she wrote it.
+    ...['Agar aapki koi detail unknown hai to form mein khali chhodiye.', 'Agar aapki koi detail unknown hai, form mein khali chhodiye.', 'Kaunsi detail unknown hai?', 'Kya aapki koi detail unknown hai?'].map((x): [string, string] => [x, x]),
+    ['Mere paas location ki detail unknown hai.', 'Mere paas location ki detail nahi hai.'], ['Location ki detail unknown hai.', 'Location ki detail mere paas nahi hai.'], ['Yeh detail unknown hai, main team se poochungi.', 'Yeh detail mere paas nahi hai, main team se poochungi.'],
+    ['Mere paas yeh detail unknown hai.', 'Mere paas yeh detail nahi hai.'], ['Team size ka detail mere paas nahi hai, unknown.', 'Team size ka detail mere paas nahi hai.'],
     ['The result is unknown to me.', 'The result is not known to me.'], ['The start date is unknown.', 'The start date is unknown.'], ['Number unknown hai to bhi call utha lijiye.', 'Number unknown hai to bhi call utha lijiye.'],
   ])('%s', (a, b) => expect(withoutActionName(a)).toBe(b));
   it.each([
