@@ -2646,11 +2646,20 @@ begin
   while u <= p_to loop
     perform screening_v2.sweep_phone_day_rolled(50, u);
     perform screening_v2.sweep_phone_same_day_retry(50, u);
+    perform screening_v2.reclaim_phone_attempt_leases(50, u);
     l := _m5j.lists(p_eng, u);
     if l <> 'none' and _m5j.would(p_eng, u) = 'ok' then
       a := _m5j.dial(p_eng, u);
       n := n + 1; w := w || to_char(u, 'DD HH24:MI:SS ') || l || '; ';
-      if p_end = 'no answer' then
+      -- A lease that nobody renews any more. It runs out while the request is still fresh (ten minutes).
+      if p_end like 'its server is lost%' then
+        update screening_v2.phone_call_attempts set lease_expires_at = u + interval '2 minutes' where id = a;
+      end if;
+      if p_end = 'its server is lost' then
+        null;
+      elsif p_end = 'its server is lost after the answer' then
+        perform _m5j.ev(a, 'call.answered', u + interval '9 seconds');
+      elsif p_end = 'no answer' then
         perform _m5j.ev(a, 'sip.originate_timeout', u + interval '30 seconds');
       else
         perform _m5j.ev(a, 'call.answered', u + interval '9 seconds');
@@ -2852,17 +2861,29 @@ declare w text; k text; z text;
 begin
   foreach w in array _m5j.ways() loop
     foreach k in array array['marked', 'ordinary'] loop
-      foreach z in array array['no answer', 'hangs up'] loop
+      foreach z in array array['no answer', 'hangs up', 'its server is lost', 'its server is lost after the answer'] loop
         continue when k = 'ordinary' and w = 'another round';
-        perform _m5j.crit('H4-' || k || '-' || replace(w, ' ', '_') || '-' || replace(z, ' ', '_'), w || ' on a screening that is ' || k || ': exactly one call that day, then ' || z, format($q$
+        perform _m5j.crit('H4-' || k || '-' || replace(w, ' ', '_') || '-' || replace(z, ' ', '_'), w || ' on a screening that is ' || k || ': one call for one request, then ' || z, format($q$
 declare w text := %1$L; k text := %2$L; e uuid; at timestamptz := _m5j.ist(1, 11, 0); p jsonb; v text;
 begin
   if k = 'marked' then e := _m5j.marked('failed, then hung up', 'h4', _m5j.ist(0, 11, 0));
   else e := _m5j.stage('called yesterday', 'h4', _m5j.ist(1, 10, 0)); end if;
   v := _m5j.ask(w, 'h4', e, at);
   perform _m5j.eq('honoured', _m5j.yes(w), split_part(v, '/', 1));
-  p := _m5j.play(e, at, case when w like '%%booking%%' then _m5j.ist(1, 17, 0) else _m5j.ist(1, 14, 0) end, %3$L);
-  perform _m5j.eq('calls', '1', p ->> 'n');
+  if %3$L not like 'its server%%' then
+    p := _m5j.play(e, at, case when w like '%%booking%%' then _m5j.ist(1, 17, 0) else _m5j.ist(1, 14, 0) end, %3$L);
+    perform _m5j.eq('calls', '1', p ->> 'n');
+  else
+    -- Our server is lost and the lease is taken back: the old waiting time comes back, the request must not. A first
+    -- call of the day that was lost is repeated five hours later, with or without a request (0112); nothing earlier.
+    p := _m5j.play(e, at, _m5j.ist(1, 20, 55), %3$L);
+    perform _m5j.ok('the lost call was taken back', exists (select 1 from screening_v2.phone_call_attempts x where x.engagement_id = e
+      and x.kind <> 'inbound' and x.admitted_at >= at and x.state = 'abandoned' and x.ended_at is not null), p::text);
+    perform _m5j.ok('called once, and at most once more', (p ->> 'n')::integer in (1, 2), p::text);
+    perform _m5j.ok('the second call is not for the request', split_part(p ->> 'when', '; ', 2) !~ ',', p::text);
+    perform _m5j.ok('the second call is five hours later', (select count(*) <= 1 or max(x.admitted_at) - min(x.admitted_at) >= interval '5 hours'
+      from screening_v2.phone_call_attempts x where x.engagement_id = e and x.kind <> 'inbound' and x.admitted_at >= at), p::text);
+  end if;
   perform _m5j.ok('when', true, p ->> 'when');
 end $q$, w, k, z));
       end loop;

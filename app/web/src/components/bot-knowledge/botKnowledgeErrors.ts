@@ -47,7 +47,7 @@ export function errorCode(error: unknown): string | null {
   return null;
 }
 
-function bodyOf(error: unknown): Record<string, unknown> {
+export function bodyOf(error: unknown): Record<string, unknown> {
   const body = asError(error).body;
   return body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
 }

@@ -1,6 +1,7 @@
 /**
  * Bot knowledge (M057): what Christy and Lexy know when they chat with candidates on WhatsApp, written
- * by staff. Tabs: Knowledge, Teach the bot, Try it, History, Settings (admins only).
+ * by staff. Tabs: Knowledge, Sources (admins only, and only while the overview has the key `sources`),
+ * Teach the bot, Try it, History, Settings (admins only).
  *
  * Who gets here (rulings 00:30): admins, and interviewers only while an admin has turned on "Let TAs use
  * this page" (the route gate in App.tsx asks the overview; the API answers interviewers 403 otherwise).
@@ -27,11 +28,13 @@ import { HistoryTab } from '../components/bot-knowledge/HistoryTab';
 import { KnowledgeEditor, type EditorTarget } from '../components/bot-knowledge/KnowledgeEditor';
 import { KnowledgeTab } from '../components/bot-knowledge/KnowledgeTab';
 import { SettingsTab } from '../components/bot-knowledge/SettingsTab';
+import { SourcesTab } from '../components/bot-knowledge/SourcesTab';
+import { SOURCES_COPY } from '../components/bot-knowledge/botSourcesCopy';
 import { TeachTab } from '../components/bot-knowledge/TeachTab';
 import { TryItPanel } from '../components/bot-knowledge/TryItPanel';
 
-export type BotKnowledgeTab = 'knowledge' | 'teach' | 'try' | 'history' | 'settings';
-const TABS: readonly BotKnowledgeTab[] = ['knowledge', 'teach', 'try', 'history', 'settings'];
+export type BotKnowledgeTab = 'knowledge' | 'sources' | 'teach' | 'try' | 'history' | 'settings';
+const TABS: readonly BotKnowledgeTab[] = ['knowledge', 'sources', 'teach', 'try', 'history', 'settings'];
 
 type ArmedOverview = Extract<KnowledgeOverview, { armed: true }>;
 type State =
@@ -83,6 +86,9 @@ export function BotKnowledgePage() {
   const tabParam = params.get('tab');
   let tab: BotKnowledgeTab = TABS.includes(tabParam as BotKnowledgeTab) ? (tabParam as BotKnowledgeTab) : 'knowledge';
   if (tab === 'settings' && overview && !isAdmin) tab = 'knowledge';
+  // M067: the tab, its count and its calls exist only while the overview has the key.
+  const sources = overview && isAdmin ? (overview.sources ?? null) : null;
+  if (tab === 'sources' && overview && !sources) tab = 'knowledge';
 
   // Tabs opened once stay mounted (hidden) so what was typed or chosen there is still there.
   const [visited, setVisited] = useState<ReadonlySet<BotKnowledgeTab>>(() => new Set([tab]));
@@ -126,6 +132,29 @@ export function BotKnowledgePage() {
   }, []);
 
   const openSettings = useCallback(() => select('settings'), [select]);
+  const openSourceId = params.get('source');
+  /** One source's page has an address of its own, so Back leaves it and a reload keeps it. */
+  const openSource = useCallback(
+    (id: string | null) =>
+      setParams(
+        (now) => {
+          const next = new URLSearchParams(now);
+          if (id === null) next.delete('source');
+          else next.set('source', id);
+          return next;
+        },
+        { replace: id === null },
+      ),
+    [setParams],
+  );
+  /** Only the counts read again: the other tabs' lists do not change with a source. */
+  const sourcesChanged = useCallback(
+    (message: string | null) => {
+      refresh();
+      if (message) setAnnouncement(message);
+    },
+    [refresh],
+  );
   /** A History row or a card found the item changed: every list reads again, nothing is announced. */
   const stale = useCallback(() => {
     setListKey((n) => n + 1);
@@ -196,6 +225,25 @@ export function BotKnowledgePage() {
         ) : null,
       },
     ];
+    if (sources) {
+      const waiting = sources.waiting ?? 0;
+      list.splice(1, 0, {
+        id: 'sources',
+        label: waiting > 0 ? `${SOURCES_COPY.tab} (${waiting.toLocaleString('en-US')})` : SOURCES_COPY.tab,
+        panel: mounted('sources') ? (
+          <SourcesTab
+            deployed={sources.deployed}
+            jobs={overview.jobs}
+            jobName={jobName}
+            openId={openSourceId}
+            onOpen={openSource}
+            onChanged={sourcesChanged}
+            onAnnounce={setAnnouncement}
+            onOpenSettings={openSettings}
+          />
+        ) : null,
+      });
+    }
     if (isAdmin) {
       list.push({
         id: 'settings',
@@ -215,7 +263,7 @@ export function BotKnowledgePage() {
       });
     }
     return list;
-  }, [overview, isAdmin, jobName, listKey, changed, openEditor, refresh, mounted, openSettings, stale]);
+  }, [overview, isAdmin, jobName, listKey, changed, openEditor, refresh, mounted, openSettings, stale, sources, openSourceId, openSource, sourcesChanged]);
 
   const enabled = overview?.settings.enabled === true;
 

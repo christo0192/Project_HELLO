@@ -91,6 +91,17 @@ export function fetchThroughCache<T>(
   });
 }
 
+/**
+ * Mark one held answer as old: its next visit asks again, and nothing is read now. A read of it still on its
+ * way may be from before the write that made it old, so what that read brings is marked old as well.
+ */
+export function markOld(client: QueryClient, key: QueryKey): void {
+  const mark = () => void client.invalidateQueries({ queryKey: key, exact: true, refetchType: 'none' });
+  mark();
+  const read = client.getQueryCache().find({ queryKey: key, exact: true });
+  if (read?.state.fetchStatus === 'fetching') void read.promise?.then(mark, mark);
+}
+
 /** Stop a read started by `fetchThroughCache` (its signal aborts; a held answer is kept). */
 export function cancelRead({ client }: AppQueryClient, key: QueryKey): void {
   void client.cancelQueries({ queryKey: key, exact: true });

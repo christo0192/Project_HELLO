@@ -120,7 +120,7 @@ describe('verifyRecordingBytes (REC-04 F1)', () => {
       ctx({ expectedSha256: expected, knownSizeBytes: bytes.length }),
       fakeStorage({ data: bytes, error: null }),
     );
-    expect(result).toEqual({ ok: true });
+    expect(result).toEqual({ ok: true, bytes });
   });
 
   it('accepts a Blob payload whose digest matches (ok)', async () => {
@@ -131,7 +131,7 @@ describe('verifyRecordingBytes (REC-04 F1)', () => {
       ctx({ expectedSha256: expected, knownSizeBytes: bytes.length }),
       fakeStorage({ data: blob, error: null }),
     );
-    expect(result).toEqual({ ok: true });
+    expect(result).toEqual({ ok: true, bytes });
   });
 
   it('accepts an ArrayBuffer payload whose digest matches (ok)', async () => {
@@ -142,7 +142,7 @@ describe('verifyRecordingBytes (REC-04 F1)', () => {
       ctx({ expectedSha256: expected, knownSizeBytes: bytes.length }),
       fakeStorage({ data: ab, error: null }),
     );
-    expect(result).toEqual({ ok: true });
+    expect(result).toEqual({ ok: true, bytes });
   });
 
   it('pins the digest algorithm + canonical length constants', () => {

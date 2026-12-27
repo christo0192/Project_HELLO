@@ -9,6 +9,8 @@ import { createAppQueryClient } from './client';
 import { queryKeys, queryPrefix } from './keys';
 import { markCandidateWritten, markReviewMarkWritten } from './candidate-detail';
 import { markCandidateAdded } from './candidates';
+import { r1Keys, r1SettingsSaved } from './r1';
+import type { R1SettingsResponse } from '../r1-types';
 
 const p = queryPrefix('u1', 'admin');
 const other = queryPrefix('u2', 'admin');
@@ -20,6 +22,9 @@ const KEYS = {
   otherRecord: queryKeys.candidate(p, 'c2'),
   notes: queryKeys.candidateSub(p, 'c1', 'notes'),
   cycles: queryKeys.candidateSub(p, 'c1', 'phone-cycles'),
+  calls: queryKeys.candidateSub(p, 'c1', 'phone-attempts'),
+  r1Settings: r1Keys.settings(p),
+  r1Availability: r1Keys.availability(p),
   list: queryKeys.candidateList(p, null),
   roleList: queryKeys.candidateList(p, 'role-1'),
   page: queryKeys.candidatePage(p, '', { size: 10, sort: null, dir: 'desc', page: 1 }),
@@ -51,10 +56,10 @@ describe('after a write', () => {
     expect(client.getQueryState(KEYS.record)?.isInvalidated).toBe(false);
   });
 
-  it('a phone cycle write (call, re-screen, booking, move, cancel, release, number): the record, the lists, the Dashboard', () => {
+  it('a phone cycle write (call, re-screen, booking, move, cancel, release, number): the record, its calls, the lists, the Dashboard', () => {
     seed();
     markCandidateWritten(client, p, 'c1');
-    expect(staleKeys()).toEqual(['dashboard', 'facets', 'intents', 'list', 'page', 'record', 'reviewNext', 'roleList'].sort());
+    expect(staleKeys()).toEqual(['calls', 'dashboard', 'facets', 'intents', 'list', 'page', 'record', 'reviewNext', 'roleList'].sort());
     // Not the audited cycles read (the card reads it again itself) nor the notes, nor another candidate.
     expect(client.getQueryState(KEYS.cycles)?.isInvalidated).toBe(false);
     expect(client.getQueryState(KEYS.otherRecord)?.isInvalidated).toBe(false);
@@ -64,6 +69,12 @@ describe('after a write', () => {
     seed();
     markCandidateAdded(client, p);
     expect(staleKeys()).toEqual(['dashboard', 'facets', 'intents', 'list', 'page', 'reviewNext', 'roleList'].sort());
+  });
+
+  it('saved R1 settings: whether R1 can be sent is asked again, the settings themselves are held', () => {
+    seed();
+    r1SettingsSaved({ client, caching: true }, p, { settings: {} } as unknown as R1SettingsResponse);
+    expect(staleKeys()).toEqual(['r1Availability']);
   });
 
   it('marks without reading anything now', () => {
