@@ -12205,6 +12205,9 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     as well belong to a customer the caller tells us about; these people sell on
     the phone. That one gets the confirmation question, as on a call they made.
     """
+    if phone_inbound.asks_whether_it_stops_then(text):
+        rest = phone_inbound.without_a_question(text).strip(" ,.!?;:")
+        return (classify_outbound_midcall_withdrawal(rest) if rest else None) or MIDCALL_UNSURE
     if phone_inbound.STOP_THESE_CALLS_RE.search(str(text or "")) and not phone_inbound.tells_of_others(text):
         beside = phone_inbound.STOP_THESE_CALLS_RE.sub("", str(text)).strip(" ,.!?;:")
         found = classify_outbound_midcall_withdrawal(beside) if beside else None
@@ -12227,6 +12230,8 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
             return rest_found
         return None if is_callback_request(rest) else MIDCALL_UNSURE
     found = classify_midcall_withdrawal(value)
+    if found in (None, MIDCALL_OPT_OUT) and _only_a_remark_before_the_stop(value):
+        return MIDCALL_OPT_OUT
     order = _BEFORE_THE_ORDER_RE.sub("", value)
     if found is None and order != value and classify_midcall_withdrawal(order) == MIDCALL_OPT_OUT:
         return MIDCALL_UNSURE
@@ -12256,6 +12261,89 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
             phone_inbound.nothing_but_the_order(value)):
         return found
     return MIDCALL_UNSURE
+
+
+#: What makes the words before an order more than a remark: somebody else, a
+#: habit, their work, something that happened, another number, role or list, a
+#: time, a condition, a question. Then the check question is asked, as before.
+_MORE_THAN_A_REMARK_RE = re.compile(
+    r"\?|\d|\b(?:he|she|they|them|him|her|his|their|we|us|our|who|someone|somebody|everyone|everybody|anyone|nobody|people|person|customers?|clients?|leads?|candidates?|buyers?|parents?|students?|"
+    r"manager|boss|team|leader|agents?|colleagues?|friends?|mother|father|mom|mum|dad|wife|husband|son|daughter|brother|sister|family|kids?|child|baby|"
+    r"says?|said|saying|tells?|told|telling|asks?|asked|shouts?|screams?|repl(?:y|ies|ied)|responses?|respond\w*|objections?|scripts?|pitch\w*|lines?|hear|hearing|listen to|imagine|suppose|example|like when|"
+    r"usual\w*|normal\w*|typical\w*|common\w*|most|mostly|many|some|often|always|sometimes|every|daily|each|first|second|third|starts?|begins?|goes|used to|"
+    r"sales|selling|sell|target|dial\w*|telecall\w*|calls|calling|called|phone|work|working|office|duty|shift|role|job|post|position|batch|list|number|sim|language|hindi|english|whatsapp|email|mail|message|text|"
+    r"now|later|today|tomorrow|tonight|yesterday|morning|afternoon|evening|night|week|month|minutes?|hours?|after|before|until|till|since|if|unless|when|while|driving|busy|meeting|class|exam|exams|hospital|"
+    r"what|why|how|where|which|continue|carry on|go ahead|next|let's|lets|ready|question|questions|yes|"
+    r"log|logon|bol\w*|keh\w*|kah\w*|suna|sunta|sunti|unhone|usne|wo|woh|vo|koi|kisi|tha|thi|the raha|hote|hota|hoti|karte hain|karta|karti|kabhi kabhi|abhi|kal|parso|baad|pehle|shaam|subah|raat|agar|jab|jaise|kaam|naukri|mein hoon|me hoon|dusre|doosre|kyun|kyu|kya|kaise|"
+    r"haan|chalo|theek)\b|"
+    r"\bi (?:was|were|had to|did|do|rang|sold|met|spoke|went|get|got|make|made|handle|heard|sell|picked|(?!(?:have|already|just|really|am|decided)\b)\w+ed)\b", re.IGNORECASE)
+#: A remark of their own refuses, complains to us or says how they feel. "The
+#: hardest part is this" and "you get two kinds" lead up to somebody's words.
+_REFUSES_OR_COMPLAINS_RE = re.compile(
+    r"\byou (?:people|guys) (?:never|keep|just|do not|are|will not)\b|\byou(?: have|'ve)? (?:already )?(?:called|rung|phoned) (?:me )?(?:so many|too many|\w+) times\b|\bnot the right person\b|\bwhat a nuisance\b|\bi(?: am|'m) retired\b|\b(?:pareshaan|pareshan|tang) (?:mat|na) (?:karo|kijiye|kariye)\b|"
+    r"\b(?:answer|decision) is (?:a )?(?:(?:clear|firm|final|big|still) )?(?:no|final)\b|\b(?:it is|it's|that is|that's|this is|is|still) (?:a |an )?(?:(?:clear|firm|final|big|hard) )?no\b|\bno (?:means|is) no\b|\bno from me\b|\bnot for me\b|"
+    r"\b(?:enough|too (?:late|much|pushy|far|long|aggressive)|nowhere|forget (?:it|this|about it)|that's it|that is it|drop it|not (?:worth|going to happen|happening)|on my nerves|waste|wasting|annoying|irritating|disturbing|ridiculous|nonsense|rubbish|useless|unacceptable|harass\w*|spam)\b|"
+    r"\byou(?: are|'re) (?:\w+ ){0,2}(?:pushy|rude|annoying|irritating|bothering|disturbing|harassing|troubling|wasting|wrong)\b|\byou (?:have the wrong|keep|never|just do not|do not|will not) \w+|"
+    r"\bi (?:do not|cannot|can not|can't|will not|would not|am not|have no|never) (?!hear\b|sell\b|mind\b|worry\b|give up\b|stop\b|take it\b|get (?:angry|upset)\b)\w+|\bi(?: am|'m)(?: \w+)? (?:tired|sick|fed up|done|finished|upset|angry|annoyed|irritated|frustrated|exhausted|uncomfortable|fine without|okay without|sorry|not)\b|"
+    r"\bi(?: have|'ve)? (?:already )?(?:made up my mind|decided|changed my mind|(?:had|heard|seen) (?:enough|it all)|told you|have (?:other|different|my own) \w+)\b|\bi have (?:other|different|my own) \w+|\bmy (?:mind is made up|own (?:\w+ )?(?:business|life|things|stuff))\b|\bfor the (?:last|hundredth) time\b|\bwithout asking\b|"
+    r"\b(?:bahut|bohot|kaafi) (?:ho gaya|hua|ho chuka)\b|\bbas (?:karo|kijiye|ho gaya)\b|\bjawab na(?:hi)?\b|\b(?:pasand|chahiye|interest|mann|man) nahi\w*\b|\bnahi (?:chahiye|karna|karni|dena|deni|chahta|chahti|pasand)\b|\b(?:main |mai )?(?:pareshaan|pareshan|tang|thak|gussa)\b.*\b(?:hoon|hun|gaya|gayi|raha|rahi)\b|\bpareshaan? (?:mat|na) karo\b", re.IGNORECASE)
+_LEADS_UP_RE = re.compile(
+    r"\b(?:out of|nine times|per cent|percent)\b|\bnot (?:\w+ )?(?:upset|angry|annoyed|irritated|frustrated|tired|sick|afraid|scared|bothered|offended|done|finished|free|here|there|sorry)\b|\bnot (?:in(?! the mood)|at)\b|\b(?:take|accept) (?:a )?no\b|\b(?:answers|words|ways|reasons|tricks|methods)\b|"
+    r"\b(?:part|version|kinds?|types?|ones?|favou?rite|hardest|worst|best|toughest|easiest|rejection|challenge|classic|famous)\b|\b(?:is|are|goes|like|was) ?(?:this|that|like this)?$|"
+    r"\b(?<!not )(?<!no longer )(?:interested|available|agree|happy to|ready|willing|free)\b", re.IGNORECASE)
+_REMARK_ALLOWED_RE = re.compile(
+    r"\b(?:i've|i have) (?:heard|had|seen) (?:enough|it all)\b|\bfor the (?:last|hundredth) time\b|\bbusy with my own (?:\w+ )?(?:business|life|things|stuff|work)\b|\btoo late now\b|\byou (?:ring|call|phone|keep (?:ringing|calling|phoning)) (?:me )?without (?:even )?asking\b|"
+    r"\b(?:i've|i have|i) (?:already )?(?:made up|decided|changed) (?:my mind)?|\bi (?:already )?told you(?: (?:already|before|once|twice|so many times))?\b|\bnot (?:doing|going through with) (?:this|it)\b|\bi do not (?!hear\b|sell\b|work\b|make\b|get\b)|\bnobody asked you\b|\byou (?:people|guys)\b|\bnot the right person\b|\bwhat (?:nonsense|rubbish|a nuisance|a waste)\b|\b(?:angry|upset|fed up|annoyed|tired|done) now\b|\byou(?: have|'ve)? (?:already )?(?:called|rung|phoned) (?:me )?(?:so many|too many|\w+) times\b|\bnow\b(?= (?:that is|it is) enough\b)", re.IGNORECASE)
+_REMARK_FILLER_RE = re.compile(r"(?:(?:listen|look|see|okay|ok|well|honestly|sorry|i am sorry|i'm sorry|please|no|hey|hello|and|so|but|bas|arre|yaar|sir|madam|thank you|thanks|bye|goodbye|right|na|done|understood|actually|frankly) ?)+", re.IGNORECASE)
+_REMARK_CLAUSES_RE = re.compile(
+    r"[.,!;:\u0964]+|\b(?:and so|and|so|but|therefore|aur|isliye|toh)\b(?= (?:(?:please|just|kindly|now) )*(?:do not|don't|dont|never|stop|remove|delete|take|no more|mujhe|mera)\b)", re.IGNORECASE)
+#: "I can't talk, don't call me" may mean now; "... don't call me again" does not.
+_FOR_NOW_RE = re.compile(
+    r"\b(?:can't|cannot|can not) (?:talk|speak|chat|take)\b(?! (?:this|it)\b)|\bnot (?:well|feeling well)\b|\b(?:unwell|sleeping|sick(?! of)|ill|fever|tired(?! of))\b|\btabiyat\b|\bso (?:raha|rahi)\b", re.IGNORECASE)
+_FOR_GOOD_RE = re.compile(r"\b(?:again|stop|never|ever|anymore|remove|delete|list|dobara|kabhi|phir|hata|hatao)\b", re.IGNORECASE)
+#: Behind an order these are the other side of a conversation they retell.
+_ANSWERS_THE_ORDER_RE = re.compile(r"[.,!?;:] *(?:(?:okay|ok|sure|yes|haan|ji|fine|right|sorry),? (?:sir|madam|ma'am|done|sorry|understood|fine|sure)|done|understood|sure|fine|sorry)\b[.! ]*(?:done|bye|thank you)?[.! ]*$", re.IGNORECASE)
+_WILL_YOU_STOP_RE = re.compile(
+    r"\b(?:will|would|can|could) you (?:please |just |kindly |now )*(?=stop (?:calling|phoning|ringing|contacting) me\b *(?:now|please|again)? *(?:[.?!]|$))", re.IGNORECASE)
+_THIS_NUMBER_AND_RE = re.compile(
+    r"\b(?:remove|delete|take off) this number and (?=(?:please |just )*(?:do not|don't|dont|never|stop) (?:call|contact|ring|phone)\w* me\b)", re.IGNORECASE)
+_STOP_CALLING_RE = re.compile(r"(?:(?:please|just|so|and) )*stop (?:calling|phoning|ringing)(?: now)?", re.IGNORECASE)
+
+
+def _wd_written_out(part: str) -> str:
+    return re.sub(r"\bdon't\b", "do not", re.sub(r"\bwon't\b", "will not", part, flags=re.IGNORECASE), flags=re.IGNORECASE)
+
+
+def _only_a_remark_before_the_stop(value: str) -> bool:
+    """"The answer is no, stop calling me": one or two short remarks of their
+    own and then nothing but clear orders to us. What a customer may have said,
+    or what limits the order, is no remark and keeps its question."""
+    value = _WILL_YOU_STOP_RE.sub("please ", value)
+    value = _THIS_NUMBER_AND_RE.sub("", value)
+    if len(value) > 220 or (
+            phone_inbound.tells_of_others(value) or phone_inbound.tells_what_customers_say(value)
+            or phone_inbound.leaves_the_calls_open(value) or _UNSURE_STORY_RE.search(_REMARK_ALLOWED_RE.sub(" ", value))):
+        return False
+    parts = [" ".join(part.split()) for part in _REMARK_CLAUSES_RE.split(value.replace("\u2019", "'").rstrip(" ?"))]
+    parts = [part for part in parts if part and not _REMARK_FILLER_RE.fullmatch(part)]
+    ordered = False
+    while parts:
+        last = parts[-1]
+        bare = _STOP_CALLING_RE.fullmatch(last) is not None and re.search(r"\b(?:i|i'm|i've|my|you)\b", value, re.IGNORECASE)
+        if not bare and not (classify_midcall_withdrawal(last) == MIDCALL_OPT_OUT and _only_a_stop(last, sure=True)):
+            break
+        ordered = True
+        parts.pop()
+    if not parts or _ANSWERS_THE_ORDER_RE.search(value):
+        return False
+    remarks = [part for part in parts if not _ASK_OWN_REASON_RE.fullmatch(_ask_clean(part).strip(" ."))] or parts
+    if not any(_REFUSES_OR_COMPLAINS_RE.search(_wd_written_out(part)) for part in remarks):
+        return False
+    if any(_LEADS_UP_RE.search(part) for part in remarks) or (
+            any(_FOR_NOW_RE.search(part) for part in parts) and not _FOR_GOOD_RE.search(value)):
+        return False
+    return ordered and len(remarks) <= 2 and all(
+        len(part.split()) <= 10 and not _MORE_THAN_A_REMARK_RE.search(_REMARK_ALLOWED_RE.sub(" ", part)) for part in remarks)
 
 
 def unsure_holds_an_order(text: Any, read: "Callable[[Any], str | None]") -> bool:
@@ -12290,7 +12378,7 @@ _ONLY_FAMILY_RE = re.compile(
 _UNSURE_STORY_RE = re.compile(
     r"\b(?:i|we) (?:rang|called|phoned|dialled|dialed|messaged|visited|met|pitched|explained|used to|would|heard|hear|got|had)\b(?! (?:enough|a job|another|a new|an offer|you|told|like|love|prefer|rather|appreciate|request|be (?:glad|grateful|happy|thankful|obliged)))|"
     r"\b(?:am|are|got|get) used to\b|\b(?:hear|get|got|heard) (?:this|that|it|these|those)\b|\b(?:that|this|it) (?:is|was|happens) (?:\w+ )?(?:normal|common|usual|every day|daily|part of)\b|"
-    r"\b(?:when|whenever|once|every time|the (?:first|second|third|last) time)\b", re.IGNORECASE)
+    r"\b(?:when|whenever|once(?! is enough| and for all)|every time|(?<!for )the (?:first|second|third|last) time(?! you))\b", re.IGNORECASE)
 
 
 def _a_decline_with_a_request(found: str | None, value: str) -> bool:

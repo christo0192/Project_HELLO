@@ -743,7 +743,7 @@ _TIME_AND_ORDER_RE = re.compile(
 #: a clause of its own. "My manager said stop your calls" is none.
 _BARE_STOP_CALLS_RE = re.compile(
     r"(?:(?<=^)|(?<=[.,!?;:] ))(?:(?:okay|ok|just|so|enough|yaar|bhai|now|and|but|bas|please|kindly|hey|hello|no)[ ,]+){0,3}(?:" + _AGAIN_WORDS + r"[ ,]+){0,2}(?:(?:just|please|kindly)[ ,]+)?"
-    r"stop (?:(?:all |all of )?(?:your|these|those) (?:phone )?calls(?: (?:to|on) (?:me|(?:my|this) number))?|(?:all |the |any )?(?:phone )?calls (?:to|on) (?:me|(?:my|this) number))"
+    r"stop (?:(?:all |all of )?(?:the|your|these|those) (?:phone )?calls(?: (?:to|on) (?:me|(?:my|this) number))?|(?:all |the |any )?(?:phone )?calls (?:to|on) (?:me|(?:my|this) number))"
     r"(?:[ ,]+(?:now|yaar|bhai|please|okay|ok|sir|madam|right now|immediately|at once)){0,3}(?= *(?:$|[.,!?;]))", re.IGNORECASE)
 #: "I don't want you to call me (any more)": the same order.
 _NOT_WANTED_CALLS_RE = re.compile(
@@ -799,8 +799,10 @@ _LEAVES_OPEN_RE = re.compile(
     r"\b(?:mera|mere|hamara) (?:naam|name|number|details) (?:\w+ )?(?!(?:aapki|aapke|apni|apne|is|iss|call|calls|calling|contact|poori|puri|turant|please|abhi|jaldi|bhi|ab|sab|sabhi|saari|sari|har|dnd|dnc|database)\b)\w+ (?:wali |wale )?(?:batch|shift|group|role|list|slot) se\b|"
     r"\b(?:nahi|nahin) (?:keh|kah|bol) (?:rah|raha|rahi|rahe)\b|\bek baar (?:hi )?(?:bahut|bohot|kaafi|kafi|enough)\b|"
     r"\b(?:mere|meri) \w+ ke (?:number|phone) (?:pe|par|ko)\b(?=.*\b(?:mera (?:yahi|yehi|ye|yeh|sahi)|isi (?:number )?(?:pe|par)|mere (?:number )?(?:pe|par) kar\w*)\b)|"
-    r"\blist (?:for|on) (?:the )?(?:mon|tues|wednes|thurs|fri|satur|sun|to|week)\w*\b|\bwithout (?:a |an |any |first )*(?:message|messaging|text|texting|notice|asking|informing|telling)\b|"
-    r"\b(?:that's|that is|its|it's) (?:the|a|an|what|how) (?:usual |common |normal |standard |typical )?(?:reply|answer|response|line|people|customers|they)\b", re.IGNORECASE)
+    r"\blist (?:for|on) (?:the )?(?:mon|tues|wednes|thurs|fri|satur|sun|to|week)\w*\b|"
+    # Only what the order itself says: "you ring without asking" is a complaint.
+    r"\b(?:do not|don't|dont|never|stop|no)\b[^.,!?;:]*\bwithout (?:a |an |any |first |even )*(?:message|messaging|text|texting|notice|asking|informing|telling)\b|"
+    r"\b(?:do not|don't|dont|never|stop|no|remove|delete|take)\b[^.!?]*[.,!?;:]+ *(?:and )?(?:that's|that is|its|it's) (?:the|a|an|what|how) (?:usual |common |normal |standard |typical )?(?:reply|answer|response|line|people|customers|they)\b", re.IGNORECASE)
 
 
 #: "Do you never call again if I fail?" asks; what stands beside it may order.
@@ -818,6 +820,19 @@ def leaves_the_calls_open(text: Any) -> bool:
     said = str(text or "").replace("\u2019", "'")
     return (_LEAVES_OPEN_RE.search(said) is not None or without_a_denial(said) != said or asks_if_we_will(said)
             or without_another_matter(said) != said or ask_what_they_mean(said) or time_in_the_same_turn(said))
+
+
+#: The list we ring people from, by the names people give it.
+_OUR_LIST_HINDI_RE = re.compile(
+    r"\b(?P<what>(?:mera|mere|hamara|mujhe) (?:(?:naam|name|number|details) )?(?:ko )?)(?:aapki |aapke |apni |is |iss )?(?:candidates?|recruitment|recruiting|hiring|hr|job|jobs|company|call|calls|calling|interview)(?: (?:wali|wale|ki|ke))? list se\b", re.IGNORECASE)
+_WILL_YOU_AFTER_RE = re.compile(
+    r"\b(?:will|would|do|are) you(?: people| guys| all)? (?:going to |ever )?stop (?:calling|phoning|ringing|contacting)\b[^.!?]*\b(?:after|if|once|when|then)\b[^.!?]*\?", re.IGNORECASE)
+
+
+def asks_whether_it_stops_then(text: Any) -> bool:
+    """"Will you stop calling me after this?" asks; "will you stop calling me?"
+    is the order it sounds like."""
+    return _WILL_YOU_AFTER_RE.search(str(text or "")) is not None
 
 
 def with_again_for_the_time(text: Any) -> str:
@@ -868,7 +883,7 @@ def without_a_polite_opening(text: Any) -> str:
 def mat_in_front(text: Any) -> str:
     """"Call karna mat" as "call mat karna", and "number rakhna mat" as the
     order it is. "Call karna mat bhoolna" and "call rakhna mat" are neither."""
-    said = str(text or "")
+    said = _OUR_LIST_HINDI_RE.sub(lambda found: f"{found['what']}apni list se", str(text or ""))
     plain = _this_number_plainly(said)
     said = without_a_polite_opening(without_their_own_work(said if plain == said.replace("\u2019", "'") else plain))
     for pattern, plain in _NOT_BEHIND_THE_VERB:
