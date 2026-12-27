@@ -728,6 +728,7 @@
         "PHONE_SARVAM_NEGATIVE_SPEECH_THRESHOLD": { "requiredInProduction": false, "secret": false },
         "PHONE_SARVAM_NEGATIVE_FRAMES_COUNT": { "requiredInProduction": false, "secret": false },
         "PHONE_SARVAM_NEGATIVE_FRAMES_WINDOW": { "requiredInProduction": false, "secret": false },
+        "PHONE_SARVAM_FIRST_TURN_MIN_SPEECH_FRAMES": { "requiredInProduction": false, "secret": false },
         "PHONE_NOISE_SUPPRESSION": { "requiredInProduction": false, "secret": false },
         "PHONE_STT_SHADOW": { "requiredInProduction": false, "secret": false },
         "PHONE_STT_SHADOW_SAMPLE": { "requiredInProduction": false, "secret": false },
