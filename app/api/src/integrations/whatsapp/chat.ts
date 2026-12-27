@@ -54,9 +54,9 @@ import {
   websiteLine,
   type ChatLanguage,
 } from './texts.js';
-import { isAiQuestion, saysAiPlainly, stillAsking, withAiAnswer, type AiTurn } from './ai-answer.js';
-import { aiMention, withoutLife } from './small-talk.js';
-import { namesTime, saysNoExactTime } from './one-answer.js';
+import { isAiQuestion, saysAiPlainly, stillAsking, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
+import { aiMention, answersNothing, withoutLife } from './small-talk.js';
+import { saysNoExactTime, withoutNoExactTime } from './one-answer.js';
 import { officeWithoutSource } from './office-place.js';
 import { CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
 import { hinglishTextOf } from './texts-natural-draft.js';
@@ -1797,10 +1797,10 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     turn.p = p;
     aiQuestion = isAiQuestion(p.latest);
     // N70: asked in any message without an answer, in both chats; `act` when the words are what this turn does.
-    // N107: and never a human life, in every chat.
+    // N129: who is on the call (N119) and no human life (N107), on a turn of natural chat only.
     const told = p.natural !== null && p.chat.some((m) => m.from === 'christy' && sentencesOf(m.text).some((x) => saysAiPlainly(x)));
     const said: AiTurn = { unanswered: told ? stillAsking(p.unanswered, sentencesOf) : p.unanswered, line: REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'handoff', code: 'ai_denial' } };
-    honest = (result, act) => withoutLife(withAiAnswer(result, said, act), said);
+    honest = (result, act) => (p.natural === null ? withAiAnswer(result, said, act) : withoutLife(withCallAnswer(result, said) ?? withAiAnswer(result, said, act), said));
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;
@@ -1820,7 +1820,6 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
 
     let answer = typeof raw === 'string' ? noDetailAction(parseModelAnswer(raw)) : null;
     if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' });
-    said.raw = answer.reply;
     let fromRaw = raw;
     // M057: `website` exists only with an official website; its words are a reply, code adds the line.
     const websiteOk = websiteOf(p.knowledge) !== null;
@@ -1865,10 +1864,12 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     // whole (it never names a time); code reads the time from the candidate's own words and asks back.
     // Only reachable with book (`schedule` is not an action otherwise).
     if (answer.action === 'schedule') return honest({ kind: 'book' });
-    // N118: with booking on, "I can't fix an exact time" is not true. They named a time: code reads it, as for `schedule`.
-    if (p.book && sentencesOf(answer.reply).some(saysNoExactTime)) {
-      if (p.unanswered.some(namesTime)) return honest({ kind: 'book' });
-      answer = { ...answer, reply: sentencesOf(answer.reply).filter((x) => !saysNoExactTime(x)).join(' ').trim() };
+    // N118, natural chat: with booking on, "I can't fix an exact time" is not true. That thought goes; when no answer is left (N129),
+    // code reads the time, as for `schedule`.
+    if (p.natural !== null && p.book && sentencesOf(answer.reply).some(saysNoExactTime)) {
+      const rest = withoutNoExactTime(answer.reply, sentencesOf);
+      if (rest === '' || (p.unanswered.some((t) => candidateAsked(t)) && answersNothing(rest, sentencesOf))) return honest({ kind: 'book' });
+      answer = { ...answer, reply: rest };
     }
     // M067 (S2): which pages the answer came from, and no page id in the words themselves.
     if (p.pages !== undefined) {
@@ -1904,9 +1905,9 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
       // M067 (S5, S6, S7): with pages, the same filter and then the stricter checks, on every word she writes.
       : (t: string) => filterReply(t, p.hours, p.description, callCtx, approvedText, kText, pageShift)
         ?? (!team && promisesLater(t, approvedText ?? null) ? 'filter_promise' : null) ?? pageCheck(t);
-    // N114: a city as the place of the office needs a source.
+    // N114, natural chat: a city as the place of the office needs a source.
     const places = [p.title, p.description, kText ?? '', approvedText ?? '', ...(p.pages ?? []).map((x) => x.text), ...p.chat.filter((m) => m.from === 'team').map((m) => m.text)].join('\n');
-    const placeCheck = (t: string) => baseCheck(t) ?? (officeWithoutSource(t, places) ? 'filter_unapproved_fact' : null);
+    const placeCheck = (t: string) => baseCheck(t) ?? (p.natural !== null && officeWithoutSource(t, places) ? 'filter_unapproved_fact' : null);
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
     const check = typeof deps.trace !== 'function' ? placeCheck : (t: string) => {
       const code = placeCheck(t);

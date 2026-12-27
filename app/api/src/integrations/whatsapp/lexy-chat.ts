@@ -85,7 +85,7 @@ import {
 } from './knowledge.js';
 import { PAGES_VERSION_SUFFIX, pageShiftText, pagesForPrompt, pagesUsed, saysShiftHours, withoutPageRefs, type SourcePage } from './source-pages.js';
 import { pageReplyCheck } from './source-reply-check.js';
-import { isAiQuestion, saysAiPlainly, stillAsking, withAiAnswer, type AiTurn } from './ai-answer.js';
+import { isAiQuestion, saysAiPlainly, stillAsking, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
 import { aiMention, withoutLife } from './small-talk.js';
 import { officeWithoutSource } from './office-place.js';
 import { CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
@@ -789,10 +789,10 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     if ('code' in p) return { kind: 'fallback', code: p.code };
     turn.p = p;
     // N70: as Christy's, with Lexy's own approved line.
-    // N107: and never a human life, in every chat.
+    // N129: who is on the call (N119) and no human life (N107), on a turn of natural chat only.
     const told = p.natural && p.chat.some((m) => m.from === 'lexy' && sentencesOf(m.text).some((x) => saysAiPlainly(x)));
     const said: AiTurn = { unanswered: told ? stillAsking(p.unanswered, sentencesOf) : p.unanswered, line: LEXY_REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'unknown', topic: 'other', code: 'ai_denial' } };
-    honest = (result, act) => withoutLife(withAiAnswer(result, said, act), said);
+    honest = (result, act) => (p.natural ? withoutLife(withCallAnswer(result, said) ?? withAiAnswer(result, said, act), said) : withAiAnswer(result, said, act));
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;
@@ -812,7 +812,6 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
 
     const answer = typeof raw === 'string' ? parseModelAnswer(raw) : null;
     if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' });
-    said.raw = answer.reply;
     let action = answer.action === 'link' ? 'send_link' : answer.action;
     // M057: `website` exists only with an official website; its words are a reply, code adds the line.
     if (action === 'website' && lexyWebsiteOf(p) !== null) {
@@ -847,9 +846,9 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
       // M067 (S5, S6, S7): with pages, the same filter and then the stricter checks, on every word she writes.
       : (x: string, ctx: LexyFilterContext) => filterLexyReply(x, ctx)
         ?? (promisesLater(x, approvedText) ? 'filter_promise' : null) ?? pageCheck(x);
-    // N114: a city as the place of the office needs a source.
+    // N114, natural chat: a city as the place of the office needs a source.
     const places = [p.title, p.description, items.map((i) => i.text).join('\n'), approvedText, ...(p.pages ?? []).map((x) => x.text), ...p.chat.filter((m) => m.from === 'team').map((m) => m.text)].join('\n');
-    const placeFilter = (x: string, ctx: LexyFilterContext) => baseFilter(x, ctx) ?? (officeWithoutSource(x, places) ? 'filter_unapproved_fact' : null);
+    const placeFilter = (x: string, ctx: LexyFilterContext) => baseFilter(x, ctx) ?? (p.natural && officeWithoutSource(x, places) ? 'filter_unapproved_fact' : null);
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
     const filter = typeof deps.trace !== 'function' ? placeFilter : (x: string, ctx: LexyFilterContext) => {
       const code = placeFilter(x, ctx);
