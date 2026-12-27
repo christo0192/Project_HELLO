@@ -26699,12 +26699,19 @@ select _policy_tests.assert(
 
 select _policy_tests.assert(
   '0263: the lease column is in no index and no trigger watches it',
-  not exists (select 1 from pg_index x join pg_attribute a on a.attrelid = x.indrelid and a.attnum = any (x.indkey)
-               where x.indrelid = 'screening_v2.ashby_application_progress'::regclass
-                 and a.attname in ('leased_until', 'attempts'))
+  not exists (select 1 from pg_index x where x.indrelid = 'screening_v2.ashby_application_progress'::regclass
+                 and pg_get_indexdef(x.indexrelid) ~ 'leased_until|attempts')
   and not exists (select 1 from pg_trigger g where g.tgrelid = 'screening_v2.ashby_application_progress'::regclass
-                   and not g.tgisinternal and pg_get_triggerdef(g.oid) ~ 'leased_until|attempts'),
-  'an index or a trigger on the lease makes every claim a full row write again'
+                   and not g.tgisinternal and (pg_get_triggerdef(g.oid) ~ 'leased_until|attempts'
+                     or ((g.tgtype & 16) <> 0 and g.tgqual is null and g.tgattr::text = ''))),
+  'an index on the lease, or a trigger on it or on every update, makes every claim a full row write again'
+);
+
+select _policy_tests.assert(
+  '0263: the pages of the progress table keep room for an update in place',
+  coalesce((select 'fillfactor=85' = any (reloptions) from pg_class
+             where oid = 'screening_v2.ashby_application_progress'::regclass), false),
+  'without room on its page an update writes every index entry again'
 );
 
 select _policy_tests.assert(
@@ -26732,6 +26739,7 @@ declare
   v_marks bigint;
   v_i     integer;
   v_out   text;
+  v_armed boolean := screening_v2.impact_facts_armed() = 'none';
   v_ok    jsonb := jsonb_build_object('outcome', 'ok', 'next_check_at', v_t0 + interval '6 hours',
                      'application', jsonb_build_object('status', 'Archived'), 'history', null);
 begin
@@ -26739,20 +26747,22 @@ begin
     v_json := screening_v2.claim_ashby_progress_due(50, 3600, 0, v_t0);
     exit when jsonb_array_length(v_json->'claimed') = 0;
   end loop;
+  -- The marks for a recount are written only while the facts are switched on.
+  if v_armed then v_json := screening_v2.impact_facts_arm(); end if;
   insert into screening_v2.ashby_application_links (external_application_id, external_job_id)
   values ('pol263-app', 'pol263-job') returning id into v_link;
   insert into screening_v2.ashby_application_progress (application_link_id, status, next_check_at, created_at, updated_at)
   values (v_link, 'Active', v_t0 - interval '5 minutes', v_t0 - interval '1 day', v_t0 - interval '1 day') returning id into v_id;
 
   -- A claim holds the row and touches nothing else.
-  v_marks := (select count(*) from screening_v2.impact_application_dirty);
+  delete from screening_v2.impact_application_dirty where ref_id = v_link;
   v_x := screening_v2.claim_ashby_progress_due(50, 120, 0, v_t0)->'claimed'->0;
   select * into v_row from screening_v2.ashby_application_progress where id = v_id;
   perform _policy_tests.assert('0263: a claim leaves the due time and the impact marks alone',
     (v_x->>'progress_id')::uuid = v_id and (v_x->>'lease_until')::timestamptz = v_t0 + interval '120 seconds'
     and v_row.leased_until = v_t0 + interval '120 seconds' and v_row.next_check_at = v_t0 - interval '5 minutes'
     and v_row.attempts = 1 and v_row.updated_at = v_t0 - interval '1 day'
-    and (select count(*) from screening_v2.impact_application_dirty) = v_marks,
+    and not exists (select 1 from screening_v2.impact_application_dirty where ref_id = v_link),
     coalesce(v_x::text, 'nothing claimed') || row_to_json(v_row)::text);
 
   -- A nudge in the middle: the row keeps its earlier due time, loses the lease, and the read is refused.
@@ -26786,7 +26796,18 @@ begin
   v_json := screening_v2.record_ashby_application_progress(v_id, (v_x->>'lease_until')::timestamptz, v_t0 + interval '162 seconds', v_ok);
   perform _policy_tests.assert('0263: the read that a backfill overtook is refused', v_json->>'status' = 'lease_lost', v_json::text);
 
-  -- Every kind of result ends the lease, and only once.
+  -- The lease ends exactly at its end: a second before it the row is held, at the end it is free.
+  update screening_v2.ashby_application_progress set next_check_at = v_t0, leased_until = null where id = v_id;
+  v_x := screening_v2.claim_ashby_progress_due(50, 120, 0, v_t0 + interval '165 seconds')->'claimed'->0;
+  select count(*) into v_i from jsonb_array_elements(
+    screening_v2.claim_ashby_progress_due(50, 120, 0, v_t0 + interval '284.999 seconds')->'claimed') x where (x->>'progress_id')::uuid = v_id;
+  v_json := screening_v2.claim_ashby_progress_due(50, 120, 0, v_t0 + interval '285 seconds')->'claimed';
+  perform _policy_tests.assert('0263: a lease holds the row until its end and not longer',
+    (v_x->>'progress_id')::uuid = v_id and v_i = 0
+    and exists (select 1 from jsonb_array_elements(v_json) x where (x->>'progress_id')::uuid = v_id), v_json::text);
+
+  -- Every kind of result ends the lease, and only once. A result is news, so it does mark the application.
+  delete from screening_v2.impact_application_dirty where ref_id = v_link;
   foreach v_out in array array['ok', 'error', 'deferred', 'gone'] loop
     update screening_v2.ashby_application_progress set next_check_at = v_t0, leased_until = null where id = v_id;
     v_i := 0;
@@ -26805,6 +26826,10 @@ begin
     perform _policy_tests.assert('0263: a second result (' || v_out || ') under the same lease is refused',
       v_json->>'status' = 'lease_lost', v_json::text);
   end loop;
+  select count(*) into v_marks from screening_v2.impact_application_dirty where ref_id = v_link;
+  perform _policy_tests.assert('0263: a result marks the application for a recount', v_marks > 0,
+    'without a mark here the claim test above would prove nothing');
+  if v_armed then v_json := screening_v2.impact_facts_disarm(); end if;
 end;
 $$;
 

@@ -17,7 +17,7 @@
 --      - a lease that ran out frees the row.
 --    A row that is held still counts as due: in the overview for the seconds of a pass, and for the work
 --    probe, which then allows a pass that finds nothing.
---    A read in flight while this runs is refused once and made again within its old lease.
+--    A read in flight while this runs is refused once and made again when its old lease has run out.
 --
 -- 2. FIVE INDEXES that repeat the index of a unique constraint, column for column: one on every spoken
 --    turn, four on small tables. The constraints and their indexes stay.
@@ -27,6 +27,28 @@
 
 -- Fail fast rather than queue behind a long transaction (as in 0109). LOCAL: this migration only.
 set local lock_timeout = '10s';
+
+-- The six tables this file alters, all at once or none (as in 0256). One after the other, a wait for the spoken
+-- turns would hold up the turns of live calls, and deleting a candidate locks invites before grants, the other
+-- way round. So: ask for all six without waiting, and if one is busy let go of those already taken (the inner
+-- block rolls back) and try again. Nothing here waits while it holds a table.
+do $$
+begin
+  for i in 1..200 loop
+    begin
+      lock table screening_v2.ashby_application_progress, screening_v2.transcript_turns,
+                 screening_v2.candidate_invites, screening_v2.candidate_access_grants,
+                 screening_v2.appeal_grants, screening_v2.retention_policies
+        in access exclusive mode nowait;
+      return;
+    exception when lock_not_available then
+      null;
+    end;
+    perform pg_sleep(0.05);
+  end loop;
+  raise exception '0263: a table stayed busy for 10 seconds; nothing was changed, run it again';
+end;
+$$;
 
 alter table screening_v2.ashby_application_progress
   add column if not exists leased_until timestamptz;
@@ -480,6 +502,21 @@ begin
     case when v_n = 0 then 'already_due' when v_had then 'marked' else 'created' end);
 end;
 $$;
+
+comment on function screening_v2.claim_ashby_progress_due(integer, integer, integer, timestamptz) is
+  '0263 (0139 with a lease column): seeds a progress row (due now) for up to p_seed_limit imported Ashby links '
+  'that have none, newest first, then claims up to 50 due rows that nobody holds FOR UPDATE SKIP LOCKED in '
+  'next_check_at order, setting leased_until to the lease end and counting the claim in attempts. Only the links '
+  'ashby_progress_covered_links() admits (never one a data-subject erasure ended, before or after it was '
+  'terminal, or one whose candidate has a restriction or erasure request). Answers the seeded count, when the '
+  'open backfill began, and per row the ids, the lease and the stored state. Service-role only.';
+
+comment on function screening_v2.nudge_ashby_application_progress(text, timestamptz) is
+  '0263 (0141 with a lease column): a stage-change webhook for an imported Ashby application marks its progress '
+  'row due now (created if missing, as the claim seeds one), so the progress worker reads it on its next pass. '
+  'next_check_at only ever moves earlier; a lease on the row ends, and nothing else on it changes. Only links '
+  'ashby_progress_covered_links() admits; an application HELLO never imported writes nothing. Answers a status '
+  'code only: marked, created, already_due, not_imported, not_covered or invalid_request. Service-role only.';
 
 drop index if exists screening_v2.idx_v2_turns_session;
 drop index if exists screening_v2.idx_v2_grants_digest;
