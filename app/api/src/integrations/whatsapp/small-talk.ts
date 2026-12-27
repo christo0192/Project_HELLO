@@ -2,14 +2,15 @@
  * whatsapp/small-talk.ts: honest small talk, both bots (rulings N106 to N108).
  *
  *  - N107, every chat, no switch: she never claims a human life (a meal, sleep, family, home, age, health, travel, a past).
- *    Such a sentence goes. They asked how she lives and nothing answers it any more: the approved AI line.
+ *    Such a sentence goes and the rest of her words stays (N126: "did you eat lunch?" does not ask what she is). The approved AI
+ *    line goes only when nothing is left, or when they ask that, too.
  *  - N106, natural chat: her own "I'm an AI" stays when they mean HER, also without the word ("do you ever sleep?", "send
  *    me a selfie", "you reply too fast"). In a turn about the job, pay or time it goes, as before.
  *  - N108: when a cut leaves only an offer where an answer stood, the turn is a "no detail" one, which staff see.
  *
  * No new words for candidates. Never throws, no model, no network, never logs.
  */
-import { ledText, plainOf, saysAiPlainly, type AiTurn } from './ai-answer.js';
+import { isAiQuestion, ledText, plainOf, saysAiPlainly, type AiTurn } from './ai-answer.js';
 import { mayAskWhoSheIs, saysSheIsAi, withoutAiLine } from './natural-manners.js';
 
 /** Devanagari words of a life in the Latin words of the patterns; ai-answer.ts knows the rest. */
@@ -141,7 +142,7 @@ export function aiMention(text: string, turn: Pick<AiTurn, 'unanswered' | 'asks'
 // ── No human life (N107) ─────────────────────────────────────────────────────────────────────────────────────────
 
 /** Words that turn the question away, or are about the job: no claim, however short. */
-const NO_CLAIM = /\b(?:i can|i will|i would|i do not|can not|ask me|happy to|glad to|let me|aapko|sakt[ia]|bataiye|poochh?iye|personal|private|detail|share|answer|jaankari|jawab|sawaal|help|role|job|kaam|call|interview|company|good question|all good|doing well|i am (?:good|fine|great|well|here))\b/u;
+const NO_CLAIM = /\b(?:i can|i will|i would|i do not|can not|ask me|happy to|glad to|let me|aapko|sakt[ia]|bataiye|poochh?iye|personal|private|detail|share|answer|jaankari|jawab|sawaal|help|role|job|kaam|call|interview|company|shifts?|salary|training|office hours|laptop|experience|freshers?|targets?|good question|all good|doing well|i am (?:good|fine|great|well|here))\b/u;
 /** They asked how she lives: a short sentence that is none of these means "yes, I had it", "in Bengaluru", "two". */
 function shortClaim(sentence: string): boolean {
   const s = lifeOf(sentence);
@@ -160,20 +161,27 @@ export function withoutLife<R extends { kind: string; text?: string | null }>(re
   if (words === '') return result;
   const asked = turn.unanswered.some(asksHerLife);
   const all = turn.sentencesOf(words);
+  // "did you eat lunch? what is the shift?": a short sentence with a word of the other question answers that one.
+  const others = asked ? turn.unanswered.flatMap((t) => turn.sentencesOf(t)).filter((s) => !asksHerLife(s)).flatMap((s) => lifeOf(s).split(/[^\p{L}\p{M}\p{N}]+/u)).filter((w) => [...w].length >= 4) : [];
+  const ofOthers = (s: string): boolean => { const t = lifeOf(s).split(/[^\p{L}\p{M}\p{N}]+/u); return others.some((w) => t.includes(w)); };
   const line = turn.sentencesOf(turn.line).map((s) => s.trim());
   // She says that she is an AI: her short sentences beside it are no claims.
   const plain = all.some((s) => saysAiPlainly(s));
-  const rest = all.filter((s) => line.includes(s.trim()) || !(claimsLife(s) || (asked && !plain && shortClaim(s))));
+  const rest = all.filter((s) => line.includes(s.trim()) || !(claimsLife(s) || (asked && !plain && shortClaim(s) && !ofOthers(s))));
   // `raw`: the claim may have gone in another filter, and their question with it.
   const gone = asked && typeof turn.raw === 'string' && !answersLife(words) && turn.sentencesOf(turn.raw).some(claimsLife);
   if (rest.length === all.length && !gone) return result;
   const kept = rest.map((s) => s.trim()).join(' ');
   if (asked) {
-    const text = answersLife(kept) ? kept : ledText(turn.line, kept);
+    // N126: small talk is no "are you an AI?". The line only when no word of hers is left, or when they ask that, too.
+    const left = /[\p{L}\p{N}]/u.test(kept) ? kept : '';
+    const text = left !== '' && !turn.unanswered.some(isAiQuestion) ? left : ledText(turn.line, left);
+    // "Call me now" or the link stands: its own fixed text goes, and it stays that action.
+    if (!/^(?:reply|handoff|unknown)$/.test(result.kind)) return { ...result, text: text === turn.line ? null : text };
     // They asked for something else, too, and that answer may have gone with it: staff see it.
     const more = turn.unanswered.some((t) => turn.sentencesOf(t).some((s) => turn.asks(s) && !asksHerLife(s)));
     if (more && result.kind === 'reply') return { ...turn.noDetail, text } as unknown as R;
-    return { ...result, ...(more || result.kind === 'send_link' ? {} : { kind: 'reply' }), text } as unknown as R;
+    return { ...result, ...(more ? {} : { kind: 'reply' }), text } as unknown as R;
   }
   if (kept !== '' && !(turn.unanswered.some((t) => turn.asks(t)) && answersNothing(kept, turn.sentencesOf))) return { ...result, text: kept };
   if (result.kind === 'reply') return { ...turn.noDetail } as unknown as R;

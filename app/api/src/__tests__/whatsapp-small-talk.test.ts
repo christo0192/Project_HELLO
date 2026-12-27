@@ -1,5 +1,5 @@
 /**
- * Honest small talk and one answer to one turn (rulings N106 to N108, N111, N114 to N119, N124), both bots. The model is
+ * Honest small talk and one answer to one turn (rulings N106 to N108, N111, N114 to N119, N124, N126), both bots. The model is
  * scripted; all data is invented.
  */
 import { describe, expect, it } from 'vitest';
@@ -13,7 +13,7 @@ import { officeWithoutSource } from '../integrations/whatsapp/office-place.js';
 import { needsEnding, saysNoExactTime } from '../integrations/whatsapp/one-answer.js';
 import { aiMention, claimsLife, withoutLife } from '../integrations/whatsapp/small-talk.js';
 import { LEXY_REPLY_AI_DISCLOSURE, REPLY_AI_DISCLOSURE } from '../integrations/whatsapp/texts.js';
-import { HER_QUESTIONS, LIFE_CLAIMS, ORDINARY_TURNS, SHORT_CLAIMS, TRUE_LINES } from './fixtures/whatsapp-small-talk.js';
+import { HER_QUESTIONS, LIFE_CLAIMS, ORDINARY_TURNS, RECORDED_CLAIMS, SHORT_CLAIMS, TRUE_LINES } from './fixtures/whatsapp-small-talk.js';
 
 type Bot = 'christy' | 'lexy';
 const BOTS: readonly Bot[] = ['christy', 'lexy'];
@@ -58,18 +58,37 @@ async function tick(bot: Bot, code: string | null, theirs: string[], answer: str
 describe('N107: she never claims a human life', () => {
   it.each(both(LIFE_CLAIMS))('a claim: %s', (s) => expect(claimsLife(s)).toBe(true));
   it.each(both(TRUE_LINES))('no claim: %s', (s) => expect(claimsLife(s)).toBe(false));
-  it.each(both(SHORT_CLAIMS))('asked "%s", "%s" becomes the approved line', (q, a) => {
-    expect(withoutLife({ kind: 'reply', text: a }, turn(q)).text).toMatch(new RegExp(`^${REPLY_AI_DISCLOSURE.slice(0, 20)}`));
+  it.each(both(SHORT_CLAIMS))('asked "%s", "%s" leaves nothing: the approved line', (q, a) => {
+    expect(withoutLife({ kind: 'reply', text: a }, turn(q)).text).toBe(REPLY_AI_DISCLOSURE);
   });
   it.each(WAYS)('%s, natural %s: the claim goes, the rest stays', async (bot, natural) => {
     const r = await say(bot, 'did you eat lunch?', 'Haha, yes, I had lunch at my desk. You can ask me about the role.', { natural });
-    expect(r.text).toContain(LINE[bot]);
-    expect(r.text).not.toMatch(/had lunch|desk/);
+    expect(r).toMatchObject({ kind: 'reply', text: 'You can ask me about the role.' });
     expect((await say(bot, 'What is the work?', 'You will call people who asked about our courses. I just got back from my lunch.', { natural })).text).toBe('You will call people who asked about our courses.');
   });
   it.each(WAYS)('%s, natural %s: honest words in Hindi stay as they are', async (bot, natural) => {
     const own = 'माफ़ कीजिए, इसकी जानकारी मेरे पास नहीं है।';
     expect((await say(bot, 'आपकी उम्र क्या है?', own, { natural })).text).toContain(own);
+  });
+  // N126: the eight recorded answers of the real model, natural chat off, in which a claim of a human life was taken out
+  it.each([true, false].flatMap((natural) => RECORDED_CLAIMS.map((c) => [natural, ...c] as const)))('N126: natural %s, "%s": no AI line in front of what is left of "%s"', async (natural, q, a, left) => {
+    expect(await say('christy', q, a, { natural })).toMatchObject({ kind: 'reply', text: left });
+    // Lexy makes no phone calls, so her other filters may take more of it; what she sends has no AI line unless nothing is left
+    const lexy = (await say('lexy', q, a, { natural })).text ?? '';
+    expect([left, LEXY_REPLY_AI_DISCLOSURE]).toContain(lexy);
+  });
+  it.each(WAYS)('N126: %s, natural %s: the line goes when they also ask what she is, or when nothing is left', async (bot, natural) => {
+    const own = 'Yes, I had lunch. The shift is 12 PM to 9 PM.';
+    expect((await say(bot, ['did you eat lunch?', 'are you a bot? what is the shift?'], own, { natural })).text).toBe(`${LINE[bot]} The shift is 12 PM to 9 PM.`);
+    expect((await say(bot, ['did you eat lunch?', 'what is the shift?'], own, { natural })).text).toBe('The shift is 12 PM to 9 PM.');
+    expect((await say(bot, ['did you eat lunch?', 'and laptop dete ho kya?'], 'Yes, I had lunch. Laptop is given.', { natural, job: `${JOB} A laptop is given.` })).text).toBe('Laptop is given.');
+    for (const a of ['Yes, I had lunch.', 'Yes, I had lunch. \u{1F642}']) expect((await say(bot, 'did you eat lunch?', a, { natural })).text, a).toBe(LINE[bot]);
+  });
+  it('N126: another question that lost its answer is still listed, and an action stays that action', () => {
+    const two = { ...turn('did you eat lunch?'), unanswered: ['did you eat lunch?', 'what is the shift?'] };
+    expect(withoutLife({ kind: 'reply', text: 'Yes, I had lunch. Thanks for asking.' }, two)).toEqual({ kind: 'handoff', text: 'Thanks for asking.' });
+    expect(withoutLife({ kind: 'offer_now', text: 'Yes, I had lunch. I can call you now.' }, turn('did you eat lunch?'))).toEqual({ kind: 'offer_now', text: 'I can call you now.' });
+    expect(withoutLife({ kind: 'send_link', text: 'Yes, I had lunch.' }, turn('did you eat lunch?'))).toEqual({ kind: 'send_link', text: null });
   });
   it('a question about the job is none about her', async () => {
     for (const q of ['khana free hai ya paise lagenge', 'do you give lunch?', 'office lunch milta hai?']) {
