@@ -879,6 +879,12 @@ function analyzeMigrations(files) {
         continue;
       }
 
+      // ── CREATE SEQUENCE: only the plain additive, re-runnable form; any other sequence statement stays RED ──
+      if (/^create\s+sequence\s+if\s+not\s+exists\s+screening_v2\.[a-z0-9_]+(?:\s+as\s+(?:smallint|integer|bigint))?\s*;?\s*$/.test(low)) {
+        ok(migration, stmt, "CREATE_SEQUENCE", "additive sequence creation");
+        continue;
+      }
+
       // ── CREATE EXTENSION / SECURITY LABEL / misc ────────────────
       if (/^create\s+extension\b/.test(low)) {
         ok(migration, stmt, "CREATE_EXTENSION", "extension creation");
@@ -931,6 +937,22 @@ function runSelfTests() {
     results.push(`PASS: ${label}`);
   };
 
+  // ── 0260: CREATE SEQUENCE IF NOT EXISTS is additive; nothing else about a sequence is allowed by that rule ──
+  {
+    const { findings, reds } = runScannerOn([
+      { name: "9160_positive_sequence.sql", sql: "create sequence if not exists screening_v2.s_new as bigint;" },
+    ]);
+    check("P-0260 additive sequence → OK", reds.length === 0 && findings.some((f) => f.rule === "CREATE_SEQUENCE"), "expected CREATE_SEQUENCE");
+    for (const [label, sql] of [
+      ["without IF NOT EXISTS", "create sequence screening_v2.s_new;"],
+      ["owned by a column", "create sequence if not exists screening_v2.s_new owned by screening_v2.candidates.id;"],
+      ["dropped", "drop sequence screening_v2.s_new;"],
+      ["restarted", "alter sequence screening_v2.s_new restart with 1;"],
+    ]) {
+      const { reds: bad } = runScannerOn([{ name: "9161_negative_sequence.sql", sql }]);
+      check(`N-0260 a sequence ${label} → RED`, bad.length > 0, "expected RED");
+    }
+  }
   // ── 0201: ALTER FUNCTION ... OWNER TO and ALTER ROLE, only for what the same migration created ──
   {
     const own = "do $$ begin if not exists (select 1 from pg_roles where rolname = 'r_reader') then create role r_reader nologin; end if; end $$;\n"

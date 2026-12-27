@@ -52,6 +52,9 @@ const POLITE: ReadonlySet<string> = new Set([
   'madamji', 'mem', 'pleasee', 'प्लीज', 'सर', 'मैडम',
 ]);
 
+/** M066: the same words, for natural-read.ts. */
+export const POLITE_WORDS: ReadonlySet<string> = POLITE;
+
 /** Also removed before the STOP list is matched (W11: "me"). */
 const STOP_EXTRA: ReadonlySet<string> = new Set(['me', 'us', 'mujhe', 'hume', 'humein', 'mujhko', 'मुझे', 'हमें']);
 

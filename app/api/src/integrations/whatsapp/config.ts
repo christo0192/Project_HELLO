@@ -39,6 +39,8 @@
  *   - M063 "book a call time": WHATSAPP_BOOK_ENABLED=true arms the API side (the typed-time reader, the
  *     chat's schedule action, the booked-call urgent read, the staff switch). The database switch
  *     (whatsapp_control.book_on) must be on as well. Off: every request body and reply is today's.
+ *   - M066 "Natural chat": WHATSAPP_NATURAL_ENABLED=true arms the API side; the database switch
+ *     (whatsapp_control.natural_on) must be on as well. Off: every request body, call and reply is as before.
  *
  * Read lazily from an injectable env map, never at import, and never throws.
  *
@@ -76,6 +78,7 @@ const _contractVisibleEnvReads = [
   process.env.WHATSAPP_KNOWLEDGE_ENABLED,
   process.env.WHATSAPP_BOOK_ENABLED,
   process.env.WHATSAPP_SOURCES_ENABLED,
+  process.env.WHATSAPP_NATURAL_ENABLED,
 ];
 void _contractVisibleEnvReads;
 
@@ -131,6 +134,11 @@ export interface WhatsappConfig {
   bookEnabled: boolean;
   /** M067: WHATSAPP_SOURCES_ENABLED === 'true' arms the Sources tab of Bot knowledge. Default false. */
   sourcesEnabled: boolean;
+  /**
+   * M066: WHATSAPP_NATURAL_ENABLED === 'true' arms "Natural chat" on the API side (the typed-answer reader, one
+   * answer per burst, blue ticks and typing, the new fixed words, the staff switch). Default false.
+   */
+  naturalEnabled: boolean;
 }
 
 function secret(v: string | undefined): string | null {
@@ -191,6 +199,7 @@ export function loadWhatsappConfig(source: NodeJS.ProcessEnv = process.env): Wha
     knowledgeEnabled: !/^(?:false|0|off|no)$/i.test((source.WHATSAPP_KNOWLEDGE_ENABLED ?? '').trim()),
     bookEnabled: source.WHATSAPP_BOOK_ENABLED === 'true',
     sourcesEnabled: source.WHATSAPP_SOURCES_ENABLED === 'true',
+    naturalEnabled: source.WHATSAPP_NATURAL_ENABLED === 'true',
   };
 }
 
@@ -267,6 +276,7 @@ export function describeWhatsappConfig(c: WhatsappConfig): Record<string, boolea
     knowledgeEnabled: c.knowledgeEnabled,
     bookEnabled: c.bookEnabled,
     sourcesEnabled: c.sourcesEnabled,
+    naturalEnabled: c.naturalEnabled,
     warmInFlight: c.warmInFlight,
     graphVersion: c.graphVersion,
   };

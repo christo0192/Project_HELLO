@@ -14,6 +14,8 @@
  * M063 adds "Book a call time" on the same pattern (the overview's `book` field and POST /switches
  * `{switch: 'book'}`; no row when `book` is null or absent). While the server setting is off
  * (`book.armed` false) a line under the row says so, and the switch's 409 `not_armed` reads the same way.
+ *
+ * M066 adds "Natural chat" (both bots) the same way: the overview's `natural` field and `{switch: 'natural'}`.
  */
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -24,6 +26,7 @@ import {
   type SwitchCopy,
   type WhatsappOverview,
   type WhatsappOverviewBook,
+  type WhatsappOverviewNatural,
   type WhatsappOverviewTap,
   type WhatsappSwitchName,
 } from '../../lib/whatsapp';
@@ -31,6 +34,8 @@ import {
   BOOK_NOT_ARMED_HINT,
   BOOK_NOT_ARMED_LINE,
   EXTRA_SWITCH_COPY,
+  NATURAL_NOT_ARMED_HINT,
+  NATURAL_NOT_ARMED_LINE,
   TAP_NOT_ARMED_LINE,
   TAP_TEMPLATE_HINT,
   tapWaitLine,
@@ -48,7 +53,7 @@ interface PendingSwitch {
 }
 
 function copyOf(name: AnySwitch): SwitchCopy {
-  return name === 'staff_reply' || name === 'tap' || name === 'book' ? EXTRA_SWITCH_COPY[name] : SWITCH_COPY[name];
+  return name === 'staff_reply' || name === 'tap' || name === 'book' || name === 'natural' ? EXTRA_SWITCH_COPY[name] : SWITCH_COPY[name];
 }
 
 export function WhatsappOverviewTab({
@@ -73,6 +78,7 @@ export function WhatsappOverviewTab({
   const lexyHeld = s.lexy.auto_held;
   const tap: WhatsappOverviewTap | null = overview.tap && typeof overview.tap === 'object' ? overview.tap : null;
   const book: WhatsappOverviewBook | null = overview.book && typeof overview.book === 'object' ? overview.book : null;
+  const natural: WhatsappOverviewNatural | null = overview.natural && typeof overview.natural === 'object' ? overview.natural : null;
 
   // M054: the staff reply switch has its own read; while it is not there the row is not drawn.
   const readStaffReply = useCallback(async () => {
@@ -105,6 +111,8 @@ export function WhatsappOverviewTab({
         await api.setWhatsappTapSwitch(pending.on, tap?.version ?? s.version);
       } else if (pending.name === 'book') {
         await api.setWhatsappBookSwitch(pending.on, book?.version ?? s.version);
+      } else if (pending.name === 'natural') {
+        await api.setWhatsappNaturalSwitch(pending.on, natural?.version ?? s.version);
       } else {
         await api.setWhatsappSwitch(pending.name, pending.on, s.version);
       }
@@ -118,7 +126,9 @@ export function WhatsappOverviewTab({
           ? TAP_NOT_ARMED_LINE
           : pending.name === 'book' && isNotArmed(e)
             ? BOOK_NOT_ARMED_LINE
-            : whatsappErrorLine(e, 'switch'),
+            : pending.name === 'natural' && isNotArmed(e)
+              ? NATURAL_NOT_ARMED_LINE
+              : whatsappErrorLine(e, 'switch'),
       );
       onChanged();
       void readStaffReply();
@@ -215,6 +225,11 @@ export function WhatsappOverviewTab({
             )}
           </SwitchRow>
           {staffReply && switchRow('staff_reply', staffReply.on)}
+          {natural && (
+            <SwitchRow name="natural" checked={natural.on} canSwitch={canSwitch} onAsk={ask}>
+              {!natural.armed && <p className="mt-1 text-meta text-ink-secondary">{NATURAL_NOT_ARMED_HINT}</p>}
+            </SwitchRow>
+          )}
         </div>
       </GlassPanel>
 
