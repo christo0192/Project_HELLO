@@ -181,6 +181,16 @@ describe('the caller hangs up', () => {
     await w.settle();
     allPutBack(call, 'caller_left');
   });
+  it('and Plivo still asks /inbound-go: the answer that was being made, no second clean-up', async () => {
+    await start();
+    const call = await ring();
+    await w.run(600);
+    await w.ask('hangup', { CallUUID: call });
+    expect(heard(await go(call))).toBe('recorded');
+    await w.settle();
+    allPutBack(call, 'caller_left');
+    expect(w.faults.count('end_phone_inbound_attempt_for_call')).toBe(1);
+  });
   it('when the bot is ready and the clip still plays: the room goes with the bot in it', async () => {
     await start();
     w.server.registerMs = 100;
@@ -264,10 +274,11 @@ describe('who hears no ringing', () => {
 });
 
 describe('/inbound-go for a call this process does not know', () => {
-  it('the process was replaced while it rang: the message, and the attempt, the room and the server are given back', async () => {
+  it.each([[1_500], [4_000]])('the process was replaced %i ms into the ringing: the message, and the attempt, the room with our bot and the server are given back', async (ms) => {
     await start();
     const call = await ring();
-    await w.run(1_500);
+    await w.run(ms);
+    expect([...w.voice.rooms.values()].flatMap((r) => r.people)).toHaveLength(ms > 3_000 ? 1 : 0);
     const next = w.twin();
     await w.stop();
     vi.clearAllTimers();
