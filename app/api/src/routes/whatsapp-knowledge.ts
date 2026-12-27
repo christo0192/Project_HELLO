@@ -76,6 +76,8 @@ export interface WhatsappKnowledgeRouterDeps {
   tryRunner?: () => Pick<DeepseekRunner, 'runDeepseek'>;
   /** M066: is the "Natural chat" switch on (0260)? Asked only while WHATSAPP_NATURAL_ENABLED is on. */
   naturalOn?: () => Promise<boolean>;
+  /** M066 release C: is "Hinglish replies" on as well? Asked only while natural chat is on. */
+  naturalHinglishOn?: () => Promise<boolean>;
 }
 
 /** Teach lists the unanswered questions of the last 30 days. */
@@ -348,11 +350,13 @@ export function createWhatsappKnowledgeRouter(deps: WhatsappKnowledgeRouterDeps 
   const sourceTries = deps.sourceTries ?? (() => createSupabaseSourceStore(supabase as unknown as SupabaseClient));
   const clock = deps.clock ?? (() => new Date());
   const tryRunner = deps.tryRunner ?? defaultTryRunner;
-  const naturalOn = deps.naturalOn ?? (async () => {
+  const naturalSwitch = async (key: 'natural_on' | 'natural_hinglish_on'): Promise<boolean> => {
     const staff = createSupabaseWhatsappStaffStore(supabase as unknown as SupabaseClient);
     const j = await staff.naturalSwitchState?.();
-    return j?.status === 'ok' && j.natural_on === true;
-  });
+    return j?.status === 'ok' && j[key] === true;
+  };
+  const naturalOn = deps.naturalOn ?? (() => naturalSwitch('natural_on'));
+  const naturalHinglishOn = deps.naturalHinglishOn ?? (() => naturalSwitch('natural_hinglish_on'));
   const nowIso = () => clock().toISOString();
 
   // Every handler is wrapped: an unexpected throw is a closed 503, never a stack or an input echo.
@@ -605,12 +609,14 @@ export function createWhatsappKnowledgeRouter(deps: WhatsappKnowledgeRouterDeps 
     const c = config();
     // M066: the page shows the fallback words candidates get now; a failed read shows today's.
     const natural = c.naturalEnabled && await naturalOn().catch(() => false);
+    const hinglish = natural && await naturalHinglishOn().catch(() => false);
     const out = await runKnowledgeTry(b, {
       store: { tryItems: (bot, job, drafts) => s.tryItems(bot, job, drafts) },
       runner: tryRunner(),
       // The sender adds the handoff contact to the fixed no-detail and fallback lines; Try it shows them the same.
       handoffContact: c.handoffContact,
       natural,
+      ...(hinglish ? { hinglish } : {}),
       // M067 (S20, S25): drafts or live text of the sources, for an admin while Sources is on for this server.
       ...(sourcesArmed(c) && hasRoleAtLeast(req.authUser?.appRole, 'admin')
         ? { pages: (bot, job, drafts) => sourceTries().tryPages(bot, job, drafts) }

@@ -1,0 +1,369 @@
+{
+ "note": "Texts of the WhatsApp bots, confirmed 2026-12-27, word for word. The code follows this file, never the other way round.",
+ "example": {
+  "slot": "202611041530",
+  "contact": "(contact)"
+ },
+ "noDetail": [
+  {
+   "id": "T14a",
+   "when": "First time, a call time can be set",
+   "en": "I don't have that detail here. I can tell you more about the role or set a time for the call.",
+   "hinglish": "Yeh detail mere paas nahi hai. Main role ke baare mein aur bata sakti hoon, ya call ka time set kar sakti hoon."
+  },
+  {
+   "id": "T14b",
+   "when": "First time, no call time can be set",
+   "en": "I don't have that detail here. I can tell you more about the role.",
+   "hinglish": "Yeh detail mere paas nahi hai. Main role ke baare mein aur bata sakti hoon."
+  },
+  {
+   "id": "T14c",
+   "when": "First time, there is no job text",
+   "en": "I don't have that detail here.",
+   "hinglish": "Yeh detail mere paas nahi hai."
+  },
+  {
+   "id": "T15a",
+   "when": "Twice in a row, the job text has the work and the place",
+   "en": "That one I don't know either. You can ask me about the work or the location.",
+   "hinglish": "Yeh bhi mujhe nahi pata. Aap kaam ya location ke baare mein pooch sakte hain."
+  },
+  {
+   "id": "T15b",
+   "when": "Twice, they just asked about the place",
+   "en": "That one I don't know either. You can ask me about the work.",
+   "hinglish": "Yeh bhi mujhe nahi pata. Aap kaam ke baare mein pooch sakte hain."
+  },
+  {
+   "id": "T15c",
+   "when": "Twice, they just asked about the work",
+   "en": "That one I don't know either. You can ask me about the location.",
+   "hinglish": "Yeh bhi mujhe nahi pata. Aap location ke baare mein pooch sakte hain."
+  },
+  {
+   "id": "T15d",
+   "when": "Twice, neither fits",
+   "en": "That one I don't know either. You can ask me anything else about the role.",
+   "hinglish": "Yeh bhi mujhe nahi pata. Aap role ke baare mein kuch aur pooch sakte hain."
+  }
+ ],
+ "fixed": [
+  {
+   "id": "H1",
+   "code": "fallback",
+   "en": "Sorry, I didn't get that. Could you say it in another way?",
+   "hinglish": "Sorry, main samajh nahi paayi. Kya aap thoda alag tarike se likh sakte hain?"
+  },
+  {
+   "id": "H2",
+   "code": "lexy_fallback",
+   "en": "Sorry, I didn't get that. Could you say it in another way?",
+   "hinglish": "Sorry, main samajh nahi paayi. Kya aap thoda alag tarike se likh sakte hain?"
+  },
+  {
+   "id": "H3",
+   "code": "nat_fb",
+   "en": "Sorry, I didn't get that. Could you say it in another way?",
+   "hinglish": "Sorry, main samajh nahi paayi. Kya aap thoda alag tarike se likh sakte hain?"
+  },
+  {
+   "id": "H4",
+   "code": "fallback_buttons",
+   "en": "Sorry, I didn't get that. Shall I call you about this role?",
+   "hinglish": "Sorry, main samajh nahi paayi. Kya main aapko is role ke baare mein call karun?"
+  },
+  {
+   "id": "H5",
+   "code": "nat_fb_b",
+   "en": "Sorry, I didn't get that. Shall I call you about this role?",
+   "hinglish": "Sorry, main samajh nahi paayi. Kya main aapko is role ke baare mein call karun?"
+  },
+  {
+   "id": "H6",
+   "code": "nat_call",
+   "en": "Shall I call you about this role?",
+   "hinglish": "Kya main aapko is role ke baare mein call karun?"
+  },
+  {
+   "id": "H7",
+   "code": "nat_now",
+   "en": "Shall I call you now?",
+   "hinglish": "Kya main aapko abhi call karun?"
+  },
+  {
+   "id": "H8",
+   "code": "nat_bye",
+   "en": "Okay. You can message me here any time.",
+   "hinglish": "Theek hai. Aap yahan kabhi bhi message kar sakte hain."
+  },
+  {
+   "id": "H9",
+   "code": "nat_still",
+   "en": "Thanks for telling me. Nothing has changed with your application.",
+   "hinglish": "Batane ke liye shukriya. Aapki application mein kuch nahi badla hai."
+  },
+  {
+   "id": "H10",
+   "code": "nat_done",
+   "en": "Your screening call is already done, thank you. I don't have any news on the next step.",
+   "hinglish": "Aapki screening call ho chuki hai, shukriya. Agle step ki koi jaankari mere paas nahi hai."
+  },
+  {
+   "id": "H11",
+   "code": "nat_voice",
+   "en": "Sorry, I can't listen to voice notes here. Could you type it, please?",
+   "hinglish": "Sorry, main yahan voice note nahi sun sakti. Kya aap type kar sakte hain?"
+  },
+  {
+   "id": "H12",
+   "code": "nat_file",
+   "en": "I can't open files in this chat. If there is something you want me to know, please type it.",
+   "hinglish": "Main is chat mein files nahi khol sakti. Jo batana ho, please type kar dijiye."
+  },
+  {
+   "id": "H13",
+   "code": "nat_other",
+   "en": "Sorry, I can't open that here. Could you type it as a new message, please?",
+   "hinglish": "Sorry, main ise yahan nahi khol sakti. Kya aap ise naye message mein type kar sakte hain?"
+  },
+  {
+   "id": "H14",
+   "code": "nat_ack",
+   "en": "Great. I'll call you within calling hours, 9 AM to 9 PM.",
+   "hinglish": "Theek hai. Main aapko 9 AM se 9 PM ke beech call karungi."
+  },
+  {
+   "id": "H15",
+   "code": "nat_when",
+   "en": "No problem. Send me a time that suits you, for example: tomorrow 11 am.",
+   "hinglish": "Koi baat nahi. Jo time theek lage, bhej dijiye, jaise: kal 11 am."
+  },
+  {
+   "id": "H16",
+   "code": "nat_when_call",
+   "en": "No problem. Send me a time that suits you, for example: tomorrow 11 am. Otherwise I'll call you within calling hours.",
+   "hinglish": "Koi baat nahi. Jo time theek lage, bhej dijiye, jaise: kal 11 am. Nahi to main 9 AM se 9 PM ke beech call karungi."
+  },
+  {
+   "id": "H17",
+   "code": "nat_none",
+   "en": "Sorry, I can't call you about this role now.",
+   "hinglish": "Sorry, is role ke liye main ab call nahi kar sakti."
+  },
+  {
+   "id": "H18",
+   "code": "confirm_no",
+   "en": "Just to check: are you not interested in this role? Please tap a button.",
+   "hinglish": "Kya main is role ki application close kar dun?"
+  },
+  {
+   "id": "H19",
+   "code": "confirm_yes",
+   "en": "Just to check: shall I call you about this role? Please tap a button.",
+   "hinglish": "Bas pooch rahi hoon: kya main aapko is role ke baare mein call karun? Button tap kijiye."
+  },
+  {
+   "id": "H20",
+   "code": "confirm_tomorrow",
+   "en": "Shall I call you tomorrow instead? Please tap a button.",
+   "hinglish": "Kya main aapko kal call karun? Button tap kijiye."
+  },
+  {
+   "id": "H21",
+   "code": "confirm_stop",
+   "en": "Do you want us to stop all calls and messages to this number? If you only want a different time, tap Call me later.",
+   "hinglish": "Kya aap chahte hain ki hum is number par saari calls aur messages band kar dein? Sirf time badalna ho to Call me later tap kijiye."
+  },
+  {
+   "id": "H22",
+   "code": "yes_in_hours",
+   "en": "Thank you. I'll call you shortly.",
+   "hinglish": "Shukriya. Main aapko thodi der mein call karungi."
+  },
+  {
+   "id": "H23",
+   "code": "yes_soon",
+   "en": "Thank you. I'll call you soon.",
+   "hinglish": "Shukriya. Main aapko jaldi call karungi."
+  },
+  {
+   "id": "H24",
+   "code": "yes_out_of_hours",
+   "en": "Thank you. I'll call you when our calling hours open at 9 AM.",
+   "hinglish": "Shukriya. Hamare calling hours 9 AM se shuru hote hain, main tab call karungi."
+  },
+  {
+   "id": "H25",
+   "code": "tomorrow",
+   "en": "No problem. I'll call you tomorrow instead.",
+   "hinglish": "Theek hai. Main aapko kal call karungi."
+  },
+  {
+   "id": "H26",
+   "code": "no_more_deferrals",
+   "en": "I can't move the call again. Our hiring team will see your message.",
+   "hinglish": "Main call ko aur aage nahi badha sakti. Hiring team aapka message dekhegi."
+  },
+  {
+   "id": "H27",
+   "code": "not_interested",
+   "en": "Thanks for letting me know. We won't call you about this role.",
+   "hinglish": "Batane ke liye shukriya. Is role ke liye hum aapko call nahi karenge."
+  },
+  {
+   "id": "H28",
+   "code": "stop",
+   "en": "Understood. You won't get any more calls or messages from us.",
+   "hinglish": "Samajh gayi. Ab hamari taraf se koi call ya message nahi aayega."
+  },
+  {
+   "id": "H29",
+   "code": "tap_calling",
+   "en": "Calling you now. Your phone should ring within a couple of minutes.",
+   "hinglish": "Abhi call kar rahi hoon. Aapka phone do-teen minute mein bajna chahiye."
+  },
+  {
+   "id": "H30",
+   "code": "tap_soon",
+   "en": "Thank you. I can't call you this minute, but I'll call you as soon as I can, between 9 AM and 9 PM.",
+   "hinglish": "Shukriya. Main isi minute call nahi kar sakti, lekin 9 AM se 9 PM ke beech jaldi se jaldi call karungi."
+  },
+  {
+   "id": "H31",
+   "code": "tap_out_of_hours",
+   "en": "Thank you. I can call only between 9 AM and 9 PM. I'll call you after 9 AM.",
+   "hinglish": "Shukriya. Main 9 AM se 9 PM ke beech hi call kar sakti hoon. 9 AM ke baad call karungi."
+  },
+  {
+   "id": "H32",
+   "code": "tap_tomorrow",
+   "en": "Thank you. I can't call you again today, so I'll call you tomorrow between 9 AM and 9 PM.",
+   "hinglish": "Shukriya. Aaj main dobara call nahi kar sakti, isliye kal 9 AM se 9 PM ke beech call karungi."
+  },
+  {
+   "id": "H33",
+   "code": "tap_booked",
+   "en": "You already have a call booked with me. I'll call you then.",
+   "hinglish": "Aapki call pehle se book hai. Main usi time par call karungi."
+  },
+  {
+   "id": "H34",
+   "code": "tap_closed",
+   "en": "Sorry, I can't call you about this role now. Our hiring team will see your message.",
+   "hinglish": "Sorry, is role ke liye main ab call nahi kar sakti. Hiring team aapka message dekhegi."
+  },
+  {
+   "id": "H35",
+   "code": "tap_missed",
+   "en": "Sorry I missed you. Tap Call me now when you're free and I'll call you again.",
+   "hinglish": "Sorry, call nahi ho paayi. Jab aap free hon, Call me now tap kijiye, main phir call karungi."
+  },
+  {
+   "id": "H36",
+   "code": "tap_lapsed",
+   "en": "Sorry, I couldn't call you just now. Tap Call me now when you're free and I'll try again.",
+   "hinglish": "Sorry, call nahi ho paayi. Jab aap free hon, Call me now tap kijiye, main phir koshish karungi."
+  },
+  {
+   "id": "H37",
+   "code": "bknone",
+   "en": "Sorry, I can't book a call time for you right now. Our hiring team will see your message.",
+   "hinglish": "Sorry, abhi main call ka time book nahi kar sakti. Hiring team aapka message dekhegi."
+  },
+  {
+   "id": "H38",
+   "code": "bkcancelled",
+   "en": "Done, I've cancelled that time. I'll call you tomorrow instead, between 9 AM and 9 PM. To pick a time yourself, tap Other times.",
+   "hinglish": "Ho gaya, woh time cancel kar diya. Ab main kal 9 AM se 9 PM ke beech call karungi. Khud time chunna ho to Other times tap kijiye."
+  },
+  {
+   "id": "H39",
+   "code": "bkask",
+   "en": "Shall I call you on Wed 4 Nov at 3:30 PM? Please tap Yes, call then, or Other times to pick another time.",
+   "hinglish": "Kya main aapko Wed 4 Nov ko 3:30 PM par call karun? Yes, call then tap kijiye, ya doosre time ke liye Other times."
+  },
+  {
+   "id": "H40",
+   "code": "bkok",
+   "en": "Done. I'll call you on Wed 4 Nov, around 3:30 PM. To move it, tap Change time.",
+   "hinglish": "Ho gaya. Main aapko Wed 4 Nov ko 3:30 PM ke aas-paas call karungi. Time badalna ho to Change time tap kijiye."
+  },
+  {
+   "id": "H41",
+   "code": "bkmoved",
+   "en": "Done. I've moved your call to Wed 4 Nov, around 3:30 PM. To move it again, tap Change time.",
+   "hinglish": "Ho gaya. Aapki call ab Wed 4 Nov ko 3:30 PM ke aas-paas book hai. Phir badalna ho to Change time tap kijiye."
+  },
+  {
+   "id": "H42",
+   "code": "bkhave",
+   "en": "Your call is booked for Wed 4 Nov, around 3:30 PM. To move it, tap Change time.",
+   "hinglish": "Aapki call Wed 4 Nov ko 3:30 PM ke aas-paas book hai. Badalne ke liye Change time tap kijiye."
+  },
+  {
+   "id": "H43",
+   "code": "bktaken",
+   "en": "You already have a call booked for Wed 4 Nov, around 3:30 PM. I can't change it here. Our hiring team will see your message.",
+   "hinglish": "Aapki call pehle se Wed 4 Nov ko 3:30 PM ke aas-paas book hai. Main ise yahan nahi badal sakti. Hiring team aapka message dekhegi."
+  },
+  {
+   "id": "H44",
+   "code": "bklist",
+   "en": "Which time suits you? Tap See times to pick one, or type a time, for example: tomorrow 11 am.",
+   "hinglish": "Kaunsa time theek rahega? See times tap kijiye, ya time likhiye, jaise: kal 11 am."
+  },
+  {
+   "id": "H45",
+   "code": "bklistx",
+   "en": "Sorry, I can't book that time. Tap See times to pick another time.",
+   "hinglish": "Sorry, us time par call book nahi ho sakti. Doosra time chunne ke liye See times tap kijiye."
+  },
+  {
+   "id": "H46",
+   "code": "bklistg",
+   "en": "Sorry, that time is no longer free. Tap See times to pick another time.",
+   "hinglish": "Sorry, woh time ab free nahi hai. Doosra time chunne ke liye See times tap kijiye."
+  },
+  {
+   "id": "H47",
+   "code": "bklisth",
+   "en": "I can call only between 9 AM and 9 PM. Tap See times to pick a time.",
+   "hinglish": "Main sirf 9 AM se 9 PM ke beech call kar sakti hoon. Time chunne ke liye See times tap kijiye."
+  },
+  {
+   "id": "H48",
+   "code": "bklistf",
+   "en": "I can book a call only for today or the next 3 days. Tap See times to pick a time.",
+   "hinglish": "Main sirf aaj ya agle 3 din ke liye call book kar sakti hoon. Time chunne ke liye See times tap kijiye."
+  },
+  {
+   "id": "H49",
+   "code": "nat_role",
+   "en": "You have more than one application with us. Which one is this about?",
+   "hinglish": "Aapki hamare saath ek se zyada applications hain. Yeh kis role ke baare mein hai?"
+  }
+ ],
+ "contact": {
+  "id": "H50",
+  "en": "For anything else, write to (contact)",
+  "hinglish": "Kisi aur baat ke liye yahan likhiye: (contact)"
+ },
+ "lead": [
+  {
+   "id": "L1",
+   "language": "English",
+   "text": "As I mentioned:"
+  },
+  {
+   "id": "L2",
+   "language": "Hinglish",
+   "text": "Jaisa maine bataya:"
+  },
+  {
+   "id": "L3",
+   "language": "Hindi",
+   "text": "जैसा मैंने बताया:"
+  }
+ ]
+}

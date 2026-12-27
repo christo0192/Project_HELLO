@@ -441,10 +441,15 @@ declare
             -- ▲ M065 inbound call now clear
 `,
   ],
+  // The own time blocks are 0265's.
   schedule_phone_appointment: [
     `  -- ▼ M065 inbound booking declare
   v_hold    text;
   -- ▲ M065 inbound booking declare
+`,
+    `  -- ▼ M065 inbound own time declare
+  v_own_time boolean;
+  -- ▲ M065 inbound own time declare
 `,
     `  -- ▼ M065 inbound booking hold
   -- A cycle opened by an inbound call: no slot for a person who asked not to be called, nor (unless the team
@@ -458,11 +463,43 @@ declare
   end if;
   -- ▲ M065 inbound booking hold
 `,
+    `  -- ▼ M065 inbound own time
+  -- The person rang us and names a time on that call: our own wait between two calls does not refuse it, and it is
+  -- shortened below once the slot is written. Read here, under the engagement lock. The refusal stands as before
+  -- for a person who asked not to be called, after "wrong person" on that call, and when that call never reached
+  -- the bot (nobody can have named a time on it).
+  v_own_time := p_source = 'candidate_voice'
+    and coalesce((select a.kind = 'inbound' and a.answered_at is not null and a.inbound_note is distinct from 'wrong_person'
+                    from screening_v2.phone_call_attempts a
+                   where a.engagement_id = v_eng.id
+                   order by a.admitted_at desc, a.attempt_seq desc
+                   limit 1), false)
+    and not exists (select 1
+                      from screening_v2.candidates c
+                      join screening_v2.phone_suppressions s
+                        on s.candidate_id = c.id or s.phone_sha256 = screening_v2.sha256_hex(c.phone_e164)
+                     where c.id = v_eng.candidate_id);
+  if not v_own_time then
+  -- ▲ M065 inbound own time
+`,
+    `  -- ▼ M065 inbound own time close
+  end if;
+  -- ▲ M065 inbound own time close
+`,
     `  -- ▼ M065 inbound booking clear
   if v_eng.inbound_only then
     perform screening_v2.phone_inbound_clear_marker(v_eng.id, p_now, p_source = 'hr_manual');
   end if;
   -- ▲ M065 inbound booking clear
+`,
+    `  -- ▼ M065 inbound own time wait
+  -- Booked: admission refuses a dial while the wait stands, so it ends when the slot starts. Never made longer.
+  if v_own_time then
+    update screening_v2.phone_engagements
+       set next_eligible_at = p_starts_at, updated_at = p_now
+     where id = v_eng.id and next_eligible_at > p_starts_at;
+  end if;
+  -- ▲ M065 inbound own time wait
 `,
   ],
   request_phone_rescreen: [
@@ -498,6 +535,7 @@ declare
          -- ▲ M065 inbound cold question
 `,
   ],
+  // The own time blocks are 0266's.
   confirm_candidate_voice_callback: [
     `  -- ▼ M065 inbound booking hold
   -- On a call the person placed: no slot for somebody who asked not to be called, whichever screening is
@@ -516,6 +554,14 @@ declare
   end if;
   -- ▲ M065 inbound booking hold
 `,
+    `  -- ▼ M065 inbound own time
+  -- The person rang us and names a time on this call: our own wait between two calls does not refuse it. The
+  -- variable only; the row is written below, once the slot is.
+  if v_attempt.kind = 'inbound' and v_attempt.inbound_note is distinct from 'wrong_person' then
+    v_eng.next_eligible_at := null;
+  end if;
+  -- ▲ M065 inbound own time
+`,
     `  -- ▼ M065 inbound booking clear
   -- Every refusal is behind us: the booking is honoured, so an inbound-only cycle becomes a normal one.
   if v_eng.inbound_only
@@ -523,6 +569,15 @@ declare
     return jsonb_build_object('status', 'engagement_terminal', 'state', v_eng.state);
   end if;
   -- ▲ M065 inbound booking clear
+`,
+    `  -- ▼ M065 inbound own time wait
+  -- Booked: admission refuses a dial while the wait stands, so it ends when the slot starts. Never made longer.
+  if v_attempt.kind = 'inbound' then
+    update screening_v2.phone_engagements
+       set next_eligible_at = p_starts_at
+     where id = v_eng.id and next_eligible_at > p_starts_at;
+  end if;
+  -- ▲ M065 inbound own time wait
 `,
   ],
 };

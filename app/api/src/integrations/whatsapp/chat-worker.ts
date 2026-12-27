@@ -24,6 +24,12 @@
  * N44: the words of an action the model was not offered never go alone (`again`), and while "Shall I call you on <day>
  * at <time>?" is open (`time_open`), an answer to a message that asked nothing is that question again with its
  * buttons: nobody is left believing the time is agreed. The database decides and checks what goes (`chatSettleAgain`).
+ * Release B (an item marked `times`): when the strict reader finds no time in a `schedule` turn, an everyday one
+ * ("after 6", "kal subah") goes to the database the same way; it answers with free times. `not_before` tells the model
+ * the one true line about a hold they asked for.
+ *
+ * M066 release C (N48), a natural turn: an answer equal to her last one goes again after "As I mentioned:" (staff still
+ * get the question, unless a note or a page really answers it), and the no-detail lines are T14 and T15.
  *
  * M053 "Call me now" (rulings R-1), only while `tapEnabled` (WHATSAPP_TAP_ENABLED): per thread the store is
  * asked `tapOfferable` (a missing method or an error = false). With it, the model is told about Call me now
@@ -40,11 +46,15 @@
  * (book-time.ts) over the candidate's trailing messages, newest first, and settles ONCE through
  * `chatSettleBook` (kind at / refused / none). Without `chatSettleBook` the turn settles as a handoff.
  */
+import { asksBesides, isAiQuestion, ledText, saysAiPlainly } from './ai-answer.js';
 import { readCallTime } from './book-time.js';
-import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, repeatsPageAnswer, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal, type ChatResult } from './chat.js';
-import { mayAskForNoCalls, mentionsCallNow } from './classify.js';
+import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, repeatsPageAnswer, sentencesOf, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal, type ChatResult } from './chat.js';
+import { classifyInbound, mayAskForNoCalls, mentionsCallNow } from './classify.js';
+import { callCanBeOffered, naturalNoDetail, repeatedAnswer, saysNaturalNoDetail, unansweredOf } from './natural-manners.js';
+import { readTimeWish } from './natural-time.js';
 import { modelTemplateText, renderReply } from './render.js';
 import {
+  REPLY_AI_DISCLOSURE,
   REPLY_ALREADY_NO,
   REPLY_ALREADY_YES,
   saidAgain,
@@ -58,7 +68,7 @@ import {
   tapOfferText,
   templateBodyForModelFor,
 } from './texts.js';
-import type { ClaimedChat, Json, WhatsappStore } from './store.js';
+import type { ClaimedChat, InboundNatural, Json, WhatsappStore } from './store.js';
 import { knowledgeUnreadCode, knowledgeUnreadLogDue, type TurnKnowledge } from './knowledge.js';
 
 export const CHAT_HOURS = Object.freeze({ open: '09:00', close: '21:00' });
@@ -225,7 +235,9 @@ export async function runChatTick(deps: {
       for (let i = hist.length - 1; i >= 0 && hist[i]!.from === 'candidate'; i -= 1) trailing.push(hist[i]!.text);
       const call = trailing.some((t) => mayAskForNoCalls(t)) ? 'none'
         : mayPromiseCall(item.lane, item.state) ? 'promise' : item.lane === 'cold' && item.state === 'asked' ? 'ask' : 'none';
-      const settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, 'reply', chatLimitText(chatLanguageOf(lastWords), call), null, clock().toISOString());
+      // N70: this line is written without a model turn; the question of being an AI is answered here too.
+      const ai = trailing.some(isAiQuestion) ? REPLY_AI_DISCLOSURE : null;
+      const settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, 'reply', ledText(ai, chatLimitText(chatLanguageOf(lastWords), call)), null, clock().toISOString());
       const key = settled.status === 'ok' ? 'chat_limit' : settled.status === 'superseded' ? 'superseded' : `error_${String(settled.status)}`;
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
       continue;
@@ -286,18 +298,28 @@ export async function runChatTick(deps: {
         ...(tapSwitch ? { tapSwitch: true } : {}),
         ...(book ? { book: true } : {}),
         ...(booked ? { booked: true } : {}),
-        ...(item.natural === true ? { natural: { timeOpen: item.time_open === true } } : {}),
+        ...(item.natural === true ? {
+          natural: {
+            timeOpen: item.time_open === true,
+            ...(typeof item.not_before === 'string' ? { notBefore: item.not_before } : {}),
+            ...(item.team_call === true ? { teamCall: true } : {}),
+          },
+        } : {}),
       },
       deps.chatDeps ?? {},
     );
+    // N70: they asked if she is an AI, and this turn ends in a fixed text: the approved line goes in front of it.
+    const lead = 'ai' in proposal && proposal.ai === true ? REPLY_AI_DISCLOSURE : null;
     if (proposal.kind === 'book') {
-      const key = await settleBook(deps, item, history, clock);
+      const key = await settleBook(deps, item, history, clock, lead);
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
       continue;
     }
     if (item.natural === true && asksAgain(proposal, item, history)) {
+      // N70: her own words (which may have said it) do not go here, so the question itself decides.
+      const asked = unansweredOf(history).some(isAiQuestion);
       // N54: what the fixed line would have flagged for the team is flagged all the same
-      const key = await settleAgain(deps, item, clock, proposal.kind === 'handoff' || proposal.kind === 'fallback');
+      const key = await settleAgain(deps, item, clock, proposal.kind === 'handoff' || proposal.kind === 'fallback', asked ? REPLY_AI_DISCLOSURE : null);
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
       continue;
     }
@@ -316,6 +338,10 @@ export async function runChatTick(deps: {
     // A no-detail answer in her language that never repeats the previous message; null = the approved
     // English line by its code (0216 `handoff`).
     const noDetailWords = (duplicate: boolean, words: string | null = null): string | null => {
+      const own = item.natural !== true ? null : naturalNoDetail({
+        last, language, hinglish: item.hinglish === true, canBook: book && callCanBeOffered(item.state) && item.team_call !== true, job: item.job_description ?? '', asked: trailingCandidate,
+      });
+      if (own !== null) return words === null ? own : `${words} ${own}`;
       const index = nextNoDetailIndex(last, duplicate);
       if (index === 0 && language === 'en' && words === null) return null;
       return words === null ? noDetailText(index, language) : `${words} ${noDetailText(index, language)}`;
@@ -324,7 +350,17 @@ export async function runChatTick(deps: {
       text = proposal.text.slice(0, 1000);
       // M057: a code-written pay or website line asked for again is answered again, never swapped.
       if (same(text) && proposal.pay !== true && proposal.website !== true) {
-        if (repeatsKnowledgeAnswer(text, knowledge, trailingCandidate) || repeatsPageAnswer(text, proposal.pages, trailingCandidate)) {
+        const known = repeatsKnowledgeAnswer(text, knowledge, trailingCandidate) || repeatsPageAnswer(text, proposal.pages, trailingCandidate);
+        const asked = trailingCandidate.some((t) => candidateAsked(t));
+        const again = item.natural === true ? repeatedAnswer(text, language, asked, item.hinglish === true) : null;
+        if (trailingCandidate.some(isAiQuestion) && saysAiPlainly(text)) {
+          // N70, N94: asked again if she is an AI, she says it again, in the same words. Another question is listed for staff.
+          if (asksBesides(trailingCandidate, candidateAsked, sentencesOf)) action = 'handoff';
+        } else if (again !== null) {
+          // M066 release C (N48): any answer. An old answer may have met a new question: staff get it, as today.
+          text = again;
+          if (asked && !known) action = 'handoff';
+        } else if (known) {
           // M057 quality round: with knowledge, one item answers two questions; it goes again after a short lead.
           text = saidAgain(text, language);
         } else {
@@ -340,13 +376,16 @@ export async function runChatTick(deps: {
       // whenever the candidate asked something and the words do not already say she has no detail, however
       // long they are; after a thank-you (nothing asked) her words go alone. Review of #680: "asked" reads
       // every message since her last one, and it decides only the line, never the listing.
-      const words = proposal.text && !same(proposal.text) ? proposal.text.slice(0, 1000) : null;
-      const asked = trailingCandidate.some((t) => candidateAsked(t));
+      // N70: an answer to "are you an AI?" is never swapped for a no-detail line, said before or not.
+      const words = proposal.text && (!same(proposal.text) || (trailingCandidate.some(isAiQuestion) && saysAiPlainly(proposal.text))) ? proposal.text.slice(0, 1000) : null;
+      // N92: "are you an AI?" itself is answered by the line, so only another question brings the no-detail line.
+      const asked = trailingCandidate.some(isAiQuestion) ? asksBesides(trailingCandidate, candidateAsked, sentencesOf) : trailingCandidate.some((t) => candidateAsked(t));
       // Review of #680 (minor 8): every word of hers was dropped and nothing was asked ("Please try after 6:30"):
       // a short fixed acknowledgement, never the no-detail line; a call is named only where one is planned and
       // the candidate did not ask for no calls.
       const ack = mayPromiseCall(item.lane, item.state) && !trailingCandidate.some((t) => mayAskForNoCalls(t)) ? REPLY_ALREADY_YES : REPLY_ALREADY_NO;
-      const swap = words !== null && (saysNoDetail(words) || !asked) ? words
+      const none = (t: string) => saysNoDetail(t) || (item.natural === true && saysNaturalNoDetail(t));
+      const swap = words !== null && (none(words) || !asked) ? words
         : words === null && proposal.text === undefined && !asked && !same(ack) ? ack
           : noDetailWords(proposal.text !== undefined && words === null, words);
       if (swap !== null) {
@@ -368,15 +407,16 @@ export async function runChatTick(deps: {
       kind = 'reply';
       const now = clock().toISOString();
       settled = typeof deps.store.chatSettleTap === 'function'
-        ? await deps.store.chatSettleTap(item.thread_id, item.claimed_at, kind, tapOfferText(language), null, now)
+        ? await deps.store.chatSettleTap(item.thread_id, item.claimed_at, kind, ledText(lead, tapOfferText(language)), null, now)
         : { status: 'not_deployed' };
       if (settled.status === 'calling') {
         // FX-11: the call is already on its way ("Calling you now" went, or the phone is ringing). The
         // database settled the turn without a message. Her own checked words go as plain chat when they
         // stand without a call promise or the button; otherwise nothing at all (never the gap line).
         const words = typeof proposal.text === 'string' ? proposal.text.trim().slice(0, 1000) : '';
-        if (words !== '' && !TAP_PROMISE.test(words) && !same(words)) {
-          text = words;
+        const plain = words !== '' && !TAP_PROMISE.test(words) && !same(words) ? words : null;
+        if (plain !== null || lead !== null) {
+          text = ledText(lead, plain);
           settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, now);
         } else {
           deps.log?.('whatsapp_chat_tap_calling_quiet', {});
@@ -406,12 +446,15 @@ export async function runChatTick(deps: {
           text = noDetailWords(true);
           action = 'handoff';
         }
+        text = ledText(lead, text);
         settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, now);
       } else if (settled.status !== 'superseded') {
-        text = tapOfferText(language);
+        text = ledText(lead, tapOfferText(language));
       }
     } else {
-      settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, clock().toISOString());
+      const now = clock().toISOString();
+      settled = await settleLed(deps.store, item, 'chat', { kind, text, action }, lead, now,
+        () => deps.store.chatSettle(item.thread_id, item.claimed_at, kind, text, action, now));
     }
     // M066 (N4): this draft must not go (they wrote again, or another worker holds the turn). Never settled again.
     if (settled.status === 'superseded') {
@@ -421,6 +464,7 @@ export async function runChatTick(deps: {
     // Simulation round S7 (if-data v7): a confirmation refused because a tap already decided sends nothing.
     if (settled.status === 'invalid_request' && kind === 'confirm') {
       deps.log?.('whatsapp_chat_decided_by_tap', {});
+      if (lead !== null) settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, 'reply', lead, null, clock().toISOString());
     } else if (settled.status === 'invalid_request' && kind !== 'fallback') {
       kind = 'fallback';
       settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, kind, null, null, clock().toISOString());
@@ -448,20 +492,43 @@ function asksAgain(proposal: ChatResult, item: ClaimedChat, history: readonly Ch
   return true;
 }
 
+/**
+ * N70: a settle that ends in a fixed text, with the approved AI line in front of that text (one message, in the database).
+ * Nothing to put in front, or the database cannot do it yet: today's settle, so the question or the time never gets lost.
+ */
+async function settleLed(
+  store: Pick<WhatsappStore, 'settleLed'>, item: Pick<ClaimedChat, 'thread_id' | 'claimed_at'>, fn: 'chat' | 'book' | 'again', args: Json,
+  lead: string | null, now: string, plain: () => Promise<Json>,
+): Promise<Json> {
+  if (lead === null || typeof store.settleLed !== 'function') return plain();
+  const r = await store.settleLed(item.thread_id, item.claimed_at, fn, args, lead, now);
+  return r.status === 'not_deployed' ? plain() : r;
+}
+
+/** The turn could not be settled as planned: the no-detail line, listed for staff (N70: the AI line in front of it). */
+function settleNoDetail(store: WhatsappStore, item: ClaimedChat, lead: string | null, now: string): Promise<Json> {
+  return lead === null
+    ? store.chatSettle(item.thread_id, item.claimed_at, 'handoff', null, null, now)
+    : store.chatSettle(item.thread_id, item.claimed_at, 'reply', ledText(lead, noDetailText(0, 'en')), 'handoff', now);
+}
+
 async function settleAgain(
   deps: { store: WhatsappStore; bookExcludePhoneParsing?: () => boolean; log?: (event: string, fields: Record<string, string | number | boolean>) => void },
   item: ClaimedChat,
   clock: () => Date,
   team: boolean,
+  lead: string | null,
 ): Promise<string> {
   const now = clock().toISOString();
-  if (typeof deps.store.chatSettleAgain === 'function') {
-    const settled = await deps.store.chatSettleAgain(item.thread_id, item.claimed_at, phoneParsingHeld(deps), now, team);
+  const askAgain = deps.store.chatSettleAgain;
+  if (typeof askAgain === 'function') {
+    const xpp = phoneParsingHeld(deps);
+    const settled = await settleLed(deps.store, item, 'again', team ? { xpp, team } : { xpp }, lead, now, () => askAgain(item.thread_id, item.claimed_at, xpp, now, team));
     if (settled.status === 'ok') return `again_${typeof settled.sent === 'string' && /^[a-z0-9_]{1,40}$/.test(settled.sent) ? settled.sent : 'unknown'}`;
     if (settled.status === 'superseded') return 'superseded';
     deps.log?.('whatsapp_chat_again_unsettled', { code: typeof settled.status === 'string' ? settled.status : 'bad_answer' });
   }
-  const fallback = await deps.store.chatSettle(item.thread_id, item.claimed_at, 'handoff', null, null, now);
+  const fallback = await settleNoDetail(deps.store, item, lead, now);
   return fallback.status === 'ok' ? String(fallback.sent) : fallback.status === 'superseded' ? 'superseded' : `error_${String(fallback.status)}`;
 }
 
@@ -475,6 +542,23 @@ function phoneParsingHeld(deps: { bookExcludePhoneParsing?: () => boolean }): bo
 }
 
 /**
+ * Release B: the newest everyday time in the candidate's unanswered messages. Not a lone "6" or "evening" (it counts only
+ * right after our own question, and the database answers that before the chat), nothing in a message that refuses calls,
+ * and a sentence that cannot be read only when no other one can.
+ */
+function everydayTime(history: readonly ChatMessage[], now: string): NonNullable<InboundNatural['when']> | null {
+  let unread: NonNullable<InboundNatural['when']> | null = null;
+  for (let i = history.length - 1; i >= 0 && history[i]!.from === 'candidate'; i -= 1) {
+    const text = history[i]!.text;
+    const w = readTimeWish(text, now);
+    if (w.k === 'none' || ('bare' in w && w.bare === true) || classifyInbound(text) === 'stop_maybe') continue;
+    if (w.k !== 'ask') return w;
+    unread ??= w;
+  }
+  return unread;
+}
+
+/**
  * M063: settle a `schedule` turn. The model's words are never used: the strict reader reads the candidate's
  * trailing messages, newest first; the first that is not `none` decides. One `chatSettleBook`; without it
  * (or when it does not answer ok) the turn settles as a handoff, as today's no-detail path.
@@ -484,6 +568,7 @@ async function settleBook(
   item: ClaimedChat,
   history: readonly ChatMessage[],
   clock: () => Date,
+  lead: string | null,
 ): Promise<string> {
   const now = clock().toISOString();
   let kind: 'at' | 'refused' | 'none' = 'none';
@@ -503,8 +588,17 @@ async function settleBook(
   }
   deps.log?.('whatsapp_chat_book', { code: kind });
   const xpp = phoneParsingHeld(deps);
-  if (typeof deps.store.chatSettleBook === 'function') {
-    const settled = await deps.store.chatSettleBook(item.thread_id, item.claimed_at, kind, arg, xpp, now);
+  const when = kind === 'none' && item.times === true ? everydayTime(history, now) : null;
+  const again = deps.store.chatSettleAgain;
+  if (when !== null && typeof again === 'function') {
+    const settled = await settleLed(deps.store, item, 'again', { xpp, when }, lead, now, () => again(item.thread_id, item.claimed_at, xpp, now, false, when));
+    if (settled.status === 'ok') return `times_${typeof settled.sent === 'string' && /^[a-z0-9_]{1,40}$/.test(settled.sent) ? settled.sent : 'unknown'}`;
+    if (settled.status === 'superseded') return 'superseded';
+    deps.log?.('whatsapp_chat_times_unsettled', { code: typeof settled.status === 'string' ? settled.status : 'bad_answer' });
+  }
+  const book = deps.store.chatSettleBook;
+  if (typeof book === 'function') {
+    const settled = await settleLed(deps.store, item, 'book', { kind, arg, xpp }, lead, now, () => book(item.thread_id, item.claimed_at, kind, arg, xpp, now));
     if (settled.status === 'ok') {
       const action = typeof settled.action === 'string' && /^[a-z0-9_]{1,48}$/.test(settled.action) ? settled.action : 'unknown';
       return `book_${action}`;
@@ -513,6 +607,6 @@ async function settleBook(
     if (settled.status === 'superseded') return 'superseded';
     deps.log?.('whatsapp_chat_book_unsettled', { code: typeof settled.status === 'string' ? settled.status : 'bad_answer' });
   }
-  const fallback = await deps.store.chatSettle(item.thread_id, item.claimed_at, 'handoff', null, null, now);
+  const fallback = await settleNoDetail(deps.store, item, lead, now);
   return fallback.status === 'ok' ? String(fallback.sent) : fallback.status === 'superseded' ? 'superseded' : `error_${String(fallback.status)}`;
 }
