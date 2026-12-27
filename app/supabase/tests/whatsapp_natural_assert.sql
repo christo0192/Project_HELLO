@@ -2826,6 +2826,8 @@ begin
             security definer set search_path = pg_catalog, screening_v2 as $b$ begin
               perform screening_v2.phone_inbound_clear_marker(%L, p_now, false);
               return screening_v2.whatsapp_tap_press_real(p_thread_id, p_now); end; $b$ $f$, v);
+          -- a new function starts closed (0262), and this one stands in for one the schema's owner calls
+          grant execute on function screening_v2.whatsapp_tap_press(uuid, timestamptz) to public;
           perform _wn.say(e, 'now', _wn.at(d, 17));
           perform _wn.ok(s, l || '/honoured_press', not (_wn.cyc(v)).inbound_only and _wn.last_reply(e) = 'tap_calling'
             and (_wn.thread(e)).tap_outcome = 'stamped', _wn.last_reply(e) || coalesce((_wn.thread(e)).tap_outcome, '-'));

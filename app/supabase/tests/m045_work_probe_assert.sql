@@ -614,6 +614,16 @@ $s$, $c$ select _wp.progress_check('progress: a row due a second ago', true); $c
 select _wp.scenario('progress due row at the instant', $s$
   update screening_v2.ashby_application_progress set next_check_at = _wp.t() where application_link_id = _wp.id(11, 1);
 $s$, $c$ select _wp.progress_check('progress: a row due at the instant', true); $c$);
+-- 0263: a row that a pass holds counts as due for the probe and is not claimed. Too often is allowed, never too rarely.
+select _wp.scenario('progress due row, held', $s$
+  update screening_v2.ashby_application_progress set next_check_at = _wp.ago(60), leased_until = _wp.t() + interval '1 second' where application_link_id = _wp.id(11, 1);
+$s$, $c$
+  select _wp.ok('progress: a held row counts as due', (_wp.probe() ->> 'ashby_progress_due')::boolean);
+  select _wp.ok('progress: and a pass claims nothing', screening_v2.claim_ashby_progress_due(10, 180, 500, _wp.t()) -> 'claimed' = '[]'::jsonb);
+$c$);
+select _wp.scenario('progress due row, the lease has run out', $s$
+  update screening_v2.ashby_application_progress set next_check_at = _wp.ago(60), leased_until = _wp.t() where application_link_id = _wp.id(11, 1);
+$s$, $c$ select _wp.progress_check('progress: a due row whose lease has run out', true); $c$);
 select _wp.scenario('progress due row not covered', $s$
   update screening_v2.ashby_application_progress set next_check_at = _wp.ago(60) where application_link_id = _wp.id(11, 1);
   insert into screening_v2.data_subject_requests (candidate_id, request_type, request_status, requested_by)

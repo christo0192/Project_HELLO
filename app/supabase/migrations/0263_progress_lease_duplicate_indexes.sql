@@ -518,6 +518,8 @@ comment on function screening_v2.nudge_ashby_application_progress(text, timestam
   'ashby_progress_covered_links() admits; an application HELLO never imported writes nothing. Answers a status '
   'code only: marked, created, already_due, not_imported, not_covered or invalid_request. Service-role only.';
 
+-- DOUBLE-INDEX SANCTION: each repeats the index of a UNIQUE constraint on the same columns in the same order.
+-- scripts/migrate-rollback.test.mjs works that out from the earlier migrations and refuses the drop without it.
 drop index if exists screening_v2.idx_v2_turns_session;
 drop index if exists screening_v2.idx_v2_grants_digest;
 drop index if exists screening_v2.idx_v2_invites_digest;
