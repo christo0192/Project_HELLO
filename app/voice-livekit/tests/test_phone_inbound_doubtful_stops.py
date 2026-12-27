@@ -515,13 +515,14 @@ PASSED_BEFORE = _PASSED + (
     "Are you going to stop calling?", "Don't call me after nine.", "Don't call me again and again, tell me now.",
     "Don't call me again please tonight.", "Don't call me again, let's talk now.", "Don't call me before ten.",
     "Don't call me on Sundays.", "Don't call me please on my office number.", "Don't call my office number.",
-    "Don't call that number, use this one.", "Now is fine. Don't call me again.", "Please don't call me after 9 pm.",
+    "Don't call my old number, use this one.", "Now is fine. Don't call me again.", "Please don't call me after 9 pm.",
     "Please don't call my old number, call this one.", "Stop calling me please right now, I'm in a meeting.",
-    "Stop calling my husband's number.", "Will you remove my number after this?",
+    "Take me off the old sales role.", "Will you remove my number after this?",
     "Will you remove my number if I reschedule to later?", "Will you stop calling me if I say no?",
     "Yes. Don't call my office number either.", "You never stop calling me.",
 )
 PASSED_DURING = _PASSED + (
+    "Don't call me on this number again, call my other number.",
     "I am not interested in this, she said, stop calling me.", "I stop calling a lead after five tries.",
     "If there is no answer I don't call back.",
 )

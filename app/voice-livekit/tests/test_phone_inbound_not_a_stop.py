@@ -59,10 +59,18 @@ STAYS_NO_STOP = (
     "Interested nahi hoon abhi, kal call karna, abhi call mat karo.", "Main interested hoon, abhi call mat karo, busy hoon.",
 )
 ABOUT_SOMETHING_ELSE = (
-    "Remove my name from the other role.", "Take my name off the sales role.", "Remove me from the night shift list.",
-    "Don't call my office number.", "Don't call that number, use this one.", "Stop calling my husband's number.",
-    "Delete my other number.", "Remove my old number.", "Please don't call my old number, call this one.",
-    "Remove my application from the marketing position.",
+    "Remove my name from the other role.", "Take me off the old sales role.", "Remove me from the previous job.",
+    "Don't call my office number.", "Don't call my old number, use this one.", "Delete my other number.", "Remove my old number.",
+    "Please don't call my old number, call this one.", "Delete my old number and use this one.",
+)
+#: It may well be the number or the job we call about: a stop before the
+#: questions, the check question during them.
+MAY_BE_OURS = (
+    "Don't call that number again.", "Stop calling that number.", "Don't call that number again, and not this one either.",
+    "Stop calling his phone.", "Don't call his number.", "Don't call her number any more.", "Stop calling my husband's number.",
+    "Stop calling my mother's number and mine.", "Take me off that job.", "Take me off the sales role.", "Take my name off the sales role.",
+    "Remove me from the night shift list.", "Don't call that number, use this one.", "Don't call my office number and mine.",
+    "Don't call my office number or this one.", "Delete my old number and this one too.", "I told you never to call me.",
 )
 A_LIMIT = ("Don't call me after nine.", "Don't call me before ten.", "Don't call me on Sundays.", "Please don't call me after 9 pm.")
 ABOUT_THIS_NUMBER = (
@@ -124,6 +132,8 @@ class NotAStop(unittest.TestCase):
     def test_an_order_about_something_else_is_asked_about(self):
         self.check(ABOUT_SOMETHING_ELSE + A_LIMIT, gate=False, during=(CHECK,))
         self.check(ABOUT_THIS_NUMBER, gate=True, during=(STOP, CHECK))
+        self.assertEqual(self.gate("Don't call me on this number again, call my other number."), STOP)
+        self.check(MAY_BE_OURS, gate=True, during=(STOP, CHECK))
         for text in ("I don't call after nine at night.", "We never call customers before ten.", "I don't call on Sundays.",
                      "He told me don't call me on Sundays.", "The client said don't call me after nine."):
             self.assertIsNone(self.during(text), text)
