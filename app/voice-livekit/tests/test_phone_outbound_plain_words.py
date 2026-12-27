@@ -22,11 +22,12 @@ read = agent_mod._midcall_withdrawal_reader(inbound=False)
 SURE = (
     "Okay but please don't ring this mobile.", "Never call me.", "Never ring me.", "Don't phone me.", "Don't ring me.",
     "No further calls please.", "No more calls please.",
-    "I don't want any more calls.", "Stop calling me now!",
+    "Stop calling me now!",
     "Don't call me at all.", "Don't message or call me.", "Stop bothering me.",
-    "Scrap my application and don't ring me.", "Cancel my application and never call me.", "Withdraw my application, no more calls.",
-    "Mera application cancel karo aur phone mat karna.", "Mujhe ring mat karo.")
+    "Scrap my application and don't ring me.", "Cancel my application and never call me.", "Mujhe ring mat karo.")
 ASKED = (
+    "I don't want any more calls.", "Mera application cancel karo aur phone mat karna.",
+    "Stop the calls.", "Don't call here.",
     "No further calls, thank you.", "No more calls.", "I want no more calls.", "No calls, no messages.", "No messages and no calls.", "Stop all calls.",
     "Just stop calling, okay?", "Yes this is my number but don't call it.",
     "Leave me in peace.", "Leave me alone.", "You have the right number, but don't ring it.", "Kindly refrain from calling me.",
@@ -94,6 +95,9 @@ class OnACallWeMade(mid._OrchestratorCase):
                 await self.says(c, text, BYE)
                 await self._deliver_and_finish(c)
                 self._assert_opted_out(c)
+
+    async def test_a_withdrawal_stays_one_beside_a_bare_order(self):
+        self.assertEqual(read("Withdraw my application, no more calls."), phone.MIDCALL_WITHDRAW_EXPLICIT)
 
     async def test_leave_me_in_peace_is_asked_about(self):
         c = await self.call()
