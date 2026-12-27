@@ -1039,8 +1039,6 @@ declare s constant text := 'T18_N112_typed_no'; e uuid; d integer := 2400; n int
   press constant jsonb := '{"tap":true,"label":"Call me now"}';
 begin
   foreach r in array array['press', 'team_books'] loop foreach w in array array['no', 'notint'] loop
-    -- "We won't call you" is the newest message and they write "no": a closing word, as before (rule 12)
-    continue when r = 'team_books' and w = 'no';
     foreach k in array array['yes', 'notint', 'tap_no', 'no', 'want', 'silence', 'press'] loop
       d := d + 4; n := n + 1; f := concat_ws('/', r, w, k); at17 := _wn.ist(d, '17:00');
       e := _wn.warm_on('wt-t18' || n, '18' || (100 + n), d); perform _wn.booked(e, at17, 'hr_manual', _wn.at(d, 5));
@@ -1130,6 +1128,109 @@ begin
   end loop;
 end;
 $$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- T19 (N128) after a "no" whose call was freed: true sentences, the newest "no" counts, and the team is told
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s constant text := 'T19_N128_second_no'; e uuid; e2 uuid; d integer := 2800; n integer := 0; q jsonb; r text; w text; k text; f text; at17 timestamptz; h boolean;
+  press constant jsonb := '{"tap":true,"label":"Call me now"}';
+begin
+  -- B2-1: the call goes out, so "call me" is not answered with "I can't call you", and the next "no" is asked about
+  foreach r in array array['press', 'team_books'] loop
+    d := d + 4; n := n + 1; f := 'B2-1/' || r; at17 := _wn.ist(d, '17:00');
+    e := _wn.warm_on('wt-t19' || n, '19' || (100 + n), d); perform _wn.booked(e, at17, 'hr_manual', _wn.at(d, 5));
+    perform _wn.late_btn(e, 'no', _wn.at(d, 20), _wn.at(d, 20)); perform _wn.send_all(_wn.at(d, 20));
+    -- before anything freed it: the call is off, and both answers are as before
+    q := _wn.try(e, _wn.word('want'), _wn.at(d, 25));
+    perform _wn.ok(s, f || '/off_none', q::text like '%nat_none%', q::text);
+    q := _wn.try(e, _wn.word('no'), _wn.at(d, 25));
+    perform _wn.ok(s, f || '/off_silent', q -> 'r' -> 'actions' ? 'nat_quiet' and (q -> 'w' -> 'threads' -> 0 ->> 'pending_confirm') is null, q::text);
+    if r = 'press' then perform _wn.late_btn(e, 'yes', _wn.at(d, 30), _wn.at(d, 30), press); perform _wn.send_all(_wn.at(d, 30));
+    else perform screening_v2.schedule_phone_appointment(e, at17, _wn.ist(d, '17:30'), 'hr_manual', _wn.actor(), (_wn.live(e)).version, _wn.at(d, 30)); end if;
+    perform _wn.ok(s, f || '/freed', _wn.gate(e, at17, 'scheduled') = 'ok', _wn.gate(e, at17, 'scheduled'));
+    q := _wn.item(e, _wn.word('want'), _wn.at(d, 40)); perform _wn.send_all(_wn.at(d, 40));
+    perform _wn.ok(s, f || '/call_me', _wn.last_reply(e) = 'tap_booked' and _wn.gate(e, at17, 'scheduled') = 'ok', _wn.last_reply(e) || q::text);
+    q := _wn.item(e, _wn.word('no'), _wn.at(d, 50)); perform _wn.send_all(_wn.at(d, 50));
+    perform _wn.ok(s, f || '/no_asks', _wn.last_reply(e) = 'confirm_no' and _wn.gate(e, at17, 'scheduled') = 'wa_confirm'
+      and _wn.dial(e, 'scheduled', at17) <> 'ok', _wn.last_reply(e) || _wn.gate(e, at17, 'scheduled') || q::text);
+    perform _wn.quiet();
+  end loop;
+
+  -- B2-2: a press from before the second "no" that arrives after it changes nothing; a newer one does
+  foreach k in array array['tap', 'typed'] loop
+    d := d + 4; n := n + 1; f := 'B2-2/' || k; at17 := _wn.ist(d, '17:00');
+    e := _wn.warm_on('wt-t19' || n, '19' || (100 + n), d); perform _wn.booked(e, at17, 'hr_manual', _wn.at(d, 5));
+    perform _wn.late_btn(e, 'no', _wn.at(d, 20), _wn.at(d, 20)); perform _wn.send_all(_wn.at(d, 20));
+    perform _wn.late_btn(e, 'yes', _wn.at(d, 30), _wn.at(d, 30), press); perform _wn.send_all(_wn.at(d, 30));
+    if k = 'typed' then perform _wn.item(e, _wn.word('notint'), _wn.at(d, 35)); perform _wn.send_all(_wn.at(d, 35)); q := _wn.item(e, _wn.word('yes'), _wn.at(d, 40));
+    else q := _wn.late_btn(e, 'no', _wn.at(d, 40), _wn.at(d, 40)); end if;
+    perform _wn.send_all(_wn.at(d, 40));
+    perform _wn.ok(s, f || '/off', _wn.gate(e, at17, 'scheduled') = 'wa_declined' and (_wn.thread(e)).answer_at = _wn.at(d, 40), _wn.gate(e, at17, 'scheduled') || (_wn.thread(e)).answer_at);
+    q := _wn.late_btn(e, 'yes', _wn.at(d, 39), _wn.at(d, 42), press); perform _wn.send_all(_wn.at(d, 42));
+    perform _wn.ok(s, f || '/older_press', _wn.gate(e, at17, 'scheduled') = 'wa_declined' and _wn.dial(e, 'scheduled', at17) <> 'ok'
+      and _wn.last_reply(e) <> 'tap_booked', _wn.gate(e, at17, 'scheduled') || _wn.last_reply(e) || q::text);
+    perform _wn.late_btn(e, 'yes', _wn.at(d, 45), _wn.at(d, 46), press); perform _wn.send_all(_wn.at(d, 46));
+    perform _wn.ok(s, f || '/newer_press', _wn.gate(e, at17, 'scheduled') = 'ok' and _wn.last_reply(e) = 'tap_booked', _wn.gate(e, at17, 'scheduled') || _wn.last_reply(e));
+    -- an older "no" that arrives late never moves the clock back
+    perform _wn.late_btn(e, 'no', _wn.at(d, 10), _wn.at(d, 47));
+    perform _wn.ok(s, f || '/older_no', (_wn.thread(e)).answer_at = _wn.at(d, 40), (_wn.thread(e)).answer_at::text);
+    perform _wn.quiet();
+  end loop;
+  -- an open STOP question is not answered by "Not interested": it stays open
+  d := d + 4; n := n + 1; at17 := _wn.ist(d, '17:00');
+  e := _wn.warm_on('wt-t19' || n, '19' || (100 + n), d); perform _wn.booked(e, at17, 'hr_manual', _wn.at(d, 5));
+  perform _wn.late_btn(e, 'no', _wn.at(d, 20), _wn.at(d, 20)); perform _wn.send_all(_wn.at(d, 20));
+  perform _wn.late_btn(e, 'yes', _wn.at(d, 30), _wn.at(d, 30), press); perform _wn.send_all(_wn.at(d, 30));
+  perform _wn.item(e, _wn.word('stopish'), _wn.at(d, 35)); perform _wn.send_all(_wn.at(d, 35));
+  perform _wn.ok(s, 'stop_question/open', (_wn.thread(e)).pending_confirm = 'stop', (_wn.thread(e)).pending_confirm);
+  perform _wn.late_btn(e, 'no', _wn.at(d, 40), _wn.at(d, 40)); perform _wn.send_all(_wn.at(d, 40));
+  perform _wn.ok(s, 'stop_question/stays', (_wn.thread(e)).pending_confirm = 'stop' and _wn.gate(e, at17, 'scheduled') <> 'ok', coalesce((_wn.thread(e)).pending_confirm, '-') || _wn.gate(e, at17, 'scheduled'));
+  perform _wn.quiet();
+
+  -- B2-4: the second "no" tells the team what the first one does: the phone is ringing, or a cycle stays open and refused
+  foreach r in array array['ringing', 'new_cycle', 'nothing_open'] loop foreach k in array array['tap', 'typed'] loop
+    continue when r = 'nothing_open' and k = 'typed';   -- nothing is asked then (T18)
+    d := d + 4; n := n + 1; f := concat_ws('/', 'B2-4', r, k); at17 := _wn.ist(d, '17:00');
+    e := _wn.warm_on('wt-t19' || n, '19' || (100 + n), d);
+    if r = 'ringing' then perform _wn.booked(e, _wn.ist(d, '10:00'), 'hr_manual', _wn.at(d, 5)); end if;
+    perform _wn.late_btn(e, 'no', _wn.at(d, 20), _wn.at(d, 20)); perform _wn.send_all(_wn.at(d, 20)); e2 := e;
+    if r = 'ringing' then
+      perform _wn.late_btn(e, 'yes', _wn.at(d, 30), _wn.at(d, 30), press); perform _wn.send_all(_wn.at(d, 30));
+    elsif r = 'new_cycle' then
+      e2 := _wn.eng(_wn.link_of(e), 'eligible', 2); update screening_v2.phone_engagements set created_at = _wn.at(d, 30) where id = e2;
+    end if;
+    if k = 'typed' then perform _wn.item(e2, _wn.word('notint'), _wn.at(d, 50)); perform _wn.send_all(_wn.at(d, 50)); end if;
+    if r = 'ringing' then
+      update screening_v2.phone_engagements set state = 'dialing' where id = e; perform _wn.attempt(e, _wn.at(d, 54), 'ringing', null, false, _wn.at(d, 57));
+    end if;
+    update screening_v2.whatsapp_threads set needs_team = false where id = _wn.tid(e);
+    if k = 'tap' then q := _wn.late_btn(e2, 'no', _wn.at(d, 55), _wn.at(d, 55)); else q := _wn.item(e2, _wn.word('yes'), _wn.at(d, 55)); end if;
+    perform _wn.send_all(_wn.at(d, 55));
+    perform _wn.ok(s, f, _wn.last_reply(e) = 'not_interested' and (_wn.thread(e)).needs_team = (r <> 'nothing_open')
+      and (r = 'nothing_open' or screening_v2.whatsapp_said_no(e2)), _wn.last_reply(e) || (_wn.thread(e)).needs_team || q::text);
+    perform _wn.quiet();
+  end loop; end loop;
+
+  -- F3: "in a meeting, 3 to 4": the buttons of that hour, and an ordinary call only after it; the button they press is kept
+  foreach k in array array['route', 'burst'] loop
+    d := d + 4; n := n + 1; f := 'F3/' || k; e := _wn.warm_on('wt-t19' || n, '19' || (100 + n), d);
+    q := _wn.win(_wn.ist(d, '15:00'), _wn.ist(d, '16:00')) || jsonb_build_object('hold', _wn.s12(_wn.ist(d, '16:00')));
+    if k = 'burst' then
+      h := screening_v2.whatsapp_natural_when_hold(_wn.tid(e), q, _wn.at(d, 20)); -- _wn.thread is stable: a statement of its own
+      perform _wn.ok(s, f || '/hold', h and (_wn.thread(e)).deferred_until = _wn.ist(d, '16:00'), concat_ws(' ', h, (_wn.thread(e)).deferred_until));
+    else
+      q := _wn.whens(e, 'in a meeting, 3 to 4', q, _wn.at(d, 20)); perform _wn.send_all(_wn.at(d, 20));
+      perform _wn.ok(s, f || '/buttons', _wn.last_reply(e) like 'bkopth\_01500\_%\_01500\_01530', _wn.last_reply(e));
+      perform _wn.ok(s, f || '/hold', _wn.gate(e, _wn.ist(d, '15:30')) = 'wa_deferred' and _wn.gate(e, _wn.ist(d, '16:00')) = 'ok', _wn.gate(e, _wn.ist(d, '15:30')) || _wn.gate(e, _wn.ist(d, '16:00')));
+      perform _wn.at_btn(e, _wn.ist(d, '15:00'), _wn.at(d, 25)); perform _wn.send_all(_wn.at(d, 25));
+      perform _wn.ok(s, f || '/pressed', _wn.gate(e, _wn.ist(d, '15:00'), 'scheduled') = 'ok' and (_wn.live(e)).starts_at = _wn.ist(d, '15:00') and (_wn.thread(e)).deferred_until is null, _wn.gate(e, _wn.ist(d, '15:00'), 'scheduled'));
+    end if;
+    perform _wn.quiet();
+  end loop;
+end;
+$$;
+
 -- ═════════════════════════════════════════════════════════════════════
 -- T10 (release C) "Hinglish replies": its switch, the language of a chat, N50
 -- ═════════════════════════════════════════════════════════════════════

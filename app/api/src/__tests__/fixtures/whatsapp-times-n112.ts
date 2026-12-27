@@ -28,6 +28,19 @@ export const N112_CLOCK_HOURS: readonly Row[] = [
   ['after 1.30 hours', 'after d0 15:30'], ['call me after 2.5 hrs', 'after d0 16:30'], ['after 2 hours', 'after d0 16:00'],
 ];
 
+/** N128: after "after", a clock of 0:30 to 3:59 with "hours" is a length of time; later hours, "baje" and two clocks stay times. */
+export const N128_LENGTH_AFTER: readonly Row[] = [
+  ['after 1:30 hours', 'after d0 15:30'], ['call me after 1:15 hrs', 'after d0 15:15'], ['after 2:00 hours', 'after d0 16:00'],
+  ['after 0:30 hours', 'after d0 14:30'], ['after 01:30 hrs', 'after d0 15:30'], ['after 3:59 hours', 'after d0 18:00'],
+  ['1:30 hours ke baad', 'after d0 15:30'], ['1:30 hours baad call karna', 'after d0 15:30'], ['call me 1:30 hrs later', 'after d0 15:30'],
+  ['after 4:00 hours', 'after d0 16:00'], ['after 5:30 hrs', 'after d0 17:30'], ['after 17:00 hours', 'after d0 17:00'],
+  ['17:00 hours ke baad', 'after d0 17:00'], ['5:30 hrs ke baad', 'after d0 17:30'],
+  // another day is named: a clock time of that day, never a hold of a few hours from now
+  ['after 3:30 hours tomorrow', 'after d1 15:30'], ['kal 3:30 hrs ke baad', 'after d1 15:30'], ['monday after 3:30 hours', 'after d2 15:30'],
+  ['after 3:30 hours on 28 december', 'after d2 15:30'], ['after 1:30 hours today', 'ask hold 15:30'],
+  ['after 3:30 baje', 'after d0 15:30'], ['between 3:00 hrs and 4:00 hrs', 'win d0 15:00-16:00'],
+];
+
 /** The approved second sentences of "I don't have that detail here." and "That one I don't know either." (T14, T15). */
 export const N112_NO_DETAIL_OFFERS: readonly string[] = [
   'I can tell you more about the role.',

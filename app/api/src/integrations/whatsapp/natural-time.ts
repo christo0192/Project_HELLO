@@ -24,7 +24,7 @@
 import { BOOK_DAYS_AHEAD, BOOK_LEAD_MINUTES, BOOK_SLOT_MINUTES, slotOf, type BookRefusal } from './book-time.js';
 
 export type TimeWish =
-  | { k: 'win'; from: string; to: string; bare?: true }
+  | { k: 'win'; from: string; to: string; hold?: string; bare?: true }
   | { k: 'at'; slot: string; bare?: true }
   | { k: 'refused'; why: BookRefusal; hold?: string; bare?: true }
   | { k: 'ask'; hold?: string }
@@ -110,6 +110,13 @@ type Tok =
   | { c: 'wait'; min: number } | { c: 'days'; n: number }
   | { c: 'after' } | { c: 'before'; till: boolean } | { c: 'to' } | { c: 'between' } | { c: 'no'; w: string } | { c: 'ko' } | { c: 'lunch' };
 
+/** "after 3:30 hours tomorrow" is a clock time of that day, not three and a half hours from now (N128). */
+function namesOtherDay(s: string): boolean {
+  const words = s.replace(/\d{1,2}[:.]\d{2}/g, ' ').replace(/[^a-z0-9\u0900-\u097F]+/g, ' ').replace(/(\d)([a-z])/g, '$1 $2').split(' ')
+    .filter((t) => t !== '').map((t) => HINDI[t] ?? t).map((t) => (Object.hasOwn(SPELLING, t) ? SPELLING[t]! : t));
+  return tokensOf(words).some((t) => typeof t === 'object' && ((t.c === 'day' && t.k > 0) || t.c === 'wd' || t.c === 'date' || t.c === 'days'));
+}
+
 /** Small words and signs only; null when the message has a sign that may change its meaning. */
 function wordsOf(text: string): string[] | null {
   if (text.trim() === '' || text.length > MAX_INPUT) return null;
@@ -120,8 +127,10 @@ function wordsOf(text: string): string[] | null {
     .replace(/[–—]/g, '-');
   s = s.replace(/\s+/g, ' ');
   if (/[^a-z0-9ऀ-ॿ:;.,!?\- ]/u.test(s)) return null;
-  // "17:00 hours", "5:30 hrs": with a colon it is a time of day (N112); "in 1:30 hours" is still a length of time
-  s = s.replace(/(?<!\b(?:in|within) )(?<![\d:.])(\d{1,2}:\d{2})\s*(?:hours?|hrs?)(?![a-z])/g, '$1');
+  // "17:00 hours", "5:30 hrs": with a colon it is a time of day (N112); "in 1:30 hours" is still a length of time,
+  // and so is "after 1:30 hours", "1:30 hours ke baad" up to 3:59 when no other day is named (N128): the later meaning
+  const length = namesOtherDay(s) ? /(?!)/ : /\bafter 0?[0-3]:\d{2}\s*(?:hours?|hrs?)\b|(?<![\d:.])0?[0-3]:\d{2}\s*(?:hours?|hrs?) (?:ke |k )?(?:baad|bad|later)\b/;
+  if (!length.test(s)) s = s.replace(/(?<!\b(?:in|within) )(?<![\d:.])(\d{1,2}:\d{2})\s*(?:hours?|hrs?)(?![a-z])/g, '$1');
   // "1.5 hours", "1.30 ghante"
   s = s.replace(/(?<![\d:.])(\d{1,2})[.:](\d{1,2})\s*(?:hours?|hrs?|ghant[aeo]|घंटा|घंटे)(?![a-zऀ-ॿ])/g, (_m, h: string, f: string) => {
     const part = f.length === 2 && !/^(?:25|50|75)$/.test(f) ? Number(f) : Math.round(Number(`0.${f}`) * 60);
@@ -725,7 +734,9 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
     const a = Math.ceil(Math.max(from, OPEN) / step) * step;
     const b = Math.floor(to / step) * step;
     if (a >= b) return NONE;
-    return { k: 'win', from: slotAt(instant(now.day + k, a)), to: slotAt(instant(now.day + k, b)), ...bare };
+    const to_ = slotAt(instant(now.day + k, b));
+    // beside a busy word the range may be the meeting (N128): its times are offered, an ordinary call waits for its end
+    return { k: 'win', from: slotAt(instant(now.day + k, a)), to: to_, ...(busy === null ? {} : { hold: to_ }), ...bare };
   } catch {
     return NONE;
   }

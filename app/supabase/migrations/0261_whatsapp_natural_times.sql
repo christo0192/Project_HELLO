@@ -408,7 +408,8 @@ declare
   v_held boolean := false;
 begin
   if v_k = 'win' then
-    v_held := screening_v2.whatsapp_natural_hold_until(p_thread_id, v_from, false, p_now);
+    -- N128: "in a meeting, 3 to 4" may be the meeting: the buttons of that hour, an ordinary call only after it
+    v_held := screening_v2.whatsapp_natural_hold_until(p_thread_id, coalesce(v_hold, v_from), false, p_now);
   elsif v_k = 'refused' and v_hold is not null then
     v_held := screening_v2.whatsapp_natural_hold_until(p_thread_id, v_hold, false, p_now);
   elsif v_k = 'ask' then
@@ -451,7 +452,8 @@ security definer
 set search_path = pg_catalog, screening_v2
 as $$
   select case p_when ->> 'k'
-    when 'win' then screening_v2.whatsapp_natural_hold_until(p_thread_id, screening_v2.whatsapp_book_slot(p_when ->> 'from'), false, p_now)
+    when 'win' then screening_v2.whatsapp_natural_hold_until(
+                      p_thread_id, screening_v2.whatsapp_book_slot(coalesce(p_when ->> 'hold', p_when ->> 'from')), false, p_now)
     when 'refused' then screening_v2.whatsapp_natural_hold_until(p_thread_id, screening_v2.whatsapp_book_slot(p_when ->> 'hold'), false, p_now)
     when 'ask' then screening_v2.whatsapp_natural_hold_until(
                       p_thread_id, coalesce(screening_v2.whatsapp_book_slot(p_when ->> 'hold'), p_now + interval '2 hours'), true, p_now)
@@ -796,6 +798,42 @@ as $$
        and not exists (select 1 from screening_v2.phone_appointments ap
                         where ap.engagement_id = e.id and ap.status in ('scheduled', 'confirmed') and ap.source <> 'system_deferral'
                           and ap.created_at > n.said_at))));
+$$;
+
+-- N128: they said no, and a later press or booking freed the call: it can go out again.
+create or replace function screening_v2.whatsapp_natural_freed(p_thread_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select exists (
+    select 1 from screening_v2.whatsapp_threads t
+      join screening_v2.phone_engagements e on e.application_link_id = t.application_link_id
+     where t.id = p_thread_id and t.answer = 'no' and e.terminal_at is null and not e.inbound_only
+       and not screening_v2.whatsapp_said_no(e.id));
+$$;
+
+-- N112, N128: "not interested" once more. The question about it is answered (an open STOP question stays), an older press
+-- that arrives later no longer counts, and the team is told where the first "no" would tell them: the phone is ringing, or
+-- a cycle stays open that is now refused. Before the reply is queued: that one makes the call refused.
+create or replace function screening_v2.whatsapp_natural_no_kept(p_thread_id uuid, p_at timestamptz, p_now timestamptz)
+returns void
+language sql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  update screening_v2.whatsapp_threads t
+     set answer_at = greatest(t.answer_at, p_at),
+         pending_confirm_at = case when t.pending_confirm = 'no' then null else t.pending_confirm_at end,
+         pending_confirm = case when t.pending_confirm = 'no' then null else t.pending_confirm end,
+         needs_team = t.needs_team or screening_v2.whatsapp_natural_freed(t.id) or exists (
+           select 1 from screening_v2.phone_engagements e
+            where e.application_link_id = t.application_link_id and e.terminal_at is null and not e.inbound_only
+              and (e.state not in ('pending_prereqs', 'eligible', 'awaiting_retry', 'scheduled') or e.created_at > t.answer_at)),
+         updated_at = p_now
+   where t.id = p_thread_id and t.answer = 'no';
 $$;
 
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
@@ -1185,8 +1223,7 @@ begin
     v_code := 'not_interested';
     -- ▼ 0261 times no kept
     -- N112: the question "are you not interested?" is answered with it
-    update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null, updated_at = p_now
-     where id = v_thr.id and pending_confirm = 'no';
+    perform screening_v2.whatsapp_natural_no_kept(v_thr.id, p_at, p_now);
     -- ▲ 0261 times no kept
   else
     v_code := screening_v2.whatsapp_natural_ack_code(v_thr.id, coalesce(p_item ->> 'book_xpp', '') = 'true', p_now);
@@ -1728,9 +1765,7 @@ begin
       -- ▼ 0261 times no kept
       -- N112: they had said no before (then a press or a booking freed the call): the call is off again, and they are told
       if v_done = 'no_again' and not v_lexy then
-        update screening_v2.whatsapp_threads
-           set pending_confirm = null, pending_confirm_at = null, updated_at = p_now
-         where id = v_thr.id and pending_confirm = 'no';
+        perform screening_v2.whatsapp_natural_no_kept(v_thr.id, p_at, p_now);
         return screening_v2.whatsapp_natural_say(v_thr.id, 'not_interested', p_now);
       end if;
       -- ▲ 0261 times no kept
@@ -1788,6 +1823,13 @@ begin
   v_open := v_thr.lane = 'cold' and v_thr.answer is null and v_thr.closed_reason is null and v_call = 'live';
   v_over := v_call <> 'live' or v_thr.closed_reason is not null or v_thr.answer is not distinct from 'no';
 
+  -- ▼ 0261 times no freed
+  -- N128: "We won't call you", then our team booked it again: the call goes out, so this "no" is no closing word (14)
+  if v_said and v_ans = 'no' and v_q ->> 'newest_code' in ('nat_none', 'not_interested') and v_call = 'live'
+     and screening_v2.whatsapp_natural_freed(v_thr.id) then
+    return screening_v2.whatsapp_natural_ask_no(v_thr.id, p_at, p_now);
+  end if;
+  -- ▲ 0261 times no freed
   -- 12. after our own confirmation a closing word gets no reply, as between people
   if v_said and (v_ans = 'ok' or (v_ans = 'yes' and not v_open)
                  or (v_ans = 'no' and v_q ->> 'newest_code' in ('nat_bye', 'nat_still', 'nat_done', 'nat_none', 'not_interested'))) then
@@ -1835,6 +1877,12 @@ begin
     if v_thr.lane = 'cold' and v_ans in ('yes', 'want') and v_thr.answer is distinct from 'yes' then
       return screening_v2.whatsapp_apply_action(v_thr.id, 'yes', 'text', p_at, p_paused, p_chat, p_now);  -- a late yes
     end if;
+    -- ▼ 0261 times booked again
+    -- N128: our team booked it again after their "no": "I can't call you" would not be true
+    if v_call = 'live' and screening_v2.whatsapp_natural_team_call(v_thr.id) and screening_v2.whatsapp_natural_freed(v_thr.id) then
+      return screening_v2.whatsapp_natural_say(v_thr.id, 'tap_booked', p_now);
+    end if;
+    -- ▲ 0261 times booked again
     return screening_v2.whatsapp_natural_say(v_thr.id, 'nat_none', p_now);
   end if;
 
@@ -3076,6 +3124,10 @@ comment on function screening_v2.whatsapp_natural_voice_for(uuid) is
   '0261 "Hinglish replies": the language of a chat, from the candidate''s newest typed message that says one.';
 comment on function screening_v2.whatsapp_natural_settle_led(uuid, timestamptz, text, jsonb, text, timestamptz) is
   '0261 (N70): whatsapp_natural_settle, with the approved AI line in front of the fixed text it sends.';
+comment on function screening_v2.whatsapp_natural_freed(uuid) is
+  '0261 (N128): they said no, and a later press or booking freed the call.';
+comment on function screening_v2.whatsapp_natural_no_kept(uuid, timestamptz, timestamptz) is
+  '0261 (N112, N128): "not interested" once more: the time of the newest no, the question answered, the team told while a call or cycle is open.';
 comment on function screening_v2.whatsapp_said_no(uuid) is
   '0261 (N81, N112): they tapped "Not interested", or we told them so again, after this cycle''s call was planned or booked, and nothing later asks for a '
   'call. The gate refuses every call of the cycle; the candidate page says it.';
