@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  commitOfTitle, decide, decideTarget, formerDecision, githubReader, lastFinished, reaches, readHistory, summaryTable, TARGETS,
+  answersFor, commitOfTitle, decide, decideTarget, formerDecision, githubReader, heldTargets, lastFinished, mayStillDeploy, reaches, readHistory, realGit, summaryTable, TARGETS,
 } from './deploy-scope.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -33,10 +33,20 @@ const check = async (name, fn) => {
 
 const commit = (n) => String(n).repeat(40);
 const ORDER = [0, 1, 2, 3, 4, 5].map(commit);
-const gitWith = (changes, { unknown = [], elsewhere = [] } = {}) => ({
+const gitWith = (changes, { unknown = [], elsewhere = [], notOnMain = [], noMain = false } = {}) => ({
   has: (sha) => !unknown.includes(sha),
+  onMain: (sha) => (noMain ? null : !unknown.includes(sha) && !elsewhere.includes(sha) && !notOnMain.includes(sha)),
   contains: (newer, older) => !elsewhere.includes(newer) && !elsewhere.includes(older) && ORDER.indexOf(older) <= ORDER.indexOf(newer),
-  changed: (from, to) => ORDER.slice(ORDER.indexOf(from) + 1, ORDER.indexOf(to) + 1).flatMap((sha) => changes[sha] ?? []),
+  // `changes` lists what each commit changed. A file that was changed and changed back is given as [file, 'back'].
+  changed: (from, to) => {
+    const [low, high] = [ORDER.indexOf(from), ORDER.indexOf(to)].sort((a, b) => a - b);
+    const files = new Map();
+    for (const entry of ORDER.slice(low + 1, high + 1).flatMap((sha) => changes[sha] ?? [])) {
+      const [file, back] = [entry].flat();
+      if (back && files.has(file)) files.delete(file); else files.set(file, true);
+    }
+    return [...files.keys()];
+  },
 });
 let clock = 0;
 const job = (name, sha, conclusion = 'success', extra = {}) => ({
@@ -133,6 +143,7 @@ await check('the newest finished job counts, and a job that never touched the ap
   const first = job('deploy-api', commit(1));
   assert.equal(lastFinished('api', [first, api('skipped')]), first);
   assert.equal(lastFinished('api', [first, api('cancelled', { steps: [] })]), first, 'cancelled while it waited');
+  // One that is going has changed nothing yet. What it will leave live is a question of its own, below.
   assert.equal(lastFinished('api', [first, api(null, { status: 'in_progress', completed_at: null })]), first);
   assert.equal(lastFinished('api', [first, api(null, { status: 'queued', completed_at: null })]), first);
   assert.equal(lastFinished('api', [first, job('deploy-phone-voice', commit(3))]), first);
@@ -143,6 +154,214 @@ await check('the newest finished job counts, and a job that never touched the ap
   const lost = api('failure', { steps: [] });
   assert.equal(lastFinished('api', [first, lost]), lost);
   assert.equal(lastFinished('api', []), null);
+});
+
+// ── Runs that are still going ───────────────────────────────────────────────────────────────
+
+const phase = (name, status, conclusion = null) => ({ name, status, conclusion, run_attempt: 1, steps: [{}], completed_at: null });
+const began = phase('detect', 'in_progress');
+const chose = phase('detect', 'completed', 'success');
+/** A run of this workflow that is going; the jobs GitHub does not list yet are left out. */
+const going = (sha, jobs = [chose], extra = {}) => ({ sha, event: 'workflow_run', going: true, attempt: 1, jobs, ...extra });
+const API = 'app/api/src/index.ts';
+const reverted = { [commit(2)]: [API], [commit(3)]: [[API, 'back']] };
+const everything = { [commit(2)]: [API], [commit(3)]: [API], [commit(4)]: [API] };
+
+await check('a revert that is merged while the bad commit is being deployed is deployed', () => {
+  const git = gitWith(reverted);
+  const history = allFrom(commit(1));
+  assert.deepEqual(answer(decide({ sha: commit(3), history, git })), only(), 'nothing going: what is live has the same files');
+  const states = {
+    'not begun': [], 'detect waits': [phase('detect', 'queued')], 'detect runs': [began], 'detect is done': [chose],
+    'the migrations run': [chose, phase('migrate-production', 'in_progress')], 'the job waits': [chose, phase('deploy-api', 'pending')],
+    'the job runs': [chose, phase('deploy-api', 'in_progress')],
+  };
+  for (const [name, jobs] of Object.entries(states)) {
+    const decisions = decide({ sha: commit(3), history, others: [going(commit(2), jobs)], git });
+    assert.deepEqual(answer(decisions), only('api', 'database'), name);
+    assert.match(decisions.api.reason, /^222222222 is still being deployed and differs from this commit$/);
+  }
+  // Its API job is done, another one of the run is not: the history knows what is live.
+  const done = job('deploy-api', commit(2));
+  const half = going(commit(2), [chose, { ...done, run_attempt: 1 }, phase('deploy-phone-voice', 'in_progress')]);
+  assert.deepEqual(answer(decide({ sha: commit(3), history: [...history, done], others: [half], git })), only('api', 'database'));
+  assert.equal(mayStillDeploy('api', half), false);
+  assert.equal(mayStillDeploy('phone', half), true);
+  // A second attempt has not listed its job yet.
+  assert.equal(mayStillDeploy('api', { ...half, attempt: 2 }), true);
+});
+
+await check('a run whose commit is not known, or that cannot be compared, counts as something else going live', () => {
+  const git = gitWith({});
+  const history = allFrom(commit(1));
+  const input = (others, use = git) => answer(decide({ sha: commit(3), history, others, git: use }));
+  assert.deepEqual(input([going(commit(2))]), only(), 'the same files');
+  for (const sha of [null, undefined, 'main']) assert.deepEqual(input([going(sha, [chose], { event: 'workflow_dispatch' })]), only(...NAMES), String(sha));
+  assert.deepEqual(input([going(null)]), only(...NAMES), 'an automatic run without a commit in its title');
+  assert.deepEqual(input([going(commit(2))], { ...git, changed: (from, to) => (from === commit(2) ? null : git.changed(from, to)) }), only(...NAMES));
+  assert.deepEqual(input([going(commit(2), [chose], { event: 'workflow_dispatch' })], gitWith({}, { unknown: [commit(2)] })), only(...NAMES), 'a manual run of a commit nobody knows');
+  // Without origin/main nothing can be told to be a pull request.
+  assert.deepEqual(answer(decide({ sha: commit(3), history, others: [going(commit(2))], git: gitWith(reverted, { noMain: true }) })), only('api', 'database'));
+});
+
+await check('an older commit is not deployed over a newer one whose run has begun', () => {
+  const git = gitWith(everything);
+  const history = allFrom(commit(1));
+  const older = (jobs, extra) => decide({ sha: commit(2), history, others: [going(commit(4), jobs, extra)], git });
+  for (const jobs of [[began], [chose], [chose, phase('deploy-api', 'in_progress')], [chose, phase('deploy-api', 'pending')]]) {
+    const decisions = older(jobs);
+    assert.deepEqual(answer(decisions), only());
+    assert.equal(decisions.api.reason, '444444444 is newer, contains this commit and has its own run');
+  }
+  // It has ended and had nothing to do: the older commit was reverted in between. Its bug must not come after it.
+  const ended = { going: false };
+  const nothing = NAMES.map((target) => phase(TARGETS[target].job, 'completed', 'skipped'));
+  assert.deepEqual(answer(older([chose, ...nothing], ended)), only());
+  // In doubt the older commit is deployed.
+  const doubts = {
+    'not begun': [], 'detect waits': [phase('detect', 'queued')], 'detect was skipped': [phase('detect', 'completed', 'skipped')], 'detect failed': [phase('detect', 'completed', 'failure')],
+    'the migrations failed': [chose, phase('migrate-production', 'completed', 'failure')],
+  };
+  for (const [name, jobs] of Object.entries(doubts)) assert.deepEqual(answer(older(jobs)), only('api', 'database'), name);
+  // A newer run that has not begun is no reason to deploy either: what it brings is its own business.
+  const later = gitWith({ [commit(4)]: [API] });
+  assert.deepEqual(answer(decide({ sha: commit(2), history, others: [going(commit(4), [])], git: later })), only());
+  const failed = [chose, phase('migrate-production', 'completed', 'failure'), ...nothing.filter(({ name }) => name !== 'migrate-production')];
+  assert.deepEqual(answer(older(failed, ended)), only('api', 'database'), 'it was stopped, it did not decide');
+  assert.deepEqual(answer(older([chose, phase('deploy-phone-voice', 'completed', 'failure'), phase('deploy-api', 'completed', 'skipped')], ended)), only('api', 'database'));
+  assert.deepEqual(answer(older([chose], ended)), only('api', 'database'), 'an ended run that does not list the job');
+  assert.deepEqual(answer(decide({ sha: commit(2), history, others: [going(commit(4))], git: gitWith(everything, { noMain: true }) })), only('api', 'database'));
+});
+
+await check('a newer manual run counts only once its own job for the app is there', () => {
+  const git = gitWith(everything);
+  const manual = (jobs, extra = {}) => answer(decide({ sha: commit(2), history: allFrom(commit(1)), others: [going(commit(4), jobs, { event: 'workflow_dispatch', ...extra })], git }));
+  assert.deepEqual(manual([chose, phase('deploy-api', 'in_progress')]), only());
+  assert.deepEqual(manual([chose]), only('api', 'database'), 'it may be for another app');
+  assert.deepEqual(manual([chose, phase('deploy-api', 'completed', 'skipped'), phase('deploy-phone-voice', 'in_progress')]), only('api', 'database'));
+  assert.deepEqual(manual([chose, phase('deploy-api', 'completed', 'skipped')], { going: false }), only('api', 'database'), 'it decided nothing');
+});
+
+await check('the run of a pull request that is just starting changes nothing', () => {
+  // Its branch already contains the merge, and for a moment it looks like a newer deployment.
+  const git = gitWith(everything, { notOnMain: [commit(4), commit(0)] });
+  const history = allFrom(commit(1));
+  for (const jobs of [[], [phase('detect', 'queued')], [began], [chose], [phase('detect', 'completed', 'skipped')]]) {
+    assert.deepEqual(answer(decide({ sha: commit(2), history, others: [going(commit(4), jobs)], git })), only('api', 'database'), 'the merge is deployed');
+    assert.deepEqual(answer(decide({ sha: commit(1), history, others: [going(commit(4), jobs), going(commit(0), jobs)], git })), only(), 'and nothing else is');
+  }
+  const unknown = gitWith({}, { unknown: [commit(4)] });
+  assert.deepEqual(answer(decide({ sha: commit(2), history, others: [going(commit(4))], git: unknown })), only(), 'a branch that was not fetched');
+  // A main commit whose Quality run failed: on main, and skipped all the same.
+  assert.deepEqual(answer(decide({ sha: commit(3), history, others: [going(commit(2), [phase('detect', 'completed', 'skipped')])], git: gitWith(reverted) })), only());
+});
+
+await check('between an older run and a newer one that are both going, the newer one answers', () => {
+  const git = gitWith(everything);
+  const [older, newer] = [going(commit(2), [chose, phase('deploy-api', 'in_progress')]), going(commit(4))];
+  for (const others of [[older, newer], [newer, older]]) {
+    assert.deepEqual(answer(decide({ sha: commit(3), history: allFrom(commit(1)), others, git })), only());
+  }
+});
+
+await check('of runs that see each other the newest never stands back, so a change is never left to nobody', () => {
+  const states = [[], [phase('detect', 'queued')], [began], [chose], [chose, phase('deploy-api', 'pending')], [chose, phase('deploy-api', 'in_progress')]];
+  for (const changes of [everything, reverted, { [commit(3)]: [API] }, { [commit(2)]: [API] }]) {
+    const git = gitWith(changes);
+    const history = allFrom(commit(1));
+    const alone = answer(decide({ sha: commit(3), history, git }));
+    for (const jobs of states) for (const event of ['workflow_run', 'workflow_dispatch']) {
+      const second = answer(decide({ sha: commit(3), history, others: [going(commit(2), jobs, { event })], git }));
+      // The newer run deploys whatever it would deploy alone, or more.
+      for (const target of NAMES) assert.ok(second[target] || !alone[target], `${target} ${JSON.stringify(jobs)}`);
+      const first = answer(decide({ sha: commit(2), history, others: [going(commit(3), jobs)], git }));
+      if (git.changed(commit(1), commit(3)).length > 0) assert.ok(first.api || second.api, JSON.stringify(jobs));
+    }
+  }
+  // The same commit twice, by hand and by itself: neither waits for the other.
+  const twin = going(commit(2), [chose, phase('deploy-api', 'in_progress')], { event: 'workflow_dispatch' });
+  assert.deepEqual(answer(decide({ sha: commit(2), history: allFrom(commit(1)), others: [twin], git: gitWith(everything) })), only('api', 'database'));
+});
+
+// ── Holding an app back ─────────────────────────────────────────────────────────────────────
+
+const jobIf = (block) => {
+  const [, first, more = ''] = /^    if: *(.*)\n((?:      .*\n)*)/m.exec(block) ?? [];
+  return (first === '>-' ? more : first).replace(/\s+/g, ' ').trim();
+};
+/** The few functions of a workflow condition that these jobs use, as GitHub evaluates them. */
+const evaluate = (condition, { hold, event, outputs = {}, results = {} }) => {
+  const jobsOf = Object.fromEntries(['migrate-production', 'deploy-api'].map((name) => [name, { result: results[name] ?? 'success' }]));
+  const text = condition.replace(/needs\.([\w-]+)/g, "needs['$1']").replace(/==/g, '===');
+  return new Function('needs', 'vars', 'github', 'contains', 'format', 'cancelled', `return Boolean(${text})`)(
+    { detect: { outputs }, ...jobsOf }, { DEPLOY_HOLD: hold }, { event_name: event },
+    (all, part) => String(all ?? '').toLowerCase().includes(String(part).toLowerCase()), (pattern, value) => pattern.replace('{0}', value ?? ''), () => false,
+  );
+};
+
+await check('a held app is not deployed by an automatic run, a manual run ignores the hold, and no other app is held', () => {
+  const [, jobsText] = read('.github/workflows/deploy-fly.yml').split(/^jobs:\n/m);
+  const conditionOf = (target) => jobIf(new RegExp(`^  ${TARGETS[target].job}:\\n[\\s\\S]*?(?=^  [\\w-]+:\\n|(?![\\s\\S]))`, 'm').exec(jobsText)[0]);
+  const all = Object.fromEntries(NAMES.map((target) => [target, 'true']));
+  const holds = {
+    '': [], ' ': [], undefined: [], api: ['api'], 'phone-voice': ['phone'], 'browser-voice': ['voice'], 'phone-inbound': ['phone_inbound'],
+    'phone-voice api': ['api', 'phone'], ' phone-inbound  browser-voice ': ['voice', 'phone_inbound'], 'api browser-voice phone-voice phone-inbound': ['api', 'voice', 'phone', 'phone_inbound'],
+    // Parts and longer names. The script refuses these, and the conditions do not take them for an app either.
+    phone: [], voice: [], 'phone-voice-2': [], 'my-api': [], 'api-x': [],
+  };
+  for (const [text, held] of Object.entries(holds)) {
+    const hold = text === 'undefined' ? undefined : text;
+    for (const target of NAMES) {
+      const at = (event) => evaluate(conditionOf(target), { hold, event, outputs: all });
+      assert.equal(at('workflow_run'), !held.includes(target), `${target} with "${text}"`);
+      assert.equal(at('workflow_dispatch'), true, `${target} by hand with "${text}"`);
+      assert.equal(evaluate(conditionOf(target), { hold, event: 'workflow_dispatch', outputs: { ...all, [target]: 'false' } }), false);
+    }
+  }
+  assert.equal(evaluate(conditionOf('phone_inbound'), { event: 'workflow_run', outputs: all, results: { 'deploy-api': 'failure' } }), false);
+  assert.equal(evaluate(conditionOf('phone_inbound'), { event: 'workflow_dispatch', outputs: all, results: { 'migrate-production': 'failure' } }), false);
+});
+
+await check('a name in DEPLOY_HOLD that no app has is an error, not "no hold"', () => {
+  for (const none of [undefined, null, '', '  ']) assert.deepEqual(heldTargets(none), []);
+  assert.deepEqual(heldTargets(' phone-voice  api '), ['phone', 'api']);
+  for (const bad of ['phone', 'phone_voice', 'phone-voice,api', 'phone-voice, api', 'Phone-Voice', 'phone-voice\napi', 'migrate-production', 'production', 'all', 'true']) {
+    assert.throws(() => heldTargets(bad), /DEPLOY_HOLD may hold only these names, with spaces between them: api browser-voice phone-voice phone-inbound/, bad);
+  }
+});
+
+await check('the first merge after a hold brings the app up to date, and it alone', () => {
+  // c2 changed the voice folder while the phone app was held: its job was skipped, all others were deployed.
+  const git = gitWith({ [commit(2)]: ['app/voice-livekit/phone.py'], [commit(3)]: ['docs/x.md'] });
+  const history = [...allFrom(commit(1)), ...NAMES.map((target) => job(TARGETS[target].job, commit(2), target === 'phone' ? 'skipped' : 'success'))];
+  assert.deepEqual(answer(decide({ sha: commit(3), history, git })), only('phone', 'database'));
+  const decisions = decide({ sha: commit(2), history: allFrom(commit(1)), git });
+  const text = summaryTable({ sha: commit(2), former: null, decisions, held: ['phone', 'phone_inbound'] });
+  assert.match(text, /\*\*Held by the repository variable DEPLOY_HOLD: phone-voice, phone-inbound\.\*\* .*The first merge after the hold is released brings them up to date\./);
+  assert.doesNotMatch(summaryTable({ sha: commit(2), former: null, decisions }), /DEPLOY_HOLD/);
+});
+
+await check('the step fails when an answer is missing', () => {
+  const step = /- name: Decide which services changed\n[\s\S]*?(?=^  migrate-production:)/m.exec(read('.github/workflows/deploy-fly.yml'))[0];
+  assert.match(step, /DEPLOY_HOLD: \$\{\{ vars\.DEPLOY_HOLD \}\}\n/);
+  const guard = /node \.deploy-tools\/scripts\/deploy-scope\.mjs\n([\s\S]*?\n {10}done\n)/.exec(step)?.[1];
+  assert.ok(guard, 'the check comes right after the script');
+  const dir = mkdtempSync(path.join(tmpdir(), 'deploy-guard-'));
+  try {
+    const run = (lines) => {
+      writeFileSync(path.join(dir, 'out'), lines.join('\n') + '\n');
+      return spawnSync('bash', ['-c', `set -euo pipefail\n${guard}`], { cwd: dir, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: 'out' } }).status;
+    };
+    const good = ['sha=x', ...NAMES.map((target) => `${target}=false`)];
+    assert.equal(run(good), 0);
+    assert.equal(run(good.map((line) => line.replace('false', 'true'))), 0);
+    for (const target of NAMES) {
+      assert.notEqual(run(good.filter((line) => line !== `${target}=false`)), 0, `${target} is missing`);
+      assert.notEqual(run(good.map((line) => (line === `${target}=false` ? `${target}=` : line))), 0, `${target} is empty`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 await check('every deploy job of the workflow is a target, and every target is a deploy job that waits for its decision', () => {
@@ -262,17 +481,21 @@ await check('only the title this workflow gives itself names a commit', () => {
 });
 
 const at = (minute, second = 0) => `2026-01-01T00:${String(minute).padStart(2, '0')}:${String(second).padStart(2, '0')}Z`;
-/** GitHub with these runs: { id, sha, status, updated, jobs: [[job, conclusion, completed_at, attempt?]] } */
+/** GitHub with these runs: { id, sha, status, updated, jobs: [[job, conclusion, completed_at, attempt?]] }. `status` is what GitHub finds the run by. */
+const UNFINISHED = ['requested', 'pending', 'waiting', 'queued', 'in_progress'];
 const github = (runs, asked = []) => async (url) => {
   asked.push(url);
-  const wanted = /runs\?status=(\w+)&per_page=100&page=(\d+)$/.exec(url);
+  const wanted = /deploy-fly\.yml\/runs\?(?:status=(\w+)&)?per_page=100&page=(\d+)$/.exec(url);
   if (wanted) {
-    const all = runs.filter((run) => run.status === wanted[1]);
-    return { workflow_runs: all.slice((wanted[2] - 1) * 100, wanted[2] * 100).map((run) => ({ id: run.id, updated_at: run.updated, display_title: run.title ?? `Deploy (Fly) ${run.sha}` })) };
+    const all = runs.filter((run) => !wanted[1] || run.status === wanted[1]);
+    return { workflow_runs: all.slice((wanted[2] - 1) * 100, wanted[2] * 100).map((run) => ({
+      id: run.id, updated_at: run.updated, display_title: run.title ?? `Deploy (Fly) ${run.sha}`, event: run.event ?? 'workflow_run', run_attempt: run.attempt ?? 1,
+      status: UNFINISHED.includes(run.status) ? run.status : 'completed',
+    })) };
   }
   const run = runs.find(({ id }) => url === `actions/runs/${id}/jobs?filter=all&per_page=100`);
   assert.ok(run, url);
-  return { jobs: run.jobs.map(([target, conclusion, completed_at, run_attempt = 1]) => ({ name: TARGETS[target].job, status: 'completed', conclusion, completed_at, run_attempt, steps: [{}] })) };
+  return { jobs: run.jobs.map(([target, conclusion, completed_at, run_attempt = 1]) => ({ name: TARGETS[target]?.job ?? target, status: 'completed', conclusion, completed_at, run_attempt, steps: [{}] })) };
 };
 const every = (when) => NAMES.map((target) => [target, 'success', when]);
 
@@ -282,7 +505,7 @@ await check('the newest job of each app is found over several runs, whatever the
     { id: 2, sha: commit(2), status: 'failure', updated: at(2), jobs: [['database', 'success', at(2)], ['api', 'success', at(2)], ['phone', 'failure', at(2)]] },
     { id: 3, sha: commit(3), status: 'cancelled', updated: at(3), jobs: [['database', 'success', at(3)], ['voice', 'success', at(3)], ['api', 'skipped', at(3)]] },
   ];
-  const history = await readHistory({ get: github(runs), runId: 9, attempt: 1 });
+  const { jobs: history } = await readHistory({ get: github(runs), runId: 9, attempt: 1 });
   const found = Object.fromEntries(NAMES.map((target) => [target, [lastFinished(target, history).sha, lastFinished(target, history).conclusion]]));
   assert.deepEqual(found, { api: [commit(2), 'success'], voice: [commit(3), 'success'], phone: [commit(2), 'failure'], phone_inbound: [commit(1), 'success'], database: [commit(3), 'success'] });
 });
@@ -292,7 +515,7 @@ await check('a second attempt of an old run counts by when it ended, and keeps w
     { id: 1, sha: commit(1), status: 'cancelled', updated: at(9), jobs: [...every(at(1)), ['api', 'success', at(9), 2]] },
     { id: 2, sha: commit(2), status: 'success', updated: at(5), jobs: every(at(5)) },
   ];
-  const history = await readHistory({ get: github(runs), runId: 9, attempt: 1 });
+  const { jobs: history } = await readHistory({ get: github(runs), runId: 9, attempt: 1 });
   assert.equal(lastFinished('api', history).sha, commit(1));
   assert.equal(lastFinished('phone', history).sha, commit(2));
 });
@@ -301,18 +524,69 @@ await check('it stops at the runs that can no longer matter, and not before', as
   const asked = [];
   const old = Array.from({ length: 150 }, (_, i) => ({ id: 100 + i, sha: commit(0), status: 'success', updated: at(1), jobs: every(at(1)) }));
   const runs = [{ id: 1, sha: commit(2), status: 'success', updated: at(8), jobs: [['api', 'success', at(8)]] }, { id: 2, sha: commit(1), status: 'success', updated: at(5), jobs: every(at(5)) }, ...old];
-  const history = await readHistory({ get: github(runs, asked), runId: 9, attempt: 1 });
+  const { jobs: history } = await readHistory({ get: github(runs, asked), runId: 9, attempt: 1 });
   assert.deepEqual(asked.filter((url) => url.includes('/jobs?')), ['actions/runs/1/jobs?filter=all&per_page=100', 'actions/runs/2/jobs?filter=all&per_page=100']);
   assert.ok(asked.some((url) => url.includes('status=success&per_page=100&page=2')));
   assert.equal(lastFinished('voice', history).sha, commit(1));
 });
 
+await check('every run that is going is returned, whatever it waits for, and this one is not', async () => {
+  const old = Array.from({ length: 100 }, (_, i) => ({ id: 100 + i, sha: commit(0), status: 'success', updated: at(9), jobs: every(at(9)) }));
+  for (const status of UNFINISHED) {
+    // It was last changed before the newest finished run, which alone would end the search.
+    const runs = [{ id: 2, sha: commit(2), status, updated: at(2), attempt: 2, event: 'workflow_dispatch', jobs: [['detect', 'success', at(2)]] }, ...old, { id: 9, sha: commit(3), status: 'in_progress', updated: at(9), jobs: [] }];
+    if (status !== 'requested') runs.splice(1, 0, ...old.map((run) => ({ ...run, id: run.id + 100 })));
+    // Only the newest page is asked for without a state, so an older run is found by its state alone.
+    const listed = status === 'requested' ? runs : [...runs.slice(1), runs[0]];
+    const { others } = await readHistory({ get: github(listed), runId: '9', attempt: '1' });
+    const live = others.filter((run) => run.going);
+    assert.deepEqual(live.map(({ sha, event, attempt }) => ({ sha, event, attempt })), [{ sha: commit(2), event: 'workflow_dispatch', attempt: 2 }], status);
+    assert.equal(live[0].jobs[0].name, 'detect');
+  }
+});
+
+await check('a run that is going is read even when another one has finished all its jobs since', async () => {
+  const runs = [{ id: 3, sha: commit(3), status: 'in_progress', updated: at(8), jobs: every(at(8)) }, { id: 2, sha: commit(2), status: 'in_progress', updated: at(2), jobs: [] }];
+  const { others } = await readHistory({ get: github(runs), runId: 9, attempt: 1 });
+  assert.deepEqual(others.map((run) => run.sha), [commit(3), commit(2)]);
+});
+
+await check('a run that changes its state while the lists are read is not lost', async () => {
+  const [before, after] = ['in_progress', 'queued'].map((status) => ({ id: 2, sha: commit(2), status, updated: at(2), jobs: [] }));
+  // From running back to waiting, between the question for "queued" and the one for "in_progress".
+  const moving = async (url) => github([url.includes('status=in_progress') ? after : before])(url);
+  assert.deepEqual((await readHistory({ get: moving, runId: 9, attempt: 1 })).others.map((run) => run.going), [true]);
+  // It ended in between: the later answer counts.
+  const ended = { ...after, status: 'success', jobs: every(at(3)) };
+  const ending = async (url) => github([/status=(?:failure|cancelled|timed_out|success)|jobs/.test(url) ? ended : before])(url);
+  const { jobs, others } = await readHistory({ get: ending, runId: 9, attempt: 1 });
+  assert.deepEqual(others.map((run) => run.going), [false]);
+  assert.equal(lastFinished('api', jobs).sha, commit(2));
+});
+
+await check('a run whose jobs cannot be read is an error, and so is a list without runs', async () => {
+  const runs = [{ id: 1, sha: commit(1), status: 'failure', updated: at(2), jobs: [] }, { id: 2, sha: commit(2), status: 'success', updated: at(1), jobs: every(at(1)) }];
+  const broken = (part, result) => async (url) => (url.includes(part) ? result() : github(runs)(url));
+  const input = (get) => readHistory({ get, runId: 9, attempt: 1 });
+  await assert.rejects(input(broken('runs/1/jobs', () => { throw new Error('GitHub answered 502'); })), /502/);
+  await assert.rejects(input(broken('runs/1/jobs', () => ({ message: 'x' }))));
+  await assert.rejects(input(broken('status=failure', () => ({ message: 'x' }))));
+});
+
+await check('a deployment that timed out is read, and one that is far back is found', async () => {
+  const timedOut = [{ id: 1, sha: commit(2), status: 'timed_out', updated: at(5), jobs: [['phone', 'timed_out', at(5)]] }, { id: 2, sha: commit(1), status: 'success', updated: at(1), jobs: every(at(1)) }];
+  assert.equal(lastFinished('phone', (await readHistory({ get: github(timedOut), runId: 9, attempt: 1 })).jobs).conclusion, 'timed_out');
+  const skipped = Array.from({ length: 220 }, (_, i) => ({ id: 100 + i, sha: commit(3), status: 'success', updated: at(8), jobs: [] }));
+  const { jobs } = await readHistory({ get: github([...skipped, { id: 1, sha: commit(1), status: 'success', updated: at(1), jobs: every(at(1)) }]), runId: 9, attempt: 1 });
+  assert.equal(lastFinished('phone', jobs)?.sha, commit(1), 'the third page');
+});
+
 await check('of the run itself only earlier attempts are read', async () => {
   const runs = [{ id: 9, sha: commit(2), status: 'in_progress', updated: at(9), jobs: [['api', 'success', at(7), 1], ['phone', 'failure', at(8), 2]] }, { id: 1, sha: commit(1), status: 'success', updated: at(1), jobs: every(at(1)) }];
-  const history = await readHistory({ get: github(runs), runId: '9', attempt: '2' });
+  const { jobs: history } = await readHistory({ get: github(runs), runId: '9', attempt: '2' });
   assert.equal(lastFinished('api', history).sha, commit(2));
   assert.equal(lastFinished('phone', history).sha, commit(1));
-  assert.ok((await readHistory({ get: github(runs), runId: '9', attempt: undefined })).every((item) => item.sha === commit(1)), 'without a number no attempt of this run is trusted');
+  assert.ok((await readHistory({ get: github(runs), runId: '9', attempt: undefined })).jobs.every((item) => item.sha === commit(1)), 'without a number no attempt of this run is trusted');
 });
 
 await check('GitHub is asked three times, and then it is an error, not an empty answer', async () => {
@@ -324,6 +598,14 @@ await check('GitHub is asked three times, and then it is an error, not an empty 
   const seen = [];
   assert.deepEqual(await reader([{ ok: false, status: 502 }, new Error('reset'), good], seen)('x'), { jobs: [] });
   assert.deepEqual(seen[0], ['https://api.example.test/repos/o/r/x', 'Bearer t']);
+  // A question that is never answered ends after 20 seconds.
+  const real = AbortSignal.timeout;
+  let signal = null;
+  try {
+    AbortSignal.timeout = (ms) => ({ ms });
+    await githubReader({ api: 'x', repository: 'o/r', token: 't', fetchImpl: async (_, options) => { signal = options.signal; return good; } })('x');
+  } finally { AbortSignal.timeout = real; }
+  assert.deepEqual(signal, { ms: 20_000 });
   await assert.rejects(reader([{ ok: false, status: 403 }, { ok: false, status: 403 }, { ok: false, status: 403 }, good])('x'), /403/);
 });
 
@@ -353,6 +635,7 @@ await check('the command decides from real commits, and deploys everything when 
     git('mv', 'app/api/src/moved.ts', 'moved.ts');
     const missed = change('app/supabase/migrations/0300_x.sql');
     const target = change('app/web/x.ts', 'app/voice-livekit/tests/test_é.py');
+    git('update-ref', 'refs/remotes/origin/main', target);
 
     const stub = path.join(dir, 'fetch.mjs');
     writeFileSync(stub, `import { readFileSync } from 'node:fs';
@@ -363,20 +646,20 @@ globalThis.fetch = async (url) => {
   return key ? { ok: true, json: async () => answers[key] } : { ok: false, status: 500 };
 };
 `);
-    const run = (sha, answers) => {
+    const run = (sha, answers, extra = {}) => {
       const files = Object.fromEntries(['ANSWERS', 'GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY'].map((name) => [name, path.join(dir, name)]));
       writeFileSync(files.ANSWERS, JSON.stringify(answers));
       writeFileSync(files.GITHUB_OUTPUT, '');
       writeFileSync(files.GITHUB_STEP_SUMMARY, '');
       const result = spawnSync(process.execPath, ['--import', pathToFileURL(stub).href, SCRIPT], {
-        cwd: repo, encoding: 'utf8', env: { ...process.env, ...files, TARGET_SHA: sha, GH_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '9', GITHUB_RUN_ATTEMPT: '1' },
+        cwd: repo, encoding: 'utf8', env: { ...process.env, ...files, TARGET_SHA: sha, GH_TOKEN: 't', GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '9', GITHUB_RUN_ATTEMPT: '1', DEPLOY_HOLD: '', ...extra },
       });
       return { ...result, output: readFileSync(files.GITHUB_OUTPUT, 'utf8'), summary: readFileSync(files.GITHUB_STEP_SUMMARY, 'utf8') };
     };
     const jobs = NAMES.map((name) => ({ name: TARGETS[name].job, status: 'completed', conclusion: 'success', completed_at: at(1), run_attempt: 1, steps: [{}] }));
     const answers = (sha) => ({
-      'status=success': { workflow_runs: [{ id: 1, updated_at: at(1), display_title: `Deploy (Fly) ${sha}` }] },
-      'runs?status=': { workflow_runs: [] },
+      'status=success': { workflow_runs: [{ id: 1, status: 'completed', updated_at: at(1), display_title: `Deploy (Fly) ${sha}` }] },
+      'deploy-fly.yml/runs?': { workflow_runs: [] },
       'runs/1/jobs': { jobs },
     });
     // The merge before this one moved a file out of app/api and added a migration, and was never deployed.
@@ -392,6 +675,57 @@ globalThis.fetch = async (url) => {
     assert.equal(silent.status, 0, silent.stderr);
     assert.equal(silent.output, 'api=true\nvoice=true\nphone=true\nphone_inbound=true\ndatabase=true\n');
     assert.match(silent.stdout, /::warning::the earlier deployments could not be read/);
+    // An app is held: the answer stays, the job itself tests the hold, and the summary says it.
+    const heldRun = run(target, answers(live), { DEPLOY_HOLD: 'phone-voice' });
+    assert.equal(heldRun.output, found.output);
+    assert.match(heldRun.summary, /Held by the repository variable DEPLOY_HOLD: phone-voice\./);
+    const wrongHold = run(target, answers(live), { DEPLOY_HOLD: 'phone' });
+    assert.notEqual(wrongHold.status, 0);
+    assert.equal(wrongHold.output, '', 'nothing is deployed while a hold cannot be understood');
+    // The first part that fits an address answers it, so the special answers stand before the general ones.
+    // This run again: what its first attempt deployed is live, and the run is not another run.
+    const again = { 'status=failure': { workflow_runs: [{ id: 9, status: 'completed', run_attempt: 2, updated_at: at(2), display_title: `Deploy (Fly) ${target}` }] }, 'runs/9/jobs': { jobs: jobs.map((one) => ({ ...one, completed_at: at(2) })) }, ...answers(live) };
+    assert.equal(run(target, again, { GITHUB_RUN_ATTEMPT: '2' }).output, 'api=false\nvoice=false\nphone=false\nphone_inbound=false\ndatabase=false\n');
+    assert.equal(run(target, again).output, found.output, 'the first attempt has none before it');
+
+    // A bad commit is being deployed, and this commit puts the files back as they are live.
+    git('checkout', '-q', '-b', 'fix', target);
+    const broken = change('app/api/src/a.ts');
+    git('revert', '--no-edit', broken);
+    const fixed = git('rev-parse', 'HEAD');
+    const later = change('app/web/y.ts');
+    git('update-ref', 'refs/remotes/origin/main', later);
+    const detectJob = { name: 'detect', status: 'completed', conclusion: 'success', run_attempt: 1, steps: [{}] };
+    const during = (sha, jobsNow) => ({ 'status=in_progress': { workflow_runs: [{ id: 5, status: 'in_progress', event: 'workflow_run', run_attempt: 1, updated_at: at(3), display_title: `Deploy (Fly) ${sha}` }] }, 'runs/5/jobs': { jobs: jobsNow }, ...answers(target) });
+    const nothing = 'api=false\nvoice=false\nphone=false\nphone_inbound=false\ndatabase=false\n';
+    assert.equal(run(fixed, answers(target)).output, nothing);
+    const revert = run(fixed, during(broken, [detectJob]));
+    assert.equal(revert.output, 'api=true\nvoice=false\nphone=false\nphone_inbound=false\ndatabase=true\n');
+    assert.match(revert.summary, /\w{9} is still being deployed and differs from this commit/);
+    assert.equal(run(broken, during(later, [detectJob])).output, nothing, 'the newer run answers for it');
+    assert.equal(run(broken, during(later, [])).output, 'api=true\nvoice=false\nphone=false\nphone_inbound=false\ndatabase=true\n', 'it has not begun');
+
+    // What git cannot tell is not "nothing changed" or "already contained".
+    const here = process.cwd();
+    try {
+      process.chdir(repo);
+      assert.equal(realGit.contains(target, live), true);
+      assert.equal(realGit.contains(live, target), false);
+      assert.equal(realGit.contains(commit(7), live), false);
+      assert.equal(realGit.contains(live, commit(7)), false);
+      assert.equal(realGit.changed(commit(7), live), null);
+      assert.equal(realGit.onMain(live), true);
+      assert.equal(realGit.onMain(commit(7)), false);
+      git('update-ref', '-d', 'refs/remotes/origin/main');
+      assert.equal(realGit.onMain(live), null);
+    } finally { process.chdir(here); }
+    // The live commit is there, but its files are not: git finds the history and fails on the comparison.
+    const tree = git('rev-parse', `${missed}^{tree}`);
+    rmSync(path.join(repo, '.git', 'objects', tree.slice(0, 2), tree.slice(2)), { force: true });
+    const unreadable = run(later, answers(missed));
+    assert.equal(unreadable.output, 'api=true\nvoice=true\nphone=true\nphone_inbound=true\ndatabase=true\n');
+    assert.match(unreadable.summary, /the changes since \w{9} could not be read/);
+
     const bad = run('main; echo x', answers(live));
     assert.notEqual(bad.status, 0);
     assert.equal(bad.output, '');

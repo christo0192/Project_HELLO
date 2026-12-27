@@ -34,6 +34,11 @@ run-name: Deploy (Fly) ${{ github.event.workflow_run.head_sha || github.sha }}
 #  - Deploys only the service(s) with changed sources (scripts/deploy-scope.mjs: path
 #    diff since the service's last successful deploy; tests and .md files that reach no
 #    image do not count). Whatever cannot be read or is not known is deployed.
+#  - The repository variable DEPLOY_HOLD holds apps back: the names of the apps (api,
+#    browser-voice, phone-voice, phone-inbound) with spaces between them. An automatic run
+#    skips the deploy job of a held app, and the first merge after the hold catches up. A
+#    manual run ignores it, migrations are never held, and an unknown name stops the run.
+#    Not set means no hold. docs/runbooks/phase6-testing-ci.md §7b has the commands.
 #  - Third-party and first-party actions are pinned to immutable full commit
 #    SHAs (no floating tags, no @master), consistent with repo hardening policy.
 #  - Database migrations are applied before ANY application deploy. A failed or
@@ -161,6 +166,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           TARGET_SHA: ${{ steps.sha.outputs.sha }}
           GH_TOKEN: ${{ github.token }}
+          # Only checked and named in the summary here. The deploy jobs test the variable themselves.
+          DEPLOY_HOLD: ${{ vars.DEPLOY_HOLD }}
         run: |
           set -euo pipefail
           sha='${{ steps.sha.outputs.sha }}'
@@ -197,6 +204,10 @@ jobs:
           # A migration that was added since the last successful migration job, or any application release, sets
           # database=true, so pending migrations always converge first.
           node .deploy-tools/scripts/deploy-scope.mjs
+          # A missing answer would skip its job, and the run would still be green.
+          for name in api voice phone phone_inbound database; do
+            grep -qE "^${name}=(true|false)$" "$GITHUB_OUTPUT" || { echo "::error::deploy-scope.mjs gave no answer for ${name}"; exit 1; }
+          done
           # On-demand orchestration signal per voice app, read from the checked-out
           # Fly config's [env]. ON iff `WORKER_ORCHESTRATION = "worker"` (the exact
           # string the worker runtime gates on). Absent/"off"/other ⇒ OFF, and the
@@ -313,7 +324,7 @@ jobs:
 
   deploy-api:
     needs: [detect, migrate-production]
-    if: needs.detect.outputs.api == 'true'
+    if: needs.detect.outputs.api == 'true' && (github.event_name == 'workflow_dispatch' || !contains(format(' {0} ', vars.DEPLOY_HOLD), ' api '))
     runs-on: ubuntu-latest
     concurrency:
       group: fly-deploy-api
@@ -340,7 +351,7 @@ jobs:
 
   deploy-browser-voice:
     needs: [detect, migrate-production]
-    if: needs.detect.outputs.voice == 'true'
+    if: needs.detect.outputs.voice == 'true' && (github.event_name == 'workflow_dispatch' || !contains(format(' {0} ', vars.DEPLOY_HOLD), ' browser-voice '))
     runs-on: ubuntu-latest
     concurrency:
       group: fly-deploy-browser-voice
@@ -457,7 +468,7 @@ jobs:
 
   deploy-phone-voice:
     needs: [detect, migrate-production]
-    if: needs.detect.outputs.phone == 'true'
+    if: needs.detect.outputs.phone == 'true' && (github.event_name == 'workflow_dispatch' || !contains(format(' {0} ', vars.DEPLOY_HOLD), ' phone-voice '))
     runs-on: ubuntu-latest
     concurrency:
       group: fly-deploy-phone-voice
@@ -557,6 +568,7 @@ jobs:
     if: >-
       !cancelled() &&
       needs.detect.outputs.phone_inbound == 'true' &&
+      (github.event_name == 'workflow_dispatch' || !contains(format(' {0} ', vars.DEPLOY_HOLD), ' phone-inbound ')) &&
       needs.migrate-production.result == 'success' &&
       (needs.deploy-api.result == 'success' || needs.deploy-api.result == 'skipped')
     runs-on: ubuntu-latest
