@@ -236,8 +236,7 @@ class TestTheInboundLists(unittest.TestCase):
 
     LISTS = inbound_lists.HeardByTheSharedReader
     #: Not heard during the questions (`main` hears none of them either).
-    PASSED = (
-        "I am free now, but don't call me again after today.", "I am not interested, please don't call me later.")
+    PASSED = ("I am not interested, please don't call me later.",)
 
     def test_a_removal_is_heard_whatever_the_time(self):
         for text in self.LISTS.WHATEVER_THE_TIME:

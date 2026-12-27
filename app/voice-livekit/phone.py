@@ -11559,7 +11559,8 @@ def classify_inbound_midcall_withdrawal(
     customers say, told about the job, is nothing in either direction."""
     if phone_inbound.tells_what_customers_say(text) and classify_outbound_midcall_withdrawal(text) is None:
         return None
-    text = phone_inbound.no_to_the_job_and_the_calls(phone_inbound.mat_in_front(text))
+    text = phone_inbound.no_to_the_job_and_the_calls(
+        phone_inbound.with_again_for_the_time(phone_inbound.mat_in_front(text)))
     said = phone_inbound.without_a_denial(text)
     if said != str(text or "") and not phone_inbound.tells_of_others(text):
         return classify_inbound_midcall_withdrawal(said, shared) if said.strip(" ,.!?;:") else None
@@ -12193,6 +12194,9 @@ _BEFORE_THE_ORDER_RE = re.compile(
     r"(?=(?:(?:please|kindly|so|and|just)\W+)*(?:stop|don't|do not|never|remove|delete|take|no more)\b)", re.IGNORECASE)
 
 
+_US_AND_OURS_RE = re.compile(r"\bus\b|\bour (?:phone |mobile )?number\b", re.IGNORECASE)
+
+
 def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     """`classify_midcall_withdrawal` on a call we made, with a stop split in two.
 
@@ -12201,7 +12205,12 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     as well belong to a customer the caller tells us about; these people sell on
     the phone. That one gets the confirmation question, as on a call they made.
     """
-    text = phone_inbound.no_to_the_job_and_the_calls(phone_inbound.mat_in_front(text))
+    if phone_inbound.STOP_THESE_CALLS_RE.search(str(text or "")) and not phone_inbound.tells_of_others(text):
+        beside = phone_inbound.STOP_THESE_CALLS_RE.sub("", str(text)).strip(" ,.!?;:")
+        found = classify_outbound_midcall_withdrawal(beside) if beside else None
+        return found if found in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) else MIDCALL_UNSURE
+    text = phone_inbound.no_to_the_job_and_the_calls(
+        phone_inbound.with_again_for_the_time(phone_inbound.mat_in_front(text)))
     value = _wd_normalise(text)
     said = phone_inbound.without_a_denial(value)
     if said != value and not phone_inbound.tells_of_others(value):
@@ -12226,6 +12235,11 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
         return MIDCALL_UNSURE
     if found is None and phone_inbound.wishes_us_gone(value) and not is_callback_request(value):
         return MIDCALL_UNSURE
+    if found is None and _US_AND_OURS_RE.search(value) and not phone_inbound.tells_of_others(value):
+        # "Stop calling us", "remove our number": the whole turn, as with "me".
+        mine = _US_AND_OURS_RE.sub(lambda one: "me" if one[0].lower() == "us" else "my number", value)
+        if classify_midcall_withdrawal(mine) == MIDCALL_OPT_OUT and _only_a_stop(mine, sure=True):
+            return MIDCALL_UNSURE
     if found is None and not is_callback_request(value):
         # "I'm at a wedding, everybody is waiting, don't call me again, okay?"
         last = phone_inbound.the_order_at_the_end(value)
@@ -12242,6 +12256,41 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
             phone_inbound.nothing_but_the_order(value)):
         return found
     return MIDCALL_UNSURE
+
+
+def unsure_holds_an_order(text: Any, read: "Callable[[Any], str | None]") -> bool:
+    """Whether a turn that got the check question holds an order about our calls
+    or their number. Then silence on that question is no answer, and the order
+    stands. ``read``: the reader of the leg; the shared reader counts beside it.
+    False for a turn that leaves the calls open, for a story, for words of
+    somebody else, and for another number, another role or messages."""
+    value = str(text or "")
+    if ((phone_inbound.tells_of_others(value) and not _ONLY_FAMILY_RE.fullmatch(value))
+            or phone_inbound.tells_what_customers_say(value)):
+        return False
+    value = phone_inbound.without_a_question(value)
+    plain = phone_inbound.with_again_for_the_time(phone_inbound.mat_in_front(value))
+    if _UNSURE_STORY_RE.search(plain) or phone_inbound.leaves_the_calls_open(plain):
+        return False  # "I would like you to ..." is gone from `plain`
+    if _NAME_OFF_THE_LIST_RE.search(plain):
+        return True
+    if not (gate_reply_is_a_stop(value) or gate_reply_is_a_stop(plain)):
+        return False
+    return phone_inbound.asks_for_the_list(plain) or any(MIDCALL_OPT_OUT in (read(part), classify_midcall_withdrawal(part)) for part in (
+        plain, *re.split(r"[.,!?;:\u0964]+|\b(?:and|so|but|because|aur|lekin|par|isliye)\b", plain)) if part.strip())
+
+
+_NAME_OFF_THE_LIST_RE = re.compile(
+    r"\b(?<!not )(?<!n't )(?<!never )(?:take|remove|delete|strike|get) my (?:name|number|details|contact) (?:off|from|out of) (?:the|your|this) (?:(?:calling|call|contact|phone) )?list\b(?! of\b)", re.IGNORECASE)
+#: Their family is in it, and nobody who speaks or works: "my mother is ill".
+_ONLY_FAMILY_RE = re.compile(
+    r"(?is)(?=.*\b(?:my|our) (?:mother|father|mom|mum|dad|wife|husband|son|daughter|baby|child|kid|kids|children|brother|sister|family|parents|grandmother|grandfather)\b)"
+    r"(?!.*\b(?:sa(?:y|ys|id|ying)|t(?:ell|ells|old|elling)|ask(?:s|ed|ing)?|shout(?:s|ed|ing)?|repl(?:y|ies|ied)|answer(?:s|ed)?|want(?:s|ed)|customers?|clients?|leads?|people|manager|boss|he|she|they)\b).*")
+#: "The second time I rang, don't call me again": what they were told at work.
+_UNSURE_STORY_RE = re.compile(
+    r"\b(?:i|we) (?:rang|called|phoned|dialled|dialed|messaged|visited|met|pitched|explained|used to|would|heard|hear|got|had)\b(?! (?:enough|a job|another|a new|an offer|you|told|like|love|prefer|rather|appreciate|request|be (?:glad|grateful|happy|thankful|obliged)))|"
+    r"\b(?:am|are|got|get) used to\b|\b(?:hear|get|got|heard) (?:this|that|it|these|those)\b|\b(?:that|this|it) (?:is|was|happens) (?:\w+ )?(?:normal|common|usual|every day|daily|part of)\b|"
+    r"\b(?:when|whenever|once|every time|the (?:first|second|third|last) time)\b", re.IGNORECASE)
 
 
 def _a_decline_with_a_request(found: str | None, value: str) -> bool:
