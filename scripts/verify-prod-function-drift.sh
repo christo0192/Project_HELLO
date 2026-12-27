@@ -182,6 +182,8 @@
 # are new (a missing one fails the regprocedure cast), pinned on the number they read by, on the claim each one wraps
 # and on the answer that stops a second reply. It also re-declares the booking rules at dial time (0246 + one marked
 # hunk), pinned on `whatsapp_natural_hold`; no earlier body contains it. Appended at the end only.
+# 0265 (M065, a caller's own time) re-declares the booking writer (0257 + marked blocks). Its line stands after the
+# lines of 0257 and is pinned on `M065 inbound own time`; no earlier body contains it.
 #
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
@@ -351,6 +353,7 @@ CHECKS=(
   "screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)|M065 inbound"
   "screening_v2.whatsapp_plan(timestamptz,integer,integer,integer,boolean,text[])|M065 inbound"
   "screening_v2.confirm_candidate_voice_callback(uuid,timestamptz,timestamptz)|M065 inbound"
+  "screening_v2.schedule_phone_appointment(uuid,timestamptz,timestamptz,text,uuid,integer,timestamptz)|M065 inbound own time"
   "screening_v2.phone_inbound_mark_bridged(text,timestamptz)|not_answered"
   "screening_v2.phone_inbound_bot_lost(text,timestamptz)|greeted_at = p_now"
   "screening_v2.phone_inbound_guard_hold(uuid)|phone_inbound_unbridged_guard"
