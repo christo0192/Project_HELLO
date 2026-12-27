@@ -549,6 +549,9 @@ PASSED_DURING = _PASSED + (
     "Don't call me on this number again, call my other number.",
     "I am not interested in this, she said, stop calling me.", "I stop calling a lead after five tries.",
     "If there is no answer I don't call back.",
+    # Stories from a sales job: `tells_what_customers_say`.
+    "Once a lady shouted, stop calling me, and I apologised.", "People often say take me off your list, that is normal in sales.",
+    "ग्राहक बोलते हैं मुझे कॉल मत करो, मैं माफी मांगता हूँ।",
 )
 
 
