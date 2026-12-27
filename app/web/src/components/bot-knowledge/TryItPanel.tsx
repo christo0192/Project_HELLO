@@ -2,7 +2,7 @@
  * Bot knowledge (M057), Try it: a test chat that runs the bots' real prompt and filters with the chosen
  * bot, job, situation and drafts-or-live knowledge. Under each reply: the knowledge it had, a pay or
  * website line the system added, any sentence the filters removed (with the reason in plain words), and
- * the time taken. Nothing is sent on WhatsApp and nothing is stored: "Start again" makes no request.
+ * the time taken. An admin also sees the source and section an answer came from (Sources). Nothing is sent on WhatsApp and nothing is stored: "Start again" makes no request.
  *
  * Each reply shows the WhatsApp messages as the candidate gets them (the API sends real wording: the
  * standard lines, a confirmation with its buttons, the booking link with a sample address and a note),
@@ -393,6 +393,8 @@ function TryReply({
 }) {
   const dropped = Array.isArray(response.dropped) ? response.dropped : [];
   const given = Array.isArray(response.items_given) ? response.items_given : [];
+  // Only the API's admin answer has these (S20); the bot's own statement, one line per section it used.
+  const from = Array.isArray(response.answer_from) ? response.answer_from.filter((f) => f && typeof f.section === 'string' && f.section.trim() !== '') : [];
   const messages = (Array.isArray(response.messages) ? response.messages : []).filter((m) => !isPlaceholder(m));
   const seconds = (Math.max(0, response.ms ?? 0) / 1000).toFixed(1);
   const note = outcomeLine(response);
@@ -431,7 +433,7 @@ function TryReply({
       <div className="flex flex-wrap items-center gap-1.5 text-meta text-ink-secondary">
         <span>Used:</span>
         {given.length === 0 ? (
-          <span>{COPY.tryNoKnowledge}</span>
+          <span>{from.length > 0 ? COPY.trySourcesOnly : COPY.tryNoKnowledge}</span>
         ) : (
           given.map((g) => (
             <StatusBadge key={g.id} tone="ink-2" dot={false} wrap className="max-w-full break-words [overflow-wrap:anywhere]">
@@ -441,6 +443,12 @@ function TryReply({
         )}
       </div>
       <ul className="space-y-1 text-meta text-ink-secondary">
+        {from.map((f, i) => (
+          <li key={i} className="break-words [overflow-wrap:anywhere]">
+            {COPY.tryAnswerFrom} {[f.source, f.section].filter((x) => typeof x === 'string' && x.trim() !== '').join(', ')}
+          </li>
+        ))}
+        {response.sources_unread === true && <li>{COPY.trySourcesUnread}</li>}
         {response.pay_item_id && <li>{COPY.tryPayLine}</li>}
         {response.website_sent && <li>{COPY.tryWebsite}</li>}
         {payNotSent && (
