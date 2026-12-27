@@ -3,7 +3,7 @@
  * `error` reads a failure as "there is none" or "saved". In the files below every call's error is looked at, or the
  * call goes through lib/db-checked.ts; this test reads the source and refuses a new one that does neither.
  *
- * To fix a finding: `mustRead` / `mustWrite` when the answer decides something, `tryWrite` for a side write, or take
+ * To fix a finding: `mustRead` when the answer decides something, `tryWrite` for a side write, or take
  * `error` and use it. A place where a failure is really harmless goes into ALLOWED, with the reason.
  */
 import { readFileSync } from 'node:fs';

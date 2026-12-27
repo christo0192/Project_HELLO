@@ -20,7 +20,9 @@ Database: migration `0182_staff_access_check.sql`. CI proof: `scripts/test-staff
 
 The two `SLOW` settings only log (`lib/slow-log.ts`). At most 30 lines a minute and per machine for each of
 the two, 5 for one name; the rest is counted in one `..._held_back` line. The health check (`/api/health`) and the
-chat's held-open poll are left out. `status` 0 = no answer came.
+chat's held-open poll are left out. `status` 0 = no answer came. A read that lost its connection or was answered
+with 503 or 520 is tried again after 1, 2 and 4 seconds; those waits are in the total of `request_slow` and not in
+its database time.
 
 `AUTH_VERIFY_MODE=local` falls back to the remote path (Supabase Auth `getUser`, then
 `resolve_allowlist_access`) whenever it cannot decide: the key set is down or slow, the token's

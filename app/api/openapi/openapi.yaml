@@ -14016,7 +14016,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DSARExportEnvelope'
         '400':
-          description: Request validation failed or DSAR is not an export type.
+          description: Request validation failed, or the DSAR is not an export type, or it was rejected or cancelled.
           content:
             application/json:
               schema:
@@ -29398,8 +29398,12 @@ components:
 
     DSARTranscriptItem:
       type: object
-      required: [speaker, text, turn_index, created_at]
+      required: [session_id, speaker, text, turn_index, created_at]
       properties:
+        session_id:
+          type: string
+          format: uuid
+          description: The call the turn belongs to.
         speaker:
           type: string
         text:

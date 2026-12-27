@@ -2,11 +2,10 @@
  * db-checked.ts: a database call whose failure cannot pass unnoticed.
  *
  * supabase-js answers a failed call with `{ data: null, error }` and does not throw, so a caller that takes only
- * `data` reads a failure as "no such row", and one that takes nothing reads it as "saved". Three ways to ask:
+ * `data` reads a failure as "no such row", and one that takes nothing reads it as "saved". Two ways to ask:
  *
- *  - `mustRead`:  the answer decides something. A failure throws; the queue, the route or the person tries again.
- *  - `mustWrite`: the main action is not done without this write. A failure throws.
- *  - `tryWrite`:  a side write. A failure is logged and answered with `false`; the main action goes on.
+ *  - `mustRead`: the answer decides something. A failure throws; the queue, the route or the person tries again.
+ *  - `tryWrite`: a side write. A failure is logged and answered with `false`; the main action goes on.
  *
  * `name` is a fixed word of ours, never a value from the call. The line names it and the database's own error code
  * and nothing else, because a driver message can quote the row.
@@ -58,16 +57,6 @@ export async function mustRead<R extends DbResult>(name: string, query: PromiseL
     throw new DbCallError(name, error);
   }
   return error ? null : data;
-}
-
-/** Throws {@link DbCallError} when the write failed; otherwise what the write returned. */
-export async function mustWrite<R extends DbResult>(name: string, query: PromiseLike<R>): Promise<R['data']> {
-  const { data, error } = await query;
-  if (error) {
-    logDbError('error', name, error);
-    throw new DbCallError(name, error);
-  }
-  return data;
 }
 
 /** True when the write was accepted. Never throws: a lost connection is logged like a refused write. */

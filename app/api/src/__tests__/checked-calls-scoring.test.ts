@@ -72,10 +72,9 @@ describe('scoring a finished screening', () => {
     await expect(runAssessment(SESSION)).resolves.toMatchObject({ id: 'a' });
   });
 
-  it('a saved card stays a success when only the "scored" mark fails, and the failure is logged', async () => {
-    db.current.on('update call_sessions', FAIL);
+  it('a scored session is not written again: the table would refuse a second end reason', async () => {
     await expect(runAssessment(SESSION)).resolves.toMatchObject({ id: 'a' });
-    expect(lines.join('\n')).toContain('assessment_done_mark');
+    expect(db.current.of('update', 'call_sessions')).toEqual([]);
   });
 });
 

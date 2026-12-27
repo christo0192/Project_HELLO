@@ -665,6 +665,7 @@ export async function exportDSAR(
       //           recruiter scoring config)
     })),
     transcripts: transcripts.map((t: any) => ({
+      session_id: t.session_id,
       speaker: t.speaker,
       text: t.text,
       turn_index: t.turn_index,
@@ -675,8 +676,8 @@ export async function exportDSAR(
       file_name: r.file_name,
       mime_type: r.mime_type,
       created_at: r.created_at,
-      // Excluded: file_path (internal), text_extracted (may contain PII);
-      // in practice, the full text IS the candidate's data so include it
+      // Excluded: file_path (internal). The full text IS the candidate's data, so it is included;
+      // the route hands it to admins only (redactDSARExport).
       text_extracted: r.text_extracted,
     })),
     recordings,
@@ -698,7 +699,8 @@ export async function exportDSAR(
     actorId: exportedBy ?? dsar.requestedBy,
     entityType: 'candidate',
     entityId: dsar.candidateId,
-    details: { dsar_id: dsarId, recording_data_included: recordingDataIncluded },
+    // The words of the calls are in every export; the consent decides about the recording files only.
+    details: { dsar_id: dsarId, recording_data_included: recordingDataIncluded, call_words_included: true },
     outcome: 'success',
   }, clientOverride);
 

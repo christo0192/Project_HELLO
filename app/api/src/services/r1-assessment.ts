@@ -1300,7 +1300,8 @@ async function loadScoringInputs(
   const { data: role, error: roleError } = session.role_id
     ? await client.from('roles').select('title').eq('id', session.role_id).maybeSingle()
     : { data: null, error: null };
-  if (roleError) fail('r1_role_read_error');
+  // The title only helps the scorer: worth another attempt, not worth a round without a verdict.
+  if (roleError && !finalAttempt) fail('r1_role_read_error');
   const candidateName = typeof (candidate as { name?: unknown } | null)?.name === 'string'
     ? ((candidate as { name: string }).name)
     : null;

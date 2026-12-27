@@ -3,7 +3,7 @@
  * message carries anything from the call.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DbCallError, dbErrorCode, mustRead, mustWrite, tryWrite } from '../lib/db-checked.js';
+import { DbCallError, dbErrorCode, mustRead, tryWrite } from '../lib/db-checked.js';
 
 const failed = { data: null, error: { code: '57014', message: 'canceling statement: name = Asha', details: 'row (Asha)' } };
 const lines: string[] = [];
@@ -40,15 +40,6 @@ describe('mustRead', () => {
     expect(await mustRead('x_read', Promise.resolve(bare))).toBeNull();
     expect(lines).toEqual([]);
     await expect(mustRead('x_read', Promise.resolve(three))).rejects.toThrow('x_read');
-  });
-});
-
-describe('mustWrite', () => {
-  it('returns what was written, and throws when it was not', async () => {
-    expect(await mustWrite('x_write', Promise.resolve({ data: { id: 2 }, error: null }))).toEqual({ id: 2 });
-    await expect(mustWrite('x_write', Promise.resolve(failed))).rejects.toThrow(/^x_write$/);
-    // A write that had to return its row and did not is not a write.
-    await expect(mustWrite('x_write', Promise.resolve({ data: null, error: { code: 'PGRST116', details: '0 rows' } }))).rejects.toThrow('x_write');
   });
 });
 

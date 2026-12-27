@@ -382,8 +382,19 @@ describe.skipIf(!PGLITE_DIR)('candidate deletion on real SQL (PGlite, every migr
       expect(result!.sessions).toHaveLength(2);
       expect(result!.assessments).toHaveLength(2);
       expect(result!.transcripts.map((t: Row) => t.text).sort()).toEqual(['a', 'a', 'q', 'q']);
+      expect(new Set(result!.transcripts.map((t: Row) => t.session_id))).toEqual(new Set(result!.sessions.map((s: Row) => s.id)));
       expect(result!.resumes).toEqual([expect.objectContaining({ id: p.resume, file_name: 'cv.pdf', text_extracted: 'invented' })]);
       expect(await state(p.file)).toMatchObject({ request_status: 'fulfilled', reviewed_by: STAFF });
+    });
+
+    it('holds the words of every call of a person with more calls than one read asks for', async () => {
+      const p = await exportable();
+      await db.query(`with more as (insert into screening_v2.call_sessions (candidate_id, status) select $1, 'created' from generate_series(1, 101) returning id)
+        insert into screening_v2.transcript_turns (session_id, turn_index, speaker, text) select id, 0, 'candidate', 'more' from more`, [p.candidate]);
+      const result = await exportDSAR(p.file, client);
+      expect(result!.sessions).toHaveLength(103);
+      expect(result!.transcripts.filter((t: Row) => t.text === 'more')).toHaveLength(101);
+      expect(result!.transcripts).toHaveLength(105);
     });
 
     it('opened again, it stays fulfilled with its first date', async () => {

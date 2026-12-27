@@ -240,8 +240,8 @@ async function runAssessmentImpl(
     // A rescore runs ONLY on a session that reached completion. It deliberately
     // does NOT fall into the phone idempotent-completion reuse below: that path
     // collapses to a single row per session (`maybeSingle`), whereas a rescored
-    // session has SEVERAL. `assessment_done` (a prior score already flipped the
-    // reason) is the ordinary case here, so gate on `completed` alone.
+    // session has SEVERAL. The reason says nothing about an earlier score, so
+    // gate on `completed` alone.
     if (session.status !== 'completed') {
       throw new Error(ERR_SESSION_NOT_COMPLETED);
     }
@@ -254,8 +254,8 @@ async function runAssessmentImpl(
   } else if (!isCleanTerminal && !isCrashPartialTerminal) {
     // 0044: for the PHONE path only, an already-scored session is a SUCCESS,
     // not a refusal. Two legs racing a completion is the ordinary case a
-    // reconnect creates: the winner scores and flips `terminal_reason` to
-    // `assessment_done`, and the loser arrives here. Throwing would make the
+    // reconnect creates, and the loser may find a session that is no longer
+    // the clean one the winner scored. Throwing would make the
     // loser report a scoring failure for a screening that is, in fact,
     // scored — and the worker would then decline to claim a completion that
     // is legitimately owed.
@@ -834,18 +834,8 @@ async function runAssessmentImpl(
     assessmentLog.warn('unknown_event', { error_category: 'assessment_candidate_status_write_failed' });
   }
 
-  // VOI-08: best-effort non-concurrent repeat guard — transition the session's
-  // terminal_reason from conversation_complete to assessment_done AFTER a
-  // successful assessment insert.  Concurrent calls still have a TOCTOU race
-  // (no DB-level unique constraint on session_id in the assessments table),
-  // but all non-concurrent repeat calls are now rejected by the preflight.
-  // This is a bounded safe fix — no destructive migration required.
-  // The card is saved, so a failed write is only logged: failing here would score the call a second time.
-  await tryWrite('assessment_done_mark', supabase
-    .from('call_sessions')
-    .update({ terminal_reason: 'assessment_done' })
-    .eq('id', sessionId)
-    .eq('terminal_reason', 'conversation_complete'));
+  // The session keeps the reason it ended with: the table takes a terminal_reason once (0006), so a scored session
+  // cannot be marked here. A second phone scoring is stopped by `uq_assessments_phone_session`.
 
   // ── Ashby completion observer ─────────────────────────────────────────
   // This is the authoritative terminal path: we only reach here after the
