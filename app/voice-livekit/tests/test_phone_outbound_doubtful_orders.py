@@ -27,6 +27,12 @@ WILL_WE = (
 DENIED = (
     "I never told you to delete my number.", "I didn't ask you to stop calling.", "We never said stop calling us.",
     "Maine kabhi nahi kaha ki call mat karo.", "Maine nahi bola number delete karo.",
+    "I never gave you an order to delete my name.", "I never asked for my number to be deleted.", "We didn't make any request to remove our number.",
+)
+OUR_LIST_TOO = (
+    "Take me off the previous role and off your calling list.", "Remove me from the other position, and the list too.",
+    "Remove my name from the old application as well as your database.", "Drop me from the former role and from your records.",
+    "Take me off the second job's list and yours.", "Mujhe pichli job se hata dijiye aur aapki list se bhi.",
 )
 KEEP = (
     "Mera naam list se mat nikaliye.", "Mera number delete nahi karna hai.", "Number hatana mat.", "Mera naam nahi hatana please.",
@@ -74,6 +80,22 @@ WORK = (
 ASKED = (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE)
 
 
+#: Asked of us, and wanted done.
+WANTED = (
+    "Can't you remove my number?", "Why won't you just delete my name?", "Why haven't you removed my number?",
+    "Have you erased my number? Erase it now.", "Did you take my name off the list? Please remove it.",
+)
+#: The last sentence is the order, and nobody else is named as the speaker.
+AT_THE_END = (
+    "Look, my train is here, the kids are crying, don't ring me again, okay?",
+    "I sold insurance in Nagpur. The branch shut. I have settled now. Don't call me again.",
+    "The last round went well. Nobody wrote back. I have had enough. Remove my number, please.",
+)
+TOLD = (
+    "The parent said, don't call me again.", "A lead tells me, remove my number.", "The first client told me, stop calling me.",
+)
+
+
 class TestDoubtfulOrdersOnACallWeMade(unittest.TestCase):
     def gate(self, texts, stop):
         for text in texts:
@@ -87,9 +109,45 @@ class TestDoubtfulOrdersOnACallWeMade(unittest.TestCase):
             with self.subTest(text, at="questions"):
                 self.assertIn(phone.classify_outbound_midcall_withdrawal(text), wanted)
 
+    def test_a_request_beside_other_words_gets_the_question(self):
+        for text in WANTED + AT_THE_END:
+            with self.subTest(text):
+                self.assertEqual(phone.classify_outbound_midcall_withdrawal(text), phone.MIDCALL_UNSURE)
+        for text in TOLD + ("Did you delete my old application?", "Have you removed the first question?"):
+            with self.subTest(text):
+                self.assertIsNone(phone.classify_outbound_midcall_withdrawal(text))
+
+    def test_will_you_remove_my_number_is_an_order_before_the_questions(self):
+        for text in ("Will you remove my name?", "Would you erase my number?", "Hello, will you delete my number?"):
+            with self.subTest(text):
+                self.assertEqual(agent_mod.classify_answer_text(text), phone.CLASSIFY_OPT_OUT)
+        for text in WANTED[-2:]:
+            with self.subTest(text):
+                self.assertTrue(agent_mod._gate_words_are_a_stop(text))
+                self.assertTrue(agent_mod._gate_words_are_a_stop(text, inbound=True))
+
     def test_something_else_is_asked_about(self):
         self.gate(ELSEWHERE + HOURS + WILL_WE + DENIED, False)
-        self.during(ELSEWHERE + HOURS + WILL_WE + DENIED, (phone.MIDCALL_UNSURE,))
+        self.during(ELSEWHERE + HOURS + WILL_WE, (phone.MIDCALL_UNSURE,))
+
+    def test_they_never_ordered_it_and_the_call_goes_on(self):
+        """The check question would make a stop of a hang-up."""
+        self.during(DENIED, (None,))
+        for text in DENIED:
+            with self.subTest(text, inbound=True):
+                self.assertIsNone(phone.classify_inbound_midcall_withdrawal(text, shared=agent_mod.classify_answer_text))
+                self.assertFalse(agent_mod._gate_words_are_a_stop(text, inbound=True))
+        for text in ("I never told you to stop calling, but now delete my number.", "I never asked you to call. Delete my name."):
+            with self.subTest(text):
+                self.assertIsNotNone(phone.classify_outbound_midcall_withdrawal(text))
+                self.assertTrue(agent_mod._gate_words_are_a_stop(text))
+
+    def test_our_list_beside_the_old_role_is_a_stop(self):
+        for text in OUR_LIST_TOO:
+            for inbound in (False, True):
+                with self.subTest(text, inbound=inbound):
+                    self.assertTrue(agent_mod._gate_words_are_a_stop(text, inbound=inbound))
+            self.during((text,), (phone.MIDCALL_UNSURE, phone.MIDCALL_OPT_OUT))
 
     def test_keep_my_number_is_nothing(self):
         self.gate(KEEP, False)

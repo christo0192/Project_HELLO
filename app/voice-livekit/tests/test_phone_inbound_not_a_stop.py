@@ -108,7 +108,8 @@ class NotAStop(unittest.TestCase):
         self.check(HINDI_REMOVE, gate=True, during=(STOP, CHECK))
 
     def test_a_denial_and_a_question_are_asked_about(self):
-        self.check(DENIALS + WILL_YOU, gate=False, during=(CHECK,))
+        self.check(DENIALS, gate=False, during=(None,))  # no order and no doubt: the call goes on
+        self.check(WILL_YOU, gate=False, during=(CHECK,))
         self.check(REAL_ORDERS, gate=True, during=(STOP, CHECK))
 
     def test_an_answer_about_their_work_is_no_denial(self):

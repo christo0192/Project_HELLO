@@ -69,6 +69,31 @@ class TakenBack(unittest.IsolatedAsyncioTestCase):
                 _, _, phases = await self.run_call(text, "Hmm.", judge=None)
                 self.assertIn("not_the_candidate", phases)
 
+    async def test_a_denied_wrong_number_is_nothing(self):
+        """Asked twice, they say it is NOT the wrong number and who they are."""
+        for text in ("No no, this isn't a wrong number. I'm Priya.", "It is not the wrong number, my name is Priya.",
+                     "You have not got the wrong number, this is Priya.", "Arre galat number nahi hai, main Priya bol rahi hoon.",
+                     "नहीं, रॉन्ग नंबर नहीं है, मैं प्रिया बोल रही हूँ।"):
+            for first in ("Hmm, what?", text):
+                with self.subTest(first=first, second=text):
+                    case, _, phases = await self.run_call(first, text, judge=gate_judge.INTENT_IDENTITY_CONFIRMED)
+                    self.assertFalse(case.client.kw(DEFER))
+                    self.assertNotIn("not_the_candidate", phases)
+                    self.assertIn(gate_case.CONSENT, case.h.spoken)
+        # At the first question already, and for a thought or a question as well.
+        for text in ("I'm Priya. I thought this was a wrong number.", "I had assumed it was a wrong call. I'm Priya.", "I'm Priya, is this a wrong number?",
+                     "No, it isn't a wrong number, I am Priya.", "Mujhe laga wrong number hai. Main Priya bol rahi hoon.", "I'm Priya, not a wrong number."):
+            with self.subTest(first=text):
+                case, _, phases = await self.run_call(text, judge=gate_judge.INTENT_IDENTITY_CONFIRMED)
+                self.assertEqual(sum("Priya" in line and line.endswith("?") for line in case.h.spoken), 1, case.h.spoken)
+                self.assertNotIn("not_the_candidate", phases)
+                self.assertIn(gate_case.CONSENT, case.h.spoken)
+        for text in ("I'm Priya, you have the wrong number.", "I'm Priya. I think you've got the wrong number.",
+                     "I'm Priya, I thought it was a wrong number and it is a wrong number."):
+            self.assertFalse(inbound.says_i_am_them(text, NAMES), text)
+        for text in ("Not a wrong number, is it?", "Isn't it a wrong number?", "It's not a wrong number.", "Wrong number, this isn't Priya."):
+            self.assertEqual(inbound.without_a_denied_wrong_number(text), text)
+
     async def test_a_wrong_number_that_stays_one(self):
         for text in ("Yes, wrong number.", "I thought it was a wrong number. Yes, this is Rohan.", "I thought it was the wrong number. Yes, she's out."):
             for judge in (None, gate_judge.INTENT_WRONG_PERSON, gate_judge.INTENT_UNCLEAR):

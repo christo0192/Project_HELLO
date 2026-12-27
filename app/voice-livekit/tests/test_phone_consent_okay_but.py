@@ -51,12 +51,14 @@ FEELINGS = (
     "Hello, I am very well. How about you?", "Doing good, what about yourself?", "All good here. How are you doing today?",
     "I'm not bad, thanks.", "Main theek hoon.", "Main bilkul theek hoon, aap kaise hain?", "Sab badhiya aap batao.", "Sab badhiya.", "Sab theek hai, aap bataiye.",
     "Haan, main badhiya hoon.", "मैं ठीक हूं।", "सब बढ़िया, आप कैसे हैं?", "Good morning, I'm good. How was your weekend?",
+    "I'm okay.", "I am alright.", "All good.", "I'm good only, tell me.", "I am okay only, you tell me.", "I'm quite fine sir.",
+    "Main theek hi hoon, bataiye.",
 )
 #: ... and then agree, or speak of the call.
 FEELINGS_AND_A_YES = (
     "I'm fine, yes, go ahead.", "I'm good, please continue.", "I'm good, thanks. Yes, that's okay.", "I'm fine. Sure.",
     "I'm fine with that.", "I'm okay with the recording.", "I'm good to go.", "I'm good, okay.", "I'm doing well, you can record it.",
-    "Fine.", "That's fine.", "Yes, I'm good.", "I'm okay.", "All good.",
+    "Fine.", "That's fine.", "Yes, I'm good.", "Yes, I'm okay, tell me.",
 )
 
 

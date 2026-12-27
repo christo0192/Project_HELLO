@@ -889,8 +889,8 @@ _FEEL_THANKS = r"(?:(?:thanks|thank you|thank u|shukriya|dhanyavaad|dhanyawad|�
 _FEEL_BACK = (
     r"(?:(?:and|aur|और) )?(?:(?:how|what) about (?:you|yourself|your side)|(?:you|yourself|yours|aap|आप)(?=\s*(?:[?.!,\u0964]|$))|how(?: are|'re) (?:you|things)(?: (?:doing|today|feeling|all))*|"
     r"how(?:'s| is| was| has) (?:your|the) (?:\w+ )?(?:day|morning|evening|afternoon|week|weekend|life)(?: (?:going|been|today|so far))*|how(?:'s| is) (?:it going|everything|life)|"
-    r"how do you do|(?:i )?hope you(?:'re| are)? (?:doing |feeling )?(?:too |also )?(?:well|good|fine|great)(?: too| also| as well)?|"
-    r"aap (?:kaise|kaisi|kese) (?:hain|hai|ho)|(?:aap )?(?:kaise|kaisi|kese) (?:hain|hai|ho)(?: aap)?|aap (?:batao|bataiye|bataye|sunaiye|sunao)|aapka din kaisa (?:hai|raha|ja raha hai)|"
+    r"how do you do|(?:please |so |just )*(?:you )?tell me|(?:you )?(?:go first|say)|(?:i )?hope you(?:'re| are)? (?:doing |feeling )?(?:too |also )?(?:well|good|fine|great)(?: too| also| as well)?|"
+    r"aap (?:kaise|kaisi|kese) (?:hain|hai|ho)|(?:aap )?(?:kaise|kaisi|kese) (?:hain|hai|ho)(?: aap)?|(?:aap )?(?:batao|bataiye|bataye|sunaiye|sunao)|aapka din kaisa (?:hai|raha|ja raha hai)|"
     r"आप (?:कैसे|कैसी) (?:हैं|हो)|आप (?:बताइए|बताओ|सुनाइए))")
 _FEEL_HELLO = r"(?:hello|hi|hey|good (?:morning|afternoon|evening)|namaste|namaskar|haa?n|ji|um+|uh+|h+m+|oh|well|actually|so|see|नमस्ते|हां|हाँ|जी)"
 _FEEL_SHORT = r"(?:(?:very |all |pretty |really )?(?:fine|good|great|well)|not bad)"
@@ -901,11 +901,6 @@ _HOW_THEY_FEEL_RE = re.compile(
     rf"{_FEEL_BEFORE}(?:(?:{_FEELS})(?![\w\u0900-\u097f']){_FEEL_GAP}{_FEEL_AFTER}*|"
     # "Fine, thanks", "good, and you?"
     rf"{_FEEL_SHORT}(?![\w']){_FEEL_GAP}{_FEEL_AFTER}+)", re.IGNORECASE)
-
-
-#: Alone, these answer "Is it okay to continue?" as "that's fine" does.
-_FEELS_OR_AGREES_RE = re.compile(
-    r"\W*(?:(?:i'm|i am|we're|we are) (?:all |quite )?(?:okay|ok|alright|all right)|all good)\W*", re.IGNORECASE)
 
 
 def _after_how_they_feel(said: str) -> str | None:
@@ -922,8 +917,7 @@ def _after_how_they_feel(said: str) -> str | None:
 
 def only_says_how_they_feel(text: Any) -> bool:
     """"I'm good, and how is your day?" and nothing else."""
-    said = " ".join(str(text or "").replace("\u2019", "'").split())[:400]
-    return _after_how_they_feel(said) == "" and _FEELS_OR_AGREES_RE.fullmatch(said) is None
+    return _after_how_they_feel(" ".join(str(text or "").replace("\u2019", "'").split())[:400]) == ""
 
 
 def okay_with_a_question(text: Any) -> bool:
@@ -941,7 +935,7 @@ def okay_with_a_question(text: Any) -> bool:
         return True
     feels = _after_how_they_feel(said)
     if feels == "":
-        return only_says_how_they_feel(said)
+        return True
     weak = _WEAK_YES_RE.match(feels or said)
     rest = (feels or said)[weak.end():] if weak else feels or ""
     if not rest or _LETS_GO_RE.search(rest) or _BUT_SHORT_RE.match(rest):
@@ -10257,11 +10251,13 @@ async def run_phone_gate(
         """Who answered the closed question: a terminal result, or self /
         other_person / unclear, or `unavailable` (another time, asked by
         somebody who did not say who they are)."""
+        inbound_judged[0] = None
+        routed = await _identity_route(answer, stage="reask")
+        # The judge heard it all. For the words a denied "wrong number" is nothing.
+        answer = phone_inbound.without_a_denied_wrong_number(answer, inbound_names)
         in_doubt = phone_inbound.doubts_the_yes(answer, inbound_names, asked_again=asked_again)
         inbound_yes_doubted[0] = False
         reading = phone_inbound.read_identity_reply(answer, inbound_names, asked_again=asked_again)
-        inbound_judged[0] = None
-        routed = await _identity_route(answer, stage="reask")
         if isinstance(routed, PhoneGateResult):
             return routed
         if routed == PHONE_IDENTITY_SELF and phone_inbound.says_it_is_them(answer, inbound_names):
@@ -11481,6 +11477,9 @@ def classify_inbound_midcall_withdrawal(
     reader, is ``unsure`` and gets the confirmation question. ``shared``: the
     reply reader of the gate; a stop it hears is never passed over here."""
     text = phone_inbound.no_to_the_job_and_the_calls(phone_inbound.mat_in_front(text))
+    said = phone_inbound.without_a_denial(text)
+    if said != str(text or "") and not phone_inbound.tells_of_others(text):
+        return classify_inbound_midcall_withdrawal(said, shared) if said.strip(" ,.!?;:") else None
     value = phone_inbound.in_plain_words(phone_inbound.without_keep_requests(_wd_normalise(text)))
     ours = _inbound_order(value) or phone_inbound.asks_for_the_list(value)
     if ours and phone_inbound.nothing_but_the_order(value) and not phone_inbound.asks_if_we_will(value):
@@ -11493,6 +11492,8 @@ def classify_inbound_midcall_withdrawal(
         return MIDCALL_UNSURE  # another time has its own road
     if found is None and (phone_inbound.orders_a_removal(text) or phone_inbound.asks_if_we_will(value)):
         return MIDCALL_UNSURE  # a time beside "remove my number" changes nothing
+    if found is None and phone_inbound.asks_and_orders(value) and not phone_inbound.tells_of_others(value):
+        return MIDCALL_UNSURE
     if found is None and phone_inbound.wants_no_contact(value) and not is_callback_request(value):
         return MIDCALL_UNSURE
     if found is None and shared is not None and phone_inbound.heard_as_a_stop(
@@ -12116,6 +12117,10 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     """
     text = phone_inbound.no_to_the_job_and_the_calls(phone_inbound.mat_in_front(text))
     value = _wd_normalise(text)
+    said = phone_inbound.without_a_denial(value)
+    if said != value and not phone_inbound.tells_of_others(value):
+        # "I never told you to remove my number" is nothing: not even asked about.
+        return classify_outbound_midcall_withdrawal(said) if said.strip(" ,.!?;:") else None
     if phone_inbound.names_ours_too(value) and not phone_inbound.tells_of_others(value):
         return MIDCALL_UNSURE  # "delete my old number and this one"
     if phone_inbound.ask_what_they_mean(value):
@@ -12130,8 +12135,14 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     order = _BEFORE_THE_ORDER_RE.sub("", value)
     if found is None and order != value and classify_midcall_withdrawal(order) == MIDCALL_OPT_OUT:
         return MIDCALL_UNSURE
-    if found is None and phone_inbound.reproaches_us_for_the_calls(value) and not phone_inbound.tells_of_others(value):
+    if found is None and not phone_inbound.tells_of_others(value) and (
+            phone_inbound.reproaches_us_for_the_calls(value) or phone_inbound.wants_it_done(value)):
         return MIDCALL_UNSURE
+    if found is None and not is_callback_request(value):
+        # "I'm at a wedding, everybody is waiting, don't call me again, okay?"
+        last = phone_inbound.the_order_at_the_end(value)
+        if last and classify_midcall_withdrawal(last) == MIDCALL_OPT_OUT and _only_a_stop(last, sure=True):
+            return MIDCALL_UNSURE
     if _a_decline_with_a_request(found, value) or phone_inbound.without_will_you(value) != value or (
             # Without a time it was passed over for another reason: a story.
             found is None and (_ORDER_TIME_RE.search(value) or _ASK_NOT_SAID_RE.search(_ask_clean(value)))
@@ -12238,11 +12249,15 @@ def gate_reply_is_a_stop(text: Any) -> bool:
 _CAN_YOU_NOT_RE = re.compile(r"\b(?:can|could|will|would) you (?:please )?not (?=call\b)", re.IGNORECASE)
 
 
+#: "Will you delete my number?" asks us to. Nobody asks to be blocked.
+_WILL_YOU_BLOCK_RE = re.compile(r"\bwill you (?:(?:also|just|then|now) )*block\b[^.?!]*", re.IGNORECASE)
+
+
 def _gate_words_ask_to_stop(text: str) -> bool:
     text = _without_keep_number(_wd_normalise(text))
     if phone_inbound.orders_a_removal(text):
         return True  # a time beside "remove my number" changes nothing
-    text = phone_inbound.without_will_you(text)
+    text = _WILL_YOU_BLOCK_RE.sub(" ", text)
     if phone_inbound.would_rather_talk_now(text) or (
             opt_out_is_not_now(_CAN_YOU_NOT_RE.sub("do not ", text)) and not phone_inbound.refuses_the_job(text)):
         return False
