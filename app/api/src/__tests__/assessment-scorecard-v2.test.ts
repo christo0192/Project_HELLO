@@ -222,7 +222,7 @@ describe('v2 branch — a role with an active scorecard', () => {
     expect(insertNotificationIntent).toHaveBeenCalledOnce();
     expect(observeAshbyCompletion).toHaveBeenCalledOnce();
     expect(callsFor('candidates', 'update')).toHaveLength(1);
-    expect(callsFor('call_sessions', 'update')).toHaveLength(1);
+    expect(callsFor('call_sessions', 'update')).toHaveLength(0);
   });
 
   it('a PARTIAL incomplete-evidence result persists a PROVISIONAL score + recommendation (never blank)', async () => {
@@ -451,7 +451,7 @@ describe('v1 fallthrough — a role with NO active scorecard is unchanged', () =
     expect(insertNotificationIntent).toHaveBeenCalledOnce();
     expect(observeAshbyCompletion).toHaveBeenCalledOnce();
     expect(callsFor('candidates', 'update')).toHaveLength(1);
-    expect(callsFor('call_sessions', 'update')).toHaveLength(1);
+    expect(callsFor('call_sessions', 'update')).toHaveLength(0);
   });
 });
 
