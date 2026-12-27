@@ -118,7 +118,8 @@ class TestDoubtfulOrdersOnACallWeMade(unittest.TestCase):
             with self.subTest(text):
                 self.assertNotEqual(phone.classify_unsure_confirm_reply(
                     text, phone.classify_outbound_midcall_withdrawal(text)), phone.WITHDRAWAL_REPLY_STOP)
-        for text in ("Yes, stop calling me.", "Remove my number.", "Take me off the other role and stop calling me."):
+        for text in ("Yes, stop calling me.", "Remove my number.", "Take me off the other role and stop calling me.",
+                     "Don't ring my work number or this one.", "Delete my old number and mine as well."):
             with self.subTest(text):
                 self.assertEqual(phone.classify_unsure_confirm_reply(
                     text, phone.classify_outbound_midcall_withdrawal(text)), phone.WITHDRAWAL_REPLY_STOP)
