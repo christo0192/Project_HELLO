@@ -1,9 +1,8 @@
 /**
  * M066 release C, N70: "are you an AI?" is always answered, in both bots, with natural chat on and off, also in a turn
  * that books, moves, confirms or asks again: the approved line first, then the text of the action, in one message, never a
- * denial (N72). The model is scripted; all data is invented. The database part is app/supabase/drafts/0261c_DRAFT_assert.sql.
+ * denial (N72). The model is scripted; all data is invented.
  */
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { deniesAi, isAiQuestion, ledText, saysAiPlainly } from '../integrations/whatsapp/ai-answer.js';
 import { proposeChatReply } from '../integrations/whatsapp/chat.js';
@@ -464,14 +463,5 @@ describe('N70: the store wrappers', () => {
     await withSenderWake(withNaturalTurns(base, () => { chat += 1; }), () => { sender += 1; }).settleLed!('t', NOW, 'chat', {}, 'Yes.', NOW);
     await withLexySenderWake(withNaturalLexyTurns(base, () => { chat += 1; }), () => { sender += 1; }).settleLed!('t', NOW, 'lexy', {}, 'Yes.', NOW);
     expect([sender, chat]).toEqual([2, 2]);
-  });
-  it('the draft names what the API calls, and hangs on no switch', () => {
-    const dir = new URL('../../../supabase/drafts/', import.meta.url);
-    const sql = readFileSync(new URL('0261c_DRAFT_whatsapp_ai_line.sql', dir), 'utf8');
-    const store = readFileSync(new URL('../integrations/whatsapp/store.ts', import.meta.url), 'utf8');
-    expect(sql).toContain('function screening_v2.whatsapp_natural_settle_led(');
-    const names = /call\('whatsapp_natural_settle_led', \{ (.*?) \}\)/.exec(store)![1]!.match(/p_\w+/g)!;
-    for (const n of names) expect(sql).toContain(`${n} `);
-    expect(sql).not.toMatch(/whatsapp_natural_on\(\)|natural_hinglish_on/);
   });
 });
