@@ -793,7 +793,14 @@ _LEAVES_OPEN_RE = re.compile(
     r"\b(?:let's|lets|let us|we can|we could|i can|i'd like to|i want to) (?:just |please )?(?:continue|carry on|go on(?! (?:your|the|a|that|dnd)\b)|go ahead|proceed|complete|start|begin|do (?:it|this)|finish(?! (?:it |this )?here| (?:the|this) call)|get (?:it|this) done)\b|\b(?:please|just) (?:continue|carry on|go ahead|proceed)\b|"
     r"\b(?:abhi|ab) (?:kar (?:lete|lo|lijiye|dete)|karte|poora kar|khatam kar)\b|\b(?:main |mai )?(?:to |toh )?ready (?:hoon|hun|hu)\b|\baage badh\w*|\b(?:jaari|jari) rakh\w*|"
     r"\b(?:off|from|out of) (?:the|that|your|my) (?!(?:whole |entire |full )?(?:calling|call|calls|contact|phone|database|dialling|dialing|marketing|mailing|do not|dnd|dnc) ?)(?:[\w'-]+ ){1,2}(?:list|batch|shift|slot|group)\b|"
-    r"\b(?!(?:aapki|aapke|apni|apne|is|iss|call|calling|contact|poori|puri)\b)\w+ (?:batch|shift|group|role|list|slot) se (?:mera|mujhe|hamara)\b", re.IGNORECASE)
+    r"\b(?!(?:aapki|aapke|apni|apne|is|iss|call|calling|contact|poori|puri)\b)\w+ (?:batch|shift|group|role|list|slot) se (?:mera|mujhe|hamara)\b|"
+    # "Mera naam evening shift se hata do", "main yeh nahi keh raha ki ...",
+    # "papa ke number pe mat karo, mera yahi hai", "once is enough".
+    r"\b(?:mera|mere|hamara) (?:naam|name|number|details) (?:\w+ )?(?!(?:aapki|aapke|apni|apne|is|iss|call|calls|calling|contact|poori|puri|turant|please|abhi|jaldi|bhi|ab|sab|sabhi|saari|sari|har|dnd|dnc|database)\b)\w+ (?:wali |wale )?(?:batch|shift|group|role|list|slot) se\b|"
+    r"\b(?:nahi|nahin) (?:keh|kah|bol) (?:rah|raha|rahi|rahe)\b|\bek baar (?:hi )?(?:bahut|bohot|kaafi|kafi|enough)\b|"
+    r"\b(?:mere|meri) \w+ ke (?:number|phone) (?:pe|par|ko)\b(?=.*\b(?:mera (?:yahi|yehi|ye|yeh|sahi)|isi (?:number )?(?:pe|par)|mere (?:number )?(?:pe|par) kar\w*)\b)|"
+    r"\blist (?:for|on) (?:the )?(?:mon|tues|wednes|thurs|fri|satur|sun|to|week)\w*\b|\bwithout (?:a |an |any |first )*(?:message|messaging|text|texting|notice|asking|informing|telling)\b|"
+    r"\b(?:that's|that is|its|it's) (?:the|a|an|what|how) (?:usual |common |normal |standard |typical )?(?:reply|answer|response|line|people|customers|they)\b", re.IGNORECASE)
 
 
 #: "Do you never call again if I fail?" asks; what stands beside it may order.

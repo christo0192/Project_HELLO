@@ -76,9 +76,15 @@ OPEN = (
     "Do you people stop calling if I say no?", "Don't call me in the near future, I have exams, after April is fine.",
     "Don't call me again this week, next week is fine.", "Is hafte call mat karna, agle hafte karna.",
     "I hope you don't have to call me again, let's complete it.", "Don't call me again, let's just continue now.",
-    "Don't call me again for this, let's finish it now.")
+    "Don't call me again for this, let's finish it now.",
+    "Main yeh nahi keh raha hoon ki call mat karo, thoda slow boliye.", "Mera naam evening shift se hata do, morning wali chahiye.",
+    "Mera number tech list se hata do, sales wali mein rakho.", "Mere papa ke number pe phone mat karna, mera yahi hai.",
+    "Baar baar call mat karo, ek baar bahut hai.", "Remove my name from the list for Friday, Saturday works.",
+    "Don't call me in future without texting first.", "Don't call me again, that's the usual answer when I sell.")
 #: Such words beside a real order do not take it away.
 STILL_AN_ORDER = (
+    "Mera number turant list se hata do, baar baar call mat karo.", "Mera naam aapki calling list se hata do.",
+    "Mere bhai ke number pe bhi call mat karo aur mujhe bhi call mat karo.", "Main keh raha hoon ki mujhe call mat karo.",
     "I'm at a wedding, everybody is waiting, don't call me again, okay?", "Why do you keep calling? Don't call me again.",
     "Are you deaf? I am at work, stop calling me.", "I already told you before, do not call me again.",
     "You called me ten times this week, I am at work, don't call me again.", "Before you say anything, don't call me again.",
