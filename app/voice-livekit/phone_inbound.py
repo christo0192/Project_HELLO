@@ -682,12 +682,48 @@ def _this_number_plainly(text: str) -> str:
     return f"{said[:found.start()]}this is my number{behind}"
 
 
+#: "I request you to stop calling me", "I would like you to delete my number":
+#: the opening belongs to the order behind it.
+_INSISTS_RE = re.compile(
+    r"(?:(?<=^)|(?<=[,.!?;:] )|(?<=\band )|(?<=\bso )|(?<=\bbut )|(?<=\bplease ))(?:(?:please|look|listen|sorry|sir|madam|ok|okay|no|yes)\W+)*"
+    r"(?:i|we)(?:'m| am| are|'re|'d|'ll| will| would| have to| must)?(?: (?:really|just|kindly|again|clearly|politely|now|also|only|humbly|strongly))* "
+    r"(?:request|requesting|ask|asking|beg|begging|tell|telling|urge|urging|want|like|need|prefer|insist)(?: (?:it )?(?:that )?you)?(?: (?:people|guys|all|again|now|once again|once more|one last time|for the last time|clearly|politely|very clearly))*"
+    r"(?:\W+(?:to|that|please|kindly|just))*\W+"
+    r"(?=(?:stop|not|never|don't|dont|do not|delete|remove|erase|take (?:me|my)|put me|block|quit)\b)", re.IGNORECASE)
+_GRATEFUL_IF_RE = re.compile(
+    r"\b(?:(?:i|we)(?:'d| would)?(?: (?:really|be|very|so|much|also))* (?:appreciate it|appreciate|grateful|thankful|glad|happy|obliged|like it|love it|prefer it)|it would be (?:good|nice|great|better|best|kind))(?: very much| a lot)? if you"
+    r"(?: (?:people|guys|all))?(?: (?:would|could|can|please|just|kindly|will))* (?P<do>stopped|stop|quit|didn't|did not|don't|do not|never|not|removed?|deleted?|erased?|took|take) (?=(?:calling|call|ring|ringing|phoning|phone|contacting|contact|me|us|my|this)\b)", re.IGNORECASE)
+_GRATEFUL_DO = {"stopped": "stop", "stop": "stop", "quit": "stop", "removed": "remove", "remove": "remove", "deleted": "delete", "delete": "delete",
+                "erased": "erase", "erase": "erase", "took": "take", "take": "take"}
+_INSISTS_HINDI_RE = re.compile(
+    r"\b(?:main |mai |mein |hum |meri |hamari )?(?:(?:aapse|aap se|aapko|ek|bas|phir se|haath jod ke|haath jodkar) )*(?:(?:request|vinti|binti|guzarish|nivedan)(?: (?:kar|karta|karti|karte|raha|rahi|rahe))*(?: (?:hoon|hun|hu|hain|hai))|(?:keh|kah|bol) (?:raha|rahi|rahe) (?:hoon|hun|hu|hain))(?: (?:ki|ke|aapse|aap se))*\W+"
+    r"(?=[^.?!]*\b(?:mat|na|band|hata|hatao|delete|remove|nikal)\b)", re.IGNORECASE)
+
+
+#: "I am not asking you to ...", "main ye nahi keh raha ki ...": read as said.
+_DENIES_ASKING_RE = re.compile(
+    r"(?:\bnot|n't|\bnever|\bnobody|\bno one)(?: (?:really|even|actually|at all|just))* (?:ask|asking|asked|tell|telling|told|say|saying|said|request|requesting|requested|insist|insisting|beg|begging|(?:want|wanted|need|like) you)\b|"
+    r"\b(?:nahi|nahin|nai|kabhi nahi|mat) (?:keh|kah|bol|kaha|bola|request|chahta|chahti)\b|\b(?:request|vinti) nahi\b", re.IGNORECASE)
+
+
+def without_a_polite_opening(text: Any) -> str:
+    """"I'm requesting you, don't call me again" is "don't call me again"."""
+    said = str(text or "").replace("\u2019", "'")
+    if _DENIES_ASKING_RE.search(said):
+        return str(text or "")
+    rest = _GRATEFUL_IF_RE.sub(lambda found: f"please {_GRATEFUL_DO.get(found['do'].lower(), 'do not')} ", said)
+    rest = _INSISTS_RE.sub("please ", _INSISTS_HINDI_RE.sub("please ", rest))
+    if rest == said:
+        return str(text or "")
+    return re.sub(r"\bplease (?:not|never) (?:to )?(?=(?:ever |again )?(?:call|ring|phone|contact|disturb|bother|message)\b)", "please do not ", rest, flags=re.IGNORECASE)
+
+
 def mat_in_front(text: Any) -> str:
     """"Call karna mat" as "call mat karna", and "number rakhna mat" as the
     order it is. "Call karna mat bhoolna" and "call rakhna mat" are neither."""
     said = str(text or "")
     plain = _this_number_plainly(said)
-    said = said if plain == said.replace("\u2019", "'") else plain
+    said = without_a_polite_opening(said if plain == said.replace("\u2019", "'") else plain)
     for pattern, plain in _NOT_BEHIND_THE_VERB:
         said = pattern.sub(plain, said)
     return said
@@ -1048,13 +1084,21 @@ OWN_CLAUSE = (
     r"(?:i am |we are )?(?:not (?:at all |very |really |so )?|no longer )(?:interested|looking)"
     r"(?: (?:in|for) (?:(?:(?:this|the|your|any|a|new) ){0,2}" + _OWN_JOB + r"|any of this|this|it|that))?(?: (?:any more|now|at all))?|"
     r"i (?:do not|no longer) (?:want|need) (?:(?:this|the|your|any|a) ){1,2}" + _OWN_JOB + r"|"
-    r"i do not want to (?:continue|talk|proceed|do this|speak)(?: to you| with you| any more)?|"
+    r"i do not want to (?:continue|talk|proceed|do this(?: (?:interview|call|screening|conversation|test))?|speak)(?: to you| with you| any more)?|"
     r"(?:(?:i (?:want|wish|would like|have decided|am going|need) to|i'd like to|i will|i|let me|kindly) )?(?:withdraw|drop out|back out|pull out|opt out|cancel|quit)(?: (?:my|this|the) " + _OWN_APPLICATION + r")?"
     r"(?: (?:from|of|for) (?:(?:this|the|your|my) )?(?:whole |entire |hiring |interview |selection |recruitment )?(?:process|application|role|job|position|interview|screening|company))?(?: (?:now|please|today))?|"
     r"i am (?:withdrawing|dropping out|backing out|pulling out|opting out|cancelling|quitting)(?: (?:my|this|the) " + _OWN_APPLICATION + r")?(?: (?:from|of) (?:this|the|your) (?:process|application|role|job|position|interview))?|"
     r"i (?:have )?(?:already )?(?:took|accepted|accept) (?:a|an|another|some)(?: (?:new|better|other))? (?:job|role|offer|position)|i (?:have )?(?:already )?(?:got|been|am) (?:placed|selected|hired)(?: (?:somewhere|elsewhere))?(?: else)?|"
     r"i (?:have )?(?:already )?(?:have|got|found) (?:a|another) (?:new )?job (?:now|already)|i am (?:very |quite )?happy (?:in|with|at) my (?:(?:current|present|new) )?(?:job|company|role|work)|"
     r"i am not applying(?: (?:any more|for jobs|anywhere|now))*|"
+    # The end of this talk, or a complaint about it.
+    r"(?:let's|lets|let us) (?:stop|end|finish|leave|close|wrap)(?: (?:it|this|that|up|the call|this call|the interview|this interview))?(?: (?:here|now|there|at this|right here|right now))?|"
+    r"(?:(?:just|please|kindly|i want to|i would like to|i'd like to|can we|we can) )?(?:end|stop|cut|finish|close|disconnect|leave) (?:(?:the|this) (?:call|interview|conversation|screening|talk|chat)|(?:it|this) (?:here|now))(?: (?:here|now|please|immediately|right now))?|hang up(?: now| please)?|"
+    r"i do not (?:want|wish|have time|have the time) to (?:do|give|take|attend|have|finish|go on with|continue with|continue) (?:this|the|any|your|an)(?: more)? (?:interview|call|screening|conversation|talk|chat|test)s?(?: any more| now)?|"
+    r"(?:this|it|you|you are|this call|this interview)(?: is| are)?(?: (?:just|only|really|all))* (?:wasting|a waste of|waste|wastes) (?:my |our |of )?time|do not waste (?:my|our) time|"
+    r"(?:this|it|this call|this interview) is (?:(?:just|really|very|so|too|getting) )*(?:taking (?:(?:too|very|so) )?long|taking (?:too much|a lot of) time|too long|too much|boring|pointless|useless|nonsense|rubbish|enough)|"
+    r"i (?:have no|do not have(?: any)?) time(?: for (?:this|it|that|your calls|these calls))?|i am (?:done|finished)(?: (?:with (?:this|it|you)|here|now|talking))?|i have to (?:go|leave)(?: now)?|"
+    r"(?:mujhe )?(?:ye |yeh |koi )?(?:interview|baat) nahi (?:dena|deni|karna|karni)(?: hai)?|(?:mera )?(?:time|samay) (?:waste|barbaad|barbad|kharab) (?:ho raha|kar rahe|mat karo|mat kijiye)(?: (?:hai|ho|hain))?|(?:yahi|yahin|yahan) (?:khatam|band|rok) (?:karo|karte|kijiye|do|dijiye)(?: hain)?|"
     r"i (?:have )?(?:already )?(?:have|got|found|joined|taken) (?:a|an|another|some|something)"
     r"(?: (?:new|better|other))?(?: (?:job|company|offer))?|i (?:have )?(?:already )?joined somewhere|"
     r"i am (?:already )?(?:placed|employed|working (?:somewhere|elsewhere))|i (?:have )?changed my mind|"
@@ -1836,7 +1880,7 @@ _PLAINLY_SOMETHING_ELSE_RE = re.compile(
     rf"\b(?:(?:please|kindly) )?(?:remove|delete|erase|strike|drop|take) (?:me|us|my (?:\w+ )?\w+) (?:off|from|out of)(?: of)? (?:(?:the|that|this|your|my) )?{_NOT_OURS} (?:(?!(?:all|any|every|list|lists|and|or|calling|calls?|contact|phone|database)\b)[\w'-]+ ){{0,2}}?"
     rf"(?:{_ROLE_WORD}|application)\b(?!'s(?! (?:list|role)\b)| (?:calls?|calling|contact|phone)\b)(?:(?:'s)? (?:list|role|application))?\b|"
     rf"\b(?:(?:please|kindly) )?(?:(?:(?:do not|don't|dont|never|stop)(?: (?:ever|please))? (?:call|calling|ring|ringing|phone|phoning|contact|contacting))(?: (?:me|us))?(?: please)?(?: (?:on|at))?|remove|delete|erase|block) "
-    rf"(?:my|the) (?:(?:{_NOT_OURS}|office|work|landline) (?:\w+ )?(?:number|phone|line|mobile|contact)|(?:(?:office|home|work) )?landline)\b(?: again\b)?", re.IGNORECASE)
+    rf"(?:my|the) (?:(?:{_NOT_OURS}|office|work|landline|company(?:'s)?|employer(?:'s)?|office's) (?:[\w']+ )?(?:number|phone|line|mobile|contact)|(?:(?:office|home|work) )?landline)\b(?: again\b)?", re.IGNORECASE)
 _AND_OURS_TOO_RE = re.compile(
     r"^[^.!?]{0,40}?(?:\b(?:and|or|nor|not|plus|also|as well as|along with|together with|as also)\b|,)(?: (?:also|even|on|to|at|from|for|not|that|the|off|out of))* (?:(?:(?:your|our|this) )?(?:(?:calling|calls?|contact|phone|main|whole|entire|full|own|do not call|dnc) )*(?:lists?|databases?|systems?|records?)\b(?! (?:is|was|for|of)\b)|yours\b|mine|this(?! (?:one |number )?(?:is|was|works)\b)|any|me|my (?:number|phone|mobile|personal number|current number)(?! is\b)|all|every\w*|your list|either|both)\b", re.IGNORECASE)
 
@@ -2025,6 +2069,7 @@ _MESSAGES = r"(?:texts?|texting|messages?|messaging|whats ?app|whatsapping|sms|e
 _NO_MESSAGES_RE = re.compile(
     rf"\b(?:(?:please|kindly) )?(?:do not|don't|dont|never|stop|no more) (?:ever )?(?:(?:contact|send|sending|contacting) (?:me |us )?(?:(?:any|more|your|on|by|via|through|over|with) )*)?{_MESSAGES}\b[^,.!?;]*?(?=[,.!?;]|$|\b(?:but|just|please|instead)\b)", re.IGNORECASE)
 _CALL_ME_INSTEAD_RE = re.compile(
+    r"\b(?:just|please|instead|rather|only)\s+(?:call|ring|phone)(?= *(?:[,.!?;]|$|instead\b))|\b(?:call|ring|phone) (?:me )?instead\b|"
     r"(?:^|[,.!?;:]|\b(?:but|just|please|instead|rather)\b)\s*(?:(?:but|just|please|instead|rather|then|you can|you may|better) )*(?:(?:call|ring|phone) me\b(?! (?:again|names|when i)\b)|(?:give|make) (?:me )?a (?:call|ring)\b|a (?:phone )?call is (?:better|fine|okay|ok|good)\b)", re.IGNORECASE)
 _NO_CALLS_EITHER_RE = re.compile(
     r"\b(?:do not|don't|dont|never|stop|no more|nor|or|not)(?: (?:ever|to|any|even|me|and))* (?:call|calls|calling|ring|ringing|phone|phoning)\b", re.IGNORECASE)
