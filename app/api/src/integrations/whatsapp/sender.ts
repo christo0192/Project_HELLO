@@ -163,8 +163,10 @@ export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult>
   out.claimed = claim.items.length;
 
   // M066: which words each claimed reply was created with (0260 `voice`), one read per tick and only while armed.
-  // A failed read sends the words of the day. The `nat_*` codes need no read: they have one wording.
+  // A failed read sends the words of the day, but "are you not interested?" waits (N80): a "haan" closes the
+  // application only after the Hinglish question, so its words may not differ from the stored voice. The `nat_*` codes need no read: they have one wording.
   let voices: Record<string, NaturalVoice> = {};
+  let voicesUnread = false;
   if (config.naturalEnabled && deps.store.naturalVoices !== undefined) {
     const ids = claim.items.filter((m) => m.purpose === 'reply').map((m) => m.message_id);
     if (ids.length > 0) {
@@ -172,6 +174,8 @@ export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult>
         voices = await deps.store.naturalVoices(ids);
       } catch {
         voices = {};
+        voicesUnread = true;
+        log('whatsapp_voices_unread', { count: ids.length });
       }
     }
   }
@@ -180,6 +184,11 @@ export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult>
     const to = typeof m.phone_e164 === 'string' ? m.phone_e164 : '';
     let result;
     if (m.purpose === 'reply') {
+      if (voicesUnread && m.reply_code === 'confirm_no') {
+        await deps.store.settle(m.message_id, 'failed', null, 'voice_unread', 'transient', clock().toISOString());
+        out.failed += 1;
+        continue;
+      }
       const reply = renderReply(m.reply_code, config.handoffContact, m.text, { bookUrl: booking.bookUrl, voice: voices[m.message_id] ?? null });
       if (reply === null) {
         // The link message needs the open booking page; anything else unknown is never sent.
