@@ -983,13 +983,15 @@ globalThis.fetch = async (url) => (${answers} ? { ok: true, json: async () => (u
   const cond = (job.match(/\n    if: >-\n([\s\S]*?)\n    runs-on:/) || ["", ""])[1].replace(/\s+/g, " ").trim();
   ok(cond !== "", "deploy-phone-inbound must carry a condition of its own");
   // Evaluate the real condition: GitHub's operators are JavaScript's for these strings.
-  const runs = (selected, migrate, apiResult, cancelled = false) => {
+  const runs = (selected, migrate, apiResult, cancelled = false, { hold = "", event = "workflow_run" } = {}) => {
     const js = cond.replace(/!cancelled\(\)/g, String(!cancelled))
       .replace(/needs\.detect\.outputs\.phone_inbound/g, JSON.stringify(selected))
       .replace(/needs\.migrate-production\.result/g, JSON.stringify(migrate))
       .replace(/needs\.deploy-api\.result/g, JSON.stringify(apiResult));
     if (/needs\.|\(\)/.test(js)) return null;
-    return new Function(`return (${js});`)();
+    // DEPLOY_HOLD: format puts the names between spaces, contains looks for one whole name.
+    return new Function("github", "vars", "contains", "format", `return (${js});`)(
+      { event_name: event }, { DEPLOY_HOLD: hold }, (all, part) => all.includes(part), (pattern, value) => pattern.replace("{0}", value));
   };
   ok(runs("true", "success", "success") === true, "it must run after a successful API deploy");
   ok(runs("true", "success", "skipped") === true, "it must run when the API had nothing to deploy");
@@ -998,6 +1000,10 @@ globalThis.fetch = async (url) => (${answers} ? { ok: true, json: async () => (u
   ok(runs("true", "failure", "skipped") === false, "it must NOT run after a failed migration");
   ok(runs("false", "success", "success") === false && runs("", "success", "success") === false, "it must NOT run when it is not selected");
   ok(runs("true", "success", "success", true) === false, "it must NOT run in a cancelled workflow");
+  ok(runs("true", "success", "success", false, { hold: "api phone-inbound" }) === false, "an automatic run must NOT deploy it while it is held");
+  ok(runs("true", "success", "success", false, { hold: "phone-voice" }) === true, "a hold on another app must not hold it");
+  ok(runs("true", "success", "success", false, { hold: "phone-inbound", event: "workflow_dispatch" }) === true, "a manual run must deploy it in spite of a hold");
+  ok(runs("true", "failure", "skipped", false, { event: "workflow_dispatch" }) === false, "a manual run must NOT deploy it after a failed migration");
 
   // Token isolation, both ways, and its own queue.
   ok(/secrets\.FLY_API_TOKEN_PHONE_INBOUND\b/.test(job), "deploy-phone-inbound must use FLY_API_TOKEN_PHONE_INBOUND");

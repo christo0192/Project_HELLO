@@ -206,7 +206,7 @@ jobs:
           node .deploy-tools/scripts/deploy-scope.mjs
           # A missing answer would skip its job, and the run would still be green.
           for name in api voice phone phone_inbound database; do
-            grep -qE "^${name}=(true|false)$" "$GITHUB_OUTPUT" || { echo "::error::deploy-scope.mjs gave no answer for ${name}"; exit 1; }
+            grep -qE "^${name}=(true|false)$" "$GITHUB_OUTPUT" || { echo "::error::the decision gave no answer for ${name}"; exit 1; }
           done
           # On-demand orchestration signal per voice app, read from the checked-out
           # Fly config's [env]. ON iff `WORKER_ORCHESTRATION = "worker"` (the exact
