@@ -58,7 +58,7 @@ describe('N81: "Not interested" on a planned call', () => {
     const [now, before] = await read();
     expect(now!.whatsapp_said_no).toBe(true);
     expect(before).not.toHaveProperty('whatsapp_said_no');
-    expect(db.rpcs).toEqual([['whatsapp_said_no', { p_engagement_id: 'e2' }]]);
+    expect(db.rpcs).toEqual([['whatsapp_said_no', { p_engagement_id: 'e2' }], ['whatsapp_natural_hold', { p_engagement_id: 'e2', p_now: expect.any(String) }]]);
   });
 
   it('they did not, a missing function or a failed read: the card as before', async () => {

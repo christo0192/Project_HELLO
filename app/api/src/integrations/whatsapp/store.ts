@@ -57,6 +57,8 @@ export interface ClaimedChat {
   limit?: boolean;
   /** M066 (0260): the turn was claimed through `whatsapp_natural_claim` with the switch on. */
   natural?: boolean;
+  /** M066 release C (0261): Hinglish fixed texts are switched on for candidates (T14 and T15 only; codes carry `voice`). */
+  hinglish?: boolean;
   /** M066: the application's newest screening call: live, done (it took place), ended (closed otherwise), none. */
   call?: string | null;
   /** M066: the hash of the candidate's newest message, for the ticks. */
@@ -67,6 +69,8 @@ export interface ClaimedChat {
   times?: boolean;
   /** Release B (N16): no call before this IST slot, because they asked so. */
   not_before?: string | null;
+  /** N80 (0261): our team set the time of the live call, so it cannot be changed in the chat. */
+  team_call?: boolean;
 }
 
 export interface InboundItem {
@@ -196,8 +200,13 @@ export interface WhatsappStore {
   /** `whatsapp_natural_expire` (the reconcile tick): how many unanswered "not interested?" questions it settled; 0
    *  while the database switch is off. `not_deployed` before 0260 is applied. */
   naturalExpire?(now: string): Promise<{ status: string; settled: number }>;
-  /** `whatsapp_natural_voices`: {message id: voice}; {} on any error (the words of the day go). */
+  /** `whatsapp_natural_voices`: {message id: voice}; {} before 0260. Throws on a failed read (N80). */
   naturalVoices?(ids: readonly string[]): Promise<Record<string, NaturalVoice>>;
+  /**
+   * N70 `whatsapp_natural_settle_led`: a turn that ends in a fixed text, with `lead` (the approved AI line) in front of
+   * that text, in one message. `args` as for `whatsapp_natural_settle`. `not_deployed` before it is applied.
+   */
+  settleLed?(threadId: string, claimedAt: string, fn: 'chat' | 'book' | 'again', args: Json, lead: string, now: string): Promise<Json>;
   /** End a turn with nothing sent (set by natural-turns.ts only). */
   chatFinish?(threadId: string, claimedAt: string, now: string): Promise<Json>;
   /** N44: end a turn with the open question again, or what is true about the call (set by natural-turns.ts only). */
@@ -387,6 +396,8 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
     },
     naturalSettle: (threadId, claimedAt, fn, args, now) =>
       call('whatsapp_natural_settle', { p_thread_id: threadId, p_claimed_at: claimedAt, p_fn: fn, p_args: args, p_now: now }),
+    settleLed: (threadId, claimedAt, fn, args, lead, now) =>
+      call('whatsapp_natural_settle_led', { p_thread_id: threadId, p_claimed_at: claimedAt, p_fn: fn, p_args: args, p_lead: lead, p_now: now }),
     async naturalExpire(now) {
       try {
         const { data, error } = await client.rpc('whatsapp_natural_expire', { p_now: now });
@@ -398,7 +409,10 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
       }
     },
     async naturalVoices(ids) {
-      return ids.length === 0 ? {} : voicesOf(await scalar('whatsapp_natural_voices', { p_ids: [...ids] }));
+      if (ids.length === 0) return {};
+      const { data, error } = await client.rpc('whatsapp_natural_voices', { p_ids: [...ids] });
+      if (error && !isMissingFunction(error)) throw new Error('voices_unread');
+      return error ? {} : voicesOf(data);
     },
   };
 }
@@ -426,6 +440,8 @@ export interface ClaimedLexyChat {
   chat: LexyChatHistoryItem[];
   /** M066 (0260), as on ClaimedChat. */
   natural?: boolean;
+  /** M066 release C (0261): Hinglish fixed texts are switched on for candidates (T14 and T15 only; codes carry `voice`). */
+  hinglish?: boolean;
   mid_sha?: string | null;
 }
 
@@ -447,6 +463,8 @@ export interface LexyStore {
   /** M066 (0260), as on WhatsappStore. */
   naturalClaim?(now: string, limit: number, dailyTurns: number): Promise<{ status: string; items: ClaimedLexyChat[] }>;
   naturalSettle?(threadId: string, claimedAt: string, fn: NaturalSettleFn, args: Json, now: string): Promise<Json>;
+  /** N70, as on WhatsappStore. */
+  settleLed?(threadId: string, claimedAt: string, fn: 'lexy', args: Json, lead: string, now: string): Promise<Json>;
 }
 
 export function createSupabaseLexyStore(client: SupabaseClient): LexyStore {
@@ -511,6 +529,8 @@ export function createSupabaseLexyStore(client: SupabaseClient): LexyStore {
     },
     naturalSettle: (threadId, claimedAt, fn, args, now) =>
       call('whatsapp_natural_settle', { p_thread_id: threadId, p_claimed_at: claimedAt, p_fn: fn, p_args: args, p_now: now }),
+    settleLed: (threadId, claimedAt, fn, args, lead, now) =>
+      call('whatsapp_natural_settle_led', { p_thread_id: threadId, p_claimed_at: claimedAt, p_fn: fn, p_args: args, p_lead: lead, p_now: now }),
   };
 }
 
@@ -547,6 +567,8 @@ export interface WhatsappStaffStore {
   setNaturalSwitch?(on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
   /** M066 release B (0261) `set_whatsapp_natural_part`: one part of natural chat, by its name. */
   setNaturalPart?(part: 'times', on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
+  /** M066 release C (0261) `set_whatsapp_natural_hinglish_switch`. */
+  setNaturalHinglishSwitch?(on: boolean, expectedVersion: number, actorId: string, now: string): Promise<Json>;
   /** M066 (0260) `whatsapp_natural_voices`; {} on any error. */
   naturalVoices?(ids: readonly string[]): Promise<Record<string, NaturalVoice>>;
 }
@@ -620,6 +642,8 @@ export function createSupabaseWhatsappStaffStore(client: SupabaseClient): Whatsa
       call('set_whatsapp_natural_switch', { p_on: on, p_expected_version: expectedVersion, p_actor: actorId, p_now: now }),
     setNaturalPart: (part, on, expectedVersion, actorId, now) =>
       call('set_whatsapp_natural_part', { p_part: part, p_on: on, p_expected_version: expectedVersion, p_actor: actorId, p_now: now }),
+    setNaturalHinglishSwitch: (on, expectedVersion, actorId, now) =>
+      call('set_whatsapp_natural_hinglish_switch', { p_on: on, p_expected_version: expectedVersion, p_actor: actorId, p_now: now }),
     async naturalVoices(ids) {
       return ids.length === 0 ? {} : voicesOf(await call('whatsapp_natural_voices', { p_ids: [...ids] }));
     },

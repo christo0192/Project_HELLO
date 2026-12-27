@@ -29,7 +29,7 @@ import { withNaturalLexyTurns, withNaturalTurns } from '../integrations/whatsapp
 import { showTypingWith } from '../integrations/whatsapp/runtime.js';
 import { runSenderTick } from '../integrations/whatsapp/sender.js';
 import { createSupabaseLexyStore, createSupabaseWhatsappStore, type LexyStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
-import { LEXY_REPLY_FALLBACK, REPLY_FALLBACK, REPLY_NO_DETAIL_V2, REPLY_YES_IN_HOURS } from '../integrations/whatsapp/texts.js';
+import { LEXY_REPLY_FALLBACK, REPLY_FALLBACK, REPLY_HANDOFF, REPLY_NO_DETAIL_V2, REPLY_YES_IN_HOURS } from '../integrations/whatsapp/texts.js';
 import {
   NATURAL_ACK, NATURAL_ASK_CALL, NATURAL_ASK_NOW, NATURAL_BYE, NATURAL_CALL_DONE, NATURAL_FALLBACK, NATURAL_NO_CALL, NATURAL_STILL, NATURAL_VOICE_NOTE, NATURAL_WHICH_ROLE,
 } from '../integrations/whatsapp/texts-natural.js';
@@ -560,16 +560,17 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
     });
 
     it('C1, walk 12: a cold "no" to "anything else?": off it closes the application, on it stays open', async () => {
-      const ask = async (p: P) => {
-        await say(p, 'is there a cab facility?'); await answerOf({ action: 'unknown', reply: '' }); min(1);
-        await say(p, 'what about health insurance?'); expect(await answerOf({ action: 'unknown', reply: '' })).toEqual([REPLY_NO_DETAIL_V2]);
+      const ask = async (p: P, first: string, second: string) => {
+        await say(p, 'is there a cab facility?'); expect(await answerOf({ action: 'unknown', reply: '' })).toEqual([first]); min(1);
+        await say(p, 'what about health insurance?'); expect(await answerOf({ action: 'unknown', reply: '' })).toEqual([second]);
       };
       await natural(false);
-      const p = await person('cold'); await ask(p);
+      const p = await person('cold'); await ask(p, REPLY_HANDOFF, REPLY_NO_DETAIL_V2);
       await talk(p, 'no');
       expect(await state(p)).toMatchObject({ answer: 'no', closed: true });
       await natural(true);
-      const q = await person('cold'); await ask(q);
+      const q = await person('cold'); await ask(q, "I don't have that detail here. I can tell you more about the role or set a time for the call.", "That one I don't know either. You can ask me about the work or the location.");
+      // The second no-detail line offers more about the role, so the "no" is a goodbye (N112)
       expect(await talk(q, 'no')).toEqual([NATURAL_BYE]);
       expect(await state(q)).toMatchObject({ answer: null, closed: false, closed_reason: null });
     });
@@ -878,7 +879,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       await tap(p, buttons(p)[1]!);
       const done = await send();
       expect(done).toHaveLength(1);
-      expect(done[0]).toMatch(/^Done\. I'll call you on \w{3} /);
+      expect(done[0]).toMatch(hinglish ? /^Ho gaya\. Main aapko \w{3} \d+ \w{3} ko \d+(?::\d\d)? [AP]M ke aas-paas call karungi\. / : /^Done\. I'll call you on \w{3} /);
       const booked = (await state(p)).booked as string;
       expect(booked).not.toBeNull();
       const slot = ist(days, booked.slice(-5));

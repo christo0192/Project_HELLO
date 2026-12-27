@@ -277,9 +277,9 @@ describe('tap on: the results', () => {
     });
     expect(result).toEqual({ kind: 'reply', text: "It's a short phone screening. Tap *Call me now* whenever you're free." });
   });
-  it('an AI question still gets the honest answer instead of the offer', async () => {
+  it('N70: an AI question gets the honest answer together with the offer', async () => {
     const result = await proposeChatReply(input('are you a bot? call me now'), { runner: runner({ action: 'now', reply: '' }) });
-    expect(result.kind).toBe('reply');
+    expect(result).toEqual({ kind: 'offer_now', ai: true });
   });
   it('the reply filter still refuses a number of minutes from the model', async () => {
     const result = await proposeChatReply(input('when?'), { runner: runner({ action: 'reply', reply: "I'll call you in 2 minutes." }) });

@@ -1413,6 +1413,24 @@ async function whatsappSaidNo(engagementId: string): Promise<boolean> {
   }
 }
 
+/**
+ * N69: the open WhatsApp question that holds the planned call (0260 whatsapp_natural_hold, read only): 'no' for "Are
+ * you not interested in this role?", 'stop' for the STOP question, null for none. One line on the page hangs on it,
+ * so a failed read says nothing and never fails the card.
+ */
+async function whatsappHoldOf(engagementId: string): Promise<'no' | 'stop' | null> {
+  try {
+    const { data, error } = await supabase.rpc('whatsapp_natural_hold', {
+      p_engagement_id: engagementId,
+      p_now: new Date().toISOString(),
+    });
+    const ask = error || data === null || typeof data !== 'object' ? null : (data as { ask?: unknown }).ask;
+    return ask === 'no' || ask === 'stop' ? ask : null;
+  } catch {
+    return null;
+  }
+}
+
 candidatesRouter.get(
   '/:id/phone-cycles',
   requireRole('interviewer'),
@@ -1495,7 +1513,9 @@ candidatesRouter.get(
       const planned = engagements.find((row) => typeof row.terminal_at !== 'string');
       const plannedId = planned && typeof planned.id === 'string' && PLANNED_CALL_STATES.has(String(planned.state))
         ? planned.id : null;
-      const saidNo = plannedId !== null && await whatsappSaidNo(plannedId);
+      const [saidNo, hold] = plannedId === null
+        ? [false, null] as const
+        : await Promise.all([whatsappSaidNo(plannedId), whatsappHoldOf(plannedId)]);
 
       const cycles = engagements.map((row) => {
         const id = typeof row.id === 'string' ? row.id : '';
@@ -1517,6 +1537,7 @@ candidatesRouter.get(
           has_session: typeof row.session_id === 'string',
           has_assessment: typeof row.session_id === 'string' && scoredSessions.has(row.session_id),
           ...(saidNo && id === plannedId ? { whatsapp_said_no: true } : {}),
+          ...(hold !== null && id === plannedId ? { whatsapp_hold: hold } : {}),
           appointment: appointment ? {
             appointment_id: typeof appointment.id === 'string' ? appointment.id : null,
             starts_at: typeof appointment.starts_at === 'string' ? appointment.starts_at : null,

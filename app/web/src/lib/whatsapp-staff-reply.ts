@@ -160,7 +160,7 @@ export function newestSeen(messages: readonly { at: string }[]): string {
  * The Overview switches added after M052, in the words of the other switch rows (lib/whatsapp.ts
  * SWITCH_COPY): M054's two, M063's "Book a call time" and M066's "Natural chat".
  */
-export type ExtraSwitchName = 'staff_reply' | 'tap' | 'book' | 'natural' | 'natural_times';
+export type ExtraSwitchName = 'staff_reply' | 'tap' | 'book' | 'natural' | 'natural_times' | 'natural_hinglish';
 
 export const EXTRA_SWITCH_COPY: Readonly<Record<ExtraSwitchName, SwitchCopy>> = Object.freeze({
   staff_reply: {
@@ -197,6 +197,13 @@ export const EXTRA_SWITCH_COPY: Readonly<Record<ExtraSwitchName, SwitchCopy>> = 
     on: 'Christy understands "after 6" or "tomorrow evening": she offers up to three free times to tap, and does not call before the time the candidate named that day. "Will let you know" gets a friendly line.',
     off: 'Christy reads only exact times again, for example "tomorrow 5 pm". A call that is waiting for the time a candidate named still waits.',
     whileOff: 'Only an exact time is understood. "Not before 6" does not hold back a call.',
+  },
+  natural_hinglish: {
+    title: 'Hinglish replies',
+    bot: 'both',
+    on: 'Candidates who write in Hindi or Hinglish get the fixed replies in Hinglish. Buttons stay in English. This works only while Natural chat is on.',
+    off: 'Every candidate gets the fixed replies in English again.',
+    whileOff: 'The fixed replies are in English for everyone.',
   },
 });
 

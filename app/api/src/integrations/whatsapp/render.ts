@@ -67,16 +67,19 @@ import {
   type WhatsappLane,
   type WhatsappTemplateKey,
 } from './texts.js';
+import { ledText } from './ai-answer.js';
 import {
   NATURAL_ASK_CALL,
   NATURAL_ASK_NOW,
   NATURAL_FALLBACK,
   NATURAL_FALLBACK_COLD,
   NATURAL_TEXT_CODES,
+  NATURAL_WHICH_ROLE,
   naturalVoiceOf,
   roleLines,
   type NaturalVoice,
 } from './texts-natural.js';
+import { HANDOFF_TAIL_HI, hinglishTextOf, NATURAL_WHICH_ROLE_HI } from './texts-natural-draft.js';
 import {
   readTimesCode, timeButtonLabel, TIMES_SOFT, TIMES_SOFT_COLD, TIMES_SOFT_COLD_HINGLISH, TIMES_SOFT_HINGLISH, type TimesLanguage,
 } from './texts-times.js';
@@ -145,7 +148,7 @@ const BOOKED_BUTTONS: readonly WhatsappButton[] = Object.freeze([
   Object.freeze({ label: BUTTON_CANCEL_TIME, choice: 'unbook' as const }),
 ]);
 
-const BOOK_LIST_BODIES: Readonly<Record<string, string>> = Object.freeze({
+export const BOOK_LIST_BODIES: Readonly<Record<string, string>> = Object.freeze({
   '': REPLY_BOOK_LIST,
   x: REPLY_BOOK_LIST_NOT_FREE,
   g: REPLY_BOOK_LIST_GONE,
@@ -210,12 +213,34 @@ function bookReply(code: string, language: TimesLanguage): OutgoingReply | null 
   }
 }
 
+/**
+ * M066 release C: the same reply in Hinglish, for a row whose voice is `hi` (only while the owner's Hinglish switch is on).
+ * The buttons, the day and the time stay as they are; a code without Hinglish words stays English.
+ */
+function inHinglish(code: string, r: OutgoingReply | null, handoffContact: string | null): OutgoingReply | null {
+  if (r === null) return null;
+  if (code === 'nat_role') return { ...r, body: roleTextIn('hi', r.body) };
+  const text = hinglishTextOf(code);
+  if (text === null) return r;
+  const slot = /_([0-9]{12})$/.exec(code)?.[1];
+  const body = slot === undefined ? text : bookText(text, slot);
+  // W16's contact follows only the two fallback codes it follows in English.
+  const contact = code === 'fallback' || code === 'fallback_buttons' ? withHandoff('', handoffContact) : '';
+  // N105: the confirmed Hinglish line ends with the contact itself, no full stop.
+  return { ...r, body: contact === '' ? body : `${body} ${contact.trim().replace(/^For anything else, write to/, HANDOFF_TAIL_HI).replace(/\.$/, '')}` };
+}
+
+/** The stored "which application" text with its first line in the row's language; the titles never change. */
+function roleTextIn(voice: NaturalVoice | null, text: string): string {
+  return voice === 'hi' && text.startsWith(NATURAL_WHICH_ROLE) ? `${NATURAL_WHICH_ROLE_HI}${text.slice(NATURAL_WHICH_ROLE.length)}` : text;
+}
+
 export interface RenderContext {
   /** The public booking page (`<first WEB_ORIGIN>/book`) while it is open; null otherwise. */
   bookUrl?: string | null;
   /**
-   * M066: which words the stored code was sent with (0260 `voice`): 'en' = the natural-chat words. Absent or
-   * null: the words of its day. Only the three "I did not understand" codes have two wordings.
+   * M066: which words the stored code was sent with (0260 `voice`): 'en' = the natural-chat words (only the three "I did
+   * not understand" codes differ), 'hi' = Hinglish (release C). Absent or null: the words of its day.
    */
   voice?: string | null;
   /** M066, the staff panel: the voice of each message by id (0260 `whatsapp_natural_voices`). */
@@ -255,12 +280,32 @@ function naturalReply(code: string, voice: NaturalVoice | null, handoffContact: 
 /**
  * A fixed reply by its code. `chat` is the model's checked words (text from the claim). Null for an
  * unknown code: the sender then fails the row (`unknown_code`) rather than send anything else.
+ * N70: with any other code `chatText` is a line that goes in front of the fixed text.
  */
 export function renderReply(
   code: string | null,
   handoffContact: string | null,
   chatText?: string | null,
   ctx: RenderContext = {},
+): OutgoingReply | null {
+  const r = renderEnglish(code, handoffContact, chatText, ctx);
+  const own = typeof code === 'string' && naturalVoiceOf(ctx.voice) === 'hi' ? inHinglish(code, r, handoffContact) : r;
+  return typeof code === 'string' && !WORDS_CODES.has(code) ? led(own, chatText) : own;
+}
+
+/** The codes whose stored words are the message itself. */
+const WORDS_CODES: ReadonlySet<string> = new Set(['chat', 'chat_tap', 'staff', 'nat_role']);
+
+/** N70: a fixed text whose row carries words: the approved AI line, in front of the text. The buttons stay. */
+function led(r: OutgoingReply | null, line: string | null | undefined): OutgoingReply | null {
+  return r === null || typeof line !== 'string' || line.trim() === '' ? r : { ...r, body: ledText(line.trim(), r.body) ?? r.body };
+}
+
+function renderEnglish(
+  code: string | null,
+  handoffContact: string | null,
+  chatText: string | null | undefined,
+  ctx: RenderContext,
 ): OutgoingReply | null {
   if (typeof code === 'string') {
     const natural = naturalReply(code, naturalVoiceOf(ctx.voice), handoffContact, chatText ?? null);
@@ -354,7 +399,8 @@ export function panelText(
   const key = kind === 'template' ? templateKeyOf(code) : null;
   if (key === 'warm' || key === 'cold') return renderTemplateBody(key as WhatsappLane, firstName ?? '', jobTitle ?? '');
   if (key !== null) return renderTemplateBodyFor(key, firstName ?? '', jobTitle ?? '');
-  if (code === 'chat' || code === 'chat_tap' || code === 'staff' || code === 'nat_role') return text ?? '';
+  if (code === 'chat' || code === 'chat_tap' || code === 'staff') return text ?? '';
+  if (code === 'nat_role') return roleTextIn(naturalVoiceOf(ctx.voice), text ?? '');
   const r = renderReply(code, handoffContact, text, ctx);
   // The team still sees what the link message said while the booking page is closed.
   if (r === null && code === 'lexy_link') return `${LEXY_LINK_LINE_1} ${LEXY_BOOK_PATH}\n${LEXY_LINK_LINE_2}`;

@@ -1533,6 +1533,13 @@ function PhoneCycleCard({
                     They said on WhatsApp that they are not interested.
                   </p>
                 )}
+                {cycle.whatsapp_hold && (
+                  <p className="mt-1 text-sm text-ink-secondary">
+                    {cycle.whatsapp_hold === "stop"
+                      ? "Call paused: we asked them on WhatsApp if we should stop all calls and messages."
+                      : "Call paused: we asked them on WhatsApp if they are still interested."}
+                  </p>
+                )}
               </li>
             ))}
           </ul>

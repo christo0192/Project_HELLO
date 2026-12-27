@@ -65,7 +65,8 @@ export function withNaturalTurns(store: WhatsappStore, onAgain: () => void): Wha
       again(await naturalSettle(threadId, claimedAt, 'again',
         { xpp, ...(team === true ? { team } : {}), ...(when === undefined ? {} : { when }) }, now), onAgain),
   };
-  const { chatSettleTap, chatSettleBook } = store;
+  const { chatSettleTap, chatSettleBook, settleLed } = store;
+  if (typeof settleLed === 'function') out.settleLed = async (...a) => again(await settleLed(...a), onAgain);
   if (typeof chatSettleTap === 'function') {
     out.chatSettleTap = (threadId, claimedAt, kind, text, action, now) =>
       settle('tap', threadId, claimedAt, { kind, text, action }, now, () => chatSettleTap(threadId, claimedAt, kind, text, action, now));
@@ -78,7 +79,7 @@ export function withNaturalTurns(store: WhatsappStore, onAgain: () => void): Wha
 }
 
 export function withNaturalLexyTurns(store: LexyStore, onAgain: () => void): LexyStore {
-  const { naturalClaim, naturalSettle } = store;
+  const { naturalClaim, naturalSettle, settleLed } = store;
   if (typeof naturalClaim !== 'function' || typeof naturalSettle !== 'function') return store;
   return {
     ...store,
@@ -98,5 +99,6 @@ export function withNaturalLexyTurns(store: LexyStore, onAgain: () => void): Lex
         ? store.chatSettle(threadId, claimedAt, kind, text, action, topic, now, fixed, fixedCode, newLink)
         : again(r, onAgain);
     },
+    ...(typeof settleLed === 'function' ? { settleLed: async (...a: Parameters<typeof settleLed>) => again(await settleLed(...a), onAgain) } : {}),
   };
 }

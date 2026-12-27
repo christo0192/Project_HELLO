@@ -6,10 +6,13 @@
  * is pinned here. The behaviour on rows is proven by app/supabase/tests/whatsapp_natural_times_assert.sql and, with
  * two connections, whatsapp_natural_times_race.sql (scripts/test-whatsapp-natural.sh).
  */
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { LANGUAGE_NEUTRAL, LANGUAGE_WEAK } from '../integrations/whatsapp/natural-manners.js';
+import * as drafts from '../integrations/whatsapp/texts-natural-draft.js';
+import { HINGLISH_WORD_LIST } from '../integrations/whatsapp/texts.js';
 import { N112_NO_DETAIL_OFFERS } from './fixtures/whatsapp-times-n112.js';
 
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations/', import.meta.url));
@@ -164,11 +167,17 @@ describe('the rules in the text', () => {
     expect(known).toEqual(N112_NO_DETAIL_OFFERS);
   });
 
-  // The API sends them from the release with the new wording on. From then on its file is there and is compared too.
-  const drafts = fileURLToPath(new URL('../integrations/whatsapp/texts-natural-draft.ts', import.meta.url));
-  it.runIf(existsSync(drafts))('N112: and they are the sentences the API sends', () => {
-    const offers = [...readFileSync(drafts, 'utf8').matchAll(/^export const NATURAL_(?:NO_DETAIL_ROLE|ASK_(?:ELSE|WORK|PLACE))\w* = '([^']+)';$/gm)].map((m) => m[1]!);
-    expect([...offers].sort()).toEqual([...N112_NO_DETAIL_OFFERS].sort());
+  it('N112: and they are the sentences the API sends', () => {
+    const offers = Object.entries(drafts).filter(([name]) => /^NATURAL_(?:NO_DETAIL_ROLE|ASK_(?:ELSE|WORK|PLACE))/.test(name)).map(([, text]) => text as string);
+    expect(offers.sort()).toEqual([...N112_NO_DETAIL_OFFERS].sort());
+  });
+
+  it('N8, N80: the database reads the language of a message with the word lists of the API', () => {
+    const body = code(bodyIn(SQL, 'whatsapp_natural_text_voice'));
+    const quoted = (re: RegExp): string[] => [...re.exec(body)![1]!.matchAll(/'([^']+)'/g)].map((m) => m[1]!).sort();
+    expect(/string_to_array\(\s*'([a-z|]+)', '\|'\)/.exec(body)![1]!.split('|').sort()).toEqual([...HINGLISH_WORD_LIST].sort());
+    expect(quoted(/not in \(([^)]+)\)/)).toEqual([...LANGUAGE_NEUTRAL].sort());
+    expect(quoted(/v_weak from unnest\(v_words\) w where w in \(([^)]+)\)/)).toEqual([...LANGUAGE_WEAK].sort());
   });
 
   it('nothing new books, calls, opts out or closes: a hold only makes a call later', () => {

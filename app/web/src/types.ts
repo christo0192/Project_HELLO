@@ -2604,6 +2604,8 @@ export interface PhoneScreeningCycle {
   has_assessment: boolean;
   /** They said on WhatsApp that they are not interested after this call was planned or booked: it does not go out. */
   whatsapp_said_no?: true;
+  /** The WhatsApp question that holds this planned call; absent when nothing does. */
+  whatsapp_hold?: 'no' | 'stop';
   appointment: PhoneScreeningCycleAppointment | null;
 }
 
