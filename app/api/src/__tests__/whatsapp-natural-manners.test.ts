@@ -40,18 +40,19 @@ async function propose(bot: Bot, answer: unknown, t: T = {}) {
 }
 
 describe('N48: chat_rule and can_do', () => {
-  it.each(BOTS)('%s: two keys of the user message and the suffix -n2; the system prompt is the same', async (bot) => {
+  it.each(BOTS)('%s: three keys of the user message (N143, H6: what each button does) and the suffix -n3; the system prompt is the same', async (bot) => {
     const off = await propose(bot, 'We teach.', { natural: false });
     const on = await propose(bot, 'We teach.');
     expect(on.json).toMatchObject({ chat_rule: CHAT_RULE });
-    expect(on.version).toBe(`${off.version}-n2`);
+    expect(on.version).toBe(`${off.version}-n3`);
     expect(on.prompts[0]!.system).toBe(off.prompts[0]!.system);
-    const { chat_rule: _r, can_do, ...rest } = on.json;
+    const { chat_rule: _r, can_do, buttons_do, ...rest } = on.json;
+    expect(Object.keys(buttons_do as object)).toEqual(on.json.buttons);
     expect(Array.isArray(can_do)).toBe(true);
     // Everything else is what it was, in the same order.
     expect(JSON.stringify(rest)).toBe(off.prompts[0]!.prompt);
-    expect(off.prompts[0]!.prompt).not.toMatch(/chat_rule|can_do/);
-    expect(off.version).not.toContain('-n2');
+    expect(off.prompts[0]!.prompt).not.toMatch(/chat_rule|can_do|buttons_do/);
+    expect(off.version).not.toContain('-n3');
   });
   it('can_do names only what is possible at this moment', () => {
     const all = { role: true, state: 'notice_sent', book: true, booked: false, tap: true, askYes: false };

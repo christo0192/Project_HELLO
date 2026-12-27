@@ -56,9 +56,9 @@ import {
 } from './texts.js';
 import { isAiQuestion, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
 import { aiMention, answersNothing, stillAsking, withoutLife } from './small-talk.js';
-import { saysNoExactTime, withoutNoExactTime } from './one-answer.js';
+import { saysNoExactTime, withoutDoneClaims, withoutNoExactTime } from './one-answer.js';
 import { officeWithoutSource } from './office-place.js';
-import { CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
+import { buttonsDo, CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
 import { hinglishTextOf } from './texts-natural-draft.js';
 import { NATURAL_CALL_DONE_STATUS, NATURAL_CALL_HELD_STATUS } from './texts-natural.js';
 import {
@@ -365,7 +365,7 @@ export function teamLineForModel(text: string): string {
 /**
  * The prompt version recorded with a turn: `wa-chat-8`, `-tap3` when TAP_RULE was sent, `-bk1` when BOOK_RULE
  * or BOOKED_STATUS was sent (M063), `-k1` when knowledge was sent (M057: the `knowledge` key, the
- * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json), `-s2` when page sections were sent (M067), `-n2` when CHAT_RULE was sent
+ * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json), `-s2` when page sections were sent (M067), `-n3` when CHAT_RULE was sent
  * (M066, a turn of natural chat).
  */
 export function chatPromptVersionFor(tap: boolean, knowledge = false, book = false, pages = false, manners = false): string {
@@ -804,7 +804,7 @@ function userPrompt(p: PreparedInput, withoutYes = false): string {
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
     // M066 release C (N48): only on a turn of natural chat; without one the message is byte for byte as before.
-    ...(p.natural !== null ? { chat_rule: CHAT_RULE, can_do: canDo(p, withoutYes) } : {}),
+    ...(p.natural !== null ? { chat_rule: CHAT_RULE, can_do: canDo(p, withoutYes), ...buttonsDo(buttonLabelsFor(p.lane, p.state, p.tap)) } : {}),
     // M067: only with live page sections (S4), next to the chat; without one the message is byte for byte as before.
     ...pagesForPrompt(p.pages, 'christy'),
     chat: p.chat,
@@ -1095,6 +1095,9 @@ function sentencesOf(text: string): string[] {
   return text.split(/(?<=[.!?\u0964])\s+/);
 }
 
+/** H3: with one of these, "baat karungi" is about the call. */
+const CALL_OR_TIME = /\b(?:call\w*|phone|fone|ring|kal|parso|abhi|aaj|jaldi|der|baad|baje|soon|shortly|today|tomorrow|later|time|shaam|subah|am|pm)\b|\d|\u0915\u0949\u0932|\u092b\u093c?\u094b\u0928/i;
+
 /** The candidate is the one who calls (the job), and Christy is not (no first person). */
 const CANDIDATE_IS_CALLER = /\byou(?:'d|'ll| will| would)?\s+(?:also\s+|mostly\s+|be\s+)?(?:call|calling|phone)\b|\baap(?:ko)?\b[^.?!\n]{0,60}\b(?:call|phone)\s+(?:karenge|karoge|karna|karni|karte|kar\s*sakte)\b/i;
 const SHE_IS_CALLER = /\b(?:i|i'll|i'd|i'm|i will|we|we'll|main|mai|hum|karungi|karunga)\b|\u092e\u0948\u0902|\u0939\u092e/i;
@@ -1177,6 +1180,8 @@ export interface FilterCallContext {
    * not run, because TEAM_NOTE tells her to say the team will follow up about it.
    */
   team?: boolean;
+  /** H3: a turn of natural chat: "main aapse seedhi baat karungi" is this chat, no promise to call. */
+  natural?: true;
 }
 
 /** Curly single quotes, folded to ' before the patterns run. */
@@ -1353,6 +1358,7 @@ export function filterReply(
     if (call.lane === 'cold' && call.state === 'asked' && CALL_ANOTHER_DAY.test(t)) return 'filter_call_promise';
     for (const sentence of sentencesOf(t)) {
       if (!PROMISE_TO_CALL.some((re) => re.test(sentence))) continue;
+      if (call.natural === true && /\bbaat\s+(?:karungi|karenge|karunga)\b/i.test(sentence) && !CALL_OR_TIME.test(sentence)) continue;
       if (YES_WORD.test(sentence) && CONDITION_WORD.test(sentence)) continue;
       // Simulation round S11: the candidate's future work ("aap professionals ko call karenge") is not her promise.
       if (CANDIDATE_IS_CALLER.test(sentence) && !SHE_IS_CALLER.test(sentence)) continue;
@@ -1889,6 +1895,12 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
       const words = aiMention(answer.reply.replace(/\s+/g, ' '), { unanswered: p.unanswered, asks: candidateAsked, sentencesOf });
       if (words === null && answer.action === 'reply') return { kind: 'handoff', code: 'ai_line_only' };
       answer = { ...answer, reply: words ?? '' };
+      // H7: only code notes, stores, cancels or passes on. The sentence goes, and staff see the turn.
+      const rest = withoutDoneClaims(answer.reply, p.unanswered);
+      if (rest !== null) {
+        turn.dropped.push({ text: rest.gone, code: 'filter_done_claim' });
+        answer = { ...answer, action: answer.action === 'reply' ? 'handoff' : answer.action, reply: rest.text };
+      }
     }
 
     // M053 (rulings R-1): the candidate wants the call now. On an open cold question the Yes buttons go
@@ -1898,7 +1910,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     // any number of minutes or hours.
     const tapNote = p.tap === true;
     const team = p.chat.some((m) => m.from === 'team');
-    const callCtx: FilterCallContext = { lane: p.lane, state: p.state, ...(tapNote ? { tap: true } : {}), ...(team ? { team: true } : {}) };
+    const callCtx: FilterCallContext = { lane: p.lane, state: p.state, ...(tapNote ? { tap: true } : {}), ...(team ? { team: true } : {}), ...(p.natural !== null ? { natural: true as const } : {}) };
     const kText = knowledgeTextOf(p.knowledge);
     const approvedText = approvedTextOf(p.answers);
     const pageCheck = p.pages === undefined ? null : pageReplyCheck({
@@ -1976,7 +1988,10 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     if (refused !== null) {
       // She wanted to say she will call although nobody tapped Yes: send the Yes question instead. For a
       // question about the job (S11), drop only the promising sentence and keep the answer.
-      if (refused === 'filter_call_promise' && !aiQuestion && canAskForYes(p) && !isQuestionNotCallAsk(p.latest)) return honest({ kind: 'confirm', action: 'yes' });
+      // H3, natural chat: an answer stays, and only the promise goes. The question goes when nothing else is left.
+      const good = p.natural === null || refused !== 'filter_call_promise' ? null : keepPassingSentences(text, check);
+      const stays = good !== null && !answersNothing(good, sentencesOf);
+      if (refused === 'filter_call_promise' && !stays && !aiQuestion && canAskForYes(p) && !isQuestionNotCallAsk(p.latest)) return honest({ kind: 'confirm', action: 'yes' });
       // Simulation round S1: drop only the refused sentences; the rest goes when it passes on its own.
       const { kept, dropped } = keepPassing(text, check);
       // Simulation 2026-12-22 (problems 2, 3): a dropped sentence that tried to answer what she cannot (pay, a
