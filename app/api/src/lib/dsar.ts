@@ -519,11 +519,13 @@ async function listTranscriptTurns(sessionIds: string[], client: SupabaseClient)
  * when explicit recording consent exists (not job_application alone).
  *
  * Complete or nothing: a part that cannot be read throws, so the person never gets a file with a part missing, and
- * the request is not marked fulfilled.
+ * the request is not marked fulfilled. `exportedBy` is the person who runs it, for the record; without one the
+ * person who opened the request stands there.
  */
 export async function exportDSAR(
   dsarId: string,
   clientOverride?: SupabaseClient,
+  exportedBy?: string,
 ): Promise<DSARExportResult | null> {
   const client = getClient(clientOverride);
 
@@ -688,12 +690,12 @@ export async function exportDSAR(
 
   // Update DSAR as fulfilled. The reviewer is a person's id (the column takes nothing else), and a request that
   // is already fulfilled keeps its date.
-  if (dsar.requestStatus !== 'fulfilled') await updateDSARStatus(dsarId, 'fulfilled', dsar.requestedBy, undefined, client);
+  if (dsar.requestStatus !== 'fulfilled') await updateDSARStatus(dsarId, 'fulfilled', exportedBy ?? dsar.requestedBy, undefined, client);
 
   // Audit
   await recordGovernanceAudit({
     action: 'data_exported',
-    actorId: dsar.requestedBy,
+    actorId: exportedBy ?? dsar.requestedBy,
     entityType: 'candidate',
     entityId: dsar.candidateId,
     details: { dsar_id: dsarId, recording_data_included: recordingDataIncluded },

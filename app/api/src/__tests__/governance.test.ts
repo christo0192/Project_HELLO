@@ -612,6 +612,16 @@ describe('GOV-05: DSAR Export', () => {
     expect(row).toMatchObject({ request_status: 'fulfilled', reviewed_by: row.requested_by });
   });
 
+  it('is recorded under the person who ran it, not the one who opened the request', async () => {
+    const { app } = createGovApp(makeInterviewer());
+    const dsarId = await askFor(app);
+    const row = tables.dsarRequests.find((r) => r.id === dsarId);
+    const ranBy = row.requested_by;
+    row.requested_by = '99999999-9999-4999-8999-999999999999';
+    await request(app).post(`/api/dsar/${dsarId}/export`).set('Authorization', VALID_TOKEN).expect(200);
+    expect(tables.dsarRequests.find((r) => r.id === dsarId)).toMatchObject({ request_status: 'fulfilled', reviewed_by: ranBy });
+  });
+
   // `skip` steps over the reads that come before: the session list is read before the recordings of those sessions.
   it.each([
     ['call_sessions', 0], ['call_sessions', 1], ['assessments', 0], ['transcript_turns', 0], ['resumes', 0],

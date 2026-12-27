@@ -288,7 +288,7 @@ dsarRouter.get(
       // If include_export=true and status is fulfilled, include export data
       const includeExport = query.include_export === 'true';
       if (includeExport && dsar.requestStatus === 'fulfilled' && dsar.requestType === 'export') {
-        const exportData = await exportDSAR(dsarId);
+        const exportData = await exportDSAR(dsarId, undefined, req.authUser?.id);
         res.json({ data: dsar, export: redactDSARExport(exportData, req.authUser?.appRole) });
         return;
       }
@@ -449,7 +449,7 @@ dsarRouter.post(
         }
       }
 
-      const exportResult = await exportDSAR(dsarId);
+      const exportResult = await exportDSAR(dsarId, undefined, req.authUser?.id);
 
       if (!exportResult) {
         res.status(500).json({
