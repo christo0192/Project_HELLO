@@ -28,7 +28,7 @@ export interface CallTimeAsked {
 
 /** More Hindi words in Devanagari, for the sentences around a time. */
 const MORE_HINDI: Readonly<Record<string, string>> = Object.freeze({
-  'कब': 'kab', 'कितने': 'kitne', 'किस': 'kis', 'समय': 'time', 'टाइम': 'time', 'वक्त': 'time', 'वक़्त': 'time', 'बदल': 'badal', 'सकते': 'sakte',
+  'रद्द': 'cancel', 'हटा': 'hata', 'कैंसिल': 'cancel', 'रहने': 'rehne', 'गया': 'gaya', 'किया': 'kiya', 'कब': 'kab', 'कितने': 'kitne', 'किस': 'kis', 'समय': 'time', 'टाइम': 'time', 'वक्त': 'time', 'वक़्त': 'time', 'बदल': 'badal', 'सकते': 'sakte',
   'हैं': 'hai', 'हो': 'ho', 'क्या': 'kya', 'आप': 'aap', 'हम': 'hum', 'करेंगे': 'karenge', 'करेंगी': 'karenge', 'करोगे': 'karoge', 'करोगी': 'karoge',
   'आएगा': 'aayega', 'आएगी': 'aayega', 'आयेगा': 'aayega', 'आयेगी': 'aayega', 'होगी': 'hogi', 'कोई': 'koi', 'मिल': 'mil', 'दूसरा': 'dusra', 'दूसरे': 'dusra',
   'रख': 'rakh', 'रहेगा': 'rahega', 'लीजिए': 'lijiye', 'लीजिये': 'lijiye', 'दीजिये': 'dijiye', 'पाएंगे': 'payenge', 'पाएँगे': 'payenge', 'पाओगे': 'payenge',
@@ -45,6 +45,8 @@ const DOUBT = new RegExp('\\b(?:' + [
   'come|visit|walk ?in|reach\\w*|aana|pahunch\\w*', 'why (?!not|dont we)|kyun|kyu|kyon', '(?:option|number|point|question|stage|grade|level|semester|floor|flat) \\d+',
   // the past, and what always happens
   'did|was|were|had|been|told|said|called|missed|received|came|yesterday|last|tha|thi|the_|aaya|aayi|kaha|bola|bataya|since|hota|hoti|hote|padta|padti|milti|milta|karni|starts?|end|ends|started|finish\\w*|shuru|khatam',
+  // a call taken back, a call that was, talks with others, their own phone
+  'cancel\\w*|remove|delete|withdraw\\w*|scrap|hata\\w*|stop|avoid', '(?:forget|drop|skip|leave) (?:\\d|the|that|this|my|it|tomorrows|todays)', 'rehne', 'nobody|no one', 'kiya|kiye|gaya|got|cut', '(?<!your )people|log|logon|family|cousin|uncle|aunty|parents|kisi', '(?<!free |available )all day|din bhar|phone (?:par|pe) baat kar(?:ta|ti|na|ni)\\b', 'new phone|new one|broke|band rahega|switched', '(?:any ?time )?except', '(?:by|till|until|before|tak) .*(?:after (?:that|it)|uske baad)', 'overtime|late ho|i am late|dangerous|safe',
   // how long, how many
   'how (?:long|many|much)|kitn[ai]|der|duration|take|takes|lagega|lagta|minutes|calls',
   // other people
@@ -122,7 +124,7 @@ function timeWords(words: readonly string[], moves: boolean): string[] {
   return out;
 }
 
-const PARTS_AT = /[,;]|\b(?:but|lekin|so)\b|\band(?= when\b)|(?<!\b(?:when|time) )\b(?=(?:can|could|will) (?:you|we|u)\b|(?:how|what) about\b|please call\b|kya\b)/i;
+const PARTS_AT = /[,;]|\b(?:but|lekin|so)\b|\band(?= when\b)|\b(?:and|aur)(?= (?:please |then |phir )?(?:(?:call|phone|ring) me|make it|\d{1,2} baje (?:call|phone))\b)|(?<!\b(?:when|time) )\b(?=(?:can|could|will) (?:you|we|u)\b|(?:how|what) about\b|please call\b|kya\b)/i;
 
 type Found = { when: CallTimeAsked['when']; day: boolean };
 
