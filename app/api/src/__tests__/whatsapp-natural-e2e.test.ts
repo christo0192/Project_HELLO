@@ -939,6 +939,44 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await due(p, ist(0, '16:00'))).toBe(true);
     });
 
+    it('T1, T2: a time asked for in a longer talk: the question or the list whatever the model writes, nothing booked from words', async () => {
+      const own = [{ answer: { action: 'reply', reply: 'Thanks for letting me know. I call between 9 AM and 9 PM.', topic: '' } }];
+      const p = await person('warm');
+      const T1 = "Hi Christy, thanks! Now isn't a good time for me. Can we do tomorrow at 5 in the evening?";
+      // off: her own words, as before
+      await say(p, T1); await chat(own);
+      expect((await send()).join()).toContain('Thanks for letting me know');
+
+      await times(true);
+      const q = await person('warm');
+      await say(q, T1); await chat(own);
+      const out = await send();
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatch(/^Shall I call you on \w{3} \d+ \w{3} at 5(?::00)? PM\?/);
+      expect(await state(q)).toMatchObject({ booked: null, calls: 0 });
+      expect(await due(q, ist(1, '16:59'))).toBe(false);
+      min(1); await say(q, 'Sorry, dentist around then. Can we do 7 instead?'); await chat(own);
+      expect((await send()).join()).toMatch(/^Shall I call you on \w{3} \d+ \w{3} at 7(?::00)? PM\?/);
+      expect(await state(q)).toMatchObject({ booked: null, calls: 0 });
+      min(1); await say(q, 'yes'); await send();
+      expect((await state(q)).booked).toMatch(/19:00$/);
+
+      const r = await person('warm');
+      await say(r, 'Ok thik hai. Toh call kab kar sakte ho?'); await chat([{ answer: { action: 'handoff', reply: 'Mere paas abhi yeh detail nahi hai.', topic: '' } }]);
+      const list = await send();
+      expect(list).toHaveLength(1);
+      expect(list[0]).toMatch(/^Which time suits you\? Tap See times/);
+      // no loop: the same list is not sent twice
+      min(1); await say(r, 'when can you call?'); await chat(own);
+      expect((await send()).join()).toContain('I call between 9 AM and 9 PM');
+
+      const both = await person('warm');
+      await say(both, 'What is the location? And can we do tomorrow at 5?'); await chat([{ answer: { action: 'reply', reply: 'It is an office role in Pune. Tap *Call me tomorrow* and I will call you.', topic: '' } }]);
+      const one = await send();
+      expect(one).toHaveLength(1);
+      expect(one[0]).toMatch(/^It is an office role in Pune\. Shall I call you on \w{3} \d+ \w{3} at 5(?::00)? PM\?/);
+    });
+
     it('switched off: "after 6" goes to the chat as before and nothing is held', async () => {
       const p = await person('warm');
       await say(p, 'after 6');
