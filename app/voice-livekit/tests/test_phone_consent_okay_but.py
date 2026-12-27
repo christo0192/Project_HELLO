@@ -24,6 +24,11 @@ A_QUESTION = (
     "Okay okay, which job is it?", "Okay, may I know who is calling?", "Okay, do I have to agree?", "Okay, is it mandatory?",
     "Yes, but why do you record this?", "Haan, aap kaun hain?", "Haan ji, kahan se bol rahe hain?", "Haan kya?",
     "Haan boliye, kaun bol raha hai?", "Haan, lekin recording kyun kar rahe ho?", "Theek hai, lekin kyun?",
+    "Haan theek hai, kitna time lagega?", "Okay that's fine, what is the salary?", "It's okay. Where is the office?",
+    # A word about the recording, or a question further on.
+    "That's fine, but the recording bothers me. How long is it?", "Okay but can you leave out the recording?",
+    "Fine. Recording is not something I like.", "Haan, recording mat karo.",
+    "It's fine. I'd like to know more first. Where are you calling from?", "Okay, recording.", "Haan, par record mat kijiye.",
     "Haan bolna zaroori hai kya?", "Haan kehna padega kya?", "Haan ji bolna hai kya abhi?",
 )
 A_YES = (
@@ -32,7 +37,10 @@ A_YES = (
     "Okay, can we start?", "Okay, what's the first question?", "Okay but please make it quick.",
     # They agree, and then ask.
     "Yes, which company is this?", "Absolutely okay. But the thing is, which company are you from?",
-    "Haan theek hai, kitna time lagega?", "It's okay. Where is the office?", "Okay that's fine, what is the salary?",
+    "Yes sure, how long will it take?", "Yes, that's fine. Is it a work from home job?",
+    # The recording, and nothing against it.
+    "Okay, recording is fine.", "Okay, you can record it.", "Yes, I don't mind being recorded.", "Okay, no problem with the recording.",
+    "Okay, I am okay with the recording.", "Okay, do it.", "That's fine.", "It's okay, go ahead.",
 )
 
 
@@ -76,6 +84,9 @@ class TestOkayWithAQuestion(unittest.TestCase):
                               ("Haan, aap kaun hain?", "Haan bolna zaroori hai kya?")):
             with self.subTest(first):
                 self.assertEqual(_read(first, second)[0], phone.CLASSIFY_DEFERRED_PRE_DISCLOSURE)
+
+    def test_no_recording_please_stays_a_refusal(self):
+        self.assertEqual(_read("Okay, no recording please.")[0], phone.CLASSIFY_REFUSED)
 
     def test_a_plain_yes_stays_one(self):
         for text in A_YES:

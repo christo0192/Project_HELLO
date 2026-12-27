@@ -1663,10 +1663,10 @@ _OTHERS_SAID_RE = re.compile(
 #: number", "her number", "that job" may well be the one we call.
 _NOT_OURS = r"(?:other|old|older|previous|second|former|alternate)"
 _PLAINLY_SOMETHING_ELSE_RE = re.compile(
-    rf"\b(?:(?:please|kindly) )?(?:remove|delete|erase|strike|drop|take) (?:me|us|my (?:\w+ )?\w+) (?:off|from|out of)(?: of)? (?:(?:the|that|this|your) )?{_NOT_OURS} (?:(?!(?:all|any|every|list|lists|and|or|calling|calls?|contact|phone|database)\b)[\w'-]+ ){{0,2}}?"
-    rf"(?:{_ROLE_WORD}|application)\b(?!'s| (?:calls?|calling|contact|phone)\b)(?: (?:list|role|application))?\b|"
+    rf"\b(?:(?:please|kindly) )?(?:remove|delete|erase|strike|drop|take) (?:me|us|my (?:\w+ )?\w+) (?:off|from|out of)(?: of)? (?:(?:the|that|this|your|my) )?{_NOT_OURS} (?:(?!(?:all|any|every|list|lists|and|or|calling|calls?|contact|phone|database)\b)[\w'-]+ ){{0,2}}?"
+    rf"(?:{_ROLE_WORD}|application)\b(?!'s(?! (?:list|role)\b)| (?:calls?|calling|contact|phone)\b)(?:(?:'s)? (?:list|role|application))?\b|"
     rf"\b(?:(?:please|kindly) )?(?:(?:(?:do not|don't|dont|never|stop)(?: (?:ever|please))? (?:call|calling|ring|ringing|phone|phoning|contact|contacting))(?: (?:me|us))?(?: please)?(?: (?:on|at))?|remove|delete|erase|block) "
-    rf"(?:my|the) (?:{_NOT_OURS}|office|work|landline) (?:\w+ )?(?:number|phone|line|mobile|contact)\b(?: again\b)?", re.IGNORECASE)
+    rf"(?:my|the) (?:(?:{_NOT_OURS}|office|work|landline) (?:\w+ )?(?:number|phone|line|mobile|contact)|(?:(?:office|home|work) )?landline)\b(?: again\b)?", re.IGNORECASE)
 _AND_OURS_TOO_RE = re.compile(
     r"^[^.!?]{0,40}?(?:\b(?:and|or|nor|not|plus|also)\b|,)(?: (?:also|even|on|to|at|from|for|not|that|the))* (?:mine|this(?! (?:one |number )?(?:is|was|works)\b)|any|me|my (?:number|phone|mobile|personal number|current number)(?! is\b)|all|every\w*|your list|either|both)\b", re.IGNORECASE)
 
@@ -1684,6 +1684,17 @@ def names_ours_too(text: Any) -> bool:
     """An order about another number that names the one we have as well."""
     said = str(text or "").replace("\u2019", "'")
     return any(_AND_OURS_TOO_RE.match(said[found.end():]) for found in _PLAINLY_SOMETHING_ELSE_RE.finditer(said))
+
+
+#: "Are you going to delete my number? Delete it now."
+_THEN_DO_IT_RE = re.compile(
+    r"^\W*(?:(?:then|so|please|just|kindly|yes|no|and)\b\W*)*(?:delete|remove|erase|block|do|stop) (?:it|that|them|this)\b", re.IGNORECASE)
+
+
+def asks_and_orders(text: Any) -> bool:
+    """"Are you going to delete my number? Delete it now": they ask for it."""
+    said = str(text or "").replace("\u2019", "'")
+    return any(_THEN_DO_IT_RE.match(said[found.end():]) for found in _ASKS_WHETHER_RE.finditer(said))
 
 
 def without_another_matter(text: Any) -> str:
@@ -1708,7 +1719,7 @@ def without_what_we_ask_about(text: Any) -> str:
     rest = _ONLY_THE_HOURS_RE.sub(dropped, said)
     if says_now_is_fine(said) or re.search(r"(?<!n't )(?<!not )(?<!never )\bcall me\b", rest, re.IGNORECASE):
         rest = said  # "..., call me after that": they named their time
-    for pattern in (_NEVER_SAID_NOT_TO_RE, _DENIES_TO_US_RE, _ABOUT_SOMETHING_ELSE_RE):
+    for pattern in (_NEVER_SAID_NOT_TO_RE, _DENIES_TO_US_RE, _ABOUT_SOMETHING_ELSE_RE, _PLAINLY_SOMETHING_ELSE_RE):
         rest = pattern.sub(dropped if rest == said else " ", rest)
     return said if rest == said else " ".join(rest.split())
 
@@ -1722,6 +1733,21 @@ def confirms_the_stop(text: Any) -> bool:
         return False
     rest = said[lead.end():]
     return any(pattern.match(rest) for pattern in (_ABOUT_SOMETHING_ELSE_RE, _PLAINLY_SOMETHING_ELSE_RE, _ONLY_THE_HOURS_RE)) and not _ASKS_WHETHER_RE.match(rest)
+
+
+def gate_order_in_plain_words(text: Any) -> str:
+    """An order before the questions, as the readers know it: "call karna mat",
+    the "now" beside a "not interested", "I told you never to call me", and a
+    reproach that only sounds like a denial."""
+    plain = _TOLD_NEVER_RE.sub(r"\1 not to ", no_to_the_job_and_the_calls(mat_in_front(text)))
+    return _REPROACH_RE.sub(" ", plain).replace("?", " ") if _REPROACH_RE.search(plain) else plain
+
+
+def without_a_denial(text: Any) -> str:
+    """The text without "I never told you to stop calling"."""
+    said = str(text or "").replace("\u2019", "'")
+    rest = _DENIES_TO_US_RE.sub(" ", _NEVER_SAID_NOT_TO_RE.sub(" ", said))
+    return str(text or "") if rest == said else rest
 
 
 def ask_what_they_mean(text: Any) -> bool:
@@ -1818,9 +1844,7 @@ def inbound_reader(classify: Callable[..., Any]) -> Callable[..., Any]:
     import phone  # noqa: PLC0415 — the verdict names; no cycle at call time
 
     def read(text: Any, **kwargs: Any) -> Any:
-        plain = _TOLD_NEVER_RE.sub(r"\1 not to ", no_to_the_job_and_the_calls(mat_in_front(text)))
-        if _REPROACH_RE.search(plain):
-            plain = _REPROACH_RE.sub(" ", plain).replace("?", " ")
+        plain = gate_order_in_plain_words(text)
         verdict = _read_plain(plain, **kwargs)
         rest = without_another_matter(plain) if verdict == phone.CLASSIFY_OPT_OUT else plain
         if rest != plain:  # only what else they said may end the call

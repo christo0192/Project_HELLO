@@ -832,13 +832,13 @@ def phone_consent_faq_text(
 # is this?" and "absolutely okay, but which company?" agree and then ask.
 _WEAK_YES = (
     r"(?:okay|ok|oh|um+|uh+|h+m+|well|so|hello|hi|hey|ach+a|haa?n|ji|(?<!haan )(?<!haan ji )(?<!ji )(?:theek|thik) hai|"
-    r"alright|all right|fine|boliye|boliyega|bolo|sir|madam|ma'?am)")
+    r"alright|all right|fine|(?:that|it|this)(?:'s| is) (?:(?:totally|perfectly|absolutely|quite) )?(?:fine|okay|ok|alright|all right|good)|boliye|boliyega|bolo|sir|madam|ma'?am)")
 _WEAK_YES_RE = re.compile(rf"^\W*(?:{_WEAK_YES}\b\W*)+", re.IGNORECASE)
 _BARE_YES_RE = re.compile(rf"^\W*(?:(?:{_WEAK_YES}|yes|yeah|yea|yah|ya|yep|sure)\b\W*)+", re.IGNORECASE)
 _BUT_WORD = r"(?:but|lekin|magar|though|par)"
 _THEN_ASKS_RE = re.compile(
     rf"^(?:(?:{_BUT_WORD}|and|aur|then|to|toh|just|first|pehle|please|actually|tell me|bataiye|batao)\b\W*)*"
-    r"(?:who|whom|whose|what|why|how|where|which|when|is|are|am i|do|does|did|can|could|will|would|should|may|must)(?:'s|'re|s)?\b", re.IGNORECASE)
+    r"(?:who|whom|whose|what|why|how|where|which|when(?! you(?:'re| are)? ready)|is(?! (?:fine|okay|ok|good)\b)|are|am i|do(?! (?:it|that|so)\b)|does|did|can|could|will(?! do\b)|would|should|may|must)(?:'s|'re|s)?\b", re.IGNORECASE)
 _HINDI_ASKS_RE = re.compile(r"\b(?:kaun|kon|kya|kyu|kyun|kyon|kisliye|kaise|kitn[aei]|kahan|kahaan|kab|kis|kiska|kiski|kaunsi|kaunsa)\b", re.IGNORECASE)
 #: "Okay, can we start?", "okay, what's the first question?" agree.
 _LETS_GO_RE = re.compile(
@@ -855,22 +855,44 @@ _MUST_I_SAY_YES_RE = re.compile(
     r"\bhaa?n (?:ji )?(?:hi )?(?:bolna|bolun|bolu|boloon|kehna|kahna|kahun|kahu|karna|karun|dena)\b", re.IGNORECASE)
 
 
+_RECORD = r"\brecord\w*\b"
+#: "Recording is a problem", "can we skip the recording", "without recording".
+_RECORD_NO_RE = re.compile(
+    rf"(?:(?<!no )\b(?:problems?|issues?|concerns?)\b|\b(?:skip|avoid|stop|turn(?:ed)? off|switch(?:ed)? off|disable|without|not|don't|cannot|can't|uncomfortable|band|mat|nahi|nahin)\b)"
+    rf"[^.?!]{{0,40}}{_RECORD}|{_RECORD}[^.?!]{{0,40}}(?:(?<!no )\b(?:problems?|issues?|concerns?)\b(?! at all)|\b(?:off|not|uncomfortable|band|mat|nahi|nahin)\b)", re.IGNORECASE)
+#: "I don't mind being recorded", "no problem", "koi dikkat nahi": they agree.
+_NOTHING_AGAINST_RE = re.compile(
+    r"\b(?:do not|don't|dont|wouldn't|would not) (?:really )?(?:mind|have (?:any|a|an) (?:problems?|issues?|concerns?|objections?))\b|"
+    r"\bnot (?:a|an|any) (?:problem|issue|concern)\b|\bwhy not\b|\bno (?:problems?|issues?|concerns?|objections?)\b|"
+    r"\bkoi (?:problem|issue|dikkat|baat|etraaz|pareshani) (?:nahi|nahin)\b", re.IGNORECASE)
+_RECORD_FINE_RE = re.compile(
+    rf"{_RECORD}(?: (?:is|it|this|the|call|this call|and|also|that's))* (?:(?:totally|absolutely|perfectly) )?(?:fine|okay|ok|alright|no problem|no issues?)\b|"
+    rf"\b(?:fine|okay|ok|alright|comfortable|good|agree|no (?:problem|issues?|objection)|consent) (?:with|to|for|about|in) (?:(?:the|this|that|you|your|being|call|it) )*{_RECORD}|"
+    rf"\byou (?:can|may) (?:\w+ )?{_RECORD}", re.IGNORECASE)
+
+
 def okay_with_a_question(text: Any) -> bool:
-    """A turn whose only agreement is an "okay" or a "haan" beside a question
-    or a "but": they get the question's answer and the notice again."""
+    """A turn whose only agreement is an "okay", "that's fine" or "haan" beside
+    a question, a "but" or a word about the recording: they get the question's
+    answer and the notice again. "Yes, which company is this?" agrees."""
     said = " ".join(str(text or "").replace("\u2019", "'").split())[:400]
     if _MUST_I_SAY_YES_RE.search(said):
         return True
     yes = _BARE_YES_RE.match(said)
+    if _RECORD_NO_RE.search(_NOTHING_AGAINST_RE.sub(" . ", said)):
+        return True
     if yes and _WHY_RECORD_RE.search(said[yes.end():]) and not _LETS_GO_RE.search(said[yes.end():]):
         return True
     weak = _WEAK_YES_RE.match(said)
     rest = said[weak.end():] if weak else ""
     if not rest or _LETS_GO_RE.search(rest) or _BUT_SHORT_RE.match(rest):
         return False
-    if re.match(r"(?:theek|thik) hai\b", rest, re.IGNORECASE) and not re.search(rf"\b{_BUT_WORD}\b", rest, re.IGNORECASE):
-        return False  # "haan theek hai, kitna time lagega?" agrees and asks
-    return bool(re.match(rf"{_BUT_WORD}\b", rest, re.IGNORECASE) or _THEN_ASKS_RE.match(rest) or _HINDI_ASKS_RE.search(rest))
+    if re.search(_RECORD, rest, re.IGNORECASE) and not (_RECORD_FINE_RE.search(rest) or _NOTHING_AGAINST_RE.search(rest)):
+        return True
+    if re.match(r"(?:yes|yeah|yea|yep|sure)\b", rest, re.IGNORECASE):
+        return False  # "okay, yes. Which company is this?" has its yes
+    return bool("?" in rest or re.match(rf"{_BUT_WORD}\b", rest, re.IGNORECASE) or _HINDI_ASKS_RE.search(rest)
+                or any(_THEN_ASKS_RE.match(part.strip()) for part in re.split(r"[,.!;]", rest)))
 
 
 # ── The consent line, split at the recording sentence (M013 S01 T05) ────────
@@ -11560,7 +11582,7 @@ _ASK_SPELLINGS: dict[str, str] = {
         "will not": "won't wont", "would not": "wouldn't wouldnt", "can not": "can't cant cannot",
         "should not": "shouldn't shouldnt", "must not": "mustn't mustnt", "could not": "couldn't",
         "is not": "isn't isnt", "have not": "haven't", "need not": "needn't",
-        "i am": "i'm im", "i have": "i've ive", "i will": "i'll", "you are": "you're", "you have": "you've",
+        "i am": "i'm im", "i have": "i've ive", "we have": "we've", "i will": "i'll", "you are": "you're", "you have": "you've",
         "he is": "he's", "she is": "she's", "it is": "it's", "that is": "that's", "we are": "we're",
         "they are": "they're", "what is": "what's", "any more": "anymore", "every day": "everyday",
         "for ever": "forever", "enough": "bas बस", "please": "pls plz kindly kripya कृपया प्लीज प्लीज़", "you": "u ya",
@@ -11684,7 +11706,7 @@ _ASK_NEXT = (
     r"tomorrow onwards?|after (?:today|this)|dobara|mujhe|mera|ab|aage|kabhi)\b)"
 )
 #: "...from now on": part of the request, not a word beside it.
-_ASK_TAIL = r"(?: (?:from (?:now|today|tomorrow|next time)(?: onwards?| on)?|next time))?"
+_ASK_TAIL = r"(?: (?:from (?:now|today|tomorrow|next time)(?: onwards?| on)?|next time|(?:a|one) (?:second|third) time))?"
 _ASK_LIST = r"(?:list|lists|database|records?|system|data|calls?|calling|register|files?|sheet|portal|crm)"
 _ASK_MINE = (
     r"(?:all )?(?:my|this|our) (?:phone |mobile |contact |cell |personal )?"
@@ -11692,7 +11714,7 @@ _ASK_MINE = (
 #: English requests about calls: (shape, needs a second look at who says it).
 _ASK_EN_RE = re.compile(
     # "don't call me", "never contact us again", "told you not to call"
-    r"\b(?P<no>do not|never|not to|to not|better not|avoid|"
+    r"\b(?P<no>do not|never|not to|to not|better not|(?:you )?dare not|avoid|"
     r"(?:you|nobody|no one|people) (?:should|must|need|can|shall|may|have)(?: not)?(?: to)?|"
     r"(?:can|could|will|would) you (?:please )?not|please not|mind not)"
     r"(?: (?:ever|even|dare(?: to)?|please|again|you|keep|try to|bother(?: to)?|think of|start))*"
@@ -11721,6 +11743,7 @@ _ASK_EN_RE = re.compile(
     # "put me on do not call"
     r"\b(?P<put>put|add|keep|mark|place|include|register|move|enter|list) (?:me|us|it|" + _ASK_MINE + r") "
     r"(?:\w+ ){0,3}(?:do not (?:call|disturb|contact)|dnd|dnc|blacklist|block list|blocked list)\b|"
+    r"\b(?:i|we)(?: would)? (?:want|need|like) to (?:go|be|get) (?P<go>on) (?:your|the) (?:do not (?:call|disturb|contact)|dnd|dnc|blacklist|block list|blocked list)\b|"
     r"\b(?P<unsub>unsubscribe|opt (?:me )?out)\b|"
     # "no more calls", "no calls from you"
     r"(?<!than )\bno (?P<more>more|further) (?:phone |spam |such |of (?:these |your )|these |your )*calls\b(?! (?:today|now))|"
@@ -11742,7 +11765,13 @@ _ASK_EN_RE = re.compile(
     r"\b(?:complain\w*|report|block|police|legal|sue|case|trai|action|consumer)\b|"
     r"\b(?:i|we) (?:will|shall|am going to|have to)\b[^.?]{0,20}\b(?:complain\w*|report|block|police|legal|sue|case|trai|"
     r"action|consumer)\b[^.?]{0,30}\b(?:if|next time)\b (?P<warn>you)\b[^.?]{0,15}\b(?:call|calling|phone|contact)\b|"
-    r"\b(?:should|must|better|let this) (?P<last>be) (?:your |the )?last (?:call|time)\b"
+    r"\b(?:should|must|better|let this) (?P<last>be) (?:your |the )?last (?:call|time)\b|"
+    # "call me once more and I will report you", "just try calling me again"
+    r"\b(?P<dared>call|calling|phone|ring|contact) (?:(?:me|us|here|this number|even) ){0,2}(?:again|once more|one more time)(?: ,)? and "
+    r"(?:(?:i|we) (?:will|shall|am going to|are going to)\b[^.?]{0,25}\b(?:complain\w*|report|block|police|legal|sue|case|trai|action|consumer)\b|"
+    r"(?:you will (?:regret|be sorry|see)|see what (?:happens|i do))\b)|"
+    r"\b(?:one more|another) (?P<more1>call) (?:(?:from|by) (?:you|your \w+) )?and (?:i|we) (?:will|shall|am|are)\b[^.?]{0,25}"
+    r"\b(?:complain\w*|report|block\w*|police|legal|sue|case|trai|action|consumer)\b"
 )
 #: Requests in Hindi, Roman letters only by now. A verb that ASKS: "karo",
 #: "kar do", never "kar diya" or "kar paaye".
@@ -11765,7 +11794,9 @@ _ASK_HI_RE = re.compile(
     + r" (?:karna|karne)\b|"
     + _ASK_HI_CALL + r" (?:karna|karne) (?:chhod|chod|chor|rok|छोड़|छोड़) (?:do|na)|"
     + _ASK_HI_CALL + r" (?:karna|karne) (?:chhodo|chodo|roko|chhodiye|rokiye|छोड़ो|छोड़ो)|"
-    + _ASK_HI_AGAIN + r"(?: \w+){0,2} " + _ASK_HI_CALL + r" (?:kiya|karoge|kiye|karega|aaya|aayi|aai)\b[^.?]{0,25}"
+    r"(?:khabardar|khabar dar|खबरदार)(?: (?:jo|agar|phir|dobara|ab|mujhe|aage|se|kabhi)){0,4} " + _ASK_HI_CALL + r" (?:kiya|karna|karoge|kiye)|"
+    + _ASK_HI_CALL + r" karne ki (?:himmat|koshish|galti) (?:mat|na) " + _ASK_HI_DO + r"|"
+    r"(?:agar )?" + _ASK_HI_AGAIN + r"(?: \w+){0,2} " + _ASK_HI_CALL + r" (?:kiya|karoge|kiye|karega|aaya|aayi|aai)\b[^.?]{0,25}"
     r"(?:complain\w*|police|report|block|case|trai|shikayat)\b[^.?]*|"
     r"disturb (?:mat|na) " + _ASK_HI_DO + r"|"
     r"(?:mera number(?: \w+){0,4}|(?P<whose>number(?: ko)?)|mera (?:naam|contact|details|data)(?: \w+){0,4}) "
@@ -11779,14 +11810,16 @@ _ASK_HI_RE = re.compile(
 )
 #: "I already told you", "how many times should I say": the caller's own words
 #: to us, taken out so that they are not read as somebody else's.
+_ASK_COUNTED = r"(?:(?:a|an|at least|about|over|like|more than|some) ){0,2}(?:\w+ )?(?:times|baar)(?: (?:now|already))?"
 _ASK_SAID_RE = re.compile(
     r"\b(?:i|we)(?: (?:have|had|am|did|already|clearly|again|repeatedly|before|have to|need to|must))* "
     r"(?:said|say|saying|told|telling|tell|asked|asking|request|requested|requesting|informed|mentioned|warned|warning)"
     r"(?! (?:him|her|them|the|my|a|an|one|customers?|clients?|people|everyone|that customer|all)\b)"
-    r"(?: to)?(?: (?:your \w+|you\b))?(?: (?:people|guys|all|already|before|earlier|that|last time|last week|yesterday|once|"
-    r"twice|many times|so many times|clearly|again(?= do not| stop| never)))*|"
+    r"(?: to)?(?: (?:your \w+|you\b|it(?= (?:\w+ ){1,3}times\b)))?(?: (?:people|guys|all|already|before|earlier|that|last time|last week|yesterday|once|"
+    r"twice|thrice|many times|so many times|clearly|again(?= do not| stop| never)|" + _ASK_COUNTED + r"))*|"
+    r"\b(?:this is )?(?:(?:the|my|your|our) )?(?:last|final) (?:time|warning)(?= (?:i|we) (?:am|are|will) |$| ?[,.]| (?:do not|never|stop|no more)\b)|"
     r"\bhow many times (?:\w+ ){0,4}(?:say|tell|told|said|repeat)(?: you)?(?: (?:people|guys|that|to))*|"
-    r"\b(?:(?:maine|main|hum|humne|aapko|tumko|pehle|kitni|kai|itni|already|baar|bhi|last time|abhi) )+bola"
+    r"\b(?:(?:maine|main|hum|humne|aapko|tumko|pehle|kitni|kai|itni|already|baar|bhi|last time|abhi|teen|char|chaar|paanch|panch|das|bees|pachas|sau|hazaar|hazar) )+bola"
     r"(?: (?:hai|tha|diya|chuka|hoon|raha|padega|bhi|aapko|ki))*")
 #: Somebody else's words. "She doesn't live here, stop calling" is the stop
 #: itself, so a "she" alone is no sign.
@@ -11807,17 +11840,29 @@ _ASK_TO = frozenset("you them team people everyone him her company office collea
 
 #: "I didn't say call me, I said don't call me": the first half is no invitation.
 _ASK_NOT_SAID_RE = re.compile(
-    r"\b(?:i|we) (?:did not|never|have not|have never) (?:say|said|ask|asked|tell|told)(?: you)?(?: to)? call(?: me| us)?(?: back)?(?= *(?:[,.?]|$)| (?:but|and)\b)")
+    r"\b(?:i|we) (?:did not|never|have not|have never) (?:say|said|ask|asked|tell|told)(?: you)?(?: to)? call(?: me| us)?(?: back)?(?= *(?:[,.?]|$)| (?:but|and)\b)|"
+    r"\b(?:maine|humne) (?:\w+ ){0,2}?(?:nahi|kab) bola (?:(?:hai|tha|ki|aapko|mujhe) )*(?:(?:call|phone) (?:karo|karna|karne ko)|(?:call|phone) ke liye)(?= *(?:[,.?]|$))|"
+    # "I never asked for this, remove my number."
+    r"\b(?:i|we) (?:did not|never|have not|have never) (?:ask|asked|apply|applied|sign up|signed up|register|registered) for (?:this|that|it|any of this|(?:your|this|these|any) (?:job|calls?))"
+    r"(?= *(?:[,.?]|$)| (?:so|but|and|please)\b)")
 
 
 #: "Are you going to stop calling me or what?" is an order.
 _ASK_OR_WHAT_RE = re.compile(r"\bare you (?:ever |finally |just )?going to (stop (?:[a-z]+ ){1,4}?)or what\b ?\??")
 
 
+#: "How many times do I have to tell you not to call?" asks nothing either.
+_ASK_HOW_OFTEN_RE = re.compile(
+    r"\b((?:how many times (?:do|must|should|shall|have|did) (?:i|we) |kitni baar (?:maine |aapko |tumko )*bola )[^,.?]{0,80}?) ?\?")
+
+
 def _ask_without_said(clean: str) -> tuple[str, int]:
     """Without "I told you" and the like: what is left is the request itself."""
     clean = _ASK_OR_WHAT_RE.sub(lambda found: "please " + found[1], clean)
-    clean, said = _ASK_SAID_RE.subn(" ", _ASK_NOT_SAID_RE.sub(" ", clean))
+    clean = _ASK_HOW_OFTEN_RE.sub(lambda found: found[1] + " .", clean)
+    clean, denied = _ASK_NOT_SAID_RE.subn(" ", clean)
+    clean, said = _ASK_SAID_RE.subn(" ", clean)
+    said += denied
     if said:
         clean = re.sub(r"(?:^|(?<=[ ,.]))to (?=stop\b|never\b)", "", re.sub(r" {2,}", " ", clean))
         clean = re.sub(r"\bnever to (?=call|contact|phone|ring|message|text)", "never ", clean)
@@ -11837,8 +11882,8 @@ def _ask_is_ours(clean: str, match: "re.Match[str]") -> bool:
         return False
     if _ASK_TOLD_THEM_RE.search(" ".join(before)):
         return True  # "one girl called, I told her don't call me again"
-    if kind == "want":
-        return before[-1:] != ["not"]
+    if kind in {"want", "out", "unsub"}:  # "please don't opt me out"
+        return before[-1:] != ["not"] and not (kind == "unsub" and before[-1:] and before[-1] in _ASK_OTHERS)
     if kind == "no":
         after = clean[match.end():]
         again = after.startswith((" again", " any more", " ever", " in future", " in the future", " hereafter"))
@@ -11985,6 +12030,13 @@ _ORDER_TIME_RE = re.compile(
     "अभी|बाद|कल|आज", re.IGNORECASE)
 
 
+#: "If possible, ..." and "you said two minutes, ..." in front of an order to us.
+_BEFORE_THE_ORDER_RE = re.compile(
+    r"^\W*(?:if (?:possible|you (?:can|could|please|don't mind|do not mind))|"
+    r"(?:you(?: people| guys)? (?:told|said|promised)|i was told)\b(?! by\b)[^,.?!]{3,70}(?=[,.]))\W+"
+    r"(?=(?:(?:please|kindly|so|and|just)\W+)*(?:stop|don't|do not|never|remove|delete|take|no more)\b)", re.IGNORECASE)
+
+
 def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     """`classify_midcall_withdrawal` on a call we made, with a stop split in two.
 
@@ -11993,11 +12045,25 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     as well belong to a customer the caller tells us about; these people sell on
     the phone. That one gets the confirmation question, as on a call they made.
     """
+    text = phone_inbound.no_to_the_job_and_the_calls(phone_inbound.mat_in_front(text))
     value = _wd_normalise(text)
+    if phone_inbound.names_ours_too(value) and not phone_inbound.tells_of_others(value):
+        return MIDCALL_UNSURE  # "delete my old number and this one"
+    if phone_inbound.ask_what_they_mean(value):
+        # Another role, another number, certain hours, "I never told you to
+        # stop": never the stop itself. What else they said may be one.
+        rest = phone_inbound.without_what_we_ask_about(value).strip(" ,.!?;:")
+        rest_found = classify_outbound_midcall_withdrawal(rest) if rest else None
+        if rest_found is not None:
+            return rest_found
+        return None if is_callback_request(rest) else MIDCALL_UNSURE
     found = classify_midcall_withdrawal(value)
+    order = _BEFORE_THE_ORDER_RE.sub("", value)
+    if found is None and order != value and classify_midcall_withdrawal(order) == MIDCALL_OPT_OUT:
+        return MIDCALL_UNSURE
     if _a_decline_with_a_request(found, value) or phone_inbound.without_will_you(value) != value or (
             # Without a time it was passed over for another reason: a story.
-            found is None and _ORDER_TIME_RE.search(value)
+            found is None and (_ORDER_TIME_RE.search(value) or _ASK_NOT_SAID_RE.search(_ask_clean(value)))
             and phone_inbound.orders_a_removal(value)):
         return MIDCALL_UNSURE
     if found != MIDCALL_OPT_OUT or _only_a_stop(_without_keep_number(value), sure=True):
@@ -12028,14 +12094,14 @@ def _only_a_stop(text: Any, *, sure: bool = False) -> bool:
         return False
     if not sure:  # "why don't you delete my number?" is an order, in a tone worth a question
         clean = re.sub(r"\b(?:why do not|i hope) you (?=(?:just )?(?:delete|remove|take|stop)\b)", "please ", clean)
+    clean, said = _ask_without_said(clean)
     if "?" in clean and not re.search(r"\b(?:(?:can|could|will|would) you|please)\b", clean):
         return False
-    clean, said = _ask_without_said(clean)
     hits = () if opt_out_is_not_now(text) else _ask_hits(clean, during=True)
     rest = clean
     for match in reversed(hits):
         rest = rest[:match.start()] + "|" + rest[match.end():]
-    if not hits or _ASK_BESIDE_NOT_RE.search(clean) or _ASK_ELSEWHERE_RE.search(rest):
+    if not hits or _ASK_BESIDE_NOT_RE.search(rest) or _ASK_ELSEWHERE_RE.search(rest):
         return False
     if any(_wd_is_a_story(clean, match.start(), match.end()) for match in hits):
         return False
@@ -12063,7 +12129,7 @@ def _ask_stands(match: "re.Match[str]", clean: str, reason: bool) -> bool:
     if got.get("be"):
         return bool(re.match(r" (?:again|any more|ever|by you|in|from)\b", clean[match.end():]))
     if got.get("more"):
-        return bool(re.search(r"\b(?:please|these|your|from|do not|stop|to this|to my)\b", clean))
+        return bool(reason and re.fullmatch(r"[ ,.|]*", clean.replace(words, " ")) or re.search(r"\b(?:please|these|your|from|do not|stop|to this|to my)\b", clean))
     if got.get("del"):
         return " my " in f" {words} "
     if got.get("calls"):
@@ -12074,7 +12140,7 @@ def _ask_stands(match: "re.Match[str]", clean: str, reason: bool) -> bool:
         # Bare, it counts only as the whole turn; `takes_back_dont_call_me`
         # reads what a later part of the same turn adds.
         return (reason or _ASK_BARE_RE.fullmatch(clean) is not None or clean[match.end():].startswith((" again", " any more", " ever", " here"))
-                or re.search(r" (?:from \w+|next time)\b", words) is not None)
+                or re.search(r" (?:from \w+|next time|(?:second|third) time)\b", words) is not None)
     return True
 
 
@@ -12086,12 +12152,27 @@ def gate_reply_is_a_stop(text: Any) -> bool:
     stop calling this number"; and in `classify_answer_text`, which decides
     alone when the judge is down.
     """
+    if phone_inbound.names_ours_too(text) or phone_inbound.asks_and_orders(text):
+        return True  # "delete my old number and this one"
+    said = phone_inbound.gate_order_in_plain_words(text)
+    if not _gate_words_ask_to_stop(said):
+        return False
+    # An order that plainly concerns something else ("take me off the OTHER
+    # role") and "I never told you to stop calling": what else they said counts.
+    rest = phone_inbound.without_a_denial(phone_inbound.without_another_matter(said))
+    return rest == said or _gate_words_ask_to_stop(rest)
+
+
+_CAN_YOU_NOT_RE = re.compile(r"\b(?:can|could|will|would) you (?:please )?not (?=call\b)", re.IGNORECASE)
+
+
+def _gate_words_ask_to_stop(text: str) -> bool:
     text = _without_keep_number(_wd_normalise(text))
     if phone_inbound.orders_a_removal(text):
         return True  # a time beside "remove my number" changes nothing
     text = phone_inbound.without_will_you(text)
     if phone_inbound.would_rather_talk_now(text) or (
-            opt_out_is_not_now(text) and not phone_inbound.refuses_the_job(text)):
+            opt_out_is_not_now(_CAN_YOU_NOT_RE.sub("do not ", text)) and not phone_inbound.refuses_the_job(text)):
         return False
     if classify_midcall_withdrawal(text) == MIDCALL_OPT_OUT:
         return True
@@ -12101,7 +12182,7 @@ def gate_reply_is_a_stop(text: Any) -> bool:
     for match in _ask_hits(clean, during=False):
         begin, end, is_question = _wd_clause_bounds(clean, match.start(), match.end())
         # "Tell them not to call me again" is said to us.
-        prefix = _ASK_TOLD_THEM_RE.sub("", clean[begin:match.start()])
+        prefix = _ASK_TOLD_THEM_RE.sub("", _GATE_SAID_TO_US_RE.sub(" ", clean[begin:match.start()]))
         prefix = re.sub(r"^ ?(?:please )?(?:ask|tell|inform) (?:them|him|her|everyone|the team)\b", "", prefix)
         # "Don't call me, why are you calling?" asks something else.
         is_question = is_question and "," not in clean[match.end():end]
@@ -12115,7 +12196,7 @@ def gate_reply_is_a_stop(text: Any) -> bool:
         return True
     # "Don't call his number": a relative says that for the candidate. Before
     # the questions a doubt goes to the caller.
-    for match in _GATE_A_NUMBER_RE.finditer(clean):
+    for match in (*_GATE_A_NUMBER_RE.finditer(clean), *_GATE_A_ROLE_RE.finditer(clean)):
         begin = _wd_clause_bounds(clean, match.start(), match.end())[0]
         prefix = _ASK_TOLD_THEM_RE.sub("", clean[begin:match.start()])
         if not _ASK_REPORTED_RE.search(prefix) and not _WD_NEGATED_VETO_RE.search(prefix):
@@ -12125,11 +12206,22 @@ def gate_reply_is_a_stop(text: Any) -> bool:
         not _ASK_REPORTED_RE.search(clean[:match.start()]) for match in _GATE_TIMED_RE.finditer(clean))
 
 
+#: "If possible don't call me again", "you told me it was one question, stop
+#: calling me": nobody else's words are told here.
+_GATE_SAID_TO_US_RE = re.compile(
+    r"\bif (?:possible|you (?:can|could|please|do not mind))\b|"
+    r"\byou(?: people| guys| all)?(?: have| had)? (?:told|said|say|asked|promised)\b|\bi (?:was|am|have been) told\b")
 _GATE_A_NUMBER_RE = re.compile(
     r"(?<!\bi )(?<!\bwe )(?<!\bthey )(?<!\byou )(?<!\bto )(?<!\bhe )(?<!\bshe )(?<!\bplease i )"
     r"\b(?:do not|never|stop)(?: (?:ever|please|you))? (?:call|calling|ring|ringing|phone|phoning|contact|contacting)(?: (?:me|us))?(?: (?:on|at))? "
     r"(?:that|this|his|her|their|my (?!(?:other|old|older|previous|second|former|alternate|office|work|landline|customers?|clients?)\b)[a-z]+(?:'s| s))"
     r"(?: (?:phone|mobile|cell|home))? (?:number|phone|mobile|line)\b")
+#: "Remove me from the sales role": the order may well mean our calls. One
+#: about the OTHER or OLD role is taken out in `gate_reply_is_a_stop`.
+_GATE_A_ROLE_RE = re.compile(
+    r"(?<!\bi )(?<!\bwe )(?<!\bthey )(?<!\byou )(?<!\bto )(?<!\bhe )(?<!\bshe )"
+    r"\b(?:remove|take|delete|strike|drop) (?:me|us|my name) (?:off|from|out of) (?:(?:the|that|this|your) )?(?:\w+ ){0,3}?"
+    r"(?:roles?|jobs?|positions?|openings?|shifts?|vacancy|vacancies)\b")
 #: "Don't call me now", read only beside a clear "never" ("I am not interested").
 _GATE_TIMED_RE = re.compile(
     r"(?<!\bi )(?<!\bwe )(?<!\bthey )(?<!\byou )(?<!\bto )\b(?:do not call|stop calling)(?: me)?(?: please)? (?:"

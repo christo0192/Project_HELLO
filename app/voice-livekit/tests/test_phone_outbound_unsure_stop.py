@@ -248,13 +248,20 @@ class TestTheInboundLists(unittest.TestCase):
                 self.assertEqual(phone.classify_outbound_midcall_withdrawal(text) in (
                     phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE), text not in self.PASSED)
 
+    #: Nobody asked us to stop, and yet they speak of it: we ask.
+    DENIED = (
+        "I never said stop calling me.", "I never asked you to remove me.", "I never told you to delete my number.",
+        "I never wanted you to remove me.", "Maine nahi bola number delete karo.", "Maine kabhi nahi kaha ki mera number hatao.",
+    )
+
     def test_what_is_no_order_is_none_here_either(self):
         keep = inbound_lists.KeepMyNumber
         for text in self.LISTS.NOT_ORDERED + self.LISTS.NOT_US + keep.KEEP + keep.NEVER_ASKED:
             with self.subTest(text):
                 self.assertFalse(agent_mod._gate_words_are_a_stop(text))
-                self.assertNotIn(phone.classify_outbound_midcall_withdrawal(text), (
-                    phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE))
+                # "I never told you to delete my number": we ask what they want.
+                self.assertEqual(phone.classify_outbound_midcall_withdrawal(text) in (
+                    phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE), text in self.DENIED)
 
     def test_will_you_delete_it_is_a_question(self):
         for text in self.LISTS.WILL_YOU:

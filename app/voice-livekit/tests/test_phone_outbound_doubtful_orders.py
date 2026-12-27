@@ -1,0 +1,128 @@
+"""Orders on a call we make that concern something else, and those that do not.
+
+Before the questions the stop wins: a turn is no stop only when it plainly
+speaks of another role or number, certain hours, or asks what we will do.
+During the questions a doubtful one gets the check question.
+"""
+
+from __future__ import annotations
+
+import unittest
+
+import agent as agent_mod
+import phone
+
+#: No stop before the questions, never a sure one during them.
+ELSEWHERE = (
+    "Take me off the old role please.", "Remove my name from the previous application.", "Remove me from the other job's list.",
+    "Take my name out of my old application.", "Please delete my office number.", "Don't call me on my work number.",
+    "Stop calling my old number.", "Don't call the landline.", "Remove my previous number from your system.",
+)
+HOURS = ("Don't call me after eight.", "Don't call me before eleven.", "Please don't call me on Saturdays.", "Never call me at night.")
+NOT_NOW = ("Could you not call me now?", "Can you please not call me today?")
+WILL_WE = (
+    "Will you delete my number after the call?", "Are you going to remove my name after this?",
+    "Will you take me off the list after the interview?", "Are you going to block me after this?",
+)
+DENIED = (
+    "I never told you to delete my number.", "I didn't ask you to stop calling.", "We never said stop calling us.",
+    "Maine kabhi nahi kaha ki call mat karo.", "Maine nahi bola number delete karo.",
+)
+KEEP = (
+    "Mera naam list se mat nikaliye.", "Mera number delete nahi karna hai.", "Number hatana mat.", "Mera naam nahi hatana please.",
+    "Mera number block mat kijiyega.", "Don't unsubscribe me.", "I do not want to be taken off your list.", "मेरा नाम मत हटाइए।", "मेरा नंबर डिलीट नहीं करना है।",
+)
+#: A stop before the questions, and at least asked about during them.
+ORDERS = (
+    "Take me off that job.", "Remove me from the sales role.", "Take me off the night shift list.",
+    "Don't call my old number or this one.", "Delete my old number and mine too.", "Take me off the other role and all your lists.",
+    "Remove my office number and this number.", "Don't call me after eight, don't call me at all.",
+    "Stop calling my work number and stop calling me.", "I told you never to call me again.",
+    "Are you going to delete my number? Delete it now.", "I never asked for this, remove my number.",
+    "Interested nahi hoon, abhi phone mat karo.", "Mujhe interest nahi hai, abhi call mat karna.",
+    "मुझे इंटरेस्ट नहीं है, अभी फोन मत करो।",
+    "I didn't tell you to call me, stop calling.", "Maine nahi bola phone karo, phone mat karo.",
+    "Humne kab bola call karne ko, number delete karo.",
+    "If possible, don't ring me again.", "If you can, remove my number.", "Don't call me a second time please.",
+    "I would like to be on the do not call list.", "You said it takes one minute, stop calling me.",
+    "I was told nobody would call, don't call me again.",
+)
+#: A threat, a last warning, "I've told you so many times": both directions.
+WARNINGS = (
+    "Don't you dare ring me again.", "You dare not call me again.", "Call me again and I will go to the police.",
+    "Call this number once more and I will report you.", "One more call from you and I am going to the police.",
+    "Final warning, do not call me.", "This is my last warning, no more calls.", "If you call again I'm going to report it.",
+    "I've told you five times not to call.", "I have told you at least ten times not to call this number.",
+    "We've asked you so many times not to call us.", "I told your people a hundred times to stop calling.",
+    "How many times do I have to tell you to stop calling?", "How many times must I say don't call me?",
+    "Khabardar jo phir call kiya.", "Agar dobara call kiya toh main police mein complaint karunga.",
+    "Paanch baar bola hai call mat karo.", "Call karne ki himmat mat karna dobara.",
+)
+#: The same words with another meaning.
+NO_WARNINGS = (
+    "Call me again after five.", "Call me once more and I will pick up.", "If you call again in the evening I will answer.",
+    "I have told you twice, my notice period is thirty days.", "I told him five times not to call the client.",
+    "How many times do I have to call you people?", "Next time call me on WhatsApp.", "One more call and I am done with my target.",
+    "My last warning was in 2019.", "Last time I spoke to your colleague.",
+)
+#: During the questions these are answers about their work.
+WORK = (
+    "I don't call anybody after eight.", "We never call customers on Saturdays.", "The client told me to take her off the old list.",
+    "I never asked them to delete the number.", "He said don't call me before eleven.",
+)
+ASKED = (phone.MIDCALL_OPT_OUT, phone.MIDCALL_UNSURE)
+
+
+class TestDoubtfulOrdersOnACallWeMade(unittest.TestCase):
+    def gate(self, texts, stop):
+        for text in texts:
+            with self.subTest(text, at="gate"):
+                self.assertEqual(agent_mod._gate_words_are_a_stop(text), stop)
+                if not stop:
+                    self.assertNotEqual(agent_mod.classify_answer_text(text), phone.CLASSIFY_OPT_OUT)
+
+    def during(self, texts, wanted):
+        for text in texts:
+            with self.subTest(text, at="questions"):
+                self.assertIn(phone.classify_outbound_midcall_withdrawal(text), wanted)
+
+    def test_something_else_is_asked_about(self):
+        self.gate(ELSEWHERE + HOURS + WILL_WE + DENIED, False)
+        self.during(ELSEWHERE + HOURS + WILL_WE + DENIED, (phone.MIDCALL_UNSURE,))
+
+    def test_keep_my_number_is_nothing(self):
+        self.gate(KEEP, False)
+        self.during(KEEP, (None,))
+        self.gate(NOT_NOW, False)
+
+    def test_the_stop_wins(self):
+        self.gate(ORDERS, True)
+        self.during(ORDERS, ASKED)
+
+    def test_a_warning_is_a_stop_in_both_directions(self):
+        self.gate(WARNINGS, True)
+        self.during(WARNINGS, ASKED)
+        for text in WARNINGS:
+            with self.subTest(text, at="inbound"):
+                self.assertTrue(agent_mod._gate_words_are_a_stop(text, inbound=True))
+                self.assertIn(phone.classify_inbound_midcall_withdrawal(text), ASKED)
+        self.gate(NO_WARNINGS, False)
+        self.during(NO_WARNINGS, (None,))
+
+    def test_answers_about_their_work(self):
+        self.during(WORK, (None,))
+
+    def test_the_reply_to_the_check_question(self):
+        """About something else, it is no "stop" to our question either."""
+        for text in ELSEWHERE + HOURS + WILL_WE + DENIED + KEEP:
+            with self.subTest(text):
+                self.assertNotEqual(phone.classify_unsure_confirm_reply(
+                    text, phone.classify_outbound_midcall_withdrawal(text)), phone.WITHDRAWAL_REPLY_STOP)
+        for text in ("Yes, stop calling me.", "Remove my number.", "Take me off the other role and stop calling me."):
+            with self.subTest(text):
+                self.assertEqual(phone.classify_unsure_confirm_reply(
+                    text, phone.classify_outbound_midcall_withdrawal(text)), phone.WITHDRAWAL_REPLY_STOP)
+
+
+if __name__ == "__main__":
+    unittest.main()
