@@ -152,7 +152,7 @@ describe('proposeLexyReply: what the model may propose, and what code decides', 
     expect(await proposeLexyReply(input('are you a real person? send link'), { runner: stub({ action: 'send_link', reply: 'Sure.' }) }))
       .toEqual({ kind: 'send_link', text: LEXY_REPLY_AI_DISCLOSURE });
     expect(await proposeLexyReply(input('kya aap bot ho?'), { runner: stub({ action: 'reply', reply: 'Main aapki madad karungi.' }) }))
-      .toEqual({ kind: 'reply', text: LEXY_REPLY_AI_DISCLOSURE });
+      .toEqual({ kind: 'reply', text: `${LEXY_REPLY_AI_DISCLOSURE} Main aapki madad karungi.` });   // N130: the line never takes the place of her words
   });
 
   it('runs on the chat runner settings: JSON object, 300 tokens, no reasoning, clamped timeout', async () => {

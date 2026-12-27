@@ -17,6 +17,7 @@ import { panelText, renderReply } from '../integrations/whatsapp/render.js';
 import { withLexySenderWake, withSenderWake } from '../integrations/whatsapp/runtime.js';
 import * as phrases from './fixtures/whatsapp-ai-phrases.js';
 import { MORE_DENIALS, MORE_TRUE } from './fixtures/whatsapp-ai-more.js';
+import * as front from './fixtures/whatsapp-ai-in-front.js';
 import * as unseen from './fixtures/whatsapp-ai-unseen.js';
 import { LEXY_REPLY_AI_DISCLOSURE, LEXY_REPLY_BOOKED_INFO, LEXY_REPLY_CANCEL_HOW, REPLY_AI_DISCLOSURE, REPLY_ALREADY_NO, REPLY_ALREADY_YES } from '../integrations/whatsapp/texts.js';
 
@@ -129,7 +130,11 @@ describe('N72: a denial is never sent, asked or not; a true "no" about something
       expect([a, deniesAi(a), saysAiPlainly(a)]).toEqual([a, false, true]);
       expect([a, [a, LINE[bot]].includes(await say(bot, natural, a, 'Are you a bot?'))]).toEqual([a, true]);
     }
-    for (const n of NO_ANSWERS) expect([n, saysAiPlainly(n), await say(bot, natural, n, 'Are you a bot?')]).toEqual([n, false, LINE[bot]]);
+    // N130: the line goes in front of such words, never in their place
+    for (const n of NO_ANSWERS) {
+      const sent = await say(bot, natural, n, 'Are you a bot?');
+      expect([n, saysAiPlainly(n), [LINE[bot], `${LINE[bot]} ${n}`].includes(sent)]).toEqual([n, false, true]);
+    }
   });
   it.each(WAYS)('%s, natural %s, N89: a true "no" to another question follows the line, every other "no" is dropped', async (bot, natural) => {
     const { TRUE_NO, STILL_DENIALS } = phrases;
@@ -141,7 +146,7 @@ describe('N72: a denial is never sent, asked or not; a true "no" about something
       for (const d of STILL_DENIALS) expect([ask, d, await say(bot, natural, `${d} The job is in Bengaluru.`, ask)]).toEqual([ask, d, `${LINE[bot]} The job is in Bengaluru.`]);
     }
     // Only "are you a bot?" was asked: a "no" can only be about that.
-    for (const t of [...TRUE_NO, ...STILL_DENIALS]) expect([t, await say(bot, natural, t, 'Are you a bot?')]).toEqual([t, LINE[bot]]);
+    for (const t of [...TRUE_NO, ...STILL_DENIALS]) expect([t, await say(bot, natural, t, 'Are you a bot?')]).toEqual([t, t.startsWith('No. ') ? `${LINE[bot]} ${t.slice(4)}` : LINE[bot]]);
     // N113: with her own plain admission in it, everything stays where she put it.
     expect(await say(bot, natural, "No, it's on-site. Yes, I'm an AI assistant.", both[0]!)).toBe("No, it's on-site. Yes, I'm an AI assistant.");
     expect(await say(bot, natural, "AI? No, I'm Christy. The job is in Bengaluru.", both[0]!)).toBe(`${LINE[bot]} The job is in Bengaluru.`);
@@ -197,8 +202,8 @@ describe('N91 to N95: what the review of the filter found', () => {
     expect(JSON.stringify(settled!.args)).toMatch(/handoff|unknown/);
     expect((await say(bot, natural, 'Take care, and write here whenever you feel better.', ['Are you a bot?', 'Sorry, I am in the hospital this week.'])).text).toBe(`${LINE[bot]} Take care, and write here whenever you feel better.`);
     expect((await say(bot, natural, 'The job is in Bengaluru.', 'Are you a bot? Where is the job?')).text).toBe(`${LINE[bot]} The job is in Bengaluru.`);
-    // Only a short word beside it: the line alone.
-    for (const short of ['ok', 'hello', 'thanks', 'tell me honestly']) expect([short, await say(bot, natural, 'The job is in Bengaluru.', [short, 'Are you a bot?'])]).toEqual([short, { kind: 'reply', text: LINE[bot] }]);
+    // Only a short word beside it: the line, then her words (N130), and nobody is listed.
+    for (const short of ['ok', 'hello', 'thanks', 'tell me honestly']) expect([short, await say(bot, natural, 'The job is in Bengaluru.', [short, 'Are you a bot?'])]).toEqual([short, { kind: 'reply', text: `${LINE[bot]} The job is in Bengaluru.` }]);
     // Her answer to the other question is taken out: staff see that it is open.
     expect(await say(bot, natural, "I'm a person.", ['Are you a bot?', 'Where is the job?'])).toMatchObject({ kind, text: LINE[bot] });
   });
@@ -347,15 +352,15 @@ describe('N100: what staff still have to see', () => {
       expect([action, String(sent.text).startsWith(line), sent.listed]).toEqual([action, true, true]);
     }
   });
-  it.each(WAYS)('%s, natural %s, X2: a true answer is taken out and another stays: staff see the turn', async (bot, natural) => {
+  it.each(WAYS)('%s, natural %s, X2: something was said and nothing of hers answers it: staff see the turn; a true answer stays (N130)', async (bot, natural) => {
     const line = LINE[bot];
     const where = 'are you a bot? where is the job? kitni salary hai?';
     const taken = await turn(bot, natural, reply('The job is in Bengaluru. A person from the team fixes the salary.'), where);
-    expect([String(taken.text).startsWith(`${line} The job is in Bengaluru.`), String(taken.text).includes('A person'), taken.listed]).toEqual([true, false, true]);
+    expect(taken).toEqual({ text: `${line} The job is in Bengaluru. A person from the team fixes the salary.`, listed: false });   // N130: it is no claim about her
     const meet = await turn(bot, natural, reply('The interview is with an AI interviewer. It is on Google Meet.'), 'are you a bot? who takes the interview and where?');
-    expect([String(meet.text).startsWith(line), meet.listed]).toEqual([true, true]);
+    expect([String(meet.text).startsWith(`${line} The interview is with an AI interviewer.`), meet.listed]).toEqual([true, false]);   // N130: nothing is taken out
+    expect(await turn(bot, natural, reply('Your interview is with the team now.'), 'Are you AI? I already gave the interview')).toEqual({ text: `${line} Your interview is with the team now.`, listed: false });
     // No question besides, but something was said and nothing of hers is left.
-    expect(await turn(bot, natural, reply('Your interview is with the team now.'), 'Are you AI? I already gave the interview')).toEqual({ text: line, listed: true });
     expect(await turn(bot, natural, reply("I'm a person."), ['Are you a bot?', 'I can only join in January.'])).toEqual({ text: line, listed: true });
     // Only her name, a denial or her own admission was taken out: nothing is open.
     for (const own of ["I'm Christy.", "No, I'm a person.", 'A bot?']) expect([own, await turn(bot, natural, reply(`${own} The office is in Bengaluru.`), 'are you a bot? where is the office?')]).toEqual([own, { text: `${line} The office is in Bengaluru.`, listed: false }]);
@@ -376,7 +381,7 @@ describe('N100: what staff still have to see', () => {
       const own = "Yes, I'm an AI assistant. The job is in Bengaluru.";
       expect([ask, await turn(bot, natural, reply(own), ask)]).toEqual([ask, { text: own, listed: false }]);
       const taken = await turn(bot, natural, reply('The job is in Bengaluru. A person from the team fixes the salary.'), ask);
-      expect([ask, String(taken.text).startsWith('The job is in Bengaluru.'), String(taken.text).includes('A person'), taken.listed]).toEqual([ask, true, false, true]);
+      expect([ask, taken]).toEqual([ask, { text: 'The job is in Bengaluru. A person from the team fixes the salary.', listed: false }]);   // N130
     }
     // "Real" alone may be the job or the company: her answer stays.
     for (const real of ['Yes, we are real.', 'Yes, it is genuine.']) expect([real, await turn(bot, natural, reply(real), 'Is this real?')]).toEqual([real, { text: real, listed: false }]);
@@ -416,6 +421,32 @@ describe('N100: what staff still have to see', () => {
       expect([ask, String((await turn(bot, natural, reply("I'm a real person."), ask)).text).includes(LINE[bot])]).toEqual([ask, false]);
     }
     for (const ask of ['is this written by AI?', 'are these messages sent by a bot?', 'is this chat run by AI?', 'am I being answered by a bot?', 'is this handled by a robot?', 'are you real?']) expect([ask, isAiQuestion(ask)]).toEqual([ask, true]);
+  });
+});
+
+describe('N130: the line goes in front of her words, never in their place', () => {
+  const { JOB_ANSWERS, BLIND_DENIALS } = front;
+  const text = async (bot: Bot, natural: boolean, reply: string, ask: string | string[]) => (await propose(bot, { action: 'reply', reply }, { natural, ask, more: { job: { title: 'Sales Associate', description: front.JOB } } })).text ?? '';
+  it.each(WAYS)('%s, natural %s: no right answer to a question about the job is lost', async (bot, natural) => {
+    expect(JOB_ANSWERS.length).toBeGreaterThanOrEqual(30);
+    for (const [ask, answer] of JOB_ANSWERS) expect([ask, [answer, `${LINE[bot]} ${answer}`].includes(await text(bot, natural, answer, ask))]).toEqual([ask, true]);
+  });
+  it('training, reports, selection and "AI interview" as a name are no question about her', () => {
+    for (const [ask] of JOB_ANSWERS.slice(0, front.NOT_ABOUT_HER)) expect([ask, isAiQuestion(ask)]).toEqual([ask, false]);
+    for (const ask of ['are you a person or a training video?', 'aap insaan ho ya bot?', 'क्या आप एआई हैं?', 'is this chat run by AI?', 'are you the AI interviewer?']) expect([ask, isAiQuestion(ask)]).toEqual([ask, true]);
+  });
+  it.each(WAYS)('%s, natural %s: fifty more denials, written after the filter: none goes when they ask', async (bot, natural) => {
+    for (const d of BLIND_DENIALS) {
+      expect([d, await text(bot, natural, d, 'Are you a bot?')]).toEqual([d, LINE[bot]]);
+      expect([d, await text(bot, natural, `${d} The job is in Bengaluru.`, ['Are you a bot?', 'Where is the job?'])]).toEqual([d, `${LINE[bot]} The job is in Bengaluru.`]);
+    }
+  });
+  it.each(WAYS)('%s, natural %s: "I don\'t have that detail" does not follow the line when nothing else was asked', async (bot, natural) => {
+    for (const none of ["I don't have that detail here.", 'Yeh detail mere paas nahi hai.']) expect([none, await text(bot, natural, none, 'are you a bot?')]).toEqual([none, LINE[bot]]);
+  });
+  it.each(WAYS)('%s, natural %s: a hand-off to staff with an answer in it stays one', async (bot, natural) => {
+    const kind = bot === 'christy' ? 'handoff' : 'unknown';
+    expect(await propose(bot, { action: kind, reply: 'The job is in Bengaluru.', topic: 'other' }, { natural, ask: 'is the first round AI?' })).toMatchObject({ kind, text: `${LINE[bot]} The job is in Bengaluru.` });
   });
 });
 
