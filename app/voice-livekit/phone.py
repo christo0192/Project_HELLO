@@ -871,10 +871,66 @@ _RECORD_FINE_RE = re.compile(
     rf"\byou (?:can|may) (?:\w+ )?{_RECORD}", re.IGNORECASE)
 
 
+# "I'm good, and how is your day?" says how somebody feels. It answers no
+# question of ours, least of all the one about the recording.
+_FEEL_HOW = r"(?:(?:very|really|pretty|quite|all|absolutely|totally|just|so|too|also|much|bilkul|ekdum|bahut|kaafi) )*"
+_FEEL_WORD = r"(?:fine|good|great|well|better|okay|ok|alright|all right|awesome|fantastic|wonderful|perfect|excellent|amazing|happy|blessed|not (?:too |so )?bad)"
+_FEEL_NOW = r"(?: (?:here|today|now|too|also|as well|actually|only|sir|madam|ma'am|ji|yaar|by god's grace))*"
+#: "I'm fine", "doing well", "main theek hoon". "Fine" and "that's fine" alone
+#: are not here: they answer "Is it okay to continue?".
+_FEELS = (
+    rf"(?:(?:(?:i'm|i am|im|we're|we are|i feel|i'm feeling|i am feeling) (?:doing |going |keeping )?|(?:doing|keeping|feeling) |i do |"
+    rf"(?:everything|all|things|life|my day)(?:'s| is| are)? (?:going )?){_FEEL_HOW}{_FEEL_WORD}|all good|"
+    r"(?:(?:main|mai|mein|hum|hum log|sab|sab kuch|yahan sab) )?(?:(?:bilkul|ekdum|bahut|kaafi|bhi) )*(?:theek|thik|badhiya|badiya|achha|accha|acha|mast|changa) (?:hoon|hun|hu|hoo|hain)|"
+    r"(?:sab|sab kuch|yahan sab) (?:(?:bilkul|ekdum|bahut|kaafi) )*(?:theek|thik|badhiya|badiya|achha|accha|acha|mast|changa)(?: (?:hai|h|chal raha hai))?|"
+    r"(?:(?:मैं|हम|सब|सब कुछ) )?(?:(?:बिल्कुल|एकदम|बहुत|भी) )*(?:ठीक|बढ़िया|बढ़िया|अच्छा|अच्छी|मस्त) (?:हूं|हूँ|हैं)|(?:सब|सब कुछ) (?:(?:बिल्कुल|एकदम|बहुत) )*(?:ठीक|बढ़िया|बढ़िया|अच्छा)(?: है)?)"
+    rf"{_FEEL_NOW}")
+_FEEL_THANKS = r"(?:(?:thanks|thank you|thank u|shukriya|dhanyavaad|dhanyawad|शुक्रिया|धन्यवाद)(?: (?:so much|a lot|very much|for asking|sir|ma'am|madam|christy))*)"
+_FEEL_BACK = (
+    r"(?:(?:and|aur|और) )?(?:(?:how|what) about (?:you|yourself|your side)|(?:you|yourself|yours|aap|आप)(?=\s*(?:[?.!,\u0964]|$))|how(?: are|'re) (?:you|things)(?: (?:doing|today|feeling|all))*|"
+    r"how(?:'s| is| was| has) (?:your|the) (?:\w+ )?(?:day|morning|evening|afternoon|week|weekend|life)(?: (?:going|been|today|so far))*|how(?:'s| is) (?:it going|everything|life)|"
+    r"how do you do|(?:i )?hope you(?:'re| are)? (?:doing |feeling )?(?:too |also )?(?:well|good|fine|great)(?: too| also| as well)?|"
+    r"aap (?:kaise|kaisi|kese) (?:hain|hai|ho)|(?:aap )?(?:kaise|kaisi|kese) (?:hain|hai|ho)(?: aap)?|aap (?:batao|bataiye|bataye|sunaiye|sunao)|aapka din kaisa (?:hai|raha|ja raha hai)|"
+    r"आप (?:कैसे|कैसी) (?:हैं|हो)|आप (?:बताइए|बताओ|सुनाइए))")
+_FEEL_HELLO = r"(?:hello|hi|hey|good (?:morning|afternoon|evening)|namaste|namaskar|haa?n|ji|um+|uh+|h+m+|oh|well|actually|so|see|नमस्ते|हां|हाँ|जी)"
+_FEEL_SHORT = r"(?:(?:very |all |pretty |really )?(?:fine|good|great|well)|not bad)"
+_FEEL_GAP = r"[\s,.!?;:\u0964-]*"
+_FEEL_BEFORE = rf"^{_FEEL_GAP}(?:(?:{_FEEL_HELLO})(?![\w\u0900-\u097f']){_FEEL_GAP})*"
+_FEEL_AFTER = rf"(?:(?:{_FEELS}|{_FEEL_THANKS}|{_FEEL_BACK})(?![\w\u0900-\u097f']){_FEEL_GAP})"
+_HOW_THEY_FEEL_RE = re.compile(
+    rf"{_FEEL_BEFORE}(?:(?:{_FEELS})(?![\w\u0900-\u097f']){_FEEL_GAP}{_FEEL_AFTER}*|"
+    # "Fine, thanks", "good, and you?"
+    rf"{_FEEL_SHORT}(?![\w']){_FEEL_GAP}{_FEEL_AFTER}+)", re.IGNORECASE)
+
+
+#: Alone, these answer "Is it okay to continue?" as "that's fine" does.
+_FEELS_OR_AGREES_RE = re.compile(
+    r"\W*(?:(?:i'm|i am|we're|we are) (?:all |quite )?(?:okay|ok|alright|all right)|all good)\W*", re.IGNORECASE)
+
+
+def _after_how_they_feel(said: str) -> str | None:
+    """What stands behind "I'm good, how are you?"; None when nobody says how
+    they are."""
+    found = _HOW_THEY_FEEL_RE.match(said)
+    if found is None:
+        return None
+    rest = said[found.end():]
+    # "I'm fine with that", "I'm good to go": about the call, not about them.
+    return None if re.match(r"(?:with|to|if|for|about|that|we|you can|please)\b", rest, re.IGNORECASE) and not re.search(
+        r"[,.!?;:\u0964]\s*$", said[:found.end()]) else rest
+
+
+def only_says_how_they_feel(text: Any) -> bool:
+    """"I'm good, and how is your day?" and nothing else."""
+    said = " ".join(str(text or "").replace("\u2019", "'").split())[:400]
+    return _after_how_they_feel(said) == "" and _FEELS_OR_AGREES_RE.fullmatch(said) is None
+
+
 def okay_with_a_question(text: Any) -> bool:
     """A turn whose only agreement is an "okay", "that's fine" or "haan" beside
     a question, a "but" or a word about the recording: they get the question's
-    answer and the notice again. "Yes, which company is this?" agrees."""
+    answer and the notice again. "Yes, which company is this?" agrees. "I'm
+    good, how are you?" agrees to nothing."""
     said = " ".join(str(text or "").replace("\u2019", "'").split())[:400]
     if _MUST_I_SAY_YES_RE.search(said):
         return True
@@ -883,8 +939,11 @@ def okay_with_a_question(text: Any) -> bool:
         return True
     if yes and _WHY_RECORD_RE.search(said[yes.end():]) and not _LETS_GO_RE.search(said[yes.end():]):
         return True
-    weak = _WEAK_YES_RE.match(said)
-    rest = said[weak.end():] if weak else ""
+    feels = _after_how_they_feel(said)
+    if feels == "":
+        return only_says_how_they_feel(said)
+    weak = _WEAK_YES_RE.match(feels or said)
+    rest = (feels or said)[weak.end():] if weak else feels or ""
     if not rest or _LETS_GO_RE.search(rest) or _BUT_SHORT_RE.match(rest):
         return False
     if re.search(_RECORD, rest, re.IGNORECASE) and not (_RECORD_FINE_RE.search(rest) or _NOTHING_AGAINST_RE.search(rest)):
@@ -12282,9 +12341,25 @@ _LATER_NOT_RE = re.compile(
     r"\b(?:number|person|people) you\b|\byou (?:have )?(?:called|dialed|dialled)\b|\bunavailable\b|\bnot reachable\b|\bplease try\b")
 
 
+#: A time word that asks for no other time: a short hold ("give me a minute"),
+#: "I'm not busy right now", a bare length ("thirty days"), "no need to call
+#: later, now is fine". The question is asked again.
+_LATER_NO_ASK_RE = re.compile(
+    r"(?<!\bin )(?<!\bafter )(?<!\banother )\b(?:a|an|one|1|ek) (?:minutes?|second|moment)\b(?! (?:later|baad))|"
+    r"\b(?:not|never) (?:\w+ )?(?:busy|driving)\b|"
+    r"(?P<length>^(?:[a-z]+ ?[,.]? ){0,2}(?:only |around |about )?" + _LATER_COUNT + _LATER_MORE + r" (?:days?|weeks?|hours?|minutes?)(?: only)? ?[.,]?$)|"
+    r"\b(?:no|not) need to (?:call|phone|ring|contact)\b|\b(?:not|never) (?:call|phone|ring)(?: \w+){1,3} later\b.*\bnow is (?:fine|good|ok|okay)\b|"
+    r"^(?:the )?(?:office|work)(?: (?:is|works))?(?: (?:fine|good|better))? ?[.,]?$")
+_LATER_FROM_NOW_RE = re.compile(r"\b(?:in|after|within|by|give me (?!(?:a|an|one|1|ek) minutes?\b)|need|call|phone|ring|try|talk|speak|connect)\b")
+
+
 def _asks_for_later(text: Any) -> bool:
     clean = _ask_clean(text)
-    return bool(_LATER_RE.search(clean)) and not _LATER_NOT_RE.search(clean)
+    if not _LATER_RE.search(clean) or _LATER_NOT_RE.search(clean):
+        return False
+    waits = _LATER_NO_ASK_RE.search(clean)
+    # "In thirty minutes" is a time from now, "thirty minutes" is a length.
+    return waits is None or _LATER_FROM_NOW_RE.search(waits.group("length") or "") is not None
 
 
 _CALL_WORD_RE = re.compile(r"\b(?:calls?|calling|called|phone|phoning|ring|contact\w*|number|list|disturb\w*)\b")

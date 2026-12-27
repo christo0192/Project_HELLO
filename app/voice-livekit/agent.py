@@ -6109,6 +6109,8 @@ def _consent_reask_reason(text: Any, *, heard: bool) -> str:
     value = text.strip() if isinstance(text, str) else ""
     if not value:
         return phone.CONSENT_REASK_UNCLEAR if heard else phone.CONSENT_REASK_SILENCE
+    if phone.only_says_how_they_feel(value):
+        return phone.CONSENT_REASK_UNCLEAR  # "I'm good, how are you?": the recording question again
     if _CONSENT_QUESTION_RE.search(value) or phone.okay_with_a_question(value):
         return phone.CONSENT_REASK_QUESTION
     return phone.CONSENT_REASK_UNCLEAR
@@ -6610,6 +6612,10 @@ async def _classify_phone_answer(
                 reask_reason = outcome.reask_reason
                 faq_kind = outcome.faq_kind
                 evidence_item = outcome.evidence_item
+                if inbound and decision == phone.CLASSIFY_HUMAN and phone.only_says_how_they_feel(text):
+                    # A judge may hear a yes in "I'm good, how are you?". On a
+                    # call they made the words may only make us more careful.
+                    decision, reask_reason = None, phone.CONSENT_REASK_UNCLEAR
             elif judge.shadowing:
                 judge.shadow(
                     phase, line,

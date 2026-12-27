@@ -44,7 +44,23 @@ A_YES = (
 )
 
 
-def _read(*replies, judge=None):
+#: How they are, and no answer to our question.
+FEELINGS = (
+    "I'm fine.", "I am good.", "I'm doing well.", "Fine, thanks.", "Good, thank you.", "I'm good, how are you?",
+    "I'm good, and how is your day going?", "Hi, I'm doing great, and you?", "I'm fine, thank you for asking.",
+    "Hello, I am very well. How about you?", "Doing good, what about yourself?", "All good here. How are you doing today?",
+    "I'm not bad, thanks.", "Main theek hoon.", "Main bilkul theek hoon, aap kaise hain?", "Sab badhiya aap batao.", "Sab badhiya.", "Sab theek hai, aap bataiye.",
+    "Haan, main badhiya hoon.", "मैं ठीक हूं।", "सब बढ़िया, आप कैसे हैं?", "Good morning, I'm good. How was your weekend?",
+)
+#: ... and then agree, or speak of the call.
+FEELINGS_AND_A_YES = (
+    "I'm fine, yes, go ahead.", "I'm good, please continue.", "I'm good, thanks. Yes, that's okay.", "I'm fine. Sure.",
+    "I'm fine with that.", "I'm okay with the recording.", "I'm good to go.", "I'm good, okay.", "I'm doing well, you can record it.",
+    "Fine.", "That's fine.", "Yes, I'm good.", "I'm okay.", "All good.",
+)
+
+
+def _read(*replies, judge=None, inbound=False):
     async def run():
         turns: asyncio.Queue = asyncio.Queue()
         for reply in replies:
@@ -55,7 +71,7 @@ def _read(*replies, judge=None):
             spoken.append(text)
 
         return await agent_mod._classify_phone_answer(
-            turns, say, answer_timeout_sec=0.05, judge=judge), spoken
+            turns, say, answer_timeout_sec=0.05, judge=judge, inbound=inbound), spoken
 
     return asyncio.run(run())
 
@@ -87,6 +103,48 @@ class TestOkayWithAQuestion(unittest.TestCase):
 
     def test_no_recording_please_stays_a_refusal(self):
         self.assertEqual(_read("Okay, no recording please.")[0], phone.CLASSIFY_REFUSED)
+
+    def test_how_they_feel_is_no_answer(self):
+        for inbound in (False, True):
+            for text in FEELINGS:
+                with self.subTest(text, inbound=inbound):
+                    decision, spoken = _read(text, "Yes, go ahead.", inbound=inbound)
+                    self.assertEqual(spoken, [phone.PHONE_CONSENT_REASK_UNCLEAR_TEXT])
+                    self.assertEqual(decision, phone.CLASSIFY_HUMAN)
+        self.assertIn("recorded call", phone.PHONE_CONSENT_REASK_UNCLEAR_TEXT)
+        self.assertEqual(_read("I'm fine.", "I'm good, how are you?")[0], phone.CLASSIFY_DEFERRED_PRE_DISCLOSURE)
+
+    def test_how_they_feel_and_a_question_is_no_answer_either(self):
+        for text in ("I'm good. What is this call about?", "I'm fine, but who are you?"):
+            with self.subTest(text):
+                self.assertEqual(_read(text, "Yes.")[1], [phone.PHONE_CONSENT_REASK_QUESTION_TEXT])
+
+    def test_a_yes_beside_the_feeling_counts(self):
+        for text in FEELINGS_AND_A_YES:
+            with self.subTest(text):
+                self.assertFalse(phone.okay_with_a_question(text))
+                self.assertFalse(phone.only_says_how_they_feel(text))
+                if agent_mod.classify_answer_text(text) == phone.CLASSIFY_HUMAN:
+                    self.assertEqual(_read(text), (phone.CLASSIFY_HUMAN, []))
+
+    def test_a_judge_too_slow_leaves_the_same_rule(self):
+        with mock.patch.object(agent_mod, "_turn_started_after", return_value=True):
+            for inbound in (False, True):
+                decision, spoken = _read(
+                    "I'm good, and how is your day?", judge=_judge(gate_judge.SOURCE_LEGACY_FALLBACK), inbound=inbound)
+                self.assertNotEqual(decision, phone.CLASSIFY_HUMAN)
+                self.assertEqual(spoken, [phone.PHONE_CONSENT_REASK_UNCLEAR_TEXT])
+
+    def test_a_judge_that_hears_a_yes_in_it(self):
+        """A call they made asks once more; a call we made leaves the judge alone."""
+        with mock.patch.object(agent_mod, "_judged_reply_text", side_effect=lambda _j, _i, joined: joined):
+            for inbound, text, granted in (
+                    (True, "I'm good, how are you?", False), (True, "I'm fine, yes, go ahead.", True),
+                    (True, "Fine.", True), (False, "I'm good, how are you?", True)):
+                with self.subTest(text, inbound=inbound):
+                    decision, spoken = _read(text, judge=_judge("judge", gate_judge.INTENT_CONSENT_GRANTED), inbound=inbound)
+                    self.assertEqual(decision == phone.CLASSIFY_HUMAN, granted)
+                    self.assertEqual(spoken, [] if granted else [phone.PHONE_CONSENT_REASK_UNCLEAR_TEXT])
 
     def test_a_plain_yes_stays_one(self):
         for text in A_YES:

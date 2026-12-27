@@ -123,6 +123,18 @@ class NotNowSentenceTable(unittest.TestCase):
                 self.assertEqual(agent_mod.classify_answer_text(text),
                                  phone.CLASSIFY_CALLBACK_REQUESTED)
 
+    def test_a_time_word_that_asks_for_no_other_time(self):
+        """A short hold, "not busy", a bare length: asked again, never a call-back."""
+        for text in ("Give me a moment, one minute.", "Just one minute, madam.", "A minute please.", "Give me a minute.",
+                     "I am not busy at this time, we can talk.", "I'm not very busy right now.", "Forty five days.", "Around two weeks.",
+                     "Three to four hours.", "The office is good.", "No need to call back later, now is good."):
+            with self.subTest(text=text):
+                self.assertNotEqual(agent_mod.classify_answer_text(text), phone.CLASSIFY_CALLBACK_REQUESTED)
+        for text in ("Give me twenty minutes.", "In two hours.", "After ten minutes please.", "Call me in one hour.",
+                     "I'm busy right now.", "Tomorrow morning.", "I'm at work, call after six."):
+            with self.subTest(text=text):
+                self.assertEqual(agent_mod.classify_answer_text(text), phone.CLASSIFY_CALLBACK_REQUESTED)
+
     def test_a_clear_never_or_a_bare_stop_stays_an_opt_out(self):
         for text in OPT_OUT:
             with self.subTest(text=text):
