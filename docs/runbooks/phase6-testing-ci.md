@@ -177,15 +177,33 @@ and cold dependency downloads can exceed this estimate. Verify it on Actions.
 
 `deploy-fly.yml` starts after main's Quality run is green. `scripts/deploy-scope.mjs` compares the merge with the commit each app was last deployed from, and the migrations with the commit of the last successful migration job. A change whose own Quality run failed, or whose deploy failed or was cancelled, is picked up by the next merge that passes, whatever that merge changes. When the last deployed commit cannot be read or is not known, the app is deployed. A commit that is already part of what is live is not deployed again.
 
+Runs that are still going count too. If one of them may still put another version of an app live, the app is deployed again after it, so a revert that is merged while the bad commit is being deployed is not lost. An older commit is left to a newer run on main once that run has begun to decide.
+
 Tests and `.md` files that reach no image do not cause a deploy. `scripts/deploy-scope.test.mjs` compares that list with the build files. The run summary shows the former rule (the merge commit alone) next to the decision.
 
 What this means for the operator:
 
 - An app that refused to deploy because a call or an interview was live is tried again at every merge until it is deployed. The other apps are not deployed again for that.
-- Cancelling an automatic deploy does not hold an app back for longer than the next merge. To keep an app on its version, do not merge until it may be deployed.
-- The same is true after a manual deploy of an older commit: the next merge brings the app forward again. To go back for good, revert the change on main.
-- Re-running a finished deploy run deploys nothing, because its commit is already live. Use the manual run of `Deploy (Fly)` to deploy again.
+- **Any merge can restart the phone app**, not only one that changes the voice folder: a phone deploy that failed or was cancelled is tried again at the next merge, a merge during a voice deploy deploys the voice apps once more, and when GitHub does not answer everything is deployed. The phone app has no guard for a live call, and a call that is still on 90 seconds after the restart began is ended. So merge outside calling hours, or hold the phone app.
+- Cancelling an automatic deploy does not hold an app back for longer than the next merge. Use the hold below.
+- The same is true after a manual deploy of an older commit or from a branch: the next merge brings the app back to main. To go back for good, revert the change on main.
+- To deploy again, use the manual run of `Deploy (Fly)`. "Re-run all jobs" on a finished run deploys nothing, because its commit is already live. Do not press "Re-run failed jobs" on a run that is not the newest: it keeps its old decision and puts its old commit live.
 - A release made with `flyctl` alone leaves no trace in the workflow, so it is not seen.
+
+**Holding an app back.** The repository variable `DEPLOY_HOLD` holds the names of the apps, with spaces between them: `api`, `browser-voice`, `phone-voice`, `phone-inbound`. It is not set by default, and then nothing is held.
+
+```
+gh variable set DEPLOY_HOLD --body "phone-voice"
+gh variable set DEPLOY_HOLD --body "phone-voice phone-inbound"
+gh variable delete DEPLOY_HOLD
+```
+
+- An automatic run skips the deploy job of a held app, and its summary names the app. Set the variable before the merge: a job that has begun is not stopped, and it is not tested whether a run that is already going sees a new value.
+- Releasing the hold deploys nothing by itself. The first merge after it brings the app up to date, or a manual run does it at once.
+- A manual run ignores the hold.
+- Migrations are not held, so a held app must work with the newer database.
+- Inbound phone is also deployed when the API job was skipped. Hold both when the two belong together.
+- Any other word, or a comma, stops the automatic run with an error before it deploys anything. Correct the variable; the next merge catches up.
 
 ## 7c. Could main have used the pull request's result?
 
