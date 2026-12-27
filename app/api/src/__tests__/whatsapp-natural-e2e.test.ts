@@ -559,16 +559,16 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
     });
 
     it('C1, walk 12: a cold "no" to "anything else?": off it closes the application, on it stays open', async () => {
-      const ask = async (p: P) => {
-        await say(p, 'is there a cab facility?'); await answerOf({ action: 'unknown', reply: '' }); min(1);
-        await say(p, 'what about health insurance?'); expect(await answerOf({ action: 'unknown', reply: '' })).toEqual([REPLY_NO_DETAIL_V2]);
+      const ask = async (p: P, first: string, second: string) => {
+        await say(p, 'is there a cab facility?'); expect(await answerOf({ action: 'unknown', reply: '' })).toEqual([first]); min(1);
+        await say(p, 'what about health insurance?'); expect(await answerOf({ action: 'unknown', reply: '' })).toEqual([second]);
       };
       await natural(false);
-      const p = await person('cold'); await ask(p);
+      const p = await person('cold'); await ask(p, REPLY_NO_DETAIL_V2, REPLY_NO_DETAIL_V2);
       await talk(p, 'no');
       expect(await state(p)).toMatchObject({ answer: 'no', closed: true });
       await natural(true);
-      const q = await person('cold'); await ask(q);
+      const q = await person('cold'); await ask(q, "I don't have that detail here. I can tell you more about the role or set a time for the call.", "That one I don't know either. You can ask me about the work or the location.");
       expect(await talk(q, 'no')).toEqual([NATURAL_BYE]);
       expect(await state(q)).toMatchObject({ answer: null, closed: false, closed_reason: null });
     });

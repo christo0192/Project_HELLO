@@ -1438,8 +1438,27 @@ function parseModelAnswer(raw: string): { action: string; reply: string } | null
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
   if (typeof v.action !== 'string') return null;
-  const reply = typeof v.reply === 'string' ? v.reply : '';
+  const reply = typeof v.reply === 'string' ? withoutActionName(v.reply) : '';
   return { action: v.action.trim().toLowerCase(), reply };
+}
+
+const UNKNOWN_IS = String.raw`["'*_]*unknown["'*_]*\s+(?:hai|है)(?![\p{L}\p{M}])`;
+const THIS_IS = String.raw`(?:(?:aur|kyunki|और|क्योंकि)\s+)?(?:(?:yeh|ye|yah|woh|wo|abhi|filhaal|bhi|यह|ये|वह|वो|अभी|फिलहाल|भी)\s+){1,3}`;
+/** "mere paas unknown hai", "मुझे अभी unknown है" */
+const I_HAVE_UNKNOWN = new RegExp(String.raw`(?<![\p{L}\p{M}])((?:mere\s+paas|hamare\s+paas|humare\s+paas|mujhe|मेरे\s+पास|हमारे\s+पास|मुझे)\s+(?:(?:abhi|bhi|filhaal|अभी|भी|फिलहाल)\s+)?)["'*_]*unknown["'*_]*\s+(hai|है)(?![\p{L}\p{M}])`, 'giu');
+/** ", yeh unknown hai" behind other words */
+const UNKNOWN_TAIL = new RegExp(String.raw`\s*[,;–—]\s*(?:${THIS_IS})?${UNKNOWN_IS}(?=\s*(?:[.,;!।–—]|$))`, 'giu');
+/** "Yeh unknown hai." as a sentence, or in front of one */
+const UNKNOWN_HEAD = new RegExp(String.raw`(^|[.!?।]\s+|\n\s*)(?:${THIS_IS})?${UNKNOWN_IS}\s*(?:[.,;!।–—]+\s*|$)(\p{Ll})?`, 'giu');
+
+/** N111: the model writes the name of the action `unknown` into Hinglish and Hindi words. English "is unknown" is a sentence and stays. */
+export function withoutActionName(reply: string): string {
+  if (!/unknown/i.test(reply)) return reply;
+  const words = reply
+    .replace(I_HAVE_UNKNOWN, (_m, who: string, is: string) => `${who}${is.toLowerCase() === 'hai' ? 'nahi hai' : 'नहीं है'}`)
+    .replace(UNKNOWN_TAIL, '')
+    .replace(UNKNOWN_HEAD, (_m, before: string, next?: string) => `${before}${next?.toUpperCase() ?? ''}`);
+  return words === reply ? reply : words.trim();
 }
 
 /** The model's `unknown` is the code's `handoff` (the no-detail answer); everything else as given. */
