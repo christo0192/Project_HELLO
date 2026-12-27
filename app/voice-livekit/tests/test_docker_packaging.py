@@ -544,8 +544,8 @@ class CompiledPythonTest(unittest.TestCase):
 
     def test_the_image_check_sees_used_missing_and_hidden_files(self) -> None:
         # The check that validate-container.sh --docker runs in the image, on a
-        # small folder: green when used, red when missing, hidden or time-based,
-        # and Python itself still starts from source in every red case.
+        # small folder: green when used, red when missing, hidden, time-based or
+        # stale, and Python itself still starts in every red case.
         def check(folder: str, **env: str) -> subprocess.CompletedProcess:
             clean = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
             with open(COMPILED_CHECK, encoding="utf-8") as script:
@@ -577,6 +577,8 @@ class CompiledPythonTest(unittest.TestCase):
             compile_all(folder, "unchecked-hash")
             used = check(folder)
             hidden = check(folder, PYTHONPYCACHEPREFIX=os.path.join(folder, "elsewhere"))
+            _write_fixture(folder, {"helper.py": "X = 2\n"})
+            stale = check(folder)
             compile_all(folder, "timestamp")
             time_based = check(folder)
             shutil.rmtree(os.path.join(folder, "__pycache__"))
@@ -587,6 +589,12 @@ class CompiledPythonTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 for file in ("agent.py", "helper.py"):
                     self.assertRegex(result.stdout, rf"{file}: compiled from source at import")
+        # Python runs the old code here and compiles nothing, so only the
+        # comparison with the source can see it, and only for the changed file.
+        self.assertEqual(stale.returncode, 1, stale.stdout + stale.stderr)
+        self.assertIn(" 0 compiled from source", stale.stdout)
+        self.assertIn("helper.py: compiled from another version of this file", stale.stdout)
+        self.assertNotIn("agent.py: compiled", stale.stdout)
         self.assertEqual(time_based.returncode, 1)
         self.assertIn("depends on file times", time_based.stdout)
 

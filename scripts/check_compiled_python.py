@@ -14,8 +14,9 @@ would not be a proof: before this check existed they did exist in /opt/venv, and
 PYTHONPYCACHEPREFIX made Python ignore every one of them.
 
 Fails when: the user is root; a file of ours has no compiled copy, an unreadable
-one, one of another Python version, or one that depends on file times; or any
-.py file under the app folder, the packages or the standard library was compiled
+one, one of another Python version, one that depends on file times, or one made
+from other source text than the file has now (Python would not notice: it runs
+the old code); or any .py file under the app folder, the packages or the standard library was compiled
 from source during the imports. Standard library only; no network.
 """
 
@@ -44,6 +45,9 @@ def compiled_copy_problem(source: str) -> str | None:
         return f"{source}: compiled by another Python version"
     if int.from_bytes(header[4:8], "little") != UNCHECKED_HASH:
         return f"{source}: compiled copy depends on file times or is re-checked"
+    with open(source, "rb") as handle:
+        if header[8:16] != importlib.util.source_hash(handle.read()):
+            return f"{source}: compiled from another version of this file"
     return None
 
 
