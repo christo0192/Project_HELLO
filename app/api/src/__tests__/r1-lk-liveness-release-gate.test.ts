@@ -675,7 +675,7 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'phone_whatsapp_gate',
       'whatsapp_source_judge_lock',
       'whatsapp_source_judge_now',
-      'whatsapp_book_freed_code',
+      'whatsapp_lifted_no_code',
       'whatsapp_book_answer',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');

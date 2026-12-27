@@ -1564,10 +1564,11 @@ declare s constant text := 'T20_N132_older_button'; e uuid; d integer := 3600; n
   press constant jsonb := '{"tap":true,"label":"Call me now"}';
 begin
   -- m: natural chat and everyday times on or off. k: what lifted the "no". r: what stands now. w: which button
-  foreach m in array array[false, true] loop foreach k in array array['press', 'team_books', 'never'] loop
+  foreach m in array array[false, true] loop foreach k in array array['press', 'team_books', 'new_cycle', 'never'] loop
     foreach r in array array['booked', 'own', 'none', 'ringing', 'talking', 'waiting', 'question', 'stop_question', 'stop', 'suppressed', 'no_calls_left', 'number', 'job_closed'] loop
       foreach w in array array['typed', 'row', 'yes_button', 'times_button'] loop
-        continue when k = 'never' and r not in ('booked', 'none', 'ringing') or k = 'team_books' and r in ('waiting', 'own');
+        continue when k = 'never' and r not in ('booked', 'none', 'ringing') or k = 'team_books' and r in ('waiting', 'own')
+          or k = 'new_cycle' and r not in ('booked', 'none');
         continue when w <> 'row' and r not in ('booked', 'none');   -- one road is enough for the rest
         continue when w = 'typed' and m;                             -- typed words with natural chat on: T19 and N128
         d := d + 4; n := n + 1; f := concat_ws('/', case when m then 'on' else 'off' end, k, r, w); at17 := _wn.ist(d, '17:00');
@@ -1575,11 +1576,17 @@ begin
         perform _wn.booked(e, at17, 'hr_manual', _wn.at(d, 5));
         perform _wn.tap_btn(e, 'no', _wn.at(d, 20)); perform _wn.send_all(_wn.at(d, 20));
         if k = 'press' then perform _wn.tap_btn(e, 'yes', _wn.at(d, 30), press); perform _wn.send_all(_wn.at(d, 30));
-        elsif k = 'team_books' then perform screening_v2.schedule_phone_appointment(e, at17, _wn.ist(d, '17:30'), 'hr_manual', _wn.actor(), (_wn.live(e)).version, _wn.at(d, 30)); end if;
+        elsif k = 'team_books' then perform screening_v2.schedule_phone_appointment(e, at17, _wn.ist(d, '17:30'), 'hr_manual', _wn.actor(), (_wn.live(e)).version, _wn.at(d, 30));
+        elsif k = 'new_cycle' then   -- the first one is over, the team opened another
+          update screening_v2.phone_appointments set status = 'cancelled', cancel_reason = 'test' where id = (_wn.live(e)).id;
+          update screening_v2.phone_engagements set state = 'cancelled', terminal_at = _wn.at(d, 30) where id = e;
+          e := _wn.eng(_wn.link_of(e), 'eligible', 2); update screening_v2.phone_engagements set created_at = _wn.at(d, 31), updated_at = _wn.at(d, 31) where id = e;
+          if r = 'booked' then perform screening_v2.schedule_phone_appointment(e, at17, _wn.ist(d, '17:30'), 'hr_manual', _wn.actor(), null, _wn.at(d, 32)); end if;
+        end if;
         perform _wn.ok(s, f || '/freed', screening_v2.whatsapp_natural_freed(_wn.tid(e)) = (k <> 'never'), _wn.gate(e, at17, 'scheduled'));
         if r = 'own' then   -- a booking of theirs that is still there
           update screening_v2.phone_appointments set source = 'candidate_whatsapp' where id = (_wn.live(e)).id;
-        elsif r in ('none', 'waiting', 'ringing', 'talking', 'no_calls_left') then   -- the booked time is gone, the cycle is open
+        elsif k <> 'new_cycle' and r in ('none', 'waiting', 'ringing', 'talking', 'no_calls_left') then   -- the booked time is gone, the cycle is open
           update screening_v2.phone_appointments set status = case when r in ('ringing', 'talking') then 'fulfilled' else 'missed' end, updated_at = _wn.at(d, 33) where engagement_id = e;
           update screening_v2.phone_engagements set state = 'eligible', next_eligible_at = null where id = e;
         end if;
@@ -1597,7 +1604,7 @@ begin
         update screening_v2.whatsapp_threads set needs_team = false where id = _wn.tid(e);
         w0 := _wn.thread(e); t := _wn.at(d, 40);
         select string_agg(to_jsonb(ap)::text, ',' order by ap.id) into p0 from screening_v2.phone_appointments ap where ap.engagement_id = e;
-        p0 := p0 || (select to_jsonb(p)::text from screening_v2.phone_engagements p where p.id = e) || (select count(*) from screening_v2.phone_call_attempts);
+        p0 := coalesce(p0, 'none') || (select to_jsonb(p)::text from screening_v2.phone_engagements p where p.id = e) || (select count(*) from screening_v2.phone_call_attempts);
         select x.id into o from screening_v2.whatsapp_messages x where x.thread_id = _wn.tid(e) and x.purpose = 'reply' order by x.created_at desc, x.id desc limit 1;
         q := case w
           when 'typed' then _wn.item(e, jsonb_build_object('text', 'call me at 7 pm', 'class', 'other', 'book', jsonb_build_object('kind', 'at', 'slot', _wn.s12(_wn.ist(d, '19:00')))), t)
@@ -1614,8 +1621,8 @@ begin
         perform _wn.ok(s, f, b is not distinct from want, coalesce(b, 'silence') || ' for ' || coalesce(want, 'silence') || ' ' || q::text);
         -- only a text: nothing is planned, moved or dialled, and it is no press
         select string_agg(to_jsonb(ap)::text, ',' order by ap.id) into p1 from screening_v2.phone_appointments ap where ap.engagement_id = e;
-        p1 := p1 || (select to_jsonb(p)::text from screening_v2.phone_engagements p where p.id = e) || (select count(*) from screening_v2.phone_call_attempts);
-        perform _wn.ok(s, f || '/only_a_text', p1 is not distinct from p0 and p0 is not null
+        p1 := coalesce(p1, 'none') || (select to_jsonb(p)::text from screening_v2.phone_engagements p where p.id = e) || (select count(*) from screening_v2.phone_call_attempts);
+        perform _wn.ok(s, f || '/only_a_text', p1 = p0
           and (w1.answer, w1.answer_at, w1.closed_reason, w1.pending_confirm, w1.tap_at, w1.tap_outcome, w1.tap_outcome_at, w1.tap_engagement_id, w1.book_tap_at, w1.book_changes, w1.deferred_until, w1.opted_out_at)
             is not distinct from (w0.answer, w0.answer_at, w0.closed_reason, w0.pending_confirm, w0.tap_at, w0.tap_outcome, w0.tap_outcome_at, w0.tap_engagement_id, w0.book_tap_at, w0.book_changes, w0.deferred_until, w0.opted_out_at), to_jsonb(w1)::text);
         perform _wn.ok(s, f || '/team', w1.needs_team = coalesce(r = 'stop' or want in ('tap_closed', 'tap_soon', 'confirm_stop', 'confirm_no') or want like 'bktaken%', false), w1.needs_team::text);

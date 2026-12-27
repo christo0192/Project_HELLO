@@ -22,7 +22,7 @@ function bodyIn(sql: string, name: string): string {
   if (start === -1) throw new Error(`${name} not declared`);
   return sql.slice(start, sql.indexOf('$$;\n', sql.indexOf('as $$', start) + 5) + 4);
 }
-const BOOK = ['whatsapp_book_freed_code', 'whatsapp_book_answer'];
+const BOOK = ['whatsapp_lifted_no_code', 'whatsapp_book_answer'];
 const outside = declared.reduce((s, n) => s.replace(bodyIn(SQL, n), ''), SQL);
 const AGAIN = ['whatsapp_source_judge_codes', 'whatsapp_source_judge_lock', 'whatsapp_source_version_json', 'whatsapp_source_read_done'];
 
@@ -68,7 +68,7 @@ describe('0264: what differs from 0259', () => {
 describe('0264: an older time button after a "no" that was lifted (N132)', () => {
   const old = bodyIn(read('0246_whatsapp_book_call.sql'), 'whatsapp_book_answer');
   const now = bodyIn(SQL, 'whatsapp_book_answer');
-  const free = bodyIn(SQL, 'whatsapp_book_freed_code');
+  const free = bodyIn(SQL, 'whatsapp_lifted_no_code');
   it('whatsapp_book_answer is the body of 0246, byte for byte, plus two marked blocks; no file between changed it', () => {
     const stripped = now.replace(/  -- \u25bc 0264 [^\n]*\n[\s\S]*?  -- \u25b2 0264 [^\n]*\n/g, '');
     expect(stripped).toBe(old);
@@ -120,11 +120,11 @@ describe('0264: posture', () => {
 describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => {
   it('four checks, each token in the body of today and in no body before', () => {
     const script = readFileSync(fileURLToPath(new URL('../../../../scripts/verify-prod-function-drift.sh', import.meta.url)), 'utf8');
-    const pins = [...script.matchAll(/"screening_v2\.(whatsapp_source_judge_\w+|whatsapp_book_freed_code|whatsapp_book_answer)\([^)]*\)\|([^"]+)"/g)].map((m) => [m[1]!, m[2]!]);
+    const pins = [...script.matchAll(/"screening_v2\.(whatsapp_source_judge_\w+|whatsapp_lifted_no_code|whatsapp_book_answer)\([^)]*\)\|([^"]+)"/g)].map((m) => [m[1]!, m[2]!]);
     expect(pins).toEqual([['whatsapp_source_judge_lock', 'judge_2'], ['whatsapp_source_judge_now', 'judge_2'],
-      ['whatsapp_book_freed_code', 'tap_soon'], ['whatsapp_book_answer', 'whatsapp_book_freed_code']]);
+      ['whatsapp_lifted_no_code', 'tap_soon'], ['whatsapp_book_answer', 'whatsapp_lifted_no_code']]);
     for (const [fn, token] of pins) expect(code(bodyIn(SQL, fn!)), fn).toContain(token!);
     expect(BEFORE).not.toContain('judge_2');
-    expect(read('0246_whatsapp_book_call.sql')).not.toContain('whatsapp_book_freed_code');
+    expect(read('0246_whatsapp_book_call.sql')).not.toContain('whatsapp_lifted_no_code');
   });
 });

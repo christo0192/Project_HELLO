@@ -396,8 +396,8 @@ CHECKS=(
   "screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)|times_hold_until"
   "screening_v2.whatsapp_source_judge_lock(boolean,text,text[])|judge_2"
   "screening_v2.whatsapp_source_judge_now(text[])|judge_2"
-  "screening_v2.whatsapp_book_freed_code(uuid,boolean,timestamptz)|tap_soon"
-  "screening_v2.whatsapp_book_answer(uuid,text,timestamptz,text,boolean,timestamptz)|whatsapp_book_freed_code"
+  "screening_v2.whatsapp_lifted_no_code(uuid,boolean,timestamptz)|tap_soon"
+  "screening_v2.whatsapp_book_answer(uuid,text,timestamptz,text,boolean,timestamptz)|whatsapp_lifted_no_code"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

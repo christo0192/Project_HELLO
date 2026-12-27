@@ -18,7 +18,7 @@
 -- live link; staff press "Read again" or give the file again). A section nobody judged is as before.
 --
 -- TWO SMALL THINGS BESIDE IT, both without a switch:
---   N132  whatsapp_book_answer (0246 plus marked blocks) and the new whatsapp_book_freed_code: an older time button after
+--   N132  whatsapp_book_answer (0246 plus marked blocks) and the new whatsapp_lifted_no_code: an older time button after
 --         a "not interested" that a later press or booking lifted is answered with what is true (the booked day and time,
 --         or that the call comes), no longer with "I can't call you about this role now". Only a text.
 --   N138  one index on partner_assessments, an empty table on 2026-12-27.
@@ -293,7 +293,7 @@ $$;
 -- N132: what an older time button (or a typed time) is told after a "no" that no longer holds: a press of theirs or a new
 -- booking of the team lifted it (whatsapp_natural_freed), and only that "no" had closed the thread. null: it is really
 -- closed, the answer of before. 'quiet': they are on the phone with us, no words, as with an open call. It reads only.
-create or replace function screening_v2.whatsapp_book_freed_code(
+create or replace function screening_v2.whatsapp_lifted_no_code(
   p_thread_id uuid, p_exclude_phone_parsing boolean, p_now timestamptz)
 returns text
 language plpgsql
@@ -393,7 +393,7 @@ begin
   -- N132: they said no, and a press of theirs or a new booking lifted it since: the call goes out, so "I can't call you
   -- about this role now" would not be true. Only a text: it plans, moves and dials nothing, and it is no press.
   if p_code = 'closed' then
-    v_free := screening_v2.whatsapp_book_freed_code(p_thread_id, p_exclude_phone_parsing, p_now);
+    v_free := screening_v2.whatsapp_lifted_no_code(p_thread_id, p_exclude_phone_parsing, p_now);
     if v_free = 'quiet' then
       return;
     end if;
@@ -472,14 +472,14 @@ revoke all on function screening_v2.whatsapp_source_judge_now(text[]) from publi
 revoke all on function screening_v2.whatsapp_source_judge_lock(boolean, text, text[]) from public, anon, authenticated;
 revoke all on function screening_v2.whatsapp_source_version_json(uuid, boolean) from public, anon, authenticated;
 revoke all on function screening_v2.whatsapp_source_read_done(uuid, integer, text, text, jsonb, boolean, timestamptz) from public, anon, authenticated;
-revoke all on function screening_v2.whatsapp_book_freed_code(uuid, boolean, timestamptz) from public, anon, authenticated;
+revoke all on function screening_v2.whatsapp_lifted_no_code(uuid, boolean, timestamptz) from public, anon, authenticated;
 revoke all on function screening_v2.whatsapp_book_answer(uuid, text, timestamptz, text, boolean, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.whatsapp_source_judge_codes() to service_role;
 grant execute on function screening_v2.whatsapp_source_judge_now(text[]) to service_role;
 grant execute on function screening_v2.whatsapp_source_judge_lock(boolean, text, text[]) to service_role;
 grant execute on function screening_v2.whatsapp_source_version_json(uuid, boolean) to service_role;
 grant execute on function screening_v2.whatsapp_source_read_done(uuid, integer, text, text, jsonb, boolean, timestamptz) to service_role;
-grant execute on function screening_v2.whatsapp_book_freed_code(uuid, boolean, timestamptz) to service_role;
+grant execute on function screening_v2.whatsapp_lifted_no_code(uuid, boolean, timestamptz) to service_role;
 grant execute on function screening_v2.whatsapp_book_answer(uuid, text, timestamptz, text, boolean, timestamptz) to service_role;
 
 notify pgrst, 'reload schema';
