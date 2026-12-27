@@ -743,7 +743,7 @@ _TIME_AND_ORDER_RE = re.compile(
 #: a clause of its own. "My manager said stop your calls" is none.
 _BARE_STOP_CALLS_RE = re.compile(
     r"(?:(?<=^)|(?<=[.,!?;:] ))(?:(?:okay|ok|just|so|enough|yaar|bhai|now|and|but|bas|please|kindly|hey|hello|no)[ ,]+){0,3}(?:" + _AGAIN_WORDS + r"[ ,]+){0,2}(?:(?:just|please|kindly)[ ,]+)?"
-    r"stop (?:(?:all |all of )?(?:the|your|these|those) (?:phone )?calls(?: (?:to|on) (?:me|(?:my|this) number))?|(?:all |the |any )?(?:phone )?calls (?:to|on) (?:me|(?:my|this) number))"
+    r"stop (?:(?:all |all of )?(?:your|these|those) (?:phone )?calls(?: (?:to|on) (?:me|(?:my|this) number))?|(?:all |the |any )?(?:phone )?calls (?:to|on) (?:me|(?:my|this) number))"
     r"(?:[ ,]+(?:now|yaar|bhai|please|okay|ok|sir|madam|right now|immediately|at once)){0,3}(?= *(?:$|[.,!?;]))", re.IGNORECASE)
 #: "I don't want you to call me (any more)": the same order.
 _NOT_WANTED_CALLS_RE = re.compile(

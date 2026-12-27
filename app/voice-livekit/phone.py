@@ -11557,8 +11557,9 @@ def classify_inbound_midcall_withdrawal(
     reader, is ``unsure`` and gets the confirmation question. ``shared``: the
     reply reader of the gate; a stop it hears is never passed over here. What
     customers say, told about the job, is nothing in either direction."""
-    bare = _is_a_bare_order(text)
-    if phone_inbound.tells_what_customers_say(text) and _outbound_midcall_withdrawal(text) is None:
+    if _is_a_naked_answer(text):
+        return MIDCALL_UNSURE
+    if phone_inbound.tells_what_customers_say(text) and _outbound_midcall_withdrawal(text, remarks=False) is None:
         return None
     text = phone_inbound.no_to_the_job_and_the_calls(
         phone_inbound.with_again_for_the_time(phone_inbound.mat_in_front(text)))
@@ -11570,7 +11571,7 @@ def classify_inbound_midcall_withdrawal(
     if ours and phone_inbound.nothing_but_the_order(value) and not phone_inbound.asks_if_we_will(value) and (
             phone_inbound.without_another_number_in_hindi(value) == value
             and phone_inbound.without_a_shift_or_a_message(value) == value):
-        return MIDCALL_UNSURE if bare else MIDCALL_OPT_OUT
+        return MIDCALL_OPT_OUT
     found = classify_midcall_withdrawal(value)
     if ours or found in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) or _a_decline_with_a_request(found, value):
         return MIDCALL_UNSURE
@@ -12198,20 +12199,21 @@ _BEFORE_THE_ORDER_RE = re.compile(
 _US_AND_OURS_RE = re.compile(r"\bus\b|\bour (?:phone |mobile )?number\b", re.IGNORECASE)
 
 
-def _outbound_midcall_withdrawal(text: Any) -> str | None:
+def _outbound_midcall_withdrawal(text: Any, remarks: bool = True) -> str | None:
     """`classify_midcall_withdrawal` on a call we made, with a stop split in two.
 
     ``opt_out``: the turn holds the request to us, a reason of the caller's own
     and nothing else. ``unsure``: a request stands in it, beside words that may
     as well belong to a customer the caller tells us about; these people sell on
     the phone. That one gets the confirmation question, as on a call they made.
+    ``remarks``: False reads the turn without the rule for a remark before it.
     """
     if phone_inbound.asks_whether_it_stops_then(text):
         rest = phone_inbound.without_a_question(text).strip(" ,.!?;:")
-        return (_outbound_midcall_withdrawal(rest) if rest else None) or MIDCALL_UNSURE
+        return (_outbound_midcall_withdrawal(rest, remarks) if rest else None) or MIDCALL_UNSURE
     if phone_inbound.STOP_THESE_CALLS_RE.search(str(text or "")) and not phone_inbound.tells_of_others(text):
         beside = phone_inbound.STOP_THESE_CALLS_RE.sub("", str(text)).strip(" ,.!?;:")
-        found = _outbound_midcall_withdrawal(beside) if beside else None
+        found = _outbound_midcall_withdrawal(beside, remarks) if beside else None
         return found if found in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) else MIDCALL_UNSURE
     text = phone_inbound.no_to_the_job_and_the_calls(
         phone_inbound.with_again_for_the_time(phone_inbound.mat_in_front(text)))
@@ -12219,23 +12221,20 @@ def _outbound_midcall_withdrawal(text: Any) -> str | None:
     said = phone_inbound.without_a_denial(value)
     if said != value and not phone_inbound.tells_of_others(value):
         # "I never told you to remove my number" is nothing: not even asked about.
-        return _outbound_midcall_withdrawal(said) if said.strip(" ,.!?;:") else None
+        return _outbound_midcall_withdrawal(said, remarks) if said.strip(" ,.!?;:") else None
     if phone_inbound.names_ours_too(value) and not phone_inbound.tells_of_others(value):
         return MIDCALL_UNSURE  # "delete my old number and this one"
     if phone_inbound.ask_what_they_mean(value):
         # Another role, another number, certain hours, "I never told you to
         # stop": never the stop itself. What else they said may be one.
         rest = phone_inbound.without_what_we_ask_about(value).strip(" ,.!?;:")
-        rest_found = _outbound_midcall_withdrawal(rest) if rest else None
+        rest_found = _outbound_midcall_withdrawal(rest, remarks) if rest else None
         if rest_found is not None:
             return rest_found
         return None if is_callback_request(rest) else MIDCALL_UNSURE
     found = classify_midcall_withdrawal(value)
-    if found in (None, MIDCALL_OPT_OUT) and _only_a_remark_before_the_stop(value):
-        if not _only_worth_a_question(value) and not _NOT_THEIR_WARES_RE.search(value):
-            return MIDCALL_OPT_OUT
-        if found is None:
-            return MIDCALL_UNSURE
+    if remarks and found in (None, MIDCALL_OPT_OUT) and _only_a_remark_before_the_stop(value):
+        return MIDCALL_OPT_OUT
     order = _BEFORE_THE_ORDER_RE.sub("", value)
     if found is None and order != value and classify_midcall_withdrawal(order) == MIDCALL_OPT_OUT:
         return MIDCALL_UNSURE
@@ -12363,7 +12362,7 @@ _IN_PLAIN_CALL_WORDS = tuple((re.compile(pattern, re.IGNORECASE), plain) for pat
     (r"\b(do not|don't|dont|never) (?:phone|ring|dial|buzz)(?: up)?(?: me(?: up)?)?(?= *(?:again|please|ever|at all|anymore|any more)?,? *(?:[.,!?;:|]|$|\band\b|\bso\b))", r"\1 call me"),
     (r"\bstop (?:phoning|ringing|dialling|dialing|buzzing|contacting|calling)(?: me)?(?: now| at all)" + _ORDER_ENDS, "stop calling me"),
     (r"\bstop (?:bothering|disturbing|harassing|troubling|pestering) me(?: now| with (?:your|these|this) (?:calls?|phone calls?))?" + _ORDER_ENDS, "stop calling me"),
-    (_ORDER_STARTS + r"stop (?:all )?(?:calls|calling)" + _ORDER_ENDS, "stop calling me"),
+    (_ORDER_STARTS + r"stop (?:all )?(?:the )?(?:phone )?(?:calls|calling)" + _ORDER_ENDS, "stop calling me"),
     (_ORDER_STARTS + r"(?:do not|don't|dont|never) call(?: me)?(?: at all)?" + _ORDER_ENDS, "don't call me again"),
     (_ORDER_STARTS + r"(?:i want |i need |i'd like )?no (?:more |further |other )?(?:phone )?calls?(?: at all| from (?:you|your side|your company|now on))?" + _ORDER_ENDS, "don't call me again"),
     (r"\bi (?:do not|don't|dont) (?:want|need) (?:any |to get |to receive |to have )+(?:more |further )?(?:such |of these |of your )?(?:phone )?calls(?: from (?:you|your side|your company))?" + _ORDER_ENDS, "don't call me again"),
@@ -12409,6 +12408,12 @@ _FOR_GOOD_ORDER_RE = re.compile(
     r"\b(?:again|ever|never|any ?more|any longer|stop|quit|cease|remove|delete|erase|take|lose|block|list|no (?:more|further)|dobara|kabhi|phir|band|hata\w*|nikal\w*|mita\w*)\b", re.IGNORECASE)
 _BESIDE_AN_ORDER_RE = re.compile(
     r"[^\w']+|\b(?:okay|ok|yes|yeah|no|not|please|kindly|just|then|so|and|but|or|hey|hello|hi|listen|look|see|well|sir|madam|ma'am|thank|thanks|you|bye|goodbye|now|simply|only|bas|ji|bhai|yaar|haan|aur|toh|to|na|right|sorry|people|guys)\b", re.IGNORECASE)
+#: The words that make an order one to us; without them it is asked about.
+_NAMES_US_RE = re.compile(
+    r"\b(?:me|us|my (?:\w+ )?(?:numbers?|phone|mobile|line|cell|name|details|contact)|this (?:\w+ )?(?:number|phone|mobile|line|cell)|"
+    r"your (?:\w+ )?calls?|mujhe|mujhko|mera|mere|(?:is|iss|isi) number)\b", re.IGNORECASE)
+_NOT_NAKED_RE = re.compile(
+    r"\b(?:i|the|here|this|mat|na|band|nahi|bas)\b|\bno\b(?! (?:(?:more|further|other|any|phone) )*calls?\b)", re.IGNORECASE)
 #: They name another way to reach them, or the other work they want.
 _NOT_THE_CALLS_ONLY_RE = re.compile(
     r"\b(?:message|whatsapp|text|e-?mail|mail)(?: me)?(?: (?:is|are|would be|will be) (?:fine|ok|okay|good|better)| (?:instead|only)\b)|\b(?<!don't )(?<!not )(?<!or )(?<!never )(?:message|whatsapp|text|e-?mail|mail) me\b|\b(?:only|just|on|by|via|prefer) (?:a )?(?:messages?|whatsapp|texts?|e-?mails?|mail)\b|"
@@ -12427,26 +12432,32 @@ def _order_and_beside(text: Any) -> tuple[str, str]:
     return orders, _BESIDE_AN_ORDER_RE.sub("", _ORDER_PHRASE_RE.sub(" ", said))
 
 
-def _is_a_bare_order(text: Any) -> bool:
-    """"No calls", "just stop calling": as good as an answer about their work."""
-    orders, beside = _order_and_beside(text)
-    return bool(orders) and not beside and not _TIED_RE.search(orders) and (
-        not _TIED_BESIDE_RE.search(str(text)) and not re.search(r"\b(?:mat|na|band)\b", orders, re.IGNORECASE))
-
-
-def _only_worth_a_question(text: Any) -> bool:
-    """An order that ends no call by itself, and none through silence: nothing
-    ties it to us or to them, or it may hold only now ("I'm eating, don't ring
-    me"), whatever the reason is."""
-    said = _TAKES_IT_BACK_RE.sub("", str(text or ""))
+def _is_a_naked_answer(text: Any) -> bool:
+    """"No calls", "just stop calling": as good as an answer about their work.
+    Not with "I", a refusal in front, or "the", "here", "this" in it."""
+    said = str(text or "")
     orders, beside = _order_and_beside(said)
-    if not orders:
-        return False
-    if said != str(text or "") and not beside:
-        return False  # "withdraw my application, no more calls" speaks to us
-    if not _TIED_RE.search(orders) and not _TIED_BESIDE_RE.search(said):
-        return True
-    return bool(beside) and not _FOR_GOOD_ORDER_RE.search(orders) and not _ON_A_LIST_RE.search(said)
+    return bool(orders) and not beside and len(said.split()) <= 4 and not (
+        _TIED_RE.search(orders) or _TIED_BESIDE_RE.search(said) or _NOT_NAKED_RE.search(said))
+
+
+def _speaks_of_us(text: Any) -> bool:
+    """Whether the order itself names them, their number or our calls."""
+    return _NAMES_US_RE.search(_order_and_beside(text)[0]) is not None
+
+
+def _maybe_only_now(text: Any) -> bool:
+    """"I'm eating, don't ring me": something stands beside an order that does
+    not say it is for good, whatever the reason is."""
+    said = str(text or "")
+    orders, beside = _order_and_beside(said)
+    return bool(orders and beside) and not _FOR_GOOD_ORDER_RE.search(orders) and not _ON_A_LIST_RE.search(said)
+
+
+def _sure_if_newly_heard(text: Any) -> bool:
+    said = str(text or "").replace("\u2019", "'")
+    return _speaks_of_us(said) and not (
+        _maybe_only_now(said) or _NOT_THEIR_WARES_RE.search(said) or _NOT_THE_CALLS_ONLY_RE.search(said))
 
 
 def _in_plain_call_words(value: str) -> str:
@@ -12462,10 +12473,15 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     First the rules for these calls. A turn they pass over is read again with
     "ring", "phone" and "no further calls" as the plain order they are; and
     what the reader of the inbound calls still hears in it gets the check
-    question, unless it may be a story, a time, a question or their own work."""
+    question, unless it may be a story, a time, a question or their own work.
+
+    A stop heard only by the newer rules, a remark before it or other words, is
+    sure only when the order names them, their number or our calls, and is not
+    one for this hour or beside a product they do not need."""
     found = _outbound_midcall_withdrawal(text)
-    if found == MIDCALL_OPT_OUT and _is_a_bare_order(text):
-        return MIDCALL_UNSURE
+    if found == MIDCALL_OPT_OUT and not _sure_if_newly_heard(text):
+        before = _outbound_midcall_withdrawal(text, remarks=False)
+        return before if before in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) else MIDCALL_UNSURE
     if found in (MIDCALL_OPT_OUT, MIDCALL_UNSURE):
         return found
     value = " ".join(str(text or "").replace("\u2019", "'").split())
@@ -12482,15 +12498,15 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
         return found
     if plain != value:
         again = _outbound_midcall_withdrawal(plain)
-        if again == MIDCALL_OPT_OUT and (
-                for_now or _only_worth_a_question(value) or _NOT_THEIR_WARES_RE.search(kept)
-                or _NOT_THE_CALLS_ONLY_RE.search(kept)):
-            return MIDCALL_UNSURE
-        if again in (MIDCALL_OPT_OUT, MIDCALL_UNSURE):
+        if again == MIDCALL_OPT_OUT and not for_now and _sure_if_newly_heard(kept):
             return again
+        if again in (MIDCALL_OPT_OUT, MIDCALL_UNSURE):
+            return found if found == MIDCALL_WITHDRAW_EXPLICIT else MIDCALL_UNSURE
     if (phone_inbound.tells_of_others(kept) or phone_inbound.tells_what_customers_say(kept)
             or phone_inbound.leaves_the_calls_open(kept) or _UNSURE_STORY_RE.search(kept)
             or _MORE_THAN_A_REMARK_RE.search(_REMARK_ALLOWED_RE.sub(" ", _OUR_CALLS_WORDS_RE.sub(" ", kept)))):
+        return found
+    if found == MIDCALL_WITHDRAW_EXPLICIT:
         return found
     if _LEAVE_ME_RE.search(kept) or classify_inbound_midcall_withdrawal(kept) in (MIDCALL_OPT_OUT, MIDCALL_UNSURE):
         return MIDCALL_UNSURE
@@ -12503,14 +12519,17 @@ def unsure_holds_an_order(text: Any, read: "Callable[[Any], str | None]") -> boo
     stands. ``read``: the reader of the leg; the shared reader counts beside it.
     False for a turn that leaves the calls open, for a story, for words of
     somebody else, and for another number, another role or messages."""
-    orders = _order_and_beside(text)[0]
-    if _is_a_bare_order(text) or (
-            _NOT_THE_CALLS_ONLY_RE.search(str(text or ""))
-            and not (_TIED_RE.search(orders) and _FOR_GOOD_ORDER_RE.search(orders))):
+    if read is classify_outbound_midcall_withdrawal:
+        # Heard only by the newer rules, a remark before it or other words: it
+        # may be said to somebody beside them. Asked about, and silence is silence.
+        read = functools.partial(_outbound_midcall_withdrawal, remarks=False)
+        if read(text) != MIDCALL_UNSURE:
+            return False
+        naked = False
+    elif _is_a_naked_answer(text):
         return False
-    if (read is classify_outbound_midcall_withdrawal and _only_worth_a_question(text)
-            and _outbound_midcall_withdrawal(text) is None):
-        return False  # heard only in other words, and maybe only for now
+    else:
+        naked = True
     value = str(text or "")
     if ((phone_inbound.tells_of_others(value) and not _ONLY_FAMILY_RE.fullmatch(value))
             or phone_inbound.tells_what_customers_say(value)):
@@ -12523,7 +12542,9 @@ def unsure_holds_an_order(text: Any, read: "Callable[[Any], str | None]") -> boo
         return True
     if not (gate_reply_is_a_stop(value) or gate_reply_is_a_stop(plain)):
         return False
-    return phone_inbound.asks_for_the_list(plain) or any(MIDCALL_OPT_OUT in (read(part), classify_midcall_withdrawal(part)) for part in (
+    return phone_inbound.asks_for_the_list(plain) or any(
+        MIDCALL_OPT_OUT in (read(part), classify_midcall_withdrawal(part))
+        or (naked and _is_a_naked_answer(part)) for part in (
         plain, *re.split(r"[.,!?;:\u0964]+|\b(?:and|so|but|because|aur|lekin|par|isliye)\b", plain)) if part.strip())
 
 
