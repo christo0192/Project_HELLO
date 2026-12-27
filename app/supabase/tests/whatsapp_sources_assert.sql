@@ -1316,10 +1316,51 @@ begin
   i := _so.add('S67C', 'both', _so.k('A')); perform _so.read(i, p); perform _so.live(i);
   update screening_v2.whatsapp_source_sections set judged = array_remove(judged, 'judge_2') where version_id = _so.vid(i, 'live') and judged is not null;
   v := _so.read(i, jsonb_set(jsonb_set(p, '{2,body}', '"new words"'), '{2,judged}', '["judge_2"]'), p_today => false);
-  perform _so.ok(s, 'still_locked', v ->> 'outcome' = 'changed' and _so.part(i, 'Books') ->> 'lock_reason' = 'not_judged' and _so.on(i) = ''
+  perform _so.ok(s, 'still_locked', v ->> 'outcome' = 'changed' and _so.part(i, 'Books') ->> 'lock_reason' = 'not_judged' and _so.on(i) in ('Books', 'Books,Rounds')
                  and not (_so.part(i, 'Rounds') ->> 'locked')::boolean
                  and _so.st(_so.use(i, 'Books', true)) = 'locked', concat_ws(' ', v, _so.on(i), _so.part(i, 'Books'), _so.part(i, 'Rounds')));
   perform _so.wipe();
+
+  -- S74 (C2-1): the page changed in a night without the judge. What staff had on stays their choice, locked: Make live
+  -- answers so and no bot reads it. When the judge is back it is on, and nothing is lost without a word.
+  s := 'S74_choice_kept';
+  foreach k in array array[null, _so.k('A')] loop
+    i := _so.add('S74A' || coalesce(k::text, 'all'), 'both', k);
+    r := jsonb_build_array(_so.jsec('Books', '{}'), _so.jsec('Leave', '{}'), _so.jsec('Trips', '{}'), _so.jsec('Visits', '{}'));
+    perform _so.read(i, r); perform _so.use(i, 'Trips', false); perform _so.live(i);
+    update screening_v2.whatsapp_source_sections set judged = array_remove(judged, 'judge_2') where version_id = _so.vid(i, 'live') and judged is not null;
+    v := _so.check(i, 1, jsonb_set(jsonb_set(r, '{3,body}', '"Other words."'), '{3,judged}', 'null'), p_today => false);
+    perform _so.ok(s, 'on_and_locked', v ->> 'outcome' = 'changed' and _so.on(i) = 'Books,Leave' and _so.part(i, 'Books') ->> 'lock_reason' = 'not_judged'
+                   and _so.live(i) = '{"status": "locked", "lock_reason": "not_judged"}'::jsonb
+                   and _so.christy_reads(_so.k('T')) = '' and _so.lexy_reads(_so.k('I')) = '', concat_ws(' ', v, _so.on(i), _so.live(i)));
+    v := _so.check(i, 2, jsonb_set(r, '{3,body}', '"Other words."'));
+    perform _so.ok(s, 'judge_back', _so.on(i) = 'Books,Leave' and not (_so.part(i, 'Books') ->> 'locked')::boolean and _so.st(_so.live(i)) = 'ok'
+                   and _so.christy_reads(_so.k('T')) = 'Books,Leave', concat_ws(' ', v, _so.on(i), _so.christy_reads(_so.k('T'))));
+    perform _so.wipe();
+    -- the new question forbids one of them: that one goes off
+    i := _so.add('S74B' || coalesce(k::text, 'all'), 'both', k); perform _so.read(i, r); perform _so.live(i);
+    update screening_v2.whatsapp_source_sections set judged = array_remove(judged, 'judge_2') where version_id = _so.vid(i, 'live') and judged is not null;
+    perform _so.check(i, 1, jsonb_set(jsonb_set(r, '{3,body}', '"Other words."'), '{3,judged}', 'null'), p_today => false);
+    perform _so.check(i, 2, jsonb_set(jsonb_set(r, '{3,body}', '"Other words."'), '{0,judged}', '["contact"]'));
+    perform _so.ok(s, 'forbidden_goes_off', _so.on(i) not like '%Books%' and _so.on(i) like 'Leave%' and _so.part(i, 'Books') ->> 'lock_reason' = 'contact', _so.on(i));
+    perform _so.wipe();
+  end loop;
+
+  -- S74 (C2-2): one section of a live page changed. The other sections of the live text get today's answer in the same
+  -- night, so "Keep the old text" does not leave the bots silent. A forbidden one stays as it is: locked.
+  s := 'S74_live_judged';
+  foreach k in array array[null, _so.k('A')] loop
+    i := _so.add('S74C' || coalesce(k::text, 'all'), 'both', k); perform _so.read(i, r); perform _so.live(i); w := _so.vid(i, 'live');
+    update screening_v2.whatsapp_source_sections set judged = array_remove(judged, 'judge_2') where version_id = w and judged is not null;
+    v := _so.check(i, 1, jsonb_set(jsonb_set(r, '{3,body}', '"Other words."'), '{1,judged}', '["contact"]'));
+    perform _so.ok(s, 'only_what_is_the_same_and_allowed', v ->> 'outcome' = 'changed' and _so.vid(i, 'live') = w and _so.christy_reads(_so.k('T')) = 'Books,Trips'
+                   and _so.lexy_reads(_so.k('I')) = 'Books,Trips', concat_ws(' ', v, _so.christy_reads(_so.k('T'))));
+    perform _so.ok(s, 'the_live_text_is_the_same', (select count(*) = 4 and bool_and(use) from screening_v2.whatsapp_source_sections where version_id = w)
+                   and not exists (select 1 from screening_v2.whatsapp_source_sections where version_id = w and title in ('Leave', 'Visits') and 'judge_2' = any (judged)));
+    v := screening_v2.whatsapp_source_keep_old(i, _so.vid(i, 'waiting'), _so.ver(i), _so.ta(1), 'admin', _so.at(1));
+    perform _so.ok(s, 'keep_the_old_text', _so.st(v) = 'ok' and _so.christy_reads(_so.k('T')) = 'Books,Trips', v::text);
+    perform _so.wipe();
+  end loop;
 end;
 $$;
 

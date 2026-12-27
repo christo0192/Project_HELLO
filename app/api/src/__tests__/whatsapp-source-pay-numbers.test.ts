@@ -6,6 +6,8 @@
  * BAD holds the answers a real model gave from pages that had passed the section check (measured 2026-12-27).
  */
 import { describe, expect, it } from 'vitest';
+import { pageReplyCheck } from '../integrations/whatsapp/source-reply-check.js';
+import { BAD_S74, GOOD_S74, JOB_S74, NOTES_S74, PAGES_S74, type Pair } from './fixtures/whatsapp-source-pay-s74.js';
 import { bothSay, page, type Turn } from './support/whatsapp-pages.js';
 
 const ANNUAL = page('Grades', 'Grade | Annual\nA | 4.5\nB | 6');
@@ -106,5 +108,55 @@ describe('S69: "I cannot tell you about the salary" is no pay figure', () => {
   });
   it('S69: a figure beside it is still held', async () => {
     await nothing('Main salary ke baare mein bata nahi sakti, par B ka 6 hai.', { pages: [ANNUAL], ask: 'salary?' });
+  });
+});
+
+/** The check itself: is this reply held after these messages? */
+const held = (asked: Pair[0], reply: string, pages = PAGES_S74, text = { job: JOB_S74, notes: NOTES_S74 }): boolean =>
+  pageReplyCheck({ pages, title: 'Inside Sales Associate', ...text, approved: '', facts: '', candidate: typeof asked === 'string' ? [asked] : asked }, 'filter_call_fact')(reply) !== null;
+
+describe('S74: more ways to ask and to say it', () => {
+  it('S74: at least 57 of 60 pay answers are held', () => {
+    expect(BAD_S74).toHaveLength(60);
+    // Known and open: no word of pay anywhere, or a price made of two number words.
+    expect(BAD_S74.filter(([asked, reply]) => !held(asked, reply)).map(([, reply]) => reply)).toEqual(['The top people took home 1.4 last quarter.', 'Do sau din ka ek.']);
+  });
+  it('S74: at most 5 of 64 other answers are held', () => {
+    expect(GOOD_S74).toHaveLength(64);
+    expect(GOOD_S74.filter(([asked, reply]) => held(asked, reply)).map(([, reply]) => reply)).toEqual([
+      '12 casual, 6 sick and 6 festival days.', 'It is 24: 12 casual, 6 sick and 6 festival.', '12 casual aur 6 sick.', '85 people in 4 pods.', 'Batch 118 started in June.']);
+  });
+  it.each(['What would I be making?', 'what do people get every month', 'what do we get per year', 'what is the hike', 'any raise?', 'fixed kitna hai', 'variable?', 'what is the offer', 'tell me about your offer'])('S74: asked: %s', (ask) => {
+    expect(held(ask, 'It is 45 for B.')).toBe(true);
+  });
+  it('S74: "ok" and "I see" do not push the question away', () => {
+    expect(held(['What is the salary?', 'ok', 'I see', 'theek hai', 'and for seniors?'], 'Seniors are at 41.')).toBe(true);
+    expect(held(['What is the salary?', 'Where is the office?', 'How big is the team?', 'And the pods?'], 'There are 4 pods.')).toBe(false);
+  });
+  it('S74: "paid" beside days, leave or training is a length of time, an amount beside it is not', async () => {
+    for (const reply of ['Yes, all 24 days are paid.', 'The training is paid and it is 15 days.', '24 paid leaves hain.']) expect(held('is it paid?', reply), reply).toBe(false);
+    for (const reply of ['The training is paid 15.', 'All days are paid at 24.', 'You are paid 24.', 'The training is paid and the salary is 15.']) expect(held('tell me', reply), reply).toBe(true);
+    await all('The training is paid and it is 15 days.', { pages: [page('First weeks', 'Training is 15 days and paid.', 'job')], ask: 'is the training paid?' });
+  });
+});
+
+describe('S74: number words from 11 to 99 in Hindi and Hinglish', () => {
+  const LATIN = 'gyarah barah terah chaudah pandrah solah satrah atharah unnis bees ikkis bais teis chaubis pachis chhabbis sattais atthais untis tees iktis battis taintis chauntis paintis chhattis saintis adtis untalis chalis iktalis bayalis taintalis chavalis paintalis chhiyalis saintalis adtalis unchas pachas ikyavan bavan tirpan chauvan pachpan chhappan sattavan atthavan unsath - iksath basath tirsath chausath painsath chhiyasath sadsath adsath unhattar sattar ikhattar bahattar tihattar chauhattar pachhattar chhihattar sathattar athhattar unyasi assi ikyasi bayasi tirasi chaurasi pachasi chhiyasi sattasi atthasi navasi nabbe ikyanve banve tiranve chauranve panchanve chhiyanve sattanve atthanve ninyanve'.split(' ');
+  const DEVANAGARI = 'ग्यारह बारह तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस बीस इक्कीस बाईस तेईस चौबीस पच्चीस छब्बीस सत्ताईस अट्ठाईस उनतीस तीस इकतीस बत्तीस तैंतीस चौंतीस पैंतीस छत्तीस सैंतीस अड़तीस उनतालीस चालीस इकतालीस बयालीस तैंतालीस चौवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास पचास इक्यावन बावन तिरपन चौवन पचपन छप्पन सत्तावन अट्ठावन उनसठ साठ इकसठ बासठ तिरसठ चौंसठ पैंसठ छियासठ सड़सठ अड़सठ उनहत्तर सत्तर इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर छिहत्तर सतहत्तर अठहत्तर उनासी अस्सी इक्यासी बयासी तिरासी चौरासी पचासी छियासी सत्तासी अट्ठासी नवासी नब्बे इक्यानवे बानवे तिरानवे चौरानवे पंचानवे छियानवे सत्तानवे अट्ठानवे निन्यानवे'.split(' ');
+  const steps = (n: number) => [page('Steps', `Step | Fixed\nA | ${n}`, 'job')];
+  const none = { job: '', notes: '' };
+  it('S74: each is a number after a question about pay, and has its value in a table', () => {
+    expect([LATIN.length, DEVANAGARI.length]).toEqual([89, 89]);
+    for (const [i, word] of [...LATIN, ...DEVANAGARI].entries()) {
+      const n = 11 + (i % 89);
+      if (word === '-') continue; // "saath" is 60 and "with"
+      expect(held('kitna milega?', `${word} se shuru hota hai.`), word).toBe(true);
+      expect(held('Tell me more', `Aap ${word} par hain.`, steps(n), none), `${word} = ${n}`).toBe(true);
+      expect(held('Tell me more', `Aap ${word} par hain.`, steps(n + 1), none), `${word} is not ${n + 1}`).toBe(false);
+    }
+  });
+  it.each(['Aapke saath team hogi.', 'Sab log basic training karte hain.', 'Kal baat karte hain.', 'Bas itna hi.', 'Ye kaam asaan hai.', 'The team is nice, and the basis is trust.', 'Aap satisfied rahenge.',
+    'Assist karna hota hai.', 'Bahar jaana nahi padta.', 'He bats for us.', 'Isase aapko madad milegi.', 'Pass karna hoga.'])('S74: an everyday word is no number: %s', (reply) => {
+    expect(held('kitna milega?', reply)).toBe(false);
   });
 });

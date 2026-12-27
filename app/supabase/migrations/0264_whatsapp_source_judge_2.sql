@@ -7,7 +7,9 @@
 --   whatsapp_source_judge_codes   knows the new subject 'contact' and the mark 'judge_2'.
 --   whatsapp_source_judge_lock    'contact' locks in every source, like 'to_the_bot'. So does a judgement without the mark.
 --   whatsapp_source_version_json  staff see the subjects without the mark, and "not checked yet" for an old judgement.
---   whatsapp_source_read_done     a reading may replace an old judgement by a new one, never the other way round.
+--   whatsapp_source_read_done     a reading may replace an old judgement by a new one, never the other way round; in the
+--                                 live text also when another section of the page changed. A section staff had on stays
+--                                 on, and locked, while only its judgement is old (S74).
 -- WHAT IT ADDS: whatsapp_source_judge_now.
 --
 -- THE MARK. 0259 keeps the subjects of a section but not which question found them. An answer to the new question
@@ -162,12 +164,13 @@ begin
                           and (x.use or exists (select 1 from screening_v2.whatsapp_source_sections o
                                                  where o.version_id = v_live.id and o.position = x.position and o.use))
                      then 'changed' else x.mark end
-    from (select a.o, array(select jsonb_array_elements_text(a.e -> 'judged')) as judged
+    from (select a.o, a.e ->> 'title' as t, a.e ->> 'body' as b, array(select jsonb_array_elements_text(a.e -> 'judged')) as judged -- S67
             from jsonb_array_elements(v_clean) with ordinality a(e, o) where jsonb_typeof(a.e -> 'judged') = 'array') j
-   where x.position = j.o and x.use_body is not null -- S67
+   where (x.position = j.o or (x.version_id = v_live.id and v_live.body_sha256 <> v_sha)) and x.use_body is not null -- S67
      and (x.judged is null or (screening_v2.whatsapp_source_judge_now(x.judged) is null and screening_v2.whatsapp_source_judge_now(j.judged) is not null)) -- S67
      and ((x.version_id = v_wait.id and v_wait.body_sha256 = v_sha)
-          or (x.version_id = v_live.id and v_live.body_sha256 = v_sha
+          -- S67, S74: a live section with this very title and text too when the page around it changed: "Keep the old text" keeps it readable.
+          or (x.version_id = v_live.id and (v_live.body_sha256 = v_sha or (x.title = j.t and x.use_body = j.b and x.judged is not null)) -- S67
               and (not x.use or screening_v2.whatsapp_source_judge_lock(s.all_jobs, x.use_body, j.judged) is null)));
   v_judged := found;
 
@@ -231,7 +234,10 @@ begin
     select jsonb_agg(c.e || jsonb_build_object(
              'mark', case when v_live.id is not null then c.live_mark when v_wait.id is not null then c.wait_mark else 'new' end,
              'use', c.e ->> 'body' is not null and coalesce(c.wait_on, c.live_on, true)
-                    and screening_v2.whatsapp_source_judge_lock(s.all_jobs, c.e ->> 'body', c.judged) is null
+                    -- S67, S74: staff had this very text on and only the judgement is old: their choice stays, locked.
+                    and (screening_v2.whatsapp_source_judge_lock(s.all_jobs, c.e ->> 'body', c.judged) is null -- S67
+                         or (c.chosen_on and c.judged is not null and screening_v2.whatsapp_source_judge_now(c.judged) is null -- S67
+                             and screening_v2.whatsapp_source_judge_lock(s.all_jobs, c.e ->> 'body', c.judged) = 'not_judged')) -- S67
                     and (c.chosen_on or (c.e -> 'held' = '[]'::jsonb and not (c.e ->> 'hidden')::boolean
                                          and c.judged is not null and not 'interview' = any (c.judged)))) order by c.o)
       into v_rows
