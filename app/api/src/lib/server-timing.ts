@@ -23,14 +23,18 @@
  * to these headers: they are built from three numbers and a validated region code only.
  *
  * Switch `SERVER_TIMING`: `on` (trimmed, any case) = on; unset, blank, `off` or anything else = OFF
- * (the default): no headers, no measurement, and the shared client is created exactly as before this
- * slice (lib/supabase.ts). Way back: unset it (or `off`) and restart.
+ * (the default): no headers. Way back: unset it (or `off`) and restart.
+ *
+ * The same three numbers also feed the log of slow calls and slow requests (lib/slow-log.ts), which
+ * has its own two settings and is on by default. With all three off nothing is measured and the shared
+ * client is created without a `fetch` of ours.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { performance } from 'node:perf_hooks';
 import type { NextFunction, Request, Response } from 'express';
 import type { AuthUser } from './auth.js';
+import { reportSlowDbCall, reportSlowRequest } from './slow-log.js';
 
 interface TimingStore {
   readonly start: number;
@@ -71,23 +75,32 @@ function requestUrl(input: unknown): string {
 }
 
 /**
- * The `fetch` the shared Supabase client is given (lib/supabase.ts, only while SERVER_TIMING is on).
+ * The `fetch` the shared Supabase client is given (lib/supabase.ts, while anything asks for its numbers).
  * Without `base` it looks up the platform `fetch` at CALL time, exactly as supabase-js 2.108's own
  * default does (`(...args) => fetch(...args)`), calls it with exactly the arguments it was given and
  * returns its result untouched. Inside a request, a PostgREST call's time to response headers is
- * added to that request's `db`.
+ * added to that request's `db`. A call slower than `slowMs` (0 = never) is logged, inside a request or not.
  */
-export function createTimedFetch(base?: typeof fetch): typeof fetch {
+export function createTimedFetch(base?: typeof fetch, slowMs = 0): typeof fetch {
   const call = (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
     (base ?? globalThis.fetch)(input, init);
   const timed = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<globalThis.Response> => {
     const store = storage.getStore();
-    if (!store || !requestUrl(input).includes('/rest/v1/')) return call(input, init);
+    if (!store && slowMs <= 0) return call(input, init);
+    const url = requestUrl(input);
+    if (!url.includes('/rest/v1/')) return call(input, init);
     const t0 = performance.now();
+    let status = 0;
     try {
-      return await call(input, init);
+      const response = await call(input, init);
+      status = response.status;
+      return response;
     } finally {
-      store.dbMs += performance.now() - t0;
+      const took = performance.now() - t0;
+      if (store) store.dbMs += took;
+      if (slowMs > 0 && took > slowMs) {
+        reportSlowDbCall(url, init?.method ?? (input as { method?: string }).method, took, status);
+      }
     }
   };
   return timed as typeof fetch;
@@ -115,18 +128,34 @@ function beforeHeaders(res: Response, fn: () => void): void {
 }
 
 /**
- * The first middleware of the app (app.ts). With the switch off it only calls next().
+ * The first middleware of the app (app.ts). `enabled`: the two headers. `slowRequestMs`: the log line for a
+ * request slower than this (0 = never). With both off it only calls next().
  */
-export function createServerTimingMiddleware(options: { enabled: boolean; region: string | null }) {
-  const { enabled, region } = options;
+export function createServerTimingMiddleware(options: { enabled: boolean; region: string | null; slowRequestMs?: number }) {
+  const { enabled, region, slowRequestMs = 0 } = options;
   return (req: Request, res: Response, next: NextFunction): void => {
-    if (!enabled) {
+    if (!enabled && slowRequestMs <= 0) {
       next();
       return;
     }
     const store: TimingStore = { start: performance.now(), dbMs: 0, authStart: null, authMs: null, authPassed: false };
     (req as WithStore)[STORE] = store;
+    let looked = false;
+    const slowLine = (answered: boolean) => {
+      if (looked) return;
+      looked = true;
+      const at = performance.now();
+      const totalMs = at - store.start;
+      if (slowRequestMs <= 0 || totalMs <= slowRequestMs) return;
+      // `authMs` is known only after a sign-in that let the request through; a refused or hanging one took this long.
+      const authMs = store.authMs ?? (store.authStart === null ? 0 : at - store.authStart);
+      reportSlowRequest(req, res, answered, { totalMs, dbMs: store.dbMs, authMs });
+    };
+    // The person left before an answer: such a wait is the one worth knowing about.
+    res.once('close', () => { if (!res.headersSent) slowLine(false); });
     beforeHeaders(res, () => {
+      slowLine(true);
+      if (!enabled) return;
       // Staff answers only (see the header): never public routes, refusals of the sign-in check,
       // webhooks, worker routes or shared viewers.
       const user = (req as Request & { authUser?: AuthUser }).authUser;

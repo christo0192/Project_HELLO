@@ -104,6 +104,7 @@ import {
   serverTimingEnabled,
   serverTimingReenter,
 } from './lib/server-timing.js';
+import { readSlowRequestLogMs } from './lib/slow-log.js';
 import {
   createDefaultSharedAccessResolver,
   createSharedPrincipalCheck,
@@ -214,7 +215,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   // First, so it times the whole request. The headers go only on answers to requests the global
   // sign-in check let through (never public routes, auth refusals, webhooks or worker routes).
   // Numbers and a region code only (lib/server-timing.ts). Off unless SERVER_TIMING=on.
-  app.use(createServerTimingMiddleware({ enabled: serverTimingEnabled(), region: helloRegion() }));
+  // The same numbers make the one log line of a request slower than SLOW_REQUEST_LOG_MS (lib/slow-log.ts).
+  app.use(createServerTimingMiddleware({ enabled: serverTimingEnabled(), region: helloRegion(), slowRequestMs: readSlowRequestLogMs() }));
 
   // Trust forwarded client addresses only through an explicit allowlist.
   const trustedProxyRaw = process.env.TRUSTED_PROXY?.trim();

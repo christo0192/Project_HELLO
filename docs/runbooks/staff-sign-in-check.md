@@ -15,6 +15,12 @@ Database: migration `0182_staff_access_check.sql`. CI proof: `scripts/test-staff
 | `SERVER_TIMING` | off | `on` = signed-in staff answers carry `Server-Timing` (auth, db, app in ms) and `X-Hello-Region`; never on public, webhook or worker routes, a sign-in refusal or a shared viewer | unset it |
 | `AUTH_VERIFY_MODE` | `remote` | `local` = verify the token locally, then `staff_access_check`; anything unusual runs the remote path | `remote` (or unset) |
 | `AUTH_CACHE_TTL_MS` | `0` (off) | `1..60000`: remember a successful staff check that long; used only with `local`; anything invalid = off | `0` (or unset) |
+| `DB_SLOW_CALL_LOG_MS` | `1000` | a database call slower than this writes one line `db_call_slow` (read, write or function; table or function name; time; status) | `0` |
+| `SLOW_REQUEST_LOG_MS` | `1000` | a request slower than this writes one line `request_slow` (route pattern; method; status; total, database and sign-in time) | `0` |
+
+The two `SLOW` settings only log (`lib/slow-log.ts`). At most 30 lines a minute and per machine for each of
+the two, 5 for one name; the rest is counted in one `..._held_back` line. The health check (`/api/health`) and the
+chat's held-open poll are left out. `status` 0 = no answer came.
 
 `AUTH_VERIFY_MODE=local` falls back to the remote path (Supabase Auth `getUser`, then
 `resolve_allowlist_access`) whenever it cannot decide: the key set is down or slow, the token's
