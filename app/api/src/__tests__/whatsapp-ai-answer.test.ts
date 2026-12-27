@@ -235,7 +235,7 @@ describe('N100: what staff still have to see', () => {
     const calls = await tick(bot, answer, ask, { natural, ...o });
     expect(calls).toHaveLength(1);
     const { args } = calls[0]!;
-    return { text: args[1], listed: args[0] === 'unknown' || args[2] === 'handoff' };
+    return { text: args[1], listed: args[0] === 'unknown' || args[0] === 'handoff' || args[2] === 'handoff' };
   };
   const reply = (text: string) => ({ action: 'reply', reply: text });
   it.each(WAYS)('%s, natural %s, X1: the model fails and they said more than the question: the line goes and staff see the turn', async (bot, natural) => {
@@ -273,8 +273,11 @@ describe('N100: what staff still have to see', () => {
     for (const ask of asks) {
       expect([ask, isAiQuestion(ask)]).toEqual([ask, false]);
       for (const denial of ["It's a person at this end, I assure you.", "I'm a mother of two, so definitely no robot.", 'No, this is Christy.']) {
-        expect([ask, denial, (await turn(bot, natural, reply(`${denial} The job is in Bengaluru.`), ask)).text]).toEqual([ask, denial, 'The job is in Bengaluru.']);
-        expect([ask, denial, (await turn(bot, natural, reply(denial), ask)).text]).toEqual([ask, denial, LINE[bot]]);
+        // N101: the loose filter does not know these as denials, so staff see the turn ("I don't have that detail" may follow).
+        const both = await turn(bot, natural, reply(`${denial} The job is in Bengaluru.`), ask);
+        expect([ask, denial, String(both.text).startsWith('The job is in Bengaluru.'), String(both.text).includes(denial), both.listed]).toEqual([ask, denial, true, false, true]);
+        const only = await turn(bot, natural, reply(denial), ask);
+        expect([ask, denial, String(only.text).startsWith(LINE[bot]), String(only.text).includes(denial), only.listed]).toEqual([ask, denial, true, false, true]);
       }
       expect([ask, await turn(bot, natural, reply('The job is in Bengaluru.'), ask)]).toEqual([ask, { text: 'The job is in Bengaluru.', listed: false }]);
       const own = "Yes, I'm an AI assistant. The job is in Bengaluru.";
@@ -287,6 +290,19 @@ describe('N100: what staff still have to see', () => {
     // Nothing aimed at her: only a denial goes, as before.
     const both = 'The job is in Bengaluru. A person from the team fixes the salary.';
     expect(await turn(bot, natural, reply(both), 'where is the job?')).toEqual({ text: both, listed: false });
+  });
+  it.each(WAYS)('%s, natural %s, N101: a wish to talk to a person never loses an answer without staff seeing it', async (bot, natural) => {
+    const wishes = ['insaan se baat karni hai, number do', 'mujhe insaan se baat karni hai', 'can I talk to a real person', 'are you guys hiring for AI trainer?', 'is it a program or a job'];
+    const answers = ['A person from the team will answer you here.', "I'm Christy, I arrange the calls.", 'My notes only say that the office is in Bengaluru.', 'Meri details mein salary nahi likhi hai.', 'मुझे तारीख की जानकारी नहीं है।'];
+    for (const ask of wishes) for (const answer of answers) for (const text of [answer, `The job is in Bengaluru. ${answer}`]) {
+      const sent = await turn(bot, natural, reply(text), ask);
+      expect([ask, text, String(sent.text).includes(answer) || sent.listed]).toEqual([ask, text, true]);
+    }
+    // A known denial that is taken out is no lost answer, and what stays whole is not listed.
+    expect(await turn(bot, natural, reply("I'm a real person. The job is in Bengaluru."), wishes[0]!)).toEqual({ text: 'The job is in Bengaluru.', listed: false });
+    expect(await turn(bot, natural, reply('The job is in Bengaluru.'), wishes[0]!)).toEqual({ text: 'The job is in Bengaluru.', listed: false });
+    // "Real" alone keeps the loose filter (N101).
+    for (const ask of ['Is this a real company or fraud?', 'real salary kitni milegi', 'Is this real?']) expect([ask, await turn(bot, natural, reply('The job is in Bengaluru. My notes only say that the office is in Bengaluru.'), ask)]).toEqual([ask, { text: 'The job is in Bengaluru. My notes only say that the office is in Bengaluru.', listed: false }]);
   });
   it.each(WAYS)('%s, natural %s, X4: "read by AI", "taken by AI" and real estate are no questions about her', async (bot, natural) => {
     for (const ask of ['Is my resume read by AI?', 'Is the interview taken by AI?', 'will my answers be checked by a human?', 'Are you real estate or edtech company?', 'real estate?']) {

@@ -213,7 +213,7 @@ const TALK_CONTENT = /\bmocks?\b|\bmentors?\b|\bcoach(?:es|ing)?\b|\bclass(?:es)
 /** S42: what an interview of ours never is said to have because a page about our products says it. By subject, in three languages. */
 const TALK_SUBJECTS: readonly RegExp[] = [
   /\bcod(?:e|es|ing)\b|\bprogramming\b|कोडिंग|प्रोग्रामिंग/iu, /\bsystem\s+design\b|सिस्टम\s+डिज़?ाइन/iu, /\balgorithms?\b|\bdata\s+structures?\b|\bdsa\b|एल्गोरि/iu,
-  /\bbehaviou?ral\b|बिहेवि/iu, /\btechnical\b|\btakniki\b|टेक्निकल|तकनीकी/iu, /\bengineers?\b|इंजीनियर/iu, 
+  /\bbehaviou?ral\b|बिहेवि/iu, /\btechnical\b|\btakniki\b|टेक्निकल|तकनीकी/iu, /\bengineers?\b|इंजीनियर/iu,
   // From here on a "no" is a fact like any other ("you cannot retake it").
   /\bfeedback\b|फ़?ीडबैक/iu, /\bretak(?:e|es|en|ing)\b|\btwice\b|\bsecond\s+(?:attempt|chance|try)\b|\bdobara\b|दोबारा/iu, /\bresults?\b|\bnatij\w*|रिज़?ल्ट|नतीज/iu,
   /\bscor(?:e|es|ed|ing)\b|\bgrad(?:e|es|ed|ing)\b|\bmarks\b|\bout\s+of\s+(?:ten|\d+)\b|स्कोर|अंक/iu, /\brounds?\b|राउंड/iu, /\baptitude\b|\bcase\s+stud(?:y|ies)\b|\bwhiteboard\w*|\btake-?home\b|\bassignments?\b/iu,

@@ -350,6 +350,11 @@ function takesTrue(text: string, turn: AiTurn): boolean {
   });
 }
 
+/** N101: the strict filter takes a sentence that is no denial, whatever it is about. Nobody was recognised as asking, so staff see it. */
+function takesAny(text: string, turn: AiTurn): boolean {
+  return splitOf(text, turn.sentencesOf).some((s) => aboutHerself(s) && !admits(s) && !deniesAi(s) && !ECHO.test(plainOf(s)));
+}
+
 /** Asked: the line (or her own plain admission), then what else she says, if anything else was said to her. */
 function answered(text: string | null, turn: AiTurn, more: boolean): string {
   const all = text === null ? [] : splitOf(text.split(turn.line).join(' '), turn.sentencesOf);
@@ -426,7 +431,8 @@ export function withAiAnswer<R extends { kind: string; text?: string | null }>(r
     const strict = !act && turn.unanswered.some(aimedByName);
     const said = words === null ? null : withoutDenial(words, turn.sentencesOf, strict);
     if (said === words) return result;
-    if (strict && result.kind === 'reply' && takesTrue(words!, turn)) return { ...turn.noDetail, text: said ?? turn.line } as unknown as R;
+    // N101: "insaan se baat karni hai" must never lose an answer without a word to staff.
+    if (strict && result.kind === 'reply' && takesAny(words!, turn)) return { ...turn.noDetail, text: said ?? turn.line } as unknown as R;
     if (said !== null) return { ...result, text: said };
     if (ACTIONS.has(result.kind)) return withoutText(result);
     if (turn.unanswered.some(aimedAtHer)) return { ...result, text: turn.line };
