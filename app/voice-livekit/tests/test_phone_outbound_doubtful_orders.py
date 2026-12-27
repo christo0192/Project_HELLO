@@ -43,6 +43,7 @@ ORDERS = (
     "मुझे इंटरेस्ट नहीं है, अभी फोन मत करो।",
     "I didn't tell you to call me, stop calling.", "Maine nahi bola phone karo, phone mat karo.",
     "Humne kab bola call karne ko, number delete karo.",
+    "Are you going to stop ringing me?", "Are you ever going to stop calling this number?", "Will you stop these calls?",
     "If possible, don't ring me again.", "If you can, remove my number.", "Don't call me a second time please.",
     "I would like to be on the do not call list.", "You said it takes one minute, stop calling me.",
     "I was told nobody would call, don't call me again.",

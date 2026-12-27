@@ -146,9 +146,10 @@ class Unsure(mid._OrchestratorCase):
 
     def test_a_bare_opt_me_out_is_an_order_before_the_questions(self):
         read = inbound.inbound_reader(agent_mod.classify_answer_text)
-        for text in ("Opt me out.", "opt me out", "Please opt me out.", "Hello, opt me out please."):
+        for text in ("Opt me out.", "opt me out", "Please opt me out.", "Hello, opt me out please.",
+                     "Can you opt me out?"):
             self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT, text)
-        for text in ("Don't opt me out.", "Can you opt me out?", "They opt me out."):
+        for text in ("Don't opt me out.", "They opt me out."):
             self.assertNotEqual(read(text), phone.CLASSIFY_OPT_OUT, text)
 
     async def test_a_sure_stop_ends_the_call_at_once(self):

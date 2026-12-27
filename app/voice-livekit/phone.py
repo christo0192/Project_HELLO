@@ -11744,7 +11744,8 @@ _ASK_EN_RE = re.compile(
     r"(?:off|out of|out|from)(?: (?:of|the|your|this|that|all|these|any)){0,3}(?: \w+){0,2} " + _ASK_LIST + r"\b)|"
     r"\bmy number\b[^.?]{0,40}\b(?P<it>delete|remove|erase|block) (?:it|that|this|the same)\b|"
     r"\b(?P<me>remove) me(?=$| [,.]| please\b)|"
-    r"\b(?:want|need|like) to be (?P<out>removed|taken|deleted) (?:off|out of|from)\b|"
+    r"\b(?:want|need|like) to be (?P<out>removed|taken|deleted) (?:off|out of|from) (?:(?:it|this|that|here|everything)(?=$| [,.])|"
+    r"(?:(?:the|your|this|that|all|any|these|of) ){0,3}(?:\w+ ){0,2}?(?:" + _ASK_LIST + r"|roles?|jobs?|positions?|openings?)\b)|"
     r"\bnot want to be (?P<on>on|in) (?:your|this|the|any) (?:\w+ )?" + _ASK_LIST + r"\b|"
     r"\b(?P<dnd>activate|enable|apply|turn on) (?:dnd|do not disturb)\b|"
     r"\b(?:want|need|like|get) (?P<want>" + _ASK_MINE + r") (?:to be )?(?:removed|deleted|blocked|erased)\b|"
@@ -12070,6 +12071,8 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     order = _BEFORE_THE_ORDER_RE.sub("", value)
     if found is None and order != value and classify_midcall_withdrawal(order) == MIDCALL_OPT_OUT:
         return MIDCALL_UNSURE
+    if found is None and phone_inbound.reproaches_us_for_the_calls(value) and not phone_inbound.tells_of_others(value):
+        return MIDCALL_UNSURE
     if _a_decline_with_a_request(found, value) or phone_inbound.without_will_you(value) != value or (
             # Without a time it was passed over for another reason: a story.
             found is None and (_ORDER_TIME_RE.search(value) or _ASK_NOT_SAID_RE.search(_ask_clean(value)))
@@ -12161,8 +12164,9 @@ def gate_reply_is_a_stop(text: Any) -> bool:
     stop calling this number"; and in `classify_answer_text`, which decides
     alone when the judge is down.
     """
-    if phone_inbound.names_ours_too(text) or phone_inbound.asks_and_orders(text):
-        return True  # "delete my old number and this one"
+    if (phone_inbound.names_ours_too(text) or phone_inbound.asks_and_orders(text)
+            or phone_inbound.reproaches_us_for_the_calls(text)):
+        return True  # "delete my old number and this one", "will you stop these calls?"
     said = phone_inbound.gate_order_in_plain_words(text)
     if not _gate_words_ask_to_stop(said):
         return False
@@ -12473,7 +12477,7 @@ def classify_unsure_confirm_reply(
     ``shared``: the reply reader of the gate; a stop before the questions is
     one here too ("take me off this job")."""
     value = _wd_normalise(text)
-    if phone_inbound.names_ours_too(value) and not phone_inbound.tells_of_others(value):
+    if phone_inbound.names_ours_in_the_reply(value):
         return WITHDRAWAL_REPLY_STOP  # "don't call my office number or this one"
     if phone_inbound.confirms_the_stop(value) or (
             shared is not None and phone_inbound.stops_after_the_question(value, shared)):

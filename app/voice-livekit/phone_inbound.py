@@ -1653,6 +1653,18 @@ _ROLE_WORD = r"(?:roles?|jobs?|positions?|openings?|shifts?|vacancy|vacancies|ba
 _STOPS_THE_CALLS = (
     r"(?:stop|quit) (?:\w+ing(?: (?:me|us))?(?: (?:on|at))?(?: (?:(?:my|this|our)(?: (?:phone|mobile|own|personal))? (?:number|phone|mobile|line)))?|"
     r"(?:(?:the|these|those|your|all) )+(?:(?:phone|sales) )?calls)(?: (?:again|now|today|already|any ?more|at all|ever|once and for all|or not|or what))?\s*(?:[?.!,]|$)")
+#: "Are you going to stop calling my number?" reproaches: it is the order.
+_WHEN_WILL_YOU_STOP_RE = re.compile(
+    rf"\b(?:are you (?:ever |finally )?going to|will you)(?: (?:also|just|then|now|ever|finally|people|guys))* "
+    rf"(?=(?:stop|quit) (?:calling|phoning|ringing|contacting|(?:the|these|those|your|all)\b)){_STOPS_THE_CALLS}", re.IGNORECASE)
+
+
+def reproaches_us_for_the_calls(text: Any) -> bool:
+    """"Are you going to stop calling me?", "will you stop these calls?"."""
+    said = " ".join(str(text or "").replace("\u2019", "'").split())
+    return any(not _OTHERS_SAID_RE.search(said[:found.start()]) for found in _WHEN_WILL_YOU_STOP_RE.finditer(said))
+
+
 _ASKS_WHETHER_RE = re.compile(
     r"\b(?:i|we) (?:had|needed) to (?:block|change|delete) (?:my|our) (?:own )?(?:number|phone)\b(?! (?:from|on|in|with) your\b)|"
     rf"(?<!when )(?<!finally )\bare you going to(?! (?:please|kindly|finally)\b)(?: (?:also|just|then|now|people|guys))* (?!{_STOPS_THE_CALLS}){_REMOVING}(?![\w'])(?!(?: me| us)? or\b)(?!.{{0,120}}\b(?:please|kindly|i said|i told|stop now|just stop|stop it)\b)(?: *\?)?|"
@@ -1781,6 +1793,11 @@ def stops_after_the_question(text: Any, shared: Callable[..., Any]) -> bool:
 
     said = " ".join(str(text or "").replace("\u2019", "'").split())
     return bool(_unless_from_their_work(said)) and not _CARRIES_ON_RE.search(said) and not tells_of_others(said) and inbound_reader(shared)(said) == phone.CLASSIFY_OPT_OUT
+
+
+def names_ours_in_the_reply(text: Any) -> bool:
+    """"Don't call my office number or this one" in reply to the check question."""
+    return names_ours_too(text) and not tells_of_others(text) and not _CARRIES_ON_RE.search(str(text or ""))
 
 
 def ask_what_they_mean(text: Any) -> bool:
