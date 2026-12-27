@@ -3054,6 +3054,14 @@ HEARTBEAT_MAX_CONSECUTIVE_FAILURES = 2
 HEARTBEAT_OK_STATUS = "ok"
 HEARTBEAT_LEASE_LOST_STATUS = "lease_lost"
 
+#: A booked callback closes the attempt on the server, so the next beat answers
+#: `lease_lost` while the candidate is still hearing "I've booked that" and the
+#: goodbye. How long this leg may finish speaking after that, and how long a
+#: beat waits for the answer of a booking that is on its way.
+BOOKING_FAREWELL_SEC = 25.0
+BOOKING_ANSWER_WAIT_SEC = 6.0
+BOOKING_ANSWER_POLL_SEC = 0.25
+
 
 def heartbeat_interval_sec(raw: Any) -> float:
     """Clamp the server's cadence into the envelope the worker can honour.
@@ -3195,6 +3203,10 @@ class PhoneEventClient:
             clock=RealClock(),
         ))
         self._api_base = api_base if api_base is not None else API_BASE
+        #: Booking requests on their way, and whether one was accepted: the
+        #: heartbeat reads both (`_closed_by_our_booking`).
+        self.bookings_in_flight = 0
+        self.booking_accepted = False
 
     @staticmethod
     def _default_transport() -> Any:
@@ -3623,6 +3635,20 @@ class PhoneEventClient:
         return PhoneApiOutcome(True, "proposal_valid"), proposal
 
     async def confirm_callback(self, attempt_id: str, starts_at: str) -> PhoneApiOutcome:
+        return await self._booking(self._confirm_callback(attempt_id, starts_at))
+
+    async def _booking(self, request: Awaitable[PhoneApiOutcome]) -> PhoneApiOutcome:
+        """Run one booking request and keep what the heartbeat has to know."""
+        self.bookings_in_flight += 1
+        try:
+            outcome = await request
+            if outcome.ok:
+                self.booking_accepted = True
+            return outcome
+        finally:
+            self.bookings_in_flight -= 1
+
+    async def _confirm_callback(self, attempt_id: str, starts_at: str) -> PhoneApiOutcome:
         response = await self._post(
             CALLBACK_CONFIRM_PATH,
             {"attempt_id": str(attempt_id), "starts_at": str(starts_at)},
@@ -3639,6 +3665,16 @@ class PhoneEventClient:
         return PhoneApiOutcome(True, str(status))
 
     async def book_appointment(
+        self,
+        attempt_id: str,
+        starts_at: str,
+        duration_seconds: int,
+    ) -> PhoneApiOutcome:
+        return await self._booking(
+            self._book_appointment(attempt_id, starts_at, duration_seconds)
+        )
+
+    async def _book_appointment(
         self,
         attempt_id: str,
         starts_at: str,
@@ -5597,6 +5633,25 @@ async def rebase_lease_on_answer(
     return False
 
 
+async def _closed_by_our_booking(
+    client: Any, sleep: Callable[[float], Awaitable[Any]],
+) -> bool:
+    """True when this leg's own booking is why the lease is gone.
+
+    The server commits the booking before its answer reaches us, so a beat in
+    between waits for that answer. A refused booking is no reason to go on.
+    """
+    waited = 0.0
+    while (
+        getattr(client, "bookings_in_flight", 0) > 0
+        and getattr(client, "booking_accepted", False) is not True
+        and waited < BOOKING_ANSWER_WAIT_SEC
+    ):
+        await sleep(BOOKING_ANSWER_POLL_SEC)
+        waited += BOOKING_ANSWER_POLL_SEC
+    return getattr(client, "booking_accepted", False) is True
+
+
 async def run_phone_heartbeat(
     *,
     attempt_id: str,
@@ -5649,6 +5704,15 @@ async def run_phone_heartbeat(
             interval = heartbeat_interval_sec(outcome.next_heartbeat_seconds)
             _log.info("unknown_event", error_type="phone_lease_renewed")
         elif outcome.status == HEARTBEAT_LEASE_LOST_STATUS:
+            if await _closed_by_our_booking(client, sleep):
+                # Not a lost slot: the booking closed the attempt. The leg says
+                # its confirmation and goodbye and ends itself, which cancels
+                # this task; the halt below stays for a leg that does not.
+                _log.info(
+                    "unknown_event", error_type="phone_lease_closed",
+                    error_category="booking_farewell",
+                )
+                await sleep(BOOKING_FAREWELL_SEC)
             # THE SLOT IS GONE. Another call may already be holding it, so
             # there is no version of "carry on" that is safe.
             _log.warn(
