@@ -889,7 +889,7 @@ _FEEL_THANKS = r"(?:(?:thanks|thank you|thank u|shukriya|dhanyavaad|dhanyawad|�
 _FEEL_BACK = (
     r"(?:(?:and|aur|और) )?(?:(?:how|what) about (?:you|yourself|your side)|(?:you|yourself|yours|aap|आप)(?=\s*(?:[?.!,\u0964]|$))|how(?: are|'re) (?:you|things)(?: (?:doing|today|feeling|all))*|"
     r"how(?:'s| is| was| has) (?:your|the) (?:\w+ )?(?:day|morning|evening|afternoon|week|weekend|life)(?: (?:going|been|today|so far))*|how(?:'s| is) (?:it going|everything|life)|"
-    r"how do you do|(?:please |so |just )*(?:you )?tell me|(?:you )?(?:go first|say)|(?:i )?hope you(?:'re| are)? (?:doing |feeling )?(?:too |also )?(?:well|good|fine|great)(?: too| also| as well)?|"
+    r"how do you do|(?:please |so |just )*(?:you )?tell me(?! (?:about|more|what|who|why|how|which|where|when)\b)|(?:you )?(?:go first|say)|(?:i )?hope you(?:'re| are)? (?:doing |feeling )?(?:too |also )?(?:well|good|fine|great)(?: too| also| as well)?|"
     r"aap (?:kaise|kaisi|kese) (?:hain|hai|ho)|(?:aap )?(?:kaise|kaisi|kese) (?:hain|hai|ho)(?: aap)?|(?:aap )?(?:batao|bataiye|bataye|sunaiye|sunao)|aapka din kaisa (?:hai|raha|ja raha hai)|"
     r"आप (?:कैसे|कैसी) (?:हैं|हो)|आप (?:बताइए|बताओ|सुनाइए))")
 _FEEL_HELLO = r"(?:hello|hi|hey|good (?:morning|afternoon|evening)|namaste|namaskar|haa?n|ji|um+|uh+|h+m+|oh|well|actually|so|see|नमस्ते|हां|हाँ|जी)"
@@ -920,6 +920,9 @@ def only_says_how_they_feel(text: Any) -> bool:
     return _after_how_they_feel(" ".join(str(text or "").replace("\u2019", "'").split())[:400]) == ""
 
 
+_TELL_ME_ABOUT_RE = re.compile(r"\W*(?:(?:please|so|just|but|and|can you|first) )*tell me (?:about|more|what|who|why|how|which|where|when)\b", re.IGNORECASE)
+
+
 def okay_with_a_question(text: Any) -> bool:
     """A turn whose only agreement is an "okay", "that's fine" or "haan" beside
     a question, a "but" or a word about the recording: they get the question's
@@ -936,6 +939,8 @@ def okay_with_a_question(text: Any) -> bool:
     feels = _after_how_they_feel(said)
     if feels == "":
         return True
+    if feels and _TELL_ME_ABOUT_RE.match(feels):
+        return True  # "I'm fine, please tell me about the job"
     weak = _WEAK_YES_RE.match(feels or said)
     rest = (feels or said)[weak.end():] if weak else feels or ""
     if not rest or _LETS_GO_RE.search(rest) or _BUT_SHORT_RE.match(rest):

@@ -117,7 +117,7 @@ class TestOkayWithAQuestion(unittest.TestCase):
         self.assertEqual(_read("I'm fine.", "I'm good, how are you?")[0], phone.CLASSIFY_DEFERRED_PRE_DISCLOSURE)
 
     def test_how_they_feel_and_a_question_is_no_answer_either(self):
-        for text in ("I'm good. What is this call about?", "I'm fine, but who are you?"):
+        for text in ("I'm good. What is this call about?", "I'm fine, but who are you?", "I'm good, please tell me more about this call."):
             with self.subTest(text):
                 self.assertEqual(_read(text, "Yes.")[1], [phone.PHONE_CONSENT_REASK_QUESTION_TEXT])
 
