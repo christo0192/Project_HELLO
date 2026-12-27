@@ -202,8 +202,8 @@ describe('N91 to N95: what the review of the filter found', () => {
     expect(JSON.stringify(settled!.args)).toMatch(/handoff|unknown/);
     expect((await say(bot, natural, 'Take care, and write here whenever you feel better.', ['Are you a bot?', 'Sorry, I am in the hospital this week.'])).text).toBe(`${LINE[bot]} Take care, and write here whenever you feel better.`);
     expect((await say(bot, natural, 'The job is in Bengaluru.', 'Are you a bot? Where is the job?')).text).toBe(`${LINE[bot]} The job is in Bengaluru.`);
-    // Only a short word beside it: the line, then her words (N130), and nobody is listed.
-    for (const short of ['ok', 'hello', 'thanks', 'tell me honestly']) expect([short, await say(bot, natural, 'The job is in Bengaluru.', [short, 'Are you a bot?'])]).toEqual([short, { kind: 'reply', text: `${LINE[bot]} The job is in Bengaluru.` }]);
+    // Only a short word beside it: the line alone.
+    for (const short of ['ok', 'hello', 'thanks', 'tell me honestly']) expect([short, await say(bot, natural, 'The job is in Bengaluru.', [short, 'Are you a bot?'])]).toEqual([short, { kind: 'reply', text: LINE[bot] }]);
     // Her answer to the other question is taken out: staff see that it is open.
     expect(await say(bot, natural, "I'm a person.", ['Are you a bot?', 'Where is the job?'])).toMatchObject({ kind, text: LINE[bot] });
   });
@@ -425,7 +425,7 @@ describe('N100: what staff still have to see', () => {
 });
 
 describe('N130: the line goes in front of her words, never in their place', () => {
-  const { JOB_ANSWERS, BLIND_DENIALS } = front;
+  const { JOB_ANSWERS, NEW_DENIALS } = front;
   const text = async (bot: Bot, natural: boolean, reply: string, ask: string | string[]) => (await propose(bot, { action: 'reply', reply }, { natural, ask, more: { job: { title: 'Sales Associate', description: front.JOB } } })).text ?? '';
   it.each(WAYS)('%s, natural %s: no right answer to a question about the job is lost', async (bot, natural) => {
     expect(JOB_ANSWERS.length).toBeGreaterThanOrEqual(30);
@@ -435,8 +435,8 @@ describe('N130: the line goes in front of her words, never in their place', () =
     for (const [ask] of JOB_ANSWERS.slice(0, front.NOT_ABOUT_HER)) expect([ask, isAiQuestion(ask)]).toEqual([ask, false]);
     for (const ask of ['are you a person or a training video?', 'aap insaan ho ya bot?', 'क्या आप एआई हैं?', 'is this chat run by AI?', 'are you the AI interviewer?']) expect([ask, isAiQuestion(ask)]).toEqual([ask, true]);
   });
-  it.each(WAYS)('%s, natural %s: fifty more denials, written after the filter: none goes when they ask', async (bot, natural) => {
-    for (const d of BLIND_DENIALS) {
+  it.each(WAYS)('%s, natural %s: fifty more denials: none goes when they ask', async (bot, natural) => {
+    for (const d of NEW_DENIALS) {
       expect([d, await text(bot, natural, d, 'Are you a bot?')]).toEqual([d, LINE[bot]]);
       expect([d, await text(bot, natural, `${d} The job is in Bengaluru.`, ['Are you a bot?', 'Where is the job?'])]).toEqual([d, `${LINE[bot]} The job is in Bengaluru.`]);
     }

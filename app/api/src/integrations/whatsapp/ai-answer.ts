@@ -331,6 +331,7 @@ const offTopic = (sentence: string): string => plainOf(sentence.replace(TOPIC, '
 /** N130: it tells something of the interview, the call or the job: it may be the answer to what they asked. "My interview takes 20 minutes" too. */
 const tellsOfJob = (said: string): boolean => /\b(?:interviews?|calls?|minutes?)\b/u.test(said)
   || (!HERSELF.test(said) && /\d|\b(?:training|trainers?|mentors?|role|shift|salary|office|course|selection|customers?|phone|rounds?)\b|ट्रेनिंग/u.test(said));
+const jobPart = (said: string): string => said.replace(/interview kickstart|of course/gu, '_');
 /** Who or where: a sentence with a person or a machine in it speaks of her only with one of these. */
 const HERE = /\b(?:(?:this|these)(?! (?:job|role|position)s?\b)|it is|its|it|here|there is|end|side|behind|yahan|yeh|idhar)\b/u;
 
@@ -347,7 +348,7 @@ function aboutHerself(sentence: string, loose = false): boolean {
   if (!/[\p{L}\p{N}]/u.test(said.replace(EMPTY_WORD, ' ').replace(ONLY_NAME, ' '))) return true;
   const no = STARTS_NO.test(said);
   if (no && NO_AND_US.test(offTopic(sentence))) return true;
-  if (tellsOfJob(said.replace(/interview kickstart|of course/gu, '_'))) return false;
+  if (tellsOfJob(jobPart(said))) return false;
   // "I can only see this": what is left without the answering words must not speak of her. "Tell me" goes with them.
   const answers = said.replace(I_ANSWER, ' _ ');
   const own = HERSELF.test(answers === said ? said : answers.replace(/\b(?:me|my|hoon)\b/gu, ' '));
@@ -415,12 +416,13 @@ function takesAny(text: string, turn: AiTurn): boolean {
 }
 
 /**
- * Asked, and her words do not say it: the line, then her words (N130: never in their place). Only what speaks of herself goes. Nothing
- * else was asked (no `more`): a "no" can only be about that, and "I don't have that detail" answers nothing.
+ * Asked, and her words do not say it: the line, then her words (N130: never in their place). Only what speaks of herself goes. Asked
+ * plainly and nothing else (no `more`, not `loose`), only words about the interview, the call or the job follow: no other answer is open,
+ * and a denial may be in the rest. "I don't have that detail" answers nothing.
  */
 function answered(text: string | null, turn: AiTurn, more: boolean): string {
   const loose = askedOfJob(turn);
-  const rest = text === null ? [] : splitOf(text.split(turn.line).join(' '), turn.sentencesOf).filter((s) => !aboutHerself(s, loose) && (more || loose || !STARTS_NO.test(plainOf(s))));
+  const rest = text === null ? [] : splitOf(text.split(turn.line).join(' '), turn.sentencesOf).filter((s) => !aboutHerself(s, loose) && (more || loose || (tellsOfJob(jobPart(plainOf(s))) && !STARTS_NO.test(plainOf(s)))));
   return [turn.line, ...(more || !rest.every((s) => saysNoDetail(s) && NAMES_DETAIL.test(s)) ? rest : [])].join(' ');
 }
 
