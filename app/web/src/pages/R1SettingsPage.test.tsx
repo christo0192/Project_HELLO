@@ -22,7 +22,8 @@ import { ApiError } from '../api';
 import { R1SettingsPage } from './R1SettingsPage';
 import { DEFAULT_RULES } from '../test/integrity-fixtures';
 import { createAppQueryClient } from '../lib/query/client';
-import { FRESH } from '../lib/query/keys';
+import { FRESH, type QueryPrefix } from '../lib/query/keys';
+import { r1Keys } from '../lib/query/r1';
 
 const api = vi.hoisted(() => ({
   getR1Settings: vi.fn(),
@@ -1455,6 +1456,27 @@ describe('through the data cache (M045 S14)', () => {
     expect(field('Monthly cap (minutes)')).toHaveValue('5000');
     expect(field('Pause line (minutes)')).toHaveValue('3000');
     expect(toggle('Paused')).toBeChecked();
+    expect(api.getR1Settings).toHaveBeenCalledTimes(2);
+    client.clear();
+  });
+
+  it('a save whose answer was lost is asked for again on the next visit, and so is whether R1 can be sent', async () => {
+    const client = createAppQueryClient();
+    const first = renderCached(client);
+    await loaded();
+    const held = client.getQueryCache().getAll().find((q) => q.queryKey.includes('r1-settings'))!.queryKey;
+    const availability = r1Keys.availability(held.slice(0, 3) as unknown as QueryPrefix);
+    client.setQueryData(availability, { state: 'ready' });
+    api.updateR1Settings.mockRejectedValueOnce(new Error('no answer'));
+    fireEvent.change(field('Monthly cap (minutes)'), { target: { value: '4500' } });
+    await userEvent.click(save());
+    expect(await screen.findByText(/could not be saved/)).toBeInTheDocument();
+    expect(client.getQueryState(availability)?.isInvalidated).toBe(true);
+    first.unmount();
+    // It was saved after all.
+    api.getR1Settings.mockResolvedValue({ ...SAVED, monthly_cap_minutes: 4500 });
+    renderCached(client);
+    await waitFor(() => expect(field('Monthly cap (minutes)')).toHaveValue('4500'));
     expect(api.getR1Settings).toHaveBeenCalledTimes(2);
     client.clear();
   });

@@ -97,6 +97,9 @@ describe('0216 / 0217 placement', () => {
     // m065-inbound-migration.test.ts pins that.
     const inbound = new Set(['phone_due_row_dialable', 'phone_due_sibling_blocked']);
     // 0257 (requests on an inbound screening) re-declares whatsapp_plan the same way (m065-requests-migration.test.ts).
+    // 0260 (M066, a natural chat) re-declares the inbound record only, 0246's body byte for byte plus marked hunks;
+    // whatsapp-natural-migration.test.ts pins that.
+    const natural = new Set(['whatsapp_record_inbound']);
     const all = files();
     for (const later of all.slice(all.indexOf(FILE_0217) + 1)) {
       const text = read(later);
@@ -108,6 +111,7 @@ describe('0216 / 0217 placement', () => {
         if (later === '0246_whatsapp_book_call.sql' && book.has(name)) continue;
         if (later === '0256_phone_inbound_screening.sql' && inbound.has(name)) continue;
         if (later === '0257_phone_inbound_requests.sql' && name === 'whatsapp_plan') continue;
+        if (later === '0260_whatsapp_natural_chat.sql' && natural.has(name)) continue;
         expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
       }
     }
