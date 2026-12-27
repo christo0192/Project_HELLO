@@ -138,7 +138,7 @@ const LATER_NOT_REGISTERED: Record<string, string> = {
   '0216_whatsapp.sql': 'lifts phone_route_admit and phone_due_row_dialable from 0208 plus marked hunks (whatsapp-migration.test.ts); the extractors still read the 0208 bodies',
   '0258_phone_inbound_server.sql': 'gives the two hooks of 0256, phone_inbound_server_take and phone_inbound_server_release, their bodies; no other phone body changes and no extractor reads these two (m065-inbound-server-migration.test.ts)',
   '0260_whatsapp_natural_chat.sql': 'lifts whatsapp_record_inbound and whatsapp_book_gate from 0246 plus marked hunks (whatsapp-natural-migration.test.ts); no body of the dialler changes',
-  '0261_whatsapp_natural_times.sql': 'lifts whatsapp_book_ask and phone_whatsapp_gate from 0246, whatsapp_book_gate and whatsapp_said_no from 0260 plus marked hunks (whatsapp-natural-times-migration.test.ts); no extractor reads them',
+  '0261_whatsapp_natural_times.sql': 'lifts whatsapp_book_ask and phone_whatsapp_gate from 0246 and whatsapp_book_gate from 0260 plus marked hunks (whatsapp-natural-times-migration.test.ts); no extractor reads them',
   '0262_closed_rights_bounded_deletes.sql': REVIEWED['0262_closed_rights_bounded_deletes.sql'],
 };
 
