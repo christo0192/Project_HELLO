@@ -11564,7 +11564,7 @@ def classify_inbound_midcall_withdrawal(
     reader, is ``unsure`` and gets the confirmation question. ``shared``: the
     reply reader of the gate; a stop it hears is never passed over here. What
     customers say, told about the job, is nothing in either direction."""
-    if phone_inbound.tells_what_customers_say(text) and classify_outbound_midcall_withdrawal(text) is None:
+    if phone_inbound.tells_what_customers_say(text) and _outbound_midcall_withdrawal(text) is None:
         return None
     text = phone_inbound.no_to_the_job_and_the_calls(
         phone_inbound.with_again_for_the_time(phone_inbound.mat_in_front(text)))
@@ -12204,7 +12204,7 @@ _BEFORE_THE_ORDER_RE = re.compile(
 _US_AND_OURS_RE = re.compile(r"\bus\b|\bour (?:phone |mobile )?number\b", re.IGNORECASE)
 
 
-def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
+def _outbound_midcall_withdrawal(text: Any) -> str | None:
     """`classify_midcall_withdrawal` on a call we made, with a stop split in two.
 
     ``opt_out``: the turn holds the request to us, a reason of the caller's own
@@ -12214,10 +12214,10 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     """
     if phone_inbound.asks_whether_it_stops_then(text):
         rest = phone_inbound.without_a_question(text).strip(" ,.!?;:")
-        return (classify_outbound_midcall_withdrawal(rest) if rest else None) or MIDCALL_UNSURE
+        return (_outbound_midcall_withdrawal(rest) if rest else None) or MIDCALL_UNSURE
     if phone_inbound.STOP_THESE_CALLS_RE.search(str(text or "")) and not phone_inbound.tells_of_others(text):
         beside = phone_inbound.STOP_THESE_CALLS_RE.sub("", str(text)).strip(" ,.!?;:")
-        found = classify_outbound_midcall_withdrawal(beside) if beside else None
+        found = _outbound_midcall_withdrawal(beside) if beside else None
         return found if found in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) else MIDCALL_UNSURE
     text = phone_inbound.no_to_the_job_and_the_calls(
         phone_inbound.with_again_for_the_time(phone_inbound.mat_in_front(text)))
@@ -12225,14 +12225,14 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     said = phone_inbound.without_a_denial(value)
     if said != value and not phone_inbound.tells_of_others(value):
         # "I never told you to remove my number" is nothing: not even asked about.
-        return classify_outbound_midcall_withdrawal(said) if said.strip(" ,.!?;:") else None
+        return _outbound_midcall_withdrawal(said) if said.strip(" ,.!?;:") else None
     if phone_inbound.names_ours_too(value) and not phone_inbound.tells_of_others(value):
         return MIDCALL_UNSURE  # "delete my old number and this one"
     if phone_inbound.ask_what_they_mean(value):
         # Another role, another number, certain hours, "I never told you to
         # stop": never the stop itself. What else they said may be one.
         rest = phone_inbound.without_what_we_ask_about(value).strip(" ,.!?;:")
-        rest_found = classify_outbound_midcall_withdrawal(rest) if rest else None
+        rest_found = _outbound_midcall_withdrawal(rest) if rest else None
         if rest_found is not None:
             return rest_found
         return None if is_callback_request(rest) else MIDCALL_UNSURE
@@ -12351,6 +12351,91 @@ def _only_a_remark_before_the_stop(value: str) -> bool:
         return False
     return ordered and len(remarks) <= 2 and all(
         len(part.split()) <= 10 and not _MORE_THAN_A_REMARK_RE.search(_REMARK_ALLOWED_RE.sub(" ", part)) for part in remarks)
+
+
+#: Other plain words for "do not call me", for the reader of the calls we place.
+#: Each is an order only where it stands: "recruiters never call me" is none.
+_ORDER_STARTS = r"(?:(?<=^)|(?<=[.,!?;:|] )|(?<=\bplease )|(?<=\bjust )|(?<=\band )|(?<=\bbut )|(?<=\bso )|(?<=\bokay )|(?<=\bok )|(?<=\bno )|(?<=\bthen )|(?<=\bkindly ))"
+_ORDER_ENDS = r"(?= *(?:please|thank you|thanks|okay|ok|sir|madam|bye|at all|yaar|bhai|ji)?,? *(?:[.,!?;:|]|$|\band\b|\bso\b))"
+_IN_PLAIN_CALL_WORDS = tuple((re.compile(pattern, re.IGNORECASE), plain) for pattern, plain in (
+    (r"\b(?:phone|ring|dial|buzz|call|contact) or (?:message|text|email|mail|whatsapp) (?=me\b)", "call "),
+    (r"\b(?:message|text|email|mail|whatsapp) or (?:phone|ring|dial|buzz|call|contact) (?=me\b)", "call "),
+    (r"\bno (?:more |further )?(?:messages?|texts?|emails?|mails?|whatsapps?),? *(?:and |or )?(?:no )?(?:more |further )?(?=calls?\b)", "no "),
+    (r"\bno (?:more |further )?calls?,? *(?:and |or )?(?:no )?(?:more |further )?(?:messages?|texts?|emails?|mails?|whatsapps?)\b", "no calls"),
+    (r"\b(do not|don't|dont|never) (?:phone|ring|dial|buzz|call|contact)(?: on)? (?:it|this (?:mobile|line|phone|one)|here)\b" + _ORDER_ENDS, r"\1 call me"),
+    (r"\b(do not|don't|dont|never) (?:phone|ring|dial|buzz)(?: up)?(?: me(?: up)?)?(?= *(?:again|please|ever|at all|anymore|any more)?,? *(?:[.,!?;:|]|$|\band\b|\bso\b))", r"\1 call me"),
+    (r"\bstop (?:phoning|ringing|dialling|dialing|buzzing|contacting|calling)(?: me)?(?: now| at all)" + _ORDER_ENDS, "stop calling me"),
+    (r"\bstop (?:bothering|disturbing|harassing|troubling|pestering) me(?: now| with (?:your|these|this) (?:calls?|phone calls?))?" + _ORDER_ENDS, "stop calling me"),
+    (_ORDER_STARTS + r"stop (?:all )?(?:calls|calling)" + _ORDER_ENDS, "stop calling me"),
+    (_ORDER_STARTS + r"(?:do not|don't|dont|never) call(?: me)?(?: at all)?" + _ORDER_ENDS, "don't call me again"),
+    (_ORDER_STARTS + r"(?:i want |i need |i'd like )?no (?:more |further |other )?(?:phone )?calls?(?: at all| from (?:you|your side|your company|now on))?" + _ORDER_ENDS, "don't call me again"),
+    (r"\bi (?:do not|don't|dont) (?:want|need) (?:any |to get |to receive |to have )+(?:more |further )?(?:such |of these |of your )?(?:phone )?calls(?: from (?:you|your side|your company))?" + _ORDER_ENDS, "don't call me again"),
+    (r"\b(?:there is |there's )?no need to (?:call|phone|ring|contact) me(?: again)?" + _ORDER_ENDS, "don't call me again"),
+    (r"\b(?:mujhe|mujhko|humko) (?:ring|dial|contact) mat (?=kar)", "mujhe call mat "),
+))
+#: Taking the application back, and with it the calls: what is left is the order.
+_TAKES_IT_BACK_RE = re.compile(
+    r"\b(?:(?:please|kindly|just|you can|i want to|i would like to|i'd like to) )*(?:scrap|cancel|withdraw|drop|close|delete|remove|bin|forget) (?:my|the|this) (?:job )?(?:application|profile|candidature|resume|cv)(?: (?:please|now))?(?: *[,.;!]+ *(?:and )?(?:please )?| (?:and|so) (?:please )?)|"
+    r"\b(?:mera|meri) (?:application|profile|candidature|resume) (?:cancel|withdraw|band|delete) (?:karo|kar do|kijiye|kar dijiye|kar dena)[, .]*(?:aur )?(?=\w)", re.IGNORECASE)
+#: "Leave me in peace": no word of a call in it, and so only asked about.
+_LEAVE_ME_RE = re.compile(_ORDER_STARTS + r"leave me (?:alone|in peace|be)" + _ORDER_ENDS, re.IGNORECASE)
+_OUR_CALLS_WORDS_RE = re.compile(
+    r"\b(?:stop|avoid|quit|cease|from) (?:calling|phoning|ringing|contacting)(?: me| my (?:number|phone))?(?: now)?\b|\b(?:my|this|the right|the wrong|a wrong|wrong) (?:number|phone|mobile)(?! (?:is|was|for)\b)\b|\b(?:your|the calling|calling) (?:calling |calls? )?list\b|"
+    r"\b(?:do not|don't|never) (?:call|phone|ring|contact)(?: or (?:message|text|email))?(?: me)?(?: again)?\b|\b(?:more|further|any|these|your|such|no) (?:of these |phone |such )*calls\b|\bbe(?:ing)? called\b|\b(?:application|company)\b|\bcall (?:mat|na|band)\b|\bfrom your side\b|\bevery day\b", re.IGNORECASE)
+_NO_ORDER_TO_US_RE = re.compile(
+    r"\b(?:you|they|recruiters|hr|companies|nobody|some|most) (?:people )?(?:can |will |could |would |had |have |did )?(?:not |never )?(?:call|contact|phone|ring|remove|block|delete)\b|\bi(?:'ll|'d)?(?: (?:will|would|had|have|just|then|always|note|asked|told|put|took|never|tell))+\b|"
+    r"\b(?:block|delete|remove)(?:ed)? (?:this|the|that) (?:number|contact)\b|\b(?:why|suppose|imagine|means?|matlab|is what|is the|called me|back)\b|\bby (?:my|email|mail)\b|\bon (?:whatsapp|sunday|weekends?)\b|\bhai\b|\bho gaya\b|\b(?:karu|saka|paaye|raha hoon|deti hoon|bolti hoon|samajh|jata|jati|leta|leti)\b|\"|"
+    r"\b(?:do not|don't|dont|never|not to|stop) (?:call|calling) me (?!(?:again|please|at|ever|any|on|now|or|and|but|so|if|because|i|i'm|this|these|for|from|in|when|with|today|tomorrow|to|like|every|no|yes|okay|ok|you|stop|just|kindly|thank|thanks|bye|here|back|na|yaar|bhai|ji)\b)\w+|"
+    r"\bdid(?: not|n't)\b|\bnot (?:like|that|saying|asking)\b|\bnon[- ]?stop\b|\bdisturb my\b|\bwant (?:this|my|the) number removed\b|^take my number\W*$|\bpicked up\b|\bstraight away\b|\band cut\b|\btell me\b|\bjust call me\b|\b(?:old|previous|former|purana|purane) (?:number|phone|mobile|line|one)\b|\bwe can (?!stop|end)\w+|\blet's (?:finish|continue|go)\b|\b(?:do|does|did|will|would) (?:you|they)(?: people| guys| all)? \w+[^.!?]*\bif i\b|\bno (?:more )?calls?,? *(?:only|just) (?!whatsapp|e-?mail|mail|messages?|texts?)|\b(?:call|ring|phone|dial|use|try) (?:me on )?(?:the|my) (?:other|new|office|home)\b|"
+    r"लोग|कहते|कहता|कहती|बोलते|बोलता|बोलती|उन्होंने|उसने|गया|गई|हूँ|हूं|जॉब|रोल|क्यों|क्या", re.IGNORECASE)
+#: A reason that holds for now, or a wish to be called at another time.
+_NOT_NOW_RE = re.compile(
+    r"\b(?:driving|busy|meeting|sleeping|not well|unwell|early|later|today|tomorrow|tonight|right now|just now|at work|office|class|exam|on the way|can't talk|cannot talk|can not talk|call (?:me )?(?:back|after|on|in)|evening|morning|afternoon)\b|\b(?:do not|don't|dont|never) (?:call|phone|ring|contact)(?: me)? now\b", re.IGNORECASE)
+_NOT_ONLY_NOW_RE = re.compile(r"\b(?:stop|ever|again|anymore|any more|no more|any calls|interested|at all|remove|delete|list)\b", re.IGNORECASE)
+
+
+def _in_plain_call_words(value: str) -> str:
+    said = value.replace("\u2019", "'")
+    for pattern, plain in _IN_PLAIN_CALL_WORDS:
+        said = pattern.sub(plain, said)
+    return said
+
+
+def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
+    """What a turn during the questions of a call we placed asks of us.
+
+    First the rules for these calls. A turn they pass over is read again with
+    "ring", "phone" and "no further calls" as the plain order they are; and
+    what the reader of the inbound calls still hears in it gets the check
+    question, unless it may be a story, a time, a question or their own work."""
+    found = _outbound_midcall_withdrawal(text)
+    if found in (MIDCALL_OPT_OUT, MIDCALL_UNSURE):
+        return found
+    value = " ".join(str(text or "").replace("\u2019", "'").split())
+    if not value or len(value) > 600:
+        return found
+    kept = _TAKES_IT_BACK_RE.sub("", value)
+    if found is not None and kept == value:
+        return found
+    plain = _in_plain_call_words(kept)
+    if _NO_ORDER_TO_US_RE.search(kept):
+        return found
+    for_now = _NOT_NOW_RE.search(kept) is not None
+    if for_now and not _NOT_ONLY_NOW_RE.search(kept):
+        return found
+    if plain != value:
+        again = _outbound_midcall_withdrawal(plain)
+        if again == MIDCALL_OPT_OUT and for_now:
+            return MIDCALL_UNSURE
+        if again in (MIDCALL_OPT_OUT, MIDCALL_UNSURE):
+            return again
+    if (phone_inbound.tells_of_others(kept) or phone_inbound.tells_what_customers_say(kept)
+            or phone_inbound.leaves_the_calls_open(kept) or _UNSURE_STORY_RE.search(kept)
+            or _MORE_THAN_A_REMARK_RE.search(_REMARK_ALLOWED_RE.sub(" ", _OUR_CALLS_WORDS_RE.sub(" ", kept)))):
+        return found
+    if _LEAVE_ME_RE.search(kept) or classify_inbound_midcall_withdrawal(kept) in (MIDCALL_OPT_OUT, MIDCALL_UNSURE):
+        return MIDCALL_UNSURE
+    return found
 
 
 def unsure_holds_an_order(text: Any, read: "Callable[[Any], str | None]") -> bool:
