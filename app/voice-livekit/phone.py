@@ -10103,7 +10103,11 @@ async def run_phone_gate(
         if phone_inbound.about_them(answer, inbound_names) and routed != PHONE_IDENTITY_OTHER:
             # "She's in a meeting", "Priya is out": never the busy goodbye. Said
             # a second time it settles who is on the line.
-            if asked_again or (reading == phone_inbound.IDENTITY_NO and routed != PHONE_IDENTITY_SELF):
+            # But never beside a yes the judge heard too, or a relative of their
+            # own ("she's crying, sorry, my daughter"): at most the goodbye.
+            may_be_them = phone_inbound.names_a_relative(answer, inbound_names) or (
+                routed == PHONE_IDENTITY_SELF and phone_inbound.opens_with_yes(answer))
+            if not may_be_them and (asked_again or (reading == phone_inbound.IDENTITY_NO and routed != PHONE_IDENTITY_SELF)):
                 return PHONE_IDENTITY_OTHER
             inbound_yes_doubted[0] = True
             return PHONE_IDENTITY_UNCLEAR
@@ -11338,14 +11342,19 @@ _WD_GO_ON_HINDI_RE = re.compile(
 _WD_WHY_STOP_RE = re.compile(r"\bwhy (?:would|should|will|do|are) (?:you|we|i) (?:want to )?(?:stop|stopping|end|ending)\b(?! (?:calling|the calls))", re.IGNORECASE)
 
 
-def classify_unsure_confirm_reply(text: Any, heard: str | None) -> str:
+def classify_unsure_confirm_reply(
+    text: Any, heard: str | None, shared: "Callable[[Any], str | None] | None" = None,
+) -> str:
     """The reply to the confirmation after a turn that was only `unsure`.
 
     ``heard``: what the leg's own reader makes of the reply. The turn may have
     been a story about customers, and so may the reply: the shared reader's
-    word alone, or "stop" beside somebody else, does not end the call."""
+    word alone, or "stop" beside somebody else, does not end the call.
+    ``shared``: the reply reader of the gate; a stop before the questions is
+    one here too ("take me off this job")."""
     value = _wd_normalise(text)
-    if phone_inbound.confirms_the_stop(value):
+    if phone_inbound.confirms_the_stop(value) or (
+            shared is not None and phone_inbound.stops_after_the_question(value, shared)):
         return WITHDRAWAL_REPLY_STOP  # "yes, take me off that role"
     if heard == MIDCALL_UNSURE and phone_inbound.ask_what_they_mean(value):
         # "Don't call me after nine", "take me off the other role": asked about

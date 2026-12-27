@@ -234,7 +234,8 @@ class Unsure(mid._OrchestratorCase):
 
     async def test_the_reply_in_either_language(self):
         def read(text):
-            return phone.classify_unsure_confirm_reply(text, phone.classify_inbound_midcall_withdrawal(text))
+            return phone.classify_unsure_confirm_reply(
+                text, phone.classify_inbound_midcall_withdrawal(text), agent_mod.classify_answer_text)
         for verdict, texts in (
                 (phone.WITHDRAWAL_REPLY_STOP, (
                     "Haan, band kar dijiye.", "Yahin rok dijiye.", "Nahi chahiye.", "Haan, bas karo.", "हाँ, बंद कर दीजिए.",
@@ -252,6 +253,15 @@ class Unsure(mid._OrchestratorCase):
         await self.says(c, "Haan, band kar dijiye.", BYE)
         await self._deliver_and_finish(c)
         self._assert_opted_out(c)
+
+    async def test_take_me_off_this_job_in_reply_ends_the_call(self):
+        for text in ("Yes, just take me off that job.", "Take me off this job.", "Haan, mujhe is job se hata do."):
+            with self.subTest(text=text):
+                c = await self.call()
+                await self.says(c, STORY, ASK)
+                await self.says(c, text, BYE)
+                await self._deliver_and_finish(c)
+                self._assert_opted_out(c)
 
     async def test_a_hang_up_on_the_question_is_a_stop(self):
         c = await self.call()

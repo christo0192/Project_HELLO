@@ -10165,7 +10165,7 @@ async def _run_native_phone_screening(
             silence_prompted["value"] = False
             unsure = withdrawal["origin"] == phone.MIDCALL_UNSURE
             verdict = (
-                phone.classify_unsure_confirm_reply(joined, read_withdrawal(joined)) if unsure
+                phone.classify_unsure_confirm_reply(joined, read_withdrawal(joined), classify_answer_text) if unsure
                 else phone.classify_withdrawal_confirm_reply(joined))
             withdrawal["last_verdict"] = verdict
             if verdict == phone.WITHDRAWAL_REPLY_STOP:
@@ -10202,7 +10202,7 @@ async def _run_native_phone_screening(
             if continuation:
                 # The rest of the second unclear reply may still say it.
                 if phone.classify_unsure_confirm_reply(
-                        joined, read_withdrawal(joined)) == phone.WITHDRAWAL_REPLY_STOP:
+                        joined, read_withdrawal(joined), classify_answer_text) == phone.WITHDRAWAL_REPLY_STOP:
                     _interrupt_stale_reply()
                     _end_midcall_opted_out(turn_ctx, "confirmed_stop")
                     return "reply"
