@@ -12964,6 +12964,35 @@ _WD_GO_ON_HINDI_RE = re.compile(
     "\u091c\u093e\u0930\u0940|\u091a\u093e\u0932\u0942|\u0906\u0917\u0947 (?:\u092c\u0922\u093c|\u091a\u0932|\u092a\u0942\u091b|\u092c\u094b\u0932)|\u0915\u0902\u091f\u093f\u0928\u094d\u092f\u0942|\u0915\u0902\u091f\u0940\u0928\u094d\u092f\u0942|\u092a\u0942\u091b\u093f\u090f|\u092a\u0942\u091b\u094b|\u092c\u094b\u0932\u093f\u090f", re.IGNORECASE)
 
 
+#: A wide stop word as an order about this talk, in a reply of any length.
+_WD_STOP_ORDER_RE = re.compile(
+    r"(?<!had to )(?<!used to )\b(?:stop|end|finish|quit|cancel|close|cut|disconnect|hang up)(?: (?:it|this|that|here|now|please|"
+    r"(?:the |this )?(?:call|phone|line|screening|interview|questions?)))+\b|"
+    r"\b(?:that is|that's|thats|this is|it is|it's) enough\b(?! (?:for|to|of) (?!now|today|me\b|this|that))|^\W*(?:(?:yes|okay|ok|no)\W+)*enough\W*(?:[,.!]|now|already|of this|$)|"
+    r"\b(?:i am|i'm|we are|we're) done\b(?= (?:here|now|talking|answering|with (?:this|that|it|these|you|the (?:call|questions|screening)))\b|\s*(?:[,.!]|$))|"
+    r"\bno more (?:calls?|questions?|of this|talk\w*|please)\b|\bleave it\b|\b(?:not|don't) continue\b|"
+    r"\b(?:band|bandh|bnd|khatam|khatm|bas|rok|cut|end|stop|cancel|close)(?: (?:hi|ab|yahin|kar|please)){0,2} (?:karo|kar do|kardo|kar dijiye|dijiye|kariye|kijiye|karein|karen)\b|"
+    r"\b(?:band|bandh|khatam|cut|end|stop|cancel|close) kar do\b|\b(?:rok|rehne|rahne) (?:do|dijiye|de)\b(?! (?:saal|mahin|din))|\b(?:ruko|rukiye|roko|rokiye)\b|"
+    r"\bmat (?:karo|kijiye|karein|karen|kariye|puch\w*|pooch\w*)\b|"
+    r"\b(?:aage|ab(?: aur)?|baat|screening|interview|calls?)(?: \w+)? (?:nahi|nahin|nai) (?:chahiye|chahie|karna|karni|baat karni)\b|"
+    "(?:\u092c\u0902\u0926|\u092c\u0928\u094d\u0926|\u0916\u093c?\u0924\u094d\u092e|\u0930\u094b\u0915|\u0938\u094d\u091f\u0949\u092a|\u0915\u091f|\u092c\u0938) (?:\u0915\u0930 (?:\u0926\u0940\u091c\u093f\u090f|\u0926\u0940\u091c\u093f\u092f\u0947|\u0926\u094b|\u0926\u0947\u0902)|\u0915\u0930\u094b|\u0915\u0930\u093f\u090f|\u0915\u0940\u091c\u093f\u090f|\u0915\u0930\u0947\u0902|\u0926\u0940\u091c\u093f\u090f)|"
+    "\u0930\u094b\u0915 \u0926\u094b|\u0930\u0939\u0928\u0947 \u0926|\u092e\u0924 (?:\u0915\u0930\u094b|\u0915\u0940\u091c\u093f\u090f|\u0915\u0930\u093f\u090f|\u0915\u0930\u0947\u0902|\u092a\u0942\u091b)|"
+    "(?:\u0906\u0917\u0947|\u0905\u092c|\u092c\u093e\u0924)(?: \\S+){0,2} \u0928\u0939\u0940\u0902 (?:\u091a\u093e\u0939\u093f\u090f|\u091a\u093e\u0939\u093f\u092f\u0947|\u0915\u0930\u0928\u093e|\u0915\u0930\u0928\u0940)", re.IGNORECASE)
+#: A short reply that counts something: an answer, not an order.
+_WD_COUNTS_RE = re.compile(
+    r"\d|\b(?:years?|months?|weeks?|days?|saal|sal|mahin\w*|hafte|din|lakhs?|crores?|percent|deals?|sales|college|degree|graduation)\b|"
+    "\u0938\u093e\u0932|\u092e\u0939\u0940\u0928|\u0939\u092b\u093c?\u094d\u0924|\u0926\u093f\u0928|\u0932\u093e\u0916", re.IGNORECASE)
+
+
+def _wide_stop_answers(value: str) -> bool:
+    """Whether a wide stop word (done, enough, close, bas) answers the question.
+
+    People often finish the answer they had begun ("I have done field sales for
+    two years"), so in a longer reply only an order counts."""
+    return _WD_STOP_ORDER_RE.search(value) is not None or (
+        len(value.split()) <= 4 and _WD_COUNTS_RE.search(value) is None)
+
+
 #: "Why would you stop, ask me the next question": carry on.
 _WD_WHY_STOP_RE = re.compile(r"\bwhy (?:would|should|will|do|are) (?:you|we|i) (?:want to )?(?:stop|stopping|end|ending)\b(?! (?:calling|the calls))", re.IGNORECASE)
 
@@ -13003,7 +13032,7 @@ def classify_unsure_confirm_reply(
         # The question is open, so a stop word in either language answers it.
         rest = _WD_DONT_STOP_RE.sub(" ", _WD_NO_STOP_HINDI_RE.sub(" ", value))
         go_on = rest != value or _WD_GO_ON_HINDI_RE.search(rest) is not None
-        stop = _WD_STOP_WIDE_RE.search(rest) is not None
+        stop = _WD_STOP_WIDE_RE.search(rest) is not None and _wide_stop_answers(rest)
         if go_on != stop and not (stop and phone_inbound.tells_of_others(value)):
             return WITHDRAWAL_REPLY_STOP if stop else WITHDRAWAL_REPLY_CONTINUE
     if verdict == WITHDRAWAL_REPLY_CONTINUE or (verdict != WITHDRAWAL_REPLY_STOP and heard != MIDCALL_UNSURE):
