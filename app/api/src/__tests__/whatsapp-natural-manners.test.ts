@@ -11,7 +11,7 @@ import { proposeLexyReply, type LexyChatInput } from '../integrations/whatsapp/l
 import { runLexyChatTick } from '../integrations/whatsapp/lexy-chat-worker.js';
 import { CHAT_RULE, chatVoiceOf, christyCanDo, lexyCanDo, mayAskWhoSheIs, naturalNoDetail, repeatedAnswer, saysSheIsAi, unansweredOf, withoutAiLine, type NoDetailTurn } from '../integrations/whatsapp/natural-manners.js';
 import { BOOK_LIST_BODIES, panelText, renderReply } from '../integrations/whatsapp/render.js';
-import { NATURAL_DRAFT_TEXTS, HINGLISH_TEXT_CODES, NATURAL_NO_DETAIL_CONFIRMED, NATURAL_WHICH_ROLE_HI } from '../integrations/whatsapp/texts-natural-draft.js';
+import { NATURAL_DRAFT_TEXTS, HINGLISH_TEXT_CODES, NATURAL_WHICH_ROLE_HI } from '../integrations/whatsapp/texts-natural-draft.js';
 import { NATURAL_TEXT_CODES } from '../integrations/whatsapp/texts-natural.js';
 import { classifyInbound } from '../integrations/whatsapp/classify.js';
 import { AI_QUESTIONS } from './fixtures/whatsapp-ai-phrases.js';
@@ -183,7 +183,7 @@ describe('N48: asked, she says so plainly', () => {
 });
 
 let lastPrompt = '';
-async function tick(bot: Bot, answer: string, history: Array<[string, string]>, o: { natural?: boolean; more?: Record<string, unknown>; deps?: Record<string, unknown> } = {}) {
+async function tick(bot: Bot, answer: string | Record<string, unknown>, history: Array<[string, string]>, o: { natural?: boolean; more?: Record<string, unknown>; deps?: Record<string, unknown> } = {}) {
   const settled: unknown[][] = [];
   const deps = {
     store: {
@@ -196,7 +196,7 @@ async function tick(bot: Bot, answer: string, history: Array<[string, string]>, 
       bookStatus: async () => ({ offerable: true, booked: false }),
     },
     dailyTurns: 100, clock: () => new Date(NOW), log: () => undefined, knowledgeFor: knowledgeWithPagesReader(async () => undefined, async () => ({ status: 'ok', enabled: false, pages: [] }), () => undefined),
-    chatDeps: { runner: { runDeepseek: async (prompt: string) => { lastPrompt = prompt; return JSON.stringify({ action: 'reply', reply: answer }); } } },
+    chatDeps: { runner: { runDeepseek: async (prompt: string) => { lastPrompt = prompt; return JSON.stringify(typeof answer === 'string' ? { action: 'reply', reply: answer } : answer); } } },
     ...o.deps,
   };
   await (bot === 'christy' ? runChatTick(deps as never) : runLexyChatTick(deps as never));
@@ -247,18 +247,39 @@ describe('N48: the same answer again', () => {
   });
 });
 
-describe('N48, N51: T14 and T15 wait for the owner', () => {
+describe('N48, N51, N105: T14 and T15', () => {
   const turn: NoDetailTurn = { last: null, language: 'en', hinglish: false, canBook: true, job: JOB, asked: ['What is the growth plan?'] };
-  it('not confirmed: today\'s lines, on every natural turn of both bots', async () => {
-    expect(NATURAL_NO_DETAIL_CONFIRMED).toBe(false);
-    expect(naturalNoDetail(turn)).toBeNull();
-    for (const bot of BOTS) for (const hinglish of [false, true]) {
-      const s = await tick(bot, NO_DETAIL_VARIANTS[0]!, [['candidate', 'Growth plan?'], [bot, NO_DETAIL_VARIANTS[0]!], ['candidate', 'What is the growth plan?']], { more: { hinglish } });
-      for (const t of NATURAL_DRAFT_TEXTS) expect(s).not.toContain(t);
+  const V1 = NO_DETAIL_VARIANTS[0]!;
+  const again: Array<[string, string]> = [['candidate', 'Growth plan?'], ['bot', V1], ['candidate', 'What is the growth plan?']];
+  const hist = (bot: Bot) => again.map(([f, t]) => [f === 'bot' ? bot : f, t] as [string, string]);
+  it('N105: a natural turn of both bots sends them, and staff get the question; no second no-detail line', async () => {
+    for (const bot of BOTS) {
+      const s = await tick(bot, V1, hist(bot));
+      expect([bot, s]).toEqual([bot, expect.stringContaining("That one I don't know either. You can ask me about the work or the location.")]);
+      expect([bot, /handoff|unknown/.test(s)]).toEqual([bot, true]);
+      const own = await tick(bot, { action: bot === 'christy' ? 'handoff' : 'unknown', reply: "That one I don't know either.", topic: 'other' }, hist(bot));
+      expect([bot, own.match(/know either/g)?.length, own.includes("don't have that detail")]).toEqual([bot, 1, false]);
     }
   });
-  it('once confirmed: the first time what she can do now, the second time what they have not just asked', () => {
-    const say = (t: Partial<NoDetailTurn>) => naturalNoDetail({ ...turn, ...t }, true);
+  it('N105: natural chat off, and Hinglish while its switch is off: today\'s lines', async () => {
+    for (const bot of BOTS) {
+      const off = await tick(bot, V1, hist(bot), { natural: false });
+      expect([bot, off]).toEqual([bot, expect.stringContaining(bot === 'christy' ? NO_DETAIL_VARIANTS[1]! : 'lexy_unknown_2')]);
+      for (const t of NATURAL_DRAFT_TEXTS) expect(off).not.toContain(t);
+      const h: Array<[string, string]> = [['candidate', 'growth plan kya hai?'], [bot, V1], ['candidate', 'growth plan kya hai bhai?']];
+      const plain = await tick(bot, V1, h, { more: { hinglish: false } });
+      for (const t of NATURAL_DRAFT_TEXTS) expect(plain).not.toContain(t);
+      expect([bot, await tick(bot, V1, h, { more: { hinglish: true } })]).toEqual([bot, expect.stringContaining('Yeh bhi mujhe nahi pata.')]);
+    }
+  });
+  it('N105, N80: our team set the time of the call: she does not offer to set one', async () => {
+    const say = (more: Record<string, unknown>) => tick('christy', { action: 'handoff', topic: 'other' }, [['candidate', 'What is the growth plan?']], { more, deps: { bookEnabled: true } });
+    expect(await say({})).toContain('or set a time for the call.');
+    expect(await say({ team_call: true })).toContain("I don't have that detail here. I can tell you more about the role.");
+    expect(await say({ team_call: true })).not.toContain('set a time');
+  });
+  it('the first time what she can do now, the second time what they have not just asked', () => {
+    const say = (t: Partial<NoDetailTurn>) => naturalNoDetail({ ...turn, ...t });
     const first = say({})!;
     expect(first).toBe("I don't have that detail here. I can tell you more about the role or set a time for the call.");
     expect(say({ canBook: false })).toBe("I don't have that detail here. I can tell you more about the role.");
@@ -341,9 +362,9 @@ describe('N8, N50: the Hinglish texts', () => {
     expect(panelText('reply', 'nat_role', text, null, null, null, { voice: 'en' })).toBe(text);
   });
   it('W16: the contact line after the two old fallbacks is Hinglish too', () => {
-    expect(renderReply('fallback', 'hr@example.test', null, { voice: 'hi' } as never)?.body).toMatch(/Kisi aur baat ke liye yahan likhiye: hr@example\.test\.$/);
+    expect(renderReply('fallback', 'hr@example.test', null, { voice: 'hi' } as never)?.body).toMatch(/Kisi aur baat ke liye yahan likhiye: hr@example\.test$/);
   });
-  it('W21: ASCII, no dash, no pay figure, and marked "not yet confirmed"', () => {
+  it('W21: ASCII, no dash, no pay figure', () => {
     for (const t of NATURAL_DRAFT_TEXTS) expect([t, /^[\x20-\x7e]+$/.test(t) && !/ - |\bAI\b|lakh|LPA|Rs/.test(t)]).toEqual([t, true]);
   });
   it('N75: the question has no "band": those words are a STOP, here as everywhere', () => {

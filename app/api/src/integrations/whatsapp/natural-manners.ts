@@ -8,7 +8,7 @@
  *                       or what she is. Asked, she says so plainly: ai-answer.ts sees to that, in every chat
  *   repeats             the same answer again goes after "As I mentioned:", never swapped for "I don't know"; in
  *                       Hinglish and Hindi without a lead until the Hinglish switch is on
- *   T14, T15            the no-detail lines, only once confirmed (texts-natural-draft.ts)
+ *   T14, T15            the no-detail lines of a natural turn (texts-natural-draft.ts)
  *
  * It imports no chat module, so chat.ts can import it. Never throws, no model, no network, never logs.
  */
@@ -165,7 +165,8 @@ export function repeatedAnswer(text: string, language: ChatLanguage, asked: bool
 
 const AGAIN = [draft.NATURAL_NO_DETAIL_AGAIN, draft.NATURAL_NO_DETAIL_AGAIN_HI];
 const saysAgainLine = (t: string): boolean => AGAIN.some((a) => t.includes(a));
-function saysNaturalNoDetail(t: string): boolean {
+/** T14 or T15, in the words of a text: `saysNoDetail` does not know "That one I don't know either." */
+export function saysNaturalNoDetail(t: string): boolean {
   return saysAgainLine(t) || t.includes(draft.NATURAL_NO_DETAIL) || t.includes(draft.NATURAL_NO_DETAIL_HI);
 }
 
@@ -186,11 +187,11 @@ export interface NoDetailTurn {
 }
 
 /**
- * T14, or T15 straight after another no-detail line. Null: today's line goes (not confirmed, or a language with no
- * approved words: Hinglish while its switch is off, and Devanagari, which keeps its own lines).
+ * T14, or T15 straight after another no-detail line. Null: today's line goes, because the language has no words here:
+ * Hinglish while its switch is off, and Devanagari, which keeps its own lines.
  */
-export function naturalNoDetail(t: NoDetailTurn, confirmed: boolean = draft.NATURAL_NO_DETAIL_CONFIRMED): string | null {
-  if (!confirmed || t.language === 'hi' || (t.language === 'hinglish' && !t.hinglish)) return null;
+export function naturalNoDetail(t: NoDetailTurn): string | null {
+  if (t.language === 'hi' || (t.language === 'hinglish' && !t.hinglish)) return null;
   const hi = t.language === 'hinglish';
   const work = t.job.trim().length >= 40;
   if (t.last !== null && (saysNoDetail(t.last) || saysNaturalNoDetail(t.last)) && !saysAgainLine(t.last)) {

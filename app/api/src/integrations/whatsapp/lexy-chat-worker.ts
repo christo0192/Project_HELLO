@@ -19,7 +19,7 @@
 import { proposeLexyReply, type LexyChatDeps, type LexyChatInput, type LexyChatMessage, type LexyChatResult } from './lexy-chat.js';
 import { renderReply, templateKeyOf } from './render.js';
 import { asksBesides, isAiQuestion, saysAiPlainly } from './ai-answer.js';
-import { naturalNoDetail, repeatedAnswer } from './natural-manners.js';
+import { naturalNoDetail, repeatedAnswer, saysNaturalNoDetail } from './natural-manners.js';
 import type { ClaimedLexyChat, Json, LexyStore } from './store.js';
 import { candidateAsked, repeatsKnowledgeAnswer, repeatsPageAnswer, sentencesOf } from './chat.js';
 import { LEXY_REPLY_AI_DISCLOSURE, saidAgain, chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
@@ -124,7 +124,7 @@ const LINK_BROKEN = /\b(?:link|page|button)\b[^.?!\n]{0,30}\b(?:not|nahi|nhi|doe
 function noDetail(topic: string, last: string | null, latest: string | null, duplicate: boolean, words: string | null = null, input?: LexyChatInput, hinglish = false): LexySettleArgs {
   const index = nextNoDetailIndex(last, duplicate);
   const language = chatLanguageOf(latest);
-  // M066 release C (N48): T14 and T15 on a natural turn, once confirmed.
+  // M066 release C (N48, N105): T14 and T15 on a natural turn.
   const own = input?.natural !== true ? null
     : naturalNoDetail({ last, language, hinglish, canBook: false, job: input.job.description, asked: trailingCandidate(input) });
   if (own !== null) return { kind: 'unknown', text: (words ? `${words} ${own}` : own).slice(0, 1000), action: null, topic, fixed: false };
@@ -176,7 +176,7 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput, hinglish = 
       // Review of #680: every message since her last one is read, not only the newest.
       // N92: "are you an AI?" itself is answered by the line, so only another question brings the no-detail line.
       const theirs = trailingCandidate(input);
-      if (saysNoDetail(words) || !(theirs.some(isAiQuestion) ? asksBesides(theirs, candidateAsked, sentencesOf) : theirs.some((t) => candidateAsked(t)))) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
+      if (saysNoDetail(words) || (input?.natural === true && saysNaturalNoDetail(words)) || !(theirs.some(isAiQuestion) ? asksBesides(theirs, candidateAsked, sentencesOf) : theirs.some((t) => candidateAsked(t)))) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
       return none(p.topic, false, words);
     }
     case 'confirm':

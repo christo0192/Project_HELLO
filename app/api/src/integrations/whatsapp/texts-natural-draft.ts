@@ -1,32 +1,30 @@
 /**
  * whatsapp/texts-natural-draft.ts: the texts of M066 release C ("Natural chat": manners and Hinglish).
  *
- * NO TEXT HERE IS confirmed: the owner has not read them (the confirmed ones are in texts-natural.ts). Two locks keep
- * them away from candidates (rulings N47, N48):
+ * EVERY TEXT HERE IS confirmed 2026-12-27, word for word: a changed word needs a new yes. The confirmed words are in the
+ * fixture whatsapp-texts-confirmed-release-c.json, and a test compares them with what goes out (ruling N105). They wait
+ * behind their switches:
+ *   T14 and T15   only on a turn of natural chat (`natural_on`)
  *   Hinglish      a row's voice is `hi` only while the database switch `natural_hinglish_on` AND `natural_on` are on
- *   T14 and T15   only when NATURAL_NO_DETAIL_CONFIRMED below is true; until then today's no-detail lines go
  *
  * Roman letters, plain ASCII, no dashes, no emoji. Button labels stay English: the typed forms and Meta's templates use
  * them. Times and days come from code, in the same words as in English.
  */
 
-/** Ruling N48: set to true only after the owner approved T14 and T15 word for word. */
-export const NATURAL_NO_DETAIL_CONFIRMED: boolean = false;
-
 // ── T14, T15: she has no answer ─────────────────────────────────────────────────────────────────────────────────
 
-/** not yet confirmed (T14): the first time. The second sentence names only what is possible at this moment. */
+/** confirmed 2026-12-27 (T14): the first time. The second sentence names only what is possible at this moment. */
 export const NATURAL_NO_DETAIL = "I don't have that detail here.";
 export const NATURAL_NO_DETAIL_ROLE = 'I can tell you more about the role.';
 export const NATURAL_NO_DETAIL_ROLE_TIME = 'I can tell you more about the role or set a time for the call.';
-/** not yet confirmed (T15): twice in a row. The work and the location only when the job text has them and they did not just ask (N51). */
+/** confirmed 2026-12-27 (T15): twice in a row. The work and the location only when the job text has them and they did not just ask (N51). */
 export const NATURAL_NO_DETAIL_AGAIN = "That one I don't know either.";
 export const NATURAL_ASK_ELSE = 'You can ask me anything else about the role.';
 export const NATURAL_ASK_WORK_PLACE = 'You can ask me about the work or the location.';
 export const NATURAL_ASK_WORK = 'You can ask me about the work.';
 export const NATURAL_ASK_PLACE = 'You can ask me about the location.';
 
-/** not yet confirmed: the same in Hinglish. */
+/** confirmed 2026-12-27: the same in Hinglish. */
 export const NATURAL_NO_DETAIL_HI = 'Yeh detail mere paas nahi hai.';
 export const NATURAL_NO_DETAIL_ROLE_HI = 'Main role ke baare mein aur bata sakti hoon.';
 export const NATURAL_NO_DETAIL_ROLE_TIME_HI = 'Main role ke baare mein aur bata sakti hoon, ya call ka time set kar sakti hoon.';
@@ -44,7 +42,7 @@ const WHEN_HI = 'Koi baat nahi. Jo time theek lage, bhej dijiye, jaise: kal 11 a
 const MISSED_HI = 'Sorry, call nahi ho paayi. Jab aap free hon, Call me now tap kijiye, main phir call karungi.';
 
 /**
- * not yet confirmed, every one. Not here, so they stay English in a Hinglish chat: `handoff` (goes only for an English
+ * confirmed 2026-12-27, every one. Not here, so they stay English in a Hinglish chat: `handoff` (goes only for an English
  * question), `late_yes`, `media` (never sent by natural chat) and Lexy's own fixed texts but her fallback.
  */
 export const HINGLISH_TEXT_CODES: Readonly<Record<string, string>> = Object.freeze({
@@ -101,10 +99,10 @@ export const HINGLISH_TEXT_CODES: Readonly<Record<string, string>> = Object.free
   bklistf: 'Main sirf aaj ya agle 3 din ke liye call book kar sakti hoon. Time chunne ke liye See times tap kijiye.',
 });
 
-/** not yet confirmed (T9): the first line of the stored "which application" text; the titles stay as they are. */
+/** confirmed 2026-12-27 (T9): the first line of the stored "which application" text; the titles stay as they are. */
 export const NATURAL_WHICH_ROLE_HI = 'Aapki hamare saath ek se zyada applications hain. Yeh kis role ke baare mein hai?';
 
-/** not yet confirmed: ruling W16's contact after a fallback, in Hinglish (only when a contact is configured). */
+/** confirmed 2026-12-27: ruling W16's contact after a fallback, in Hinglish (only when a contact is configured). */
 export const HANDOFF_TAIL_HI = 'Kisi aur baat ke liye yahan likhiye:';
 
 /** The Hinglish words of a stored code (a booking code by its kind), or null: then the English words go. */
@@ -113,7 +111,7 @@ export function hinglishTextOf(code: string): string | null {
   return Object.hasOwn(HINGLISH_TEXT_CODES, key) ? HINGLISH_TEXT_CODES[key]! : null;
 }
 
-/** Every text of this file, for the owner's table and the text tests. */
+/** Every text of this file, for the text tests. */
 export const NATURAL_DRAFT_TEXTS: readonly string[] = Object.freeze([
   NATURAL_NO_DETAIL, NATURAL_NO_DETAIL_ROLE, NATURAL_NO_DETAIL_ROLE_TIME, NATURAL_NO_DETAIL_AGAIN,
   NATURAL_ASK_ELSE, NATURAL_ASK_WORK_PLACE, NATURAL_ASK_WORK, NATURAL_ASK_PLACE,

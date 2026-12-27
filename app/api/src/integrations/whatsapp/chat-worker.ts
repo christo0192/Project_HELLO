@@ -26,7 +26,7 @@
  * buttons: nobody is left believing the time is agreed. The database decides and checks what goes (`chatSettleAgain`).
  *
  * M066 release C (N48), a natural turn: an answer equal to her last one goes again after "As I mentioned:" (staff still
- * get the question, unless a note or a page really answers it), and the no-detail lines are T14 and T15 once confirmed.
+ * get the question, unless a note or a page really answers it), and the no-detail lines are T14 and T15.
  *
  * M053 "Call me now" (rulings R-1), only while `tapEnabled` (WHATSAPP_TAP_ENABLED): per thread the store is
  * asked `tapOfferable` (a missing method or an error = false). With it, the model is told about Call me now
@@ -47,7 +47,7 @@ import { asksBesides, isAiQuestion, ledText, saysAiPlainly } from './ai-answer.j
 import { readCallTime } from './book-time.js';
 import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, repeatsPageAnswer, sentencesOf, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal, type ChatResult } from './chat.js';
 import { mayAskForNoCalls, mentionsCallNow } from './classify.js';
-import { callCanBeOffered, naturalNoDetail, repeatedAnswer, unansweredOf } from './natural-manners.js';
+import { callCanBeOffered, naturalNoDetail, repeatedAnswer, saysNaturalNoDetail, unansweredOf } from './natural-manners.js';
 import { modelTemplateText, renderReply } from './render.js';
 import {
   REPLY_AI_DISCLOSURE,
@@ -329,7 +329,7 @@ export async function runChatTick(deps: {
     // English line by its code (0216 `handoff`).
     const noDetailWords = (duplicate: boolean, words: string | null = null): string | null => {
       const own = item.natural !== true ? null : naturalNoDetail({
-        last, language, hinglish: item.hinglish === true, canBook: book && callCanBeOffered(item.state), job: item.job_description ?? '', asked: trailingCandidate,
+        last, language, hinglish: item.hinglish === true, canBook: book && callCanBeOffered(item.state) && item.team_call !== true, job: item.job_description ?? '', asked: trailingCandidate,
       });
       if (own !== null) return words === null ? own : `${words} ${own}`;
       const index = nextNoDetailIndex(last, duplicate);
@@ -374,7 +374,8 @@ export async function runChatTick(deps: {
       // a short fixed acknowledgement, never the no-detail line; a call is named only where one is planned and
       // the candidate did not ask for no calls.
       const ack = mayPromiseCall(item.lane, item.state) && !trailingCandidate.some((t) => mayAskForNoCalls(t)) ? REPLY_ALREADY_YES : REPLY_ALREADY_NO;
-      const swap = words !== null && (saysNoDetail(words) || !asked) ? words
+      const none = (t: string) => saysNoDetail(t) || (item.natural === true && saysNaturalNoDetail(t));
+      const swap = words !== null && (none(words) || !asked) ? words
         : words === null && proposal.text === undefined && !asked && !same(ack) ? ack
           : noDetailWords(proposal.text !== undefined && words === null, words);
       if (swap !== null) {

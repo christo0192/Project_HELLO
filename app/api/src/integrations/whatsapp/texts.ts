@@ -1050,7 +1050,7 @@ export function payPointerText(language: ChatLanguage): string {
 }
 
 /**
- * not yet confirmed (M057 quality round, simulation problem 1): on a turn with Bot knowledge, the model's answer is
+ * confirmed 2026-12-27 (M057 quality round, simulation problem 1): on a turn with Bot knowledge, the model's answer is
  * word for word her previous message (one item answers two questions: "How long is the call?", then "What will
  * you ask on it?"). It goes again after this lead, never swapped for a "no answer" line.
  */

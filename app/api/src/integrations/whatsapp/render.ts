@@ -217,7 +217,8 @@ function inHinglish(code: string, r: OutgoingReply | null, handoffContact: strin
   const body = slot === undefined ? text : bookText(text, slot);
   // W16's contact follows only the two fallback codes it follows in English.
   const contact = code === 'fallback' || code === 'fallback_buttons' ? withHandoff('', handoffContact) : '';
-  return { ...r, body: contact === '' ? body : `${body} ${contact.trim().replace(/^For anything else, write to/, HANDOFF_TAIL_HI)}` };
+  // N105: the confirmed Hinglish line ends with the contact itself, no full stop.
+  return { ...r, body: contact === '' ? body : `${body} ${contact.trim().replace(/^For anything else, write to/, HANDOFF_TAIL_HI).replace(/\.$/, '')}` };
 }
 
 /** The stored "which application" text with its first line in the row's language; the titles never change. */
