@@ -315,7 +315,7 @@ begin
     v := screening_v2.whatsapp_source_add('link', k, 'https://race.example/' || right(k, 3), null, 'christy', null, who, 'admin', now());
     i := (v -> 'source' ->> 'id')::uuid;
     insert into public.so_race values (k, i);
-    perform screening_v2.whatsapp_source_read_done(i, 1, 'link', null, '[{"title": "About", "body": "We teach.", "judged": []}]'::jsonb, false, now());
+    perform screening_v2.whatsapp_source_read_done(i, 1, 'link', null, '[{"title": "About", "body": "We teach.", "judged": ["judge_2"]}]'::jsonb, false, now());
     v := (select screening_v2.whatsapp_source_make_live(s.id, w.id, s.version, who, 'admin', now())
             from screening_v2.whatsapp_sources s
             join screening_v2.whatsapp_source_versions w on w.source_id = s.id and w.state = 'waiting' where s.id = i);
