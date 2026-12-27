@@ -295,7 +295,7 @@ PROVIDER_BOUNDARIES: list[dict[str, Any]] = [
         "allowlists": [],
         "policyStatus": "PENDING",
         "notes": (
-            "Worker bootstrap via cli.run_app (python agent.py start). Room connection behavior is "
+            "Worker bootstrap via cli.run_app (python worker_main.py start). Room connection behavior is "
             "OWNER_VERIFY; see docs/runbooks/hosting-livekit-cloud.md. Env names only; no values recorded here."
         ),
     },
