@@ -15,7 +15,8 @@
  * `{switch: 'book'}`; no row when `book` is null or absent). While the server setting is off
  * (`book.armed` false) a line under the row says so, and the switch's 409 `not_armed` reads the same way.
  *
- * M066 adds "Natural chat" (both bots) the same way: the overview's `natural` field and `{switch: 'natural'}`.
+ * M066 adds "Natural chat" (both bots) the same way: the overview's `natural` field and `{switch: 'natural'}`; under it
+ * "Hinglish replies", drawn only when the overview says whether it is on (`natural.hinglish`).
  */
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -53,7 +54,7 @@ interface PendingSwitch {
 }
 
 function copyOf(name: AnySwitch): SwitchCopy {
-  return name === 'staff_reply' || name === 'tap' || name === 'book' || name === 'natural' ? EXTRA_SWITCH_COPY[name] : SWITCH_COPY[name];
+  return name === 'staff_reply' || name === 'tap' || name === 'book' || name === 'natural' || name === 'natural_hinglish' ? EXTRA_SWITCH_COPY[name] : SWITCH_COPY[name];
 }
 
 export function WhatsappOverviewTab({
@@ -113,6 +114,8 @@ export function WhatsappOverviewTab({
         await api.setWhatsappBookSwitch(pending.on, book?.version ?? s.version);
       } else if (pending.name === 'natural') {
         await api.setWhatsappNaturalSwitch(pending.on, natural?.version ?? s.version);
+      } else if (pending.name === 'natural_hinglish') {
+        await api.setWhatsappHinglishSwitch(pending.on, natural?.version ?? s.version);
       } else {
         await api.setWhatsappSwitch(pending.name, pending.on, s.version);
       }
@@ -126,7 +129,7 @@ export function WhatsappOverviewTab({
           ? TAP_NOT_ARMED_LINE
           : pending.name === 'book' && isNotArmed(e)
             ? BOOK_NOT_ARMED_LINE
-            : pending.name === 'natural' && isNotArmed(e)
+            : (pending.name === 'natural' || pending.name === 'natural_hinglish') && isNotArmed(e)
               ? NATURAL_NOT_ARMED_LINE
               : whatsappErrorLine(e, 'switch'),
       );
@@ -230,6 +233,7 @@ export function WhatsappOverviewTab({
               {!natural.armed && <p className="mt-1 text-meta text-ink-secondary">{NATURAL_NOT_ARMED_HINT}</p>}
             </SwitchRow>
           )}
+          {natural && typeof natural.hinglish === 'boolean' && switchRow('natural_hinglish', natural.hinglish)}
         </div>
       </GlassPanel>
 

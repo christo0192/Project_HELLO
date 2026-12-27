@@ -18,9 +18,11 @@
  */
 import { proposeLexyReply, type LexyChatDeps, type LexyChatInput, type LexyChatMessage, type LexyChatResult } from './lexy-chat.js';
 import { renderReply, templateKeyOf } from './render.js';
-import type { ClaimedLexyChat, LexyStore } from './store.js';
-import { candidateAsked, repeatsKnowledgeAnswer, repeatsPageAnswer } from './chat.js';
-import { saidAgain, chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
+import { asksBesides, isAiQuestion, saysAiPlainly } from './ai-answer.js';
+import { naturalNoDetail, repeatedAnswer, saysNaturalNoDetail } from './natural-manners.js';
+import type { ClaimedLexyChat, Json, LexyStore } from './store.js';
+import { candidateAsked, repeatsKnowledgeAnswer, repeatsPageAnswer, sentencesOf } from './chat.js';
+import { LEXY_REPLY_AI_DISCLOSURE, saidAgain, chatLanguageOf, nextNoDetailIndex, noDetailText, saysNoDetail, templateBodyForModelFor } from './texts.js';
 import { knowledgeUnreadCode, knowledgeUnreadLogDue, type TurnKnowledge } from './knowledge.js';
 
 export const LEXY_CHAT_CLAIM_LIMIT = 5;
@@ -105,6 +107,8 @@ export interface LexySettleArgs {
   fixed?: boolean;
   /** 0222 v7, kind unknown: which fixed line. */
   fixedCode?: string;
+  /** N70, kind confirm: the approved AI line, in front of the question. */
+  lead?: string;
   /** 0222 v8, kind send_link: the candidate says the link does not open, so a new one goes anyway. */
   newLink?: boolean;
 }
@@ -117,9 +121,13 @@ const LINK_BROKEN = /\b(?:link|page|button)\b[^.?!\n]{0,30}\b(?:not|nahi|nhi|doe
  * candidate's language (wave 2): English goes by its code (V1 to V3); Hinglish and Hindi as the matching
  * words, with no fixed line after them. `words` (checked) go first when given.
  */
-function noDetail(topic: string, last: string | null, latest: string | null, duplicate: boolean, words: string | null = null): LexySettleArgs {
+function noDetail(topic: string, last: string | null, latest: string | null, duplicate: boolean, words: string | null = null, input?: LexyChatInput, hinglish = false): LexySettleArgs {
   const index = nextNoDetailIndex(last, duplicate);
   const language = chatLanguageOf(latest);
+  // M066 release C (N48, N105): T14 and T15 on a natural turn.
+  const own = input?.natural !== true ? null
+    : naturalNoDetail({ last, language, hinglish, canBook: false, job: input.job.description, asked: trailingCandidate(input) });
+  if (own !== null) return { kind: 'unknown', text: (words ? `${words} ${own}` : own).slice(0, 1000), action: null, topic, fixed: false };
   if (language === 'en') return { kind: 'unknown', text: words, action: null, topic, fixed: true, fixedCode: FIXED_CODES[index] };
   const line = noDetailText(index, language);
   return { kind: 'unknown', text: (words ? `${words} ${line}` : line).slice(0, 1000), action: null, topic, fixed: false };
@@ -129,16 +137,27 @@ function noDetail(topic: string, last: string | null, latest: string | null, dup
  * The settle arguments for one proposal. With `input` (simulation round S2, S4): the same text never goes
  * twice in a row; checked words that stand alone go without the fixed line (the question is still listed).
  */
-export function settleArgs(p: LexyChatResult, input?: LexyChatInput): LexySettleArgs {
+export function settleArgs(p: LexyChatResult, input?: LexyChatInput, hinglish = false): LexySettleArgs {
   const { last, latest } = around(input);
+  const none = (topic: string, duplicate: boolean, words: string | null = null) => noDetail(topic, last, latest, duplicate, words, input, hinglish);
   const same = (t: string) => last !== null && t.trim() === last.trim();
   switch (p.kind) {
     case 'reply':
       // M057: a code-written pay or website line asked for again is answered again, never swapped.
       if (same(p.text) && p.pay !== true && p.website !== true) {
+        // N70, N94: asked again if she is an AI, she says it again, in the same words. Another question is listed for staff.
+        if (trailingCandidate(input).some(isAiQuestion) && saysAiPlainly(p.text)) {
+          return asksBesides(trailingCandidate(input), candidateAsked, sentencesOf) ? { kind: 'unknown', text: p.text.slice(0, 1000), action: null, topic: 'other', fixed: false }
+            : { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };
+        }
+        const known = repeatsKnowledgeAnswer(p.text, input?.knowledge, trailingCandidate(input)) || repeatsPageAnswer(p.text, p.pages, trailingCandidate(input));
+        const asked = trailingCandidate(input).some((t) => candidateAsked(t));
+        const again = input?.natural === true ? repeatedAnswer(p.text, chatLanguageOf(latest), asked, hinglish) : null;
+        // M066 release C (N48): any answer goes again. An old answer may have met a new question: staff get it, as today.
+        if (again !== null) return asked && !known ? { kind: 'unknown', text: again, action: null, topic: 'other', fixed: false } : { kind: 'reply', text: again, action: null, topic: null };
         // M057 quality round: with knowledge, one item answering two questions goes again after a short lead.
-        if (repeatsKnowledgeAnswer(p.text, input?.knowledge, trailingCandidate(input)) || repeatsPageAnswer(p.text, p.pages, trailingCandidate(input))) return { kind: 'reply', text: saidAgain(p.text, chatLanguageOf(latest)), action: null, topic: null };
-        return noDetail('other', last, latest, true);
+        if (known) return { kind: 'reply', text: saidAgain(p.text, chatLanguageOf(latest)), action: null, topic: null };
+        return none('other', true);
       }
       return { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };
     case 'send_link':
@@ -148,17 +167,20 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput): LexySettle
       };
     case 'unknown': {
       const words = p.text ? p.text.slice(0, 1000) : null;
-      if (words === null) return noDetail(p.topic, last, latest, false);
-      if (same(words)) return noDetail(p.topic, last, latest, true);
+      if (words === null) return none(p.topic, false);
+      // N70: an answer to "are you an AI?" is never swapped for a no-detail line, said before or not.
+      if (same(words) && !(trailingCandidate(input).some(isAiQuestion) && saysAiPlainly(words))) return none(p.topic, true);
       // Simulation 2026-12-22 (problems 9, 10): her words go alone only when they already say she has no detail,
       // or when the candidate asked nothing (a thank-you); otherwise the no-detail line follows, however long
       // the words are (L02: "No Google account is needed..." answered neither question).
       // Review of #680: every message since her last one is read, not only the newest.
-      if (saysNoDetail(words) || !trailingCandidate(input).some((t) => candidateAsked(t))) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
-      return noDetail(p.topic, last, latest, false, words);
+      // N92: "are you an AI?" itself is answered by the line, so only another question brings the no-detail line.
+      const theirs = trailingCandidate(input);
+      if (saysNoDetail(words) || (input?.natural === true && saysNaturalNoDetail(words)) || !(theirs.some(isAiQuestion) ? asksBesides(theirs, candidateAsked, sentencesOf) : theirs.some((t) => candidateAsked(t)))) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
+      return none(p.topic, false, words);
     }
     case 'confirm':
-      return { kind: 'confirm', text: null, action: p.action, topic: null };
+      return { kind: 'confirm', text: null, action: p.action, topic: null, ...(p.ai === true ? { lead: LEXY_REPLY_AI_DISCLOSURE } : {}) };
     default:
       return { kind: 'fallback', text: null, action: null, topic: null };
   }
@@ -179,6 +201,8 @@ export async function runLexyChatTick(deps: {
    * read: the turn is exactly today's.
    */
   knowledgeFor?: (inviteId: string) => Promise<TurnKnowledge | undefined>;
+  /** Can the booking page link be sent now? The database does not know. Absent: yes, as before. Read on a natural turn only. */
+  canSendLink?: () => boolean;
   /** M066: blue ticks and "typing...", as in Christy's worker (only for items marked `natural`). */
   showTyping?: (midSha: string | null) => void;
   clock?: () => Date;
@@ -205,7 +229,9 @@ export async function runLexyChatTick(deps: {
         if (knowledgeUnreadLogDue('whatsapp_lexy_chat_knowledge_unread', code, clock().getTime())) deps.log?.('whatsapp_lexy_chat_knowledge_unread', { code });
       }
     }
-    const input = lexyChatInput(item, knowledge);
+    // Natural chat: no link can be made now (the booking page is closed), so can_do does not offer it.
+    const noLink = item.natural === true && deps.canSendLink !== undefined && !deps.canSendLink();
+    const input = { ...lexyChatInput(item, knowledge), ...(noLink ? { noLink: true as const } : {}) };
     if (item.natural === true) deps.showTyping?.(item.mid_sha ?? null);
     let proposal: LexyChatResult;
     try {
@@ -215,11 +241,19 @@ export async function runLexyChatTick(deps: {
     }
     if (proposal.kind === 'fallback') deps.log?.('whatsapp_lexy_chat_fallback', { code: proposal.code });
     if (proposal.kind === 'unknown' && proposal.code) deps.log?.('whatsapp_lexy_chat_filtered', { code: proposal.code });
-    let a = settleArgs(proposal, input);
-    let settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, a.text, a.action, a.topic, clock().toISOString(), a.fixed, a.fixedCode, a.newLink);
+    let a = settleArgs(proposal, input, item.hinglish === true);
+    // N70: as Christy's `settleLed`. Not deployed: the question goes without the line, as before.
+    let settled: Json = { status: 'not_deployed' };
+    if (a.lead !== undefined && typeof deps.store.settleLed === 'function') {
+      settled = await deps.store.settleLed(item.thread_id, item.claimed_at, 'lexy', { kind: a.kind, text: a.text, action: a.action, topic: a.topic }, a.lead, clock().toISOString());
+    }
+    if (settled.status === 'not_deployed') {
+      settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, a.text, a.action, a.topic, clock().toISOString(), a.fixed, a.fixedCode, a.newLink);
+    }
     if (settled.status === 'invalid_request' && a.kind !== 'fallback') {
-      a = settleArgs({ kind: 'fallback', code: 'settle_refused' });
-      settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, null, null, null, clock().toISOString());
+      // N70: a question that no longer fits the thread is not asked; that they asked if she is an AI is answered all the same.
+      a = settleArgs(a.lead === undefined ? { kind: 'fallback', code: 'settle_refused' } : { kind: 'reply', text: a.lead });
+      settled = await deps.store.chatSettle(item.thread_id, item.claimed_at, a.kind, a.text, null, null, clock().toISOString());
     }
     // M066 (N4): `superseded` sends nothing and is never settled again.
     const key = settled.status === 'ok' ? String(settled.sent) : settled.status === 'superseded' ? 'superseded' : `error_${String(settled.status)}`;

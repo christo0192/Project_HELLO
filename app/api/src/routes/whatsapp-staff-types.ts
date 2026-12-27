@@ -186,6 +186,8 @@ export interface WhatsappOverviewNatural {
   on: boolean;
   version: number;
   armed: boolean;
+  /** Release C "Hinglish replies", which works only while natural chat is on. Absent before its migration. */
+  hinglish?: boolean;
 }
 
 /** M063: the "book a call time" switch. `armed` = the server setting WHATSAPP_BOOK_ENABLED is on. */
@@ -224,7 +226,7 @@ export interface WhatsappBookSwitchRequest {
 
 /** M066: POST /api/whatsapp/switches for the natural chat switch. 409 `not_armed` while the server setting is off. */
 export interface WhatsappNaturalSwitchRequest {
-  switch: 'natural';
+  switch: 'natural' | 'natural_hinglish';
   on: boolean;
   expected_version: number;
 }
