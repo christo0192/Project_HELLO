@@ -4,6 +4,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPhoneApiRouter } from '../routes/phone.js';
 import { createPhoneInboundServerRouter } from '../routes/phone-inbound-server.js';
+import { DIGEST, INBOUND_ENV } from './support/inbound-world.js';
 
 const SECRET = 's'.repeat(40);
 const BODY = { machine_id: 'aaaaaa1', boot_id: 'b0000001', event: 'poll' };
@@ -38,6 +39,42 @@ describe('the inbound block of GET /api/phone/health', () => {
 
   it('settings that cannot be read do not take the page down', async () => {
     expect(await health(() => { throw new Error('x'); })).toEqual([200, { server: { settings: 'ok' }, bridge: null }]);
+  });
+});
+
+describe('the settings of the bridge in GET /api/phone/health', () => {
+  /** As in production: nothing about the bridge is injected, the settings come from the process. */
+  const bridge = async (env: Record<string, string>) => {
+    for (const [k, v] of Object.entries({ ...INBOUND_ENV, PHONE_INBOUND_ALLOW_DIGESTS: DIGEST, ...env })) vi.stubEnv(k, v);
+    const a = express();
+    a.use((req, _res, next) => { (req as unknown as { authUser: unknown }).authUser = { id: 'u', appRole: 'admin' }; next(); });
+    a.use('/p', createPhoneApiRouter({ stores: {} as never }));
+    const res = await request(a).get('/p/health');
+    expect(res.status).toBe(200);
+    return { block: res.body.inbound.bridge as Record<string, unknown>, text: res.text };
+  };
+
+  it('says whether calls go to the bot and what is missing', async () => {
+    expect((await bridge({})).block).toEqual({
+      enabled: true, on: true, audience: 'pilot', pilot_setting_count: 1, bad_digests: 0, inbound_timing_bad: false,
+      sip_ready: true, livekit_ready: true, signature_ready: true, agent_name_ok: true, unknown_clips: false, info_calls: false,
+      honour_halt: false, deadline_ms: 5_500, barrier_ms: 3_000,
+    });
+    expect((await bridge({ PHONE_INBOUND_BOT_ENABLED: 'off' })).block).toMatchObject({ enabled: false, on: false, sip_ready: true, signature_ready: true });
+    expect((await bridge({ PLIVO_AUTH_TOKEN: '' })).block).toMatchObject({ enabled: true, on: false, sip_ready: true, signature_ready: false });
+    expect((await bridge({ PHONE_INBOUND_SIP_PASSWORD: 'short' })).block).toMatchObject({ enabled: true, on: false, sip_ready: false, signature_ready: true });
+  });
+
+  it('never holds a value of a secret, of the pilot list or of the trunk', async () => {
+    const secrets = {
+      PLIVO_AUTH_TOKEN: 'secretplivotoken00001', PHONE_INBOUND_SIP_USER: 'secretsipuser', PHONE_INBOUND_SIP_PASSWORD: 'secretsippassword01',
+      LIVEKIT_SIP_SUBDOMAIN: 'secret-subdomain', LIVEKIT_URL: 'wss://secret-livekit.example.test', LIVEKIT_API_KEY: 'secretlivekitkey',
+      LIVEKIT_API_SECRET: 'secretlivekitsecret', PLIVO_CALLBACK_URL_KEY: 'secretkey'.repeat(5), PHONE_INBOUND_ALLOW_DIGESTS: `${DIGEST},secretnotadigest`,
+    };
+    const { block, text } = await bridge(secrets);
+    expect(block).toMatchObject({ on: true, sip_ready: true, signature_ready: true, pilot_setting_count: 1, bad_digests: 1 });
+    for (const value of [...Object.values(secrets), DIGEST, 'secret-livekit', 'secretnotadigest']) expect(text).not.toContain(value);
+    expect(text).not.toContain('secret');
   });
 });
 
