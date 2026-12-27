@@ -37,7 +37,11 @@ export type WhatsappChoice =
   /** M063: "Other times" / "Change time" (`wa1:times:`): send the pick list. */
   | 'times'
   /** M063: "Cancel this time" (`wa1:unbook:`): cancel the WhatsApp booking, today's tomorrow deferral. */
-  | 'unbook';
+  | 'unbook'
+  /** M066 "Natural chat": the first, second or third application of a "which one is this about?" message. */
+  | 'rolea'
+  | 'roleb'
+  | 'rolec';
 
 export interface WhatsappButton {
   /** The label the candidate sees. */
@@ -1048,6 +1052,11 @@ export function asSaidText(language: ChatLanguage): string {
   if (language === 'hinglish') return 'Jaisa maine bataya:';
   if (language === 'hi') return '\u091c\u0948\u0938\u093e \u092e\u0948\u0902\u0928\u0947 \u092c\u0924\u093e\u092f\u093e:';
   return 'As I mentioned:';
+}
+/** An answer that goes again, after the lead. S49: no second lead when the model copied one from her last message. */
+export function saidAgain(text: string, language: ChatLanguage): string {
+  const led = (['en', 'hinglish', 'hi'] as const).some((l) => text.trimStart().toLowerCase().startsWith(asSaidText(l).toLowerCase()));
+  return (led ? text : `${asSaidText(language)} ${text}`).slice(0, 1000);
 }
 
 /**

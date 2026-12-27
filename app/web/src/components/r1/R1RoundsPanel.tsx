@@ -155,6 +155,8 @@ export interface R1RoundsPanelProps {
   /** The signed-in user (null until known). It decides nothing here: the role does. */
   userId: string | null;
   onIssued: (link: IssuedLinkValue) => void;
+  /** Called when a write is sent and when one fails (it may have landed): what is held may be old. */
+  onWriting?: () => void;
   /** Server state changed: re-read the rounds. */
   onChanged: () => void;
   onMessage: (message: string | null) => void;
@@ -174,6 +176,7 @@ export function R1RoundsPanel({
   role,
   userId,
   onIssued,
+  onWriting,
   onChanged,
   onMessage,
   onSettled,
@@ -232,6 +235,7 @@ export function R1RoundsPanel({
   async function run(round: R1Round, action: RoundAction) {
     setBusy(true);
     setError(null);
+    onWriting?.();
     try {
       if (action === 'reissue') {
         const result = await api.reissueR1Round(round.id);
@@ -254,6 +258,7 @@ export function R1RoundsPanel({
       onChanged();
       onSettled();
     } catch (e) {
+      onWriting?.();
       const code = e instanceof ApiError ? e.message : '';
       setError(r1ErrorMessage(code, 'round'));
       // A version conflict means the row moved under us; show it as it is now.

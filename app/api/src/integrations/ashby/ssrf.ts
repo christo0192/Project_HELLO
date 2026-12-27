@@ -170,6 +170,8 @@ function isPublicIpv4([a, b, c, d]: [number, number, number, number]): boolean {
   if (a === 127) return false;
   // 169.254.0.0/16       — link-local (incl. cloud metadata 169.254.169.254)
   if (a === 169 && b === 254) return false;
+  // 168.63.129.16        — a public number that Azure answers inside its own network (S36)
+  if (a === 168 && b === 63 && c === 129 && d === 16) return false;
   // 172.16.0.0/12        — private
   if (a === 172 && b >= 16 && b <= 31) return false;
   // 192.0.0.0/24         — IETF protocol assignments
@@ -264,14 +266,6 @@ function isPublicIpv6(value: string): boolean {
     return false;
   }
 
-  const first = g[0];
-  // Link-local fe80::/10
-  if ((first & 0xffc0) === 0xfe80) return false;
-  // Unique-local fc00::/7 (fc00::/8 + fd00::/8)
-  if ((first & 0xfe00) === 0xfc00) return false;
-  // Multicast ff00::/8
-  if ((first & 0xff00) === 0xff00) return false;
-
   // IPv4-mapped ::ffff:0:0/96 and IPv4-compatible ::/96 — classify by the v4 tail.
   const allZeroHi = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
   if (allZeroHi && (g[5] === 0xffff || g[5] === 0x0000)) {
@@ -287,8 +281,14 @@ function isPublicIpv6(value: string): boolean {
     return isPublicIpv4([a, b, c, d]);
   }
 
-  // 2001:db8::/32 documentation range.
+  // Only 2000::/3 is given out on the public internet (S36). Everything else is refused without a list of its own:
+  // link-local, unique-local, site-local, multicast, discard-only, local-use NAT64.
+  if ((g[0] & 0xe000) !== 0x2000) return false;
+  // 2002::/16 (6to4) and 2001::/32 (Teredo) carry an IPv4 address inside, which can be a private one.
+  if (g[0] === 0x2002 || (g[0] === 0x2001 && g[1] === 0)) return false;
+  // 2001:db8::/32 and 3fff::/20 documentation ranges.
   if (g[0] === 0x2001 && g[1] === 0x0db8) return false;
+  if (g[0] === 0x3fff && g[1] < 0x1000) return false;
 
   return true;
 }

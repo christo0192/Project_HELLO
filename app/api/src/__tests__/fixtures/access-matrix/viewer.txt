@@ -1,3 +1,7 @@
+## DELETE /api/bot-knowledge/sources/:id
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
 ## DELETE /api/buckets/:id
 own: 200, handler ran
   > ok = true
@@ -157,6 +161,14 @@ own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
 ## GET /api/bot-knowledge/questions/:id/words
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/bot-knowledge/sources
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## GET /api/bot-knowledge/sources/:id
 own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
@@ -1490,6 +1502,7 @@ own: 200, handler ran
   > caller = {"can_edit_answers":false,"can_invite":false,"can_switch":false,"role":"viewer"}
   > config = {"can_send":true,"chat_enabled":true,"lexy_reminder_on":true,"public_booking_on":false,"webhook":true}
   > jobs_without_r1 = []
+  > natural = {"armed":false,"on":false,"version":1}
   > needs_team = 0
   > open_questions = 0
   > sender = {"healthy":false,"last_beat_at":null}
@@ -1497,6 +1510,7 @@ own: 200, handler ran
   > tap = {"on":false,"template_ready":true,"today":{"dialled_2min":0,"lapsed":0,"missed":0,"taps":0},"version":1,"wait_minutes":120}
   > today = {"christy":{"cold":0,"warm":0},"lexy":{"invites":0,"reminders":0},"lexy_cap":100,"reserve":100,"total_cap":200,"used":0}
   function whatsapp_book_switch_state {}
+  function whatsapp_natural_switch_state {}
   function whatsapp_overview_v2 {"p_now":"<time>"}
   function whatsapp_tap_overview {"p_now":"<time>"}
 
@@ -1635,6 +1649,46 @@ own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
 ## POST /api/bot-knowledge/questions/:id/dismiss
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/archive
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/dismiss
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/edit
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/job
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/live
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/read
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/restore
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/:id/sections/:sid
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/file
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## POST /api/bot-knowledge/sources/link
 own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
@@ -2377,6 +2431,10 @@ own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
 
 ## PUT /api/bot-knowledge/settings
+own: 403, stopped before the handler
+  > error = {"message":"Insufficient permissions","type":"authorization_error"}
+
+## PUT /api/bot-knowledge/sources/switch
 own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
 

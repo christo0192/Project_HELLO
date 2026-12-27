@@ -43,8 +43,9 @@ export const RECORDING_INTEGRITY_SHA256_HEX_LENGTH = 64;
  */
 export interface RecordingBytesStorage {
   /**
-   * Resolve with `{ data }` on success or `{ error }` on failure — never
-   * throws. Fail-closed callers treat ANY error as "cannot verify".
+   * Resolve with `{ data }` on success or `{ error }` on failure. It can still
+   * reject, when the connection breaks inside the file. Fail-closed callers
+   * treat ANY error as "cannot verify".
    */
   download(
     objectKey: string,
@@ -69,7 +70,8 @@ export function supabaseRecordingBytesStorage(
 }
 
 export type RecordingVerifyResult =
-  | { ok: true }
+  /** `bytes`: what was read and matched; absent when there is no digest and so nothing was read. */
+  | { ok: true; bytes?: Buffer }
   | { ok: false; reason: 'storage_download_failed' }
   | { ok: false; reason: 'object_too_large'; actualSizeBytes: number }
   | { ok: false; reason: 'digest_mismatch'; actualSha256: string };
@@ -141,5 +143,5 @@ export async function verifyRecordingBytes(
   if (actualSha256 !== ctx.expectedSha256) {
     return { ok: false, reason: 'digest_mismatch', actualSha256 };
   }
-  return { ok: true };
+  return { ok: true, bytes: buffer };
 }

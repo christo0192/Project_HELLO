@@ -9,6 +9,9 @@
  * people who can send, one read of availability. The two fail independently:
  * a failed availability read must not hide the rounds, so availability then
  * reads as unknown and the server's refusal codes carry the explanation.
+ * Both go through the tab's data cache (15 s; neither writes an audit row), so
+ * coming back shows the tab at once; after a write or a Retry both always ask, and both
+ * are held as old from the moment a write is sent, so a lost answer never leaves the state before it.
  * Nothing is drawn until both reads have settled, so a server that does not
  * run R1 (`not_deployed`, production today) never flashes a card.
  *
@@ -33,7 +36,7 @@
  *
  * Renders inside `.candidate-scope` (`--c-*` tokens only, no motion import).
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { api, ApiError } from '../../api';
 import { SurfaceCard, CandidateButton } from '../design/candidate';
@@ -42,6 +45,9 @@ import { R1RoundsPanel } from './R1RoundsPanel';
 import { SendR1Controls } from './SendR1Controls';
 import type { IssuedLinkValue } from './SendR1Controls';
 import { R1_LINK_VALID_HOURS, sendGate, sendGateNotice } from '../../lib/r1';
+import { FRESH, queryKeys } from '../../lib/query/keys';
+import { heldAnswer, r1Keys, readThroughCache } from '../../lib/query/r1';
+import { markOld, useAppQueryClient, useQueryPrefix } from '../../lib/query/scope';
 import { hasFullAccess } from '../../lib/roles';
 import type { R1AvailabilityResponse, R1Round } from '../../lib/r1-types';
 import type { MeResponse } from '../../types';
@@ -67,6 +73,10 @@ type RoundsState =
   | { status: 'error'; message: string; forbidden: boolean }
   | { status: 'ready'; rounds: R1Round[] };
 
+type RoundsAnswer = Awaited<ReturnType<typeof api.listR1Rounds>>;
+
+const readyWith = (answer: RoundsAnswer | null): RoundsState => ({ status: 'ready', rounds: Array.isArray(answer?.rounds) ? answer.rounds : [] });
+
 export function R1Section({
   candidateId,
   candidateName,
@@ -83,10 +93,23 @@ export function R1Section({
   // Only for the link to R1 settings, an admin page.
   const isAdmin = role === 'admin';
 
-  const [rounds, setRounds] = useState<RoundsState>({ status: 'loading' });
-  const [availability, setAvailability] = useState<R1AvailabilityResponse | null>(null);
+  const app = useAppQueryClient();
+  const prefix = useQueryPrefix();
+  const roundsKey = useMemo(() => queryKeys.candidateSub(prefix, candidateId, 'r1'), [prefix, candidateId]);
+  const availabilityKey = useMemo(() => r1Keys.availability(prefix), [prefix]);
+  // What an earlier visit left: shown at once, read again when it is older than 15 s.
+  const heldRounds = useCallback((): RoundsState => {
+    const answer = heldAnswer<RoundsAnswer>(app, roundsKey);
+    return answer === undefined ? { status: 'loading' } : readyWith(answer);
+  }, [app, roundsKey]);
+  const heldAvailability = useCallback(
+    () => (canManage ? heldAnswer<R1AvailabilityResponse>(app, availabilityKey) : undefined),
+    [app, availabilityKey, canManage],
+  );
+  const [rounds, setRounds] = useState<RoundsState>(heldRounds);
+  const [availability, setAvailability] = useState<R1AvailabilityResponse | null>(() => heldAvailability() ?? null);
   // True once the availability read has answered or failed (null then means "unknown").
-  const [availabilitySettled, setAvailabilitySettled] = useState(false);
+  const [availabilitySettled, setAvailabilitySettled] = useState(() => heldAvailability() !== undefined);
   const [issued, setIssued] = useState<IssuedLinkValue | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   // Only the newest read may write state: a slow answer to an older read must
@@ -94,17 +117,17 @@ export function R1Section({
   const roundsTicket = useRef(0);
   const availabilityTicket = useRef(0);
 
-  const loadRounds = useCallback(() => {
+  const loadRounds = useCallback((again: boolean) => {
     const ticket = ++roundsTicket.current;
     // `Promise.resolve().then(...)`, not a bare call: this is an add-on card on
     // a page that carries the transcript, scorecard and appeal controls, and a
     // synchronous throw inside an effect (an API adapter without this endpoint)
     // would unmount all of it. Inside the chain it is an ordinary rejection.
     Promise.resolve()
-      .then(() => api.listR1Rounds(candidateId))
+      .then(() => readThroughCache(app, roundsKey, async () => (await api.listR1Rounds(candidateId)) ?? null, FRESH.candidate, again))
       .then((result) => {
         if (ticket !== roundsTicket.current) return;
-        setRounds({ status: 'ready', rounds: Array.isArray(result?.rounds) ? result.rounds : [] });
+        setRounds(readyWith(result));
       })
       .catch((e: unknown) => {
         if (ticket !== roundsTicket.current) return;
@@ -117,13 +140,13 @@ export function R1Section({
             : 'R1 rounds could not be loaded.',
         });
       });
-  }, [candidateId]);
+  }, [app, roundsKey, candidateId]);
 
-  const loadAvailability = useCallback(() => {
+  const loadAvailability = useCallback((again: boolean) => {
     if (!canManage) return;
     const ticket = ++availabilityTicket.current;
     Promise.resolve()
-      .then(() => api.getR1Availability())
+      .then(() => readThroughCache(app, availabilityKey, () => api.getR1Availability(), FRESH.candidate, again))
       .then((result) => {
         if (ticket !== availabilityTicket.current) return;
         setAvailability(result);
@@ -135,17 +158,30 @@ export function R1Section({
         setAvailability(null);
         setAvailabilitySettled(true);
       });
-  }, [canManage]);
+  }, [app, availabilityKey, canManage]);
+
+  /** A write is on its way, or failed and may have landed all the same: the next visit asks again. */
+  const markBothOld = () => {
+    markOld(app.client, roundsKey);
+    markOld(app.client, availabilityKey);
+  };
+
+  /** After a write, a refusal that says this card is out of date, or a Retry. */
+  const readBothAgain = () => {
+    loadRounds(true);
+    loadAvailability(true);
+  };
 
   useEffect(() => {
-    setRounds({ status: 'loading' });
-    setAvailability(null);
-    setAvailabilitySettled(false);
+    const available = heldAvailability();
+    setRounds(heldRounds());
+    setAvailability(available ?? null);
+    setAvailabilitySettled(available !== undefined);
     setIssued(null);
     setMessage(null);
-    loadRounds();
-    loadAvailability();
-  }, [candidateId, loadRounds, loadAvailability]);
+    loadRounds(false);
+    loadAvailability(false);
+  }, [candidateId, heldRounds, heldAvailability, loadRounds, loadAvailability]);
 
   useEffect(() => {
     if (rounds.status === 'ready') onRoundsChange?.(rounds.rounds);
@@ -202,8 +238,7 @@ export function R1Section({
             size="md"
             onClick={() => {
               setRounds({ status: 'loading' });
-              loadRounds();
-              loadAvailability();
+              readBothAgain();
             }}
           >
             Retry
@@ -234,8 +269,9 @@ export function R1Section({
                 holdMinutes={availability?.hold_minutes ?? 65}
                 isAdmin={isAdmin}
                 onIssued={setIssued}
-                onSent={loadRounds}
-                onAvailabilityRefused={loadAvailability}
+                onWriting={markBothOld}
+                onSent={readBothAgain}
+                onAvailabilityRefused={() => loadAvailability(true)}
                 onMessage={setMessage}
               />
             </div>
@@ -260,10 +296,8 @@ export function R1Section({
                 role={role}
                 userId={userId}
                 onIssued={setIssued}
-                onChanged={() => {
-                  loadRounds();
-                  loadAvailability();
-                }}
+                onWriting={markBothOld}
+                onChanged={readBothAgain}
                 onMessage={setMessage}
                 onSettled={settle}
                 decisionBlocked={decisionBlocked}

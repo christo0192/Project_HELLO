@@ -1025,9 +1025,13 @@ const NOT_DRIVEN: Record<string, string> = {
   '/api/bot-knowledge/history': 'one SQL function; bounded in SQL (a page of at most 100 revisions by a keyset cursor); no id-list read',
   '/api/bot-knowledge/items': 'one SQL function; bounded in SQL (at most 500 items, the table cap); no id-list read',
   '/api/bot-knowledge/items/:id/history': 'one SQL function; bounded in SQL (one item, a page of at most 100 revisions); no id-list read',
-  '/api/bot-knowledge/overview': 'one SQL function; bounded in SQL (one settings row, counts, the job mappings and pools); no id-list read',
+  '/api/bot-knowledge/overview': 'one SQL function, for an admin with Sources on a second one (four counts over at most 30 open sources); bounded in SQL (one settings row, counts, the job mappings and pools); no id-list read',
   '/api/bot-knowledge/questions': 'one SQL function; bounded in SQL (last 30 days, groups by topic, at most 20 refs a group); no id-list read',
   '/api/bot-knowledge/questions/:id/words': 'one SQL function; bounded in SQL (one question by key, its words cut to 1,000 characters); no id-list read',
+  // 0259 (M067 Sources): ONE SQL function per read. Company pages staff add by hand: at most 30 open; the list
+  // carries counts and no texts; archived ones are added only when asked for.
+  '/api/bot-knowledge/sources': 'one SQL function; at most 30 open sources by the cap in SQL (archived ones on request), counts only, no texts; no id-list read',
+  '/api/bot-knowledge/sources/:id': 'one SQL function; one source by key (two versions of at most 60 sections, the last 10 events); no id-list read',
   // 0225 (candidate buckets): ONE SQL function per read, the limit inside it (a person's buckets 200, a bucket's
   // rows 500 and shares 50, a thread 300 messages, the bell 30 items); the candidate id and the login are keys;
   // no id-list read.

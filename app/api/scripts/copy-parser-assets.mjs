@@ -2,6 +2,7 @@
 // Copies the non-TypeScript files the compiled API reads at run time next to the compiled code
 // (`npm run build` = tsc, then this). tsc emits only .js, so anything loaded by path must be copied:
 //  - src/lib/resume-parser-child.mjs: the resume parser child process;
+//  - src/lib/source-extract.mjs: the same child's reader for "Sources" of Bot knowledge;
 //  - src/lib/hiku/prompt/system.md: Ask Hiku's system prompt, read by loadSystemPromptText()
 //    (lib/hiku/render.ts) relative to the compiled render.js (M047, ruling R37).
 import { copyFile, mkdir } from 'node:fs/promises';
@@ -10,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const PARSER_ASSETS = Object.freeze([
   'src/lib/resume-parser-child.mjs',
+  // Imported by the child for "Sources" of Bot knowledge (web pages, Word with headings, PDF with headings).
+  'src/lib/source-extract.mjs',
   'src/lib/hiku/prompt/system.md',
   // Calibration slice 2: the continuous engine's prompt (HIKU_ENGINE=continuous).
   'src/lib/hiku/prompt/system-continuous.md',
