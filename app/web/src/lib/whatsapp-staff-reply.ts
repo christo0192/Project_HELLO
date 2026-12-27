@@ -158,9 +158,9 @@ export function newestSeen(messages: readonly { at: string }[]): string {
 
 /**
  * The Overview switches added after M052, in the words of the other switch rows (lib/whatsapp.ts
- * SWITCH_COPY): M054's two, and M063's "Book a call time".
+ * SWITCH_COPY): M054's two, M063's "Book a call time" and M066's "Natural chat".
  */
-export type ExtraSwitchName = 'staff_reply' | 'tap' | 'book';
+export type ExtraSwitchName = 'staff_reply' | 'tap' | 'book' | 'natural';
 
 export const EXTRA_SWITCH_COPY: Readonly<Record<ExtraSwitchName, SwitchCopy>> = Object.freeze({
   staff_reply: {
@@ -184,6 +184,13 @@ export const EXTRA_SWITCH_COPY: Readonly<Record<ExtraSwitchName, SwitchCopy>> = 
     off: 'Candidates can no longer book a call time on WhatsApp. Calls already booked still go ahead.',
     whileOff: 'Candidates cannot book a call time on WhatsApp.',
   },
+  natural: {
+    title: 'Natural chat',
+    bot: 'both',
+    on: 'Christy and Lexy understand a typed yes or no, answer several quick messages together, and show blue ticks and typing. Christy still calls or books only after a clear yes.',
+    off: 'Both bots go back to the way they chatted before. Calls already booked still go ahead.',
+    whileOff: 'A typed yes to a question may get no answer. Buttons work as always.',
+  },
 });
 
 export const TAP_NOT_ARMED_LINE = "This can't be switched on yet: the server setting for Call me now is off.";
@@ -191,6 +198,10 @@ export const TAP_NOT_ARMED_LINE = "This can't be switched on yet: the server set
 export const BOOK_NOT_ARMED_HINT = "The server setting for booking a call time is off, so this switch can't be turned on yet.";
 /** M063: the "Book a call time" switch refused with 409 `not_armed`. */
 export const BOOK_NOT_ARMED_LINE = "This can't be switched on yet: the server setting for booking a call time is off.";
+/** M066: under the "Natural chat" row while the server setting (env arm) is off. */
+export const NATURAL_NOT_ARMED_HINT = "The server setting for natural chat is off, so this switch can't be turned on yet.";
+/** M066: the "Natural chat" switch refused with 409 `not_armed`. */
+export const NATURAL_NOT_ARMED_LINE = "This can't be switched on yet: the server setting for natural chat is off.";
 export const TAP_TEMPLATE_HINT = "The new WhatsApp message isn't set up yet, so warm candidates still get today's message.";
 
 export function tapWaitLine(minutes: number): string {

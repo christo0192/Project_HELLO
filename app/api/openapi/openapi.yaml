@@ -7532,6 +7532,16 @@ paths:
                       on: { type: boolean }
                       version: { type: integer }
                       armed: { type: boolean }
+                  natural:
+                    description: 'M066 the natural chat switch, both bots; null when the read is not there (migration not applied, or a failed read). armed = WHATSAPP_NATURAL_ENABLED is on.'
+                    type: object
+                    nullable: true
+                    additionalProperties: false
+                    required: [on, version, armed]
+                    properties:
+                      on: { type: boolean }
+                      version: { type: integer }
+                      armed: { type: boolean }
         '401':
           description: Missing or invalid token (the global auth middleware).
           content:
@@ -7572,7 +7582,7 @@ paths:
               additionalProperties: false
               required: [switch, on, expected_version]
               properties:
-                switch: { type: string, enum: [warm, cold, tests, pause, cold_rule, lexy_manual, lexy_auto, tap, book], description: 'M063 book: Christy books a call time on WhatsApp; turning it on answers 409 refused not_armed while WHATSAPP_BOOK_ENABLED is off.' }
+                switch: { type: string, enum: [warm, cold, tests, pause, cold_rule, lexy_manual, lexy_auto, tap, book, natural], description: 'M063 book: Christy books a call time on WhatsApp; turning it on answers 409 refused not_armed while WHATSAPP_BOOK_ENABLED is off. M066 natural: natural chat for both bots; the same while WHATSAPP_NATURAL_ENABLED is off.' }
                 on: { type: boolean }
                 wait_minutes: { type: integer, minimum: 10, maximum: 480, description: 'M053, only with switch tap: the no-tap wait; absent keeps the stored wait.' }
                 expected_version: { type: integer, minimum: 0 }

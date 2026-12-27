@@ -18,6 +18,7 @@
  * real chunk is immutable, a missing one is 404 and no-store, /api and app paths
  * still work, and every page but the Meet bridge carries the two frame headers
  * and the report-only content policy (docs/csp-lifecycle.md).
+ * For a preview, push the commit to a branch named `preview/...`: no other branch gets one.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
@@ -32,6 +33,7 @@ type Route =
   | { src: string; dest?: string; status?: number; headers?: Record<string, string>; continue?: boolean; check?: boolean };
 
 interface VercelConfig {
+  git?: { deploymentEnabled?: unknown };
   routes: Route[];
   headers?: unknown;
   rewrites?: unknown;
@@ -83,6 +85,12 @@ describe('app/web/vercel.json', () => {
     expect(config.headers).toBeUndefined();
     expect(config.rewrites).toBeUndefined();
     expect(config.routes.filter((route) => 'handle' in route)).toEqual([{ handle: 'filesystem' }]);
+  });
+
+  it('builds main and branches named preview/..., and nothing else', () => {
+    // The plan allows 100 builds a day for all branches together; past that, Vercel refuses new ones.
+    // A branch is built when any pattern that matches it says true. `**` also matches names with a slash.
+    expect(config.git?.deploymentEnabled).toEqual({ '**': false, main: true, 'preview/**': true });
   });
 
   describe('the protection headers', () => {

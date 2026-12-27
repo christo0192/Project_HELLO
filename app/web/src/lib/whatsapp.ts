@@ -188,6 +188,7 @@ export type {
   WhatsappOpenQuestion,
   WhatsappOverview,
   WhatsappOverviewBook,
+  WhatsappOverviewNatural,
   WhatsappOverviewTap,
   WhatsappQuestionList,
   WhatsappQuestionTopic,
