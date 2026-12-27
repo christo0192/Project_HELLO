@@ -24,7 +24,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { loadWhatsappConfig, whatsappCanSend, whatsappWebhookActive, type WhatsappConfig } from '../integrations/whatsapp/config.js';
 import { lexyBookingState, type LexyBooking } from '../integrations/whatsapp/lexy-sender.js';
-import { panelMessages, type PanelLane } from '../integrations/whatsapp/render.js';
+import { messageIdsOf, panelMessages, type PanelLane } from '../integrations/whatsapp/render.js';
 import { createSupabaseWhatsappStaffStore, type Json, type WhatsappStaffStore } from '../integrations/whatsapp/store.js';
 import { hasFullAccess, ownerFilterOf, requireRole, requireWhatsappPageReader } from '../lib/rbac.js';
 import { supabase } from '../lib/supabase.js';
@@ -43,6 +43,7 @@ import type {
   WhatsappOpenQuestion,
   WhatsappOverview,
   WhatsappOverviewBook,
+  WhatsappOverviewNatural,
   WhatsappOverviewTap,
   WhatsappQuestionList,
   WhatsappStaffError,
@@ -108,8 +109,8 @@ export function hasContactOrLink(text: string): boolean {
 const TEXT_OK = (max: number) => z.string().trim().min(1).max(max).refine((t) => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(t));
 
 const switchBody = z.object({
-  // M063: `book` (Christy books a call time on WhatsApp).
-  switch: z.enum(['warm', 'cold', 'tests', 'pause', 'cold_rule', 'lexy_manual', 'lexy_auto', 'tap', 'book']),
+  // M063: `book` (Christy books a call time on WhatsApp). M066: `natural` (natural chat, both bots).
+  switch: z.enum(['warm', 'cold', 'tests', 'pause', 'cold_rule', 'lexy_manual', 'lexy_auto', 'tap', 'book', 'natural']),
   on: z.boolean(),
   // M053: only for `tap` (Christy's no-tap wait, 10 to 480 minutes; absent keeps the stored wait).
   wait_minutes: z.number().int().min(10).max(480).optional(),
@@ -232,6 +233,12 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
       const bk = await s.bookSwitchState();
       if (bk.status === 'ok') book = { on: bool(bk.book_on), version: num(bk.version), armed: c.bookEnabled };
     }
+    // M066: the "Natural chat" switch; null when 0260 is not there, the method is missing or the read failed.
+    let natural: WhatsappOverviewNatural | null = null;
+    if (typeof s.naturalSwitchState === 'function') {
+      const nt = await s.naturalSwitchState();
+      if (nt.status === 'ok') natural = { on: bool(nt.natural_on), version: num(nt.version), armed: c.naturalEnabled };
+    }
     const today = obj(j.today);
     const christy = obj(today.christy);
     const lexy = obj(today.lexy);
@@ -285,6 +292,7 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
       },
       tap,
       book,
+      natural,
     };
     return res.json(out);
   }));
@@ -311,6 +319,15 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
       const k = await s.setBookSwitch(b.on, b.expected_version, actor.id, nowIso());
       const bookFailed = writeFailure(res, k);
       if (bookFailed) return bookFailed;
+      return res.json({ status: 'ok', version: num(k.version) } satisfies WhatsappSwitchResponse);
+    }
+    if (b.switch === 'natural') {
+      // M066: as tap and book: the env arm WHATSAPP_NATURAL_ENABLED must be on before the database switch can be.
+      if (b.on && !config().naturalEnabled) return fail(res, 409, 'refused', { code: 'not_armed' });
+      if (typeof s.setNaturalSwitch !== 'function') return fail(res, 503, 'whatsapp_write_error');
+      const k = await s.setNaturalSwitch(b.on, b.expected_version, actor.id, nowIso());
+      const naturalFailed = writeFailure(res, k);
+      if (naturalFailed) return naturalFailed;
       return res.json({ status: 'ok', version: num(k.version) } satisfies WhatsappSwitchResponse);
     }
     const j = b.switch === 'lexy_manual' || b.switch === 'lexy_auto'
@@ -370,6 +387,9 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
     const jobTitle = str(t.job_title);
     const inv = j.invite === null || j.invite === undefined ? null : obj(j.invite);
     const c = config();
+    // M066: which words each reply was sent with, read only while the env arm is on.
+    const s = store();
+    const voices = c.naturalEnabled && typeof s.naturalVoices === 'function' ? await s.naturalVoices(messageIdsOf(j.messages)) : undefined;
     const out: WhatsappConversation = {
       thread: {
         id: t.id,
@@ -400,7 +420,7 @@ export function createWhatsappStaffRouter(deps: WhatsappStaffRouterDeps = {}): R
           ? inv.can_invite_again
           : inv.state === 'expired' && (inv.again_at === null || inv.again_at === undefined)),
       },
-      messages: panelMessages(j.messages, lane, firstWord(name), jobTitle ?? '', c.handoffContact, { bookUrl: booking().bookUrl }),
+      messages: panelMessages(j.messages, lane, firstWord(name), jobTitle ?? '', c.handoffContact, { bookUrl: booking().bookUrl, ...(voices === undefined ? {} : { voices }) }),
       window_open_until: str(j.window_open_until),
     };
     return res.json(out);

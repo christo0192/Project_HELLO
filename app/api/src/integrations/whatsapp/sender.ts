@@ -35,6 +35,7 @@ import { isLexyFirst, planLexy, sendLexyFirstMessage, type LexySenderDeps } from
 import { renderReply } from './render.js';
 import type { ClaimedMessage, PlanScope, WhatsappStore } from './store.js';
 import type { WhatsappTemplateKey } from './texts.js';
+import type { NaturalVoice } from './texts-natural.js';
 
 export const sha256Hex = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex');
 
@@ -161,11 +162,25 @@ export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult>
   }
   out.claimed = claim.items.length;
 
+  // M066: which words each claimed reply was created with (0260 `voice`), one read per tick and only while armed.
+  // A failed read sends the words of the day. The `nat_*` codes need no read: they have one wording.
+  let voices: Record<string, NaturalVoice> = {};
+  if (config.naturalEnabled && deps.store.naturalVoices !== undefined) {
+    const ids = claim.items.filter((m) => m.purpose === 'reply').map((m) => m.message_id);
+    if (ids.length > 0) {
+      try {
+        voices = await deps.store.naturalVoices(ids);
+      } catch {
+        voices = {};
+      }
+    }
+  }
+
   for (const m of claim.items) {
     const to = typeof m.phone_e164 === 'string' ? m.phone_e164 : '';
     let result;
     if (m.purpose === 'reply') {
-      const reply = renderReply(m.reply_code, config.handoffContact, m.text, { bookUrl: booking.bookUrl });
+      const reply = renderReply(m.reply_code, config.handoffContact, m.text, { bookUrl: booking.bookUrl, voice: voices[m.message_id] ?? null });
       if (reply === null) {
         // The link message needs the open booking page; anything else unknown is never sent.
         const why = m.reply_code === 'lexy_link' ? 'no_book_link' : 'unknown_code';

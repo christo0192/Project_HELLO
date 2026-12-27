@@ -93,6 +93,10 @@ export interface KnowledgeTryResponse {
   pay_code: 'sent' | 'off' | 'no_item' | 'repeat' | 'held' | 'not_asked';
   /** Quality round: the candidate's last message is a pay question (whatever the settings). */
   pay_asked: boolean;
+  /** M067, admins while Sources is on: the source and section the bot says it used. Empty: none. Absent: no sources were read. */
+  answer_from?: Array<{ source: string; section: string }>;
+  /** M067: the sources could not be read this time, so the bot answered without them. */
+  sources_unread?: true;
 }
 
 export interface KnowledgeError {
