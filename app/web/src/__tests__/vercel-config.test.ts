@@ -86,7 +86,7 @@ describe('app/web/vercel.json', () => {
   });
 
   it('builds main and branches named preview/..., and nothing else', () => {
-    // The plan allows 100 builds a day for all branches together; past that, main is not built either.
+    // The plan allows 100 builds a day for all branches together; past that, Vercel refuses new ones.
     // A branch is built when any pattern that matches it says true. `**` also matches names with a slash.
     expect(config.git?.deploymentEnabled).toEqual({ '**': false, main: true, 'preview/**': true });
   });
