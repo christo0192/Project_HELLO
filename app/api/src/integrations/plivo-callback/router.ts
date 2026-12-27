@@ -4,6 +4,7 @@
  *   POST /api/integrations/plivo-callback/:key/answer   (Plivo answer_url)
  *   POST /api/integrations/plivo-callback/:key/digits   (the GetDigits action)
  *   POST /api/integrations/plivo-callback/:key/hangup   (Plivo hangup_url)
+ *   POST /api/integrations/plivo-callback/:key/inbound-go   (after the ringing: the Redirect of our own XML)
  *   POST /api/integrations/plivo-callback/:key/inbound-dial-result   (the bridge's Dial action)
  *
  * Someone rings one of our caller numbers back. Plivo asks /answer what to do;
@@ -16,8 +17,9 @@
  * a known caller is put through to the bot instead: inbound.ts decides, and
  * everybody else, and every fault, still gets the greeting. Switched off,
  * /answer, /digits and /hangup do exactly what they did before: reading the
- * settings is all that is added. /inbound-dial-result works whatever that
- * switch says, so a call that was bridged before it was turned off still ends well.
+ * settings is all that is added. /inbound-dial-result and
+ * /inbound-go work whatever that switch says, so a call that began before it
+ * was turned off still ends well.
  *
  * ── THE GATES, IN ORDER (design §5.2) ─────────────────────────────────
  *   1. Not `active` (switch off, key invalid, base URL invalid) → 503 JSON,
@@ -70,7 +72,7 @@ import {
 } from './config.js';
 import { withLimit, type InboundCalls } from './inbound.js';
 import { createRecent } from './recent.js';
-import { createCallbackAudio, type CallbackAudio, type RefreshingCallbackAudio } from './audio.js';
+import { createCallbackAudio, RING_CLIP, type CallbackAudio, type RefreshingCallbackAudio } from './audio.js';
 import {
   createPlivoCallbackStore,
   isCallbackOutcome,
@@ -80,6 +82,7 @@ import {
   buildCallbackGreetingXml,
   buildCallbackSayXml,
   buildInboundBridgeXml,
+  buildInboundRingXml,
   buildUnknownCallerXml,
   CALLBACK_STALE_XML,
   type CallbackXmlContext,
@@ -100,7 +103,7 @@ const DIGITS_RE = /^[0-9*#]{1,32}$/;
 /** Plivo's BillDuration: whole seconds. */
 const BILL_RE = /^[0-9]{1,9}$/;
 
-type RouteName = 'answer' | 'digits' | 'hangup' | 'inbound-dial-result';
+type RouteName = 'answer' | 'digits' | 'hangup' | 'inbound-go' | 'inbound-dial-result';
 
 /** Plivo's words for how a Dial ended; anything else is logged as `other`. */
 const DIAL_STATUSES: readonly string[] = ['completed', 'busy', 'failed', 'cancel', 'timeout', 'no-answer'];
@@ -181,10 +184,10 @@ export interface PlivoCallbackAudioHolder {
   stop(): void;
 }
 
-const wantsInboundClips = (c: PhoneInboundConfig): boolean => c.enabled && c.unknownClips;
+const wantedClips = (c: PhoneInboundConfig) => ({ inboundClips: c.enabled && c.unknownClips, ringClip: c.enabled && c.earlyRing });
 
 export function createPlivoCallbackAudioHolder(make: (baseUrl: string) => RefreshingCallbackAudio =
-  (baseUrl) => createCallbackAudio({ baseUrl, inboundClips: wantsInboundClips(loadPhoneInboundConfig()) })): PlivoCallbackAudioHolder {
+  (baseUrl) => createCallbackAudio({ baseUrl, ...wantedClips(loadPhoneInboundConfig()) })): PlivoCallbackAudioHolder {
   let current: { readonly baseUrl: string; readonly audio: RefreshingCallbackAudio } | undefined;
   return {
     get(audioBaseUrl: string): RefreshingCallbackAudio {
@@ -290,18 +293,21 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
 
   /**
    * The XML for a caller while inbound calls are on; null for today's path. A fault here never decides
-   * anything but "today's greeting".
+   * anything but "today's greeting". `goOn`: the caller has heard the ringing and gets what comes after it.
    */
   async function inboundXml(
     req: { callUuid: string; from: string | null; to: string | null; startedAt: number; askedBefore: boolean },
-    config: PlivoCallbackConfig, inbound: PhoneInboundConfig,
+    config: PlivoCallbackConfig, inbound: PhoneInboundConfig, goOn = false,
   ): Promise<string | null> {
     const ctx = xmlContext(config);
     let answer: Awaited<ReturnType<InboundCalls['answer']>>;
     try {
       const clipsUsable = inbound.unknownClips && ctx.audioBaseUrl !== ''
         && ctx.audio.usable('inbound_pickup') && ctx.audio.usable('inbound_unknown');
-      answer = await (await inboundCalls()).answer({ ...req, now: clock(), config: inbound, clipsUsable });
+      const ring = inbound.earlyRing && ctx.audioBaseUrl !== '' && ctx.audio.usable(RING_CLIP.key);
+      const calls = await inboundCalls();
+      answer = goOn ? await calls.goOn(req.callUuid)
+        : await calls.answer({ ...req, now: clock(), config: inbound, clipsUsable, ...(ring ? { ring } : {}) });
     } catch {
       logger.error('unknown_event', { error_category: 'plivo_callback_inbound_error' });
       return null;
@@ -318,6 +324,8 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
       }
       case 'greeting':
         return buildCallbackGreetingXml(answer.greeting, ctx);
+      case 'ring':
+        return buildInboundRingXml(ctx);
       case 'unknown_clips':
         return buildUnknownCallerXml(ctx.audioBaseUrl);
       case 'bridge': {
@@ -469,6 +477,13 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
         }
         if (inbound.on && seen.get(callUuid) !== 'asked') seen.set(callUuid, 'today');
       }
+      if (route === 'inbound-go') {
+        // No signature, so nobody was ever sent here: nothing is asked and nothing is ended.
+        const xml = config.authToken === null ? null : await inboundXml({
+          callUuid, from: parseNumber(readParam(body, 'from')), to: parseNumber(readParam(body, 'to')), startedAt, askedBefore: true,
+        }, config, d.inbound?.config ?? loadPhoneInboundConfig(), true);
+        return sendXml(res, xml ?? buildCallbackGreetingXml('open', xmlContext(config)));
+      }
       if (route === 'inbound-dial-result') {
         // No signature, so no bridge was ever given out: nothing is asked and nothing is ended.
         if (config.authToken === null) return sendXml(res, buildCallbackGreetingXml('open', xmlContext(config)));
@@ -541,7 +556,7 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
     }
   }
 
-  for (const route of ['answer', 'digits', 'hangup', 'inbound-dial-result'] as const) {
+  for (const route of ['answer', 'digits', 'hangup', 'inbound-go', 'inbound-dial-result'] as const) {
     router.post(`/:key/${route}`, gate, parseBody(route), handler(route));
   }
 

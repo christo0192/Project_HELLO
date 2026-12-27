@@ -58,8 +58,9 @@ describe('the settings of the bridge in GET /api/phone/health', () => {
     expect((await bridge({})).block).toEqual({
       enabled: true, on: true, audience: 'pilot', pilot_setting_count: 1, bad_digests: 0, inbound_timing_bad: false,
       sip_ready: true, livekit_ready: true, signature_ready: true, agent_name_ok: true, unknown_clips: false, info_calls: false,
-      honour_halt: false, deadline_ms: 5_500, barrier_ms: 3_000,
+      honour_halt: false, early_ring: false, deadline_ms: 5_500, barrier_ms: 3_000,
     });
+    expect((await bridge({ PHONE_INBOUND_EARLY_RING: 'on' })).block).toMatchObject({ on: true, early_ring: true });
     expect((await bridge({ PHONE_INBOUND_BOT_ENABLED: 'off' })).block).toMatchObject({ enabled: false, on: false, sip_ready: true, signature_ready: true });
     expect((await bridge({ PLIVO_AUTH_TOKEN: '' })).block).toMatchObject({ enabled: true, on: false, sip_ready: true, signature_ready: false });
     expect((await bridge({ PHONE_INBOUND_SIP_PASSWORD: 'short' })).block).toMatchObject({ enabled: true, on: false, sip_ready: false, signature_ready: true });

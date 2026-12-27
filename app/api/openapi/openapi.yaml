@@ -10883,6 +10883,40 @@ paths:
               schema:
                 $ref: '#/components/schemas/PhoneWorkerError'
 
+  /api/integrations/plivo-callback/{key}/inbound-go:
+    post:
+      tags: [phone]
+      operationId: receivePlivoCallbackInboundGo
+      summary: After the ringing, what the caller gets — return the next XML (M065)
+      description: The Redirect of the ringing XML that the answer callback gives while PHONE_INBOUND_EARLY_RING is on. Same gates as the answer callback (path key, then the V3 signature while a Plivo auth token is configured). While no token is configured nothing is asked and every request gets the recorded message. Uses CallUUID; waits for the answer that is already being made for this call, within the deadline of the answer callback, and gives the bridge to the voice bot or the recorded message. A call this process does not know gets the recorded message and its attempt is ended. Asked twice it gives the same answer. Never 500.
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: The call-back line's secret path key (PLIVO_CALLBACK_URL_KEY). Never logged or echoed.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Plivo XML — the bridge to the voice bot, the recorded message, or the closing line with Hangup.
+          content:
+            text/xml:
+              schema: { type: string }
+        '404':
+          description: Wrong key (or any other path or method under this prefix). Empty body.
+        '503':
+          description: The call-back line is disabled (PLIVO_CALLBACK_ENABLED off, or the key or base URL is not valid). Error code plivo_callback_disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+
   /api/integrations/plivo-callback/{key}/inbound-dial-result:
     post:
       tags: [phone]

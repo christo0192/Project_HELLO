@@ -884,7 +884,8 @@ describe('OpenAPI document integrity', () => {
     // + POST /api/internal/phone/inbound-server: the worker of the inbound call server (M065). 331 + 1 = 332.
     // M067 Sources (dark) adds THIRTEEN under /api/bot-knowledge/sources: the list, one source, link, file,
     //   read, sections/{sid}, live, edit, dismiss, job, archive, restore and switch. 332 + 13 = 345.
-    expect(Object.keys(paths).length).toBe(345);
+    // M065 ringing first: /api/integrations/plivo-callback/{key}/inbound-go (inline bodies, no new schema). 345 + 1 = 346.
+    expect(Object.keys(paths).length).toBe(346);
     // 149 + RoomUnavailableError + MaintenanceBlockedBody (discriminated
     // 503 bodies on exchangeInvite) + RecordingFinalizeHealth (0038)
     // + the five read-only feedback-form discovery schemas
@@ -1501,6 +1502,7 @@ describe('auth boundary vs spec security model', () => {
     'POST /api/integrations/plivo-callback/{key}/digits',
     'POST /api/integrations/plivo-callback/{key}/hangup',
     'POST /api/integrations/plivo-callback/{key}/inbound-dial-result',
+    'POST /api/integrations/plivo-callback/{key}/inbound-go',
     'POST /api/livekit/grant/recording',
     // Phase 9 L4 exact public allowlist (method+path precise).
     'GET /api/status',

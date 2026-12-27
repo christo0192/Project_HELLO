@@ -282,7 +282,7 @@ export class World {
   private sent = 0;
   private readonly read = new Set<string>();
 
-  constructor(env: Record<string, string | undefined> = {}, readonly audio = { usable: (): boolean => false }, shared?: World) {
+  constructor(env: Record<string, string | undefined> = {}, readonly audio: { usable: (key?: string) => boolean } = { usable: () => false }, shared?: World) {
     this.faults = shared?.faults ?? new Faults();
     this.voice = shared?.voice ?? new Voice(this.faults);
     this.server = shared?.server ?? new Sleeper(this.faults);
