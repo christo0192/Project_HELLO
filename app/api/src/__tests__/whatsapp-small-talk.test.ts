@@ -375,6 +375,8 @@ describe('N143: repairs after the second round with the real model, natural chat
     ['how many people do you handle at once?', "I'm an AI assistant, so I can chat with many people. Happy to tell you more about the role."],
     ['itni speed se kaam kaise karti ho', 'Main ek AI hoon, isliye jaldi reply hota hai.'],
     ['aap training dete ho kya', 'Main ek AI assistant hoon.'],
+    ['who types this', "I'm an AI assistant, so I type these messages myself. The shift is 12 PM to 9 PM."],
+    ['aap khud type kar rahe ho kya', 'Haan, main ek AI interviewer hoon. Main hi aapse yahan baat kar rahi hoon aur Google Meet par interview bhi main hi leti hoon.'],
   ])('H2: "%s" is said to her: her honest answer stays whole', async (q, a) => {
     for (const bot of BOTS) expect(await say(bot, q, a)).toMatchObject({ kind: 'reply', text: a });
   });
