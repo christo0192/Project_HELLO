@@ -1041,6 +1041,7 @@ _ORDER_WORDS_HINDI = frozenset((
 #: word for word: single allowed words are what a story is made of too. The
 #: outbound reader uses the same list; keep it in one place.
 _OWN_JOB = r"(?:job|jobs|role|position|offer|interview|company|call|calls|screening|change)"
+_OWN_APPLICATION = r"(?:application|candidature|candidacy|interview|screening|profile|name)"
 OWN_CLAUSE = (
     r"(?:hello|bye|good bye|goodbye|good day|thanks?(?: you)?|no|yes|please|immediately|right now|leave me alone|if possible|"
     r"(?:can|could|will|would) you(?: please)?|mujhe|from (?:your|the) (?:list|system|records|database)|"
@@ -1048,6 +1049,12 @@ OWN_CLAUSE = (
     r"(?: (?:in|for) (?:(?:(?:this|the|your|any|a|new) ){0,2}" + _OWN_JOB + r"|any of this|this|it|that))?(?: (?:any more|now|at all))?|"
     r"i (?:do not|no longer) (?:want|need) (?:(?:this|the|your|any|a) ){1,2}" + _OWN_JOB + r"|"
     r"i do not want to (?:continue|talk|proceed|do this|speak)(?: to you| with you| any more)?|"
+    r"(?:(?:i (?:want|wish|would like|have decided|am going|need) to|i'd like to|i will|i|let me|kindly) )?(?:withdraw|drop out|back out|pull out|opt out|cancel|quit)(?: (?:my|this|the) " + _OWN_APPLICATION + r")?"
+    r"(?: (?:from|of|for) (?:(?:this|the|your|my) )?(?:whole |entire |hiring |interview |selection |recruitment )?(?:process|application|role|job|position|interview|screening|company))?(?: (?:now|please|today))?|"
+    r"i am (?:withdrawing|dropping out|backing out|pulling out|opting out|cancelling|quitting)(?: (?:my|this|the) " + _OWN_APPLICATION + r")?(?: (?:from|of) (?:this|the|your) (?:process|application|role|job|position|interview))?|"
+    r"i (?:have )?(?:already )?(?:took|accepted|accept) (?:a|an|another|some)(?: (?:new|better|other))? (?:job|role|offer|position)|i (?:have )?(?:already )?(?:got|been|am) (?:placed|selected|hired)(?: (?:somewhere|elsewhere))?(?: else)?|"
+    r"i (?:have )?(?:already )?(?:have|got|found) (?:a|another) (?:new )?job (?:now|already)|i am (?:very |quite )?happy (?:in|with|at) my (?:(?:current|present|new) )?(?:job|company|role|work)|"
+    r"i am not applying(?: (?:any more|for jobs|anywhere|now))*|"
     r"i (?:have )?(?:already )?(?:have|got|found|joined|taken) (?:a|an|another|some|something)"
     r"(?: (?:new|better|other))?(?: (?:job|company|offer))?|i (?:have )?(?:already )?joined somewhere|"
     r"i am (?:already )?(?:placed|employed|working (?:somewhere|elsewhere))|i (?:have )?changed my mind|"
@@ -1969,7 +1976,7 @@ _THIS_ONE_IS_RIGHT_RE = re.compile(
     rf"{_ENDS_HERE_HI}(?! *\?)|\bthis (?:one|number) is (?:the )?(?:correct|right|new|current|active|fine|okay|ok)(?: one| number)?\b(?! *\?)", re.IGNORECASE)
 _CALL_HI = r"(?:call|calls|phone|fone|contact|message)"
 _ORDER_NOT_TO_CALL_RE = re.compile(
-    rf"[^,.!?;\u0964]*?\b(?:{_CALL_HI}(?: {_VERB_HI})? (?:mat|na)(?: (?:kiya )?{_VERB_HI})?|(?:mat|na) {_CALL_HI}(?: {_VERB_HI})?|(?:do not|don't|dont|never|stop) call(?:ing)?\b[^,.!?;\u0964]*)", re.IGNORECASE)
+    rf"\b(?:{_CALL_HI}(?: {_VERB_HI})? (?:mat|na)(?: (?:kiya )?{_VERB_HI})?|(?:mat|na) {_CALL_HI}(?: {_VERB_HI})?|(?:do not|don't|dont|never|stop) call(?:ing)?\b[^,.!?;\u0964]*)", re.IGNORECASE)
 #: The order names this number, every number, or the speaker without a number.
 _ORDER_NAMES_OURS_RE = re.compile(
     r"\b(?:is|iss|isi|yeh|ye|mere|mera)(?: (?:wal[ae]|waal[ae]|hi|bhi|apne|naye|new|current))*(?: (?:number|phone|mobile|no|line))?(?: (?:pe|par|pr))\b|\b(?:yahan|yaha|idhar)\b|"
@@ -1989,10 +1996,18 @@ def _without_the_other_number(said: str) -> str:
     if use is None and right is None:
         return said
 
-    if any(_ORDER_NAMES_OURS_RE.search(found[0]) for found in _ORDER_NOT_TO_CALL_RE.finditer(said)):
+    parts, behind = [], 0  # each order with the words before it in its clause
+    for found in _ORDER_NOT_TO_CALL_RE.finditer(said):
+        begin = behind + max(said[behind:found.start()].rfind(mark) for mark in ",.!?;\u0964") + 1
+        parts.append((begin, found.end()))
+        behind = found.end()
+    if any(_ORDER_NAMES_OURS_RE.search(said[begin:end]) for begin, end in parts):
         return said
     # "Yeh number sahi hai, par call mat karo" names no other number: a stop.
-    return _ORDER_NOT_TO_CALL_RE.sub(lambda found: " " if _ORDER_NAMES_ANOTHER_RE.search(found[0]) else found[0], said)
+    for begin, end in reversed(parts):
+        if _ORDER_NAMES_ANOTHER_RE.search(said[begin:end]):
+            said = f"{said[:begin]} {said[end:]}"
+    return said
 
 
 def without_another_number_in_hindi(text: Any) -> str:

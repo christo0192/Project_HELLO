@@ -72,6 +72,30 @@ class TheWordRule(unittest.TestCase):
                 self.assertNotEqual(phone.classify_inbound_midcall_withdrawal(text, shared=shared), phone.MIDCALL_OPT_OUT)
 
 
+class BesideAWishOfTheirOwn(unittest.TestCase):
+    """What the caller wants for themselves makes the order surer, not weaker."""
+
+    OWN = (
+        "I want to withdraw", "I want to withdraw my application", "I'd like to withdraw from the process", "I want to drop out", "Please cancel my application",
+        "I got a job", "I've already got a job now", "I'm not looking any more", "I'm not interested any more", "I don't want this job",
+        "I have accepted another offer", "I'm happy in my current job",
+    )
+
+    def test_the_stop_is_sure_during_the_questions(self):
+        for own in self.OWN:
+            for text in (f"Please stop calling me. {own}.", f"{own}. Please stop calling me.", f"{own}, so don't call me again.",
+                         f"Take me off your list, {own}."):
+                with self.subTest(text):
+                    self.assertEqual(phone.classify_outbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
+                    self.assertEqual(phone.classify_inbound_midcall_withdrawal(text, shared=shared), phone.MIDCALL_OPT_OUT)
+
+    def test_the_wish_alone_is_no_stop(self):
+        for text in ("I want to withdraw.", "Cancel my application.", "Customers say stop calling me, I want to cancel my application."):
+            with self.subTest(text):
+                self.assertNotEqual(phone.classify_outbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT)
+                self.assertNotEqual(phone.classify_inbound_midcall_withdrawal(text, shared=shared), phone.MIDCALL_OPT_OUT)
+
+
 class ThroughTheGate(wiring.TestIdentityJudgeThroughTheGate):
     async def _stopped(self, text, intent, *, inbound):
         if inbound:
