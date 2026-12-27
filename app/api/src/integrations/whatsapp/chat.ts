@@ -54,8 +54,9 @@ import {
   websiteLine,
   type ChatLanguage,
 } from './texts.js';
-import { isAiQuestion, withAiAnswer } from './ai-answer.js';
-import { CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, mayAskWhoSheIs, unansweredOf, withoutAiLine } from './natural-manners.js';
+import { isAiQuestion, withAiAnswer, type AiTurn } from './ai-answer.js';
+import { aiMention, withoutLife } from './small-talk.js';
+import { CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
 import { hinglishTextOf } from './texts-natural-draft.js';
 import { NATURAL_CALL_DONE_STATUS, NATURAL_CALL_HELD_STATUS } from './texts-natural.js';
 import {
@@ -1784,7 +1785,9 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     turn.p = p;
     aiQuestion = isAiQuestion(p.latest);
     // N70: asked in any message without an answer, in both chats; `act` when the words are what this turn does.
-    honest = (result, act) => withAiAnswer(result, { unanswered: p.unanswered, line: REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'handoff', code: 'ai_denial' } }, act);
+    // N107: and never a human life, in every chat.
+    const said: AiTurn = { unanswered: p.unanswered, line: REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'handoff', code: 'ai_denial' } };
+    honest = (result, act) => withoutLife(withAiAnswer(result, said, act), said);
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;
@@ -1853,9 +1856,9 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
       turn.from = pagesUsed(fromRaw, p.pages);
       answer = { ...answer, reply: withoutPageRefs(answer.reply, p.pages) };
     }
-    // M066 release C (N48): not asked, she does not say she is an AI. Nothing else left: the no-detail line.
-    if (p.natural !== null && answer.reply.trim() !== '' && !mayAskWhoSheIs(p.unanswered) && !p.unanswered.some(isAiQuestion)) {
-      const words = withoutAiLine(answer.reply.replace(/\s+/g, ' '), sentencesOf);
+    // M066 (N48, N106, N108): not asked, and nobody means her: she does not say she is an AI. No answer left: the no-detail line.
+    if (p.natural !== null && answer.reply.trim() !== '') {
+      const words = aiMention(answer.reply.replace(/\s+/g, ' '), { unanswered: p.unanswered, asks: candidateAsked, sentencesOf });
       if (words === null && answer.action === 'reply') return { kind: 'handoff', code: 'ai_line_only' };
       answer = { ...answer, reply: words ?? '' };
     }

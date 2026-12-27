@@ -85,8 +85,9 @@ import {
 } from './knowledge.js';
 import { PAGES_VERSION_SUFFIX, pageShiftText, pagesForPrompt, pagesUsed, saysShiftHours, withoutPageRefs, type SourcePage } from './source-pages.js';
 import { pageReplyCheck } from './source-reply-check.js';
-import { isAiQuestion, withAiAnswer } from './ai-answer.js';
-import { CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, mayAskWhoSheIs, unansweredOf, withoutAiLine } from './natural-manners.js';
+import { isAiQuestion, withAiAnswer, type AiTurn } from './ai-answer.js';
+import { aiMention, withoutLife } from './small-talk.js';
+import { CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
 
 // ---------------------------------------------------------------------------------------------
 // Interface (C:/tmp/m051-whatsapp-both/if-words.md)
@@ -787,7 +788,9 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     if ('code' in p) return { kind: 'fallback', code: p.code };
     turn.p = p;
     // N70: as Christy's, with Lexy's own approved line.
-    honest = (result, act) => withAiAnswer(result, { unanswered: p.unanswered, line: LEXY_REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'unknown', topic: 'other', code: 'ai_denial' } }, act);
+    // N107: and never a human life, in every chat.
+    const said: AiTurn = { unanswered: p.unanswered, line: LEXY_REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'unknown', topic: 'other', code: 'ai_denial' } };
+    honest = (result, act) => withoutLife(withAiAnswer(result, said, act), said);
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;
@@ -818,9 +821,9 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     // M067 (S2): which pages the answer came from, and no page id in the words themselves.
     turn.from = pagesUsed(raw, p.pages);
     let text = withoutPageRefs(answer.reply, p.pages).replace(/\s+/g, ' ').trim();
-    // M066 release C (N48): not asked, she does not say she is an AI. Nothing else left: the no-detail line.
-    if (p.natural && text !== '' && !mayAskWhoSheIs(p.unanswered) && !p.unanswered.some(isAiQuestion)) {
-      const words = withoutAiLine(text, sentencesOf);
+    // M066 (N48, N106, N108): not asked, and nobody means her: she does not say she is an AI. No answer left: the no-detail line.
+    if (p.natural && text !== '') {
+      const words = aiMention(text, { unanswered: p.unanswered, asks: candidateAsked, sentencesOf });
       if (words === null && action === 'reply') return { kind: 'unknown', topic: topicOf(readTopic(raw)), code: 'ai_line_only' };
       text = words ?? '';
     }

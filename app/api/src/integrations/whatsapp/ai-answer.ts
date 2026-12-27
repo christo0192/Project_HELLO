@@ -143,7 +143,7 @@ const SPELLED: Readonly<Record<string, string>> = Object.freeze({
 });
 
 /** The sentence in plain small words, commas and marks kept. */
-function plainOf(sentence: string): string {
+export function plainOf(sentence: string): string {
   return sentence.normalize('NFC').toLowerCase().replace(/[‘’ʼ`´]/g, "'").replace(/[*_~"“”]/g, '').replace(/[\p{Extended_Pictographic}\u{FE0F}\u{1F3FB}-\u{1F3FF}]+/gu, ' . ')
     .replace(/\b(?:can't)/g, 'can not').replace(/\bwon't\b/g, 'will not').replace(/\blet's\b/g, 'let us').replace(/n't\b/g, ' not')
     .replace(/'m\b/g, ' am').replace(/'re\b/g, ' are').replace(/'ve\b/g, ' have').replace(/'ll\b/g, ' will').replace(/\b(it|this|that|there|here|he|she|who|what|name)'s\b/g, '$1 is').replace(/'d\b/g, ' would').replace(/'s\b/g, 's')
