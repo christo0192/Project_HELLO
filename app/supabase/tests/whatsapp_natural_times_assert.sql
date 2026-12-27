@@ -57,6 +57,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T00 posture and switch (N47)
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T00_N47_switch'; r record; n integer := 0; c screening_v2.whatsapp_control%rowtype; v jsonb;
 begin
@@ -92,6 +93,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T01 (N47) natural chat alone never sends anything of this release: the same answers and rows as without the wish
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T01_N47_times_off'; e uuid; d integer := 3; who text; w jsonb; a jsonb; b jsonb; i jsonb; k text;
 begin
@@ -131,6 +133,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T02 (N16, N18) a window: the hold, the three buttons, the tap
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T02_N16_window'; e uuid; d integer := 30; q jsonb; day text; k text; r text;
 begin
@@ -195,6 +198,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T03 (N17) one free time, quarter hours, none, a refused time, a sentence nobody can read, an exact time
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T03_N17_kinds'; e uuid; d integer := 60; q jsonb; day text;
 begin
@@ -265,6 +269,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T04 cold applications: a hold only when the call may go out; a wish is no consent; the tap is
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T04_cold'; e uuid; d integer := 100; q jsonb; k text;
 begin
@@ -288,6 +293,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T05 "don't call me before 6" is a time; every other STOP phrase stays the STOP question
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T05_stop_wins'; e uuid; o uuid; d integer := 120; q jsonb; k text;
 begin
@@ -334,6 +340,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T06 two applications: the hold covers both at once; the choice gets the times
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T06_two_roles'; a uuid; b uuid; d integer := 170; q jsonb; k text; e uuid; o uuid;
 begin
@@ -393,6 +400,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T07 a colleague in the chat, a burst, the phone ringing, the call done, "not interested?" open
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T07_other_states'; e uuid; d integer := 230; q jsonb; r jsonb; v timestamptz;
 begin
@@ -452,6 +460,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T08 a soft no: one line, once in 7 days; it books, holds and closes nothing
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T08_soft_no'; e uuid; b uuid; d integer := 260; q jsonb; k text; soft constant jsonb := '{"text":"will let you know","class":"other","nat":{"v":1,"soft":true}}'; g text;
 begin
@@ -491,6 +500,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T09 the hold beside release A's rules (N63 to N66)
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T09_N63_hold'; e uuid; d integer := 400; q jsonb; k text; w jsonb; x integer; v timestamptz; z integer;
 begin
@@ -557,6 +567,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T13 (N88, N90) which application: only one that can still be called; "not today" and "not before <day>"
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T13_N88_N90'; e uuid; b uuid; d integer := 700; n integer := 0; k text; w text; q jsonb; x integer;
 begin
@@ -637,6 +648,7 @@ begin
   return v;
 end;
 $$;
+call _wn.count_rows();
 do $$
 declare s constant text := 'T14_N97_N98'; e uuid; b uuid; v uuid; d integer := 1300; n integer := 0; i integer; x integer; y integer; k text; q jsonb; it jsonb; t timestamptz; c text;
 begin
@@ -744,6 +756,7 @@ begin
   return q;
 end;
 $$;
+call _wn.count_rows();
 do $$
 declare s constant text := 'T15_N103'; e uuid; b uuid; d integer := 1500; n integer := 0; q jsonb; it jsonb; k text; m boolean; f text; at17 timestamptz; c text;
   press constant jsonb := '{"tap":true,"label":"Call me now"}';
@@ -876,6 +889,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T16 (N112) a second "no" after a press; a named exact time while the team is in the chat; the call the team booked
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T16_N112'; e uuid; b uuid; d integer := 1900; n integer := 0; q jsonb; k text; r text; m boolean; f text; at17 timestamptz;
   press constant jsonb := '{"tap":true,"label":"Call me now"}';
@@ -971,6 +985,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T17 (N112, item 6) our "I don't have that detail" line offers more about the role: a "no" to it is a goodbye
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T17_N112_no_detail'; e uuid; d integer := 2200; n integer := 0; q jsonb; i jsonb; x text; w text; b text; at0 timestamptz;
 begin
@@ -1034,6 +1049,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T18 (N112, item 7) a typed "no" after "Not interested" and a later press or booking: the call can go out, so we ask
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T18_N112_typed_no'; e uuid; d integer := 2400; n integer := 0; q jsonb; r text; w text; k text; f text; at17 timestamptz; t jsonb;
   press constant jsonb := '{"tap":true,"label":"Call me now"}';
@@ -1132,6 +1148,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T19 (N128) after a "no" whose call was freed: true sentences, the newest "no" counts, and the team is told
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T19_N128_second_no'; e uuid; e2 uuid; d integer := 2800; n integer := 0; q jsonb; r text; w text; k text; f text; at17 timestamptz; h boolean;
   press constant jsonb := '{"tap":true,"label":"Call me now"}';
@@ -1238,7 +1255,7 @@ create function _wn.hi(p_on boolean) returns void language sql as $$
   update screening_v2.whatsapp_control set natural_hinglish_on = p_on where control_key = 'default';
 $$;
 create function _wn.voice_of(p_eng uuid) returns text language sql stable as $$
-  select m.voice from screening_v2.whatsapp_messages m where m.thread_id = _wn.tid(p_eng) and m.purpose = 'reply'
+  select m.voice from screening_v2.whatsapp_messages m where m.thread_id = (select _wn.tid(p_eng)) and m.purpose = 'reply'
    order by m.created_at desc, m.id desc limit 1;
 $$;
 -- One message of theirs, with the 24-hour window it opens: without it our question would not be sent.
@@ -1247,6 +1264,7 @@ create function _wn.typed(p_eng uuid, p_text text, p_at timestamptz, p_kind text
   update screening_v2.whatsapp_threads set last_inbound_at = p_at where id = _wn.tid(p_eng);
 $$;
 
+call _wn.count_rows();
 do $$
 declare
   s text := 'T10_N47_hinglish';
@@ -1354,12 +1372,13 @@ $$;
 create function _wn.sent(p_eng uuid, p_from timestamptz) returns text language sql stable as $$
   select coalesce(string_agg(m.reply_code || ':' || m.led || ':' || coalesce(c.body, '-'), '|' order by m.created_at, m.id), '')
     from screening_v2.whatsapp_messages m left join screening_v2.whatsapp_chat_messages c on c.id = m.chat_message_id
-   where m.thread_id = _wn.tid(p_eng) and m.purpose = 'reply' and m.created_at >= p_from;
+   where m.thread_id = (select _wn.tid(p_eng)) and m.purpose = 'reply' and m.created_at >= p_from;
 $$;
 create function _wn.ask(p_eng uuid, p_text text, p_at timestamptz) returns void language sql as $$
   select _wn.item(p_eng, jsonb_build_object('text', p_text, 'class', 'other', 'nat', '{"v":1}'::jsonb), p_at);
 $$;
 
+call _wn.count_rows();
 do $$
 declare
   s text := 'T11_N70_ai_line';
@@ -1461,6 +1480,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- T12 (N81, no switch) "Not interested": no call planned or booked before it goes out, whoever booked it
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'T12_N81_said_no'; e uuid; v uuid; d integer := 700; n integer := 0; q jsonb; src text; k text; m boolean; b boolean; f text; at17 timestamptz;
 begin
@@ -1534,6 +1554,7 @@ begin
 end;
 $$;
 
+call _wn.count_rows();
 do $$
 declare n integer;
 begin

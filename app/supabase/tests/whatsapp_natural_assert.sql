@@ -160,33 +160,30 @@ create function _wn.next_at(p_eng uuid) returns timestamptz language sql stable 
   select next_eligible_at from screening_v2.phone_engagements where id = p_eng;
 $$;
 create function _wn.thread(p_eng uuid) returns screening_v2.whatsapp_threads language sql stable as $$
-  select t.* from screening_v2.whatsapp_threads t where t.application_link_id = _wn.link_of(p_eng);
+  select t.* from screening_v2.whatsapp_threads t where t.application_link_id = (select _wn.link_of(p_eng));
 $$;
 create function _wn.tid(p_eng uuid) returns uuid language sql stable as $$
-  select t.id from screening_v2.whatsapp_threads t where t.application_link_id = _wn.link_of(p_eng);
+  select t.id from screening_v2.whatsapp_threads t where t.application_link_id = (select _wn.link_of(p_eng));
 $$;
 create function _wn.gate(p_eng uuid, p_now timestamptz, p_kind text default 'initial') returns text language sql stable as $$
   select screening_v2.phone_whatsapp_gate(p_eng, p_kind, p_now);
 $$;
+-- The replies are read by their thread's index, without a join (see _wn.count_rows).
 create function _wn.replies(p_eng uuid, p_code text) returns integer language sql stable as $$
   select count(*)::integer from screening_v2.whatsapp_messages m
-    join screening_v2.whatsapp_threads t on t.id = m.thread_id
-   where t.application_link_id = _wn.link_of(p_eng) and m.purpose = 'reply' and m.reply_code = p_code;
+   where m.thread_id = (select _wn.tid(p_eng)) and m.purpose = 'reply' and m.reply_code = p_code;
 $$;
 create function _wn.replies_like(p_eng uuid, p_prefix text) returns integer language sql stable as $$
   select count(*)::integer from screening_v2.whatsapp_messages m
-    join screening_v2.whatsapp_threads t on t.id = m.thread_id
-   where t.application_link_id = _wn.link_of(p_eng) and m.purpose = 'reply' and m.reply_code like p_prefix || '%';
+   where m.thread_id = (select _wn.tid(p_eng)) and m.purpose = 'reply' and m.reply_code like p_prefix || '%';
 $$;
 create function _wn.all_replies(p_eng uuid) returns integer language sql stable as $$
   select count(*)::integer from screening_v2.whatsapp_messages m
-    join screening_v2.whatsapp_threads t on t.id = m.thread_id
-   where t.application_link_id = _wn.link_of(p_eng) and m.purpose = 'reply';
+   where m.thread_id = (select _wn.tid(p_eng)) and m.purpose = 'reply';
 $$;
 create function _wn.last_reply(p_eng uuid) returns text language sql stable as $$
   select m.reply_code from screening_v2.whatsapp_messages m
-    join screening_v2.whatsapp_threads t on t.id = m.thread_id
-   where t.application_link_id = _wn.link_of(p_eng) and m.purpose = 'reply'
+   where m.thread_id = (select _wn.tid(p_eng)) and m.purpose = 'reply'
    order by m.created_at desc, m.id desc limit 1;
 $$;
 -- The live appointment of the cycle (any source), and the count of live ones.
@@ -263,15 +260,18 @@ $$;
 create function _wn.beat(p_now timestamptz) returns void language sql as $$
   select null::void from (select screening_v2.whatsapp_heartbeat(p_now)) x;
 $$;
--- Every live booking and every waiting or booked cycle out of the next scenario's way.
+-- Every live booking and every waiting or booked cycle out of the next scenario's way. Only rows that need it: a row
+-- written again leaves its old version behind until the transaction ends.
 create function _wn.quiet() returns void language sql as $$
   update screening_v2.phone_appointments set status = 'cancelled', cancel_reason = 'test', version = version + 1
    where status in ('scheduled', 'confirmed');
   update screening_v2.phone_engagements
      set state = 'cancelled', state_reason = 'test', terminal_at = _wn.at(0)
    where terminal_at is null and state in ('pending_prereqs', 'eligible', 'awaiting_retry', 'scheduled');
-  update screening_v2.whatsapp_threads set chat_pending_at = null, chat_lease_until = null, chat_claimed_at = null;
-  update screening_v2.whatsapp_lexy_invites set chat_pending_at = null, chat_lease_until = null, chat_claimed_at = null;
+  update screening_v2.whatsapp_threads set chat_pending_at = null, chat_lease_until = null, chat_claimed_at = null
+   where chat_pending_at is not null or chat_lease_until is not null or chat_claimed_at is not null;
+  update screening_v2.whatsapp_lexy_invites set chat_pending_at = null, chat_lease_until = null, chat_claimed_at = null
+   where chat_pending_at is not null or chat_lease_until is not null or chat_claimed_at is not null;
 $$;
 
 create function _wn.send_all(p_now timestamptz)
@@ -394,7 +394,7 @@ create function _wn.keys(r jsonb) returns text language sql immutable as $$
   select coalesce(string_agg(k || '=' || v, ',' order by k), '-') from jsonb_each_text(r -> 'actions') x(k, v);
 $$;
 create function _wn.waits(p_eng uuid) returns integer language sql stable as $$
-  select count(*)::integer from screening_v2.whatsapp_chat_messages cm where cm.thread_id = _wn.tid(p_eng) and cm.awaiting;
+  select count(*)::integer from screening_v2.whatsapp_chat_messages cm where cm.thread_id = (select _wn.tid(p_eng)) and cm.awaiting;
 $$;
 create function _wn.claim(p_now timestamptz) returns jsonb language sql as $$
   select screening_v2.whatsapp_natural_claim(p_now, 5, 300);
@@ -451,7 +451,7 @@ begin
 end;
 $$;
 create function _wn.inv(p_eng uuid) returns screening_v2.whatsapp_lexy_invites language sql stable as $$
-  select i.* from screening_v2.whatsapp_lexy_invites i where i.thread_id = _wn.tid(p_eng);
+  select i.* from screening_v2.whatsapp_lexy_invites i where i.thread_id = (select _wn.tid(p_eng));
 $$;
 create function _wn.lclaim(p_now timestamptz) returns jsonb language sql as $$
   select screening_v2.whatsapp_natural_lexy_claim(p_now, 5, 300);
@@ -461,19 +461,19 @@ create function _wn.world(p_eng uuid) returns jsonb language sql stable as $$
   select jsonb_build_object(
     'threads', (select jsonb_agg(to_jsonb(t) - array['id', 'chat_first_at', 'chat_claimed_at', 'chat_claim_seq', 'chat_discards',
                                                      'role_slot', 'role_until'] order by t.created_at, t.lane, t.id)
-                  from screening_v2.whatsapp_threads t where t.recipient_sha256 = _wn.digest_of(p_eng)),
+                  from screening_v2.whatsapp_threads t where t.recipient_sha256 = (select _wn.digest_of(p_eng))),
     'invites', (select jsonb_agg(to_jsonb(i) - array['id', 'chat_first_at', 'chat_claimed_at', 'chat_claim_seq', 'chat_discards'] order by i.id)
                   from screening_v2.whatsapp_lexy_invites i join screening_v2.whatsapp_threads t on t.id = i.thread_id
-                 where t.recipient_sha256 = _wn.digest_of(p_eng)),
+                 where t.recipient_sha256 = (select _wn.digest_of(p_eng))),
     'replies', (select jsonb_agg(jsonb_build_array(t.lane, m.purpose, m.reply_code, m.status, m.created_at, m.voice)
                                  order by m.created_at, m.reply_code, t.lane)
                   from screening_v2.whatsapp_messages m join screening_v2.whatsapp_threads t on t.id = m.thread_id
-                 where t.recipient_sha256 = _wn.digest_of(p_eng)),
+                 where t.recipient_sha256 = (select _wn.digest_of(p_eng))),
     'chat', (select jsonb_agg(jsonb_build_array(c.direction, c.kind, c.body, c.created_at) order by c.created_at, c.body)
                from screening_v2.whatsapp_chat_messages c join screening_v2.whatsapp_threads t on t.id = c.thread_id
-              where t.recipient_sha256 = _wn.digest_of(p_eng)),
+              where t.recipient_sha256 = (select _wn.digest_of(p_eng))),
     'cycles', (select jsonb_agg(jsonb_build_array(e.state, e.state_reason, e.next_eligible_at) order by e.id)
-                 from screening_v2.phone_engagements e where e.candidate_id = _wn.cand_of(p_eng)));
+                 from screening_v2.phone_engagements e where e.candidate_id = (select _wn.cand_of(p_eng))));
 $$;
 create function _wn.try(p_eng uuid, p_item jsonb, p_at timestamptz) returns jsonb language plpgsql as $$
 declare r jsonb;
@@ -503,7 +503,7 @@ declare
   v_used integer;
   v_true boolean;
 begin
-  select x.* into e from screening_v2.phone_engagements x where x.application_link_id = _wn.link_of(p_eng)
+  select x.* into e from screening_v2.phone_engagements x where x.application_link_id = (select _wn.link_of(p_eng))
    order by x.cycle_number desc, x.created_at desc, x.id desc limit 1;
   v_ap := (_wn.live(e.id)).id is not null;
   v_kind := case when v_ap then 'scheduled' when e.state = 'reconnecting' then 'reconnect' else 'initial' end;
@@ -537,11 +537,25 @@ begin
   return concat_ws(' ', 'untrue:', coalesce(c, '-'), 'state', e.state, 'now', v_now, 'day', v_day, 'next', v_next, 'booked', v_ap, 'used', v_used, case when v_true is null then '(no rule for this code)' end);
 end;
 $$;
+-- Before every scenario group: count the rows as they are now. These files run in ONE long transaction, and the server's
+-- own analyze counts none of its rows: if it passed by, every plan was made for empty tables and the everyday times took
+-- 16 to over 40 minutes instead of half a minute. Ours counts them, and holds the tables until the transaction ends, so
+-- the server's own cannot come between.
+create procedure _wn.count_rows() language plpgsql as $$
+begin
+  analyze screening_v2.ashby_job_mappings, screening_v2.ashby_application_links, screening_v2.ashby_resume_ingestions,
+    screening_v2.candidates, screening_v2.phone_engagements, screening_v2.phone_appointments,
+    screening_v2.phone_call_attempts, screening_v2.phone_suppressions, screening_v2.whatsapp_threads,
+    screening_v2.whatsapp_messages, screening_v2.whatsapp_chat_messages, screening_v2.whatsapp_inbound_receipts,
+    screening_v2.whatsapp_lexy_invites;
+end;
+$$;
 -- @helpers end
 
 -- ═════════════════════════════════════════════════════════════════════
 -- S00 posture, S01 switch.
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S00_N14_posture'; r record; n integer := 0; c screening_v2.whatsapp_control%rowtype; v jsonb;
 begin
@@ -559,6 +573,7 @@ begin
   perform _wn.ok(s, 'count', n >= 47, n::text);   -- 47 of 0260; the rest is 0261 (its own file)
 end;
 $$;
+call _wn.count_rows();
 do $$
 declare s constant text := 'S01_N13_switch'; c screening_v2.whatsapp_control%rowtype; v jsonb; n integer;
 begin
@@ -580,6 +595,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S02 (N13) one arm off: exactly today's answers and rows.
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S02_N13_off_is_today'; e uuid; w text; a jsonb; b jsonb; c jsonb; who text; d integer := 1; q jsonb;
 begin
@@ -620,6 +636,7 @@ end;
 $$;
 
 -- The claims and settles pass through while off: same items, same marks on nothing.
+call _wn.count_rows();
 do $$
 declare s constant text := 'S02_N13_off_turn'; e uuid; r jsonb; i jsonb; d constant integer := 7; t screening_v2.whatsapp_threads%rowtype;
 begin
@@ -642,6 +659,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S03 (N3, N4, m3) Christy: a message during the writing; one discard; two workers; ends.
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S03_christy_turn'; e uuid; r jsonb; i jsonb; j jsonb; k jsonb; d constant integer := 8; t screening_v2.whatsapp_threads%rowtype;
         x timestamptz; n integer;
@@ -704,6 +722,7 @@ begin
 end;
 $$;
 
+call _wn.count_rows();
 do $$
 declare s constant text := 'S03_ends_while_writing'; e uuid; r jsonb; i jsonb; d integer := 9; t screening_v2.whatsapp_threads%rowtype; n integer; x timestamptz;
 begin
@@ -754,6 +773,7 @@ end;
 $$;
 
 -- N3: the phone rings while she writes.
+call _wn.count_rows();
 do $$
 declare s constant text := 'S05_N3_calling'; e uuid; r jsonb; i jsonb; d integer := 14; t screening_v2.whatsapp_threads%rowtype; x timestamptz; a uuid; n integer;
 begin
@@ -786,6 +806,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S04 (N2) Lexy: the same turn, the marks on the invite.
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S04_N2_lexy_turn'; e uuid; r jsonb; i jsonb; j jsonb; d integer := 15; v screening_v2.whatsapp_lexy_invites%rowtype; x timestamptz; n integer;
         t screening_v2.whatsapp_threads%rowtype;
@@ -837,6 +858,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S09 cold question: consent only for the call just asked about (N5).
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S09_cold'; e uuid; r jsonb; d integer := 16; w text; x timestamptz; q jsonb;
 begin
@@ -901,6 +923,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S10 (N6) "Are you not interested in this role?"
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S10_N6_not_interested'; e uuid; d integer := 18; w text; q jsonb; t jsonb; lane text;
 begin
@@ -933,6 +956,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S11 (N7) "Do you want us to stop all calls and messages?"
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S11_N7_stop_question'; e uuid; d integer := 21; w text; q jsonb; t jsonb; b jsonb;
 begin
@@ -969,6 +993,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S12 booking questions.
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S12_book'; e uuid; d integer := 22; w text; q jsonb; t jsonb; r jsonb; slot timestamptz; lane text; n integer;
 begin
@@ -1012,6 +1037,7 @@ begin
   end loop;
 end;
 $$;
+call _wn.count_rows();
 do $$
 declare s constant text := 'S12_book_stale'; e uuid; d integer := 25; q jsonb; r jsonb; slot timestamptz; w text;
 begin
@@ -1043,6 +1069,7 @@ begin
 end;
 $$;
 
+call _wn.count_rows();
 do $$
 declare s constant text := 'S12_N5_fresh'; e uuid; b uuid; d integer := 101; q jsonb; r jsonb; slot timestamptz; w text;
 begin
@@ -1080,6 +1107,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S13 the call questions.
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S13_call'; e uuid; d integer := 30; w text; q jsonb; code text;
 begin
@@ -1148,6 +1176,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S14 after the screening call; ended otherwise.
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S14_done'; e uuid; d integer := 35; w text; q jsonb; r jsonb; code text;
 begin
@@ -1188,6 +1217,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S16 two applications on one number.
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S16_two_roles'; a uuid; b uuid; d integer := 40; q jsonb; r jsonb; body text; i jsonb; w text; m text; x timestamptz;
 begin
@@ -1235,6 +1265,7 @@ begin
   perform _wn.ok(s, 'newest_question_wins', _wn.keys(r) = 'book_take_ok=1' and (_wn.live(b)).id is not null and (_wn.live(a)).id is null, r::text);
 end;
 $$;
+call _wn.count_rows();
 do $$
 declare s constant text := 'S16_one_open'; a uuid; b uuid; l uuid; d integer := 42; q jsonb; r jsonb; x text;
 begin
@@ -1266,6 +1297,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S17 media, S18 reactions, S19 staff and pause.
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S17_media'; e uuid; d integer := 45; r jsonb; q jsonb; n integer; m text; b text;
 begin
@@ -1287,6 +1319,7 @@ begin
   perform _wn.ok(s, 'question_mark_is_chat', _wn.keys(r) = 'chat=1', r::text);
 end;
 $$;
+call _wn.count_rows();
 do $$
 declare s constant text := 'S18_N11_reaction'; e uuid; d integer := 46; r jsonb; n integer; m text; f jsonb;
 begin
@@ -1310,6 +1343,7 @@ begin
   perform _wn.ok(s, 'yes_still_books', _wn.keys(r) = 'book_take_ok=1', r::text);
 end;
 $$;
+call _wn.count_rows();
 do $$
 declare s constant text := 'S19_quiet_paused'; e uuid; d integer := 47; r jsonb; q jsonb; n integer;
 begin
@@ -1350,6 +1384,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S22 Lexy's words.
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S22_lexy_words'; e uuid; d integer := 50; q jsonb; r jsonb; w text;
 begin
@@ -1398,6 +1433,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S23 the words: which chat endings ask "anything else?".
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S23_else_form'; x text;
 begin
@@ -1441,6 +1477,7 @@ begin
 end;
 $$;
 
+call _wn.count_rows();
 do $$
 declare s constant text := 'S24_N25_hold'; e uuid; o uuid; d integer := 150; q jsonb; t jsonb; k text; w text; r jsonb;
         slot timestamptz; at0 timestamptz; lim timestamptz; src text; ap screening_v2.phone_appointments%rowtype; v_off text; v_n integer;
@@ -1607,6 +1644,7 @@ $$;
 
 -- a "Yes, call me now" tap, then "no": the follow-up of the tap ("I couldn't call you", "I'll call you soon") stays
 -- away while the question is open; the same for a tap on the other application of a number asked about STOP
+call _wn.count_rows();
 do $$
 declare s constant text := 'S24b_tap_followup'; e uuid; b uuid; d integer := 200; w text;
 begin
@@ -1639,6 +1677,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S25 (N26) an open "stop all calls and messages?" holds every application of the number
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S25_N26_line_hold'; a uuid; b uuid; x uuid; d integer := 210; q jsonb; k text; w text; slot timestamptz; r jsonb; n integer; lim timestamptz;
 begin
@@ -1733,6 +1772,7 @@ create function _wn.asked(p_eng uuid, p_code text) returns integer language sql 
   select count(*)::integer from screening_v2.whatsapp_messages m join screening_v2.whatsapp_threads t on t.id = m.thread_id
    where t.recipient_sha256 = _wn.digest_of(p_eng) and m.reply_code = p_code;
 $$;
+call _wn.count_rows();
 do $$
 declare s constant text := 'S26_N28_after_the_role_question'; a uuid; b uuid; d integer := 230; n integer := 0; q jsonb; r jsonb; v text; f text; w text;
 begin
@@ -1816,6 +1856,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S27 (N30, N31) a wish typed before the question, and a wish typed under the other application's question
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S27_N30_N31_wishes'; e uuid; a uuid; b uuid; d integer := 240; q jsonb; w text; t jsonb;
 begin
@@ -1876,6 +1917,7 @@ $$;
 create function _wn.switch_off(p_at timestamptz) returns jsonb language sql as $$
   select screening_v2.set_whatsapp_natural_switch(false, (select c.version from screening_v2.whatsapp_control c where c.control_key = 'default'), null, p_at);
 $$;
+call _wn.count_rows();
 do $$
 declare s constant text := 'S28_unanswered'; e uuid; o uuid; d integer := 250; n integer := 0; q jsonb; r jsonb; w text; said boolean; lim timestamptz; mode text; c integer;
 begin
@@ -1983,6 +2025,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S29 (N35, N36, N37, N38) true words
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S29_true_words'; e uuid; a uuid; b uuid; d integer := 310; q jsonb; r jsonb; w text; k text; i integer; m uuid;
 begin
@@ -2064,6 +2107,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S30 (N45) a warm "no" holds the call as well: never closed by time, freed only by an answer
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S30_N45_warm_no'; e uuid; d integer := 420; n integer := 0; q jsonb; k text; w text; c integer;
 begin
@@ -2139,6 +2183,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S31 (N39 to N42, N44) a time before the role question, answered marks, the ended call, thumbs, the time asked again
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S31_round_two'; e uuid; a uuid; b uuid; d integer := 500; n integer := 0; q jsonb; r jsonb; w text; at_ jsonb; m uuid;
 begin
@@ -2251,6 +2296,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S32 (N52 to N58) the second review: a later word, a person asked for, the words that close or stop
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S32_third_round'; e uuid; e2 uuid; a uuid; b uuid; c uuid; d integer := 620; n integer := 0; q jsonb; r jsonb;
         k text; l text; w text; f text; it jsonb;
@@ -2445,6 +2491,7 @@ $$;
 create function _wn.sec(p_day integer, p_min integer, p_sec integer) returns timestamptz language sql immutable as $$
   select _wn.at(p_day, p_min) + make_interval(secs => p_sec);
 $$;
+call _wn.count_rows();
 do $$
 declare s constant text := 'S33_never_silent'; e uuid; a uuid; b uuid; d integer := 900; n integer := 0; q jsonb; r jsonb;
         k text; l text; w text; f text; it jsonb; x integer; y integer; btn jsonb; m text;
@@ -2720,6 +2767,7 @@ begin
   return v;
 end;
 $$;
+call _wn.count_rows();
 do $$
 declare s constant text := 'S34_N27_rang_in'; e uuid; b uuid; v uuid; d integer := 1500; n integer := 0; f text; l text; m text; w text;
         q jsonb; r jsonb; i jsonb; it jsonb; x integer; c screening_v2.phone_engagements%rowtype; wish boolean;
@@ -2885,6 +2933,7 @@ $$;
 create function _wn.press(p_eng uuid, p_at timestamptz) returns jsonb language sql as $$
   select _wn.tap_btn(p_eng, 'yes', p_at, '{"tap":true,"label":"Call me now"}');
 $$;
+call _wn.count_rows();
 do $$
 declare s constant text := 'S35_true_words'; e uuid; b uuid; c uuid; x uuid; d integer := 2100; n integer := 0; q jsonb; f text; k text; l text; w text;
         m integer; it jsonb;
@@ -3055,6 +3104,7 @@ $$;
 -- ═════════════════════════════════════════════════════════════════════
 -- S36 (N76) switched off while "Are you not interested?" is open: a typed yes frees no warm call
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S36_N76_yes_while_off'; e uuid; d integer := 2600; n integer := 0; q jsonb; m text; w text; f text; v integer; x integer; it jsonb;
 begin
@@ -3111,6 +3161,7 @@ $$;
 -- S37 (N82 to N86) the third review: a press from before the "no", a press after it, a dropped call during a halt,
 -- another application called today, a time typed during the call
 -- ═════════════════════════════════════════════════════════════════════
+call _wn.count_rows();
 do $$
 declare s constant text := 'S37_third_review'; e uuid; b uuid; d integer := 3000; n integer := 0; q jsonb; f text; k text; l text; m integer; i integer; t timestamptz; it jsonb; r jsonb;
 begin
@@ -3241,6 +3292,7 @@ begin
 end;
 $$;
 
+call _wn.count_rows();
 do $$
 declare n integer;
 begin
