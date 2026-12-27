@@ -44,7 +44,7 @@ const MAX_WAIT_MINUTES = 48 * 60;
 const HOLD_DAYS = 7;
 
 /** Hindi words in Devanagari, as the Latin words read below. */
-const HINDI: Readonly<Record<string, string>> = Object.freeze({
+export const HINDI: Readonly<Record<string, string>> = Object.freeze({
   'शाम': 'shaam', 'सुबह': 'subah', 'दोपहर': 'dopahar', 'रात': 'raat', 'आज': 'aaj', 'कल': 'kal', 'परसों': 'parso', 'बजे': 'baje',
   'के': 'ke', 'को': 'ko', 'से': 'se', 'बाद': 'baad', 'पहले': 'pehle', 'बीच': 'beech', 'तक': 'tak', 'नहीं': 'nahi', 'मत': 'mat',
   'कॉल': 'call', 'फोन': 'phone', 'करो': 'karo', 'करना': 'karna', 'कर': 'kar', 'दो': 'do', 'लो': 'lo', 'दीजिए': 'dijiye', 'कीजिए': 'kijiye',
@@ -57,7 +57,7 @@ const HINDI: Readonly<Record<string, string>> = Object.freeze({
   'मैं': 'main', 'हूँ': 'hoon', 'हूं': 'hoon', 'फ्री': 'free', 'या': 'ya', 'और': 'aur', 'ही': 'hi', 'अभी': 'abhi', 'दिन': 'din', 'कभी': 'kabhi', 'भी': 'bhi',
 });
 
-const SPELLING: Readonly<Record<string, string>> = Object.freeze({
+export const SPELLING: Readonly<Record<string, string>> = Object.freeze({
   tmrw: 'tomorrow', tmr: 'tomorrow', tmw: 'tomorrow', tomorow: 'tomorrow', tommorow: 'tomorrow', tommorrow: 'tomorrow', tomorrw: 'tomorrow',
   aftr: 'after', aftre: 'after', aft: 'after', post: 'after', bfr: 'before', befor: 'before', b4: 'before',
   evng: 'evening', eve: 'evening', evenin: 'evening', evening: 'evening', mrng: 'morning', mrning: 'morning', mornin: 'morning', aftrnoon: 'afternoon',
