@@ -826,7 +826,7 @@ def leaves_the_calls_open(text: Any) -> bool:
 _OUR_LIST_HINDI_RE = re.compile(
     r"\b(?P<what>(?:mera|mere|hamara|mujhe) (?:(?:naam|name|number|details) )?(?:ko )?)(?:aapki |aapke |apni |is |iss )?(?:candidates?|recruitment|recruiting|hiring|hr|job|jobs|company|call|calls|calling|interview)(?: (?:wali|wale|ki|ke))? list se\b", re.IGNORECASE)
 _WILL_YOU_AFTER_RE = re.compile(
-    r"\b(?:will|would|do|are) you(?: people| guys| all)? (?:going to |ever )?stop (?:calling|phoning|ringing|contacting)\b[^.!?]*\b(?:after|if|once|when|then)\b[^.!?]*\?", re.IGNORECASE)
+    r"\b(?:will|would) you (?:please |ever )?stop (?:calling|phoning|ringing|contacting)\b[^.!?]*\b(?:after|if|once|when|then)\b[^.!?]*\?", re.IGNORECASE)
 
 
 def asks_whether_it_stops_then(text: Any) -> bool:
