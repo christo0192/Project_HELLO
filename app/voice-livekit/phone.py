@@ -10098,15 +10098,23 @@ async def run_phone_gate(
         routed = await _identity_route(answer, stage="reask")
         if isinstance(routed, PhoneGateResult):
             return routed
+        if routed == PHONE_IDENTITY_SELF and phone_inbound.says_it_is_them(answer, inbound_names):
+            return routed  # "Yes, speaking. Sorry, she's my little one."
         if phone_inbound.about_them(answer, inbound_names) and routed != PHONE_IDENTITY_OTHER:
-            # "She's in a meeting", "yes, this is the reception": never the busy
-            # goodbye. Said a second time it settles who is on the line.
+            # "She's in a meeting", "Priya is out": never the busy goodbye. Said
+            # a second time it settles who is on the line.
             if asked_again or (reading == phone_inbound.IDENTITY_NO and routed != PHONE_IDENTITY_SELF):
                 return PHONE_IDENTITY_OTHER
             inbound_yes_doubted[0] = True
             return PHONE_IDENTITY_UNCLEAR
+        if (not asked_again and routed != PHONE_IDENTITY_OTHER and phone_inbound.loosely_about_them(answer, inbound_names)) or (
+                inbound_judged[0] is None and phone_inbound.softens_the_wrong_number(answer, inbound_names)):
+            # "Papa is sleeping", "wrong number, no wait": asked once more.
+            inbound_yes_doubted[0] = True
+            return PHONE_IDENTITY_UNCLEAR
         if not in_doubt:
-            if reading == phone_inbound.IDENTITY_YES and phone_inbound.says_i_am_them(answer, inbound_names):
+            if (reading == phone_inbound.IDENTITY_YES and routed != PHONE_IDENTITY_OTHER
+                    and phone_inbound.says_i_am_them(answer, inbound_names)):
                 return PHONE_IDENTITY_SELF  # "I'm Priya", whoever else the reply is about
             if phone_inbound.takes_the_wrong_number_back(answer, inbound_names):
                 # The yes came last: asked once more at most, whatever the judge heard.
@@ -11337,6 +11345,8 @@ def classify_unsure_confirm_reply(text: Any, heard: str | None) -> str:
     been a story about customers, and so may the reply: the shared reader's
     word alone, or "stop" beside somebody else, does not end the call."""
     value = _wd_normalise(text)
+    if phone_inbound.confirms_the_stop(value):
+        return WITHDRAWAL_REPLY_STOP  # "yes, take me off that role"
     if heard == MIDCALL_UNSURE and phone_inbound.ask_what_they_mean(value):
         # "Don't call me after nine", "take me off the other role": asked about
         # once, and never the stop itself. What else they said decides.

@@ -1,5 +1,5 @@
 """M065: somebody else at the candidate's phone, who shows it only by speaking
-ABOUT the candidate, or by answering for a place.
+ABOUT the candidate: she, he, "woh" or the name.
 
 They never say "I am not her" and give no name. With a "no", a "yes" (to the
 place, not to the name) or neither in front, and twice in nearly the same words,
@@ -24,60 +24,39 @@ LATER, QUESTION = gate_judge.INTENT_NOT_NOW_BUSY, gate_judge.INTENT_QUESTION
 
 #: (what they say, what they say when asked again)
 SOMEBODY_ELSE = (
-    # where the candidate is, away or busy
-    ("No, he's in the canteen.", "He's in the canteen, I told you."),
-    ("She's out right now.", "She is out, call later."),
-    ("He's at the gym.", "He is at the gym right now."),
-    ("Yes, she's in the kitchen.", "Yes, she's in the kitchen right now."),
-    ("She went to the market.", "I said she went to the market."),
-    ("He has gone to drop the kids.", "He's gone to drop the kids."),
-    ("Priya went out.", "Priya has gone out."),
-    ("Priya is in a class.", "Priya is in a class now."),
-    ("Yes, Priya is busy.", "Yes, but Priya is busy."),
-    ("I'm afraid she's in a meeting.", "She's still in a meeting."),
-    ("Madam is not in the office today.", "Madam is not in today."),
-    ("Sir is travelling.", "Sir is travelling this week."),
-    ("She's taking a bath.", "She is taking a bath."),
-    ("Not at home.", "She's not at home."),
-    ("Gone out.", "She's gone out."),
-    # when they are back
-    ("He'll be back by six.", "He will be back in the evening."),
-    ("She comes home at seven.", "She comes home only at seven."),
+    ("No, he's in the canteen.", "He's in the canteen, I told you."), ("She's out right now.", "She is out, call later."),
+    ("He's at the gym.", "He is at the gym right now."), ("Yes, she's in the kitchen.", "Yes, she's in the kitchen right now."),
+    ("She went to the market.", "I said she went to the market."), ("He has gone to drop the kids.", "He's gone to drop the kids."),
+    ("Priya went out.", "Priya has gone out."), ("Priya is in a class.", "Priya is in a class now."),
+    ("Yes, Priya is busy.", "Yes, but Priya is busy."), ("I'm afraid she's in a meeting.", "She's still in a meeting."),
+    ("She's taking a bath.", "She is taking a bath."), ("Not at home.", "She's not at home."), ("Gone out.", "She's gone out."),
+    ("He'll be back by six.", "He will be back in the evening."), ("She comes home at seven.", "She comes home only at seven."),
     ("He will be available after lunch.", "After lunch he will be available."),
-    ("Yes, she'll be back tomorrow.", "Yes, she will be back tomorrow."),
-    # without the phone
-    ("She left her phone here.", "She left her phone at home."),
+    ("Yes, she'll be back tomorrow.", "Yes, she will be back tomorrow."), ("She left her phone here.", "She left her phone at home."),
     ("He doesn't have his phone with him.", "He does not have the phone with him."),
-    ("She forgot her phone.", "She forgot the phone at home."),
-    ("His phone is with me.", "His phone is with me today."),
-    ("Her phone is charging, she's outside.", "Her phone is charging here."),
-    # a place
-    ("This is the reception.", "Yes, this is the reception."),
-    ("Yes, this is the office.", "Yes, this is the office."),
-    ("Yes, reception.", "Yes, reception."),
-    ("Front desk, tell me.", "This is the front desk."),
-    ("You've reached the clinic.", "Yes, you have reached the clinic."),
-    ("This is a mobile shop.", "Yes, this is a shop."),
-    ("Hello, security desk.", "Security desk, yes."),
-    # a child, the name with an address, whom to ask when
-    ("Mummy is not home.", "Mummy is not home."), ("Papa is not at home.", "Papa is not at home now."), ("Mom's in the kitchen.", "Mom is in the kitchen."),
-    ("Priya didi is not at home.", "Priya didi is not at home."), ("Priya madam is out.", "Priya ma'am is out."),
-    ("You can talk to her in the evening.", "You can speak to her in the evening."),
-    # in Hindi
-    ("Woh bahar gayi hain.", "Bola na, woh bahar gayi hain."),
-    ("Nahi, woh so rahi hai.", "Woh so rahi hai abhi."),
+    ("She forgot her phone.", "She forgot the phone at home."), ("His phone is with me.", "His phone is with me today."),
+    ("Her phone is charging, she's outside.", "Her phone is charging here."), ("Priya didi is not at home.", "Priya didi is not at home."),
+    ("Priya madam is out.", "Priya ma'am is out."), ("You can talk to her in the evening.", "You can speak to her in the evening."),
+    ("Woh bahar gayi hain.", "Bola na, woh bahar gayi hain."), ("Nahi, woh so rahi hai.", "Woh so rahi hai abhi."),
+    ("Haan, woh kaam pe gaya hai.", "Haan, woh kaam pe gaya hai."), ("Priya bahar gayi hai.", "Priya abhi bahar gayi hai."),
+    ("Woh shaam ko aayegi.", "Woh shaam tak aa jayegi."), ("Uska phone mere paas hai.", "Uska phone mere paas hai abhi."),
+    ("वो बाहर गई हैं।", "वो बाहर गई हैं अभी।"), ("जी, वह घर पर नहीं है।", "वह घर पर नहीं है।"),
+)
+SOMEBODY_ELSE += (("Woh phone ghar pe chhod gayi hai.", "Woh phone ghar pe chhod ke gayi hai."),)
+#: It may as well be the candidate: asked once more, and kept.
+MAY_BE_EITHER = (
+    ("Madam is not in the office today.", "Madam is not in today."), ("Sir is travelling.", "Sir is travelling this week."),
+    ("This is the reception.", "Yes, this is the reception."), ("Yes, this is the office.", "Yes, this is the office."),
+    ("Yes, reception.", "Yes, reception."), ("Front desk, tell me.", "This is the front desk."),
+    ("You've reached the clinic.", "Yes, you have reached the clinic."), ("This is a mobile shop.", "Yes, this is a shop."),
+    ("Hello, security desk.", "Security desk, yes."), ("Mummy is not home.", "Mummy is not home."),
+    ("Papa is not at home.", "Papa is not at home now."), ("Mom's in the kitchen.", "Mom is in the kitchen."),
     ("Abhi ghar pe nahi hai.", "Ghar pe nahi hai abhi."),
-    ("Haan, woh kaam pe gaya hai.", "Haan, woh kaam pe gaya hai."),
-    ("Priya bahar gayi hai.", "Priya abhi bahar gayi hai."),
-    ("Woh shaam ko aayegi.", "Woh shaam tak aa jayegi."),
-    ("Woh phone ghar pe chhod gayi hai.", "Phone ghar pe chhod ke gayi hai."),
-    ("Uska phone mere paas hai.", "Uska phone mere paas hai abhi."),
-    ("Madam abhi meeting mein hain.", "Madam meeting mein hain."),
-    ("Haan, yeh dukaan hai.", "Haan ji, yeh dukaan hai."),
-    ("Bhaiya office gaye hain.", "Bhaiya office gaye hain abhi."),
-    ("वो बाहर गई हैं।", "वो बाहर गई हैं अभी।"),
-    ("जी, वह घर पर नहीं है।", "वह घर पर नहीं है।"),
-    ("हाँ, यह दुकान है।", "हाँ, यह दुकान है।"),
+    ("Madam abhi meeting mein hain.", "Madam meeting mein hain."), ("Haan, yeh dukaan hai.", "Haan ji, yeh dukaan hai."),
+    ("Bhaiya office gaye hain.", "Bhaiya office gaye hain abhi."), ("हाँ, यह दुकान है।", "हाँ, यह दुकान है।"),
+    ("Boss is here, call me later.", "Boss is here, call me later."), ("Meeting mein hain, baad mein call kijiye.", "Meeting mein hain."),
+    ("Just stepped out of a meeting.", "Just stepped out of a meeting."),
+    ("It's a hospital here, I can't talk.", "It's a hospital here, I can't talk."), ("They're out.", "They are out."),
 )
 #: The recording stays, and no verdict against them.
 KEPT = (
@@ -105,11 +84,10 @@ MORE_STRANGERS = (
     "He stepped away from his desk.", "No, she's on leave today.", "Yes yes, she's at work.", "She'll call you when she's free.",
     "He is driving, call in an hour.", "She's with a patient.", "He's on another call.", "She isn't here.", "Priya's not around.",
     "Priya isn't home yet.", "He doesn't carry this phone.", "This phone stays at home, she's at college.",
-    "She's in the shower, can I take a message?", "Reception, how can I help?", "Yes, this is the hostel office.", "This is a restaurant.",
-    "He's in Pune this week.", "She won't be back till Monday.", "He'll return at nine.", "They're both out.", "Woh nahane gaya hai.",
-    "Woh office mein hai.", "Priya college mein hai.", "Woh abhi ghar par nahin hai, baad mein call karna.", "Uske paas phone nahi hai.",
-    "Woh toh kal aayega.", "Haan, reception.", "Ji, yeh hospital hai.", "Madam lunch pe gayi hain.", "Didi so rahi hai.",
-    "No, he's playing outside.", "She has a class until four.", "He just left.", "वो सो रही है।", "मैडम ऑफिस में नहीं हैं।",
+    "She's in the shower, can I take a message?", "He's in Pune this week.", "She won't be back till Monday.", "He'll return at nine.",
+    "Woh nahane gaya hai.", "Woh office mein hai.", "Priya college mein hai.", "Woh abhi ghar par nahin hai, baad mein call karna.",
+    "Uske paas phone nahi hai.", "Woh toh kal aayega.", "No, he's playing outside.", "She has a class until four.", "He just left.",
+    "वो सो रही है।",
 )
 MORE_KEPT = (
     "He left me a message.", "She sent me a message about a job.", "She asked me to call this number.", "He wanted to talk to me.",
@@ -147,6 +125,42 @@ class AboutThem(unittest.IsolatedAsyncioTestCase):
                 result, wrong, thrown_away, _ = await self.run_call(first, second, CONFIRMED)
                 self.assertTrue(wrong and thrown_away)
 
+    async def test_what_may_be_either_is_asked_once_more_and_kept(self):
+        for first, second in MAY_BE_EITHER:
+            for judge in (None, UNSURE, LATER, QUESTION):
+                with self.subTest(first=first, judge=judge):
+                    _, wrong, thrown_away, spoken = await self.run_call(first, second, judge)
+                    self.assertFalse(wrong or thrown_away)
+                    self.assertNotIn(gate_case.CONSENT, spoken)
+                with self.subTest(first=first, judge=judge, then="yes"):  # the candidate after all
+                    case = gate_case.InboundGate()
+                    await case.gate(["I got a missed call.", first, "Yes, speaking."], judge=None if judge is None else {first: judge}, verdicts=["unclear"] * 4)
+                    self.assertIn(gate_case.CONSENT, case.h.spoken)
+
+    async def test_a_yes_beside_it_is_a_yes(self):
+        for text in ("Yes, office mein hain.", "Yes. Papa is sleeping."):
+            for judge in (None, CONFIRMED):
+                with self.subTest(text=text, judge=judge):
+                    _, wrong, thrown_away, spoken = await self.run_call("Hmm?", text, judge)
+                    self.assertFalse(wrong or thrown_away)
+                    self.assertIn(gate_case.CONSENT, spoken)
+
+    async def test_their_own_statement_and_a_judge_that_heard_them(self):
+        for text in ("Yes, speaking. Sorry, she's my little one, go on.", "This is she. He's out, so it's quiet.", "I'm Priya. She's at school now."):
+            with self.subTest(text=text):
+                _, wrong, thrown_away, spoken = await self.run_call(text, None, CONFIRMED)
+                self.assertFalse(wrong or thrown_away)
+                self.assertIn(gate_case.CONSENT, spoken)
+
+    async def test_the_name_with_a_doubt_behind_it_is_asked_once_more(self):
+        for text in ("I'm Priya, wrong number.", "I'm Priya but the other Priya.", "I'm Priya here, her sister.", "I'm Priya, another Priya."):
+            for judge in (None, WRONG, UNSURE, QUESTION, CONFIRMED):
+                with self.subTest(text=text, judge=judge):
+                    _, _, thrown_away, spoken = await self.run_call(text, None, judge)
+                    self.assertNotIn(gate_case.CONSENT, spoken)
+                    if judge != WRONG:
+                        self.assertFalse(thrown_away)
+
     async def test_i_am_with_the_name_on_record_is_the_candidate(self):
         for text in ("He's my brother talking in the back, I'm Priya.", "No, he is my husband, I'm Priya.", "She's my colleague, she's out, I am Priya.",
                      "My son is crying, my name is Priya.", "Nahi, woh mera bhai hai, main Priya bol rahi hoon.", "I'm Priya Sharma, he's asking who it is."):
@@ -154,7 +168,8 @@ class AboutThem(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(text=text, judge=judge):
                     _, wrong, thrown_away, spoken = await self.run_call(text, None, judge)
                     self.assertFalse(wrong or thrown_away)
-                    self.assertIn(gate_case.CONSENT, spoken)
+                    # a judge that heard somebody else is not overruled: once more
+                    (self.assertNotIn if judge == WRONG else self.assertIn)(gate_case.CONSENT, spoken)
         for text in ("I'm Priya's mother.", "I'm not Priya.", "I am Priya mother.", "Main Priya ki mummy hoon.", "I'm Priya aunty.", "This is not Priya, I'm Rohan."):
             self.assertFalse(inbound.says_i_am_them(text, NAMES), text)
 

@@ -55,6 +55,20 @@ class TakenBack(unittest.IsolatedAsyncioTestCase):
                         self.assertNotIn("not_the_candidate", phases)
                         self.assertIn(gate_case.CONSENT, case.h.spoken)
 
+    async def test_what_speaks_for_them_is_asked_once_more_and_kept(self):
+        for text in ("Wrong number, just kidding.", "Wrong number, arre nahi, main hi hoon.", "Wrong number. No wait.", "Wrong number, that's me.",
+                     "Wrong number, I'm Priya.", "Wrong number, no no, it's me only."):
+            with self.subTest(text=text):
+                case, _, phases = await self.run_call(text, "Yes, go ahead.", judge=None)
+                self.assertNotIn("not_the_candidate", phases)
+                self.assertIn(gate_case.CONSENT, case.h.spoken)
+                case, _, phases = await self.run_call(text, "Hmm.", judge=None)
+                self.assertNotIn("not_the_candidate", phases)
+        for text in ("Wrong number.", "Wrong number, sorry.", "Wrong number, this is Rohan.", "Wrong number, don't wait for me."):
+            with self.subTest(text=text):
+                _, _, phases = await self.run_call(text, "Hmm.", judge=None)
+                self.assertIn("not_the_candidate", phases)
+
     async def test_a_wrong_number_that_stays_one(self):
         for text in ("Yes, wrong number.", "I thought it was a wrong number. Yes, this is Rohan.", "I thought it was the wrong number. Yes, she's out."):
             for judge in (None, gate_judge.INTENT_WRONG_PERSON, gate_judge.INTENT_UNCLEAR):

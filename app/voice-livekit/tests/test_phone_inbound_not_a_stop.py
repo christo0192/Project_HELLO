@@ -37,11 +37,12 @@ DENIALS = (
     "मैंने कभी नहीं बोला कॉल मत करो।",
 )
 WILL_YOU = (
-    "Will you stop calling me if I say no?", "Will you remove my number after this?", "Are you going to stop calling?",
+    "Will you stop calling me if I say no?", "Will you remove my number after this?", "Are you going to stop calling if I say no?",
     "Are you going to delete my number?", "Will you delete my number once this is over?", "Are you going to remove me from your list?",
     "Will you block my number if I don't join?",
 )
 REAL_ORDERS = (
+    "Are you going to stop calling?", "Are you going to stop calling me?", "Kya maine nahi bola tha call mat karo?",
     "I told you to stop calling.", "Will you please stop calling me?", "Will you stop calling me?", "Will you stop calling me!",
     "I asked you to stop calling me.", "I never told you to call me, stop calling.", "Are you going to stop calling me or what?",
     "When are you going to stop calling me?", "I didn't say call me, I said don't call me.", "Maine bola call mat karo.",
@@ -124,6 +125,23 @@ class NotAStop(unittest.TestCase):
         for text in ("Yes, stop calling me.", "Remove my number.", "Stop calling me.",
                      "Take me off the other role and stop calling me."):
             self.assertEqual(reply(text), phone.WITHDRAWAL_REPLY_STOP, text)
+
+    def test_a_yes_to_the_check_question_is_the_stop_whatever_it_names(self):
+        def reply(text):
+            return phone.classify_unsure_confirm_reply(text, self.during(text))
+        for text in ("Yes, stop calling that number.", "Yes. Take me off your job list.", "Yes, take me off that role and your list.",
+                     "Yes, stop calling my office number.", "Stop. Take me off the other role.", "Haan, don't call my old number.",
+                     "Yes, don't call me after nine."):
+            self.assertEqual(reply(text), phone.WITHDRAWAL_REPLY_STOP, text)
+        for text in ("Yes, carry on, but don't call me after nine.", "Yes, I never told you to stop calling.", "No, don't call my office number."):
+            self.assertNotEqual(reply(text), phone.WITHDRAWAL_REPLY_STOP, text)
+
+    def test_a_story_during_the_questions_is_no_order(self):
+        for text in ("I had to change my phone last month.", "I would delete the old number and update the CRM.",
+                     "I'd call the customer, delete the old number and update the CRM.", "We had to remove the old number from the system."):
+            self.assertIsNone(self.during(text), text)
+        for text in ("Remove my old number.", "I want you to remove my old number.", "Can you remove my old number?"):
+            self.assertEqual(self.during(text), CHECK, text)
 
     def test_hindi_not_interested_beside_not_now_is_a_stop(self):
         self.check(HINDI_NOT_INTERESTED, gate=True, during=(STOP, CHECK))

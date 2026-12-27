@@ -104,8 +104,7 @@ class ANoWithMore(unittest.IsolatedAsyncioTestCase):
             with self.subTest(reply=reply, reads="words"):
                 self.assertFalse(inbound.says_somebody_else(reply, NAMES))
                 self.assertEqual(inbound.read_identity_reply(reply, NAMES), inbound.IDENTITY_YES)
-            for judge, end in (({reply: CONFIRMED}, SELF), (None, SELF), (
-                    {reply: WRONG}, SELF if inbound.says_i_am_them(reply, NAMES) else UNCLEAR)):  # "I am Priya" settles it
+            for judge, end in (({reply: CONFIRMED}, SELF), (None, SELF), ({reply: WRONG}, UNCLEAR)):
                 with self.subTest(reply=reply, judge=judge):
                     self.assertEqual(await self.end(reply, judge), end)
         for reply in NOT_HERSELF:
