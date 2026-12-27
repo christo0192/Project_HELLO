@@ -404,8 +404,8 @@ describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => 
       'phone_callback_hangup', 'phone_callback_digits', 'phone_callback_report', 'phone_callback_press',
       'whatsapp_tap_press', 'partner_press_call_now', 'schedule_phone_appointment', 'request_phone_rescreen',
       'whatsapp_plan', 'confirm_candidate_voice_callback',
-      // 0265 (M065, a caller's own time): its line stands after the re-declared bodies of 0257 (m065-own-time.test.ts)
-      'schedule_phone_appointment',
+      // 0265 and 0266 (M065, a caller's own time): their lines stand after the re-declared bodies of 0257 (m065-own-time.test.ts)
+      'schedule_phone_appointment', 'confirm_candidate_voice_callback',
       'phone_inbound_mark_bridged', 'phone_inbound_bot_lost', 'phone_inbound_guard_hold',
       'whatsapp_source_read_done', 'whatsapp_source_make_live', 'whatsapp_source_check_claim',
       'whatsapp_source_pages', 'whatsapp_source_for_thread', 'whatsapp_source_for_invite',
