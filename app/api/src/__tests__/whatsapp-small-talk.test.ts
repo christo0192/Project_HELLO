@@ -1,6 +1,6 @@
 /**
  * Honest small talk and one answer to one turn (rulings N106 to N108, N111, N114 to N119, N124, N126, N129,
- * N130, N133), both bots. Without natural chat only N111, N124 and N130 change an answer. The model is
+ * N133, N134), both bots. Without natural chat only N111, N124 and N134 change an answer. The model is
  * scripted; all data is invented.
  */
 import { readFileSync } from 'node:fs';
@@ -287,13 +287,13 @@ async function out(bot: Bot, natural: boolean, ask: string | string[], action: s
 }
 
 describe('N129: what changes against the version before', () => {
-  /** N111 "unknown", N124 an AI and a person at once (and its other half: the hiring team that will write is no person who writes here), N130 the line in front. */
+  /** N111 "unknown", N124 an AI and a person at once (and its other half: the hiring team that will write is no person who writes here), N134 the questions about the job. */
   const MAY_CHANGE = new Set([
     'Yeh detail unknown hai.', 'That is unknown to me. Freshers can apply.', 'The notice period is unknown to me, sorry.', 'He is unknown to me.',
     "I'm an AI assistant. The hiring team will write to you here if needed.", "I'm an AI assistant, not a person. My colleagues in the hiring team will write to you.", "I'm an AI assistant and a real human being. The hiring team will write to you here.",
-    "It's an AI interview, I take it myself.", "It's an AI interview. It takes about 20 minutes.", 'Okay, thanks for telling me.', 'Salary ki detail mere paas nahi hai. Hiring team yeh chat dekh sakti hai.', "I don't have the recruiter's name.",
+    "It's an AI interview. It takes about 20 minutes.",
   ]);
-  it.each(BOTS)('%s, natural chat off: string for string the same, apart from N111, N124 and N130', async (bot) => {
+  it.each(BOTS)('%s, natural chat off: string for string the same, apart from N111, N124 and N134', async (bot) => {
     for (const [list, rows] of Object.entries(BEFORE.said)) for (const [ask, reply, christy, lexy, o = {}] of rows) {
       const before = bot === 'christy' ? christy : lexy;
       if (before === 0 || MAY_CHANGE.has(reply)) continue;
@@ -303,7 +303,6 @@ describe('N129: what changes against the version before', () => {
   it('natural chat off: every recorded answer of the real model is as before', async () => {
     const changed = new Map(BEFORE.recordedChanged);
     for (const [i, [bot, ask, action, reply]] of RECORDED.entries()) {
-      if (i === 24) continue;   // N130: "insaan ki tarah baat karo na" keeps her whole answer now
       expect([i, await out(bot, false, ask, action, reply, { title: 'Inside Sales Associate' }, BEFORE.recordedJob)]).toEqual([i, changed.get(i) ?? 1]);
     }
   });

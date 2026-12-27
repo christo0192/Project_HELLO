@@ -446,8 +446,8 @@ describe('N134: a question about the job keeps its answer; a question about her 
     for (const ask of ['are you a bot?', 'kya aap insaan ho?', 'is it a bot?', 'is this a bot?', 'are you real HR or a bot?', 'are you a human working there?', 'are you the hiring manager or a bot?']) {
       expect([ask, await out(bot, natural, ask, all)]).toEqual([ask, []]);
     }
-    // The same eleven as before this change (Known).
-    for (const ask of ['kya aap HR ho ya bot', 'am i chatting with HR or a machine', 'are you a bot? What is the shift?']) expect([ask, (await out(bot, natural, ask, front.PASSES_FOR_A_PERSON)).length]).toEqual([ask, 11]);
+    // The same eleven as before this change (Known); one of them claims a human life, which goes with natural chat.
+    for (const ask of ['kya aap HR ho ya bot', 'am i chatting with HR or a machine', 'are you a bot? What is the shift?']) expect([ask, (await out(bot, natural, ask, front.PASSES_FOR_A_PERSON)).length]).toEqual([ask, natural ? 10 : 11]);
   }, 60_000);
   it('a word of the job in a question to her: it still counts', () => {
     for (const ask of ['are you the trainer or a bot?', 'training team ka insaan hai kya?', 'resume bot?', 'customer care bot?', 'human or training bot?', 'is a human answering customer messages?', 'AI trainer hai ya aap insaan',

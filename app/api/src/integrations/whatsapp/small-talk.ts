@@ -173,7 +173,7 @@ const HER_WORDS = new Set(('hi hello hey and so ok aur btw haha christy lexy dea
 const HERS = new RegExp([
   String.raw`\b(?:(?:did|have you|had)\b.*\b(?:eat|eaten|${MEAL})|${MEAL}.*\b(?:done|kha|khaya|khayi|pi|piya|kiya|kar|gaya|gayi)\b)`,
   String.raw`\b(?:sleep|slept|soti|sot[ea]|neend|so gay[aie]|tired|hungry|sleepy|thak\w*|bhook)\b|\bever eat\b`,
-  String.raw`\b(?:${YOU}|ho\b).*\b(?:married|single|engaged|${KIN}|${KIN_HI}|age|old|umar|live|stay|living|reht[iae])\b|\b(?:married|single|shaadi|umar|reht[iae]|bachche|family)\b.*\b(?:${YOU}|ho\b)`,
+  String.raw`\b(?:${YOU}|ho\b).*\b(?:married|single|engaged|${KIN}|${KIN_HI}|age|old|umar|live|stay|living|reht[iae])\b|\b(?:married|single|shaadi|umar|reht[iae]|bachche|family)\b.*\b(?:${YOU}|ho\b)|\bhow old are (?:${YOU})`,
   String.raw`\b(?:how|kais[ai])\b.*\b(?:weekend|day|sunday|holiday)\b|\b(?:weekend|day|sunday|holiday)\b.*\b(?:kais[ai]|plans?)\b|\bplans?\b.*\bweekend\b`,
 ].join('|'), 'u');
 export function onlyHerLife(turn: Pick<AiTurn, 'unanswered' | 'sentencesOf'>): boolean {
