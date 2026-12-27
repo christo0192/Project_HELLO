@@ -39,10 +39,13 @@ DENIALS = (
 WILL_YOU = (
     "Will you stop calling me if I say no?", "Will you remove my number after this?", "Are you going to stop calling if I say no?",
     "Are you going to delete my number?", "Will you delete my number once this is over?", "Are you going to remove me from your list?",
-    "Will you block my number if I don't join?",
+    "Will you block my number if I don't join?", "Are you going to stop calling my number after this?",
+    "Are you going to stop these calls if I say no?", "Will you stop calling me once I have joined?",
 )
 REAL_ORDERS = (
-    "Are you going to stop calling?", "Are you going to stop calling me?", "Kya maine nahi bola tha call mat karo?",
+    "Are you going to stop calling?", "Are you going to stop calling me?", "Are you going to stop calling my number?",
+    "So are you going to stop calling this number?", "Are you going to stop these calls?", "Are you going to stop all your calls or not?",
+    "Will you stop calling me once and for all?", "Will you stop calling me once and for all", "Kya maine nahi bola tha call mat karo?",
     "I told you to stop calling.", "Will you please stop calling me?", "Will you stop calling me?", "Will you stop calling me!",
     "I asked you to stop calling me.", "I never told you to call me, stop calling.", "Are you going to stop calling me or what?",
     "When are you going to stop calling me?", "I didn't say call me, I said don't call me.", "Maine bola call mat karo.",
@@ -105,7 +108,8 @@ class NotAStop(unittest.TestCase):
         self.check(HINDI_REMOVE, gate=True, during=(STOP, CHECK))
 
     def test_a_denial_and_a_question_are_asked_about(self):
-        self.check(DENIALS + WILL_YOU, gate=False, during=(CHECK,))
+        self.check(DENIALS, gate=False, during=(None,))  # no order and no doubt: the call goes on
+        self.check(WILL_YOU, gate=False, during=(CHECK,))
         self.check(REAL_ORDERS, gate=True, during=(STOP, CHECK))
 
     def test_an_answer_about_their_work_is_no_denial(self):
@@ -115,7 +119,7 @@ class NotAStop(unittest.TestCase):
 
     def test_the_reply_to_the_check_question_is_no_stop_either(self):
         def reply(text):
-            return phone.classify_unsure_confirm_reply(text, self.during(text))
+            return phone.classify_unsure_confirm_reply(text, self.during(text), agent.classify_answer_text)
         for text in DENIALS + WILL_YOU + ABOUT_SOMETHING_ELSE + A_LIMIT + HINDI_KEEP:
             with self.subTest(text=text):
                 self.assertNotEqual(reply(text), phone.WITHDRAWAL_REPLY_STOP)
@@ -128,13 +132,33 @@ class NotAStop(unittest.TestCase):
 
     def test_a_yes_to_the_check_question_is_the_stop_whatever_it_names(self):
         def reply(text):
-            return phone.classify_unsure_confirm_reply(text, self.during(text))
+            return phone.classify_unsure_confirm_reply(text, self.during(text), agent.classify_answer_text)
         for text in ("Yes, stop calling that number.", "Yes. Take me off your job list.", "Yes, take me off that role and your list.",
                      "Yes, stop calling my office number.", "Stop. Take me off the other role.", "Haan, don't call my old number.",
                      "Yes, don't call me after nine."):
             self.assertEqual(reply(text), phone.WITHDRAWAL_REPLY_STOP, text)
         for text in ("Yes, carry on, but don't call me after nine.", "Yes, I never told you to stop calling.", "No, don't call my office number."):
             self.assertNotEqual(reply(text), phone.WITHDRAWAL_REPLY_STOP, text)
+
+    def test_a_stop_before_the_questions_is_one_in_reply_to_the_check_question(self):
+        def reply(text):
+            return phone.classify_unsure_confirm_reply(text, self.during(text), agent.classify_answer_text)
+        for text in ("Yes, just take me off that job.", "Yes, I want you to take me off this job.", "Okay, take me off that role.",
+                     "Take me off this job.", "Take my name off this role.", "Haan, mujhe is job se hata do.", "Mujhe is role se nikal do.", "Haan, is job se nikal do mujhe.",
+                     "Haan ji, mera naam is job se hata dijiye.", "हाँ, मुझे इस जॉब से हटा दो।", "Then remove me from this position.",
+                     "Don't call my office number or this one.", "Stop calling my mother's number and mine."):
+            with self.subTest(text=text):
+                self.assertEqual(self.gate(text), STOP)
+                self.assertEqual(reply(text), phone.WITHDRAWAL_REPLY_STOP)
+                self.assertNotEqual(reply("Carry on. " + text), phone.WITHDRAWAL_REPLY_STOP)
+        for text in ("The customer told me to take him off that job.", "Customers said stop calling me all day.", "Unhone bola mujhe is job se hata do.",
+                     "Mujhe doosri job se hata do.", "Mujhe pichli job se nikal diya tha.", "No, take me off the other role."):
+            with self.subTest(text=text):
+                self.assertNotEqual(reply(text), phone.WITHDRAWAL_REPLY_STOP)
+
+    def test_the_end_of_this_call_is_not_the_end_of_all_calls(self):
+        for text in ("Are you going to stop the call?", "Are you going to end the call now?", "Are you going to end this call?"):
+            self.assertNotEqual(self.gate(text), STOP, text)
 
     def test_a_story_during_the_questions_is_no_order(self):
         for text in ("I had to change my phone last month.", "I would delete the old number and update the CRM.",

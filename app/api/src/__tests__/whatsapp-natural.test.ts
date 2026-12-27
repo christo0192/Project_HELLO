@@ -155,12 +155,14 @@ const cfg = (over: Record<string, string> = {}) => loadWhatsappConfig({
 } as NodeJS.ProcessEnv);
 
 describe('N8, N13: the sender', () => {
-  const run = async (natural: boolean, naturalVoices: WhatsappStore['naturalVoices']) => {
+  const settled: unknown[][] = [];
+  const run = async (natural: boolean, naturalVoices: WhatsappStore['naturalVoices'], code = 'fallback') => {
     const sent: unknown[] = [];
-    const claimed = { message_id: MESSAGE, thread_id: THREAD, purpose: 'reply', lane: 'warm', phone_e164: '+919999208001', reply_code: 'fallback', name: null, job_title: null, text: null };
+    settled.length = 0;
+    const claimed = { message_id: MESSAGE, thread_id: THREAD, purpose: 'reply', lane: 'warm', phone_e164: '+919999208001', reply_code: code, name: null, job_title: null, text: null };
     await runSenderTick({
       store: {
-        claim: async () => ({ status: 'ok', items: [claimed] }), settle: async () => ({ status: 'ok' }), heartbeat: async () => ({ status: 'ok' }), naturalVoices,
+        claim: async () => ({ status: 'ok', items: [claimed] }), settle: async (...a: unknown[]) => { settled.push(a); return { status: 'ok' }; }, heartbeat: async () => ({ status: 'ok' }), naturalVoices,
       } as unknown as WhatsappStore,
       client: { sendReply: async (_to: string, _t: string, r: unknown) => { sent.push(r); return { ok: true, messageId: 'wamid.out.unit' }; } } as never,
       config: () => cfg(natural ? { WHATSAPP_NATURAL_ENABLED: 'true' } : {}),
@@ -177,6 +179,17 @@ describe('N8, N13: the sender', () => {
     expect(await run(true, read)).toEqual([{ kind: 'text', body: texts.NATURAL_FALLBACK }]);
     expect(read).toHaveBeenCalledTimes(1);
     expect(await run(true, async () => { throw new Error('x'); })).toEqual([renderReply('fallback', null)]);
+  });
+  it('N80: "are you not interested?" waits when the voices cannot be read, and goes in its own words after that', async () => {
+    const fail = async () => { throw new Error('x'); };
+    expect(await run(true, fail, 'confirm_no')).toEqual([]);
+    expect(settled.map((s) => s.slice(0, 5))).toEqual([[MESSAGE, 'failed', null, 'voice_unread', 'transient']]);
+    expect(await run(true, async () => ({ [MESSAGE]: 'hi' as const }), 'confirm_no')).toEqual([renderReply('confirm_no', null, null, { voice: 'hi' } as never)]);
+    expect(await run(false, fail, 'confirm_no')).toEqual([renderReply('confirm_no', null)]);
+    // The store: a database without the function answers {}, a failed read throws.
+    const store = (error: unknown) => createSupabaseWhatsappStore({ rpc: async () => ({ data: null, error }) } as never);
+    expect(await store({ code: 'PGRST202', message: 'Could not find the function' }).naturalVoices!([MESSAGE])).toEqual({});
+    await expect(store({ code: '57014', message: 'canceling statement' }).naturalVoices!([MESSAGE])).rejects.toThrow('voices_unread');
   });
 });
 

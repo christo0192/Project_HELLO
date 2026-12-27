@@ -82,13 +82,17 @@ export const INBOUND_CLIPS: Readonly<Record<InboundClipKey, { readonly file: str
   }),
 });
 
+/** The ringing while the bot is made ready (PHONE_INBOUND_EARLY_RING). Probed only then; not usable: no ringing. */
+export const RING_CLIP = Object.freeze({ key: 'inbound_ring', file: 'cb-inbound-ring-v1.wav' } as const);
+type AnyClipKey = CallbackClipKey | InboundClipKey | typeof RING_CLIP.key;
+
 /**
  * What the XML builder needs. `prime` and `stop` are optional here so a test
  * double of `{ usable }` stays a valid `CallbackAudio`; the object made by
  * `createCallbackAudio` always has both (`RefreshingCallbackAudio`).
  */
 export interface CallbackAudio {
-  usable(key: CallbackClipKey | InboundClipKey): boolean;
+  usable(key: AnyClipKey): boolean;
   /** Start the first round now and arm the refresh interval (idempotent). */
   prime?(): void;
   /** Clear the refresh interval for good. */
@@ -109,7 +113,7 @@ export const CALLBACK_AUDIO_REFRESH_MS = 4 * 60 * 1000;
 export const CALLBACK_AUDIO_PROBE_TIMEOUT_MS = 2000;
 
 export function createCallbackAudio(opts: { baseUrl: string; fetchImpl?: typeof fetch;
-  clock?: () => number; inboundClips?: boolean }): RefreshingCallbackAudio {
+  clock?: () => number; inboundClips?: boolean; ringClip?: boolean }): RefreshingCallbackAudio {
   const baseUrl = typeof opts.baseUrl === 'string' ? opts.baseUrl : '';
   if (baseUrl === '') {
     // Speak only: no probe, no fetch, no timer, ever.
@@ -119,18 +123,19 @@ export function createCallbackAudio(opts: { baseUrl: string; fetchImpl?: typeof 
   // Resolved at probe time, not at creation, so a test can install a global fake.
   const fetchFn = (): typeof fetch => opts.fetchImpl ?? fetch;
 
-  const files: ReadonlyArray<readonly [CallbackClipKey | InboundClipKey, string]> = Object
+  const files: Array<readonly [AnyClipKey, string]> = Object
     .entries({ ...CALLBACK_CLIPS, ...(opts.inboundClips === true ? INBOUND_CLIPS : {}) })
-    .map(([key, clip]) => [key as CallbackClipKey | InboundClipKey, clip.file]);
+    .map(([key, clip]) => [key as AnyClipKey, clip.file]);
+  if (opts.ringClip === true) files.push([RING_CLIP.key, RING_CLIP.file]);
 
   /** When the most recent probe of each clip succeeded; null = failed or never. */
-  const okAt = new Map<CallbackClipKey | InboundClipKey, number | null>();
+  const okAt = new Map<AnyClipKey, number | null>();
   let lastRoundAt: number | null = null;
   let inFlight = false;
   let timer: ReturnType<typeof setInterval> | null = null;
   let stopped = false;
 
-  async function probe(key: CallbackClipKey | InboundClipKey, file: string): Promise<void> {
+  async function probe(key: AnyClipKey, file: string): Promise<void> {
     let ok = false;
     try {
       const res = await fetchFn()(`${baseUrl}/${file}`, {
@@ -172,7 +177,7 @@ export function createCallbackAudio(opts: { baseUrl: string; fetchImpl?: typeof 
   }
 
   return {
-    usable(key: CallbackClipKey | InboundClipKey): boolean {
+    usable(key: AnyClipKey): boolean {
       const now = clock();
       if (lastRoundAt === null || now - lastRoundAt >= CALLBACK_AUDIO_PROBE_INTERVAL_MS) startRound();
       arm();
