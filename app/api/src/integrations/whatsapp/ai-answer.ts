@@ -560,6 +560,8 @@ export function withAiAnswer<R extends { kind: string; text?: string | null }>(r
 export function withCallAnswer<R extends { kind: string; text?: string | null }>(result: R, turn: AiTurn): R | null {
   if (turn.unanswered.some(isAiQuestion) || !turn.unanswered.some(asksWhoCalls)) return null;
   if (ACTIONS.has(result.kind)) return { ...result, ai: true } as unknown as R;
+  // H2: she says plainly that she is an AI and denies nothing: every word of hers stays, as after "are you an AI?" (N113).
+  if (turn.unanswered.some(writersAsked) && typeof result.text === 'string' && saysItHonestly(result.text, turn.sentencesOf)) return result;
   // N137: aimed at her by a word ("insaan se baat ho payegi call mein?"): the strict filter, as without this rule. What it takes, staff see.
   // H1: so is every question of who writes here.
   const strict = turn.unanswered.some((t) => aimedByName(t) || writersAsked(t));
