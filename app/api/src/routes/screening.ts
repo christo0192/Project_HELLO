@@ -1,5 +1,6 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { logDbError, mustRead, tryWrite } from '../lib/db-checked.js';
 import { runClaudeJSON } from '../lib/claude.js';
 import { env } from '../lib/env.js';
 import {
@@ -71,11 +72,12 @@ async function loadContext(candidateId: string): Promise<{
   let template: ScreeningQuestion[] = [];
   let interviewerInstructions = '';
   if (candidate.role_id) {
-    const { data: role } = await supabase
+    // A failed read is not "no role": the questions would silently be the general ones.
+    const role = await mustRead('screening_role_read_failed', supabase
       .from('roles')
       .select('title,jd,required_skills,screening_template,interviewer_instructions')
       .eq('id', candidate.role_id)
-      .single();
+      .single());
     if (role) {
       roleTitle = role.title;
       jd = role.jd;
@@ -199,6 +201,8 @@ async function getTranscript(
   ]);
 
   if (turnsResult.error) throw new Error('ERR_TRANSCRIPT_READ_FAILED');
+  // Without the anchor the turns only lose their place on the recording; the transcript is still right.
+  if (sessionResult.error) logDbError('warn', 'transcript_anchor_read_failed', sessionResult.error);
   // Cast: the client's select parser cannot type a column list chosen at run time.
   const turns = (turnsResult.data ?? []) as unknown as Record<string, unknown>[];
   const egressStartMs = validateEpochMsAnchor(
@@ -299,13 +303,12 @@ screeningRouter.post(
           throw new Error('opening turn insert failed');
         }
 
-        // Candidate status is best-effort — use await+check, not .catch().
+        // Candidate status is best-effort: a failure is logged, the screening goes on.
         {
-          const { error: candErr } = await supabase
+          await tryWrite('screening_status_mark', supabase
             .from('candidates')
             .update({ status: 'screening' })
-            .eq('id', candidateId);
-          void candErr; // Non-critical; documented in runbook as best-effort.
+            .eq('id', candidateId)); // Non-critical; documented in runbook as best-effort.
         }
 
         // CAS: created → in_progress
@@ -431,13 +434,14 @@ screeningRouter.post(
         } else if (tr.conflict) {
           // Another writer already completed this session.
           // Fetch the current terminal state to verify what happened.
-          const { data: curSession } = await supabase
+          const { data: curSession, error: curSessionErr } = await supabase
             .from('call_sessions')
             .select('status')
             .eq('id', sessionId)
             .single();
-          if (curSession && curSession.status !== 'completed') {
-            // Another terminal state (failed/cancelled/expired) — not completed.
+          if (curSessionErr || (curSession && curSession.status !== 'completed')) {
+            // Another terminal state (failed/cancelled/expired) — not completed; or not known, and
+            // then no score is promised either.
             scoringStatus = 'error';
             assessment = null;
           } else {
@@ -474,13 +478,14 @@ async function readScreeningSession(req: Request, res: Response, next: NextFunct
       return;
     }
     const transcript = await getTranscript(sessionId, { withTurnStart: true });
-    const { data: assessment } = await supabase
+    // A failed read must not show as "this call has no scorecard".
+    const assessment = await mustRead('session_assessment_read_failed', supabase
       .from('assessments')
       .select('*')
       .eq('session_id', sessionId)
       .order('created_at', { ascending: false })
       .limit(1)
-      .maybeSingle();
+      .maybeSingle());
     res.json({ session, transcript, assessment });
   } catch (error) {
     next(error);

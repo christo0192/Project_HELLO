@@ -16,6 +16,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { supabase, RESUME_BUCKET } from '../lib/supabase.js';
+import { tryWrite } from '../lib/db-checked.js';
 import { structureResumeWithModel, INTERACTIVE_MODEL_RETRY_POLICY } from '../lib/resume-structurer.js';
 import {
   deriveCandidatePhone,
@@ -135,11 +136,12 @@ export function createResumesRouter(deps: ResumesRouterDeps = {}): Router {
         // its failures on the ingestion row). Sanitized stable CODE only; the
         // insert can never block or fail the request.
         const recordIntakeFailure = async (code: string): Promise<void> => {
-          try {
-            await supabase.from('resume_intake_failures').insert({ role_id: roleId, failed_reason: code });
-          } catch {
-            /* observability capture is best-effort — never affects the response */
-          }
+          await tryWrite('resume_intake_failure_row', supabase.from('resume_intake_failures').insert({ role_id: roleId, failed_reason: code }));
+        };
+        // The same for the stored file of an upload that is refused: a file left behind holds a person's
+        // resume with no row pointing at it, so nobody would find it without the line.
+        const removeStoredFile = async (key: string): Promise<void> => {
+          await tryWrite('resume_file_cleanup', supabase.storage.from(RESUME_BUCKET).remove([key]));
         };
 
         // ── 4a. Upload guard: validate file structural integrity ──────
@@ -201,7 +203,7 @@ export function createResumesRouter(deps: ResumesRouterDeps = {}): Router {
           });
         } catch (err) {
           // Storage orphan cleanup (best-effort)
-          await supabase.storage.from(RESUME_BUCKET).remove([storageKey]).then(() => {}, () => {});
+          await removeStoredFile(storageKey);
 
           const errCode = (err as any)?.code ?? '';
           const errName = (err as any)?.name ?? '';
@@ -223,7 +225,7 @@ export function createResumesRouter(deps: ResumesRouterDeps = {}): Router {
         const text = parseResult.text;
         if (!text || text.trim().length < 20) {
           // Cleanup orphan
-          await supabase.storage.from(RESUME_BUCKET).remove([storageKey]).then(() => {}, () => {});
+          await removeStoredFile(storageKey);
           await recordIntakeFailure('no_extractable_text');
           return res.status(422).json({
             error: { type: 'parse_error', message: 'Could not extract readable text from this file.' },
@@ -268,7 +270,7 @@ export function createResumesRouter(deps: ResumesRouterDeps = {}): Router {
           // parsed text and keep the raw text_extracted for recruiter review.
           const fallback = fallbackParseResumeText(text);
           if (!hasUsefulFallbackResume(fallback)) {
-            await supabase.storage.from(RESUME_BUCKET).remove([storageKey]).then(() => {}, () => {});
+            await removeStoredFile(storageKey);
             await recordIntakeFailure('no_extractable_fields');
             return res.status(502).json({
               error: { type: 'brain_error', message: 'Failed to parse resume content.' },
@@ -305,7 +307,7 @@ export function createResumesRouter(deps: ResumesRouterDeps = {}): Router {
 
         if (rErr) {
           // Cleanup orphan
-          await supabase.storage.from(RESUME_BUCKET).remove([storageKey]).then(() => {}, () => {});
+          await removeStoredFile(storageKey);
           return res.status(502).json({
             error: { type: 'persistence_error', message: 'Failed to save resume record.' },
           });
@@ -338,25 +340,20 @@ export function createResumesRouter(deps: ResumesRouterDeps = {}): Router {
 
         if (cErr) {
           // Cleanup both resume row and storage
-          await supabase.from('resumes').delete().eq('id', resumeRow.id).then(() => {}, () => {});
-          await supabase.storage.from(RESUME_BUCKET).remove([storageKey]).then(() => {}, () => {});
+          await tryWrite('resume_row_cleanup', supabase.from('resumes').delete().eq('id', resumeRow.id));
+          await removeStoredFile(storageKey);
           return res.status(502).json({
             error: { type: 'persistence_error', message: 'Failed to save candidate record.' },
           });
         }
 
         // ── 4i. Consent record ──────────────────────────────────────
-        supabase.from('consent_records').insert({
+        // Non-fatal and not waited for: a missing record is logged, never an answer.
+        void tryWrite('consent_record_insert', supabase.from('consent_records').insert({
           candidate_id: candidate.id,
           source: 'job_application',
           proof: { note: 'Candidate submitted resume/application for this role.', captured_at: now },
-        }).then(() => {}, () => {
-          // Non-fatal: consent record failure should not reject the upload
-          resumesLogger.warn('unknown_event', {
-            error_category: 'consent_failed',
-            error_type: 'insert_error',
-          });
-        });
+        }));
 
         // ── 4j. Success response — role-redacted; no raw parser errors, no signed URLs ──
         // This route's guard admits `admin` AND `interviewer`, so the 201 body

@@ -32,6 +32,7 @@
 
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { mustRead, tryWrite } from '../lib/db-checked.js';
 import { validateBody, validateQuery } from '../lib/validation.js';
 import { createLogger } from '../lib/logger.js';
 import {
@@ -88,25 +89,26 @@ candidateConsentRouter.post(
       // Bounded server template status — active template only; null when no
       // active template exists. Consent cannot be considered complete without
       // an active template and every template-required consent type.
-      const { data: template } = await supabase
+      // Neither read may fail quietly: a person who agreed would be told they did not.
+      const template = await mustRead('consent_status_template_read_failed', supabase
         .from('consent_templates')
         .select('version, locale, required_consents')
         .eq('is_active', true)
         .order('version', { ascending: false })
         .limit(1)
-        .maybeSingle();
+        .maybeSingle());
 
       // Latest granted consent record (not expired) for the invite-bound
       // candidate. The candidate id stays server-side only. Job-application
       // consent alone must never unlock the AI/recording join gate.
-      const { data: latest } = await supabase
+      const latest = await mustRead('consent_status_record_read_failed', supabase
         .from('consent_records')
         .select('status, consents, version, expires_at')
         .eq('candidate_id', invite.candidate_id)
         .eq('status', 'granted')
         .order('created_at', { ascending: false })
         .limit(1)
-        .maybeSingle();
+        .maybeSingle());
       const requiredConsents = (template?.required_consents ?? []) as string[];
       const grantedConsents = Array.isArray(latest?.consents) ? latest.consents as string[] : [];
       const roleTitle = await readInviteRoleTitle(invite.session_id);
@@ -143,14 +145,14 @@ candidateConsentRouter.get(
   async (req, res, next) => {
     try {
       const locale = (req.query.locale as string | undefined) ?? 'en-IN';
-      const { data: template } = await supabase
+      const template = await mustRead('consent_template_read_failed', supabase
         .from('consent_templates')
         .select('version, locale, title, body_md, required_consents, summary, consent_items')
         .eq('is_active', true)
         .eq('locale', locale)
         .order('version', { ascending: false })
         .limit(1)
-        .maybeSingle();
+        .maybeSingle());
 
       if (!template) return res.status(404).json({ error: 'consent_template_unavailable' });
 
@@ -212,15 +214,16 @@ candidateConsentRouter.post(
 
       // 2) Active exact template required — absence fails closed (500) so we
       //    never record consent against a copy that doesn't exist.
-      const { data: template } = await supabase
+      const { data: template, error: templateErr } = await supabase
         .from('consent_templates')
         .select('version, required_consents')
         .eq('is_active', true)
         .eq('version', template_version)
         .eq('locale', locale)
         .maybeSingle();
-      if (!template) {
-        consentLogger.error('db_error', { error_type: 'consent_template_missing' });
+      if (templateErr || !template) {
+        // The answer is right for both (try again later); the log tells a failed read from a missing text.
+        consentLogger.error('db_error', { error_type: templateErr ? 'consent_template_read_failed' : 'consent_template_missing' });
         // Stable non-500, no raw internals: an unavailable Legal template must
         // not masquerade as a generic server crash (invariant 12). The invite
         // stays unconsumed so a later submit can succeed once a template exists.
@@ -270,8 +273,8 @@ candidateConsentRouter.post(
           .json({ error: { type: 'internal_error', message: 'Failed to record consent' } });
       }
 
-      // 5) Best-effort audit (DB-allowlisted candidate_consent_updated).
-      await supabase.from('audit_events').insert({
+      // 5) Best-effort audit (DB-allowlisted candidate_consent_updated): the consent is recorded, a lost row is logged.
+      await tryWrite('consent_audit', supabase.from('audit_events').insert({
         actor_id: invite.candidate_id,
         actor_type: 'candidate',
         action: 'candidate_consent_updated',
@@ -280,7 +283,7 @@ candidateConsentRouter.post(
         result: 'success',
         correlation_id: (req as { correlationId?: string | null }).correlationId ?? null,
         metadata: { consent_status: status, template_version, locale },
-      });
+      }));
 
       const body: ConsentSubmitResponse = {
         id: record.id,
