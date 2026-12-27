@@ -1695,7 +1695,7 @@ own: 200, handler ran
   > enabled = true
   > engagements_by_state = {}
   > identity_holds = 0
-  > inbound = {"bridge":null,"server":{"fly_auth_failing":false,"loop_running":false,"mode":"suspend","pilot_list_age_seconds":null,"settings":"off"}}
+  > inbound = {"bridge":{"agent_name_ok":true,"audience":"pilot","bad_digests":0,"barrier_ms":3000,"deadline_ms":5500,"enabled":false,"honour_halt":false,"inbound_timing_bad":false,"info_calls":false,"livekit_ready":true,"on":false,"pilot_setting_count":0,"signature_ready":false,"sip_ready":false,"unknown_clips":false},"server":{"fly_auth_failing":false,"loop_running":false,"mode":"suspend","pilot_list_age_seconds":null,"settings":"off"}}
   > ingress = {"ignored_last_24h":0,"stale_epoch_last_24h":0,"terminal_last_24h":0,"unexpected_event_last_24h":0,"unknown_attempt_last_24h":0}
   > ok = true
   > reasons = ["admission_halted"]
