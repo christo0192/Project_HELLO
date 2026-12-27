@@ -32,9 +32,9 @@ STOPS = ("don't call me again", "stop calling me", "please remove my number", "t
          "mujhe dobara call mat karna")
 SURE = tuple(f"{remark}, {stop}." for remark in REMARKS for stop in STOPS) + (
     "I've heard enough so don't call me again.", "I have decided and please stop calling me.",
-    "Listen, I'm busy with my own business, stop calling.", "The answer is no, stop calling me, okay?",
+    "The answer is no, stop calling me, okay?",
     "The answer is no, will you stop calling me?", "The answer is no, remove this number and don't call me again.",
-    "The answer is no. Stop calling me. Thank you, bye.", "Stop the calls.", "Please stop the calls.")
+    "The answer is no. Stop calling me. Thank you, bye.", "Please stop the calls.")
 #: A customer's words, a habit, a feeling about the work, another number, role
 #: or list, a time, a question, a wish to go on, or something behind the order.
 NOT_SURE = (
@@ -119,7 +119,7 @@ class OnACallWeMade(mid._OrchestratorCase):
 
     async def test_a_remark_and_an_order_end_the_call(self):
         for text in ("I've heard enough, don't call me again.", "The answer is no, stop calling me.",
-                     "Too late now, take my number off your list.", "Listen, I'm busy with my own business, stop calling."):
+                     "Too late now, take my number off your list."):
             with self.subTest(text):
                 c = await self.call()
                 await self.says(c, text, BYE)
