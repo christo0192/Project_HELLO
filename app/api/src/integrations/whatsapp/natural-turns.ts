@@ -86,6 +86,7 @@ export function withNaturalLexyTurns(store: LexyStore, onAgain: () => void): Lex
       const c = await naturalClaim(now, limit, dailyTurns);
       return c.status === 'not_deployed' ? store.chatClaim(now, limit, dailyTurns) : c;
     },
+    chatFinish: (threadId, claimedAt, now) => naturalSettle(threadId, claimedAt, 'finish', {}, now),
     chatSettle: async (threadId, claimedAt, kind, text, action, topic, now, fixed, fixedCode, newLink) => {
       const args: Json = {
         kind, text, action, topic,

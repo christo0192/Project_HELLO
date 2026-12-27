@@ -85,8 +85,9 @@ import {
 } from './knowledge.js';
 import { PAGES_VERSION_SUFFIX, pageShiftText, pagesForPrompt, pagesUsed, saysShiftHours, withoutPageRefs, type SourcePage } from './source-pages.js';
 import { pageReplyCheck } from './source-reply-check.js';
-import { isAiQuestion, withAiAnswer, type AiTurn } from './ai-answer.js';
+import { isAiQuestion, saysAiPlainly, stillAsking, withAiAnswer, type AiTurn } from './ai-answer.js';
 import { aiMention, withoutLife } from './small-talk.js';
+import { officeWithoutSource } from './office-place.js';
 import { CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
 
 // ---------------------------------------------------------------------------------------------
@@ -789,7 +790,8 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     turn.p = p;
     // N70: as Christy's, with Lexy's own approved line.
     // N107: and never a human life, in every chat.
-    const said: AiTurn = { unanswered: p.unanswered, line: LEXY_REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'unknown', topic: 'other', code: 'ai_denial' } };
+    const told = p.natural && p.chat.some((m) => m.from === 'lexy' && sentencesOf(m.text).some((x) => saysAiPlainly(x)));
+    const said: AiTurn = { unanswered: told ? stillAsking(p.unanswered, sentencesOf) : p.unanswered, line: LEXY_REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'unknown', topic: 'other', code: 'ai_denial' } };
     honest = (result, act) => withoutLife(withAiAnswer(result, said, act), said);
 
     const runner = deps.runner ?? getWhatsappChatRunner();
@@ -810,6 +812,7 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
 
     const answer = typeof raw === 'string' ? parseModelAnswer(raw) : null;
     if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' });
+    said.raw = answer.reply;
     let action = answer.action === 'link' ? 'send_link' : answer.action;
     // M057: `website` exists only with an official website; its words are a reply, code adds the line.
     if (action === 'website' && lexyWebsiteOf(p) !== null) {
@@ -844,9 +847,12 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
       // M067 (S5, S6, S7): with pages, the same filter and then the stricter checks, on every word she writes.
       : (x: string, ctx: LexyFilterContext) => filterLexyReply(x, ctx)
         ?? (promisesLater(x, approvedText) ? 'filter_promise' : null) ?? pageCheck(x);
+    // N114: a city as the place of the office needs a source.
+    const places = [p.title, p.description, items.map((i) => i.text).join('\n'), approvedText, ...(p.pages ?? []).map((x) => x.text), ...p.chat.filter((m) => m.from === 'team').map((m) => m.text)].join('\n');
+    const placeFilter = (x: string, ctx: LexyFilterContext) => baseFilter(x, ctx) ?? (officeWithoutSource(x, places) ? 'filter_unapproved_fact' : null);
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
-    const filter = typeof deps.trace !== 'function' ? baseFilter : (x: string, ctx: LexyFilterContext) => {
-      const code = baseFilter(x, ctx);
+    const filter = typeof deps.trace !== 'function' ? placeFilter : (x: string, ctx: LexyFilterContext) => {
+      const code = placeFilter(x, ctx);
       // Quality round (minor 7): an empty "reply" is no dropped sentence.
       if (code !== null && code !== 'filter_empty' && x.trim() !== '' && sentencesOf(x.trim()).length === 1 && !turn.dropped.some((d) => d.text === x.trim() && d.code === code)) {
         turn.dropped.push({ text: x.trim(), code });

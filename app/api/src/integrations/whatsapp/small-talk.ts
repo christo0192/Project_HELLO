@@ -78,9 +78,9 @@ export function claimsLife(sentence: string): boolean {
 // ── What they ask ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 const YOU = String.raw`(?:you|your|yours|yourself|aap|aapne|aapka|aapki|aapke|aapko|tum|tumne|tumhe|tumhara|tumhari|tumhare|tu|tune|christy|lexy)\b`;
-const LIFE_WORD = String.raw`(?:sleep\w*|slept|eat|ate|eaten|eating|${MEAL}|tired|hungry|lonely|married|single|${KIN}|age|birthday|hobby|hobbies|born|live|hometown|weekend|vacation|holiday|college|studied|khaya|kha|soti|sota|sote|neend|jaag\w*|thak\w*|bhook|umar|shaadi|pati|patni|bachch\w*|reht[iae]|rehne|ghar|gaon|shehar|chutti|tabiyat|old)\b`;
+const LIFE_WORD = String.raw`(?:sleep\w*|slept|eat|ate|eaten|eating|${MEAL}|tired|hungry|lonely|married|single|${KIN}|age|birthday|hobby|hobbies|born|live in|hometown|weekend|vacation|holiday|college|studied|khaya|kha|soti|sota|sote|neend|jaag\w*|thak\w*|bhook|umar|shaadi|pati|patni|bachch\w*|reht[iae]|rehne|ghar|gaon|shehar|chutti|tabiyat|old)\b`;
 /** Of the job, the company or themselves, though "you" and a word of life are in it: "do you give lunch?", "can I apply if I am married?" */
-const OF_THE_JOB = /\b(?:do|will|does|did) (?:you|company|office)(?: (?:guys|people|all))? (?:have|give|provide|offer|serve|pay|allow|hire|accept|take|need|require|want|cover)\b(?! (?:a |any )?(?:family|kids|boyfriend|girlfriend|husband|wife|pets?|dogs?)\b)|\b(?:office|job|role|company|shift|training|interview|salary|insurance|policy|candidates?|freshers?|resume|cv|milta|milega|milti|milegi|provide\w*|allowed|required|criteria|limit|eligib\w*|calling|call|number|should i|can i|do i|will i|could i|i am|main|mera|meri|mujhe|my)\b/u;
+const OF_THE_JOB = /\b(?:free|paise|paid|canteen|cost|charge)\b|\b(?:do|will|does|did) (?:you|company|office)(?: (?:guys|people|all))? (?:have|give|provide|offer|serve|pay|allow|hire|accept|take|need|require|want|cover)\b(?! (?:a |any )?(?:family|kids|boyfriend|girlfriend|husband|wife|pets?|dogs?)\b)|\b(?:office|job|role|company|shift|training|interview|salary|insurance|policy|candidates?|freshers?|resume|cv|milta|milega|milti|milegi|provide\w*|allowed|required|criteria|limit|eligib\w*|calling|call|number|should i|can i|do i|will i|could i|i am|main|mera|meri|mujhe|my)\b/u;
 const ASKS_LIFE = new RegExp([
   String.raw`\b${YOU}[^.?!।]{0,40}?\b${LIFE_WORD}|\b${LIFE_WORD}[^.?!।]{0,25}?\b${YOU}`,
   String.raw`\b${LIFE_WORD}[^.?!।]{0,25}?\b(?:lete|karte|khate|pite|sote|rehte|gaye) (?:bhi )?ho\b`,
@@ -122,7 +122,7 @@ export function meansHer(unanswered: readonly string[]): boolean {
 
 /** An offer, a thank-you, a laugh: good beside an answer, none by itself. */
 const OFFER = /\b(?:tell you more|know more|help with|if (?:that|it) helps|if you would like|any(?:thing| questions?)? (?:else|about)|ask me|just ask|happy to|glad to|let me know|(?:jaanna|poochh?na|baat) (?:\S+ ){0,2}?(?:chahte|chahein|ho|hai)|bata sakt[ia]|bataiye|poochh?iye)\b/u;
-const COURTESY = /^(?:(?:ha|haha|hehe|aww?|oh|hi|hello|thanks|thank you|that is|thats|kind|sweet|nice|of you|to ask|for asking|poochne ke liye|shukriya|dhanyavaad|good question|fair question|great question|sorry|haan|ji|yes|no|nahi|ok|okay|great|sure|,|\.|!) ?)+$/u;
+const COURTESY = /^(?:(?:ha|haha|hehe|aww?|oh|hi|hello|thanks|thank you|that is|thats|kind|sweet|nice|of you|to ask|for asking|for confirming|for letting me know|for sharing|poochne ke liye|perfect|no problem|at all|got it|understood|noted|theek hai|bilkul|samajh gayi|shukriya|dhanyavaad|good question|fair question|great question|sorry|haan|ji|yes|no|nahi|ok|okay|great|sure|,|\.|!) ?)+$/u;
 export function answersNothing(text: string, sentencesOf: (t: string) => string[]): boolean {
   return sentencesOf(text.trim()).every((s) => { const p = lifeOf(s); return COURTESY.test(p) || OFFER.test(p); });
 }
@@ -141,7 +141,7 @@ export function aiMention(text: string, turn: Pick<AiTurn, 'unanswered' | 'asks'
 // ── No human life (N107) ─────────────────────────────────────────────────────────────────────────────────────────
 
 /** Words that turn the question away, or are about the job: no claim, however short. */
-const NO_CLAIM = /\b(?:i can|i will|i would|i do not|can not|ask me|happy to|glad to|let me|aapko|sakt[ia]|bataiye|poochh?iye|personal|private|detail|share|answer|jaankari|help|role|job|kaam|call|interview|company|good question|all good|doing well|i am (?:good|fine|great|well|here))\b/u;
+const NO_CLAIM = /\b(?:i can|i will|i would|i do not|can not|ask me|happy to|glad to|let me|aapko|sakt[ia]|bataiye|poochh?iye|personal|private|detail|share|answer|jaankari|jawab|sawaal|help|role|job|kaam|call|interview|company|good question|all good|doing well|i am (?:good|fine|great|well|here))\b/u;
 /** They asked how she lives: a short sentence that is none of these means "yes, I had it", "in Bengaluru", "two". */
 function shortClaim(sentence: string): boolean {
   const s = lifeOf(sentence);
@@ -160,8 +160,13 @@ export function withoutLife<R extends { kind: string; text?: string | null }>(re
   if (words === '') return result;
   const asked = turn.unanswered.some(asksHerLife);
   const all = turn.sentencesOf(words);
-  const rest = all.filter((s) => s.trim() === turn.line || !(claimsLife(s) || (asked && shortClaim(s))));
-  if (rest.length === all.length) return result;
+  const line = turn.sentencesOf(turn.line).map((s) => s.trim());
+  // She says that she is an AI: her short sentences beside it are no claims.
+  const plain = all.some((s) => saysAiPlainly(s));
+  const rest = all.filter((s) => line.includes(s.trim()) || !(claimsLife(s) || (asked && !plain && shortClaim(s))));
+  // `raw`: the claim may have gone in another filter, and their question with it.
+  const gone = asked && typeof turn.raw === 'string' && !answersLife(words) && turn.sentencesOf(turn.raw).some(claimsLife);
+  if (rest.length === all.length && !gone) return result;
   const kept = rest.map((s) => s.trim()).join(' ');
   if (asked) {
     const text = answersLife(kept) ? kept : ledText(turn.line, kept);

@@ -17,12 +17,14 @@ import type { NaturalVoice } from './texts-natural.js';
 import * as draft from './texts-natural-draft.js';
 
 /** The prompt version's last part when `chat_rule` was sent. */
-export const MANNERS_VERSION_SUFFIX = '-n1';
+export const MANNERS_VERSION_SUFFIX = '-n2';
 
 export const CHAT_RULE =
   'Answer every message since your last one in one short reply. A greeting or thanks gets a short friendly line and no '
   + 'mention of the call. If something is missing, say which detail you do not have and offer one thing from can_do. Do not '
-  + 'end every reply with a question. Do not say you are an AI unless asked.';
+  + 'end every reply with a question. Do not say you are an AI unless asked. Never claim a human life: no meal, sleep, rest, '
+  + 'family, home, age, health, travel or past. Small talk gets a kind line that claims nothing, for example "did you have '
+  + 'lunch?": "Kind of you to ask! I hope you had a good one." or "how was your weekend?": "Thanks for asking! I hope yours was nice."';
 
 /** Turn states in which no call can be offered or set (naturalChatState). */
 const NO_CALL_STATES: ReadonlySet<string> = new Set(['call_done', 'call_ended', 'call_held', 'no', 'late_yes', 'opted_out', 'closed']);
@@ -119,7 +121,7 @@ const AS_AN_AI = new RegExp(String.raw`^\s*(?:as|being|(?:since|because|as)\s+i(
 /** "I'm an AI assistant, so I can't ..." : what follows stands on its own. */
 const I_AM_AN_AI = new RegExp(String.raw`^\s*(?:(?:hi|hello|hey|sorry)[,!]?\s+)?i(?:'m| am)\s+(?:just\s+|only\s+)?${OWNER}\s+(?:${AI_SELF}|ai|a\.i\.)(?:\s+${CORP})?(?:\s*,?\s+(?:and|so|but)\s+(?=[\w']+\s)|\s*,\s+(?=(?:happy|glad|here)\b))`, 'i');
 /** The same in Hinglish and Hindi: "Main ek AI assistant hoon, isliye yeh detail mere paas nahi hai." */
-const MAIN_AI_HOON = /^\s*(?:main|mai|\u092e\u0948\u0902)\s+(?:(?:christy|lexy)\s*,?\s*)?(?:(?:ek|\u090f\u0915|(?:Interview Kickstart\s+)?(?:ki|\u0915\u0940))\s+)*(?:AI|\u090f\u0906\u0908)\s+(?:assistant|interviewer|\u0905\u0938\u093f\u0938\u094d\u091f\u0947\u0902\u091f|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942(?:\u0905|\u0935)\u0930)\s+(?:hoon|hun|hu|\u0939\u0942\u0901|\u0939\u0942\u0902)\s*(?:,\s*(?:(?:isliye|aur|par|lekin|to|toh|\u0907\u0938\u0932\u093f\u090f|\u0914\u0930)\s+)?|\s(?:isliye|aur|par|lekin|\u0907\u0938\u0932\u093f\u090f|\u0914\u0930)\s+)(?=\S+\s+\S+\s+\S)/iu;
+const MAIN_AI_HOON = /^\s*(?:main|mai|\u092e\u0948\u0902)\s+(?:(?:christy|lexy)\s*,?\s*)?(?:(?:ek|\u090f\u0915|(?:Interview Kickstart\s+)?(?:ki|\u0915\u0940))\s+)*(?:AI|\u090f\u0906\u0908)\s+(?:assistant|interviewer|\u0905\u0938\u093f\u0938\u094d\u091f\u0947\u0902\u091f|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942(?:\u0905|\u0935)\u0930)\s+(?:hoon|hun|hu|\u0939\u0942\u0901|\u0939\u0942\u0902)\s*(?:,\s*(?:(?:isliye|aur|par|lekin|to|toh|\u0907\u0938\u0932\u093f\u090f|\u0914\u0930)\s+|(?=(?:yeh|ye|is|iska|iski|mere|mujhe|\u092f\u0939|\u092f\u0947|\u0907\u0938\u0915\u0940|\u092e\u0947\u0930\u0947|\u092e\u0941\u091d\u0947)\s))|\s(?:isliye|aur|par|lekin|\u0907\u0938\u0932\u093f\u090f|\u0914\u0930)\s+)(?=\S+\s+\S+\s+\S)/iu;
 /** N108: what stays of "I'm Christy, an AI assistant, so I don't have that detail." begins at its own thought. */
 const NAME_AND_SO = /^\s*I'm\s+(?:Christy|Lexy)(?:\s+from\s+Interview Kickstart)?\s*,?\s*so\s+(?=[\w']+\s)/i;
 

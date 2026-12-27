@@ -44,6 +44,7 @@
  * `chatSettleBook` (kind at / refused / none). Without `chatSettleBook` the turn settles as a handoff.
  */
 import { asksBesides, isAiQuestion, ledText, saysAiPlainly } from './ai-answer.js';
+import { afterAction, asksSameTime, lastBotCode, namesTime, needsEnding } from './one-answer.js';
 import { readCallTime } from './book-time.js';
 import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, repeatsPageAnswer, sentencesOf, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal, type ChatResult } from './chat.js';
 import { mayAskForNoCalls, mentionsCallNow } from './classify.js';
@@ -280,7 +281,7 @@ export async function runChatTick(deps: {
       }
     }
     if (item.natural === true) deps.showTyping?.(item.mid_sha ?? null);
-    const proposal = await propose(
+    let proposal = await propose(
       {
         job: { title: item.job_title ?? '', description: item.job_description ?? '' },
         lane: item.lane,
@@ -300,6 +301,29 @@ export async function runChatTick(deps: {
     );
     // N70: they asked if she is an AI, and this turn ends in a fixed text: the approved line goes in front of it.
     const lead = 'ai' in proposal && proposal.ai === true ? REPLY_AI_DISCLOSURE : null;
+    // N116, natural chat: an action (a tap, a booking) has already answered this turn.
+    const acted = item.natural === true && typeof deps.store.chatFinish === 'function' ? lastBotCode(item.chat) : null;
+    const theirs = unansweredOf(history);
+    const quiet = async (): Promise<void> => {
+      const done = await deps.store.chatFinish!(item.thread_id, item.claimed_at, clock().toISOString());
+      const key = done.status === 'ok' ? 'acted_quiet' : done.status === 'superseded' ? 'superseded' : `error_${String(done.status)}`;
+      result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
+    };
+    if (proposal.kind === 'book' && lead === null && asksSameTime(acted, theirs) && !theirs.some((t) => asksBesides([t], candidateAsked, sentencesOf) && !namesTime(t))) {
+      await quiet();
+      continue;
+    }
+    if ((proposal.kind === 'reply' || proposal.kind === 'handoff') && proposal.text !== undefined && !theirs.some(isAiQuestion)) {
+      const after = afterAction({ code: acted, state: item.state, words: proposal.text, unanswered: theirs, asks: candidateAsked, sentencesOf });
+      if (after !== null) {
+        if (after.text === null && !after.open) {
+          await quiet();
+          continue;
+        }
+        // Something of theirs stays open and nothing answers it: listed for staff, as today.
+        proposal = after.text === null ? { kind: 'handoff', code: 'acted' } : { ...proposal, text: after.text };
+      }
+    }
     if (proposal.kind === 'book') {
       const key = await settleBook(deps, item, history, clock, lead);
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
@@ -375,7 +399,8 @@ export async function runChatTick(deps: {
       // the candidate did not ask for no calls.
       const ack = mayPromiseCall(item.lane, item.state) && !trailingCandidate.some((t) => mayAskForNoCalls(t)) ? REPLY_ALREADY_YES : REPLY_ALREADY_NO;
       const none = (t: string) => saysNoDetail(t) || (item.natural === true && saysNaturalNoDetail(t));
-      const swap = words !== null && (none(words) || !asked) ? words
+      // N115: on a natural turn no fixed ending beside a sentence of hers that fits.
+      const swap = words !== null && (none(words) || !asked || (item.natural === true && !needsEnding(words, trailingCandidate))) ? words
         : words === null && proposal.text === undefined && !asked && !same(ack) ? ack
           : noDetailWords(proposal.text !== undefined && words === null, words);
       if (swap !== null) {

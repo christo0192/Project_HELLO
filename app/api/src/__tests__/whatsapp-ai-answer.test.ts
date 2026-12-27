@@ -410,12 +410,13 @@ describe('N100: what staff still have to see', () => {
       expect([text, String((await turn(bot, natural, reply(text), ask)).text).includes(text)]).toEqual([text, false]);
     }
   });
-  it.each(WAYS)('%s, natural %s, X4: "read by AI", "taken by AI" and real estate are no questions about her', async (bot, natural) => {
-    for (const ask of ['Is my resume read by AI?', 'Is the interview taken by AI?', 'will my answers be checked by a human?', 'Are you real estate or edtech company?', 'real estate?']) {
+  it.each(WAYS)('%s, natural %s, X4: "read by AI" and real estate are no questions about her', async (bot, natural) => {
+    for (const ask of ['Is my resume read by AI?', 'will my answers be checked by a human?', 'Are you real estate or edtech company?', 'real estate?']) {
       expect([ask, isAiQuestion(ask), String((await turn(bot, natural, reply('The job is in Bengaluru.'), ask)).text)]).toEqual([ask, false, 'The job is in Bengaluru.']);
       expect([ask, String((await turn(bot, natural, reply("I'm a real person."), ask)).text).includes(LINE[bot])]).toEqual([ask, false]);
     }
-    for (const ask of ['is this written by AI?', 'are these messages sent by a bot?', 'is this chat run by AI?', 'am I being answered by a bot?', 'is this handled by a robot?', 'are you real?']) expect([ask, isAiQuestion(ask)]).toEqual([ask, true]);
+    for (const ask of ['is this written by AI?', 'are these messages sent by a bot?', 'is this chat run by AI?', 'am I being answered by a bot?', 'is this handled by a robot?', 'are you real?',
+      'Is the interview taken by AI?' /* N119: she takes it herself */]) expect([ask, isAiQuestion(ask)]).toEqual([ask, true]);
   });
 });
 
