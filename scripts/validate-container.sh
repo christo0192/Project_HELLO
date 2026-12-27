@@ -28,6 +28,8 @@
 #   - import/entrypoint shape check (`start --help`: never connects)
 #   - the compiled Python files are really used, offline and as uid 1000
 #     (scripts/check_compiled_python.py, with a control that must fail)
+#   - the real start command, offline and with dummy values, gets a job process
+#     ready in both lanes (with a control that must fail)
 # No provider commands, model downloads, auth, or network egress are ever run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -147,6 +149,72 @@ if [ -n "$dockerfile" ]; then
   fi
 fi
 
+# ── Does a job process start? (used by the Docker part below) ─────────────
+# Runs the image's own command until the SDK reports a job process as ready.
+# "registered worker" is no proof of that: when a job process cannot import the
+# worker, the SDK (livekit-agents 1.6.4) only warns, registers all the same and
+# accepts jobs that nobody will do. In that version AgentServer.run() waits for
+# the warm job process BEFORE it connects, so no network is needed to see it:
+#   ipc/supervised_proc.py  "process initialized": the process has unpickled the
+#       entry and prewarm functions (which imports agent), has run prewarm and
+#       has answered. The separate inference process logs the same line with
+#       "inference": true, so that one does not count.
+#   ipc/proc_pool.py        "error initializing process", and "timed out waiting
+#       for idle processes to initialize" after initialize_process_timeout + 2 s
+#       (agent.py sets 60 s). Either one is a failure.
+start_limit="${VOICE_START_LIMIT_SEC:-90}"
+start_name="hello-voice-start-$$"
+start_dir=""
+remove_start_container() { docker rm -f "$start_name" >/dev/null 2>&1 || true; }
+clean_up_start() {
+  remove_start_container
+  if [ -n "$start_dir" ]; then rm -rf "$start_dir"; fi
+}
+
+# job_process_starts LOG_FILE [docker run option...]: 0 when a job process got
+# ready within $start_limit seconds. The container is always removed. Otherwise
+# it says why and shows the end of the log (all values in it are dummies).
+job_process_starts() {
+  local log="$1" why="no job process was ready within ${start_limit} s" deadline state
+  shift
+  remove_start_container
+  if ! docker run -d --name "$start_name" --network none \
+    -e LIVEKIT_URL=ws://livekit.invalid -e LIVEKIT_API_KEY=dummy -e LIVEKIT_API_SECRET=dummy \
+    -e WORKER_ORCHESTRATION=worker "$@" "$image" >"$log" 2>&1; then
+    why="the container did not start"
+  else
+    deadline=$((SECONDS + start_limit))
+    while :; do
+      # The state first, then the log: the last lines of a container that has
+      # just ended are then never missed.
+      state=$(docker inspect -f '{{.State.Status}} (exit code {{.State.ExitCode}})' "$start_name" 2>/dev/null || echo "gone")
+      docker logs "$start_name" >"$log" 2>&1 || true
+      if awk '/"message": "process initialized"/ && !/"inference": true/ { found = 1 } END { exit !found }' "$log"; then
+        why=""
+        break
+      fi
+      if grep -qE '"message": "(error initializing process|timed out waiting for idle processes to initialize)"' "$log"; then
+        why="the SDK reports that the job process did not get ready"
+        break
+      fi
+      case "$state" in
+        running* | created*) ;;
+        *)
+          why="the worker ended by itself: $state"
+          break
+          ;;
+      esac
+      [ "$SECONDS" -lt "$deadline" ] || break
+      sleep 1
+    done
+  fi
+  remove_start_container
+  [ -n "$why" ] || return 0
+  echo "INFO  $why; the end of its log:"
+  tail -n 40 "$log" | cut -c1-2000 | sed 's/^/  | /'
+  return 1
+}
+
 # ── Optional bounded Docker execution (locally, and in voice-image.yml) ───
 if [ "$docker_flag" = "1" ]; then
   if ! command -v docker >/dev/null 2>&1; then
@@ -187,6 +255,46 @@ if [ "$docker_flag" = "1" ]; then
       fail "control: the compiled-Python check passed with the compiled files hidden"
     else
       pass "control: the compiled-Python check fails when the compiled files are hidden"
+    fi
+
+    start_dir=$(mktemp -d)
+    trap clean_up_start EXIT
+    trap 'exit 130' INT TERM
+    # The smallest settings that keep one job process warm: a worker name with
+    # orchestration on (set above). Without a Fly identity the prewarm function
+    # runs but has nothing to post.
+    browser=(-e BROWSER_AGENT_NAME=image-check)
+    # Christy's answer judge refuses to start without a provider key. "off" is
+    # its documented switch; the start is the same apart from that check.
+    phone=(-e PHONE_AGENT_NAME=image-check -e PHONE_COVERAGE_JUDGE=off)
+    if job_process_starts "$start_dir/browser.log" "${browser[@]}"; then
+      pass "browser lane: the ENTRYPOINT gets a job process ready (network none)"
+    else
+      fail "browser lane: no job process got ready (see the log above)"
+    fi
+    if job_process_starts "$start_dir/phone.log" "${phone[@]}"; then
+      pass "phone lane: the ENTRYPOINT gets a job process ready (network none)"
+    else
+      fail "phone lane: no job process got ready (see the log above)"
+    fi
+    # Control: the same start, but agent cannot be imported in a job process
+    # (multiprocessing runs the start file there as __mp_main__); the main
+    # process is untouched. The check MUST fail, and for this reason: Python's
+    # own words for it have to be in the log.
+    {
+      cat "$ctx/worker_main.py"
+      printf '\nif __name__ == "__mp_main__":\n    import sys\n\n    sys.modules["agent"] = None\n'
+    } >"$start_dir/worker_main.py"
+    chmod 755 "$start_dir"
+    chmod 644 "$start_dir/worker_main.py"
+    if job_process_starts "$start_dir/control.log" "${browser[@]}" \
+      -v "$start_dir/worker_main.py:/app/worker_main.py:ro" >"$start_dir/control.out"; then
+      fail "control: the start check passed although agent cannot be imported in a job process"
+    elif grep -q "import of agent halted" "$start_dir/control.log"; then
+      pass "control: the start check fails when agent cannot be imported in a job process"
+    else
+      cat "$start_dir/control.out"
+      fail "control: the start check failed, but not because of the import (see the log above)"
     fi
   fi
 fi

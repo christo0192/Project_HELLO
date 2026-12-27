@@ -79,7 +79,7 @@ jobs:
           node scripts/validate-livekit-r1-sfu.mjs
           node scripts/validate-livekit-r1-sfu.test.mjs
           node infra/livekit-r1/preflight.test.mjs
-      - name: Container contract (static subset; Docker builds are local-only)
+      - name: Container contract (static subset; voice-image.yml builds the image)
         run: bash scripts/validate-container.sh
       - name: Validate architecture decision records
         run: node scripts/check-adrs.mjs

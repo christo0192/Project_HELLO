@@ -54,8 +54,10 @@ bash scripts/validate-container.sh
 bash scripts/validate-no-secrets-baked.sh
 ```
 
-CI runs the bounded static subset only
-(`.github/workflows/hosting-validate.yml`); Docker builds are not run in CI.
+CI runs the bounded static subset on every change here
+(`.github/workflows/hosting-validate.yml`). `.github/workflows/voice-image.yml`
+builds the image on pull requests that change what it is made of, and checks it
+from the inside, including that a job process starts.
 
 ## 4. Model weights strategy
 

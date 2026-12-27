@@ -1,8 +1,9 @@
 name: Voice image
 
-# Builds the voice workers' image once and checks it from the inside: it runs as uid 1000 and starts with
-# every Python file already compiled. The build downloads a large runtime, so it runs only when a pull request
-# changes what the image is made of; without it the first build of such a change would be the deployment.
+# Builds the voice workers' image once and checks it from the inside: it runs as uid 1000, starts with every
+# Python file already compiled, and its start command gets a job process ready. The build downloads a large
+# runtime, so it runs only when a pull request changes what the image is made of; without it the first build of
+# such a change would be the deployment. '*.py' is the worker's own modules, not the tests in their folder.
 # The image is thrown away: nothing is pushed, no secret is used.
 
 on:
@@ -11,7 +12,7 @@ on:
       - 'app/voice-livekit/Dockerfile'
       - 'app/voice-livekit/.dockerignore'
       - 'app/voice-livekit/requirements*.txt'
-      - 'app/voice-livekit/worker_main.py'
+      - 'app/voice-livekit/*.py'
       - 'scripts/validate-container.sh'
       - 'scripts/docker_import_closure.py'
       - 'scripts/check_compiled_python.py'
