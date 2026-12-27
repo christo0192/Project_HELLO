@@ -672,6 +672,7 @@ mine: 200, handler ran
   > enabled = true
   > ok = true
   audit resource.read 200 as admin
+  function whatsapp_said_no {"p_engagement_id":"<engagement:target>"}
   read assessments where session_id in ["<session:target>"] and source eq phone
   read candidates where id eq <candidate:target>
   read phone_appointments where engagement_id in ["<engagement:target>"] and status in ["confirmed","scheduled"]
