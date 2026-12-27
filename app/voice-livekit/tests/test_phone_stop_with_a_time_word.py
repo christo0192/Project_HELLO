@@ -62,6 +62,25 @@ OWN_WORK = (
     "Telecalling band karna hai mujhe, growth nahi hai.",
     "I want to stop calling, bahut ho gaya, ab sales manager banna hai.")
 
+#: An order stands in them, and still nobody wants us to stop for good: denied,
+#: asked, limited, about something else, or they want to go on now.
+OPEN = (
+    "Maine kab bola ki call mat karo, main ready hoon.", "Maine kabhi nahi bola ki mera number hatao, aap galat samjhe.",
+    "Night shift se mera naam hata do, day shift chalega.", "Remove my name from the Monday list, Thursday is better.",
+    "Take my name off the driver list, I want the sales one.", "Bhai ke phone pe call mat karo, mere pe karo.",
+    "Dusre number pe call mat karna, is number pe karo.", "No need to call me again, we can finish now.",
+    "Dobara call karne ki zaroorat nahi, abhi kar lete hain.", "Will you never call me again if I fail?",
+    "Do you people stop calling if I say no?", "Don't call me in the near future, I have exams, after April is fine.",
+    "Don't call me again this week, next week is fine.", "Is hafte call mat karna, agle hafte karna.",
+    "I hope you don't have to call me again, let's complete it.", "Don't call me again, let's just continue now.",
+    "Don't call me again for this, let's finish it now.")
+#: Such words beside a real order do not take it away.
+STILL_AN_ORDER = (
+    "I'm at a wedding, everybody is waiting, don't call me again, okay?", "Why do you keep calling? Don't call me again.",
+    "Are you deaf? I am at work, stop calling me.", "I already told you before, do not call me again.",
+    "You called me ten times this week, I am at work, don't call me again.", "Before you say anything, don't call me again.",
+    "I just want to finish my work, stop calling me.", "My shift is long and I am tired, please don't call me again.")
+
 
 class TheWords(unittest.TestCase):
     def test_the_time_word_leaves_the_order_sure(self):
@@ -85,6 +104,16 @@ class TheWords(unittest.TestCase):
         self.assertEqual(READERS["outbound"]("I want to stop these calls."), phone.MIDCALL_UNSURE)
         self.assertEqual(READERS["outbound"]("I want to stop these calls, don't call me again."), phone.MIDCALL_OPT_OUT)
         self.assertIsNone(READERS["outbound"]("I want to stop these calls and move to field sales."))
+
+    def test_a_turn_that_leaves_the_calls_open_holds_no_order(self):
+        for way, read in READERS.items():
+            for text in OPEN:
+                with self.subTest(way=way, text=text):
+                    self.assertNotEqual(read(text), phone.MIDCALL_OPT_OUT)
+                    self.assertFalse(phone.unsure_holds_an_order(text, read))
+            for text in STILL_AN_ORDER:
+                with self.subTest(way=way, text=text):
+                    self.assertTrue(read(text) == phone.MIDCALL_OPT_OUT or phone.unsure_holds_an_order(text, read))
 
     def test_a_limited_time_or_somebody_elses_words_are_no_order(self):
         for way, read in READERS.items():
@@ -134,8 +163,8 @@ class OnACallWeMade(mid._OrchestratorCase):
         await self.silent(c)
         self._assert_opted_out(c)
 
-    async def test_silence_after_their_own_work_is_silence(self):
-        for text in OWN_WORK:
+    async def test_silence_after_no_order_is_silence(self):
+        for text in OWN_WORK + OPEN:
             with self.subTest(text):
                 c = await self.call()
                 await self._turn(c, text)

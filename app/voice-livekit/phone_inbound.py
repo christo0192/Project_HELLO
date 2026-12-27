@@ -726,7 +726,7 @@ def without_their_own_work(text: Any) -> str:
 
 
 _AGAIN_WORDS = (
-    r"(?:ever|again(?! and again\b)|any ?more|any longer|in (?:the |any |my )?(?:near )?future|from (?:now|today|this day|this moment|here)(?: on ?wards?| on| itself)?|"
+    r"(?:ever|again(?! and again\b)|any ?more|any longer|in (?:the |any |my )?future|from (?:now|today|this day|this moment|here)(?: on ?wards?| on| itself)?|"
     r"(?:now|today) on ?wards?|going forward|moving forward|henceforth|hence forth|hereafter|here after|after (?:today|this(?: call)?|now)|another time|next time|at any time|for good|permanently|once more)")
 _AGAIN_VERB = r"(?:call|calling|ring|ringing|phone|phoning|contact|contacting|dial|dialling|dialing|disturb|disturbing|bother|bothering|message|messaging|text|texting)"
 _AGAIN_ENDS = r"(?=\W*(?:$|[.,!?;:]|(?:please|okay|ok|yaar|sir|madam|bye|thank|thanks|and|so|or|because|as|but|i|i'm|i've|it|it's|this)\b))"
@@ -757,12 +757,15 @@ _DIAL_RE = re.compile(r"\b(do not|don't|dont|never|stop|quit) (?:to |ever )?(?:d
 _CALLS_WOULD_STOP_RE = re.compile(
     r"\b(?:(?:i|we)(?:'d| would)?(?: (?:really|be|very|so|much|also))* (?:appreciate it|appreciate|grateful|thankful|glad|happy|obliged|relieved|like it|love it|prefer it)|it would be (?:good|nice|great|better|best|kind))(?: very much| a lot)? if "
     r"(?:(?:these|the|your|all|all these|all the|those) (?:\w+ )?calls (?:(?:would|could|can|just|finally|please) )*(?:stop|stopped|end|ended)|you(?: people| guys| all)?(?: (?:would|could|can|please|just|kindly))* (?:stop|stopped|end|ended) (?:(?:these|the|your|all|those) )+(?:\w+ )?calls)\b", re.IGNORECASE)
-#: "I want to stop these calls", "I'd like not to be called again". "These cold
+#: "I want to stop these calls", "I want these calls to stop". "These cold
 #: calls" are the ones they make themselves.
 _NO_CALLS_FOR_ME_RE = re.compile(
     r"\b(?:i|we)(?:'d| would)?(?: (?:really|just))? (?:want|like|need|wish|prefer|request)(?: that)? (?:"
     r"to stop (?:(?:these|your|all these|all your|all of these) (?:phone )?calls|(?:getting|receiving) (?:(?:these|your|any|any more|all these) )?(?:phone )?calls(?: from (?:you|your (?:company|team|side)|here))?|(?:taking|having|attending) (?:any )?(?:phone )?calls from (?:you|your (?:company|team|side)|here))|"
-    r"(?:these|your|all these) (?:phone )?calls to (?:stop|end)|(?:to not|not to) (?:be|get) (?:called|contacted|phoned|rung)(?: (?:again|any ?more))?)(?= *(?:$|[.,!?;]|(?:please|now|okay|ok|because|so|as)\b))", re.IGNORECASE)
+    r"(?:these|your|all these) (?:phone )?calls to (?:stop|end))(?= *(?:$|[.,!?;]|(?:please|now|okay|ok|because|so|as)\b))", re.IGNORECASE)
+_NOT_TO_BE_CALLED_RE = re.compile(
+    r"\b(?:i|we)(?:'d| would)?(?: (?:really|just))? (?:want|like|need|wish|prefer|request) (?:to not|not to) (?:be|get) (?:called|contacted|phoned|rung)(?: (?:again|any ?more))?"
+    r"(?= *(?:$|[.,!?;]|(?:please|now|okay|ok|because|so|as)\b))", re.IGNORECASE)
 #: ... and said on a call we made, "these calls" may be the ones they make.
 STOP_THESE_CALLS_RE = re.compile(
     r"\b(?:i|we)(?:'d| would)?(?: (?:really|just))? (?:want|like|need|wish|prefer) to stop (?:all )?(?:of )?these (?:phone )?calls(?= *(?:$|[.,!?;]|(?:please|now|okay|ok|because|so|as)\b))", re.IGNORECASE)
@@ -773,7 +776,37 @@ _TIME_THEN_BARE_RE = re.compile(
     r"(?:(?P<calls>no (?:more |further )?(?:phone )?calls)|(?:do not|don't|dont|never|stop) (?:call|calling|ring|ringing|phone|phoning|contact|contacting))(?= *(?:$|[.,!?;]|please\b))", re.IGNORECASE)
 
 
-def with_again_for_the_time(text: Any) -> str:
+#: Beside an order these leave the calls welcome, or say what else is meant: a
+#: need that is gone, a time or a condition, another list, a wish to go on now.
+_LEAVES_OPEN_RE = re.compile(
+    r"\b(?:do not|don't|dont|not|won't) (?:have|need) to (?:call|ring|phone|contact)|\bno need (?:to|for|of)\b|\b(?:zaroorat|zarurat|jarurat) (?:nahi|nahin)\b|"
+    r"\b(?:kab|nahi|nahin|kabhi nahi) (?:bola|kaha|boli|kahi)\b|\bmatlab (?:ye |yeh )?nahi\b|"
+    r"\b(?:(?:until|till)(?! now\b)|unless|before (?:january|february|march|april|may|june|july|august|september|october|november|december|monday|tuesday|wednesday|thursday|friday|saturday|sunday|noon|evening|six|seven|eight|nine|ten|\d+|next|then|that)|in the near future|(?:call|calling|ring|ringing|phone|contact)(?: (?:me|us|again))* this (?:week|month)|next (?:week|month|year)|is (?:hafte|week|mahine)|agle (?:hafte|week|mahine|saal)|for (?:now|a while|some time|a few)|"
+    r"after (?:(?:my|the) (?:exam|exams|holiday|holidays|wedding|festival)|a (?:week|month|while)|some time|january|february|march|april|may|june|july|august|september|october|november|december|monday|tuesday|wednesday|thursday|friday|saturday|sunday|diwali|holi|eid|christmas))\b|"
+    r"\b(?:let's|lets|let us|we can|we could|i can|i'd like to|i want to) (?:just |please )?(?:continue|carry on|go on|go ahead|proceed|complete|start|begin|do (?:it|this)|finish(?! (?:it |this )?here| (?:the|this) call)|get (?:it|this) done)\b|\b(?:please|just) (?:continue|carry on|go ahead|proceed)\b|"
+    r"\b(?:abhi|ab) (?:kar (?:lete|lo|lijiye|dete)|karte|poora kar|khatam kar)\b|\b(?:main |mai )?(?:to |toh )?ready (?:hoon|hun|hu)\b|\baage badh\w*|\b(?:jaari|jari) rakh\w*|"
+    r"\b(?:off|from|out of) (?:the|that|your|my) (?!(?:whole |entire |full )?(?:calling|call|calls|contact|phone|database|dialling|dialing|marketing|mailing|do not|dnd|dnc) ?)(?:[\w'-]+ ){1,2}(?:list|batch|shift|slot|group)\b|"
+    r"\b(?!(?:aapki|aapke|apni|apne|is|iss|call|calling|contact|poori|puri)\b)\w+ (?:batch|shift|group|role|list|slot) se (?:mera|mujhe|hamara)\b", re.IGNORECASE)
+
+
+#: "Do you never call again if I fail?" asks; what stands beside it may order.
+_QUESTION_TO_US_RE = re.compile(r"(?:(?<=^)|(?<=[.!?,;] ))(?:(?:so|and|but|okay|ok|then) )?(?:will|would|do|does|are|is|if|what if|kya|agar)\b(?! you (?:please|kindly)\b)[^.!?]*\?", re.IGNORECASE)
+
+
+def without_a_question(text: Any) -> str:
+    return _QUESTION_TO_US_RE.sub(" ", str(text or ""))
+
+
+def leaves_the_calls_open(text: Any) -> bool:
+    """Whether a turn with an order in it denies it, asks about it, limits it,
+    is about something else or wants to go on now. After the check question
+    silence is then no stop."""
+    said = str(text or "").replace("\u2019", "'")
+    return (_LEAVES_OPEN_RE.search(said) is not None or without_a_denial(said) != said or asks_if_we_will(said)
+            or without_another_matter(said) != said or ask_what_they_mean(said) or time_in_the_same_turn(said))
+
+
+def with_again_for_the_time(text: Any, *, inbound: bool = False) -> str:
     """"Don't call me any longer" and "aaj ke baad mujhe call mat karna" as the
     plain "don't call me again" they are. A time that only limits today or an
     hour is none of these words, and a clause that says more stays as it is."""
@@ -787,6 +820,8 @@ def with_again_for_the_time(text: Any) -> str:
 
     rest = _DIAL_RE.sub(r"\1 call", said)
     rest = _NO_CALLS_FOR_ME_RE.sub("please stop these calls", rest)
+    if not inbound:  # there "I'd like not to be called again" gets the question
+        rest = _NOT_TO_BE_CALLED_RE.sub("please stop these calls", rest)
     rest = _HINDI_THESE_CALLS_RE.sub("please stop these calls", _CALLS_WOULD_STOP_RE.sub("please stop these calls", rest))
     rest = _TIME_THEN_BARE_RE.sub(lambda found: "please no more calls to me" if found["calls"] else "please do not call me again", rest)
     rest = _HINDI_ORDER_CLAUSE_RE.sub(hindi, rest)
@@ -1191,7 +1226,8 @@ OWN_CLAUSE = (
     r"i (?:have )?(?:already )?(?:have|got|found) (?:a|another) (?:new )?job (?:now|already)|i am (?:very |quite )?happy (?:in|with|at) my (?:(?:current|present|new) )?(?:job|company|role|work)|"
     r"i am not applying(?: (?:any more|for jobs|anywhere|now))*|"
     # The end of this talk, or a complaint about it.
-    r"(?:let's|lets|let us) (?:stop|end|finish|leave|close|wrap)(?: (?:it|this|that|up|the call|this call|the interview|this interview))?(?: (?:here|now|there|at this|right here|right now))?|"
+    # ("Let's finish it now" is a wish to go on.)
+    r"(?:let's|lets|let us) (?:(?:stop|end|leave|close|wrap)(?: (?:it|this|that|up|the call|this call|the interview|this interview))?(?: (?:here|now|there|at this|right here|right now))?|finish (?:(?:it |this )?here|(?:the|this) call(?: (?:here|now))?))|"
     r"(?:(?:just|please|kindly|i want to|i would like to|i'd like to|can we|we can) )?(?:end|stop|cut|finish|close|disconnect|leave) (?:(?:the|this) (?:call|interview|conversation|screening|talk|chat)|(?:it|this) (?:here|now))(?: (?:here|now|please|immediately|right now))?|hang up(?: now| please)?|"
     r"i do not (?:want|wish|have time|have the time) to (?:do|give|take|attend|have|finish|go on with|continue with|continue) (?:this|the|any|your|an)(?: more)? (?:interview|call|screening|conversation|talk|chat|test)s?(?: any more| now)?|"
     r"(?:this|it|you|you are|this call|this interview)(?: is| are)?(?: (?:just|only|really|all))* (?:wasting|a waste of|waste|wastes) (?:my |our |of )?time|do not waste (?:my|our) time|"

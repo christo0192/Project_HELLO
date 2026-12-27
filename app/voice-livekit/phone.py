@@ -11560,7 +11560,7 @@ def classify_inbound_midcall_withdrawal(
     if phone_inbound.tells_what_customers_say(text) and classify_outbound_midcall_withdrawal(text) is None:
         return None
     text = phone_inbound.no_to_the_job_and_the_calls(
-        phone_inbound.with_again_for_the_time(phone_inbound.mat_in_front(text)))
+        phone_inbound.with_again_for_the_time(phone_inbound.mat_in_front(text), inbound=True))
     said = phone_inbound.without_a_denial(text)
     if said != str(text or "") and not phone_inbound.tells_of_others(text):
         return classify_inbound_midcall_withdrawal(said, shared) if said.strip(" ,.!?;:") else None
@@ -12262,17 +12262,18 @@ def unsure_holds_an_order(text: Any, read: "Callable[[Any], str | None]") -> boo
     """Whether a turn that got the check question holds an order about our calls
     or their number. Then silence on that question is no answer, and the order
     stands. ``read``: the reader of the leg; the shared reader counts beside it.
-    False for a story, for words of
+    False for a turn that leaves the calls open, for a story, for words of
     somebody else, and for another number, another role or messages."""
     value = str(text or "")
     if ((phone_inbound.tells_of_others(value) and not _ONLY_FAMILY_RE.fullmatch(value))
             or phone_inbound.tells_what_customers_say(value)):
         return False
+    value = phone_inbound.without_a_question(value)
     plain = phone_inbound.with_again_for_the_time(phone_inbound.mat_in_front(value))
-    if _UNSURE_STORY_RE.search(plain):  # "I would like you to ..." is gone by now
-        return False
+    if _UNSURE_STORY_RE.search(plain) or phone_inbound.leaves_the_calls_open(plain):
+        return False  # "I would like you to ..." is gone from `plain`
     if _NAME_OFF_THE_LIST_RE.search(plain):
-        return phone_inbound.without_a_denial(plain) == plain and not phone_inbound.asks_if_we_will(plain)
+        return True
     if not (gate_reply_is_a_stop(value) or gate_reply_is_a_stop(plain)):
         return False
     return phone_inbound.asks_for_the_list(plain) or any(MIDCALL_OPT_OUT in (read(part), classify_midcall_withdrawal(part)) for part in (
