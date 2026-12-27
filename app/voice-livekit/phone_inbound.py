@@ -687,17 +687,114 @@ def _this_number_plainly(text: str) -> str:
 _INSISTS_RE = re.compile(
     r"(?:(?<=^)|(?<=[,.!?;:] )|(?<=\band )|(?<=\bso )|(?<=\bbut )|(?<=\bplease ))(?:(?:please|look|listen|sorry|sir|madam|ok|okay|no|yes)\W+)*"
     r"(?:i|we)(?:'m| am| are|'re|'d|'ll| will| would| have to| must)?(?: (?:really|just|kindly|again|clearly|politely|now|also|only|humbly|strongly))* "
-    r"(?:request|requesting|ask|asking|beg|begging|tell|telling|urge|urging|want|like|need|prefer|insist)(?: (?:it )?(?:that )?you)?(?: (?:people|guys|all|again|now|once again|once more|one last time|for the last time|clearly|politely|very clearly))*"
+    r"(?:request|requesting|ask|asking|beg|begging|tell|telling|urge|urging|want|like|love|wish|need|prefer|insist)(?P<us> (?:it )?(?:that )?you)?(?: (?:people|guys|all|again|now|once again|once more|one last time|for the last time|clearly|politely|very clearly))*"
     r"(?:\W+(?:to|that|please|kindly|just))*\W+"
-    r"(?=(?:stop|not|never|don't|dont|do not|delete|remove|erase|take (?:me|my)|put me|block|quit)\b)", re.IGNORECASE)
+    # Without a "you" the order itself must name them: "I want to stop calling"
+    # is what somebody says who is tired of telesales.
+    r"(?=(?:stop|not|never|don't|dont|do not|delete|remove|erase|take (?:me|my)|put me|block|quit)\b)"
+    r"(?(us)|(?=(?:(?:stop|quit|not|never|don't|dont|do not)(?: (?:to|ever|please|again))* (?:call|ring|phone|contact|bother|disturb|harass|messag|text)\w*|delete|remove|erase|take|put|block) (?:me|us|(?:my|this|our) (?:\w+ )?(?:number|name|details|contact|data))\b))", re.IGNORECASE)
 _GRATEFUL_IF_RE = re.compile(
     r"\b(?:(?:i|we)(?:'d| would)?(?: (?:really|be|very|so|much|also))* (?:appreciate it|appreciate|grateful|thankful|glad|happy|obliged|like it|love it|prefer it)|it would be (?:good|nice|great|better|best|kind))(?: very much| a lot)? if you"
     r"(?: (?:people|guys|all))?(?: (?:would|could|can|please|just|kindly|will))* (?P<do>stopped|stop|quit|didn't|did not|don't|do not|never|not|removed?|deleted?|erased?|took|take) (?=(?:calling|call|ring|ringing|phoning|phone|contacting|contact|me|us|my|this)\b)", re.IGNORECASE)
+_HAVE_IT_REMOVED_RE = re.compile(
+    r"\b(?:i|we)(?:'d| would)?(?: (?:really|just|also))? (?:want|like|need|prefer|wish)(?: you)?(?: to (?:have|get|see))? (?:my|this) (?:phone |mobile )?number(?: to be| be)? (?:removed|deleted|erased|taken off|taken out|blocked)\b", re.IGNORECASE)
+_OFF_THE_LIST_RE = re.compile(
+    r"\b(?:i|we)(?:'d| would)?(?: (?:really|just|also))? (?:want|like|need) my (?:name|number|details) (?:to be )?(?:removed )?(?:off|out of|from) (?:of )?(?:your|the|this) (?:calling |call |contact |phone )?list\b", re.IGNORECASE)
 _GRATEFUL_DO = {"stopped": "stop", "stop": "stop", "quit": "stop", "removed": "remove", "remove": "remove", "deleted": "delete", "delete": "delete",
                 "erased": "erase", "erase": "erase", "took": "take", "take": "take"}
 _INSISTS_HINDI_RE = re.compile(
     r"\b(?:main |mai |mein |hum |meri |hamari )?(?:(?:aapse|aap se|aapko|ek|bas|phir se|haath jod ke|haath jodkar) )*(?:(?:request|vinti|binti|guzarish|nivedan)(?: (?:kar|karta|karti|karte|raha|rahi|rahe))*(?: (?:hoon|hun|hu|hain|hai))|(?:keh|kah|bol) (?:raha|rahi|rahe) (?:hoon|hun|hu|hain))(?: (?:ki|ke|aapse|aap se))*\W+"
-    r"(?=[^.?!]*\b(?:mat|na|band|hata|hatao|delete|remove|nikal)\b)", re.IGNORECASE)
+    r"(?=[^.?!]*\b(?:mujhe|mujhko|humein|hume|humko|mera|mere|hamara|aap|aapko|number)\b)(?=[^.?!]*\b(?:mat|na|band|hata|hatao|delete|remove|nikal)\b)", re.IGNORECASE)
+#: The speaker's own work: "I want to stop calling", "I need to quit cold
+#: calling", "main call karna band karna chahta hoon". No order to anybody.
+_CALLING_AS_WORK = (
+    r"(?:(?:doing|making|taking|handling|attending) (?:(?:all|these|the|so many|cold|sales|outbound|customer|phone|daily) )*calls(?! (?:from (?:you|your)|to me)\b)|"
+    r"(?:(?:cold|tele|sales|outbound|lead) ?)?(?:calling|dialling|dialing|telecalling|telesales|telemarketing|(?:phoning|ringing|contacting)(?= (?:up )?(?:strangers|people|customers|clients|leads|candidates|prospects)\b))(?! (?:me|us|(?:my|this|our|the same) (?:\w+ )?(?:number|phone|mobile))\b))")
+_OWN_WORK_RE = re.compile(
+    r"\b(?:i|we)(?:'m| am|'d|'ve| have| had| would| will|'ll)?(?: (?:really|just|also|now|only|actually|finally|badly))* "
+    r"(?:want|wanted|need|needed|like|love|wish|prefer|plan|planning|hope|hoping|trying|try|decided|got|going|have|had|ready|looking)(?: (?:to|for))* "
+    r"(?:stop|quit|leave|give up|get out of|move (?:out of|away from|on from)|get away from|end|avoid|reduce) " + _CALLING_AS_WORK + r"|"
+    r"\b(?<!aap )(?<!aapko )(?:(?:cold|tele) ?)?(?:calls?|calling|phone)(?: (?:karna|karne|ka|ki|ko|wala|kaam|job))* (?:band karna|chhodna|chodna|chhod dena|chod dena|rokna|nahi karna|nahin karna) (?:chaht\w+|chah rah\w+|hai(?! aap)|tha|thi|pad\w+|soch\w*)\b(?: (?:hoon|hun|hu|hai|hain))?", re.IGNORECASE)
+_TO_US_IN_IT_RE = re.compile(r"\b(?:aap|aapko|aap log|tum|tumko)\b[^.,?!]*$", re.IGNORECASE)
+
+
+def without_their_own_work(text: Any) -> str:
+    """"I want to stop calling and move to a manager role" as the wish for a
+    change that it is. An order to us beside it stays."""
+    said = str(text or "")
+    return _OWN_WORK_RE.sub(lambda found: found[0] if _TO_US_IN_IT_RE.search(said[:found.start()]) else "i want a change", said)
+
+
+_AGAIN_WORDS = (
+    r"(?:ever|again(?! and again\b)|any ?more|any longer|in (?:the |any |my )?(?:near )?future|from (?:now|today|this day|this moment|here)(?: on ?wards?| on| itself)?|"
+    r"(?:now|today) on ?wards?|going forward|moving forward|henceforth|hence forth|hereafter|here after|after (?:today|this(?: call)?|now)|another time|next time|at any time|for good|permanently|once more)")
+_AGAIN_VERB = r"(?:call|calling|ring|ringing|phone|phoning|contact|contacting|dial|dialling|dialing|disturb|disturbing|bother|bothering|message|messaging|text|texting)"
+_AGAIN_ENDS = r"(?=\W*(?:$|[.,!?;:]|(?:please|okay|ok|yaar|sir|madam|bye|thank|thanks|and|so|or|because|as|but|i|i'm|i've|it|it's|this)\b))"
+#: "Don't call me any longer", "never ring this number again, ever": the order
+#: and the endings of time behind it.
+_ORDER_AND_TIME_RE = re.compile(
+    r"(?P<order>\b(?:(?:do not|don't|dont|never|not|stop|quit)(?: (?:to|ever|please|you|dare|even|again))* " + _AGAIN_VERB
+    + r"(?: (?:me|us|(?:on |at )?(?:my|this|our) (?:\w+ )?(?:number|phone|mobile)|here|back))*|no more (?:phone )?calls(?: (?:to me|please|from you))*))"
+    r"(?P<time>(?:[ ,]+(?:please )?" + _AGAIN_WORDS + r"\b){1,4})" + _AGAIN_ENDS, re.IGNORECASE)
+_TIME_AND_ORDER_RE = re.compile(
+    r"(?:(?<=^)|(?<=[.,!?;:] )|(?<=\band )|(?<=\bso )|(?<=\bplease ))(?:" + _AGAIN_WORDS + r"[ ,]+){1,4}"
+    r"(?=(?:(?:please|kindly|just|i request you to|you)[ ,]+){0,3}(?:do not|don't|dont|never|stop|no more)\b[^.,?!]{0,20}\b(?:" + _AGAIN_VERB + r"|calls)\b)", re.IGNORECASE)
+#: "I don't want you to call me (any more)": the same order.
+_NOT_WANTED_CALLS_RE = re.compile(
+    r"\b(?:i|we)(?:'d| would)? (?:really |just |also )?(?:(?:do not|don't|dont) (?:ever |really )?(?:want|need|like|wish)|(?:want|like|need) to stop) you(?: people| guys| all)? (?:to (?:ever )?" + _AGAIN_VERB + r"|" + _AGAIN_VERB
+    + r") (?:me|us|(?:on )?(?:my|this) number)(?:(?:[ ,]+(?:please )?" + _AGAIN_WORDS + r"\b){1,4})?" + _AGAIN_ENDS, re.IGNORECASE)
+_AGAIN_HINDI = (
+    r"(?:(?:aaj|is|iske|isske|ab) ke baad(?: se)?|iske baad(?: se)?|(?:ab|aaj|aage|abhi) se|aage(?: bhi)?|phir kabhi(?: bhi)?|kabhi(?: bhi)?|phir se|phir|fir se|fir kabhi|dobara(?: se| kabhi)?|dubara|"
+    r"roz roz|roj roj|har roz|har din|roz|baar baar|bar bar|future (?:mein|me)|next time(?: se)?|again)")
+_HINDI_ORDER_CLAUSE_RE = re.compile(
+    r"(?P<front>(?:^|(?<=[.,!?;:]))[^.,!?;:]*?)\b(?P<call>calls?|phone|contact|message|disturb)(?P<mid>(?: \w+){0,4}?) (?P<no>mat|na) (?P<do>(?:kiya |kar )?(?:karo|karna|karein|kare|kijiye|kijiyega|kariye|kariyega|dena|do)|lagana)\b(?P<rest>[^.,!?;:]*)", re.IGNORECASE)
+_AGAIN_HINDI_RE = re.compile(r"\b" + _AGAIN_HINDI + r"\b", re.IGNORECASE)
+_AGAIN_BESIDE_RE = re.compile(r"(?: |\b(?:mujhe|mujhko|humein|hume|humko|mere|mera|is|iss|number|pe|par|ko|please|aap|log|yaar|ji|sir|madam|bhai|bhi|ab|aur|toh|to|bas|okay|ok|kripya|bilkul|se|dobara)\b)*", re.IGNORECASE)
+
+
+_DIAL_RE = re.compile(r"\b(do not|don't|dont|never|stop|quit) (?:to |ever )?(?:dial|dialling|dialing|ring up|phone up|call up)(?= (?:me|us|(?:my|this) number)\b)", re.IGNORECASE)
+#: "I'd be glad if these calls stopped", "... if you stopped the calls".
+_CALLS_WOULD_STOP_RE = re.compile(
+    r"\b(?:(?:i|we)(?:'d| would)?(?: (?:really|be|very|so|much|also))* (?:appreciate it|appreciate|grateful|thankful|glad|happy|obliged|relieved|like it|love it|prefer it)|it would be (?:good|nice|great|better|best|kind))(?: very much| a lot)? if "
+    r"(?:(?:these|the|your|all|all these|all the|those) (?:\w+ )?calls (?:(?:would|could|can|just|finally|please) )*(?:stop|stopped|end|ended)|you(?: people| guys| all)?(?: (?:would|could|can|please|just|kindly))* (?:stop|stopped|end|ended) (?:(?:these|the|your|all|those) )+(?:\w+ )?calls)\b", re.IGNORECASE)
+#: "I want to stop these calls", "I'd like not to be called again". "These cold
+#: calls" are the ones they make themselves.
+_NO_CALLS_FOR_ME_RE = re.compile(
+    r"\b(?:i|we)(?:'d| would)?(?: (?:really|just))? (?:want|like|need|wish|prefer|request)(?: that)? (?:"
+    r"to stop (?:(?:these|your|all these|all your|all of these) (?:phone )?calls|(?:getting|receiving) (?:(?:these|your|any|any more|all these) )?(?:phone )?calls(?: from (?:you|your (?:company|team|side)|here))?|(?:taking|having|attending) (?:any )?(?:phone )?calls from (?:you|your (?:company|team|side)|here))|"
+    r"(?:these|your|all these) (?:phone )?calls to (?:stop|end)|(?:to not|not to) (?:be|get) (?:called|contacted|phoned|rung)(?: (?:again|any ?more))?)(?= *(?:$|[.,!?;]|(?:please|now|okay|ok|because|so|as)\b))", re.IGNORECASE)
+#: ... and said on a call we made, "these calls" may be the ones they make.
+STOP_THESE_CALLS_RE = re.compile(
+    r"\b(?:i|we)(?:'d| would)?(?: (?:really|just))? (?:want|like|need|wish|prefer) to stop (?:all )?(?:of )?these (?:phone )?calls(?= *(?:$|[.,!?;]|(?:please|now|okay|ok|because|so|as)\b))", re.IGNORECASE)
+_HINDI_THESE_CALLS_RE = re.compile(r"\b(?:ye|yeh|apne|aapke|apni) (?:sab |saare |sare )?calls (?:karna )?band (?:karo|kar do|kar dijiye|kijiye|karein|kariye)\b", re.IGNORECASE)
+#: "From today, no more calls", "from now on don't ring": an order without "me".
+_TIME_THEN_BARE_RE = re.compile(
+    r"(?:(?<=^)|(?<=[.!?;:] ))(?:(?:okay|ok|so|and|please)[ ,]+){0,3}(?:" + _AGAIN_WORDS + r"[ ,]+){1,4}(?:(?:please|kindly|just)[ ,]+){0,3}"
+    r"(?:(?P<calls>no (?:more |further )?(?:phone )?calls)|(?:do not|don't|dont|never|stop) (?:call|calling|ring|ringing|phone|phoning|contact|contacting))(?= *(?:$|[.,!?;]|please\b))", re.IGNORECASE)
+
+
+def with_again_for_the_time(text: Any) -> str:
+    """"Don't call me any longer" and "aaj ke baad mujhe call mat karna" as the
+    plain "don't call me again" they are. A time that only limits today or an
+    hour is none of these words, and a clause that says more stays as it is."""
+    said = str(text or "").replace("\u2019", "'")
+
+    def hindi(found: "re.Match[str]") -> str:
+        beside = _AGAIN_HINDI_RE.sub(" ", f"{found['front']} {found['mid']} {found['rest']}")
+        if beside.split() == f"{found['front']} {found['mid']} {found['rest']}".split() or not _AGAIN_BESIDE_RE.fullmatch(beside):
+            return found[0]
+        return f" mujhe dobara {found['call']} mat karna"
+
+    rest = _DIAL_RE.sub(r"\1 call", said)
+    rest = _NO_CALLS_FOR_ME_RE.sub("please stop these calls", rest)
+    rest = _HINDI_THESE_CALLS_RE.sub("please stop these calls", _CALLS_WOULD_STOP_RE.sub("please stop these calls", rest))
+    rest = _TIME_THEN_BARE_RE.sub(lambda found: "please no more calls to me" if found["calls"] else "please do not call me again", rest)
+    rest = _HINDI_ORDER_CLAUSE_RE.sub(hindi, rest)
+    rest = _NOT_WANTED_CALLS_RE.sub("please do not call me again", rest)
+    rest = _TIME_AND_ORDER_RE.sub("", rest)
+    rest = _ORDER_AND_TIME_RE.sub(
+        lambda found: found["order"] + ("" if re.match(r"(?i)stop|quit|no more", found["order"]) else " again"), rest)
+    return str(text or "") if rest == said else rest.strip()
 
 
 #: "I am not asking you to ...", "main ye nahi keh raha ki ...": read as said.
@@ -712,6 +809,8 @@ def without_a_polite_opening(text: Any) -> str:
     if _DENIES_ASKING_RE.search(said):
         return str(text or "")
     rest = _GRATEFUL_IF_RE.sub(lambda found: f"please {_GRATEFUL_DO.get(found['do'].lower(), 'do not')} ", said)
+    rest = _HAVE_IT_REMOVED_RE.sub("please remove my number", rest)
+    rest = _OFF_THE_LIST_RE.sub("please take my name off your list", rest)
     rest = _INSISTS_RE.sub("please ", _INSISTS_HINDI_RE.sub("please ", rest))
     if rest == said:
         return str(text or "")
@@ -723,7 +822,7 @@ def mat_in_front(text: Any) -> str:
     order it is. "Call karna mat bhoolna" and "call rakhna mat" are neither."""
     said = str(text or "")
     plain = _this_number_plainly(said)
-    said = without_a_polite_opening(said if plain == said.replace("\u2019", "'") else plain)
+    said = without_a_polite_opening(without_their_own_work(said if plain == said.replace("\u2019", "'") else plain))
     for pattern, plain in _NOT_BEHIND_THE_VERB:
         said = pattern.sub(plain, said)
     return said
@@ -1049,7 +1148,7 @@ _ORDER_WORDS = frozenset(
     "texting again anymore any more this these such those number here on from list the records database remove delete erase take off "
     "block unsubscribe lose want wish like to get receive be at all thank thanks bye goodbye interested told said asked already leave "
     "alone bother bothering disturb disturbing harassing for good every day mujhe hume humein dobara phir se kabhi bhi aage ab mat na "
-    "nahi karo karna kare karein kijiye kijiyega kiya kar band mera hamara hata do dijiye dijiyega apni aapki aap log is iss pe par ko "
+    "bhai nahi karo karna kare karein kijiye kijiyega kiya kar band mera hamara hata do dijiye dijiyega apni aapki aap log is iss pe par ko "
     "ki roz bas ye yeh yah about haan haanji ji han put add register mark place dnd dnc registry".split())
 #: The same words in Devanagari.
 _ORDER_WORDS_HINDI = frozenset((

@@ -11559,7 +11559,8 @@ def classify_inbound_midcall_withdrawal(
     customers say, told about the job, is nothing in either direction."""
     if phone_inbound.tells_what_customers_say(text) and classify_outbound_midcall_withdrawal(text) is None:
         return None
-    text = phone_inbound.no_to_the_job_and_the_calls(phone_inbound.mat_in_front(text))
+    text = phone_inbound.no_to_the_job_and_the_calls(
+        phone_inbound.with_again_for_the_time(phone_inbound.mat_in_front(text)))
     said = phone_inbound.without_a_denial(text)
     if said != str(text or "") and not phone_inbound.tells_of_others(text):
         return classify_inbound_midcall_withdrawal(said, shared) if said.strip(" ,.!?;:") else None
@@ -12204,7 +12205,12 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
     as well belong to a customer the caller tells us about; these people sell on
     the phone. That one gets the confirmation question, as on a call they made.
     """
-    text = phone_inbound.no_to_the_job_and_the_calls(phone_inbound.mat_in_front(text))
+    if phone_inbound.STOP_THESE_CALLS_RE.search(str(text or "")) and not phone_inbound.tells_of_others(text):
+        beside = phone_inbound.STOP_THESE_CALLS_RE.sub("", str(text)).strip(" ,.!?;:")
+        found = classify_outbound_midcall_withdrawal(beside) if beside else None
+        return found if found in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) else MIDCALL_UNSURE
+    text = phone_inbound.no_to_the_job_and_the_calls(
+        phone_inbound.with_again_for_the_time(phone_inbound.mat_in_front(text)))
     value = _wd_normalise(text)
     said = phone_inbound.without_a_denial(value)
     if said != value and not phone_inbound.tells_of_others(value):
@@ -12255,18 +12261,26 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
 def unsure_holds_an_order(text: Any, read: "Callable[[Any], str | None]") -> bool:
     """Whether a turn that got the check question holds an order about our calls
     or their number. Then silence on that question is no answer, and the order
-    stands. ``read``: the reader of the leg. False for a story, for words of
+    stands. ``read``: the reader of the leg; the shared reader counts beside it.
+    False for a story, for words of
     somebody else, and for another number, another role or messages."""
     value = str(text or "")
     if ((phone_inbound.tells_of_others(value) and not _ONLY_FAMILY_RE.fullmatch(value))
-            or phone_inbound.tells_what_customers_say(value)
-            or _UNSURE_STORY_RE.search(value) or not gate_reply_is_a_stop(value)):
+            or phone_inbound.tells_what_customers_say(value)):
         return False
-    plain = phone_inbound.mat_in_front(value)
-    return any(read(part) == MIDCALL_OPT_OUT for part in (
+    plain = phone_inbound.with_again_for_the_time(phone_inbound.mat_in_front(value))
+    if _UNSURE_STORY_RE.search(plain):  # "I would like you to ..." is gone by now
+        return False
+    if _NAME_OFF_THE_LIST_RE.search(plain):
+        return phone_inbound.without_a_denial(plain) == plain and not phone_inbound.asks_if_we_will(plain)
+    if not (gate_reply_is_a_stop(value) or gate_reply_is_a_stop(plain)):
+        return False
+    return phone_inbound.asks_for_the_list(plain) or any(MIDCALL_OPT_OUT in (read(part), classify_midcall_withdrawal(part)) for part in (
         plain, *re.split(r"[.,!?;:\u0964]+|\b(?:and|so|but|because|aur|lekin|par|isliye)\b", plain)) if part.strip())
 
 
+_NAME_OFF_THE_LIST_RE = re.compile(
+    r"\b(?<!not )(?<!n't )(?<!never )(?:take|remove|delete|strike|get) my (?:name|number|details|contact) (?:off|from|out of) (?:the|your|this) (?:(?:calling|call|contact|phone) )?list\b(?! of\b)", re.IGNORECASE)
 #: Their family is in it, and nobody who speaks or works: "my mother is ill".
 _ONLY_FAMILY_RE = re.compile(
     r"(?is)(?=.*\b(?:my|our) (?:mother|father|mom|mum|dad|wife|husband|son|daughter|baby|child|kid|kids|children|brother|sister|family|parents|grandmother|grandfather)\b)"
