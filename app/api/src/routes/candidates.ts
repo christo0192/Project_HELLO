@@ -1398,6 +1398,41 @@ candidatesRouter.get(
   },
 );
 
+/** The states in which a call is still to come. */
+const PLANNED_CALL_STATES = new Set(['pending_prereqs', 'eligible', 'scheduled', 'awaiting_retry']);
+
+/**
+ * N81: they tapped "Not interested" on WhatsApp after this call was planned or booked (0261 whatsapp_said_no, read
+ * only), so it does not go out, whoever booked it. One line on the page hangs on it: a failed read says nothing and
+ * never fails the card.
+ */
+async function whatsappSaidNo(engagementId: string): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.rpc('whatsapp_said_no', { p_engagement_id: engagementId });
+    return !error && data === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * N69: the open WhatsApp question that holds the planned call (0260 whatsapp_natural_hold, read only): 'no' for "Are
+ * you not interested in this role?", 'stop' for the STOP question, null for none. One line on the page hangs on it,
+ * so a failed read says nothing and never fails the card.
+ */
+async function whatsappHoldOf(engagementId: string): Promise<'no' | 'stop' | null> {
+  try {
+    const { data, error } = await supabase.rpc('whatsapp_natural_hold', {
+      p_engagement_id: engagementId,
+      p_now: new Date().toISOString(),
+    });
+    const ask = error || data === null || typeof data !== 'object' ? null : (data as { ask?: unknown }).ask;
+    return ask === 'no' || ask === 'stop' ? ask : null;
+  } catch {
+    return null;
+  }
+}
+
 candidatesRouter.get(
   '/:id/phone-cycles',
   requireRole('interviewer'),
@@ -1477,6 +1512,13 @@ candidatesRouter.get(
           .filter((id): id is string => id !== null),
       );
 
+      const planned = engagements.find((row) => typeof row.terminal_at !== 'string');
+      const plannedId = planned && typeof planned.id === 'string' && PLANNED_CALL_STATES.has(String(planned.state))
+        ? planned.id : null;
+      const [saidNo, hold] = plannedId === null
+        ? [false, null] as const
+        : await Promise.all([whatsappSaidNo(plannedId), whatsappHoldOf(plannedId)]);
+
       const cycles = engagements.map((row) => {
         const id = typeof row.id === 'string' ? row.id : '';
         const appointment = appointmentByEngagement.get(id);
@@ -1496,6 +1538,8 @@ candidatesRouter.get(
           updated_at: typeof row.updated_at === 'string' ? row.updated_at : null,
           has_session: typeof row.session_id === 'string',
           has_assessment: typeof row.session_id === 'string' && scoredSessions.has(row.session_id),
+          ...(saidNo && id === plannedId ? { whatsapp_said_no: true } : {}),
+          ...(hold !== null && id === plannedId ? { whatsapp_hold: hold } : {}),
           appointment: appointment ? {
             appointment_id: typeof appointment.id === 'string' ? appointment.id : null,
             starts_at: typeof appointment.starts_at === 'string' ? appointment.starts_at : null,

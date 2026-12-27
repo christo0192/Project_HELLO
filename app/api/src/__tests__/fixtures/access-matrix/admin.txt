@@ -672,6 +672,8 @@ mine: 200, handler ran
   > enabled = true
   > ok = true
   audit resource.read 200 as admin
+  function whatsapp_natural_hold {"p_engagement_id":"<engagement:target>","p_now":"<time>"}
+  function whatsapp_said_no {"p_engagement_id":"<engagement:target>"}
   read assessments where session_id in ["<session:target>"] and source eq phone
   read candidates where id eq <candidate:target>
   read phone_appointments where engagement_id in ["<engagement:target>"] and status in ["confirmed","scheduled"]
@@ -2221,7 +2223,7 @@ own: 200, handler ran
   > caller = {"can_edit_answers":true,"can_invite":true,"can_switch":true,"role":"admin"}
   > config = {"can_send":true,"chat_enabled":true,"lexy_reminder_on":true,"public_booking_on":false,"webhook":true}
   > jobs_without_r1 = []
-  > natural = {"armed":false,"on":false,"version":1}
+  > natural = {"armed":false,"on":false,"times":false,"version":1}
   > needs_team = 0
   > open_questions = 0
   > sender = {"healthy":false,"last_beat_at":null}

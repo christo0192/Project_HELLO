@@ -87,7 +87,7 @@ function stateOf(db: Dataset): WaState {
         caller: { role: 'admin', can_switch: true, can_invite: true, can_edit_answers: true },
         tap: { on: false, wait_minutes: 120, version: 1, template_ready: false, today: { taps: 4, dialled_2min: 3, missed: 1, lapsed: 0 } },
         book: { on: false, version: 1, armed: false },
-        natural: { on: false, version: 1, armed: false },
+        natural: { on: false, version: 1, armed: false, times: false },
       },
       questions: [
         {
@@ -268,11 +268,12 @@ export function whatsappRoutes(): Array<[string, string, Handler]> {
         if (s.overview.natural) s.overview.natural.version = s.overview.switches.version;
         return ok({ status: 'ok', version: s.overview.switches.version });
       }
-      // M066: the natural chat switch, the same one control row; on refused while the server setting is off.
-      if (body?.switch === 'natural' && s.overview.natural) {
+      // M066: the natural chat switch and its part, the same one control row; on refused while the server setting is off.
+      if ((body?.switch === 'natural' || body?.switch === 'natural_times') && s.overview.natural) {
         if (body?.on === true && !s.overview.natural.armed) return { status: 409, json: { error: 'refused', code: 'not_armed' } };
         if (Number(body?.expected_version) !== s.overview.natural.version) return { status: 409, json: { error: 'version_conflict', version: s.overview.natural.version } };
-        s.overview.natural.on = body?.on === true;
+        if (body.switch === 'natural') s.overview.natural.on = body.on === true;
+        else s.overview.natural.times = body.on === true;
         s.overview.switches.version += 1;
         s.overview.natural.version = s.overview.switches.version;
         if (s.overview.tap) s.overview.tap.version = s.overview.switches.version;

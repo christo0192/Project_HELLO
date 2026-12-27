@@ -636,6 +636,21 @@ describe('M066: the "Natural chat" overview and switch', () => {
     expect([d.status, d.body]).toEqual([503, { error: 'whatsapp_write_error' }]);
   });
 
+  it('N47: the "Hinglish replies" switch: its own store call, the same arm, and the overview says it only when the database does', async () => {
+    const { store, calls } = fakeStore({ naturalSwitchState: () => ({ status: 'ok', natural_on: true, version: 11, natural_hinglish_on: false }), setNaturalHinglishSwitch: () => ({ status: 'ok', version: 12 }) });
+    expect((await request(appAs(AS.admin, store, ARMED)).get('/api/whatsapp/overview')).body.natural).toEqual({ on: true, version: 11, armed: true, hinglish: false });
+    const body = { switch: 'natural_hinglish', on: true, expected_version: 11 };
+    const no = await request(appAs(AS.admin, store)).post('/api/whatsapp/switches').send(body);
+    expect([no.status, no.body.code]).toEqual([409, 'not_armed']);
+    expect(calls.some((c) => c[0] === 'setNaturalHinglishSwitch')).toBe(false);
+    expect((await request(appAs(AS.interviewer, store, ARMED)).post('/api/whatsapp/switches').send(body)).status).toBe(403);
+    expect((await request(appAs(AS.admin, store, ARMED)).post('/api/whatsapp/switches').send(body)).body).toEqual({ status: 'ok', version: 12 });
+    expect(calls.find((c) => c[0] === 'setNaturalHinglishSwitch')![1]).toEqual([true, 11, ADMIN, '2026-12-18T05:00:00.000Z']);
+    expect(calls.some((c) => c[0] === 'setNaturalSwitch')).toBe(false);
+    const { store: bare } = fakeStore({});
+    expect((await request(appAs(AS.admin, bare, ARMED)).post('/api/whatsapp/switches').send(body)).status).toBe(503);
+  });
+
   it('the body is checked (no wait_minutes for natural); admin only; a store without the setter is 503', async () => {
     const { store, calls } = fakeStore({ setNaturalSwitch: () => ({ status: 'ok', version: 12 }) });
     const admin = appAs(AS.admin, store, ARMED);
@@ -664,5 +679,32 @@ describe('M066: the "Natural chat" overview and switch', () => {
     expect(calls.find((c) => c[0] === 'naturalVoices')![1]).toEqual([[ours]]);
     expect(off.body.messages[0].text).toContain('I can only read the buttons');
     expect(on.body.messages[0].text).toContain("Sorry, I didn't get that. Could you say it in another way?");
+  });
+});
+
+describe('M066 release B: the "Everyday times" part (N47)', () => {
+  const ARMED = { WHATSAPP_NATURAL_ENABLED: 'true' };
+
+  it('the overview carries it only when the database answers it', async () => {
+    const { store } = fakeStore({ naturalSwitchState: () => ({ status: 'ok', natural_on: true, version: 11, times_on: false }) });
+    expect((await request(appAs(AS.viewer, store, ARMED)).get('/api/whatsapp/overview')).body.natural).toEqual({ on: true, version: 11, armed: true, times: false });
+  });
+
+  it('turns on only while armed, off always, admins only, and passes a conflict and a missing 0261 on', async () => {
+    const send = (as: typeof AS.admin, s: ReturnType<typeof fakeStore>['store'], on: boolean, env?: Record<string, string>) =>
+      request(appAs(as, s, env)).post('/api/whatsapp/switches').send({ switch: 'natural_times', on, expected_version: 11 });
+    const { store, calls } = fakeStore({ setNaturalPart: () => ({ status: 'ok', version: 12 }) });
+    const no = await send(AS.admin, store, true);
+    expect([no.status, no.body.code]).toEqual([409, 'not_armed']);
+    expect(calls.filter((c) => c[0] === 'setNaturalPart')).toEqual([]);
+    expect((await send(AS.admin, store, false)).body).toEqual({ status: 'ok', version: 12 });
+    expect((await send(AS.admin, store, true, ARMED)).body).toEqual({ status: 'ok', version: 12 });
+    expect(calls.filter((c) => c[0] === 'setNaturalPart').map((c) => c[1])).toEqual([
+      ['times', false, 11, ADMIN, '2026-12-18T05:00:00.000Z'], ['times', true, 11, ADMIN, '2026-12-18T05:00:00.000Z']]);
+    expect((await send(AS.viewer, store, false, ARMED)).status).toBe(403);
+    const conflict = await send(AS.admin, fakeStore({ setNaturalPart: () => ({ status: 'version_conflict', version: 13 }) }).store, true, ARMED);
+    expect([conflict.status, conflict.body]).toEqual([409, { error: 'version_conflict', version: 13 }]);
+    expect((await send(AS.admin, fakeStore({ setNaturalPart: () => ({ status: 'not_deployed' }) }).store, true, ARMED)).status).toBe(503);
+    expect((await send(AS.admin, fakeStore().store, true, ARMED)).status).toBe(503);
   });
 });

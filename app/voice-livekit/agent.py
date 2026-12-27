@@ -9,6 +9,7 @@ import os
 import multiprocessing
 import re
 import time
+import array
 import asyncio
 import functools
 import inspect
@@ -1839,7 +1840,8 @@ def _gate_user_row_is_evidence_echo(
 # * ``llm``: a VALID judge verdict acts. When the judge is unavailable the
 #   legacy regex decides (it may grant, but only on speech that began after
 #   the recording sentence was heard). A valid non-grant verdict is never
-#   overridden by the regex, and a judge grant that fails a deterministic
+#   overridden by the regex, except by an explicit "stop calling"
+#   (`phone.gate_reply_is_a_stop`), and a judge grant that fails a deterministic
 #   guard is `unclear` (gate_judge.judge_gate), never a regex fallback.
 
 #: A consent-phase judge intent → the gate's existing classification. `None`
@@ -2044,6 +2046,52 @@ async def _render_tts_frames(session: Any, text: str) -> list[Any]:
             except Exception:  # noqa: BLE001
                 pass
     return frames
+
+
+#: Silence kept behind the last audible sample of the pick-up line, and the
+#: 16-bit level below which a sample counts as silence (about -44 dBFS).
+PICKUP_TAIL_KEEP_SEC = 0.12
+PICKUP_TAIL_FLOOR = 200
+
+
+def _without_silent_tail(frames: Any) -> Any:
+    """The rendered pick-up line without the silence behind its last word.
+
+    While a line that cannot be interrupted plays, the SDK hands silence to the
+    recogniser in place of the caller's sound (`push_audio`). The provider ends
+    "Hello? Who's this?" with up to about a second of silence, so whoever
+    answered at once lost their first words, even the name. Sample for sample
+    the same up to there; anything unexpected is played as it is. Never raises.
+    """
+    try:
+        from livekit import rtc  # noqa: PLC0415 — deliberately lazy
+
+        rate, channels = frames[0].sample_rate, frames[0].num_channels
+        if any((f.sample_rate, f.num_channels) != (rate, channels) for f in frames):
+            return frames
+        samples = array.array("h")
+        for f in frames:
+            samples.frombytes(bytes(memoryview(f.data).cast("B")))
+        last = next((i for i in range(len(samples) - 1, -1, -1)
+                     if abs(samples[i]) > PICKUP_TAIL_FLOOR), None)
+        if last is None:
+            return frames
+        end = (last // channels + 1 + int(rate * PICKUP_TAIL_KEEP_SEC)) * channels
+        if end >= len(samples):
+            return frames
+        step = max(1, rate // 50) * channels
+        cut = [
+            rtc.AudioFrame(
+                data=samples[i:min(i + step, end)].tobytes(), sample_rate=rate,
+                num_channels=channels, samples_per_channel=(min(i + step, end) - i) // channels)
+            for i in range(0, end, step)
+        ]
+        _log.info(
+            "unknown_event", error_type=phone_inbound.LOG_TYPE, error_category="pickup_tail_cut",
+            duration_sec=round((len(samples) - end) / channels / rate, 2))
+        return cut
+    except Exception:  # noqa: BLE001 — the line itself matters more than its tail
+        return frames
 
 
 def _cancel_q1_prefetch(result: Any) -> None:
@@ -5564,16 +5612,9 @@ def _identity_carrier_veto(reply: str, latch: Any) -> bool:
     return True
 
 
-_WRONG_NUMBER_RE = re.compile(
-    r"wrong number|no one (?:by|with) that name|nobody (?:by|with) that name|"
-    r"you(?:'ve| have) got the wrong",
-    re.IGNORECASE,
-)
-_OPT_OUT_RE = re.compile(
-    r"do(?:n't| not) (?:ever )?call(?: me)?(?: again)?|stop calling|"
-    r"remove (?:my|this) number|take me off",
-    re.IGNORECASE,
-)
+_WRONG_NUMBER_RE = phone.WRONG_NUMBER_RE
+
+
 #: Checked BEFORE the affirmative, so anything matching here ends the call.
 #:
 #: THE `no problem` DEFECT. `^\s*(?:no|...)` matched the leading "no" of
@@ -5751,10 +5792,11 @@ _AFFIRMATIVE_RE = re.compile(
     r"sure(?:\s+thing)?|okay|ok|"
     r"absolutely|definitely|certainly|of\s+course|"
     r"go\s+ahead|go\s+for\s+it|carry\s+on|continue|proceed|"
-    r"please\s+(?:do|go|continue|proceed)|"
+    # Never "please do NOT", "please go AWAY", "you can NOT".
+    r"please\s+(?:do(?!\s*n[o']?t\b)|go(?!\s+away\b)|continue|proceed)|"
     r"that(?:'s| is)\s+fine|that\s+works|works\s+for\s+me|"
     r"sounds\s+(?:good|great|fine)|fine|"
-    r"you\s+(?:can|may)|we\s+can|"
+    r"you\s+(?:can|may)(?!\s*not\b)|we\s+can(?!\s*not\b)|"
     r"i'?m\s+(?:here|ready|good)|i\s+am\s+(?:here|ready|good)|ready|"
     r"uh[\s-]*huh|mm[\s-]*hmm|mhm|"
     # ── ADDED 2026-09-15 after a live double-ask ────────────────────────
@@ -5814,6 +5856,23 @@ _AMBIGUOUS_RE = re.compile(
     r"\bwhat\s+is\s+this\s+(?:about|regarding|for)\b|"
     r"\bwhat'?s\s+this\s+(?:about|regarding|for)\b|"
     r"\bleave\s+me\s+alone\b",
+    re.IGNORECASE,
+)
+
+#: A yes that is taken back in the same turn ("okay, don't continue", "yes,
+#: stop", "haan mat karo"): the affirmative below matches a prefix only, so it
+#: would record this person. Re-asked, like every reply that is not a clear yes.
+_YES_TAKEN_BACK_RE = re.compile(
+    r"\b(?:do\s*n[o']?t|don'?t|can\s*not|can'?t)\s+"
+    r"(?:continue|proceed|go\s+(?:ahead|on)|carry\s+on)\b|"
+    # "Okay, I don't agree", "okay, no", "of course not", "theek hai, nahi".
+    r"\b(?:do\s*n[o']?t|don'?t|can\s*not|can'?t|not)\s+(?:agree|consent|accept|allow)\b|"
+    r"[\s,.;!](?<!\bwhy\s)no[\s.!]*$|^\W*of\s+course\s+not\b|"
+    r"(?:[,.;!]\s*(?:ji\s+)?|\b(?:theek|thik)\s+hai\s+|^\W*ji\s+)(?:nahi|nahin|nhi)[\s.!]*$|^\W*ji\s+(?:nahi|nahin|nhi)\b|"
+    r"\b(?:sehmat|sahmat|agree|raa?zi|manzoor|allow|ijaa?zat|permission)\s+(?:nahi|nahin|nhi)\b|"
+    r"(?<!n't\s)(?<!\bnot\s)(?<!\bdont\s)\bstop(?:\s+(?:it|this|that|here|now|please))*[\s.!]*$|"
+    r"(?<!\bchinta)(?<!\btension)(?<!\bfikar)(?<!चिंता)(?<!टेंशन)"
+    r"(?:^|\s)(?:mat|मत)\s+(?:kar|kij|कर|कीजि)|(?:^|\s)(?:band|बंद)\s+(?:kar|kij|कर|कीजि)",
     re.IGNORECASE,
 )
 
@@ -5918,13 +5977,18 @@ _RECORDING_CONFLICT_RE = re.compile(
 )
 
 
+#: "Recording se koi problem nahi" agrees.
+_KOI_PROBLEM_NAHI_RE = re.compile(
+    r"\bkoi\s+(?:problem|issue|dikkat|baat|etraaz|aitraaz|pareshani)\s+(?:nahi|nahin|nhi)\b", re.IGNORECASE)
+
+
 def classify_answer_text(
     text: str, *, candidate_spoke: bool = False, carrier_veto_open: bool | None = None,
     carrier_veto_log: bool = True,
 ) -> str | None:
     """Map one spoken response to a gate outcome, or None if unreadable.
 
-    Order matters: opt-out and wrong-number are checked before refusal, because
+    Order matters: opt-out, then wrong-number, are checked before refusal, because
     "don't call me again" is both, and the stronger, more suppressive reading is
     the one the candidate meant.
 
@@ -5963,13 +6027,14 @@ def classify_answer_text(
     value = _REPEATED_RUN_RE.sub(r"\1\1\1", value)
     if not candidate_spoke and _is_machine_text(value):
         return phone.CLASSIFY_MACHINE
+    # Before the wrong number: "wrong number, stop calling me" is a stop.
+    if phone.gate_reply_is_a_stop(value):
+        return phone.CLASSIFY_OPT_OUT
     if _WRONG_NUMBER_RE.search(value):
         return phone.CLASSIFY_WRONG_NUMBER
-    if _OPT_OUT_RE.search(value):
-        return phone.CLASSIFY_OPT_OUT
     if phone.phone_preconsent_end_requested(value):
         return phone.CLASSIFY_END_REQUESTED
-    if (phone.phone_preconsent_callback_requested(value)
+    if ((phone.opt_out_is_not_now(value) or phone.phone_preconsent_callback_requested(value))
             and not _RECORDING_CONFLICT_RE.search(value)
             and not re.search(r"\bnot interested\b", value, re.IGNORECASE)):
         # M036 S08: a carrier message is never scheduled around (re-ask).
@@ -5979,6 +6044,10 @@ def classify_answer_text(
         return phone.CLASSIFY_CALLBACK_REQUESTED
     if _REFUSED_RE.search(value):
         return phone.CLASSIFY_REFUSED
+    # "Yes, no wait, I don't want calls": a no about calls that no rule above
+    # could place is neither a yes nor a call-back. The judge reads it.
+    if phone.may_refuse_calls(value, but_later=True):
+        return None
     # Before the affirmative, deliberately: an `^`-anchored affirmative would
     # otherwise accept "Right, can I call you back?" on its first word.
     if _BUSY_RE.search(value) and not _BUSY_VETO_RE.search(value):
@@ -5991,17 +6060,61 @@ def classify_answer_text(
                 value, path="legacy", log=carrier_veto_log):
             return None
         return phone.CLASSIFY_CALLBACK_REQUESTED
-    if _AMBIGUOUS_RE.search(value):
+    if _AMBIGUOUS_RE.search(value) or _YES_TAKEN_BACK_RE.search(value):
         return None
     if _AFFIRMATIVE_RE.search(value):
         # LAST, and only over a turn that already looks affirmative. A turn
         # with no affirmative prefix cannot be a split consent, and running
         # this over everything would downgrade plain refusals from REFUSED to
         # a re-ask — which is why it sits here and not beside `_AMBIGUOUS_RE`.
-        if _RECORDING_CONFLICT_RE.search(value):
+        if _RECORDING_CONFLICT_RE.search(_KOI_PROBLEM_NAHI_RE.sub(" ", value)):
             return None
         return phone.CLASSIFY_HUMAN
     return None
+
+
+def _midcall_withdrawal_reader(*, inbound: bool) -> "Callable[[Any], str | None]":
+    """The reader of the leg during the questions, for its turns and for the
+    words nobody had read when the line dropped."""
+    return (functools.partial(phone.classify_inbound_midcall_withdrawal, shared=classify_answer_text)
+            if inbound else phone.classify_outbound_midcall_withdrawal)
+
+
+def _gate_words_are_a_stop(text: str, *, inbound: bool = False) -> bool:
+    """The gate's own word rule on words nobody read before the line ended."""
+    if inbound:
+        return _inbound_stop_heard(text)
+    return classify_answer_text(text, carrier_veto_log=False) == phone.CLASSIFY_OPT_OUT
+
+
+def _gate_stop_by_a_stranger(text: str, *, inbound: bool = False, record_name: Any = None) -> bool:
+    """Such a stop, from somebody who says in it that this is the wrong number
+    or that they are not the candidate: their recording is not kept."""
+    if not _gate_words_are_a_stop(text, inbound=inbound):
+        return False
+    if inbound:
+        return phone_inbound.stranger_in_a_stop(text, phone_inbound.record_names(record_name))
+    return phone.WRONG_NUMBER_RE.search(text) is not None
+
+
+async def _post_noted_stop(
+    events: Any, attempt_id: str, caller_words: "phone.CallerWords",
+) -> None:
+    """Post a stop that was noted but not acted on yet. At most once.
+
+    After the last question this runs AFTER the completion attempt: the database
+    then finds a finished screening, leaves it alone and only writes the
+    do-not-call row. When the completion never landed this ends the screening
+    instead, on purpose: the request not to be called outranks the result.
+    """
+    if not caller_words.stop_noted:
+        return
+    caller_words.stop_noted = False
+    _log.info(
+        "unknown_event", error_type="phone_unacted_stop",
+        error_category="noted",
+    )
+    await _post_phone_event_with_retry(events, attempt_id, "candidate.opt_out")
 
 
 # ── P4: the phone session ─────────────────────────────────────────────
@@ -6053,9 +6166,17 @@ def _consent_reask_reason(text: Any, *, heard: bool) -> str:
     value = text.strip() if isinstance(text, str) else ""
     if not value:
         return phone.CONSENT_REASK_UNCLEAR if heard else phone.CONSENT_REASK_SILENCE
-    if _CONSENT_QUESTION_RE.search(value):
+    if phone.only_says_how_they_feel(value):
+        return phone.CONSENT_REASK_UNCLEAR  # "I'm good, how are you?": the recording question again
+    if _CONSENT_QUESTION_RE.search(value) or phone.okay_with_a_question(value):
         return phone.CONSENT_REASK_QUESTION
     return phone.CONSENT_REASK_UNCLEAR
+
+
+def _plain_consent(verdict: str | None, text: Any) -> str | None:
+    """The word rule's verdict where it decides alone: "okay, but why do you
+    record this?" is a question, not a yes. An acting judge reads that itself."""
+    return None if verdict == phone.CLASSIFY_HUMAN and phone.okay_with_a_question(text) else verdict
 
 
 #: The consent read's attempts when a judged question buys one more round
@@ -6122,6 +6243,7 @@ async def _judge_consent_reply(
     budget: "phone.GateBudget | None",
     spoke_before: bool,
     person_before: bool | None = None,
+    inbound: bool = False,
 ) -> _ConsentJudgement:
     """llm mode: judge ONE closed consent reply and map it to the gate's vocabulary.
 
@@ -6151,6 +6273,7 @@ async def _judge_consent_reply(
         verdict = classify_answer_text(
             state["text"], candidate_spoke=spoke_before,
             carrier_veto_open=None if person_before is None else not person_before)
+        verdict = _plain_consent(verdict, state["text"])
         if verdict == phone.CLASSIFY_HUMAN and not _turn_started_after(
                 chosen, judge.recording_anchor_ms()):
             _log.info(
@@ -6241,6 +6364,14 @@ async def _judge_consent_reply(
     if verdict == phone.CLASSIFY_MACHINE and spoke_before:
         # A person was heard earlier on this call: never machine (T02).
         verdict = None
+    if not inbound and decision.intent not in (  # a call they made: read before the judge
+            gate_judge.INTENT_NOT_NOW_BUSY, gate_judge.INTENT_VOICEMAIL,
+            gate_judge.INTENT_WRONG_PERSON,
+    ) and phone.gate_reply_is_a_stop(joined):
+        # The judge's one label named something else in the same reply. A wrong
+        # person stays one here: from this step that ending puts the number on
+        # the do-not-call list itself, and discards the stranger's recording.
+        verdict = phone.CLASSIFY_OPT_OUT
     reask_reason: str | None = None
     faq_kind: str | None = None
     if verdict is None:
@@ -6432,7 +6563,8 @@ async def _classify_phone_answer(
                 # Only "is it a grant?" is asked here: a carrier veto (None
                 # instead of a callback) cannot change that, so none is logged.
                 carrier_veto_open=False,
-            ) == phone.CLASSIFY_HUMAN
+            ) == phone.CLASSIFY_HUMAN and (
+                (judge is not None and judge.acting) or not phone.okay_with_a_question(candidate_text))
             if legacy_grant and not gate_judge.turn_is_grant_evidence(item):
                 # Words with no speech timing cannot be shown to answer THIS
                 # question, so they never become consent. Kept waiting in the
@@ -6505,6 +6637,8 @@ async def _classify_phone_answer(
             text, candidate_spoke=spoke_before, carrier_veto_open=not person_before,
             # An acting judge decides (its fallback re-reads and logs).
             carrier_veto_log=not (judge is not None and judge.acting))
+        if judge is None or not judge.acting:
+            legacy_decision = _plain_consent(legacy_decision, text)
         decision = legacy_decision
         judged_valid = False
         reask_reason: str | None = None
@@ -6527,6 +6661,7 @@ async def _classify_phone_answer(
                     judge, phase, line, text=text, chosen=chosen, turns=turns,
                     question_anchor=question_anchor, budget=budget,
                     spoke_before=spoke_before, person_before=person_before,
+                    inbound=inbound,
                 )
                 text = outcome.text
                 decision = outcome.decision
@@ -6534,6 +6669,10 @@ async def _classify_phone_answer(
                 reask_reason = outcome.reask_reason
                 faq_kind = outcome.faq_kind
                 evidence_item = outcome.evidence_item
+                if inbound and decision == phone.CLASSIFY_HUMAN and phone.only_says_how_they_feel(text):
+                    # A judge may hear a yes in "I'm good, how are you?". On a
+                    # call they made the words may only make us more careful.
+                    decision, reask_reason = None, phone.CONSENT_REASK_UNCLEAR
             elif judge.shadowing:
                 judge.shadow(
                     phase, line,
@@ -7686,6 +7825,9 @@ async def _run_native_phone_screening(
     # probe time admission. None (direct-coordinator tests): the coordinator
     # start is used as the connected-time origin.
     connected_anchor_ms: list[int | None] | None = None,
+    # The caller's finals no turn hook has acted on yet (filled by the session's
+    # transcript handler). None (direct-coordinator tests): an empty one.
+    caller_words: "phone.CallerWords | None" = None,
 ) -> phone.PhoneGateResult:
     """Run post-consent screening through LiveKit's native turn lifecycle.
 
@@ -7696,6 +7838,9 @@ async def _run_native_phone_screening(
     """
     cursor = state.cursor
     completed = list(state.completed_keys)
+    if caller_words is None:
+        caller_words = phone.CallerWords(
+            _midcall_withdrawal_reader(inbound=inbound_opening is not None))
     # FIX 2 (live 2026-09-03, session ec9bd898): shared interrupt latch. The
     # session's `mark_delivered` (in `_run_phone_session`) sets this when a bot
     # turn ends by INTERRUPTION, and the coalescing guard below reads it to route
@@ -7839,7 +7984,8 @@ async def _run_native_phone_screening(
         "declines_dismissed": False, "stage": None,
         # M065: `origin` "unsure" marks a question asked after a turn that only
         # sounded like a stop; it is asked twice in a call at most.
-        "origin": None, "unsure_asked": 0,
+        # `unsure_order`: that turn held an order all the same.
+        "origin": None, "unsure_asked": 0, "unsure_order": False,
     }
     # M013 S01 T07: the post-consent revocation window. Open only on the leg
     # where consent was granted in this call (the gate posted
@@ -9997,11 +10143,12 @@ async def _run_native_phone_screening(
         return phone.inbound_no_dial_decision()
 
     # ── M009 PR-C (C7): mid-call withdrawal ───────────────────────────────
-    #: The one place that picks the reader of the leg. M065: the one for a call
-    #: they made knows a third result, `phone.MIDCALL_UNSURE`.
-    read_withdrawal = (
-        phone.classify_midcall_withdrawal if inbound_opening is None
-        else functools.partial(phone.classify_inbound_midcall_withdrawal, shared=classify_answer_text))
+    #: The reader of the leg. Beside the three classes it knows a stop it is
+    #: not sure of, `phone.MIDCALL_UNSURE`.
+    read_withdrawal = _midcall_withdrawal_reader(inbound=inbound_opening is not None)
+    #: In the reply to the check question a stop before the questions is one
+    #: too, on a call they made; a call we made keeps its own reader alone.
+    gate_reader = classify_answer_text if inbound_opening is not None else None
 
     def classify_withdrawal(text: Any) -> str | None:
         """The leg's reading. Once the question after an unsure turn was asked
@@ -10143,6 +10290,7 @@ async def _run_native_phone_screening(
                 _end_midcall_opted_out(turn_ctx, f"{klass}_fragment")
                 return "reply"
             if klass in {phone.MIDCALL_DECLINE, phone.MIDCALL_UNSURE}:
+                withdrawal["unsure_order"] = phone.unsure_holds_an_order(joined, read_withdrawal)
                 return "swallow"  # the confirmation already in flight stands
             withdrawal["pending"] = False
             withdrawal["stage"] = None
@@ -10165,7 +10313,7 @@ async def _run_native_phone_screening(
             silence_prompted["value"] = False
             unsure = withdrawal["origin"] == phone.MIDCALL_UNSURE
             verdict = (
-                phone.classify_unsure_confirm_reply(joined, read_withdrawal(joined)) if unsure
+                phone.classify_unsure_confirm_reply(joined, read_withdrawal(joined), gate_reader) if unsure
                 else phone.classify_withdrawal_confirm_reply(joined))
             withdrawal["last_verdict"] = verdict
             if verdict == phone.WITHDRAWAL_REPLY_STOP:
@@ -10202,7 +10350,7 @@ async def _run_native_phone_screening(
             if continuation:
                 # The rest of the second unclear reply may still say it.
                 if phone.classify_unsure_confirm_reply(
-                        joined, read_withdrawal(joined)) == phone.WITHDRAWAL_REPLY_STOP:
+                        joined, read_withdrawal(joined), gate_reader) == phone.WITHDRAWAL_REPLY_STOP:
                     _interrupt_stale_reply()
                     _end_midcall_opted_out(turn_ctx, "confirmed_stop")
                     return "reply"
@@ -10230,6 +10378,7 @@ async def _run_native_phone_screening(
         withdrawal["stage"] = "latched"
         withdrawal["origin"] = klass
         withdrawal["unsure_asked"] += int(unsure)
+        withdrawal["unsure_order"] = unsure and phone.unsure_holds_an_order(joined, read_withdrawal)
         withdrawal["reasks"] = 0
         withdrawal["last_verdict"] = None
         _speak_withdrawal_line(
@@ -14853,6 +15002,22 @@ async def _run_native_phone_screening(
         # judged decline/opt-out latches C7's own confirmation; a judged
         # answer keeps the regex callback route from ending the screening.
         # Inert in legacy mode and when the judge is unavailable.
+        if (
+            pending_terminal_reason.get("value") == phone.HALT_CANDIDATE_OPTED_OUT
+            and not prior_speech_first_audio
+            and phone.takes_back_dont_call_me(withdrawal["last_text"], text)
+        ):
+            # Before that: "Don't call me." / "Now, I'm driving.": one turn, cut in two by
+            # the transcriber, and nothing of the goodbye was heard yet. The
+            # whole turn is read again as the ordinary turn it is.
+            _interrupt_stale_reply()
+            pending_terminal_reason["value"] = None
+            pending_terminal_speech_seq["value"] = None
+            _m036_arm_fixed_line("")
+            text = str(withdrawal["last_text"]).rstrip(" .!?,;:") + " " + str(text).strip()
+            withdrawal["last_text"] = ""
+            prior_reply_started = False
+            _withdrawal_log("bare_stop_taken_back")
         revocation_route = await _revocation_turn(
             turn_ctx, text, continuation=withdrawal_continuation,
         )
@@ -20049,6 +20214,30 @@ async def _run_native_phone_screening(
     # The same fully instructed Agent instance was installed at SIP answer.
     # Consent changes authorization only; there is no post-start prompt
     # mutation, read-back verifier, or scheduler swap.
+    def on_turn_words(text: str) -> Callable[[], None]:
+        """Called as a turn's hook starts; the agent calls the result once the
+        hook has handled the turn.
+
+        A hook the closing session cut off acted on nothing, so its words stay
+        for the teardown. A stop said after the last question (where the
+        mid-call opt-out no longer runs) is noted for after the completion.
+        """
+        continued = not speech_first_audio.is_set()
+        all_asked = state.question_at(cursor) is None
+
+        def acted() -> None:
+            if caller_words.takes_back_a_stop(text, continued=continued):
+                caller_words.stop_noted = False
+            if (
+                all_asked and phone.phone_midcall_opt_out_enabled()
+                and caller_words.is_midcall_stop(text, continued=continued)
+            ):
+                caller_words.stop_noted = True
+            caller_words.acted_on(text, continued=continued)
+
+        return acted
+
+    setattr(agent, "_on_turn_words", on_turn_words)
     setattr(agent, "_on_user_turn", m036_recovery.track_turn(  # M036 S02
         _s27_turn_with_hold_release if auto_question_parts else on_native_turn))
     setattr(agent, "_on_booking", on_booking)
@@ -20592,9 +20781,54 @@ async def _run_native_phone_screening(
     # an opt-out closing that was ARMED but had not finished playing.
     opt_out_armed = (
         pending_terminal_reason.get("value") == phone.HALT_CANDIDATE_OPTED_OUT
+        and not caller_words.takes_back_a_stop(continued=not speech_first_audio.is_set())
     )
-    if withdrawal["pending"] and withdrawal["origin"] == phone.MIDCALL_UNSURE and reason == phone.HALT_NO_ANSWER:
-        # M065: silence after a turn that only sounded like a stop is silence.
+
+    def _note_unread_stop() -> None:
+        if phone.phone_midcall_opt_out_enabled() and caller_words.is_midcall_stop(
+            continued=not speech_first_audio.is_set(),
+        ):
+            caller_words.stop_noted = True
+            caller_words.clear()
+
+    callback_agreed = pending_terminal_reason.get("value") in {
+        phone.HALT_CALLBACK_SCHEDULED, phone.HALT_CALLBACK_DEFERRED,
+    } or getattr(callback_flow["state"], "phase", None) == phone.CALLBACK_PHASE_DONE
+    if callback_agreed or reason in {
+        phone.HALT_CALLBACK_SCHEDULED, phone.HALT_CALLBACK_DEFERRED,
+    }:
+        caller_words.stop_noted = False  # the call they agreed to is their later word
+    _note_unread_stop()  # and words nobody read yet are later still
+    if (
+        reason == "disconnect" and caller_words.stop_noted
+        and not (withdrawal["pending"] or opt_out_armed)
+    ):
+        # THE LINE ENDED ON A STOP NOTHING HAD ACTED ON: the hang-up beat the
+        # turn hook, or it was said after the last question. After the last
+        # question the session is completed first (one bounded try), so its
+        # answers are still scored; the opt-out follows whatever that returns.
+        all_asked = state.question_at(cursor) is None
+        _log.info(
+            "unknown_event", error_type="phone_unacted_stop",
+            error_category="after_last_question" if all_asked else "screening",
+        )
+        if all_asked:
+            try:
+                await asyncio.wait_for(
+                    events.complete_assessment(attempt_id, session_id),
+                    timeout=PHONE_TEARDOWN_STEP_SECONDS,
+                )
+            except Exception:  # noqa: BLE001 — the score never outranks the stop
+                _log.warn(
+                    "unknown_event", error_type="phone_unacted_stop",
+                    error_category="completion_unconfirmed",
+                )
+        reason = phone.HALT_CANDIDATE_OPTED_OUT
+        terminal_reason["reason"] = reason
+    if (withdrawal["pending"] and withdrawal["origin"] == phone.MIDCALL_UNSURE
+            and not withdrawal["unsure_order"] and reason == phone.HALT_NO_ANSWER):
+        # M065: silence after a turn that only sounded like a stop is silence;
+        # after one that held an order to stop, the order stands.
         withdrawal["pending"] = False
         _withdrawal_log("unsure_silence")
     if (
@@ -20914,6 +21148,7 @@ async def _run_native_phone_screening(
                 if close_room_after_evidence is not None
                 else close_room_request()
             )
+            _note_unread_stop()  # posted by the caller once the scoring is done
             result.scoring_queue_owned = True
             return result
         if done is not None and done.ok and not done.adopted:
@@ -20960,6 +21195,7 @@ async def _run_native_phone_screening(
                 error_category="deferral_not_applied",
             )
     elif reason == phone.HALT_CANDIDATE_OPTED_OUT:
+        caller_words.stop_noted = False  # this branch posts it
         # M009 PR-C (C7): a mid-call withdrawal. Post `candidate.opt_out` ONCE
         # (bounded idempotent retries): 0114 moves the engagement to
         # opted_out, writes the line suppression and cancels the session, so
@@ -21097,6 +21333,9 @@ async def _run_native_phone_screening(
         )
         if tail_grace > 0:
             await asyncio.sleep(tail_grace)
+    if reason != phone.HALT_CANDIDATE_OPTED_OUT:
+        _note_unread_stop()  # said over the goodbye
+        await _post_noted_stop(events, attempt_id, caller_words)
     _log.info(
         "unknown_event", error_type="phone_room_teardown",
         error_category=_teardown_label(reason),
@@ -21209,6 +21448,9 @@ async def _run_phone_session(
     # that; filtering at the reader can.
     # M013 S01: entries are `gate_judge.GateTurn`s (closed by `gate_capture`).
     user_turns: "asyncio.Queue[gate_judge.GateTurn]" = asyncio.Queue()
+    # What the caller said that nothing has acted on yet; read by the teardown.
+    caller_words = phone.CallerWords(
+        _midcall_withdrawal_reader(inbound=inbound_opening is not None))
     # The gate's CURRENT question, as a speech-start anchor in ms. Set when the
     # gate begins asking, cleared when the gate returns. While set, a candidate
     # final whose SPEECH STARTED before it is never enqueued -- see
@@ -21664,6 +21906,20 @@ async def _run_phone_session(
 
     gate_capture = _new_gate_turn_capture(_emit_gate_turn)
 
+    def _forget_answered_gate_words() -> None:
+        """The bot moves on from what it read; words nobody read yet stay.
+
+        On a call we make so does a stop said over our own line: the reader
+        skips a reply older than its question, and the caller may hang up now.
+        The consent that starts the screening is the later word.
+        """
+        if not user_turns.empty() or gate_capture.has_open_finals:
+            return
+        if inbound_opening is None and not gate_lifecycle.get("consent_durable") and (
+                _gate_words_are_a_stop(caller_words.text)):
+            return
+        caller_words.clear()
+
     def _record_gate_grant_evidence(item: Any) -> None:
         """Buffer one candidate row for a grant whose words never committed."""
         if not gate_persist_active[0] or assessment_persist_active[0]:
@@ -21991,11 +22247,14 @@ async def _run_phone_session(
                     qna_close_window.on_final(str(getattr(event, "transcript", "") or ""))
                 except Exception:  # noqa: BLE001 — never breaks the transcript hook
                     pass
+                caller_words.on_final(getattr(event, "transcript", None))
 
     @session.on("agent_state_changed")
     def _on_phone_agent_state_changed(event):  # noqa: ANN001
         new_state = getattr(event, "new_state", None)
         if new_state == "speaking":
+            if gate_capture.active:
+                _forget_answered_gate_words()
             # M014 PR-B: a generated reply is PLAYING now: apply the minimum
             # endpointing delay noted for the question it asks. Never raises.
             try:
@@ -22279,6 +22538,7 @@ async def _run_phone_session(
         if not frames:
             task.cancel()
             return {}
+        frames = _without_silent_tail(frames)
 
         async def _aiter() -> Any:
             for frame in frames:
@@ -23729,8 +23989,30 @@ async def _run_phone_session(
                 "candidate.deferred_pre_disclosure",
             ) if gate_lifecycle.get(f"terminal_requested:{event}")
         ), None)
+        post_epoch: int | None = epoch
         if event_type is not None:
             pass
+        elif gate_result.outcome in {
+            phone.GATE_TIMED_OUT, phone.GATE_PARTICIPANT_LEFT,
+        } and (
+            (
+                phone.phone_midcall_opt_out_enabled()
+                and caller_words.is_midcall_stop(continued=False)
+            ) if gate_lifecycle.get("consent_durable")
+            else _gate_words_are_a_stop(caller_words.text, inbound=inbound_opening is not None)
+        ):
+            # THE LINE ENDED ON A STOP THE GATE HAD NOT READ. Named for what
+            # the person asked, never as a departure or a deferral that dials
+            # them again. After durable consent the call is `in_call`: the
+            # questions' rule reads, and the ledger uses the attempt's own
+            # epoch (the gate's is one behind).
+            event_type = "candidate.opt_out"
+            if gate_lifecycle.get("consent_durable"):
+                post_epoch = None
+            _log.info(
+                "unknown_event", error_type="phone_unacted_stop",
+                error_category="gate",
+            )
         elif gate_result.outcome in {
             phone.GATE_TIMED_OUT, phone.GATE_PARTICIPANT_LEFT,
         }:
@@ -23793,10 +24075,19 @@ async def _run_phone_session(
             _teardown_timeout(PHONE_TEARDOWN_STEP_SECONDS),
             category="call_answered_settle", deadline=deadline,
         )
+        if event_type == "candidate.opt_out" and not gate_lifecycle.get("answered"):
+            # The ledger writes a do-not-call row only for an attempt it knows
+            # was answered. No `call.answered` was confirmed on this call, so
+            # say it once more first; a duplicate is harmless.
+            await _bounded_await(
+                events.post_event(attempt_id, "call.answered", epoch=epoch),
+                _teardown_timeout(PHONE_TEARDOWN_STEP_SECONDS),
+                category="call_answered_repeat", deadline=deadline,
+            )
         for _ in range(2):
             outcome = await _bounded_await(
                 events.post_event(
-                    attempt_id, event_type, epoch=epoch,
+                    attempt_id, event_type, epoch=post_epoch,
                     recording_discarded=discarded,
                     # M065: the retry says what the first post said (inbound
                     # deferrals only).
@@ -23848,6 +24139,16 @@ async def _run_phone_session(
         if pickup_render[0] is not None:
             pickup_render[0].cancel()
 
+        if (
+            gate_result is not None
+            and gate_result.outcome in {phone.GATE_TIMED_OUT, phone.GATE_PARTICIPANT_LEFT}
+            and not gate_lifecycle.get("consent_durable")
+            and _gate_stop_by_a_stranger(
+                caller_words.text, inbound=inbound_opening is not None,
+                record_name=getattr(instruction_state, "candidate_name", None))
+        ):
+            # Said just before the line dropped, so the gate never read it.
+            gate_lifecycle["not_the_candidate"] = True
         is_wrong_number = bool(
             gate_lifecycle.get("not_the_candidate")
             or (
@@ -24831,6 +25132,7 @@ async def _run_phone_session(
                 assessment_persist_active, item_seq, _spawn_item_persist,
             )
 
+            _forget_answered_gate_words()  # the gate read them; screening starts clean
             return await _run_native_phone_screening(
                 session=session,
                 agent=agent,
@@ -24871,6 +25173,7 @@ async def _run_phone_session(
                 persist_candidate_text=_persist_kept_candidate_text,
                 on_withdrawal=(stt_shadow.close_nowait if stt_shadow is not None else None),
                 connected_anchor_ms=answered_anchor,  # M036 S07
+                caller_words=caller_words,
             )
 
         async def _post_consent_exception(exc: BaseException) -> None:
@@ -24957,6 +25260,7 @@ async def _run_phone_session(
                                 "unknown_event", error_type="phone_scoring_hold",
                                 error_category="lease_lost_no_stale_terminal",
                             )
+                            await _post_noted_stop(events, attempt_id, caller_words)
                             return screened
                         outcome = await events.post_event(
                             attempt_id, "assessment.completed",
@@ -24966,6 +25270,7 @@ async def _run_phone_session(
                                 "unknown_event", error_type="phone_scoring_hold",
                                 error_category="terminal_posted",
                             )
+                            await _post_noted_stop(events, attempt_id, caller_words)
                             return screened
                         # FIX 6a (SE-call RCA 2026-09-07): an `ignored` verdict
                         # is TERMINAL — the ledger recorded the refusal under
@@ -24984,11 +25289,13 @@ async def _run_phone_session(
                                 error_type="phone_scoring_hold",
                                 error_category="terminal_verdict_ignored",
                             )
+                            await _post_noted_stop(events, attempt_id, caller_words)
                             return screened
                     _log.warn(
                         "unknown_event", error_type="phone_scoring_hold",
                         error_category="hold_deadline_exhausted",
                     )
+                    await _post_noted_stop(events, attempt_id, caller_words)
                 return screened
             except asyncio.CancelledError:
                 reason = lease_halt.get("reason")
@@ -25029,6 +25336,13 @@ async def _run_phone_session(
                     "unknown_event", error_type="phone_assessment_halted_leg",
                     error_category="participant_gone",
                 )
+                # The coordinator's own teardown never ran: a stop it had noted,
+                # or words nobody read, are posted here instead.
+                if phone.phone_midcall_opt_out_enabled() and (
+                    caller_words.is_midcall_stop(continued=True)
+                ):
+                    caller_words.stop_noted = True
+                await _post_noted_stop(events, attempt_id, caller_words)
                 return result
             except Exception as exc:  # noqa: BLE001 — finalizer owns truth
                 await _post_consent_exception(exc)

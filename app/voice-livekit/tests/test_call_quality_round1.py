@@ -652,6 +652,19 @@ class TestQnaDismissalDetector(unittest.TestCase):
                 self.assertFalse(phone.phone_qna_decline(text))
                 self.assertTrue(phone.phone_qna_bare_yes(text))
 
+    def test_sister_and_bhaiya_are_a_polite_address_like_maam(self):
+        for word in ("sister", "brother", "bro", "didi", "bhaiya", "bhaiyya", "bhai"):
+            for text in (f"No {word}, that's all.", f"No {word}.", f"That's all {word}, thank you.", f"Nahi {word}, bas."):
+                with self.subTest(text=text):
+                    self.assertTrue(phone.phone_qna_decline(text))
+            self.assertTrue(phone.phone_qna_bare_yes(f"Yes {word}"), word)
+            for text in (f"No {word}, what is the salary", f"Yes {word}", f"No {word}, one more question"):
+                with self.subTest(text=text):
+                    self.assertFalse(phone.phone_qna_decline(text))
+        for text in ("My brother is fine", "No, my brother", "My sister is good"):
+            with self.subTest(text=text):
+                self.assertFalse(phone.phone_qna_decline(text))
+
 
 class TestTtsFlushKnobLive(unittest.TestCase):
     """F4 — the env knob is honored again; 0 remains the instant rollback."""

@@ -102,21 +102,18 @@ class StopDuringTheScreening(ic._Interest):
                              phone.classify_midcall_withdrawal(text), text)
 
     async def test_through_the_screening(self):
-        for opening, stops in ((inbound.InboundOpening(), True), (None, False)):
+        for opening in (inbound.InboundOpening(), None):  # both directions hear them
             for text in ("Quit calling me.", "Lose my number."):
-                with self.subTest(text=text, inbound=stops):
+                with self.subTest(text=text, inbound=opening is not None):
                     real = agent_mod._run_native_phone_screening
                     with patch.object(agent_mod, "_run_native_phone_screening",
                                       functools.partial(real, inbound_opening=opening)):
                         window, _, _ = jw._window({}, arm=False)
                         c = await jw._coordinator(window)
                     injected, _ = await self._turn(c, text)
-                    self.assertEqual(phone.PHONE_OPT_OUT_TEXT in injected, stops)
-                    if stops:
-                        await self._deliver_and_finish(c)
-                        self.assertIn("candidate.opt_out", c.client.event_types)
-                    else:
-                        await self._hang_up(c)
+                    self.assertIn(phone.PHONE_OPT_OUT_TEXT, injected)
+                    await self._deliver_and_finish(c)
+                    self.assertIn("candidate.opt_out", c.client.event_types)
 
 
 class RefusedBooking(unittest.IsolatedAsyncioTestCase):

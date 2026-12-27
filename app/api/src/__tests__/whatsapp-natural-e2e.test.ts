@@ -18,7 +18,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import express from 'express';
 import request from 'supertest';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { APPROVED_TIMES } from './fixtures/whatsapp-times-approved.js';
 import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { createWhatsappClient } from '../integrations/whatsapp/client.js';
 import { loadWhatsappConfig, whatsappFirstMessagesActive, whatsappPlanScope } from '../integrations/whatsapp/config.js';
@@ -28,7 +29,7 @@ import { withNaturalLexyTurns, withNaturalTurns } from '../integrations/whatsapp
 import { showTypingWith } from '../integrations/whatsapp/runtime.js';
 import { runSenderTick } from '../integrations/whatsapp/sender.js';
 import { createSupabaseLexyStore, createSupabaseWhatsappStore, type LexyStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
-import { LEXY_REPLY_FALLBACK, REPLY_FALLBACK, REPLY_NO_DETAIL_V2, REPLY_YES_IN_HOURS } from '../integrations/whatsapp/texts.js';
+import { LEXY_REPLY_FALLBACK, REPLY_FALLBACK, REPLY_HANDOFF, REPLY_NO_DETAIL_V2, REPLY_YES_IN_HOURS } from '../integrations/whatsapp/texts.js';
 import {
   NATURAL_ACK, NATURAL_ASK_CALL, NATURAL_ASK_NOW, NATURAL_BYE, NATURAL_CALL_DONE, NATURAL_FALLBACK, NATURAL_NO_CALL, NATURAL_STILL, NATURAL_VOICE_NOTE, NATURAL_WHICH_ROLE,
 } from '../integrations/whatsapp/texts-natural.js';
@@ -559,16 +560,17 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
     });
 
     it('C1, walk 12: a cold "no" to "anything else?": off it closes the application, on it stays open', async () => {
-      const ask = async (p: P) => {
-        await say(p, 'is there a cab facility?'); await answerOf({ action: 'unknown', reply: '' }); min(1);
-        await say(p, 'what about health insurance?'); expect(await answerOf({ action: 'unknown', reply: '' })).toEqual([REPLY_NO_DETAIL_V2]);
+      const ask = async (p: P, first: string, second: string) => {
+        await say(p, 'is there a cab facility?'); expect(await answerOf({ action: 'unknown', reply: '' })).toEqual([first]); min(1);
+        await say(p, 'what about health insurance?'); expect(await answerOf({ action: 'unknown', reply: '' })).toEqual([second]);
       };
       await natural(false);
-      const p = await person('cold'); await ask(p);
+      const p = await person('cold'); await ask(p, REPLY_HANDOFF, REPLY_NO_DETAIL_V2);
       await talk(p, 'no');
       expect(await state(p)).toMatchObject({ answer: 'no', closed: true });
       await natural(true);
-      const q = await person('cold'); await ask(q);
+      const q = await person('cold'); await ask(q, "I don't have that detail here. I can tell you more about the role or set a time for the call.", "That one I don't know either. You can ask me about the work or the location.");
+      // The second no-detail line offers more about the role, so the "no" is a goodbye (N112)
       expect(await talk(q, 'no')).toEqual([NATURAL_BYE]);
       expect(await state(q)).toMatchObject({ answer: null, closed: false, closed_reason: null });
     });
@@ -843,6 +845,110 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await send()).toEqual([NATURAL_FALLBACK]);
       const ids = (await db.query(`select m.id from screening_v2.whatsapp_messages m join screening_v2.whatsapp_threads t on t.id = m.thread_id join screening_v2.phone_engagements e on e.application_link_id = t.application_link_id where e.id = $1 and m.reply_code = 'fallback'`, [p.eng])).rows.map((r) => String(r.id));
       expect(Object.values(await store.naturalVoices!(ids))).toEqual(['en']);
+    });
+  });
+
+  describe('everyday times (N90), with the real gate and dialler', () => {
+    const times = (value: boolean, hinglish = false) => db.query(`update screening_v2.whatsapp_control set natural_times_on = $1, natural_hinglish_on = $2 where control_key = 'default'`, [value, hinglish]);
+    afterEach(async () => { await times(false); });
+    const buttons = (p: P) => (meta.requests[lastTo(p)]!.body.interactive as { action: { buttons: { reply: { title: string } }[] } }).action.buttons.map((b) => b.reply.title);
+    /** What the dialler's queue says: a row it does not read is never tried. */
+    const due = async (p: P, at: Date) => (await one(`select screening_v2.phone_due_row_dialable($1, $2) as ok`, [p.eng, at.toISOString()])).ok;
+    /** The dial itself, with every rule of the admission. */
+    const dial = async (p: P, kind: string, at: Date) => JSON.stringify((await one(`select _wa.admit($1, $2, $3) as r`, [p.eng, kind, at.toISOString()])).r);
+    const ist = (days: number, hhmm: string) => new Date(Date.parse(`${new Date(now.getTime() + 330 * 60_000 + days * 86_400_000).toISOString().slice(0, 10)}T${hhmm}:00+05:30`));
+
+    it.each([
+      ['after 6', false, 0, '17:59', '18:00', /^Okay, not before 6 PM today\. /],
+      ['not today', false, 1, '08:59', '09:00', /^Okay, not before 9 AM tomorrow\. /],
+      ['aaj nahi', true, 1, '08:59', '09:00', /^Theek hai, kal 9 AM se pehle nahi\. /],
+    ] as const)('"%s" (Hinglish replies %s): no call before it, three times as buttons, a tap books, the call goes out then', async (words, hinglish, days, before, from, says) => {
+      await times(true, hinglish);
+      const p = await person('warm');
+      await say(p, words);
+      const out = await send();
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatch(says);
+      expect(buttons(p)).toHaveLength(3);
+      expect(await state(p)).toMatchObject({ booked: null, dialable: false, calls: 0 });
+      for (const at of [ist(0, '12:00'), ist(days, before)]) expect(await due(p, at)).toBe(false);
+      expect(await due(p, ist(days, from))).toBe(true);
+      expect(await dial(p, 'initial', new Date(now.getTime() + 60_000))).toContain('wa_deferred');
+      expect(await state(p)).toMatchObject({ calls: 0 });
+
+      await tap(p, buttons(p)[1]!);
+      const done = await send();
+      expect(done).toHaveLength(1);
+      expect(done[0]).toMatch(hinglish ? /^Ho gaya\. Main aapko \w{3} \d+ \w{3} ko \d+(?::\d\d)? [AP]M ke aas-paas call karungi\. / : /^Done\. I'll call you on \w{3} /);
+      const booked = (await state(p)).booked as string;
+      expect(booked).not.toBeNull();
+      const slot = ist(days, booked.slice(-5));
+      expect(slot.getTime()).toBeGreaterThanOrEqual(ist(days, from).getTime());
+      expect(await due(p, new Date(slot.getTime() - 60_000))).toBe(false);
+      expect(await due(p, slot)).toBe(true);
+      expect(await dial(p, 'scheduled', slot)).toContain('"status":"ok"');
+      expect(await state(p)).toMatchObject({ calls: 1 });
+    });
+
+    it.each(['en', 'hi'] as const)('N105: from the real database, all five texts are the approved words, letter by letter (%s)', async (voice) => {
+      await times(true, true);
+      const words = voice === 'en' ? { after6: 'after 6', after8: 'after 8', soft: 'maybe later' } : { after6: '6 ke baad', after8: '8 ke baad', soft: 'abhi sure nahi hu' };
+      const got = async (p: P, text: string) => {
+        min(1); await say(p, text);
+        expect(await send()).toHaveLength(1);
+        return (meta.requests[lastTo(p)]!.body.interactive as { body: { text: string } }).body.text;
+      };
+      const warm = await person('warm');
+      expect(await got(warm, words.after6)).toBe(APPROVED_TIMES.T4[voice]);
+      min(1); await tap(warm, buttons(warm)[0]!); await send();
+      // "Sat 26 Dec 18:00"; the approved line has its own example in these two places
+      const [, day, h, m] = /^(\w{3} \d{2} \w{3}) (\d{2}):(\d{2})$/.exec((await state(warm)).booked as string)!;
+      const clock = `${Number(h) % 12 || 12}${m === '00' ? '' : `:${m}`} ${Number(h) < 12 ? 'AM' : 'PM'}`;
+      expect(await got(warm, words.after8)).toBe(APPROVED_TIMES.T4b[voice].replace('Sat 26 Dec', day!.replace(' 0', ' ')).replace('5 PM', clock));
+      expect(await got(await person('cold'), words.after6)).toBe(APPROVED_TIMES.T3[voice]);
+      expect(await got(await person('warm'), words.soft)).toBe(APPROVED_TIMES.T5[voice]);
+      expect(await got(await person('cold'), words.soft)).toBe(APPROVED_TIMES['T5 cold'][voice]);
+    });
+
+    it('N103: "call me at 6 pm": asked back, no call before six while the question is open, a "yes" books it', async () => {
+      await times(true);
+      const p = await person('warm');
+      await say(p, 'call me at 6 pm');
+      const out = await send();
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatch(/6(?::00)? PM/);
+      expect(await state(p)).toMatchObject({ booked: null, dialable: false, calls: 0 });
+      expect(await due(p, ist(0, '17:59'))).toBe(false);
+      expect(await due(p, ist(0, '18:00'))).toBe(true);
+      expect(await dial(p, 'initial', new Date(now.getTime() + 60_000))).toContain('wa_deferred');
+      await say(p, 'yes');
+      await send();
+      expect((await state(p)).booked).toMatch(/18:00$/);
+      expect(await state(p)).toMatchObject({ calls: 0 });
+    });
+
+    it('N103: "I am in a meeting from 3 to 4": the open question with the usual list, no window, and no call before four', async () => {
+      await times(true);
+      const p = await person('warm');
+      await say(p, 'I am in a meeting from 3 to 4');
+      const out = await send();
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatch(/^Which time suits you\? Tap See times/);
+      expect(await state(p)).toMatchObject({ booked: null, dialable: false, calls: 0 });
+      for (const at of ['15:00', '15:30', '15:59']) expect(await due(p, ist(0, at))).toBe(false);
+      expect(await due(p, ist(0, '16:00'))).toBe(true);
+    });
+
+    it('switched off: "after 6" goes to the chat as before and nothing is held', async () => {
+      const p = await person('warm');
+      await say(p, 'after 6');
+      await send();
+      expect(await state(p)).toMatchObject({ booked: null });
+      // Only the wait of the notice with the Call me now button is left (0230); after it the call is due.
+      const held = await one(`select t.deferred_until, screening_v2.phone_whatsapp_gate($1, 'initial', $2) as gate, screening_v2.whatsapp_tap_auto_at((screening_v2.whatsapp_governing_notice($1, $2)).sent_at) as auto
+        from screening_v2.phone_engagements e join screening_v2.whatsapp_threads t on t.application_link_id = e.application_link_id where e.id = $1`, [p.eng, now.toISOString()]);
+      expect(held).toMatchObject({ deferred_until: null, gate: 'wa_wait' });
+      expect(await due(p, new Date(held.auto as string))).toBe(true);
     });
   });
 });

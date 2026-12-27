@@ -15,13 +15,14 @@ import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../../lib/api-client';
 import type { WhatsappOverview, WhatsappOverviewBook, WhatsappOverviewTap } from '../../lib/whatsapp';
-import { BOOK_NOT_ARMED_HINT, BOOK_NOT_ARMED_LINE, EXTRA_SWITCH_COPY, NATURAL_NOT_ARMED_HINT, NATURAL_NOT_ARMED_LINE } from '../../lib/whatsapp-staff-reply';
+import { BOOK_NOT_ARMED_HINT, BOOK_NOT_ARMED_LINE, EXTRA_SWITCH_COPY, NATURAL_NOT_ARMED_HINT, NATURAL_NOT_ARMED_LINE, NATURAL_PART_HINT } from '../../lib/whatsapp-staff-reply';
 
 const fns = vi.hoisted(() => ({
   setWhatsappSwitch: vi.fn(),
   setWhatsappTapSwitch: vi.fn(),
   setWhatsappBookSwitch: vi.fn(),
   setWhatsappNaturalSwitch: vi.fn(),
+  setWhatsappHinglishSwitch: vi.fn(),
   getWhatsappStaffReplySettings: vi.fn(),
   setWhatsappStaffReplySwitch: vi.fn(),
   addLexyTestNumber: vi.fn(),
@@ -71,6 +72,7 @@ beforeEach(() => {
   fns.setWhatsappTapSwitch.mockResolvedValue({ status: 'ok', version: 5 });
   fns.setWhatsappBookSwitch.mockResolvedValue({ status: 'ok', version: 7 });
   fns.setWhatsappNaturalSwitch.mockResolvedValue({ status: 'ok', version: 7 });
+  fns.setWhatsappHinglishSwitch.mockResolvedValue({ status: 'ok', version: 7 });
   fns.setWhatsappSwitch.mockResolvedValue({ status: 'ok', version: 8 });
 });
 
@@ -353,7 +355,7 @@ describe('natural chat row (M066): Natural chat', () => {
     expect(within(dialog).getByText(COPY.on)).toBeInTheDocument();
     expect(fns.setWhatsappNaturalSwitch).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole('button', { name: 'Switch on' }));
-    expect(fns.setWhatsappNaturalSwitch).toHaveBeenCalledWith(true, 9);
+    expect(fns.setWhatsappNaturalSwitch).toHaveBeenCalledWith(true, 9, 'natural');
     expect(fns.setWhatsappSwitch).not.toHaveBeenCalled();
     expect(await screen.findByText('Natural chat is now on.')).toBeInTheDocument();
     unmount();
@@ -362,7 +364,7 @@ describe('natural chat row (M066): Natural chat', () => {
     const off = screen.getByRole('dialog', { name: 'Switch off: Natural chat?' });
     expect(within(off).getByText(COPY.off)).toBeInTheDocument();
     await user.click(within(off).getByRole('button', { name: 'Switch off' }));
-    expect(fns.setWhatsappNaturalSwitch).toHaveBeenLastCalledWith(false, 9);
+    expect(fns.setWhatsappNaturalSwitch).toHaveBeenLastCalledWith(false, 9, 'natural');
   });
 
   it('not armed: the hint under the row, and its own sentence on a 409, never the code', async () => {
@@ -376,5 +378,69 @@ describe('natural chat row (M066): Natural chat', () => {
     await user.click(screen.getByRole('button', { name: 'Switch on' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(NATURAL_NOT_ARMED_LINE);
     expect(document.body.textContent).not.toContain('not_armed');
+  });
+});
+
+describe('everyday times row (M066 release B, N47)', () => {
+  const COPY = EXTRA_SWITCH_COPY.natural_times;
+  const NATURAL = { on: true, version: 9, armed: true, times: false };
+
+  it('stands under Natural chat, only when the database has it; the hint while Natural chat is off', async () => {
+    const { unmount } = renderTab(overview({ natural: { on: true, version: 9, armed: true } }));
+    await screen.findByRole('switch', { name: 'Natural chat' });
+    expect(screen.queryByRole('switch', { name: 'Everyday times' })).toBeNull();
+    unmount();
+    const on = renderTab(overview({ natural: NATURAL }));
+    const sw = await screen.findByRole('switch', { name: 'Everyday times' });
+    expect(screen.getByRole('region', { name: 'Both bots' })).toContainElement(sw);
+    expect(screen.queryByText(NATURAL_PART_HINT)).toBeNull();
+    for (const line of [COPY.title, COPY.on, COPY.off, COPY.whileOff, NATURAL_PART_HINT]) expect(line).toMatch(/^[\x20-\x7e]+$/);
+    on.unmount();
+    renderTab(overview({ natural: { ...NATURAL, on: false } }));
+    expect(await screen.findByText(NATURAL_PART_HINT)).toBeInTheDocument();
+  });
+
+  it('asks first, sends its own name with the natural version, and has its own words', async () => {
+    const user = userEvent.setup();
+    renderTab(overview({ natural: NATURAL }));
+    await user.click(await screen.findByRole('switch', { name: 'Everyday times' }));
+    const dialog = screen.getByRole('dialog', { name: 'Switch on: Everyday times?' });
+    expect(within(dialog).getByText(COPY.on)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Switch on' }));
+    expect(fns.setWhatsappNaturalSwitch).toHaveBeenCalledWith(true, 9, 'natural_times');
+    expect(await screen.findByText('Everyday times is now on.')).toBeInTheDocument();
+  });
+});
+
+describe('N47: Hinglish replies, under Natural chat', () => {
+  const COPY = EXTRA_SWITCH_COPY.natural_hinglish;
+  const NATURAL = { on: true, version: 9, armed: true };
+
+  it('is drawn only when the overview says whether it is on', async () => {
+    const { unmount } = renderTab(overview({ natural: NATURAL }));
+    await screen.findByRole('switch', { name: 'Natural chat' });
+    expect(screen.queryByRole('switch', { name: 'Hinglish replies' })).toBeNull();
+    unmount();
+    renderTab(overview({ natural: { ...NATURAL, hinglish: false } }));
+    const sw = await screen.findByRole('switch', { name: 'Hinglish replies' });
+    expect(screen.getByRole('region', { name: 'Both bots' })).toContainElement(sw);
+    expect(sw).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText(COPY.whileOff)).toBeInTheDocument();
+    for (const line of [COPY.title, COPY.on, COPY.off, COPY.whileOff]) expect(line).toMatch(/^[ -~]+$/);
+  });
+
+  it('asks first, sends its own switch with the version of the read, and reads a refusal in words', async () => {
+    const user = userEvent.setup();
+    renderTab(overview({ natural: { ...NATURAL, hinglish: false } }));
+    await user.click(await screen.findByRole('switch', { name: 'Hinglish replies' }));
+    const dialog = screen.getByRole('dialog', { name: 'Switch on: Hinglish replies?' });
+    expect(within(dialog).getByText(COPY.on)).toBeInTheDocument();
+    const e = new ApiError('refused', 409, 'refused');
+    e.refusal = 'not_armed';
+    fns.setWhatsappHinglishSwitch.mockRejectedValueOnce(e);
+    await user.click(within(dialog).getByRole('button', { name: 'Switch on' }));
+    expect(fns.setWhatsappHinglishSwitch).toHaveBeenCalledWith(true, 9);
+    expect(fns.setWhatsappNaturalSwitch).not.toHaveBeenCalled();
+    expect(await screen.findByRole('alert')).toHaveTextContent(NATURAL_NOT_ARMED_LINE);
   });
 });
