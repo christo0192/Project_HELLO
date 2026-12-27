@@ -905,13 +905,13 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await state(p)).toMatchObject({ calls: 0 });
     });
 
-    it('N103: "I am in a meeting from 3 to 4": no call before four, and three is never offered', async () => {
+    it('N103: "I am in a meeting from 3 to 4": the open question with the usual list, no window, and no call before four', async () => {
       await times(true);
       const p = await person('warm');
       await say(p, 'I am in a meeting from 3 to 4');
       const out = await send();
       expect(out).toHaveLength(1);
-      expect(out[0]).not.toMatch(/\b3(?::\d\d)? PM/);
+      expect(out[0]).toMatch(/^Which time suits you\? Tap See times/);
       expect(await state(p)).toMatchObject({ booked: null, dialable: false, calls: 0 });
       for (const at of ['15:00', '15:30', '15:59']) expect(await due(p, ist(0, at))).toBe(false);
       expect(await due(p, ist(0, '16:00'))).toBe(true);
