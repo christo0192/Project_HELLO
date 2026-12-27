@@ -133,7 +133,12 @@ function wordsOf(text: string, nowMin: number): string[] | null {
   // N131: "after 3:00 hrs" is 3 PM or in three hours, always the later of the two: 3 PM when they write before noon
   // ("0:30 hours" and "1:30 hrs later" are only a length)
   const span = length.exec(s)?.[0];
-  if (span === undefined || (nowMin < 12 * 60 && /[1-3]:/.test(span) && !span.endsWith('later'))) s = s.replace(/(?<!\b(?:in|within) )(?<![\d:.])(\d{1,2}:\d{2})\s*(?:hours?|hrs?)(?![a-z])/g, '$1');
+  // in the evening three hours end after the calling hours: 3 PM of the next day is the later one
+  const [, h, m] = /([1-3]):(\d{2})/.exec(span ?? '') ?? [];
+  const evening = h !== undefined && !span!.endsWith('later') && nowMin >= 12 * 60 && nowMin + Number(h) * 60 + Number(m) > LAST
+    && !/\b(?:today|tonight|aaj)\b|आज/.test(s);
+  if (evening) s = `tomorrow ${s}`;
+  if (span === undefined || evening || (nowMin < 12 * 60 && /[1-3]:/.test(span) && !span.endsWith('later'))) s = s.replace(/(?<!\b(?:in|within) )(?<![\d:.])(\d{1,2}:\d{2})\s*(?:hours?|hrs?)(?![a-z])/g, '$1');
   // "1.5 hours", "1.30 ghante"
   s = s.replace(/(?<![\d:.])(\d{1,2})[.:](\d{1,2})\s*(?:hours?|hrs?|ghant[aeo]|घंटा|घंटे)(?![a-zऀ-ॿ])/g, (_m, h: string, f: string) => {
     const part = f.length === 2 && !/^(?:25|50|75)$/.test(f) ? Number(f) : Math.round(Number(`0.${f}`) * 60);

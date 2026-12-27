@@ -152,6 +152,10 @@ describe('N112: a wish beside "busy", and a clock with "hours"', () => {
   it.each(n112.N128_LENGTH_AFTER)('N128: after a length of time, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
   it.each(n112.N131_LATER_OF_TWO)('N131: typed at 10:00, the later meaning, %s: %s', (text, want) => expect(meaning(text, '2026-12-26T04:30:00.000Z')).toBe(want));
   it.each(n112.N131_CLOCK_IS_OVER)('N131: typed at 15:30, %s: %s', (text, want) => expect(meaning(text, '2026-12-26T10:00:00.000Z')).toBe(want));
+  it.each(n112.N131_EVENING)('N131: typed at %s, %s: %s', (at, text, want) => {
+    const min = Number(at.slice(0, 2)) * 60 + Number(at.slice(3));
+    expect(meaning(text, new Date(Date.parse('2026-12-25T18:30:00.000Z') + min * 60_000).toISOString())).toBe(want);
+  });
   it('N131: at every quarter of the day, never earlier than either meaning', () => {
     for (let min = 9 * 60; min < 17 * 60; min += 15) for (const [h, m] of [[1, 0], [1, 30], [2, 15], [3, 0], [3, 45]] as const) {
       const w = readTimeWish(`after ${h}:${String(m).padStart(2, '0')} hrs`, new Date(Date.parse('2026-12-25T18:30:00.000Z') + min * 60_000).toISOString());

@@ -53,6 +53,15 @@ export const N131_LATER_OF_TWO: readonly Row[] = [
 export const N131_CLOCK_IS_OVER: readonly Row[] = [
   ['after 3:00 hrs', 'after d0 18:30'], ['after 1:30 hours', 'after d0 17:00'], ['3:00 hrs ke baad', 'after d0 18:30'],
 ];
+/** ... and in the evening three hours end after the calling hours: 3 PM of the next day is the later one. */
+export const N131_EVENING: readonly (readonly [at: string, text: string, want: string])[] = [
+  ['19:00', 'after 3:00 hrs', 'after d1 15:00'], ['22:00', 'after 3:00 hrs', 'after d1 15:00'], ['23:45', 'after 3:00 hrs', 'after d1 15:00'],
+  ['19:00', 'call me after 3:30 hours', 'after d1 15:30'], ['22:00', '3:00 hrs ke baad', 'after d1 15:00'], ['20:00', 'after 1:30 hours', 'after d1 13:30'],
+  ['18:00', 'after 3:00 hrs', 'after d1 15:00'],
+  // still inside the calling hours, or plainly a length of time: as before
+  ['17:30', 'after 3:00 hrs', 'after d0 20:30'], ['17:45', 'after 3:00 hrs', 'after d0 20:45'], ['19:00', 'after 1:30 hours', 'after d0 20:30'],
+  ['22:00', 'after 3:00 hrs tomorrow', 'after d1 15:00'], ['00:30', 'after 3:00 hrs', 'after d0 15:00'], ['19:00', 'call me 1:30 hrs later', 'after d0 20:30'],
+];
 
 /** The approved second sentences of "I don't have that detail here." and "That one I don't know either." (T14, T15). */
 export const N112_NO_DETAIL_OFFERS: readonly string[] = [
