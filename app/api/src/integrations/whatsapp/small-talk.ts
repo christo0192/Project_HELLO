@@ -106,8 +106,8 @@ export function asksHerLife(text: string): boolean {
 
 /** Other signs that they mean HER: her speed, face, voice, maker, feelings, the way she writes, the hour. */
 const MEANS_HER = new RegExp([
-  String.raw`\bthis (?:chat|whatsapp|number)\b|\bmy messages?\b`,
-  String.raw`\b(?:repl\w+|respon\w+|answer\w*|typ(?:e|ing)|jawab|messag\w+)\b[^.?!।]{0,30}\b(?:fast|quick\w*|instant\w*|jaldi|seconds?|immediately|turant)\b|\b(?:fast|quick\w*|instant\w*|jaldi|turant)\b[^.?!।]{0,20}\b(?:repl\w+|respon\w+|answer\w*|jawab)\b`,
+  String.raw`\bthis (?:chat|whatsapp|number)\b|\bmy messages?\b|\byour (?:english|hindi|repl\w+|answers?|messages?|tone|style)\b`,
+  String.raw`\b(?:repl\w+|respon\w+|answer\w*|typ(?:e|ed|ing)|jawab|messag\w+)\b[^.?!।]{0,30}\b(?:fast|quick\w*|instant\w*|jaldi|seconds?|immediately|turant)\b|\b(?:fast|quick\w*|instant\w*|jaldi|turant)\b[^.?!।]{0,20}\b(?:repl\w+|respon\w+|answer\w*|jawab)\b`,
   String.raw`\b(?:selfie|voice (?:note|message)|your (?:${W} )?(?:photo|pics?|picture|face|voice|camera|video|real name)|(?:apni|apna|aapki|tumhari) (?:${W} )?(?:photo|pic|awaaz|video)|really you)\b`,
   String.raw`\b${YOU}[^.?!।]{0,25}\b(?:feel\w*|emotions?|heart|soul|brain|dimag|dil|alive|conscious|for fun|angry|friends?|dost|bored|like your job|get paid|languages)\b|\blanguages (?:can|do) you\b|\b(?:can|will) we be friends\b|\blove you\b`,
   String.raw`\b(?:made|created|built|trained|programmed|designed|banaya|develop\w*)\b[^.?!।]{0,20}\b${YOU}|\b${YOU}[^.?!।]{0,25}\b(?:made|created|built|trained|programmed|banaya)\b`,
@@ -171,7 +171,7 @@ const HER_WORDS = new Set(('hi hello hey and so ok aur btw haha christy lexy dea
   + 'married single engaged shaadi husband wife family kids children boyfriend girlfriend pati patni bachche age umar live stay living rehti rehte rehta weekend day sunday holiday plan plans raha rahi').split(' '));
 /** Her meal, sleep, rest, marriage, age, home, family or weekend. "do you have lunch?" and "lunch hai?" may be the canteen. */
 const HERS = new RegExp([
-  String.raw`\b(?:(?:did|have|had)\b.*\b(?:eat|eaten|${MEAL})|${MEAL}.*\b(?:done|kha|khaya|khayi|pi|piya|kiya|kar|gaya|gayi)\b)`,
+  String.raw`\b(?:(?:did|have you|had)\b.*\b(?:eat|eaten|${MEAL})|${MEAL}.*\b(?:done|kha|khaya|khayi|pi|piya|kiya|kar|gaya|gayi)\b)`,
   String.raw`\b(?:sleep|slept|soti|sot[ea]|neend|so gay[aie]|tired|hungry|sleepy|thak\w*|bhook)\b|\bever eat\b`,
   String.raw`\b(?:${YOU}|ho\b).*\b(?:married|single|engaged|${KIN}|${KIN_HI}|age|old|umar|live|stay|living|reht[iae])\b|\b(?:married|single|shaadi|umar|reht[iae]|bachche|family)\b.*\b(?:${YOU}|ho\b)`,
   String.raw`\b(?:how|kais[ai])\b.*\b(?:weekend|day|sunday|holiday)\b|\b(?:weekend|day|sunday|holiday)\b.*\b(?:kais[ai]|plans?)\b|\bplans?\b.*\bweekend\b`,
