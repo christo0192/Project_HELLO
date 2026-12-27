@@ -330,9 +330,14 @@ describe('B: the way to the bot', () => {
   });
   it('B4 the room cannot be made', async () => {
     await expectMessage({ room: { ms: 50, value: FAIL } }, 'room_error');
-    const late = await expectMessage({ room: { ms: 3_000 } }, 'room_error', { by: 1_600 });
+    const late = await expectMessage({ room: { ms: 3_000 } }, 'room_error', { by: 3_100 });
     // It was made after the caller had the message; it is still taken away, once it is there.
     expect(late.when('delete')!).toBeGreaterThanOrEqual(3_550);
+  });
+  it('B4 a room that takes as long as measured on the real provider (0.90 to 1.33 s) does not cost the caller the bot', async () => {
+    for (const ms of [900, 1_000, 1_330, 2_000]) {
+      expect((await world({ room: { ms } }).answer()).answer, `${ms} ms`).toEqual(BRIDGE);
+    }
   });
   it('B5 somebody is in the room already: the message at once, and nobody in it is thrown out', async () => {
     for (const inRoom of [[agent('agent-old'), callerLeg], [callerLeg], [agent('a'), agent('b')]]) {
