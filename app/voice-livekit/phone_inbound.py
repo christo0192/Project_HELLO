@@ -1879,6 +1879,30 @@ def asks_and_orders(text: Any) -> bool:
                for asked in (_ASKS_WHETHER_RE, _ASKS_IF_WE_DID_RE) for found in asked.finditer(said))
 
 
+# The same in Hindi: "mere purane number par call mat karna, yahi theek hai",
+# "purana number hata do", "woh wale role ke liye call mat karo".
+_OTHER_HI = r"(?:puran[aei]|doosr[aei]|dusr[aei]|pichl[aei]|old|other|second|previous)"
+_VERB_HI = r"(?:karo|karna|karen|karein|kare|kariye|kijiye|kijiyega|kijie)"
+_ANOTHER_ONE_HINDI_RE = re.compile(
+    r"(?<!\bis )(?<!\biss )(?<!\bisi )\b(?:"
+    rf"(?:(?:mere|mera|apne|apna|us|uss|woh|wo|wal[ae]) )*(?:{_OTHER_HI}|office|ghar|dukaan|shop|company|kaam)(?: (?:ke|ka|ki|wal[aei]|waal[ae]))* (?:(?:mobile|phone|contact) )?(?:number|line|phone|mobile)|"
+    r"(?:us|uss|woh|wo)(?: (?:wal[ae]|waal[ae]))? (?:number|phone|mobile)|(?:mere |mera )?landline(?: number)?|"
+    rf"(?:us|uss|woh|wo|{_OTHER_HI})(?: company)?(?: (?:ke|ka|ki|wal[aei]|waal[aei]))* (?:role|job|position|naukri|opening|vacancy) (?:ke liye|ke bare (?:me|mein)|ke baare (?:me|mein)))"
+    r"(?: (?:pe|par|pr|ko|me|mein))?(?: (?:mujhe|please|kabhi|dobara|phir|phir se|ab|aap))* "
+    rf"(?:(?:call|calls|phone|fone|contact|message)(?: {_VERB_HI})? (?:mat|na)(?: {_VERB_HI})?|(?:mat|na) (?:call|phone|fone|contact|message)(?: {_VERB_HI})?|"
+    rf"(?:(?:hata|nikaa?l|mita|uda) (?:do|dijiye|dena|de)|hatao|hataiye|nikaa?lo|nikaa?liye|(?:delete|remove|block)(?: kar)? (?:do|dijiye|dena|{_VERB_HI})))\b|"
+    r"(?<!इस )(?:पुरान[ेा]|दूसर[ेा]|ऑफिस|घर|लैंडलाइन|उस)(?: (?:वाले|वाला|के|का))*(?: नंबर)? (?:पर|पे) (?:कॉल|फ\S?ोन) मत क\S*", re.IGNORECASE)
+_AND_THIS_ONE_HINDI_RE = re.compile(
+    r"^[^.?!]{0,40}?\b(?:is|iss|isi|yeh|ye|yahan|idhar|mere|mera|mujhe)\b[^.?!]{0,25}?(?:\bbhi\b(?! (?:kar|karo|karna|theek|thik|chal\w*|aa|try|ho)\b)|\bmat\b)|"
+    "^[^.?!।]{0,40}?(?:इस|यह|ये|मुझे)(?= )[^.?!।]{0,25}?(?:भी(?! कर)|मत)", re.IGNORECASE)
+
+
+def without_another_number_in_hindi(text: Any) -> str:
+    said = str(text or "")
+    return _ANOTHER_ONE_HINDI_RE.sub(
+        lambda found: found[0] if _AND_THIS_ONE_HINDI_RE.match(said[found.end():]) else " ", said)
+
+
 def without_another_matter(text: Any) -> str:
     """The text without an order that plainly concerns something else; as it was
     when the same sentence also names this number, them, all calls or our list."""
@@ -1886,7 +1910,7 @@ def without_another_matter(text: Any) -> str:
 
     def dropped(found: re.Match[str]) -> str:
         return found[0] if _names_ours_behind(said[found.end():]) else " "
-    rest = _PLAINLY_SOMETHING_ELSE_RE.sub(dropped, said)
+    rest = without_another_number_in_hindi(_PLAINLY_SOMETHING_ELSE_RE.sub(dropped, said))
     rest = _ASKS_WHETHER_RE.sub(" ", rest)
     return str(text or "") if rest == said else rest
 

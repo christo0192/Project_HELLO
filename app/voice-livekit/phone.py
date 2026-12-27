@@ -11493,7 +11493,8 @@ def classify_inbound_midcall_withdrawal(
         return classify_inbound_midcall_withdrawal(said, shared) if said.strip(" ,.!?;:") else None
     value = phone_inbound.in_plain_words(phone_inbound.without_keep_requests(_wd_normalise(text)))
     ours = _inbound_order(value) or phone_inbound.asks_for_the_list(value)
-    if ours and phone_inbound.nothing_but_the_order(value) and not phone_inbound.asks_if_we_will(value):
+    if ours and phone_inbound.nothing_but_the_order(value) and not phone_inbound.asks_if_we_will(value) and (
+            phone_inbound.without_another_number_in_hindi(value) == value):
         return MIDCALL_OPT_OUT
     found = classify_midcall_withdrawal(value)
     if ours or found in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) or _a_decline_with_a_request(found, value):
