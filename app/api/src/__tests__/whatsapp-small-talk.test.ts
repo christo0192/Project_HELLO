@@ -1,6 +1,6 @@
 /**
  * Honest small talk and one answer to one turn (rulings N106 to N108, N111, N114 to N119, N124, N126, N129,
- * N133, N134), both bots. Without natural chat only N111, N124 and N134 change an answer. The model is
+ * N133, N136), both bots. Without natural chat only N111 and N124 change an answer. The model is
  * scripted; all data is invented.
  */
 import { readFileSync } from 'node:fs';
@@ -287,13 +287,12 @@ async function out(bot: Bot, natural: boolean, ask: string | string[], action: s
 }
 
 describe('N129: what changes against the version before', () => {
-  /** N111 "unknown", N124 an AI and a person at once (and its other half: the hiring team that will write is no person who writes here), N134 the questions about the job. */
+  /** N111 "unknown", N124 an AI and a person at once (and its other half: the hiring team that will write is no person who writes here). */
   const MAY_CHANGE = new Set([
     'Yeh detail unknown hai.', 'That is unknown to me. Freshers can apply.', 'The notice period is unknown to me, sorry.', 'He is unknown to me.',
     "I'm an AI assistant. The hiring team will write to you here if needed.", "I'm an AI assistant, not a person. My colleagues in the hiring team will write to you.", "I'm an AI assistant and a real human being. The hiring team will write to you here.",
-    "It's an AI interview. It takes about 20 minutes.",
   ]);
-  it.each(BOTS)('%s, natural chat off: string for string the same, apart from N111, N124 and N134', async (bot) => {
+  it.each(BOTS)('%s, natural chat off: string for string the same, apart from N111 and N124', async (bot) => {
     for (const [list, rows] of Object.entries(BEFORE.said)) for (const [ask, reply, christy, lexy, o = {}] of rows) {
       const before = bot === 'christy' ? christy : lexy;
       if (before === 0 || MAY_CHANGE.has(reply)) continue;
@@ -304,6 +303,14 @@ describe('N129: what changes against the version before', () => {
     const changed = new Map(BEFORE.recordedChanged);
     for (const [i, [bot, ask, action, reply]] of RECORDED.entries()) {
       expect([i, await out(bot, false, ask, action, reply, { title: 'Inside Sales Associate' }, BEFORE.recordedJob)]).toEqual([i, changed.get(i) ?? 1]);
+    }
+  });
+  it.each(WAYS)('%s, natural %s, N137: "is the call with a person?" with a word for her: no more false sentences than without N119, and staff see what was taken', async (bot, natural) => {
+    const ask = 'kisi insaan se baat ho payegi call mein?';
+    expect(asksWhoCalls(ask)).toBe(true);
+    for (const reply of ['Real person, 100%.', 'I take calls and interviews all day, so I am very real.', 'The one replying here is a person from the training team.', 'Interview AI hai, par main nahi.']) {
+      const [kind, text] = await out(bot, natural, ask, 'reply', reply, {}, BEFORE.job);
+      expect([reply, kind, String(text).includes(reply)]).toEqual([reply, { christy: 'handoff', lexy: 'unknown' }[bot], false]);
     }
   });
   it.each(WAYS)('%s, natural %s, bar 1: no answer to a question about the job is replaced by the AI line', async (bot, natural) => {

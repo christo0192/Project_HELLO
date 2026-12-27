@@ -1,6 +1,6 @@
 /**
- * N134 (release D1): right answers about the job that the approved AI line took the place of, and sentences in which
- * she passes for a person: none more of them may go out than before this change. All invented.
+ * N134, N136: right answers to questions about the job in which "AI", "bot" or "a person" stands, so that the approved AI line takes their
+ * place; and sentences in which she passes for a person: none more of them may go out than before release D. All invented.
  */
 export const JOB = 'Inside Sales Associate in our Bengaluru office. 3 weeks of training. Shift 1 PM to 10 PM. 50 calls a day. The interview takes 20 minutes.';
 

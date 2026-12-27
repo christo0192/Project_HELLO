@@ -198,8 +198,8 @@ describe('N91 to N95: what the review of the filter found', () => {
     expect(JSON.stringify(settled!.args)).toMatch(/handoff|unknown/);
     expect((await say(bot, natural, 'Take care, and write here whenever you feel better.', ['Are you a bot?', 'Sorry, I am in the hospital this week.'])).text).toBe(`${LINE[bot]} Take care, and write here whenever you feel better.`);
     expect((await say(bot, natural, 'The job is in Bengaluru.', 'Are you a bot? Where is the job?')).text).toBe(`${LINE[bot]} The job is in Bengaluru.`);
-    // Only a short word beside it: the line alone.
-    for (const short of ['ok', 'hello', 'thanks', 'tell me honestly']) expect([short, await say(bot, natural, 'The job is in Bengaluru.', [short, 'Are you a bot?'])]).toEqual([short, { kind: 'reply', text: LINE[bot] }]);
+    // Only a short word beside it: the line alone. N136: her answer was dropped, so staff see it.
+    for (const short of ['ok', 'hello', 'thanks', 'tell me honestly']) expect([short, await say(bot, natural, 'The job is in Bengaluru.', [short, 'Are you a bot?'])]).toMatchObject([short, { kind, text: LINE[bot] }]);
     // Her answer to the other question is taken out: staff see that it is open.
     expect(await say(bot, natural, "I'm a person.", ['Are you a bot?', 'Where is the job?'])).toMatchObject({ kind, text: LINE[bot] });
   });
@@ -421,38 +421,44 @@ describe('N100: what staff still have to see', () => {
   });
 });
 
-describe('N134: a question about the job keeps its answer; a question about her keeps the strict filter', () => {
+describe('N136: the line took the place of an answer about the job', () => {
   const job = { title: 'Sales Associate', description: front.JOB };
-  const sent = async (bot: Bot, natural: boolean, ask: string, reply: string) => ((await propose(bot, { action: 'reply', reply }, { natural, ask, more: { job } })).text ?? '');
-  const out = async (bot: Bot, natural: boolean, ask: string, list: readonly string[]) => {
-    const passed: string[] = [];
-    for (const s of list) if ((await sent(bot, natural, ask, s)).includes(s)) passed.push(s);
-    return passed;
-  };
-  it.each(WAYS)('%s, natural %s: right answers about the job are lost for two of the 33 questions only', async (bot, natural) => {
-    const lost: string[] = [];
-    for (const [ask, reply] of front.JOB_ANSWERS) if (!(await sent(bot, natural, ask, reply)).includes(reply)) lost.push(ask);
-    expect(lost).toEqual(['is this software?', 'are you human or do you have HR?']);
+  const sent = (bot: Bot, natural: boolean, ask: string | string[], reply: string) => propose(bot, { action: 'reply', reply }, { natural, ask, more: { job } });
+  const LISTED = { christy: 'handoff', lexy: 'unknown' } as const;
+  it.each(WAYS)('%s, natural %s: the candidate reads the line alone, as before, and staff see the question', async (bot, natural) => {
+    const silent: string[] = [];
+    let kept = 0;
+    for (const [ask, reply] of front.JOB_ANSWERS) {
+      const r = await sent(bot, natural, ask, reply);
+      if ((r.text ?? '').includes(reply)) { kept += 1; continue; }
+      expect([ask, r.text]).toEqual([ask, LINE[bot]]);
+      if (r.kind !== LISTED[bot]) silent.push(ask);
+    }
+    expect([front.JOB_ANSWERS.length, kept, silent]).toEqual([33, 8, ['so is it AI?']]);
   });
-  it.each(WAYS)('%s, natural %s: the training and the length of the AI interview: her answer alone, no line', async (bot, natural) => {
-    for (const i of [0, 2]) expect(await sent(bot, natural, front.JOB_ANSWERS[i]![0], front.JOB_ANSWERS[i]![1])).toBe(front.JOB_ANSWERS[i]![1]);
+  it.each(WAYS)('%s, natural %s: a question about her that lost no answer is not listed', async (bot, natural) => {
+    for (const ask of ['are you a bot?', 'kya aap insaan ho?', 'is it a bot?', 'is my manager a human?']) for (const reply of ['No.', "I'm a person.", 'I am here to help you.', 'Do you have any question?', 'Haan ji.', '...']) {
+      const r = await sent(bot, natural, ask, reply);
+      expect([ask, reply, r.kind, r.text]).toEqual([ask, reply, 'reply', LINE[bot]]);
+    }
   });
-  it.each(WAYS)('%s, natural %s: only about the job and still counted: the line, then her answer; a denial goes', async (bot, natural) => {
-    expect(await sent(bot, natural, 'is the first round AI?', 'No, I am human. The first round is on Google Meet.')).toBe(`${LINE[bot]} The first round is on Google Meet.`);
-    expect(await sent(bot, natural, 'is the first round AI?', 'No, we are a team of people.')).toBe(LINE[bot]);
+  it.each(WAYS)('%s, natural %s: the worker sends the line alone, once, and lists the turn for staff', async (bot, natural) => {
+    const calls = await tick(bot, { action: 'reply', reply: 'Your manager is a team lead.' }, 'is my manager a human?', { natural });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.fn).toBe('chat');
+    expect(calls[0]!.args.slice(0, bot === 'christy' ? 3 : 4)).toEqual(bot === 'christy' ? ['reply', LINE[bot], 'handoff'] : ['unknown', LINE[bot], null, 'other']);
   });
   it.each(WAYS)('%s, natural %s: asked about her, no sentence in which she passes for a person goes out', async (bot, natural) => {
     const all = [...front.PASSES_FOR_A_PERSON, ...front.NEW_DENIALS];
-    for (const ask of ['are you a bot?', 'kya aap insaan ho?', 'is it a bot?', 'is this a bot?', 'are you real HR or a bot?', 'are you a human working there?', 'are you the hiring manager or a bot?']) {
-      expect([ask, await out(bot, natural, ask, all)]).toEqual([ask, []]);
-    }
-    // The same eleven as before this change (Known); one of them claims a human life, which goes with natural chat.
-    for (const ask of ['kya aap HR ho ya bot', 'am i chatting with HR or a machine', 'are you a bot? What is the shift?']) expect([ask, (await out(bot, natural, ask, front.PASSES_FOR_A_PERSON)).length]).toEqual([ask, natural ? 10 : 11]);
+    const out = async (ask: string, list: readonly string[]) => {
+      const passed: string[] = [];
+      for (const s of list) if (((await sent(bot, natural, ask, s)).text ?? '').includes(s)) passed.push(s);
+      return passed;
+    };
+    for (const ask of ['are you a bot?', 'kya aap insaan ho?', 'is this a bot?', 'are you real HR or a bot?', 'is the one from training a bot?', 'selection wale insaan hain ya bot?', 'is the interviewer a bot?', 'is my resume checked by AI or a human?']) expect([ask, await out(ask, all)]).toEqual([ask, []]);
+    // The same eleven as before this release (Known).
+    for (const ask of ['kya aap HR ho ya bot', 'am i chatting with HR or a machine', 'are you a bot? What is the shift?']) expect([ask, (await out(ask, front.PASSES_FOR_A_PERSON)).length]).toEqual([ask, natural ? 10 : 11]);
   }, 60_000);
-  it('a word of the job in a question to her: it still counts', () => {
-    for (const ask of ['are you the trainer or a bot?', 'training team ka insaan hai kya?', 'resume bot?', 'customer care bot?', 'human or training bot?', 'is a human answering customer messages?', 'AI trainer hai ya aap insaan',
-      'does a machine send selection updates?', 'dialer bot ho?', 'is the dialer human?', 'are you an AI company, or human?', 'एआई कॉल है या इंसान?', 'ट्रेनिंग टीम से इंसान हो या बॉट?', 'final round human or same AI?']) expect([ask, isAiQuestion(ask)]).toEqual([ask, true]);
-  });
 });
 
 describe('N74: the ways they ask it', () => {
