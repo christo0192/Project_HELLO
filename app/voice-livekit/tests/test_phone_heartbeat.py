@@ -163,6 +163,38 @@ class _RecordingTransport:
         return types.SimpleNamespace(status_code=self._status, json=lambda: self._body)
 
 
+class TestTheClientKnowsItsBooking(unittest.IsolatedAsyncioTestCase):
+    """What the heartbeat reads after a booking, from the real client."""
+
+    async def _book(self, body, how):
+        seen: list[int] = []
+        client = phone.PhoneEventClient(
+            transport_factory=lambda: transport, api_base="http://api.test"
+        )
+
+        class _Transport(_RecordingTransport):
+            async def request(self, *args, **kwargs):
+                seen.append(client.bookings_in_flight)
+                return await super().request(*args, **kwargs)
+        transport = _Transport(200, body)
+        with patch.dict(phone.os.environ, {"WORKER_CONTEXT_SECRET": _GOOD_SECRET}):
+            if how == "confirm":
+                await client.confirm_callback(_ATTEMPT_ID, "2026-12-28T05:30:00Z")
+            else:
+                await client.book_appointment(_ATTEMPT_ID, "2026-12-28T05:30:00Z", 900)
+        self.assertEqual(seen, [1])
+        self.assertEqual(client.bookings_in_flight, 0)
+        return client.booking_accepted
+
+    async def test_only_an_accepted_booking_counts(self):
+        for how in ("confirm", "book"):
+            with self.subTest(how=how):
+                self.assertIs(await self._book({"ok": True, "status": "ok"}, how), True)
+                self.assertIs(
+                    await self._book({"ok": False, "status": "slot_not_yet_eligible"}, how), False)
+                self.assertIs(await self._book("not a body", how), False)
+
+
 # ── The epoch reader ──────────────────────────────────────────────────
 
 class TestEpochFromDispatchMetadata(unittest.TestCase):
@@ -400,6 +432,49 @@ class TestHeartbeatLoop(unittest.IsolatedAsyncioTestCase):
         # loop did not sleep again after halting.
         self.assertEqual(len(loop.client.calls), 2)
         self.assertEqual(loop.slept, [9.0])
+
+    async def test_after_OUR_booking_the_leg_may_finish_its_goodbye(self):
+        # A real call, 2026-12-27: booked at :41, beat at :44, and the
+        # confirmation was cut off in the middle.
+        loop = _Loop([_ok(9), _lease_lost()])
+        loop.client.booking_accepted = True
+        halted_at_sleep: list[int] = []
+        halt = loop.halt
+
+        async def noting_halt(reason):
+            halted_at_sleep.append(len(loop.slept))
+            await halt(reason)
+        loop.halt = noting_halt
+        self.assertEqual(await loop.run(), phone.HALT_LEASE_LOST)
+        self.assertEqual(loop.slept, [9.0, phone.BOOKING_FAREWELL_SEC])
+        # Only a leg that has not ended itself by then is stopped.
+        self.assertEqual(halted_at_sleep, [2])
+        self.assertEqual(len(loop.client.calls), 2)
+
+    async def test_a_beat_waits_for_the_answer_of_a_booking_on_its_way(self):
+        for accepted, farewell in ((True, True), (False, False)):
+            with self.subTest(accepted=accepted):
+                loop = _Loop([_lease_lost()], max_sleeps=60)
+                loop.client.bookings_in_flight = 1
+                sleep = loop.sleep
+
+                async def answered_after_three_polls(seconds, loop=loop, sleep=sleep, accepted=accepted):
+                    await sleep(seconds)
+                    if len(loop.slept) == 3:
+                        loop.client.booking_accepted = accepted
+                        loop.client.bookings_in_flight = 0
+                loop.sleep = answered_after_three_polls
+                await loop.run()
+                self.assertEqual(loop.slept[:3], [phone.BOOKING_ANSWER_POLL_SEC] * 3)
+                self.assertEqual(loop.slept[3:], [phone.BOOKING_FAREWELL_SEC] if farewell else [])
+                self.assertEqual(loop.halts, [phone.HALT_LEASE_LOST])
+
+    async def test_a_booking_that_never_answers_does_not_hold_the_halt_for_long(self):
+        loop = _Loop([_lease_lost()], max_sleeps=200)
+        loop.client.bookings_in_flight = 1
+        await loop.run()
+        self.assertLessEqual(sum(loop.slept), phone.BOOKING_ANSWER_WAIT_SEC)
+        self.assertEqual(loop.halts, [phone.HALT_LEASE_LOST])
 
     async def test_a_lost_lease_is_a_RETRYABLE_halt_so_the_leg_posts_nothing(self):
         for reason in (phone.HALT_LEASE_LOST, phone.HALT_LEASE_UNCONFIRMED):

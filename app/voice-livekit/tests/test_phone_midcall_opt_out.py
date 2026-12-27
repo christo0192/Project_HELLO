@@ -187,15 +187,6 @@ class TestMidcallWithdrawalClassifier(unittest.TestCase):
         phone.classify_withdrawal_confirm_reply(hostile)
         self.assertLess(time.monotonic() - started, 1.0)
 
-    def test_the_gate_opt_out_regex_is_byte_identical(self):
-        """C7 adds its own strict classifier; the gate's stays untouched."""
-        self.assertEqual(
-            agent_mod._OPT_OUT_RE.pattern,
-            r"do(?:n't| not) (?:ever )?call(?: me)?(?: again)?|stop calling|"
-            r"remove (?:my|this) number|take me off",
-        )
-        self.assertEqual(agent_mod._OPT_OUT_RE.flags & re.IGNORECASE, re.IGNORECASE)
-
 
 class TestWithdrawalConfirmReply(unittest.TestCase):
     CASES = {
@@ -642,6 +633,42 @@ class TestFragmentSafety(_OrchestratorCase):
         self.assertTrue(swallowed)
         await self._turn(c, "Stop.")
         await self._deliver_and_finish(c)
+        self._assert_opted_out(c)
+
+    async def test_a_bare_dont_call_me_ends_the_call(self):
+        c = await _make_coordinator()
+        spoken, _ = await self._turn(c, "Please don't call me.")
+        self.assertIn(phone.PHONE_OPT_OUT_TEXT, spoken)
+        await self._deliver_and_finish(c)
+        self._assert_opted_out(c)
+
+    async def test_a_time_joined_to_a_bare_dont_call_me_takes_it_back(self):
+        c = await _make_coordinator()
+        first, _ = await self._turn(c, "Don't call me.")
+        self.assertIn(phone.PHONE_OPT_OUT_TEXT, first)
+        second, swallowed = await self._turn(c, "Now, I'm driving.", continuation=True)
+        self.assertFalse(swallowed)
+        self.assertTrue(second.strip("[]"), "the turn is owed a reply")
+        self.assertNotIn(phone.PHONE_OPT_OUT_TEXT, second)
+        self.assertIn(
+            "bare_stop_taken_back", self._categories(c.log, "phone_midcall_withdrawal"))
+        await self._hang_up(c)
+        self.assertNotIn("candidate.opt_out", c.client.event_types)
+
+    async def test_a_quote_joined_to_a_bare_dont_call_me_is_an_answer(self):
+        c = await _make_coordinator()
+        await self._turn(c, "Don't call me.")
+        second, swallowed = await self._turn(c, "That is what customers say.", continuation=True)
+        self.assertFalse(swallowed)
+        self.assertTrue(second.strip("[]"))
+        await self._hang_up(c)
+        self.assertNotIn("candidate.opt_out", c.client.event_types)
+
+    async def test_a_courtesy_joined_to_a_bare_dont_call_me_keeps_it(self):
+        c = await _make_coordinator()
+        await self._turn(c, "Don't call me.")
+        await self._turn(c, "Please.", continuation=True)
+        await self._hang_up(c)
         self._assert_opted_out(c)
 
     async def test_a_fragmented_confirm_reply_is_decided_on_the_joined_text(self):

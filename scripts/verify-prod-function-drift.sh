@@ -187,6 +187,8 @@
 # out too early, or a switch fail, are pinned too. N81: the read behind "not interested" and the booking rules at dial
 # time, which ask it. N103: the answer to a bare "ok" during a long hold, the question about an exact time (which holds)
 # and the gate (a call the team books during a hold is placed). Appended at the end only.
+# 0265 (M065, a caller's own time) re-declares the booking writer (0257 + marked blocks). Its line stands after the
+# lines of 0257 and is pinned on `M065 inbound own time`; no earlier body contains it.
 #
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
@@ -356,6 +358,7 @@ CHECKS=(
   "screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)|M065 inbound"
   "screening_v2.whatsapp_plan(timestamptz,integer,integer,integer,boolean,text[])|M065 inbound"
   "screening_v2.confirm_candidate_voice_callback(uuid,timestamptz,timestamptz)|M065 inbound"
+  "screening_v2.schedule_phone_appointment(uuid,timestamptz,timestamptz,text,uuid,integer,timestamptz)|M065 inbound own time"
   "screening_v2.phone_inbound_mark_bridged(text,timestamptz)|not_answered"
   "screening_v2.phone_inbound_bot_lost(text,timestamptz)|greeted_at = p_now"
   "screening_v2.phone_inbound_guard_hold(uuid)|phone_inbound_unbridged_guard"

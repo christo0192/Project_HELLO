@@ -146,9 +146,10 @@ class Unsure(mid._OrchestratorCase):
 
     def test_a_bare_opt_me_out_is_an_order_before_the_questions(self):
         read = inbound.inbound_reader(agent_mod.classify_answer_text)
-        for text in ("Opt me out.", "opt me out", "Please opt me out.", "Hello, opt me out please."):
+        for text in ("Opt me out.", "opt me out", "Please opt me out.", "Hello, opt me out please.",
+                     "Can you opt me out?"):
             self.assertEqual(read(text), phone.CLASSIFY_OPT_OUT, text)
-        for text in ("Don't opt me out.", "Can you opt me out?", "They opt me out."):
+        for text in ("Don't opt me out.", "They opt me out."):
             self.assertNotEqual(read(text), phone.CLASSIFY_OPT_OUT, text)
 
     async def test_a_sure_stop_ends_the_call_at_once(self):
@@ -234,7 +235,8 @@ class Unsure(mid._OrchestratorCase):
 
     async def test_the_reply_in_either_language(self):
         def read(text):
-            return phone.classify_unsure_confirm_reply(text, phone.classify_inbound_midcall_withdrawal(text))
+            return phone.classify_unsure_confirm_reply(
+                text, phone.classify_inbound_midcall_withdrawal(text), agent_mod.classify_answer_text)
         for verdict, texts in (
                 (phone.WITHDRAWAL_REPLY_STOP, (
                     "Haan, band kar dijiye.", "Yahin rok dijiye.", "Nahi chahiye.", "Haan, bas karo.", "हाँ, बंद कर दीजिए.",
@@ -252,6 +254,15 @@ class Unsure(mid._OrchestratorCase):
         await self.says(c, "Haan, band kar dijiye.", BYE)
         await self._deliver_and_finish(c)
         self._assert_opted_out(c)
+
+    async def test_take_me_off_this_job_in_reply_ends_the_call(self):
+        for text in ("Yes, just take me off that job.", "Take me off this job.", "Haan, mujhe is job se hata do."):
+            with self.subTest(text=text):
+                c = await self.call()
+                await self.says(c, STORY, ASK)
+                await self.says(c, text, BYE)
+                await self._deliver_and_finish(c)
+                self._assert_opted_out(c)
 
     async def test_a_hang_up_on_the_question_is_a_stop(self):
         c = await self.call()
