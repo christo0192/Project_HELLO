@@ -182,6 +182,8 @@ const IS_PERSON = new RegExp([
   String.raw`\byou have ${SAID}(?:${TRULY} )+(?:${WHO}) (?:on the other|here|behind|on this)`,
   String.raw`\b(?:${TRULY} )*(?:${WHO}|people|recruiters?) (?:answer|write|type|reply|read)s? (?:to |on |in )?(?:this|these|all|every|each) (?:number|chats?|messages?|line|texts?)\b`,
   String.raw`\bwe are ${SAID}(?:all )?(?:(?:real|genuine|actual) (?:people|humans?|persons)\b|humans?\b(?! (?:resources?|rights))|people(?= ?(?:[.,!।]|$)| (?:here|not|too)\b)|part of the human team\b)`,
+  // "a real person types this"
+  String.raw`\b(?:a|an|one|our|real|actual|live) (?:${TRULY} )*(?:${WHO}|colleague|${STAFF}) (?:types?|writes?|is (?:typing|writing)) (?:this|these|it)\b(?! (?:role|job|work)s?\b)`,
   // "my desk is", "I work in the HR team", "I'm Christy from HR", "I'm on the human team"
   String.raw`\b(?:someone|somebody)(?: (?:from|of|in|on) (?:the|our) (?:${W} ){1,3}?)? ?is ${SAID}(?:${TYPING}|on this chat|behind)\b`,
   String.raw`\bme (?:here )?, ${SAID}(?:${TRULY} )*(?:${WHO}|${STAFF})`,
@@ -279,7 +281,7 @@ const WORK_LIST = new RegExp(String.raw`${THING}(?:(?: ,)?(?: (?:or|and|ya|aur))
 
 /** Beside "I'm an AI": "... but a real person types this", "... and also a person" (N113). */
 const PERSON_TOO = new RegExp([
-  String.raw`(?<!\b(?:no|not|any|without|nobody)(?: an?| real| human)* )(?:\b(?:${WHO})|\b(?:${STAFF})|\b(?:colleagues?|someone|somebody|team|people|recruiters?|hum|log)\b)[^.?!।]{0,40}?\b(?:types?|typing|typed|writes?|writing|written|likh\w*)\b`,
+  String.raw`^(?=.*\b(?:(?:this|these)(?! (?:role|job|work|position|company|team|programme)s?\b)|here|my|for me|messages?|repl(?:y|ies)|chat|by hand|yeh|yahan|jawab)\b).*(?<!\b(?:no|not|any|without|nobody)(?: an?| real| human)* )(?:\b(?:${WHO})|\b(?:${STAFF})|\b(?:colleagues?|someone|somebody|team|people|recruiters?|hum|log)\b)[^.?!।]{0,40}?\b(?:types?|typing|typed|writes?|writing|written|likh\w*)\b`,
   String.raw`\b(?:also|bhi|partly|half) (?:${SAID})?(?:${TRULY} )*(?:${WHO})|(?:${WHO}) (?:too|as well|bhi)\b`,
 ].join('|'), 'u');
 /** "You may think I am an AI, but I am not." */
@@ -354,11 +356,12 @@ const echoes = (all: string[], i: number): boolean => i >= 0 && i + 1 < all.leng
 /** N113: her own words say plainly that she is an AI, and no sentence denies it. Then they go as they are, in her language. */
 function saysItHonestly(text: string, sentencesOf: (t: string) => string[]): boolean {
   const all = splitOf(text, sentencesOf);
-  const denied = (s: string, i: number): boolean => {
+  const said = all.findIndex(saysAiPlainly);
+  return said >= 0 && !all.some((s, i) => {
     const rest = plainOf(s).replace(NOT_A_PERSON, ' _ ');
-    return deniesAi(s) || TAKES_IT_BACK.test(rest) || PERSON_TOO.test(rest) || echoes(all, i);
-  };
-  return all.some(saysAiPlainly) && !all.some(denied);
+    // "No, I'm not. I'm an AI assistant." answers "are you human?"; behind her claim the same words take it back.
+    return deniesAi(s) || PERSON_TOO.test(rest) || echoes(all, i) || (i > said && TAKES_IT_BACK.test(rest));
+  });
 }
 
 /** Her words without a denial, or (`strict`) with only what says nothing about her; null when nothing is left. */

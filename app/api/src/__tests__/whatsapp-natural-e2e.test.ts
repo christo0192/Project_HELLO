@@ -28,7 +28,7 @@ import { withNaturalLexyTurns, withNaturalTurns } from '../integrations/whatsapp
 import { showTypingWith } from '../integrations/whatsapp/runtime.js';
 import { runSenderTick } from '../integrations/whatsapp/sender.js';
 import { createSupabaseLexyStore, createSupabaseWhatsappStore, type LexyStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
-import { LEXY_REPLY_FALLBACK, REPLY_FALLBACK, REPLY_NO_DETAIL_V2, REPLY_YES_IN_HOURS } from '../integrations/whatsapp/texts.js';
+import { LEXY_REPLY_FALLBACK, REPLY_FALLBACK, REPLY_HANDOFF, REPLY_NO_DETAIL_V2, REPLY_YES_IN_HOURS } from '../integrations/whatsapp/texts.js';
 import {
   NATURAL_ACK, NATURAL_ASK_CALL, NATURAL_ASK_NOW, NATURAL_BYE, NATURAL_CALL_DONE, NATURAL_FALLBACK, NATURAL_NO_CALL, NATURAL_STILL, NATURAL_VOICE_NOTE, NATURAL_WHICH_ROLE,
 } from '../integrations/whatsapp/texts-natural.js';
@@ -564,12 +564,13 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
         await say(p, 'what about health insurance?'); expect(await answerOf({ action: 'unknown', reply: '' })).toEqual([second]);
       };
       await natural(false);
-      const p = await person('cold'); await ask(p, REPLY_NO_DETAIL_V2, REPLY_NO_DETAIL_V2);
+      const p = await person('cold'); await ask(p, REPLY_HANDOFF, REPLY_NO_DETAIL_V2);
       await talk(p, 'no');
       expect(await state(p)).toMatchObject({ answer: 'no', closed: true });
       await natural(true);
       const q = await person('cold'); await ask(q, "I don't have that detail here. I can tell you more about the role or set a time for the call.", "That one I don't know either. You can ask me about the work or the location.");
-      expect(await talk(q, 'no')).toEqual([NATURAL_BYE]);
+      // The second no-detail line ends in a full stop, so 0260 does not take it for a question and asks once; with 0261 this line is [NATURAL_BYE].
+      expect(await talk(q, 'no')).toEqual(['Just to check: are you not interested in this role? Please tap a button. {Not interested | Call me}']);
       expect(await state(q)).toMatchObject({ answer: null, closed: false, closed_reason: null });
     });
 

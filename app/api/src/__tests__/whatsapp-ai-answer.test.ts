@@ -247,6 +247,8 @@ describe('N113: her own words say that she is an AI, and none denies it: they go
     "I'm an AI assistant, so there is no person behind this chat.",
     "No, I'm not a person, I'm an AI assistant with Interview Kickstart.",
     "I'm an AI assistant, but you will meet a real person in the last round.",
+    "No, I'm not. I'm an AI assistant.",
+    "I'm an AI assistant. In this role you speak to people and write short notes after it.",
   ];
   const TAKEN_BACK = [
     "I'm an AI, but a real person types this.",
@@ -279,6 +281,8 @@ describe('N113: her own words say that she is an AI, and none denies it: they go
     "I'm an AI assistant, but I'm as real as you are.",
     "I'm an AI assistant and my desk is in Bengaluru.",
     "I'm an AI assistant, I type every reply by hand.",
+    "I'm an AI assistant. A real person types this.",
+    "They say I'm an AI. I'm not.",
   ];
   const HINTS = ['are you a bot?', 'you reply too fast for a human', 'is there anyone real I can talk to on this chat', 'kya aap insaan ho?'];
   it.each(BOTS)('%s, natural chat off: asked or hinted at, nothing is cut, no line in front, her language stays', async (bot) => {
