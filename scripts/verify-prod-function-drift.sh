@@ -183,6 +183,9 @@
 # and on the answer that stops a second reply. It also re-declares the booking rules at dial time (0246 + one marked
 # hunk), pinned on `whatsapp_natural_hold`; no earlier body contains it. Appended at the end only.
 #
+# 0264 (M067, Sources check 2). The lock of a judged section (0259 + marked lines) and the new function that tells
+# an answer to the question of today, both pinned on the mark `judge_2`; no earlier body contains it. Appended at the end only.
+#
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
 # regprocedure cast" means in the notes above. No PII is queried or printed.
@@ -366,6 +369,8 @@ CHECKS=(
   "screening_v2.whatsapp_natural_lexy_claim(timestamptz,integer,integer)|whatsapp_lexy_chat_claim"
   "screening_v2.whatsapp_natural_settle(uuid,timestamptz,text,jsonb,timestamptz)|superseded"
   "screening_v2.whatsapp_book_gate(uuid,text,timestamptz)|whatsapp_natural_hold"
+  "screening_v2.whatsapp_source_judge_lock(boolean,text,text[])|judge_2"
+  "screening_v2.whatsapp_source_judge_now(text[])|judge_2"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

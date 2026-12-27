@@ -22,7 +22,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { createLogger } from '../../lib/logger.js';
 import { supabase } from '../../lib/supabase.js';
 import type { SourceKind } from '../../routes/whatsapp-sources-types.js';
-import { createSourceJudge, SOURCE_JUDGE_LIMIT_MS, type SourceJudge } from './source-judge.js';
+import { createSourceJudge, SOURCE_JUDGE_LIMIT_MS, SOURCE_JUDGE_MARK, type SourceJudge } from './source-judge.js';
 import { createSupabaseSourceStore, type SourceAnswer, type SourceCheckItem, type SourceReadSection, type SourceReadStore } from './source-store.js';
 
 export const SOURCE_QUEUE_MAX_WAITING = 3;
@@ -189,13 +189,15 @@ export function createSourceQueue(deps: SourceQueueDeps): SourceQueue {
       const before = await store.judged(job.id, sections);
       if (!before.ok) log(`judged_${codeOf(before.status)}`);
       const known = before.ok && before.sections.length === sections.length ? before.sections : [];
+      const old = (i: number): boolean => Array.isArray(known[i]?.judged) && !known[i]!.judged!.includes(SOURCE_JUDGE_MARK);
       // Staff who read a page again get another try for what was not judged; the night's check does not repeat it.
+      // An answer to an older question is asked again by both (S67); while there is no new one the old one stays, locked.
       const ask = sections.flatMap((s, i) => (
-        s.body === null || Array.isArray(known[i]?.judged) || (job.check === true && known[i]?.known === true) ? [] : [i]));
+        s.body === null || (!old(i) && (Array.isArray(known[i]?.judged) || (job.check === true && known[i]?.known === true))) ? [] : [i]));
       const answers = ask.length === 0 || stopped ? []
         : await within(deps.judge.judge(ask.map((i) => sections[i]!), { allJobs }), SOURCE_JUDGE_LIMIT_MS + 5_000, []);
-      const fresh = new Map(ask.map((i, k) => [i, answers[k] ?? null]));
-      return sections.map((s, i) => ({ ...s, judged: s.body === null ? null : known[i]?.judged ?? fresh.get(i) ?? null }));
+      const fresh = new Map(ask.map((i, k) => [i, answers[k] ? [...answers[k], SOURCE_JUDGE_MARK] : null]));
+      return sections.map((s, i) => ({ ...s, judged: s.body === null ? null : fresh.get(i) ?? known[i]?.judged ?? null }));
     } catch {
       log('judge_fault');
       return sections;

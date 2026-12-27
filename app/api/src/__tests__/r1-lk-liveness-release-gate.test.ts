@@ -487,11 +487,12 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // new functions: the reading result, Make live, the daily claim, the page read and the two bot
     // reads (whatsapp-sources-migration.test.ts); then 0260 (M066, a natural
     // WhatsApp chat) six: the inbound record and the booking gate it re-declares, the
-    // open question, both chat claims and the settle (whatsapp-natural-migration.test.ts), and
-    // nothing else follows.
+    // open question, both chat claims and the settle (whatsapp-natural-migration.test.ts); then
+    // 0264 (Sources check 2) two: the lock of a judged section and the test of its mark
+    // (whatsapp-source-judge-2-migration.test.ts), and nothing else follows.
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 6 + 6);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 6 + 6 + 2);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -651,6 +652,7 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'whatsapp_natural_lexy_claim',
       'whatsapp_natural_settle',
       'whatsapp_book_gate',
+      'whatsapp_source_judge_lock', 'whatsapp_source_judge_now',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

@@ -409,6 +409,8 @@ describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => 
       // 0260 (M066, a natural chat) appends its six after those (whatsapp-natural-migration.test.ts)
       'whatsapp_record_inbound', 'whatsapp_natural_open_ask', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim', 'whatsapp_natural_settle',
       'whatsapp_book_gate',
+      // 0264 (M067, Sources check 2): whatsapp-source-judge-2-migration.test.ts
+      'whatsapp_source_judge_lock', 'whatsapp_source_judge_now',
     ]);
     for (const c of ours) {
       const [, name, token] = /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c) ?? [];

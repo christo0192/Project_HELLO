@@ -250,7 +250,10 @@ describe('0244 TA priority: the table, the reads and the store', () => {
         'whatsapp_source_pages', 'whatsapp_source_for_thread', 'whatsapp_source_for_invite',
         // 0260 (M066, a natural WhatsApp chat): whatsapp-natural-migration.test.ts
         'whatsapp_record_inbound', 'whatsapp_natural_open_ask', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim', 'whatsapp_natural_settle',
-        'whatsapp_book_gate']);
+        'whatsapp_book_gate',
+        // 0264 (M067, Sources check 2): whatsapp-source-judge-2-migration.test.ts
+        'whatsapp_source_judge_lock', 'whatsapp_source_judge_now',
+      ]);
   });
 
   it('grants: the helper and the builders to no API role; the job and the legacy read to service_role only', () => {
