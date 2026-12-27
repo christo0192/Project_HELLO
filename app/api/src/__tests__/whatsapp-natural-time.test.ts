@@ -150,6 +150,16 @@ describe('N112: a wish beside "busy", and a clock with "hours"', () => {
   it.each(n112.N112_STILL_BUSY)('why they cannot talk, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
   it.each(n112.N112_CLOCK_HOURS)('a colon is a clock, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
   it.each(n112.N128_LENGTH_AFTER)('N128: after a length of time, %s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
+  it.each(n112.N131_LATER_OF_TWO)('N131: typed at 10:00, the later meaning, %s: %s', (text, want) => expect(meaning(text, '2026-12-26T04:30:00.000Z')).toBe(want));
+  it.each(n112.N131_CLOCK_IS_OVER)('N131: typed at 15:30, %s: %s', (text, want) => expect(meaning(text, '2026-12-26T10:00:00.000Z')).toBe(want));
+  it('N131: at every quarter of the day, never earlier than either meaning', () => {
+    for (let min = 9 * 60; min < 17 * 60; min += 15) for (const [h, m] of [[1, 0], [1, 30], [2, 15], [3, 0], [3, 45]] as const) {
+      const w = readTimeWish(`after ${h}:${String(m).padStart(2, '0')} hrs`, new Date(Date.parse('2026-12-25T18:30:00.000Z') + min * 60_000).toISOString());
+      const from = Math.max((h + 12) * 60 + m, min + h * 60 + m);
+      const got = w.k === 'win' ? Number(w.from.slice(8, 10)) * 60 + Number(w.from.slice(10)) : -1;
+      expect([min, h, m, from <= 20 * 60 ? got : -1]).toEqual([min, h, m, from <= 20 * 60 ? from : -1]);
+    }
+  });
   it('N128: a busy word, then a range: the buttons of the range, ordinary calls only after its end', () => {
     for (const [text, want] of n112.N112_WISH_BESIDE_BUSY) {
       const w = readTimeWish(text, sat);

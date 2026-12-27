@@ -17,13 +17,20 @@
 -- locked as 'not_judged', in the live text too, so no bot reads it, until a reading has judged it again (at night for a
 -- live link; staff press "Read again" or give the file again). A section nobody judged is as before.
 --
--- NO TABLE IS LOCKED OR CHANGED and no row is written: the list of subjects only grows, so every stored row still
--- passes its check. It does not matter whether 0262 and 0263 ran before or after this file.
+-- TWO SMALL THINGS BESIDE IT, both without a switch:
+--   N132  whatsapp_book_answer (0246 plus marked blocks) and the new whatsapp_book_freed_code: an older time button after
+--         a "not interested" that a later press or booking lifted is answered with what is true (the booked day and time,
+--         or that the call comes), no longer with "I can't call you about this role now". Only a text.
+--   N138  one index on partner_assessments, an empty table on 2026-12-27.
+--
+-- NO ROW IS WRITTEN, and no table is locked but partner_assessments for its index: the list of subjects only grows, so
+-- every stored row still passes its check. It does not matter whether 0262 and 0263 ran before or after this file; it
+-- needs 0261.
 --
 -- DEPLOY: with the API of the same release. Sources is off. An API older than this file writes judgements without the
 -- mark: locked. A newer API on a database without this file: a reading is refused ('invalid_request').
 -- ROLLBACK: switch Sources off, or run the four functions of 0259 again after setting judged to null where it holds
--- 'contact' or 'judge_2'.
+-- 'contact' or 'judge_2'. For N132: run whatsapp_book_answer of 0246 again. The index can stay.
 
 set local lock_timeout = '10s';
 
@@ -282,15 +289,197 @@ begin
 end;
 $$;
 
+-- N132: the older time button after a "no" that was lifted since
+-- N132: what an older time button (or a typed time) is told after a "no" that no longer holds: a press of theirs or a new
+-- booking of the team lifted it (whatsapp_natural_freed), and only that "no" had closed the thread. null: it is really
+-- closed, the answer of before. 'quiet': they are on the phone with us, no words, as with an open call. It reads only.
+create or replace function screening_v2.whatsapp_book_freed_code(
+  p_thread_id uuid, p_exclude_phone_parsing boolean, p_now timestamptz)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_thr  screening_v2.whatsapp_threads%rowtype;
+  v_eng  screening_v2.phone_engagements%rowtype;
+  v_link screening_v2.ashby_application_links%rowtype;
+  v_cand screening_v2.candidates%rowtype;
+  v_ap   screening_v2.phone_appointments%rowtype;
+  v_max  integer := screening_v2.phone_max_dials_per_cycle();
+  v_call boolean;
+begin
+  select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id;
+  if v_thr.id is null or v_thr.lane is null or v_thr.lane not in ('warm', 'cold') or v_thr.opted_out_at is not null
+     or v_thr.answer is distinct from 'no' or v_thr.closed_reason is distinct from 'whatsapp_not_interested' then
+    return null;
+  end if;
+  select e.* into v_eng from screening_v2.phone_engagements e
+   where e.application_link_id = v_thr.application_link_id
+   order by e.cycle_number desc, e.created_at desc, e.id desc
+   limit 1;
+  -- a call that was let out after their "no" is on now: its booking is used up, so the "no" would count again
+  v_call := v_eng.state in ('dialing', 'in_call', 'reconnecting') and exists (
+    select 1 from screening_v2.phone_call_attempts a
+     where a.engagement_id = v_eng.id and a.admitted_at > greatest(v_thr.answer_at, v_thr.closed_at));
+  if v_eng.id is null or v_eng.terminal_at is not null or v_eng.inbound_only
+     or not (v_call or (screening_v2.whatsapp_natural_freed(v_thr.id) and not screening_v2.whatsapp_said_no(v_eng.id))) then
+    return null;
+  end if;
+  if v_thr.pending_confirm = 'stop' then
+    return 'confirm_stop';
+  end if;
+  -- the other reasons of whatsapp_book_check for "closed": then no call goes out
+  select * into v_link from screening_v2.ashby_application_links where id = v_eng.application_link_id;
+  select * into v_cand from screening_v2.candidates where id = v_eng.candidate_id;
+  if v_link.id is null or v_link.terminal_state is not null or v_link.lifecycle in ('completed', 'cancelled')
+     or v_cand.phone_e164 is null or screening_v2.sha256_hex(v_cand.phone_e164) <> v_thr.recipient_sha256
+     or not coalesce(v_cand.phone_valid, false) or v_cand.phone_e164 !~ '^\+91[6-9][0-9]{9}$'
+     or exists (select 1 from screening_v2.phone_suppressions s1 where s1.phone_sha256 = v_thr.recipient_sha256)
+     or exists (select 1 from screening_v2.phone_suppressions s2 where s2.candidate_id = v_eng.candidate_id)
+     or (v_max > 0 and v_eng.session_id is null
+         and screening_v2.phone_engagement_reached_dials(v_eng.id) >= v_max
+         and not screening_v2.phone_engagement_callback_owed(v_eng.id))
+     or v_eng.no_answer_attempts >= v_eng.no_answer_limit
+     or screening_v2.phone_route_verdict(v_eng.id, 'scheduled', p_now) = 'stage_conflict'
+     or (coalesce(p_exclude_phone_parsing, false) and v_link.intake_type = 'phone_parsing') then
+    return null;
+  end if;
+  -- our question "are you not interested?" is open and holds every call: it is asked again
+  if v_thr.pending_confirm = 'no' then
+    return 'confirm_no';
+  end if;
+  -- their phone rings, or they are on the phone with us (also on another application)
+  if v_eng.state in ('dialing', 'in_call', 'reconnecting') then
+    return case when screening_v2.whatsapp_natural_ringing(v_eng.id, p_now) = 'calling' then 'tap_calling' else 'quiet' end;
+  end if;
+  if exists (select 1 from screening_v2.candidates c2
+               join screening_v2.phone_engagements e2 on e2.candidate_id = c2.id
+               join screening_v2.phone_call_attempts a on a.engagement_id = e2.id
+              where (c2.id = v_eng.candidate_id or c2.phone_e164 = v_cand.phone_e164) and e2.id <> v_eng.id
+                and a.state in ('admitted', 'ringing', 'answered_unclassified', 'human', 'machine')
+                and a.lease_expires_at > p_now) then
+    return 'quiet';
+  end if;
+  select ap.* into v_ap from screening_v2.phone_appointments ap
+   where ap.engagement_id = v_eng.id and ap.status in ('scheduled', 'confirmed')
+   limit 1;
+  if v_ap.id is not null then
+    return case when v_ap.source = 'candidate_whatsapp' then 'bkhave_' else 'bktaken_' end
+      || to_char(v_ap.starts_at at time zone 'Asia/Kolkata', 'YYYYMMDDHH24MI');
+  end if;
+  -- no booking: their press is about to ring, or it goes out as soon as it can
+  return case when screening_v2.whatsapp_natural_ringing(v_eng.id, p_now) = 'calling' then 'tap_calling' else 'tap_soon' end;
+end;
+$$;
+
+-- 0246, line 628, plus two marked blocks
+create or replace function screening_v2.whatsapp_book_answer(
+  p_thread_id uuid, p_code text, p_slot timestamptz, p_mode text, p_exclude_phone_parsing boolean, p_now timestamptz)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_at   timestamptz;
+  v_team boolean := true;
+  -- ▼ 0264 older button declare
+  v_free text;
+  -- ▲ 0264 older button declare
+begin
+  -- ▼ 0264 older button
+  -- N132: they said no, and a press of theirs or a new booking lifted it since: the call goes out, so "I can't call you
+  -- about this role now" would not be true. Only a text: it plans, moves and dials nothing, and it is no press.
+  if p_code = 'closed' then
+    v_free := screening_v2.whatsapp_book_freed_code(p_thread_id, p_exclude_phone_parsing, p_now);
+    if v_free = 'quiet' then
+      return;
+    end if;
+    if v_free is not null then
+      perform screening_v2.whatsapp_book_say(p_thread_id, v_free, p_now);
+      update screening_v2.whatsapp_threads set needs_team = true, updated_at = p_now
+       where id = p_thread_id and v_free not like 'bkhave\_%' and v_free <> 'tap_calling';
+      return;
+    end if;
+  end if;
+  -- ▲ 0264 older button
+  if p_code = 'in_call' then
+    return;
+  end if;
+  if p_code = 'ok' and p_mode = 'ask' then
+    perform screening_v2.whatsapp_book_say(
+      p_thread_id, 'bkask_' || to_char(p_slot at time zone 'Asia/Kolkata', 'YYYYMMDDHH24MI'), p_now);
+    return;
+  end if;
+  if p_code = 'have' and p_slot is not null then
+    -- review3 A: the candidate named their booked time again (typed, or its list row): that keeps the booking, so
+    -- a pending No confirmation ends and the booked call goes ahead.
+    if p_mode = 'ask' then
+      update screening_v2.whatsapp_threads set pending_confirm = null, pending_confirm_at = null, updated_at = p_now
+       where id = p_thread_id and pending_confirm = 'no';
+    end if;
+    perform screening_v2.whatsapp_book_say(
+      p_thread_id, 'bkhave_' || to_char(p_slot at time zone 'Asia/Kolkata', 'YYYYMMDDHH24MI'), p_now);
+    return;
+  end if;
+  if p_mode in ('ask', 'take')
+     and p_code in ('invalid', 'past', 'too_soon', 'full', 'full_day', 'not_yet', 'too_far', 'out_of_hours') then
+    perform screening_v2.whatsapp_book_list(
+      p_thread_id,
+      case when p_code = 'too_far' then 'f'
+           when p_code = 'out_of_hours' then 'h'
+           when p_mode = 'take' then 'g'
+           when p_code = 'invalid' then ''
+           else 'x' end,
+      p_exclude_phone_parsing, p_now);
+    return;
+  end if;
+  if p_code = 'taken' then
+    select ap.starts_at into v_at
+      from screening_v2.whatsapp_threads t
+      join lateral (select e.id from screening_v2.phone_engagements e
+                     where e.application_link_id = t.application_link_id
+                     order by e.cycle_number desc, e.created_at desc, e.id desc
+                     limit 1) e on true
+      join screening_v2.phone_appointments ap on ap.engagement_id = e.id
+     where t.id = p_thread_id and ap.status in ('scheduled', 'confirmed') and ap.source <> 'candidate_whatsapp'
+     limit 1;
+  end if;
+  if p_code = 'taken' and v_at is not null then
+    perform screening_v2.whatsapp_book_say(
+      p_thread_id, 'bktaken_' || to_char(v_at at time zone 'Asia/Kolkata', 'YYYYMMDDHH24MI'), p_now);
+  elsif p_code = 'closed' then
+    perform screening_v2.whatsapp_book_say(p_thread_id, 'tap_closed', p_now);
+  elsif p_code = 'stop_pending' then
+    perform screening_v2.whatsapp_book_say(p_thread_id, 'confirm_stop', p_now);
+  else
+    perform screening_v2.whatsapp_book_say(p_thread_id, 'bknone', p_now);
+  end if;
+  if v_team then
+    update screening_v2.whatsapp_threads set needs_team = true, updated_at = p_now where id = p_thread_id;
+  end if;
+end;
+$$;
+
+-- N138: the read of one application's answers goes by the application; every index so far starts with the connection
+create index if not exists idx_partner_assessments_external_application
+  on screening_v2.partner_assessments (external_application_id);
+
 revoke all on function screening_v2.whatsapp_source_judge_codes() from public, anon, authenticated;
 revoke all on function screening_v2.whatsapp_source_judge_now(text[]) from public, anon, authenticated;
 revoke all on function screening_v2.whatsapp_source_judge_lock(boolean, text, text[]) from public, anon, authenticated;
 revoke all on function screening_v2.whatsapp_source_version_json(uuid, boolean) from public, anon, authenticated;
 revoke all on function screening_v2.whatsapp_source_read_done(uuid, integer, text, text, jsonb, boolean, timestamptz) from public, anon, authenticated;
+revoke all on function screening_v2.whatsapp_book_freed_code(uuid, boolean, timestamptz) from public, anon, authenticated;
+revoke all on function screening_v2.whatsapp_book_answer(uuid, text, timestamptz, text, boolean, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.whatsapp_source_judge_codes() to service_role;
 grant execute on function screening_v2.whatsapp_source_judge_now(text[]) to service_role;
 grant execute on function screening_v2.whatsapp_source_judge_lock(boolean, text, text[]) to service_role;
 grant execute on function screening_v2.whatsapp_source_version_json(uuid, boolean) to service_role;
 grant execute on function screening_v2.whatsapp_source_read_done(uuid, integer, text, text, jsonb, boolean, timestamptz) to service_role;
+grant execute on function screening_v2.whatsapp_book_freed_code(uuid, boolean, timestamptz) to service_role;
+grant execute on function screening_v2.whatsapp_book_answer(uuid, text, timestamptz, text, boolean, timestamptz) to service_role;
 
 notify pgrst, 'reload schema';

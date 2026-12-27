@@ -191,7 +191,8 @@
 # lines of 0257 and is pinned on `M065 inbound own time`; no earlier body contains it.
 #
 # 0264 (M067, Sources check 2). The lock of a judged section (0259 + marked lines) and the new function that tells
-# an answer to the question of today, both pinned on the mark `judge_2`; no earlier body contains it. Appended at the end only.
+# an answer to the question of today, both pinned on the mark `judge_2`; no earlier body contains it. And N132: the
+# answer to an older time button (0246 + marked blocks) with the new function it asks. Appended at the end only.
 #
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
@@ -395,6 +396,8 @@ CHECKS=(
   "screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)|times_hold_until"
   "screening_v2.whatsapp_source_judge_lock(boolean,text,text[])|judge_2"
   "screening_v2.whatsapp_source_judge_now(text[])|judge_2"
+  "screening_v2.whatsapp_book_freed_code(uuid,boolean,timestamptz)|tap_soon"
+  "screening_v2.whatsapp_book_answer(uuid,text,timestamptz,text,boolean,timestamptz)|whatsapp_book_freed_code"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then
