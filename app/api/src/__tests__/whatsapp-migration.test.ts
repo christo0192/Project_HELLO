@@ -100,7 +100,9 @@ describe('0216 / 0217 placement', () => {
     // 0260 (M066, a natural chat) re-declares the inbound record only, 0246's body byte for byte plus marked hunks;
     // whatsapp-natural-migration.test.ts pins that.
     const natural = new Set(['whatsapp_record_inbound']);
-    // 0261 (everyday times) re-declares the chat claim, 0235's body with one marked line changed; whatsapp-natural-times-migration.test.ts pins that.
+    // 0261 (everyday times) re-declares the chat claim, 0235's body with one marked line changed, and the gate, 0246's body plus
+    // one marked hunk (a call the team books during a hold is placed, N103); whatsapp-natural-times-migration.test.ts pins that.
+    const times = new Set(['whatsapp_chat_claim', 'phone_whatsapp_gate']);
     const all = files();
     for (const later of all.slice(all.indexOf(FILE_0217) + 1)) {
       const text = read(later);
@@ -113,7 +115,7 @@ describe('0216 / 0217 placement', () => {
         if (later === '0256_phone_inbound_screening.sql' && inbound.has(name)) continue;
         if (later === '0257_phone_inbound_requests.sql' && name === 'whatsapp_plan') continue;
         if (later === '0260_whatsapp_natural_chat.sql' && natural.has(name)) continue;
-        if (later === '0261_whatsapp_natural_times.sql' && name === 'whatsapp_chat_claim') continue;
+        if (later === '0261_whatsapp_natural_times.sql' && times.has(name)) continue;
         expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
       }
     }
