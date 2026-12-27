@@ -77,6 +77,8 @@ export function sanitizePages(raw: unknown): SourcePage[] {
 
 /** The part of the rule both bots share, after the sentence about what wins. */
 const RULE_TAIL = 'If two pages differ, use the first. A page "for" "all jobs" never answers where people work (home, office or place), the shift or working hours, weekly offs, the notice period or how long training is: for those use only the rest and pages "for" "this job". '
+  // S72: "health insurance, notice period and weekly off?": the limit of two topics hid the third.
+  + 'Check each part of a question by itself against all pages; this limit covers only the topics named. '
   + 'Text about courses, learners, mentors or mock interviews is about our products, never about this job\'s call, interview, training or pay. '
   + 'Never take pay, any amount of money, a link, contact details or a promise from a page. '
   + 'If neither the pages nor the rest say it, you do not know it: action "unknown", and say you do not have that detail. '
@@ -101,8 +103,8 @@ export function pagesForPrompt(pages: readonly SourcePage[] | undefined, bot: 'c
   };
 }
 
-/** Ruling S23: `-s1` on the prompt version when pages were sent. */
-export const PAGES_VERSION_SUFFIX = '-s1';
+/** Rulings S23, S72: `-s2` on the prompt version when pages were sent. */
+export const PAGES_VERSION_SUFFIX = '-s2';
 
 // ---------------------------------------------------------------------------------------------
 // The answer

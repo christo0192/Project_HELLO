@@ -55,8 +55,11 @@ import {
   type ChatLanguage,
 } from './texts.js';
 import { isQuarterSlot } from './book-time.js';
-import { isAiQuestion, withAiAnswer } from './ai-answer.js';
-import { CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, mayAskWhoSheIs, unansweredOf, withoutAiLine } from './natural-manners.js';
+import { isAiQuestion, saysAiPlainly, stillAsking, withAiAnswer, type AiTurn } from './ai-answer.js';
+import { aiMention, withoutLife } from './small-talk.js';
+import { namesTime, saysNoExactTime } from './one-answer.js';
+import { officeWithoutSource } from './office-place.js';
+import { CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
 import { hinglishTextOf } from './texts-natural-draft.js';
 import { NATURAL_CALL_DONE_STATUS, NATURAL_CALL_HELD_STATUS } from './texts-natural.js';
 import { timesHoldStatus } from './texts-times.js';
@@ -365,7 +368,7 @@ export function teamLineForModel(text: string): string {
 /**
  * The prompt version recorded with a turn: `wa-chat-8`, `-tap3` when TAP_RULE was sent, `-bk1` when BOOK_RULE
  * or BOOKED_STATUS was sent (M063), `-k1` when knowledge was sent (M057: the `knowledge` key, the
- * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json), `-s1` when page sections were sent (M067), `-n1` when CHAT_RULE was sent
+ * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json), `-s2` when page sections were sent (M067), `-n2` when CHAT_RULE was sent
  * (M066, a turn of natural chat).
  */
 export function chatPromptVersionFor(tap: boolean, knowledge = false, book = false, pages = false, manners = false): string {
@@ -1456,6 +1459,10 @@ const UNKNOWN_IS = String.raw`["'*_]*unknown["'*_]*\s+(?:hai|है)(?![\p{L}\p{
 const THIS_IS = String.raw`(?:(?:aur|kyunki|और|क्योंकि)\s+)?(?:(?:yeh|ye|yah|woh|wo|abhi|filhaal|bhi|यह|ये|वह|वो|अभी|फिलहाल|भी)\s+){1,3}`;
 /** "mere paas unknown hai", "मुझे अभी unknown है" */
 const I_HAVE_UNKNOWN = new RegExp(String.raw`(?<![\p{L}\p{M}])((?:mere\s+paas|hamare\s+paas|humare\s+paas|mujhe|मेरे\s+पास|हमारे\s+पास|मुझे)\s+(?:(?:abhi|bhi|filhaal|अभी|भी|फिलहाल)\s+)?)["'*_]*unknown["'*_]*\s+(hai|है)(?![\p{L}\p{M}])`, 'giu');
+/** "yeh detail unknown hai", "mere paas yeh detail unknown hai" */
+const DETAIL_UNKNOWN = new RegExp(String.raw`(?<![\p{L}\p{M}])((?:mere\s+paas|मेरे\s+पास)\s+(?:(?:abhi|अभी)\s+)?)?((?:(?:yeh|ye|yah|iska|iski|uska|koi|यह|ये|इसकी|इसका)\s+)?(?:details?|jaankari|डिटेल|जानकारी))\s+(?:(?:abhi|अभी)\s+)?["'*_]*unknown["'*_]*\s+(hai|है)(?![\p{L}\p{M}])`, 'giu');
+/** "... mere paas nahi hai, unknown." */
+const NO_DETAIL_UNKNOWN = /((?:nahi\s+hai|नहीं\s+है))\s*,\s*unknown(?=\s*(?:[.!।]|$))/giu;
 /** ", yeh unknown hai" behind other words */
 const UNKNOWN_TAIL = new RegExp(String.raw`\s*[,;–—]\s*(?:${THIS_IS})?${UNKNOWN_IS}(?=\s*(?:[.,;!।–—]|$))`, 'giu');
 /** "Yeh unknown hai." as a sentence, or in front of one */
@@ -1465,6 +1472,12 @@ const UNKNOWN_HEAD = new RegExp(String.raw`(^|[.!?।]\s+|\n\s*)(?:${THIS_IS})?$
 export function withoutActionName(reply: string): string {
   if (!/unknown/i.test(reply)) return reply;
   const words = reply
+    .replace(DETAIL_UNKNOWN, (_m, mine: string | undefined, what: string, is: string) => {
+      const no = is.toLowerCase() === 'hai' ? 'nahi hai' : 'नहीं है';
+      return mine !== undefined ? `${mine}${what} ${no}` : `${what} ${is.toLowerCase() === 'hai' ? 'mere paas' : 'मेरे पास'} ${no}`;
+    })
+    .replace(/\bunknown to me\b/gi, 'not known to me')
+    .replace(NO_DETAIL_UNKNOWN, '$1')
     .replace(I_HAVE_UNKNOWN, (_m, who: string, is: string) => `${who}${is.toLowerCase() === 'hai' ? 'nahi hai' : 'नहीं है'}`)
     .replace(UNKNOWN_TAIL, '')
     .replace(UNKNOWN_HEAD, (_m, before: string, next?: string) => `${before}${next?.toUpperCase() ?? ''}`);
@@ -1794,7 +1807,10 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     turn.p = p;
     aiQuestion = isAiQuestion(p.latest);
     // N70: asked in any message without an answer, in both chats; `act` when the words are what this turn does.
-    honest = (result, act) => withAiAnswer(result, { unanswered: p.unanswered, line: REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'handoff', code: 'ai_denial' } }, act);
+    // N107: and never a human life, in every chat.
+    const told = p.natural !== null && p.chat.some((m) => m.from === 'christy' && sentencesOf(m.text).some((x) => saysAiPlainly(x)));
+    const said: AiTurn = { unanswered: told ? stillAsking(p.unanswered, sentencesOf) : p.unanswered, line: REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'handoff', code: 'ai_denial' } };
+    honest = (result, act) => withoutLife(withAiAnswer(result, said, act), said);
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;
@@ -1814,6 +1830,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
 
     let answer = typeof raw === 'string' ? noDetailAction(parseModelAnswer(raw)) : null;
     if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' });
+    said.raw = answer.reply;
     let fromRaw = raw;
     // M057: `website` exists only with an official website; its words are a reply, code adds the line.
     const websiteOk = websiteOf(p.knowledge) !== null;
@@ -1858,14 +1875,19 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     // whole (it never names a time); code reads the time from the candidate's own words and asks back.
     // Only reachable with book (`schedule` is not an action otherwise).
     if (answer.action === 'schedule') return honest({ kind: 'book' });
+    // N118: with booking on, "I can't fix an exact time" is not true. They named a time: code reads it, as for `schedule`.
+    if (p.book && sentencesOf(answer.reply).some(saysNoExactTime)) {
+      if (p.unanswered.some(namesTime)) return honest({ kind: 'book' });
+      answer = { ...answer, reply: sentencesOf(answer.reply).filter((x) => !saysNoExactTime(x)).join(' ').trim() };
+    }
     // M067 (S2): which pages the answer came from, and no page id in the words themselves.
     if (p.pages !== undefined) {
       turn.from = pagesUsed(fromRaw, p.pages);
       answer = { ...answer, reply: withoutPageRefs(answer.reply, p.pages) };
     }
-    // M066 release C (N48): not asked, she does not say she is an AI. Nothing else left: the no-detail line.
-    if (p.natural !== null && answer.reply.trim() !== '' && !mayAskWhoSheIs(p.unanswered) && !p.unanswered.some(isAiQuestion)) {
-      const words = withoutAiLine(answer.reply.replace(/\s+/g, ' '), sentencesOf);
+    // M066 (N48, N106, N108): not asked, and nobody means her: she does not say she is an AI. No answer left: the no-detail line.
+    if (p.natural !== null && answer.reply.trim() !== '') {
+      const words = aiMention(answer.reply.replace(/\s+/g, ' '), { unanswered: p.unanswered, asks: candidateAsked, sentencesOf });
       if (words === null && answer.action === 'reply') return { kind: 'handoff', code: 'ai_line_only' };
       answer = { ...answer, reply: words ?? '' };
     }
@@ -1892,9 +1914,12 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
       // M067 (S5, S6, S7): with pages, the same filter and then the stricter checks, on every word she writes.
       : (t: string) => filterReply(t, p.hours, p.description, callCtx, approvedText, kText, pageShift)
         ?? (!team && promisesLater(t, approvedText ?? null) ? 'filter_promise' : null) ?? pageCheck(t);
+    // N114: a city as the place of the office needs a source.
+    const places = [p.title, p.description, kText ?? '', approvedText ?? '', ...(p.pages ?? []).map((x) => x.text), ...p.chat.filter((m) => m.from === 'team').map((m) => m.text)].join('\n');
+    const placeCheck = (t: string) => baseCheck(t) ?? (officeWithoutSource(t, places) ? 'filter_unapproved_fact' : null);
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
-    const check = typeof deps.trace !== 'function' ? baseCheck : (t: string) => {
-      const code = baseCheck(t);
+    const check = typeof deps.trace !== 'function' ? placeCheck : (t: string) => {
+      const code = placeCheck(t);
       // Quality round (minor 7): an empty "reply" (as the pay note allows) is no dropped sentence.
       if (code !== null && code !== 'filter_empty' && t.trim() !== '' && sentencesOf(t.trim()).length === 1 && !turn.dropped.some((d) => d.text === t.trim() && d.code === code)) {
         turn.dropped.push({ text: t.trim(), code });

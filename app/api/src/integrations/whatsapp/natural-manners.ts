@@ -17,12 +17,14 @@ import type { NaturalVoice } from './texts-natural.js';
 import * as draft from './texts-natural-draft.js';
 
 /** The prompt version's last part when `chat_rule` was sent. */
-export const MANNERS_VERSION_SUFFIX = '-n1';
+export const MANNERS_VERSION_SUFFIX = '-n2';
 
 export const CHAT_RULE =
   'Answer every message since your last one in one short reply. A greeting or thanks gets a short friendly line and no '
   + 'mention of the call. If something is missing, say which detail you do not have and offer one thing from can_do. Do not '
-  + 'end every reply with a question. Do not say you are an AI unless asked.';
+  + 'end every reply with a question. Do not say you are an AI unless asked. Never claim a human life: no meal, sleep, rest, '
+  + 'family, home, age, health, travel or past. Small talk gets a kind line that claims nothing, for example "did you have '
+  + 'lunch?": "Kind of you to ask! I hope you had a good one." or "how was your weekend?": "Thanks for asking! I hope yours was nice."';
 
 /** Turn states in which no call can be offered or set (naturalChatState). */
 const NO_CALL_STATES: ReadonlySet<string> = new Set(['call_done', 'call_ended', 'call_held', 'no', 'late_yes', 'opted_out', 'closed']);
@@ -117,7 +119,11 @@ const APPOSITION = new RegExp(String.raw`,\s*${OWNER}\s+${AI_SELF}(\s+${CORP})?(
 /** "As an AI assistant, I ...", "Being an AI, I ...", "Since I'm an AI assistant, I ..." */
 const AS_AN_AI = new RegExp(String.raw`^\s*(?:as|being|(?:since|because|as)\s+i(?:'m| am))\s+${OWNER}\s+(?:${AI_SELF}|ai|a\.i\.)(?:\s+${CORP})?\s*,\s*`, 'i');
 /** "I'm an AI assistant, so I can't ..." : what follows stands on its own. */
-const I_AM_AN_AI = new RegExp(String.raw`^\s*(?:(?:hi|hello|hey|sorry)[,!]?\s+)?i(?:'m| am)\s+(?:just\s+|only\s+)?${OWNER}\s+(?:${AI_SELF}|ai|a\.i\.)(?:\s+${CORP})?\s*,?\s+(?:and|so|but)\s+(?=\w+\s)`, 'i');
+const I_AM_AN_AI = new RegExp(String.raw`^\s*(?:(?:hi|hello|hey|sorry)[,!]?\s+)?i(?:'m| am)\s+(?:just\s+|only\s+)?${OWNER}\s+(?:${AI_SELF}|ai|a\.i\.)(?:\s+${CORP})?(?:\s*,?\s+(?:and|so|but)\s+(?=[\w']+\s)|\s*,\s+(?=(?:happy|glad|here)\b))`, 'i');
+/** The same in Hinglish and Hindi: "Main ek AI assistant hoon, isliye yeh detail mere paas nahi hai." */
+const MAIN_AI_HOON = /^\s*(?:main|mai|\u092e\u0948\u0902)\s+(?:(?:christy|lexy)\s*,?\s*)?(?:(?:ek|\u090f\u0915|(?:Interview Kickstart\s+)?(?:ki|\u0915\u0940))\s+)*(?:AI|\u090f\u0906\u0908)\s+(?:assistant|interviewer|\u0905\u0938\u093f\u0938\u094d\u091f\u0947\u0902\u091f|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942(?:\u0905|\u0935)\u0930)\s+(?:hoon|hun|hu|\u0939\u0942\u0901|\u0939\u0942\u0902)\s*(?:,\s*(?:(?:isliye|aur|par|lekin|to|toh|\u0907\u0938\u0932\u093f\u090f|\u0914\u0930)\s+|(?=(?:yeh|ye|is|iska|iski|mere|mujhe|\u092f\u0939|\u092f\u0947|\u0907\u0938\u0915\u0940|\u092e\u0947\u0930\u0947|\u092e\u0941\u091d\u0947)\s))|\s(?:isliye|aur|par|lekin|\u0907\u0938\u0932\u093f\u090f|\u0914\u0930)\s+)(?=\S+\s+\S+\s+\S)/iu;
+/** N108: what stays of "I'm Christy, an AI assistant, so I don't have that detail." begins at its own thought. */
+const NAME_AND_SO = /^\s*I'm\s+(?:Christy|Lexy)(?:\s+from\s+Interview Kickstart)?\s*,?\s*so\s+(?=[\w']+\s)/i;
 
 const LONG_SENTENCE = 8;
 const wordsOf = (t: string): number => t.trim().split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
@@ -128,19 +134,28 @@ const wordsOf = (t: string): number => t.trim().split(/\s+/).filter((w) => /[\p{
  * A long sentence that would leave (nearly) nothing goes as it is: it holds the answer, and an AI line nobody asked for
  * costs less than a wrong "I don't have that detail" (N78).
  */
+/** "..., not a person, so ...": goes with the AI words it belongs to. */
+const NOT_A_PERSON = /\s*,\s*(?:and\s+)?(?:not\s+an?\s+(?:real\s+|actual\s+)?(?:person|human(?:\s+being)?)|(?:koi\s+)?(?:insaan|\u0907\u0902\u0938\u093e\u0928)\s+(?:nahi|\u0928\u0939\u0940\u0902))(?=\s*[,.!]|\s*$)/iu;
+/** The next sentence leaned on the one that went: "Isliye mere kaam ke saal nahi hain." */
+const LEANS_BACK = /^(?:isliye|so|that's why|\u0907\u0938\u0932\u093f\u090f)\s*,?\s+(?=\S+\s+\S)/iu;
 export function withoutAiLine(text: string, sentencesOf: (t: string) => string[]): string | null {
-  if (!saysSheIsAi(text) || ANSWERS.test(text)) return text;
+  const all = sentencesOf(text.trim());
+  // "Yes, I'm an AI." answers; in "Yes, freshers can apply. I'm an AI assistant." only the first sentence does.
+  if (!saysSheIsAi(text) || (ANSWERS.test(text) && (all.length < 2 || saysSheIsAi(all[0]!)))) return text;
   const kept: string[] = [];
   let longCut = false;
-  for (const raw of sentencesOf(text.trim())) {
+  let gone = false;
+  for (const raw of all) {
     const plain = raw.replace(/[\u2018\u2019]/g, "'");
     if (!SAYS_AI.test(plain)) {
-      kept.push(raw.trim());
+      kept.push(gone ? capital(raw.trim().replace(LEANS_BACK, '')) : raw.trim());
+      gone = false;
       continue;
     }
-    const rest = capital(plain.replace(AS_AN_AI, '').replace(I_AM_AN_AI, '').replace(IN_BRACKETS, '')
-      .replace(APPOSITION, (_m, corp: string | undefined) => (corp === undefined ? '' : ' from Interview Kickstart')));
-    if (rest.trim() !== '' && !SAYS_AI.test(rest)) kept.push(rest.trim());
+    const rest = capital(plain.replace(NOT_A_PERSON, '').replace(AS_AN_AI, '').replace(I_AM_AN_AI, '').replace(MAIN_AI_HOON, '').replace(IN_BRACKETS, '')
+      .replace(APPOSITION, (_m, corp: string | undefined) => (corp === undefined ? '' : ' from Interview Kickstart')).replace(NAME_AND_SO, ''));
+    gone = rest.trim() === '' || SAYS_AI.test(rest);
+    if (!gone) kept.push(rest.trim());
     else if (wordsOf(raw) > LONG_SENTENCE) longCut = true;
   }
   const out = kept.join(' ').replace(/\s+/g, ' ').trim();

@@ -51,6 +51,12 @@ describe('S4: pages in the prompt', () => {
     expect(PAGES_RULE_LEXY).toContain('"knowledge", "approved_answers", "job", "facts" and "invite_status" always win');
   });
 
+  it('S72: the limit of an all-jobs page covers only its topics, and every part of a question is checked by itself', () => {
+    for (const rule of [PAGES_RULE_CHRISTY, PAGES_RULE_LEXY]) {
+      expect(rule).toContain('for those use only the rest and pages "for" "this job". Check each part of a question by itself against all pages; this limit covers only the topics named. Text about courses');
+    }
+  });
+
   it('a page opens no subject the bots refuse: over Christy\'s rule 10 and Lexy\'s rule 3 it wins only for our own company', () => {
     expect(CHAT_SYSTEM_PROMPT).toContain('10. Other companies, legal, visa or immigration matters');
     expect(PAGES_RULE_CHRISTY).toContain('it wins over rule 4, and over rule 10 only for questions about our own company. ');
@@ -58,10 +64,10 @@ describe('S4: pages in the prompt', () => {
     for (const rule of [PAGES_RULE_CHRISTY, PAGES_RULE_LEXY]) expect(rule).toContain('Other companies and legal, visa or immigration matters stay "unknown", even when a page talks about them.');
   });
 
-  it('S23: the prompt version says that pages were sent', async () => {
-    expect((await christy('Ok.', { pages: [ABOUT] })).trace!.promptVersion).toBe(`${chatPromptVersionFor(false)}-s1`);
-    expect((await lexy('Ok.', { pages: [ABOUT] })).trace!.promptVersion).toBe(`${lexyPromptVersionFor()}-s1`);
-    expect((await christy('Ok.', { pages: [ABOUT], notes: ['A note.'] })).trace!.promptVersion).toMatch(/-k1-s1$/);
+  it('S23, S72: the prompt version says that pages were sent', async () => {
+    expect((await christy('Ok.', { pages: [ABOUT] })).trace!.promptVersion).toBe(`${chatPromptVersionFor(false)}-s2`);
+    expect((await lexy('Ok.', { pages: [ABOUT] })).trace!.promptVersion).toBe(`${lexyPromptVersionFor()}-s2`);
+    expect((await christy('Ok.', { pages: [ABOUT], notes: ['A note.'] })).trace!.promptVersion).toMatch(/-k1-s2$/);
     expect((await christy('Ok.')).trace!.promptVersion).toBe(chatPromptVersionFor(false));
     expect((await lexy('Ok.')).trace!.promptVersion).toBe(lexyPromptVersionFor());
   });

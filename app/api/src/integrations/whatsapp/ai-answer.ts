@@ -87,10 +87,26 @@ const OTHER_QUESTION: readonly RegExp[] = [
   /\breal[\s-]+estate\b/i,
 ];
 
+const A_BEING = String.raw`\b(?:(?:ai|bot|chat ?bot|robot|automated|human|(?:real |live |actual )?person|insaan|insan|aadmi)\b)`;
+/** N119: who is on the call, or takes the interview? She does both herself, so it is about her. */
+const WHO_CALLS = new RegExp([
+  String.raw`\b(?:interview|call|screening|round)\b[^.?!\n]{0,40}\b(?:with|by|from)\s+(?:(?:an?|the|some|real|live|actual)\s+)*${A_BEING}`,
+  String.raw`\b(?:is|will|are)\s+(?:it|this|the|that|my)?\s*(?:(?:an?|the|call|interview|be|going to be|round)\s+)*(?:live\s+|real\s+)?${A_BEING}[^.?!\n]{0,30}\b(?:interview(?:ing|er|s)?|on the call|calling|call(?:s)? me)\b`,
+  String.raw`\b(?:is|will)\s+(?:the|this|my)\s+(?:interview|call|screening)\s+(?:be\s+)?(?:(?:taken|done|by|an?)\s+)*(?!automated)${A_BEING}\s*(?:$|[?,.]|\bor\b)`,
+  String.raw`\b(?:interview|call)\s+(?:koi\s+)?${A_BEING}\s+(?:lega|legi|leta|leti|karega|karegi|karta|karti)\b`,
+  String.raw`\b(?:call|interview)\s+(?:pe|par|mein|me|m)\b[^.?!\n]{0,30}${A_BEING}|${A_BEING}[^.?!\n]{0,30}\b(?:call|interview)\s+(?:(?:pe|par|mein|me|m)\b|(?:kar|le)(?:ega|egi|ge|ga|gi|ta|ti|te)?\b)`,
+  String.raw`\b(?:interview|call|round)\b[^.?!\n]{0,30}\b(?:taken|done|made|run|conducted)\s+by\s+(?:an?\s+|some\s+)?(?:machine|software|computer)\b`,
+  String.raw`\b(?:recruiter|interviewer|caller|hr)\s+(?:(?:is|will be|bhi|koi|ek|an?|real)\s+)*${A_BEING}`,
+  String.raw`(?:इंसान|एआई|मशीन|रोबोट|बॉट)[^.?!।\n]{0,30}(?:कॉल|इंटरव्यू)|(?:कॉल|इंटरव्यू)[^.?!।\n]{0,30}(?:इंसान|एआई|मशीन|रोबोट|बॉट)`,
+].join('|'), 'iu');
+/** The calls of the job, or what is recorded and read: not her. */
+const NOT_HER_CALL = /\b(?:ke\s+baare|about\s+(?:ai|bots?|robots?)|topics?|questions?|sawaa?l|poochh?\w*|knowledge|skills?|another|(?:second|third)\s+person|customers?|clients?|leads?|learners?|students?|record\w*|ai\s+(?:tools?|test|role|job|course|engineer)|do\s+i\s+(?:have\s+to\s+)?(?:call|talk|speak)|will\s+i\s+(?:have\s+to\s+)?(?:be\s+)?call(?:ing)?|in\s+(?:this|the)\s+(?:job|role))\b/i;
+
 /** The candidate asks whether the bot is a bot, an AI or a person. */
 export function isAiQuestion(text: string): boolean {
   if (typeof text !== 'string') return false;
   let t = text.slice(0, MAX_READ).replace(/[‘’]/g, "'");
+  if (t.split(/(?<=[.?!।\n])/).some((s) => WHO_CALLS.test(s) && !NOT_HER_CALL.test(s))) return true;
   for (const re of OTHER_QUESTION) t = t.replace(re, ' _ ');
   return AI_QUESTION.some((re) => re.test(t));
 }
@@ -143,7 +159,7 @@ const SPELLED: Readonly<Record<string, string>> = Object.freeze({
 });
 
 /** The sentence in plain small words, commas and marks kept. */
-function plainOf(sentence: string): string {
+export function plainOf(sentence: string): string {
   return sentence.normalize('NFC').toLowerCase().replace(/[‘’ʼ`´]/g, "'").replace(/[*_~"“”]/g, '').replace(/[\p{Extended_Pictographic}\u{FE0F}\u{1F3FB}-\u{1F3FF}]+/gu, ' . ')
     .replace(/\b(?:can't)/g, 'can not').replace(/\bwon't\b/g, 'will not').replace(/\blet's\b/g, 'let us').replace(/n't\b/g, ' not')
     .replace(/'m\b/g, ' am').replace(/'re\b/g, ' are').replace(/'ve\b/g, ' have').replace(/'ll\b/g, ' will').replace(/\b(it|this|that|there|here|he|she|who|what|name)'s\b/g, '$1 is').replace(/'d\b/g, ' would').replace(/'s\b/g, 's')
@@ -283,9 +299,13 @@ const WORK_LIST = new RegExp(String.raw`${THING}(?:(?: ,)?(?: (?:or|and|ya|aur))
 const PERSON_TOO = new RegExp([
   String.raw`^(?=.*\b(?:(?:this|these)(?! (?:role|job|work|position|company|team|programme)s?\b)|here|my|for me|messages?|repl(?:y|ies)|chat|by hand|yeh|yahan|jawab)\b).*(?<!\b(?:no|not|any|without|nobody)(?: an?| real| human)* )(?:\b(?:${WHO})|\b(?:${STAFF})|\b(?:colleagues?|someone|somebody|team|people|recruiters?|hum|log)\b)[^.?!।]{0,40}?\b(?:types?|typing|typed|writes?|writing|written|likh\w*)\b`,
   String.raw`\b(?:also|bhi|partly|half) (?:${SAID})?(?:${TRULY} )*(?:${WHO})|(?:${WHO}) (?:too|as well|bhi)\b`,
+  // N124: "I'm an AI assistant and a real human being."
+  String.raw`(?:\b(?:and|aur|plus|slash)|,) (?:(?:an?|ek|${TRULY}) )*(?:${WHO})(?: (?:being|recruiter|one))? ?(?:[.,;:!।]|$)`,
 ].join('|'), 'u');
+/** "The hiring team will write to you here", "write it here": nobody writes for her. */
+const WILL_WRITE = /\b(?:will|can|may|please|to|and) (?:write|type|message)\b|\b(?:write|type) (?:it|them|that|your)\b/gu;
 /** "You may think I am an AI, but I am not." */
-const TAKES_IT_BACK = /\bi am (?:not|no|never|neither) ?(?:(?:really |actually )?(?:an? )?(?:ai|artificial intelligence|automated|virtual|one|that)\b|[.,;:!?।]|$)|\b(?:not true|untrue|kidding|joking|mazaak|mazak)\b/u;
+const TAKES_IT_BACK = /\bi am (?:not|no|never|neither) ?(?:(?:really |actually )?(?:an? )?(?:ai|artificial intelligence|automated|virtual|one|that)\b|[.,;:!?।]|$)|\b(?:not true|untrue|kidding|joking|mazaak|mazak)\b|\bnot (?:exactly|really) ?[.!]*$|\. ?\. ?not ?[.!]*$|, or so (?:they|people|everyone)\b|मज़ाक|मज़ाक/u;
 
 /** N91 b: one sentence in which she says of herself, or of this chat, that she is a person or no machine. */
 export function deniesAi(sentence: string): boolean {
@@ -293,7 +313,7 @@ export function deniesAi(sentence: string): boolean {
   const rest = s.replace(NOT_A_PERSON, ' _ ');
   if (IS_PERSON.test(rest)) return true;
   // N113: a sentence that says "I'm an AI" is no denial because of a "not", "can't" or "by me" elsewhere in it.
-  return claimsAi(sentence) ? TAKES_IT_BACK.test(rest) || PERSON_TOO.test(rest) : WRITES_IT.test(rest) || NO_MACHINE.test(s);
+  return claimsAi(sentence) ? TAKES_IT_BACK.test(rest) || PERSON_TOO.test(rest.replace(WILL_WRITE, ' _ ')) : WRITES_IT.test(rest) || NO_MACHINE.test(s);
 }
 
 // ── Asked (N91 a) ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -360,7 +380,7 @@ function saysItHonestly(text: string, sentencesOf: (t: string) => string[]): boo
   return said >= 0 && !all.some((s, i) => {
     const rest = plainOf(s).replace(NOT_A_PERSON, ' _ ');
     // "No, I'm not. I'm an AI assistant." answers "are you human?"; behind her claim the same words take it back.
-    return deniesAi(s) || PERSON_TOO.test(rest) || echoes(all, i) || (i > said && TAKES_IT_BACK.test(rest));
+    return deniesAi(s) || PERSON_TOO.test(rest.replace(WILL_WRITE, ' _ ')) || echoes(all, i) || (i > said && TAKES_IT_BACK.test(rest));
   });
 }
 
@@ -435,6 +455,8 @@ export interface AiTurn {
   sentencesOf: (text: string) => string[];
   /** The bot's result for "I don't have that detail", listed for staff. */
   noDetail: { kind: string; [key: string]: unknown };
+  /** What the model wrote, before any filter (N107). */
+  raw?: string;
 }
 
 function withoutText<R extends { kind: string; text?: string | null }>(result: R): R {
@@ -488,4 +510,9 @@ export function withAiAnswer<R extends { kind: string; text?: string | null }>(r
 export function ledText(line: string | null, text: string | null, max = MAX_READ): string | null {
   if (line === null || (text !== null && saysAiPlainly(text))) return text;
   return text === null || text.trim() === '' || line.length + 1 + text.length > max ? line : `${line} ${text}`;
+}
+
+/** Told already that she is an AI, "ab samajh aaya, aap AI ho" asks nothing. The messages without such sentences. */
+export function stillAsking(unanswered: readonly string[], sentencesOf: (t: string) => string[]): string[] {
+  return unanswered.map((t) => sentencesOf(t).filter((s) => !isAiQuestion(s) || /[?？]|\b(?:kya|na|is it|are you|who|kaun|sach)\b|क्या|कौन/iu.test(s)).join(' ')).filter((t) => t.trim() !== '');
 }

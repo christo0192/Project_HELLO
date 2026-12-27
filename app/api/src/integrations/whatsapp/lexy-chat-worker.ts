@@ -19,6 +19,7 @@
 import { proposeLexyReply, type LexyChatDeps, type LexyChatInput, type LexyChatMessage, type LexyChatResult } from './lexy-chat.js';
 import { renderReply, templateKeyOf } from './render.js';
 import { asksBesides, isAiQuestion, saysAiPlainly } from './ai-answer.js';
+import { lastBotCode, needsEnding } from './one-answer.js';
 import { naturalNoDetail, repeatedAnswer, saysNaturalNoDetail } from './natural-manners.js';
 import type { ClaimedLexyChat, Json, LexyStore } from './store.js';
 import { candidateAsked, repeatsKnowledgeAnswer, repeatsPageAnswer, sentencesOf } from './chat.js';
@@ -176,7 +177,7 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput, hinglish = 
       // Review of #680: every message since her last one is read, not only the newest.
       // N92: "are you an AI?" itself is answered by the line, so only another question brings the no-detail line.
       const theirs = trailingCandidate(input);
-      if (saysNoDetail(words) || (input?.natural === true && saysNaturalNoDetail(words)) || !(theirs.some(isAiQuestion) ? asksBesides(theirs, candidateAsked, sentencesOf) : theirs.some((t) => candidateAsked(t)))) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
+      if (saysNoDetail(words) || (input?.natural === true && (saysNaturalNoDetail(words) || !needsEnding(words, theirs))) || !(theirs.some(isAiQuestion) ? asksBesides(theirs, candidateAsked, sentencesOf) : theirs.some((t) => candidateAsked(t)))) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
       return none(p.topic, false, words);
     }
     case 'confirm':
@@ -241,6 +242,14 @@ export async function runLexyChatTick(deps: {
     }
     if (proposal.kind === 'fallback') deps.log?.('whatsapp_lexy_chat_fallback', { code: proposal.code });
     if (proposal.kind === 'unknown' && proposal.code) deps.log?.('whatsapp_lexy_chat_filtered', { code: proposal.code });
+    // N117: "Not interested" is answered and closed. A thank-you after it is never asked "are you not interested?" again.
+    if (proposal.kind === 'confirm' && proposal.action === 'no' && item.natural === true && lastBotCode(item.chat) === 'lexy_not_interested'
+      && typeof deps.store.chatFinish === 'function' && !trailingCandidate(input).some((t) => candidateAsked(t))) {
+      const done = await deps.store.chatFinish(item.thread_id, item.claimed_at, clock().toISOString());
+      const key = done.status === 'ok' ? 'bye_quiet' : done.status === 'superseded' ? 'superseded' : `error_${String(done.status)}`;
+      result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
+      continue;
+    }
     let a = settleArgs(proposal, input, item.hinglish === true);
     // N70: as Christy's `settleLed`. Not deployed: the question goes without the line, as before.
     let settled: Json = { status: 'not_deployed' };
