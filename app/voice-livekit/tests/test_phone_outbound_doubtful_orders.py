@@ -143,6 +143,19 @@ class TestDoubtfulOrdersOnACallWeMade(unittest.TestCase):
                 self.assertIsNotNone(phone.classify_outbound_midcall_withdrawal(text))
                 self.assertTrue(agent_mod._gate_words_are_a_stop(text))
 
+    def test_a_reproach_about_the_calls_and_stop_it(self):
+        for text in ("You people keep ringing me, please stop it.", "Your team calls me every day. Just stop this.", "You always phone me at night, stop it."):
+            for inbound in (False, True):
+                with self.subTest(text, inbound=inbound):
+                    self.assertTrue(agent_mod._gate_words_are_a_stop(text, inbound=inbound))
+            self.during((text, "Block my number from your side."), (phone.MIDCALL_UNSURE, phone.MIDCALL_OPT_OUT))
+            self.assertIsNotNone(phone.classify_inbound_midcall_withdrawal(text, shared=agent_mod.classify_answer_text))
+        for text in ("The customer said you keep calling me, stop it.", "You keep asking the same question, stop it.",
+                     "If you keep calling people daily they say stop it.", "There is noise, please stop it."):
+            with self.subTest(text):
+                self.assertFalse(agent_mod._gate_words_are_a_stop(text))
+                self.assertIsNone(phone.classify_outbound_midcall_withdrawal(text))
+
     def test_our_list_beside_the_old_role_is_a_stop(self):
         for text in ("Take me off the old role but not off your list.", "Take me off the old role and put me on the list for this one."):
             self.assertFalse(agent_mod._gate_words_are_a_stop(text), text)

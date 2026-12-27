@@ -1659,10 +1659,56 @@ _WHEN_WILL_YOU_STOP_RE = re.compile(
     rf"(?=(?:stop|quit) (?:calling|phoning|ringing|contacting|(?:the|these|those|your|all)\b)){_STOPS_THE_CALLS}", re.IGNORECASE)
 
 
+#: "You people keep ringing me, please stop it."
+_CALLS_THEN_STOP_IT_RE = re.compile(
+    r"(?<!\bif )(?<!\bwhen )(?<!\bwhenever )\b(?:you(?: people| guys| all| lot)?|your (?:people|team|company))\b(?=[^?]{0,90}\b(?:keep|kept|always|constantly|every ?day|daily|again and again|all the time|so many times|non-?stop)\b)"
+    r"[^?.!]{0,40}?\b(?:call|phone|ring|contact|messag|bother|disturb|harass|pester|spam)(?:m?ing|ed|e|s)?\b[^?]{0,60}?[ ,.!;:](?:please |just |kindly |now )?stop (?:it|this|that)\b"
+    r"(?! (?:when|if|after|unless|for|from)\b)", re.IGNORECASE)
+
+
 def reproaches_us_for_the_calls(text: Any) -> bool:
     """"Are you going to stop calling me?", "will you stop these calls?"."""
     said = " ".join(str(text or "").replace("\u2019", "'").split())
-    return any(not _OTHERS_SAID_RE.search(said[:found.start()]) for found in _WHEN_WILL_YOU_STOP_RE.finditer(said))
+    return any(not _OTHERS_SAID_RE.search(said[:found.start()])
+               for one in (_WHEN_WILL_YOU_STOP_RE, _CALLS_THEN_STOP_IT_RE) for found in one.finditer(said))
+
+
+# \u2500\u2500 what customers say, told on the phone \u2500\u2500
+#
+# "When a customer says don't call me, I note it." Most of these jobs are sales
+# jobs. Narrow on purpose: those people SAY it, the order follows at once, and
+# nothing else in the turn is one. A relative, or a word to us, is no story.
+
+_CROWD = r"(?:(?<!\bmy )(?<!\bour )(?:parents?|people)|customers?|clients?|leads?|prospects?|students?|buyers?|learners?|grahak|log|logon|\u0917\u094d\u0930\u093e\u0939\u0915|\u0915\u0938\u094d\u091f\u092e\u0930|\u0932\u094b\u0917)"
+_ONE_OF_THEM = r"(?:he|she|they|somebody|someone|anybody|anyone|(?:a|an|one|some|another|any) (?:[a-z]+ )?(?:lady|man|guy|woman|gentleman|person))"
+_THEY_SAY = (
+    r"(?:(?:who|that|had|have|would|will|often|usually|always|sometimes|mostly|also|just|then|even|once|ne|mujhe|humein|hamein) ){0,3}"
+    r"(?:(?:say|says|said|saying|tell|tells|told|ask|asks|asked|shout|shouts|shouted|scream|screamed|yell|yelled|reply|replied)(?: (?:me|us|that|like))?|"
+    r"(?:bol|keh)(?:a|e|i|te|ta|ti)|kaha|\u092c\u094b\u0932\S*|\u0915\u0939\S*)(?: (?:hai|hain|the|tha|thi|ki|\u0939\u0948|\u0939\u0948\u0902|\u0925\u0947|\u0915\u093f))*")
+_AN_ORDER_BEGINS = (
+    r"[ ,:\"']+(?:(?:please|just|sir|madam|ma'am|to|not to) )*(?:(?:do not|don't|dont|never|stop|quit|remove|delete|erase|block|no more|call|take (?:me|us|my (?:name|number)))\b|"
+    r"(?:mujhe |mera |is |yeh? |dobara )*(?:phone|call|number|naam)\b|(?:\u092e\u0941\u091d\u0947 |\u092e\u0947\u0930\u093e )*(?:\u0915\u0949\u0932|\u092b\u094b\u0928|\u0928\u0902\u092c\u0930))")
+_CUSTOMERS_TELL_US_RE = re.compile(
+    rf"(?:(?<![\w\u0900-\u097f]){_CROWD}|\b(?:when|whenever|if|once|jab|agar)(?: [a-z]+)? {_ONE_OF_THEM}) {_THEY_SAY}{_AN_ORDER_BEGINS}", re.IGNORECASE)
+#: "They told me never call this number again, SO WE MARKED IT."
+_THEY_TOLD_AND_I_DID_RE = re.compile(
+    rf"\b{_ONE_OF_THEM} {_THEY_SAY}{_AN_ORDER_BEGINS}[^.!?]{{0,80}}?[ ,]+(?:so|and|then) (?:(?:i|we) )(?:(?:just|then|also|had to) )*"
+    r"(?:marked?|noted?|removed?|deleted?|moved?|stopped|apologi[sz]ed?|said|sent|put|took|closed?|left|updated?|logged|explained|ended|hung)\b", re.IGNORECASE)
+_SAID_TO_US_RE = re.compile(rf"\b(?:you|yours|you're|you'd|you've|aap|aapko|aapse|tum|tumhe|to say|mine|same(?! day)|too|either|why|should|(?:that|it) means|{_RELATIVE})\b", re.IGNORECASE)
+
+
+def tells_what_customers_say(text: Any) -> bool:
+    """"People often say take me off your list, that is normal in sales."""
+    said = " ".join(str(text or "").replace("\u2019", "'").split())[:600]
+    if _SAID_TO_US_RE.search(said):
+        return False
+    found = _CUSTOMERS_TELL_US_RE.search(said) or _THEY_TOLD_AND_I_DID_RE.search(said)
+    if found is None:
+        return False
+    first = _CUSTOMERS_TELL_US_RE.search(said) or re.search(rf"{_ONE_OF_THEM} {_THEY_SAY}{_AN_ORDER_BEGINS}", said, re.IGNORECASE)
+    before, behind = said[:found.start()], said[first.end():]
+    rest = re.split(r"[.,!?;:\u0964]+|\b(?:but|and|so|then|aur|lekin)\b", behind)[1:]
+    return not any(sounds_like_a_stop(part) for part in (before, *rest) if part.strip())
 
 
 _ASKS_WHETHER_RE = re.compile(
@@ -1746,10 +1792,14 @@ _WHY_NOT_DONE_RE = re.compile(
     r"(?:(?:just|please|still|simply) )*(?:delete|deleted|remove|removed|erase|erased|block|blocked|stop calling) (?:me|my (?:\w+ )?(?:number|name|contact|details))\b", re.IGNORECASE)
 
 
+_FROM_YOUR_SIDE_RE = re.compile(
+    r"(?:^|[.!?,;] ?)\W*(?:(?:please|just|kindly|so|then|ok|okay|and|sir|madam) )*(?:block|remove|delete) my (?:\w+ )?number (?:from|on|at) your (?:side|end)\b", re.IGNORECASE)
+
+
 def wants_it_done(text: Any) -> bool:
     """During the questions these get the check question."""
     said = str(text or "").replace("\u2019", "'")
-    return asks_and_orders(said) or _WHY_NOT_DONE_RE.search(said) is not None
+    return asks_and_orders(said) or _WHY_NOT_DONE_RE.search(said) is not None or _FROM_YOUR_SIDE_RE.search(said) is not None
 
 
 #: "She goes: don't call me again", "on Tuesday it was: stop calling me".

@@ -98,6 +98,24 @@ class Readers(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertNotEqual(midcall(text), phone.MIDCALL_OPT_OUT)
 
+    def test_a_story_from_a_sales_job_gets_no_question(self):
+        shared = agent_mod.classify_answer_text
+        for text in ("When a customer says don't call me, I note it and move on.", "My last job was calling people who had asked us to stop calling.",
+                     "Customer bolte the phone mat karo, main phir bhi mail karti thi.", "People often say take me off your list, that is normal in sales.",
+                     "Once a lady shouted, stop calling me, and I apologised.", "They told me never call this number again, so we marked it.",
+                     "If somebody says remove my number, I open a ticket.", "I convince them even when they say stop calling.",
+                     "Many customers said delete my number and I deleted it the same day.", "ग्राहक बोलते हैं मुझे कॉल मत करो, मैं माफी मांगता हूँ।"):
+            with self.subTest(text=text):
+                self.assertIsNone(phone.classify_inbound_midcall_withdrawal(text, shared=shared))
+        for text in ("He told me you'd stop. Don't call me again.", "My husband is angry, he says stop calling this number.",
+                     "Mummy bol rahi hai is number pe phone mat karo.", "They told me to say: take me off the list.",
+                     "Everyone tells you the same, stop calling us.", "People say you never stop. Take me off your list.",
+                     "My parents say don't call this number.", "Clients say don't call me, and please don't call me either.",
+                     "People say remove my number and nobody does it, remove mine.", "If a person says stop calling, why do they still call?",
+                     "When people say never call again they mean it. Never call me again.", "People in my house say stop calling."):
+            with self.subTest(text=text):
+                self.assertIsNotNone(phone.classify_inbound_midcall_withdrawal(text, shared=shared))
+
     def test_now_is_fine_leads_out_of_the_call_back_talk(self):
         for text in ("Abhi hi kar lo, theek hai.", "Leave it, do it now only.", "No need, let's do it now.",
                      "We can do it right now."):

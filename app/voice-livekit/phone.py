@@ -11480,7 +11480,10 @@ def classify_inbound_midcall_withdrawal(
     reason of their own: a false stop blocks a number for good. Everything
     else that sounds like a stop or a withdrawal, to us or to the shared
     reader, is ``unsure`` and gets the confirmation question. ``shared``: the
-    reply reader of the gate; a stop it hears is never passed over here."""
+    reply reader of the gate; a stop it hears is never passed over here. What
+    customers say, told about the job, is nothing in either direction."""
+    if phone_inbound.tells_what_customers_say(text) and classify_outbound_midcall_withdrawal(text) is None:
+        return None
     text = phone_inbound.no_to_the_job_and_the_calls(phone_inbound.mat_in_front(text))
     said = phone_inbound.without_a_denial(text)
     if said != str(text or "") and not phone_inbound.tells_of_others(text):
