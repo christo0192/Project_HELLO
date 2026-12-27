@@ -1749,14 +1749,16 @@ def wants_it_done(text: Any) -> bool:
 #: "She goes: don't call me again", "on Tuesday it was: stop calling me".
 _TOLD_BEFORE_RE = re.compile(
     r"\b(?!(?:i|i've|we|you|have|already|just|ever|never|clearly)\b)[a-z']+ (?:said|says|say|saying|told|tells|tell|asked|asks|goes|shouted|shouts|screamed|yelled|replied|replies|answered|complained|was like)"
-    r"(?: (?:me|us|back|that|like|angrily|loudly))*$", re.IGNORECASE)
+    r"(?: (?:me|us|back|that|like|angrily|loudly))*$|"
+    r"\b(?!(?:maine|mene|main|humne|hum)\b)[a-z]+ (?:ne )?(?:\w+ )?(?:bol\w*|kaha|kehta|kehte|kehti|kahte|kahta)(?: (?:hai|hain|tha|the|thi|ki|mujhe))*$|"
+    r"(?:\u092c\u094b\u0932\S*|\u0915\u0939\S*)(?: (?:\u0939\u0948|\u0939\u0948\u0902|\u0925\u093e|\u0925\u0947|\u0915\u093f))*$", re.IGNORECASE)
 
 
 def the_order_at_the_end(text: Any) -> str:
     """The last sentence of a turn that says more before it, when nobody is
     named as the one who said it. Empty otherwise."""
     said = re.sub(r"[\s,.!?;:|]*(?:\b(?:okay|ok|please|right|sir|madam|na|bas|that's it|understood)\b[\s,.!?;:|]*)*$", "", str(text or ""), flags=re.IGNORECASE)
-    parts = [part.strip() for part in re.split(r"[.,!?;:|\u0964]", said) if part.strip()]
+    parts = [part.strip() for part in re.split(r"[.,!?;:\u0964]", said) if part.strip()]
     if parts and re.fullmatch(r"(?:please )?take me off", parts[-1], re.IGNORECASE):
         return ""  # the hold, the speaker
     if len(parts) < 2 or _TOLD_BEFORE_RE.search(parts[-2]):

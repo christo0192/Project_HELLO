@@ -92,6 +92,7 @@ AT_THE_END = (
     "The last round went well. Nobody wrote back. I have had enough. Remove my number, please.",
 )
 TOLD = (
+    "Client bolta hai, mujhe phone mat karo.", "The usual objection is remove my number.",
     "The parent said, don't call me again.", "A lead tells me, remove my number.", "The first client told me, stop calling me.",
 )
 
