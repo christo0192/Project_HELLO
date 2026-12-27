@@ -11,7 +11,7 @@ import { CALLER, DIGEST, INBOUND_ENV, inboundConfig } from './support/inbound-wo
 it('nothing set: everything is off or at its safe value', () => {
   expect(loadPhoneInboundConfig({})).toEqual({
     enabled: false, on: false, audience: 'pilot', allowDigests: [], badDigests: 0, unknownClips: false, infoCalls: false,
-    honourHalt: false, deadlineMs: 5_500, barrierMs: 3_000, timingOk: true, agentName: 'phone-inbound', showOurLine: false,
+    honourHalt: false, earlyRing: false, deadlineMs: 5_500, barrierMs: 3_000, timingOk: true, agentName: 'phone-inbound', showOurLine: false,
     sipUser: '', sipPassword: '', sipSubdomain: '', liveKitReady: false, signatureReady: false,
   });
 });
@@ -24,6 +24,11 @@ it('a switch is on for exactly on or true', () => {
     for (const v of ['on', 'true']) expect(loadPhoneInboundConfig({ [name]: v })[field]).toBe(true);
     for (const v of ['ON', 'yes', '1', ' on', 'off', '']) expect(loadPhoneInboundConfig({ [name]: v })[field], v).toBe(false);
   }
+});
+
+it('the early ringing is on for exactly on', () => {
+  expect(inboundConfig({ PHONE_INBOUND_EARLY_RING: 'on' })).toMatchObject({ on: true, earlyRing: true });
+  for (const v of ['true', 'ON', 'yes', '1', ' on', 'off', '']) expect(inboundConfig({ PHONE_INBOUND_EARLY_RING: v }), v).toMatchObject({ on: true, earlyRing: false });
 });
 
 describe('the times', () => {
