@@ -54,8 +54,8 @@ import {
   websiteLine,
   type ChatLanguage,
 } from './texts.js';
-import { isAiQuestion, saysAiPlainly, stillAsking, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
-import { aiMention, answersNothing, withoutLife } from './small-talk.js';
+import { isAiQuestion, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
+import { aiMention, answersNothing, stillAsking, withoutLife } from './small-talk.js';
 import { saysNoExactTime, withoutNoExactTime } from './one-answer.js';
 import { officeWithoutSource } from './office-place.js';
 import { CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
@@ -1462,8 +1462,13 @@ const UNKNOWN_HEAD = new RegExp(String.raw`(^|[.!?।]\s+|\n\s*)(?:${THIS_IS})?$
 export function withoutActionName(reply: string): string {
   if (!/unknown/i.test(reply)) return reply;
   const words = reply
-    .replace(DETAIL_UNKNOWN, (_m, mine: string | undefined, what: string, is: string) => {
+    .replace(DETAIL_UNKNOWN, (all, mine: string | undefined, what: string, is: string, at: number, whole: string) => {
+      // Only at the end of its sentence; before a comma only as a whole one. "Agar aapki koi detail unknown hai to ..." is about them.
+      const before = whole.slice(0, at).split(/[.!?।\n]/u).at(-1)!;
+      const after = whole.slice(at + all.length);
+      if (!/^\s*(?:[.!।\n]|\p{Extended_Pictographic}|$)/u.test(after) && !(before.trim() === '' && /^\s*[,;]/u.test(after))) return all;
       const no = is.toLowerCase() === 'hai' ? 'nahi hai' : 'नहीं है';
+      if (mine === undefined && /(?<![\p{L}\p{M}])(?:mere\s+paas|मेरे\s+पास)(?![\p{L}\p{M}])/iu.test(before)) return `${what} ${no}`;
       return mine !== undefined ? `${mine}${what} ${no}` : `${what} ${is.toLowerCase() === 'hai' ? 'mere paas' : 'मेरे पास'} ${no}`;
     })
     .replace(/\bunknown to me\b/gi, 'not known to me')
@@ -1799,8 +1804,11 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     // N70: asked in any message without an answer, in both chats; `act` when the words are what this turn does.
     // N129: who is on the call (N119) and no human life (N107), on a turn of natural chat only.
     const told = p.natural !== null && p.chat.some((m) => m.from === 'christy' && sentencesOf(m.text).some((x) => saysAiPlainly(x)));
-    const said: AiTurn = { unanswered: told ? stillAsking(p.unanswered, sentencesOf) : p.unanswered, line: REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'handoff', code: 'ai_denial' } };
-    honest = (result, act) => (p.natural === null ? withAiAnswer(result, said, act) : withoutLife(withCallAnswer(result, said) ?? withAiAnswer(result, said, act), said));
+    const base = { line: REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'handoff', code: 'ai_denial' } };
+    honest = (result, act) => {
+      const said: AiTurn = { ...base, unanswered: told ? stillAsking(p.unanswered, sentencesOf, 'text' in result ? result.text : null) : p.unanswered };
+      return p.natural === null ? withAiAnswer(result, said, act) : withoutLife(withCallAnswer(result, said) ?? withAiAnswer(result, said, act), said);
+    };
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;

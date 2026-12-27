@@ -199,7 +199,8 @@ describe('N91 to N95: what the review of the filter found', () => {
     expect((await say(bot, natural, 'Take care, and write here whenever you feel better.', ['Are you a bot?', 'Sorry, I am in the hospital this week.'])).text).toBe(`${LINE[bot]} Take care, and write here whenever you feel better.`);
     expect((await say(bot, natural, 'The job is in Bengaluru.', 'Are you a bot? Where is the job?')).text).toBe(`${LINE[bot]} The job is in Bengaluru.`);
     // Only a short word beside it: the line alone. N136: her answer was dropped, so staff see it.
-    for (const short of ['ok', 'hello', 'thanks', 'tell me honestly']) expect([short, await say(bot, natural, 'The job is in Bengaluru.', [short, 'Are you a bot?'])]).toMatchObject([short, { kind, text: LINE[bot] }]);
+    for (const short of ['ok', 'hello', 'thanks']) expect([short, await say(bot, natural, 'The job is in Bengaluru.', [short, 'Are you a bot?'])]).toMatchObject([short, { kind, text: LINE[bot] }]);
+    expect(await say(bot, natural, 'The job is in Bengaluru.', ['tell me honestly', 'Are you a bot?'])).toEqual({ kind: 'reply', text: LINE[bot] });   // second review F1: as before
     // Her answer to the other question is taken out: staff see that it is open.
     expect(await say(bot, natural, "I'm a person.", ['Are you a bot?', 'Where is the job?'])).toMatchObject({ kind, text: LINE[bot] });
   });
@@ -447,6 +448,12 @@ describe('N136: the line took the place of an answer about the job', () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]!.fn).toBe('chat');
     expect(calls[0]!.args.slice(0, bot === 'christy' ? 3 : 4)).toEqual(bot === 'christy' ? ['reply', LINE[bot], 'handoff'] : ['unknown', LINE[bot], null, 'other']);
+  });
+  it.each(WAYS)('%s, natural %s, second review F1: a small question beside it brings no no-detail line', async (bot, natural) => {
+    for (const ask of ['are you a bot? tell me please', 'is this a bot? ok?', 'kya aap bot ho? bataiye na', 'are you a robot? kya?']) {
+      const calls = await tick(bot, { action: 'reply', reply: 'The shift is 1 PM to 10 PM.' }, ask, { natural });
+      expect([ask, calls.map((c) => [c.fn, ...c.args.slice(0, 2)])]).toEqual([ask, [['chat', 'reply', LINE[bot]]]]);
+    }
   });
   it.each(WAYS)('%s, natural %s: asked about her, no sentence in which she passes for a person goes out', async (bot, natural) => {
     const all = [...front.PASSES_FOR_A_PERSON, ...front.NEW_DENIALS];

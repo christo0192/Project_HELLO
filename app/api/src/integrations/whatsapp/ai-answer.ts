@@ -403,6 +403,11 @@ function takesTrue(text: string, turn: AiTurn): boolean {
   });
 }
 
+/** The strict filter has something to take in her words. */
+export function takesOwn(text: string, sentencesOf: (t: string) => string[]): boolean {
+  return withoutDenial(text, sentencesOf, true) !== text;
+}
+
 /** N136: she said something that is no word about herself (or has a number in it), no denial and no question of her own. */
 function losesAnswer(text: string, turn: AiTurn): boolean {
   return splitOf(text.split(turn.line).join(' '), turn.sentencesOf).some((s) => {
@@ -509,7 +514,8 @@ export function withAiAnswer<R extends { kind: string; text?: string | null }>(r
   if (result.kind === 'fallback' || (!more && result.kind !== 'send_link')) {
     const text = answered(result.kind === 'fallback' ? null : words, turn, false);
     // N136: the line took the place of an answer ("is my manager a human?"): the same words go, and staff see the question.
-    return (result.kind === 'reply' && text === turn.line && losesAnswer(words!, turn) ? { ...turn.noDetail, text } : { kind: 'reply', text }) as unknown as R;
+    // Not when a small question stands beside it ("tell me please"): the worker would put the no-detail line behind it.
+    return (result.kind === 'reply' && text === turn.line && losesAnswer(words!, turn) && !asksBesides(turn.unanswered, turn.asks, turn.sentencesOf) ? { ...turn.noDetail, text } : { kind: 'reply', text }) as unknown as R;
   }
   const text = answered(words, turn, more);
   // N92, N100 (X2): nothing she said answers what else they said, or a true answer was taken out: staff see it.
@@ -540,9 +546,4 @@ export function withCallAnswer<R extends { kind: string; text?: string | null }>
 export function ledText(line: string | null, text: string | null, max = MAX_READ): string | null {
   if (line === null || (text !== null && saysAiPlainly(text))) return text;
   return text === null || text.trim() === '' || line.length + 1 + text.length > max ? line : `${line} ${text}`;
-}
-
-/** Told already that she is an AI, "ab samajh aaya, aap AI ho" asks nothing. The messages without such sentences. */
-export function stillAsking(unanswered: readonly string[], sentencesOf: (t: string) => string[]): string[] {
-  return unanswered.map((t) => sentencesOf(t).filter((s) => !isAiQuestion(s) || /[?？]|\b(?:kya|na|is it|are you|who|kaun|sach)\b|क्या|कौन/iu.test(s)).join(' ')).filter((t) => t.trim() !== '');
 }

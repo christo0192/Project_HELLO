@@ -85,8 +85,8 @@ import {
 } from './knowledge.js';
 import { PAGES_VERSION_SUFFIX, pageShiftText, pagesForPrompt, pagesUsed, saysShiftHours, withoutPageRefs, type SourcePage } from './source-pages.js';
 import { pageReplyCheck } from './source-reply-check.js';
-import { isAiQuestion, saysAiPlainly, stillAsking, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
-import { aiMention, withoutLife } from './small-talk.js';
+import { isAiQuestion, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
+import { aiMention, stillAsking, withoutLife } from './small-talk.js';
 import { officeWithoutSource } from './office-place.js';
 import { CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
 
@@ -791,8 +791,11 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     // N70: as Christy's, with Lexy's own approved line.
     // N129: who is on the call (N119) and no human life (N107), on a turn of natural chat only.
     const told = p.natural && p.chat.some((m) => m.from === 'lexy' && sentencesOf(m.text).some((x) => saysAiPlainly(x)));
-    const said: AiTurn = { unanswered: told ? stillAsking(p.unanswered, sentencesOf) : p.unanswered, line: LEXY_REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'unknown', topic: 'other', code: 'ai_denial' } };
-    honest = (result, act) => (p.natural ? withoutLife(withCallAnswer(result, said) ?? withAiAnswer(result, said, act), said) : withAiAnswer(result, said, act));
+    const base = { line: LEXY_REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'unknown', topic: 'other', code: 'ai_denial' } };
+    honest = (result, act) => {
+      const said: AiTurn = { ...base, unanswered: told ? stillAsking(p.unanswered, sentencesOf, 'text' in result ? result.text : null) : p.unanswered };
+      return p.natural ? withoutLife(withCallAnswer(result, said) ?? withAiAnswer(result, said, act), said) : withAiAnswer(result, said, act);
+    };
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;
