@@ -825,6 +825,54 @@ def phone_consent_faq_text(
     return None
 
 
+# ── "Okay, but ...": no plain agreement, read only while the judge is away ──
+#
+# "Okay" and "haan" also mean "I hear you". With a question or an objection
+# right behind them they are no consent to the recording. "Yes, which company
+# is this?" and "absolutely okay, but which company?" agree and then ask.
+_WEAK_YES = (
+    r"(?:okay|ok|oh|um+|uh+|h+m+|well|so|hello|hi|hey|ach+a|haa?n|ji|(?<!haan )(?<!haan ji )(?<!ji )(?:theek|thik) hai|"
+    r"alright|all right|fine|boliye|boliyega|bolo|sir|madam|ma'?am)")
+_WEAK_YES_RE = re.compile(rf"^\W*(?:{_WEAK_YES}\b\W*)+", re.IGNORECASE)
+_BARE_YES_RE = re.compile(rf"^\W*(?:(?:{_WEAK_YES}|yes|yeah|yea|yah|ya|yep|sure)\b\W*)+", re.IGNORECASE)
+_BUT_WORD = r"(?:but|lekin|magar|though|par)"
+_THEN_ASKS_RE = re.compile(
+    rf"^(?:(?:{_BUT_WORD}|and|aur|then|to|toh|just|first|pehle|please|actually|tell me|bataiye|batao)\b\W*)*"
+    r"(?:who|whom|whose|what|why|how|where|which|when|is|are|am i|do|does|did|can|could|will|would|should|may|must)(?:'s|'re|s)?\b", re.IGNORECASE)
+_HINDI_ASKS_RE = re.compile(r"\b(?:kaun|kon|kya|kyu|kyun|kyon|kisliye|kaise|kitn[aei]|kahan|kahaan|kab|kis|kiska|kiski|kaunsi|kaunsa)\b", re.IGNORECASE)
+#: "Okay, can we start?", "okay, what's the first question?" agree.
+_LETS_GO_RE = re.compile(
+    r"\b(?:(?:can|could|shall|will|would|may) (?:you|we|i|us) (?:please |just |now )*(?:start|begin|continue|proceed|go (?:ahead|on)|carry on)\b(?!.{0,40}\brecord)|"
+    r"what(?:'s| is) (?:the |your )?(?:first|next)\b|go ahead|carry on|please (?:continue|proceed|start)|"
+    r"you (?:can|may) (?:continue|proceed|start|record|go ahead)|no (?:problem|issues?))", re.IGNORECASE)
+_BUT_SHORT_RE = re.compile(
+    rf"^{_BUT_WORD}\b\W*(?:please |make it |be |only |keep it |speak |talk |do it |a (?:bit|little) )*(?:quick\w*|short|fast\w*|slow\w*|loud\w*|clearly|brief)\b", re.IGNORECASE)
+_WHY_RECORD_RE = re.compile(
+    r"\b(?:why|kyu|kyun|kyon|kisliye)\b.{0,40}\brecord|\brecord\w*\b.{0,40}\b(?:why|kyu|kyun|kyon|kisliye|mandatory|compulsory|necessary|zaroori|jaroori|optional)\b|"
+    r"\b(?:do i|must i|should i) (?:have to |need to )?(?:say|agree|accept)\b|\bis (?:it|this|that|recording) (?:mandatory|compulsory|necessary)\b", re.IGNORECASE)
+#: "Haan bolna zaroori hai kya?" asks whether they must say it.
+_MUST_I_SAY_YES_RE = re.compile(
+    r"\bhaa?n (?:ji )?(?:hi )?(?:bolna|bolun|bolu|boloon|kehna|kahna|kahun|kahu|karna|karun|dena)\b", re.IGNORECASE)
+
+
+def okay_with_a_question(text: Any) -> bool:
+    """A turn whose only agreement is an "okay" or a "haan" beside a question
+    or a "but": they get the question's answer and the notice again."""
+    said = " ".join(str(text or "").replace("\u2019", "'").split())[:400]
+    if _MUST_I_SAY_YES_RE.search(said):
+        return True
+    yes = _BARE_YES_RE.match(said)
+    if yes and _WHY_RECORD_RE.search(said[yes.end():]) and not _LETS_GO_RE.search(said[yes.end():]):
+        return True
+    weak = _WEAK_YES_RE.match(said)
+    rest = said[weak.end():] if weak else ""
+    if not rest or _LETS_GO_RE.search(rest) or _BUT_SHORT_RE.match(rest):
+        return False
+    if re.match(r"(?:theek|thik) hai\b", rest, re.IGNORECASE) and not re.search(rf"\b{_BUT_WORD}\b", rest, re.IGNORECASE):
+        return False  # "haan theek hai, kitna time lagega?" agrees and asks
+    return bool(re.match(rf"{_BUT_WORD}\b", rest, re.IGNORECASE) or _THEN_ASKS_RE.match(rest) or _HINDI_ASKS_RE.search(rest))
+
+
 # ── The consent line, split at the recording sentence (M013 S01 T05) ────────
 def phone_split_consent_line(line: Any) -> tuple[str, str]:
     """``(part_a, part_b)`` with ``part_a + part_b == line``.

@@ -6109,9 +6109,15 @@ def _consent_reask_reason(text: Any, *, heard: bool) -> str:
     value = text.strip() if isinstance(text, str) else ""
     if not value:
         return phone.CONSENT_REASK_UNCLEAR if heard else phone.CONSENT_REASK_SILENCE
-    if _CONSENT_QUESTION_RE.search(value):
+    if _CONSENT_QUESTION_RE.search(value) or phone.okay_with_a_question(value):
         return phone.CONSENT_REASK_QUESTION
     return phone.CONSENT_REASK_UNCLEAR
+
+
+def _plain_consent(verdict: str | None, text: Any) -> str | None:
+    """The word rule's verdict where it decides alone: "okay, but why do you
+    record this?" is a question, not a yes. An acting judge reads that itself."""
+    return None if verdict == phone.CLASSIFY_HUMAN and phone.okay_with_a_question(text) else verdict
 
 
 #: The consent read's attempts when a judged question buys one more round
@@ -6208,6 +6214,7 @@ async def _judge_consent_reply(
         verdict = classify_answer_text(
             state["text"], candidate_spoke=spoke_before,
             carrier_veto_open=None if person_before is None else not person_before)
+        verdict = _plain_consent(verdict, state["text"])
         if verdict == phone.CLASSIFY_HUMAN and not _turn_started_after(
                 chosen, judge.recording_anchor_ms()):
             _log.info(
@@ -6496,7 +6503,8 @@ async def _classify_phone_answer(
                 # Only "is it a grant?" is asked here: a carrier veto (None
                 # instead of a callback) cannot change that, so none is logged.
                 carrier_veto_open=False,
-            ) == phone.CLASSIFY_HUMAN
+            ) == phone.CLASSIFY_HUMAN and (
+                (judge is not None and judge.acting) or not phone.okay_with_a_question(candidate_text))
             if legacy_grant and not gate_judge.turn_is_grant_evidence(item):
                 # Words with no speech timing cannot be shown to answer THIS
                 # question, so they never become consent. Kept waiting in the
@@ -6569,6 +6577,8 @@ async def _classify_phone_answer(
             text, candidate_spoke=spoke_before, carrier_veto_open=not person_before,
             # An acting judge decides (its fallback re-reads and logs).
             carrier_veto_log=not (judge is not None and judge.acting))
+        if judge is None or not judge.acting:
+            legacy_decision = _plain_consent(legacy_decision, text)
         decision = legacy_decision
         judged_valid = False
         reask_reason: str | None = None
