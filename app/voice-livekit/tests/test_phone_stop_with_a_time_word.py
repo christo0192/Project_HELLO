@@ -30,6 +30,8 @@ SURE = tuple(f"{order} {word}." for order in ORDERS for word in TIMES) + (
     "Okay, never call me ever again, thank you.", "I got a job, don't call me anymore.",
     "I'm not interested, don't contact me in future.", "This is annoying, stop calling me from now on.",
     "I don't want you to call me anymore.", "Don't call me anymore and remove my number.",
+    "Stop your calls.", "Just stop these calls now.", "Okay stop these calls yaar.", "Enough, stop your calls!",
+    "Stop all these calls.", "From today stop your calls.", "From tomorrow don't call me.", "Stop your calls, I'm not interested.",
     "Aaj ke baad mujhe call mat karna.", "Aage se call mat karo.", "Ab se mujhe phone mat karna.",
     "Mujhe phir kabhi call mat karna.", "Mujhe roz roz phone mat kiya karo.", "Har roz mujhe call mat kiya karo.",
     "Please yaar roz roz call mat karo.", "Please bhai baar baar phone mat karo.",
@@ -41,11 +43,12 @@ HEARD = (
     "Aapke calls se pareshaan hoon, ye calls band karo.", "I request you to take my name off your list.",
     "I would like you to please take my name off the list.", "I'd like to have my number removed.",
     "I want to stop you calling me.", "I want to stop these calls.", "I need to stop receiving calls from you.",
-    "I'd like to not be called again.", "I want to quit telecalling, so stop calling me.")
+    "I'd like to not be called again.", "Stop calls to my number.", "From tomorrow, no calls please.", "I want to quit telecalling, so stop calling me.")
 LIMITED = (
     "Don't call me today, call me tomorrow.", "Don't call me after nine.", "Don't call me today anymore, call me tomorrow.",
     "Aaj call mat karna, kal karna.", "Customers say don't call me anymore, and I still close them.",
-    "I don't call old leads anymore.", "My manager says don't call them from now on.",
+    "I told my team to stop these calls.", "My manager said stop your calls and do the paperwork.",
+    "From tomorrow don't call before ten.", "I don't call old leads anymore.", "My manager says don't call them from now on.",
     "I don't work there anymore, so don't call that number.", "Don't call my old number anymore, this one is fine.",
     "Log bolte hain roz roz call mat karo, phir bhi main karta hoon.", "Please stop calling is what customers tell me.")
 #: Why they want another job. Nobody is told to do anything.
@@ -79,7 +82,7 @@ STILL_AN_ORDER = (
     "I'm at a wedding, everybody is waiting, don't call me again, okay?", "Why do you keep calling? Don't call me again.",
     "Are you deaf? I am at work, stop calling me.", "I already told you before, do not call me again.",
     "You called me ten times this week, I am at work, don't call me again.", "Before you say anything, don't call me again.",
-    "I just want to finish my work, stop calling me.", "My shift is long and I am tired, please don't call me again.")
+    "I just want to finish my work, stop calling me.", "I would like to go on your do not call list, I am at work, don't call me again.", "My shift is long and I am tired, please don't call me again.")
 
 
 class TheWords(unittest.TestCase):
@@ -133,7 +136,7 @@ class TheWords(unittest.TestCase):
     def test_a_long_turn_is_read_at_once(self):
         for piece in ("don't call me ever again ", "again ever ", "from now on, ", "i want to stop ",
                       "mujhe roz roz call mat ", "aap log ", "calling ka kaam ", "i'd be glad if these calls ",
-                      "i want to stop these calls, "):
+                      "i want to stop these calls, ", "okay just stop your calls now "):
             for way, read in READERS.items():
                 with self.subTest(piece=piece, way=way):
                     said = (piece * 300)[:2000]

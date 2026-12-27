@@ -726,7 +726,7 @@ def without_their_own_work(text: Any) -> str:
 
 
 _AGAIN_WORDS = (
-    r"(?:ever|again(?! and again\b)|any ?more|any longer|in (?:the |any |my )?future|from (?:now|today|this day|this moment|here)(?: on ?wards?| on| itself)?|"
+    r"(?:ever|again(?! and again\b)|any ?more|any longer|in (?:the |any |my )?future|from (?:now|today|tomorrow|this day|this moment|here)(?: on ?wards?| on| itself)?|"
     r"(?:now|today) on ?wards?|going forward|moving forward|henceforth|hence forth|hereafter|here after|after (?:today|this(?: call)?|now)|another time|next time|at any time|for good|permanently|once more)")
 _AGAIN_VERB = r"(?:call|calling|ring|ringing|phone|phoning|contact|contacting|dial|dialling|dialing|disturb|disturbing|bother|bothering|message|messaging|text|texting)"
 _AGAIN_ENDS = r"(?=\W*(?:$|[.,!?;:]|(?:please|okay|ok|yaar|sir|madam|bye|thank|thanks|and|so|or|because|as|but|i|i'm|i've|it|it's|this)\b))"
@@ -739,6 +739,12 @@ _ORDER_AND_TIME_RE = re.compile(
 _TIME_AND_ORDER_RE = re.compile(
     r"(?:(?<=^)|(?<=[.,!?;:] )|(?<=\band )|(?<=\bso )|(?<=\bplease ))(?:" + _AGAIN_WORDS + r"[ ,]+){1,4}"
     r"(?=(?:(?:please|kindly|just|i request you to|you)[ ,]+){0,3}(?:do not|don't|dont|never|stop|no more)\b[^.,?!]{0,20}\b(?:" + _AGAIN_VERB + r"|calls)\b)", re.IGNORECASE)
+#: "Stop your calls", "okay stop these calls yaar", "stop calls to my number":
+#: a clause of its own. "My manager said stop your calls" is none.
+_BARE_STOP_CALLS_RE = re.compile(
+    r"(?:(?<=^)|(?<=[.,!?;:] ))(?:(?:okay|ok|just|so|enough|yaar|bhai|now|and|but|bas|please|kindly|hey|hello|no)[ ,]+){0,3}(?:" + _AGAIN_WORDS + r"[ ,]+){0,2}(?:(?:just|please|kindly)[ ,]+)?"
+    r"stop (?:(?:all |all of )?(?:your|these|those) (?:phone )?calls(?: (?:to|on) (?:me|(?:my|this) number))?|(?:all |the |any )?(?:phone )?calls (?:to|on) (?:me|(?:my|this) number))"
+    r"(?:[ ,]+(?:now|yaar|bhai|please|okay|ok|sir|madam|right now|immediately|at once)){0,3}(?= *(?:$|[.,!?;]))", re.IGNORECASE)
 #: "I don't want you to call me (any more)": the same order.
 _NOT_WANTED_CALLS_RE = re.compile(
     r"\b(?:i|we)(?:'d| would)? (?:really |just |also )?(?:(?:do not|don't|dont) (?:ever |really )?(?:want|need|like|wish)|(?:want|like|need) to stop) you(?: people| guys| all)? (?:to (?:ever )?" + _AGAIN_VERB + r"|" + _AGAIN_VERB
@@ -763,6 +769,7 @@ _NO_CALLS_FOR_ME_RE = re.compile(
     r"\b(?:i|we)(?:'d| would)?(?: (?:really|just))? (?:want|like|need|wish|prefer|request)(?: that)? (?:"
     r"to stop (?:(?:these|your|all these|all your|all of these) (?:phone )?calls|(?:getting|receiving) (?:(?:these|your|any|any more|all these) )?(?:phone )?calls(?: from (?:you|your (?:company|team|side)|here))?|(?:taking|having|attending) (?:any )?(?:phone )?calls from (?:you|your (?:company|team|side)|here))|"
     r"(?:these|your|all these) (?:phone )?calls to (?:stop|end))(?= *(?:$|[.,!?;]|(?:please|now|okay|ok|because|so|as)\b))", re.IGNORECASE)
+#: "I'd like not to be called again."
 _NOT_TO_BE_CALLED_RE = re.compile(
     r"\b(?:i|we)(?:'d| would)?(?: (?:really|just))? (?:want|like|need|wish|prefer|request) (?:to not|not to) (?:be|get) (?:called|contacted|phoned|rung)(?: (?:again|any ?more))?"
     r"(?= *(?:$|[.,!?;]|(?:please|now|okay|ok|because|so|as)\b))", re.IGNORECASE)
@@ -783,7 +790,7 @@ _LEAVES_OPEN_RE = re.compile(
     r"\b(?:kab|nahi|nahin|kabhi nahi) (?:bola|kaha|boli|kahi)\b|\bmatlab (?:ye |yeh )?nahi\b|"
     r"\b(?:(?:until|till)(?! now\b)|unless|before (?:january|february|march|april|may|june|july|august|september|october|november|december|monday|tuesday|wednesday|thursday|friday|saturday|sunday|noon|evening|six|seven|eight|nine|ten|\d+|next|then|that)|in the near future|(?:call|calling|ring|ringing|phone|contact)(?: (?:me|us|again))* this (?:week|month)|next (?:week|month|year)|is (?:hafte|week|mahine)|agle (?:hafte|week|mahine|saal)|for (?:now|a while|some time|a few)|"
     r"after (?:(?:my|the) (?:exam|exams|holiday|holidays|wedding|festival)|a (?:week|month|while)|some time|january|february|march|april|may|june|july|august|september|october|november|december|monday|tuesday|wednesday|thursday|friday|saturday|sunday|diwali|holi|eid|christmas))\b|"
-    r"\b(?:let's|lets|let us|we can|we could|i can|i'd like to|i want to) (?:just |please )?(?:continue|carry on|go on|go ahead|proceed|complete|start|begin|do (?:it|this)|finish(?! (?:it |this )?here| (?:the|this) call)|get (?:it|this) done)\b|\b(?:please|just) (?:continue|carry on|go ahead|proceed)\b|"
+    r"\b(?:let's|lets|let us|we can|we could|i can|i'd like to|i want to) (?:just |please )?(?:continue|carry on|go on(?! (?:your|the|a|that|dnd)\b)|go ahead|proceed|complete|start|begin|do (?:it|this)|finish(?! (?:it |this )?here| (?:the|this) call)|get (?:it|this) done)\b|\b(?:please|just) (?:continue|carry on|go ahead|proceed)\b|"
     r"\b(?:abhi|ab) (?:kar (?:lete|lo|lijiye|dete)|karte|poora kar|khatam kar)\b|\b(?:main |mai )?(?:to |toh )?ready (?:hoon|hun|hu)\b|\baage badh\w*|\b(?:jaari|jari) rakh\w*|"
     r"\b(?:off|from|out of) (?:the|that|your|my) (?!(?:whole |entire |full )?(?:calling|call|calls|contact|phone|database|dialling|dialing|marketing|mailing|do not|dnd|dnc) ?)(?:[\w'-]+ ){1,2}(?:list|batch|shift|slot|group)\b|"
     r"\b(?!(?:aapki|aapke|apni|apne|is|iss|call|calling|contact|poori|puri)\b)\w+ (?:batch|shift|group|role|list|slot) se (?:mera|mujhe|hamara)\b", re.IGNORECASE)
@@ -806,7 +813,7 @@ def leaves_the_calls_open(text: Any) -> bool:
             or without_another_matter(said) != said or ask_what_they_mean(said) or time_in_the_same_turn(said))
 
 
-def with_again_for_the_time(text: Any, *, inbound: bool = False) -> str:
+def with_again_for_the_time(text: Any) -> str:
     """"Don't call me any longer" and "aaj ke baad mujhe call mat karna" as the
     plain "don't call me again" they are. A time that only limits today or an
     hour is none of these words, and a clause that says more stays as it is."""
@@ -818,10 +825,9 @@ def with_again_for_the_time(text: Any, *, inbound: bool = False) -> str:
             return found[0]
         return f" mujhe dobara {found['call']} mat karna"
 
-    rest = _DIAL_RE.sub(r"\1 call", said)
+    rest = _BARE_STOP_CALLS_RE.sub("please stop your calls", _DIAL_RE.sub(r"\1 call", said))
     rest = _NO_CALLS_FOR_ME_RE.sub("please stop these calls", rest)
-    if not inbound:  # there "I'd like not to be called again" gets the question
-        rest = _NOT_TO_BE_CALLED_RE.sub("please stop these calls", rest)
+    rest = _NOT_TO_BE_CALLED_RE.sub("please stop these calls", rest)
     rest = _HINDI_THESE_CALLS_RE.sub("please stop these calls", _CALLS_WOULD_STOP_RE.sub("please stop these calls", rest))
     rest = _TIME_THEN_BARE_RE.sub(lambda found: "please no more calls to me" if found["calls"] else "please do not call me again", rest)
     rest = _HINDI_ORDER_CLAUSE_RE.sub(hindi, rest)
