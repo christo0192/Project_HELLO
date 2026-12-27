@@ -82,7 +82,7 @@ class TakenBack(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(gate_case.CONSENT, case.h.spoken)
         # At the first question already, and for a thought or a question as well.
         for text in ("I'm Priya. I thought this was a wrong number.", "I had assumed it was a wrong call. I'm Priya.", "I'm Priya, is this a wrong number?",
-                     "No, it isn't a wrong number, I am Priya.", "Mujhe laga wrong number hai. Main Priya bol rahi hoon.", "I'm Priya, not a wrong number."):
+                     "No, it isn't a wrong number, I am Priya.", "Mujhe laga wrong number hai. Main Priya bol rahi hoon.", "I'm Priya, not a wrong number.", "I was thinking it's a wrong number. I'm Priya."):
             with self.subTest(first=text):
                 case, _, phases = await self.run_call(text, judge=gate_judge.INTENT_IDENTITY_CONFIRMED)
                 self.assertEqual(sum("Priya" in line and line.endswith("?") for line in case.h.spoken), 1, case.h.spoken)

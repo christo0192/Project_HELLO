@@ -1718,13 +1718,19 @@ _AND_OUR_LIST_HINDI_RE = re.compile(
 _HINDI_TAKES_OFF_RE = re.compile(r"\b(?:hata|hatao|hataiye|hatado|nikal|nikaal|nikalo|nikaliye|delete|remove)\b", re.IGNORECASE)
 
 
+def _names_ours_behind(rest: str) -> bool:
+    """"... and off your list". "But not from your list": they want to stay on it."""
+    return _AND_OURS_TOO_RE.match(rest) is not None and re.match(
+        r"[\s,]*(?:but |and |just )?not (?:off|from|out of) (?:your|the|this|our)\b", rest, re.IGNORECASE) is None
+
+
 def names_ours_too(text: Any) -> bool:
     """An order about another number that names the one we have as well."""
     said = str(text or "").replace("\u2019", "'")
     if (_AND_OUR_LIST_HINDI_RE.search(said) and _HINDI_TAKES_OFF_RE.search(said) and _ANOTHER_JOB_HINDI_RE.search(said)
             and not re.search(r"\b(?:mat|nahi|nahin|na)\b", said, re.IGNORECASE)):
         return True
-    return any(_AND_OURS_TOO_RE.match(said[found.end():]) for found in _PLAINLY_SOMETHING_ELSE_RE.finditer(said))
+    return any(_names_ours_behind(said[found.end():]) for found in _PLAINLY_SOMETHING_ELSE_RE.finditer(said))
 
 
 #: "Are you going to delete my number? Delete it now."
@@ -1779,7 +1785,7 @@ def without_another_matter(text: Any) -> str:
     said = str(text or "").replace("\u2019", "'")
 
     def dropped(found: re.Match[str]) -> str:
-        return found[0] if _AND_OURS_TOO_RE.match(said[found.end():]) else " "
+        return found[0] if _names_ours_behind(said[found.end():]) else " "
     rest = _PLAINLY_SOMETHING_ELSE_RE.sub(dropped, said)
     rest = _ASKS_WHETHER_RE.sub(" ", rest)
     return str(text or "") if rest == said else rest
@@ -1863,7 +1869,7 @@ def ask_what_they_mean(text: Any) -> bool:
 #: "I never told you to stop calling": to us and about them, never "I never
 #: asked them to stop calling customers".
 _DENIES_TO_US_RE = re.compile(
-    r"\b(?:i|we) (?:never|did not|didn't|didnt|have not|haven't|have never|never have)(?: ever)? (?:say|said|ask|asked|tell|told|want|wanted|request|requested)"
+    r"\b(?:i|we) (?:never|did not|didn't|didnt|have not|haven't|have never|never have)(?: ever)? (?:say|said|ask|asked|tell|told|want|wanted|request|requested|order|ordered|instruct|instructed|command|commanded)"
     r"(?: (?:you|your people|that|for|to))* (?:stop(?: the| these| your)? (?:calls|calling|phoning|contacting|ringing)(?: (?:me|us)\b)?(?= *(?:[.,!?;]|$)| (?:again|now|please)\b)|"
     r"(?:remove|delete|erase|block|take off|cancel) (?:me|my (?:phone |mobile )?(?:number|name|details|contact))\b|take (?:me|my (?:name|number)) off\b)|"
     r"\b(?:maine|mene|main ne|humne) (?:(?:kabhi|aapko|aapse|to|toh|aisa) )*(?:nahi|nahin) (?:bola|boli|kaha)(?: (?:hai|tha|ki|ke|aapko|mera|meri|mujhe|number|naam|list|se|call|calls|karna))* "
@@ -2444,14 +2450,14 @@ def _gives_own_name(text: Any, names: tuple[str, ...]) -> bool:
 
 
 _NOT_WRONG_RE = re.compile(
-    rf"(?<![\w'])(?:(?:no|nahi|nahin|nope|na|\u0928\u0939\u0940\u0902)\W+)*(?:(?:(?:it|this|that|you)(?:'s| is|'ve| have)?(?: got)? )?(?:not|never)(?: got)?|(?:it|this|that) (?:isn't|wasn't)|(?:it|this|that) ain't|you (?:don't|do not|haven't|have not|didn't|did not) (?:have|got|get|gotten|dial|dialed|dialled|call|called|reach|reached)|isn't|there's no|there is no|no)(?: (?:a|an|the|at all a))* {_WRONG_CALL}(?! *\?)|"
+    rf"(?<![\w'])(?:(?:no|nahi|nahin|nope|na|\u0928\u0939\u0940\u0902)\W+)*(?:(?:(?:it|this|that|you)(?:'s| is|'ve| have)?(?: got)? )?(?:not|never)(?: got)?|(?:it|this|that) (?:isn't|wasn't)|(?:it|this|that) ain't|you (?:don't|do not|haven't|have not|didn't|did not) (?:have|got|get|gotten|dial|dialed|dialled|call|called|reach|reached)|isn't|there's no|there is no|no)(?: (?:a|an|the|any|some|at all a))* {_WRONG_CALL}(?! *\?)|"
     rf"(?:(?:no|nahi|nahin|nope|\u0928\u0939\u0940\u0902)\W+)*(?:(?:yeh|ye|yah|\u092f\u0939|\u092f\u0947) )?(?:koi )?{_WRONG_CALL} (?:(?:to|toh|bilkul|\u0924\u094b) )?(?:nahi|nahin|\u0928\u0939\u0940\u0902)(?: (?:hai|h|laga|lagaya|\u0939\u0948|\u0932\u0917\u093e))?(?![\w\u0900-\u097f])(?! *\?)", re.IGNORECASE)
 
 
 #: "I thought it was a wrong number", "is this a wrong number?": beside their
 #: own name neither says that it is one.
 _WRONG_NOT_MEANT_RE = re.compile(
-    rf"\b(?:i |we )?(?:(?:had|just|first|actually|really|initially) )*(?:thought|assumed|figured|felt|guessed)(?: (?!and\b|but\b)[a-z']+){{0,5}} {_WRONG_CALL}|"
+    rf"\b(?:i |we )?(?:(?:had|just|first|actually|really|initially) )*(?:(?:was |am |were )?thinking|thought|assumed|figured|felt|guessed|(?:don't|do not|didn't|did not) think)(?: (?!and\b|but\b)[a-z']+){{0,5}} {_WRONG_CALL}|"
     rf"\b(?:it |this |that )?(?:looked|sounded|seemed) like(?: [a-z']+){{0,3}} {_WRONG_CALL}|"
     rf"(?:\b(?:mujhe|maine|mene|mujhko|main|humein|hum) )?(?:\b(?:laga|socha|samjha|samjhi)|\u0932\u0917\u093e|\u0938\u092e\u091d\u093e)(?: (?!aur\b|lekin\b)[\w\u0900-\u0963']+){{0,4}} {_WRONG_CALL}(?: (?:hai|hoga|tha|\u0939\u0948))?|"
     rf"(?:\b(?:mujhe|maine|mene) )?{_WRONG_CALL} (?:(?:hai|hoga|\u0939\u0948) )?(?:laga|samjha|samjhi|socha|\u0932\u0917\u093e|\u0938\u092e\u091d\u093e)(?: (?:tha|thi|mujhe|maine))?|"

@@ -27,7 +27,7 @@ WILL_WE = (
 DENIED = (
     "I never told you to delete my number.", "I didn't ask you to stop calling.", "We never said stop calling us.",
     "Maine kabhi nahi kaha ki call mat karo.", "Maine nahi bola number delete karo.",
-    "I never gave you an order to delete my name.", "I never asked for my number to be deleted.", "We didn't make any request to remove our number.",
+    "I never gave you an order to delete my name.", "We never instructed you to delete my name.", "I never asked for my number to be deleted.", "We didn't make any request to remove our number.",
 )
 OUR_LIST_TOO = (
     "Take me off the previous role and off your calling list.", "Remove me from the other position, and the list too.",
@@ -144,6 +144,8 @@ class TestDoubtfulOrdersOnACallWeMade(unittest.TestCase):
                 self.assertTrue(agent_mod._gate_words_are_a_stop(text))
 
     def test_our_list_beside_the_old_role_is_a_stop(self):
+        for text in ("Take me off the old role but not off your list.", "Take me off the old role and put me on the list for this one."):
+            self.assertFalse(agent_mod._gate_words_are_a_stop(text), text)
         for text in OUR_LIST_TOO:
             for inbound in (False, True):
                 with self.subTest(text, inbound=inbound):
