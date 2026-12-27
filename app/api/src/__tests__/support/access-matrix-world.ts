@@ -399,6 +399,7 @@ export const RPC: RpcAnswers = {
   whatsapp_open_question_list: (args: Row) => ({ status: 'ok', items: scopedList('p_owner_id', (o) => ({ id: idOf('entry', o), thread_id: idOf('thing', o), candidate_id: idOf('candidate', o), text: 'When?' }))(args) }),
   whatsapp_candidate_view_v2: { status: 'ok' },
   whatsapp_candidate_view: { status: 'ok' },
+  whatsapp_natural_hold: null,
   whatsapp_knowledge_settings_read: { status: 'ok', settings: knowledgeSettings },
   whatsapp_knowledge_settings_write: { status: 'ok', settings: { ...knowledgeSettings, ta_access: true, version: 2 } },
   whatsapp_knowledge_overview: { status: 'ok', settings: knowledgeSettings, counts: { draft: 1, live: 0, live_with_changes: 0, archived: 0 }, jobs: [], pools: [], open_questions: 1 },

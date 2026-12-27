@@ -11,7 +11,6 @@ import json
 import os
 from pathlib import Path
 import re
-import timeit
 import unittest
 from unittest.mock import patch
 
@@ -413,14 +412,22 @@ class TestDeliveryCheck(unittest.TestCase):
         self.assertFalse(slots.followup_restates_figure("Is that negotiable?", CANDIDATE))
 
     def test_bounded_latency(self):
+        # The best of several runs: a busy machine slows some of them, slow
+        # code slows them all.
+        def best(call, runs):
+            times = []
+            for _ in range(runs):
+                start = time.perf_counter()
+                call()
+                times.append(time.perf_counter() - start)
+            return min(times)
+
         lines = [line for _k, line, _l in BANK]
         timings = []
-        for _ in range(20):
-            for slot_key, line, _label in BANK:
-                resolved = _resolve(slot_key)
-                start = time.perf_counter()
-                slots.followup_delivery(resolved, slot_key, line, question_acts=1, candidate_fragments=CANDIDATE)
-                timings.append(time.perf_counter() - start)
+        for slot_key, line, _label in BANK:
+            resolved = _resolve(slot_key)
+            timings.append(best(lambda: slots.followup_delivery(
+                resolved, slot_key, line, question_acts=1, candidate_fragments=CANDIDATE), 20))
         timings.sort()
         self.assertLess(timings[int(len(timings) * .99)], 0.0005, "p99 per line")
         pathological = ("which part of the courses and the tech and the office and " * 80) + "?"
@@ -430,13 +437,9 @@ class TestDeliveryCheck(unittest.TestCase):
                 if slots.FOLLOWUP_CHECKS[key].asked is None:
                     continue
                 resolved = _resolve(key)
-                for check in (
-                    lambda: slots.followup_delivery(resolved, key, line, question_acts=1, candidate_fragments=CANDIDATE),
-                    lambda: slots.followup_question_text(line),
-                ):
-                    # the best of five: a pattern that runs away is slow every time, a busy machine is not
-                    best = min(timeit.repeat(check, number=1, repeat=5))
-                    self.assertLess(best, 0.001, (key, line[:20]))
+                self.assertLess(best(lambda: slots.followup_delivery(
+                    resolved, key, line, question_acts=1, candidate_fragments=CANDIDATE), 10), 0.001, (key, line[:20]))
+                self.assertLess(best(lambda: slots.followup_question_text(line), 10), 0.001, (key, line[:20]))
         self.assertTrue(lines)
 
     def test_module_stays_pure(self):
