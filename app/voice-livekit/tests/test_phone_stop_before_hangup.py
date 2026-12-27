@@ -509,7 +509,7 @@ class TestStopThenHangUpAtTheGate(_GateCase):
 
     async def test_words_the_bot_answered_never_count_again(self):
         def answered(session):
-            session.handlers["user_input_transcribed"](_final("Don't call me."))
+            session.handlers["user_input_transcribed"](_final("Don't call me now."))
             capture_read(session)
             session.handlers["agent_state_changed"](
                 types.SimpleNamespace(new_state="speaking"))
@@ -522,11 +522,55 @@ class TestStopThenHangUpAtTheGate(_GateCase):
             return captures[-1]
 
         def capture_read(_session):
-            captures[-1].on_commit("Don't call me.", None)
+            captures[-1].on_commit("Don't call me now.", None)
 
         with patch.object(agent_mod, "_new_gate_turn_capture", side_effect=capture):
             h = await self._drop("Yes.", before=answered)
         self.assertEqual(h.client.event_types, ["sip.participant_left"])
+
+    async def _said_over_our_line(self, words, *later, durable=False):
+        """The reader skipped ``words`` as older than its question; we speak on."""
+        real = agent_mod._new_gate_turn_capture
+        captures = []
+
+        def capture(emit):
+            captures.append(real(lambda _turn: None))
+            return captures[-1]
+
+        def says(session, text):
+            session.handlers["user_input_transcribed"](_final(text))
+            captures[-1].on_commit(text, None)
+            session.handlers["agent_state_changed"](types.SimpleNamespace(new_state="speaking"))
+
+        h = sip_left._Harness()
+
+        def before(kwargs):
+            session = fixtures._FakePhoneSession.instances[-1]
+            kwargs["gate_phase_out"]["answered"] = True
+            says(session, words)
+            for text in later:
+                if durable:
+                    kwargs["gate_phase_out"]["consent_durable"] = True
+                says(session, text)
+
+        drive = h.disconnect if not durable else (
+            lambda: asyncio.ensure_future(fixtures._FakePhoneSession.instances[-1].aclose()))
+        with patch.object(agent_mod, "_new_gate_turn_capture", side_effect=capture):
+            await h.run(sip_left._wedged_gate(h, before_wedge=before), drive=drive)
+        return h.client.event_types
+
+    async def test_a_stop_said_over_our_own_line_is_posted(self):
+        for words in ("Stop calling me.", "Don't call me again.", "Mera number delete karo."):
+            with self.subTest(words):
+                self.assertEqual(await self._said_over_our_line(words), ["candidate.opt_out"])
+                self.assertEqual(await self._said_over_our_line(words, "Hello?"), ["candidate.opt_out"])
+        for words in ("Hello?", "Don't call me now.", "The person you are calling is not available. Please try again later.",
+                      "The number you have dialled has asked not to be disturbed. Please call later."):
+            with self.subTest(words):
+                self.assertEqual(await self._said_over_our_line(words), ["sip.participant_left"])
+
+    async def test_a_later_consent_starts_clean(self):
+        self.assertEqual(await self._said_over_our_line("Stop calling me.", "Yes, go ahead.", durable=True), [])
 
     async def test_a_line_starting_over_an_unread_stop_keeps_it(self):
         def talked_over(session):

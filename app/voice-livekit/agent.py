@@ -5818,6 +5818,11 @@ _AMBIGUOUS_RE = re.compile(
 _YES_TAKEN_BACK_RE = re.compile(
     r"\b(?:do\s*n[o']?t|don'?t|can\s*not|can'?t)\s+"
     r"(?:continue|proceed|go\s+(?:ahead|on)|carry\s+on)\b|"
+    # "Okay, I don't agree", "okay, no", "of course not", "theek hai, nahi".
+    r"\b(?:do\s*n[o']?t|don'?t|can\s*not|can'?t|not)\s+(?:agree|consent|accept|allow)\b|"
+    r"[\s,.;!](?<!\bwhy\s)no[\s.!]*$|^\W*of\s+course\s+not\b|"
+    r"(?:[,.;!]\s*(?:ji\s+)?|\b(?:theek|thik)\s+hai\s+|^\W*ji\s+)(?:nahi|nahin|nhi)[\s.!]*$|^\W*ji\s+(?:nahi|nahin|nhi)\b|"
+    r"\b(?:sehmat|sahmat|agree|raa?zi|manzoor|allow|ijaa?zat|permission)\s+(?:nahi|nahin|nhi)\b|"
     r"(?<!n't\s)(?<!\bnot\s)(?<!\bdont\s)\bstop(?:\s+(?:it|this|that|here|now|please))*[\s.!]*$|"
     r"(?<!\bchinta)(?<!\btension)(?<!\bfikar)(?<!चिंता)(?<!टेंशन)"
     r"(?:^|\s)(?:mat|मत)\s+(?:kar|kij|कर|कीजि)|(?:^|\s)(?:band|बंद)\s+(?:kar|kij|कर|कीजि)",
@@ -5925,6 +5930,11 @@ _RECORDING_CONFLICT_RE = re.compile(
 )
 
 
+#: "Recording se koi problem nahi" agrees.
+_KOI_PROBLEM_NAHI_RE = re.compile(
+    r"\bkoi\s+(?:problem|issue|dikkat|baat|etraaz|aitraaz|pareshani)\s+(?:nahi|nahin|nhi)\b", re.IGNORECASE)
+
+
 def classify_answer_text(
     text: str, *, candidate_spoke: bool = False, carrier_veto_open: bool | None = None,
     carrier_veto_log: bool = True,
@@ -6010,7 +6020,7 @@ def classify_answer_text(
         # with no affirmative prefix cannot be a split consent, and running
         # this over everything would downgrade plain refusals from REFUSED to
         # a re-ask — which is why it sits here and not beside `_AMBIGUOUS_RE`.
-        if _RECORDING_CONFLICT_RE.search(value):
+        if _RECORDING_CONFLICT_RE.search(_KOI_PROBLEM_NAHI_RE.sub(" ", value)):
             return None
         return phone.CLASSIFY_HUMAN
     return None
@@ -21845,9 +21855,18 @@ async def _run_phone_session(
     gate_capture = _new_gate_turn_capture(_emit_gate_turn)
 
     def _forget_answered_gate_words() -> None:
-        """The bot moves on from what it read; words nobody read yet stay."""
-        if user_turns.empty() and not gate_capture.has_open_finals:
-            caller_words.clear()
+        """The bot moves on from what it read; words nobody read yet stay.
+
+        On a call we make so does a stop said over our own line: the reader
+        skips a reply older than its question, and the caller may hang up now.
+        The consent that starts the screening is the later word.
+        """
+        if not user_turns.empty() or gate_capture.has_open_finals:
+            return
+        if inbound_opening is None and not gate_lifecycle.get("consent_durable") and (
+                _gate_words_are_a_stop(caller_words.text)):
+            return
+        caller_words.clear()
 
     def _record_gate_grant_evidence(item: Any) -> None:
         """Buffer one candidate row for a grant whose words never committed."""

@@ -148,6 +148,28 @@ class TestOkayWithAQuestion(unittest.TestCase):
                     self.assertEqual(decision == phone.CLASSIFY_HUMAN, granted)
                     self.assertEqual(spoken, [] if granted else [phone.PHONE_CONSENT_REASK_UNCLEAR_TEXT])
 
+    def test_a_clear_no_behind_a_yes_word_is_no_consent(self):
+        for text in ("Okay, I don't agree.", "Fine, I do not consent to that.", "Of course not.", "Okay, no.", "Yes, no, I don't agree.",
+                     "Haan, lekin main sehmat nahi hoon.", "Theek hai, nahi.", "Theek hai nahi", "Ji nahi.", "Yes, I can't allow that."):
+            with self.subTest(text=text):
+                self.assertNotEqual(agent_mod.classify_answer_text(text), phone.CLASSIFY_HUMAN)
+        for text in ("Okay, no problem.", "Yes, why not.", "Yes, why no", "Sure, no issues.", "Yes, I don't mind.", "Yes, I don't have a problem.",
+                     "Haan ji, koi problem nahi.", "Haan, kyun nahi.", "Haan, koi baat nahi."):
+            with self.subTest(text=text):
+                self.assertEqual(agent_mod.classify_answer_text(text), phone.CLASSIFY_HUMAN)
+
+    def test_a_hindi_yes_to_the_recording_counts(self):
+        def consent(text):
+            return agent_mod._plain_consent(agent_mod.classify_answer_text(text), text)
+        for text in ("Haan, aap record kar sakte ho.", "Haan ji, recording se koi problem nahi.", "Theek hai, record kijiye.",
+                     "Haan, recording ki koi dikkat nahi hai.", "Haan, call record kar lijiye."):
+            with self.subTest(text=text):
+                self.assertEqual(consent(text), phone.CLASSIFY_HUMAN)
+        for text in ("Haan, par record kyun kar rahe ho?", "Record kar rahe ho kya?", "Haan, recording kaun sunega?", "Record mat karo.",
+                     "Haan, record mat karo.", "Haan, record kar sakte ho kya?", "Theek hai, recording se problem hai.", "Haan, recording nahi."):
+            with self.subTest(text=text):
+                self.assertNotEqual(consent(text), phone.CLASSIFY_HUMAN)
+
     def test_a_plain_yes_stays_one(self):
         for text in A_YES:
             with self.subTest(text):

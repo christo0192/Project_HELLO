@@ -1562,6 +1562,56 @@ _NOT_AN_ORDER_BEFORE_RE = re.compile(
     r"\b(?:they|he|she|who|that|people|recruiters?|managers?|compan(?:y|ies)|i|we)(?: (?:really|usually|often|also|just|then|simply|would|will))*$", re.IGNORECASE)
 
 
+# ── explicit wishes in longer words, during the questions ──
+#
+# "Mera naam aapki list se nikaal dijiye", "roz phone aata hai, isko band
+# karwaiye", "make sure no one from your side calls me any more", "I get your
+# calls every day and I want this to stop". Worth the check question, no more.
+
+_PLEASE_HI = r"(?:do|de|den|dijiye|dijiyega|dijie|dena|kijiye|kijiyega|karo|karen|karein|karwa\w*|karva\w*|kara\w*)"
+_TAKE_OUT_HI = (
+    rf"(?<!\bmat )(?<!\bnahi )(?<!\bna )(?:(?:nikaa?l|hata|hatwa|hatva|nikalwa|mita|uda)(?: {_PLEASE_HI})|(?:nikaa?lo|nikaa?liye|hatao|hataiye|hatwao|hatwaiye|mitao)|"
+    rf"(?:delete|remove|block)(?: kar)? {_PLEASE_HI})\b(?! mat\b)")
+_OUR_LIST_HI = r"\b(?:aapk[ie]|apn[ie]|aap ke|aap ki|iss?|your) (?:\w+ )?(?:lists?|records?|systems?|database|data|sheet|register) (?:se|me se|mein se)\b"
+_MY_NAME_HI = r"\b(?:mera|mere|meri|hamara|humara)\b(?: \w+){0,3}? (?:naam|name|number|contact|details)\b"
+_CALLS_US = r"(?:call|phone|ring|contact|message|text|bother|disturb)"
+_NOT_FOR_GOOD = (r"(?! (?:back|today|tonight|tomorrow|now|right now|before|after|until|till|during|between|while|when|unless|if|at|on (?:sun|mon|tue|wed|thu|fri|sat|week)\w*|"
+                 r"in the|this (?:week|morning|evening|afternoon|month)|so (?:early|late))\b)")
+_US_ALL = r"your (?:\w+ )?(?:team|people|colleagues?|staff|company|agents?|office|side|end|organi[sz]ation|firm|group|department)"
+_CALLS_OF_OURS = r"(?:your (?:\w+ )?calls?\b|calls? from (?:you|your|this)\b|these (?:\w+ )?calls\b|you (?:people |guys |all )?(?:keep |are |always )*(?:call|calling|phone|phoning|ring|ringing)\b)"
+_OFTEN = r"(?:every ?day|daily|all the time|again and again|constantly|keep (?:getting|receiving)|too many|so many|non-?stop|every (?:morning|evening|week|hour))"
+_ONE_OF_THESE = (
+    rf"{_MY_NAME_HI}[^.!?]{{0,40}}?{_OUR_LIST_HI}[^.!?]{{0,20}}?{_TAKE_OUT_HI}",
+    rf"{_OUR_LIST_HI}[^.!?]{{0,20}}?{_MY_NAME_HI}[^.!?]{{0,20}}?{_TAKE_OUT_HI}",
+    r"(?:मेरा|हमारा) (?:नाम|नंबर)[^.!?।]{0,40}?(?:लिस्ट|सूची|रिकॉर्ड|सिस्टम) से (?:निकाल|हटा|डिलीट)\S*(?: कर)? द\S*",
+    r"\b(?:roz|roj|rozana|har roz|har din|daily|baar baar|bar bar|itn[ei]|kitn[ei]|din (?:mein|me)|har waqt)\b[^.!?]{0,40}?\b(?:phone|fone|calls?)\b(?: \w+){0,2}? (?:aat[aei]|aa rah[aei]|karte|kar rahe)\b"
+    rf"(?: (?:hai|hain|ho|h|aapka|aapke|aapki))*[ ,.!;]+(?:(?:to|toh|bas|please|ab|aap|log|isko|ise|inko|inhe|yeh?|yah|sab|turant|jaldi|kripya) )*band (?:kar )?(?:{_PLEASE_HI}|hona chahiye|ho jana chahiye)\b",
+    r"(?:रोज\S*|बार बार|इतन\S*)[^.!?।]{0,30}?(?:फ\S?ोन|कॉल)\S* (?:आ\S*|करत\S*)[^.!?।]{0,12}?[ ,.।]+(?:(?:इसको|इसे|ये|यह|सब|अब) )*बंद (?:कर|की)",
+    rf"\b(?:make sure|ensure|see to it|i want|please)\b[^.!?]{{0,30}}?\b(?:no ?one|nobody) (?:from|at|in|of) {_US_ALL} (?:(?:should|must|ever|will|to) )*{_CALLS_US}(?:s|es)? (?:me|us|(?:on )?(?:this|my) number|here)\b{_NOT_FOR_GOOD}",
+    rf"\b(?:no ?one|nobody) (?:from|at|in|of) {_US_ALL} (?:should|must|may|shall|is to|needs to|has to)(?: ever| again)* {_CALLS_US} (?:me|us|(?:on )?(?:this|my) number|here)\b{_NOT_FOR_GOOD}",
+    rf"\b(?:tell|ask|inform|instruct|request) {_US_ALL} (?:that )?(?:not to|to not|to never|never to|to stop|to quit)(?: ever)? {_CALLS_US}(?:ing)? (?:me|us|(?:on )?(?:this|my) number|here)\b{_NOT_FOR_GOOD}",
+    rf"\b(?:make sure|ensure)(?: that)? (?:i|we) (?:do not|don't|never) (?:get|receive) (?:any )?(?:more )?(?:of )?(?:your |these )?calls?\b(?: (?:any ?more|again))?(?: (?:from|by) (?:you|your \w+)\b)?{_NOT_FOR_GOOD}",
+    rf"(?:\b{_CALLS_OF_OURS}[^.!?]{{0,40}}?\b{_OFTEN}|\b{_OFTEN}[^.!?]{{0,30}}?\b{_CALLS_OF_OURS})[^?]{{0,40}}?\b(?:(?:this|it|these|that|they|the calls|these calls) (?:has to|have to|needs to|need to|must|should) (?:stop|end|be stopped)|"
+    r"(?:i|we) (?:really |just )*(?:want|need|wish|(?:would|'d) like) (?:this|it|these|them|that|the calls|these calls) (?:all )?(?:to )?(?:stop|end|stopped|ended))\b",
+    rf"\b(?:do not|don't|dont|never)(?: ever)? (?:{_CALLS_US}|approach) (?:me|us) (?:about|for|regarding|with) (?!(?:[a-z']+ )?(?:other|old|older|previous|second|former|alternate|last)\b)(?:[a-z']+ ){{1,4}}?(?:again|any ?more|in (?:the )?future)\b",
+    rf"\b(?:mujhe|mujhko|humein|hamein)\b(?: \w+){{0,4}}? (?:baat|matlab|kaam|lena dena|interest)(?: \w+)? (?:nahi|nahin|nhi)\b[^.!?]{{0,12}}?[ ,.]+(?:mera )?number {_TAKE_OUT_HI}",
+    r"\bwhen i (?:say|tell you) (?:do not|don't|stop|never) call\w*[^.!?]{0,20}?\bi mean it\b",
+    r"\b(?:and|so) i (?:agree|say so too|say the same)[ ,.]+(?:(?:so|please|and|just) )*(?:stop calling|(?:do not|don't|never) call|remove my number|delete my number)\b",
+)
+_WISHES_US_GONE_RE = re.compile("|".join(f"(?:{one})" for one in _ONE_OF_THESE), re.IGNORECASE)
+
+
+def wishes_us_gone(text: Any) -> bool:
+    """An explicit wish to be left alone or taken off our list, in the longer
+    words the other rules miss; not one the caller tells of somebody else."""
+    said = " ".join(without_keep_requests(text).replace("\u2019", "'").split())[:600]
+    found = _WISHES_US_GONE_RE.search(said)
+    if found is None or _OTHERS_RE.search(said) or re.search(r"\b(?:grahak|bolt[aei]|keht[aei])\b", said, re.IGNORECASE):
+        return False
+    before = said[:found.start()].rstrip(" ,.!?;:\"'")
+    return not (_OTHERS_SAID_RE.search(before) or _TOLD_BEFORE_RE.search(before))
+
+
 def wants_no_contact(text: Any) -> bool:
     """"I don't want calls from you", "I want to be removed from your list",
     "opt me out of this", "do not reach out to me again". Only worth the check

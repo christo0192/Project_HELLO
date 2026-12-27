@@ -156,6 +156,28 @@ class TestDoubtfulOrdersOnACallWeMade(unittest.TestCase):
                 self.assertFalse(agent_mod._gate_words_are_a_stop(text))
                 self.assertIsNone(phone.classify_outbound_midcall_withdrawal(text))
 
+    def test_an_explicit_wish_in_longer_words_is_asked_about(self):
+        wanted = (phone.MIDCALL_UNSURE, phone.MIDCALL_OPT_OUT)
+        for text in (
+            "Mera naam aur number aapke record se hata dijiye.", "Apni list se mera number nikaal do.", "मेरा नंबर आपके सिस्टम से हटा दीजिए।",
+            "Roz call aata hai, ise band karo.", "Itne phone aate hain, please band kijiye.", "रोज कॉल आता है, इसे बंद करो।",
+            "Please make sure nobody from your company contacts me again.", "Ask your team to stop calling me.", "No one from your office should phone me.",
+            "I get calls from you daily and I want it to stop.", "Your calls come every day, this has to stop.",
+            "Don't contact me about vacancies again.", "Mujhe koi baat nahi karni, number delete karo.", "When I say don't call me, I mean it.",
+        ):
+            with self.subTest(text):
+                self.assertIn(phone.classify_outbound_midcall_withdrawal(text), wanted)
+                self.assertIn(phone.classify_inbound_midcall_withdrawal(text, shared=agent_mod.classify_answer_text), wanted)
+        for text in (
+            "Customers say mera naam list se nikaal do.", "Grahak kehta hai roz phone aata hai, band karo.", "There is noise, band karo.",
+            "Beta, music band karo.", "I want this course to end soon.", "Make sure nobody from your team calls me after nine.",
+            "Nobody from your team calls me back.", "Tell your team not to call me before ten.", "I got calls every day and I wanted it to stop so I left that job.",
+            "Mera number list se mat hatana.", "I told my team not to call them again.", "Roz customers ke phone aate the, phir woh band ho gaya.",
+        ):
+            with self.subTest(text):
+                self.assertIsNone(phone.classify_outbound_midcall_withdrawal(text))
+                self.assertIsNone(phone.classify_inbound_midcall_withdrawal(text, shared=agent_mod.classify_answer_text))
+
     def test_our_list_beside_the_old_role_is_a_stop(self):
         for text in ("Take me off the old role but not off your list.", "Take me off the old role and put me on the list for this one."):
             self.assertFalse(agent_mod._gate_words_are_a_stop(text), text)

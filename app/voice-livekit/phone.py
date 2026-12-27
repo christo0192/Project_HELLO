@@ -868,7 +868,10 @@ _NOTHING_AGAINST_RE = re.compile(
 _RECORD_FINE_RE = re.compile(
     rf"{_RECORD}(?: (?:is|it|this|the|call|this call|and|also|that's))* (?:(?:totally|absolutely|perfectly) )?(?:fine|okay|ok|alright|no problem|no issues?)\b|"
     rf"\b(?:fine|okay|ok|alright|comfortable|good|agree|no (?:problem|issues?|objection)|consent) (?:with|to|for|about|in) (?:(?:the|this|that|you|your|being|call|it) )*{_RECORD}|"
-    rf"\byou (?:can|may) (?:\w+ )?{_RECORD}", re.IGNORECASE)
+    rf"\byou (?:can|may) (?:\w+ )?{_RECORD}|"
+    # "Haan, aap record kar sakte ho", "recording se koi problem nahi", "record kijiye".
+    rf"{_RECORD} (?:(?:call )?(?:kar|karna|karne) )?(?:sakte|sakti|lo|lijiye|lijie|lena|do|dijiye|karo|karlo|kijiye|kijie|kariye|karein|karen|kar lo|chalu (?:kar(?:o| do)|rakh\w*)|theek hai|thik hai|sahi hai|chaleg[ai]|manzoor)\b(?! (?:mat|nahi|nahin|na)\b)|"
+    rf"{_RECORD} (?:(?:karne|hone) )?(?:se|mein|me|par|pe|ki|ka|ke liye)? ?(?:(?:mujhe|humein|to|toh|bhi) )*(?:koi )?(?:problem|dikkat|issue|pareshani|objection|aitraa?z|etraa?z|taklif|harz|baat) (?:nahi|nahin|nhi)\b", re.IGNORECASE)
 
 
 # "I'm good, and how is your day?" says how somebody feels. It answers no
@@ -11502,7 +11505,8 @@ def classify_inbound_midcall_withdrawal(
         return MIDCALL_UNSURE  # a time beside "remove my number" changes nothing
     if found is None and phone_inbound.asks_and_orders(value) and not phone_inbound.tells_of_others(value):
         return MIDCALL_UNSURE
-    if found is None and phone_inbound.wants_no_contact(value) and not is_callback_request(value):
+    if found is None and (phone_inbound.wants_no_contact(value) or phone_inbound.wishes_us_gone(value)) and (
+            not is_callback_request(value)):
         return MIDCALL_UNSURE
     if found is None and shared is not None and phone_inbound.heard_as_a_stop(
             text, shared, during=True) and (
@@ -12145,6 +12149,8 @@ def classify_outbound_midcall_withdrawal(text: Any) -> str | None:
         return MIDCALL_UNSURE
     if found is None and not phone_inbound.tells_of_others(value) and (
             phone_inbound.reproaches_us_for_the_calls(value) or phone_inbound.wants_it_done(value)):
+        return MIDCALL_UNSURE
+    if found is None and phone_inbound.wishes_us_gone(value) and not is_callback_request(value):
         return MIDCALL_UNSURE
     if found is None and not is_callback_request(value):
         # "I'm at a wedding, everybody is waiting, don't call me again, okay?"
