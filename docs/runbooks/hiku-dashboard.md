@@ -103,7 +103,7 @@ the exception, because a reader opens it under their own system theme.
 ### Manual visual checklist (browser required — **no screenshots claimed**)
 
 Because no browser binary exists in this environment, the following must be
-verified by the owner/reviewer in a real browser (Vercel preview or local
+verified by the owner/reviewer in a real browser (Vercel preview from a branch named `preview/...`, or local
 `npm run dev`):
 
 - [ ] 1440px desktop: sidebar + topbar, Workspace/Operations groups,

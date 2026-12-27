@@ -99,6 +99,7 @@ import {
 } from '../lib/phone-runtime/health.js';
 import { wake } from '../lib/wake-bus.js'; // M045 S3
 import { inboundServerRuntime } from '../integrations/livekit-phone-inbound/server/runtime.js'; // M065
+import { describePhoneInboundConfig, loadPhoneInboundConfig } from '../integrations/plivo-callback/config.js'; // M065
 import {
   createPhoneDueRpcReader,
   type PhoneDueGateAnswer,
@@ -279,7 +280,7 @@ export interface PhoneApiDeps {
   stuckSessions?: () => Promise<number>;
   /** M065. Injected health of the inbound call server. Production asks the process's own runtime. */
   inboundServerHealth?: () => Promise<Record<string, unknown> | null>;
-  /** M065. The settings of the inbound bridge, as booleans and counts. Null until the bridge is in this build. */
+  /** M065. The settings of the inbound bridge, as booleans and counts. Production reads the process's own settings. */
   inboundBridgeHealth?: () => Record<string, unknown> | null;
 }
 
@@ -317,7 +318,11 @@ export function createPhoneApiRouter(deps: PhoneApiDeps = {}): Router {
   const inboundServerHealth = deps.inboundServerHealth
     ?? (deps.stores ? async () => null : () => inboundServerRuntime().health());
   const inboundBridgeHealth = (): Record<string, unknown> | null => {
-    try { return deps.inboundBridgeHealth?.() ?? null; } catch { return null; }
+    try {
+      return deps.inboundBridgeHealth
+        ? deps.inboundBridgeHealth()
+        : describePhoneInboundConfig(loadPhoneInboundConfig(deps.configSource ?? process.env));
+    } catch { return null; }
   };
   const config = () => loadPhoneScreeningConfig(deps.configSource ?? process.env);
   const now = (): Date => deps.now?.() ?? new Date();
