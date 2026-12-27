@@ -67,6 +67,16 @@ import {
   type WhatsappLane,
   type WhatsappTemplateKey,
 } from './texts.js';
+import {
+  NATURAL_ASK_CALL,
+  NATURAL_ASK_NOW,
+  NATURAL_FALLBACK,
+  NATURAL_FALLBACK_COLD,
+  NATURAL_TEXT_CODES,
+  naturalVoiceOf,
+  roleLines,
+  type NaturalVoice,
+} from './texts-natural.js';
 
 /** M063: one row of a pick list (an interactive list message): the slot and the row's title. */
 export interface ListRow {
@@ -108,6 +118,12 @@ export function parseButtonPayload(payload: unknown): { choice: WhatsappChoice; 
   const choice = m[1] as WhatsappChoice;
   if (!CHOICES.includes(choice) || !UUID.test(m[2]!)) return null;
   return { choice, threadId: m[2]! };
+}
+
+/** M066: the application a "which one is this about?" button names; null when it is not such a payload. */
+export function parseRolePayload(payload: unknown): { role: 'a' | 'b' | 'c'; threadId: string } | null {
+  const m = typeof payload === 'string' && payload.length <= 100 ? /^wa1:role([abc]):([0-9a-f-]{36})$/.exec(payload) : null;
+  return m !== null && UUID.test(m[2]!) ? { role: m[1] as 'a' | 'b' | 'c', threadId: m[2]! } : null;
 }
 
 const COLD_BUTTONS: readonly WhatsappButton[] = Object.freeze([
@@ -188,6 +204,39 @@ function bookReply(code: string): OutgoingReply | null {
 export interface RenderContext {
   /** The public booking page (`<first WEB_ORIGIN>/book`) while it is open; null otherwise. */
   bookUrl?: string | null;
+  /**
+   * M066: which words the stored code was sent with (0260 `voice`): 'en' = the natural-chat words. Absent or
+   * null: the words of its day. Only the three "I did not understand" codes have two wordings.
+   */
+  voice?: string | null;
+  /** M066, the staff panel: the voice of each message by id (0260 `whatsapp_natural_voices`). */
+  voices?: Readonly<Record<string, NaturalVoice>>;
+}
+
+/** M066: the natural-chat replies: the `nat_*` codes, and the old fallback codes sent with the new words. */
+function naturalReply(code: string, voice: NaturalVoice | null, handoffContact: string | null, chatText: string | null): OutgoingReply | null | undefined {
+  if (voice !== null) {
+    if (code === 'fallback') return { kind: 'text', body: withHandoff(NATURAL_FALLBACK, handoffContact) };
+    if (code === 'fallback_buttons') return { kind: 'buttons', body: withHandoff(NATURAL_FALLBACK_COLD, handoffContact), buttons: COLD_BUTTONS };
+    if (code === 'lexy_fallback') return { kind: 'text', body: NATURAL_FALLBACK };
+  }
+  if (!code.startsWith('nat_')) return undefined;
+  const text = Object.hasOwn(NATURAL_TEXT_CODES, code) ? NATURAL_TEXT_CODES[code] : undefined;
+  if (text !== undefined) return { kind: 'text', body: text };
+  if (code === 'nat_fb_b') return { kind: 'buttons', body: NATURAL_FALLBACK_COLD, buttons: COLD_BUTTONS };
+  if (code === 'nat_call') return { kind: 'buttons', body: NATURAL_ASK_CALL, buttons: COLD_BUTTONS };
+  if (code === 'nat_now') return { kind: 'buttons', body: NATURAL_ASK_NOW, buttons: TAP_BUTTONS };
+  if (code === 'nat_role') {
+    // The finished text (question and numbered titles) is stored like a chat reply; one button per title.
+    const body = typeof chatText === 'string' ? chatText.trim() : '';
+    if (body === '') return null;
+    const buttons = roleLines(body).map((l): WhatsappButton => ({
+      label: l.line.slice(0, 20).trim(),
+      choice: l.slot === 1 ? 'rolea' : l.slot === 2 ? 'roleb' : 'rolec',
+    }));
+    return buttons.length === 0 ? { kind: 'text', body } : { kind: 'buttons', body, buttons };
+  }
+  return null;
 }
 
 /**
@@ -200,6 +249,10 @@ export function renderReply(
   chatText?: string | null,
   ctx: RenderContext = {},
 ): OutgoingReply | null {
+  if (typeof code === 'string') {
+    const natural = naturalReply(code, naturalVoiceOf(ctx.voice), handoffContact, chatText ?? null);
+    if (natural !== undefined) return natural;
+  }
   if (typeof code === 'string' && code.startsWith('lexy_')) {
     return lexyReply(code, { bookUrl: ctx.bookUrl ?? null });
   }
@@ -288,7 +341,7 @@ export function panelText(
   const key = kind === 'template' ? templateKeyOf(code) : null;
   if (key === 'warm' || key === 'cold') return renderTemplateBody(key as WhatsappLane, firstName ?? '', jobTitle ?? '');
   if (key !== null) return renderTemplateBodyFor(key, firstName ?? '', jobTitle ?? '');
-  if (code === 'chat' || code === 'chat_tap' || code === 'staff') return text ?? '';
+  if (code === 'chat' || code === 'chat_tap' || code === 'staff' || code === 'nat_role') return text ?? '';
   const r = renderReply(code, handoffContact, text, ctx);
   // The team still sees what the link message said while the booking page is closed.
   if (r === null && code === 'lexy_link') return `${LEXY_LINK_LINE_1} ${LEXY_BOOK_PATH}\n${LEXY_LINK_LINE_2}`;
@@ -356,7 +409,10 @@ export function panelMessages(
     const code = typeof r.code === 'string' ? r.code : null;
     const text = typeof r.text === 'string' ? r.text : null;
     const ours = r.from !== 'candidate';
-    const shown = ours ? panelText(kind, code, text, firstName, jobTitle, handoffContact, ctx) : (text ?? '');
+    const voice = ctx.voices !== undefined && Object.hasOwn(ctx.voices, r.id) ? ctx.voices[r.id] : undefined;
+    const shown = ours
+      ? panelText(kind, code, text, firstName, jobTitle, handoffContact, voice === undefined ? ctx : { ...ctx, voice })
+      : (text ?? '');
     const from: PanelFrom = r.from === 'christy' && lane === 'lexy' ? 'lexy' : (r.from as PanelFrom);
     out.push({
       id: r.id,
@@ -373,6 +429,16 @@ export function panelMessages(
     });
   }
   return out;
+}
+
+/** M066: the ids of our messages in a view's message list, at most 1,000 (for `naturalVoices`). */
+export function messageIdsOf(raw: unknown): string[] {
+  return (Array.isArray(raw) ? raw : [])
+    .flatMap((m) => {
+      const r = m !== null && typeof m === 'object' ? (m as Record<string, unknown>) : {};
+      return typeof r.id === 'string' && UUID.test(r.id) && typeof r.code === 'string' ? [r.id] : [];
+    })
+    .slice(-1000);
 }
 
 /** The panel body (W15; M052 every lane) from whatsapp_candidate_view(_v2): codes rendered, unknown shapes dropped. */

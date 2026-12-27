@@ -330,6 +330,31 @@ describe('TryItPanel', () => {
     expect(screen.queryByText(COPY.payOff)).toBeNull();
   });
 
+  it('M067: an admin sees which source and section an answer came from; an answer without one shows no such line', async () => {
+    api.tryBotKnowledge.mockResolvedValue({
+      ...reply, messages: [{ by: 'bot', text: 'We started in 2014.' }], items_given: [], pay_item_id: null, dropped: [{ text: 'It is a remote role.', reason: 'filter_all_jobs' }],
+      answer_from: [{ source: 'About us page', section: 'Who we are' }, { source: '', section: 'What we do' }],
+    });
+    render(<TryItPanel jobs={jobs} isAdmin />);
+    fireEvent.change(box(), { target: { value: 'Since when are you there?' } });
+    fireEvent.keyDown(box(), { key: 'Enter' });
+    expect(await screen.findByText('Answer from: About us page, Who we are')).toBeInTheDocument();
+    expect(screen.getByText('Answer from: What we do')).toBeInTheDocument();
+    expect(screen.queryByText(COPY.tryNoKnowledge)).toBeNull();
+    fireEvent.click(screen.getByText('1 sentence removed'));
+    expect(screen.getByText('Why: Jobs differ, and only a page for all jobs says it')).toBeInTheDocument();
+    // No source used, then sources that could not be read.
+    for (const more of [{ answer_from: [] }, { sources_unread: true as const }]) {
+      api.tryBotKnowledge.mockResolvedValue({ ...reply, messages: [{ by: 'bot', text: `Hello ${Object.keys(more)[0]}` }], items_given: [], dropped: [], ...more });
+      fireEvent.change(box(), { target: { value: 'Hello?' } });
+      fireEvent.keyDown(box(), { key: 'Enter' });
+      expect(await screen.findByText(`Hello ${Object.keys(more)[0]}`)).toBeInTheDocument();
+    }
+    expect(screen.getAllByText(/^Answer from:/)).toHaveLength(2);
+    expect(screen.getAllByText(COPY.tryNoKnowledge)).toHaveLength(2);
+    expect(screen.getByText(COPY.trySourcesUnread)).toBeInTheDocument();
+  });
+
   it('changing the bot, job or situation clears the chat with a note; Use does not', async () => {
     api.tryBotKnowledge.mockResolvedValue({ ...reply, dropped: [] });
     render(<TryItPanel jobs={jobs} />);

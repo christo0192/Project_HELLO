@@ -7,7 +7,7 @@
  * The runtime is checked through a recording stand-in for the two tick functions; the worker tests use the
  * real ones. Every id and text is invented.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatInput, ChatResult } from '../integrations/whatsapp/chat.js';
 import type { LexyChatInput, LexyChatResult } from '../integrations/whatsapp/lexy-chat.js';
 import {
@@ -219,5 +219,53 @@ describe('M057 workers: one read per turn, parity on any failure', () => {
     const failed = await run(knowledgeReader(async () => ({ status: 'db_error' })));
     expect(failed.inputs).toEqual(today.inputs);
     expect(failed.logs).toEqual([['whatsapp_lexy_chat_knowledge_unread', { code: 'db_error' }], ['whatsapp_lexy_chat_knowledge_unread', { code: 'db_error' }]]);
+  });
+});
+
+const LIVE_PAGES = { status: 'ok', enabled: true, pages: [{ id: id(70), title: 'Who we are', text: 'We started in 2014.', one_job: false, source_id: id(71) }] };
+
+describe('M067 (S25): the runtime reads sections only while Sources is armed', () => {
+  beforeEach(() => { ticks.christy.length = 0; ticks.lexy.length = 0; resetKnowledgeUnreadLog(); });
+  function runtime(extra: NodeJS.ProcessEnv, sourceAnswer: () => Promise<Record<string, unknown>> = async () => LIVE_PAGES) {
+    const notes = async () => ({ status: 'ok', enabled: true, pay_allowed: false, website: null, items: [] });
+    const sourceTurns = { forThread: vi.fn(sourceAnswer), forInvite: vi.fn(sourceAnswer) };
+    const rt = createWhatsappRuntime({
+      env: { WHATSAPP_ENABLED: 'true', WHATSAPP_CHAT_ENABLED: 'true', WHATSAPP_ACCESS_TOKEN: 'invented', WHATSAPP_PHONE_NUMBER_ID: '100000000001', ...extra } as NodeJS.ProcessEnv,
+      store: new Proxy({}, { get: () => async () => ({ status: 'ok', items: [] }) }) as unknown as WhatsappStore,
+      lexyStore: new Proxy({}, { get: () => async () => ({ status: 'not_deployed', items: [] }) }) as unknown as LexyStore,
+      lexyPreflight: null, lexyBooking: () => ({ publicOn: false, bookUrl: null, requireR1Stage: false }),
+      client: { sendTemplate: vi.fn(), sendReply: vi.fn() } as never, knowledgeStore: { forThread: notes, forInvite: notes }, sourceTurns,
+      sources: { store: { checkClaim: async () => ({ ok: true, items: [] }) }, queue: { check: async () => undefined } } as never,
+    })!;
+    return { rt, sourceTurns };
+  }
+  const readOf = (deps: Record<string, unknown> | undefined) => deps?.knowledgeFor as ((x: string) => Promise<TurnKnowledge | undefined>) | undefined;
+  it('server switch unset or off, or Knowledge off: no section is ever read', async () => {
+    for (const extra of [{}, { WHATSAPP_SOURCES_ENABLED: 'false' }, { WHATSAPP_SOURCES_ENABLED: 'true', WHATSAPP_KNOWLEDGE_ENABLED: 'false' }]) {
+      const { rt, sourceTurns } = runtime(extra);
+      await rt.tickAll(); await rt.stop();
+      for (const deps of [ticks.christy.at(-1), ticks.lexy.at(-1)]) expect(await readOf(deps)?.('x')).toBeUndefined();
+      expect(sourceTurns.forThread).not.toHaveBeenCalled();
+      expect(sourceTurns.forInvite).not.toHaveBeenCalled();
+    }
+  });
+  it('switch on: Christy reads by thread, Lexy by invite, once per turn', async () => {
+    const { rt, sourceTurns } = runtime({ WHATSAPP_SOURCES_ENABLED: 'true' });
+    await rt.tickAll(); await rt.stop();
+    expect((await readOf(ticks.christy.at(-1))!('thread'))!.pages).toHaveLength(1);
+    expect((await readOf(ticks.lexy.at(-1))!('invite'))!.pages).toHaveLength(1);
+    expect(sourceTurns.forThread.mock.calls).toEqual([['thread']]);
+    expect(sourceTurns.forInvite.mock.calls).toEqual([['invite']]);
+  });
+  it('a failed read logs the bot\'s event with the code alone', async () => {
+    const { rt } = runtime({ WHATSAPP_SOURCES_ENABLED: 'true' }, async () => { throw new Error('https://private.example'); });
+    await rt.tickAll(); await rt.stop();
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'warn').mockImplementation((line: unknown) => { lines.push(String(line)); });
+    await readOf(ticks.christy.at(-1))!('thread');
+    await readOf(ticks.lexy.at(-1))!('invite');
+    spy.mockRestore();
+    expect(lines.map((l) => [JSON.parse(l).error_category, JSON.parse(l).error_type])).toEqual([['whatsapp_chat_sources_unread', 'threw'], ['whatsapp_lexy_chat_sources_unread', 'threw']]);
+    expect(lines.join('')).not.toContain('private');
   });
 });
