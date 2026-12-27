@@ -962,14 +962,14 @@ describe('CandidateDetailPage', () => {
       expect(word.closest('[data-status-badge]')).toHaveAttribute('data-status-badge', tone);
     });
 
-    it('N69: says why a planned call is on hold, and nothing when none is', async () => {
+    it('N69: says why a planned call is paused, and nothing when none is', async () => {
       const held = (whatsapp_hold?: 'no' | 'stop') => {
         const data = cycleIn('eligible', null);
         return { ...data, cycles: data.cycles.map((cycle) => ({ ...cycle, ...(whatsapp_hold ? { whatsapp_hold } : {}) })) };
       };
       for (const [hold, line] of [
-        ['no', 'On hold: we asked them on WhatsApp if they are still interested.'],
-        ['stop', 'On hold: we asked them on WhatsApp if we should stop all calls and messages.'],
+        ['no', 'Call paused: we asked them on WhatsApp if they are still interested.'],
+        ['stop', 'Call paused: we asked them on WhatsApp if we should stop all calls and messages.'],
       ] as const) {
         mockApi.getCandidatePhoneScreenings.mockResolvedValue(held(hold));
         const { unmount } = renderDetailPage('candidate-1', '?tab=overview');
@@ -979,7 +979,7 @@ describe('CandidateDetailPage', () => {
       mockApi.getCandidatePhoneScreenings.mockResolvedValue(held());
       renderDetailPage('candidate-1', '?tab=overview');
       await screen.findByRole('list', { name: 'Phone screening cycle history' });
-      expect(screen.queryByText(/On hold/)).toBeNull();
+      expect(screen.queryByText(/Call paused/)).toBeNull();
     });
 
     it('keeps the line about an opted-out candidate in ink: it is a rule, not a state', async () => {

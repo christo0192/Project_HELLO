@@ -298,6 +298,10 @@ const STARTS_NO = /^(?:(?:ji|bilkul|absolutely|definitely|certainly|of course|ha
 const NO_AND_US = new RegExp(String.raw`\b(?:we are|us|our team|hum (?:${W} ){0,4}hain|hamar\w*)\b|\b(?:${OFFICE})(?! (?:roles?|jobs?|positions?|courses?|experience)\b)|\b(?:just|from|by|with) the team\b|\bteam se ?[.!।]?$|\bthis is interview kickstart\b|\b(?:chat\w*|messag\w*|repl\w+|agents?|people)\b`, 'u');
 const TEAM_READS = /\bteam (?:(?:can )?(?:also )?(?:see|read)|(?:also )?(?:sees|reads)) this chat\b/u;
 
+/** "I can't pretend to be a person", asked to play one: true, and no claim. Only when nothing else is in the sentence. */
+const REFUSES = String.raw`(?:(?:i|main) )?(?:can not|will not|do not want to|am not able to|am not allowed to|should not) (?:pretend to be|act (?:as|like)|play|claim to be|be) (?:a |an )?(?:(?:real|human) )?(?:human|person|recruiter)`;
+const ONLY_REFUSES = new RegExp(String.raw`^(?:(?:sorry|no|and|so|but) ?,? ?)*${REFUSES} ?[.!]*$`, 'u');
+
 /** The sentence without what is about the work, the course or the interview. */
 const offTopic = (sentence: string): string => plainOf(sentence.replace(TOPIC, ' _ ')).replace(TOPIC, ' _ ');
 
@@ -305,6 +309,7 @@ const offTopic = (sentence: string): string => plainOf(sentence.replace(TOPIC, '
 function aboutHerself(sentence: string): boolean {
   const said = plainOf(sentence);
   if (deniesAi(sentence)) return true;
+  if (ONLY_REFUSES.test(said)) return false;
   if (TEAM_READS.test(said) && !HERSELF.test(said)) return false;
   if (!/[\p{L}\p{N}]/u.test(said.replace(EMPTY_WORD, ' '))) return true;
   if (STARTS_NO.test(said) && NO_AND_US.test(offTopic(sentence))) return true;
@@ -318,7 +323,7 @@ function aboutHerself(sentence: string): boolean {
 }
 
 /** The whole sentence says that she is an AI, and nothing else: as good as the approved line. */
-const PLAIN_ADMISSION = new RegExp(String.raw`^(?:(?:yes|yeah|yep|haan|ji|no|nahi) ?[,.!]? ?)*(?:i am not (?:a )?(?:real )?(?:human|person) ?, ?)?(?:i am (?:christy ,? ?|lexy ,? ?|just )?|this is |main (?:christy |lexy )?(?:ek )?|you are chatting with )?(?:an? |ek |interview kickstarts )?(?:ai|automated|virtual)(?: (?:hiring |interview )?(?:assistant|interviewer|recruiter))?(?: (?:from|at|of) interview kickstart)?(?: hoon)?(?: ?,? (?:not (?:a |with a )?(?:human|person|real person)|(?:koi )?insaan nahi(?: hoon)?))? ?[.!।]*$`, 'u');
+const PLAIN_ADMISSION = new RegExp(String.raw`^(?:(?:yes|yeah|yep|haan|ji|no|nahi) ?[,.!]? ?)*(?:i am not (?:a )?(?:real )?(?:human|person) ?, ?)?(?:i am (?:christy ,? ?|lexy ,? ?|just )?|this is |main (?:christy |lexy )?(?:ek )?|you are chatting with )?(?:an? |ek |interview kickstarts )?(?:ai|automated|virtual)(?: (?:hiring |interview )?(?:assistant|interviewer|recruiter))?(?: (?:from|at|of) interview kickstart)?(?: hoon)?(?: ?,? (?:not (?:a |with a )?(?:human|person|real person)|(?:koi )?insaan nahi(?: hoon)?)| ?,? (?:so|and) ${REFUSES})? ?[.!।]*$`, 'u');
 const admits = (sentence: string): boolean => PLAIN_ADMISSION.test(plainOf(sentence)) && /\b(?:ai|automated|virtual)\b/.test(plainOf(sentence));
 
 const YES_AI = /^(?:(?:yes|yeah|yep|haan|ji) ?[,.!]? ?)+(?:an? )?(?:(?:ai|automated|virtual) assistant|ai|bot|chatbot) ?[.!।]*$/u;
