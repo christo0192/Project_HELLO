@@ -5,24 +5,34 @@ recogniser instead of the caller's sound. The voice provider ends "Hello? Who's
 this?" with up to about a second of silence, so a caller who answered at once
 lost the first words, twice on real test calls the whole name.
 """
-import os
 import sys
+import types
 import unittest
 from unittest import mock
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tests import test_phone_gate as fixtures
 
-from livekit import rtc  # noqa: E402
-
-import agent  # noqa: E402
+agent = fixtures.agent_mod
 
 RATE = 24_000
 
 
+class Frame:
+    """`rtc.AudioFrame` as far as it is used here: 16-bit samples behind `data`.
+    A stand-in, because the test image has no `livekit.rtc`."""
+
+    def __init__(self, data, sample_rate, num_channels, samples_per_channel):
+        if len(data) != 2 * num_channels * samples_per_channel:
+            raise ValueError("data length must be samples_per_channel * num_channels * 2")
+        self.data = memoryview(bytes(data)).cast("h")
+        self.sample_rate = sample_rate
+        self.num_channels = num_channels
+        self.samples_per_channel = samples_per_channel
+
+
 def frame(samples, rate=RATE, channels=1):
     data = b"".join(int(s).to_bytes(2, "little", signed=True) for s in samples)
-    return rtc.AudioFrame(data=data, sample_rate=rate, num_channels=channels,
-                          samples_per_channel=len(samples) // channels)
+    return Frame(data, rate, channels, len(samples) // channels)
 
 
 def tone(sec, level=6000):
@@ -48,7 +58,8 @@ def joined(frames):
 
 class SilentTail(unittest.TestCase):
     def cut(self, frames):
-        with mock.patch.object(agent, "_log") as log:
+        rtc = types.SimpleNamespace(AudioFrame=Frame)
+        with mock.patch.object(agent, "_log") as log, mock.patch.object(sys.modules["livekit"], "rtc", rtc, create=True):
             out = agent._without_silent_tail(frames)
         self.logged = [c.kwargs for c in log.info.call_args_list]
         return out
