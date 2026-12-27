@@ -18,7 +18,7 @@
 --   "will let you know", "dekhte hain"                            one line, once in 7 days (nat_soft, nat_soft_cold)
 --
 -- THE HOLD is today's "Call me tomorrow" field (deferred_until of this cycle), so every dial path already honours it and
--- no dial rule changes. It is not counted as a put-off. It only ever makes a call later: it never places one, never
+-- one dial rule changes: a call the team books during this hold is placed (N103). It is not counted as a put-off. It only ever makes a call later: it never places one, never
 -- cancels a booking, never closes an application. A booking or "Call me now" ends it, as they end "Call me tomorrow".
 -- It stays when the switch goes off (they did ask for it).
 -- Calling hours, do not call, STOP, two calls a day and three per cycle: untouched.
@@ -36,16 +36,44 @@
 -- RE-DECLARED, each body as it was plus hunks marked 0261 that only add lines (the strip-back test takes them out again):
 --   from 0260: whatsapp_natural_voice_set, whatsapp_natural_switch_state, whatsapp_natural_kind, whatsapp_natural_open_ask,
 --              whatsapp_natural_wish, whatsapp_natural_pick, whatsapp_natural_route, whatsapp_natural_claim,
---              whatsapp_natural_lexy_claim, whatsapp_natural_settle,
+--              whatsapp_natural_lexy_claim, whatsapp_natural_settle, whatsapp_natural_ack_code,
 --              whatsapp_book_gate
+--   from 0246: whatsapp_book_ask, phone_whatsapp_gate
 --   one changed line, marked `ai line` (a reply with the AI line in front of it counts as its fixed text too):
 --              whatsapp_natural_history (0260), whatsapp_chat_claim (0235), whatsapp_lexy_chat_claim (0231)
 -- Lock order: threads of the number in id order (never a wait for a second one), then each engagement, as a booking does.
 --
--- APPLYING IT: columns with a constant default or none (no table is rewritten), one check constraint. Applies
--- twice. ROLLBACK: switch natural_times_on and natural_hinglish_on off.
+-- APPLYING IT: columns with a constant default or none (no table is rewritten), one check constraint. All its table locks
+-- are taken at the start, without waiting for one while holding another (N102). Applies twice. ROLLBACK: switch natural_times_on and natural_hinglish_on off.
 
 set local lock_timeout = '10s';
+
+-- @locks begin
+-- Every table this file changes is locked here, all four or none (N102). The functions that run every few seconds disagree
+-- about the order (the sender takes messages, then threads; an inbound message takes threads, then messages), so a
+-- migration that waits for one table while it holds another can deadlock with one of the two. This one never waits with a
+-- lock in its hands: when a table is busy the inner block gives back what it had, and it tries again. Once all four are
+-- held they stay held until this transaction commits.
+do $$
+declare
+  v_until timestamptz := clock_timestamp() + interval '45 seconds';
+begin
+  loop
+    begin
+      lock table screening_v2.whatsapp_messages, screening_v2.whatsapp_threads, screening_v2.whatsapp_control,
+                 screening_v2.whatsapp_control_events in access exclusive mode nowait;
+      exit;
+    exception when lock_not_available then
+      if clock_timestamp() >= v_until then
+        raise exception '0261: the WhatsApp tables were busy for 45 seconds. Nothing was changed; apply it again.'
+          using errcode = 'lock_not_available';
+      end if;
+    end;
+    perform pg_sleep(0.1);
+  end loop;
+end;
+$$;
+-- @locks end
 
 -- ═════════════════════════════════════════════════════════════════════════════════════════════
 -- §1. Schema and switch.
@@ -233,7 +261,8 @@ declare
   v_until timestamptz;
   v_held  boolean := false;
 begin
-  if p_until is null or p_now is null or p_until <= p_now or p_until > p_now + interval '7 days' then
+  if p_until is null or p_now is null or p_until <= p_now
+     or screening_v2.phone_ist_date(p_until) > screening_v2.phone_ist_date(p_now) + 7 then   -- days, not hours (N103)
     return false;
   end if;
   for v_id in
@@ -718,6 +747,8 @@ $$;
 -- N81: did they tap "Not interested" after this cycle's call was planned or booked, with nothing later that asks for a
 -- call? Later is: a press of "Call me now" that was not refused, a live booking made since (theirs or the team's), a new
 -- cycle. True: no call of this cycle goes out, whoever booked it, and the candidate page says why. Read only; no switch.
+-- The "no" counts from the moment we answered it: answer_at is when they tapped, tap_outcome_at when we handled the press, so
+-- a press just before the "no" would look later (N103).
 -- A cold lead is as today: after the "no" only a yes of theirs frees a call, so nothing else is looked at.
 create or replace function screening_v2.whatsapp_said_no(p_engagement_id uuid)
 returns boolean
@@ -730,7 +761,7 @@ as $$
     select 1 from screening_v2.phone_engagements e
       join screening_v2.ashby_application_links l on l.id = e.application_link_id
       join screening_v2.whatsapp_threads t on t.application_link_id = l.id
-      cross join lateral (select coalesce(t.answer_at, t.closed_at) as said_at) n
+      cross join lateral (select greatest(t.answer_at, t.closed_at) as said_at) n
      where e.id = p_engagement_id and t.lane in ('warm', 'cold') and t.answer = 'no'
        and (l.call_lane is not distinct from 'cold' or (
        e.created_at <= n.said_at
@@ -2098,7 +2129,8 @@ begin
      where id = v_thr.id;
     -- ▼ 0261 times settle
     -- a turn about a time ("after 6" in a longer talk): the offer; nothing in it to act on: the list, as before
-    if jsonb_typeof(a -> 'when') = 'object' then
+    -- pressed "Call me now" while she wrote: the press is the newer word (N103)
+    if jsonb_typeof(a -> 'when') = 'object' and not coalesce(v_thr.tap_at > p_claimed_at, false) then
       if screening_v2.whatsapp_natural_times_on() and screening_v2.whatsapp_book_on() then
         v_end := screening_v2.whatsapp_natural_when_time(p_thread_id, a -> 'when', coalesce((a ->> 'xpp')::boolean, false), p_now);
       end if;
@@ -2171,6 +2203,298 @@ begin
   end if;
   -- `again`: they wrote while it was written; the caller wakes the chat after the quiet wait
   return case when v_newer then v_res || jsonb_build_object('again', true) else v_res end;
+end;
+$$;
+
+create or replace function screening_v2.whatsapp_natural_ack_code(p_thread_id uuid, p_xpp boolean, p_now timestamptz)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_thr   screening_v2.whatsapp_threads%rowtype;
+  v_eng   screening_v2.phone_engagements%rowtype;
+  v_ap    screening_v2.phone_appointments%rowtype;
+  v_hold  jsonb;
+  v_today date := screening_v2.phone_ist_date(p_now);
+  v_n     integer;
+  v_other integer;
+  v_ring  text;
+begin
+  select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id;
+  select e.* into v_eng from screening_v2.phone_engagements e
+   where e.application_link_id = v_thr.application_link_id
+   and not (e.inbound_only and e.terminal_at is null)
+   order by e.cycle_number desc, e.created_at desc, e.id desc
+   limit 1;
+  if v_eng.id is null or v_eng.terminal_at is not null or v_thr.closed_reason is not null
+     or v_thr.opted_out_at is not null or v_thr.answer is not distinct from 'no' then
+    return 'nat_none';
+  end if;
+  v_hold := screening_v2.whatsapp_natural_hold(v_eng.id, p_now);
+  if v_hold is not null then
+    return case when v_hold ->> 'ask' = 'no' then 'confirm_no'
+                when v_hold ->> 'lane' = 'lexy' then 'lexy_confirm_stop' else 'confirm_stop' end;
+  end if;
+  if v_thr.lane = 'cold' and v_thr.answer is null then
+    return 'nat_call';
+  end if;
+  v_ring := screening_v2.whatsapp_natural_ringing(v_eng.id, p_now);
+  if v_ring in ('talking', 'calling') then
+    return null;
+  end if;
+  select ap.* into v_ap from screening_v2.phone_appointments ap
+   where ap.engagement_id = v_eng.id and ap.status in ('scheduled', 'confirmed') limit 1;
+  if v_ap.id is not null then
+    return case when v_ap.source = 'candidate_whatsapp'
+                then 'bkhave_' || to_char(v_ap.starts_at at time zone 'Asia/Kolkata', 'YYYYMMDDHH24MI')
+                else 'tap_booked' end;
+  end if;
+  -- the booking ladder's `closed`: number changed, do-not-call, dial or no-answer budget used, routed away
+  if screening_v2.whatsapp_book_check(p_thread_id, screening_v2.whatsapp_ist_at(p_now, 1, time '11:00'),
+                                      coalesce(p_xpp, false), p_now) = 'closed'
+     or not exists (select 1 from screening_v2.ashby_application_links l
+                      join screening_v2.ashby_job_mappings m on m.id = l.job_mapping_id
+                     where l.id = v_thr.application_link_id and m.status = 'enabled') then
+    return 'nat_none';
+  end if;
+  if (v_thr.deferral_cycle = v_eng.cycle_number and screening_v2.phone_ist_date(v_thr.deferred_until) > v_today)
+     or coalesce(screening_v2.whatsapp_book_gate(
+          v_eng.id, 'initial', greatest(p_now, screening_v2.whatsapp_ist_at(p_now, 0, time '20:59'))) = 'wa_deferred',
+          false) then
+    -- ▼ 0261 times ack
+    -- a hold of several days: "I'll call you tomorrow" would not be true (N103)
+    if v_thr.deferral_cycle = v_eng.cycle_number and screening_v2.phone_ist_date(v_thr.deferred_until) > v_today + 1 then
+      return 'nat_when';
+    end if;
+    -- ▲ 0261 times ack
+    return 'tomorrow';
+  end if;
+  -- the person's and the line's counted dials today (admission's predicate)
+  select count(*), count(*) filter (where a.engagement_id <> v_eng.id) into v_n, v_other
+    from screening_v2.phone_call_attempts a
+   where a.engagement_id in (select e2.id from screening_v2.phone_engagements e2
+                              where e2.candidate_id = v_eng.candidate_id
+                             union
+                             select e2.id from screening_v2.candidates c1
+                               join screening_v2.candidates c2 on c2.phone_e164 = c1.phone_e164
+                               join screening_v2.phone_engagements e2 on e2.candidate_id = c2.id
+                              where c1.id = v_eng.candidate_id)
+     and a.ist_date = v_today
+     and a.kind = any (array['initial', 'no_answer_retry', 'scheduled'])
+     and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred');
+  -- N85: one dial today on another application of the number is enough. A dropped call is taken up again whatever the count
+  if v_eng.state not in ('in_call', 'reconnecting')
+     and (v_n >= 2 or v_other >= 1 or (v_n >= 1 and screening_v2.phone_ist_date(v_eng.next_eligible_at) = v_today + 1)) then
+    return 'tap_tomorrow';
+  end if;
+  if not screening_v2.phone_ist_window_open(p_now) then
+    return 'tap_out_of_hours';
+  end if;
+  -- they pressed "Call me now" and it cannot go out now (N63)
+  return case when v_ring = 'waiting' then 'tap_soon' else 'nat_ack' end;
+end;
+$$;
+
+create or replace function screening_v2.whatsapp_book_ask(
+  p_thread_id uuid, p_slot timestamptz, p_exclude_phone_parsing boolean, p_now timestamptz)
+returns text
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_xpp  boolean := coalesce(p_exclude_phone_parsing, false);
+  v_code text := screening_v2.whatsapp_book_check(p_thread_id, p_slot, v_xpp, p_now);
+begin
+  -- ▼ 0261 times ask
+  -- "Shall I call you at 6 PM?": a due call does not ring before the time they named (N103)
+  if v_code = 'ok' and screening_v2.whatsapp_natural_times_on() then
+    perform screening_v2.whatsapp_natural_hold_until(p_thread_id, p_slot, false, p_now);
+  end if;
+  -- ▲ 0261 times ask
+  perform screening_v2.whatsapp_book_answer(p_thread_id, v_code, p_slot, 'ask', v_xpp, p_now);
+  return 'book_ask_' || v_code;
+end;
+$$;
+
+create or replace function screening_v2.phone_whatsapp_gate(
+  p_engagement_id uuid, p_kind text, p_now timestamptz)
+returns text
+language plpgsql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_ctl  screening_v2.whatsapp_control%rowtype;
+  v_eng  screening_v2.phone_engagements%rowtype;
+  v_link screening_v2.ashby_application_links%rowtype;
+  v_thr  screening_v2.whatsapp_threads%rowtype;
+  v_msg  screening_v2.whatsapp_messages%rowtype;
+  -- ▼ 0230 tap declare
+  v_tap  text;
+  -- ▲ 0230 tap declare
+  -- ▼ 0246 book declare
+  v_book text;
+  -- ▲ 0246 book declare
+begin
+  -- A reconnect has a person who already consented on the line: never gated.
+  if p_kind = 'reconnect' then
+    return 'ok';
+  end if;
+  if coalesce(current_setting('hiku.whatsapp_gate', true), '') = 'bypass' then
+    return 'ok';
+  end if;
+  -- NEVER ON: one primary-key read, then today's behaviour. ever_on_at is set the first time any
+  -- lane or the test mode is switched on and is never cleared (the cold_rule reset clears only the
+  -- cold and test marks, so threads keep their promise after it).
+  select * into v_ctl from screening_v2.whatsapp_control where control_key = 'default';
+  if not found or v_ctl.ever_on_at is null then
+    return 'ok';
+  end if;
+  select * into v_eng from screening_v2.phone_engagements where id = p_engagement_id;
+  if not found then
+    return 'ok';            -- admission's own checks answer for a missing row
+  end if;
+  select * into v_link from screening_v2.ashby_application_links where id = v_eng.application_link_id;
+  if not found then
+    return 'ok';
+  end if;
+  select * into v_thr from screening_v2.whatsapp_threads where application_link_id = v_link.id;
+
+  -- A STOP phrase inside a longer message holds the application until the candidate taps one of
+  -- the two confirmation buttons, at most 48 hours (then the reconcile closes it, W11).
+  if v_thr.id is not null and v_thr.pending_confirm = 'stop'
+     and v_thr.pending_confirm_at > p_now - make_interval(hours => screening_v2.whatsapp_question_hours()) then
+    return 'wa_confirm';
+  end if;
+  -- ▼ 0246 book gate
+  -- A WhatsApp booking at DIAL time (0246, whatsapp_book_gate): a booked dial is not placed once the person or the
+  -- line has two counted call attempts that IST day across their applications, nor after its slot ended; an
+  -- ordinary call waits like "Call me tomorrow" after a WhatsApp booking ended undialled. Null (no WhatsApp
+  -- booking on the cycle): the rules below, exactly as before.
+  v_book := screening_v2.whatsapp_book_gate(v_eng.id, p_kind, p_now);
+  if v_book is not null then
+    return v_book;
+  end if;
+  -- ▲ 0246 book gate
+  -- The candidate's own deferral wins on both lanes, over a Yes and over Call now (W13, F1), for every
+  -- kind but reconnect. Once it has passed: a warm cycle is dialled with no new notice (W12); a cold
+  -- one goes back to its rule (a Yes calls). A slot the candidate booked on a call is their later word
+  -- (a booked cycle refuses "tomorrow"), so it is kept; a slot booked by staff waits like Call now.
+  if v_thr.id is not null and v_thr.deferred_until is not null and v_thr.deferral_cycle = v_eng.cycle_number then
+    if v_thr.deferred_until > p_now
+       -- ▼ 0261 times gate
+       -- a call the team booked during a hold of ours is the later word: a hold is never set while a call is booked (N103)
+       and not (p_kind = 'scheduled' and coalesce(v_thr.times_hold_until = v_thr.deferred_until, false) and exists (
+             select 1 from screening_v2.phone_appointments ap
+              where ap.engagement_id = v_eng.id and ap.source = 'hr_manual'
+                and ap.status in ('scheduled', 'confirmed')))
+       -- ▲ 0261 times gate
+       and not (p_kind = 'scheduled' and exists (
+             select 1 from screening_v2.phone_appointments ap
+              where ap.engagement_id = v_eng.id and ap.source = 'candidate_voice'
+                and ap.status in ('scheduled', 'confirmed'))) then
+      return 'wa_deferred';
+    end if;
+    if v_link.call_lane is distinct from 'cold' then
+      return 'ok';
+    end if;
+  end if;
+
+  if v_link.call_lane = 'cold' then
+    -- THE COLD RULE (W1): every kind but reconnect.
+    if v_thr.id is null or screening_v2.whatsapp_never_asked(v_thr.id) then
+      if not screening_v2.whatsapp_cold_in_force(v_link.id, p_now) then
+        return 'ok';        -- cold WhatsApp not in force for this link: today's cold calling
+      end if;
+      if screening_v2.phone_engagement_reached_dials(v_eng.id) > 0 then
+        return 'ok';        -- a call already happened in this cycle (m12)
+      end if;
+      return 'wa_not_asked';
+    end if;
+    if v_thr.opted_out_at is not null or v_thr.closed_reason = 'whatsapp_opt_out' or v_thr.answer = 'no' then
+      return 'wa_declined';
+    end if;
+    if v_thr.answer = 'yes' then
+      return 'ok';
+    end if;
+    if screening_v2.phone_engagement_reached_dials(v_eng.id) > 0 then
+      return 'ok';
+    end if;
+    if v_thr.closed_reason = 'whatsapp_undeliverable' then
+      return 'wa_undeliverable';
+    end if;
+    if v_thr.closed_reason = 'whatsapp_no_reply' then
+      return 'wa_no_reply';
+    end if;
+    if v_thr.question_sent_at is null then
+      if exists (select 1 from screening_v2.whatsapp_messages m
+                  where m.thread_id = v_thr.id and m.purpose = 'cold_question'
+                    and m.status in ('queued', 'sending')) then
+        return 'wa_sending';
+      end if;
+      return 'wa_not_asked';
+    end if;
+    if v_thr.needs_team
+       or v_thr.question_sent_at > p_now - make_interval(hours => screening_v2.whatsapp_question_hours()) then
+      return 'wa_awaiting_yes';
+    end if;
+    return 'wa_no_reply';
+  end if;
+
+  -- THE WARM RULE (W2): only the first dial of a cycle is announced; booked callbacks never wait.
+  if p_kind not in ('initial', 'no_answer_retry') then
+    return 'ok';
+  end if;
+  if not screening_v2.whatsapp_warm_in_force(v_link.id, p_now) then
+    return 'ok';
+  end if;
+  -- One notice per cycle: once the cycle was dialled, or its notice went out on an earlier day, the
+  -- next dials (retries, another day) go without a new one.
+  if screening_v2.whatsapp_cycle_announced(v_eng.id, p_now) then
+    return 'ok';
+  end if;
+  if screening_v2.whatsapp_call_now_honoured(v_eng.id, p_now) then
+    return 'ok';            -- Call now skips the 10-minute wait
+  end if;
+  -- ▼ 0230 tap warm
+  -- "Call me now" (0230): an honoured tap skips the wait; a notice sent with the tap template waits
+  -- until its automatic call (whatsapp_tap_auto_at), whatever the switch. Null: the rule below decides.
+  v_tap := screening_v2.whatsapp_tap_gate(v_eng.id, p_now);
+  if v_tap is not null then
+    return v_tap;
+  end if;
+  -- ▲ 0230 tap warm
+  v_msg := screening_v2.whatsapp_governing_notice(v_eng.id, p_now);
+  if v_msg.id is not null then
+    if v_msg.status in ('sent', 'delivered', 'read') then
+      if v_msg.sent_at <= p_now - make_interval(mins => screening_v2.whatsapp_wait_minutes()) then
+        return 'ok';
+      end if;
+      return 'wa_wait';
+    end if;
+    if v_msg.status in ('failed', 'skipped', 'unknown') then
+      return 'ok';
+    end if;
+    -- queued or sending: held only while the sender is alive.
+    if screening_v2.whatsapp_sender_healthy(p_now) then
+      return 'wa_sending';
+    end if;
+    return 'ok';
+  end if;
+  -- wa_unsent only when the planner could plan this row now (F5): the sender runs, the dialler can
+  -- call (not halted, no test gate armed, calling hours open, fleet cap not reached) and it is not
+  -- past the notice cut-off.
+  if screening_v2.whatsapp_sender_healthy(p_now)
+     and p_now <= screening_v2.whatsapp_ist_at(p_now, 0, screening_v2.phone_ist_window_close_at()) - interval '30 minutes'
+     and not screening_v2.whatsapp_warm_hold(p_now) then
+    return 'wa_unsent';
+  end if;
+  return 'ok';              -- no notice can be planned now: call without a message
 end;
 $$;
 
@@ -2658,7 +2982,8 @@ begin
     select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
      where n.nspname = 'screening_v2'
        and (p.proname like 'whatsapp\_natural\_%' or p.proname like 'set\_whatsapp\_natural\_%'
-            or p.proname in ('whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_said_no', 'whatsapp_book_gate'))
+            or p.proname in ('whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_said_no', 'whatsapp_book_gate',
+                              'whatsapp_book_ask', 'phone_whatsapp_gate'))
   loop
     execute format('revoke all on function %s from public, anon, authenticated', f);
     execute format('grant execute on function %s to service_role', f);

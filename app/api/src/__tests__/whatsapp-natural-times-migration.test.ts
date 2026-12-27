@@ -84,6 +84,9 @@ const REDECLARED: [name: string, from: string, tags: string[]][] = [
   ['whatsapp_natural_claim', '0260', ['claim planned', 'claim', 'hinglish claim']],
   ['whatsapp_natural_lexy_claim', '0260', ['hinglish claim']],
   ['whatsapp_natural_settle', '0260', ['settle', 'settle end']],
+  ['whatsapp_natural_ack_code', '0260', ['ack']],
+  ['whatsapp_book_ask', '0246', ['ask']],
+  ['phone_whatsapp_gate', '0246', ['gate']],
   ['whatsapp_natural_history', '0260', ['ai line']],
   ['whatsapp_chat_claim', '0235', ['ai line']],
   ['whatsapp_lexy_chat_claim', '0231', ['ai line']],
@@ -98,6 +101,26 @@ describe('placement', () => {
 
   it('lock_timeout is its first statement', () => {
     expect(code(SQL).split('\n').find((l) => l.trim() !== '')).toBe("set local lock_timeout = '10s';");
+  });
+
+  it('N102: every table it changes is locked before the first change, all or none, never waiting', () => {
+    const from = SQL.indexOf('-- @locks begin\n');
+    const to = SQL.indexOf('-- @locks end\n');
+    const block = code(SQL.slice(from, to));
+    const changed = new Set([...code(SQL).matchAll(/^\s*(?:alter table|create (?:unique )?index [^;]*? on|create trigger [^;]*? on)\s+screening_v2\.(\w+)/gm)].map((m) => m[1]!));
+    const locked = /lock table ([\s\S]*?) in access exclusive mode nowait;/.exec(block)![1]!.split(',').map((t) => t.trim().replace('screening_v2.', ''));
+    expect(changed.size).toBe(4);
+    expect([...changed].sort()).toEqual([...locked].sort());
+    expect(code(SQL.slice(0, from)).trim()).toBe("set local lock_timeout = '10s';");
+    // the wait stands outside the block that holds the locks
+    expect(block.replace(/\s+/g, ' ')).toMatch(/exit; exception when lock_not_available then .* end if; end; perform pg_sleep\(0\.1\); end loop;/);
+    expect(code(SQL).match(/\block table\b/g)).toHaveLength(1);
+  });
+
+  it('no update or delete without a where: production refuses it for calls from the API', () => {
+    for (const n of declared(SQL)) {
+      for (const [stmt] of code(bodyIn(SQL, n)).matchAll(/\b(?:update\s+screening_v2\.\w+(?:\s+\w+)?\s+set|delete\s+from)\b[^;]*;/gi)) expect(stmt, n).toMatch(/\bwhere\b/i);
+    }
   });
 });
 
@@ -116,8 +139,8 @@ describe('the re-declared functions are their newest earlier body plus marked hu
     for (const n of NEW_FUNCTIONS) expect(before, n).not.toContain(`function screening_v2.${n}(`);
   });
 
-  it('N49: leaves the planner and every rule of a call alone', () => {
-    for (const n of ['whatsapp_plan', 'whatsapp_tap_press', 'schedule_phone_appointment', 'whatsapp_record_inbound', 'phone_whatsapp_gate',
+  it('N49: leaves the planner and every rule of a call alone (N103 adds one exception to the gate)', () => {
+    for (const n of ['whatsapp_plan', 'whatsapp_tap_press', 'schedule_phone_appointment', 'whatsapp_record_inbound',
       'phone_due_row_dialable', 'phone_due_sibling_blocked', 'phone_engagement_reached_dials', 'phone_route_admit', 'admit_phone_attempt']) {
       expect(declared(SQL), n).not.toContain(n);
     }
@@ -174,7 +197,8 @@ describe('the prod drift checks, the docker harness and CI', () => {
   const checks = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
   const DRIFT = ['whatsapp_natural_pick', 'whatsapp_natural_route', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim',
     'whatsapp_natural_settle', 'whatsapp_natural_hold_until', 'set_whatsapp_natural_part', 'set_whatsapp_natural_hinglish_switch',
-    'whatsapp_natural_settle_led', 'whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_said_no', 'whatsapp_book_gate'];
+    'whatsapp_natural_settle_led', 'whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_said_no', 'whatsapp_book_gate',
+    'whatsapp_natural_ack_code', 'whatsapp_book_ask', 'phone_whatsapp_gate'];
   it('appends its checks at the end, each token in the new body and in no earlier body', () => {
     const ours = checks.slice(-DRIFT.length).map((c) => /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c)!);
     expect(ours.map((m) => m[1])).toEqual(DRIFT);
@@ -199,6 +223,9 @@ describe('the prod drift checks, the docker harness and CI', () => {
     expect(HARNESS).toContain('-f /tmp/whatsapp-natural-times.sql');
     expect(HARNESS).toContain('run_sql whatsapp_natural_times_race.sql');
     expect(HARNESS).toContain('[ "$n" -eq 4 ]');
+    // N102: beside a worker in either order; given back between the tries; kept until the commit; gives up
+    for (const c of ['messages_threads threads_messages', 'given_back', 'kept', 'gives_up']) expect(HARNESS, c).toContain(c);
+    expect(HARNESS).toContain('[ "$n" -eq 5 ]');
     const CI = repoFile('.github/workflows/supabase-ci.yml');
     for (const f of ['whatsapp_natural_times_assert.sql', 'whatsapp_natural_times_race.sql']) {
       expect(CI.split(`      - 'app/supabase/tests/${f}'\n`).length - 1, f).toBe(2);
@@ -210,7 +237,7 @@ describe('the prod drift checks, the docker harness and CI', () => {
     expect(A).toMatch(/\nbegin;\n/);
     expect(A.trimEnd().endsWith('rollback;')).toBe(true);
     expect(A).toContain('\n-- @helpers here\n');
-    for (const s of ['T00_N47_switch', 'T01_N47_times_off', 'T02_N16_window', 'T08_soft_no', 'T09_N63_hold', 'T10_N47_hinglish', 'T11_N70_ai_line']) {
+    for (const s of ['T00_N47_switch', 'T01_N47_times_off', 'T02_N16_window', 'T08_soft_no', 'T09_N63_hold', 'T10_N47_hinglish', 'T11_N70_ai_line', 'T15_N103']) {
       expect(A, s).toContain(`'${s}'`);
     }
   });

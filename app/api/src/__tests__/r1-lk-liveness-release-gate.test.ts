@@ -665,6 +665,9 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'whatsapp_lexy_chat_claim',
       'whatsapp_said_no',
       'whatsapp_book_gate',
+      'whatsapp_natural_ack_code',
+      'whatsapp_book_ask',
+      'phone_whatsapp_gate',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

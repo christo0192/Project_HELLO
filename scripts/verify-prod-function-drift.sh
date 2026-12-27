@@ -185,7 +185,8 @@
 # 0261 (M066, everyday times). It re-declares functions of 0260 and both chat claims (0231, 0235) with marked hunks,
 # each pinned on a word its earlier bodies do not have; the new functions a missing one of which would let a call go
 # out too early, or a switch fail, are pinned too. N81: the read behind "not interested" and the booking rules at dial
-# time, which ask it. Appended at the end only.
+# time, which ask it. N103: the answer to a bare "ok" during a long hold, the question about an exact time (which holds)
+# and the gate (a call the team books during a hold is placed). Appended at the end only.
 #
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
@@ -383,6 +384,9 @@ CHECKS=(
   "screening_v2.whatsapp_lexy_chat_claim(timestamptz,integer,integer)|wm.led"
   "screening_v2.whatsapp_said_no(uuid)|answer_at"
   "screening_v2.whatsapp_book_gate(uuid,text,timestamptz)|whatsapp_said_no"
+  "screening_v2.whatsapp_natural_ack_code(uuid,boolean,timestamptz)|nat_when"
+  "screening_v2.whatsapp_book_ask(uuid,timestamptz,boolean,timestamptz)|whatsapp_natural_hold_until"
+  "screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)|times_hold_until"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

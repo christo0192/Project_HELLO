@@ -243,14 +243,15 @@ begin
   perform _wn.ok(s, 'unread_not_due_is_chat', q -> 'actions' ? 'chat' and _wn.all_replies(e) = 0 and (_wn.thread(e)).deferred_until is null, q::text);
   perform _wn.quiet();
 
-  -- an exact time only this reader knows is asked back, never booked, never held
+  -- an exact time only this reader knows is asked back and never booked; a due call waits for it (N103)
   d := d + 3; e := _wn.warm_on('wt-t03h', '03008', d);
   q := _wn.whens(e, '28 dec 5 pm', jsonb_build_object('k', 'at', 'slot', _wn.s12(_wn.ist(d + 2, '17:00'))), _wn.at(d, 10));
-  perform _wn.ok(s, 'exact_is_asked', _wn.last_reply(e) = 'bkask_' || _wn.s12(_wn.ist(d + 2, '17:00')) and _wn.appts(e) = 0 and (_wn.thread(e)).deferred_until is null, _wn.last_reply(e));
-  -- booking switched off: nothing of this
+  perform _wn.ok(s, 'exact_is_asked', _wn.last_reply(e) = 'bkask_' || _wn.s12(_wn.ist(d + 2, '17:00')) and _wn.appts(e) = 0 and (_wn.thread(e)).deferred_until = _wn.ist(d + 2, '17:00')
+    and _wn.gate(e, _wn.ist(d + 2, '16:59')) = 'wa_deferred' and _wn.gate(e, _wn.ist(d + 2, '17:00')) = 'ok', _wn.last_reply(e));
+  -- booking switched off: nothing of this, the hold stays as it was
   perform _wn.book(false);
   q := _wn.whens(e, 'after 6', _wn.win(_wn.ist(d, '18:00'), _wn.ist(d, '21:00')), _wn.at(d, 14));
-  perform _wn.ok(s, 'booking_off', q -> 'actions' ? 'chat' and (_wn.thread(e)).deferred_until is null, q::text);
+  perform _wn.ok(s, 'booking_off', q -> 'actions' ? 'chat' and (_wn.thread(e)).deferred_until = _wn.ist(d + 2, '17:00'), q::text);
   -- codes from outside the format are dropped
   perform _wn.book(true);
   perform _wn.ok(s, 'bad_slots', screening_v2.whatsapp_natural_time_of(_wn.wish_item('x', '{"k":"win","from":"202613011800","to":"2026"}')) is null
@@ -724,6 +725,155 @@ end;
 $$;
 
 -- ═════════════════════════════════════════════════════════════════════
+-- T15 (N103) the findings of the review: "not interested" beside a press, far days, exact times, long holds, the team's
+-- booking, a meeting, a press while the bot writes
+-- ═════════════════════════════════════════════════════════════════════
+create function _wn.sec(p_day integer, p_min integer, p_sec integer) returns timestamptz language sql immutable as $$
+  select _wn.at(p_day, p_min) + make_interval(secs => p_sec);
+$$;
+-- A button tapped at p_at that we handle at p_now.
+create function _wn.late_btn(p_eng uuid, p_choice text, p_at timestamptz, p_now timestamptz, p_more jsonb default '{}') returns jsonb language sql as $$
+  select _wn.item(p_eng, jsonb_build_object('kind', 'button', 'choice', p_choice, 'label', p_choice, 'thread_hint', _wn.tid(p_eng),
+    'nat', '{"v":1}'::jsonb) || p_more, p_at, p_now);
+$$;
+create function _wn.far(p_eng uuid, p_until timestamptz, p_at timestamptz) returns jsonb language plpgsql as $$
+declare q jsonb;
+begin
+  q := _wn.whens(p_eng, 'not before that day', jsonb_build_object('k', 'refused', 'why', 'too_far', 'hold', _wn.s12(p_until)), p_at);
+  perform _wn.send_all(p_at);
+  return q;
+end;
+$$;
+do $$
+declare s constant text := 'T15_N103'; e uuid; b uuid; d integer := 1500; n integer := 0; q jsonb; it jsonb; k text; m boolean; f text; at17 timestamptz; c text;
+  press constant jsonb := '{"tap":true,"label":"Call me now"}';
+begin
+  -- B1: the call of the team at 17:00; a press and a "no" within seconds. The "no" is our last word, so the call does not go out
+  foreach m in array array[false, true] loop foreach k in array array['press_then_no', 'late_no', 'late_press'] loop
+    d := d + 4; n := n + 1; f := concat_ws('/', 'B1', case when m then 'on' else 'off' end, k); at17 := _wn.ist(d, '17:00');
+    e := _wn.warm('wt-t15' || n, '15' || (100 + n), _wn.at(d, 0)); perform _wn.on(m); perform _wn.book(true); perform _wn.tap(true);
+    perform _wn.booked(e, at17, 'hr_manual', _wn.at(d, 5));
+    if k = 'late_press' then
+      perform _wn.late_btn(e, 'no', _wn.sec(d, 20, 5), _wn.sec(d, 20, 6));
+      q := _wn.late_btn(e, 'yes', _wn.sec(d, 20, 2), _wn.sec(d, 20, 9), press);
+    else
+      perform _wn.late_btn(e, 'yes', _wn.sec(d, 20, 3), _wn.sec(d, 20, 6), press);
+      q := _wn.late_btn(e, 'no', _wn.sec(d, 20, case k when 'late_no' then 1 else 4 end), _wn.sec(d, 20, 9));
+      perform _wn.ok(s, f || '/told', _wn.last_reply(e) = 'not_interested', _wn.last_reply(e));
+    end if;
+    perform _wn.send_all(_wn.at(d, 21));
+    perform _wn.ok(s, f || '/not_called', _wn.gate(e, at17, 'scheduled') = 'wa_declined' and _wn.dial(e, 'scheduled', at17) <> 'ok'
+      and screening_v2.whatsapp_said_no(e) and (_wn.thread(e)).needs_team, _wn.gate(e, at17, 'scheduled') || q::text);
+    perform _wn.late_btn(e, 'yes', _wn.at(d, 30), _wn.at(d, 30), press);
+    perform _wn.ok(s, f || '/newer_press', _wn.gate(e, at17, 'scheduled') = 'ok' and _wn.dial(e, 'scheduled', at17) = 'ok' and _wn.last_reply(e) = 'tap_booked', _wn.gate(e, at17, 'scheduled'));
+    perform _wn.quiet();
+  end loop; end loop;
+
+  -- B2: a far day counts in days: said at 08:30 for seven days on
+  foreach k in array array['7', '8'] loop
+    d := d + 12; n := n + 1; e := _wn.warm_on('wt-t15' || n, '15' || (100 + n), d);
+    q := _wn.far(e, _wn.ist(d + 1 + k::integer, '09:00'), _wn.ist(d + 1, '08:30'));
+    c := 'B2/' || k || '_days';
+    perform _wn.ok(s, c, (_wn.thread(e)).deferred_until is not distinct from case when k = '7' then _wn.ist(d + 8, '09:00') end, q::text);
+    perform _wn.ok(s, c || '/that_morning', (_wn.gate(e, _wn.ist(d + 1, '09:30')) = 'wa_deferred') = (k = '7')
+      and (_wn.dial(e, 'initial', _wn.ist(d + 1, '09:30')) = 'ok') = (k = '8'), _wn.gate(e, _wn.ist(d + 1, '09:30')));
+    perform _wn.ok(s, c || '/until', k = '8' or (_wn.gate(e, _wn.ist(d + 8, '08:59')) = 'wa_deferred' and _wn.gate(e, _wn.ist(d + 8, '09:01')) = 'ok'));
+    perform _wn.quiet();
+  end loop;
+
+  -- B3: a named exact time holds until then while our question is open
+  foreach k in array array['strict', 'everyday', 'unanswered', 'tap', 'other_time', 'now', 'times_off', 'team_booked'] loop
+    d := d + 4; n := n + 1; f := 'B3/' || k; e := _wn.warm_on('wt-t15' || n, '15' || (100 + n), d);
+    if k = 'times_off' then perform _wn.times(false); end if;
+    if k = 'team_booked' then perform _wn.booked(e, _wn.ist(d, '17:00'), 'hr_manual', _wn.at(d, 5)); end if;
+    if k = 'everyday' then
+      q := _wn.whens(e, '6', jsonb_build_object('k', 'at', 'slot', _wn.s12(_wn.ist(d, '18:00'))), _wn.at(d, 40));
+    else
+      q := _wn.item(e, jsonb_build_object('text', 'call me at 6 pm', 'class', 'other', 'nat', '{"v":1}'::jsonb,
+        'book', jsonb_build_object('kind', 'at', 'slot', _wn.s12(_wn.ist(d, '18:00')))), _wn.at(d, 40));
+    end if;
+    perform _wn.send_all(_wn.at(d, 40));
+    if k = 'times_off' then
+      perform _wn.ok(s, f, _wn.gate(e, _wn.at(d, 50)) = 'ok' and (_wn.thread(e)).deferred_until is null and _wn.last_reply(e) like 'bkask%', _wn.last_reply(e));
+    elsif k = 'team_booked' then
+      perform _wn.ok(s, f, (_wn.thread(e)).deferred_until is null and _wn.gate(e, _wn.ist(d, '17:00'), 'scheduled') = 'ok', _wn.last_reply(e));
+    else
+      perform _wn.ok(s, f || '/asked', _wn.last_reply(e) like 'bkask%' and _wn.appts(e) = 0, _wn.last_reply(e));
+      perform _wn.ok(s, f || '/held', _wn.gate(e, _wn.at(d, 50)) = 'wa_deferred' and _wn.dial(e, 'initial', _wn.at(d, 50)) <> 'ok'
+        and _wn.gate(e, _wn.ist(d, '17:59')) = 'wa_deferred' and _wn.gate(e, _wn.ist(d, '18:01')) = 'ok', _wn.gate(e, _wn.at(d, 50)));
+      case k
+        when 'unanswered' then
+          perform _wn.beat(_wn.ist(d, '18:01'));
+          perform _wn.ok(s, f, _wn.dial(e, 'initial', _wn.ist(d, '18:01')) = 'ok', _wn.dial(e, 'initial', _wn.ist(d, '18:01')));
+        when 'tap' then
+          perform _wn.at_btn(e, _wn.ist(d, '18:00'), _wn.at(d, 60)); perform _wn.send_all(_wn.at(d, 60));
+          perform _wn.ok(s, f, _wn.appts(e) = 1 and (_wn.thread(e)).deferred_until is null and _wn.gate(e, _wn.ist(d, '18:00'), 'scheduled') = 'ok'
+            and _wn.last_reply(e) like 'bkok%', _wn.last_reply(e));
+        when 'other_time' then
+          perform _wn.whens(e, '4', jsonb_build_object('k', 'at', 'slot', _wn.s12(_wn.ist(d, '16:00'))), _wn.at(d, 60));
+          perform _wn.ok(s, f, (_wn.thread(e)).deferred_until = _wn.ist(d, '16:00'), (_wn.thread(e)).deferred_until::text);
+        when 'now' then
+          q := _wn.say(e, 'now', _wn.at(d, 60));
+          perform _wn.ok(s, f, _wn.gate(e, _wn.at(d, 60)) = 'ok' and _wn.last_reply(e) = 'tap_calling' and _wn.untrue(e, _wn.at(d, 60)) is null, q::text);
+        else null;
+      end case;
+    end if;
+    perform _wn.quiet();
+  end loop;
+
+  -- B4: during a hold of several days nobody is told "tomorrow"; on its last day before, they are
+  foreach k in array array['ok', 'yes', 'want', 'no'] loop foreach m in array array[false, true] loop
+    d := d + 9; n := n + 1; f := concat_ws('/', 'B4', k, case when m then 'day_before' else 'days_before' end); e := _wn.warm_on('wt-t15' || n, '15' || (100 + n), d);
+    perform _wn.far(e, _wn.ist(d + 5, '09:00'), _wn.at(d, 40));
+    q := _wn.say(e, k, _wn.at(d + case when m then 4 else 1 end, 100)); perform _wn.send_all(_wn.at(d + case when m then 4 else 1 end, 100));
+    perform _wn.ok(s, f, _wn.last_reply(e) = case when m then 'tomorrow' else 'nat_when' end
+      and _wn.untrue(e, _wn.at(d + case when m then 4 else 1 end, 100)) is null, _wn.last_reply(e) || q::text);
+    perform _wn.ok(s, f || '/still_held', _wn.gate(e, _wn.ist(d + 4, '20:00')) = 'wa_deferred');
+    perform _wn.quiet();
+  end loop; end loop;
+
+  -- B5: a call the team books during a hold of ours is placed; "Call me tomorrow" keeps its rule
+  foreach k in array array['hr_manual', 'candidate_voice', 'system_deferral', 'call_me_tomorrow', 'hold_then_tomorrow'] loop
+    d := d + 9; n := n + 1; f := 'B5/' || k; e := _wn.warm_on('wt-t15' || n, '15' || (100 + n), d);
+    if k <> 'call_me_tomorrow' then perform _wn.far(e, _wn.ist(d + 5, '09:00'), _wn.at(d, 40)); end if;
+    if k like '%tomorrow' then perform _wn.say(e, 'tomorrow', _wn.at(d, 50)); perform _wn.send_all(_wn.at(d, 50)); end if;
+    at17 := case when k like '%tomorrow' then _wn.ist(d, '17:00') else _wn.ist(d + 1, '11:00') end;
+    q := _wn.booked(e, at17, case when k like '%tomorrow' then 'hr_manual' else k end, _wn.at(d, 90));
+    perform _wn.ok(s, f || '/booked', q ->> 'status' = 'ok', q::text);
+    perform _wn.ok(s, f, (_wn.gate(e, at17, 'scheduled') = 'ok') = (k in ('hr_manual', 'candidate_voice'))
+      and (_wn.dial(e, 'scheduled', at17) = 'ok') = (k in ('hr_manual', 'candidate_voice')), _wn.gate(e, at17, 'scheduled') || ' ' || _wn.dial(e, 'scheduled', at17));
+    perform _wn.ok(s, f || '/no_other_call', _wn.gate(e, _wn.at(d, 100)) = 'wa_deferred', _wn.gate(e, _wn.at(d, 100)));
+    perform _wn.quiet();
+  end loop;
+
+  -- B6: "in a meeting from 3 to 4" reaches us as a question with a hold to its end
+  d := d + 4; n := n + 1; e := _wn.warm_on('wt-t15' || n, '15' || (100 + n), d);
+  q := _wn.whens(e, 'in a meeting from 3 to 4', jsonb_build_object('k', 'ask', 'hold', _wn.s12(_wn.ist(d, '16:00'))), _wn.at(d, 40)); perform _wn.send_all(_wn.at(d, 40));
+  perform _wn.ok(s, 'B6', _wn.gate(e, _wn.ist(d, '15:05')) = 'wa_deferred' and _wn.dial(e, 'initial', _wn.ist(d, '15:05')) <> 'ok' and _wn.gate(e, _wn.ist(d, '16:01')) = 'ok'
+    and _wn.last_reply(e) like 'bklist%' and _wn.last_reply(e) not like 'bkopt%', _wn.last_reply(e) || q::text);
+  perform _wn.quiet();
+
+  -- B7: a press while the bot writes is the newer word; one before it began is not
+  foreach k in array array['while', 'before'] loop
+    d := d + 4; n := n + 1; f := 'B7/' || k; e := _wn.warm_on('wt-t15' || n, '15' || (100 + n), d);
+    if k = 'before' then perform _wn.late_btn(e, 'yes', _wn.sec(d, 39, 30), _wn.sec(d, 39, 30), press); perform _wn.send_all(_wn.sec(d, 39, 31)); end if;
+    perform _wn.say(e, 'where is the office?', _wn.at(d, 40));
+    perform _wn.item(e, _wn.wish_item('call me after 6', _wn.win(_wn.ist(d, '18:00'), _wn.ist(d, '21:00'))), _wn.sec(d, 40, 2));
+    it := _wn.claim(_wn.sec(d, 40, 10)) -> 'items' -> 0;
+    perform _wn.ok(s, f || '/claimed', it is not null);
+    if k = 'while' then perform _wn.late_btn(e, 'yes', _wn.sec(d, 40, 12), _wn.sec(d, 40, 12), press); perform _wn.send_all(_wn.sec(d, 40, 12)); end if;
+    q := _wn.settle(it, 'again', jsonb_build_object('xpp', false, 'when', _wn.win(_wn.ist(d, '18:00'), _wn.ist(d, '21:00'))), _wn.sec(d, 40, 16)); perform _wn.send_all(_wn.sec(d, 40, 16));
+    if k = 'while' then
+      perform _wn.ok(s, f, _wn.gate(e, _wn.sec(d, 40, 17)) = 'ok' and _wn.dial(e, 'initial', _wn.sec(d, 40, 17)) = 'ok' and _wn.last_reply(e) = 'tap_calling'
+        and _wn.all_replies(e) = 1 and (_wn.thread(e)).tap_outcome = 'stamped', q::text || _wn.last_reply(e) || _wn.all_replies(e));
+    else
+      perform _wn.ok(s, f, _wn.gate(e, _wn.sec(d, 40, 17)) = 'wa_deferred' and _wn.last_reply(e) like 'bkopth%', q::text || _wn.last_reply(e));
+    end if;
+    perform _wn.quiet();
+  end loop;
+end;
+$$;
+-- ═════════════════════════════════════════════════════════════════════
 -- T10 (release C) "Hinglish replies": its switch, the language of a chat, N50
 -- ═════════════════════════════════════════════════════════════════════
 create function _wn.hi(p_on boolean) returns void language sql as $$
@@ -999,11 +1149,11 @@ begin
       end loop;
     end loop;
 
-    -- a "no" they tapped before the call was booked, and that reaches us after: the booking is the later word
+    -- a "no" they tapped before the call was booked, and that reaches us after: we answer it last, so it holds (N103)
     d := d + 4; n := n + 1; e := _wn.warm('wt-t12' || n, '12' || (100 + n), _wn.at(d, 0)); perform _wn.on(m); perform _wn.book(b);
     perform _wn.booked(e, _wn.ist(d, '17:00'), 'candidate_voice', _wn.at(d, 12));
     q := _wn.item(e, jsonb_build_object('kind', 'button', 'choice', 'no', 'label', 'no', 'thread_hint', _wn.tid(e), 'nat', '{"v":1}'::jsonb), _wn.at(d, 10), _wn.at(d, 13));
-    perform _wn.ok(s, concat_ws('/', case when m then 'on' else 'off' end, case when not b then 'booking off' end, 'older_no'), _wn.gate(e, _wn.ist(d, '17:00'), 'scheduled') = 'ok', q::text);
+    perform _wn.ok(s, concat_ws('/', case when m then 'on' else 'off' end, case when not b then 'booking off' end, 'older_no'), _wn.gate(e, _wn.ist(d, '17:00'), 'scheduled') = 'wa_declined' and (_wn.thread(e)).needs_team, q::text);
     perform _wn.quiet();
 
     -- cold: as today, only a yes of theirs frees it; the page says it also when the team has booked since
