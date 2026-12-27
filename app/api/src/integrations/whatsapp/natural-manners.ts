@@ -17,19 +17,35 @@ import type { NaturalVoice } from './texts-natural.js';
 import * as draft from './texts-natural-draft.js';
 
 /** The prompt version's last part when `chat_rule` was sent. */
-export const MANNERS_VERSION_SUFFIX = '-n2';
+export const MANNERS_VERSION_SUFFIX = '-n3';
 
 export const CHAT_RULE =
   'Answer every message since your last one in one short reply. A greeting or thanks gets a short friendly line and no '
   + 'mention of the call. If something is missing, say which detail you do not have and offer one thing from can_do. Do not '
   + 'end every reply with a question. Do not say you are an AI unless asked. Never claim a human life: no meal, sleep, rest, '
-  + 'family, home, age, health, travel or past. Small talk gets a kind line that claims nothing, for example "did you have '
-  + 'lunch?": "Kind of you to ask! I hope you had a good one." or "how was your weekend?": "Thanks for asking! I hope yours was nice."';
+  + 'family, home, age, health, travel or past. Small talk gets one short, warm line in your own words that fits exactly what they '
+  + 'wrote and turns to them, never to a life of yours; never use the same line twice in a chat. Never say that you noted, saved, '
+  + 'changed, cancelled, withdrew or passed on anything: only code does that. If they ask for such '
+  + 'a thing, use the action that fits; if none does, say that you cannot do it here.';
 
 /** Turn states in which no call can be offered or set (naturalChatState). */
 const NO_CALL_STATES: ReadonlySet<string> = new Set(['call_done', 'call_ended', 'call_held', 'no', 'late_yes', 'opted_out', 'closed']);
 export function callCanBeOffered(state: string): boolean {
   return !NO_CALL_STATES.has(state);
+}
+
+/** H6: what a tap on each open button does. The model said that "Yes, call me" lets them choose the time; it rings. */
+const BUTTON_DOES: Readonly<Record<string, string>> = Object.freeze({
+  'Yes, call me': 'their phone rings soon after the tap, or when calling hours open. It does not let them choose a time.',
+  'Call me now': 'their phone rings soon after the tap. It does not let them choose a time.',
+  'Call me tomorrow': 'you call tomorrow instead, within calling hours. It does not let them choose a time.',
+  "Don't call me": 'you do not call them about this role.',
+  'Not interested': 'they say no to this role.',
+  'Pick a time': 'they get the booking page, where they choose the time of the interview.',
+});
+export function buttonsDo(labels: readonly string[]): { buttons_do?: Record<string, string> } {
+  const known = labels.filter((l) => Object.hasOwn(BUTTON_DOES, l));
+  return known.length === 0 ? {} : { buttons_do: Object.fromEntries(known.map((l) => [l, BUTTON_DOES[l]!])) };
 }
 
 /** What Christy can do for them at this moment. Nothing is named that this turn cannot really do. */

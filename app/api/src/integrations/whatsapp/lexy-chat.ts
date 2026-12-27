@@ -86,9 +86,10 @@ import {
 import { PAGES_VERSION_SUFFIX, pageShiftText, pagesForPrompt, pagesUsed, saysShiftHours, withoutPageRefs, type SourcePage } from './source-pages.js';
 import { pageReplyCheck } from './source-reply-check.js';
 import { isAiQuestion, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
+import { withoutDoneClaims } from './one-answer.js';
 import { aiMention, stillAsking, withoutLife } from './small-talk.js';
 import { officeWithoutSource } from './office-place.js';
-import { CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
+import { buttonsDo, CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
 
 // ---------------------------------------------------------------------------------------------
 // Interface (C:/tmp/m051-whatsapp-both/if-words.md)
@@ -397,7 +398,7 @@ function userPrompt(p: Prepared): string {
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
     // M066 release C (N48): only on a turn of natural chat; without one the message is byte for byte as before.
-    ...(p.natural ? { chat_rule: CHAT_RULE, can_do: lexyCanDo({ role: p.description !== '' || items.length > 0 || p.answers.length > 0 || p.pages !== undefined, status: p.status, noLink: p.noLink }) } : {}),
+    ...(p.natural ? { chat_rule: CHAT_RULE, can_do: lexyCanDo({ role: p.description !== '' || items.length > 0 || p.answers.length > 0 || p.pages !== undefined, status: p.status, noLink: p.noLink }), ...buttonsDo(p.status === 'not_booked' ? [BUTTON_PICK_A_TIME, BUTTON_NOT_INTERESTED] : []) } : {}),
     // M067: only with live page sections (S4), next to the chat; without one the message is byte for byte as before.
     ...pagesForPrompt(p.pages, 'lexy'),
     chat: p.chat,
@@ -831,6 +832,13 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
       const words = aiMention(text, { unanswered: p.unanswered, asks: candidateAsked, sentencesOf });
       if (words === null && action === 'reply') return { kind: 'unknown', topic: topicOf(readTopic(raw)), code: 'ai_line_only' };
       text = words ?? '';
+      // H7: only code notes, stores, cancels or passes on. The sentence goes, and staff see the turn.
+      const rest = withoutDoneClaims(text, p.unanswered);
+      if (rest !== null) {
+        turn.dropped.push({ text: rest.gone, code: 'filter_done_claim' });
+        text = rest.text;
+        if (action === 'reply') action = 'unknown';
+      }
     }
     const items = lexyItemsOf(p);
     const filterCtx: LexyFilterContext = {

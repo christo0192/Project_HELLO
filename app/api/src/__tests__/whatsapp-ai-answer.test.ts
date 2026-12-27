@@ -191,7 +191,8 @@ describe('N91 to N95: what the review of the filter found', () => {
   it.each(WAYS)('%s, natural %s, N92: what they tell besides the question keeps her words and the listing for staff', async (bot, natural) => {
     const kind = bot === 'christy' ? 'handoff' : 'unknown';
     const action = kind;
-    const noted = 'I have noted that you can only start in January.';
+    // N143 (H7): in natural chat she never says that she noted something.
+    const noted = natural ? 'So you can only start in January, I understand.' : 'I have noted that you can only start in January.';
     expect(await propose(bot, { action, reply: noted, topic: 'other' }, { natural, ask: ['are you human', 'I can only join in January.'] })).toMatchObject({ kind, text: `${LINE[bot]} ${noted}` });
     const [settled] = await tick(bot, { action, reply: noted, topic: 'other' }, ['Are you a bot?', 'I can only join in January.'], { natural });
     expect(JSON.stringify(settled!.args)).toContain(`${LINE[bot]} ${noted}"`);   // nothing else was asked: no "I don't have that detail" behind it

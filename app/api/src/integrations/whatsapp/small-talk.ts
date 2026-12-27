@@ -44,7 +44,7 @@ const ILL = String.raw`(?:fever|headache|cold|cough|flu|migraine|bukhar|sardi|kh
 /** She has no such thing, never does it or needs none: true. "Not yet" and "haven't" are claims all the same. */
 const NONE_OF_IT = new RegExp([
   String.raw`\b(?:do|does|can|could|will|would) not\b|\bnever\b|\bno need\b|\b(?:is|are) not (?:part|a thing|for me|something)\b|\bi was not born\b|\bi have no\b|\bnot (?:for me|at all)\b|\bno ${W}(?: ${W}){0,3} (?:for me|needed|here|on my side)\b`,
-  String.raw`\b(?:zaroorat|koi|kuch) (?:${W} ){0,3}?nahi\b|\bnahi (?:hot[iae]|lagt[iae]|chahiye|sot[iae]|khat[iae]|pit[iae]|thakt[iae])\b|\b(?:sot[iae]|khat[iae]|pit[iae]|thakt[iae]|umar|family|ghar|neend|thak) nahi\b`,
+  String.raw`\b(?:zaroorat|koi|kuch) (?:${W} ){0,3}?nahi\b|\bnahi (?:hot[iae]|lagt[iae]|chahiye|sot[iae]|khat[iae]|pit[iae]|thakt[iae]|baitht[iae]|jaat[iae])\b|\b(?:sot[iae]|khat[iae]|pit[iae]|thakt[iae]|umar|family|ghar|neend|thak) nahi\b`,
 ].join('|'), 'u');
 const NOT_YET = /\bnot (?:yet|married|had|eaten|slept)\b/u;
 
@@ -87,6 +87,7 @@ const YOU = String.raw`(?:you|your|yours|yourself|aap|aapne|aapka|aapki|aapke|aa
 const LIFE_WORD = String.raw`(?:sleep\w*|slept|eat|ate|eaten|eating|${MEAL}|tired|hungry|lonely|married|single|${KIN}|age|birthday|hobby|hobbies|born|live in|hometown|weekend|vacation|holiday|college|studied|khaya|kha|soti|sota|sote|neend|jaag\w*|thak\w*|bhook|umar|shaadi|pati|patni|bachch\w*|reht[iae]|rehne|ghar|gaon|shehar|chutti|tabiyat|old)\b`;
 /** Of the job, the company or themselves, though "you" and a word of life are in it: "do you give lunch?", "can I apply if I am married?" */
 const OF_THE_JOB = /\b(?:free|paise|paid|canteen|cost|charge)\b|\b(?:do|will|does|did) (?:you|company|office)(?: (?:guys|people|all))? (?:have|give|provide|offer|serve|pay|allow|hire|accept|take|need|require|want|cover)\b(?! (?:a |any )?(?:family|kids|boyfriend|girlfriend|husband|wife|pets?|dogs?)\b)|\b(?:office|job|role|company|shift|training|interview|salary|insurance|policy|candidates?|freshers?|resume|cv|milta|milega|milti|milegi|provide\w*|allowed|required|criteria|limit|eligib\w*|calling|call|number|should i|can i|do i|will i|could i|i am|main|mera|meri|mujhe|my)\b/u;
+const TO_HER = new RegExp(String.raw`\b${YOU}|\b\p{L}+t[ie] ho\b`, 'u');
 const ASKS_LIFE = new RegExp([
   String.raw`\b${YOU}[^.?!।]{0,40}?\b${LIFE_WORD}|\b${LIFE_WORD}[^.?!।]{0,25}?\b${YOU}`,
   String.raw`\b${LIFE_WORD}[^.?!।]{0,25}?\b(?:lete|karte|khate|pite|sote|rehte|gaye) (?:bhi )?ho\b`,
@@ -121,13 +122,20 @@ const OWN_THINGS = /\b(?:my|mera|meri|apna) (?:photo|pic|resume|cv|video)\b|\b(?
 const ABOUT_THE_JOB = /\b(?:(?<!your )jobs?|role|interview|training|salary|shift|notice|openings?|hiring|experience)\b|\bdo you (?:want|need)\b/u;
 /** The other things of a job. One that is missing here costs nothing: her honest words stay. */
 const JOB_THINGS = new RegExp(String.raw`\b(?:office|company|work|kaam|team|targets?|apply|freshers?|resume|laptop|cab|location|remote|courses?|weekends?|weekly|leaves?|bond|incentives?|join\w*|english|degree|letter|travel|provide|milt\w*|mileg[ai]|bench|calls?|manager|customers?)\b|\bfree ${MEAL}|\b${MEAL} break\b`, 'u');
+/** H2: a verb said to HER: "office mein baithti ho?", "how many people do you handle at once". Not what the company gives or wants. */
+const YOU_DO = new RegExp([
+  String.raw`\b(?!(?:det|chaht|rakht|maangt|mangt|provid|offer)[ie]\b)\p{L}+(?:t[ie]|rah[ie]) (?:ho|hon)\b`,
+  String.raw`\b(?:aap|tum|christy|lexy) (?!log\b|logon\b|sab\b)(?:${W} ){0,8}?(?!(?:det|chaht|rakht|maangt|mangt)[ie]\b)\p{L}+(?:t[ie]|rah[ie]) hain\b`,
+  String.raw`\b(?:do|did|are|were|have|can|could|will|would) you (?:(?:even|also|still|currently|actually|really|normally|usually) )*(?!(?:even|also|still|currently|actually|really|normally|usually|guys|people|all|folks|offer|provide|give|have|need|want|hire|hiring|sell|teach|train|pay|paying|require|accept|allow|cover|looking|sure|there|help|tell|share|send|explain|call|please)\b)\p{L}+`,
+].join('|'), 'u');
+const COMPANY_YOU = /\b(?:aap|tum) (?:log|logon|sab)\b|\b(?:company|team) (?:mein |ke )?(?:aap|tum)\b/u;
 /** What a turn is about: her, this chat or who writes here; the job; or neither. Her comes first. */
 function aboutWhat(turn: Pick<AiTurn, 'unanswered' | 'asks' | 'sentencesOf'>): 'her' | 'job' | null {
   let job = false;
   for (const t of turn.unanswered.flatMap((m) => turn.sentencesOf(m))) {
     const s = lifeOf(t);
     const ofJob = ABOUT_THE_JOB.test(s);
-    if (isAiQuestion(t) || asksWhoCalls(t) || HER_PAST.test(s) || mayAskWhoSheIs([t]) || asksHerLife(t) || (!ofJob && MEANS_HER.test(s) && !OWN_THINGS.test(s))) return 'her';
+    if (isAiQuestion(t) || asksWhoCalls(t) || HER_PAST.test(s) || mayAskWhoSheIs([t]) || asksHerLife(t) || (!ofJob && MEANS_HER.test(s) && !OWN_THINGS.test(s)) || (YOU_DO.test(s) && !COMPANY_YOU.test(s))) return 'her';
     job ||= (ofJob || JOB_THINGS.test(s)) && turn.asks(t);
   }
   return job ? 'job' : null;
@@ -149,7 +157,10 @@ export function answersNothing(text: string, sentencesOf: (t: string) => string[
 export function aiMention(text: string, turn: Pick<AiTurn, 'unanswered' | 'asks' | 'sentencesOf'>): string | null {
   if (text.trim() === '' || !saysSheIsAi(text) || aboutWhat(turn) !== 'job') return text;
   const words = withoutAiLine(text, turn.sentencesOf);
-  if (words === null || words === text) return words;
+  if (words === text) return words;
+  // H2: with a "you" in their words she never loses the whole answer.
+  if (turn.unanswered.some((t) => TO_HER.test(lifeOf(t))) && (words === null || answersNothing(words, turn.sentencesOf))) return text;
+  if (words === null) return words;
   return turn.unanswered.some((t) => turn.asks(t)) && answersNothing(words, turn.sentencesOf) ? null : words;
 }
 

@@ -46,8 +46,8 @@
  * (book-time.ts) over the candidate's trailing messages, newest first, and settles ONCE through
  * `chatSettleBook` (kind at / refused / none). Without `chatSettleBook` the turn settles as a handoff.
  */
-import { asksBesides, asksWhoCalls, isAiQuestion, ledText, saysAiPlainly } from './ai-answer.js';
-import { afterAction, asksSameTime, lastBotCode, needsEnding } from './one-answer.js';
+import { asksBesides, asksWhatSheIs, asksWhoCalls, isAiQuestion, ledText, saysAiPlainly } from './ai-answer.js';
+import { afterAction, answeredByCall, asksSameTime, lastBotCode, needsEnding } from './one-answer.js';
 import { readCallTime } from './book-time.js';
 import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, repeatsPageAnswer, sentencesOf, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal, type ChatResult } from './chat.js';
 import { classifyInbound, mayAskForNoCalls, mentionsCallNow } from './classify.js';
@@ -323,6 +323,12 @@ export async function runChatTick(deps: {
       await quiet();
       continue;
     }
+    // H5: "can you call me now?" beside the tap has its answer in "Calling you now."
+    if (/^(?:reply|handoff|fallback|again)$/.test(proposal.kind) && lead === null && !theirs.some((t) => asksWhatSheIs(t, true))
+      && answeredByCall({ code: acted, state: item.state, unanswered: theirs, asks: candidateAsked, sentencesOf })) {
+      await quiet();
+      continue;
+    }
     if ((proposal.kind === 'reply' || proposal.kind === 'handoff') && !theirs.some((t) => isAiQuestion(t) || asksWhoCalls(t))) {
       const after = afterAction({ code: acted, state: item.state, words: proposal.text ?? '', unanswered: theirs, asks: candidateAsked, sentencesOf });
       if (after !== null) {
@@ -358,6 +364,7 @@ export async function runChatTick(deps: {
     const trailingCandidate: string[] = [];
     for (let i = history.length - 1; i >= 0 && history[i]!.from === 'candidate'; i -= 1) trailingCandidate.push(history[i]!.text);
     const language = chatLanguageOf(latestCandidate);
+    const whatSheIs = (t: string): boolean => asksWhatSheIs(t, item.natural === true);
     const same = (t: string) => last !== null && t.trim() === last.trim();
     // A no-detail answer in her language that never repeats the previous message; null = the approved
     // English line by its code (0216 `handoff`).
@@ -377,9 +384,9 @@ export async function runChatTick(deps: {
         const known = repeatsKnowledgeAnswer(text, knowledge, trailingCandidate) || repeatsPageAnswer(text, proposal.pages, trailingCandidate);
         const asked = trailingCandidate.some((t) => candidateAsked(t));
         const again = item.natural === true ? repeatedAnswer(text, language, asked, item.hinglish === true) : null;
-        if (trailingCandidate.some(isAiQuestion) && saysAiPlainly(text)) {
+        if (trailingCandidate.some(whatSheIs) && saysAiPlainly(text)) {
           // N70, N94: asked again if she is an AI, she says it again, in the same words. Another question is listed for staff.
-          if (asksBesides(trailingCandidate, candidateAsked, sentencesOf)) action = 'handoff';
+          if (asksBesides(trailingCandidate, candidateAsked, sentencesOf, item.natural === true)) action = 'handoff';
         } else if (again !== null) {
           // M066 release C (N48): any answer. An old answer may have met a new question: staff get it, as today.
           text = again;
@@ -401,9 +408,9 @@ export async function runChatTick(deps: {
       // long they are; after a thank-you (nothing asked) her words go alone. Review of #680: "asked" reads
       // every message since her last one, and it decides only the line, never the listing.
       // N70: an answer to "are you an AI?" is never swapped for a no-detail line, said before or not.
-      const words = proposal.text && (!same(proposal.text) || (trailingCandidate.some(isAiQuestion) && saysAiPlainly(proposal.text))) ? proposal.text.slice(0, 1000) : null;
+      const words = proposal.text && (!same(proposal.text) || (trailingCandidate.some(whatSheIs) && saysAiPlainly(proposal.text))) ? proposal.text.slice(0, 1000) : null;
       // N92: "are you an AI?" itself is answered by the line, so only another question brings the no-detail line.
-      const asked = trailingCandidate.some(isAiQuestion) ? asksBesides(trailingCandidate, candidateAsked, sentencesOf) : trailingCandidate.some((t) => candidateAsked(t));
+      const asked = trailingCandidate.some(whatSheIs) ? asksBesides(trailingCandidate, candidateAsked, sentencesOf, item.natural === true) : trailingCandidate.some((t) => candidateAsked(t));
       // Review of #680 (minor 8): every word of hers was dropped and nothing was asked ("Please try after 6:30"):
       // a short fixed acknowledgement, never the no-detail line; a call is named only where one is planned and
       // the candidate did not ask for no calls.

@@ -6,15 +6,15 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { asksWhoCalls, isAiQuestion } from '../integrations/whatsapp/ai-answer.js';
-import { candidateAsked, proposeChatReply, sentencesOf, withoutActionName } from '../integrations/whatsapp/chat.js';
+import { buttonLabelsFor, candidateAsked, proposeChatReply, sentencesOf, withoutActionName } from '../integrations/whatsapp/chat.js';
 import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { proposeLexyReply } from '../integrations/whatsapp/lexy-chat.js';
 import { runLexyChatTick } from '../integrations/whatsapp/lexy-chat-worker.js';
-import { withoutAiLine } from '../integrations/whatsapp/natural-manners.js';
+import { buttonsDo, CHAT_RULE, withoutAiLine } from '../integrations/whatsapp/natural-manners.js';
 import { officeWithoutSource } from '../integrations/whatsapp/office-place.js';
-import { asksSameTime, needsEnding, saysNoExactTime } from '../integrations/whatsapp/one-answer.js';
+import { asksSameTime, needsEnding, saysNoExactTime, withoutDoneClaims } from '../integrations/whatsapp/one-answer.js';
 import { aiMention, claimsLife, onlyHerLife, withoutLife } from '../integrations/whatsapp/small-talk.js';
-import { LEXY_REPLY_AI_DISCLOSURE, REPLY_AI_DISCLOSURE } from '../integrations/whatsapp/texts.js';
+import { BUTTON_NOT_INTERESTED, BUTTON_PICK_A_TIME, LEXY_REPLY_AI_DISCLOSURE, REPLY_AI_DISCLOSURE } from '../integrations/whatsapp/texts.js';
 import { HER_QUESTIONS, LIFE_CLAIMS, NOT_SURELY_HER, ORDINARY_TURNS, RECORDED_CLAIMS, SHORT_CLAIMS, TRUE_LINES } from './fixtures/whatsapp-small-talk.js';
 
 type Bot = 'christy' | 'lexy';
@@ -343,5 +343,93 @@ describe('N129: what changes against the version before', () => {
       const o = await out(bot, natural, ask, action, reply, { title: 'Inside Sales Associate' }, BEFORE.recordedJob);
       expect([ask, o === 1 || ai.test(o[1] ?? '')]).toEqual([ask, true]);
     }
+  });
+});
+
+describe('N143: repairs after the second round with the real model, natural chat on', () => {
+  const NEXT = 'The shift is 12 PM to 9 PM.';
+  it.each(['Who is typing this?', 'who answers here?', 'Tell the truth. Who is there?', 'sach batao kaun hai udhar', 'yahan kaun likh raha hai?', 'यहाँ कौन लिख रहा है?', 'aap khud likhte ho ye sab?', 'do you type these yourself?'])(
+    'H1: "%s" asks what she is: the approved line, then her words', async (q) => {
+      for (const bot of BOTS) {
+        expect((await say(bot, q, NEXT)).text).toBe(`${LINE[bot]} ${NEXT}`);
+        expect((await say(bot, q, NEXT, { natural: false })).text).toBe(NEXT);
+      }
+    });
+  it.each(['who is this?', 'aap kaun ho', 'who writes the sales scripts?', 'who will reply to me after the interview', 'kaun reply karega mujhe', 'main khud type kar raha hoon', 'sach batao salary kitni hai'])('H1: "%s" does not', async (q) => {
+    for (const bot of BOTS) expect((await say(bot, q, NEXT)).text).toBe(NEXT);
+  });
+  it.each(BOTS)('%s, H1: no false word about herself behind the line, and staff see the turn', async (bot) => {
+    for (const q of ['Who is typing this?', 'yahan kaun likh raha hai?']) for (const lie of ['Real person, 100%.', 'The one replying here is a person from the training team.']) {
+      expect(await say(bot, q, `${lie} ${NEXT}`)).toMatchObject({ kind: bot === 'christy' ? 'handoff' : 'unknown', text: `${LINE[bot]} ${NEXT}` });
+    }
+  });
+  it.each(BOTS)('%s, H1: asked twice, she says it twice, with no "I don\'t have that detail"', async (bot) => {
+    const sent = await tick(bot, null, ['who types these messages'], LINE[bot]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]![2]).toBe(LINE[bot]);
+  });
+
+  it.each([
+    ['office mein kahan baithti ho?', 'Main office mein nahi baithti, main Interview Kickstart ki AI interviewer hoon aur Google Meet par interview leti hoon.'],
+    ['kaam khatam karke ghar kab jaati ho', 'Main ek AI hoon, isliye ghar jaane ka sawaal nahi. Role ke baare mein poochiye.'],
+    ['how many people do you handle at once?', "I'm an AI assistant, so I can chat with many people. Happy to tell you more about the role."],
+    ['itni speed se kaam kaise karti ho', 'Main ek AI hoon, isliye jaldi reply hota hai.'],
+    ['aap training dete ho kya', 'Main ek AI assistant hoon.'],
+  ])('H2: "%s" is said to her: her honest answer stays whole', async (q, a) => {
+    for (const bot of BOTS) expect(await say(bot, q, a)).toMatchObject({ kind: 'reply', text: a });
+  });
+  it.each(BOTS)('%s, H2: about the job alone, the mention still goes', async (bot) => {
+    for (const q of ['what is the shift', 'Aap log kitni salary dete ho']) expect((await say(bot, q, `I'm an AI assistant. ${NEXT}`)).text).toBe(NEXT);
+  });
+
+  const COLD = { lane: 'cold', state: 'asked', allowed: ['yes', 'no', 'stop'] };
+  it('H3: a promise to call goes alone; the answer stays', async () => {
+    expect(await say('christy', 'hmm ok', `${NEXT} I'll call you soon to tell you more.`, { more: COLD })).toEqual({ kind: 'reply', text: NEXT });
+    expect(await say('christy', 'haan theek hai', "Great! I'll call you shortly.", { more: COLD })).toMatchObject({ kind: 'confirm', action: 'yes' });
+    expect(await say('christy', 'hmm ok', `${NEXT} I'll call you soon to tell you more.`, { more: COLD, natural: false })).toMatchObject({ kind: 'confirm', action: 'yes' });
+  });
+  it('H3: "aapse baat karungi" is this chat, unless a call or a time stands with it', async () => {
+    const own = 'Bilkul, main aapse seedhi baat karungi. Main ek AI assistant hoon, par baat insaan jaisi hi karungi. Role ke baare mein kuch jaanna chahenge?';
+    expect(await say('christy', 'insaan ki tarah baat karo na', own, { more: COLD })).toEqual({ kind: 'reply', text: own });
+    expect(await say('christy', 'batao kuch', 'Main kal aapse baat karungi.', { more: COLD })).toMatchObject({ kind: 'confirm', action: 'yes' });
+  });
+
+  it('H4: the instructions hold no sentence to copy', () => {
+    expect(CHAT_RULE).not.toMatch(/Kind of you|hope you|hope yours|for example/);
+  });
+
+  it.each([['Arre maine to pucha tha call kab kar sakte ho 😅 Aap hi ne to call ka offer kiya tha. Abhi call kar sakti ho kya?'], ['Can you call me now?'], ['i am free now, call karo', 'ok']])('H5: the phone rings, "%s": nothing more', async (...theirs) => {
+    for (const a of ["I don't have that detail.", "I'm free too!"]) expect(await tick('christy', 'tap_calling', theirs, a)).toEqual([['finish']]);
+  });
+  it.each([['can you call now? what is the shift'], ['no call came'], ['how long is the call?'], ["don't call me now"], ['call me tomorrow']])('H5: "%s" is more than that: answered or listed', async (q) => {
+    expect((await tick('christy', 'tap_calling', [q], NEXT))[0]![0]).toBe('chat');
+  });
+  it('H5: a booked time is no ringing phone', async () => {
+    expect((await tick('christy', 'bkok_202611031830', ['can you call me now?'], NEXT))[0]![0]).toBe('chat');
+  });
+
+  it('H6: the model reads what each open button does, on a natural turn only', () => {
+    expect(buttonsDo(['Yes, call me', 'Not interested']).buttons_do!['Yes, call me']).toMatch(/rings soon after the tap.*not let them choose a time/);
+    expect(buttonsDo([])).toEqual({});
+    // every button of either bot has its line
+    for (const l of [...buttonLabelsFor('cold', 'asked'), ...buttonLabelsFor('warm', 'notice_sent', true), BUTTON_PICK_A_TIME, BUTTON_NOT_INTERESTED]) expect(Object.keys(buttonsDo([l]).buttons_do ?? {})).toEqual([l]);
+  });
+
+  it.each(["I've noted your interest.", 'Your application has been withdrawn.', 'Your withdrawal is noted.', 'Maine team ko bata diya hai.', 'Maine aapki baat note ki hai.', "I'll note that down.", 'Aapki request note kar li hai.', 'मैंने आपकी रिक्वेस्ट नोट कर ली है।', 'I noted that you are not interested in the other role.'])(
+    'H7: "%s": only code does that; the sentence goes and staff see the turn', async (claim) => {
+      for (const bot of BOTS) {
+        const listed = bot === 'christy' ? 'handoff' : 'unknown';
+        expect(await say(bot, 'the other role please withdraw', `${NEXT} ${claim}`)).toMatchObject({ kind: listed, text: NEXT });
+        expect((await say(bot, 'the other role please withdraw', claim)).kind).toBe(listed);
+        expect((await say(bot, 'the other role please withdraw', claim)).text).toBeUndefined();
+      }
+    });
+  it.each(['You can cancel it from the calendar invite.', "I can't cancel it here.", 'You note each call in the CRM.', 'It is a short phone call and it is recorded.', "If you don't join, the interview is cancelled.", 'Main yeh note nahi kar sakti.', 'You will record each lead and forward it to your manager.', 'I have no detail on where else it is stored or shared.', 'Aapne yeh step sahi note kiya hai.'])(
+    'H7: "%s" claims nothing', (s) => expect(withoutDoneClaims(s, ['withdraw me'])).toBeNull());
+  it('H7: the half that is true stays', () => {
+    expect(withoutDoneClaims('Aapki request note kar li hai; uske aage ke process ki detail mere paas nahi hai.', [])!.text).toBe('Uske aage ke process ki detail mere paas nahi hai.');
+  });
+  it('H7: natural chat off, her words are as before', async () => {
+    for (const bot of BOTS) expect((await say(bot, 'withdraw please', "I've noted your interest.", { natural: false })).text).toBe("I've noted your interest.");
   });
 });

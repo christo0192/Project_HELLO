@@ -102,8 +102,34 @@ const WHO_CALLS = new RegExp([
   String.raw`^(?:(?:kya|aur) )?(?:mera |meri |yeh )?${THE_CALL}(?: (?:mein|me|m|pe|par|kya|ko))? ${A_BEING}(?: (?:hi|ya .{1,15}))? ${DOES_IT}`,
   String.raw`^(?:kya )?${A_BEING}(?: se)?(?: baat (?:ho payegi|hogi|hoti hai)(?: kya)?)? (?:mera |meri |mujhe )?${THE_CALL} (?:(?:mein|me|m|pe|par)\b|${DOES_IT})`,
 ].join('|'), 'u');
+const WRITES = String.raw`(?:typ(?:es?|ing)|writ(?:es?|ing)|answer(?:s|ing)?|repl(?:y|ies|ying)|respond(?:s|ing)?|texts?|texting|messag(?:es?|ing)|send(?:s|ing)?)`;
+const HERE = String.raw`(?: (?:to|on|in|at|from|this|these|it|that|here|me|my|your|the|all|right|now|actually|really|chats?|messages?|texts?|number|side|end|whatsapp|replies))*`;
+const YAHAN = String.raw`(?:(?:yeh|yahan|idhar|udhar|sab|mujhe|mere|in|is|ko|ka|ke|chats?|messages?|replies|par|pe|se|main|mein|asal|aakhir) )*`;
+const LIKHE = String.raw`(?:type|likh\w*|reply|jawab|answer|messages?|text|bhej(?!eg)\w*)(?: (?:kar(?!eg|eng|ung)\w*|de(?!g|ng)\w*|bhej(?!eg)\w*|raha|rahi|rahe|hai|ho|hain|yeh|sab|yahan|mujhe|kya))*`;
+const TRUTH = String.raw`(?:(?:please |just |now )?(?:tell (?:me )?the truth|be honest|honestly|truthfully|sach(?: sach)?(?: (?:batao|bolo|bataiye|boliye|bata do))?))`;
+const LEAD = String.raw`(?:(?:hi|hello|hey|so|and|but|ok|okay|wait|please|aur|to|toh|accha|acha|kya|christy|lexy|${TRUTH})(?: ,)? )*`;
+/** H1, natural chat: who types, writes or answers here; "tell the truth, who is there". A plain "who is this?" gets her name and our company, as ever. */
+const WHO_WRITES = new RegExp([
+  String.raw`^${LEAD}who(?: (?:is|are|really|actually|exactly|even|the one|that))* ${WRITES}${HERE}$`,
+  String.raw`^${LEAD}(?:do|are) you(?: (?:really|actually|personally|yourself))* ${WRITES}${HERE} (?:yourself|personally|by yourself|on your own|by hand)$`,
+  String.raw`^${LEAD}${YAHAN}kaun (?:hai (?:jo )?)?${YAHAN}${LIKHE}$`,
+  String.raw`^${LEAD}${YAHAN}(?:aap |tum )?khud (?:hi )?${YAHAN}${LIKHE}$`,
+  // "tell the truth" makes a plain "who is there" this question
+  String.raw`^${LEAD}${TRUTH}(?: ,)? (?:who (?:is|are) (?:this|you|it|there|here|speaking|talking)(?: [^ ]+){0,3}|(?:(?:aap|tum|yeh|yahan|udhar|idhar|wahan) )*kaun (?:ho|hai|hain)(?: [^ ]+){0,3}|(?:aap|tum) kaun)$`,
+  String.raw`^${LEAD}(?:who (?:is|are) (?:this|you|it|there|here)|(?:(?:aap|tum|yahan|udhar) )*kaun (?:ho|hai|hain)(?: (?:aap|tum))?)(?: ,)? ${TRUTH}$`,
+].join('|'), 'u');
+/** The few Hindi words of these questions that plainOf leaves as they are. */
+const WHO_LATIN: ReadonlyMap<string, string> = new Map([['कौन', 'kaun'], ['बताओ', 'batao'], ['बताइए', 'bataiye'], ['बोलो', 'bolo'], ['आप', 'aap'], ['तुम', 'tum'], ['सब', 'sab'], ['मेरे', 'mere'], ['देता', 'deta'], ['देती', 'deti'], ['दे', 'de'], ['भेजता', 'bhejta'], ['और', 'aur']]);
+const asksWhoWrites = (sentence: string): boolean =>
+  WHO_WRITES.test(plainOf(sentence).replace(/[ .?!।,]+$/u, '').split(' ').map((w) => WHO_LATIN.get(w) ?? w).join(' '));
+/** N119, H1, natural chat: they ask who is on the call, or who writes here. The approved line goes in front of her words. */
 export function asksWhoCalls(text: string): boolean {
-  return text.split(/(?<=[.?!।\n])/).some((s) => WHO_CALLS.test(plainOf(s).replace(/[ .?!।]+$/u, '')));
+  return writersAsked(text) || text.split(/(?<=[.?!।\n])/).some((s) => WHO_CALLS.test(plainOf(s).replace(/[ .?!।]+$/u, '')));
+}
+function writersAsked(text: string): boolean {
+  const all = text.split(/(?<=[.?!।\n])/).filter((s) => /[\p{L}\p{N}]/u.test(s));
+  // "Tell the truth. Who is there?" is one question in two sentences.
+  return all.some((s, i) => asksWhoWrites(s) || (i > 0 && asksWhoWrites(`${all[i - 1]!.trim().replace(/[.?!।]+$/u, '')}, ${s.trim()}`)));
 }
 
 /** The candidate asks whether the bot is a bot, an AI or a person. */
@@ -441,9 +467,11 @@ function saysMore(text: string, turn: AiTurn): boolean {
 const ASKS_WHO = /^(?:(?:and|or|so|then) )?(?:who (?:is|are) (?:this|you|it|there|(?:sending|writing|typing|texting|messaging)\b.*)|aap kaun (?:ho|hain|hai)|kaun (?:ho|hai|bol\b.*)|whom am i .*) ?[?.!]*$/u;
 
 /** In the messages without an answer: is something asked besides "are you an AI?"? Then a no-detail line may follow. */
-export function asksBesides(unanswered: readonly string[], asks: (text: string) => boolean, sentencesOf: (text: string) => string[]): boolean {
-  return unanswered.some((t) => sentencesOf(t).some((s) => asks(s) && !isAiQuestion(s) && !ASKS_WHO.test(plainOf(s))));
+export function asksBesides(unanswered: readonly string[], asks: (text: string) => boolean, sentencesOf: (text: string) => string[], natural = false): boolean {
+  return unanswered.some((t) => sentencesOf(t).some((s) => asks(s) && !isAiQuestion(s) && !ASKS_WHO.test(plainOf(s)) && !(natural && asksWhoCalls(s))));
 }
+/** Do they ask what she is? In natural chat also by asking who writes here or who calls (N119, H1). */
+export const asksWhatSheIs = (text: string, natural: boolean): boolean => isAiQuestion(text) || (natural && asksWhoCalls(text));
 
 /** N91 c: a message with a person or machine word aimed at her or at this chat: then "Yes, I'm an AI" can stand alone. */
 function aimedAtHer(text: string): boolean {
@@ -533,7 +561,8 @@ export function withCallAnswer<R extends { kind: string; text?: string | null }>
   if (turn.unanswered.some(isAiQuestion) || !turn.unanswered.some(asksWhoCalls)) return null;
   if (ACTIONS.has(result.kind)) return { ...result, ai: true } as unknown as R;
   // N137: aimed at her by a word ("insaan se baat ho payegi call mein?"): the strict filter, as without this rule. What it takes, staff see.
-  const strict = turn.unanswered.some(aimedByName);
+  // H1: so is every question of who writes here.
+  const strict = turn.unanswered.some((t) => aimedByName(t) || writersAsked(t));
   const said = typeof result.text === 'string' ? withoutDenial(result.text, turn.sentencesOf, strict) : null;
   const text = said !== null && /\bAI\b|एआई/u.test(said) ? said : ledText(turn.line, said);
   const more = turn.unanswered.some((t) => turn.sentencesOf(t).some((s) => turn.asks(s) && !asksWhoCalls(s)));
