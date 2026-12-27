@@ -45,10 +45,12 @@ void _contractVisibleEnvReads;
 /**
  * How long Plivo waits for each address, written after a `#` at its end. Plivo keeps that part to itself. The
  * answer address and the hang-up address are set in the Plivo application (docs/runbooks/phone-inbound-bridge.md),
- * the Dial action by our XML. The answer must stay longer than our own deadline (at most 5.6 s of work).
+ * the Dial action and the address after the ringing by our XML. The answer, and what follows the ringing, must stay
+ * longer than our own deadline (at most 5.6 s of work).
  */
 export const PLIVO_WAITS = {
   answer: '#ct=2000&rt=8000&rc=0',
+  'inbound-go': '#ct=2000&rt=8000&rc=1&rp=all',
   hangup: '#ct=2000&rt=5000&rc=1&rp=all',
   'inbound-dial-result': '#ct=2000&rt=5000&rc=1&rp=all',
 } as const;
@@ -143,8 +145,8 @@ export function describePlivoCallbackConfig(c: PlivoCallbackConfig): {
  * outbound dialler. Anything missing, unreadable or out of bounds means "inbound is off": the caller hears
  * today's recorded message, and `describePhoneInboundConfig` says why.
  *
- * Switches count as on only for exactly `on` or `true`. The audience is the pilot unless it is exactly
- * `all`. The settings of the inbound server itself live in `livekit-phone-inbound/server`.
+ * Switches count as on only for exactly `on` or `true` (the early ringing only for `on`). The audience is the
+ * pilot unless it is exactly `all`. The settings of the inbound server itself live in `livekit-phone-inbound/server`.
  */
 const _inboundEnvReads = [
   process.env.PHONE_INBOUND_BOT_ENABLED,
@@ -158,6 +160,7 @@ const _inboundEnvReads = [
   process.env.PHONE_INBOUND_ANSWER_DEADLINE_MS,
   process.env.PHONE_INBOUND_BARRIER_MS,
   process.env.PHONE_INBOUND_AGENT_NAME,
+  process.env.PHONE_INBOUND_EARLY_RING,
   process.env.PHONE_INBOUND_CALLER_ID_OVERRIDE,
   process.env.PHONE_INBOUND_SIP_USER,
   process.env.PHONE_INBOUND_SIP_PASSWORD,
@@ -177,6 +180,8 @@ export interface PhoneInboundConfig {
   readonly unknownClips: boolean;
   readonly infoCalls: boolean;
   readonly honourHalt: boolean;
+  /** A caller for the bot hears ringing at once, and is sent on when the bot is there. */
+  readonly earlyRing: boolean;
   /** The most time /answer may take. 0 when the timing settings are not usable. */
   readonly deadlineMs: number;
   /** The most time spent waiting for the bot in the room; the deadline still cuts it. */
@@ -246,6 +251,7 @@ export function loadPhoneInboundConfig(source: NodeJS.ProcessEnv = process.env):
     unknownClips: isOn(source.PHONE_INBOUND_UNKNOWN_CLIPS),
     infoCalls: isOn(source.PHONE_INBOUND_INFO_CALLS),
     honourHalt: isOn(source.PHONE_INBOUND_HONOUR_HALT),
+    earlyRing: source.PHONE_INBOUND_EARLY_RING === 'on',
     deadlineMs: deadline ?? 0,
     barrierMs: barrier ?? 0,
     timingOk,
@@ -263,7 +269,7 @@ export function loadPhoneInboundConfig(source: NodeJS.ProcessEnv = process.env):
 export function describePhoneInboundConfig(c: PhoneInboundConfig): {
   enabled: boolean; on: boolean; audience: 'pilot' | 'all'; pilot_setting_count: number; bad_digests: number;
   inbound_timing_bad: boolean; sip_ready: boolean; livekit_ready: boolean; signature_ready: boolean; agent_name_ok: boolean;
-  unknown_clips: boolean; info_calls: boolean; honour_halt: boolean; deadline_ms: number; barrier_ms: number } {
+  unknown_clips: boolean; info_calls: boolean; honour_halt: boolean; early_ring: boolean; deadline_ms: number; barrier_ms: number } {
   return {
     enabled: c.enabled,
     on: c.on,
@@ -278,6 +284,7 @@ export function describePhoneInboundConfig(c: PhoneInboundConfig): {
     unknown_clips: c.unknownClips,
     info_calls: c.infoCalls,
     honour_halt: c.honourHalt,
+    early_ring: c.earlyRing,
     deadline_ms: c.deadlineMs,
     barrier_ms: c.barrierMs,
   };

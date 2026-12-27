@@ -13,6 +13,7 @@ Without it Plivo waits 40 seconds for a silent answer address, and the caller ha
 |---|---|---|
 | Answer | `#ct=2000&rt=8000&rc=0` | Our slowest answer takes 5.6 s, so 8 s never cuts one off. No second try: the fallback is better. |
 | Hang-up | `#ct=2000&rt=5000&rc=1&rp=all` | Asked twice it does the same thing once. |
+| After the ringing | `#ct=2000&rt=8000&rc=1&rp=all` | Written by our own XML, only while the early ringing is on. Asked twice it gives the same answer. |
 | Dial action | `#ct=2000&rt=5000&rc=1&rp=all` | Written by our own XML. Asked twice it gives the same answer. |
 
 - `rt` of the answer address must stay above our own deadline. The code refuses a deadline over `rt` minus one
@@ -63,6 +64,8 @@ All lines are fixed codes in `error_category`.
 | `phone_inbound_bridged` | A caller was sent to the bot. |
 | `phone_inbound_unbridged_<reason>` | Not sent to the bot; the caller heard the recorded message. |
 | `phone_inbound_unbridged_occupied` | Somebody was in the room already. The room was left alone. |
+| `ring` (a step, with seconds) | The first reply was the ringing, this long after the call reached us. |
+| `phone_inbound_ring_unknown` | After the ringing the call was not known here (the API was restarted in between, or another machine rang). The caller heard the recorded message and the attempt was ended. |
 | `phone_inbound_too_many_here` | 20 calls were being answered already. |
 | `phone_inbound_bot_lost` | The bot was gone after the hand-over; the caller got the recorded message. |
 | `phone_inbound_keys_failed` | As above, but the database could not make keys 1 and 9 count again: the caller heard the closing line. |
@@ -77,7 +80,34 @@ looked at, and a hang-up ends nothing. Only the end of a bridge that was given o
 Today's question for a caller who is not for the bot has no time limit of its own, as on today's line. With the
 waits and the fallback address of section 1 set, Plivo goes to the closing line after 8 seconds.
 
-## 4. Switch it off
+## 4. Ringing at once (`PHONE_INBOUND_EARLY_RING`)
+
+Why: until our first XML the caller's network hears nothing from Plivo, and on some lines it gives the call up after
+about five seconds (Plivo: never answered, ended by "Caller", state DELAYED NEGOTIATION). Measured on 27 December 2026:
+a silent hold of 5.5 s lost the call, also without our API. With the setting on, a caller for the bot gets a ringing
+tone about 0.3 s after the call reached us and Plivo then asks `/inbound-go`, which gives the bridge or the recorded
+message. Everybody else gets the recorded message in the first reply, without ringing. The deadline is the same and
+counts from the start.
+
+Measured with ringing: the call is "ringing" at once, `/inbound-go` is asked 4.7 s after the first reply (the clip of 3 s
+and about 1.7 s of Plivo's own), and the call is picked up, and billed, only from what comes then. The bot is usually
+ready before that (3.5 to 3.6 s); if it is not, `/inbound-go` waits for it.
+
+- **Is the clip live?** The API asks for it the same way as this command, within 2 seconds, at its start and then every
+  4 minutes: `curl -sI -m 2 <web host>/phone-callback/cb-inbound-ring-v1.wav` must say `200` **and** a `content-type`
+  that starts with `audio/`. `200` with `text/html` means that the file is not there yet.
+- **On:** only when the clip is live (a clip that comes later is found within 4 minutes). Then set
+  `PHONE_INBOUND_EARLY_RING=on` (only `on` counts) and restart the API with no inbound call running. The health view
+  shows `early_ring: true`. Call the line: `ring` is in the log, then `phone_inbound_bridged`.
+- **Off:** unset it (or `off`) and restart the API with no inbound call running. A call that rings during the restart
+  hears the recorded message.
+- If the clip cannot be played, nobody hears ringing: the first reply is the bridge, as with the setting off.
+- **Only with one API machine.** The answer that is being made is kept in the memory of the machine that rang, and
+  `/inbound-go` must reach the same one. With a second machine a caller can hear the recorded message instead of the
+  bot (`phone_inbound_ring_unknown`), never silence. Before the API gets a second machine: turn the setting off, or
+  build a store that both share.
+
+## 5. Switch it off
 
 1. First and without a restart: set `inbound_bot_on` to false in the phone rules (`phone_dial_rules`). The next
    caller hears the recorded message. Calls that are in the bridge go on.
