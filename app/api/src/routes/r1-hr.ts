@@ -184,11 +184,12 @@ r1HrRouter.get(
       if (settings.paused) return answer('paused', hold);
 
       // Same lookup, and same "no role means not configured", as Send R1.
-      const { data: role } = await supabase
+      const { data: role, error: roleError } = await supabase
         .from('roles')
         .select('id')
         .eq('interview_kind', 'sales_r1')
         .maybeSingle();
+      if (roleError) throw roleError;
       if (!role) return answer('role_not_configured', hold);
 
       // The capacity RPCs' own verdict for one more Send. Fail closed, as they

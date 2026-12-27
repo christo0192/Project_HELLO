@@ -1290,14 +1290,17 @@ async function loadScoringInputs(
   // backstop, and the gap is recorded beside the verdict.
   const integrity = await loadIntegrityExclusionRows(
     client, session.id, r1IntegrityUtteranceCount(adminRows), waits, readTimeoutMs, finalAttempt);
-  const { data: candidate } = await client
+  // The name is read to take it out of the scorer's input, so an unread name must not pass as "no name".
+  const { data: candidate, error: candidateError } = await client
     .from('candidates')
     .select('name')
     .eq('id', session.candidate_id)
     .maybeSingle();
-  const { data: role } = session.role_id
+  if (candidateError) fail('r1_candidate_read_error');
+  const { data: role, error: roleError } = session.role_id
     ? await client.from('roles').select('title').eq('id', session.role_id).maybeSingle()
-    : { data: null };
+    : { data: null, error: null };
+  if (roleError) fail('r1_role_read_error');
   const candidateName = typeof (candidate as { name?: unknown } | null)?.name === 'string'
     ? ((candidate as { name: string }).name)
     : null;
