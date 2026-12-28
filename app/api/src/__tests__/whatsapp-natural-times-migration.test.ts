@@ -223,8 +223,9 @@ describe('the prod drift checks, the docker harness and CI', () => {
     'whatsapp_natural_settle', 'whatsapp_natural_hold_until', 'set_whatsapp_natural_part', 'set_whatsapp_natural_hinglish_switch',
     'whatsapp_natural_settle_led', 'whatsapp_chat_claim', 'whatsapp_lexy_chat_claim', 'whatsapp_said_no', 'whatsapp_book_gate',
     'whatsapp_natural_ack_code', 'whatsapp_book_ask', 'phone_whatsapp_gate'];
-  it('appends its checks at the end, each token in the new body and in no earlier body', () => {
-    const ours = checks.slice(-DRIFT.length).map((c) => /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c)!);
+  const first = checks.findIndex((c) => c.startsWith(`"screening_v2.${DRIFT[0]}(`));
+  it('appends its checks in one block, each token in the new body and in no earlier body', () => {
+    const ours = checks.slice(first, first + DRIFT.length).map((c) => /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c)!);
     expect(ours.map((m) => m[1])).toEqual(DRIFT);
     for (const m of ours) {
       expect(code(bodyIn(SQL, m[1]!)), m[0]).toContain(m[2]!);
@@ -234,7 +235,7 @@ describe('the prod drift checks, the docker harness and CI', () => {
   });
 
   it('the checks of before still hold for the bodies declared again here', () => {
-    for (const c of checks.slice(0, -DRIFT.length)) {
+    for (const c of checks.slice(0, first)) {
       const m = /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c);
       if (m && declared(SQL).includes(m[1]!)) expect(bodyIn(SQL, m[1]!), c).toContain(m[2]!);
     }

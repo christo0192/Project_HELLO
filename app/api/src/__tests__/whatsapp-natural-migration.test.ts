@@ -228,7 +228,7 @@ describe('N14: posture', () => {
 describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => {
   const list = /CHECKS=\(\n([\s\S]*?)\n\)/.exec(repoFile('scripts/verify-prod-function-drift.sh'))?.[1] ?? '';
   const checks = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
-  it('appends six checks, each token in the new body and in no earlier body; only those of 0261 follow', () => {
+  it('appends six checks, each token in the new body and in no earlier body', () => {
     const start = checks.indexOf('"screening_v2.whatsapp_record_inbound(jsonb,boolean,timestamptz)|whatsapp_natural_route"');
     expect(start).toBeGreaterThan(0);
     const ours = checks.slice(start, start + 6).map((c) => /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c)!);

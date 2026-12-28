@@ -100,13 +100,15 @@ describe('0254: frame', () => {
 
   it('is registered before 0252 (only 0257, 0256 and 0255 sit before it); the apply_phone_event of 0256 is this body plus marked blocks', () => {
     // 0256 (a candidate calls in) re-declares apply_phone_event from here (m065-inbound-migration.test.ts).
-    // 0265 (a caller's own time) re-declares schedule_phone_appointment from 0257 plus marked blocks, so it sits first.
-    expect(PHONE_MIGRATIONS[0]!.name).toBe('0265');
-    expect(PHONE_MIGRATIONS[1]!.name).toBe('0257');
-    expect(PHONE_MIGRATIONS[2]!.name).toBe('0256');
-    expect(PHONE_MIGRATIONS[3]!.name).toBe('0255');
-    expect(PHONE_MIGRATIONS[4]!.name).toBe('0254');
-    expect(PHONE_MIGRATIONS[5]!.name).toBe('0252');
+    // 0265 and 0266 (a caller's own time) re-declare schedule_phone_appointment and confirm_candidate_voice_callback from
+    // 0257 plus marked blocks, so they sit first.
+    expect(PHONE_MIGRATIONS[0]!.name).toBe('0266');
+    expect(PHONE_MIGRATIONS[1]!.name).toBe('0265');
+    expect(PHONE_MIGRATIONS[2]!.name).toBe('0257');
+    expect(PHONE_MIGRATIONS[3]!.name).toBe('0256');
+    expect(PHONE_MIGRATIONS[4]!.name).toBe('0255');
+    expect(PHONE_MIGRATIONS[5]!.name).toBe('0254');
+    expect(PHONE_MIGRATIONS[6]!.name).toBe('0252');
     expect(functionBody('apply_phone_event')).toContain('v_optout_pre_consent');
   });
 });

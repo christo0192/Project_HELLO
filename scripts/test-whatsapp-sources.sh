@@ -217,6 +217,8 @@ for f in "$MIG"/*.sql; do
   n="$(basename "$f")"
   [[ "${n:0:4}" > "$MIGRATION" ]] || continue
   apply "$f"
+  # Sources check 2 re-declares functions of this migration: twice, like the migration itself.
+  [ "${n:0:4}" != "0264" ] || apply "$f"
 done
 hand_to_migrator 'after every later migration'
 
@@ -245,7 +247,7 @@ begin
                                           '00000000-0000-4000-8099-000000000067', 'admin', now());
     insert into public.so_race values (k, (v -> 'source' ->> 'id')::uuid);
     v := screening_v2.whatsapp_source_read_done((v -> 'source' ->> 'id')::uuid, 1, 'pdf', k || '.pdf',
-      (select jsonb_agg(jsonb_build_object('title', 'T' || lpad(g::text, 3, '0'), 'body', repeat('a', 996), 'judged', '[]'::jsonb)) from generate_series(1, 15) g),
+      (select jsonb_agg(jsonb_build_object('title', 'T' || lpad(g::text, 3, '0'), 'body', repeat('a', 996), 'judged', '["judge_2"]'::jsonb)) from generate_series(1, 15) g),
       false, now());
     if v ->> 'outcome' <> 'new' then raise exception 'race fixture: %', v; end if;
   end loop;
@@ -313,7 +315,7 @@ begin
     v := screening_v2.whatsapp_source_add('link', k, 'https://race.example/' || right(k, 3), null, 'christy', null, who, 'admin', now());
     i := (v -> 'source' ->> 'id')::uuid;
     insert into public.so_race values (k, i);
-    perform screening_v2.whatsapp_source_read_done(i, 1, 'link', null, '[{"title": "About", "body": "We teach.", "judged": []}]'::jsonb, false, now());
+    perform screening_v2.whatsapp_source_read_done(i, 1, 'link', null, '[{"title": "About", "body": "We teach.", "judged": ["judge_2"]}]'::jsonb, false, now());
     v := (select screening_v2.whatsapp_source_make_live(s.id, w.id, s.version, who, 'admin', now())
             from screening_v2.whatsapp_sources s
             join screening_v2.whatsapp_source_versions w on w.source_id = s.id and w.state = 'waiting' where s.id = i);
