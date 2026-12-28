@@ -149,6 +149,11 @@ export interface ChatInput {
    */
   tapSwitch?: boolean;
   /**
+   * 0267: no call of ours can go out at this moment (hours closed, calls halted). Read only with `tapSwitch`. Absent or
+   * false: as before. True: the call status says so, never "shortly" or "soon".
+   */
+  held?: boolean;
+  /**
    * M063 "book a call time": true only while WHATSAPP_BOOK_ENABLED is on and `whatsapp_book_status`
    * answers `offerable`. Absent or false: prompt, actions, call status, buttons, filter and prompt version
    * are byte for byte as before. True: the user json gains `call_time` (BOOK_RULE) and the model may answer
@@ -383,9 +388,13 @@ export function chatSystemPromptFor(withAnswers: boolean): string {
 /**
  * What Christy may say about when she calls, from lane and state (design section 6 codes). With `tap`
  * (M053) the two states that can be offered a call now also say that Call me now exists; no number of
- * minutes or hours is ever given (a tap notice waits longer than "shortly").
+ * minutes or hours is ever given (a tap notice waits longer than "shortly"). With `held` (0267) the same two
+ * states say that no call can go out now.
  */
-export function callStatusFor(lane: 'warm' | 'cold', state: string, tap = false): string {
+export function callStatusFor(lane: 'warm' | 'cold', state: string, tap = false, held = false): string {
+  if (held === true && ((lane === 'warm' && state === 'notice_sent') || (lane === 'cold' && state === 'yes'))) {
+    return `${lane === 'cold' ? 'The candidate said yes. ' : ''}You will call within calling hours. You cannot call right now, and you cannot say exactly when.`;
+  }
   if (tap === true && lane === 'warm' && state === 'notice_sent') {
     return 'You will call within calling hours; you cannot say exactly when. The candidate can tap Call me now or type "call me now" to get your call now.';
   }
@@ -505,6 +514,8 @@ interface PreparedInput {
   pages: readonly SourcePage[] | undefined;
   /** Problem 6: Call me now is on but this thread is not offerable now. */
   tapSwitch: boolean;
+  /** 0267: no call can go out now (input.held === true). */
+  held: boolean;
   /** M057 quality round: the knowledge items that stay under "knowledge" (none: no key). */
   kItems: TurnKnowledge['items'];
   /** M057 quality round: the knowledge items about the call and after it, sent as approved answers. */
@@ -580,6 +591,7 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
     pages: turnPagesOf(input.knowledge),
     ...turn,
     tapSwitch: input.tapSwitch === true && input.tap !== true,
+    held: input.held === true && input.tap !== true,
     kItems: split.items,
     kAnswers: split.answers,
     book: input.book === true,
@@ -799,7 +811,7 @@ function userPrompt(p: PreparedInput, withoutYes = false): string {
     lane: p.lane,
     // M063 (M4): a WhatsApp-booked call is live: the model is told one is booked, never when.
     call_status: p.booked ? BOOKED_STATUS : p.natural?.notBefore !== undefined && !p.state.startsWith('call_')
-      ? timesHoldStatus(p.natural.notBefore, mayPromiseCall(p.lane, p.state)) : callStatusFor(p.lane, p.state, p.tap),
+      ? timesHoldStatus(p.natural.notBefore, mayPromiseCall(p.lane, p.state)) : callStatusFor(p.lane, p.state, p.tap, p.held),
     buttons: buttonLabelsFor(p.lane, p.state, p.tap),
     // M053: `now` (and its rule) only with tap, and not in the re-ask that wants an answer to a question.
     // M063: `schedule` (and BOOK_RULE) the same way, only with book.

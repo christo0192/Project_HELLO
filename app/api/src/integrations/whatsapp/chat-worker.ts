@@ -50,7 +50,7 @@
  * `chatSettleBook` (kind at / refused / none). Without `chatSettleBook` the turn settles as a handoff.
  */
 import { asksBesides, asksWhatSheIs, asksWhoCalls, isAiQuestion, ledText, saysAiPlainly } from './ai-answer.js';
-import { afterAction, answeredByCall, asksSameTime, lastBotCode, needsEnding } from './one-answer.js';
+import { afterAction, answeredByCall, asksSameTime, lastBotCode, needsEnding, saysCanNotCall } from './one-answer.js';
 import { readCallTime } from './book-time.js';
 import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswer, repeatsPageAnswer, sentencesOf, type ApprovedAnswer, type ChatDeps, type ChatMessage, type ChatProposal, type ChatResult } from './chat.js';
 import { classifyInbound, mayAskForNoCalls, mentionsCallNow } from './classify.js';
@@ -64,6 +64,7 @@ import {
   REPLY_ALREADY_YES,
   saidAgain,
   chatLanguageOf,
+  callSoonText,
   chatLimitText,
   nextNoDetailIndex,
   noDetailText,
@@ -161,6 +162,9 @@ export function readAnswerRows(answer: Json | null | undefined): AnswerRow[] | n
  * as plain chat in the offer gap (the gap line goes instead).
  */
 const TAP_PROMISE = /\b(tap|press|button|calling|ring|ringing|right now|call you now)\b|call me now|abhi|अभी|दबा/i;
+/** 0267: the same while no call can go out: "I can't call you right now" and "within calling hours" are true then. */
+const promisesWhileHeld = (words: string): boolean => words.split(/(?<=[.?!।\n])/)
+  .some((s) => (saysCanNotCall(s) ? /\b(?:tap|press|button)\b|दबा/i : TAP_PROMISE).test(s.replace(/\bcalling hours?\b/gi, ' ')));
 
 /**
  * Christy's answers for one thread: bot christy or both, for every job or this job (by title), in list
@@ -253,6 +257,8 @@ export async function runChatTick(deps: {
     let tap = false;
     // Simulation 2026-12-22 (problem 6): the switch is on, the read answered, and this thread is not offerable.
     let tapSwitch = false;
+    // 0267: the reason is that no call can go out now (hours closed, calls halted). Never throws.
+    let held = false;
     // N27: a natural turn on an application with no planned call offers neither a call nor a time, whatever the
     // open cycle of somebody who rang in looks like to the two reads below.
     const noCall = item.natural === true && item.call === 'ended';
@@ -260,6 +266,7 @@ export async function runChatTick(deps: {
       try {
         tap = !noCall && (await deps.store.tapOfferable(item.thread_id, clock().toISOString())) === true;
         tapSwitch = !tap && typeof deps.store.chatSettleTap === 'function';
+        held = !tap && !noCall && (await deps.store.callsHeld?.(clock().toISOString()).catch(() => false)) === true;
       } catch {
         tap = false;
       }
@@ -301,6 +308,7 @@ export async function runChatTick(deps: {
         ...(tap ? { tap: true } : {}),
         ...(knowledge === undefined ? {} : { knowledge }),
         ...(tapSwitch ? { tapSwitch: true } : {}),
+        ...(held ? { held: true } : {}),
         ...(book ? { book: true } : {}),
         ...(booked ? { booked: true } : {}),
         ...(item.natural === true ? {
@@ -336,7 +344,8 @@ export async function runChatTick(deps: {
       && answeredByCall({ code: acted, state: item.state, unanswered: theirs })) {
       // Asked again later, and no phone rang: only the database knows. It says nothing while a call is on its way, else
       // where that call stands. Not after a typed "yes" (no press to look at): it would ask "Shall I call you now?" beside the call that comes.
-      if (acted === 'tap_calling' && typeof deps.store.chatSettleAgain === 'function') {
+      // 0267: while no call can go out, "I can't call you this minute" is said again, not silence for as long as that lasts.
+      if ((acted === 'tap_calling' || (acted === 'tap_soon' && held)) && typeof deps.store.chatSettleAgain === 'function') {
         const key = await settleAgain(deps, item, clock, false, null);
         result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
       } else await quiet();
@@ -490,10 +499,20 @@ export async function runChatTick(deps: {
         // goes (R-1); instead of "you can type 'call me now'" (which they just did) she says what does act: the
         // words on their own. No button is named (FX-2).
         const justWords = tapJustWordsText(language);
-        if (settled.reason === 'gap' && trailingCandidate.some((t) => mentionsCallNow(t)) && !same(justWords)) {
+        // 0267: nothing but a hold on dialling is in the way (calls halted, after 9 PM): somebody who asked for the
+        // call now hears that; else her checked words, else that line. Said just before: her words first, and the line
+        // again only to somebody who asks for the call again.
+        const soon = callSoonText(language);
+        const byHold = settled.reason === 'held';
+        const askedNow = trailingCandidate.some((t) => mentionsCallNow(t));
+        if (settled.reason === 'gap' && askedNow && !same(justWords)) {
           text = justWords;
-        } else if (words !== '' && !TAP_PROMISE.test(words) && !same(words)) {
+        } else if (byHold && askedNow && !same(soon)) {
+          text = soon;
+        } else if (words !== '' && !(byHold ? promisesWhileHeld(words) : TAP_PROMISE.test(words)) && !same(words)) {
           text = words;
+        } else if (byHold && (askedNow || !same(soon))) {
+          text = soon;
         } else if (gapTrue && !same(gap)) {
           text = gap;
         } else {

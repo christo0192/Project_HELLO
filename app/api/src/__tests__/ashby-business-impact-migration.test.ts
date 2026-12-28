@@ -367,6 +367,8 @@ describe('0140 shape', () => {
       '0265_phone_inbound_own_time.sql',
       // 0266_phone_inbound_own_time_confirm.sql (the same rule where the call itself confirms) re-declares confirm_candidate_voice_callback; it alters none of these tables.
       '0266_phone_inbound_own_time_confirm.sql',
+      // 0267_whatsapp_call_offer_held.sql ("Call me now" only while a call can go out) re-declares three whatsapp_tap functions of 0230 and adds one; no table.
+      '0267_whatsapp_call_offer_held.sql',
     ]);
     const between = files.slice(files.indexOf('0138_ashby_pipeline_progress.sql') + 1, files.indexOf(FILE));
     expect(between).toEqual(['0139_ashby_progress_worker.sql']);
