@@ -209,6 +209,16 @@ def test_a_swap_after_an_unclear_stretch_is_told_again() -> None:
         assert told and told[0] <= 2 * CHECK_S + ip.REPEAT_S + ip.REPEAT_JITTER_S + 1.0, (quiet, heard.lines)
 
 
+def test_a_swap_after_an_unclear_stretch_is_told_as_soon_as_before_and_never_held_in_silence() -> None:
+    """Before the change her line came 7 s after the swap (third bad check, one second).  A hold without
+    a word is what the challenge (point 17) forbids after an unclear stretch."""
+    heard = Heard([0.7] * 4 + [0.28] * 3 + [0.33] * 10 + [0.21] * 12)
+    swap = 17 * CHECK_S
+    told = [at - swap for at, _line in heard.lines if at >= swap]
+    assert heard.silent_holds == 0
+    assert told and told[0] <= 7.0 + CHECK_S, told
+
+
 def test_the_check_after_the_call_is_as_it_was() -> None:
     """The plain hub (no live identity): one check at 0.30 still ends it."""
     hub = plain_hub()
