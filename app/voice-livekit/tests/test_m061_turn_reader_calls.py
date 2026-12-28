@@ -40,7 +40,7 @@ class T:
         self.text, self.delay, self.later, self.step = text, delay, tuple(later), step
         #: Readings of longer turns that begin with these words.
         self.whole = tuple(whole)
-        self.reading = {"wants": "", "asks": asks, "answers": answers, "more": more, "go_on": go_on}
+        self.reading = {"asks": asks, "answers": answers, "more": more, "go_on": go_on}
 
 
 def ask(text, **kw):
@@ -55,7 +55,7 @@ GO = T(GO_AHEAD, go_on=True)
 #: The candidate hangs up here (the last step of a script).
 HANG_UP = object()
 FULL1, FULL2, FULL3 = full(A1), full(A2), full(A3)
-NOTHING = {"wants": "", "asks": "no", "answers": "no", "more": False, "go_on": False}
+NOTHING = {"asks": "no", "answers": "no", "more": False, "go_on": False}
 
 
 class _Model(Fake):

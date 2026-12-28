@@ -11,7 +11,7 @@ os.environ.setdefault("GEMINI_API_KEY", "test-key")
 import phone_turn_reader as reader
 from tests.test_phone_turn_reader import CONFIG, Fake, breaker
 
-NO = {"wants": "", "asks": "no", "answers": "no", "more": False, "go_on": False}
+NO = {"asks": "no", "answers": "no", "more": False, "go_on": False}
 FULL = {**NO, "answers": "full"}
 QUESTION = {**NO, "asks": "question"}
 CTX = reader.TurnContext(key="notice", pending="What is your notice period?", assistant="What is your notice period?")
@@ -131,10 +131,7 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
         await w.verdict(CTX, "thirty days")
         w.turn_committed()
         w.on_final("okay go ahead")
-        for _ in range(100):
-            if late:
-                break
-            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.12)
         self.assertEqual(late, ["thirty days"])
         got = await w.verdict(CTX, "sixty days", wait_sec=0.0, settle=True)
         self.assertEqual((got.reason, len(late), w.missed), ("late", 1, 1))

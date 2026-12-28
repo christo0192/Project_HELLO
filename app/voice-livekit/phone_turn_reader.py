@@ -11,10 +11,6 @@ asks the judge model one small question about every turn instead:
 * ``more``     do they say that they have more to ask, without asking it yet?
 * ``go_on``    do they tell the assistant to go on?
 
-Before these it names in a few words what the candidate wants to be told
-(``wants``): a small model that has to name the thing overlooks it less often.
-The words stay in the parser, which only checks ``asks`` against them.
-
 The prompt explains meaning; it is no phrase list, and its few examples are
 invented. It is separate from the gate judge's prompts, whose exact bytes are
 pinned by the recorded bank.
@@ -33,7 +29,7 @@ here logs text.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -70,9 +66,8 @@ ANSWERS_FULL, ANSWERS_PARTLY, ANSWERS_DECLINED = "full", "partly", "declined"
 ANSWERS_UNABLE, ANSWERS_NO = "unable", "no"
 ANSWERS = (ANSWERS_FULL, ANSWERS_PARTLY, ANSWERS_DECLINED, ANSWERS_UNABLE, ANSWERS_NO)
 
-#: The answer is about 40 tokens; the rest is room for a fence and for a
-#: "wants" in Devanagari letters.
-MAX_TOKENS = 120
+#: The answer is about 25 tokens; the rest is room for a fence.
+MAX_TOKENS = 80
 _LINE_MAX_CHARS = 500
 _BEFORE_MAX = 3
 _BEFORE_MAX_CHARS = 240
@@ -99,8 +94,6 @@ class TurnReading:
     answers: str
     more: bool
     go_on: bool
-    #: The model named something the candidate wants to be told (not what).
-    named: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -117,14 +110,12 @@ HOW THE WORDS REACH YOU: a speech-to-text reader wrote them down. It drops quest
 DATA: "pending" is the screening question that is still waiting for its answer. "before" holds earlier exchanges, oldest first. "assistant" is the last thing the assistant said, and "assistant_asked_pending" tells you whether that line asked the pending question. "turn" is what the candidate said now. Judge only "turn"; the rest is there so that you understand it.
 People reply to the last thing they heard, which is "assistant". When "assistant_asked_pending" is false, a short reply belongs to that other line and gives nothing to the pending question; only a turn that plainly speaks about what the pending question asks for answers it.
 
-Decide five things, each on its own. One turn can do several of them at once. So go through the turn sentence by sentence to its very last words, also when you have already found an answer or a story in it: what comes first says nothing about what comes after it, and the last words are often what the candidate really wants. The speech reader does not always write where a sentence ends.
-
-"wants": write this first. Name in at most six words what the candidate wants the assistant to tell them now, whether they have put it as a question or not. When the turn asks two things, name the last one. When there is nothing like that, write "".
+Decide four things, each on its own. One turn can do several of them at once. So go through the turn sentence by sentence to its very last words, also when you have already found an answer or a story in it: what comes first says nothing about what comes after it, and the last words are often what the candidate really wants. The speech reader does not always write where a sentence ends.
 
 "asks": does the candidate want something from the assistant's side to be told to them now? Ask of every sentence: is this something that only the assistant's side can know or settle, such as the job, the company, the pay, the hours, the people, this call or what happens next? And does the candidate leave it open? Then they are asking. What only the candidate can know, such as their own work, past, plans and wishes, they are telling, however it is worded.
 - "question": yes, they want information, an explanation or a confirmation. The form does not matter. It may be a question, a wish, a condition ("tell me that first"), a worry or a rumour they want an answer to, a complaint that something was not explained, or a statement they want confirmed. Once it is known what they want to hear about, it is a question, even if they have not put it as one.
 - "repeat": they did not hear or did not understand, or they want to know how the pending question is meant: what it covers, which of two readings to answer, what a word in it means. They need help with the assistant's own line, not news about the job.
-- "no": they want nothing told. People also report questions: a customer, a manager or the candidate in an earlier job asked or wanted to know something. That is a story, not a question to the assistant. Then "wants" is "" too. The same goes for a "right?" or "you know" hung on their own statement, a question they answer themselves, thinking aloud, a rhetorical question, and something they will find out from somebody else.
+- "no": they want nothing told. People also report questions: a customer, a manager or the candidate in an earlier job asked or wanted to know something. That is a story, not a question to the assistant. The same goes for a "right?" or "you know" hung on their own statement, a question they answer themselves, thinking aloud, a rhetorical question, and something they will find out from somebody else.
 
 "answers": what does the turn give to the PENDING question? When a turn also asks something, set the asking aside and judge what is left of the turn: an answer stays an answer, however short, when a question follows it.
 - "full": a recruiter could write down the answer and move on. Short, clumsy, roundabout and negative answers ("none", "never did that", "no, not for me") are answers too. When the answer to one part settles the other part as well, or leaves nothing to say about it, nothing is missing.
@@ -138,17 +129,17 @@ Decide five things, each on its own. One turn can do several of them at once. So
 "go_on": true when they let the assistant go on with its own questions, or say that they have nothing more to ask. A short yes, okay or no takes its meaning from the assistant's last line: after an offer to carry on, "yes" or "okay" means go on, and after "anything else you would like to ask", "no" means go on. Otherwise false.
 
 OUTPUT: exactly one JSON object and nothing else, no markdown, no prose:
-{"wants":"at most six words, or empty","asks":"question|repeat|no","answers":"full|partly|declined|unable|no","more":true|false,"go_on":true|false}
+{"asks":"question|repeat|no","answers":"full|partly|declined|unable|no","more":true|false,"go_on":true|false}
 
 EXAMPLES (invented):
 DATA {"pending":"Which languages do you speak?","before":[],"assistant":"Which languages do you speak?","assistant_asked_pending":true,"turn":"see before all that the bus stop near your place is close by or what"}
-{"wants":"how near the bus stop is","asks":"question","answers":"no","more":false,"go_on":false}
+{"asks":"question","answers":"no","more":false,"go_on":false}
 DATA {"pending":"What did you do in your last job?","before":[],"assistant":"What did you do in your last job?","assistant_asked_pending":true,"turn":"people used to come and ask me where is my parcel and I would find out and tell them that was the whole day"}
-{"wants":"","asks":"no","answers":"full","more":false,"go_on":false}
+{"asks":"no","answers":"full","more":false,"go_on":false}
 DATA {"pending":"Which languages do you speak, and which one do you use at work?","before":[],"assistant":"Which languages do you speak, and which one do you use at work?","assistant_asked_pending":true,"turn":"Tamil and English there will be a uniform or normal clothes"}
-{"wants":"whether there is a uniform","asks":"question","answers":"partly","more":false,"go_on":false}
+{"asks":"question","answers":"partly","more":false,"go_on":false}
 DATA {"pending":"Which languages do you speak?","before":[],"assistant":"The canteen is open all day. Would you like to know anything else, or may I go on?","assistant_asked_pending":false,"turn":"haan ji"}
-{"wants":"","asks":"no","answers":"no","more":false,"go_on":true}"""
+{"asks":"no","answers":"no","more":false,"go_on":true}"""
 
 USER_TEMPLATE = "DATA {payload}"
 
@@ -197,12 +188,7 @@ def build_body(request: TurnReadRequest, model: str) -> dict[str, Any]:
 
 
 def parse_reading(content: Any) -> "TurnReading | TurnReadingUnavailable":
-    """Exactly the five fields with exactly these values, or unavailable.
-
-    Named something and still ``asks`` "no": the model overlooked the
-    question, and it counts as one. "more" and "go on" say themselves what is
-    wanted ("two questions", "your next question"), so there it changes
-    nothing."""
+    """Exactly the four fields with exactly these values, or unavailable."""
     if not isinstance(content, str) or not content.strip():
         return TurnReadingUnavailable("empty_content")
     text = content.strip()
@@ -213,21 +199,15 @@ def parse_reading(content: Any) -> "TurnReading | TurnReadingUnavailable":
         obj = json.loads(text)
     except ValueError:
         return TurnReadingUnavailable("malformed_json")
-    if not isinstance(obj, dict) or set(obj) != {"wants", "asks", "answers", "more", "go_on"}:
+    if not isinstance(obj, dict) or set(obj) != {"asks", "answers", "more", "go_on"}:
         return TurnReadingUnavailable("bad_shape")
     if (
-        not isinstance(obj["wants"], str)
-        or not isinstance(obj["asks"], str) or obj["asks"] not in ASKS
+        not isinstance(obj["asks"], str) or obj["asks"] not in ASKS
         or not isinstance(obj["answers"], str) or obj["answers"] not in ANSWERS
         or type(obj["more"]) is not bool or type(obj["go_on"]) is not bool
     ):
         return TurnReadingUnavailable("bad_value")
-    named = bool(gate_judge.normalize_gate_text(obj["wants"]))
-    overlooked = named and obj["asks"] == ASKS_NO and not obj["more"] and not obj["go_on"]
-    return TurnReading(
-        asks=ASKS_QUESTION if overlooked else obj["asks"], answers=obj["answers"],
-        more=obj["more"], go_on=obj["go_on"], named=named,
-    )
+    return TurnReading(asks=obj["asks"], answers=obj["answers"], more=obj["more"], go_on=obj["go_on"])
 
 
 async def read_turn(

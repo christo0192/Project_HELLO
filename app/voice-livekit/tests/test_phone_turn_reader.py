@@ -19,7 +19,7 @@ import phone_turn_reader as reader
 from tools import m036_phone_simulator as simulator
 from tools import phone_turn_reader_eval as measure
 
-GOOD = {"wants": "how big the team is", "asks": "question", "answers": "no", "more": False, "go_on": False}
+GOOD = {"asks": "question", "answers": "no", "more": False, "go_on": False}
 CONFIG = gate_judge.JudgeConfig(enabled=True, url="https://api.deepseek.com/x", model="deepseek-v4-flash", api_key="k")
 REQUEST = reader.TurnReadRequest(pending="What is your notice period?", assistant="Thanks. What is your notice period?",
                                  turn="I also wanted to know how many people work there",
@@ -61,7 +61,7 @@ class TestReadTurn(unittest.TestCase):
         fake = Fake(json.dumps(GOOD))
         self.assertEqual(ask(fake), reader.TurnReading("question", "no", False, False))
         body = fake.bodies[0]
-        self.assertEqual((body["temperature"], body["reasoning_effort"], body["max_tokens"]), (0, "none", 120))
+        self.assertEqual((body["temperature"], body["reasoning_effort"], body["max_tokens"]), (0, "none", 80))
         self.assertNotIn("response_format", body)
         data = json.loads(body["messages"][1]["content"][len("DATA "):])
         self.assertEqual(list(data), ["pending", "before", "assistant", "assistant_asked_pending", "turn"])
@@ -73,36 +73,13 @@ class TestReadTurn(unittest.TestCase):
                json.dumps([GOOD]), json.dumps({**GOOD, "note": "x"}), json.dumps({**GOOD, "answers": "yes"}),
                json.dumps({**GOOD, "answers": "FULL"}), json.dumps({**GOOD, "more": "false"}),
                json.dumps({**GOOD, "go_on": 0}), json.dumps({**GOOD, "asks": None}),
-               json.dumps({**GOOD, "wants": None}), json.dumps({**GOOD, "wants": ["pay"]}),
-               json.dumps({k: v for k, v in GOOD.items() if k != "answers"}),
-               json.dumps({k: v for k, v in GOOD.items() if k != "wants"})]
+               json.dumps({k: v for k, v in GOOD.items() if k != "answers"})]
         for content in bad:
             with self.subTest(content=content):
                 self.assertIsInstance(ask(Fake(content)), reader.TurnReadingUnavailable)
         for fake in (Fake("x", status=500), Fake("x", status=400), Fake(error=RuntimeError("boom"))):
             self.assertIsInstance(ask(fake), reader.TurnReadingUnavailable)
         self.assertEqual(ask(Fake(json.dumps(GOOD), delay=0.3), timeout=0.02).reason, "timeout")
-
-    def test_what_they_want_told_is_checked_against_asks(self):
-        """Named something and still said "no": it overlooked the question.
-        Never the other way round, and never over "more" or "go on", which
-        have their own meaning."""
-        def read(**changed):
-            return reader.parse_reading(json.dumps({**GOOD, "asks": "no", **changed}))
-
-        self.assertEqual(read(), reader.TurnReading("question", "no", False, False))
-        self.assertEqual(read(answers="full").asks, "question")
-        self.assertEqual(read(answers="full").answers, "full")
-        self.assertEqual(read(wants="").asks, "no")
-        self.assertEqual(read(wants=" . ").asks, "no")
-        self.assertEqual(read(more=True).asks, "no")
-        self.assertEqual(read(go_on=True).asks, "no")
-        self.assertEqual(read(asks="repeat").asks, "repeat")
-        self.assertEqual(read(asks="question", wants="").asks, "question")
-        # The words themselves go no further than the parser.
-        self.assertNotIn("team", repr(read()))
-        self.assertTrue(read().named)
-        self.assertFalse(read(wants="").named)
 
     def test_a_fence_around_the_object_is_tolerated(self):
         self.assertIsInstance(ask(Fake("```json\n" + json.dumps(GOOD) + "\n```")), reader.TurnReading)
