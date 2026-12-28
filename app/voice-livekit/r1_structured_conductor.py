@@ -1423,11 +1423,17 @@ class Conductor:
         True when the judge read an answer: the parts are the topic's answer and the normal move after
         an answer is staged.  Otherwise the topic stays as it is (words begun before the remark still
         join it when they may be an answer).  A pending confirmation is never settled here, and none of
-        the yes / no readings of a normal turn is used: "yes, it's me" must pass and end nothing."""
+        the yes / no readings of a normal turn is used: "yes, it's me" must pass and end nothing.  Only a
+        bare yes, no or backchannel, all of it begun after the remark, is a reply to the remark: never
+        the answer to a must-have or a yes / no question, whatever was read."""
         parts = [(str(text or "").strip(), index, before) for text, index, before in parts]
         parts = [part for part in parts if part[0]]
         state = self._current
         if self.finished or state is None or not parts:
+            return False
+        if (state.topic.kind == "criteria" or state.last_prompt_yes_no) and all(
+            not before and (is_bare_yes_no(part) or is_backchannel(part)) for part, _index, before in parts
+        ):
             return False
         if self._awaiting == "gate_confirm":
             for _text, index, before in parts:
