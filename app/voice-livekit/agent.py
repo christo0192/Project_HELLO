@@ -52,6 +52,7 @@ import phone_part_rules  # M036 S27 code-first reader (pure)
 import phone_inbound  # M065: the inbound opening (pure)
 import phone_interest  # the opening interest check (pure)
 import phone_candidate_qna_hold  # M061: hold the screening while the candidate asks (pure)
+import phone_turn_reader  # M061: what a candidate turn means, read by the model
 import recording
 import recording_api
 import worker_ready_api
@@ -3272,6 +3273,15 @@ PHONE_EARLY_ANSWER_DEFER_SEC = 0.25
 #: Past it the turn is pinned to the question owed after that exchange, so a
 #: slow API costs at most this much, never the stale question.
 PHONE_SPLIT_COMMIT_WAIT_SEC = 0.5
+#: A turn that answered AND asked something: the lead of its one reply.
+PHONE_ANSWER_THEIR_QUESTION_LEAD = (
+    "The candidate's turn also carried a question for you. "
+    "FIRST answer it briefly and honestly from verified "
+    "context — never invent specifics and never make promises "
+    "or commitments (for compensation, acknowledge their "
+    "expectation neutrally; the hiring team owns budgets and "
+    "bands). Then, in the same reply: "
+)
 
 #: Cap on the carried partial Q&A question (characters) and on the authored
 #: text the Q&A instruction quotes back to the model.
@@ -7828,6 +7838,9 @@ async def _run_native_phone_screening(
     # The caller's finals no turn hook has acted on yet (filled by the session's
     # transcript handler). None (direct-coordinator tests): an empty one.
     caller_words: "phone.CallerWords | None" = None,
+    # M061 (PHONE_TURN_READER): the call's readings of what each candidate turn
+    # means (fed every STT final by the session). None or off: inert.
+    turn_reader_window: "phone_turn_reader.TurnReaderWindow | None" = None,
 ) -> phone.PhoneGateResult:
     """Run post-consent screening through LiveKit's native turn lifecycle.
 
@@ -9017,10 +9030,11 @@ async def _run_native_phone_screening(
         qna_hold.cut_go_aheads += 1
         return qna_hold.cut_go_aheads <= 1
 
-    def _qna_hold_resume(turn_ctx: Any, question: Any, held_line: str) -> None:
+    def _qna_hold_resume(turn_ctx: Any, question: Any, held_line: str, *, part: bool | None = None) -> None:
         """M061 (R3c, finding 10): the pending question again, fresh. In full
         unless part of it was already settled (S13 held follow-up, S26 ask):
-        then only what the last real ask asked."""
+        then only what the last real ask asked. ``part``: the turn reader
+        already knows whether part of it was settled."""
         qh = phone_candidate_qna_hold
         setattr(agent, "_turn_policy", "clarification")
         set_question_reply_snapshot(question)
@@ -9028,7 +9042,7 @@ async def _run_native_phone_screening(
             question, state.role_title,
             resume_on_file=phone.phone_resume_on_file(state.resume_facts),
         )
-        if (
+        if part if part is not None else (
             question.key in general_followup_snapshot
             or (doubt_part_ask and question.key in s26_asked_keys)
             # S27: words already counted on this key answered part of it.
@@ -9149,6 +9163,625 @@ async def _run_native_phone_screening(
             return "question"  # R1
         qna_hold.note_other(key)
         return None
+
+    # M061 (PHONE_TURN_READER, dark): the model reads what a candidate turn
+    # MEANS (`phone_turn_reader`), and only its reading ticks a screening
+    # question off. Off, shadow or no window: `reader_on` is False, no branch
+    # below acts and every turn is read by today's word rules.
+    reader_on = bool(turn_reader_window is not None and turn_reader_window.on and qna_hold_on)
+    #: The last exchanges the reader is shown: (what she said, what they said).
+    reader_lines: list[tuple[str, str]] = []
+    #: The words of the exchange that is open now (a turn cut in two is read whole).
+    reader_turn: dict[str, Any] = {"exchange": None, "key": None, "text": "", "ctx": None}
+    #: What the reading made of the turn in the hook (None: today's rules).
+    reader_now: dict[str, Any] = {"act": None, "key": None}
+    #: key -> words the reader accepted while their row is not filed yet: part
+    #: of the answer (the open part was asked), or an answer read too late.
+    reader_held: dict[str, dict[str, Any]] = {}
+    #: key -> a reading that came after the reply had moved on and found no answer.
+    reader_owed: dict[str, dict[str, Any]] = {}
+    #: key -> (line, words): what was said to a question asked too early.
+    reader_said: dict[str, tuple[str, str]] = {}
+    #: The exchange a hook is still working on (its commit waits for the hook).
+    reader_busy: dict[str, Any] = {"exchange": None}
+    reader_tasks: set[asyncio.Task] = set()
+    #: The turn settles the pending question or the plan moves on after it.
+    _READER_COMMIT = frozenset({
+        phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED, "waiting", "unread", "give_up",
+    })
+    _READER_STAMPS = {
+        phone_turn_reader.ANSWERED: phone_turn_reader.STAMP_ANSWERED,
+        phone_turn_reader.DECLINED: phone_turn_reader.STAMP_DECLINED,
+        "waiting": phone_turn_reader.STAMP_WAITING, "unread": phone_turn_reader.STAMP_UNREAD,
+    }
+    _READER_SETTLE_SEC = 8.0
+    _READER_CLOSE_WAIT_SEC = 1.5
+    _READER_LATER_WAIT_SEC = 0.8
+
+    def _reader_ctx(question: Any, prefix: str = "") -> "phone_turn_reader.TurnContext":
+        return phone_turn_reader.TurnContext(
+            key=question.key, pending=question.spoken_text,
+            assistant=(latest_assistant[0] or "").strip(), before=tuple(reader_lines[-3:]),
+            asked_pending=not (
+                qna_hold.holding(question.key) or silence_prompted["value"]
+                or question.key in reader_owed
+            ),
+            prefix=prefix,
+        )
+
+    def _reader_join(first: Any, more: Any) -> str:
+        first, more = str(first or "").strip(), str(more or "").strip()
+        if not first or first.casefold() in more.casefold():
+            return more[:8000]
+        return first if more.casefold() in first.casefold() else (first + " " + more)[:8000]
+
+    def _reader_same_turn(exchange: Any) -> bool:
+        """``exchange`` is the answer that is still being spoken: its own words
+        go on before anything of the reply was heard, and it is not filed."""
+        return bool(
+            isinstance(exchange, dict) and exchange.get("exchange_id") == exchange_state["id"]
+            and isinstance(exchange.get("question"), phone.PhonePlanQuestion)
+            and _m036_exchange_open(exchange)
+        )
+
+    def _reader_early_context() -> "phone_turn_reader.TurnContext | None":
+        """What the words arriving now would be read against. A guess that
+        starts the reading early; the hook decides again and a wrong guess is
+        only a reading nobody uses."""
+        if finished.is_set() or conflict_reply_pending["value"]:
+            return None
+        if interest_state["open"]:
+            return _reader_interest_ctx()
+        if closing.state is not ClosingState.SCREENING:
+            return None
+        unheard = bool(
+            reply_started.is_set() and not speech_first_audio.is_set() and not prior_turn_interrupted["value"]
+        )
+        if unheard and _reader_same_turn(active_exchange):
+            return _reader_ctx(active_exchange["question"], str(active_exchange.get("candidate") or ""))
+        question = (
+            _owed_question_after(active_exchange)
+            if isinstance(active_exchange, dict) and _m036_exchange_open(active_exchange)
+            else state.question_at(cursor)
+        )
+        if question is None:
+            return None
+        same = unheard and reader_turn["exchange"] == exchange_state["id"] and reader_turn["key"] == question.key
+        return _reader_ctx(question, reader_turn["text"] if same else "")
+
+    def _reader_reply(turn_ctx: Any, question: Any, text: Any, instruction: str, *, control: str | None = None) -> None:
+        """The pending question stays pending: today's snapshot, this instruction."""
+        setattr(agent, "_turn_policy", "clarification" if control is None else "answer_reask")
+        set_question_reply_snapshot(question, text)
+        if control is not None:
+            authorize_generated_reply(question.spoken_text, control_text=control)
+        add_turn_instruction(turn_ctx, instruction)
+
+    def _reader_ask_whole(question: Any) -> str:
+        return phone_question_instructions(
+            question, state.role_title, resume_on_file=phone.phone_resume_on_file(state.resume_facts),
+        )
+
+    def _reader_short_ask(turn_ctx: Any, question: Any, text: Any, template: str) -> bool:
+        """ONE short ask of the same question, in the existing S26 wording and
+        inside its budget (one per question, never a fourth ask). False: spent."""
+        if question.key in s26_asked_keys:
+            return False
+        if repair_ledger is not None:
+            if _s26_refusal(question) is not None:
+                return False
+            verdict = repair_ledger.decide("s26_doubt", question.key, exchange_state["id"], action_id=None)
+            if not verdict.admitted:
+                return False
+            repair_ledger.take(verdict)
+        s26_asked_keys.add(question.key)
+        _reader_reply(turn_ctx, question, text, template + question.spoken_text,
+                      control=phone_doubt_ask.DOUBT_CONTROL)
+        return True
+
+    def _reader_control_words(text: Any, question: Any, route_now: str | None) -> bool:
+        """Today's patience / presence / wait routes own these words when the
+        reading found nothing in them."""
+        return bool(
+            route_now in ("connectivity_check", "hesitation")
+            or phone.phone_repeat_presence_kind(text) is not None
+            or phone_doubt_ask.hold_request(text, question.objective_text)
+        )
+
+    def _reader_hold_turn(
+        turn_ctx: Any, question: Any, text: Any, route_now: str | None, reading: Any, *,
+        interrupted: bool, overlapped: bool,
+    ) -> bool:
+        """One turn while the screening is held. True: answered here; False:
+        the turn settles the pending question, so the hold is over."""
+        qh, key = phone_candidate_qna_hold, question.key
+        act = phone_turn_reader.hold_action(reading)
+        presence = route_now == "connectivity_check" or phone.phone_repeat_presence_kind(text) is not None
+        if act in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED):
+            _qna_hold_log("exit_other", key)
+            qna_hold.exit()
+            return False
+        if act == phone_turn_reader.ASKED or (act == phone_turn_reader.REPEAT and not presence):
+            qna_hold.round()
+            _qna_hold_reply(turn_ctx, qh.HOLD_ANSWER_INSTRUCTION, qh.CHECK_LINE, "round", key)
+            return True
+        if act == phone_turn_reader.MORE:
+            qna_hold.fillers = 0
+            _qna_hold_reply(turn_ctx, qh.HOLD_INVITATION_INSTRUCTION, qh.INVITATION_LINE, "invite", key)
+            return True
+        if act == phone_turn_reader.GO_ON:
+            if _qna_hold_cut_backchannel(interrupted, overlapped):
+                if overlapped and not interrupted:
+                    _qna_hold_log("backchannel_ignored", key)
+                    _stop_turn("hesitation_suppressed")
+                _qna_hold_reply(turn_ctx, qh.HOLD_CHECK_AGAIN_INSTRUCTION, qh.CHECK_LINE, "check_again", key)
+                return True
+        elif presence:
+            _qna_hold_reply(turn_ctx, qh.HOLD_CHECK_AGAIN_INSTRUCTION, qh.CHECK_LINE, "check_again", key)
+            return True
+        elif phone_doubt_ask.hold_request(text, question.objective_text):
+            _qna_hold_reply(turn_ctx, qh.HOLD_INVITATION_INSTRUCTION, qh.INVITATION_LINE, "invite_wait", key)
+            return True
+        elif qna_hold.fillers < 2:
+            # Nothing in it: the check again, once; a second bare sound gets no
+            # new reply. After that she goes back to her question by herself.
+            if qna_hold.fillers == 1 and (
+                route_now == "hesitation"
+                or phone.phone_turn_substance(str(text or "")) == phone.PHONE_SUBSTANCE_HESITATION
+            ):
+                _stop_turn("hesitation_suppressed")
+            qna_hold.fillers += 1
+            _qna_hold_reply(turn_ctx, qh.HOLD_CHECK_AGAIN_INSTRUCTION, qh.CHECK_LINE, "check_again", key)
+            return True
+        _qna_hold_log("exit_go_ahead", key)
+        held_line = qna_hold_prompt.pop(key, "")
+        qna_hold.exit()
+        _qna_hold_resume(turn_ctx, question, held_line, part=(
+            key in general_followup_snapshot or not reader_held.get(key, {}).get("late", True)
+        ))
+        return True
+
+    def _reader_reopen(exchange: dict[str, Any]) -> None:
+        """The longer turn is no answer after all: its exchange is not filed,
+        and the call stands where it stood before it."""
+        nonlocal active_exchange
+        exchange["turn_reading"] = phone_turn_reader.STAMP_OPEN
+        if repair_ledger is not None:
+            exchange[phone_repair_ledger.BOUNDARY_KEY] = repair_ledger.stamp(
+                phone_repair_ledger.HOLD, exchange["question"].key, exchange.get("exchange_id"), "held",
+            )
+        _interrupt_stale_reply()
+        origin = m036_s07_context.get(exchange.get("exchange_id"), {})
+        active_exchange = origin.get("origin")
+        advance_reply.update(seq=origin.get("origin_seq"), exchange=origin.get("origin"))
+
+    def _reader_unread_turn(
+        turn_ctx: Any, question: Any, text: Any, route_now: str | None, reason: str, *,
+        delivered: bool, interrupted: bool, overlapped: bool,
+    ) -> str:
+        """Nobody could read the turn in time. The word rules may still send it
+        to a question or a hold; they tick nothing off."""
+        was_held = qna_hold.holding(question.key)
+        by_words = _qna_hold_screening_turn(
+            turn_ctx, question, text, route_now,
+            delivered=delivered, interrupted=interrupted, overlapped=overlapped,
+        )
+        if by_words in ("handled", "question"):
+            return by_words
+        if was_held:
+            # In a hold: the check once more, then her question again.
+            qh = phone_candidate_qna_hold
+            if qna_hold.fillers < 1:
+                _qna_hold_enter(question.key)
+                qna_hold.fillers = 1
+                _qna_hold_reply(turn_ctx, qh.HOLD_CHECK_AGAIN_INSTRUCTION, qh.CHECK_LINE, "check_again", question.key)
+            else:
+                qna_hold.exit()
+                _qna_hold_resume(turn_ctx, question, qna_hold_prompt.pop(question.key, ""))
+            return "handled"
+        if question.key in reader_held:
+            return phone_turn_reader.ANSWERED
+        if _reader_control_words(text, question, route_now):
+            return phone_turn_reader.NOTHING
+        if reason != "breaker_open":
+            return "waiting"  # the reading is on its way: the commit waits for it
+        # The reader is down: the question is asked once more, shorter; after
+        # that the plan goes on and the row says "not measured".
+        if _reader_short_ask(turn_ctx, question, text, phone_doubt_ask.NOT_ANSWERED_INSTRUCTION):
+            turn_reader_window.note("down_short_ask")
+            return "handled"
+        return "unread"
+
+    async def _reader_screening_turn(
+        turn_ctx: Any, question: Any, text: str, route_now: str | None, *,
+        delivered: bool, interrupted: bool, overlapped: bool,
+    ) -> tuple[str | None, str, Any]:
+        """One screening turn by its MEANING: (what it does, the words that were
+        read, the reading). ``handled``: the reply is authored, the hook
+        returns. ``question``: today's question route, not counted. ``split``:
+        the rest of an answer that still stands. ``nothing``: today's routes
+        for a turn that gives nothing, which may not credit it. The others
+        (`_READER_COMMIT`) go on to the next question. None: not ours."""
+        key = question.key
+        if qna_hold.in_hold and qna_hold.key != key:
+            _qna_hold_drop("exit_moved")
+        if route_now == "callback_deferral":
+            _qna_hold_drop("exit_callback")
+            return None, text, None
+        target = active_exchange if exchange_state["revision"] > 1 and _reader_same_turn(active_exchange) else None
+        again = bool(
+            target is not None
+            or (exchange_state["revision"] > 1 and reader_turn["exchange"] == exchange_state["id"]
+                and reader_turn["key"] == key)
+        )
+        words = _reader_join(target.get("candidate"), text) if target is not None else (
+            _reader_join(reader_turn["text"], text) if again else text
+        )
+        ctx = reader_turn["ctx"] if again and reader_turn["key"] == key else _reader_ctx(question)
+        filed = target is not None and target.get("turn_reader_filed")
+        if target is not None and not filed:
+            # The commit of the shorter turn waits: its reading is void.
+            reader_busy["exchange"] = target
+            target["turn_reading"] = phone_turn_reader.STAMP_WAITING
+            if words != target.get("candidate"):
+                target["candidate"] = words
+                target["revision"] = int(target.get("revision") or 1) + 1
+        else:
+            _reader_later_prefetch(question, words)
+        reading = _reader_careful(await turn_reader_window.verdict(ctx, words), words, route_now)
+        if finished.is_set():
+            _stop_turn("call_finished")
+        if again and reader_lines:
+            reader_lines.pop()
+        reader_lines.append((ctx.assistant, words))
+        del reader_lines[:-3]
+        reader_turn.update(exchange=exchange_state["id"], key=key, text=words, ctx=ctx)
+        read = isinstance(reading, phone_turn_reader.TurnReading)
+        act = phone_turn_reader.turn_action(reading) if read else None
+        wants = read and (reading.asks == phone_turn_reader.ASKS_QUESTION or reading.more)
+        if target is not None:
+            if not read:
+                return "split", text, None
+            if filed or act in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED):
+                if not filed:
+                    target["turn_reading"] = act
+                if not wants or target.get("turn_reader_wants"):
+                    return "split", text, reading
+                target["turn_reader_wants"] = True
+                _interrupt_stale_reply()
+                _uncount_continuation_fragment()
+                _m036_restore_advance_reply(target, words)
+                _reader_answer_and_go_on(
+                    turn_ctx, _owed_question_after(target), reading,
+                    str(target.get("turn_reader_instruction") or ""),
+                )
+                return "handled", words, reading
+            _reader_reopen(target)
+        elif again:
+            # The reply to the shorter turn is not heard: this one replaces it.
+            _interrupt_stale_reply()
+            _uncount_continuation_fragment()
+        if not read:
+            return _reader_unread_turn(
+                turn_ctx, question, words, route_now, reading.reason,
+                delivered=delivered, interrupted=interrupted, overlapped=overlapped,
+            ), words, None
+        owed = reader_owed.pop(key, None)
+        held = reader_held.get(key)
+        if (
+            held is not None and held["late"] and qna_hold.holding(key)
+            and phone_turn_reader.hold_action(reading) == phone_turn_reader.GO_ON
+        ):
+            # Answered before the hold; it was only read too late.
+            _qna_hold_log("exit_go_ahead", key)
+            qna_hold.exit()
+            return held["act"], held["words"], reading
+        if qna_hold.holding(key) and _reader_hold_turn(
+            turn_ctx, question, words, route_now, reading, interrupted=interrupted, overlapped=overlapped,
+        ):
+            return "handled", words, reading
+        control = _reader_control_words(words, question, route_now)
+        if held is not None and held["exchange"] == exchange_state["id"]:
+            # Still the turn whose open part was about to be asked.
+            if act == phone_turn_reader.ANSWERED and not wants \
+                    and reading.answers == phone_turn_reader.ANSWERS_PARTLY:
+                held["words"] = words
+                _reader_reply(turn_ctx, question, words, phone_doubt_ask.PARTLY_INSTRUCTION + question.spoken_text,
+                              control=phone_doubt_ask.DOUBT_CONTROL)
+                return "handled", words, reading
+        if act in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED) or (held is not None and (
+            held["late"] or act not in (phone_turn_reader.ASKED, phone_turn_reader.MORE, phone_turn_reader.REPEAT)
+            and not (control and act == phone_turn_reader.NOTHING)
+        )):
+            qna_hold.note_other(key)
+            if held is not None:
+                act = held["act"] if act not in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED) \
+                    or not held["late"] else act
+                if general_followup["key"] != key:  # S13 joins its own held words
+                    words = _reader_join(held["words"], words)
+            return act, words, reading
+        if act in (phone_turn_reader.ASKED, phone_turn_reader.MORE):
+            qh = phone_candidate_qna_hold
+            if act == phone_turn_reader.MORE:
+                _qna_hold_enter(key)
+                _qna_hold_reply(turn_ctx, qh.HOLD_INVITATION_INSTRUCTION, qh.INVITATION_LINE, "enter_more", key)
+                return "handled", words, reading
+            if qna_hold.note_question(key, exchange_state["id"]) >= 2:
+                _qna_hold_enter(key)  # R2: the 2nd question in a row
+                _qna_hold_reply(turn_ctx, qh.HOLD_ANSWER_INSTRUCTION, qh.CHECK_LINE, "enter", key)
+                return "handled", words, reading
+            if held is not None:
+                # Part of the answer is here: their question, then only the rest.
+                _reader_reply(turn_ctx, question, words, PHONE_ANSWER_THEIR_QUESTION_LEAD
+                              + phone_doubt_ask.PARTLY_INSTRUCTION + question.spoken_text)
+                return "handled", words, reading
+            return "question", words, reading
+        if owed is not None:
+            # She had moved on before the last turn was read: back to the open
+            # question, and first to what they had asked.
+            if owed.get("next"):
+                reader_said[owed["next"]] = (ctx.assistant, words)
+            if not owed["asks"] and not _reader_take_reask(question):
+                return "give_up", words, reading
+            _reader_reply(turn_ctx, question, words, (
+                PHONE_ANSWER_THEIR_QUESTION_LEAD if owed["asks"] else "") + _reader_ask_whole(question))
+            turn_reader_window.note("late_back_to_question")
+            return "handled", words, reading
+        if held is not None and act == phone_turn_reader.REPEAT and not control:
+            _reader_reply(turn_ctx, question, words, phone_doubt_ask.PARTLY_INSTRUCTION + question.spoken_text)
+            return "handled", words, reading
+        if not control:
+            qna_hold.note_other(key)
+        if act == phone_turn_reader.UNABLE and not control:
+            if _reader_short_ask(turn_ctx, question, words, phone_doubt_ask.NOT_ANSWERED_INSTRUCTION):
+                turn_reader_window.note("unable_short_ask")
+                return "handled", words, reading
+            return "give_up", words, reading
+        return (phone_turn_reader.REPEAT if act == phone_turn_reader.REPEAT and not control
+                else phone_turn_reader.NOTHING), words, reading
+
+    def _reader_answer_and_go_on(turn_ctx: Any, next_question: Any, reading: Any, instruction: str) -> None:
+        """The turn settled its question and wants something too: their question
+        is answered in the same reply, or, when it is still to come, they are
+        invited to ask it before the next question."""
+        qh = phone_candidate_qna_hold
+        if next_question is not None and reading.more:
+            authorize_generated_reply(None)
+            _qna_hold_enter(next_question.key)
+            qna_hold_prompt[next_question.key] = ""  # not asked yet
+            asked = reading.asks == phone_turn_reader.ASKS_QUESTION
+            _qna_hold_reply(
+                turn_ctx, qh.HOLD_ANSWER_INSTRUCTION if asked else qh.HOLD_INVITATION_INSTRUCTION,
+                qh.CHECK_LINE if asked else qh.INVITATION_LINE, "enter_with_answer", next_question.key,
+            )
+            return
+        if next_question is not None and reading.asks == phone_turn_reader.ASKS_QUESTION:
+            qna_hold.note_question(next_question.key, exchange_state["id"])
+        setattr(agent, "_turn_policy", "substantive")
+        add_turn_instruction(turn_ctx, PHONE_ANSWER_THEIR_QUESTION_LEAD + instruction)
+
+    def _reader_dims(dims: dict[str, Any], act: str, reading: Any) -> dict[str, Any]:
+        """The turn's dimensions as the reading has them; the gates below read
+        these and never the words."""
+        dims = dict(dims)
+        settled = act in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED)
+        dims.update(
+            disposition=(
+                phone.PHONE_ANSWER_DECLINED if act == phone_turn_reader.DECLINED
+                else phone.PHONE_ANSWER_ANSWERED if act in _READER_COMMIT and act != "give_up"
+                else phone.PHONE_ANSWER_NONANSWER
+            ),
+            answer_evidence=act == phone_turn_reader.ANSWERED,
+            decline=act == phone_turn_reader.DECLINED, clarification=False,
+        )
+        if settled:
+            dims["topic_relation"] = "related"
+        if reading is not None:
+            asks = reading.asks == phone_turn_reader.ASKS_QUESTION
+            dims.update(candidate_question=asks, directed_question=asks)
+        return dims
+
+    def _reader_later_flagged(future: Any, text: Any) -> bool:
+        return bool(
+            future.key in reader_said or phone.phone_answer_covers_objective(future.objective_text, text)
+            or (early_answers is not None
+                and early_answers.coverage(future).status == phone_early_answers.FULL)
+        )
+
+    def _reader_later_words(future: Any, text: Any) -> tuple["phone_turn_reader.TurnContext", str]:
+        line, words = reader_said.get(future.key, ("", ""))
+        asked = bool(words)
+        if not asked:
+            line, words = (latest_assistant[0] or "").strip(), str(text or "")
+            coverage = early_answers.coverage(future) if early_answers is not None else None
+            if coverage is not None and coverage.clause and coverage.clause.casefold() not in words.casefold():
+                words = coverage.clause
+        return phone_turn_reader.TurnContext(
+            key=future.key, pending=future.spoken_text, assistant=line, asked_pending=asked,
+        ), words
+
+    def _reader_later_prefetch(question: Any, text: Any) -> None:
+        """The words seem to answer the next question too: have that read at the
+        same time, so that nobody waits for it."""
+        index = next((i for i, q in enumerate(state.questions) if q.key == question.key), None)
+        future = state.question_at(index + 1) if index is not None else None
+        if future is not None and _reader_later_flagged(future, text):
+            turn_reader_window.prefetch(*_reader_later_words(future, text))
+
+    async def _reader_later_given(future: Any, text: Any, deadline: float) -> bool:
+        """A later question is skipped only when the model reads its FULL
+        answer in the words that gave it. In doubt it is asked."""
+        ctx, words = _reader_later_words(future, text)
+        reading = await turn_reader_window.verdict(
+            ctx, words, wait_sec=max(0.0, deadline - _monotonic()), settle=True,
+        )
+        given = isinstance(reading, phone_turn_reader.TurnReading) and reading.answers == phone_turn_reader.ANSWERS_FULL
+        turn_reader_window.note("later_given" if given else "later_asked")
+        return given
+
+    async def _reader_settle(boundary: dict[str, Any]) -> bool:
+        """The commit of a turn whose reading was not there in time: it waits
+        for it, off the reply path. True: file the row as the reading says
+        (never read = "not measured"). False: it answered nothing, the
+        question stays pending."""
+        nonlocal active_exchange
+        started, tries, over = _monotonic(), 0, None
+        while boundary.get("turn_reading") == phone_turn_reader.STAMP_WAITING:
+            left = _READER_SETTLE_SEC - (_monotonic() - started)
+            if finished.is_set():  # the call is over: leave time to file the row
+                over = over if over is not None else _monotonic()
+                left = min(left, _READER_CLOSE_WAIT_SEC - (_monotonic() - over))
+            if left <= 0 or turn_reader_window.closed:
+                boundary["turn_reading"] = phone_turn_reader.STAMP_UNREAD
+                break
+            if reader_busy["exchange"] is boundary:
+                await asyncio.sleep(0.02)
+                continue
+            words = str(boundary.get("candidate") or "")
+            reading = await turn_reader_window.verdict(
+                boundary["turn_reader_context"], words, wait_sec=min(0.2, left), settle=True,
+            )
+            if (
+                boundary.get("turn_reading") != phone_turn_reader.STAMP_WAITING
+                or reader_busy["exchange"] is boundary or str(boundary.get("candidate") or "") != words
+            ):
+                continue
+            if not isinstance(reading, phone_turn_reader.TurnReading):
+                if reading.reason == "late":
+                    continue
+                tries += 1
+                if tries < 3 and reading.reason != "breaker_open":
+                    continue
+            boundary["turn_reading"] = phone_turn_reader.stamp_for(reading)
+            turn_reader_window.note(
+                "settled_" + boundary["turn_reading"], duration_ms=int((_monotonic() - started) * 1000))
+            if boundary["turn_reading"] == phone_turn_reader.STAMP_OPEN:
+                key = boundary["question"].key
+                asks = reading.asks == phone_turn_reader.ASKS_QUESTION or reading.more
+                follows = state.question_at(int(boundary.get("expected_index") or 0) + 1)
+                reader_owed[key] = {"asks": asks, "next": getattr(follows, "key", None)}
+                if active_exchange is boundary:
+                    active_exchange = None
+                    advance_reply.update(seq=None, exchange=None)
+                if asks:
+                    qna_hold.note_question(key, boundary.get("exchange_id"))
+        return boundary.get("turn_reading") != phone_turn_reader.STAMP_OPEN
+
+    def _reader_file(boundary: dict[str, Any]) -> None:
+        """The row says what the reading said."""
+        stamp = boundary.get("turn_reading")
+        if stamp == phone_turn_reader.STAMP_UNREAD:
+            boundary.pop("answer_disposition", None)  # NULL: "not measured"
+            return
+        boundary.update(
+            answer_disposition=(
+                phone.PHONE_ANSWER_ANSWERED if stamp == phone_turn_reader.STAMP_ANSWERED
+                else phone.PHONE_ANSWER_DECLINED if stamp == phone_turn_reader.STAMP_DECLINED
+                else phone.PHONE_ANSWER_NONANSWER
+            ),
+            answer_evidence=stamp == phone_turn_reader.STAMP_ANSWERED,
+        )
+        if stamp == phone_turn_reader.STAMP_ANSWERED:
+            boundary["topic_relation"] = "related"
+
+    def _reader_kept_open() -> None:
+        _log.info(
+            "unknown_event", error_type="phone_toolless_commit",
+            error_category="turn_reader_kept_open",
+        )
+
+    async def _reader_before_turn(exchange: Any) -> None:
+        """The candidate speaks again: the turn before must be settled first.
+        A reading that is still not there is given up (row "not measured")."""
+        if not isinstance(exchange, dict) or not _m036_exchange_open(exchange):
+            return
+        deadline = _monotonic() + _READER_CLOSE_WAIT_SEC
+        while exchange.get("turn_reading") == phone_turn_reader.STAMP_WAITING and _monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        if exchange.get("turn_reading") == phone_turn_reader.STAMP_WAITING:
+            exchange["turn_reading"] = phone_turn_reader.STAMP_UNREAD
+            turn_reader_window.note("settled_unread")
+        await _await_exchange_commit(exchange)
+
+    def _reader_turn_done(hook: Any) -> Any:
+        """The turn hook with the reader on: whatever way it ends, the exchange
+        it worked on may be filed."""
+        async def turn(*args: Any, **kwargs: Any) -> None:
+            try:
+                await hook(*args, **kwargs)
+            finally:
+                reader_busy["exchange"] = None
+        return turn
+
+    def _reader_careful(reading: Any, words: str, route_now: str | None) -> Any:
+        """The word readers may only make her MORE careful: when they see a
+        question where the model saw neither one nor a full answer, the turn
+        counts as a question. They never tick a question off."""
+        if (
+            not isinstance(reading, phone_turn_reader.TurnReading)
+            or reading.asks != phone_turn_reader.ASKS_NO or reading.more or reading.go_on
+            or reading.answers == phone_turn_reader.ANSWERS_FULL
+            or phone.phone_repeat_presence_kind(words) is not None
+            or not phone_candidate_qna_hold.candidate_question(words, route_now)
+        ):
+            return reading
+        turn_reader_window.note("words_say_question")
+        return replace(reading, asks=phone_turn_reader.ASKS_QUESTION)
+
+    def _reader_came_late(ctx: Any, text: str, reading: Any) -> None:
+        """The reading of a turn she has already replied to without it. When it
+        did answer the question that is still pending, the words are kept:
+        the next turn settles the question and it is not asked again."""
+        act = phone_turn_reader.turn_action(reading)
+        question = state.question_at(cursor)
+        if (
+            finished.is_set() or question is None or question.key != ctx.key or question.key in reader_held
+            or act not in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED)
+            or (isinstance(active_exchange, dict) and _m036_exchange_open(active_exchange))
+        ):
+            return
+        reader_held[question.key] = {"words": text, "late": True, "act": act, "exchange": None}
+
+    def _reader_take_reask(question: Any) -> bool:
+        """One more ask of the same question after a turn that gave nothing:
+        inside today's limit for such turns."""
+        if repair_ledger is not None:
+            verdict = repair_ledger.decide("answer_gate", question.key, exchange_state["id"])
+            admitted = bool(verdict.admitted)
+            if admitted:
+                repair_ledger.take(verdict)
+        else:
+            seen = answer_reask_counts.get(question.key, 0)
+            admitted = seen < _answer_reask_cap()
+            if admitted:
+                answer_reask_counts[question.key] = seen + 1
+        return admitted
+
+    def _reader_part_asked(question: Any, text: str, reading: Any) -> None:
+        """Only the open part was asked: the words given so far are kept, and
+        the reply to that ask settles the question."""
+        if getattr(reading, "asks", None) == phone_turn_reader.ASKS_QUESTION:
+            qna_hold.note_question(question.key, exchange_state["id"])  # answered in the same reply
+        reader_held[question.key] = {
+            "words": text, "late": False, "act": phone_turn_reader.ANSWERED, "exchange": exchange_state["id"],
+        }
+
+    def _reader_shadow_turn(question: Any, text: str) -> None:
+        """Shadow: read the turn beside today's word rules and log both sides."""
+        ctx, index, key = _reader_ctx(question), cursor, question.key
+
+        async def compare() -> None:
+            reading = await turn_reader_window.verdict(
+                ctx, text, wait_sec=phone_turn_reader.REQUEST_TIMEOUT_SEC, settle=True)
+            await asyncio.sleep(1.5)
+            turn_reader_window.note("shadow_%s_%s" % (
+                phone_turn_reader.stamp_for(reading), "ticked" if key in completed and cursor > index else "kept"))
+
+        reader_lines.append((ctx.assistant, text))
+        del reader_lines[:-3]
+        task = asyncio.create_task(compare())
+        reader_tasks.add(task)
+        task.add_done_callback(reader_tasks.discard)
 
     def _s26_log(category: str, **fields: Any) -> None:
         """M036 S26: content-free (fixed ids, counts and durations only)."""
@@ -10632,6 +11265,81 @@ async def _run_native_phone_screening(
         qna_hold.note_other(key)
         return False
 
+    def _reader_interest_ctx() -> "phone_turn_reader.TurnContext":
+        """The interest check: its own question is the pending one."""
+        key = phone_candidate_qna_hold.INTEREST_KEY
+        return phone_turn_reader.TurnContext(
+            key=key, pending=_itexts().decision_fallback, assistant=(latest_assistant[0] or "").strip(),
+            before=tuple(reader_lines[-3:]), asked_pending=not qna_hold.holding(key),
+        )
+
+    async def _reader_interest_turn(
+        turn_ctx: Any, words: str, *, delivered: bool, interrupted: bool,
+    ) -> bool:
+        """A question, "I have more to ask" and "go on" by their MEANING while
+        the interest check is open. Yes, no, not now, wrong person stay with
+        today's reading and judge (False). Not read in time: today's words."""
+        qh, key = phone_candidate_qna_hold, phone_candidate_qna_hold.INTEREST_KEY
+        by_words = functools.partial(
+            _qna_hold_interest_turn, turn_ctx, words, delivered=delivered, interrupted=interrupted)
+        route_now = phone.candidate_turn_route(words)
+        if (
+            route_now == "callback_deferral" or phone.is_callback_request(words) or qh.refusal(words)
+            or phone.phone_repeat_presence_kind(words) is not None
+        ):
+            return by_words()
+        ctx = _reader_interest_ctx()
+        reading = _reader_careful(await turn_reader_window.verdict(ctx, words), words, route_now)
+        if finished.is_set():
+            _stop_turn("call_finished")
+        reader_lines.append((ctx.assistant, words))
+        del reader_lines[:-3]
+        if not isinstance(reading, phone_turn_reader.TurnReading):
+            return by_words()
+        asks = reading.asks == phone_turn_reader.ASKS_QUESTION
+        held = qna_hold.holding(key)
+
+        def _say(instruction: str, line: str, category: str) -> bool:
+            _interest_ask(turn_ctx, instruction, "qna_hold_" + category, "det", fallback=line)
+            _qna_hold_arm(line)
+            _qna_hold_log(category, key)
+            return True
+
+        if asks:
+            if held or qna_hold.note_question(key, exchange_state["id"]) >= 2:
+                if held:
+                    qna_hold.round()
+                else:
+                    qna_hold.enter(key)
+                return _say(qh.interest_hold_instruction(_itexts().answer_instruction),
+                            qh.INTEREST_CHECK_LINE, "round" if held else "enter")
+            interest_state["rounds"] += 1
+            _interest_ask(turn_ctx, _itexts().answer_instruction, "question_answered", "det")
+            return True
+        if reading.more:
+            if not held:
+                qna_hold.enter(key)
+            return _say(qh.interest_invitation_instruction(), qh.INVITATION_LINE, "invite" if held else "enter_more")
+        if not held:
+            qna_hold.note_other(key)
+            return False
+        if reading.go_on:
+            if _qna_hold_cut_backchannel(interrupted):
+                return _say(qh.interest_check_again_instruction(), qh.INTEREST_CHECK_LINE, "check_again")
+            _qna_hold_log("exit_go_ahead", key)
+            qna_hold.exit()
+            if qh.clear_interest_yes(words):
+                _interest_yes(turn_ctx, "det")  # "yes I'm interested, go ahead"
+                return True
+            _interest_ask(turn_ctx, qh.interest_resume_instruction(_itexts().decision_fallback),
+                          "qna_hold_resume", "det")
+            return True
+        if reading.answers in (phone_turn_reader.ANSWERS_NO, phone_turn_reader.ANSWERS_UNABLE):
+            return by_words()  # a bare sound, or something only today's words know
+        _qna_hold_log("exit_other", key)
+        qna_hold.exit()
+        return False
+
     async def _interest_turn(
         turn_ctx: Any, text: Any, *, delivered: bool = True, interrupted: bool = False,
     ) -> bool:
@@ -10656,7 +11364,10 @@ async def _run_native_phone_screening(
                 and phone_interest.denies_applying(words)):
             # 0169 (design 6.4): a warm candidate says they never applied.
             return _warm_denied(turn_ctx, words, "det")
-        if qna_hold_on and _qna_hold_interest_turn(
+        if reader_on:
+            if await _reader_interest_turn(turn_ctx, words, delivered=delivered, interrupted=interrupted):
+                return True
+        elif qna_hold_on and _qna_hold_interest_turn(
             turn_ctx, words, delivered=delivered, interrupted=interrupted,
         ):
             return True  # M061 (R7)
@@ -11540,6 +12251,13 @@ async def _run_native_phone_screening(
         ):
             return
         candidate = str(boundary.get("candidate") or "")
+        if boundary.get("turn_reading") is not None:
+            # M061: the reading decides, not the words; only the revision moves.
+            revised = replace(decision, candidate_revision=int(boundary.get("revision") or 1))
+            boundary["interrupted_credit_decision"] = revised
+            if credit_decision[0] is decision:
+                credit_decision[0] = revised
+            return
         kind = "compensation" if phone.phone_is_compensation_objective(question.text) else None
         dims = phone.phone_turn_dimensions(question.objective_text, kind, candidate)
         supported = decision.ask_delivered and phone.phone_interrupted_answer_supported(
@@ -12928,6 +13646,9 @@ async def _run_native_phone_screening(
         fragments = list(general_followup["fragments"]) + [text]
         merged = " ".join(f.strip() for f in fragments if f and f.strip())[:8000]
         general_followup["response"] = text
+        if reader_now["act"] is not None:
+            # M061: the turn was read as a whole; its words are kept once.
+            return _reader_join(" ".join(f.strip() for f in general_followup["fragments"] if f), text)
         if not fragment:
             return merged
         resolved = phone_question_slots.resolve_question_spec(question.text)
@@ -13108,6 +13829,13 @@ async def _run_native_phone_screening(
         answer."""
         if early_answers is None or question is None or not isinstance(text, str):
             return None
+        if reader_now["act"] is not None:
+            # M061: this turn was read by the model; words credit nothing.
+            return (
+                phone_question_slots.PLAIN_FULL
+                if reader_now["act"] == phone_turn_reader.ANSWERED
+                and getattr(question, "key", None) == reader_now["key"] else None
+            )
         if phone.phone_repeat_presence_kind(text) is not None:
             return None
         try:
@@ -13519,6 +14247,8 @@ async def _run_native_phone_screening(
             _s26_log("doubt_refused", rejection_reason=reason, phase=doubt.kind)
             return False
         judged = None
+        if doubt.kind == phone_doubt_ask.CONSULT and reader_now["act"] is not None:
+            return False  # M061: the turn has been read; no second model call
         if doubt.kind == phone_doubt_ask.CONSULT:
             before = (exchange_state["id"], exchange_state["revision"])
             result = await phone_doubt_ask.request_verdict(question.objective_text, text)
@@ -13753,6 +14483,8 @@ async def _run_native_phone_screening(
             elif decision.how == "all_given":
                 _s27_log("code_all_given", option_count=len(parts), schema=decision.counts)
                 return False
+            elif reader_now["act"] is not None:
+                return False  # M061: the turn has been read; the caller asks what is open
             elif phone_auto_parts.reading_mode() == "code":
                 _s27_log("code_unsure_advance", option_count=len(parts), schema=decision.counts)
                 return False
@@ -14638,6 +15370,11 @@ async def _run_native_phone_screening(
         # re-pursuit as stale (kills B1 on any fragmented answer, common on
         # phone). See `_uncount_continuation_fragment`.
         native_turn_seq[0] += 1
+        if turn_reader_window is not None:  # M061 (PHONE_TURN_READER)
+            turn_reader_window.turn_committed()
+            reader_now.update(act=None, key=None)
+        reader_act: str | None = None  # what the reading makes of this turn (None: today's rules)
+        reader_reading: Any = None
         if casual_ledger is not None:  # M036 S25: the no-banter reading of every final
             setattr(agent, "_m036_casual_turn", False)  # a new turn: no permission yet
             if _probe_restored_leg():
@@ -14772,6 +15509,18 @@ async def _run_native_phone_screening(
         # S01 (fix integration 2, F2): the exchange whose in-flight commit
         # this turn's question is owed after, when that commit has not landed.
         m036_pinned_origin: dict[str, Any] | None = None
+        if (
+            reader_on and isinstance(active_exchange, dict)
+            and m036_superseded is None and s06_late_claim is None
+            and (prior_interrupted or not (prior_reply_started and not prior_speech_first_audio))
+        ):
+            # M061: a new turn is read against the question that is owed once
+            # the turn before it is settled, however that one was cut.
+            await _reader_before_turn(active_exchange)
+            if isinstance(active_exchange, dict) and _m036_exchange_open(active_exchange):
+                reader_own_task = m036_commit_task_of.get(active_exchange.get("exchange_id"))
+                if reader_own_task is not None and not reader_own_task.done():
+                    m036_pinned_origin = active_exchange
         _m036_own_task = (
             m036_commit_task_of.get(active_exchange.get("exchange_id"))
             if interrupted_credit_guard and isinstance(active_exchange, dict) else None
@@ -14788,7 +15537,7 @@ async def _run_native_phone_screening(
             # turn is PINNED to the question owed after that exchange, with
             # that question's own plan index, and its commit follows the
             # in-flight one. Never the stale question, never more dead air.
-            interrupted_credit_guard and prior_speech_first_audio
+            interrupted_credit_guard and prior_speech_first_audio and m036_pinned_origin is None
             and not prior_interrupted and m036_superseded is None
             and s06_late_claim is None
             and isinstance(active_exchange, dict)
@@ -15197,6 +15946,33 @@ async def _run_native_phone_screening(
                 or turn_mode != phone.PHONE_TURN_MODE_TOOLLESS
             ):
                 _qna_hold_drop("exit_phase")
+            elif reader_on:
+                # M061 (PHONE_TURN_READER): the MEANING of the turn decides.
+                reader_origin = (
+                    m036_s07_context.get(active_exchange.get("exchange_id"), {}).get("origin")
+                    if exchange_state["revision"] > 1 and _reader_same_turn(active_exchange) else None
+                )
+                if isinstance(reader_origin, dict) and active_exchange["question"].key != question.key:
+                    # The rest of an answer whose predecessor is still being filed.
+                    question, m036_pinned_origin = active_exchange["question"], reader_origin
+                    set_question_reply_snapshot(question, text)
+                reader_act, text, reader_reading = await _reader_screening_turn(
+                    turn_ctx, question, text, route,
+                    delivered=bool(prior_delivery_complete), interrupted=bool(prior_interrupted),
+                    overlapped=_qna_hold_started_over_reply(message),
+                )
+                if reader_act == "handled":
+                    silence_prompted["value"] = False
+                    return
+                qna_hold_question = reader_act == "question"
+                if reader_act is not None:
+                    reader_now.update(act=reader_act, key=question.key)
+                    if reader_act == phone_turn_reader.REPEAT:
+                        route = "role_clarification"
+                    elif reader_act != phone_turn_reader.NOTHING or route not in ("connectivity_check", "hesitation"):
+                        route = None
+                    if reader_act != phone_turn_reader.NOTHING:
+                        silence_prompted["value"] = False
             else:
                 qna_hold_verdict = _qna_hold_screening_turn(
                     turn_ctx, question, text, route,
@@ -15216,6 +15992,11 @@ async def _run_native_phone_screening(
                     # answer to the line that asked the question.
                     qna_hold_release = True
                     guard_cut_kind = None
+        if (
+            turn_reader_window is not None and turn_reader_window.running and not reader_on
+            and question is not None and closing.state is ClosingState.SCREENING
+        ):
+            _reader_shadow_turn(question, text)  # reads beside today's rules, changes nothing
         # M036 S24 (RC1b): an explicit deferral or an indirect question to the
         # interviewer with NO question mark ("I'll come to that, but first I
         # want to check whether you ...") is a question back: it takes the
@@ -15224,7 +16005,7 @@ async def _run_native_phone_screening(
         # read as an answer and advancing. Screening only.
         s24_question_back: str | None = None
         if (
-            missed_answer_repair and route is None and question is not None
+            missed_answer_repair and route is None and question is not None and reader_act is None
             and closing.state is ClosingState.SCREENING
             and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
             and phone.phone_answer_gate_enabled()
@@ -15246,6 +16027,8 @@ async def _run_native_phone_screening(
             if s24_question_back is not None:
                 route = "candidate_question"
         substance = phone.phone_turn_substance(text) if patience_on else None
+        if patience_on and reader_act not in (None, phone_turn_reader.NOTHING):
+            substance = phone.PHONE_SUBSTANCE_SUBSTANTIVE  # M061: read, and it says something
         if (
             doubt_part_ask and route == "candidate_question" and question is not None
             and question.key in s26_asked_keys and closing.state is ClosingState.SCREENING
@@ -15274,6 +16057,7 @@ async def _run_native_phone_screening(
             and closing.state is ClosingState.SCREENING
             and substance != phone.PHONE_SUBSTANCE_THINKING
             and route in (None, "candidate_question")
+            and reader_act in (None, phone_turn_reader.NOTHING)
             and phone_doubt_ask.hold_request(text, question.objective_text)
         )
         if s26_hold:
@@ -15291,6 +16075,8 @@ async def _run_native_phone_screening(
                 _s26_log("hold_cap_reached", turn_index=holds)
         # M036 S06: one punctuation-independent control read per turn (dark).
         s06_kind = phone.phone_repeat_presence_kind(text) if repeat_presence_repair else None
+        if reader_act not in (None, phone_turn_reader.NOTHING):
+            s06_kind = None  # M061: read as something else than a call for the line
         if s15_on and closing.state is ClosingState.WIND_DOWN_PENDING:
             # M036 S15: a turn over an invite not yet proven delivered.
             if await _s15_wind_down_turn(turn_ctx, text, route):
@@ -15724,7 +16510,7 @@ async def _run_native_phone_screening(
         if silence_prompted["value"]:
             silence_prompted["value"] = False
             if (
-                repeat_presence_repair and question is not None
+                repeat_presence_repair and question is not None and reader_act is None
                 and phone.phone_presence_reply_answers(question.spoken_text, text)
             ):
                 # M036 S06 (rig lane F): the reply to "Are you still there?"
@@ -15944,6 +16730,10 @@ async def _run_native_phone_screening(
                     s24_repaired_keys.add(question.key)
                     _s24_log("question_back_" + s24_question_back)
                     _s24_trace("s24_question_back")
+                elif reader_act == "question":
+                    # M061: read as a question: said in the instruction, not
+                    # left for her to notice.
+                    instruction = phone_missed_answer.QUESTION_BACK_LEAD + instruction
                 if conflict_dropped:
                     # W2: a conflict was just dropped UNRESOLVED at cap.
                     # Neutralise the LLM-authored hand-off so it cannot say "no
@@ -16065,6 +16855,8 @@ async def _run_native_phone_screening(
             # logical turn; roll back the freshness tick (BUG 1).
             _uncount_continuation_fragment()
             _stop_turn("predates_screening_start")
+        if reader_act in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED, "split"):
+            overlap = False  # M061: read against the owed question, whenever it began
         # The router stays out of (a) any call that is not toolless with
         # preemptive off, and (b) a turn that arrives while a delivered
         # résumé-conflict probe is waiting for its reply: re-asking the planned
@@ -16187,7 +16979,9 @@ async def _run_native_phone_screening(
             and _prior_credit.ask_delivered
             and unsettled_reached_answer["key"] == _prior_credit.question_key
         )
-        if (guard_owns and guard_reask_fragment) or guard_held_fragment:
+        if (guard_owns and guard_reask_fragment and reader_act not in (
+            phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED,
+        )) or guard_held_fragment:
             # Same logical turn as the guarded re-ask still waiting for its
             # first audio: keep the words with the exchange they continue and
             # let that re-ask play. No counter, no second ask, no credit.
@@ -16276,7 +17070,8 @@ async def _run_native_phone_screening(
                     # owed after the origin are that question's answer: never
                     # also merged into (or carried as) the origin's words.
                     plain_owner_key = owed_after_origin.key
-                if (guard_cut_kind != CUT_QUESTION_REACHED or overlap) and plain_owner_key is None:
+                if (guard_cut_kind != CUT_QUESTION_REACHED or overlap) and plain_owner_key is None \
+                        and reader_act not in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED):
                     merged = _merge_into_previous_exchange(target, text)
                     if merged in {"merged_uncommitted", "merged_after_commit"}:
                         _uncount_continuation_fragment()
@@ -16312,6 +17107,15 @@ async def _run_native_phone_screening(
                 plain_evidence = True
                 _m036_plain_answer_log("volunteered")
             declined = heard and phone.phone_answer_disposition(question.objective_text, None, text) == phone.PHONE_ANSWER_DECLINED
+            reader_passes = False
+            if reader_act is not None:
+                # M061: only the reading credits. A heard question whose turn
+                # is not read yet moves on; its commit waits for the reading.
+                reader_same = question.key == reader_now["key"]
+                supported = heard and reader_same and reader_act == phone_turn_reader.ANSWERED
+                volunteered = not heard and reader_same and reader_act == phone_turn_reader.ANSWERED
+                declined = heard and reader_same and reader_act == phone_turn_reader.DECLINED
+                reader_passes = heard and reader_same and reader_act in _READER_COMMIT and not (supported or declined)
             continuation = target is not None and not heard and not volunteered
             if heard:
                 guard_delivered_keys.add(question.key)
@@ -16326,7 +17130,7 @@ async def _run_native_phone_screening(
             # included, stays under the combined per-key cap (3).
             reask_counter: dict[str, int] | None = None
             guard_verdict = None
-            if supported or volunteered or declined:
+            if supported or volunteered or declined or reader_passes:
                 action = "advance"
             elif doubt_part_ask and question.key in s26_asked_keys:
                 # M036 S26 (review B1): after the one doubt-ask no mechanism
@@ -16345,7 +17149,7 @@ async def _run_native_phone_screening(
                     reask_counter = continuation_counts
                 elif seen < INTERRUPTED_REASK_CAP:
                     reask_counter = interrupted_reask_counts
-            if not (supported or volunteered or declined):
+            if not (supported or volunteered or declined or reader_passes):
                 action = "reask" if reask_counter is not None else "advance_bounded"
             if not origin_settled and action != "reask":
                 # The origin's CAS is still in flight past the bound, so no
@@ -16398,6 +17202,11 @@ async def _run_native_phone_screening(
                     # this key; the reply to the check-back line joins it and
                     # that one boundary commits once, through the normal path.
                     unsettled_reached_answer.update(key=question.key, text=text.strip())
+                    if reader_act is not None:
+                        # M061: read as the answer; the reply to the check-back settles it.
+                        reader_held[question.key] = {
+                            "words": text.strip(), "late": True, "act": reader_act, "exchange": None,
+                        }
                     authorize_generated_reply(
                         question.spoken_text, control_text=PHONE_UNSETTLED_ANSWER_CHECK_CONTROL,
                     )
@@ -16461,9 +17270,12 @@ async def _run_native_phone_screening(
                 )
             elif question is None or held_index is None or cursor > held_index:
                 unsettled_reached_answer.update(key=None, text="")
-        router_plain_answer = False
+        # M061: read as the answer to the owed question (or as the rest of an
+        # answer that stands): never carried back and asked again.
+        router_plain_answer = reader_act in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED, "split")
         if (
             not guard_owns and router_on and early_answers is not None and s06_kind is None
+            and reader_act is None
             and (cut_kind in {CUT_BRIDGE_ONLY, CUT_NOTHING_PLAYED} or overlap)
         ):
             # M036 S23 (lane J): words over a cut line that fully answer the
@@ -16676,7 +17488,7 @@ async def _run_native_phone_screening(
                 and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
                 and phone.phone_answer_gate_enabled()
                 and not conflict_reply_pending["value"]
-                and not identity_response
+                and not identity_response and reader_act is None
                 and _essential_repair_coalesced(turn_ctx, active_exchange, merged_candidate)
             ):
                 # The held exchange never becomes durable: the turn is back on
@@ -16708,6 +17520,7 @@ async def _run_native_phone_screening(
                 # fences and will advance; re-asking it here would credit the
                 # candidate's next words to the question after it.
                 and not m036_split_sealed
+                and reader_act is None  # M061: the reading has decided
             ):
                 merged_question = active_exchange.get("question")
                 if isinstance(merged_question, phone.PhonePlanQuestion):
@@ -16896,7 +17709,9 @@ async def _run_native_phone_screening(
                 if s06_kind is not None:
                     # M036 S06: a repeat / presence control is never an answer.
                     answer_present = False
-                if general_followups and not answer_present and _general_followup_barge_in_answer(
+                if reader_act is not None:
+                    answer_present = reader_act in _READER_COMMIT  # M061
+                elif general_followups and not answer_present and _general_followup_barge_in_answer(
                     question, text, control=s06_kind is not None,
                 ):
                     answer_present = True  # M036 S13: the barge-in supplied the held part
@@ -17171,6 +17986,8 @@ async def _run_native_phone_screening(
             else None
         )
         turn_dims = phone.phone_turn_dimensions(question.objective_text, question_kind, text)
+        if reader_act is not None:
+            turn_dims = _reader_dims(turn_dims, reader_act, reader_reading)
         # M036 S06: an unrouted repeat / presence check ("Hello", "Repeat the
         # question again") is held before any repair gate or pending.update.
         if (
@@ -17183,7 +18000,7 @@ async def _run_native_phone_screening(
         if (
             early_answers is not None
             and turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
-            and not conflict_reply_pending["value"]
+            and not conflict_reply_pending["value"] and reader_act not in _READER_COMMIT
             and guarded_decision is None and not identity_response and s06_kind is None
             and _repeat_presence_protected() is None
             and _early_dispute_turn(turn_ctx, text, question)
@@ -17226,6 +18043,7 @@ async def _run_native_phone_screening(
             and phone.phone_delivery_gate_enabled()
             and not conflict_reply_pending["value"]
             and guarded_decision is None
+            and reader_act not in _READER_COMMIT  # M061: answered, or its commit waits
         ):
             ask_on_objective = ask_covers_objective or (coverage_hint is True)
 
@@ -17362,7 +18180,7 @@ async def _run_native_phone_screening(
             and phone.phone_answer_gate_enabled()
             and not conflict_reply_pending["value"]
             and guarded_decision is None and not identity_response
-            and s06_kind is None
+            and s06_kind is None and reader_act is None
             and not question_back_exhausted  # M036 S20 (lane J): the cap is spent
             and not s26_after_ask  # M036 S26 (review B1): never after the doubt-ask
         )
@@ -17399,6 +18217,7 @@ async def _run_native_phone_screening(
             and phone.phone_answer_gate_enabled()
             and not conflict_reply_pending["value"]
             and guarded_decision is None
+            and reader_act not in _READER_COMMIT  # M061: nothing to ask again
         ):
             disposition = turn_dims["disposition"]
             if (
@@ -17792,6 +18611,12 @@ async def _run_native_phone_screening(
                 or _model_followup_held(question)
             )
         )
+        # M061: only a turn read as PART of the answer gets a follow-up ask.
+        reader_partly = bool(
+            reader_act == phone_turn_reader.ANSWERED and reader_reading is not None
+            and reader_reading.answers == phone_turn_reader.ANSWERS_PARTLY
+            and not reader_reading.more and question.key not in reader_held
+        )
         # M036 S13: ONE missing part of a compound answer gets one warm
         # follow-up before pending.update (dark).
         if general_followups and _general_followup_turn(
@@ -17806,6 +18631,7 @@ async def _run_native_phone_screening(
                 and not turn_dims["directed_question"]
                 and not turn_dims["clarification"]
                 and not s26_after_ask  # M036 S26 (review B1)
+                and (reader_act is None or reader_partly)
             ),
             delivered=bool(
                 (ask_covers_objective or coverage_hint is True)
@@ -17815,12 +18641,14 @@ async def _run_native_phone_screening(
             ),
             message=message, dims=turn_dims,
         ):
+            if reader_act is not None:
+                _reader_part_asked(question, text, reader_reading)
             return
         # M036 S24 (RC1 / RC2): a delivered question whose reply settled none
         # of it (an off-topic correction, a garble on a reviewed two-part
         # question, a bare yes / no on a reviewed multi-part question) gets
         # ONE model-worded repair of the SAME question before pending.update.
-        if missed_answer_repair and _s24_missed_turn(
+        if missed_answer_repair and reader_act is None and _s24_missed_turn(
             turn_ctx, text, question,
             eligible=bool(
                 turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
@@ -17845,7 +18673,7 @@ async def _run_native_phone_screening(
         # M036 S26: a reply the gates above read as an answer but that leaves
         # the question in doubt gets ONE short ask of only the doubted part
         # before pending.update (dark; after S13 and S24, which keep first say).
-        if doubt_part_ask and await _s26_doubt_turn(
+        if doubt_part_ask and (reader_act is None or reader_partly) and await _s26_doubt_turn(
             turn_ctx, text, question,
             eligible=bool(
                 turn_mode == phone.PHONE_TURN_MODE_TOOLLESS
@@ -17865,6 +18693,19 @@ async def _run_native_phone_screening(
             ),
             dims=turn_dims,
         ):
+            if reader_act is not None:
+                _reader_part_asked(question, text, reader_reading)
+            return
+        if (
+            # M061: part of the answer, and no code reader can name the rest:
+            # the model asks only what is open (S26's wording and budget).
+            reader_partly and judge_instruction is None and guarded_decision is None
+            and (ask_covers_objective or coverage_hint is True)
+            and prior_delivery_complete and not prior_interrupted and not overlap
+            and not interrupted_cap_forced_advance and general_followup["key"] is None
+            and _reader_short_ask(turn_ctx, question, text, phone_doubt_ask.PARTLY_INSTRUCTION)
+        ):
+            _reader_part_asked(question, text, reader_reading)
             return
         # `coverage_hint` was computed once above (delivery gate hoist); the
         # boundary commits that same value.
@@ -17898,6 +18739,7 @@ async def _run_native_phone_screening(
                 and s06_kind is None and not identity_response
                 and _repeat_presence_protected() is None
             )
+        reader_later_deadline = _monotonic() + _READER_LATER_WAIT_SEC
         # A candidate may volunteer a later structured objective early. Skip
         # only contiguous, high-confidence matches; ambiguous objectives remain
         # owed. The same source exchange is committed for each key in order.
@@ -17905,6 +18747,24 @@ async def _run_native_phone_screening(
             future = state.question_at(probe_index)
             if future is None:
                 break
+            if reader_act is not None:
+                # M061: words may only point at a later answer; the model
+                # reads whether it is a full one. In doubt it is asked.
+                known = early_answers.coverage(future) if early_answers is not None else None
+                known_status = known.status if known is not None and early_skip_ok else None
+                if (
+                    reader_act not in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED)
+                    or not _reader_later_flagged(future, text)
+                    or not await _reader_later_given(future, text, reader_later_deadline)
+                ):
+                    if known_status == phone_early_answers.PARTIAL:
+                        early_partial = (future, known)
+                    break
+                if known_status == phone_early_answers.FULL:
+                    early_skipped.append((future, known))
+                covered_following.append(future.key)
+                probe_index += 1
+                continue
             if early_answers is None:
                 if not phone.phone_answer_covers_objective(future.objective_text, text):
                     break
@@ -18072,6 +18932,27 @@ async def _run_native_phone_screening(
             # row records the evidence (volunteered / asked and answered).
             pending["answer_evidence"] = True
             pending["topic_relation"] = "related"
+        for reader_field in (
+            "turn_reading", "turn_reader_context", "turn_reader_wants", "turn_reader_instruction",
+            "turn_reader_filed",
+        ):
+            pending.pop(reader_field, None)
+        if reader_on:
+            # M061: the reading rides the boundary; the commit files the row
+            # by it and reads no words. Without one the commit waits for it.
+            stamp = _READER_STAMPS.get(
+                reader_act or "waiting", phone_turn_reader.STAMP_UNANSWERED,
+            ) if not guard_skip_without_words else phone_turn_reader.STAMP_UNANSWERED
+            same = reader_act is not None and question.key == reader_now["key"]
+            if not same and stamp != phone_turn_reader.STAMP_UNANSWERED:
+                stamp = phone_turn_reader.STAMP_WAITING
+            pending.update(
+                turn_reading=stamp, turn_reader_context=(
+                    reader_turn["ctx"] if same and reader_turn["ctx"] is not None else _reader_ctx(question)),
+            )
+            if stamp not in (phone_turn_reader.STAMP_WAITING, phone_turn_reader.STAMP_UNREAD):
+                _reader_file(pending)
+            reader_held.pop(question.key, None)
         if repair_ledger is not None:
             # M036 S20 (review R4): the hook populated this boundary and is
             # authoring the next question, so its commit must land exactly
@@ -18199,8 +19080,22 @@ async def _run_native_phone_screening(
             # currently is…") match the interrogative regex but ask nothing;
             # prefixing them invited the model to answer a question nobody
             # asked and burned the preloaded objective on every such turn.
+            reader_hold_next = False
+            reader_plain_instruction = turn_instruction
             if (
-                judge_instruction is None
+                reader_act in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED)
+                and reader_reading is not None and judge_instruction is None and next_question is not None
+                and not turn_instruction.startswith(phone.PHONE_CONFLICT_DROP_ADVANCE_PREFIX)
+            ):
+                if reader_reading.more:
+                    # M061: settled, and they have more to ask: that comes first.
+                    reader_hold_next = True
+                    objective_text = None
+                    _reader_answer_and_go_on(turn_ctx, next_question, reader_reading, turn_instruction)
+                elif reader_reading.asks == phone_turn_reader.ASKS_QUESTION:
+                    qna_hold.note_question(next_question.key, exchange_state["id"])
+            if (
+                judge_instruction is None and not reader_hold_next
                 and turn_dims.get("directed_question")
                 # An anti-capitulation advance (unresolved conflict drop)
                 # outranks the answer-their-question nicety: its cold prefix
@@ -18209,17 +19104,10 @@ async def _run_native_phone_screening(
                     phone.PHONE_CONFLICT_DROP_ADVANCE_PREFIX
                 )
             ):
-                turn_instruction = (
-                    "The candidate's turn also carried a question for you. "
-                    "FIRST answer it briefly and honestly from verified "
-                    "context — never invent specifics and never make promises "
-                    "or commitments (for compensation, acknowledge their "
-                    "expectation neutrally; the hiring team owns budgets and "
-                    "bands). Then, in the same reply: " + turn_instruction
-                )
+                turn_instruction = PHONE_ANSWER_THEIR_QUESTION_LEAD + turn_instruction
             preloaded_matches = (
                 phone.phone_objective_preemptive_enabled()
-                and judge_instruction is None
+                and judge_instruction is None and not reader_hold_next
                 and not (early_answers is not None and early_rider)
                 # A mixed-intent turn always injects: the preloaded objective
                 # context carries no answer-their-question directive. R1: the
@@ -18231,7 +19119,7 @@ async def _run_native_phone_screening(
             casual_offered = False
             if (
                 casual_ledger is not None
-                and not preloaded_matches
+                and not preloaded_matches and not reader_hold_next
                 and judge_instruction is None
                 and next_question is not None
                 # The anti-capitulation advance after an unreconciled résumé
@@ -18252,7 +19140,7 @@ async def _run_native_phone_screening(
                     turn_instruction = phone_casual_acks.phone_casual_advance_instruction(
                         turn_instruction,
                     )
-            if not preloaded_matches:
+            if not preloaded_matches and not reader_hold_next:
                 add_turn_instruction(turn_ctx, turn_instruction)
             if casual_offered:
                 setattr(agent, "_m036_casual_turn", True)
@@ -18274,7 +19162,7 @@ async def _run_native_phone_screening(
             if judge_is_name_confirm:
                 return
             if (
-                judge_is_conflict and auto_question_parts
+                judge_is_conflict and auto_question_parts and (reader_act is None or reader_partly)
                 and phone_auto_parts.conflict_hold_enabled()
                 and _s27_conflict_hold_turn(question, text)
             ):
@@ -18285,6 +19173,10 @@ async def _run_native_phone_screening(
             # The judge/commit task is CREATED and returned to the event loop;
             # it is never awaited on this candidate→reply speech path.
             active_exchange = dict(pending)
+            if reader_on:
+                active_exchange["turn_reader_instruction"] = reader_plain_instruction
+                active_exchange["turn_reader_wants"] = bool(reader_reading is not None and (
+                    reader_reading.more or reader_reading.asks == phone_turn_reader.ASKS_QUESTION))
             if essential_answer_repair:
                 # Fix integration 2 (S07, F1): what this turn's S07 decision
                 # saw, for a pre-audio split final of this same exchange.
@@ -18575,11 +19467,16 @@ async def _run_native_phone_screening(
             return last_advance["text"]
         pending["probe_used"] = False
         hint = f" The most useful angle if their answer is thin: {next_question.hint}" if next_question.hint else ""
-        set_question_reply_snapshot(next_question, candidate)
-        authorize_generated_reply(
-            next_question.spoken_text,
-            control_text="React to the answer without revealing private controller rules.",
-        )
+        # M061: a hold on the next question, or a later turn's reply, was
+        # authored while this row was filed; it keeps its own line.
+        if boundary.get("turn_reading") is None or not (
+            qna_hold.holding(next_question.key) or exchange_state["id"] != boundary.get("exchange_id")
+        ):
+            set_question_reply_snapshot(next_question, candidate)
+            authorize_generated_reply(
+                next_question.spoken_text,
+                control_text="React to the answer without revealing private controller rules.",
+            )
         last_advance["text"] = (
             "Advance authorized. React briefly to one concrete detail from their "
             "answer, then ask one clear question that reaches this authorized "
@@ -18695,6 +19592,10 @@ async def _run_native_phone_screening(
                 pass
         if repeat_presence_repair and isinstance(exchange, dict):
             await _s06_late_repeat_hold(exchange)  # M036 S06 (fix-C)
+        reader_stamped = isinstance(exchange, dict) and boundary.get("turn_reading") is not None
+        if reader_stamped and not await _reader_settle(boundary):
+            _reader_kept_open()
+            return
         # M009 PR-C (C7): a fragment whose continuation turned out to be a
         # withdrawal ("I'm not" + "interested in this role") must not become a
         # durable answer. While the confirmation is owed, or once the opt-out
@@ -18874,7 +19775,7 @@ async def _run_native_phone_screening(
         repair_recorded_unanswered = False
         if (
             phone.phone_patience_gate_enabled()
-            and not guarded_advance
+            and not guarded_advance and not reader_stamped
             and phone.phone_turn_substance(candidate_text)
             != phone.PHONE_SUBSTANCE_SUBSTANTIVE
         ):
@@ -18906,7 +19807,7 @@ async def _run_native_phone_screening(
         commit_question = boundary.get("question")
         if (
             phone.phone_answer_gate_enabled()
-            and not guarded_advance
+            and not guarded_advance and not reader_stamped
             and not conflict_reply_pending["value"]
             and isinstance(commit_question, phone.PhonePlanQuestion)
         ):
@@ -19022,6 +19923,14 @@ async def _run_native_phone_screening(
                     error_category="repair_hold_commit_skipped",
                 )
                 return
+            if reader_stamped:
+                # M061: the turn may have gone on while this commit waited for
+                # the lock; it files what the whole turn was read as.
+                if not await _reader_settle(boundary):
+                    _reader_kept_open()
+                    return
+                boundary["turn_reader_filed"] = True
+                _reader_file(boundary)
             await apply_background_advance(boundary)
             if terminal_reason.get("reason") == phone.HALT_PERSISTENCE:
                 return
@@ -20242,8 +21151,12 @@ async def _run_native_phone_screening(
         return acted
 
     setattr(agent, "_on_turn_words", on_turn_words)
+    if reader_on:  # M061 (PHONE_TURN_READER)
+        on_native_turn = _reader_turn_done(on_native_turn)
     setattr(agent, "_on_user_turn", m036_recovery.track_turn(  # M036 S02
         _s27_turn_with_hold_release if auto_question_parts else on_native_turn))
+    if turn_reader_window is not None:  # M061 (PHONE_TURN_READER)
+        turn_reader_window.bind(_reader_early_context, _reader_came_late if reader_on else None)
     setattr(agent, "_on_booking", on_booking)
     setattr(agent, "_on_reply_expected", on_reply_expected)
     def on_generation_empty(reason: str | None = None) -> None:
@@ -20774,6 +21687,8 @@ async def _run_native_phone_screening(
                     for t in pending_commits:
                         t.cancel()
                     await asyncio.gather(*pending_commits, return_exceptions=True)
+        if turn_reader_window is not None:  # M061: read to the end, then closed
+            turn_reader_window.close()
         if general_followups:  # M036 S13: a held first answer is never lost
             await _general_followup_terminal_flush()
 
