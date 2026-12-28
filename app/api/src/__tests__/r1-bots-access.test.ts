@@ -200,10 +200,10 @@ describe('the builder switch (R1_STRUCTURED_BUILDER, design 3.1)', () => {
     expect(viewer.body).not.toHaveProperty('lexy_bots');
   });
 
-  it('/api/me with the builder off is byte for byte what it was (no new key at all)', async () => {
+  it('/api/me with the builder off has no key of the builder (R1 runs here, so it says r1)', async () => {
     vi.stubEnv('R1_STRUCTURED_BUILDER', 'off');
     const res = await request(appFor(INT1)).get('/api/me').set(AUTH);
-    expect(Object.keys(res.body).sort()).toEqual(['active', 'email', 'legacyBrowserScreeningEnabled', 'principal', 'role', 'userId']);
+    expect(Object.keys(res.body).sort()).toEqual(['active', 'email', 'legacyBrowserScreeningEnabled', 'principal', 'r1', 'role', 'userId']);
   });
 });
 

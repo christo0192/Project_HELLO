@@ -163,9 +163,12 @@ import { loadActiveRoleScorecard } from '../lib/scorecards/store.js';
 import {
   snapshotScheduler,
   readBacklog,
+  readReconcileView,
+  intakeDelayed,
   evaluateDegradation,
   DEGRADE_THRESHOLDS,
   type BacklogView,
+  type ReconcileView,
   readScannerHealth,
   type ScannerHealthView,
   snapshotReconcilePass,
@@ -333,6 +336,9 @@ function optionalOpaqueId(raw: unknown): string | null | false {
   return raw;
 }
 
+/** How long one answer to "is the Ashby import delayed?" is shared (GET /intake). */
+export const INTAKE_ANSWER_MS = 60_000;
+
 export interface AshbyMissionControlDeps {
   store?: MissionControlStore;
   /** 0208: seams of the Calling rules routes (tests). */
@@ -408,6 +414,8 @@ export interface AshbyMissionControlDeps {
   schedulerSnapshot?: () => ReturnType<typeof snapshotScheduler>;
   /** Injected backlog reader (tests). Production queries the database. */
   backlog?: () => Promise<BacklogView>;
+  /** Injected reader of the Ashby sync's state (tests). Production reads its one checkpoint row. */
+  reconcileView?: () => Promise<ReconcileView>;
   /** Injected scanner-readiness reader (tests). Production reads the signature DB. */
   scanner?: () => Promise<ScannerHealthView>;
   /**
@@ -960,6 +968,30 @@ export function createAshbyMissionControlRouter(deps: AshbyMissionControlDeps = 
         // handler contacts Ashby, so asserting "provider ok" would be a lie.
         provider: 'unknown',
       });
+    } catch {
+      res.status(500).json({ ok: false, error: 'mission_control_read_error' });
+    }
+  });
+
+  // ── Is the Ashby import delayed? (interviewer+) ───────────────────────────
+  // The one question of the line on the Dashboard and Candidates pages, answered from one row instead of
+  // the whole health read. One answer is shared by everybody for a minute; a failed read is never held.
+  let intake: { at: number; view: Promise<ReconcileView> } | null = null;
+  router.get('/intake', requireRole('interviewer'), async (_req: Request, res: Response) => {
+    try {
+      const source = deps.configSource ?? process.env;
+      const rc = loadAshbyRuntimeConfig(source);
+      if (!describeAshbyRuntime(loadAshbyConfig(source), rc).active) {
+        res.json({ ok: true, delayed: false });
+        return;
+      }
+      const at = now();
+      if (!intake || at - intake.at >= INTAKE_ANSWER_MS) {
+        const asked = { at, view: deps.reconcileView ? deps.reconcileView() : readReconcileView(supabase as never) };
+        intake = asked;
+        asked.view.catch(() => { if (intake === asked) intake = null; });
+      }
+      res.json({ ok: true, delayed: intakeDelayed(await intake.view, rc.reconcileIntervalMs) });
     } catch {
       res.status(500).json({ ok: false, error: 'mission_control_read_error' });
     }
