@@ -223,5 +223,21 @@ class TestMeasuringTool(unittest.TestCase):
             self.assertEqual(simulator.main(argv), ("handed over", argv))
 
 
+class TestShipping(unittest.TestCase):
+    """agent.py imports the module at the top: without it no voice app starts, also with the switch off."""
+
+    WORKER = Path(__file__).resolve().parents[1]
+
+    def test_the_image_carries_it(self):
+        copy = next(line for line in (self.WORKER / "Dockerfile").read_text(encoding="utf-8").splitlines()
+                    if line.startswith("COPY agent.py "))
+        self.assertIn("phone_turn_reader.py", copy.split())
+
+    def test_ci_compiles_it(self):
+        workflow = (self.WORKER.parents[1] / ".github" / "workflows" / "quality.yml").read_text(encoding="utf-8")
+        line = next(line for line in workflow.splitlines() if "python3 -m py_compile" in line)
+        self.assertIn("app/voice-livekit/phone_turn_reader.py", line.split())
+
+
 if __name__ == "__main__":
     unittest.main()
