@@ -92,11 +92,12 @@ class TestStaticFence(unittest.TestCase):
         logging_modules = {path.name for path in R1_MODULES if _log_calls(_parse(path))}
         # r1_recorder.py owns its own logger deliberately (the recording runs on threads that have
         # no r1_session in reach); r1_video_encoder.py must stay out of this set: it never logs.
-        # r1_structured_session.py (a structured Lexy bot's session) owns its own "r1" logger too;
-        # the other r1_structured_* modules are pure and never log.
+        # r1_structured_session.py (a structured Lexy bot's session) and its two parts _held and
+        # _left own their own "r1" logger too; the other r1_structured_* modules are pure and never log.
         self.assertEqual(
             logging_modules,
-            {"r1_session.py", "r1_persistence.py", "r1_recorder.py", "r1_structured_session.py"},
+            {"r1_session.py", "r1_persistence.py", "r1_recorder.py", "r1_structured_session.py",
+             "r1_structured_held.py", "r1_structured_left.py"},
         )
 
     def test_no_r1_module_uses_stdlib_logging_print_or_tracebacks(self) -> None:
