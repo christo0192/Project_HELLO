@@ -12895,12 +12895,17 @@ class CallerWords:
 #: "don't stop" / "no need to stop" are CONTINUE signals and are removed
 #: before the stop vocabulary runs, so "stop" inside them cannot be read.
 _WD_DONT_STOP_RE = re.compile(
-    r"\b(?:do(?:n'?t|\s+not)|not|no\s+need\s+to|never)\s+stop\b", re.IGNORECASE,
+    r"\b(?:(?<!if you )do(?:n'?t|\s+not)|(?<!why )(?<!you )(?<!we )(?<!do )not|no\s+need\s+to|never)\s+stop\b", re.IGNORECASE,
 )
 _WD_NEG_CONTINUE_RE = re.compile(
     r"\b(?:do(?:n'?t|\s+not)|can'?t|cannot|won'?t|will\s+not|not)\s+"
-    r"(?:want\s+to\s+|wish\s+to\s+|like\s+to\s+)?(?:continue|carry\s+on|proceed|"
-    r"go\s+ahead|go\s+on)\b",
+    r"(?:want\s+(?:you\s+)?to\s+|wish\s+to\s+|like\s+to\s+)?(?:continue|carry\s+on|proceed|"
+    r"go\s+ahead|go\s+on)\b|"
+    r"\b(?:never|didn'?t|did\s+not)\s+(?:say|said|ask|asked)\s+(?:you\s+)?(?:to\s+|(?:that\s+)?i\s+(?:would|will|want\s+to)\s+)?(?:continue|carry\s+on)\b|\bno\s+need\s+to\s+(?:continue|carry\s+on|go\s+on)\b|"
+    r"\b(?:don'?t|do\s+not)\s+(?:want|wish)\s+to\s+(?:answer|complete|finish)\s+(?:(?:any|more|the|these|your|this|all)\s+)*(?:questions?|screening|interview)\b|"
+    r"\b(?:continue|carry on|jaari|jari|aage badhna)(?: (?:hi|to|toh|bhi|karna|rakhna|karne|ka))? (?:nahi|nahin|nai|mat)\b(?! to\b| toh\b)|"
+    r"\baage (?:nahi|nahin|nai|mat) (?:badh|jaa?na|chal)\w*|"
+    "(?:\u0915\u0902\u091f\u093f\u0928\u094d\u092f\u0942|\u0915\u0902\u091f\u0940\u0928\u094d\u092f\u0942|\u091c\u093e\u0930\u0940)(?: (?:\u0939\u0940|\u092d\u0940|\u0915\u0930\u0928\u093e|\u0930\u0916\u0928\u093e))? (?:\u0928\u0939\u0940\u0902|\u092e\u0924)|\u0906\u0917\u0947 (?:\u0928\u0939\u0940\u0902|\u092e\u0924) (?:\u092c\u0922\u093c|\u091c\u093e\u0928\u093e|\u091a\u0932)",
     re.IGNORECASE,
 )
 _WD_CONTINUE_RE = re.compile(
@@ -12920,6 +12925,50 @@ _WD_STOP_RE = re.compile(
 )
 
 
+#: They refuse or deny the STOPPING ("I don't want to stop", "I never said
+#: stop", "band nahi karna"), or want to finish the questions: carry on.
+_WD_KEEPS_ON_RE = re.compile(
+    r"(?<!why )(?<!if )(?<!you )\b(?:don't|dont|do not|no need to|no reason to|not going to|not here to)(?: (?:want|wish|like|have|need)(?: (?:you|us|this|it|the (?:call|screening|interview)))? to)?(?: (?:please|just|now))? "
+    r"(?:stop|end|quit|close|cut|cancel|hang up|disconnect)\b(?! (?:working|selling|studying|doing|earning|learning|deals?|sales|loans?|(?:my|the|a|any) (?:job|work|business|studies|deals?|sales|loans?|current|present))\b)"
+    r"(?:(?:,| or| and) (?:stop|end|quit|close|cut|cancel)\b)*|"
+    r"\bwhy (?:would|should) (?:i|we) (?:stop|end|quit)\b|\b(?:i|we)(?: am| are| was| were)? (?:never|did not|didn't|didnt|have not|haven't|am not|not)(?: ever)? (?:say|said|saying|ask|asked|asking|tell|told|telling|mean|meant|want|wanted)(?: (?:you|that|to|for|it|a|the call))* (?:stop|end|quit|close|cut)\b(?! (?:working|calling))|"
+    r"\bi'm not (?:saying|asking|telling)(?: (?:you|that|to|for))* (?:stop|end|quit|close|cut)\b|\bwho (?:said|told|asked|says)(?: (?:you|that|to|for|i want))* (?:stop|end|quit|close|cut)\b|"
+    r"\b(?:no|okay|yes),? not (?:to )?stop\b|^\W*not (?:to )?stop\b|"
+    r"(?<!not )(?<!n't )(?<!not want to )(?<!n't want to )(?<!not wish to )\b(?:finish|complete)(?: (?:the|these|this|all|your|remaining|rest of|of))* questions?\b|(?<!not )(?<!n't )(?<!not want to )(?<!n't want to )\bcomplete (?:the |this )?(?:screening|interview)\b|\bfinish (?:this|it|these|that) first\b|"
+    r"\b(?:band|bandh|bnd|khatam|khatm|stop|end|cut|cancel|close)(?: (?:hi|to|toh|abhi|ise|yeh|ye|please))? (?:mat|na|nahi|nahin|nai) (?:kar(?:na|ni|ne|o|iye|ein|en|wana)|kij\w+|chah\w+|bol\w*|kah\w*|kaha|ho)\b(?! (?:chahiye|padega) kya)|"
+    r"\b(?:band|bandh|khatam|stop|end|cut|cancel|close) kar(?:na|ni|ne|wana) (?:ko |ke liye |ki baat )?(?:nahi|nahin|nai)\b|"
+    r"\b(?:rokna|rukna) (?:nahi|nahin|nai)\b|\b(?:roko|rokiye|ruko|rukiye|kaato|kato|kaatiye|katiye) mat\b|\bmat (?:roko|rokiye|ruko|rukiye|kaato|kato|kaatiye|katiye|band karo|band kar\w*|band kij\w*)\b|"
+    r"\bnahi chaht[aie](?: \w+){0,4} (?:band|khatam|khatm|stop|ruke|end)\b(?! kar(?:o|iye| do| dijiye| dein)\b)|"
+    r"\bmatlab(?: \w+)? (?:nahi|nahin) (?:tha|hai)(?: \w+){0,3} (?:band|khatam|stop|end)(?: kar\w*)?|\b(?:kisne|kaun|kab)(?: \w+){0,2} (?:bola|kaha|bol raha)(?: \w+){0,2} (?:band|khatam|stop|rok\w*|ruk\w*)(?: kar\w*)?|"
+    r"\b(?:sawal|sawaal|savaal|questions?|screening|interview) (?:poor[aei]|pur[aei]|complete|khatam) (?:kar(?:te|na|ni|lete|o|ein|enge|unga|ungi)|kar lete)\b(?! (?:nahi|nahin|nai))|"
+    "(?:\u092c\u0902\u0926|\u092c\u0928\u094d\u0926|\u0916\u093c?\u0924\u094d\u092e|\u0938\u094d\u091f\u0949\u092a|\u0915\u091f)(?: (?:\u0939\u0940|\u0924\u094b|\u0905\u092d\u0940))? (?:\u092e\u0924|\u0928|\u0928\u093e|\u0928\u0939\u0940\u0902) (?:\u0915\u0930(?:\u0928\u093e|\u0928\u0940|\u0928\u0947|\u094b|\u093f\u090f|\u0947\u0902)|\u0915\u0940\u091c\u093f|\u091a\u093e\u0939|\u092c\u094b\u0932|\u0915\u0939)|(?:\u092c\u0902\u0926|\u092c\u0928\u094d\u0926|\u0916\u093c?\u0924\u094d\u092e|\u0938\u094d\u091f\u0949\u092a) \u0915\u0930(?:\u0928\u093e|\u0928\u0940|\u0928\u0947) (?:\u0915\u094b |\u0915\u0947 \u0932\u093f\u090f )?\u0928\u0939\u0940\u0902|"
+    "(?:\u0930\u094b\u0915\u0928\u093e|\u0930\u0941\u0915\u0928\u093e) \u0928\u0939\u0940\u0902|(?:\u0930\u094b\u0915\u094b|\u0930\u094b\u0915\u093f\u090f|\u0930\u0941\u0915\u094b|\u0930\u0941\u0915\u093f\u090f|\u0915\u093e\u091f\u094b|\u0915\u093e\u091f\u093f\u090f) \u092e\u0924|\u092e\u0924 (?:\u0930\u094b\u0915\u094b|\u0930\u094b\u0915\u093f\u090f|\u0930\u0941\u0915\u094b|\u0930\u0941\u0915\u093f\u090f|\u0915\u093e\u091f\u094b|\u0915\u093e\u091f\u093f\u090f|\u092c\u0902\u0926)|(?:\u0915\u093f\u0938\u0928\u0947|\u0915\u092c)(?: \\S+){0,2} (?:\u0915\u0939\u093e|\u092c\u094b\u0932\u093e)(?: \\S+){0,2} (?:\u092c\u0902\u0926|\u0916\u093c?\u0924\u094d\u092e|\u0938\u094d\u091f\u0949\u092a|\u0930\u094b\u0915|\u0930\u0941\u0915)(?:\\S*)(?: \u0915\u0930\\S*)?|"
+    "(?:\u0938\u0935\u093e\u0932|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942|\u0938\u094d\u0915\u094d\u0930\u0940\u0928\u093f\u0902\u0917) (?:\u092a\u0942\u0930[\u0947\u093e\u0940]|\u0916\u093c?\u0924\u094d\u092e) (?:\u0915\u0930\u0924\u0947|\u0915\u0930\u0928\u093e|\u0915\u0930\u0928\u0940|\u0915\u0930 \u0932\u0947\u0924\u0947|\u0915\u0930\u094b|\u0915\u0930\u0947\u0902)(?! \u0928\u0939\u0940\u0902)", re.IGNORECASE)
+#: What stands behind it and is no new stop: "until the end", "you said stop".
+_WD_AFTER_KEEPS_ON_RE = re.compile(
+    r"\b(?:till|until|before|unless|at|in|to|by) (?:the |we |you |i |it |all |these )*(?:end|finish\w*|stop|done|close)\b|\b(?:you|he|she|they|somebody|someone|aapne|aap)(?: only| just)? (?:said|say|asked|told me|bola|bole|kaha)(?: (?:to|me))* (?:stop|end|band)\b", re.IGNORECASE)
+#: "I don't want to stop you, but I have to go": neither.
+_WD_LEAVES_RE = re.compile(
+    r"\b(?:have to|need to|must|got to|gotta) (?:go|leave)\b|\b(?:jaana|jana) (?:hai|padega)\b|\bja rah[aie]\b|\u091c\u093e\u0928\u093e (?:\u0939\u0948|\u092a\u0921\u093c\u0947\u0917\u093e)|\u091c\u093e \u0930\u0939[\u093e\u0940\u0947]", re.IGNORECASE)
+
+
+def _wd_keeps_on(value: str) -> str | None:
+    """The reply refuses or denies the stopping itself: carry on, unless a stop
+    comes after it. None: nothing of the kind in it."""
+    last = None
+    for last in _WD_KEEPS_ON_RE.finditer(value):
+        pass
+    if last is None:
+        return None
+    rest = _WD_AFTER_KEEPS_ON_RE.sub(" ", value[last.end():])
+    if (_WD_NEG_CONTINUE_RE.search(rest) or _WD_STOP_RE.search(rest) or classify_midcall_withdrawal(rest) is not None
+            or (_WD_STOP_WIDE_RE.search(_WD_HALF_WORD_RE.sub(" ", rest)) and _wide_stop_answers(rest))):
+        after = _WD_NEG_CONTINUE_RE.sub(" ", rest)
+        goes_on = _WD_CONTINUE_RE.search(after) or _WD_GO_ON_HINDI_RE.search(after)
+        return WITHDRAWAL_REPLY_AMBIGUOUS if goes_on else WITHDRAWAL_REPLY_STOP
+    return WITHDRAWAL_REPLY_AMBIGUOUS if _WD_LEAVES_RE.search(value) else WITHDRAWAL_REPLY_CONTINUE
+
+
 def classify_withdrawal_confirm_reply(text: Any) -> str:
     """Classify the reply to PHONE_WITHDRAWAL_CONFIRM_TEXT (or its re-ask).
 
@@ -12931,8 +12980,11 @@ def classify_withdrawal_confirm_reply(text: Any) -> str:
     value = _wd_normalise(text)
     if not value:
         return WITHDRAWAL_REPLY_AMBIGUOUS
-    if classify_midcall_withdrawal(value) is not None:
-        return WITHDRAWAL_REPLY_STOP
+    if classify_midcall_withdrawal(_WD_KEEPS_ON_RE.sub(" ", value)) is not None:
+        return WITHDRAWAL_REPLY_STOP  # an order for no more calls, wherever it stands
+    keeps_on = _wd_keeps_on(value)
+    if keeps_on is not None:
+        return keeps_on
     stop = bool(_WD_NEG_CONTINUE_RE.search(value))
     stripped = _WD_NEG_CONTINUE_RE.sub(" ", value)
     go_on = bool(_WD_DONT_STOP_RE.search(stripped))
@@ -12978,19 +13030,61 @@ _WD_STOP_ORDER_RE = re.compile(
     "(?:\u092c\u0902\u0926|\u092c\u0928\u094d\u0926|\u0916\u093c?\u0924\u094d\u092e|\u0930\u094b\u0915|\u0938\u094d\u091f\u0949\u092a|\u0915\u091f|\u092c\u0938) (?:\u0915\u0930 (?:\u0926\u0940\u091c\u093f\u090f|\u0926\u0940\u091c\u093f\u092f\u0947|\u0926\u094b|\u0926\u0947\u0902)|\u0915\u0930\u094b|\u0915\u0930\u093f\u090f|\u0915\u0940\u091c\u093f\u090f|\u0915\u0930\u0947\u0902|\u0926\u0940\u091c\u093f\u090f)|"
     "\u0930\u094b\u0915 \u0926\u094b|\u0930\u0939\u0928\u0947 \u0926|\u092e\u0924 (?:\u0915\u0930\u094b|\u0915\u0940\u091c\u093f\u090f|\u0915\u0930\u093f\u090f|\u0915\u0930\u0947\u0902|\u092a\u0942\u091b)|"
     "(?:\u0906\u0917\u0947|\u0905\u092c|\u092c\u093e\u0924)(?: \\S+){0,2} \u0928\u0939\u0940\u0902 (?:\u091a\u093e\u0939\u093f\u090f|\u091a\u093e\u0939\u093f\u092f\u0947|\u0915\u0930\u0928\u093e|\u0915\u0930\u0928\u0940)", re.IGNORECASE)
-#: A short reply that counts something: an answer, not an order.
-_WD_COUNTS_RE = re.compile(
-    r"\d|\b(?:years?|months?|weeks?|days?|saal|sal|mahin\w*|hafte|din|lakhs?|crores?|percent|deals?|sales|college|degree|graduation)\b|"
-    "\u0938\u093e\u0932|\u092e\u0939\u0940\u0928|\u0939\u092b\u093c?\u094d\u0924|\u0926\u093f\u0928|\u0932\u093e\u0916", re.IGNORECASE)
+#: A reply that tells about their own work, studies or life: something counted
+#: or a time, something past, or a thing of their job.
+_WD_OWN_LIFE_RE = re.compile(
+    r"\d|\b(?:years?|months?|weeks?|days?|saal|sal|mahin\w*|hafte|din|roz|lakhs?|crores?|percent|deals?|sales|college|school|degree|graduation|"
+    r"mba|studies|study|padhai|padhayi|course|training|notice period|shifts?|projects?|branch|targets?|customers?|clients?|leads?|dukaan|dukan|lockdown)\b|"
+    r"\bat the end of\b|\b(?:my|our|the|that|his|her|last|previous|old|first|meri|mera|hamari|hamara|pichli|pichle|pichla|purani|us|uss) (?:company|job|office)\b|"
+    r"\b(?:was|were|had to|used to|did|didn't|closed|ended|finished|stopped|cancelled|canceled|left|worked|completed|counted|have done|tha|thi|hua|hui|huye|"
+    r"kiya|kiye|chuka|chuki|pichl[aei])\b|\bquit (?:my|the|that|because|after|in)\b|\bthe(?=\s*(?:[,.!?]|$))|\bho ga(?:ya|yi|ye|i)\b|"
+    "\u0938\u093e\u0932|\u092e\u0939\u0940\u0928|\u0939\u092b\u093c?\u094d\u0924|\u0926\u093f\u0928|\u0932\u093e\u0916|\u0925\u093e|\u0925\u0940|\u0925\u0947|\u0939\u0941\u0906|\u0939\u0941\u0908|\u0939\u0941\u090f|\u0915\u093f\u092f\u093e|\u091a\u0941\u0915\u093e|\u091a\u0941\u0915\u0940|\u092a\u093f\u091b\u0932|\u0939\u094b \u0917[\u092f\u0908]|\u092a\u0922\u093c\u093e\u0908|\u0915\u0949\u0932\u0947\u091c|\u0936\u093f\u092b\u094d\u091f|\u0928\u094b\u091f\u093f\u0938|\u091f\u094d\u0930\u0947\u0928\u093f\u0902\u0917|\u0926\u0941\u0915\u093e\u0928|\u0915\u094b\u0930\u094d\u0938|\u092a\u094d\u0930\u094b\u091c\u0947\u0915\u094d\u091f|\u091f\u093e\u0930\u0917\u0947\u091f", re.IGNORECASE)
+#: Past or work words that say nothing of the kind: "bas ho gaya", "it was nice
+#: talking to you", "my time is over".
+_WD_NOT_OWN_LIFE_RE = re.compile(
+    r"\b(?:bas|bahut|kaafi|kafi|itna)(?: \w+)? ho ga(?:ya|yi|ye|i)\b|\b(?:time|samay|mann|man|mood|interest|battery|patience)(?: \w+)? khatam ho ga(?:ya|yi)\b|"
+    r"\b(?:maine|main ne|humne)(?: (?!customer|client)\w+){0,4} (?:bola|kaha|bataya|mana kiya)(?: (?:tha|thi|hai))?\b|\bi (?:did|had) (?:not |already |also )*(?:tell|told|say|said|ask|asked|inform|informed)\b|"
+    "\u092e\u0948\u0902\u0928\u0947(?: \\S+){0,4} (?:\u092c\u094b\u0932\u093e|\u0915\u0939\u093e|\u092c\u0924\u093e\u092f\u093e|\u092e\u0928\u093e \u0915\u093f\u092f\u093e)(?: (?:\u0925\u093e|\u0925\u0940|\u0939\u0948))?|"
+    r"\b(?:it|this) was (?:\w+ )?(?:nice|good|great|lovely|a pleasure)\b|\bi was (?:just |only )?(?:thinking|going to|about to|hoping|busy|driving|sleeping|told)\b|"
+    "(?:\u092c\u0938|\u092c\u0939\u0941\u0924|\u0915\u093e\u092b\u093c?\u0940|\u0907\u0924\u0928\u093e)(?: \\S+)? \u0939\u094b \u0917(?:\u092f\u093e|\u0908|\u092f\u0940)|(?:\u0938\u092e\u092f|\u091f\u093e\u0907\u092e|\u092e\u0928)(?: \\S+)? \u0916\u093c?\u0924\u094d\u092e \u0939\u094b \u0917(?:\u092f\u093e|\u0908)", re.IGNORECASE)
+_WD_REPLY_CLAUSE_RE = re.compile(r"[,.!?;:\u0964]+|\b(?:so|but|and|because|as|lekin|magar|isliye|aur|toh)\b|\u0932\u0947\u0915\u093f\u0928|\u0907\u0938\u0932\u093f\u090f|\u0914\u0930", re.IGNORECASE)
+#: This talk, or what it is about.
+_WD_THIS_TALK_RE = re.compile(
+    r"\b(?:stop|end|finish|quit|cancel|close|cut|continue|enough of|done with) (?:it|this)\b|\b(?:call|phone|line|conversation|discussion|talk|chat|screening|interview|questions?|process|application|candidature|"
+    r"yahin|yahi|ise|isko|baat|baatcheet|batcheet|sawal)\b|\u0915\u0949\u0932|\u092b\u093c?\u094b\u0928|\u092c\u093e\u0924|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942|\u0938\u094d\u0915\u094d\u0930\u0940\u0928\u093f\u0902\u0917|\u0907\u0938\u0947|\u0907\u0938\u0915\u094b|\u092f\u0939\u0940\u0902|\u0938\u0935\u093e\u0932", re.IGNORECASE)
+#: What happened, or what others did: no order, even beside a call.
+_WD_PAST_RE = re.compile(
+    r"\b(?:was|were|had to|have to (?:close|cut|finish)|used to|did|tha|thi|hua|hui|kiya|they|he|she)\b|\bthe(?=\s*(?:[,.!?]|$))|\u0925\u093e|\u0925\u0940|\u0925\u0947|\u0939\u0941\u0906|\u0939\u0941\u0908|\u0915\u093f\u092f\u093e", re.IGNORECASE)
+#: "I want to stop", "let us end", "we should finish", with nothing of their own after it.
+_WD_STOP_WISH_RE = re.compile(
+    r"\b(?:want to|wanna|like to|love to|prefer to|wish to|need to|have to|better to|going to|let us|let's|lets|should|can|could|(?:i|you|we) will|i'll|please|kindly|just)"
+    r"(?: (?:you|we|i|please|just|now|really))* (?:stop|end|finish|quit|cancel|close|hang up|disconnect|cut)\b(?=\s*(?:$|here|now|it|this|talking|today|right|with you|please|at this))", re.IGNORECASE)
+#: "I do not want this job", in Hindi; a shift or a time they refuse is a limit.
+_WD_REFUSES_JOB_RE = re.compile(
+    r"\b(?:job|naukri|kaam|interview|company)(?: \w+){0,2} (?:nahi|nahin|nai) (?:chahiye|chahie|karna|karni)\b(?! (?:tha|thi|padta|padti|hota))|"
+    "(?:\u091c\u0949\u092c|\u0928\u094c\u0915\u0930\u0940|\u0915\u093e\u092e|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942)(?: \\S+){0,2} \u0928\u0939\u0940\u0902 (?:\u091a\u093e\u0939\u093f\u090f|\u091a\u093e\u0939\u093f\u092f\u0947|\u0915\u0930\u0928\u093e|\u0915\u0930\u0928\u0940)(?! (?:\u0925\u093e|\u0925\u0940))", re.IGNORECASE)
+_WD_HALF_WORD_RE = re.compile(r"(?<!\bab )\bbas\b(?! (?:ab|kar\w*|kij\w*)\b)|(?<!\bam )(?<!'m )(?<!\bare )(?<!'re )\bdone\b|(?<!\u0905\u092c )\u092c\u0938(?! (?:\u0905\u092c|\u0915\u0930|\u0915\u0940\u091c\u093f))", re.IGNORECASE)
 
 
 def _wide_stop_answers(value: str) -> bool:
     """Whether a wide stop word (done, enough, close, bas) answers the question.
 
-    People often finish the answer they had begun ("I have done field sales for
-    two years"), so in a longer reply only an order counts."""
-    return _WD_STOP_ORDER_RE.search(value) is not None or (
-        len(value.split()) <= 4 and _WD_COUNTS_RE.search(value) is None)
+    It does, unless the reply tells about their own work, studies or life:
+    people often finish the answer they had begun ("I have done field sales for
+    two years"). An order or a wish about this talk stands beside such words."""
+    said = _WD_NOT_OWN_LIFE_RE.sub(lambda hit: " " + hit.group(0).split()[0] + " ", value)
+    if not _WD_OWN_LIFE_RE.search(said) or _WD_STOP_ORDER_RE.search(value) or _WD_REFUSES_JOB_RE.search(value):
+        return True
+    for clause in _WD_REPLY_CLAUSE_RE.split(said):
+        clause = clause.strip()
+        # "Bas" and "done" are what an answer ends with, too.
+        if not _WD_STOP_WIDE_RE.search(_WD_HALF_WORD_RE.sub(" ", clause)):
+            continue
+        if _WD_STOP_WISH_RE.search(clause) or (_WD_THIS_TALK_RE.search(clause) and not _WD_PAST_RE.search(clause)):
+            return True
+        if not _WD_OWN_LIFE_RE.search(clause):
+            return True
+    return False
 
 
 #: "Why would you stop, ask me the next question": carry on.
@@ -13010,6 +13104,9 @@ def classify_unsure_confirm_reply(
     value = _wd_normalise(text)
     if phone_inbound.names_ours_in_the_reply(value):
         return WITHDRAWAL_REPLY_STOP  # "don't call my office number or this one"
+    keeps_on = _wd_keeps_on(value) if heard not in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) else None
+    if keeps_on is not None:
+        return keeps_on
     if phone_inbound.confirms_the_stop(value) or (
             shared is not None and phone_inbound.stops_after_the_question(value, shared)):
         return WITHDRAWAL_REPLY_STOP  # "yes, take me off that role"
