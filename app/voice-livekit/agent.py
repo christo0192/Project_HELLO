@@ -21904,6 +21904,10 @@ async def _run_native_phone_screening(
             if reader_on:
                 await _reader_terminal_flush()
             turn_reader_window.close()
+            for reader_task in list(reader_tasks):  # shadow: nothing outlives the leg
+                reader_task.cancel()
+            if reader_tasks:
+                await asyncio.wait(set(reader_tasks), timeout=1.0)
         if general_followups:  # M036 S13: a held first answer is never lost
             await _general_followup_terminal_flush()
 

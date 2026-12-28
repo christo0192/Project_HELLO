@@ -428,6 +428,8 @@ class TurnReaderWindow:
         )
 
     def _start(self, context: TurnContext, text: str) -> Optional[_Slot]:
+        if self.closed:  # also the second try of a reading that was waited for
+            return None
         identity = self._identity(context, text)
         for slot in self._slots:
             if slot.identity == identity and not (
@@ -484,7 +486,7 @@ class TurnReaderWindow:
             while True:
                 slot = self._start(context, words)
                 if slot is None:
-                    return TurnReadingUnavailable("no_loop")
+                    return TurnReadingUnavailable("disabled" if self.closed else "no_loop")
                 tries += 1
                 left = bound - (self._clock() - started)
                 self._awaited.add(identity)

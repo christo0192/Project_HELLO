@@ -1,14 +1,13 @@
 """One call's readings: the switch, the window that starts a reading on the final transcript, and what a reading means."""
 import asyncio
+import functools
 import json
 import os
 import unittest
 from unittest import mock
 
-os.environ.setdefault("SARVAM_API_KEY", "test-key")
-os.environ.setdefault("GEMINI_API_KEY", "test-key")
-
 import phone_turn_reader as reader
+from tests.gate_replay import VirtualClock, _VirtualTimeLoop
 from tests.test_phone_turn_reader import CONFIG, Fake, breaker
 
 NO = {"asks": "no", "answers": "no", "more": False, "go_on": False}
@@ -31,8 +30,18 @@ class Scripted(Fake):
         return await super().request(**kw)
 
 
+def on_virtual_time(test):
+    """The loop's clock is the only clock: no test depends on the machine."""
+    @functools.wraps(test)
+    def run(self):
+        with asyncio.Runner(loop_factory=lambda: _VirtualTimeLoop(VirtualClock())) as runner:
+            runner.run(test(self))
+    return run
+
+
 def window(fake, context=lambda: CTX, late=None, **kw):
     kw.setdefault("mode", "on")
+    kw.setdefault("clock", lambda: asyncio.get_running_loop().time())
     made = reader.TurnReaderWindow(config=CONFIG, transport=fake, breaker=breaker(), **kw)
     made.bind(context, late)
     return made
@@ -58,7 +67,8 @@ class TestSwitch(unittest.TestCase):
         self.assertEqual(self.read(PHONE_TURN_READER="shadow", PHONE_M036_BUNDLE="on"), "shadow")
 
 
-class TestWindow(unittest.IsolatedAsyncioTestCase):
+class TestWindow(unittest.TestCase):
+    @on_virtual_time
     async def test_the_reading_started_on_the_final_is_the_one_used(self):
         fake = Scripted(lambda t: FULL)
         w = window(fake)
@@ -67,6 +77,7 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
         got = await w.verdict(CTX, "thirty days")  # the committed text differs in case and points only
         self.assertEqual((got.answers, len(fake.bodies), w.reused), ("full", 1, 1))
 
+    @on_virtual_time
     async def test_an_older_verdict_never_reads_the_longer_turn(self):
         fake = Scripted(lambda t: FULL if t.endswith("days") else QUESTION, delay=lambda t: 0.0 if t.endswith("days") else 0.05)
         w = window(fake)
@@ -77,6 +88,7 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((got.asks, got.answers), ("question", "no"))
         self.assertEqual(len(fake.bodies), 2)
 
+    @on_virtual_time
     async def test_a_reading_in_flight_is_dropped_when_the_candidate_goes_on(self):
         seen = []
         fake = Scripted(lambda t: FULL, delay=0.05)
@@ -88,6 +100,7 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.08)
         self.assertEqual((got.answers, seen, len(w._slots)), ("full", [], 1))
 
+    @on_virtual_time
     async def test_another_question_never_gets_this_one_s_reading(self):
         fake = Scripted(lambda t: FULL)
         w = window(fake)
@@ -98,6 +111,7 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
         await w.verdict(reader.TurnContext(**{**CTX.__dict__, "asked_pending": False}), "thirty days")
         self.assertEqual(len(fake.bodies), 3)
 
+    @on_virtual_time
     async def test_the_wait_is_bounded_and_the_late_reading_is_handed_over(self):
         late, notes = [], []
         fake = Scripted(lambda t: FULL, delay=0.6)
@@ -105,13 +119,14 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
                    log=lambda category, **f: notes.append((category, f)))
         started = asyncio.get_running_loop().time()
         got = await w.verdict(CTX, "thirty days")
-        self.assertLess(asyncio.get_running_loop().time() - started, 0.5)
+        self.assertAlmostEqual(asyncio.get_running_loop().time() - started, 0.05)
         self.assertEqual((got, w.missed), (reader.TurnReadingUnavailable("late"), 1))
         await asyncio.sleep(0.8)
         self.assertEqual(late, [("notice", "thirty days", "full")])
         self.assertEqual([c for c, _ in notes], ["unavailable", "late_read_no_full"])
         self.assertNotIn("thirty", json.dumps(notes))
 
+    @on_virtual_time
     async def test_a_quick_failure_is_tried_once_more_a_second_one_is_not(self):
         class Flaky(Fake):
             async def request(self, **kw):
@@ -124,6 +139,7 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await window(fake).verdict(CTX, "thirty days"), wanted)
             self.assertEqual(len(fake.bodies), 2)
 
+    @on_virtual_time
     async def test_a_late_reading_survives_the_next_turn_and_settle_hands_nothing_over(self):
         late = []
         fake = Scripted(lambda t: FULL, delay=lambda t: 0.1 if t.endswith("days") else 0.0)
@@ -136,6 +152,21 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
         got = await w.verdict(CTX, "sixty days", wait_sec=0.0, settle=True)
         self.assertEqual((got.reason, len(late), w.missed), ("late", 1, 1))
 
+    @on_virtual_time
+    async def test_after_close_no_request_goes_out(self):
+        # The first try fails, the call ends, and the second try would have gone out.
+        for close_at in (0.05, 0.1):
+            fake = Fake(error=RuntimeError("down"), delay=0.1)
+            w = window(fake)
+            waiting = asyncio.ensure_future(w.verdict(CTX, "thirty days"))
+            await asyncio.sleep(close_at)
+            w.close()
+            self.assertIsInstance(await waiting, reader.TurnReadingUnavailable)
+            await asyncio.sleep(1)
+            self.assertEqual((len(fake.bodies), w.sent, w._slots), (1, 1, []))
+        self.assertIsNone(w._start(CTX, "thirty days"))
+
+    @on_virtual_time
     async def test_an_open_breaker_answers_at_once(self):
         fake = Fake(error=RuntimeError("down"))
         w = window(fake)
@@ -146,6 +177,7 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(got, reader.TurnReadingUnavailable)
         self.assertLessEqual(len(fake.bodies), sent + 2)
 
+    @on_virtual_time
     async def test_nothing_runs_when_off_closed_or_without_a_pending_question(self):
         fake = Scripted(lambda t: FULL)
         for w in (window(fake, mode="off"), window(fake, context=lambda: None)):
@@ -156,6 +188,7 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(await w.verdict(CTX, "thirty days"), reader.TurnReadingUnavailable)
         self.assertEqual(fake.bodies, [])
 
+    @on_virtual_time
     async def test_a_committed_turn_starts_a_new_one_and_a_split_turn_keeps_its_first_words(self):
         turns = []
         fake = Scripted(lambda t: turns.append(t) or FULL)
@@ -172,6 +205,7 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.01)
         self.assertEqual(turns[-2:], ["thirty days is it from home", "six lakhs"])
 
+    @on_virtual_time
     async def test_the_reader_has_its_own_breaker_and_its_own_connections(self):
         import gate_judge
 

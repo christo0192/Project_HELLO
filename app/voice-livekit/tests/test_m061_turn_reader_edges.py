@@ -13,11 +13,13 @@ import types
 import unittest
 from unittest.mock import MagicMock, patch
 
+from tests.gate_replay import VirtualClock, _VirtualTimeLoop
 from tests import test_m061_owner_call_replay as replay
 from tests import test_m061_turn_reader_calls as calls
 from tests.test_m061_owner_call_replay import A1, A2, A3, CHECK_LINE, GO_AHEAD, HOLD_CHECK, Q1, Q2, Q3, _turn_text
 from tests.test_m061_turn_reader_calls import FULL1, FULL2, FULL3, GO, HANG_UP, READER_ON, T, ask, full
 from tests.test_phone_turn_reader import CONFIG, breaker
+from tools.m036_simulator_clock import production_clock
 import phone
 import phone_doubt_ask
 import phone_inbound
@@ -476,6 +478,12 @@ class _Interest(replay._InterestHold):
     OPENER = None
     INBOUND = None
 
+    def _setupAsyncioRunner(self):
+        """One virtual clock for the loop and the worker, as in the whole calls."""
+        clock = VirtualClock()
+        self.enterContext(production_clock(clock))
+        self._asyncioRunner = asyncio.Runner(loop_factory=lambda: _VirtualTimeLoop(clock))
+
     async def call(self, *script, during=None):
         """The interest check with the reader on: (coordinator, [replies]).
         ``during`` happens while each turn is being read."""
@@ -574,6 +582,19 @@ class TestOffIsToday(_Compared):
                 off, out = self._run(script, "off", "off")
                 self.assertEqual(off, today)
                 self.assertEqual((self.model.seen, out["notes"]), ([], []))
+
+
+class TestNothingOutlivesTheCall(_Edge):
+    """The harness fails when a task of the worker is still there."""
+    TAIL_SEC = 0.0
+
+    def test_a_reading_is_on_its_way_when_the_line_drops(self):
+        for mode in ("shadow", "on"):
+            with self.subTest(mode=mode):
+                self.MODE = mode
+                out = self.run_call((full(A1, delay=2.5, bot=0.0), HANG_UP), {**READER_ON, "PHONE_TURN_READER": mode})
+                self.assertTrue(self.window.closed)
+                self.assertEqual(out["keys"], ["q1"])
 
 
 class TestShadowIsToday(_Compared):

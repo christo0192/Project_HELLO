@@ -2,7 +2,6 @@
 import asyncio
 import io
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -10,9 +9,6 @@ import unittest
 from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest import mock
-
-os.environ.setdefault("SARVAM_API_KEY", "test-key")
-os.environ.setdefault("GEMINI_API_KEY", "test-key")
 
 import gate_judge
 import phone_turn_reader as reader
