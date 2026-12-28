@@ -61,7 +61,7 @@ CARRY_ON = (
     "Now is fine.", "No, now is fine.", "No.", "No, go on.", "Go ahead.", "Ask me.", "Ask me the question.", "No, it's fine, let's continue.",
     "Today is fine.", "No, today is good.", "I work from nine to six in sales.", "I joined two years ago.",
     "Till last month I was with a training company.", "I have ten minutes now.", "I'm free until three.", "I'm free till evening.", "I'm free now.",
-    "I have five years of experience in sales.", "Eleven.", "Two.", "Around five.", "Two years.", "Ten minutes.", "I can talk for ten minutes.",
+    "I have five years of experience in sales.", "Eleven.", "Two.", "Two years.", "Ten minutes.", "I can talk for ten minutes.",
     "I worked the night shift.", "I work in the morning.", "I can work in the evening.", "I want to work at night.", "I prefer the evening shift.",
     "Monday to Friday, nine to six.", "I can join next week.", "I can start on Monday.", "I was working there since January.", "I left last week.",
     "I'm available from Monday.", "I'm busy in the evening.", "I'm busy tomorrow.", "Not tomorrow.", "Tomorrow is not possible.",
@@ -84,6 +84,63 @@ CARRY_ON = (
     "My day starts at eleven in the morning.", "Usually after six.", "I'm studying in the evening.", "Kal se.", "Shaam tak.", "Paanch saal.",
     "Main subah call karta tha.",
 )
+#: A time at which they can not is none for the call back.
+CAN_NOT_THEN = (
+    "No time tomorrow.", "Shaam ko nahi ho payega.", "Aaj aur kal busy hoon.", "Tomorrow evening is not possible for me.",
+    "Tomorrow I will be busy.", "After six I will be busy.", "Tomorrow I'll be busy.", "In the evening I'm busy.", "I will be busy tomorrow.",
+    "I'm busy today and tomorrow.", "Not today or tomorrow.", "Neither today nor tomorrow.", "I can't talk tomorrow.", "Tomorrow I can't.",
+    "I won't be free tomorrow.", "On Monday I will be travelling.", "Tomorrow I will be in a meeting.", "Tomorrow won't work.",
+    "I'm not available after six.", "I am not free in the evening.", "Tomorrow is difficult.", "Kal main busy hoon.", "Kal main baat nahi kar sakta.",
+    "Kal baat nahi ho sakti.", "Shaam ko main free nahi hoon.", "Na aaj, na kal.", "Na aaj na kal.", "Kal nahi.", "Kal shaam ko nahi.",
+    "Kal main office mein hoon.", "Kal mushkil hai.", "\u0915\u0932 \u092e\u0948\u0902 \u092c\u093f\u091c\u0940 \u0939\u0942\u0901\u0964",
+    "\u0915\u0932 \u092e\u0948\u0902 \u092c\u093e\u0924 \u0928\u0939\u0940\u0902 \u0915\u0930 \u0938\u0915\u0924\u093e\u0964",
+    "\u0915\u0932 \u092e\u0948\u0902 \u092c\u093e\u0924 \u0928\u0939\u0940\u0902 \u0915\u0930 \u0938\u0915\u0924\u0940\u0964",
+    "\u0936\u093e\u092e \u0915\u094b \u092e\u0948\u0902 \u092b\u094d\u0930\u0940 \u0928\u0939\u0940\u0902 \u0939\u0942\u0901\u0964",
+    "\u0928\u093e \u0906\u091c, \u0928\u093e \u0915\u0932\u0964", "\u0915\u0932 \u0928\u0939\u0940\u0902\u0964",
+    "\u0915\u0932 \u092e\u0948\u0902 \u0935\u094d\u092f\u0938\u094d\u0924 \u0939\u0942\u0901\u0964",
+)
+#: The time that is left is one.
+ANOTHER_TIME = (
+    "Not in the morning, in the evening.", "Kal subah, abhi main bahar hoon.", "Tomorrow, I'm driving now.", "I'm not free now but tomorrow is good.",
+    "Not today, tomorrow.", "Not today, tomorrow at ten.", "I'm busy right now, tomorrow at ten.", "I'm busy right now tomorrow at ten.",
+    "I can't talk now, call me tomorrow.", "I can't talk right now, after six.", "Tomorrow I will be busy, Friday at three.",
+    "Tomorrow I'm busy but Friday is fine.", "Tomorrow won't work, Monday please.", "Today I'm busy, tomorrow morning.", "Kal nahi, parson.",
+    "Kal main busy hoon, parson call karo.", "Aaj main busy hoon, kal subah.", "Abhi baat nahi kar sakta, shaam ko.", "Abhi nahi, kal.",
+    "Nahi kal subah.", "Why not tomorrow?", "\u0915\u0932 \u0928\u0939\u0940\u0902, \u092a\u0930\u0938\u094b\u0902\u0964",
+    "\u0905\u092d\u0940 \u092e\u0948\u0902 \u092c\u093f\u091c\u0940 \u0939\u0942\u0901, \u0936\u093e\u092e \u0915\u094b \u0915\u0949\u0932 \u0915\u0930\u094b\u0964",
+    "\u0905\u092d\u0940 \u092c\u093e\u0924 \u0928\u0939\u0940\u0902 \u0915\u0930 \u0938\u0915\u0924\u093e, \u0915\u0932 \u0938\u0941\u092c\u0939\u0964",
+    "\u0906\u091c \u0928\u0939\u0940\u0902, \u0915\u0932\u0964",
+)
+#: Do it now, and quickly.
+HURRY_UP = (
+    "Can you do it in five minutes?", "Can we do it in ten minutes?", "Within ten minutes please.", "Within five minutes.",
+    "Please make it in five minutes.", "Can you finish it in ten minutes?", "In five minutes can you do it?", "Can you do it in half an hour?",
+    "Paanch minute mein kar lo.", "Das minute mein kar lijiye.", "Paanch minute mein khatam karo.",
+    "\u092a\u093e\u0901\u091a \u092e\u093f\u0928\u091f \u092e\u0947\u0902 \u0915\u0930 \u0932\u094b\u0964",
+    "\u0926\u0938 \u092e\u093f\u0928\u091f \u092e\u0947\u0902 \u0915\u0930 \u0932\u0940\u091c\u093f\u090f\u0964",
+)
+#: A call in some minutes.
+SOON = (
+    "Call me in five minutes.", "Can you call me in ten minutes?", "Can we talk in ten minutes?", "In fifteen minutes.", "After ten minutes.",
+    "Ten minutes later.", "Call me back within an hour.", "Paanch minute mein call karo.", "Das minute baad.", "Das minute baad kar lo.",
+    "\u0926\u0938 \u092e\u093f\u0928\u091f \u092c\u093e\u0926\u0964",
+    "\u092a\u093e\u0901\u091a \u092e\u093f\u0928\u091f \u092e\u0947\u0902 \u0915\u0949\u0932 \u0915\u0930\u094b\u0964",
+)
+#: Yes, go ahead.
+GO_ON = (
+    "Haan, pooch lijiye.", "Yes, shoot.", "Haan suniye.", "Ji haan, bolte rahiye.",
+    "Haan boliye.", "Ji boliye.", "Haan bolo.", "Haan ji boliye.", "Haan puchiye.", "Haan pucho.", "Haan, bataiye.", "Yes tell me.",
+    "Yes, please tell me.", "Yes, boliye.", "Haan, shuru karo.", "Yes, start.", "Haan, abhi baat kar sakte hain.",
+    "\u0939\u093e\u0901 \u092c\u094b\u0932\u093f\u090f\u0964", "\u091c\u0940 \u092c\u094b\u0932\u093f\u090f\u0964",
+    "\u0939\u093e\u0901, \u092c\u094b\u0932\u094b\u0964", "\u0939\u093e\u0901 \u092a\u0942\u091b\u093f\u090f\u0964",
+    "\u0939\u093e\u0901, \u092c\u0924\u093e\u0907\u090f\u0964",
+)
+YES = (
+    "Yes.", "Haan.", "Yes, please.", "Haan, kal.", "Haan ji, shaam ko.", "Haan ji.", "Around six.", "Around six please.", "Lunch ke baad.",
+    "Office ke baad.", "Thoda baad mein.", "Can we do this at five?", "Can we do this tomorrow?",
+    "\u0932\u0902\u091a \u0915\u0947 \u092c\u093e\u0926\u0964", "\u0911\u092b\u093f\u0938 \u0915\u0947 \u092c\u093e\u0926\u0964",
+    "\u0925\u094b\u0921\u093c\u093e \u092c\u093e\u0926 \u092e\u0947\u0902\u0964",
+)
 
 
 class TheReply(unittest.TestCase):
@@ -97,8 +154,24 @@ class TheReply(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(phone.classify_revocation_busy_confirm_reply(text), phone.REVOCATION_CONFIRM_CONTINUE)
 
+    def test_a_time_at_which_they_can_not_takes_that_time_away(self):
+        for text in CAN_NOT_THEN:
+            with self.subTest(text):
+                self.assertEqual(phone.classify_revocation_busy_confirm_reply(text), phone.REVOCATION_CONFIRM_CONTINUE)
+        for text in ANOTHER_TIME:
+            with self.subTest(text):
+                self.assertEqual(phone.classify_revocation_busy_confirm_reply(text), phone.REVOCATION_CONFIRM_CALLBACK)
+
+    def test_hurry_up_and_go_on_are_no_call_back(self):
+        for text in HURRY_UP + GO_ON:
+            with self.subTest(text):
+                self.assertEqual(phone.classify_revocation_busy_confirm_reply(text), phone.REVOCATION_CONFIRM_CONTINUE)
+        for text in SOON + YES:
+            with self.subTest(text):
+                self.assertEqual(phone.classify_revocation_busy_confirm_reply(text), phone.REVOCATION_CONFIRM_CALLBACK)
+
     def test_a_long_reply_is_read_at_once(self):
-        for text in ("in the ", "tomorrow at ", "do do do ", "five thirty ", "not not ", "kal subah "):
+        for text in ("in the ", "tomorrow at ", "do do do ", "five thirty ", "not not ", "kal subah ", "kal nahi ", "busy now and ", "in ten minutes do "):
             for size in (199, 2000):
                 with self.subTest(text=text, size=size):
                     began = time.perf_counter()
@@ -160,7 +233,8 @@ class OnACallWeMade(jw.TestRevocationWindow):
                 await self._hang_up(c)
 
     async def test_an_answer_with_times_goes_on(self):
-        for text in ("I work from nine to six in sales.", "No, now is fine."):
+        for text in ("I work from nine to six in sales.", "No, now is fine.", "Tomorrow I will be busy.",
+                     "Can you do it in five minutes?", "Haan boliye."):
             with self.subTest(text):
                 c = await self.the_offer()
                 injected, _ = await self._turn(c, text)

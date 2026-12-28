@@ -13180,6 +13180,12 @@ _RV_DEVANAGARI = {
     "\u0930\u0939\u0947\u0917\u093e": "rahega", "\u0938\u0939\u0940": "sahi", "\u092c\u093f\u091c\u0940": "busy", "\u0939\u0942\u0902": "hoon", "\u0939\u0942\u0901": "hoon",
     "\u092b\u094d\u0930\u0940": "free", "\u0938\u0930": "sir", "\u092e\u0948\u0921\u092e": "madam", "\u0935\u093e\u092a\u0938": "wapas",
     "\u092c\u093e\u0939\u0930": "bahar", "\u092e\u0940\u091f\u093f\u0902\u0917": "meeting", "\u0911\u092b\u093f\u0938": "office", "\u0921\u094d\u0930\u093e\u0907\u0935": "driving", "\u0921\u094d\u0930\u093e\u0907\u0935\u093f\u0902\u0917": "driving", "\u0930\u0939\u093e": "raha", "\u0930\u0939\u0940": "rahi", "\u0928\u093e": "na", "\u092f\u093e": "ya", "\u0936\u0941\u0915\u094d\u0930\u093f\u092f\u093e": "thanks", "\u0927\u0928\u094d\u092f\u0935\u093e\u0926": "thanks",
+    "\u092c\u094b\u0932\u093f\u090f": "boliye", "\u092c\u094b\u0932\u093f\u092f\u0947": "boliye", "\u092c\u094b\u0932\u093f\u090f\u0917\u093e": "boliye", "\u092c\u094b\u0932\u094b": "bolo",
+    "\u092c\u0924\u093e\u0907\u090f": "bataiye", "\u092c\u0924\u093e\u0907\u092f\u0947": "bataiye", "\u092c\u0924\u093e\u0913": "batao", "\u092a\u0942\u091b\u093f\u090f": "puchiye",
+    "\u092a\u0942\u091b\u093f\u092f\u0947": "puchiye", "\u092a\u0942\u091b\u094b": "pucho", "\u0915\u0939\u093f\u090f": "kahiye", "\u0915\u0939\u093f\u092f\u0947": "kahiye",
+    "\u0936\u0941\u0930\u0942": "shuru", "\u0938\u0915\u0924\u093e": "sakta", "\u0938\u0915\u0924\u0940": "sakti", "\u0932\u094b": "lo", "\u0932\u0902\u091a": "lunch",
+    "\u0916\u093e\u0928\u0947": "khane", "\u0932\u0947\u0915\u093f\u0928": "lekin", "\u092e\u0917\u0930": "magar", "\u092e\u0941\u0936\u094d\u0915\u093f\u0932": "mushkil",
+    "\u0935\u094d\u092f\u0938\u094d\u0924": "busy", "\u092e\u0924": "mat", "\u0939\u094b\u0917\u093e": "hoga", "\u0915\u093e\u092e": "kaam",
 }
 _RV_MONTH = r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
 _RV_DATE = r"\d{1,2}(?:st|nd|rd|th)"
@@ -13204,7 +13210,7 @@ _RV_UNIT = r"(?:minutes?|mins?|hours?|hrs?|days?|weeks?|ghante|ghanta|din|hafte)
 _RV_WHEN_RE = re.compile(
     r"\b(?:(?:in|after|within)(?: about| around| maybe)? " + _RV_SOME + r"(?: more)? " + _RV_UNIT + r"(?: time)?|"
     + _RV_SOME + r" " + _RV_UNIT + r" (?:later|baad|ke baad|mein|me|from now)|"
-    r"(?:thodi|thode|kuch) (?:der|time|samay) (?:baad|ke baad|mein|me|se)|baad (?:mein|me)|phir kabhi|kisi aur (?:time|samay|waqt|din)|"
+    r"(?:thodi|thode|kuch) (?:der|time|samay) (?:baad|ke baad|mein|me|se)|(?:thoda |thodi )?baad (?:mein|me)|(?:lunch|dinner|khane|khana|office|kaam|class|college|meeting|duty|shift) ke baad|phir kabhi|kisi aur (?:time|samay|waqt|din)|"
     r"(?:in|after) (?:a while|a bit|some ?time|a little while)|(?:a bit |a little |much )?later(?: on)?(?: (?:today|tonight|in the day|this week))?|"
     r"(?:some|any|an) ?other (?:time|day)|(?:a )?(?:different|better) (?:time|day)|"
     r"after (?:lunch|dinner|breakfast|(?:my |the )?(?:office|work|shift|meeting|class|classes|college|duty)(?: hours?| time)?)|(?:when|once) i(?:'m| am| get| reach) (?:free|home|back)|"
@@ -13215,18 +13221,35 @@ _RV_WHEN_RE = re.compile(
 _RV_BARE_HOUR_RE = re.compile(
     r"(?<=@ )(?:, )?(?:(?:around|about|say|and|or) )*" + _RV_HOUR + r"(?= |$)|(?<![^ ])" + _RV_HOUR + r"(?= (?:, )?@)", re.IGNORECASE)
 _RV_NOW = r"(?:right now|just now|now|at the moment|at this (?:moment|time)|currently|today|abhi|aaj)"
-#: When they cannot: "not now", "I'm busy right now", "not tomorrow".
-_RV_CANNOT_RE = re.compile(
-    r"\b(?:(?:i'm|i am|main|abhi main|abhi) )?(?:not(?: (?:really|quite))?(?: (?:free|available|possible))?|can't(?: (?:talk|speak|do(?: it| this)?))?|cannot(?: (?:talk|speak|do(?: it| this)?))?|"
-    r"(?:(?:a (?:bit|little)|quite|very|really|little) )?(?:busy|driving|outside|bahar|in a meeting|meeting mein|at work|at office|in the office|office mein|travell?ing))"
-    r"(?:(?: kar rah[ai])? (?:hoon|hu)|(?: (?:" + _RV_NOW + r"|@))?)(?![\w'])|\bgood @|\b(?:abhi|aaj) nahin?\b|"
-    r"@ (?:(?:is |will be |would be )?(?:not (?:possible|good|okay|fine|free)|impossible)|nahin?|(?:i'm |i am )?(?:busy|not free|not available)|won't work|doesn't work|will not work)(?![\w'])|\bi have to go(?: now)?\b", re.IGNORECASE)
+#: When they cannot. It takes the times of its own clause away with it:
+#: "tomorrow I will be busy", "kal main baat nahi kar sakta", "na aaj, na kal".
+_RV_CANNOT = (
+    r"(?:(?:(?:not|never|no time|neither|nor|cannot|can't|cant|won't|wont|isn't|don't|dont|doesn't|wouldn't|unable|nahin?|nhi|mat)(?: (?:really|quite|be|able|to|work|suit|talk|speak|do|it|this|free|available|possible|kar|ho|sakt[aei]|paunga|paungi|payenge|hoga))*)|"
+    r"(?:(?:a (?:bit|little)|quite|very|really|little) )?(?:busy|occupied|driving|outside|bahar|travell?ing|impossible|difficult|mushkil|(?:in|at)(?: a| an| the| my| another)? (?:meeting|office|work|class|college)|(?:meeting|office|class|college) (?:mein|me))(?: kar rah[ai])?)")
+_RV_CANNOT_RE = re.compile(r"(?<![\w'])" + _RV_CANNOT + r"(?![\w'])|^\W*na (?=@|aaj|abhi)", re.IGNORECASE)
+#: Only this moment: "not now", "I'm busy right now", "abhi nahi". A time beside
+#: it stands, unless it is one more of the same ("busy today and tomorrow").
+_RV_NOT_NOW_RE = re.compile(
+    r"(?<![\w'])(?:" + _RV_CANNOT + r"(?: (?:hoon|hu))? " + _RV_NOW + r"(?! (?:and|or|nor|aur|ya|also|as well|bhi)\b)|"
+    + _RV_NOW + r"(?: (?:i'm|i am|i|main|mai|baat|call|phone|is|it's|to|toh))* " + _RV_CANNOT + r"(?: (?:hoon|hu|hai))?)(?![\w'])|\bgood @|\bi have to go(?: now)?\b", re.IGNORECASE)
+_RV_CLAUSE_RE = re.compile(r",|\b(?:but|lekin|magar|because|kyunki)\b", re.IGNORECASE)
+#: "Can you do it in five minutes?", "within ten minutes": hurry up, now.
+_RV_HURRY_RE = re.compile(
+    r"\bwithin (?:about )?" + _RV_SOME + r" (?:minutes?|mins?|hour)\b|"
+    r"\b(?:do|make|finish|complete|kar|karo|karna|kariye|kijiye|karein|khatam)\b.*\bin (?:about |around |just )?" + _RV_SOME + r" (?:minutes?|mins?|hour(?<=half an hour))\b|"
+    r"\bin (?:about |around |just )?" + _RV_SOME + r" (?:minutes?|mins?|hour(?<=half an hour))\b.*\b(?:do|make|finish|complete)\b|"
+    + _RV_SOME + r" (?:minutes?|mins?|ghante(?<=dhe ghante)) (?:mein|me|ke andar)\b.*\b(?:kar|karo|karna|kariye|kijiye|karein|khatam|do|finish|complete)\b", re.IGNORECASE)
+_RV_RING_RE = re.compile(r"\b(?:call|ring|phone|fone|talk|speak|connect|baat|back|later|after|baad)\b", re.IGNORECASE)
+#: "Haan boliye", "ji puchiye", "yes, start": go on.
+_RV_GO_ON_HINDI_RE = re.compile(
+    r"\b(?:bolo|boliye|boliyega|bol|bataiye|bataiyega|batao|batayiye|bata|pu+chh?iye|pu+chh?iyega|pu+chh?o|poochh?iye|poochh?o|pooch lijiye|suniye|suno|shoot|kahiye|kaho|shuru|start|begin|chaliye|sun raha|sun rahi|abhi (?:hi )?baat (?:kar (?:sakt[aei]|lo|lijiye)|karte|karo))\b", re.IGNORECASE)
+_RV_AROUND_RE = re.compile(r"\W*(?:(?:yes|no|um+|uh+|haan|ji|maybe|so|please|sir|madam)\W+)*(?:around|about|by) " + _RV_HOUR + r"(?:\W+(?:please|sir|madam|maybe|thanks|thank you))*\W*", re.IGNORECASE)
 _RV_POLITE_RE = re.compile(
     r"\b(?:yes|yeah|yep|yup|ya|yah|haan|haa|han|ji|no|nope|nah|nahin?|um+|uh+|uhm+|h+m+|er+|ah+|oh|ok|okay|sure|please|sorry|actually|well|so|maybe|perhaps|probably|just|only|kindly|exactly|sir|madam|ma'am|"
     r"thank you|thanks|bye|(?:india|indian standard) time|ist|of course|definitely|alright|right|like|and|or|but|then|that's|that|it's|it|is|(?:how|what)(?= @)|was thinking|if possible|if you can|possible|today|aaj|"
     r"(?<!i )(?:will|would|should|might) work|works|suits|will|would|be|i'm|i am|(?:i'd|i'll|i)(?: (?:would|will|prefer|like|rather|want|think|be))*|(?<=@ )(?:at )?(?:the )?same time|prefer(?:ably)?|better|best|good|great|fine|nice|convenient|suitable|perfect|for me|with me|me|"
     r"(?:continue|resume|carry on|discuss|ask)(?: (?:me|it|this|the call|the interview))?(?= @)|"
-    r"let's|let us|say|(?:make|keep|schedule) it|schedule|(?:can|may|could) i (?:talk|speak)|(?:can|could|shall|should) we (?:do|talk|speak|connect)|(?<!\bi )(?<!\bwe )(?<!\bi can )(?<!\bi will )(?<!\bi'll )(?<!\bi would )(?:do|call|talk|speak|connect|ring|phone|fone)|"
+    r"let's|let us|say|(?:make|keep|schedule) it|schedule|(?:can|may|could) i (?:talk|speak)|(?:can|could|shall|should) (?:we|you) (?:do|talk|speak|connect)(?: (?:it|this))?|why not|(?<!\bi )(?<!\bwe )(?<!\bi can )(?<!\bi will )(?<!\bi'll )(?<!\bi would )(?:do|call|talk|speak|connect|ring|phone|fone)|"
     r"(?:call|ring|phone) me|we|you|can|could|shall|may|to|a|back|free|available|how about|what about|at|on|around|about|any ?time|some ?time|time|"
     r"mujhe|mujhko|mere|liye|main|hum|aap|ap|theek|thik|hai|hain|ho|hoon|hu|karo|karna|kar|karein|karen|kijiye|kijiyega|kariye|kariyega|karenge|karte|dena|dijiye|dijiyega|lena|lo|lijiye|sakte|sakti|sakta|baat|"
     r"rakho|rakhiye|rakhte|rakh|milte|na|accha|achha|acha|rahega|rahunga|rahungi|sahi|chalega|hoga|hi|toh|ko|ke|mein|par|pe|wapas|matlab)(?![\w'])", re.IGNORECASE)
@@ -13242,23 +13265,46 @@ def _rv_words(value: str) -> str:
     return " ".join(_RV_DEVANAGARI.get(word, word) for word in said.split())
 
 
+def _rv_hurries(words: str) -> bool:
+    return _RV_HURRY_RE.search(words) is not None and _RV_RING_RE.search(words) is None
+
+
 def _rv_names_a_time(value: str) -> bool:
     """Is the whole reply a time for the call back?"""
     if len(value) > 200 or re.fullmatch(r"[\d\s.,]*", value):
         return False
-    marked = _RV_CANNOT_RE.sub(" ", " ".join(_RV_WHEN_RE.sub(" @ ", _rv_words(value)).split()))
+    words = _rv_words(value)
+    if _RV_AROUND_RE.fullmatch(words):
+        return True
+    if _rv_hurries(words):
+        return False
+    marked = re.sub(r"\bwhy not\b", " ", " ".join(_RV_WHEN_RE.sub(" @ ", words).split()), flags=re.IGNORECASE)
+    clauses = []
+    for clause in _RV_CLAUSE_RE.split(marked):
+        clause = _RV_NOT_NOW_RE.sub(" ", re.sub(r"^\W*nahin? (?=@)", "", clause))
+        if _RV_CANNOT_RE.search(clause):
+            clause = _RV_CANNOT_RE.sub(" ", clause).replace("@", " ")
+        clauses.append(clause)
+    marked = " ".join(" , ".join(clauses).split())
     if "@" not in marked:
         return False
-    marked = _RV_POLITE_RE.sub(" ", _RV_BARE_HOUR_RE.sub(" ", " ".join(marked.split())))
+    marked = _RV_POLITE_RE.sub(" ", _RV_BARE_HOUR_RE.sub(" ", marked))
     return not marked.replace("@", " ").replace(",", " ").strip()
+
+
+def _rv_says_go_on(value: str) -> bool:
+    """"Haan boliye", "please make it in five minutes": now, and no call back."""
+    words = _rv_words(value[:200])
+    return _rv_hurries(words) or (_RV_GO_ON_HINDI_RE.search(words) is not None and _RV_WHEN_RE.search(words) is None)
 
 
 def classify_revocation_busy_confirm_reply(text: Any) -> str:
     """Classify the reply to PHONE_REVOCATION_BUSY_CONFIRM_TEXT (M013 T07).
 
     ``callback`` only on a clear yes, a callback request ("yes", "please",
-    "call me later") or a time for it ("tomorrow at eleven"); everything else (a no, "carry on", an answer to the
-    question, silence-shaped noise) is ``continue``. Wrongly carrying on is
+    "call me later") or a time for it ("tomorrow at eleven", not one at which
+    they can not); everything else (a no, "carry on", "haan boliye", an answer
+    to the question, silence-shaped noise) is ``continue``. Wrongly carrying on is
     recoverable (the candidate can still ask for a callback, which the
     ordinary in-call path books); wrongly ending the screening is not, so an
     unclear reply carries on. A withdrawal-shaped reply is the caller's to
@@ -13275,7 +13321,7 @@ def classify_revocation_busy_confirm_reply(text: Any) -> str:
         return REVOCATION_CONFIRM_CALLBACK
     if _RV_NO_RE.search(value):
         return REVOCATION_CONFIRM_CONTINUE
-    if _RV_CONTINUE_RE.search(value):
+    if _RV_CONTINUE_RE.search(value) or _rv_says_go_on(value):
         return REVOCATION_CONFIRM_CONTINUE
     if _RV_YES_RE.match(value):
         return REVOCATION_CONFIRM_CALLBACK
