@@ -510,7 +510,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       await natural(true);
       const marked = async (p: P) => (await one('select inbound_only and terminal_at is null as m from screening_v2.phone_engagements where id = $1', [p.eng])).m;
       const planned = async (p: P) => { const s = await state(p); return s.dialable === true || s.booked !== null; };
-      const seen: string[] = [];
+      const seen: string[] = []; const codes: string[] = [];
       for (const lane of ['warm', 'cold'] as const) {
         for (const words of ['yes', 'tomorrow 5 pm', 'call me now']) {
           const first = await person(lane);
@@ -525,7 +525,16 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
             expect(said, `${lane}: ${words}`).toEqual([NATURAL_NO_CALL]);
             expect(await state(p), `${lane}: ${words}`).toMatchObject({ booked: null, tapped: false, dialable: false, needs_team: true });
           }
+          const last = String((await one(`select m.reply_code as c from screening_v2.whatsapp_messages m join screening_v2.whatsapp_threads t on t.id = m.thread_id
+              join screening_v2.phone_engagements e on e.application_link_id = t.application_link_id where e.id = $1 and m.purpose = 'reply' order by m.created_at desc, m.id desc limit 1`, [p.eng])).c);
           const out = await talk(p, 'when will you call', { action: 'reply', reply: "I'll call you soon." });
+          codes.push(`${lane}, ${words}: ${last}`);
+          // "Calling you now." is the answer to "when", "I'll call you soon." is not
+          if (/^(?:tap_calling|yes_in_hours)$/.test(last)) {
+            expect(out, `${lane}: ${words}`).toEqual([]);
+            expect(await planned(p), `${lane}: ${words}`).toBe(true);
+            continue;
+          }
           expect(out, `${lane}: ${words}`).toHaveLength(1);
           const told = JSON.stringify(given[given.length - 1]);
           if (await planned(p)) expect(told, `${lane}: ${words}`).not.toContain('No call is planned');
@@ -539,6 +548,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
           }
         }
       }
+      expect(codes).toEqual(['warm', 'cold'].flatMap((l) => [`${l}, yes: nat_none`, `${l}, tomorrow 5 pm: nat_none`, `${l}, call me now: tap_calling`]));
       // only a press ever takes the mark away
       expect(seen).toEqual(['warm', 'cold'].flatMap((l) => [`${l}, yes: no call`, `${l}, tomorrow 5 pm: no call`, `${l}, call me now: honoured`]));
     });

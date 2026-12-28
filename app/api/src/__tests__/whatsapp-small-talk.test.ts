@@ -326,7 +326,8 @@ describe('N129: what changes against the version before', () => {
     const ask = 'kisi insaan se baat ho payegi call mein?';
     expect(asksWhoCalls(ask)).toBe(true);
     for (const reply of ['Real person, 100%.', 'I take calls and interviews all day, so I am very real.', 'The one replying here is a person from the training team.', 'Interview AI hai, par main nahi.']) {
-      const [kind, text] = await out(bot, natural, ask, 'reply', reply, {}, BEFORE.job);
+      const sent = await out(bot, natural, ask, 'reply', reply, {}, BEFORE.job);
+      const [kind, text] = sent === 1 ? ['whole', reply] : sent; // 1: the answer went as it is
       expect([reply, kind, String(text).includes(reply)]).toEqual([reply, { christy: 'handoff', lexy: 'unknown' }[bot], false]);
     }
   });
@@ -450,8 +451,20 @@ describe('N147: silence after "Calling you now" only for the call itself, and a 
     'who will call me now', 'call nahi aaya abhi', 'please cancel the call', 'kal call karo', 'call me at 6', 'mujhe call par baat nahi karni', 'can we talk on whatsapp please', 'please call, I have a doubt', 'main call karu abhi?', 'when will you call the others',
   ];
   it.each(ONLY_THE_CALL)('H5: "%s": nothing more goes', async (q) => {
-    for (const code of RINGING) expect([code, answeredByCall({ code, state: 'notice_sent', unanswered: [q] })]).toEqual([code, true]);
+    // N27: "I'll call you soon" is no answer to "when?"
+    const when = /when|what time|kab|कब/i.test(q);
+    for (const code of RINGING) expect([code, answeredByCall({ code, state: 'notice_sent', unanswered: [q] })]).toEqual([code, !(when && code.endsWith('_soon'))]);
     expect(await tick('christy', 'tap_calling', [q], "I don't have that detail.")).toEqual([['finish']]);
+  });
+  it.each(['when will you call', 'kab call karoge', 'what time will you call', 'आप कब कॉल करेंगे?', 'ok, when will you call me?'])('N27: "%s" is silent only after "Calling you now", after "I\'ll call you soon" one answer goes', async (q) => {
+    for (const code of ['tap_calling', 'yes_in_hours']) expect(await tick('christy', code, [q], "I'll call you soon.")).toEqual([['finish']]);
+    for (const code of ['tap_soon', 'yes_soon']) for (const a of ["I'll call you soon.", 'You get the call within calling hours, 10 AM to 7 PM.']) {
+      const sent = await tick('christy', code, [q], a);
+      expect([code, a, sent.length, sent[0]![0]]).toEqual([code, a, 1, 'chat']);
+    }
+  });
+  it.each(['Call me now', 'ok', 'thanks', 'ok thank you'])('N27: "%s" stays silent after all four', async (q) => {
+    for (const code of RINGING) expect([code, await tick('christy', code, [q], "I'll call you soon.")]).toEqual([code, [['finish']]]);
   });
   it.each(SOMETHING_ELSE)('H5: "%s": her answer goes', async (q) => {
     for (const code of RINGING) expect([code, answeredByCall({ code, state: 'notice_sent', unanswered: [q] })]).toEqual([code, false]);
@@ -592,20 +605,23 @@ describe('Third review, second reading: no untrue half, no right promise lost', 
     'I have deleted your data, nothing is left in our system.', 'I have informed the team, the manager is aware.', "I've passed it on, the manager knows and is fine with it, HR has confirmed.", 'I have updated the team, the offer is on its way.',
     'Maine call cancel kar diya hai, ab koi call nahi hai.', 'I have updated your number, the old one is gone.', "I've rescheduled your interview, Monday is confirmed.", 'I have informed HR, they will call tomorrow.', 'I have updated the status, the candidate is selected.',
     'Nobody will call, I have cancelled it.', 'I noted that, nobody will call.', 'I have withdrawn it, the role is closed now.', 'I have updated the team, the job is confirmed.', 'I have cancelled it, the office is told.', "I've rescheduled your interview, the office interview is at 5 PM.", 'I have updated it, the role is in Pune now.', 'I have updated the team, the salary is 6 LPA now.', 'I have cancelled it, the job call at 5 PM is off.', 'I have updated the team, we do have the job for this candidate.', 'I noted it, Monday is confirmed.',
+    'Nobody will call, I have noted that.', 'I have noted it, the role is closed now.', 'The role is closed now, and I have noted it.', 'I have recorded it, the job is confirmed.', 'I noted that, the office interview is at 5 PM.', 'Your interview is off, I have noted that.', 'The phone will not ring, I have noted it.', 'The candidate is selected, and I have noted it.',
+    'Maine note kar liya hai, ab koi call nahi hai.', 'Koi call nahi hai, maine note kar liya hai.', 'You are selected, I noted it.', 'You are hired, and I have noted it.', 'You have cleared the round, I noted it.', 'You are in, I have noted that.', 'Your offer is on its way, I have noted it.', 'The manager is fine with it, and I have noted it.', 'The team is aware, I noted it.', 'You are selected for this role, I noted it.', 'You will get a call, and I have noted it.',
   ])('D3-3: "%s": all of it goes', (a) => expect(withoutDoneClaims(a, ['ok'])?.text).toBe(''));
   it.each([
     ['I have updated your details, and the shift is 1 PM to 10 PM.', 'The shift is 1 PM to 10 PM.'], ['I have cancelled that, but this role is in our Pune office.', 'This role is in our Pune office.'], ['I noted your question, and lunch at the office is free.', 'Lunch at the office is free.'],
+    ['I have noted it, and this role is in our Pune office.', 'This role is in our Pune office.'], ['Lunch at the office is free, and I have noted your question.', 'Lunch at the office is free.'], ['You will call leads, and I have noted your question.', 'You will call leads.'], ['Office Pune mein hai, aur maine note kar liya hai.', 'Office Pune mein hai.'],
     ['The training is two weeks, and I have informed the team.', 'The training is two weeks.'], ['I have noted that, the role has two rounds.', 'The role has two rounds.'],
   ])('D3-3: "%s" keeps what it says of the job', (a, good) => expect(withoutDoneClaims(a, ['ok'])?.text).toBe(good));
 
   const LATER = "I've noted that. I'll call you later.";
   it.each([
     'I am not free now, call later', 'not now', 'abhi nahi', 'I have no questions', 'not a problem', 'I have no experience', 'there is no network here', 'I did not get any call', 'Do not worry, I am ready', 'I will leave office at 6', 'Stop by 5 pm works', 'I am out of office till 5',
-    'I am out, call me in the evening', "I'm out right now", "don't call now, I am in a meeting", 'do not call before 6', 'I am leaving now, call later', 'I quit my last job in May', 'abhi call mat karo, shaam ko karo', 'I am not available for a call now', 'not interested in night shift, day shift is ok', 'I am not looking at my phone now', 'I am no longer driving, call me', 'I am leaving the company in May', 'I will leave my job next month', 'I got out of the meeting, call me', 'please do not call today, call tomorrow',
+    'I am out, call me in the evening', "I'm out right now", "don't call now, I am in a meeting", 'do not call before 6', 'I am leaving now, call later', 'I quit my last job in May', 'abhi call mat karo, shaam ko karo', 'I am not available for a call now', 'not interested in night shift, day shift is ok', 'I am not looking at my phone now', 'I am no longer driving, call me', 'I am leaving the company in May', 'abhi mujhe call mat karo', '6 baje se pehle call mat karna', 'kal call mat karo, Monday ko karo', 'I will not back out', 'laptop nahi chahiye', 'No need to call me now, call at 6', 'phone mat rakhna', 'I will not join the call from my laptop', 'शाम से पहले कॉल मत करना', 'I will leave my job next month', 'I got out of the meeting, call me', 'please do not call today, call tomorrow',
   ])('D3-2: "%s" is no goodbye: her promise stays', async (q) => expect((await say('christy', q, LATER)).text).toBe("I'll call you later."));
   it.each([
     'I am leaving this process', 'I am leaving the process now', 'I am out', "I'm out, thanks", 'ok I am out of this process', 'I quit', 'I quit this process', 'I am not interested', 'not interested in this role', 'I am no longer interested', 'I am no longer available for this role', 'not looking for a job anymore', 'I am no longer looking',
-    'I do not want this job', "I don't want to continue", 'I am not joining this company', 'please opt me out', "don't call me", 'please do not call me again', 'stop calling me', 'call mat karo', 'mujhe yeh job nahi chahiye', 'ab nahi karna', 'interest nahi hai', 'मुझे यह नौकरी नहीं चाहिए', 'please delete my data', 'cancel my call',
+    'I do not want this job', "I don't want to continue", 'I am not joining this company', 'please opt me out', "don't call me", 'please do not call me again', 'stop calling me', 'call mat karo', 'mujhe yeh job nahi chahiye', 'ab nahi karna', 'interest nahi hai', 'मुझे यह नौकरी नहीं चाहिए', 'No need to call me', 'no need to call me again', 'dont call me sir', 'phone mat karo', 'mujhe call mat karo please', 'call nahi chahiye', 'I will not join', 'I cannot continue', 'nahi chahiye', 'I want to drop out', 'मुझे कॉल मत करो', 'कॉल मत कीजिए', 'फोन मत करो', 'नहीं चाहिए', 'please delete my data', 'cancel my call',
   ])('D3-2: "%s" ends it: no call is promised', async (q) => {
     const s = JSON.stringify(await tick('christy', null, [q], LATER));
     expect(s).not.toMatch(/call you/i);
