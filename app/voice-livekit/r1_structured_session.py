@@ -79,6 +79,7 @@ from r1_structured_conductor import (
 )
 from r1_structured_estimate import estimate_structured
 from r1_structured_guard import speakable_remainder, speech_guard, speech_word_count
+from r1_structured_held import TOPIC_PHASES, HeldAnswers
 from r1_structured_lines import LINES, UNINTERRUPTIBLE, placeholders, render
 from r1_structured_prompts import meaning_messages, reask_messages, wording_messages
 from r1_structured_script import StructuredScript, parse_structured_context
@@ -98,8 +99,6 @@ STRUCTURED_TIMING = dataclasses.replace(
     residency_sec=int(STRUCTURED_RESIDENCY_SECONDS),
 )
 
-# The phases a structured topic is asked in: committed turns there go to the driver.
-TOPIC_PHASES = frozenset({R1Phase.INTRO, R1Phase.QUALIFY, R1Phase.CORE, R1Phase.WRAPUP})
 _PHASES = {"intro": R1Phase.INTRO, "qualify": R1Phase.QUALIFY, "core": R1Phase.CORE, "wrapup": R1Phase.WRAPUP}
 # The role-play script lines a structured interview may speak (design 5.6); the line cache warms
 # only these and the structured lines.
@@ -145,11 +144,13 @@ class _Spec:
     task: asyncio.Future[Any]
 
 
-class R1StructuredInterview(_base.R1Interview):
+class R1StructuredInterview(HeldAnswers, _base.R1Interview):
     """A structured interview on the role-play's session machinery (design 5.1, 5.2)."""
 
     def __init__(self, ctx: Any, context: dict[str, Any], session: Any, writer: Any, **kwargs: Any) -> None:
         runner: Runner | None = kwargs.pop("structured_runner", None)
+        self._conductor: Conductor | None = None
+        self._held_init()
         super().__init__(ctx, context, session, writer, **kwargs)
         # Design 5.2 row 1 (m17): a structured interview is never staged, whatever the staged
         # role-play flag says.  R1.10: its own profile (the legacy one with the structured residency
@@ -161,7 +162,6 @@ class R1StructuredInterview(_base.R1Interview):
         self._st_clients: dict[str, Any] = {}
         self._st_error: str | None = None
         self._script: StructuredScript | None = None
-        self._conductor: Conductor | None = None
         try:
             self._script = parse_structured_context(context)
         except R1ContextError as exc:
@@ -276,6 +276,7 @@ class R1StructuredInterview(_base.R1Interview):
     def _begin_exit(self, outcome: str) -> None:
         if self._st_outcome is None:
             self._st_outcome = outcome
+        self._held_flush(closing=True)
         super()._begin_exit(outcome)
 
     def _queue_fidelity(self) -> None:
@@ -572,11 +573,14 @@ class R1StructuredInterview(_base.R1Interview):
         conductor drops what was queued; after the hold exactly one question is asked, the current
         one: a prompt never heard is said as it is, a heard and unanswered one once more (not while
         a turn is being decided: its decision says what comes next).  The driver says it as soon as
-        the hold's own lines are over (no dead air, N3)."""
+        the hold's own lines are over (no dead air, N3).  Words the hold kept are read first
+        (``r1_structured_held``): the question waits for that reading."""
         resumed = super()._media_leave_pause()
         conductor = self._conductor
         if conductor is not None:
-            conductor.hold_ended(restate=not self._st_deciding and resumed in TOPIC_PHASES)
+            restate = not self._st_deciding and resumed in TOPIC_PHASES
+            self._held_restate_owed = restate and bool(self._held_words)
+            conductor.hold_ended(restate=restate and not self._held_restate_owed)
             self._st_sdk_since = asyncio.get_running_loop().time()
             self._st_cut_version = None
         return resumed
@@ -589,6 +593,11 @@ class R1StructuredInterview(_base.R1Interview):
         conductor = self._conductor
         runtime = self._face if rt is None else rt
         if conductor is not None and runtime is not None and resume_phase in TOPIC_PHASES:
+            if getattr(runtime, "requeued", 0):
+                self._held_question_replayed()
+            elif await self._held_finish():
+                self._face_drop_replay(runtime)  # they answered: the cut line or reply is not said again
+                return
             if getattr(runtime, "cut_candidate", False) and getattr(runtime, "cut_reply", None) is None \
                     and not getattr(runtime, "requeued", 0):
                 conductor.drop_hold_restate()
@@ -660,6 +669,7 @@ class R1StructuredInterview(_base.R1Interview):
         """The base pause, rejoin and ``L-REJOIN`` (its role-play branches are inert: no engine,
         never ROLEPLAY), then the conductor says what is owed: the pending confirmation (same words)
         or the open question once more, or a prompt never heard (design 5.2, M17, round 3)."""
+        self._held_flush()
         stop = await super()._handle_disconnect()
         conductor = self._conductor
         if stop is not None or conductor is None or self.machine.phase not in TOPIC_PHASES:
@@ -675,8 +685,7 @@ class R1StructuredInterview(_base.R1Interview):
         decided here (no model call can run in a synchronous hook)."""
         del message_id
         turn = self._open_turn(text)
-        self._st_take_mark()
-        if self._st_held(turn):
+        if self._st_held(turn, self._st_take_mark()):
             raise _base.StopResponse()
         self._st_record(turn)
         raise _base.StopResponse()
@@ -691,21 +700,24 @@ class R1StructuredInterview(_base.R1Interview):
         no role-play plan."""
         turn = self._open_turn(text)
         mark = self._st_take_mark()
-        if self._st_held(turn):
+        if self._st_held(turn, mark):
             raise _base.StopResponse()
         if self._scene is not None and await self._scene_turn_wait(turn):  # SCENE hook: look now
             if self._scene_turn_held(turn):
-                self._st_note_held(turn)
+                self._held_note_turn(turn, mark)
                 raise _base.StopResponse()
         conductor = self._conductor
         decided = False
         self._st_deciding = True
         try:
-            if await self._st_yes_goes_on(turn):
-                # "Yes ... but I finish in May": the yes waits for the rest (review M4).
-                self._st_record(turn)
-                raise _base.StopResponse()
-            decided = await self._st_decide(turn, mark)
+            async with self._held_lock:  # words a hold kept are read first: they came before this turn
+                if turn.row is None and turn.index in self._held_answered:
+                    raise _base.StopResponse()  # the commit of a row that was read already
+                if await self._st_yes_goes_on(turn):
+                    # "Yes ... but I finish in May": the yes waits for the rest (review M4).
+                    self._st_record(turn)
+                    raise _base.StopResponse()
+                decided = await self._st_decide(turn, mark)
         finally:
             self._st_deciding = False
             self._st_wake()
@@ -735,7 +747,7 @@ class R1StructuredInterview(_base.R1Interview):
         mark, self._st_heard_mark = self._st_heard_mark, None
         return mark
 
-    def _st_held(self, turn: Any) -> bool:
+    def _st_held(self, turn: Any, mark: int | None) -> bool:
         held = (
             self._media_turn_held(turn)
             or (self._face is not None and self._face_turn_held(turn))
@@ -743,12 +755,8 @@ class R1StructuredInterview(_base.R1Interview):
             or (self._integrity is not None and self._integrity_turn_held(turn))
         )
         if held:
-            self._st_note_held(turn)
+            self._held_note_turn(turn, mark)
         return bool(held)
-
-    def _st_note_held(self, turn: Any) -> None:
-        if self._conductor is not None and self.machine.phase in TOPIC_PHASES:
-            self._conductor.on_held_turn(turn.index)
 
     async def _st_yes_goes_on(self, turn: Any) -> bool:
         """A strict yes to the must-have read-back confirms only after about 1.5 s of quiet; True
@@ -850,7 +858,7 @@ class R1StructuredInterview(_base.R1Interview):
             conductor = self._conductor
             row = self._open_row
             if (
-                conductor is None or row is None or not row.parts or self._exiting
+                conductor is None or row is None or not row.parts or self._exiting or self._held_holding()
                 or self.machine.phase not in TOPIC_PHASES or self._stop_outcome() is not None
             ):
                 return
@@ -953,6 +961,9 @@ class R1StructuredInterview(_base.R1Interview):
             current = conductor.current_topic
             if topic is not None and (current is None or current.id != topic or conductor.finished):
                 conductor.late_turn(" ".join(row.parts), row.index, topic)
+                super()._flush_candidate_row()
+                return
+        self._held_take_row()
         super()._flush_candidate_row()
 
     def _st_attribute_open_row(self) -> None:
@@ -1285,6 +1296,9 @@ class R1StructuredInterview(_base.R1Interview):
                 # Z7 / F1: no more waiting: the owed closing lines in full, the goodbye, the exit.
                 return await self._st_close_now()
             self._st_flush_stale_row()
+            if self._held_ready():
+                await self._held_finish()  # a hold that ended early left them unread
+                continue
             if self._st_can_speak():
                 spins += 1
                 if spins > SPIN_LIMIT:
@@ -1296,7 +1310,8 @@ class R1StructuredInterview(_base.R1Interview):
                 continue
             spins = 0
             kind, value = await self._await_turn(
-                conductor.silence_wait(), hard=self._st_deadline_left, until=self._st_can_speak
+                conductor.silence_wait(), hard=self._st_deadline_left,
+                until=lambda: self._held_ready() or self._st_can_speak(),
             )
             if kind == _base.STOP:
                 return await self._st_stop(value)

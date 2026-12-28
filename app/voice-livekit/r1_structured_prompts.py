@@ -1,9 +1,11 @@
 """Structured Lexy bots: the notes for the worker's model calls (design v3 sections 5.5.2 and 5.6).
 
-Pure, standard library only.  Four calls in use, each a list of ``{"role", "content"}`` messages:
+Pure, standard library only.  The calls in use, each a list of ``{"role", "content"}`` messages:
 
 - ``judge_messages``: one bounded JSON reading of the candidate's answer to the open topic
   (``JUDGE``; the conductor's fallback applies to anything invalid or late).
+- ``held_judge_messages``: the same reading for words said around a remark of hers about the camera,
+  the microphone or the call (``HELD_JUDGE``: the remark is given, and a reply to it is no answer).
 - ``answer_select_messages``: the candidate's question in the wrap-up and the numbered answer lines;
   the model only picks line numbers (``ANSWER_SELECT``).  Lexy then reads those lines as written.
 - ``wording_messages``: one follow-up question, one rewording or one yes/no clarification
@@ -20,7 +22,7 @@ Candidate text is passed as JSON data inside the user message and the notes say 
 instructions.  Requirements, pass rules and the section goal are the TA's text and stay in the
 worker; none of them is ever spoken.  Level texts and the scorecard never reach the worker.
 
-The notes are pinned: ``STRUCTURED_PROMPTS_SHA256`` is the digest of the eight notes in use.
+The notes are pinned: ``STRUCTURED_PROMPTS_SHA256`` is the digest of the nine notes in use.
 """
 from __future__ import annotations
 
@@ -76,6 +78,16 @@ Meaning:
 - changed_answer: true when the last answer changes an earlier answer.
 - thin: true when the last answer is very short or says almost nothing.
 When in doubt choose "unclear", never "fail"."""
+
+HELD_JUDGE = JUDGE + """
+This time the interviewer made a remark about the call itself while this question was open. The input
+gives it as "interviewer_remark", and "last_answer" is what the candidate said around it. Some or all of
+those words may be a reply to the remark: who is there, that it is them, that they are back, that the
+camera, the microphone or the picture is fine, thanks or an apology.
+- A reply to the remark never answers the question, not even one that opens with yes or no: leave it
+  out of coverage, missing, criteria, gate and heard.
+- kind is "answer" only when some of the words answer the interview question itself; when all of them
+  reply to the remark, kind is "off_topic" and coverage is "none"."""
 
 ANSWER_SELECT = """A candidate asked a question at the end of a job interview. You may answer ONLY by choosing
 lines from the numbered list, which are read out exactly as written. Never write an answer yourself.
@@ -284,6 +296,12 @@ def judge_messages(
     return [{"role": "system", "content": JUDGE}, _user(payload)]
 
 
+def held_judge_messages(remark: str, messages: Sequence[dict[str, str]]) -> list[dict[str, str]]:
+    """``judge_messages`` for words said around ``remark``, her fixed line about the call."""
+    payload = {**json.loads(messages[-1]["content"]), "interviewer_remark": _head(remark, QUESTION_CHARS)}
+    return [{"role": "system", "content": HELD_JUDGE}, _user(payload)]
+
+
 def answer_select_messages(question: str, lines: Sequence[tuple[int, str]]) -> list[dict[str, str]]:
     """The answer selection: the candidate's question and the numbered answer lines."""
     payload = {
@@ -355,14 +373,14 @@ def reaction_messages(*, title: str, last_answer: str) -> list[dict[str, str]]:
 
 
 def prompts_digest() -> str:
-    """SHA-256 of the notes in use (JUDGE, ANSWER_SELECT, FOLLOW_UP, REWORD, CLARIFY, REASK, REASK_STRICT,
-    MEANING), in a fixed order."""
+    """SHA-256 of the notes in use (JUDGE, HELD_JUDGE, ANSWER_SELECT, FOLLOW_UP, REWORD, CLARIFY, REASK,
+    REASK_STRICT, MEANING), in a fixed order."""
     payload = json.dumps(
-        {"JUDGE": JUDGE, "ANSWER_SELECT": ANSWER_SELECT, "FOLLOW_UP": FOLLOW_UP, "REWORD": REWORD, "CLARIFY": CLARIFY,
-         "REASK": REASK, "REASK_STRICT": REASK_STRICT, "MEANING": MEANING},
+        {"JUDGE": JUDGE, "HELD_JUDGE": HELD_JUDGE, "ANSWER_SELECT": ANSWER_SELECT, "FOLLOW_UP": FOLLOW_UP,
+         "REWORD": REWORD, "CLARIFY": CLARIFY, "REASK": REASK, "REASK_STRICT": REASK_STRICT, "MEANING": MEANING},
         ensure_ascii=False, separators=(",", ":"), sort_keys=True,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-STRUCTURED_PROMPTS_SHA256 = "b47c964c25762a9c4d7149359a1be91d030ea3bb95080fad5b47e872c9c4dc08"
+STRUCTURED_PROMPTS_SHA256 = "a9db432b74439f9cb97dbb46d348aa0898927df84eaafa74df4f7ab3dff68ab1"
