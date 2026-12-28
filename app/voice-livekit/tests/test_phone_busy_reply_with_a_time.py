@@ -1,0 +1,192 @@
+"""The reply to "Would you prefer I call you back at a better time?" that names
+the time instead of saying yes.
+
+"Can you call me later?", the question, "Tomorrow at eleven in the morning.":
+that is the call back, and it is booked. Before, only a yes counted, and the
+screening went on with a promise nobody had written down. An answer with times
+in it, and "now is fine", carry on. Synthetic people only.
+"""
+
+from __future__ import annotations
+
+import functools
+import time
+import unittest
+from datetime import datetime, timezone
+from unittest.mock import patch
+
+from tests import test_phone_gate_judge_wiring as jw
+
+import agent as agent_mod  # noqa: E402
+import phone  # noqa: E402
+import phone_inbound  # noqa: E402
+
+OFFER = phone.PHONE_REVOCATION_BUSY_CONFIRM_TEXT
+LATER = "Sorry, I have to go now. Can you call me later?"
+TOMORROW = "Tomorrow at eleven in the morning."
+
+A_TIME = (
+    "I am free tomorrow at eleven.", "I am available after six.", "Tomorrow at the same time.", "Tomorrow same time.",
+    "Tomorrow at eleven in the morning.", "Tomorrow at eleven", "Tomorrow, at 11 a.m.", "Tomorrow eleven.", "In the evening.", "Evening is better.",
+    "After six.", "After 6 pm please", "Monday morning.", "Next Monday at 4:30", "In an hour.", "In half an hour please", "After two hours.",
+    "Later today.", "Later.", "Maybe later.", "Some other time.", "Another day, please.", "Not now but at five.", "No, not now. Tomorrow.",
+    "No, tomorrow evening.", "Um, tomorrow.", "Yes, tomorrow at five.", "Yes, um, after six in the evening.", "I would prefer tomorrow morning.",
+    "I'd prefer Friday afternoon, please.", "I would prefer after lunch.", "You can call me at five.", "Could you call me on Wednesday?",
+    "Tomorrow would be better.", "Tomorrow is fine.", "I'm busy right now, tomorrow at ten.", "I'm driving. After seven.",
+    "Not tomorrow. Friday at three.", "How about tomorrow?", "Anytime tomorrow.", "Tomorrow anytime after five.", "Day after tomorrow.",
+    "Let's continue tomorrow at five.", "Around 4 p.m.", "Half past ten tomorrow.", "On the 5th of January.", "Next week.", "I'm free after six.",
+    "Sorry, tomorrow. Thank you.", "Eleven o'clock tomorrow.", "Between five and six.", "Today at 5 pm.", "Ask me tomorrow.", "When I'm free.",
+    "Tonight.", "Five thirty.", "Kal subah gyarah baje.", "Shaam ko.", "Ek ghante baad.", "Thodi der mein.", "Haan, kal shaam ko.",
+    "Nahi, kal subah.", "Kal call karna.", "Abhi nahi, shaam ko call kijiye.", "Baad mein.", "Kal gyarah baje call kar lijiye.", "Somvar ko.",
+    "Do ghante ke baad.", "Phir kabhi.", "Kal shaam paanch baje theek rahega.", "Aaj shaam ko saat baje.", "Chhe baje ke baad.", "Ji, kal.",
+    "\u0915\u0932 \u0938\u0941\u092c\u0939 \u0917\u094d\u092f\u093e\u0930\u0939 \u092c\u091c\u0947\u0964", "\u0936\u093e\u092e \u0915\u094b\u0964",
+    "\u090f\u0915 \u0918\u0902\u091f\u0947 \u092c\u093e\u0926\u0964", "\u0925\u094b\u0921\u093c\u0940 \u0926\u0947\u0930 \u092e\u0947\u0902\u0964",
+    "\u0939\u093e\u0901, \u0915\u0932 \u0936\u093e\u092e \u0915\u094b \u092a\u093e\u0901\u091a \u092c\u091c\u0947\u0964",
+    "\u0928\u0939\u0940\u0902, \u0915\u0932 \u0938\u0941\u092c\u0939\u0964",
+    "\u0905\u092d\u0940 \u0928\u0939\u0940\u0902, \u0936\u093e\u092e \u0915\u094b \u0915\u0949\u0932 \u0915\u0940\u091c\u093f\u090f\u0964",
+    "\u092c\u093e\u0926 \u092e\u0947\u0902\u0964", "\u0938\u094b\u092e\u0935\u093e\u0930 \u0915\u094b \u0926\u0938 \u092c\u091c\u0947\u0964",
+    "\u091f\u0941\u092e\u093e\u0930\u094b \u092e\u0949\u0930\u094d\u0928\u093f\u0902\u0917\u0964",
+    "\u0926\u094b \u0918\u0902\u091f\u0947 \u0915\u0947 \u092c\u093e\u0926\u0964", "\u0915\u0932 11 \u092c\u091c\u0947\u0964",
+    "Good evening, tomorrow please.", "We can talk tomorrow.", "Can I speak tomorrow?", "Can we do it on Saturday?", "Let's do it tomorrow evening.",
+    "Mujhe kal call karo.", "Shaam ke paanch baje.", "Ek do ghante baad.", "Kal baat karte hain.", "Main abhi busy hoon kal subah.",
+    "Main abhi driving kar raha hoon, shaam ko call karna.", "Kal rakh lijiye.", "Kal ya parson.", "Abhi nahi kal subah.", "At 10.30 tomorrow.",
+    "Tomorrow at 10.30", "I'm in a meeting, call me at five.", "What about Monday at three?", "Umm maybe tomorrow around 11 o'clock.",
+    "Actually can you call me tomorrow at eleven?", "In fifteen minutes.", "After my shift.", "12 noon tomorrow.", "Tomorrow 5 PM India time.",
+    "\u092e\u0948\u0902 \u0905\u092d\u0940 \u092e\u0940\u091f\u093f\u0902\u0917 \u092e\u0947\u0902 \u0939\u0942\u0901, \u0936\u093e\u092e \u0915\u094b\u0964",
+    "\u092a\u0930\u0938\u094b\u0902 \u0936\u093e\u092e \u091b\u0939 \u092c\u091c\u0947\u0964", "Kal subah, theek hai?",
+    "Tomorrow at eleven in the morning, please. Thank you, bye.", "Yeah, tomorrow, eleven in the morning.", "Not today, tomorrow.",
+)
+CARRY_ON = (
+    "I am free now.", "I am free today.", "I am working tomorrow.", "At the same time I did sales.",
+    "Now is fine.", "No, now is fine.", "No.", "No, go on.", "Go ahead.", "Ask me.", "Ask me the question.", "No, it's fine, let's continue.",
+    "Today is fine.", "No, today is good.", "I work from nine to six in sales.", "I joined two years ago.",
+    "Till last month I was with a training company.", "I have ten minutes now.", "I'm free until three.", "I'm free till evening.", "I'm free now.",
+    "I have five years of experience in sales.", "Eleven.", "Two.", "Around five.", "Two years.", "Ten minutes.", "I can talk for ten minutes.",
+    "I worked the night shift.", "I work in the morning.", "I can work in the evening.", "I want to work at night.", "I prefer the evening shift.",
+    "Monday to Friday, nine to six.", "I can join next week.", "I can start on Monday.", "I was working there since January.", "I left last week.",
+    "I'm available from Monday.", "I'm busy in the evening.", "I'm busy tomorrow.", "Not tomorrow.", "Tomorrow is not possible.",
+    "I make calls in the morning and visits after lunch.", "In the morning I call customers.", "After six months I got promoted.",
+    "After two years I moved.", "I called them the next day.", "Yesterday evening.", "I get up at five.", "My shift is over at five.",
+    "At five lakhs.", "After ten calls I stop.", "Okay.", "Hmm.", "Okay, tell me", "Ji", "I told them I would call tomorrow.",
+    "A customer asked me to call him tomorrow at eleven.", "No, not now.", "At a company called Monday.", "In sales, at night, by phone.",
+    "Subah se shaam tak kaam karta hoon.", "Main raat mein kaam karta hoon.", "Abhi theek hai.", "Do saal pehle join kiya.", "Main kal join karunga.",
+    "Nau se chhe baje tak.", "Teen saal.", "Das minute hai.", "Nahi, boliye.", "Kal maine interview diya.",
+    "\u0905\u092d\u0940 \u0920\u0940\u0915 \u0939\u0948\u0964",
+    "\u092e\u0948\u0902 \u0938\u0941\u092c\u0939 \u0928\u094c \u0938\u0947 \u091b\u0939 \u0915\u093e\u092e \u0915\u0930\u0924\u093e \u0939\u0942\u0901\u0964",
+    "\u0926\u094b \u0938\u093e\u0932 \u092a\u0939\u0932\u0947\u0964", "\u0928\u0939\u0940\u0902, \u092c\u094b\u0932\u093f\u090f\u0964",
+    "\u092e\u0947\u0930\u0947 \u092a\u093e\u0938 \u0926\u0938 \u092e\u093f\u0928\u091f \u0939\u0948\u0964",
+    "\u0924\u0940\u0928 \u0938\u093e\u0932\u0964",
+    "\u0915\u0932 \u092e\u0948\u0902\u0928\u0947 \u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942 \u0926\u093f\u092f\u093e\u0964", "Good morning.",
+    "Good evening, sir.", "3.50", "10.30", "I call in the morning.", "We call at night.", "I will call in the evening.", "I'll call you tomorrow.",
+    "We do it in the evening.", "I do night shifts.", "Not after six.", "Later I joined another company.", "It was in the evening.",
+    "Tomorrow I have an interview.", "I was free yesterday.", "I talk to twenty customers a day.", "From nine in the morning.",
+    "Until six in the evening.", "Every morning.", "Two or three.", "Sir, five years.", "In 2019.", "In January.", "May 2021.",
+    "My day starts at eleven in the morning.", "Usually after six.", "I'm studying in the evening.", "Kal se.", "Shaam tak.", "Paanch saal.",
+    "Main subah call karta tha.",
+)
+
+
+class TheReply(unittest.TestCase):
+    def test_a_time_is_the_call_back(self):
+        for text in A_TIME:
+            with self.subTest(text):
+                self.assertEqual(phone.classify_revocation_busy_confirm_reply(text), phone.REVOCATION_CONFIRM_CALLBACK)
+
+    def test_an_answer_and_a_go_on_carry_on(self):
+        for text in CARRY_ON:
+            with self.subTest(text):
+                self.assertEqual(phone.classify_revocation_busy_confirm_reply(text), phone.REVOCATION_CONFIRM_CONTINUE)
+
+    def test_a_long_reply_is_read_at_once(self):
+        for text in ("in the ", "tomorrow at ", "do do do ", "five thirty ", "not not ", "kal subah "):
+            for size in (199, 2000):
+                with self.subTest(text=text, size=size):
+                    began = time.perf_counter()
+                    phone.classify_revocation_busy_confirm_reply((text * 400)[:size])
+                    self.assertLess(time.perf_counter() - began, 1.0)
+
+
+class OnACallWeMade(jw.TestRevocationWindow):
+    """Whole turns through the real coordinator."""
+
+    opening = None
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        real = agent_mod._run_native_phone_screening
+        patcher = patch.object(
+            agent_mod, "_run_native_phone_screening", functools.partial(real, inbound_opening=self.opening))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    async def the_offer(self, *, preloop=False):
+        window, _, self.logs = jw._window({LATER: jw._busy("I have to go now")})
+        client = jw._fx.FakeEventClient()
+        self.slot = phone.parse_callback_time_ist(TOMORROW, datetime.now(timezone.utc))
+        client.script_proposal(self.slot, "proposal_valid")
+        if preloop:
+            window.on_final(LATER)
+        c = await jw._coordinator(window, client=client)
+        if preloop:
+            self.assertEqual(c.session.spoken, [OFFER])
+        else:
+            injected, _ = await self._turn(c, LATER)
+            self.assertIn(OFFER, injected)
+        return c
+
+    async def booked(self, c, text):
+        injected, _ = await self._turn(c, text)
+        self.assertIn(phone._callback_booked_text(self.slot), injected)
+        self.assertNotIn(self._q1(c), injected)
+        self.assertEqual([starts_at for _, starts_at in c.client.propose_calls], [self.slot])
+        self.assertIn("busy_confirmed_callback", jw._notes(self.logs))
+        await self._deliver_and_finish(c)
+        self.assertNotIn("candidate.opt_out", c.client.event_types)
+
+    async def test_the_time_is_booked(self):
+        await self.booked(await self.the_offer(), TOMORROW)
+
+    async def test_the_time_is_booked_when_asked_before_the_first_question(self):
+        await self.booked(await self.the_offer(preloop=True), "Um, tomorrow at eleven in the morning, please.")
+
+    async def test_a_part_of_the_day_gets_the_question_for_the_time(self):
+        for text in ("Tomorrow evening.", "Kal shaam ko.", "After six."):
+            with self.subTest(text):
+                c = await self.the_offer()
+                injected, _ = await self._turn(c, text)
+                self.assertIn("What day and time works for you?", injected)
+                self.assertNotIn(self._q1(c), injected)
+                self.assertEqual(c.client.propose_calls, [])
+                await self._hang_up(c)
+
+    async def test_an_answer_with_times_goes_on(self):
+        for text in ("I work from nine to six in sales.", "No, now is fine."):
+            with self.subTest(text):
+                c = await self.the_offer()
+                injected, _ = await self._turn(c, text)
+                self.assertIn(self._q1(c), injected)
+                self.assertIn("busy_declined_continue", jw._notes(self.logs))
+                self.assertEqual(c.client.propose_calls, [])
+                await self._hang_up(c)
+
+    async def test_no_interest_beats_the_time(self):
+        c = await self.the_offer()
+        injected, _ = await self._turn(c, "I want to withdraw my application. On Monday I join another company.")
+        self.assertNotIn("busy_confirmed_callback", jw._notes(self.logs))
+        self.assertEqual(c.client.propose_calls, [])
+        await self._hang_up(c)
+
+
+class OnACallTheyMade(OnACallWeMade):
+    opening = phone_inbound.InboundOpening(role_title="Sales")
+
+
+for _case in (OnACallWeMade, OnACallTheyMade):  # the parent's own tests run in its file
+    for _name in dir(jw.TestRevocationWindow):
+        if _name.startswith("test_"):
+            setattr(_case, _name, None)
+del _case, _name
+
+
+if __name__ == "__main__":
+    unittest.main()

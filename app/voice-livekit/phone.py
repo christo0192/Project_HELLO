@@ -13148,11 +13148,116 @@ _RV_NO_RE = re.compile(
 )
 
 
+#: The reply that names WHEN instead of saying yes: "tomorrow at eleven", "after
+#: six", "kal subah gyarah baje". Read word by word: a time, and nothing beside it
+#: but polite words. "I work from nine to six" and "I'm free until three" have
+#: other words, and are none; nor is a lone number ("eleven") or "today is fine".
+_RV_DEVANAGARI = {
+    "\u0915\u0932": "kal", "\u092a\u0930\u0938\u094b\u0902": "parson", "\u0906\u091c": "aaj", "\u0905\u092d\u0940": "abhi", "\u0938\u0941\u092c\u0939": "subah", "\u0936\u093e\u092e": "shaam",
+    "\u0926\u094b\u092a\u0939\u0930": "dopahar", "\u0930\u093e\u0924": "raat", "\u092c\u091c\u0947": "baje", "\u092c\u093e\u0926": "baad", "\u0915\u0947": "ke", "\u0915\u094b": "ko",
+    "\u092e\u0947\u0902": "mein", "\u092a\u0930": "par", "\u0938\u0947": "se", "\u0924\u094b": "to", "\u0939\u0940": "hi", "\u0925\u094b\u0921\u0940": "thodi", "\u0925\u094b\u0921\u093e": "thodi",
+    "\u0915\u0941\u091b": "kuch", "\u0926\u0947\u0930": "der", "\u0918\u0902\u091f\u0947": "ghante", "\u0918\u0902\u091f\u093e": "ghanta", "\u0918\u0923\u094d\u091f\u0947": "ghante",
+    "\u092e\u093f\u0928\u091f": "minute", "\u0926\u093f\u0928": "din", "\u0939\u092b\u094d\u0924\u0947": "hafte", "\u0905\u0917\u0932\u0947": "agle", "\u0906\u0927\u0947": "aadhe",
+    "\u092b\u093f\u0930": "phir", "\u0915\u092d\u0940": "kabhi", "\u0915\u093f\u0938\u0940": "kisi", "\u0914\u0930": "aur", "\u0938\u092e\u092f": "samay", "\u091f\u093e\u0907\u092e": "time",
+    "\u0935\u0915\u094d\u0924": "waqt", "\u090f\u0915": "ek", "\u0926\u094b": "do", "\u0924\u0940\u0928": "teen", "\u091a\u093e\u0930": "chaar", "\u092a\u093e\u0902\u091a": "paanch",
+    "\u092a\u093e\u0901\u091a": "paanch", "\u091b\u0939": "chhah", "\u091b\u0903": "chhah", "\u091b\u0947": "chhah", "\u0938\u093e\u0924": "saat", "\u0906\u0920": "aath", "\u0928\u094c": "nau",
+    "\u0926\u0938": "das", "\u0917\u094d\u092f\u093e\u0930\u0939": "gyarah", "\u092c\u093e\u0930\u0939": "barah", "\u0938\u093e\u0922\u0947": "saadhe", "\u0938\u0935\u093e": "sava",
+    "\u092a\u094c\u0928\u0947": "paune", "\u0921\u0947\u0922": "dedh", "\u0922\u093e\u0908": "dhai", "\u092a\u0902\u0926\u094d\u0930\u0939": "pandrah", "\u092c\u0940\u0938": "bees",
+    "\u0924\u0940\u0938": "tees", "\u0938\u094b\u092e\u0935\u093e\u0930": "monday", "\u092e\u0902\u0917\u0932\u0935\u093e\u0930": "tuesday", "\u092c\u0941\u0927\u0935\u093e\u0930": "wednesday",
+    "\u0917\u0941\u0930\u0941\u0935\u093e\u0930": "thursday", "\u0936\u0941\u0915\u094d\u0930\u0935\u093e\u0930": "friday", "\u0936\u0928\u093f\u0935\u093e\u0930": "saturday",
+    "\u0930\u0935\u093f\u0935\u093e\u0930": "sunday", "\u092e\u0902\u0921\u0947": "monday", "\u091f\u094d\u092f\u0942\u0938\u0921\u0947": "tuesday",
+    "\u092b\u094d\u0930\u093e\u0907\u0921\u0947": "friday", "\u0938\u0902\u0921\u0947": "sunday", "\u0938\u0948\u091f\u0930\u0921\u0947": "saturday",
+    "\u091f\u0941\u092e\u093e\u0930\u094b": "tomorrow", "\u091f\u0941\u092e\u0949\u0930\u094b": "tomorrow", "\u092e\u0949\u0930\u094d\u0928\u093f\u0902\u0917": "morning",
+    "\u0907\u0935\u0928\u093f\u0902\u0917": "evening", "\u0908\u0935\u0928\u093f\u0902\u0917": "evening", "\u0906\u092b\u094d\u091f\u0930\u0928\u0942\u0928": "afternoon",
+    "\u0906\u092b\u094d\u091f\u0930": "after", "\u0932\u0947\u091f\u0930": "later", "\u0939\u093e\u0902": "haan", "\u0939\u093e\u0901": "haan", "\u091c\u0940": "ji",
+    "\u0928\u0939\u0940\u0902": "nahi", "\u0920\u0940\u0915": "theek", "\u0939\u0948": "hai", "\u092a\u094d\u0932\u0940\u091c": "please", "\u0915\u0943\u092a\u092f\u093e": "please",
+    "\u0915\u0949\u0932": "call", "\u092b\u094b\u0928": "phone", "\u0915\u0930\u094b": "karo", "\u0915\u0930\u0928\u093e": "karna", "\u0915\u0940\u091c\u093f\u090f": "kijiye",
+    "\u0915\u0940\u091c\u093f\u092f\u0947": "kijiye", "\u0915\u0940\u091c\u093f\u090f\u0917\u093e": "kijiyega", "\u0915\u0930\u093f\u090f": "kariye",
+    "\u0915\u0930\u093f\u090f\u0917\u093e": "kariyega", "\u0915\u0930": "kar", "\u0926\u0947\u0928\u093e": "dena", "\u0926\u0940\u091c\u093f\u090f": "dijiye",
+    "\u0926\u0940\u091c\u093f\u090f\u0917\u093e": "dijiyega", "\u0932\u0947\u0928\u093e": "lena", "\u0932\u0940\u091c\u093f\u090f": "lijiye", "\u0938\u0915\u0924\u0947": "sakte",
+    "\u0939\u0948\u0902": "hain", "\u0939\u094b": "ho", "\u092e\u0941\u091d\u0947": "mujhe", "\u092e\u0941\u091d\u0915\u094b": "mujhko", "\u092e\u0948\u0902": "main", "\u0906\u092a": "aap",
+    "\u092c\u093e\u0924": "baat", "\u0915\u0930\u0924\u0947": "karte", "\u0915\u0930\u0947\u0902\u0917\u0947": "karenge", "\u0905\u091a\u094d\u091b\u093e": "accha",
+    "\u0930\u0939\u0947\u0917\u093e": "rahega", "\u0938\u0939\u0940": "sahi", "\u092c\u093f\u091c\u0940": "busy", "\u0939\u0942\u0902": "hoon", "\u0939\u0942\u0901": "hoon",
+    "\u092b\u094d\u0930\u0940": "free", "\u0938\u0930": "sir", "\u092e\u0948\u0921\u092e": "madam", "\u0935\u093e\u092a\u0938": "wapas",
+    "\u092c\u093e\u0939\u0930": "bahar", "\u092e\u0940\u091f\u093f\u0902\u0917": "meeting", "\u0911\u092b\u093f\u0938": "office", "\u0921\u094d\u0930\u093e\u0907\u0935": "driving", "\u0921\u094d\u0930\u093e\u0907\u0935\u093f\u0902\u0917": "driving", "\u0930\u0939\u093e": "raha", "\u0930\u0939\u0940": "rahi", "\u0928\u093e": "na", "\u092f\u093e": "ya", "\u0936\u0941\u0915\u094d\u0930\u093f\u092f\u093e": "thanks", "\u0927\u0928\u094d\u092f\u0935\u093e\u0926": "thanks",
+}
+_RV_MONTH = r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
+_RV_DATE = r"\d{1,2}(?:st|nd|rd|th)"
+_RV_DAY = (
+    r"(?:day after tomorrow|tomorrow|tomorow|kal|parson?|(?:(?:next|this|coming|agle|is) )?"
+    r"(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|som[vw]aa?r|mangal[vw]aa?r|budh[vw]aa?r|guru[vw]aa?r|shukra[vw]aa?r|shani[vw]aa?r|ra[vw]i[vw]aa?r|it[vw]aa?r|weekend)|"
+    r"(?:next|coming|agle) (?:week|month|hafte|mahine)|(?:the )?(?:" + _RV_DATE + r"|\d{1,2})(?: of)? " + _RV_MONTH
+    + r"|on the " + _RV_DATE + r"|" + _RV_MONTH + r" (?:the )?\d{1,2}(?:st|nd|rd|th)?)")
+_RV_PART = r"(?:(?:early|late) )?(?:morning|afternoon|evening|night|noon|midday|tonight|subah|subha|shaam|sham|dopahar|dopaher|raat)"
+_RV_HOUR = (
+    r"(?:[01]?\d|2[0-3]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"ek|do|teen|tin|cha+r|pa+nch|chhah|chhe|che|chah|sa+t|a+th|nau|das|dus|gya+rah|ba+rah)")
+_RV_MINUTE = r"(?: (?:[0-5]\d|ten|fifteen|twenty|thirty|forty five|forty|fifty))"
+_RV_AMPM = r"(?: (?:am|pm|o'?clock|baje))"
+_RV_CLOCK = (
+    r"(?:(?:half|quarter) (?:past|to) " + _RV_HOUR + _RV_AMPM + r"?|(?:sa+dhe|sava|paune|dedh|dhai) (?:" + _RV_HOUR + r" )?baje|"
+    + _RV_HOUR + _RV_MINUTE + r"?" + _RV_AMPM + r"|" + _RV_HOUR + _RV_MINUTE + r"(?! \w*(?:lakh|percent|k)\b))")
+_RV_SOME = (
+    r"(?:one or two|two or three|one two|two three|ek do|do teen|half an|an?|one|two|three|four|five|six|ten|fifteen|twenty|thirty|forty five|(?:a )?couple of|a few|few|some|\d{1,2}|"
+    r"ek|do|teen|cha+r|pa+nch|das|dus|pandrah|bees|tees|aadhe|adhe|dedh|dhai|kuch)")
+_RV_UNIT = r"(?:minutes?|mins?|hours?|hrs?|days?|weeks?|ghante|ghanta|din|hafte)"
+_RV_WHEN_RE = re.compile(
+    r"\b(?:(?:in|after|within)(?: about| around| maybe)? " + _RV_SOME + r"(?: more)? " + _RV_UNIT + r"(?: time)?|"
+    + _RV_SOME + r" " + _RV_UNIT + r" (?:later|baad|ke baad|mein|me|from now)|"
+    r"(?:thodi|thode|kuch) (?:der|time|samay) (?:baad|ke baad|mein|me|se)|baad (?:mein|me)|phir kabhi|kisi aur (?:time|samay|waqt|din)|"
+    r"(?:in|after) (?:a while|a bit|some ?time|a little while)|(?:a bit |a little |much )?later(?: on)?(?: (?:today|tonight|in the day|this week))?|"
+    r"(?:some|any|an) ?other (?:time|day)|(?:a )?(?:different|better) (?:time|day)|"
+    r"after (?:lunch|dinner|breakfast|(?:my |the )?(?:office|work|shift|meeting|class|classes|college|duty)(?: hours?| time)?)|(?:when|once) i(?:'m| am| get| reach) (?:free|home|back)|"
+    r"(?:at |after |by |before |around |about |on |in the |in |this |during the )?(?:" + _RV_DAY + r"|" + _RV_PART + r"|" + _RV_CLOCK + r")"
+    r"(?: (?:ko|ke baad|ke aas ?paas|mein|me|onwards|time|itself|sharp|hi)(?!\w))*|"
+    r"between " + _RV_HOUR + r" (?:and|to) " + _RV_HOUR + r"|(?:at|after|by|post) (?:about |around )?" + _RV_HOUR + r"(?! and a half)|same time(?= tomorrow))(?![\w'])", re.IGNORECASE)
+#: An hour beside a day: "tomorrow around five", "eleven tomorrow".
+_RV_BARE_HOUR_RE = re.compile(
+    r"(?<=@ )(?:, )?(?:(?:around|about|say|and|or) )*" + _RV_HOUR + r"(?= |$)|(?<![^ ])" + _RV_HOUR + r"(?= (?:, )?@)", re.IGNORECASE)
+_RV_NOW = r"(?:right now|just now|now|at the moment|at this (?:moment|time)|currently|today|abhi|aaj)"
+#: When they cannot: "not now", "I'm busy right now", "not tomorrow".
+_RV_CANNOT_RE = re.compile(
+    r"\b(?:(?:i'm|i am|main|abhi main|abhi) )?(?:not(?: (?:really|quite))?(?: (?:free|available|possible))?|can't(?: (?:talk|speak|do(?: it| this)?))?|cannot(?: (?:talk|speak|do(?: it| this)?))?|"
+    r"(?:(?:a (?:bit|little)|quite|very|really|little) )?(?:busy|driving|outside|bahar|in a meeting|meeting mein|at work|at office|in the office|office mein|travell?ing))"
+    r"(?:(?: kar rah[ai])? (?:hoon|hu)|(?: (?:" + _RV_NOW + r"|@))?)(?![\w'])|\bgood @|\b(?:abhi|aaj) nahin?\b|"
+    r"@ (?:(?:is |will be |would be )?(?:not (?:possible|good|okay|fine|free)|impossible)|nahin?|(?:i'm |i am )?(?:busy|not free|not available)|won't work|doesn't work|will not work)(?![\w'])|\bi have to go(?: now)?\b", re.IGNORECASE)
+_RV_POLITE_RE = re.compile(
+    r"\b(?:yes|yeah|yep|yup|ya|yah|haan|haa|han|ji|no|nope|nah|nahin?|um+|uh+|uhm+|h+m+|er+|ah+|oh|ok|okay|sure|please|sorry|actually|well|so|maybe|perhaps|probably|just|only|kindly|exactly|sir|madam|ma'am|"
+    r"thank you|thanks|bye|(?:india|indian standard) time|ist|of course|definitely|alright|right|like|and|or|but|then|that's|that|it's|it|is|(?:how|what)(?= @)|was thinking|if possible|if you can|possible|today|aaj|"
+    r"(?<!i )(?:will|would|should|might) work|works|suits|will|would|be|i'm|i am|(?:i'd|i'll|i)(?: (?:would|will|prefer|like|rather|want|think|be))*|(?<=@ )(?:at )?(?:the )?same time|prefer(?:ably)?|better|best|good|great|fine|nice|convenient|suitable|perfect|for me|with me|me|"
+    r"(?:continue|resume|carry on|discuss|ask)(?: (?:me|it|this|the call|the interview))?(?= @)|"
+    r"let's|let us|say|(?:make|keep|schedule) it|schedule|(?:can|may|could) i (?:talk|speak)|(?:can|could|shall|should) we (?:do|talk|speak|connect)|(?<!\bi )(?<!\bwe )(?<!\bi can )(?<!\bi will )(?<!\bi'll )(?<!\bi would )(?:do|call|talk|speak|connect|ring|phone|fone)|"
+    r"(?:call|ring|phone) me|we|you|can|could|shall|may|to|a|back|free|available|how about|what about|at|on|around|about|any ?time|some ?time|time|"
+    r"mujhe|mujhko|mere|liye|main|hum|aap|ap|theek|thik|hai|hain|ho|hoon|hu|karo|karna|kar|karein|karen|kijiye|kijiyega|kariye|kariyega|karenge|karte|dena|dijiye|dijiyega|lena|lo|lijiye|sakte|sakti|sakta|baat|"
+    r"rakho|rakhiye|rakhte|rakh|milte|na|accha|achha|acha|rahega|rahunga|rahungi|sahi|chalega|hoga|hi|toh|ko|ke|mein|par|pe|wapas|matlab)(?![\w'])", re.IGNORECASE)
+
+
+def _rv_words(value: str) -> str:
+    """The reply in one spelling: words, commas, "at 5 30 pm", Hindi in our letters."""
+    said = value.lower().translate({0x93c: None, 0x95b: 0x91c, 0x95c: 0x921, 0x95d: 0x922, 0x95e: 0x92b})
+    said = re.sub(r"\b([ap])\.? ?m\b\.?", r"\1m", said)
+    said = re.sub(r"(\d)[:.](\d\d)(?!\d)", r"\1 \2", said)
+    said = re.sub(r"(\d)(am|pm)\b", r"\1 \2", said)
+    said = re.sub(r"[.,!?;:\u0964]+", " , ", said.replace("-", " "))
+    return " ".join(_RV_DEVANAGARI.get(word, word) for word in said.split())
+
+
+def _rv_names_a_time(value: str) -> bool:
+    """Is the whole reply a time for the call back?"""
+    if len(value) > 200 or re.fullmatch(r"[\d\s.,]*", value):
+        return False
+    marked = _RV_CANNOT_RE.sub(" ", " ".join(_RV_WHEN_RE.sub(" @ ", _rv_words(value)).split()))
+    if "@" not in marked:
+        return False
+    marked = _RV_POLITE_RE.sub(" ", _RV_BARE_HOUR_RE.sub(" ", " ".join(marked.split())))
+    return not marked.replace("@", " ").replace(",", " ").strip()
+
+
 def classify_revocation_busy_confirm_reply(text: Any) -> str:
     """Classify the reply to PHONE_REVOCATION_BUSY_CONFIRM_TEXT (M013 T07).
 
-    ``callback`` only on a clear yes or a callback request ("yes", "please",
-    "call me later"); everything else (a no, "carry on", an answer to the
+    ``callback`` only on a clear yes, a callback request ("yes", "please",
+    "call me later") or a time for it ("tomorrow at eleven"); everything else (a no, "carry on", an answer to the
     question, silence-shaped noise) is ``continue``. Wrongly carrying on is
     recoverable (the candidate can still ask for a callback, which the
     ordinary in-call path books); wrongly ending the screening is not, so an
@@ -13162,6 +13267,8 @@ def classify_revocation_busy_confirm_reply(text: Any) -> str:
     value = _wd_normalise(text)
     if not value:
         return REVOCATION_CONFIRM_CONTINUE
+    if _rv_names_a_time(value):
+        return REVOCATION_CONFIRM_CALLBACK
     if _confirm_reply_by_words(value) == WITHDRAWAL_REPLY_CONTINUE:
         return REVOCATION_CONFIRM_CONTINUE
     if candidate_turn_route(value) == "callback_deferral":
