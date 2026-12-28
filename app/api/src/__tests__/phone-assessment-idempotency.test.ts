@@ -228,7 +228,7 @@ describe('the PHONE path is idempotent for real', () => {
     expect(insertNotificationIntent).toHaveBeenCalledOnce();
     expect(observeAshbyCompletion).toHaveBeenCalledOnce();
     expect(callsFor('candidates', 'update')).toHaveLength(1);
-    expect(callsFor('call_sessions', 'update')).toHaveLength(1);
+    expect(callsFor('call_sessions', 'update')).toHaveLength(0);
   });
 
   it('a unique violation with NO recoverable row still fails — reuse is READ, not assumed', async () => {

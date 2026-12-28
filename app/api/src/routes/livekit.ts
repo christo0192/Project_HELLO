@@ -2,6 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { createHash, randomUUID, timingSafeEqual as cryptoTimingSafeEqual } from 'node:crypto';
 import { supabase } from '../lib/supabase.js';
+import { mustRead, tryWrite } from '../lib/db-checked.js';
 import { env } from '../lib/env.js';
 import {
   requireUploadedFile,
@@ -237,14 +238,11 @@ livekitRouter.post(
         }
         const roomName = provisioned.roomName;
 
-        // Candidate status is best-effort.
-        {
-          const { error: cErr } = await supabase
-            .from('candidates')
-            .update({ status: 'screening' })
-            .eq('id', candidate.id);
-          void cErr; // Non-critical
-        }
+        // Candidate status is best-effort: a failure is logged, the room is ready either way.
+        await tryWrite('join_status_mark', supabase
+          .from('candidates')
+          .update({ status: 'screening' })
+          .eq('id', candidate.id));
 
         // SEC-04: NO candidate join token returned here.
         //          Recruiter gets only session/room identifiers.
@@ -358,11 +356,11 @@ livekitRouter.post(
       // ── Revocation/quarantine/deleted gate (REC-05, invariant 7) ──
       // Denies NEW mints within the (short) TTL; existing URLs expire
       // naturally. Never logs object keys/URLs/tokens.
-      const { data: session } = await supabase
+      const session = await mustRead('grant_recording_gate_read_failed', supabase
         .from('call_sessions')
         .select('recording_deleted_at, recording_quarantined, recording_revoked_at, interview_round_id')
         .eq('id', session_id)
-        .single();
+        .single());
       if (!session) {
         return res.status(404).json({ error: 'not_found' });
       }
@@ -761,8 +759,9 @@ livekitRouter.post(
           // partial index). The orphan table has zero authenticated/anon
           // policy — service_role only. Unique constraint on object_key
           // makes this idempotent (upsert-safe).
-          try {
-            await supabase.from('recording_orphaned_objects').upsert(
+          // When the orphan row fails too, bucket-manifest reconciliation is the
+          // residual gate (documented in runbook), and the log says one is due.
+          await tryWrite('recording_orphan_mark', supabase.from('recording_orphaned_objects').upsert(
               {
                 session_id: sessionId,
                 object_key: objectKey,
@@ -775,11 +774,7 @@ livekitRouter.post(
                 updated_at: new Date().toISOString(),
               },
               { onConflict: 'object_key' },
-            );
-          } catch {
-            // Orphan-row write also failed — bucket-manifest reconciliation
-            // is the residual gate (documented in runbook). No URL minted.
-          }
+            ));
         }
         return next(
           new Error(

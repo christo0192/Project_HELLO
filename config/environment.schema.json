@@ -148,6 +148,8 @@
         "AUTH_CACHE_TTL_MS": { "requiredInProduction": false, "secret": false },
         "SERVER_TIMING": { "requiredInProduction": false, "secret": false },
         "FLY_REGION": { "requiredInProduction": false, "secret": false },
+        "DB_SLOW_CALL_LOG_MS": { "requiredInProduction": false, "secret": false },
+        "SLOW_REQUEST_LOG_MS": { "requiredInProduction": false, "secret": false },
         "WORKER_CONTEXT_SECRET": { "requiredInProduction": true, "secret": true },
         "R1_INTEGRITY_SERVICE_SECRET": { "requiredInProduction": false, "secret": true },
         "RESUME_SCANNER": { "requiredInProduction": false, "secret": false },

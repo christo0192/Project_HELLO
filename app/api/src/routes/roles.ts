@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { tryWrite } from '../lib/db-checked.js';
 import { templateFingerprint } from '../lib/candidate-questions.js';
 import { asCandidateTemplate } from '../lib/candidate-question-store.js';
 import { validateBody, validateParams } from '../lib/validation.js';
@@ -618,7 +619,7 @@ rolesRouter.put(
       // not awaited, never thrown. Unchanged texts cost no provider call.
       void scheduleRoleQuestionParts(req.params.id, screening_template);
       try {
-        await supabase
+        await tryWrite('stale_question_sets_delete', supabase
           .from('candidate_screening_questions')
           .delete()
           .eq('role_id', req.params.id)
@@ -629,7 +630,7 @@ rolesRouter.put(
           // already matches. It fails safe — the call falls back to the role
           // template — but silently, and it would cost a provider call per
           // candidate on every save.
-          .neq('template_hash', templateFingerprint(asCandidateTemplate(screening_template)));
+          .neq('template_hash', templateFingerprint(asCandidateTemplate(screening_template))));
       } catch {
         /* a stale candidate set is not worth failing a save over */
       }

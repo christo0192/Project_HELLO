@@ -25,6 +25,7 @@
 
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { mustRead, tryWrite } from '../lib/db-checked.js';
 import { isOwnerLimited, requireInterviewer } from '../lib/rbac.js';
 import { validateBody, validateParams } from '../lib/validation.js';
 import { exportCandidateParamSchema, exportReportAuditBodySchema } from '../schemas/export.js';
@@ -157,11 +158,11 @@ exportRouter.get(
       const candidateId = req.params.candidateId as string;
       const user = req.authUser!;
 
-      const { data: candidate } = await supabase
+      const candidate = await mustRead('export_candidate_read_failed', supabase
         .from('candidates')
         .select('owner_id, status')
         .eq('id', candidateId)
-        .maybeSingle();
+        .maybeSingle());
       if (!candidate) return res.status(404).json({ error: 'candidate_not_found' });
       if (user.appRole === 'interviewer' && candidate.owner_id !== user.id) {
         return res.status(403).json(forbiddenBody());
@@ -300,8 +301,8 @@ exportRouter.get(
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.status(200).send(csv);
 
-      // Best-effort audit (DB-allowlisted export_completed).
-      await supabase.from('audit_events').insert({
+      // Best-effort audit (DB-allowlisted export_completed): the file is already sent, so a lost row is logged.
+      await tryWrite('export_audit', supabase.from('audit_events').insert({
         actor_id: user.id,
         actor_type: 'recruiter',
         action: 'export_completed',
@@ -310,7 +311,7 @@ exportRouter.get(
         result: 'success',
         correlation_id: (req as { correlationId?: string | null }).correlationId ?? null,
         metadata: { format: 'csv', record_types: ['scorecard', 'transcript', R1_SCORECARD_RECORD, R1_TRANSCRIPT_RECORD] },
-      });
+      }));
     } catch (error) {
       next(error);
     }
@@ -340,11 +341,11 @@ exportRouter.post(
       const user = req.authUser!;
       const body = req.body as { format: 'html'; planned_recordings: number; transcript: boolean };
 
-      const { data: candidate } = await supabase
+      const candidate = await mustRead('export_candidate_read_failed', supabase
         .from('candidates')
         .select('owner_id')
         .eq('id', candidateId)
-        .maybeSingle();
+        .maybeSingle());
       if (!candidate) return res.status(404).json({ error: 'candidate_not_found' });
       if (isOwnerLimited(user.appRole) && candidate.owner_id !== user.id) {
         return res.status(403).json(forbiddenBody());
