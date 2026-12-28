@@ -291,7 +291,7 @@ one() { docker exec -i "$CTR" psql -U postgres -q -tA -v ON_ERROR_STOP=1 "$@"; }
 
 # $1 prefix of the case functions ("" or "times_"), $2 key, $3 setup call.
 run_case() {
-  local pre="$1" k="$2" first held
+  local pre="$1" k="$2" first held said
   one -c "select $3" </dev/null >/dev/null
   side "$k" true "$HOLD" "${pre}race_step" >/tmp/whatsapp-natural-a.log 2>&1 &
   first=$!
@@ -304,7 +304,10 @@ run_case() {
   [ "$held" != "0" ] || { log "ERROR: $k, the first connection never held its locks:"; cat /tmp/whatsapp-natural-a.log; exit 1; }
   side "$k" false 0 "${pre}race_step" >/tmp/whatsapp-natural-b.log 2>&1 || { log "ERROR: $k, second connection:"; cat /tmp/whatsapp-natural-b.log; exit 1; }
   wait "$first" || { log "ERROR: $k, first connection:"; cat /tmp/whatsapp-natural-a.log; exit 1; }
-  log "$(one -c "select _wn.${pre}race_check('$k', true)" </dev/null)"
+  # into a variable first: inside log "$(...)" a failed check would not stop the script
+  said="$(one -c "select _wn.${pre}race_check('$k', true)" </dev/null)" || { log "ERROR: $k, the check failed."; exit 1; }
+  [ "$said" = "ok $k" ] || { log "ERROR: $k, the check said: $said"; exit 1; }
+  log "$said"
   n=$((n + 1))
 }
 
