@@ -18,24 +18,6 @@ security definer
 set search_path = pg_catalog, screening_v2
 as $$ select 50 $$;
 
-do $$
-begin
-  for i in 1..100 loop
-    begin
-      lock table screening_v2.phone_engagements in access exclusive mode nowait;
-      return;
-    exception when lock_not_available then null;
-    end;
-    perform pg_sleep(0.1);
-  end loop;
-  raise exception '0268: phone_engagements stayed busy for 10 seconds' using errcode = 'lock_not_available';
-end;
-$$;
-alter table screening_v2.phone_engagements drop constraint if exists chk_phone_engagements_cycle_number;
-alter table screening_v2.phone_engagements
-  add constraint chk_phone_engagements_cycle_number check (cycle_number between 1 and 50) not valid;
-alter table screening_v2.phone_engagements validate constraint chk_phone_engagements_cycle_number;
-
 -- The rounds that count for the limit of three: every round but those the candidate asked for (they rang in, or wrote to
 -- us). One the team took over (request_phone_rescreen on a marked round) counts.
 create or replace function screening_v2.phone_outbound_cycles(p_link_id uuid)
@@ -555,6 +537,7 @@ declare
   v_slot  text;
   v_sent  boolean;
   v_going boolean;
+  v_rang  timestamptz;
 begin
   if p_engagement_id is null or p_now is null or p_kind is null
      or p_kind not in ('initial', 'no_answer_retry', 'scheduled') then
@@ -593,6 +576,11 @@ begin
     return case when v_sent then null when v_going then 'wait' else 'lost' end;
   end if;
 
+  -- they pressed 1 on our phone line: they were told there, no message belongs to it
+  if screening_v2.phone_callback_honoured(v_eng.id, p_now) then
+    return null;
+  end if;
+
   -- "Call me now": any reply that tells of the call, made at or after the press
   if screening_v2.whatsapp_tap_honoured(v_eng.id, p_now) then
     select bool_or(m.status in ('sent', 'delivered', 'read')), bool_or(m.status in ('queued', 'sending'))
@@ -609,6 +597,11 @@ begin
     return case when v_sent is null and v_thr.tap_at >= p_now then null else 'lost' end;
   end if;
 
+  -- their newest call to us on a round the chat opened: what failed before it no longer counts
+  if v_own then
+    select max(a.created_at) into v_rang from screening_v2.phone_call_attempts a
+     where a.engagement_id = v_eng.id and a.kind = 'inbound';
+  end if;
   -- anything else we told them on this round: one of them delivered is enough. And any reply of ours on its way goes first,
   -- so the phone never rings between their message and our answer.
   select bool_or(m.status in ('sent', 'delivered', 'read')) filter (where screening_v2.whatsapp_reply_tells(m.reply_code)),
@@ -622,15 +615,16 @@ begin
     from screening_v2.whatsapp_messages m
    where m.thread_id = v_thr.id and m.purpose = 'reply' and m.created_at >= v_eng.created_at
      -- after they cancelled a time on a round the chat opened, only what we said since then counts
-     and (not v_own or v_thr.book_tap_at is null or m.created_at >= v_thr.book_tap_at);
+     and (not v_own or v_thr.book_tap_at is null or m.created_at >= v_thr.book_tap_at)
+     and (v_rang is null or m.created_at >= v_rang);
   if v_going then
     return 'wait';
   elsif v_sent then
     return null;
   elsif v_own then
-    -- they rang in on a round the chat opened, and agreed to a call there: no message belongs to it
-    return case when v_sent is null and exists (select 1 from screening_v2.phone_call_attempts a
-                                                 where a.engagement_id = v_eng.id and a.kind = 'inbound') then null
+    -- they rang in on a round the chat opened, and agreed to a call there: no message belongs to it, and one that
+    -- fails later does not take that call back
+    return case when v_rang is not null and (v_sent is null or v_eng.state_reason = 'callback_deferred_in_call') then null
                 else 'lost' end;
   end if;
   -- a round that was coming anyway waits that calling day only; one the team took over ("Re-screen") is their word
@@ -1224,6 +1218,12 @@ begin
    order by cycle_number desc, created_at desc, id desc limit 1 for update;
   if not found then return jsonb_build_object('status', 'engagement_not_found'); end if;
   if v_prev.terminal_at is null then
+    -- ▼ 0268 ask limit open
+    -- A round nothing dials yet, taken over by the team, is one of its three too.
+    if v_prev.inbound_only and screening_v2.phone_outbound_cycles(v_link.id) >= 3 then
+      return jsonb_build_object('status', 'cycle_limit_reached');
+    end if;
+    -- ▲ 0268 ask limit open
     -- ▼ M065 inbound convert
     -- Only the team may do so after "wrong person": any other source gets the answer below, as for a normal cycle.
     if v_prev.inbound_only
@@ -1324,6 +1324,287 @@ begin
     'cycle_number', v_cycle, 'predecessor_engagement_id', v_prev.id,
     'prerequisite_status', v_prereq_status);
   -- ▲ 0114 C6-ensure
+end;
+$$;
+
+-- partner_press_call_now: 0257's body
+create or replace function screening_v2.partner_press_call_now(
+  p_connection_id uuid,
+  p_assessment_id uuid,
+  p_now           timestamptz default now()
+) returns jsonb
+language plpgsql security definer set search_path = pg_catalog, screening_v2 as $$
+declare
+  v_a       screening_v2.partner_assessments%rowtype;
+  v_link_id uuid;
+  v_link    screening_v2.ashby_application_links%rowtype;
+  v_eng     screening_v2.phone_engagements%rowtype;
+  v_peek    screening_v2.phone_engagements%rowtype;
+  v_cand    screening_v2.candidates%rowtype;
+  v_out     text;
+  v_verdict text;
+  v_max     integer;
+  v_changed boolean;
+  v_retry   boolean;
+  v_last    uuid;
+  v_ledger  uuid;
+begin
+  if p_connection_id is null or p_assessment_id is null or p_now is null or not isfinite(p_now) then
+    return jsonb_build_object('status', 'invalid_request');
+  end if;
+  select * into v_a from screening_v2.partner_assessments
+   where id = p_assessment_id and connection_id = p_connection_id
+   for update;
+  if not found or v_a.product <> 'phone' or not v_a.call_now then
+    return jsonb_build_object('status', 'not_found');
+  end if;
+  if not screening_v2.partner_call_now_open(v_a.call_now_outcome) then
+    return jsonb_build_object('status', 'final', 'outcome', v_a.call_now_outcome);
+  end if;
+
+  -- Unlocked read: the link id only; its row is locked after the advisory lock, in the lane's order.
+  select l.id into v_link_id from screening_v2.ashby_application_links l
+   where l.provider = 'ashby' and l.external_application_id = v_a.external_application_id;
+
+  if v_link_id is not null and exists (
+       select 1 from screening_v2.phone_engagements e
+         join screening_v2.phone_call_attempts x on x.engagement_id = e.id
+        where e.application_link_id = v_link_id
+          and x.created_at >= v_a.call_now_requested_at
+          and (x.state <> 'abandoned' or x.abandon_reason is distinct from 'infra_deferred')) then
+    v_out := 'called';
+  elsif v_a.state not in ('starting', 'active') then
+    v_out := 'closed';
+  elsif screening_v2.partner_call_now_day(p_now) > v_a.call_now_day then
+    v_out := 'lapsed';
+  elsif v_link_id is null then
+    v_out := 'waiting_not_imported';
+  else
+    select e.* into v_peek from screening_v2.phone_engagements e
+     where e.application_link_id = v_link_id
+     order by e.cycle_number desc, e.created_at desc, e.id desc
+     limit 1;
+    if v_peek.id is not null and v_peek.terminal_at is null
+       and v_peek.state in ('dialing', 'in_call', 'reconnecting') then
+      v_out := 'waiting_in_call';
+    else
+      perform pg_advisory_xact_lock(hashtext('ashby_phone_engagement'), hashtext(v_link_id::text));
+      select * into v_link from screening_v2.ashby_application_links where id = v_link_id for update;
+      select * into v_eng from screening_v2.phone_engagements e
+       where e.application_link_id = v_link_id
+       order by e.cycle_number desc, e.created_at desc, e.id desc
+       limit 1
+       for update;
+      if v_eng.id is not null then
+        select * into v_cand from screening_v2.candidates where id = v_eng.candidate_id;
+      end if;
+      v_max := screening_v2.phone_max_dials_per_cycle();
+
+      if v_eng.id is null then
+        v_out := 'waiting_stage';
+      elsif v_link.terminal_state is not null or v_link.lifecycle in ('completed', 'cancelled') then
+        v_out := 'refused_closed';
+      elsif v_eng.terminal_at is not null then
+        v_out := case v_eng.state when 'abandoned_no_answer' then 'refused_three_calls'
+                                  when 'opted_out' then 'refused_do_not_call'
+                                  when 'wrong_number' then 'refused_no_number'
+                                  else 'refused_finished' end;
+      elsif v_eng.state in ('dialing', 'in_call', 'reconnecting') then
+        v_out := 'waiting_in_call';
+      elsif v_eng.state = 'scheduled' or exists (
+              select 1 from screening_v2.phone_appointments ap
+               where ap.engagement_id = v_eng.id and ap.status in ('scheduled', 'confirmed')) then
+        v_out := 'refused_booked';
+      elsif v_eng.state not in ('eligible', 'awaiting_retry') then
+        v_out := 'waiting_prereqs';
+      elsif exists (select 1 from screening_v2.phone_suppressions s1
+                     where s1.phone_sha256 = screening_v2.sha256_hex(v_cand.phone_e164))
+         or exists (select 1 from screening_v2.phone_suppressions s2 where s2.candidate_id = v_eng.candidate_id) then
+        v_out := 'refused_do_not_call';
+      elsif not coalesce(v_cand.phone_valid, false) or v_cand.phone_e164 is null
+         or v_cand.phone_e164 !~ '^\+91[6-9][0-9]{9}$' then
+        v_out := 'refused_no_number';
+      elsif (v_max > 0 and v_eng.session_id is null
+             and screening_v2.phone_engagement_reached_dials(v_eng.id) >= v_max
+             and not screening_v2.phone_engagement_callback_owed(v_eng.id))
+         or v_eng.no_answer_attempts >= v_eng.no_answer_limit then
+        v_out := 'refused_three_calls';
+      -- ▼ 0268 ask limit
+      -- A round nothing dials yet: with Call now the team takes it over, as with Re-screen, and has three rounds in all.
+      elsif v_eng.inbound_only and screening_v2.phone_outbound_cycles(v_link.id) >= 3 then
+        v_out := 'refused_three_calls';
+      -- ▲ 0268 ask limit
+      elsif not exists (select 1 from screening_v2.ashby_job_mappings m
+                         where m.id = v_link.job_mapping_id and m.status = 'enabled') then
+        v_out := 'waiting_job_paused';
+      else
+        v_verdict := screening_v2.phone_route_verdict(v_eng.id, 'initial', p_now);
+        if v_verdict = 'stage_conflict' then
+          v_out := 'refused_stage_conflict';
+        elsif v_verdict = 'lane_off' then
+          v_out := case screening_v2.phone_route_link_lane(v_link.id, p_now)
+                     when 'cold' then 'waiting_cold_off' else 'waiting_warm_off' end;
+        elsif v_verdict <> 'ok' then
+          v_out := 'waiting_no_agent';
+        elsif (v_link.intake_type is distinct from 'phone_parsing'
+               and (v_link.external_resume_file_handle is null
+                    or (select r.state from screening_v2.ashby_resume_ingestions r
+                         where r.application_link_id = v_link.id) is distinct from 'ready'))
+           or not coalesce((
+                select cr.status = 'granted' and (cr.expires_at is null or cr.expires_at > p_now)
+                  from screening_v2.consent_records cr
+                 where cr.candidate_id = v_eng.candidate_id
+                 order by cr.created_at desc, cr.id desc
+                 limit 1), false)
+           or not exists (select 1 from screening_v2.consent_templates t0 where t0.is_active)
+           or not coalesce((
+                select (select t.required_consents
+                          from screening_v2.consent_templates t
+                         where t.is_active
+                         order by t.updated_at desc, t.id desc
+                         limit 1) <@ cr.consents
+                  from screening_v2.consent_records cr
+                 where cr.candidate_id = v_eng.candidate_id
+                 order by cr.created_at desc, cr.id desc
+                 limit 1), false) then
+          v_out := 'waiting_prereqs';
+        elsif v_eng.state = 'eligible' and v_eng.next_eligible_at > p_now
+              and v_eng.state_reason is distinct from 'call_now' then
+          -- N18: a hold is kept (callback asked for in the call, provider pacing, a reclaimed lease,
+          -- a grace). Only a retry this file moved is brought forward.
+          v_out := 'waiting_hold';
+        elsif not screening_v2.phone_ist_window_open(p_now) then
+          v_out := 'waiting_window';
+        elsif (select count(*) from screening_v2.phone_call_attempts a
+                where a.engagement_id = v_eng.id
+                  and a.ist_date = screening_v2.phone_ist_date(p_now)
+                  and a.kind = any (array['initial', 'no_answer_retry', 'scheduled'])
+                  and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred')) >= 2 then
+          v_out := 'refused_two_today';
+        elsif exists (select 1 from screening_v2.phone_engagements e2
+                        join screening_v2.phone_call_attempts a on a.engagement_id = e2.id
+                       where e2.candidate_id = v_eng.candidate_id and e2.id <> v_eng.id
+                         and a.state in ('admitted', 'ringing', 'answered_unclassified', 'human', 'machine')
+                         and a.lease_expires_at > p_now)
+           or exists (select 1 from screening_v2.candidates c2
+                        join screening_v2.phone_engagements e2 on e2.candidate_id = c2.id
+                        join screening_v2.phone_call_attempts a on a.engagement_id = e2.id
+                       where c2.phone_e164 = v_cand.phone_e164 and e2.id <> v_eng.id
+                         and a.state in ('admitted', 'ringing', 'answered_unclassified', 'human', 'machine')
+                         and a.lease_expires_at > p_now) then
+          v_out := 'waiting_in_call';
+        elsif exists (select 1 from screening_v2.phone_engagements e2
+                        join screening_v2.phone_call_attempts a on a.engagement_id = e2.id
+                       where e2.candidate_id = v_eng.candidate_id and e2.id <> v_eng.id
+                         and a.ist_date = screening_v2.phone_ist_date(p_now)
+                         and a.kind in ('initial', 'no_answer_retry', 'scheduled')
+                         and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred'))
+           or exists (select 1 from screening_v2.candidates c2
+                        join screening_v2.phone_engagements e2 on e2.candidate_id = c2.id
+                        join screening_v2.phone_call_attempts a on a.engagement_id = e2.id
+                       where c2.phone_e164 = v_cand.phone_e164 and e2.id <> v_eng.id
+                         and a.ist_date = screening_v2.phone_ist_date(p_now)
+                         and a.kind in ('initial', 'no_answer_retry', 'scheduled')
+                         and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred')) then
+          v_out := 'refused_called_today';
+        elsif v_eng.session_id is not null and not exists (
+                select 1 from screening_v2.call_sessions s
+                 where s.id = v_eng.session_id and s.mode = 'live'
+                   and s.status in ('created', 'waiting', 'in_progress')) then
+          -- A bound session that can no longer be dialled (consent.failed, for one): seen before any
+          -- write, so nothing is moved and rolled back every minute.
+          v_out := case when v_eng.state = 'awaiting_retry' then 'waiting_retry' else 'waiting_not_dialable' end;
+        elsif v_eng.state = 'eligible' and (v_eng.next_eligible_at is null or v_eng.next_eligible_at <= p_now)
+              -- ▼ M065 inbound call now read
+              -- A marked cycle is decided by the test in the block below, after the marker is cleared.
+              and not v_eng.inbound_only
+              -- ▲ M065 inbound call now read
+              and not screening_v2.phone_due_row_dialable(v_eng.id, p_now) then
+          v_out := 'waiting_not_dialable';
+        else
+          -- The stamp, then the due read's own test on the stamped row. A row the due read would
+          -- not offer is never stamped: the subtransaction is undone (with the retry's move).
+          v_retry := v_eng.state = 'awaiting_retry';
+          begin
+            -- ▼ M065 inbound call now clear
+            -- An honoured request makes an inbound-only cycle a normal one. Any refusal below undoes it.
+            perform screening_v2.phone_inbound_clear_marker(v_eng.id, p_now, true);
+            -- ▲ M065 inbound call now clear
+            -- ▼ 0268 ask call now
+            -- From here on it is a round of the team: it counts as one, and waits for no reply of the chat.
+            if v_eng.inbound_only and exists (select 1 from screening_v2.phone_engagements x
+                                               where x.id = v_eng.id and not x.inbound_only) then
+              insert into screening_v2.audit_events (actor_id, actor_type, action, target_type, target_id, result, metadata)
+              values ('00000000-0000-0000-0000-000000000000'::uuid, 'system', 'phone_rescreen_requested', 'phone_engagement',
+                      v_eng.id::text, 'success',
+                      jsonb_build_object('application_link_id', v_link.id, 'cycle_number', v_eng.cycle_number,
+                        'source', 'partner_call_now', 'converted_inbound_only', true));
+            end if;
+            -- ▲ 0268 ask call now
+            if v_retry then
+              -- N15: bring the no-answer retry forward, exactly as apply_phone_event's #27b moves it.
+              select a.id into v_last from screening_v2.phone_call_attempts a
+               where a.engagement_id = v_eng.id
+               order by a.admitted_at desc, a.attempt_seq desc
+               limit 1;
+              insert into screening_v2.phone_call_events
+                (source, provider_event_id, engagement_id, attempt_id, epoch, event_type,
+                 received_at, applied, ignored_reason, metadata, created_at)
+              values
+                ('internal', 'call_now:' || v_eng.id::text || ':' || coalesce(v_last::text, 'none'), v_eng.id,
+                 null, null, 'engagement.call_now_retry', p_now, true, null,
+                 jsonb_build_object('prior_state', 'awaiting_retry', 'reason', 'call_now', 'site', 'partner_call_now'),
+                 p_now)
+              on conflict (source, provider_event_id) do nothing
+              returning id into v_ledger;
+              if v_ledger is null then
+                raise exception using errcode = 'PCN01', message = 'call now: retry already brought forward once';
+              end if;
+              update screening_v2.phone_engagements
+                 set state = 'eligible', state_reason = 'call_now', version = version + 1, updated_at = p_now
+               where id = v_eng.id and state = 'awaiting_retry' and terminal_at is null;
+              if not found then
+                raise exception using errcode = 'PCN01', message = 'call now: the retry moved meanwhile';
+              end if;
+            end if;
+            update screening_v2.phone_engagements
+               set call_now_at = case when call_now_at is not null and call_now_at <= p_now
+                                           and call_now_at > p_now - interval '10 minutes'
+                                      then call_now_at else p_now end,
+                   -- Only a cycle this file moved is brought forward (N18).
+                   next_eligible_at = case when next_eligible_at > p_now and state_reason = 'call_now'
+                                           then p_now else next_eligible_at end
+             where id = v_eng.id
+               -- Written only when something changes (a fresh stamp, a renewal, a moved retry's time).
+               and (call_now_at is null or call_now_at > p_now
+                    or call_now_at <= p_now - interval '10 minutes'
+                    or (next_eligible_at > p_now and state_reason = 'call_now'));
+            if not screening_v2.phone_due_row_dialable(v_eng.id, p_now) then
+              raise exception using errcode = 'PCN01', message = 'call now: not dialable';
+            end if;
+            v_out := 'stamped';
+          exception
+            when sqlstate 'PCN01' then
+              v_out := case when v_retry then 'waiting_retry' else 'waiting_not_dialable' end;
+          end;
+        end if;
+      end if;
+    end if;
+  end if;
+
+  if v_out <> 'stamped' and v_out <> 'waiting_in_call' and v_link_id is not null then
+    perform screening_v2.partner_call_now_clear(v_a.external_application_id);
+  end if;
+
+  v_changed := v_a.call_now_outcome is distinct from v_out;
+  if v_changed then
+    update screening_v2.partner_assessments set call_now_outcome = v_out, updated_at = p_now where id = v_a.id;
+    insert into screening_v2.job_queue (name, payload, dedup_key, max_attempts)
+    values ('ashby-partner-update', jsonb_build_object('kind', 'update', 'assessment_id', v_a.id),
+            'ashby-partner:update:' || v_a.id::text, 8)
+    on conflict do nothing;
+  end if;
+  return jsonb_build_object('status', 'ok', 'outcome', v_out, 'changed', v_changed);
 end;
 $$;
 
@@ -1472,7 +1753,11 @@ begin
   end if;
   -- ▼ 0268 ask warm
   -- a round they opened by writing to us: they were just told, no notice before the call
-  if screening_v2.whatsapp_own_round(v_eng.id) then
+  if screening_v2.whatsapp_own_round(v_eng.id)
+     -- nor when the team took over, with Call now, a round they opened by writing or ringing
+     or (v_eng.call_now_at <= p_now and v_eng.call_now_at > p_now - interval '10 minutes' and exists (
+           select 1 from screening_v2.phone_rescreen_requests r
+            where r.new_engagement_id = v_eng.id and r.source = 'automation' and r.reason = 'candidate_requested')) then
     return 'ok';
   end if;
   -- ▲ 0268 ask warm
@@ -5821,12 +6106,13 @@ begin
   end if;
   -- ▼ 0268 ask cancel
   -- no call was planned before they picked this time: none is announced now, the round waits for their next word
-  if screening_v2.whatsapp_natural_on() and screening_v2.whatsapp_own_round(v_eng.id) then
+  -- (a round that cannot rest, a call session is still bound to it, is called tomorrow, as before)
+  if screening_v2.whatsapp_natural_on() and screening_v2.whatsapp_own_round(v_eng.id)
+     and screening_v2.whatsapp_ask_rest(v_thr.application_link_id, p_now) then
     update screening_v2.whatsapp_threads
        set book_tap_at = coalesce(p_at, p_now), pending_confirm = null, pending_confirm_at = null,
            last_activity_at = p_now, updated_at = p_now
      where id = v_thr.id;
-    perform screening_v2.whatsapp_ask_rest(v_thr.application_link_id, p_now);
     perform screening_v2.whatsapp_book_say(p_thread_id, 'nat_when', p_now);
     return 'book_cancel_ok';
   end if;
@@ -5879,7 +6165,7 @@ begin
                                                 then coalesce(screening_v2.whatsapp_wait_until(p_engagement_id, p_now),
                                                               p_now + interval '15 minutes')
                                                 -- 0268: only our reply to their request is still on its way
-                                                when v_gate = 'wa_sending' then p_now + interval '1 minute'
+                                                when v_gate = 'wa_sending' and screening_v2.whatsapp_natural_on() then p_now + interval '1 minute'
                                                 else p_now + interval '15 minutes' end),
                version = e.version + 1, updated_at = p_now
          where e.id = p_engagement_id
@@ -7128,6 +7414,8 @@ revoke all on function screening_v2.phone_inbound_answer(text, text, text, times
 grant execute on function screening_v2.phone_inbound_answer(text, text, text, timestamptz, text, boolean, text, text[], boolean, boolean) to service_role;
 revoke all on function screening_v2.request_phone_rescreen(uuid, text, text, text, uuid, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.request_phone_rescreen(uuid, text, text, text, uuid, timestamptz) to service_role;
+revoke all on function screening_v2.partner_press_call_now(uuid, uuid, timestamptz) from public, anon, authenticated;
+grant execute on function screening_v2.partner_press_call_now(uuid, uuid, timestamptz) to service_role;
 revoke all on function screening_v2.phone_whatsapp_gate(uuid, text, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.phone_whatsapp_gate(uuid, text, timestamptz) to service_role;
 revoke all on function screening_v2.phone_due_row_dialable(uuid, timestamptz) from public, anon, authenticated;
@@ -7201,5 +7489,24 @@ grant execute on function screening_v2.r1_meet_create_round_from_ashby(uuid, tex
 revoke all on function screening_v2.r1_meet_create_round_from_public(uuid, uuid, uuid, text, text, timestamptz, timestamptz, uuid, jsonb, integer, integer, integer, text, integer, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.r1_meet_create_round_from_public(uuid, uuid, uuid, text, text, timestamptz, timestamptz, uuid, jsonb, integer, integer, integer, text, integer, timestamptz) to service_role;
 revoke all on function screening_v2.r1_meet_public_refusal(uuid, text, timestamptz) from public, anon, authenticated, service_role;
+
+-- ── the check on the round number: last, so the table is closed to others only for a moment ────────────────────────────
+do $$
+begin
+  for i in 1..100 loop
+    begin
+      lock table screening_v2.phone_engagements in access exclusive mode nowait;
+      return;
+    exception when lock_not_available then null;
+    end;
+    perform pg_sleep(0.1);
+  end loop;
+  raise exception '0268: phone_engagements stayed busy for 10 seconds' using errcode = 'lock_not_available';
+end;
+$$;
+alter table screening_v2.phone_engagements drop constraint if exists chk_phone_engagements_cycle_number;
+alter table screening_v2.phone_engagements
+  add constraint chk_phone_engagements_cycle_number check (cycle_number between 1 and 50) not valid;
+alter table screening_v2.phone_engagements validate constraint chk_phone_engagements_cycle_number;
 
 notify pgrst, 'reload schema';

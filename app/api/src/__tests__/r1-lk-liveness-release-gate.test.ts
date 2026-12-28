@@ -680,6 +680,9 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'whatsapp_lifted_no_code',
       'whatsapp_book_answer',
       'whatsapp_tap_offerable', 'whatsapp_tap_followups', 'whatsapp_chat_settle_tap',
+      // 0268 (a call the candidate asks for on WhatsApp): whatsapp-asked-call.test.ts
+      'whatsapp_ask_reply', 'phone_outbound_cycles', 'whatsapp_queue_reply', 'phone_whatsapp_gate', 'whatsapp_tap_press',
+      'stamp_phone_attempt_dial', 'partner_press_call_now', 'request_phone_rescreen',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

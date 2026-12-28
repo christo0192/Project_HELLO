@@ -3923,6 +3923,136 @@ begin
 end;
 $$;
 
+-- ═════════════════════════════════════════════════════════════════════
+-- S41 (0268) a waiting round and the other ways to a call: the team's Re-screen and Call now, "press 1" on our phone line,
+-- a call of theirs after a lost reply, a time cancelled while a call session is bound
+-- ═════════════════════════════════════════════════════════════════════
+-- Their calls are over after p_cycles rounds of ours, and the day after they write "Hello" (no request).
+create function _wn.wrote_hello(p_tag text, p_digits text, p_day integer, p_cycles integer, p_sent boolean default true, p_word text default 'Hello') returns uuid language plpgsql as $$
+declare e uuid := _wn.a_warm(p_tag, p_digits, p_day);
+begin
+  update screening_v2.phone_engagements set cycle_number = p_cycles where id = e;
+  perform _wn.over(e, _wn.at(p_day, 20));
+  perform _wn.say(e, p_word, _wn.at(p_day + 1, 10));
+  if p_sent then perform _wn.beat(_wn.at(p_day + 1, 10)); perform _wn.send_all(_wn.at(p_day + 1, 10)); end if;
+  return e;
+end;
+$$;
+-- TA presses Call now in Ashby: the start, then the request itself.
+create function _wn.ta_calls(p_eng uuid, p_at timestamptz) returns text language plpgsql as $$
+declare c uuid := md5('wn:conn')::uuid; ty uuid := md5('wn:type')::uuid; x text := 'wn-ext-' || p_eng; r jsonb;
+begin
+  if not exists (select 1 from screening_v2.partner_connections where id = c) then
+    insert into auth.users (id, email) values (md5('wn:owner')::uuid, 'wn-owner@example.invalid');
+    update screening_v2.partner_connections set is_home = false where is_home;
+    insert into screening_v2.partner_connections (id, label, status, is_home, products, daily_start_cap, max_live_assessments, service_user_id)
+    values (c, 'WN home', 'active', true, array['r1', 'phone'], 50, 50, md5('wn:owner')::uuid);
+    update screening_v2.partner_assessment_types set active = false where product = 'phone' and active;
+    insert into screening_v2.partner_assessment_types (id, connection_id, product, role_id, name, active, call_now)
+    values (ty, c, 'phone', null, 'WN call now', true, true);
+  end if;
+  if not exists (select 1 from screening_v2.partner_assessments a where a.connection_id = c and a.external_candidate_id = x) then
+    r := screening_v2.partner_start_phone_assessment(c, ty,
+      (select l.external_application_id from screening_v2.ashby_application_links l where l.id = _wn.link_of(p_eng)), x, 'wn-job', 'WN job',
+      encode(sha256(convert_to(x, 'UTF8')), 'hex'), p_at);
+    if r ->> 'status' is distinct from 'ok' then return r::text; end if;
+  end if;
+  return screening_v2.partner_press_call_now(c,
+    (select a.id from screening_v2.partner_assessments a where a.connection_id = c and a.external_candidate_id = x), p_at) ->> 'outcome';
+end;
+$$;
+-- They ring our number while the line is full, hear the recording and press 1.
+create function _wn.presses_1(p_eng uuid, p_at timestamptz) returns text language plpgsql as $$
+declare v uuid;
+begin
+  insert into screening_v2.phone_inbound_calls (plivo_call_uuid, greeting, caller_sha256, caller_valid, matched_candidate_id, matched_engagement_id,
+                                                route, bot_fallback, created_at, updated_at)
+  select gen_random_uuid()::text, 'open', screening_v2.sha256_hex(c.phone_e164), true, c.id, (_wn.newest(p_eng)).id, 'recorded', 'capacity', p_at, p_at
+    from screening_v2.candidates c where c.id = _wn.cand_of(p_eng)
+  returning id into v;
+  return screening_v2.phone_callback_press(v, p_at);
+end;
+$$;
+call _wn.count_rows();
+do $$
+declare s constant text := 'S41_other_ways'; e uuid; a uuid; d integer := 4600; n integer := 0; f text; k text; slot text; q text; r jsonb; x integer;
+begin
+  -- 1. the team's three rounds: a round their "Hello" opened gives the team no further one
+  foreach x in array array[2, 3] loop
+    d := d + 4; n := n + 1; f := 'rescreen/' || x; e := _wn.wrote_hello('wn-s41a' || n, '41' || (100 + n), d, x); r := _wn.now_is(e, _wn.at(d + 1, 11));
+    perform _wn.ok(s, f || '/waiting', (r ->> 'cycle')::integer = x + 1 and (r ->> 'marked')::boolean and r ->> 'rings' <> 'ok' and screening_v2.phone_outbound_cycles(_wn.link_of(e)) = x, r::text);
+    q := _wn.team_round(e, 'wn-s41a-' || x, _wn.at(d + 1, 20)) ->> 'status'; r := _wn.now_is(e, _wn.at(d + 1, 21));
+    perform _wn.ok(s, f, case when x = 2 then q = 'ok' and not (r ->> 'marked')::boolean and r ->> 'rings' = 'ok' and screening_v2.phone_outbound_cycles(_wn.link_of(e)) = 3
+      else q = 'cycle_limit_reached' and (r ->> 'marked')::boolean and r ->> 'rings' <> 'ok' and not (r ->> 'due')::boolean end, q || r::text);
+    if x = 3 then
+      perform _wn.press(e, _wn.at(d + 1, 30)); perform _wn.send_all(_wn.at(d + 1, 30));
+      perform _wn.ok(s, f || '/their_own_request_rings', _wn.rings(e, _wn.at(d + 1, 31)) = 'ok', _wn.now_is(e, _wn.at(d + 1, 31))::text);
+    end if;
+    perform _wn.quiet();
+  end loop;
+
+  -- 2. Call now in Ashby: the same limit; else the round is the team's from then on, and it rings
+  foreach k in array array['two_used', 'three_used', 'our_reply_on_its_way'] loop
+    d := d + 4; n := n + 1; f := 'call_now/' || k; e := _wn.wrote_hello('wn-s41b' || n, '41' || (100 + n), d, case when k = 'three_used' then 3 else 2 end, k <> 'our_reply_on_its_way',
+                           case when k = 'our_reply_on_its_way' then 'ok' else 'Hello' end);
+    if k = 'our_reply_on_its_way' then
+      perform _wn.beat(_wn.at(d + 1, 11)); q := _wn.ta_calls(e, _wn.at(d + 1, 11));
+      perform _wn.ok(s, f || '/first', q = 'waiting_not_dialable' and (_wn.newest(e)).inbound_only and screening_v2.phone_outbound_cycles(_wn.link_of(e)) = 2, q || _wn.now_is(e, _wn.at(d + 1, 11))::text);
+      perform _wn.send_all(_wn.at(d + 1, 11));
+    end if;
+    perform _wn.beat(_wn.at(d + 1, 19));     -- the sender runs, so warm messages are in force: no notice is asked for here
+    q := _wn.ta_calls(e, _wn.at(d + 1, 20)); r := _wn.now_is(e, _wn.at(d + 1, 20));
+    perform _wn.ok(s, f, case when k = 'three_used' then q = 'refused_three_calls' and (r ->> 'marked')::boolean and r ->> 'rings' <> 'ok' and screening_v2.phone_outbound_cycles(_wn.link_of(e)) = 3
+      else q = 'stamped' and not (r ->> 'marked')::boolean and r ->> 'rings' = 'ok' and screening_v2.phone_outbound_cycles(_wn.link_of(e)) = 3
+        and exists (select 1 from screening_v2.list_phone_call_now_due(_wn.at(d + 1, 20), 5, 60, false) l where l.id = (_wn.newest(e)).id) end, q || r::text);
+    perform _wn.quiet();
+  end loop;
+
+  -- 3. "press 1" on our phone line: they were told on the phone, no message belongs to it
+  foreach k in array array['waiting', 'ordinary_after_a_lost_reply'] loop
+    d := d + 4; n := n + 1; f := 'press_1/' || k;
+    if k = 'waiting' then e := _wn.wrote_hello('wn-s41c' || n, '41' || (100 + n), d, 1);
+    else
+      e := _wn.a_warm('wn-s41c' || n, '41' || (100 + n), d); perform _wn.say(e, 'ok', _wn.at(d + 1, 10)); perform _wn.beat(_wn.at(d + 1, 10)); perform _wn.settle_as(e, 'failed', 'other', _wn.at(d + 1, 10));
+    end if;
+    q := _wn.presses_1(e, _wn.at(d + 1, 20)); r := _wn.now_is(e, _wn.at(d + 1, 20));
+    perform _wn.ok(s, f, q = 'stamped' and r ->> 'rings' = 'ok' and not (r ->> 'marked')::boolean, q || r::text);
+    perform _wn.quiet();
+  end loop;
+
+  -- 4. our reply was lost, then they ring us: what was agreed there stands; a mere call changes nothing
+  foreach k in array array['agreed', 'agreed_and_a_later_reply_lost', 'nothing_agreed'] loop
+    d := d + 4; n := n + 1; f := 'rang_after/' || k; e := _wn.wrote_hello('wn-s41d' || n, '41' || (100 + n), d, 1);
+    perform _wn.press(e, _wn.at(d + 1, 20)); perform _wn.settle_as(e, 'failed', 'other', _wn.at(d + 1, 20)); perform screening_v2.whatsapp_reconcile(_wn.at(d + 1, 21), 50);
+    perform _wn.ok(s, f || '/waits', (_wn.newest(e)).inbound_only, _wn.now_is(e, _wn.at(d + 1, 21))::text);
+    a := _wn.attempt((_wn.newest(e)).id, _wn.at(d + 1, 40), 'ended', case when k = 'nothing_agreed' then 'disconnected' else 'callback_deferred' end, true);
+    update screening_v2.phone_call_attempts set kind = 'inbound' where id = a;
+    if k <> 'nothing_agreed' then
+      perform screening_v2.phone_inbound_clear_marker((_wn.newest(e)).id, _wn.at(d + 1, 40), false);
+      update screening_v2.phone_engagements set state_reason = 'callback_deferred_in_call', next_eligible_at = _wn.ist(d + 2, '10:00') where id = (_wn.newest(e)).id;
+    end if;
+    if k <> 'agreed' then
+      q := screening_v2.whatsapp_queue_reply(_wn.tid(e), 'nat_ack', _wn.at(d + 1, 50))::text; perform _wn.ok(s, f || '/told', not (_wn.newest(e)).inbound_only, q);
+      x := _wn.settle_as(e, 'failed', 'other', _wn.at(d + 1, 50)); perform _wn.ok(s, f || '/a_reply_failed', x = 1, x::text || coalesce(_wn.last_reply(e), '-'));
+    end if;
+    perform screening_v2.whatsapp_reconcile(_wn.at(d + 1, 60), 50); perform screening_v2.whatsapp_reconcile(_wn.at(d + 1, 61), 50); r := _wn.now_is(e, _wn.ist(d + 2, '10:05'));
+    perform _wn.ok(s, f, case when k = 'nothing_agreed' then (r ->> 'marked')::boolean and r ->> 'rings' <> 'ok' else not (r ->> 'marked')::boolean and r ->> 'rings' = 'ok' end, r::text);
+    perform _wn.quiet();
+  end loop;
+
+  -- 5. a time cancelled while a call session is still bound: the round cannot wait, so it goes on tomorrow and says so
+  d := d + 4; e := _wn.wrote_hello('wn-s41e', '41901', d, 1); perform _wn.press(e, _wn.at(d + 1, 20)); perform _wn.send_all(_wn.at(d + 1, 20));
+  perform _wn.talked((_wn.newest(e)).id, _wn.at(d + 1, 21)); perform _wn.attempt((_wn.newest(e)).id, _wn.at(d + 1, 21), 'ended', 'disconnected', true);
+  slot := _wn.s12(_wn.ist(d + 2, '17:00')); perform _wn.tap_btn(e, 'at', _wn.at(d + 1, 40), jsonb_build_object('book_slot', slot)); perform _wn.send_all(_wn.at(d + 1, 40));
+  perform _wn.ok(s, 'cancel_bound/booked', _wn.last_reply(e) = 'bkok_' || slot, _wn.now_is(e, _wn.at(d + 1, 41))::text);
+  perform _wn.tap_btn(e, 'unbook', _wn.at(d + 1, 50)); perform _wn.send_all(_wn.at(d + 1, 50)); r := _wn.now_is(e, _wn.at(d + 1, 51));
+  perform _wn.ok(s, 'cancel_bound/true_word', r ->> 'last' = 'bkcancelled' and not (r ->> 'marked')::boolean and r ->> 'booked' is null and r ->> 'rings' <> 'ok', r::text);
+  r := _wn.now_is(e, _wn.ist(d + 2, '11:30'));
+  perform _wn.ok(s, 'cancel_bound/goes_on_tomorrow', r ->> 'rings' = 'ok', r::text);
+  perform _wn.quiet();
+end;
+$$;
+
 call _wn.count_rows();
 do $$
 declare n integer;

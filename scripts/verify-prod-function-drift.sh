@@ -199,7 +199,8 @@
 # offer itself (0230 + a changed line each), each pinned on a word its earlier body does not have. Appended at the end only.
 #
 # 0268 (a call the candidate asks for on WhatsApp). New: the wait for our reply and the count of the team's rounds. Declared
-# again (the newest body + marked places): the queue of a reply, the rules at dial time, the press and the stamp of a dial,
+# again (the newest body + marked places): the queue of a reply, the rules at dial time, the press, the stamp of a dial and the
+# two ways the team starts a round,
 # each pinned on a word its earlier body does not have. Appended at the end only.
 #
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
@@ -416,6 +417,8 @@ CHECKS=(
   "screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)|whatsapp_ask_reply"
   "screening_v2.whatsapp_tap_press(uuid,timestamptz)|whatsapp_day_left"
   "screening_v2.stamp_phone_attempt_dial(uuid,uuid,uuid,timestamptz)|whatsapp_own_round"
+  "screening_v2.partner_press_call_now(uuid,uuid,timestamptz)|converted_inbound_only"
+  "screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)|phone_outbound_cycles"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

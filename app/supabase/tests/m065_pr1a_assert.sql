@@ -600,15 +600,23 @@ begin
     perform _m065.undo();
   exception when sqlstate 'M0650' then null; end;
 
+  -- 0268: after three rounds they are screened like after one: the limit of three is for our own calls.
+  begin
+    perform _m065.person('d', 20); e := _m065.eng_row('d', 'abandoned_no_answer', 3);
+    r := _m065.ans('n', _m065.phone(20), _m065.at(0));
+    perform _m065.chk('D row after three rounds', r->>'route' = 'bot' and (_m065.eng((r->>'engagement_id')::uuid)).cycle_number = 4, r::text);
+    perform _m065.undo();
+  exception when sqlstate 'M0650' then null; end;
+
   -- 8, 9, 10, 12, 13: M064's own match stays; the digest is added.
-  foreach s in array array['none','dialing','in_call','pending_prereqs','completed','wrong_number','cancelled','failed','cycle3','rule'] loop
+  foreach s in array array['none','dialing','in_call','pending_prereqs','completed','wrong_number','cancelled','failed','cycle50','rule'] loop
     begin
       if s = 'none' then perform _m065.person('d', 20);
       elsif s in ('dialing','in_call') then
         e := _m065.fx('d', 'eligible', 20);
         a := _m065.dial(e, 'initial', _m065.at(0, -60));
         if s = 'in_call' then perform _m065.post(a, 'call.answered', _m065.at(0, -40)); perform _m065.post(a, 'disclosure.delivered', _m065.at(0, -30)); end if;
-      elsif s = 'cycle3' then perform _m065.person('d', 20); e := _m065.eng_row('d', 'abandoned_no_answer', 3);
+      elsif s = 'cycle50' then perform _m065.person('d', 20); e := _m065.eng_row('d', 'abandoned_no_answer', 50);   -- 0268: three rounds are the limit of our own calls only
       elsif s = 'rule' then
         e := _m065.fx('d', 'abandoned_no_answer', 20);
         create or replace function screening_v2.phone_inbound_reopen_closed() returns boolean language sql immutable as 'select false';
@@ -1638,6 +1646,8 @@ begin
     if v_name = any (v_names) then
       perform _m065.chk('B had blocks ' || v_name, v_want like '%M065 inbound%');
       v_want := regexp_replace(v_want, '[ ]*?-- ▼ M065 inbound.*?-- ▲ M065 inbound[^\n]*\n', '', 'g');
+      -- The older bodies know nothing of 0268 either (its places in two of them; see the head of the rollback file).
+      v_want := regexp_replace(v_want, '\n[ ]*?-- ▼ 0268 [^\n]*?\n.*?-- ▲ 0268 [^\n]*?\n[ ]*?(?=[^ ])', ' ', 'g');
     end if;
     perform _m065.chk('B body ' || v_name, v_after->v_name->>'src' = v_want);
     perform _m065.chk('B posture ' || v_name, (v_after->v_name) - 'src' = (v_before->v_name) - 'src');

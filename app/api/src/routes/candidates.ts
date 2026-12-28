@@ -1716,21 +1716,23 @@ candidatesRouter.post(
       // application's engagement. We therefore fetch ALL non-terminal
       // engagements and FAIL CLOSED on ambiguity:
       //   * 0 non-terminal          -> fresh rescreen->arm path (below).
+      //   * a waiting one           -> not counted: a round the candidate opened by writing or ringing is dialled by
+      //                                nothing (`inbound_only`, 0256/0268); the rescreen below takes it over.
       //   * exactly 1, armable       -> arm THAT engagement in place.
       //   * exactly 1, non-armable   -> 409, never fall through to rescreen.
       //   * more than 1              -> 409, never guess which one.
       const { data: liveRows, error: existingError } = await supabase
         .from('phone_engagements')
-        .select('id,state,application_link_id,cycle_number')
+        .select('id,state,application_link_id,cycle_number,inbound_only')
         .eq('candidate_id', candidateId)
         .is('terminal_at', null);
       if (existingError) {
         res.status(503).json({ ok: false, error: 'phone_test_gate_unavailable' });
         return;
       }
-      const nonTerminal = (Array.isArray(liveRows) ? liveRows : []) as Array<{
-        id?: unknown; state?: unknown; application_link_id?: unknown; cycle_number?: unknown;
-      }>;
+      const nonTerminal = ((Array.isArray(liveRows) ? liveRows : []) as Array<{
+        id?: unknown; state?: unknown; application_link_id?: unknown; cycle_number?: unknown; inbound_only?: unknown;
+      }>).filter((row) => !(row.inbound_only === true && row.state === 'eligible'));
 
       if (nonTerminal.length > 1) {
         // Ambiguous: an owner test must never arm a pause-bypass on a guessed
@@ -1770,7 +1772,7 @@ candidatesRouter.post(
         return;
       }
 
-      // Zero non-terminal engagements: a genuinely fresh candidate. Keep the
+      // Zero non-terminal engagements (a waiting round aside): a genuinely fresh candidate. Keep the
       // original rescreen->arm path unchanged.
       const { data: rescreen, error: rescreenError } = await supabase.rpc('request_phone_rescreen', {
         p_candidate_id: candidateId,

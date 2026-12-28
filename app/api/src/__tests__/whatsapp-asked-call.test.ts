@@ -60,6 +60,16 @@ describe('migration 0268: the phone side', () => {
       'if screening_v2.phone_outbound_cycles(v_link.id) >= 3 or v_prev.cycle_number >= screening_v2.phone_cycle_max() then');
   });
 
+  it('the team has three rounds, also when it takes over one that nothing dials: Re-screen and Call now', () => {
+    expect(bodyIn(SQL, 'request_phone_rescreen')).toContain('if v_prev.inbound_only and screening_v2.phone_outbound_cycles(v_link.id) >= 3 then');
+    expect(changes('partner_press_call_now')).toEqual({ gone: [], added: [] });
+    const press = bodyIn(SQL, 'partner_press_call_now')!;
+    expect(press).toContain('elsif v_eng.inbound_only and screening_v2.phone_outbound_cycles(v_link.id) >= 3 then');
+    // both ways leave the same mark, the one phone_outbound_cycles and whatsapp_own_round read
+    expect(press).toContain("'converted_inbound_only', true");
+    for (const f of ['phone_outbound_cycles', 'whatsapp_own_round']) expect(bodyIn(SQL, f), f).toContain('converted_inbound_only');
+  });
+
   it('admission and the due row change "one automatic call a day" only, and keep two a day', () => {
     expect(changes('admit_phone_attempt')).toEqual({ gone: ["if p_kind in ('initial','no_answer_retry') then"], added: ["if p_kind in ('initial','no_answer_retry')", 'then'] });
     expect(changes('phone_due_row_dialable')).toEqual({ gone: ["and (e.state <> 'eligible' or ("], added: ["and (e.state <> 'eligible'", 'or ('] });
@@ -81,7 +91,7 @@ describe('migration 0268: the phone side', () => {
 
   it('the dialler looks again after one minute at a call that waits for our reply, and holds nothing else differently', () => {
     expect(changes('phone_route_admit')).toEqual({ gone: [], added: [
-      '-- 0268: only our reply to their request is still on its way', "when v_gate = 'wa_sending' then p_now + interval '1 minute'"] });
+      '-- 0268: only our reply to their request is still on its way', "when v_gate = 'wa_sending' and screening_v2.whatsapp_natural_on() then p_now + interval '1 minute'"] });
     expect(changes('phone_whatsapp_gate')).toEqual({ gone: [], added: [] });
   });
 
