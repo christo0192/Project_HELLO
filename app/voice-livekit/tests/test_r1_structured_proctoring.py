@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 import os
 import sys
@@ -901,7 +902,8 @@ class LeaveHelpers(HeldHelpers):
     """The API's attribute on the bridge participant.  Recall's event times are wall-clock."""
 
     def tell(self, sim: SimpleNamespace, state: str, ago: float = 0.0, emit: bool = True) -> None:
-        sim.told = max(getattr(sim, "told", 0) + 1, int((time.time() - ago) * 1000))
+        # An ``in`` may carry the very time of the ``left`` before it (a rejoin seen before the leave).
+        sim.told = max(getattr(sim, "told", 0) + (state == "left"), int((time.time() - ago) * 1000))
         sim.bridge.attributes["r1_meet_candidate"] = f"{state}:{sim.told}"
         if emit:
             sim.ctx.room.emit("participant_attributes_changed", {}, sim.bridge)
@@ -1110,6 +1112,56 @@ class TheCandidateLeavesTheCall(LeaveHelpers, StructuredSim, FaceCase):
         mark = len(sim.transcript)
         await self.tick(sim, 20)
         self.assertEqual(sim.transcript[mark:], [])
+
+
+class ThePushedValuesOfTheApi(LeaveHelpers, StructuredSim, FaceCase):
+    """The values the API pushes for a sequence of joins and leaves (the table its own test,
+    ``r1-meet-candidate-presence.test.ts``, holds it to), read by the worker in that order."""
+
+    CASES = json.loads((HERE / "tests/fixtures/r1_meet_candidate_presence.json").read_text(encoding="utf-8"))["cases"]
+
+    async def told(self, pushed: list[str]) -> SimpleNamespace:
+        """Second 60 of the table is now."""
+        sim = await self.core(self.boot_call)
+        base = int(time.time() * 1000) - 60_000
+        for value in pushed:
+            state, second = value.split(":")
+            sim.bridge.attributes["r1_meet_candidate"] = f"{state}:{base + int(second) * 1000}"
+            sim.ctx.room.emit("participant_attributes_changed", {}, sim.bridge)
+            await self.tick(sim, 1)
+        return sim
+
+    async def test_the_interview_goes_on_or_ends_as_the_table_says(self) -> None:
+        for case in self.CASES[:7]:
+            with self.subTest(case["name"]):
+                sim = await self.told(case["pushed"])
+                await self.tick(sim, 4)
+                there = case["ends"] == "in"
+                self.assertIs(sim.interview.machine.phase, R1Phase.CORE if there else R1Phase.PAUSED_DISCONNECTED)
+                self.assertEqual(self.rejoins(sim), int(there and any(v.startswith("left") for v in case["pushed"])))
+
+    async def test_every_order_and_every_skipped_push_ends_with_the_right_state(self) -> None:
+        sim = await self.core(self.boot_call)
+        interview = sim.interview
+        for case in self.CASES:
+            *early, last = case["pushed"]
+            for count in range(len(early) + 1):
+                for kept in itertools.combinations(early, count):
+                    interview._left_since, interview._left_newest = None, -1
+                    for value in (*kept, last):
+                        state, second = value.split(":")
+                        sim.bridge.attributes["r1_meet_candidate"] = f"{state}:{int(second) * 1000}"
+                        interview._left_note(sim.bridge)
+                    with self.subTest(case["name"], pushes=(*kept, last)):
+                        self.assertEqual(interview._left_out(), case["ends"] == "left")
+
+    async def test_a_left_with_the_time_of_the_in_before_it_is_ignored(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "in")
+        sim.bridge.attributes["r1_meet_candidate"] = f"left:{sim.told}"
+        sim.ctx.room.emit("participant_attributes_changed", {}, sim.bridge)
+        await self.tick(sim, 2)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
 
 
 class TheCandidateLeavesInTheOpening(LeaveHelpers, StructuredSim, FaceCase):

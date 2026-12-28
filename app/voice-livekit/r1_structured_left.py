@@ -2,9 +2,9 @@
 
 The worker's participant is the bridge page, and it stays when the candidate leaves Google Meet, so she
 went on asking an empty room.  The API replays the call's join and leave events and writes one attribute
-on the bridge participant when it is clear who the candidate is (``lib/r1/meet/candidate-presence.ts``):
-``r1_meet_candidate`` = ``left:<ms>`` or ``in:<ms>``, the newest ``<ms>`` wins.  No switch, and it does
-not depend on the media or integrity switches.
+on the bridge participant (``lib/r1/meet/candidate-presence.ts``): ``r1_meet_candidate`` = ``left:<ms>``
+once nobody who may be the candidate is in the call, or ``in:<ms>``.  The newest ``<ms>`` wins, a tie
+goes to ``in``.  No switch, and it does not depend on the media or integrity switches.
 
 ``left`` is then handled exactly as a candidate who lost the connection: what she is saying is cut, the
 phase pauses, the rejoin grace runs (counted from the leave), then ``L-REJOIN`` and the open question
@@ -93,13 +93,16 @@ class CandidateLeft:
         if meet is None or getattr(participant, "identity", None) != meet.candidate_identity:
             return
         read = parse_candidate_state(getattr(participant, "attributes", None))
-        if read is None or read[1] <= self._left_newest:
+        if read is None:
             return
-        state, self._left_newest = read
+        state, at_ms = read
+        if at_ms < self._left_newest or (at_ms == self._left_newest and not (state == "in" and self._left_out())):
+            return  # a tie goes to ``in``: a rejoin whose row came after the leave's carries its time
+        self._left_newest = at_ms
         if state == "in":
             self._left_back("in")
         elif not self._left_out():
-            self._left_gone(read[1])
+            self._left_gone(at_ms)
 
     def _left_gone(self, at_ms: int) -> None:
         conductor = self._conductor  # type: ignore[attr-defined]

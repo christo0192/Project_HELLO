@@ -8,13 +8,17 @@
  * time Recall gave the event. The structured interviewer pauses on it (r1_structured_left.py); the
  * role-play worker does not read it.
  *
- * It never guesses: when it is not clear who the candidate is, nothing is pushed and the interview goes on
- * as before. Missing a real leave is acceptable; stopping an interview with the candidate there is not.
+ * Missing a real leave is acceptable; stopping an interview with the candidate there is not. So while
+ * anybody who may be the candidate is in the call the state is `in`, and a `left` is always undone by a
+ * later `in` (never an older time, and never lost: see the push).
  *
  * Its own path (no switch): it does not depend on `R1_MEET_MEDIA_REQUIRED` or the integrity watcher, and
  * its attribute is never part of the media push. A failed push throws a closed code, so the queue retries
- * the job (its own step is safe to run again); a room or bridge that is not there is nothing to tell.
+ * the job (its own step is safe to run again). A room or bridge that is not there is nothing to tell (every
+ * interview starts so), except an `in` after somebody left: the worker may still hold a `left`, so that
+ * job fails too and tells it when the bridge is back.
  */
+import { R1MeetJobError } from './jobs.js';
 import type { R1MeetMediaPushAnswer } from './media.js';
 import type { R1MeetParticipantEventRow } from './runtime-store.js';
 
@@ -22,11 +26,15 @@ import type { R1MeetParticipantEventRow } from './runtime-store.js';
 export const R1_MEET_CANDIDATE_ATTRIBUTE = 'r1_meet_candidate';
 /** Write, read again, write again: at most this many writes per event. */
 export const R1_MEET_CANDIDATE_PUSH_PASSES = 3;
+/** The closed code of an `in` that could not be told and may have to undo a `left`. */
+export const R1_MEET_CANDIDATE_NO_BRIDGE = 'r1_meet_candidate_no_bridge';
 
 export interface R1MeetCandidatePresence {
   readonly state: 'in' | 'left';
-  /** Recall's time of the event that made it so (epoch ms). */
+  /** Recall's time (epoch ms): of the leave that emptied the call, or of the newest row for `in`. */
   readonly atMs: number;
+  /** Somebody who counts has left before: a `left` may have been pushed. */
+  readonly someoneLeft: boolean;
 }
 
 /** The port: sets `attributes` on the session room's bridge participant (media-ports.ts `push`). */
@@ -52,13 +60,14 @@ function inEventOrder(newestDeliveryFirst: readonly PresenceEvent[]): { event: P
 }
 
 /**
- * Whether the candidate is in the call after all the rows (newest delivery first), or null when that is
- * not clear. The people present are replayed in event-time order, the bot and rows without an id apart:
- *  - one person who is not the Meet host: the candidate, in;
- *  - two or more of them: not clear;
- *  - none: the candidate has left when such a person was there before, whether or not a host stays;
- *  - only hosts were ever there: the one host is the candidate (a call with nobody else to interview).
- * A person whose leave came without any join is ignored: nothing says they are not back.
+ * Whether the candidate is in the call after all the rows (newest delivery first), or null when nobody who
+ * counts was there yet or a "left" has no time. The people present are replayed in event-time order, the
+ * bot and rows without an id apart. Everybody counts except a Meet host once a guest was seen (only hosts
+ * ever: a call with nobody else to interview):
+ *  - somebody who counts is there: in. Of several, any may be the candidate;
+ *  - nobody, and one was there before: left, at the time of the leave that emptied the call.
+ * An `in` carries the time of the newest row of anybody, so it is never older than a `left` that fewer
+ * rows gave. A leave without any join is otherwise ignored: nothing says they are not back.
  */
 export function r1MeetCandidatePresence(
   events: readonly PresenceEvent[],
@@ -66,23 +75,30 @@ export function r1MeetCandidatePresence(
 ): R1MeetCandidatePresence | null {
   const here = new Map<number, boolean>(); // participant id -> is the Meet host
   let guestSeen = false;
-  let now: { state: 'in' | 'left' | null; who: number | null; atMs: number | null } = { state: null, who: null, atMs: null };
+  let someoneLeft = false;
+  let newestMs: number | null = null;
+  let emptiedMs: number | null = null;
+  const counting = (): number => [...here.values()].filter((host) => !guestSeen || !host).length;
   for (const { event, atMs } of inEventOrder(events)) {
     const id = event.participantId;
     if (id === null || id === botParticipantId) continue;
+    newestMs = atMs ?? newestMs;
     if (event.type === 'join') {
       if (here.has(id)) continue;
       here.set(id, event.isHost === true);
       guestSeen ||= event.isHost !== true;
-    } else if (!here.delete(id)) {
       continue;
     }
-    const people = [...here].filter(([, host]) => !guestSeen || !host).map(([who]) => who);
-    const state = people.length === 0 ? 'left' : people.length === 1 ? 'in' : null;
-    const who = people.length === 1 ? people[0]! : null;
-    if (state !== now.state || who !== now.who) now = { state, who, atMs };
+    const before = counting();
+    here.delete(id);
+    const after = counting();
+    someoneLeft ||= after < before;
+    if (after === 0 && before > 0) emptiedMs = atMs;
   }
-  return now.state === null || now.atMs === null ? null : Object.freeze({ state: now.state, atMs: now.atMs });
+  const state = counting() > 0 ? 'in' : 'left';
+  const at = state === 'in' ? newestMs : emptiedMs;
+  if (at === null || (state === 'left' && !someoneLeft)) return null;
+  return Object.freeze({ state, atMs: at, someoneLeft });
 }
 
 /** Tell the room of `sessionId` (see the header). `read` returns the state the rows hold now. */
@@ -94,7 +110,10 @@ export async function pushR1MeetCandidatePresence(
   let state = await read();
   for (let pass = 0; state !== null && pass < R1_MEET_CANDIDATE_PUSH_PASSES; pass += 1) {
     const written = `${state.state}:${state.atMs}`;
-    if ((await deps.push(sessionId, { [R1_MEET_CANDIDATE_ATTRIBUTE]: written })) === 'no_bridge') return;
+    if ((await deps.push(sessionId, { [R1_MEET_CANDIDATE_ATTRIBUTE]: written })) === 'no_bridge') {
+      if (state.state === 'in' && state.someoneLeft) throw new R1MeetJobError(R1_MEET_CANDIDATE_NO_BRIDGE);
+      return;
+    }
     state = await read(); // a newer row may have landed meanwhile
     if (state !== null && `${state.state}:${state.atMs}` === written) return;
   }
