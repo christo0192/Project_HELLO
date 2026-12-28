@@ -780,6 +780,42 @@ class HeldAnswerAroundAnIdentityLine(HeldHelpers, StructuredSim, IdentCase):
         self.assertEqual((CARRY_ON_LINE in said) + len(self.asked(sim, mark)), 1, said)
         self.assertEqual(self.held_rows(sim), [], "words begun before her remark are never excluded")
 
+    async def test_a_pause_before_the_first_words_came_is_the_same_speech(self) -> None:
+        sim, mark = await self.lips()
+        self.silent(sim)  # their transcript is a second or two behind
+        await self.tick(sim, 1, step=0.25)
+        self.speaking(sim)
+        await self.tick(sim, 2, step=0.25)
+        self.final(sim, ANSWER)
+        sim.session.release()
+        await self.settle()
+        self.silent(sim)
+        await self.commit(sim, ANSWER)
+        await self.ends(sim, lips="still", le=1)
+        self.assertEqual(self.held_rows(sim), [])
+        self.assertEqual(self.asked(sim, mark), [self.topics[1]["question"]])
+
+    async def test_a_noise_as_the_line_starts_does_not_let_later_words_count(self) -> None:
+        async def boot() -> SimpleNamespace:
+            return await self.boot_ident("on", extra_env=QUIET_OPENING)
+        sim = await self.core(boot)
+        sim.session.manual = True
+        self.speaking(sim)
+        self.ipacket(sim, face="mismatch", fe=1)
+        for _ in range(24):
+            await self.tick(sim, 0.25, step=0.25)
+            if self.ident_said(sim):
+                break
+        self.silent(sim)  # a cough: no transcript
+        sim.session.release()
+        sim.session.manual = False
+        await self.ibeat(sim, 4, step=0.25, face="mismatch", fe=1)
+        await self.says(sim, ANSWER, seconds=5)  # the wrong face is still there
+        self.ipacket(sim, face="ok", fe=1)
+        await self.ibeat(sim, 10, step=0.25, face="ok", fe=1)
+        self.assertEqual([row["transcript_turn_index"] for row in self.held_rows(sim)], [self.index_of(ANSWER)])
+        self.assertIsNone(self.row_of(sim)["first_turn"])
+
     async def wrong_face(self) -> tuple[SimpleNamespace, int]:
         async def boot() -> SimpleNamespace:
             return await self.boot_ident("on", extra_env=QUIET_OPENING)

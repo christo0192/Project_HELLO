@@ -45,6 +45,9 @@ _log = StructuredLogger("r1")
 TOPIC_PHASES = frozenset({R1Phase.INTRO, R1Phase.QUALIFY, R1Phase.CORE, R1Phase.WRAPUP})
 # Words said while the held ones were being read are read with them: at most this many readings.
 READINGS_MAX = 3
+# Speech that starts again within this has the same words still on their way (a transcript is a second
+# or two behind a pause); later, with none come, what was heard before was a noise.
+SAME_SPEECH_SECONDS = 2.0
 _IDENTITY = "identity"
 _RULE_OF_MARKER = {marker_for(rule): rule for rule in LINES}
 _NOT_REMARKS = frozenset({
@@ -86,6 +89,7 @@ class HeldAnswers:
         self._held_task: tuple[str, asyncio.Future[Any]] | None = None
         self._held_answered: set[int] = set()  # rows already counted: a late commit decides nothing
         self._held_remark_handles: dict[str, tuple[str, str]] = {}
+        self._held_quiet_at = 0.0  # when the candidate last stopped speaking
         self._held_new_remarks()
 
     def _held_new_remarks(self) -> None:
@@ -153,6 +157,18 @@ class HeldAnswers:
             self._held_checks.add(_RULE_OF_MARKER[marker])
         if not self._held_remarked:
             self._held_remarked, self._held_carry = True, carry
+
+    def _on_user_state_changed(self, event: Any) -> None:
+        was_speaking = self._user_state == "speaking"  # type: ignore[has-type]
+        super()._on_user_state_changed(event)  # type: ignore[misc]
+        speaking = self._user_state == "speaking"
+        if was_speaking and not speaking:
+            self._held_quiet_at = self._clock()  # type: ignore[attr-defined]
+        elif speaking and not was_speaking and self._held_carry:
+            row = self._open_row  # type: ignore[attr-defined]
+            if not (row is not None and row.parts) \
+                    and self._clock() - self._held_quiet_at > SAME_SPEECH_SECONDS:  # type: ignore[attr-defined]
+                self._held_carry = False  # a new speech, begun after the remark
 
     def _held_state_bad(self) -> bool:
         """An identity remark was said and what it was about is still wrong now."""
