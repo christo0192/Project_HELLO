@@ -24,6 +24,8 @@ export interface CallTimeAsked {
   day: boolean;
   /** The sentences of the turn that are not about the time of the call. */
   rest: string[];
+  /** A clear wish for the call ("can you call me at 7?"), not only a time that fits ("evening is best"). */
+  sure: boolean;
 }
 
 /** More Hindi words in Devanagari, for the sentences around a time. */
@@ -40,37 +42,60 @@ const MORE_HINDI: Readonly<Record<string, string>> = Object.freeze({
 const DOUBT = new RegExp('\\b(?:' + [
   'shifts?', 'salary', 'pay|paid|payment|stipend|incentives?', 'join\\w*', 'results?', 'notice', 'experience|exp', 'years?|yrs?|saal|months?|mahin\\w+|weeks?|hafte',
   'interviews?', 'rounds?', 'training|batch(?:es)?|courses?|class(?:es)?|exams?|tests?', 'holidays?|chutti|leaves?|off', 'working|hours|office (?:is|time|timings?|opens?|kab|kitne|start)',
-  'jobs?', 'part time|full time|hybrid|remote', 'lunch|dinner|breakfast', 'train|bus|flight', 'lpa|lakhs?|ctc|percent|rupees|rs|cgpa|marks|age',
+  'jobs?', 'part time|full time|hybrid|remote', 'lunch(?! (?:time|hour))|dinner|breakfast', 'train|bus|flight', 'lpa|lakhs?|ctc|percent|rupees|rs|cgpa|marks|age',
   'cv|resume|documents?|docs|details?|jd|link|address|location|offer|selection|selected|mail|email|send\\w*|sent|share|bhej\\w*', 'apply|application', 'decide|think',
   'come|visit|walk ?in|reach\\w*|aana|pahunch\\w*', 'why (?!not|dont we)|kyun|kyu|kyon', '(?:option|number|point|question|stage|grade|level|semester|floor|flat) \\d+',
   // the past, and what always happens
-  'did|was|were|had|been|told|said|called|missed|received|came|yesterday|last|tha|thi|the_|aaya|aayi|kaha|bola|bataya|since|hota|hoti|hote|padta|padti|milti|milta|karni|starts?|end|ends|started|finish\\w*|shuru|khatam',
+  'did|was|were|had|been|told|said|called|phoned|rang|spoke|i read|read it|talked|discussed|missed|received|came|yesterday|last|tha|thi|the_|aaya|aayi|kaha|bola|bataya|since|hota|hoti|hote|padta|padti|milti|milta|karni|starts?|end|ends|started|finish\\w*|shuru|khatam',
   // a call taken back, a call that was, talks with others, their own phone
-  'cancel\\w*|remove|delete|withdraw\\w*|scrap|hata\\w*|stop|avoid', '(?:forget|drop|skip|leave) (?:\\d|the|that|this|my|it|tomorrows|todays)', 'rehne', 'nobody|no one', 'kiya|kiye|gaya|got|cut', '(?<!your )people|log|logon|family|cousin|uncle|aunty|parents|kisi', '(?<!free |available )all day|din bhar|phone (?:par|pe) baat kar(?:ta|ti|na|ni)\\b', 'new phone|new one|broke|band rahega|switched', '(?:any ?time )?except', '(?:by|till|until|before|tak) .*(?:after (?:that|it)|uske baad)', 'overtime|late ho|i am late|dangerous|safe',
+  'cancel\\w*|remove|delete|withdraw\\w*|scrap|hata\\w*|stop|avoid', '(?:forget|drop|skip|leave) (?:\\d|the|that|this|my|it|tomorrows|todays)', 'rehne', 'nobody|no one', 'kiya|kiye|gaya|got|cut', '(?<!your )people|log|logon|family|cousin|uncle|aunty|parents|kisi', '(?<!free |available )all day|din bhar|phone (?:par|pe) baat kar(?:ta|ti|na|ni)\\b', 'new phone|new one|broke|band rahega|switched', '(?:be|am|stay|sit) on (?:the )?(?:phone|call|calls)', 'overtime|late ho|(?:i am|im) late|dangerous|safe',
+  'some ?one|some ?body|any ?one|women|girls|ladies|freshers', 'get up|wake|sleep|go home|utht\\w*|sota|soti', 'do (?:i|we) get', '(?:can|may|shall|should) i (?:confirm|tell|let|answer|decide)', 'let me (?:discuss|think|check|ask|see|talk)',
+  'let you know|tell you|bata(?:unga|ungi|ta hoon|ta hu|ti hoon|ti hu)|bata (?:dunga|dungi|doge|dogi)', '\\d to \\d+ (?:fine|ok|okay|good) for you', 'bhi (?:available|free|open)',
+  // talks and calls with somebody else: "talk to my family", "Rahul se baat", "Priya ko call", "call my cousin"
+  '(?:talk|talking|speak|speaking|discuss|connect|baat) (?:to|with) (?!you\\b|u\\b|me\\b|us\\b|christy\\b)\\w+', '(?:call|phone|ring) (?:my|our|his|her|their) (?!(?:phone|number|mobile|other|new|second|back)\\b)\\w+',
   // how long, how many
   'how (?:long|many|much)|kitn[ai]|der|duration|take|takes|lagega|lagta|minutes|calls',
   // other people
   'hr|manager|recruiter|team|customers?|clients?|leads|learners?|students?|company|companies|firm|wife|husband|brother|sister|bhai ko|friends?|dost|father|mother|papa|mummy|mom|dad|doctor|him|her|them|she|he|they',
   // their own calls and plans, and calls they would make
-  '(?:another|other|different|dusr[ai]|doosr[ai]|ek aur) (?:call|meeting|phone)', '(?:have|having|attend\\w*|in|on|mera|meri) (?:an? |my )?(?:\\w+ )?(?:call|meeting)', 'i (?:can|will|could|should|may|ll) (?:call|ring|phone)',
+  '(?:another|other|different|dusr[ai]|doosr[ai]|ek aur) (?:call|meeting|phone)', '(?:have|having|attend\\w*|in|on|mera|meri) (?!(?:the|this|our|your) )(?:an? |my )?(?:\\w+ )?(?:call|meeting)', 'i (?:can|will|could|should|may|ll) (?:call|ring|phone)',
   '(?:can|could|shall|should|may|when|if|will) i (?:call|ring|phone)', 'i call', 'ill (?:call|ring|phone)', '(?:call|phone) karna (?:hoga|hai|padega)', 'main (?:\\w+ ){0,3}(?:call|phone) kar\\w*(?:unga|ungi|u|un)', 'work from home|wfh', 'speak to someone',
 ].join('|') + ')\\b');
 
-const CALL = /\b(?:call|phone|ring|baat|talk|speak|connect|discuss)\b/;
+/** "Rahul se baat", "Priya ko call", "भाई को कॉल": a talk with somebody else. Not "aap se", "Tuesday ko", "6 baje se". */
+const WITH_OTHERS = /(?:^| )(?!(?:aap|tum|mujh|hum|christy|baje|am|pm|phir|fir|aaram|subah|dopahar|shaam|raat|aaj|kal|parso|din|weekend|date|time|wapas|ghar|office|yahan|number|[a-z]+day|[a-z]+wa?r|[a-z]+vaar|\d+) )\S+ (?:se (?:\S+ ){0,3}baat|ko (?:\S+ ){0,3}(?:call|phone))(?: |$)/;
+const CALL = /\b(?:call|calling me|phone|ring|baat|talk|speak|connect|discuss)\b/;
 /** "When can you ...", "tell me when you will ...", "kab", "what time": a question about when, not "when you call". */
-const ASKS_WHEN = /\bwhen (?:is|are|s|can|could|will|would|shall|should|do|does|may)\b|\bwhens\b|\b(?:tell|know|ask|confirm|say|share)(?: me| us)? when\b|\b(?:what|which) time\b|\bkab\b(?! (?:se|bhi)\b)|\bkitne baje\b|\b(?:kis|kaunse|kaun se|konse) time\b|\bcall (?:ka|ki) time\b|\bcall timing kya\b|\btime kya\b/;
+const ASKS_WHEN = /\bwhen (?:exactly )?(?:is|are|s|can|could|will|would|shall|should|do|does|may)\b|\bwhens\b|\b(?:tell|know|ask|confirm|say|share)(?: me| us)? when\b|\b(?:what|which) time\b|\bkab\b(?! (?:se|bhi)\b)|\bkitne baje\b|\b(?:kis|kaunse|kaun se|konse) time\b|\bcall (?:ka|ki) time\b|\bcall timing kya\b|\btime kya\b/;
 const DOES = /\b(?:can|could|shall|may|should|would|lets|let|chance)\b.*\b(?:do|make|keep|set|fix|have (?:it|a (?:call|chat|slot)))\b|\bmake it\b|\b(?:kar|karo|kare|karen|karein|ho|rakh|mil|de|kr)\b.*\b(?:sakt\w+|skt\w+|pao\w*|paye\w*|payega|lo|loge|logi|doge|dogi|dena|lena|lijiye|dijiye|len|lein|jaye|jayega|jaega)\b|\b(?:rakho|rakhte|rakhen|rakhein|karte)\b/;
+/** "Try me at 8", "kal 1 baje try karo". */
+const TRY = /\btry (?:again|me|kar\w*|calling)\b/;
 const MOVES = /\b(?:move|moved|reschedule|postpone|prepone|push|change|badal\w*|badha\w*|late|delay|aage|peeche)\b/;
 const MOVES_WHAT = /\b(?:reschedule|postpone|prepone)\b|\b(?:it|call|time|timing|slot|day|din|baat)\b/;
 const OTHER_TIME = /\b(?:another|other|different|else|dusra|doosra|dusre|aur|alternate|new|naya) (?:time|timing|slot|day|din)\b/;
 const INSTEAD = /\b(?:instead|ki jagah|ke bajaye|rather)\b/;
-const WEAK = /\b(?:about|ok|okay|fine|good|possible|works?|suits?|chalega|chalegi|theek|thik|sahi|better|best|prefer|prefered|preferred|fixed|locked|confirm|confirmed|booked|booking|final|done|pakka|window|perfect|great|free|available)\b/;
+const WEAK = /\b(?:about|ok|okay|alright|fine|good|possible|works?|suits?|chalega|chalegi|theek|thik|sahi|better|best|prefer|prefered|preferred|fixed|locked|confirm|confirmed|booked|booking|final|done|pakka|window|perfect|great|free|available|slots?)\b/;
 /** "Can you call now?": the call itself, not a time for it. */
 const NOW_CALL = /\b(?:call|talk|speak|baat|phone|ring)\b(?: \w+){0,3} (?:now|abhi|immediately)\b|\b(?:now|abhi)(?: \w+){0,2} (?:call|talk|speak|baat|phone|ring)\b/;
 const NEGATIVE = /\b(?:not|nahi|mat|dont|cant|cannot|couldnt|wont|isnt|never|no|na|unable|busy)\b/;
 /** Her words speak of the call, not of the calls of the job. */
 const ABOUT_CALL = /\bcall (?:you|me|now|tomorrow|then|kar|karun|karungi)\b|\b(?:a|the|my|your|our|this) call\b|\b(?:shall i|i can|i ll|i will|ill|which time|other times|see times)\b|\baapko\b.*\bcall\b|कॉल/;
 const ABOUT_JOB = /\b(?:shift|working|office|timings?|weeks?|days|salary|training)\b/;
+
+/** "Any time except 5", "5 ke alawa": which time they want is not said. */
+const EXCEPT = /\b(?:except|excluding|other than|apart from|but not|alawa|siwa\w*|chhod\w*|chod kar)\b/;
+/** "Office till 6, call me after that": after 6. */
+const AFTER_THAT = /\b(?:after (?:that|it|this)|us ?ke baad)\b/;
+/** A clear wish for this call. */
+const TO_US = /\b(?:me|mujhe?|mujhko|we|us|hum|hume|you|u|aap|tum|please|kar\w*|lena|kijiye|lijiye|dijiye|sakt\w+)\b|(?:^|so |then |and |tab |toh )(?:call|ring|phone)\b/;
+/** Her question asks for a time that is not one for the call: "What time does your office close?" */
+const ASKS_TIME = /\b(?:(?:what|which) (?:time|days?|hours?)|when|kab|kitne baje|how late|till what|until what)\b|\b(?:your|aapk[aie]|current)\b.*\b(?:hours?|timings?|shift|office|class(?:es)?|exam|college)\b/;
+const ASKS_CALL = /\b(?:call\w*|phone|talk|speak|baat|chat|connect|free|available|suits?|convenient|prefer|works?|good time|time (?:is )?(?:ok|okay|good|best))\b(?! (?:hours?|timings?|days))|कॉल|फोन|फ़ोन/;
+
+/** Behind "till 6 / done by 6" the call can come; behind "an exam at 3" nobody knows when. */
+const OVER_AT = /\b(?:till|until|by|before|tak|over|ends?|finish\w*|free|done|khatam|khtm|off|home|ghar|leave|close[sd]?)\b/;
+/** "Sorry 6", "no wait, 6 pm", "nahi 6": another time in place of the one just named. */
+const RATHER = /^(?:(?:no|nahi|sorry|oops|actually|wait|matlab|i mean|make that|typo) )+(?=\S)/;
 
 const NUMBER = /^\d{1,2}(?::\d{2})?$/;
 const DAY = /^(?:today|tomorrow|aaj|kal|parso|tonight|(?:sun|mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?)(?:day)?|itwar|somwar|mangalwar|budhwar|guruwar|shukrawar|shaniwar)$/;
@@ -82,13 +107,15 @@ const HOUR_WORD = /^(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|t
 /** A number with no am, pm or baje is a time only before one of these, or at the end ("is 6 ok", not "5 lpa", "2 seats"). */
 const AFTER_NUMBER = /^(?:am|pm|baje|oclock|to|se|and|aur|or|ya|then|instead|rather|please|in|on|at|for|if|ok|okay|fine|good|better|best|possible|works?|suits?|would|will|be|is|can|could|hai|ho|ko|ke|ki|par|pe|tak|baad|kar\w*|rakh\w*|call|sir|maam|maybe|chalega|chalegi|theek|thik|sahi|rahega|kya|free|available|right|hour|ghante|min|days?|din)$/;
 
+const doubted = (line: string): boolean => DOUBT.test(line) || WITH_OTHERS.test(line);
+
 /** One sentence as plain small words; Hindi in Latin letters. */
 function wordsOf(sentence: string): string[] {
   const s = sentence.normalize('NFKC').toLowerCase()
     .replace(/[०-९]/g, (d) => String(d.charCodeAt(0) - 0x0966))
     .replace(/['`‘’‛ʼ´]/g, '')
     .replace(/(?<![a-z])([ap])\.\s?m\b\.?/g, '$1m')
-    .replace(/\bo clock\b/g, 'oclock')
+    .replace(/\bo clock\b/g, 'oclock').replace(/(\d) ?-?ish\b/g, '$1')
     .replace(/\bhalf past (\w+)/g, 'saadhe $1 baje').replace(/\bquarter past (\w+)/g, 'sawa $1 baje').replace(/\bquarter to (\w+)/g, 'paune $1 baje')
     .replace(/\b(?:around |at )?noon\b/g, ' 12 pm ')
     .replace(/(\d)\s*[:.]\s*(\d{2})(?!\d)/g, '$1:$2')
@@ -109,6 +136,7 @@ function timeWords(words: readonly string[], moves: boolean): string[] {
     const t = words[i]!;
     const next = words[i + 1];
     if (t === 'day' && next === 'after' && words[i + 2] === 'tomorrow') { out.push('day', 'after', 'tomorrow'); i += 2; continue; }
+    if ((t === 'after' || t === 'in') && /^an?$/.test(next ?? '') && words[i + 2] === 'hour') { out.push(t, 'one', 'hour'); i += 2; continue; }
     // "from 5 to 6" of a call that is moved: only where it goes to
     if (moves && t === 'from' && NUMBER.test(next ?? '')) { i += 1; while (/^(?:am|pm|baje|oclock)$/.test(words[i + 1] ?? '')) i += 1; continue; }
     // "5 ki jagah 6", "6 instead of 5", "6 rather than 5"
@@ -126,7 +154,7 @@ function timeWords(words: readonly string[], moves: boolean): string[] {
 
 const PARTS_AT = /[,;]|\b(?:but|lekin|so)\b|\band(?= when\b)|\b(?:and|aur)(?= (?:please |then |phir )?(?:(?:call|phone|ring) me|make it|\d{1,2} baje (?:call|phone))\b)|(?<!\b(?:when|time) )\b(?=(?:can|could|will) (?:you|we|u)\b|(?:how|what) about\b|please call\b|kya\b)/i;
 
-type Found = { when: CallTimeAsked['when']; day: boolean };
+type Found = { when: CallTimeAsked['when']; day: boolean; sure: boolean };
 
 /**
  * One sentence, or a part of one. `about`: the talk is about the call (true), about the job (false), or neither. `job`:
@@ -136,7 +164,7 @@ function readPart(words: readonly string[], question: boolean, about: boolean | 
   let line = words.join(' ');
   // "shift it to 7", "call shift kar do": moved, not the shift of the job
   line = line.replace(/\bshift (?=(?:it|the call|this|that|kar|karo|kr|to)\b)/g, 'move ').replace(/\b(can|could) (we|you) shift\b/g, '$1 $2 move');
-  if (line === '' || DOUBT.test(line) || (NOW_CALL.test(line) && !NEGATIVE.test(line))) return null;
+  if (line === '' || doubted(line) || (NOW_CALL.test(line) && !NEGATIVE.test(line))) return null;
   const said = line.split(' ');
   const lone = (t: string, i: number): boolean => {
     const next = said[i + 1];
@@ -144,23 +172,79 @@ function readPart(words: readonly string[], question: boolean, about: boolean | 
   };
   if (said.some(lone)) return null;
   const call = CALL.test(line);
+  if (EXCEPT.test(line)) return call || (about === true && WEAK.test(line) && !/\bwork\b/.test(line)) ? { when: null, day: false, sure: call } : null;
   const moves = MOVES.test(line);
   const kept = timeWords(said, moves);
   const hasTime = kept.some((t) => NUMBER.test(t) || DAY.test(t) || PART.test(t) || UNIT.test(t) || HOUR_WORD.test(t));
-  const strong = call || ((DOES.test(line) || (moves && MOVES_WHAT.test(line)) || INSTEAD.test(line)) && about !== false);
+  const strong = call || ((DOES.test(line) || TRY.test(line) || (moves && MOVES_WHAT.test(line)) || INSTEAD.test(line)) && about !== false);
+  const sure = strong && (!call || TO_US.test(line) || question);
   const onlyTime = question && !job && said.every((t) => kept.includes(t));
   if (job && !strong && (kept.includes('to') || kept.includes('se'))) return null;
-  if (hasTime && !NEGATIVE.test(line) && (strong || ((WEAK.test(line) || onlyTime) && about === true))) {
+  if (hasTime && !NEGATIVE.test(line) && (strong || (((WEAK.test(line) && !(/\b(?:fixed|locked|booked)\b/.test(line) && !kept.some((t) => NUMBER.test(t)))) || onlyTime) && about === true))) {
     const wish = readTimeWish(`call ${kept.join(' ')}`, now);
     const day = kept.some((t) => DAY.test(t) || MONTH.test(t));
-    if (wish.k !== 'none' && wish.k !== 'ask') return { when: wish, day };
+    // "can we do 10 to 7?": six hours or more are working hours
+    if (!call && wish.k === 'win' && NUMBER.test(kept[0]!) && (kept.includes('to') || kept.includes('se')) && Number(wish.to.slice(8, 10)) - Number(wish.from.slice(8, 10)) >= 6) return null;
+    if (!call && !moves && wish.k === 'at' && /\b(\d{1,2}) (?:to|se) (?!\1)\d{1,2}\b/.test(line)) return null;
+    if (wish.k !== 'none' && wish.k !== 'ask') return { when: wish, day, sure };
     // a time that cannot be read as one: the list, only where the time itself is sure
-    return day || kept.some((t) => /^(?:am|pm|baje|\d{1,2}:\d{2})$/.test(t)) ? { when: null, day } : null;
+    return day || kept.some((t) => /^(?:am|pm|baje|\d{1,2}:\d{2})$/.test(t)) ? { when: null, day, sure } : null;
   }
-  if (ASKS_WHEN.test(line) && (call || (about === true && DOES.test(line)))) return { when: null, day: false };
+  if (ASKS_WHEN.test(line) && (call || (about === true && DOES.test(line) && !/\bkab tak\b/.test(line)))) return { when: null, day: false, sure: true };
   if (about === false && !call) return null;
-  if ((moves && MOVES_WHAT.test(line) && !NEGATIVE.test(line)) || OTHER_TIME.test(line)) return { when: null, day: false };
+  if ((moves && MOVES_WHAT.test(line) && !NEGATIVE.test(line)) || OTHER_TIME.test(line)) return { when: null, day: false, sure: true };
   return null;
+}
+
+/** "I'm in office till 6, call me after that": `head` is everything before "after that". Null: not that. */
+function afterThat(head: readonly string[], line: string, now: string): Found | null {
+  const m = AFTER_THAT.exec(line);
+  if (m === null || !CALL.test(line)) return null;
+  // who calls whom: "call me after that", not "I call my brother after that"
+  const before = [...line.slice(0, m.index).matchAll(new RegExp(CALL.source, 'g'))].at(-1)?.index;
+  const own = before === undefined ? line.slice(m.index) : [...line.slice(0, before).split(' ').filter((t) => t !== '').slice(-2), line.slice(before)].join(' ');
+  if (doubted(own) || NEGATIVE.test(own)) return null;
+  const kept = timeWords([...head, ...line.slice(0, m.index).split(' ')], false)
+    .filter((t) => NUMBER.test(t) || DAY.test(t) || PART.test(t) || /^(?:am|pm|baje|oclock)$/.test(t));
+  const over = OVER_AT.test([...head, line.slice(0, m.index)].join(' '));
+  const wish = over && kept.filter((t) => NUMBER.test(t)).length === 1 ? readTimeWish(`call after ${kept.join(' ')}`, now) : null;
+  return wish !== null && wish.k === 'win' ? { when: wish, day: kept.some((t) => DAY.test(t)), sure: true } : { when: null, day: false, sure: true };
+}
+
+/** "No wait, I can't at 1" behind "can we do 1?": that time is not asked for any more. */
+function refuses(words: readonly string[], when: CallTimeAsked['when'], now: string): boolean {
+  const line = words.join(' ');
+  if (when?.k !== 'at' || !NEGATIVE.test(line)) return false;
+  const kept = timeWords(words, false);
+  const wish = readTimeWish(`call ${kept.join(' ')}`, now);
+  return wish.k === 'at' && (wish.slot === when.slot || (!kept.some((t) => DAY.test(t)) && wish.slot.slice(8) === when.slot.slice(8)));
+}
+
+/** "Sorry 6" behind "can we do 5?". Undefined: not that; null: another time, but not a sure one. */
+function corrects(words: readonly string[], now: string): CallTimeAsked['when'] | undefined {
+  const line = words.join(' ');
+  const m = RATHER.exec(line);
+  if (m === null) return undefined;
+  const left = line.slice(m[0].length).split(' ').filter((t) => t !== 'at' && t !== 'on');
+  if (!left.some((t) => NUMBER.test(t) || DAY.test(t)) || timeWords(left, false).length !== left.length) return undefined;
+  const wish = readTimeWish(`call ${left.join(' ')}`, now);
+  return wish.k === 'at' && !/\bnahi\b/.test(m[0]) ? wish : null;
+}
+
+/** Does one of these later messages take the time back? */
+export function takenBack(later: readonly string[], when: CallTimeAsked['when'], nowIso: string): boolean {
+  try {
+    return later.some((t) => sentences(t).some(({ s }) => s.split(PARTS_AT).some((x) => refuses(wordsOf(x), when, nowIso) || corrects(wordsOf(x), nowIso) !== undefined)));
+  } catch {
+    return false;
+  }
+}
+
+/** Her last message ends in a question for a time that has nothing to do with the call. */
+export function asksOtherTime(hers: string | null): boolean {
+  const last = hers === null ? undefined : sentences(hers).at(-1);
+  const line = last?.q === true ? wordsOf(last.s).join(' ') : '';
+  return ASKS_TIME.test(line) && !ASKS_CALL.test(line);
 }
 
 const sentences = (text: string): Array<{ s: string; q: boolean }> => text
@@ -175,25 +259,40 @@ const sentences = (text: string): Array<{ s: string; q: boolean }> => text
 export function callTimeAsked(messages: readonly string[], before: string | null, nowIso: string, open = false): CallTimeAsked | null {
   try {
     const hers = before === null ? '' : before.toLowerCase();
-    let about: boolean | null = before === null || ABOUT_CALL.test(hers) ? true : ABOUT_JOB.test(hers) ? false : open ? true : null;
+    let about: boolean | null = asksOtherTime(before) ? false : before === null || ABOUT_CALL.test(hers) ? true : ABOUT_JOB.test(hers) ? false : open ? true : null;
     let job = false;
-    let time: Found | null = null;
+    let time = null as Found | null;
     let list: Found | null = null;
     const rest: string[] = [];
+    let head: string[] = [];
     for (const text of messages) {
       if (typeof text !== 'string') continue;
       for (const { s, q } of sentences(text)) {
         const words = wordsOf(s);
-        const doubt = DOUBT.test(words.join(' '));
+        const doubt = doubted(words.join(' '));
         if (CALL.test(words.join(' ')) && !doubt) about = true;
-        let found = readPart(words, q, about, job, nowIso);
-        if (found === null || found.when === null) {
+        if (time !== null && refuses(words, time.when, nowIso)) {
+          time = null;
+          list = { when: null, day: false, sure: true };
+        }
+        const earlier = time as Found | null;
+        const other: CallTimeAsked['when'] | undefined = earlier === null ? undefined : corrects(words, nowIso);
+        if (earlier !== null && other !== undefined) {
+          list = { when: null, day: false, sure: true };
+          time = other === null ? null : { when: other, day: earlier.day, sure: true };
+          continue;
+        }
+        const later = afterThat(head, words.join(' '), nowIso);
+        head = words;
+        let found = later ?? readPart(words, q, about, job, nowIso);
+        if (later === null && (found === null || found.when === null)) {
           // "5 won't work, can we do 6:30?", "in a meeting now, can you call at 4": the part that can be read. Beside
           // words about something else only a clear request for the call counts
           const parts = s.split(PARTS_AT).filter((x) => /[\p{L}\p{N}]/u.test(x));
           for (let i = parts.length - 1; i >= 0 && parts.length > 1; i -= 1) {
-            const own = readPart(wordsOf(parts[i]!), q, doubt ? null : about, job || doubt, nowIso);
+            let own = readPart(wordsOf(parts[i]!), q, doubt ? null : about, job || doubt, nowIso);
             if (own === null || (own.when === null && found !== null)) continue;
+            if (parts.slice(i + 1).some((x) => refuses(wordsOf(x), own!.when, nowIso)) || corrects(wordsOf(parts.slice(i + 1).join(' ')), nowIso) !== undefined) own = { when: null, day: false, sure: true };
             if (doubt) rest.push(parts.filter((_, j) => j !== i).join(' '));
             found = own;
             if (own.when !== null) break;
@@ -216,6 +315,8 @@ export function callTimeAsked(messages: readonly string[], before: string | null
 
 /** Her last fixed text asks something that is not about a time, or a press has a call on its way: that comes first, as before. */
 const OTHER_QUESTION = /^(?:confirm_no|confirm_stop|lexy_|nat_role|tap_calling|tap_soon)/;
+/** "I'll call you soon", "I'll call you tomorrow": they have asked for the call. */
+const COMING = /^(?:yes_|late_yes|tap_(?:calling|soon|out_of_hours|tomorrow))/;
 const LIST_CODE = /^bklist[xghf]?_(\d{8})_/;
 const TOMORROW_CODE = /^(?:already_|tap_)?tomorrow/;
 const TIME_CODE = /^(?:bkask|bkok|bkmoved|bkhave)_(\d{12})$/;
@@ -234,6 +335,10 @@ export function callTimeAnswer(chat: readonly Said[], asked: CallTimeAsked, nowI
   if (i === chat.length - 1) return null;
   const code = chat[i]?.code ?? '';
   if (OTHER_QUESTION.test(code)) return null;
+  // D3-6: the call they asked for is on its way. Only a clear wish for another time may hold it
+  let j = i;
+  while (j >= 0 && (chat[j]!.from === 'candidate' || (chat[j]!.code ?? 'chat') === 'chat')) j -= 1;
+  if (j >= 0 && COMING.test(chat[j]!.code!) && (asked.when === null || !asked.sure)) return null;
   if (asked.when === null) {
     const today = slotOf(new Date(nowIso)).slice(0, 8);
     return chat.some((m) => LIST_CODE.exec(m.code ?? '')?.[1] === today) ? null : asked;

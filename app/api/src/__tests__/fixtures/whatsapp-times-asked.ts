@@ -275,3 +275,84 @@ export const CANCELS: readonly Asked[] = [
   ['Cancel 5 pm and make it 7 pm', 'at d0 19:00'], ['Cancel kar do, kal 11 baje rakh lo', 'at d1 11:00'], ['My cousin is here, call me at 7 pm', 'at d0 19:00'],
   ['I am free all day tomorrow for the call', 'times'],
 ];
+
+/** Review D3-7: the past, the job, other people and their own plans. Every one was read as a call time once. */
+export const NOT_THIS_CALL: readonly Asked[] = [
+  ['I got a call at 4 pm', '-'], ['Your call at 4 pm got cut', '-'], ['Rahul ne 4 baje phone kiya, uska kya hua?', '-'], ['Aapka phone 4 baje cut ho gaya', '-'],
+  ['Do I have to talk to people till 10 pm?', '-'], ['din bhar phone par baat karna hai 9 baje tak?', '-'], ['All day on the phone till 9?', '-'], ['Can we do overtime till 10?', '-'],
+  ['Is it okay if I am late by 10 minutes daily?', '-'], ['Can you call my cousin tomorrow?', '-'], ['I will talk to my family tonight', '-'], ['I am buying a new phone tomorrow', '-'],
+  ['Phone band rahega 6 baje tak', '-'], ['I get up at 6, is that fine?', '-'], ['Do I get Sunday free?', '-'], ['Is Sunday fixed?', '-'], ['Is 9 to 6 fine for you?', '-'], ['Is it okay if I go home at 8?', '-'],
+  ['Is 10 pm fine for women?', '-'], ['kab tak ho jayega?', '-'], ['let me discuss at home tonight and tell you tomorrow', '-'], ['Can I confirm tomorrow?', '-'], ['Can I confirm by 6 pm?', '-'],
+  ['Can someone call Priya tomorrow at 4?', '-'], ['Is night okay for freshers?', '-'], ['Priya ko 5 baje call karna', '-'], ['Great. I talk to my family tonight', '-'], ['main Rahul se baat karunga 6 baje', '-'],
+  ['I will speak with my manager at 5', '-'], ['Kya aap raat ko bhi available ho?', '-'], ['kab tak bata doge?', '-'],
+];
+
+/** The two of the review that were read the wrong way round, and times taken back in the same turn. */
+export const TURNED: readonly Asked[] = [
+  ['I will be done with office by 6, ring me after that', 'after 18:00'], ['6 baje tak office mein hu, uske baad call karo', 'after 18:00'], ['College ends at 2. Call me after that', 'after 14:00'],
+  ['I am in a class till 4 pm tomorrow, can you call after that?', 'after d1 16:00'], ['call me after that', 'list'],
+  ['Any time except 5, please call', 'list'], ['5 ke alawa kabhi bhi call karo', 'list'], ['You can call any day except Tuesday', 'list'],
+  ["Can we do 1 pm? No wait, I can't at 1", 'list'], [['Can we do 1 pm?', "sorry, I can't at 1"], 'list'], ["Can we do 1 pm? No wait, I can't at 1. 3 pm?", 'at d0 15:00'],
+  ["I can't at 1, can we do 1:30?", 'at d0 13:30'], ["I can't do 5 today, can we do 5 tomorrow?", 'at d1 17:00'], ['Call me at 7 pm, no sorry 7 is not possible', 'list'],
+  ['Can we do 5? Sorry 6', 'at d0 18:00'], ['5 ok hai? nahi 6', 'list'], ['Can we do 5, sorry 6', 'list'], [['Can we do 5 pm?', 'no wait, 6 pm'], 'at d0 18:00'], ["Can we do 5? 6 won't work", 'at d0 17:00'],
+  ['I will be busy till 6 then after that free, call me', 'after 18:00'], ['I have an exam at 3, after that you can call me', 'list'], ['My brother gets home at 6, I will call him after that', '-'], ['any day except Sunday I can work', '-'],
+  ['mere number ko 5 baje call karo', 'at d0 17:00'], ['Call me Wednesday, sorry, Thursday at 10', 'list'], ['kab tak call karoge?', 'list'], ['shaam ko call karo 6 baje', 'at d0 18:00'], ['Can we talk tomorrow at 4?', 'at d1 16:00'], ['mujhe Tuesday ko 11 baje call karna', 'at d1 11:00'], ['Aap se 6 baje baat kar sakte hain?', 'at d0 18:00'],
+  ['forget the 5 pm call', '-'], ['kal wala call rehne do', '-'], ['Nobody should phone me at 9 pm', '-'], ['कल वाला कॉल रद्द कर दो', '-'], ['5 बजे वाला फोन रहने दो', '-'], ["Cancel tomorrow's call, call me on Tuesday at 4 pm", 'at d1 16:00'],
+];
+
+/**
+ * Three more pairs, each written before the reader had seen it (28 December). Found and wrong at first sight: 23 of 30 and 4 of 40, after
+ * repairs 28 of 30 and 0 of 40, after more repairs 27 of 30 and 1 of 40. '+' is any time question.
+ */
+export const LATER_ASKED: readonly Asked[] = [
+  ['Hey Christy, stuck in traffic. Would 6:45 pm be alright?', '+'], ['I am at the gym right now, give me a ring at 8', '+'], ['Not now yaar. Kal dopahar 1 baje try karo', '+'], ['Ok cool. At what time should I expect the call?', '+', 'job'],
+  ['Could we speak on Wednesday instead? I have a function today', '+'], ['Meeting khatam hone do, 4:30 baje call kar lena', '+'], ['Evening would suit me more for the call, say 7:30', '+'], ['I know we said 5 but can we do 5:30', '+'],
+  ['आज नहीं हो पाएगा, कल शाम 6 बजे बात कर सकते हैं?', '+'], ['मुझे 7 बजे फोन कर लीजिए', '+'], ['सुनिए, क्या हम कॉल का समय बदल सकते हैं?', '+'], ['Is it possible to have the call at 11 tomorrow morning?', '+'],
+  ['Thanks for the info. When will you ring me?', '+', 'job'], ['My lecture finishes at 3, so call after 3:30', '+'], ['Aap mujhe Thursday ko subah 10 baje call kar sakti ho?', '+'], ['5 is a bit early, make it 6', '+'],
+  ['Let us connect the day after tomorrow at noon', '+'], ['Sorry I missed it! Could you try again at 7 pm?', '+'], ['Please postpone the call to tomorrow', '+'], ['I prefer 12:30 for the call, is that possible?', '+'],
+  ['Kab baat ho sakti hai aapse?', '+'], ['call me anytime between 4 and 6 please', '+'], ['Can you phone me in the evening? I am with a customer', '+'], ['I will be free by 6, call me after that', '+'],
+  ['Any slot tomorrow morning for our talk?', '+'], ['Can I get the call at 5:15 pm?', '+'], ['Aaj busy hu, Wednesday shaam ko call karein', '+'],
+  ['would tomorrow 10ish work for a call?', '+'], ['Give me a call around lunch time, 1 pm', '+'],
+  ['Hi! Travelling today, would Tuesday at 10 am be good?', '+'], ['Bas 6 baje free ho jaungi, tab call kar lijiye', '+'], ['Please ring at 2:30 pm, not now', '+'], ['Sounds good. When can we speak?', '+', 'job'],
+  ['My meeting got extended, shall we do 7 pm?', '+'], ['Can you ring back tomorrow around 4?', '+'], ['Subah nahi, shaam ko 6 baje phone karna', '+'], ['Let us move it to Wednesday', '+'],
+  ['क्या आप शाम को 5 बजे कॉल कर सकती हैं?', '+'], ['कल दोपहर 2 बजे ठीक रहेगा?', '+'], ['कॉल कब आएगा?', '+', 'job'], ['Need to pick up kids at 3, can we talk at 4?', '+'],
+  ['Okay, 11 in the morning tomorrow is perfect for a call', '+'], ['Could I have the call a bit later, at 8?', '+'], ['I have a class now. After 5 please call me', '+'], ['Kya hum kal 3 baje baat kar sakte hain?', '+'],
+  ['Which time will you be calling me?', '+', 'job'], ['Would it be possible to talk on Wednesday morning?', '+'], ['Can we talk on the phone at 6 today?', '+'], ['Call me at 9 in the morning tomorrow, I start work at 10', '+'],
+  ['raat 8 baje call karoge to baat ho payegi', '+'], ['can we do it tomorrow same time', '+'], ['Phone karna shaam 7 ke baad', '+'], ['It is noisy here, try me at 5 pm', '+'],
+  ['Is there another slot today evening?', '+'], ['Bhai abhi nahi, 1 ghante baad call karo', '+'], ['Can you schedule the call for tomorrow 12 pm?', '+'], ['12 baje ki jagah 2 baje call karein please', '+'],
+  ['I finish at 7 so ring me at 7:30', '+'], ['So when exactly will I get the call?', '+', 'job'],
+  ['Good morning! I am in training till 4, can we speak at 4:30?', '+'], ['Cooking right now, ring me at 9 tonight? Or 8:30', '+'], ['Sir mujhe 6 baje ke baad call kijiye', '+'], ['Will 3:15 pm work for you to call?', '+'],
+  ['Thanks! What time do you plan to call me?', '+', 'job'], ['Driving. Please call after an hour', '+'], ['Tomorrow is better, say 11?', '+'], ['Could we push our call to Wednesday 5 pm?', '+'],
+  ['मैं अभी बाहर हूँ, 8 बजे कॉल कीजिए', '+'], ['क्या कल सुबह 10 बजे बात हो सकती है?', '+'], ['कॉल का समय क्या है?', '+', 'job'], ['Aaj nahi, kal subah 11 baje baat karte hain', '+'],
+  ['Is a call at 7 in the evening okay?', '+'], ['Can I have a different time for the call?', '+'], ['Mai 2 baje free hu, call kar sakte ho', '+'],
+  ['Do you have any slots on Wednesday?', '+'], ['Let us do the call at 1:30 please', '+'], ['Can you make the call on Thursday morning?', '+'], ['Okay. So you will call me at what time?', '+', 'job'],
+  ['Network is bad here, call back in 30 min', '+'], ['Can we fix it for 5 in the evening?', '+'], ['mera phone charge pe hai, 4 baje call karna', '+'], ['I would like the call to be at noon tomorrow', '+'],
+  ['Please do call, but after 7 pm', '+'], ['Call me Wednesday, sorry, Thursday at 10', '+'], ['kal call kar lena sham me', '+'], ['Could you phone at quarter past 5?', '+'], ['shall we say 6 pm for the call?', '+'], ['kitne baje aayega aapka call?', '+', 'job'],
+];
+export const LATER_NOT_ASKED: readonly Asked[] = [
+  ['I called your office at 11 and nobody picked up', '-'], ['My mother is unwell, I take her to the doctor at 5', '-'], ['Is the office open at 8 am?', '-', 'job'], ['Kya team calls raat 9 baje tak chalti hain?', '-', 'job'],
+  ['I usually talk to 40 customers a day till 7', '-'], ['He said he would ring me at 3 but he did not', '-'], ['Weekend pe bhi calls karni hoti hain?', '-', 'job'], ['Is Monday a working day?', '-', 'job'], ['I reached home at 9 yesterday', '-'],
+  ['मैं 6 बजे तक ऑफिस में रहता हूँ', '-'], ['क्या रविवार को ऑफिस खुला रहता है?', '-', 'job'], ['मेरे भाई को 5 बजे कॉल करना', '-'], ['पापा से 8 बजे बात करूँगा', '-'], ['My notice period ends on Friday', '-', 'job'],
+  ['Can I get two days to decide?', '-'], ['I have a call with another company at 4', '-'], ['Is 25 ok as an age?', '-', 'job'], ['I work 10 to 7 at present', '-'], ['Do you guys have a cab at 10 pm?', '-', 'job'], ['Mera exam kal 2 baje hai', '-'],
+  ['Please scrap tomorrow, I am out', '-'], ['I am not free at 5', '-'], ['The interview last week was at 3', '-'], ['Do you call people on Sundays?', '-', 'job'], ['Can the shift start at 11 instead?', '-', 'job'],
+  ['Will the training be in the morning or evening?', '-', 'job'], ['My friend Asha is free at 6, ask her', '-'], ['Is the 9 am bus running from the station?', '-', 'job'], ['Main har roz 7 baje gym jata hoon', '-'], ['Someone from your side phoned at 12', '-'],
+  ['Can we wear casuals on Friday?', '-', 'job'], ['kal mera birthday hai', '-'], ['I spoke to a lady at 2 pm about this', '-'], ['The link expired at 6 pm', '-'], ['Is there a break around 4?', '-', 'job'],
+  ['mujhe kal gaon jana hai', '-'], ['I left my last job on 5 March', '-'], ['Do I need to be on the phone at 9 am sharp?', '-', 'job'], ['My current team lead calls at 8 every day', '-'], ['1 PM to 10 PM is fine', '-', 'job'],
+  ['We spoke at 3 pm yesterday and you said the same', '-'], ['Do I sit near the reception at 9 am on day one?', '-', 'job'], ['My wife works till 8, is it a safe area?', '-', 'job'], ['Meri behen ko 4 baje phone karna', '-'],
+  ['मेरी शिफ्ट 9 बजे खत्म होती है', '-'], ['क्या शनिवार को काम होता है?', '-', 'job'], ['मैंने 4 बजे कॉल किया था', '-'], ['Company ka cab raat 11 baje milta hai kya?', '-', 'job'],
+  ['I saw your message at 2 pm only', '-'], ['Is there a dress code on Monday?', '-', 'job'], ['Do I have to report by 9:30?', '-', 'job'], ['My flight lands at 6 tomorrow', '-'], ['Can I bring my documents on Tuesday?', '-', 'job'],
+  ['The JD says 5 days, is it 6?', '-', 'job'], ['Is a gap of 2 years fine?', '-', 'job'], ['I am with my doctor till 5', '-'], ['We have dinner at 8 every day', '-'], ['Ek dost ne 5 baje bataya is job ke bare mein', '-'],
+  ['Can I work 1 to 6 only?', '-', 'job'], ['Which days are off, Saturday and Sunday?', '-', 'job'], ['please dont ring at 7', '-'], ['I can not talk at 4', '-'], ['No calls on Sunday please', '-'],
+  ['HR se 3 baje baat hui thi', '-'], ['Will my manager call customers at 9 with me?', '-', 'job'], ['Do we get paid on the 1st or the 5th?', '-', 'job'], ['Mujhe 7 baje tak ghar pahunchna hota hai', '-'], ['Office se ghar 9 baje pahuchta hu', '-'],
+  ['I was free at 4 but nobody rang', '-'], ['The shift ends at 10, how do I get home?', '-', 'job'], ['I sent my CV at 1 pm', '-'], ['Is the test on Tuesday?', '-', 'job'], ['Kal se join kar sakta hu', '-', 'job'],
+  ['My phone battery dies by 5 every day', '-'], ['Would I report to someone at night?', '-', 'job'], ['Is 6 lakh possible?', '-', 'job'], ['I need 2 hours to reach the office', '-', 'job'], ['Kya training 3 baje tak hoti hai?', '-', 'job'],
+  ['ok 12 to 9 is alright', '-', 'job'], ['Skip the call tomorrow, I found a job', '-'],
+  ['I got your number from a friend at 2', '-'], ['Bhaiya ko 6 baje phone kar dena', '-'], ['Is the canteen open at 9 pm?', '-', 'job'], ['My sister also applied, she is free at 5', '-'], ['Yesterday at 5 my phone was with my son', '-'],
+  ['Do the agents get a break at 3?', '-', 'job'], ['Is it a 9 to 6 job?', '-', 'job'], ['I have to pay my rent on the 5th', '-'], ['Can I join on Monday?', '-', 'job'], ['Can I join after 15 January?', '-', 'job'],
+  ['मेरा इंटरव्यू कल 3 बजे था', '-'], ['क्या शिफ्ट 9 बजे शुरू होती है?', '-', 'job'], ['माँ को डॉक्टर के पास 4 बजे ले जाना है', '-'], ['क्या मुझे रात 10 बजे तक काम करना होगा?', '-', 'job'], ['Main 8 baje uthta hoon', '-'],
+  ['I will ask my husband tonight', '-'], ['Will I be home by 8?', '-', 'job'], ['Your colleague called me at 11 already', '-'], ['The other company calls me at 4 today', '-'], ['I studied till 2 last night', '-'],
+  ['Are Sundays off?', '-', 'job'], ['Is the walk-in on Tuesday at 10?', '-', 'job'], ['Do we log in at 8:45?', '-', 'job'], ['Is Wednesday a week off?', '-', 'job'], ['My laptop comes on Thursday', '-'],
+  ['Is 11 pm drop available?', '-', 'job'], ['I was told the interview is at 12', '-'], ['main kal Delhi ja raha hu', '-'], ['It takes me 2 hours one way', '-', 'job'], ['ok I read it at 5', '-'],
+  ['please do not phone me before 11', '-'], ['I cannot take a call at 6', '-'], ['5 baje nahi ho payega', '-'], ['Mummy se 6 baje puchungi', '-'], ['Can my friend come with me at 10?', '-', 'job'],
+  ['Is there a cab for the 7 am shift?', '-', 'job'], ['I have 3 years and 6 months experience', '-', 'job'], ['Do we eat lunch at 1?', '-', 'job'], ['No need of the call tomorrow', '-'], ['How many calls by 6 pm?', '-', 'job'],
+];

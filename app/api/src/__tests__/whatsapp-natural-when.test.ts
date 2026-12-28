@@ -8,17 +8,21 @@ import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { callTimeAsked } from '../integrations/whatsapp/natural-when.js';
 import type { ClaimedChat, WhatsappStore } from '../integrations/whatsapp/store.js';
 import { REPLY_AI_DISCLOSURE } from '../integrations/whatsapp/texts.js';
-import { ASKED_60, CANCELS, FRESH_ASKED, FRESH_NOT_ASKED, HARDER, NOT_ASKED_40, THIRD_ASKED, THIRD_NOT_ASKED, type Asked } from './fixtures/whatsapp-times-asked.js';
+import { ASKED_60, CANCELS, FRESH_ASKED, FRESH_NOT_ASKED, HARDER, LATER_ASKED, LATER_NOT_ASKED, NOT_ASKED_40, NOT_THIS_CALL, THIRD_ASKED, THIRD_NOT_ASKED, TURNED, type Asked } from './fixtures/whatsapp-times-asked.js';
 
 const NOW = '2026-12-28T06:30:00.000Z';
 const day = (ms: number): number => Math.floor((ms + 330 * 60_000) / 86_400_000);
 const FIRST = 'I would like to call you about the role. Tap Call me now, Call me tomorrow or Don\'t call me.';
 const JOB = 'The shift is 12 PM to 9 PM, Monday to Friday, in the Pune office.';
 
-function got([said, , about]: Asked): string {
+function got([said, want, about]: Asked): string {
   const r = callTimeAsked(typeof said === 'string' ? [said] : said, about === 'job' ? JOB : FIRST, NOW);
   if (r === null) return '-';
   if (r.when === null) return 'list';
+  if (r.when.k === 'win' && want.startsWith('after')) {
+    const d = day(slotInstant(r.when.from)!.getTime()) - day(Date.parse(NOW));
+    return `after ${d === 0 ? '' : `d${d} `}${r.when.from.slice(8, 10)}:${r.when.from.slice(10)}`;
+  }
   if (r.when.k !== 'at') return 'times';
   return `at d${day(slotInstant(r.when.slot)!.getTime()) - day(Date.parse(NOW))} ${r.when.slot.slice(8, 10)}:${r.when.slot.slice(10)}`;
 }
@@ -49,6 +53,12 @@ describe('a call taken back', () => {
       }
     }
   });
+});
+
+describe('review D3-7', () => {
+  it.each(LATER_ASKED.map(name))('%s', (_t, _want, row) => expect(got(row)).not.toBe('-'));
+  it.each([...NOT_THIS_CALL, ...LATER_NOT_ASKED].map(name))('not this call: %s', (_t, want, row) => expect(got(row)).toBe(want));
+  it.each(TURNED.map(name))('%s: %s', (_t, want, row) => expect(got(row)).toBe(want));
 });
 
 describe('harder ones, both ways', () => {
@@ -109,7 +119,7 @@ describe('T1, T2: the turns of the real chats', () => {
       expect(calls.map((c) => (c as unknown[])[0]), String(said)).not.toContain('words');
       expect(calls, String(said)).toHaveLength(1);
     }
-    for (const [said, , about] of [...NOT_ASKED_40, ...FRESH_NOT_ASKED, ...THIRD_NOT_ASKED]) {
+    for (const [said, , about] of [...NOT_ASKED_40, ...FRESH_NOT_ASKED, ...THIRD_NOT_ASKED, ...NOT_THIS_CALL, ...LATER_NOT_ASKED]) {
       expect(await turn([String(said)], reply('My own words.'), about === 'job' ? { before: [herWords(JOB)] } : {}), String(said)).toEqual([['words', 'reply', 'My own words.', null]]);
     }
   });
@@ -142,6 +152,60 @@ describe('what comes before a time', () => {
     expect(await turn(said, reply('Ok.'), { item: { team_call: true } })).toEqual(words);
     expect(await turn(said, reply('Ok.'), { book: false })).toEqual(words);
     expect(await turn(said, reply('Ok.'), { item: { call: 'ended' } })).toEqual(words);
+  });
+});
+
+describe('D3-6: a time inside a sentence never brings a call forward', () => {
+  const words = [['words', 'reply', 'Ok.', null]];
+  it('before the day they asked to wait for: the list, and the hold is not touched', async () => {
+    const item = { not_before: '202612310900' };
+    for (const t of ['Can we do 4 pm today?', 'My uncle is here, can you call me tomorrow at 5?', 'It is noisy here, try me at 5 pm']) {
+      for (const p of [reply('Ok.'), { kind: 'book' }]) expect(await turn([t], p, { item }), t).toEqual(LIST);
+    }
+    expect(await turn(['I got a call at 4 pm'], reply('Ok.'), { item })).toEqual(words);
+    expect(await turn(['What is the pay? Can we do 4 pm today?'], { kind: 'handoff' }, { item })).toEqual([['again', { k: 'ask' }, true]]);
+    // "7 instead?" behind our question for tomorrow at five is tomorrow at seven
+    expect(await turn(['Dentist around then. Can we do 7 instead?'], reply('Ok.'), { item: { not_before: '202612291700' }, before: [her('bkask_202612291700')] })).toEqual([['again', at('202612291900'), false]]);
+    // the list of today is out: her words, and still no hold
+    expect(await turn(['Can we do 4 pm today?'], reply('Ok.'), { item, before: [her(TODAY_LIST)] })).toEqual(words);
+    // from that day on, and a message that is nothing but a time: as before
+    expect(await turn(['Can we do Thursday at 5 pm?'], reply('Ok.'), { item })).toEqual([['again', at('202612311700'), false]]);
+    expect(await turn(['tomorrow at 5'], reply('Ok.'), { item })).toEqual([['again', at('202612291700'), false]]);
+    expect(await turn(['Can we do 4 pm today?'], reply('Ok.'), { item: { not_before: '202612281500' } })).toEqual([['again', at('202612281600'), false]]);
+  });
+  it('after "yes, call me" only a clear wish for another time holds that call', async () => {
+    for (const c of ['yes_soon', 'yes_in_hours', 'tap_out_of_hours', 'tap_tomorrow']) {
+      for (const between of [[], [{ from: 'candidate', kind: 'text', text: 'What is the shift?' }, { from: 'christy', kind: 'text', code: 'chat', text: JOB }]]) {
+        const before = [her(c), ...between];
+        for (const t of ['great. I talk to my family tonight', 'Ok, evening is best for me usually', 'when will you call?']) expect(await turn([t], reply('Ok.'), { before }), `${c} ${t}`).toEqual(words);
+        expect(await turn(['Can you call me at 7 instead?'], reply('Ok.'), { before }), c).toEqual([['again', at('202612281900'), false]]);
+        expect(await turn(['Is 7 pm ok for the call?'], reply('Ok.'), { before }), c).toEqual([['again', at('202612281900'), false]]);
+      }
+    }
+    // a time question of ours since then: as always
+    expect(await turn(['evening is better'], reply('Ok.'), { before: [her('yes_soon'), her('bkask_202612281300')] })).not.toEqual(words);
+  });
+});
+
+describe('D3-7: the answer to a question of hers about something else', () => {
+  const asks = (text: string) => ({ before: [herWords(text)] });
+  it('is no call time', async () => {
+    for (const q of ['What time does your current office close?', 'When does your class end?', 'Aapki shift kitne baje khatam hoti hai?', 'What are your current working hours?']) {
+      for (const t of ['6 pm', 'at 6 pm', '6 baje', '9 to 6']) expect(await turn([t], reply('Ok.'), asks(q)), `${q} ${t}`).toEqual([['words', 'reply', 'Ok.', null]]);
+    }
+    expect(await turn(['6 pm. Can you call me at 7?'], reply('Ok.'), asks('What time does your current office close?'))).toEqual([['again', at('202612281900'), false]]);
+  });
+  it('to her question about the call it is one', async () => {
+    for (const q of ['What time suits you?', 'When can I call you?', 'When are you free?', 'Is there anything else you want to know?', 'Kitne baje call karun?']) {
+      expect(await turn(['6 pm'], reply('Ok.'), asks(q)), q).toEqual([['again', at('202612281800'), false]]);
+    }
+  });
+  it('a whole-message time taken back by the next message: the list', async () => {
+    for (const p of [reply('Ok.'), { kind: 'book' }]) expect(await turn(['1 pm', "no wait, I can't at 1"], p)).toEqual(LIST);
+    // the list of today is out already, or the model itself chose the time question: still not that time
+    expect(await turn(['1 pm', "no wait, I can't at 1"], { kind: 'book' }, { before: [her(TODAY_LIST)] })).toEqual(LIST);
+    expect(await turn(['6 pm'], { kind: 'book' }, asks('What time does your current office close?'))).toEqual(LIST);
+    expect(await turn(['1 pm', "no wait, I can't at 1", '3 pm'], reply('Ok.'))).toEqual([['again', at('202612281500'), false]]);
   });
 });
 
@@ -202,7 +266,7 @@ describe('a question about the job in the same turn', () => {
 
 describe('with everyday times or natural chat off: exactly the turn of before', () => {
   it('her words, for every sentence', async () => {
-    for (const [said] of [...ASKED_60, ...FRESH_ASKED, ...THIRD_ASKED, ...HARDER]) {
+    for (const [said] of [...ASKED_60, ...FRESH_ASKED, ...THIRD_ASKED, ...HARDER, ...LATER_ASKED, ...TURNED, ...CANCELS]) {
       for (const item of [{ times: false }, { times: undefined }, { natural: undefined, times: undefined }]) {
         expect(await turn(typeof said === 'string' ? [said] : said, reply('My own words.'), { item }), String(said)).toEqual([['words', 'reply', 'My own words.', null]]);
       }

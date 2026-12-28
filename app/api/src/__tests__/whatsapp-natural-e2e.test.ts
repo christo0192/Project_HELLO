@@ -977,6 +977,27 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(one[0]).toMatch(/^It is an office role in Pune\. Shall I call you on \w{3} \d+ \w{3} at 5(?::00)? PM\?/);
     });
 
+    it('D3-6: after "tomorrow after 6", a time inside a sentence opens nothing earlier; a message that is only a time still does', async () => {
+      await times(true);
+      const own = [{ answer: { action: 'reply', reply: 'Thanks for telling me.', topic: '' } }];
+      const p = await person('warm');
+      await say(p, 'tomorrow after 6'); await send();
+      const held = async (t: string) => {
+        for (const at of [ist(0, '16:01'), ist(0, '19:01'), ist(1, '17:59')]) expect(await due(p, at), t).toBe(false);
+        expect(await due(p, ist(1, '18:00')), t).toBe(true);
+      };
+      await held('');
+      for (const t of ['I got a call at 4 pm', 'I will talk to my family tonight', 'Can we do 4 pm today?', 'My uncle is here, can you call me tonight?']) {
+        min(1); await say(p, t); await chat(own);
+        expect((await send()).join(), t).not.toMatch(/Shall I call you/);
+        await held(t);
+      }
+      expect(await state(p)).toMatchObject({ booked: null, calls: 0 });
+      min(1); await say(p, 'today at 4 pm');
+      expect((await send()).join()).toMatch(/^Shall I call you on \w{3} \d+ \w{3} at 4(?::00)? PM\?/);
+      expect(await due(p, ist(0, '16:00'))).toBe(true);
+    });
+
     it('switched off: "after 6" goes to the chat as before and nothing is held', async () => {
       const p = await person('warm');
       await say(p, 'after 6');

@@ -56,7 +56,7 @@ import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswe
 import { classifyInbound, mayAskForNoCalls, mentionsCallNow } from './classify.js';
 import { callCanBeOffered, naturalNoDetail, repeatedAnswer, saysNaturalNoDetail, unansweredOf } from './natural-manners.js';
 import { readTimeWish } from './natural-time.js';
-import { callTimeAnswer, callTimeAsked, wordsBeside, type CallTimeAsked } from './natural-when.js';
+import { asksOtherTime, callTimeAnswer, callTimeAsked, takenBack, wordsBeside, type CallTimeAsked } from './natural-when.js';
 import { modelTemplateText, renderReply } from './render.js';
 import {
   REPLY_AI_DISCLOSURE,
@@ -349,7 +349,9 @@ export async function runChatTick(deps: {
       }
     }
     if (proposal.kind === 'book') {
-      const key = await settleBook(deps, item, history, clock, lead, timed !== null && !timed.direct && timed.when !== null ? timed : null);
+      const usable = timed !== null && !timed.direct && (timed.when !== null || timed.back) ? timed : null;
+      const none = item.natural === true && item.times === true && voidTime(history, clock().toISOString());
+      const key = await settleBook(deps, item, history, clock, lead, usable ?? (none ? { when: null, day: false, rest: [], sure: false } : null));
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
       continue;
     }
@@ -608,10 +610,33 @@ function everydayTime(history: readonly ChatMessage[], now: string): NonNullable
 type TurnTime = CallTimeAsked & {
   /** Read by the readers of whole messages (book-time.ts, natural-time.ts), not found inside a sentence. */
   direct: boolean;
+  /** A readable time that is not asked for: they took it back, or it lies before the day they asked us to wait for. */
+  back: boolean;
 };
 
 /** They refuse calls somewhere in the turn: no time is read out of it. */
 const REFUSES_CALLS = /\b(?:don'?t|do not|never|stop|no more)\s+(?:\w+\s+){0,2}(?:call|calling|phone|ring)\b|\b(?:call|phone)\s+(?:mat|nahi|na)\s+k\w+|\bmat\s+k\w+\s+(?:call|phone)\b|कॉल\s+(?:मत|नहीं|ना)\s+कर|मत\s+कर/i;
+
+/** The newest of these messages that is a readable time as a whole, and where it stands; -1: none. */
+function wholeTime(said: readonly string[], now: string): { at: number; when: CallTimeAsked['when'] } {
+  for (let at = said.length - 1; at >= 0; at -= 1) {
+    const read = readCallTime(said[at]!, now);
+    if (read.kind === 'at') return { at, when: { k: 'at', slot: read.slot } };
+    if (read.kind === 'refused') return { at, when: { k: 'refused', why: read.why } };
+    const w = readTimeWish(said[at]!, now);
+    if (w.k !== 'none' && w.k !== 'ask' && !('bare' in w && w.bare === true)) return { at, when: w };
+  }
+  return { at: -1, when: null };
+}
+
+const lastOfHers = (history: readonly ChatMessage[]): string | null => [...history].reverse().find((m) => m.from !== 'candidate')?.text ?? null;
+
+/** D3-7: a whole-message time that is not for the call: taken back since, or the answer to her question about something else. */
+function voidTime(history: readonly ChatMessage[], now: string): boolean {
+  const said = unansweredOf(history).reverse();
+  const { at, when } = wholeTime(said, now);
+  return when !== null && (takenBack(said.slice(at + 1), when, now) || asksOtherTime(lastOfHers(history)));
+}
 
 /** T1, T2: the time the unanswered messages are about; the newest counts. Null: none, or something else comes first. */
 function turnTime(item: ClaimedChat, history: readonly ChatMessage[], now: string): TurnTime | null {
@@ -619,25 +644,31 @@ function turnTime(item: ClaimedChat, history: readonly ChatMessage[], now: strin
   if (said.length === 0) return null;
   const plain = said.map((t) => t.replace(/[\u2018\u2019]/g, "'"));
   if (plain.some((t) => ['stop', 'stop_maybe', 'no'].includes(classifyInbound(t)) || REFUSES_CALLS.test(t))) return null;
-  let at = said.length - 1;
-  let direct: CallTimeAsked['when'] = null;
-  for (; at >= 0; at -= 1) {
-    const read = readCallTime(said[at]!, now);
-    if (read.kind === 'at') direct = { k: 'at', slot: read.slot };
-    else if (read.kind === 'refused') direct = { k: 'refused', why: read.why };
-    else {
-      const w = readTimeWish(said[at]!, now);
-      if (w.k !== 'none' && w.k !== 'ask' && !('bare' in w && w.bare === true)) direct = w;
-    }
-    if (direct !== null) break;
-  }
-  const hers = [...history].reverse().find((m) => m.from !== 'candidate')?.text ?? null;
+  const whole = wholeTime(said, now);
+  const at = whole.at;
+  let direct = whole.when;
+  const hers = lastOfHers(history);
   const open = item.chat.filter((m) => m.from !== 'candidate').slice(-2).some((m) => (m.code ?? '').startsWith('bk'));
   const asked = callTimeAsked(said.slice(at + 1), hers, now, open);
-  const found: TurnTime | null = asked !== null && (asked.when !== null || direct === null) ? { ...asked, direct: false }
-    : direct !== null ? { when: direct, day: true, rest: said.filter((_, i) => i !== at), direct: true } : null;
-  const answer = found === null ? null : callTimeAnswer(item.chat, found, now);
-  return answer === null || found === null ? null : { ...answer, direct: found.direct };
+  const back = direct !== null && takenBack(said.slice(at + 1), direct, now);
+  // "6 pm" to "What time does your current office close?" is the answer to that question
+  if (direct !== null && !back && asksOtherTime(hers)) direct = null;
+  const found: TurnTime | null = asked !== null && (asked.when !== null || direct === null) ? { ...asked, direct: false, back: false }
+    : direct !== null ? { when: back ? null : direct, day: true, rest: said.filter((_, i) => i !== at), sure: true, direct: !back, back } : null;
+  if (found === null) return null;
+  const answer = callTimeAnswer(item.chat, found, now);
+  if (answer === null) return null;
+  // D3-6: a time inside a sentence never brings a call forward to before the day they asked us to wait for ("7 instead?"
+  // has the day of our question by now)
+  if (!found.direct && typeof item.not_before === 'string') {
+    const w = answer.when;
+    const first = w?.k === 'at' ? w.slot : w?.k === 'win' ? w.hold ?? w.from : w?.hold ?? null;
+    if (first !== null && first < item.not_before) {
+      const list = callTimeAnswer(item.chat, { ...found, when: null }, now);
+      return list === null ? null : { ...list, direct: false, back: true };
+    }
+  }
+  return { ...answer, direct: found.direct, back: found.back };
 }
 
 /** Does the time question go instead of what the model proposed? */
