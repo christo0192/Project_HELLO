@@ -51,7 +51,8 @@ async function candidateAccess(req: Request, res: Response, candidateId: string,
   res.status(403).json({ error: 'access_denied' }); return null;
 }
 async function roundAccess(req: Request, res: Response, roundId: string, write = true): Promise<any | null> {
-  const { data: round } = await supabase.from('interview_rounds').select('id,candidate_id,status,attempts_allowed,attempts_counted,expires_at,version').eq('id', roundId).maybeSingle();
+  const { data: round, error } = await supabase.from('interview_rounds').select('id,candidate_id,status,attempts_allowed,attempts_counted,expires_at,version').eq('id', roundId).maybeSingle();
+  if (error) { res.status(503).json({ error: 'service_unavailable' }); return null; }
   if (!round) { res.status(404).json({ error: 'not_found' }); return null; }
   if (mayTouch(req, write)) return round;
   res.status(403).json({ error: 'access_denied' }); return null;
@@ -64,7 +65,8 @@ r1Router.post('/candidates/:id/interview-rounds', requireRole('interviewer'), as
     if (!UUID.test(req.params.id) || req.body?.india_location_attested !== true) return res.status(400).json({ error: 'india_location_attestation_required' });
     const candidate = await candidateAccess(req, res, req.params.id, true); if (!candidate) return;
     if (candidate.decision_use_blocked_at) return res.status(409).json({ error: 'decision_use_blocked' });
-    const { data: role } = await supabase.from('roles').select('id').eq('interview_kind', 'sales_r1').maybeSingle();
+    const { data: role, error: roleError } = await supabase.from('roles').select('id').eq('interview_kind', 'sales_r1').maybeSingle();
+    if (roleError) return res.status(503).json({ error: 'service_unavailable' });
     if (!role) return res.status(409).json({ error: 'r1_role_not_configured', message: 'Sales R1 role has not been seeded' });
     // Structured Lexy bots (design 3.2, 3.6, 8.1): `r1_bot_id` is read only while R1_STRUCTURED_INTERVIEWS
     // is on; then the round is made by `r1_send_round_with_bot` (bot checks, the unchanged r1_send_round,

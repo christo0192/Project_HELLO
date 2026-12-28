@@ -13,6 +13,7 @@
 
 import { Router, Request, Response, NextFunction } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { tryWrite } from '../lib/db-checked.js';
 import { validateBody, validateQuery } from '../lib/validation.js';
 import { createLogger } from '../lib/logger.js';
 import {
@@ -153,11 +154,11 @@ consentRouter.post(
 
       // If declined, update candidate status to indicate consent declined
       if (status === 'declined') {
-        await supabase
+        // The consent record is what every gate reads; this is only the word on the list.
+        await tryWrite('consent_declined_mark', supabase
           .from('candidates')
           .update({ status: 'consent_declined' })
-          .eq('id', candidate_id)
-          .then(() => {}, () => {});
+          .eq('id', candidate_id));
       }
 
       res.status(201).json({

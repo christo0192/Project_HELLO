@@ -147,6 +147,7 @@ export function createRecordingFakeDb(initial: Tables = {}, options: { now?: () 
     const filters: Array<(row: Row) => boolean> = [];
     const orderBy: Array<[string, boolean]> = [];
     let limit: number | null = null;
+    let offset = 0;
     let wantCount = false;
     let headOnly = false;
 
@@ -161,7 +162,7 @@ export function createRecordingFakeDb(initial: Tables = {}, options: { now?: () 
           return 0;
         });
       }
-      return limit === null ? out : out.slice(0, limit);
+      return limit === null ? out : out.slice(offset, offset + limit);
     };
 
     const run = (): { data: any; error: any; count?: number } => {
@@ -259,6 +260,7 @@ export function createRecordingFakeDb(initial: Tables = {}, options: { now?: () 
       },
       order: (key: string, options?: { ascending?: boolean }) => { orderBy.push([key, options?.ascending !== false]); return q; },
       limit: (n: number) => { limit = n; return q; },
+      range: (from: number, to: number) => { offset = from; limit = to - from + 1; return q; },
       insert: (value: Row | Row[]) => { op = 'insert'; payload = value; return q; },
       update: (value: Row) => { op = 'update'; payload = value; return q; },
       delete: () => { op = 'delete'; return q; },

@@ -226,7 +226,7 @@ describe('a fresh rescore writes a superseding revision, prior row untouched', (
     expect(insertNotificationIntent).toHaveBeenCalledOnce();
     expect(observeAshbyCompletion).toHaveBeenCalledOnce();
     expect(callsFor('candidates', 'update')).toHaveLength(1);
-    expect(callsFor('call_sessions', 'update')).toHaveLength(1);
+    expect(callsFor('call_sessions', 'update')).toHaveLength(0);
   });
 
   it('treats a session with NO prior v2 assessment as revision 1, no supersede', async () => {

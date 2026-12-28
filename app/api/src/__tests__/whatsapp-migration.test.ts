@@ -103,6 +103,9 @@ describe('0216 / 0217 placement', () => {
     // 0261 (everyday times) re-declares the chat claim, 0235's body with one marked line changed, and the gate, 0246's body plus
     // one marked hunk (a call the team books during a hold is placed, N103); whatsapp-natural-times-migration.test.ts pins that.
     const times = new Set(['whatsapp_chat_claim', 'phone_whatsapp_gate']);
+    // 0267 (no offer of a call while calls are held) re-declares the yes answer, 0216's body plus one line;
+    // whatsapp-offer-held-migration.test.ts pins that.
+    const held = new Set(['whatsapp_yes_reply_code']);
     const all = files();
     for (const later of all.slice(all.indexOf(FILE_0217) + 1)) {
       const text = read(later);
@@ -116,6 +119,7 @@ describe('0216 / 0217 placement', () => {
         if (later === '0257_phone_inbound_requests.sql' && name === 'whatsapp_plan') continue;
         if (later === '0260_whatsapp_natural_chat.sql' && natural.has(name)) continue;
         if (later === '0261_whatsapp_natural_times.sql' && times.has(name)) continue;
+        if (later === '0267_whatsapp_call_offer_held.sql' && held.has(name)) continue;
         expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
       }
     }

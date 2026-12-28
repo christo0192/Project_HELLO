@@ -272,7 +272,9 @@ export class Queue {
     // Compute a retry instant from the current attempt count. The adapter
     // decides retry-vs-DLQ from attempts vs maxAttempts under the lease guard;
     // retryAt is ignored on the DLQ branch.
-    const fresh = await this.adapter.getById(jobId);
+    // The read only sets the delay, so its failure must not keep the job from
+    // being failed under its lease: the shortest delay is used then.
+    const fresh = await this.adapter.getById(jobId).catch(() => null);
     const attemptIndex = fresh ? Math.max(0, fresh.attempts - 1) : 0;
     const delayMs = computeBackoffMs(attemptIndex, this.backoffBaseMs, this.backoffMaxMs);
     const retryAt = new Date(Date.parse(now) + delayMs).toISOString();

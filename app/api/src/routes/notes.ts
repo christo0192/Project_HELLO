@@ -27,6 +27,7 @@
 
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { mustRead, tryWrite } from '../lib/db-checked.js';
 import { isOwnerLimited, requireRole, requireInterviewer } from '../lib/rbac.js';
 import { validateBody, validateQuery, validateParams } from '../lib/validation.js';
 import { readAllPages, type PageResult } from '../lib/id-batches.js';
@@ -80,11 +81,11 @@ async function assertCandidateAccess(
   candidateId: string,
   user: { id: string; appRole: string },
 ): Promise<'ok' | 'not_found' | 'forbidden'> {
-  const { data } = await supabase
+  const data = await mustRead('note_candidate_read_failed', supabase
     .from('candidates')
     .select('owner_id')
     .eq('id', candidateId)
-    .maybeSingle();
+    .maybeSingle());
   if (!data) return 'not_found';
   if (isOwnerLimited(user.appRole) && data.owner_id !== user.id) return 'forbidden';
   return 'ok';
@@ -321,11 +322,11 @@ notesRouter.post(
       const target = req.body.status as CandidateStatus;
       const user = req.authUser!;
 
-      const { data: candidate } = await supabase
+      const candidate = await mustRead('status_candidate_read_failed', supabase
         .from('candidates')
         .select('owner_id, status, decision_use_blocked_at')
         .eq('id', candidateId)
-        .maybeSingle();
+        .maybeSingle());
       if (!candidate) return res.status(404).json({ error: 'candidate_not_found' });
       if (user.appRole === 'interviewer' && candidate.owner_id !== user.id) {
         return res.status(403).json(forbiddenBody());
@@ -356,7 +357,8 @@ notesRouter.post(
 
       // Audit (DB-allowlisted action candidate_status_changed; direct insert —
       // the TS AuditEvent union is L2-owned and not extended in this lane).
-      await supabase.from('audit_events').insert({
+      // The status is already changed, so a lost audit row is logged, not answered as a failure.
+      await tryWrite('status_change_audit', supabase.from('audit_events').insert({
         actor_id: user.id,
         actor_type: 'recruiter',
         action: 'candidate_status_changed',
@@ -365,7 +367,7 @@ notesRouter.post(
         result: 'success',
         correlation_id: (req as { correlationId?: string | null }).correlationId ?? null,
         metadata: { from_status: from, to_status: target },
-      });
+      }));
 
       const body: StatusTransitionResponse = { ok: true, from, to: target };
       res.json(body);

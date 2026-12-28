@@ -23,6 +23,7 @@
 
 import { Router, type Request } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { mustRead } from '../lib/db-checked.js';
 import { ownerFilterOf, requireRole } from '../lib/rbac.js';
 import { readAllPages, type PageResult } from '../lib/id-batches.js';
 import { redactCandidatePhone } from '../lib/candidate-phone.js';
@@ -104,17 +105,18 @@ ashbyReviewRouter.get('/:applicationLinkId', requireRole('viewer'), async (req, 
     }
     if (!candidate) return res.status(404).json(NOT_FOUND);
 
-    const { data: sessions } = await supabase
+    // Neither may fail quietly: the page would say "no calls yet" or "no scorecard".
+    const sessions = await mustRead('review_sessions_read_failed', supabase
       .from('call_sessions')
       .select('*')
       .eq('candidate_id', candidateId)
-      .order('started_at', { ascending: false });
+      .order('started_at', { ascending: false }));
 
-    const { data: assessments } = await supabase
+    const assessments = await mustRead('review_assessments_read_failed', supabase
       .from('assessments')
       .select('*')
       .eq('candidate_id', candidateId)
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false }));
 
     // The same four phone-progress fields as GET /api/candidates/:id, from the
     // same helper, for the candidate this link already resolved to (so the

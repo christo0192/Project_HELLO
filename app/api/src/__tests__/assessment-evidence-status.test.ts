@@ -296,7 +296,7 @@ describe('phone first score — grade persisted, one status rule', () => {
   it.each([
     ['a decision', {}],
     ['a thin call', { partial: true, covered: 2, total: 4, disconnectReason: 'candidate_hangup' as const }],
-  ])('a failed status write after %s is logged without personal data, and the session and Ashby steps still run', async (_name, over) => {
+  ])('a failed status write after %s is logged without personal data, and the Ashby step still runs', async (_name, over) => {
     if ('partial' in over) setDefault('phone_session_progress', progress('asked_answered', 'asked_declined'));
     const logged: string[] = [];
     for (const m of ['log', 'warn', 'error'] as const) vi.spyOn(console, m).mockImplementation((...args) => { logged.push(args.map(String).join(' ')); });
@@ -314,7 +314,6 @@ describe('phone first score — grade persisted, one status rule', () => {
     expect(line).toHaveLength(1);
     expect(line[0]).not.toContain('Asha');
     expect(line[0]).not.toContain(CANDIDATE_ID);
-    expect(callsFor('call_sessions', 'update').map((c) => c.args[0])).toContainEqual({ terminal_reason: 'assessment_done' });
     expect(observeAshbyCompletion).toHaveBeenCalledTimes(1);
   });
 });

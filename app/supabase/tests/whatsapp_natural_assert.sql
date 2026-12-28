@@ -3294,6 +3294,84 @@ begin
 end;
 $$;
 
+-- ═════════════════════════════════════════════════════════════════════
+-- S38 (0267) "your phone will ring" only while a call can go out: not under a halt, a one-person test or after 9 PM
+-- ═════════════════════════════════════════════════════════════════════
+create function _wn.offer(p_eng uuid, p_at timestamptz) returns jsonb language sql as $$
+  select screening_v2.whatsapp_chat_settle_tap(_wn.tid(p_eng), p_at - interval '10 seconds', 'reply',
+    'Shall I call you now? Tap Call me now and your phone will ring within a couple of minutes.', null, p_at);
+$$;
+call _wn.count_rows();
+do $$
+declare s constant text := 'S38_offer_held'; e uuid; x uuid; t uuid; d integer := 2500; n integer := 0; l text; k text; f text; w text; r jsonb; q jsonb;
+        h timestamptz; m integer; g uuid;
+begin
+  foreach l in array array['warm', 'cold'] loop
+    foreach k in array array['halted', 'test', 'night'] loop
+      d := d + 4; n := n + 1; f := l || '/' || k;
+      e := case l when 'warm' then _wn.warm('wn-s38a' || n, '38' || lpad(n::text, 3, '0'), _wn.at(d, 0))
+                  else _wn.cold('wn-s38a' || n, '38' || lpad(n::text, 3, '0'), _wn.at(d, 0)) end;
+      perform _wn.on(true); perform _wn.tap(true); t := _wn.tid(e);
+      if l = 'cold' then
+        update screening_v2.whatsapp_threads set answer = 'yes', answer_at = _wn.at(d, 1), answer_source = 'button' where id = t;
+      end if;
+      h := case k when 'night' then _wn.ist(d, '21:10') else _wn.at(d, 30) end;
+      update screening_v2.whatsapp_threads set last_inbound_at = h - interval '1 minute' where id = t;
+      perform _wn.ok(s, f || '/free', screening_v2.whatsapp_tap_offerable(t, _wn.at(d, 20)));
+      if k = 'halted' then
+        perform _wn.halt(_wn.at(d, 25));
+      elsif k = 'test' then
+        x := _wn.fx('wn-s38x' || n, '39' || lpad(n::text, 3, '0'));
+        insert into screening_v2.phone_test_gates (candidate_id, engagement_id, actor_id, request_id, created_at, expires_at)
+        values (_wn.cand_of(x), x, _wn.actor(), 'wn-s38-' || n, h - interval '1 minute', h + interval '10 minutes') returning id into g;
+      end if;
+      perform _wn.ok(s, f || '/open_but_held', screening_v2.whatsapp_tap_open(t, h) and screening_v2.whatsapp_warm_hold(h)
+        and not screening_v2.whatsapp_tap_offerable(t, h));
+      m := _wn.all_replies(e);
+      r := _wn.offer(e, h);
+      perform _wn.ok(s, f || '/held', r = '{"status":"no_offer","reason":"held","tap":false}'::jsonb and _wn.all_replies(e) = m, r::text);
+      -- "ok", then "call me" twice, over a minute apart: an answer each time, never "Shall I call you now?"
+      w := case k when 'night' then 'tap_out_of_hours' else 'tap_soon' end;
+      q := _wn.say(e, 'ok', h); perform _wn.send_all(h);
+      for i in 1 .. 2 loop
+        m := _wn.all_replies(e);
+        q := _wn.say(e, 'want', h + make_interval(secs => 70 * i - 60)); perform _wn.send_all(h + make_interval(secs => 70 * i - 60));
+        perform _wn.ok(s, f || '/call_me_' || i, _wn.asked(e, 'nat_now') = 0 and _wn.all_replies(e) = m + 1 and _wn.last_reply(e) = w,
+                       q::text || coalesce(_wn.last_reply(e), '-'));
+      end loop;
+      perform _wn.ok(s, f || '/a_yes_is_not_shortly', screening_v2.whatsapp_yes_reply_code(e, h) = case k when 'night' then 'yes_out_of_hours' else 'yes_soon' end);
+      -- the chat turn behind it: nothing right after that line, the line again later
+      m := _wn.all_replies(e);
+      if k <> 'night' then
+        q := to_jsonb(screening_v2.whatsapp_natural_again(t, null, false, h + interval '90 seconds'));
+        perform _wn.ok(s, f || '/not_twice', q = '"none"' and _wn.all_replies(e) = m, q::text);
+        q := to_jsonb(screening_v2.whatsapp_natural_again(t, null, false, h + interval '150 seconds')); perform _wn.send_all(h + interval '150 seconds');
+        perform _wn.ok(s, f || '/again_later', q = '"nat_tap"' and _wn.all_replies(e) = m + 1 and _wn.last_reply(e) = w,
+                       q::text || coalesce(_wn.last_reply(e), '-'));
+      end if;
+      -- a tap on an older button is answered as before
+      q := _wn.press(e, h + interval '4 minutes'); perform _wn.send_all(h + interval '4 minutes');
+      perform _wn.ok(s, f || '/older_button', _wn.last_reply(e) = w, q::text || coalesce(_wn.last_reply(e), '-'));
+      -- the hold over: the offer with its button
+      perform _wn.halt(null);
+      update screening_v2.phone_test_gates set consumed_at = h + interval '5 minutes' where id = g and consumed_at is null;
+      h := case k when 'night' then _wn.ist(d + 1, '09:20') else h + interval '40 minutes' end;
+      r := _wn.offer(e, h);
+      perform _wn.ok(s, f || '/offered_again', (r ->> 'tap')::boolean and _wn.last_reply(e) = 'chat_tap', r::text);
+      perform _wn.ok(s, f || '/a_yes_is_shortly_again', screening_v2.whatsapp_yes_reply_code(e, h) = 'yes_in_hours', screening_v2.whatsapp_yes_reply_code(e, h));
+      perform _wn.quiet();
+    end loop;
+  end loop;
+  -- the thread itself is closed for an offer: `off`, held or not
+  d := d + 4; e := _wn.warm('wn-s38c', '38900', _wn.at(d, 0)); perform _wn.on(true); perform _wn.tap(true); t := _wn.tid(e);
+  update screening_v2.whatsapp_threads set last_inbound_at = _wn.at(d - 2, 0) where id = t;
+  perform _wn.ok(s, 'window_over', _wn.offer(e, _wn.at(d, 30)) ->> 'reason' = 'off');
+  perform _wn.halt(_wn.at(d, 31));
+  perform _wn.ok(s, 'window_over_halted', _wn.offer(e, _wn.at(d, 32)) ->> 'reason' = 'off');
+  perform _wn.halt(null); perform _wn.quiet();
+end;
+$$;
+
 call _wn.count_rows();
 do $$
 declare n integer;
