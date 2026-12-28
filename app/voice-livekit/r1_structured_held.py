@@ -13,7 +13,7 @@ Which words may count is decided by state alone, never by a word list:
 ===============================================  =====================================
 words                                            rule
 ===============================================  =====================================
-begun before the audio of her remark             count
+begun before the audio of her remark             count (also when the text comes after it)
 after a remark about the picture or the call     count when the judge reads an answer
 after an identity remark, its state still bad    excluded, the question is asked again
 after an identity remark, its state good again   count when the judge reads an answer
@@ -35,6 +35,7 @@ from observability import StructuredLogger
 from r1_face_episode import CARRY_ON_LINE, FACE_AGAIN_MARKER, FACE_MARKER, IDENT_MARKER, _iso_ms
 from r1_face_presence import ENDING_KINDS
 from r1_identity_presence import KINDS, LINE_ACK
+from r1_latency import endpoint_max_delay_sec
 from r1_meet_integrity import ATTRIBUTE_PREFIX, LINES, ROUTINE_CHECK_RULES, SPOKEN, THANKS_LINE, marker_for, parse_value
 from r1_phases import R1Phase
 from r1_structured_conductor import JUDGE_TIMEOUT_SECONDS, CallRequest
@@ -45,9 +46,9 @@ _log = StructuredLogger("r1")
 TOPIC_PHASES = frozenset({R1Phase.INTRO, R1Phase.QUALIFY, R1Phase.CORE, R1Phase.WRAPUP})
 # Words said while the held ones were being read are read with them: at most this many readings.
 READINGS_MAX = 3
-# Speech that starts again within this has the same words still on their way (a transcript is a second
-# or two behind a pause); later, with none come, what was heard before was a noise.
-SAME_SPEECH_SECONDS = 2.0
+# Speech that starts again within this has the same words still on their way (a transcript is about a
+# second behind a pause); later, with none come, what was heard before was a noise.
+SAME_SPEECH_SECONDS = 1.5
 _IDENTITY = "identity"
 _RULE_OF_MARKER = {marker_for(rule): rule for rule in LINES}
 _NOT_REMARKS = frozenset({
@@ -90,6 +91,7 @@ class HeldAnswers:
         self._held_answered: set[int] = set()  # rows already counted: a late commit decides nothing
         self._held_remark_handles: dict[str, tuple[str, str]] = {}
         self._held_quiet_at = 0.0  # when the candidate last stopped speaking
+        self._held_no_text = False  # neither text nor commit has come for the speech last heard
         self._held_new_remarks()
 
     def _held_new_remarks(self) -> None:
@@ -138,7 +140,7 @@ class HeldAnswers:
         handle_id = str(getattr(speech, "id", "") or "")
         row = self._open_row  # type: ignore[attr-defined]
         speaking = self._user_state == "speaking" or bool(row is not None and row.parts)  # type: ignore[attr-defined]
-        self._held_remark_begins(handle_id, carry=speaking)
+        self._held_remark_begins(handle_id, carry=speaking or self._held_text_due())
         super()._claim_current_speech_slot(started_at)  # type: ignore[misc]
 
     def _claim_slot(self, slot: Any, started_at: float | None = None) -> None:
@@ -164,11 +166,32 @@ class HeldAnswers:
         speaking = self._user_state == "speaking"
         if was_speaking and not speaking:
             self._held_quiet_at = self._clock()  # type: ignore[attr-defined]
-        elif speaking and not was_speaking and self._held_carry:
+        elif speaking and not was_speaking:
             row = self._open_row  # type: ignore[attr-defined]
-            if not (row is not None and row.parts) \
+            if self._held_carry and not (row is not None and row.parts) \
                     and self._clock() - self._held_quiet_at > SAME_SPEECH_SECONDS:  # type: ignore[attr-defined]
                 self._held_carry = False  # a new speech, begun after the remark
+            self._held_no_text = True
+
+    def _on_user_input_transcribed(self, event: Any) -> None:
+        if getattr(event, "is_final", False) and str(getattr(event, "transcript", "") or "").strip():
+            self._held_no_text = False
+        super()._on_user_input_transcribed(event)  # type: ignore[misc]
+
+    def _open_turn(self, text: str) -> Any:
+        self._held_no_text = False
+        return super()._open_turn(text)  # type: ignore[misc]
+
+    def _held_text_due(self) -> bool:
+        """The candidate has just stopped and what they said has not arrived: no text, no commit.  At
+        most the endpointing maximum and a second (after that it was a noise)."""
+        return (
+            self._held_no_text and self._user_state != "speaking"
+            and self._clock() - self._held_quiet_at < endpoint_max_delay_sec() + 1.0  # type: ignore[attr-defined]
+        )
+
+    def _integrity_turn_in_progress(self, now: float) -> bool:
+        return super()._integrity_turn_in_progress(now) or self._held_text_due()  # type: ignore[misc]
 
     def _held_state_bad(self) -> bool:
         """An identity remark was said and what it was about is still wrong now."""
