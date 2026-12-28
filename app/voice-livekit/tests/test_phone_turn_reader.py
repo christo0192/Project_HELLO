@@ -64,7 +64,8 @@ class TestReadTurn(unittest.TestCase):
         self.assertEqual((body["temperature"], body["reasoning_effort"], body["max_tokens"]), (0, "none", 80))
         self.assertNotIn("response_format", body)
         data = json.loads(body["messages"][1]["content"][len("DATA "):])
-        self.assertEqual(set(data), {"pending", "assistant", "before", "turn"})
+        self.assertEqual(list(data), ["pending", "before", "assistant", "assistant_asked_pending", "turn"])
+        self.assertIs(data["assistant_asked_pending"], True)
         self.assertEqual(data["turn"], REQUEST.turn)
 
     def test_no_failure_ever_reads_as_an_answer(self):
@@ -99,11 +100,32 @@ class TestReadTurn(unittest.TestCase):
                 await task
         asyncio.run(go())
 
+    def test_the_examples_of_the_prompt_have_the_shape_of_the_data(self):
+        lines = reader.SYSTEM_PROMPT.split("EXAMPLES (invented):\n", 1)[1].splitlines()
+        self.assertEqual(len(lines), 8)
+        for data, answer in zip(lines[::2], lines[1::2]):
+            shown = json.loads(data[len("DATA "):])
+            sent = json.loads(reader.build_messages(reader.TurnReadRequest(
+                shown["pending"], shown["assistant"], shown["turn"],
+                asked_pending=shown["assistant_asked_pending"]))[1]["content"][len("DATA "):])
+            self.assertEqual((list(sent), sent), (list(shown), shown))
+            self.assertIsInstance(reader.parse_reading(answer), reader.TurnReading)
+
     def test_a_long_turn_keeps_its_last_words(self):
         text = "start " + "word " * 900 + "and where is the office"
         sent = reader.bounded_turn(text)
         self.assertLess(len(sent), 1600)
         self.assertTrue(sent.startswith("start") and sent.endswith("and where is the office"))
+
+
+class TestTransport(unittest.TestCase):
+    def test_only_an_asked_for_keepalive_changes_the_client(self):
+        from provider_resilience import HttpxTransport
+
+        for asked, kept in ((None, 5.0), (120.0, 120.0)):
+            transport = HttpxTransport(pool_connections=2, pool_maxsize=2, keepalive_expiry=asked)
+            self.assertEqual(transport._client._transport._pool._keepalive_expiry, kept)
+            asyncio.run(transport.close())
 
 
 class TestMeasuringTool(unittest.TestCase):
@@ -131,18 +153,21 @@ class TestMeasuringTool(unittest.TestCase):
             source = Path(folder) / "rows.json"
             source.write_text(json.dumps({"rows": rows, "prompts": prompts or {}}), encoding="utf-8")
             args = SimpleNamespace(turn_reader_eval=source, reader_prompts=None, out=Path(folder) / "out",
-                                   max_model_calls=limit, rounds=2, spaced=3, spaced_gap=0.0)
+                                   max_model_calls=limit, rounds=2, spaced=3, gaps=[0.01], keepalives=[5.0, 120.0])
             left = iter(balances)
-            fake = Fake(content)
+            fake, kept = Fake(content), []
 
             async def balance():
                 return next(left)
 
             printed = io.StringIO()
             with redirect_stdout(printed):
-                summary = asyncio.run(measure.run(args, (reader, gate_judge, CONFIG, lambda: fake, breaker),
+                summary = asyncio.run(measure.run(args, (reader, gate_judge, CONFIG, lambda keepalive: kept.append(keepalive) or fake, breaker),
                                                   balance=balance))
             written = (args.out / "answers.jsonl").read_text(encoding="utf-8")
+            packed = json.loads((args.out / "answers.json").read_text(encoding="utf-8"))
+        self.assertEqual(packed, [json.loads(x) for x in written.splitlines()])
+        self.assertLessEqual(set(kept), {None, 5.0, 120.0})
         for r in rows:
             self.assertNotIn(r["turn"], printed.getvalue() + written)
         return summary, [json.loads(x) for x in written.splitlines()], fake

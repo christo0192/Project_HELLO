@@ -1,12 +1,15 @@
 """Measure the turn reader on single turns (no call, no session). PAID.
 
     simulator job:  --mode provider --turn-reader-eval <rows.json> --max-model-calls N [--rounds 2]
-    scoring here:   python tools/phone_turn_reader_eval.py score <rows.json> <answers.jsonl> [--part a|b]
+    scoring here:   python tools/phone_turn_reader_eval.py score <rows.json> <answers.jsonl> [--part a|b|c]
 
 Every row goes to the real `phone_turn_reader` request, transport and parser.
 The file is a list of rows, or {"rows": [...], "prompts": {name: {"system":
 ..., "format": "json" | "letters"}}} to compare other prompts in one run.
 Writes one line per request: row id, reading, time, tokens. Never a sentence.
+The passes send request after request. The spaced phases send turns seconds
+apart, as a call does: `--gaps 9,40` seconds, with a connection that is kept
+`--keepalives 5,120` seconds (5 = the judge's transport today).
 Before and between the rounds it reads the balance; it stops at the floor, at
 the spending limit and at the request limit.
 """
@@ -59,7 +62,8 @@ def parse_letters(reader, content):
 
 async def one(reader, gate_judge, row, prompt, *, config, transport, breaker, timeout):
     request = reader.TurnReadRequest(pending=row["pending"], assistant=row["assistant"], turn=row["turn"],
-                                     before=tuple(tuple(x) for x in row.get("before", ())))
+                                     before=tuple(tuple(x) for x in row.get("before", ())),
+                                     asked_pending=row["pending"] in row["assistant"])
     if prompt is None:
         return await reader.read_turn(request, timeout_sec=timeout, config=config, transport=transport, breaker=breaker)
     from provider_resilience import BusinessError, ProviderError
@@ -96,14 +100,16 @@ class Meter:
 
 
 async def phase(name, jobs, workers, out, budget, *, variant, prompt, reader, gate_judge, config, make_transport,
-                make_breaker, gap=0.0, timeout=3.0):
+                make_breaker, gap=0.0, keepalive=None, timeout=3.0):
     """``jobs``: (row, round), from one queue. A worker is one call: its own two connections and breaker."""
-    queue, late = list(reversed(jobs)), 0
+    queue, late, rng = list(reversed(jobs)), 0, random.Random(name)
 
     async def worker(no: int) -> None:
         nonlocal late
-        meter = Meter(make_transport(), budget)
+        meter = Meter(make_transport(keepalive), budget)
         breaker = make_breaker()
+        if gap:
+            await asyncio.sleep(gap * no / workers)  # calls do not begin together
         try:
             while queue and budget["used"] < budget["limit"]:
                 row, rnd = queue.pop()
@@ -124,7 +130,7 @@ async def phase(name, jobs, workers, out, budget, *, variant, prompt, reader, ga
                 out.write(json.dumps(line) + "\n")
                 out.flush()
                 if gap:
-                    await asyncio.sleep(gap)
+                    await asyncio.sleep(gap * rng.uniform(0.7, 1.3))
         finally:
             await meter.inner.close()
 
@@ -175,14 +181,18 @@ async def run(args, mods, *, balance) -> dict:
                 await phase(f"pass_{rnd}", [(x, rnd) for x in order], 4, out, budget, **common)
             if stopped:
                 break
-            if args.spaced:
-                # Turns of a call are many seconds apart: the connection may have gone cold.
-                some = rng.sample(rows, min(args.spaced, len(rows)))
-                await phase("spaced", [(x, 1) for x in some], 12, out, budget, gap=args.spaced_gap, **common)
+            for gap in args.gaps:
+                for keep in args.keepalives:
+                    some = rng.sample(rows, min(args.spaced, len(rows)))
+                    await phase(f"gap{gap:g}_keep{keep:g}", [(x, 1) for x in some], 12, out, budget, gap=gap,
+                                keepalive=keep, **common)
     after = await balance()
     summary = {"requests": budget["used"], "balance_before": before, "balance_after": after, "stopped": stopped,
                "model": config.model, "prompt_version": reader.PROMPT_VERSION, "prompts": names}
     (out_dir / "run.json").write_text(json.dumps(summary), encoding="utf-8")
+    lines = (out_dir / "answers.jsonl").read_text(encoding="utf-8").splitlines()
+    # The box packs .json files, not .jsonl.
+    (out_dir / "answers.json").write_text("[" + ",\n".join(lines) + "]", encoding="utf-8")
     print(json.dumps(summary), flush=True)
     return summary
 
@@ -254,15 +264,23 @@ def score(rows, lines, part=None) -> str:
     return "\n".join(text)
 
 
+def seconds(text: str) -> list[float]:
+    values = [float(x) for x in text.split(",") if x]
+    if any(not 0 <= v <= 300 for v in values):
+        raise argparse.ArgumentTypeError("0 to 300 seconds")
+    return values
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["score"]:
         p = argparse.ArgumentParser(prog="score")
         p.add_argument("rows")
         p.add_argument("answers")
-        p.add_argument("--part", choices=("a", "b"))
+        p.add_argument("--part", choices=("a", "b", "c"))
         args = p.parse_args(argv[1:])
-        lines = [json.loads(x) for x in Path(args.answers).read_text(encoding="utf-8").splitlines() if x.strip()]
+        text = Path(args.answers).read_text(encoding="utf-8")
+        lines = json.loads(text) if text.startswith("[") else [json.loads(x) for x in text.splitlines() if x.strip()]
         print(score(load(args.rows)[0], lines, args.part))
         return 0
     p = argparse.ArgumentParser()
@@ -273,8 +291,9 @@ def main(argv=None) -> int:
     p.add_argument("--env-file", required=True)
     p.add_argument("--max-model-calls", type=int, required=True)
     p.add_argument("--rounds", type=int, default=2)
-    p.add_argument("--spaced", type=int, default=48)
-    p.add_argument("--spaced-gap", type=float, default=9.0)
+    p.add_argument("--spaced", type=int, default=48, help="rows in each spaced phase")
+    p.add_argument("--gaps", type=seconds, default=[9.0], help="comma-separated; empty = no spaced phase")
+    p.add_argument("--keepalives", type=seconds, default=[5.0])
     args = p.parse_args(argv)
     if not 1 <= args.max_model_calls <= 2500:
         raise SystemExit("at most 2500 requests")
@@ -293,8 +312,8 @@ def main(argv=None) -> int:
     asyncio.run(run(args, (
         reader, gate_judge, config,
         # `phone._phone_coverage_transport` with a longer read, so that the worst times are seen.
-        lambda: HttpxTransport(connect_timeout=3.0, read_timeout=3.0, write_timeout=3.0, pool_timeout=3.0,
-                               pool_connections=2, pool_maxsize=2),
+        lambda keepalive: HttpxTransport(connect_timeout=3.0, read_timeout=3.0, write_timeout=3.0, pool_timeout=3.0,
+                                         pool_connections=2, pool_maxsize=2, keepalive_expiry=keepalive),
         lambda: CircuitBreaker(CircuitBreakerConfig(failure_threshold=6, cooldown_sec=3.0, timeout_sec=0,
                                                     clock=RealClock())),
     ), balance=lambda: read_balance(key)))
