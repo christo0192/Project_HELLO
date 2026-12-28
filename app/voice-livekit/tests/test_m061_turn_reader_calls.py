@@ -148,6 +148,15 @@ class _ReaderCall(replay._ReplayCall):
                     hooks["assistant_delivery_complete"].clear()
                     hooks["reply_handle"][0] = _FakeSpeech()
                     continue
+                if said.step.get("queued"):
+                    # The next words waited behind this reading: the SDK cuts the
+                    # reply before it has started and runs the next hook at once.
+                    hooks["reply_started"].clear()
+                    hooks["speech_first_audio"].clear()
+                    hooks["assistant_delivery_complete"].clear()
+                    hooks["reply_handle"][0] = _FakeSpeech()
+                    hooks["reply_handle"][0].interrupted = True
+                    continue
                 agent._prior_turn_interrupted_snapshot()["value"] = False  # a new reply starts
                 self.deliver(hooks, snapshot.get("fallback") or "")
                 if said.step.get("cut"):  # barged in: the line was heard only in part

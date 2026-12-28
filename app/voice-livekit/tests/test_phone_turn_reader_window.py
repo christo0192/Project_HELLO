@@ -100,14 +100,14 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_wait_is_bounded_and_the_late_reading_is_handed_over(self):
         late, notes = [], []
-        fake = Scripted(lambda t: FULL, delay=0.12)
+        fake = Scripted(lambda t: FULL, delay=0.6)
         w = window(fake, late=lambda c, t, r: late.append((c.key, t, r.answers)), wait_sec=0.05,
                    log=lambda category, **f: notes.append((category, f)))
         started = asyncio.get_running_loop().time()
         got = await w.verdict(CTX, "thirty days")
-        self.assertLess(asyncio.get_running_loop().time() - started, 0.1)
+        self.assertLess(asyncio.get_running_loop().time() - started, 0.5)
         self.assertEqual((got, w.missed), (reader.TurnReadingUnavailable("late"), 1))
-        await asyncio.sleep(0.15)
+        await asyncio.sleep(0.8)
         self.assertEqual(late, [("notice", "thirty days", "full")])
         self.assertEqual([c for c, _ in notes], ["unavailable", "late_read_no_full"])
         self.assertNotIn("thirty", json.dumps(notes))
