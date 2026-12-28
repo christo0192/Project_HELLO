@@ -864,11 +864,10 @@ function makeAssessmentClient(opts: {
   assessmentExists?: boolean;
   rpcResult?: { data: unknown; error: unknown };
   /**
-   * 0113 (E4) — the callback-leg guard's `phone_appointments` read. `row`
-   * answers a matching confirmed_from_attempt_id; `error` fails the read.
-   * Absent: no appointment (an ordinary job).
+   * `row`: an appointment confirmed on this attempt exists. The handler does
+   * not read it (0269); the suppression function does.
    */
-  callbackAppointment?: 'row' | 'error';
+  callbackAppointment?: 'row';
   /**
    * 0114 (C2) — the `phone_attempt_score_suppression` answer. Absent: null
    * (the leg may be scored). `{ error }` fails the RPC.
@@ -880,7 +879,7 @@ function makeAssessmentClient(opts: {
   rpcCalls: Array<Record<string, unknown>>;
   /** Every `phone_attempt_score_suppression` call's arguments, in order. */
   suppressionCalls: Array<Record<string, unknown>>;
-  /** Every `phone_appointments` filter the guard applied, as [column, value]. */
+  /** Every `phone_appointments` filter the handler applied: none since 0269. */
   appointmentFilters: Array<[string, unknown]>;
 } {
   const rpcCalls: Array<Record<string, unknown>> = [];
@@ -914,9 +913,6 @@ function makeAssessmentClient(opts: {
         },
         async maybeSingle() {
           if (table === 'phone_appointments') {
-            if (opts.callbackAppointment === 'error') {
-              return { data: null, error: { message: 'boom' } };
-            }
             return opts.callbackAppointment === 'row'
               ? { data: { id: 'appt-1' }, error: null }
               : { data: null, error: null };
@@ -1141,9 +1137,10 @@ describe('0113 (E4) — the handler never scores a confirmed-callback leg', () =
 
   it('(a) a callback attempt: no score(), no apply_phone_event, and the job resolves', async () => {
     const scored: string[] = [];
-    const { client, rpcCalls, appointmentFilters } = makeAssessmentClient({
+    const { client, rpcCalls, suppressionCalls } = makeAssessmentClient({
       engagementId: ENGAGEMENT_A,
       callbackAppointment: 'row',
+      suppression: 'callback_booked',
     });
     const handler = createPhoneAssessmentHandler({
       client: client as never,
@@ -1152,28 +1149,24 @@ describe('0113 (E4) — the handler never scores a confirmed-callback leg', () =
     await expect(handler({ payload: partialPayload } as never)).resolves.toBeUndefined();
     expect(scored).toHaveLength(0);
     expect(rpcCalls).toHaveLength(0);
-    // EXACT attempt match — no engagement-level fallback, no status filter.
-    expect(appointmentFilters).toEqual([['confirmed_from_attempt_id', ATTEMPT_A]]);
+    expect(suppressionCalls).toEqual([{ p_attempt_id: ATTEMPT_A }]);
   });
 
-  it('(b) an appointment read error throws phone_assessment_callback_check_failed, before scoring', async () => {
+  it('(b) a time named on a later call: the function lets the kept answers score (0269), and it alone decides', async () => {
     const scored: string[] = [];
-    const { client, rpcCalls } = makeAssessmentClient({
+    const { client, rpcCalls, appointmentFilters } = makeAssessmentClient({
       engagementId: ENGAGEMENT_A,
-      callbackAppointment: 'error',
+      callbackAppointment: 'row',
+      suppression: null,
     });
     const handler = createPhoneAssessmentHandler({
       client: client as never,
       score: async (sessionId) => { scored.push(sessionId); },
     });
-    await expect(handler({ payload: partialPayload } as never))
-      .rejects.toThrow('phone_assessment_callback_check_failed');
-    expect(scored).toHaveLength(0);
-    expect(rpcCalls).toHaveLength(0);
-    // The code must survive the queue runner's sanitizer verbatim, or the
-    // retry/DLQ row would read `unknown_error`.
-    expect(sanitizeErrorCode(new Error('phone_assessment_callback_check_failed')))
-      .toBe('phone_assessment_callback_check_failed');
+    await handler({ payload: partialPayload } as never);
+    expect(scored).toEqual([SESSION_A]);
+    expect(rpcCalls).toHaveLength(1);
+    expect(appointmentFilters).toHaveLength(0);
   });
 
   it('(c) a non-callback partial still scores and posts the STRANDED shape', async () => {
@@ -1192,7 +1185,7 @@ describe('0113 (E4) — the handler never scores a confirmed-callback leg', () =
 
   it('(d) a clean job still scores and posts ATTEMPT-scoped', async () => {
     const scored: string[] = [];
-    const { client, rpcCalls, appointmentFilters } = makeAssessmentClient({});
+    const { client, rpcCalls, suppressionCalls } = makeAssessmentClient({});
     const handler = createPhoneAssessmentHandler({
       client: client as never,
       score: async (sessionId) => { scored.push(sessionId); },
@@ -1203,7 +1196,7 @@ describe('0113 (E4) — the handler never scores a confirmed-callback leg', () =
     expect(rpcCalls[0].p_attempt_id).toBe(ATTEMPT_A);
     expect(rpcCalls[0].p_engagement_id).toBeNull();
     // The guard ran for the CLEAN job too — it keys on every job.
-    expect(appointmentFilters).toEqual([['confirmed_from_attempt_id', ATTEMPT_A]]);
+    expect(suppressionCalls).toEqual([{ p_attempt_id: ATTEMPT_A }]);
   });
 
   it('(e) a FULLY covered (partial=false) callback attempt is also skipped', async () => {
@@ -1213,6 +1206,7 @@ describe('0113 (E4) — the handler never scores a confirmed-callback leg', () =
     const { client, rpcCalls } = makeAssessmentClient({
       engagementId: ENGAGEMENT_A,
       callbackAppointment: 'row',
+      suppression: 'callback_booked',
     });
     const handler = createPhoneAssessmentHandler({
       client: client as never,
@@ -1328,18 +1322,7 @@ describe('0114 (C2) — the handler never scores a score-suppressed leg', () => 
     expect(rpcCalls[0].p_event_type).toBe('assessment.completed');
   });
 
-  it('runs AFTER the E4 guard: a callback-appointment leg never reaches the RPC', async () => {
-    const { client, suppressionCalls, appointmentFilters } = makeAssessmentClient({
-      callbackAppointment: 'row',
-      suppression: { error: { message: 'must not be called' } },
-    });
-    const handler = createPhoneAssessmentHandler({ client: client as never, score: async () => {} });
-    await expect(handler({ payload: partialPayload } as never)).resolves.toBeUndefined();
-    expect(appointmentFilters).toHaveLength(1);
-    expect(suppressionCalls).toHaveLength(0);
-  });
-
-  it('runs BEFORE score(): the order is E4 guard, suppression, score, completion', async () => {
+  it('runs BEFORE score(): the order is suppression, score, completion', async () => {
     const order: string[] = [];
     const base = makeAssessmentClient({ engagementId: ENGAGEMENT_A });
     const inner = base.client as {
@@ -1362,7 +1345,6 @@ describe('0114 (C2) — the handler never scores a score-suppressed leg', () => 
     });
     await handler({ payload: { session_id: SESSION_A, attempt_id: ATTEMPT_A } } as never);
     expect(order).toEqual([
-      'from:phone_appointments',
       'rpc:phone_attempt_score_suppression',
       // 0125 (T06): the zero-answer retry check, then (after the post) the
       // relabel check. Not a 0-answer row here, so no relabel call.

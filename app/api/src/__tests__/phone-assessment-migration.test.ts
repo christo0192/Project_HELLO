@@ -358,9 +358,13 @@ describe('the three new RPCs', () => {
     expect(body).not.toContain('do update set');
   });
 
-  it('the read RPC takes no clock at all', () => {
+  // 0269: one question about the day, whether the opening was spoken on an earlier one. Nothing else reads the clock.
+  const OPENING_DAY = 'screening_v2.phone_session_gate_stale(p_session_id, now())';
+
+  it('the read RPC takes no clock, except to ask whether the opening is from an earlier day', () => {
     expect(functionParameters('get_phone_assessment_state')).toEqual(['p_session_id']);
-    expect(functionBody('get_phone_assessment_state')).not.toMatch(/\bnow\s*\(/);
+    expect(functionBody('get_phone_assessment_state').split(OPENING_DAY)).toHaveLength(2);
+    expect(functionBody('get_phone_assessment_state').replace(OPENING_DAY, '')).not.toMatch(/\bnow\s*\(/);
   });
 
   it('the read RPC returns no phone, provider or lease field', () => {
@@ -418,7 +422,8 @@ describe('0070 — the resume projection is gate-free and reports gate_recorded'
 
   it('still takes no clock and returns no forbidden field — the guardrails hold', () => {
     expect(functionParameters('get_phone_assessment_state')).toEqual(['p_session_id']);
-    expect(body).not.toMatch(/\bnow\s*\(/);
+    // The one clock read of 0269 is pinned above ("the read RPC takes no clock, except ...").
+    expect(body.replace('screening_v2.phone_session_gate_stale(p_session_id, now())', '')).not.toMatch(/\bnow\s*\(/);
     for (const forbidden of [
       'phone_e164', 'sip_call_id', 'participant_identity', 'egress_id',
       'lease_token', 'room_name', 'attempt_id',

@@ -147,7 +147,7 @@ export const MIGRATION_0268 = readFileSync(MIGRATION_0268_PATH, 'utf8');
 
 /** A body without the blocks 0256, 0257, 0265 and 0266 added: what the tests of the earlier migrations compare against. */
 export const withoutInboundBlocks = (body: string): string =>
-  body.replace(/[ ]*-- ▼ M065 inbound [^\n]*\n[\s\S]*?-- ▲ M065 inbound [^\n]*\n/g, '');
+  withoutDropRule(body).replace(/[ ]*-- ▼ M065 inbound [^\n]*\n[\s\S]*?-- ▲ M065 inbound [^\n]*\n/g, '');
 
 /** The admission body without the one condition 0268 put on guard B. */
 export const withoutAskedCall = (body: string): string =>
