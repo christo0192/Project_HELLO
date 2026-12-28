@@ -72,6 +72,21 @@ class TestTheReadingComesLate(_Edge):
         self.assertEqual(out["outcomes"], THREE)
         self.assertEqual((self.asked(out, "q1"), self.asked(out, "q2")), (0, 1))
 
+    def test_words_that_are_no_answer_do_not_settle_it_late_either(self):
+        # Read as a full answer, but after she had gone on: the same care as in time.
+        for text in ("Are you there?", "Is it remote?"):
+            for after in ((T("sorry, what?", asks="repeat"),), (ask("the leaves part"),)):
+                with self.subTest(text=text, after=after[0].text):
+                    out = self.run_call((full(text, delay=2.0),) + after + (FULL1, FULL2, FULL3))
+                    self.assert_filed(out, 1)
+                    self.assertEqual((out["keys"][0], self.said(out, "q1")), ("q1", A1))
+                    self.assertEqual(out["outcomes"], ["asked_answered"] * len(out["keys"]))
+
+    def test_an_answer_with_a_question_read_late_still_counts(self):
+        out = self.run_call((full(A1 + " Is it remote?", asks="question", delay=2.0), T("sorry, what?", asks="repeat"),
+                             FULL2, FULL3))
+        self.assertEqual((out["keys"], self.said(out, "q1")[:len(A1)]), (["q1", "q2", "q3"], A1))
+
     def test_her_reply_waits_no_longer_than_the_limit(self):
         out = self.run_call((full(A1, delay=2.0), FULL2, FULL3))
         self.assertLessEqual(out["trace"][0]["took"], reader.WAIT_SEC + 0.01)
@@ -105,6 +120,18 @@ class TestTheySpeakOn(_Edge):
                 self.assert_question_answered(out, 1, "q2")
                 self.assertIn("Freshdesk", self.said(out, "q1"))
                 self.assertEqual(out["outcomes"], THREE)
+
+    def test_a_short_word_before_the_rest_is_kept(self):
+        for first, rest in (("No", "I know Excel only"), ("No", "there is no limit on that"), ("3", "around 30 tools and 3 of them daily")):
+            with self.subTest(first):
+                whole = full(first + " " + rest)
+                out = self.run_call((T(first, "no", unheard=True, whole=(whole,)), T(rest), FULL2, FULL3))
+                self.assertEqual(self.said(out, "q1"), whole.text)
+                out = self.run_call((T(first, "partly"), full(rest), FULL2, FULL3))
+                self.assertEqual(self.said(out, "q1"), whole.text)
+        # The same words again are not said twice.
+        out = self.run_call((T("Freshdesk", "partly"), full("Freshdesk, and Exotel for calls"), FULL2, FULL3))
+        self.assertEqual(self.said(out, "q1"), "Freshdesk, and Exotel for calls")
 
     def test_a_question_and_then_the_answer(self):
         whole = full("is it from home anyway " + A1, asks="question")

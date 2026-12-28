@@ -9226,6 +9226,8 @@ async def _run_native_phone_screening(
     reader_owed: dict[str, dict[str, Any]] = {}
     #: key -> (line, words): what was said to a question asked too early.
     reader_said: dict[str, tuple[str, str]] = {}
+    #: key -> how often she has asked for the missing part of that answer.
+    reader_part_asks: dict[str, int] = {}
     #: hook task -> the exchange it is still working on (its commit waits).
     reader_busy: dict[Any, dict[str, Any]] = {}
     reader_tasks: set[asyncio.Task] = set()
@@ -9241,6 +9243,7 @@ async def _run_native_phone_screening(
     _READER_SETTLE_SEC = 8.0
     _READER_CLOSE_WAIT_SEC = 1.5
     _READER_LATER_WAIT_SEC = 0.8
+    _READER_PART_ASKS = 2
 
     def _reader_ctx(question: Any) -> "phone_turn_reader.TurnContext":
         return phone_turn_reader.TurnContext(
@@ -9253,10 +9256,14 @@ async def _run_native_phone_screening(
         )
 
     def _reader_join(first: Any, more: Any) -> str:
+        """Two parts of one answer. Words that come again are not doubled, but
+        only whole words count, and only where a repeated part stands: a "No"
+        before "I know ..." is an answer of its own."""
         first, more = str(first or "").strip(), str(more or "").strip()
-        if not first or first.casefold() in more.casefold():
+        a, b = (f" {phone_turn_reader.same_words(part)} " for part in (first, more))
+        if not a.strip() or b.startswith(a):
             return more[:8000]
-        return first if more.casefold() in first.casefold() else (first + " " + more)[:8000]
+        return first if not b.strip() or a.endswith(b) else (first + " " + more)[:8000]
 
     def _reader_same_turn(exchange: Any) -> bool:
         """``exchange`` is the answer that is still being spoken: its own words
@@ -9656,6 +9663,8 @@ async def _run_native_phone_screening(
             # question, and first to what they had asked.
             if owed.get("next"):
                 reader_said[owed["next"]] = (ctx.assistant, words)
+            if held is not None and not _reader_part_ask_left(key):
+                return phone_turn_reader.ANSWERED, held["words"], reading
             if not owed["asks"] and not _reader_take_reask(question):
                 return "give_up", words, reading
             back = _reader_ask_whole(question) if held is None \
@@ -9666,6 +9675,9 @@ async def _run_native_phone_screening(
             turn_reader_window.note("late_back_to_question")
             return "handled", words, reading
         if held is not None and act == phone_turn_reader.REPEAT and not control:
+            if not _reader_part_ask_left(key):
+                turn_reader_window.note("part_asks_spent")
+                return phone_turn_reader.ANSWERED, held["words"], reading
             _reader_reply(turn_ctx, question, words, phone_doubt_ask.PARTLY_INSTRUCTION + question.spoken_text)
             return "handled", words, reading
         if not control:
@@ -9794,6 +9806,7 @@ async def _run_native_phone_screening(
                 tries += 1
                 if tries < 3 and reading.reason != "breaker_open":
                     continue
+            reading = _reader_careful_late(reading, words)
             boundary["turn_reading"] = phone_turn_reader.stamp_for(reading)
             turn_reader_window.note(
                 "settled_" + boundary["turn_reading"], duration_ms=int((_monotonic() - started) * 1000))
@@ -9884,10 +9897,26 @@ async def _run_native_phone_screening(
         turn_reader_window.note("words_say_question")
         return replace(reading, asks=phone_turn_reader.ASKS_QUESTION)
 
+    def _reader_careful_late(reading: Any, words: str) -> Any:
+        """The same care for a reading that came after her reply, and more: no
+        reply can answer what it missed. So words that ask something settle
+        nothing when the reading saw no question in them."""
+        route_now = phone.candidate_turn_route(words)
+        reading = _reader_careful(reading, words, route_now)
+        if (
+            isinstance(reading, phone_turn_reader.TurnReading) and reading.asks == phone_turn_reader.ASKS_NO
+            and reading.answers in (phone_turn_reader.ANSWERS_FULL, phone_turn_reader.ANSWERS_DECLINED)
+            and phone_candidate_qna_hold.candidate_question(words, route_now)
+        ):
+            turn_reader_window.note("words_say_question")
+            return replace(reading, asks=phone_turn_reader.ASKS_QUESTION, answers=phone_turn_reader.ANSWERS_NO)
+        return reading
+
     def _reader_came_late(ctx: Any, text: str, reading: Any) -> None:
         """The reading of a turn she has already replied to without it. When it
         did answer the question that is still pending, the words are kept:
         the next turn settles the question and it is not asked again."""
+        reading = _reader_careful_late(reading, text)
         act = phone_turn_reader.turn_action(reading)
         question = state.question_at(cursor)
         if (
@@ -9919,6 +9948,15 @@ async def _run_native_phone_screening(
         if getattr(reading, "asks", None) == phone_turn_reader.ASKS_QUESTION:
             qna_hold.note_question(question.key, exchange_state["id"])  # answered in the same reply
         _reader_keep(question.key, text, sure=True)
+        _reader_part_ask_left(question.key)
+
+    def _reader_part_ask_left(key: str) -> bool:
+        """One more ask for the missing part of an answer. False: she has asked
+        for it twice, so the words given so far are filed as they are."""
+        if reader_part_asks.get(key, 0) >= _READER_PART_ASKS:
+            return False
+        reader_part_asks[key] = reader_part_asks.get(key, 0) + 1
+        return True
 
     async def _reader_terminal_flush() -> None:
         """The call ends while accepted words wait for the next reply (the

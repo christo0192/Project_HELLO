@@ -85,7 +85,8 @@ class _Model(Fake):
         if said is not None and said.later:
             reading["answers"] = "full" if key in said.later else reading["answers"]
         # Requests overlap: each one is a provider of its own.
-        return await Fake(json.dumps(reading), delay=delay, error=RuntimeError("down") if self.down else None).request(**kw)
+        failed = self.down or (said is not None and said.step.get("fails"))
+        return await Fake(json.dumps(reading), delay=delay, error=RuntimeError("down") if failed else None).request(**kw)
 
 
 class _ReaderCall(replay._ReplayCall):
@@ -341,6 +342,23 @@ class TestWhatOneTurnDoes(_ReaderCall):
         self.assert_filed(out, 1)
         self.assertIn(phone_doubt_ask.PARTLY_INSTRUCTION, self.reply(out, 1))
         self.assert_filed(out, 2, "q1")
+
+    def test_the_missing_part_is_asked_twice_at_most(self):
+        again = T("which part do you mean, the calls or the tickets", asks="repeat")
+        out = self.run_call((T("for tickets it was Freshdesk", "partly"),) + (again,) * 6)
+        asks = [phone_doubt_ask.PARTLY_INSTRUCTION in self.reply(out, index) for index in range(3)]
+        self.assertEqual(asks, [True, True, False])
+        self.assert_filed(out, 1)
+        self.assert_filed(out, 2, "q1")
+        self.assert_owed(out, 2, "q2")
+        self.assertEqual((out["outcomes"][0], self.said(out, "q1")), ("asked_answered", "for tickets it was Freshdesk"))
+
+    def test_their_questions_do_not_count_as_asks_for_the_missing_part(self):
+        out = self.run_call((T("for tickets it was Freshdesk", "partly"), ask("the leaves part"),
+                             T("which part do you mean", asks="repeat"), T("Exotel", "partly")))
+        self.assert_filed(out, 2)
+        self.assertIn(phone_doubt_ask.PARTLY_INSTRUCTION, self.reply(out, 2))
+        self.assert_filed(out, 3, "q1")
 
     def test_a_refusal_is_filed_as_declined(self):
         out = self.run_call((T("that I would keep to myself", "declined"), FULL2, FULL3))
