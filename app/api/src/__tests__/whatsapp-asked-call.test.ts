@@ -1,14 +1,14 @@
 /**
  * 0268: a candidate whose calls are over writes on WhatsApp and can have a call now or at a time they choose; the phone
  * rings only after our reply was sent. Here: the text pins of the migration, the turn's state and words, and the wake.
- * The behaviour on rows is S34 and S39 of app/supabase/tests/whatsapp_natural_assert.sql.
+ * The behaviour on rows is S39 and S40 of app/supabase/tests/whatsapp_natural_assert.sql.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { CALL_ASK_STATE, callAskStatus, TAP_RULE_ASK, tellsOfACall } from '../integrations/whatsapp/asked-call.js';
-import { callStatusFor, filterReply, mayPromiseCall, proposeChatReply, TAP_RULE } from '../integrations/whatsapp/chat.js';
+import { buildChatUserPrompt, callStatusFor, filterReply, mayPromiseCall, TAP_RULE, type ChatInput } from '../integrations/whatsapp/chat.js';
 import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { loadWhatsappConfig } from '../integrations/whatsapp/config.js';
 import { christyCanDo } from '../integrations/whatsapp/natural-manners.js';
@@ -83,6 +83,12 @@ describe('migration 0268: the phone side', () => {
     expect(changes('phone_route_admit')).toEqual({ gone: [], added: [
       '-- 0268: only our reply to their request is still on its way', "when v_gate = 'wa_sending' then p_now + interval '1 minute'"] });
     expect(changes('phone_whatsapp_gate')).toEqual({ gone: [], added: [] });
+  });
+
+  it('the stamp of a dial changes the ten minutes of "Call me now" and marks the calls of a round the chat opened', () => {
+    expect(changes('stamp_phone_attempt_dial')).toEqual({
+      gone: ['and t.tap_at > v_created - make_interval(mins => screening_v2.whatsapp_tap_ttl_minutes())'], added: [] });
+    expect(bodyIn(SQL, 'stamp_phone_attempt_dial')).toContain("when screening_v2.whatsapp_own_round(v_eng_id) then 'wa_tap'");
   });
 
   it('the upper number of the check and of the functions is the same', () => {
@@ -165,16 +171,14 @@ describe('the turn while a waiting round is open', () => {
     expect(TAP_RULE_ASK.length).toBeLessThan(TAP_RULE.length);
   });
 
-  it('that rule and that status reach the model, only in that state', async () => {
-    const seen: string[] = [];
-    const ask = (state: string) => proposeChatReply({
+  it('that rule and that status reach the model, only in that state', () => {
+    const prompt = (state: string) => JSON.parse(buildChatUserPrompt({
       job: { title: 'Sales Associate', description: 'Calls with professionals.' }, lane: 'warm', state, allowed: ['stop'], hours: { open: '09:00', close: '21:00' },
       chat: [{ from: 'candidate', text: 'when will you call' }], tap: true, book: true, natural: { timeOpen: false },
-    }, { generate: async (o: { prompt: string }) => { seen.push(o.prompt); return '{"action":"reply","reply":"I can call you whenever it suits you."}'; } } as never);
-    await ask(CALL_ASK_STATE); await ask('notice_sent');
-    expect(JSON.parse(seen[0]!)).toMatchObject({ call_status: callAskStatus(true), call_now: TAP_RULE_ASK, buttons: ['Call me now'] });
-    expect(JSON.parse(seen[0]!).can_do).toEqual(['tell them more about the role', 'set a time for the call', 'call them now']);
-    expect(JSON.parse(seen[1]!).call_now).toBe(TAP_RULE);
+    } as ChatInput)!) as Record<string, unknown>;
+    expect(prompt(CALL_ASK_STATE)).toMatchObject({ call_status: callAskStatus(true), call_now: TAP_RULE_ASK, buttons: ['Call me now'] });
+    expect(prompt(CALL_ASK_STATE).can_do).toEqual(['tell them more about the role', 'set a time for the call', 'call them now']);
+    expect(prompt('notice_sent').call_now).toBe(TAP_RULE);
   });
 
   it('the worker asks whether a call and a time can be offered; for ended calls it does not', async () => {
