@@ -1,0 +1,388 @@
+"""The turn reader in whole calls: slow or missing readings, answers that go on,
+the paths that go first, a dropped call, every kind of call, and off / shadow.
+
+Harness and wording: `test_m061_turn_reader_calls` (scripted readings, invented
+plan). Everything runs through the REAL phone coordinator.
+"""
+from __future__ import annotations
+
+import asyncio
+import functools
+import json
+import unittest
+from unittest.mock import patch
+
+from tests import test_m061_owner_call_replay as replay
+from tests import test_m061_turn_reader_calls as calls
+from tests.test_m061_owner_call_replay import A1, A2, A3, CHECK_LINE, GO_AHEAD, HOLD_CHECK, Q1, Q2, Q3, _turn_text
+from tests.test_m061_turn_reader_calls import FULL1, FULL2, FULL3, GO, HANG_UP, READER_ON, T, ask, full
+from tests.test_phone_turn_reader import CONFIG, breaker
+import phone
+import phone_doubt_ask
+import phone_inbound
+import phone_interest
+import phone_turn_reader as reader
+
+AGENT = replay.agent_mod
+HOLD = (ask("the leaves part"), ask("the salary day also"))
+THREE = ["asked_answered"] * 3
+
+
+class _Edge(calls._ReaderCall):
+    def asked(self, out, key):
+        """In how many replies ``key`` was asked."""
+        text = dict(self.QUESTIONS)[key]
+        return sum(text in _turn_text(step) for step in out["trace"])
+
+    def assert_once(self, out):
+        """No question is filed twice."""
+        self.assertEqual(len(out["keys"]), len(set(out["keys"])), out["keys"])
+
+
+class TestTheReadingComesLate(_Edge):
+    def assert_both_filed(self, out):
+        """The answer to q2, given while q1 was open again, counts: q2 is
+        filed as given earlier (like every early answer) and not asked again."""
+        self.assertEqual(out["keys"], ["q1", "q3"])
+        self.assertEqual(out["rows"]["q1"]["covered_question_keys"], ["q2"])
+        self.assertEqual(out["outcomes"], ["asked_answered"] * 2)
+        self.assertIn(Q3, self.reply(out, 2))
+        self.assertEqual((self.asked(out, "q1"), self.asked(out, "q2")), (1, 1))
+
+    def test_then_it_was_a_question(self):
+        # Her reply had moved on to q2; the answer to q2 stands, q1 comes back once.
+        out = self.run_call((ask("uh the area of the office", delay=2.0), T(A2, later=("q2",)), FULL1, FULL3))
+        self.assertIn(Q2, self.reply(out, 0))
+        self.assert_filed(out, 1)
+        self.assert_question_answered(out, 1, "q1")
+        self.assert_both_filed(out)
+
+    def test_then_it_was_no_answer(self):
+        out = self.run_call((T("it was raining that day", delay=2.0), T(A2, later=("q2",)), FULL1, FULL3))
+        self.assert_filed(out, 1)
+        self.assertIn(Q1, self.reply(out, 1))
+        self.assert_both_filed(out)
+
+    def test_then_it_was_the_answer(self):
+        out = self.run_call((full(A1, delay=2.0), FULL2, FULL3))
+        self.assertIn(Q2, self.reply(out, 0))
+        self.assertEqual(out["outcomes"], THREE)
+        self.assertEqual((self.asked(out, "q1"), self.asked(out, "q2")), (0, 1))
+
+    def test_her_reply_waits_no_longer_than_the_limit(self):
+        out = self.run_call((full(A1, delay=2.0), FULL2, FULL3))
+        self.assertLessEqual(out["trace"][0]["took"], reader.WAIT_SEC + 0.01)
+
+
+class TestTheReaderIsDown(_Edge):
+    DOWN = True
+
+    def test_the_call_goes_on_and_nothing_counts_as_answered(self):
+        out = self.run_call(tuple(T(text) for text in (A1, A1, A2, A2, A3, A3)))
+        self.assertEqual(out["keys"], ["q1", "q2", "q3"], self.explain(out))
+        self.assertEqual(out["outcomes"], [None] * 3)
+        for key in ("q1", "q2", "q3"):
+            self.assertLessEqual(self.asked(out, key), 2, self.explain(out))
+        self.assertIn("Freshdesk", self.said(out, "q1"))
+
+    def test_their_plain_questions_still_open_the_hold(self):
+        out = self.run_call((T("What is the company headcount?"), T("Is it work from home?"), T(GO_AHEAD), T(A1), T(A1)))
+        self.assert_filed(out, 2)
+        self.assertRegex(self.reply(out, 1), HOLD_CHECK)
+        self.assert_owed(out, 2, "q1")
+
+
+class TestTheySpeakOn(_Edge):
+    def test_an_answer_and_then_a_question(self):
+        for delay in (0.05, 2.0):  # filed before the rest came / still being read
+            with self.subTest(delay=delay):
+                whole = full(A1 + " and is it from home", asks="question")
+                out = self.run_call((full(A1, delay=delay, unheard=True, whole=(whole,)), ask("and is it from home"),
+                                     FULL2, FULL3))
+                self.assert_question_answered(out, 1, "q2")
+                self.assertIn("Freshdesk", self.said(out, "q1"))
+                self.assertEqual(out["outcomes"], THREE)
+
+    def test_a_question_and_then_the_answer(self):
+        whole = full("is it from home anyway " + A1, asks="question")
+        out = self.run_call((ask("is it from home", unheard=True, whole=(whole,)), T("anyway " + A1), FULL2, FULL3))
+        self.assert_question_answered(out, 1, "q2")
+        self.assertIn("Freshdesk", self.said(out, "q1"))
+        self.assertEqual(out["outcomes"], THREE)
+
+    def test_a_question_in_two_pieces_is_one_question(self):
+        whole = ask("the leaves part I mean the sick leaves")
+        out = self.run_call((ask("the leaves part", unheard=True, whole=(whole,)), T("I mean the sick leaves"),
+                             ask("the salary day also")))
+        self.assertNotRegex(self.reply(out, 1), HOLD_CHECK)
+        self.assert_owed(out, 1, "q1")
+        self.assert_hold(out, 2, "q1")
+
+
+NOTICE = "What is your notice period?"
+
+
+class TestTheNextWordsWaitedBehindTheReading(_Edge):
+    """The SDK runs one turn hook after the other: words said during a reading
+    are the next turn, and her reply to the first ones never starts."""
+
+    def test_an_answer_and_then_a_question(self):
+        out = self.run_call((full(A1, queued=True), ask("the leaves part"), FULL2, FULL3))
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
+        self.assertEqual((self.said(out, "q1"), self.said(out, "q2")), (A1, A2))  # the question is in neither
+        self.assert_question_answered(out, 1, "q2")
+
+    def test_a_question_and_then_the_answer(self):
+        out = self.run_call((ask("the leaves part", queued=True), FULL1, FULL2, FULL3))
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
+
+    def test_two_questions(self):
+        out = self.run_call((ask("the leaves part", queued=True), ask("the salary day also"), GO, FULL1, FULL2, FULL3))
+        self.assert_hold(out, 1, "q1")
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
+
+    def test_an_answer_and_the_rest_of_it(self):
+        out = self.run_call((full(A1, queued=True), T("and Zoho for one month"), FULL2, FULL3))
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
+        self.assertIn("Zoho", self.said(out, "q1") + self.said(out, "q2"))  # filed with one of the two
+
+
+class TestTwoQuestionsInOneAnswer(_Edge):
+    """Words may only point at a later answer (today's coverage rules); the
+    model decides whether it is one. In doubt the question is asked."""
+
+    def setUp(self):
+        super().setUp()
+        plan = (replay.PLAN[0], ("q2", NOTICE, True), replay.PLAN[2])
+        for change in (patch.object(replay, "PLAN", plan), patch.dict(replay.TEXT, {"q2": NOTICE}),
+                       patch.object(type(self), "QUESTIONS", tuple((k, t) for k, t, _ in plan))):
+            change.start()
+            self.addCleanup(change.stop)
+
+    BOTH = A1 + " My notice period is 30 days."
+
+    def test_this_one_and_the_next_one(self):
+        out = self.run_call((full(self.BOTH, later=("q2",)), FULL3))
+        self.assertIn(Q3, self.reply(out, 0))
+        self.assertNotIn(NOTICE, self.reply(out, 0))
+        self.assertEqual((out["keys"], out["rows"]["q1"]["covered_question_keys"]), (["q1", "q3"], ["q2"]))
+
+    def test_the_model_does_not_see_the_second_answer(self):
+        out = self.run_call((T(self.BOTH, "partly"), full("Exotel"), full("30 days"), FULL3))
+        self.assertEqual(out["keys"][:1], ["q1"])
+        self.assertIn(NOTICE, self.reply(out, 1))
+        self.assertEqual(out["rows"]["q1"]["covered_question_keys"], [])
+
+    def test_only_the_later_one(self):
+        out = self.run_call((T("My notice period is 30 days.", later=("q2",)), FULL1, full("30 days"), FULL3))
+        self.assert_filed(out, 0)
+        self.assert_owed(out, 0, "q1")
+        self.assertIn("q1", out["trace"][1]["keys"])
+        self.assertEqual(out["keys"][-1], "q3")
+        self.assert_once(out)
+        given = set(out["keys"]) | set(out["rows"]["q1"]["covered_question_keys"])
+        self.assertEqual(given, {"q1", "q2", "q3"})
+
+
+class TestThePathsThatGoFirst(_Edge):
+    """Whatever the model reads: these words never tick a question off and
+    never get a screening question or the check line as the reply."""
+    READINGS = (dict(answers="full"), dict(asks="question"), dict(go_on=True))
+
+    def _in_hold(self, text, *more, **reading):
+        out = self.run_call(HOLD + (T(text, **reading), *more))
+        self.assert_hold(out, 1, "q1")
+        self.assertEqual(out["trace"][2]["keys"], [], self.explain(out, 2))
+        return out
+
+    def test_stop_calling(self):
+        for reading in self.READINGS:
+            with self.subTest(reading=reading):
+                out = self._in_hold("No, stop calling me.", **reading)
+                self.assertIn(phone.PHONE_OPT_OUT_TEXT, self.reply(out, 2))
+                self.assertNotIn(Q1, self.reply(out, 2))
+
+    def test_not_interested(self):
+        for reading in self.READINGS:
+            with self.subTest(reading=reading):
+                out = self._in_hold("I'm not interested.", **reading)
+                self.assertIn(phone.PHONE_WITHDRAWAL_CONFIRM_TEXT, self.reply(out, 2))
+                self.assertNotIn(Q1, self.reply(out, 2))
+
+    def test_call_me_back(self):
+        for reading in self.READINGS:
+            with self.subTest(reading=reading):
+                out = self._in_hold("Okay, can you call me in the evening?", **reading)
+                self.assertIn(replay.CALLBACK_MARK, self.reply(out, 2))
+                self.assertNotIn(Q1, self.reply(out, 2))
+
+    def test_are_you_there(self):
+        for text in ("Are you there?", "Hello, can you hear me?"):
+            for reading in (dict(), dict(asks="question"), dict(answers="full")):
+                with self.subTest(text=text, reading=reading):
+                    out = self._in_hold(text, GO, FULL1, FULL2, FULL3, **reading)
+                    self.assertNotIn(Q1, self.reply(out, 2))
+                    self.assert_owed(out, 3, "q1")
+                    self.assertEqual(out["outcomes"], THREE)
+
+
+class TestTheCallDrops(_Edge):
+    def test_with_part_of_an_answer_in_hand(self):
+        # She had asked for the rest: the words are filed once, as today's follow-up files them.
+        out = self.run_call((T("for tickets it was Freshdesk", "partly"), HANG_UP))
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1"], ["asked_answered"]))
+        self.assertIn("Freshdesk", self.said(out, "q1"))
+
+    def test_with_a_question_in_hand(self):
+        for script in ((ask("the leaves part"), HANG_UP), HOLD + (HANG_UP,),
+                       (ask("Freshdesk and is it given by you", answers="partly"), HANG_UP)):
+            with self.subTest(turns=len(script)):
+                self.assertEqual(self.run_call(script)["keys"], [])  # the next call asks q1 again
+
+    def test_while_the_answer_is_being_read(self):
+        out = self.run_call((full(A1, delay=1.9, bot=0.1), HANG_UP))
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1"], ["asked_answered"]))
+
+    def test_the_words_of_a_turn_the_closing_overtook_are_kept(self):
+        # The hook ends without a reply, so the SDK writes no item for them.
+        async def closes(_case, hooks, agent):
+            await asyncio.sleep(0.4)
+            agent._closing_state_machine.state = AGENT.ClosingState.CLOSING_PENDING
+
+        kept = []
+        real = self.coordinator
+
+        async def with_rows(**kwargs):
+            self.COORDINATOR_EXTRA["persist_candidate_text"] = lambda text, anchor: kept.append(text)
+            return await real(**kwargs)
+
+        self.coordinator = with_rows
+        out = self.run_call((ask("the leaves part", delay=1.0, endpoint=0.1, meanwhile=closes),))
+        self.assertEqual((out["trace"][0]["instructions"], out["keys"]), ("", []))
+        self.assertEqual(kept, ["the leaves part"])
+
+    def test_after_an_answer_that_was_filed(self):
+        out = self.run_call((FULL1, HANG_UP))
+        self.assertEqual(out["keys"], ["q1"])
+
+
+class _Interest(replay._InterestHold):
+    PROFILE = {**replay.INTEREST_ON, **{k: v for k, v in READER_ON.items() if k.startswith("PHONE_TURN")}}
+    OPENER = None
+    INBOUND = None
+
+    async def call(self, *script, during=None):
+        """The interest check with the reader on: (coordinator, [replies]).
+        ``during`` happens while each turn is being read."""
+        model = calls._Model(script, {})
+        window = reader.TurnReaderWindow(mode="on", config=CONFIG, transport=model, breaker=breaker(), log=lambda *a, **k: None)
+        real, result = AGENT._run_native_phone_screening, phone.PhoneGateResult
+        start = functools.partial(real, turn_reader_window=window, inbound_opening=self.INBOUND)
+        with patch.object(AGENT, "_run_native_phone_screening", start), \
+                patch.object(phone, "PhoneGateResult", functools.partial(result, opener_type=self.OPENER)):
+            c, _, _ = await self.coordinator({})
+        replies = []
+        for said in script:
+            model.now = said
+            window.on_final(said.text)
+            if during is not None:
+                asyncio.get_running_loop().call_later(0.1, during, c)
+            replies.append(await self.said(c, said.text))
+        await self._hang_up(c)
+        window.close()
+        return c, replies
+
+
+class TestInterestCheck(_Interest):
+    async def test_questions_in_other_words_then_the_screening(self):
+        c, replies = await self.call(ask("the leaves part", delay=0), ask("the salary day also", delay=0),
+                                     T(GO_AHEAD, go_on=True, delay=0), T("yes", "full", go_on=True, delay=0))
+        q1 = self.q1(c)
+        for index in range(3):
+            self.assertNotIn(q1, replies[index], index)
+        self.assertNotRegex(replies[0], HOLD_CHECK)
+        self.assertRegex(replies[1], HOLD_CHECK)
+        self.assertTrue(replay._interest_put_again(replies[2]) or "considered for this role" in replies[2], replies[2])
+        self.assertIn(q1, replies[3])
+        self.assertNotIn("candidate.not_interested", c.client.event_types)
+
+    async def test_they_ask_to_end_the_call_while_the_words_before_are_read(self):
+        # "yes" ... "end the call": the later words were heard during the reading.
+        script = (T("yes", "full", go_on=True, delay=0.4),)
+        c, replies = await self.call(*script, during=lambda c: c.candidate_end_requested.set())
+        self.assertNotIn(self.q1(c), replies[0])
+        self.assertIn(phone.PHONE_CANDIDATE_END_TEXT, replies[0])  # she says goodbye
+
+
+class TestInterestCheckWarm(TestInterestCheck):
+    OPENER = phone_interest.WARM
+
+
+class TestInterestCheckReactivation(TestInterestCheck):
+    OPENER = phone_interest.REACTIVATION
+
+
+class TestInterestCheckInbound(TestInterestCheck):
+    INBOUND = phone_inbound.InboundOpening(role_title="Sales")
+
+
+class TestInboundCall(calls.TestTheOwnersCall):
+    """A call the candidate made to us: the same screening."""
+
+    async def coordinator(self, **kwargs):
+        self.COORDINATOR_EXTRA = {**self.COORDINATOR_EXTRA, "inbound_opening": phone_inbound.InboundOpening(role_title="Sales")}
+        return await super().coordinator(**kwargs)
+
+
+class _Compared(_Edge):
+    """The same script, once as the worker of today, once with the switch at ``mode``."""
+    SCRIPTS = (
+        (FULL1, FULL2, FULL3),
+        calls.SIX + (GO, FULL1, FULL2, FULL3),
+        (T("What is the company headcount?"), T("Is it work from home?"), T("No, that's all."), T(A1), T(A2), T(A3)),
+        (T("I have used Freshdesk for tickets."), T("could not tell you"), T("hmm"), T("can you repeat that"), T(A2), T(A3)),
+        (T(A1 + " " + A2), T("I'm not interested."), T("no no, carry on"), T(A3)),
+        (T(A1), T("Okay, can you call me in the evening?")),
+        (T(A1), T("No, stop calling me.")),
+        (T(A1), HANG_UP),
+    )
+
+    def _run(self, script, mode, value):
+        self.MODE = mode
+        profile = {k: v for k, v in READER_ON.items() if k != "PHONE_TURN_READER"}
+        if value is not None:
+            profile["PHONE_TURN_READER"] = value
+        out = self.run_call(script, profile)
+        return {
+            "said": [(t["instructions"], t["fallback"], t["objective"], t["keys"], t["outcomes"], t["answer_reasks"])
+                     for t in out["trace"]],
+            "rows": json.loads(json.dumps(out["rows"], default=str)), "counters": out["answer_reasks"],
+            "keys": out["keys"], "outcomes": out["outcomes"],
+        }, out
+
+
+class TestOffIsToday(_Compared):
+    def test_no_request_and_the_same_lines_rows_and_counters(self):
+        for index, script in enumerate(self.SCRIPTS):
+            with self.subTest(script=index):
+                today, _ = self._run(script, None, None)
+                off, out = self._run(script, "off", "off")
+                self.assertEqual(off, today)
+                self.assertEqual((self.model.seen, out["notes"]), ([], []))
+
+
+class TestShadowIsToday(_Compared):
+    def test_the_same_lines_rows_and_counters_and_no_words_in_the_log(self):
+        for index, script in enumerate(self.SCRIPTS):
+            with self.subTest(script=index):
+                today, _ = self._run(script, None, None)
+                shadow, out = self._run(script, "shadow", "shadow")
+                self.assertEqual(shadow, today)
+                self.assertTrue(self.model.seen)
+                logged = json.dumps(out["notes"]).casefold()
+                for word in ("freshdesk", "headcount", "evening", "customer", "excel"):
+                    self.assertNotIn(word, logged)
+
+
+if __name__ == "__main__":
+    unittest.main()

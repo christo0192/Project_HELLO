@@ -9452,7 +9452,7 @@ async def _run_native_phone_screening(
 
     async def _reader_screening_turn(
         turn_ctx: Any, question: Any, text: str, route_now: str | None, *,
-        delivered: bool, interrupted: bool, overlapped: bool,
+        delivered: bool, interrupted: bool, overlapped: bool, anchor_ms: int | None = None,
     ) -> tuple[str | None, str, Any]:
         """One screening turn by its MEANING: (what it does, the words that were
         read, the reading). ``handled``: the reply is authored, the hook
@@ -9500,8 +9500,10 @@ async def _run_native_phone_screening(
         if finished.is_set():
             _stop_turn("call_finished")
         if (exchange_state["id"], exchange_state["revision"]) != stood:
+            persist_candidate_text(text, anchor_ms)
             _stop_turn("split_final_coalesced")  # a newer final has these words and answers for both
         if closing.state is not ClosingState.SCREENING:
+            persist_candidate_text(text, anchor_ms)
             _stop_turn("turn_reader_stale")
         filed = target is not None and target.get("turn_reader_filed")
         reader_lines.append((ctx.assistant, words))
@@ -9812,7 +9814,15 @@ async def _run_native_phone_screening(
         """The word readers may only make her MORE careful: when they see a
         question where the model saw neither one nor a reply of its own kind (an
         answer, a refusal, "I could not tell you"), the turn counts as a
-        question. They never tick a question off."""
+        question. A turn that is only "are you there?" or "say that again" is
+        no answer, whatever was read. They never tick a question off."""
+        if (
+            isinstance(reading, phone_turn_reader.TurnReading)
+            and reading.answers != phone_turn_reader.ANSWERS_NO
+            and phone.phone_repeat_presence_kind(words) is not None
+        ):
+            turn_reader_window.note("words_say_no_answer")
+            return replace(reading, answers=phone_turn_reader.ANSWERS_NO)
         if (
             not isinstance(reading, phone_turn_reader.TurnReading)
             or reading.asks != phone_turn_reader.ASKS_NO or reading.more or reading.go_on
@@ -9859,6 +9869,26 @@ async def _run_native_phone_screening(
         if getattr(reading, "asks", None) == phone_turn_reader.ASKS_QUESTION:
             qna_hold.note_question(question.key, exchange_state["id"])  # answered in the same reply
         _reader_keep(question.key, text, sure=True)
+
+    async def _reader_terminal_flush() -> None:
+        """The call ends while accepted words wait for the next reply (the
+        rest of the answer had been asked for, or the reading came late): they
+        are filed once, by the writer of S13's held first answer. Words that
+        came with a question of theirs settle nothing: the next call asks."""
+        question = state.question_at(cursor)
+        held = reader_held.pop(getattr(question, "key", None), None)
+        if held is None or not held["sure"] or general_followup["key"] is not None:
+            return
+        declined = held["act"] == phone_turn_reader.DECLINED
+        general_followup.update(
+            key=question.key, fragments=[held["words"]],
+            staged=_general_followup_staged(held["words"], question, "", None, {
+                "disposition": phone.PHONE_ANSWER_DECLINED if declined else phone.PHONE_ANSWER_ANSWERED,
+                "answer_evidence": not declined, "topic_relation": "related",
+            }),
+        )
+        turn_reader_window.note("held_filed_at_end")
+        await _general_followup_terminal_flush()
 
     def _reader_shadow_turn(question: Any, text: str) -> None:
         """Shadow: read the turn beside today's word rules and log both sides."""
@@ -11369,10 +11399,12 @@ async def _run_native_phone_screening(
 
     async def _reader_interest_turn(
         turn_ctx: Any, words: str, *, delivered: bool, interrupted: bool,
-    ) -> bool:
+    ) -> bool | None:
         """A question, "I have more to ask" and "go on" by their MEANING while
         the interest check is open. Yes, no, not now, wrong person stay with
-        today's reading and judge (False). Not read in time: today's words."""
+        today's reading and judge (False). Not read in time: today's words.
+        None: the call was settled during the reading; nothing here may take
+        these words as a yes or a no any more, that path answers them."""
         qh, key = phone_candidate_qna_hold, phone_candidate_qna_hold.INTEREST_KEY
         by_words = functools.partial(
             _qna_hold_interest_turn, turn_ctx, words, delivered=delivered, interrupted=interrupted)
@@ -11388,12 +11420,13 @@ async def _run_native_phone_screening(
         if finished.is_set():
             _stop_turn("call_finished")
         if (exchange_state["id"], exchange_state["revision"]) != stood:
+            persist_candidate_text(words, None)
             _stop_turn("split_final_coalesced")
         if (
             not interest_state["open"] or candidate_end_requested.is_set() or withdrawal["pending"]
             or pending_terminal_reason.get("value") is not None
         ):
-            return False  # another reader settled the call meanwhile: its path owns the turn
+            return None
         reader_lines.append((ctx.assistant, words))
         del reader_lines[:-3]
         if not isinstance(reading, phone_turn_reader.TurnReading):
@@ -11467,8 +11500,9 @@ async def _run_native_phone_screening(
             # 0169 (design 6.4): a warm candidate says they never applied.
             return _warm_denied(turn_ctx, words, "det")
         if reader_on:
-            if await _reader_interest_turn(turn_ctx, words, delivered=delivered, interrupted=interrupted):
-                return True
+            acted = await _reader_interest_turn(turn_ctx, words, delivered=delivered, interrupted=interrupted)
+            if acted is not False:
+                return bool(acted)
         elif qna_hold_on and _qna_hold_interest_turn(
             turn_ctx, words, delivered=delivered, interrupted=interrupted,
         ):
@@ -16067,6 +16101,7 @@ async def _run_native_phone_screening(
                     turn_ctx, question, text, route,
                     delivered=bool(prior_delivery_complete), interrupted=bool(prior_interrupted),
                     overlapped=_qna_hold_started_over_reply(message),
+                    anchor_ms=_turn_anchor_ms(message) if message is not None else None,
                 )
                 if reader_act == "handled":
                     silence_prompted["value"] = False
@@ -21792,6 +21827,8 @@ async def _run_native_phone_screening(
                         t.cancel()
                     await asyncio.gather(*pending_commits, return_exceptions=True)
         if turn_reader_window is not None:  # M061: read to the end, then closed
+            if reader_on:
+                await _reader_terminal_flush()
             turn_reader_window.close()
         if general_followups:  # M036 S13: a held first answer is never lost
             await _general_followup_terminal_flush()
