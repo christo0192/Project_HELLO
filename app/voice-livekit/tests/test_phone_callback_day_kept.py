@@ -172,6 +172,47 @@ class TheDayIsKept(unittest.TestCase):
                     return client.asked
                 self.assertEqual(asyncio.run(run()), [slot])
 
+    def test_an_hour_alone_never_books_against_the_day_they_want(self):
+        eleven = "At eleven in the morning."
+        for before in ("Not now, call me next week.", "I'm driving, call me after Friday.", "Not now, call me on the weekend.",
+                       "Not now, call me on Wednesday or Thursday.", "Not now, call me in two days.",
+                       "I'm not free tomorrow, please call another day."):
+            for hour in (SIX, eleven):
+                with self.subTest(before=before, hour=hour):
+                    self.assertEqual(self.after(before, "Yes.", hour, hour).asked, [])
+
+    def test_a_day_that_is_no_wish_leaves_it_as_it_was(self):
+        eleven = "At eleven in the morning."
+        for before in ("I have an interview tomorrow, I can't talk now.", "I'm busy today and tomorrow, call me later.",
+                       "I join the new office on Friday."):
+            with self.subTest(before):
+                self.assertEqual(self.after(before, "Yes.", eleven).asked, ["Tue 29 11:00"])
+                # today is refused, and "from tomorrow onwards" is not taken for a wish
+                self.assertEqual(self.after(before, "Yes.", SIX, SIX, same_day=False).asked, ["Mon 28 18:00"] * 2)
+        for reply in ("I can join on Friday.", "My client will call me on Friday.", "I'm so busy tomorrow."):
+            with self.subTest(reply):
+                asked, decision, spoken = talk(reply, eleven, eleven)
+                self.assertEqual((asked, decision.booked), (["Tue 29 11:00"], True))
+                self.assertIn("What day and time works for you?", spoken[1])
+
+    def test_the_wish_behind_the_reason_needs_no_comma(self):
+        for words, slot in (("I'm driving so call me on Wednesday.", "Wed 30 18:00"),
+                            ("I'm at work and please call me tomorrow.", "Tue 29 18:00"),
+                            ("I'm at work and you can call me on Thursday.", "Thu 31 18:00")):
+            with self.subTest(words):
+                self.assertEqual(talk(words, SIX)[0], [slot])
+                self.assertEqual(self.after(words, "Yes.", SIX).asked, [slot])
+
+    @staticmethod
+    def after(before, *replies, same_day=True):
+        async def run():
+            flow, client = phone.CallbackFlowState(before=before), Client(same_day)
+            for text in replies:
+                if (await phone.run_callback_turn(flow, client, "a1", text, NOW)).terminal:
+                    break
+            return client
+        return asyncio.run(run())
+
     def test_this_evening_is_today_after_another_day(self):
         for reply, slot in (("This evening at six.", "Mon 28 18:00"), ("This afternoon at four.", "Mon 28 16:00"),
                             ("Aaj shaam 6 pm.", "Mon 28 18:00")):
@@ -194,7 +235,7 @@ class TheDayIsKept(unittest.TestCase):
         flow = phone.CallbackFlowState(conversational=True)
         flow.day = NOW.date() + timedelta(days=2)
         phone._retry_refusal_text("daily_attempt_exists", flow, NOW)
-        self.assertEqual((flow.day, flow.day_open), (NOW.date() + timedelta(days=2), False))
+        self.assertEqual((flow.day, flow.doubt), (NOW.date() + timedelta(days=2), None))
 
     def test_after_the_refusal_of_today_an_hour_is_tomorrow(self):
         asked, decision, spoken = talk("This evening.", SIX, "At six then.", same_day=False)
