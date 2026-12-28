@@ -70,6 +70,13 @@ ID_MAX_PITCH = 20.0
 ID_MIN_EAR = 0.18
 ID_MIN_SHARPNESS = 25.0
 
+# The live face rule's other two limits (owner call 2026-12-28). One limit (``face_sim`` 0.30) opened
+# and closed the episode over and over for a candidate who had moved away from the light their gallery
+# was made in (30 s medians 0.63-0.83, then 0.28-0.34), and each close was read as "back again". A real
+# swap (18 December) had a median of 0.21 and a return at 0.707.
+FACE_CLEAR_SIM = 0.45  # an open episode ends at this or more, never below ``face_sim``
+FACE_AGAIN_SIM = 0.25  # once unclear, only checks below this are bad again, never above ``face_sim``
+
 REJOIN_FACE_CROPS = 3
 REJOIN_VOICE_DEADLINE_MS = 180_000
 REJOIN_VOICE_MIN_WINDOWS = 3
@@ -107,7 +114,10 @@ class Check:
 
 
 class Timeline:
-    """Check results of one modality and its mismatch episodes, for fusion and after-checks."""
+    """Check results of one modality and its mismatch episodes, for fusion and after-checks.
+
+    The live face rule keeps an episode open that is no longer bad (``FaceMismatchRule``): its spans
+    here are the bad ones, so one flag can have several."""
 
     def __init__(self) -> None:
         self.checks: deque[Check] = deque(maxlen=TIMELINE_MAX)
@@ -291,16 +301,50 @@ class FaceMismatchRule(_RuleBase):
     """``bad`` consecutive checks below ``sim`` (best match over the gallery) start; a match ends.
 
     A1 (live hub only): ``clear`` = N makes the end need N consecutive matching checks (W-F1, 2); the
-    default None is the single match of today and of the after-call pass."""
+    default None is the single match of today and of the after-call pass.
+
+    ``clear_sim`` and ``again_sim`` (live hub only): the end then needs checks at ``clear_sim``, and an
+    open episode that has stopped being bad without being a clear match is IN BETWEEN: ``clear`` checks
+    in a row at ``sim`` or more lead there, ``bad`` checks in a row below ``again_sim`` lead back.
+    ``open`` is the flag (one, to a real match or the end); ``bad_now`` is what anything that would
+    speak, hold or judge on the face must ask."""
 
     rule_id = "face_mismatch"
 
-    def __init__(self, *args: object, clear: int | None = None, **kwargs: object) -> None:
+    def __init__(
+        self,
+        *args: object,
+        clear: int | None = None,
+        clear_sim: float | None = None,
+        again_sim: float | None = None,
+        **kwargs: object,
+    ) -> None:
         super().__init__(*args, **kwargs)  # type: ignore[arg-type]
         self._run: list[tuple[int, float, float]] = []  # (t, sim, face_px)
         self._sims: list[float] = []
         self._clear = clear
         self._goods = 0
+        thr = float(self.t["sim"])
+        self._clear_sim = None if clear_sim is None else max(thr, clear_sim)
+        self._again_sim = thr if again_sim is None else min(thr, again_sim)
+        self._between = False
+        self._turning: list[int] = []  # times of the checks in a row that say the state is changing
+        #: start of the open episode's latest bad span
+        self.bad_since = 0
+
+    @property
+    def bad_now(self) -> bool:
+        return self.open is not None and not self._between
+
+    def _turn(self, t_ms: int, sim: float) -> None:
+        """Between bad and unclear while the episode stays open."""
+        turning = sim < self._again_sim if self._between else sim >= float(self.t["sim"])
+        self._turning = [*self._turning, t_ms] if turning else []
+        if len(self._turning) >= (int(self.t["bad"]) if self._between else self._clear or 1):
+            if self._between:
+                self.bad_since = self._turning[0]
+            self._between = not self._between
+            self._turning = []
 
     def on_check(self, t_ms: int, sim: float, face_px: float, pid: int, extra: dict[str, object]) -> list[RuleEvent]:
         thr, bad = float(self.t["sim"]), int(self.t["bad"])
@@ -321,9 +365,13 @@ class FaceMismatchRule(_RuleBase):
                 }
                 start = self._run[0][0]
                 self._run = []
+                self._between, self._turning, self.bad_since = False, [], start
                 return [self._start(start, measured)]
             return []
         self._sims.append(sim)
+        if self._clear_sim is not None:
+            self._turn(t_ms, sim)
+            thr = self._clear_sim
         if sim >= thr and self._clear is not None:
             self._goods += 1
             if self._goods < self._clear:
@@ -796,7 +844,10 @@ class IdentityHub:
         cand = lambda: "candidate"  # noqa: E731
         if self._live_face:
             r = self._cfg.rule
-            return FaceMismatchRule({"sim": float(r.face_sim), "bad": int(r.face_bad)}, None, cand, self._ids, clear=int(r.face_clear))
+            limits = {"sim": float(r.face_sim), "bad": int(r.face_bad)}
+            return FaceMismatchRule(
+                limits, None, cand, self._ids, clear=int(r.face_clear), clear_sim=FACE_CLEAR_SIM, again_sim=FACE_AGAIN_SIM
+            )
         return FaceMismatchRule(self._ft, None, cand, self._ids)
 
     # ── state words ─────────────────────────────────────────────────────
@@ -1044,7 +1095,11 @@ class IdentityHub:
                 extra: dict[str, object] = {"gallery_n": len(self._gallery), "enrol": "restarted" if self.restarted else "done"}
                 if self._live_face:
                     extra["live"] = 1
-                out += self._fuse_events(self.face_rule.on_check(t_ms, sim, face_px, pid, extra), "face", t_ms)
+                was_bad = self.face_rule.bad_now
+                events = self.face_rule.on_check(t_ms, sim, face_px, pid, extra)
+                out += self._fuse_events(events, "face", t_ms)
+                if not events and self.face_rule.bad_now != was_bad:
+                    self._face_turned(t_ms)
             return out
         case = self._cases.get(pid)
         if case is not None and self.face_status == "done":
@@ -1054,6 +1109,20 @@ class IdentityHub:
                 case.face_sims.append(sim)
                 case.face_px.append(face_px)
         return out
+
+    def _face_turned(self, t_ms: int) -> None:
+        """Live rule: the open face episode went in between, or is bad again (as at its start)."""
+        if not self._face_bad_now():
+            self.face_tl.close_episode(t_ms)
+            return
+        assert self.face_rule is not None
+        self._adapt_buf = []
+        self._honest_reset()
+        self.face_tl.open_episode(self.face_rule.bad_since)
+
+    def _face_bad_now(self) -> bool:
+        """The face is a mismatch now; an open episode alone is only the flag."""
+        return self.face_rule is not None and self.face_rule.bad_now
 
     def _enrol_face(self, t_ms: int, emb: np.ndarray) -> None:
         if self.face_status != "collecting":
@@ -1480,7 +1549,7 @@ class IdentityHub:
         return False
 
     def _any_open(self) -> bool:
-        rules_open = any(rule is not None and rule.open is not None for rule in (self.voice_rule, self.face_rule))
+        rules_open = self._face_bad_now() or (self.voice_rule is not None and self.voice_rule.open is not None)
         return rules_open or any(e is None for spans in self._ext.values() for _, e in spans)
 
     def _settle_live(self, now: int, video_t: int | None) -> list[IdentityOut]:
@@ -1754,8 +1823,8 @@ class IdentityHub:
         extra = {**self._voice_extra(), "live": 1}
         if rule.open is not None:
             return self._while_open_live(rule, c, extra)
-        if self.face_rule is not None and self.face_rule.open is not None:
-            st = rule.fast_path(self.face_rule.open.started_ms)
+        if self.face_rule is not None and self.face_rule.bad_now:
+            st = rule.fast_path(self.face_rule.bad_since)
             if st is not None:
                 return [rule.start(st, "face_mismatch", True, extra)]
         st = rule.stretch()
@@ -1835,7 +1904,7 @@ class IdentityHub:
         """One check shows what opens an episode: a face episode, no face or two faces in view, a
         live lip episode over it, or still lips during its speech."""
         r = self._cfg.rule
-        if self.face_rule is not None and self.face_rule.open is not None:
+        if self._face_bad_now():
             return True
         if self._lips_over([c]):
             return True
@@ -1854,7 +1923,7 @@ class IdentityHub:
         v = c.vis
         if self._locked() is None or not v.known or v.one != v.n or v.face_ok is not True:
             return False
-        if self.face_rule is not None and self.face_rule.open is not None:
+        if self._face_bad_now():
             return False
         if self._ext_over(c):
             return False
@@ -1878,7 +1947,7 @@ class IdentityHub:
     def _corroboration(self, bad: list[_VCheck]) -> str | None:
         """W-V3 (a)-(d) over the stretch's mismatching checks: the first that holds, or None."""
         r = self._cfg.rule
-        if self.face_rule is not None and self.face_rule.open is not None:
+        if self._face_bad_now():
             return "face_mismatch"
         seen = self._bad_visual(bad)
         if seen is not None:
@@ -1925,7 +1994,7 @@ class IdentityHub:
             self._any_open()
             if not in_episode
             else (
-                (self.face_rule is not None and self.face_rule.open is not None)
+                self._face_bad_now()
                 or any(e is None for spans in self._ext.values() for _, e in spans)
             )
         )
@@ -1954,7 +2023,7 @@ class IdentityHub:
 
     def face_word(self) -> str:
         if self.face_rule is not None and self.face_rule.open is not None:
-            return "mismatch"
+            return "mismatch" if self.face_rule.bad_now else "unknown"
         if self.face_status != "done" or self._video_t is None:
             return "unknown"
         for ts in reversed(self._visual):

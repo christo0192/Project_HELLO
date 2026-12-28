@@ -978,6 +978,40 @@ class TestUnsettledEndsAskAgainButNeverLoop(unittest.TestCase):
                 self._check(said, starts, run, schedule)
 
 
+class TestAFaceThatIsNoLongerBadButNeverClear(unittest.TestCase):
+    """Owner call 2026-12-28: the watcher now sends ``unknown`` for a face that stopped being a mismatch
+    without being a clear match (``FaceMismatchRule`` in app/r1-watch).  One word per 3 s check, as its
+    tests ``test_the_dim_call_...`` and ``test_the_real_swap_...`` pin them for the two real series."""
+
+    def play(self, words: list[str]) -> tuple[Run, list[bool]]:
+        run = Run()
+        run.packet(Ident(face="ok"))
+        holds: list[bool] = []
+        for word in words:
+            run.packet(Ident(face=word, fe=1 if word != "ok" else 0))
+            run.run(3.0)
+            holds.append(run.engine.face_hold_active(run.now))
+        return run, holds
+
+    def test_the_dim_call_gets_one_line_no_thanks_and_the_hold_ends_by_itself(self) -> None:
+        run, holds = self.play(["ok"] * 4 + ["mismatch"] * 2 + ["unknown"] * 14)
+        self.assertEqual([line.line for _t, line in run.lines], ["first"])
+        self.assertTrue(holds[4])
+        self.assertFalse(any(holds[7:]))
+        self.assertEqual(run.engine.ended["unknown"], 1)
+
+    def test_bad_again_goes_on_as_the_same_episode(self) -> None:
+        run, _ = self.play(["ok"] * 4 + ["mismatch"] * 2 + ["unknown"] * 8 + ["mismatch"] * 8)
+        said = [line.line for _t, line in run.lines]
+        self.assertEqual(said[0], "first")
+        self.assertEqual(set(said[1:]), {"repeat"})
+
+    def test_the_real_swap_is_told_and_thanked_when_they_are_back(self) -> None:
+        run, _ = self.play(["ok"] * 4 + ["mismatch"] * 8 + ["ok"] * 3)
+        said = [line.line for _t, line in run.lines]
+        self.assertEqual((said[0], said[-1], said.count("first"), said.count("ack")), ("first", "ack", 1, 1))
+
+
 class TestContinuationDuringAMediaPause(unittest.TestCase):
     """S1 (e770a8b8): a watcher episode that continues while a media pause is open shifts its
     timers once; the 60 s of hold time per watcher episode is never extended by a pause that
