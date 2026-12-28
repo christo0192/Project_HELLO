@@ -14,11 +14,12 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from tests.gate_replay import VirtualClock, _VirtualTimeLoop
+from tests import gate_replay
 from tests import test_m061_owner_call_replay as replay
 from tests import test_m061_turn_reader_calls as calls
 from tests.test_m061_owner_call_replay import A1, A2, A3, CHECK_LINE, GO_AHEAD, HOLD_CHECK, Q1, Q2, Q3, _turn_text
 from tests.test_m061_turn_reader_calls import FULL1, FULL2, FULL3, GO, HANG_UP, READER_ON, T, ask, full
-from tests.test_phone_turn_reader import CONFIG, breaker
+from tests.test_phone_turn_reader import CONFIG, Fake, breaker
 from tools.m036_simulator_clock import production_clock
 import phone
 import phone_doubt_ask
@@ -485,6 +486,76 @@ class TestThePathsThatGoFirst(_Edge):
                     self.assertNotIn(Q1, self.reply(out, 2))
                     self.assert_owed(out, 3, "q1")
                     self.assertEqual(out["outcomes"], THREE)
+
+
+    def test_the_wrong_person(self):
+        """No path of its own once the screening runs (today either): it is a
+        turn that answers nothing, so nothing is ticked off and q2 not asked."""
+        text = "You have the wrong number, this is not my name."
+        self.assertNotIn(Q2, self.reply(self._in_hold(text), 2))
+        out = self.run_call((T(text), FULL1, FULL2, FULL3))
+        self.assert_filed(out, 0)
+        self.assert_owed(out, 0, "q1")
+        self.assertEqual((out["outcomes"], self.said(out, "q1")), (THREE, A1))
+
+
+class TestTheJudgeOfTheFirstTurnsWins(_Edge):
+    """Right after the consent a judge reads the turns too, for "not now", "no"
+    and "never call me". What it finds goes first, whichever of the two is the
+    faster one, and whatever the reader makes of the words."""
+    WORDS = "actually I am standing in the middle of something here"
+
+    def verdict(self, intent, judge_sec):
+        extra = {"callback": {"day_text": "", "time_text": "", "resolved_ist": None}} if intent == "not_now_busy" else {}
+        self.judge = AGENT._RevocationWindow(
+            first_name="Asha", bot_line=lambda: Q1, mode="llm", config=CONFIG, breaker=breaker(),
+            transport=Fake(gate_replay.judge_json(intent, self.WORDS if intent != "unclear" else "", **extra), delay=judge_sec),
+            log=lambda **_fields: None, timeout_sec=lambda: 1.5)
+        self.judge.arm()
+
+    async def coordinator(self, **kwargs):
+        self.COORDINATOR_EXTRA = {**self.COORDINATOR_EXTRA, "revocation_window": self.judge}
+        consent = functools.partial(phone.PhoneGateResult, events=["call.answered", "classify.human", "disclosure.delivered"])
+        with patch.object(phone, "PhoneGateResult", consent):
+            return await super().coordinator(**kwargs)
+
+    def test_both_ways(self):
+        lines = {"not_now_busy": phone.PHONE_REVOCATION_BUSY_CONFIRM_TEXT, "opt_out": phone.PHONE_WITHDRAWAL_CONFIRM_TEXT,
+                 "consent_declined": phone.PHONE_WITHDRAWAL_CONFIRM_TEXT}
+        for intent, line in lines.items():
+            for judge_sec, reader_sec in ((0.1, 1.0), (1.0, 0.1)):
+                for reading in (dict(answers="full"), dict(asks="question"), dict(answers="partly", more=True)):
+                    with self.subTest(intent=intent, judge=judge_sec, reader=reader_sec, reading=reading):
+                        self.verdict(intent, judge_sec)
+                        out = self.run_call((T(self.WORDS, delay=reader_sec, **reading),))
+                        self.assertIn(line, self.reply(out, 0))
+                        self.assertNotIn(Q1, self.reply(out, 0))
+                        self.assertNotIn(Q2, self.reply(out, 0))
+                        self.assertEqual(out["keys"], [])
+
+    def test_when_it_finds_nothing_the_reader_decides(self):
+        for judge_sec, reader_sec in ((0.1, 1.0), (1.0, 0.1)):
+            with self.subTest(judge=judge_sec):
+                self.verdict("unclear", judge_sec)
+                out = self.run_call((ask(self.WORDS, delay=reader_sec), FULL1, FULL2, FULL3))
+                self.assert_question_answered(out, 0, "q1")
+                self.assertEqual((out["outcomes"], self.said(out, "q1")), (THREE, A1))
+
+
+class TestTheLineComesBack(_Edge):
+    """The line drops in a hold and the call goes on in a second leg: the
+    question is still open, no hold is left over, and it is answered once."""
+
+    def test_in_the_middle_of_a_hold(self):
+        first = self.run_call((FULL1,) + HOLD + (HANG_UP,))
+        self.assert_hold(first, 2, "q2")
+        self.assertEqual(first["keys"], ["q1"])
+        again = functools.partial(replay._default_state, cursor=1, completed=["q1"])
+        with patch.object(replay, "_default_state", again):
+            second = self.run_call((ask("and the notice there"), FULL2, FULL3))
+        self.assert_question_answered(second, 0, "q2")  # one question again, not the third in a row
+        self.assertEqual((second["keys"], second["outcomes"]), (["q2", "q3"], THREE[:2]))
+        self.assertEqual(self.said(second, "q2"), A2)
 
 
 class TestTheCallDrops(_Edge):
