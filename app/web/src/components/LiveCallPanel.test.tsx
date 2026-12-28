@@ -142,6 +142,19 @@ describe('LiveCallPanel', () => {
     expect(screen.getByText('Jane Doe').className.split(/\s+/)).toContain('text-meta');
   });
 
+  it('an open interview between two calls is no call in progress; the same one on the line is live', async () => {
+    rt.latestSession = {
+      id: 's-kept', candidate_id: 'candidate-1', role_id: null, mode: 'live', status: 'in_progress',
+      started_at: '2026-09-30T05:00:00Z', ended_at: null, duration_sec: null,
+    };
+    const { rerender } = render(<LiveCallPanel candidateId="candidate-1" betweenCallsIds={[]} />);
+    expect(await screen.findByText('Live')).toBeInTheDocument();
+    rerender(<LiveCallPanel candidateId="candidate-1" betweenCallsIds={['s-kept']} />);
+    expect(screen.queryByText('Live')).not.toBeInTheDocument();
+    expect(screen.queryByText('in_progress')).not.toBeInTheDocument();
+    expect(screen.getByText('No call in progress')).toBeInTheDocument();
+  });
+
   it('has no axe violations in empty state', async () => {
     const { container } = render(
       <LiveCallPanel candidateId="candidate-1" candidateName="Jane Doe" />,

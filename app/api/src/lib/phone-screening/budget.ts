@@ -215,6 +215,10 @@ export function decidePhoneOutcome(
       };
 
     // ── The no-answer budget: the THIRD charge is terminal ──────────────
+    // 0269: not while answers of an earlier call are kept. The engagement then
+    // goes to `eligible` so that the finalizer scores them and completes it;
+    // the charge is the same. The same holds for the two history caps noted at
+    // `abandoned_pre_disclosure`. A single event cannot see that history.
     case 'no_answer':
     case 'busy':
     case 'voicemail': {
@@ -279,6 +283,12 @@ export function decidePhoneOutcome(
     }
 
     // ── The reconnect budget: the FOURTH DROP is terminal, uncharged ────
+    // 0269: this is the decision while `phone_dial_rules.drop_quick_percent`
+    // is null. With it set, a hang-up in the interview (`sip.participant_left`)
+    // is granted a reconnect once per cycle, from that share of the questions
+    // on; every other one goes back to `eligible` for the next IST day,
+    // uncharged and without a reason (`scheduled` when a slot is booked). The
+    // position, the earlier calls and the slot are not in this one event.
     case 'disconnected': {
       if (context.disconnectCause === 'assessment_aborted') {
         return {

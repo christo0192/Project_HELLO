@@ -814,7 +814,8 @@ export function CandidateDetailPage() {
 /**
  * Session statuses that mean a call is set up or running: an invite waiting
  * for the candidate (`created`, `waiting`) or a conversation in progress.
- * `call_sessions.status` vocabulary: status.ts.
+ * `call_sessions.status` vocabulary: status.ts. An open phone interview that
+ * waits for its next call (`between_calls`, 0269) is not running.
  */
 const LIVE_SESSION_STATUSES: ReadonlySet<string> = new Set(["created", "waiting", "in_progress"]);
 
@@ -851,7 +852,9 @@ function useLiveCallRelevant(
   candidateId: string,
   sessions: CandidateDetail["sessions"],
 ): boolean {
-  const payloadLive = sessions.some((session) => LIVE_SESSION_STATUSES.has(session.status));
+  const payloadLive = sessions.some(
+    (session) => LIVE_SESSION_STATUSES.has(session.status) && session.between_calls !== true,
+  );
   const [latched, setLatched] = useState(false);
 
   useEffect(() => {
@@ -971,6 +974,7 @@ function ProfileTab({
                   candidateId={candidate.id}
                   candidateName={candidate.name || undefined}
                   onSessionCompleted={onSessionCompleted}
+                  betweenCallsIds={sessions.filter((s) => s.between_calls === true).map((s) => s.id)}
                 />
               </div>
             )}

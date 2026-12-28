@@ -201,8 +201,9 @@ export function OverviewSection() {
   const quotasData = quotas.data ?? [];
   const auditData = audit.data ?? [];
 
+  // An interview that waits for its next call (0269) has nobody on the line: not active now.
   const activeNow = sessionsData.filter((s) =>
-    ['created', 'waiting', 'in_progress'].includes(s.status),
+    ['created', 'waiting', 'in_progress'].includes(s.status) && s.between_calls !== true,
   ).length;
   // The API left sessions out of its one page: the figures below then cover that
   // page and say so, like the audit figure.

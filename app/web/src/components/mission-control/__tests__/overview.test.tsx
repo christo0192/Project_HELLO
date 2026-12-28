@@ -148,6 +148,18 @@ describe('OverviewSection', () => {
     });
   });
 
+  it('does not count an interview that waits for its next call (0269) as an active session', async () => {
+    apiFns.listAdminSessions.mockResolvedValue({
+      sessions: [
+        { ...SESSIONS[0], id: 's-on', status: 'in_progress' },
+        { ...SESSIONS[0], id: 's-kept', status: 'in_progress', between_calls: true },
+      ],
+    });
+    renderOverview();
+    await waitFor(() => expect(figureOf('Active sessions')).toHaveTextContent('1'));
+    expect(figureOf('Sessions')).toHaveTextContent('2');
+  });
+
   it('derives every KPI from the returned data', async () => {
     renderOverview();
     await screen.findByText('Service state');
