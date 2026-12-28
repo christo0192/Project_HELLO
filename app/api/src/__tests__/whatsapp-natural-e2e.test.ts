@@ -29,7 +29,7 @@ import { withNaturalLexyTurns, withNaturalTurns } from '../integrations/whatsapp
 import { showTypingWith } from '../integrations/whatsapp/runtime.js';
 import { runSenderTick } from '../integrations/whatsapp/sender.js';
 import { createSupabaseLexyStore, createSupabaseWhatsappStore, type LexyStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
-import { LEXY_REPLY_FALLBACK, REPLY_FALLBACK, REPLY_HANDOFF, REPLY_NO_DETAIL_V2, REPLY_YES_IN_HOURS } from '../integrations/whatsapp/texts.js';
+import { LEXY_REPLY_FALLBACK, REPLY_FALLBACK, REPLY_HANDOFF, REPLY_NO_DETAIL_V2, REPLY_TAP_LAPSED, REPLY_TAP_SOON, REPLY_YES_IN_HOURS } from '../integrations/whatsapp/texts.js';
 import {
   NATURAL_ACK, NATURAL_ASK_CALL, NATURAL_ASK_NOW, NATURAL_BYE, NATURAL_CALL_DONE, NATURAL_FALLBACK, NATURAL_NO_CALL, NATURAL_STILL, NATURAL_VOICE_NOTE, NATURAL_WHICH_ROLE,
 } from '../integrations/whatsapp/texts-natural.js';
@@ -533,6 +533,17 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
           if (/^(?:tap_calling|yes_in_hours)$/.test(last)) {
             expect(out, `${lane}: ${words}`).toEqual([]);
             expect(await planned(p), `${lane}: ${words}`).toBe(true);
+            // the call cannot go out just now: silence would be no answer, the database says what is true
+            await db.query("update screening_v2.phone_control set halted_at = $1, halt_reason = 'operator_pause', halt_actor_id = gen_random_uuid() where control_key = 'default'", [now.toISOString()]);
+            const halted = await talk(p, 'when will you call', { action: 'reply', reply: "I'll call you soon." });
+            await db.query("update screening_v2.phone_control set halted_at = null, halt_reason = null, halt_actor_id = null where control_key = 'default'");
+            expect(halted, `${lane}: ${words}, halted`).toEqual([REPLY_TAP_SOON]);
+            // the press runs out after ten minutes: she says so by herself, once, and the next question gets an answer
+            min(15);
+            const lapsed = await send();
+            expect(lapsed, `${lane}: ${words}, lapsed`).toHaveLength(1);
+            expect(lapsed[0], `${lane}: ${words}, lapsed`).toContain(REPLY_TAP_LAPSED);
+            expect(await talk(p, 'when will you call', { action: 'reply', reply: "I'll call you soon." }), `${lane}: ${words}, later`).toHaveLength(1);
             continue;
           }
           expect(out, `${lane}: ${words}`).toHaveLength(1);

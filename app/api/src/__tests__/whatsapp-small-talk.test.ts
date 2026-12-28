@@ -39,7 +39,7 @@ async function say(bot: Bot, ask: string | string[], answer: string | { action: 
 }
 
 /** One turn through the worker. `code`: the bot's newest fixed message. Returns what was settled. */
-async function tick(bot: Bot, code: string | null, theirs: string[], answer: string | { action: string; reply: string }, more: Record<string, unknown> = {}) {
+async function tick(bot: Bot, code: string | null, theirs: string[], answer: string | { action: string; reply: string }, more: Record<string, unknown> = {}, also: string[] = []) {
   const settled: unknown[][] = [];
   const put = (name: string) => async (...a: unknown[]) => { settled.push([name, ...a.slice(2).filter((x) => x !== NOW)]); return { status: 'ok', sent: name }; };
   const deps = {
@@ -50,6 +50,7 @@ async function tick(bot: Bot, code: string | null, theirs: string[], answer: str
         natural: true, mid_sha: null, time_open: false, ...more,
       }] }),
       chatSettle: put('chat'), chatSettleBook: put('book'), chatFinish: put('finish'), bookStatus: async () => ({ offerable: true, booked: false }),
+      ...Object.fromEntries(also.map((name) => [name, put(name)])),
     },
     bookEnabled: true, dailyTurns: 100, clock: () => new Date(NOW), log: () => undefined,
     chatDeps: { runner: { runDeepseek: async () => JSON.stringify(typeof answer === 'string' ? { action: 'reply', reply: answer } : answer) } },
@@ -462,6 +463,11 @@ describe('N147: silence after "Calling you now" only for the call itself, and a 
       const sent = await tick('christy', code, [q], a);
       expect([code, a, sent.length, sent[0]![0]]).toEqual([code, a, 1, 'chat']);
     }
+  });
+  it.each(['when will you call', 'waiting for your call', 'kab call karoge'])('"%s" after "Calling you now": the database decides whether that call still comes', async (q) => {
+    const said = async (code: string) => (await tick('christy', code, [q], "I don't have that detail.", {}, ['chatSettleAgain'])).map((s) => s[0]);
+    for (const code of ['tap_calling', 'yes_in_hours']) expect([code, await said(code)]).toEqual([code, ['chatSettleAgain']]);
+    expect(await said('tap_soon')).toEqual([/when|kab/.test(q) ? 'chat' : 'finish']);
   });
   it.each(['Call me now', 'ok', 'thanks', 'ok thank you'])('N27: "%s" stays silent after all four', async (q) => {
     for (const code of RINGING) expect([code, await tick('christy', code, [q], "I'll call you soon.")]).toEqual([code, [['finish']]]);
