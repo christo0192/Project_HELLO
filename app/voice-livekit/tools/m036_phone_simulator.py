@@ -1393,6 +1393,11 @@ def _index_row(result: dict) -> dict:
 
 
 def main(argv=None) -> int:
+    if any(str(x).split("=")[0] == "--turn-reader-eval" for x in (sys.argv[1:] if argv is None else argv)):
+        # The turn reader on single turns: no call and no session, but the same key route and request limit.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import phone_turn_reader_eval
+        return phone_turn_reader_eval.main(argv)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--mode", required=True, choices=("deterministic", "provider"))
     parser.add_argument("--source-dir", required=True)

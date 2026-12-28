@@ -1,0 +1,179 @@
+"""The turn reader's request, strict parser and one call (no conversation yet), and its measuring tool."""
+import asyncio
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from types import SimpleNamespace
+from unittest import mock
+
+os.environ.setdefault("SARVAM_API_KEY", "test-key")
+os.environ.setdefault("GEMINI_API_KEY", "test-key")
+
+import gate_judge
+import phone_turn_reader as reader
+from tools import m036_phone_simulator as simulator
+from tools import phone_turn_reader_eval as measure
+
+GOOD = {"asks": "question", "answers": "no", "more": False, "go_on": False}
+CONFIG = gate_judge.JudgeConfig(enabled=True, url="https://api.deepseek.com/x", model="deepseek-v4-flash", api_key="k")
+REQUEST = reader.TurnReadRequest(pending="What is your notice period?", assistant="Thanks. What is your notice period?",
+                                 turn="I also wanted to know how many people work there",
+                                 before=(("Why a change?", "I want to grow"),))
+ROWS = Path(measure.__file__).with_name("phone_turn_reader_rows.json")
+
+
+class Fake:
+    """A transport that answers with fixed text (or raises)."""
+
+    def __init__(self, content=None, *, status=200, error=None, delay=0.0):
+        self.content, self.status, self.error, self.delay, self.bodies = content, status, error, delay, []
+
+    async def request(self, **kw):
+        self.bodies.append(kw["json"])
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.error:
+            raise self.error
+        data = {"choices": [{"message": {"content": self.content}}], "usage": {"prompt_tokens": 9, "completion_tokens": 2}}
+        return SimpleNamespace(status_code=self.status, json=lambda: data)
+
+    async def close(self):
+        return None
+
+
+def breaker():
+    from provider_resilience import CircuitBreaker, CircuitBreakerConfig, RealClock
+
+    return CircuitBreaker(CircuitBreakerConfig(failure_threshold=6, cooldown_sec=3.0, timeout_sec=0, clock=RealClock()))
+
+
+def ask(fake, request=REQUEST, timeout=1.0, config=CONFIG):
+    return asyncio.run(reader.read_turn(request, timeout_sec=timeout, config=config, transport=fake, breaker=breaker()))
+
+
+class TestReadTurn(unittest.TestCase):
+    def test_a_reading_comes_back_whole(self):
+        fake = Fake(json.dumps(GOOD))
+        self.assertEqual(ask(fake), reader.TurnReading("question", "no", False, False))
+        body = fake.bodies[0]
+        self.assertEqual((body["temperature"], body["reasoning_effort"], body["max_tokens"]), (0, "none", 80))
+        self.assertNotIn("response_format", body)
+        data = json.loads(body["messages"][1]["content"][len("DATA "):])
+        self.assertEqual(set(data), {"pending", "assistant", "before", "turn"})
+        self.assertEqual(data["turn"], REQUEST.turn)
+
+    def test_no_failure_ever_reads_as_an_answer(self):
+        bad = [None, "", "  ", "full", "{", json.dumps(GOOD) + " because", "Sure! " + json.dumps(GOOD),
+               json.dumps([GOOD]), json.dumps({**GOOD, "note": "x"}), json.dumps({**GOOD, "answers": "yes"}),
+               json.dumps({**GOOD, "answers": "FULL"}), json.dumps({**GOOD, "more": "false"}),
+               json.dumps({**GOOD, "go_on": 0}), json.dumps({**GOOD, "asks": None}),
+               json.dumps({k: v for k, v in GOOD.items() if k != "answers"})]
+        for content in bad:
+            with self.subTest(content=content):
+                self.assertIsInstance(ask(Fake(content)), reader.TurnReadingUnavailable)
+        for fake in (Fake("x", status=500), Fake("x", status=400), Fake(error=RuntimeError("boom"))):
+            self.assertIsInstance(ask(fake), reader.TurnReadingUnavailable)
+        self.assertEqual(ask(Fake(json.dumps(GOOD), delay=0.3), timeout=0.02).reason, "timeout")
+
+    def test_a_fence_around_the_object_is_tolerated(self):
+        self.assertIsInstance(ask(Fake("```json\n" + json.dumps(GOOD) + "\n```")), reader.TurnReading)
+
+    def test_nothing_is_sent_without_words_or_without_a_judge(self):
+        fake = Fake(json.dumps(GOOD))
+        self.assertEqual(ask(fake, reader.TurnReadRequest("p", "a", "  ")).reason, "empty_turn")
+        self.assertEqual(ask(fake, config=gate_judge.JudgeConfig(enabled=False, reason="missing_key")).reason, "disabled")
+        self.assertEqual(fake.bodies, [])
+
+    def test_cancelling_the_reader_is_not_swallowed(self):
+        async def go():
+            task = asyncio.create_task(reader.read_turn(REQUEST, timeout_sec=5, config=CONFIG,
+                                                        transport=Fake("x", delay=5), breaker=breaker()))
+            await asyncio.sleep(0.02)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        asyncio.run(go())
+
+    def test_a_long_turn_keeps_its_last_words(self):
+        text = "start " + "word " * 900 + "and where is the office"
+        sent = reader.bounded_turn(text)
+        self.assertLess(len(sent), 1600)
+        self.assertTrue(sent.startswith("start") and sent.endswith("and where is the office"))
+
+
+class TestMeasuringTool(unittest.TestCase):
+    def test_the_rows_are_complete_and_no_example_of_the_prompt(self):
+        rows, _ = measure.load(ROWS)
+        count = {c: sum(r["class"] == c for r in rows) for c in {r["class"] for r in rows}}
+        self.assertGreaterEqual(count["question"], 60)
+        self.assertGreaterEqual(count["answer"], 60)
+        self.assertGreaterEqual(len(rows) - count["question"] - count["answer"], 40)
+        for r in rows:
+            self.assertTrue(set(r["asks"]) <= set(reader.ASKS) and set(r["answers"]) <= set(reader.ANSWERS), r["id"])
+            self.assertNotIn(f'"turn":"{r["turn"]}"', reader.SYSTEM_PROMPT)
+
+    def test_the_two_costly_mistakes_are_named(self):
+        question = {"answers": ["no"], "asks": ["question"], "more": [False], "go_on": [False]}
+        answer = {"answers": ["full"], "asks": ["no"], "more": [False], "go_on": [False]}
+        self.assertEqual(measure.verdict(question, GOOD), [])
+        self.assertEqual(measure.verdict(question, {**GOOD, "answers": "full"}), ["LOST_QUESTION"])
+        self.assertEqual(measure.verdict(answer, {**GOOD, "asks": "no"}), ["NEEDLESS_REASK"])
+        self.assertEqual(measure.verdict(answer, {"error": "timeout"}), ["no_reading"])
+
+    def run_tool(self, *, limit, balances, content=json.dumps(GOOD), prompts=None):
+        rows = measure.load(ROWS)[0][:5]
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "rows.json"
+            source.write_text(json.dumps({"rows": rows, "prompts": prompts or {}}), encoding="utf-8")
+            args = SimpleNamespace(turn_reader_eval=source, reader_prompts=None, out=Path(folder) / "out",
+                                   max_model_calls=limit, rounds=2, spaced=3, spaced_gap=0.0)
+            left = iter(balances)
+            fake = Fake(content)
+
+            async def balance():
+                return next(left)
+
+            printed = io.StringIO()
+            with redirect_stdout(printed):
+                summary = asyncio.run(measure.run(args, (reader, gate_judge, CONFIG, lambda: fake, breaker),
+                                                  balance=balance))
+            written = (args.out / "answers.jsonl").read_text(encoding="utf-8")
+        for r in rows:
+            self.assertNotIn(r["turn"], printed.getvalue() + written)
+        return summary, [json.loads(x) for x in written.splitlines()], fake
+
+    def test_it_counts_every_request_and_stops_at_the_limit(self):
+        summary, lines, fake = self.run_tool(limit=7, balances=[5, 5, 5, 5])
+        self.assertEqual((summary["requests"], len(fake.bodies), len(lines)), (7, 7, 7))
+
+    def test_it_stops_when_too_much_was_spent(self):
+        summary, _, fake = self.run_tool(limit=99, balances=[5, 5, 4, 4])
+        self.assertEqual((len(fake.bodies), summary["stopped"]), (5, "balance 4"))
+
+    def test_a_low_balance_sends_nothing(self):
+        with self.assertRaises(SystemExit):
+            self.run_tool(limit=99, balances=[1.2])
+
+    def test_another_prompt_with_letters_runs_beside_the_shipped_one(self):
+        _, lines, fake = self.run_tool(limit=99, balances=[5] * 6, content="QNNN",
+                                       prompts={"short": {"system": "SHORT", "format": "letters"}})
+        short = [x for x in lines if x["variant"] == "short"]
+        self.assertTrue(short and all((x["asks"], x["answers"], x["go_on"]) == ("question", "no", False) for x in short))
+        self.assertTrue(all(x["error"] == "malformed_json" for x in lines if x["variant"] == "shipped"))
+        self.assertIn("SHORT", {b["messages"][0]["content"] for b in fake.bodies})
+
+    def test_the_simulator_hands_the_named_option_over(self):
+        with mock.patch.dict(sys.modules), mock.patch.object(sys, "path", list(sys.path)):
+            fake = SimpleNamespace(main=lambda argv: ("handed over", argv))
+            sys.modules["phone_turn_reader_eval"] = fake
+            argv = ["--mode", "provider", "--turn-reader-eval", "x.json"]
+            self.assertEqual(simulator.main(argv), ("handed over", argv))
+
+
+if __name__ == "__main__":
+    unittest.main()
