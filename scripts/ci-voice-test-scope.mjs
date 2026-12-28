@@ -61,7 +61,7 @@ export function decideVoiceTests({ event, baseRef, paths }) {
   return { voiceTests: 'skip', reason: `all ${paths.length} changed file(s) are web only` };
 }
 
-function changedPaths() {
+export function changedPaths() {
   // --no-renames lists both ends of a move, so a file moved out of the worker is seen.
   const diff = spawnSync('git', ['diff', '--name-only', '--no-renames', 'HEAD^1', 'HEAD'], { encoding: 'utf8' });
   if (diff.status !== 0) return null;

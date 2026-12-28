@@ -119,7 +119,8 @@ const SOURCES: Array<{ fn: string; file: string; drives: string }> = [
   { fn: 'reclaim_expired_jobs', file: '0028_queue_leases.sql', drives: 'expired_job_leases' },
   { fn: 'claim_ashby_operation', file: '0152_ashby_ai_interview_mappings.sql', drives: 'ashby_ops_due' },
   { fn: 'claim_ashby_profile_due', file: '0152_ashby_ai_interview_mappings.sql', drives: 'ashby_profile_due' },
-  { fn: 'claim_ashby_progress_due', file: '0139_ashby_progress_worker.sql', drives: 'ashby_progress_due' },
+  // 0263 keeps the lease in a column of its own. The probe does not look at it: see the progress copy.
+  { fn: 'claim_ashby_progress_due', file: '0263_progress_lease_duplicate_indexes.sql', drives: 'ashby_progress_due' },
   { fn: 'record_ashby_progress_run', file: '0139_ashby_progress_worker.sql', drives: 'ashby_progress_due (the backfill close)' },
   { fn: 'ashby_progress_covered_links', file: '0139_ashby_progress_worker.sql', drives: 'ashby_progress_due (coverage)' },
   { fn: 'r1_apply_due_pending_rejects', file: '0156_r1_own_status.sql', drives: 'r1.pending_rejects_due' },
@@ -196,9 +197,12 @@ describe('0192: the copies', () => {
     const rule = covered.slice(covered.indexOf("where l.provider = 'ashby'") + 'where '.length).trim();
     expect(rule).toContain("d.request_type in ('restrict', 'delete')");
     expect(norm(PROBE).split(norm(rule)).length - 1).toBe(4);
-    const claim = bodyIn('0139_ashby_progress_worker.sql', 'claim_ashby_progress_due');
+    const claim = bodyIn('0263_progress_lease_duplicate_indexes.sql', 'claim_ashby_progress_due');
     expect(claim).toContain('where not exists ( select 1 from screening_v2.ashby_application_progress p where p.application_link_id = c.link_id)');
-    expect(claim).toContain('join screening_v2.ashby_progress_covered_links() c on c.link_id = p.application_link_id where p.next_check_at <= v_now');
+    expect(claim).toContain('join screening_v2.ashby_progress_covered_links() c on c.link_id = p.application_link_id where p.next_check_at <= v_now and (p.leased_until is null or p.leased_until <= v_now) order by');
+    // The claim also leaves out a row that a pass holds; the probe counts it. So the probe can only say "due" too
+    // often, for the length of a lease, and the pass then finds nothing. It never misses a row that can be claimed.
+    expect(PROBE).not.toContain('leased_until');
     expect(PROBE).toContain('join screening_v2.ashby_application_links l on l.id = p.application_link_id where p.next_check_at <= v_now');
     expect(PROBE).toContain('and not exists (select 1 from screening_v2.ashby_application_progress p where p.application_link_id = l.id))');
     // Every probe: the links of the last hour (its own statement, for the created_at index), else null;

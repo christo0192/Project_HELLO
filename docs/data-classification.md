@@ -430,7 +430,7 @@ and the business-impact read model leaves those applications out.
 | `status` | Internal | Ashby application status: `Active`, `Hired`, `Archived` or `Lead` |
 | `current_stage_id`, `current_job_id`, `archive_reason_id` | Internal | Opaque Ashby ids |
 | `archive_reason_type` | Internal | Ashby `reasonType` as sent (`RejectedByCandidate`, `RejectedByOrg`, `Other`); an archive may carry none |
-| `current_stage_entered_at`, `archived_at`, `ashby_updated_at`, `last_checked_at`, `next_check_at`, `created_at`, `updated_at` | Public | Timestamps; `next_check_at` is the progress worker's claim order |
+| `current_stage_entered_at`, `archived_at`, `ashby_updated_at`, `last_checked_at`, `next_check_at`, `leased_until`, `created_at`, `updated_at` | Public | Timestamps; `next_check_at` is the progress worker's claim order, `leased_until` the end of the lease of the pass that reads the row (0263) |
 | `check_error_code` | Internal | Last read failure as a sanitized code (e.g. `missing_endpoint_permission`) |
 | `attempts` | Internal | Read attempt counter |
 
@@ -539,7 +539,7 @@ lists (the view reads `decision_use_blocked_at` as a flag, no other candidate co
 `0141_ashby_progress_nudge.sql` adds no table and no column: one service-role function,
 `nudge_ashby_application_progress`, marks an imported application's `ashby_application_progress`
 row due now when a stage-change webhook arrives for it (creating the row, due now, if it has none).
-It takes an opaque Ashby application id and a time, writes only `next_check_at` (and, for a new
+It takes an opaque Ashby application id and a time, writes only `next_check_at` and ends the row's lease (and, for a new
 row, the same timestamps the worker's claim writes), and answers a status code, never an id. It
 uses the same coverage rule, `ashby_progress_covered_links()`, so a link an erasure ended, an ended
 link with no candidate left, or a link whose candidate has a restriction or erasure request is
