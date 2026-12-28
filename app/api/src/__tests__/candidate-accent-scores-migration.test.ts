@@ -329,6 +329,8 @@ describe('0245 accent scores: the functions', () => {
       'whatsapp_said_no', 'whatsapp_book_gate', 'whatsapp_natural_ack_code', 'whatsapp_book_ask', 'phone_whatsapp_gate',
       // 0264 (M067, Sources check 2): whatsapp-source-judge-2-migration.test.ts
       'whatsapp_source_judge_lock', 'whatsapp_source_judge_now', 'whatsapp_lifted_no_code', 'whatsapp_book_answer',
+      // 0267 ("Call me now" only while a call can go out): whatsapp-offer-held-migration.test.ts
+      'whatsapp_tap_offerable', 'whatsapp_tap_followups', 'whatsapp_chat_settle_tap',
     ]);
     expect(ours).toEqual([
       '"screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"',
