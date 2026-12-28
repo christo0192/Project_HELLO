@@ -126,6 +126,7 @@ const REVIEWED: Record<string, string> = {
   '0257_phone_inbound_requests.sql': 'registered: lifts schedule_phone_appointment, request_phone_rescreen and confirm_candidate_voice_callback plus marked blocks (m065-requests-migration.test.ts)',
   '0265_phone_inbound_own_time.sql': 'registered: lifts schedule_phone_appointment (0257) plus marked blocks; the grant is the one from before (m065-own-time.test.ts)',
   '0266_phone_inbound_own_time_confirm.sql': 'registered: lifts confirm_candidate_voice_callback (0257) plus marked blocks; the grant is the one from before (m065-own-time.test.ts)',
+  '0268_whatsapp_ask_for_call.sql': 'registered: lifts admit (0256) and request_phone_rescreen (0257) plus marked hunks, and widens the cycle number CHECK (whatsapp-asked-call.test.ts)',
   '0262_closed_rights_bounded_deletes.sql': 'closes functions to the public role and gives the server its own right, function by function; no body, column or row of these objects changes (closed_rights_assert.sql)',
 };
 

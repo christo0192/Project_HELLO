@@ -45,14 +45,15 @@ stable
 security definer
 set search_path = pg_catalog, screening_v2
 as $$
-  select count(*)::integer
+  -- the number of the newest round, less the rounds they asked for
+  select (coalesce(max(e.cycle_number), 0) - count(*) filter (where
+            exists (select 1 from screening_v2.phone_rescreen_requests r
+                     where r.new_engagement_id = e.id and r.source = 'automation' and r.reason = 'candidate_requested')
+            and not exists (select 1 from screening_v2.audit_events x
+                             where x.action = 'phone_rescreen_requested' and x.target_type = 'phone_engagement'
+                               and x.target_id = e.id::text and x.metadata -> 'converted_inbound_only' = 'true'::jsonb)))::integer
     from screening_v2.phone_engagements e
-   where e.application_link_id = p_link_id
-     and (not exists (select 1 from screening_v2.phone_rescreen_requests r
-                       where r.new_engagement_id = e.id and r.source = 'automation' and r.reason = 'candidate_requested')
-          or exists (select 1 from screening_v2.audit_events x
-                      where x.action = 'phone_rescreen_requested' and x.target_type = 'phone_engagement'
-                        and x.target_id = e.id::text and x.metadata -> 'converted_inbound_only' = 'true'::jsonb));
+   where e.application_link_id = p_link_id;
 $$;
 
 -- ── the waiting round ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -7122,8 +7123,7 @@ revoke all on function screening_v2.whatsapp_ask_reply(uuid, text, timestamptz) 
 grant execute on function screening_v2.whatsapp_ask_reply(uuid, text, timestamptz) to service_role;
 revoke all on function screening_v2.whatsapp_queue_reply(uuid, text, timestamptz, uuid) from public, anon, authenticated;
 grant execute on function screening_v2.whatsapp_queue_reply(uuid, text, timestamptz, uuid) to service_role;
-revoke all on function screening_v2.open_phone_inbound_cycle(uuid, timestamptz) from public, anon, authenticated;
-grant execute on function screening_v2.open_phone_inbound_cycle(uuid, timestamptz) to service_role;
+revoke all on function screening_v2.open_phone_inbound_cycle(uuid, timestamptz) from public, anon, authenticated, service_role;
 revoke all on function screening_v2.phone_inbound_answer(text, text, text, timestamptz, text, boolean, text, text[], boolean, boolean) from public, anon, authenticated;
 grant execute on function screening_v2.phone_inbound_answer(text, text, text, timestamptz, text, boolean, text, text[], boolean, boolean) to service_role;
 revoke all on function screening_v2.request_phone_rescreen(uuid, text, text, text, uuid, timestamptz) from public, anon, authenticated;
@@ -7200,7 +7200,6 @@ revoke all on function screening_v2.r1_meet_create_round_from_ashby(uuid, text, 
 grant execute on function screening_v2.r1_meet_create_round_from_ashby(uuid, text, text, text, text, text, timestamptz, timestamptz, text, timestamptz, timestamptz, uuid, text, integer, timestamptz) to service_role;
 revoke all on function screening_v2.r1_meet_create_round_from_public(uuid, uuid, uuid, text, text, timestamptz, timestamptz, uuid, jsonb, integer, integer, integer, text, integer, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.r1_meet_create_round_from_public(uuid, uuid, uuid, text, text, timestamptz, timestamptz, uuid, jsonb, integer, integer, integer, text, integer, timestamptz) to service_role;
-revoke all on function screening_v2.r1_meet_public_refusal(uuid, text, timestamptz) from public, anon, authenticated;
-grant execute on function screening_v2.r1_meet_public_refusal(uuid, text, timestamptz) to service_role;
+revoke all on function screening_v2.r1_meet_public_refusal(uuid, text, timestamptz) from public, anon, authenticated, service_role;
 
 notify pgrst, 'reload schema';

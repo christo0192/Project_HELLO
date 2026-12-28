@@ -18,7 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 
-import { functionBody, functionStatuses, PHONE_MIGRATIONS, withoutInboundBlocks } from './support/phone-migration.js';
+import { functionBody, functionStatuses, PHONE_MIGRATIONS, withoutAskedCall, withoutInboundBlocks } from './support/phone-migration.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = path.resolve(here, '../../../supabase/migrations');
@@ -228,7 +228,8 @@ describe('0208: admit_phone_attempt is the 0199 body plus two marked hunks', () 
 
   it('the support extractors read the 0208 admission body (0256 adds one marked block to it)', () => {
     const decl = bodyIn(ROUTING, 'admit_phone_attempt');
-    expect(withoutInboundBlocks(functionBody('admit_phone_attempt'))).toBe(decl.slice(0, decl.lastIndexOf('\n$$;\n')));
+    // 0268 (a call the candidate asks for) adds one marked condition to guard B.
+    expect(withoutInboundBlocks(withoutAskedCall(functionBody('admit_phone_attempt')))).toBe(decl.slice(0, decl.lastIndexOf('\n$$;\n')));
     // 0212 (one person on a new job) re-declares ensure only, so it sits first and 0208 stays the
     // newest admit body.
     // 0215 (the 1,500-character job description) re-declares get_phone_assessment_state, so it sits first.

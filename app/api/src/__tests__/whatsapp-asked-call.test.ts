@@ -96,12 +96,14 @@ describe('migration 0268: the phone side', () => {
     expect(SQL).toContain(`check (cycle_number between 1 and ${max})`);
   });
 
-  it('every function is closed to the public roles, by name', () => {
+  it('every function is closed to the public roles, by name; two stay closed to the server too', () => {
+    const closed = ['open_phone_inbound_cycle', 'r1_meet_public_refusal'];
     const names = [...SQL.matchAll(/^create or replace function screening_v2\.(\w+)/gm)].map((m) => m[1]!);
     expect(new Set(names).size).toBe(names.length);
     for (const n of names) {
-      expect(SQL, n).toMatch(new RegExp(`^revoke all on function screening_v2\\.${n}\\([^;]*\\) from public, anon, authenticated;$`, 'm'));
-      expect(SQL, n).toMatch(new RegExp(`^grant execute on function screening_v2\\.${n}\\([^;]*\\) to service_role;$`, 'm'));
+      const own = closed.includes(n);
+      expect(SQL, n).toMatch(new RegExp(`^revoke all on function screening_v2\\.${n}\\([^;]*\\) from public, anon, authenticated${own ? ', service_role' : ''};$`, 'm'));
+      expect(new RegExp(`^grant execute on function screening_v2\\.${n}\\([^;]*\\) to service_role;$`, 'm').test(SQL), n).toBe(!own);
     }
   });
 });

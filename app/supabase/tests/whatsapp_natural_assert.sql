@@ -3826,7 +3826,7 @@ begin
   -- 6. a press that counts is always answered, also after many of them on one day
   d := d + 4; e := _wn.a_warm('wn-s40g', '40302', d); perform _wn.over(e, _wn.at(d, 20)); x := 0;
   for j in 1..9 loop
-    perform _wn.press(e, _wn.at(d, 30 + 12 * j)); 
+    perform _wn.press(e, _wn.at(d, 30 + 12 * j));
     if (_wn.thread(e)).tap_at = _wn.at(d, 30 + 12 * j) and not exists (select 1 from screening_v2.whatsapp_messages m where m.thread_id = _wn.tid(e) and m.purpose = 'reply'
          and m.created_at >= _wn.at(d, 30 + 12 * j) and screening_v2.whatsapp_reply_tells(m.reply_code)) then x := x + 1; end if;
     perform _wn.send_all(_wn.at(d, 30 + 12 * j));

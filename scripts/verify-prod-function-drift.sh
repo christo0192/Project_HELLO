@@ -198,6 +198,10 @@
 # 0267 (M066, "Call me now" only while a call can go out). The read behind the offer, the follow-ups after a tap and the
 # offer itself (0230 + a changed line each), each pinned on a word its earlier body does not have. Appended at the end only.
 #
+# 0268 (a call the candidate asks for on WhatsApp). New: the wait for our reply and the count of the team's rounds. Declared
+# again (the newest body + marked places): the queue of a reply, the rules at dial time, the press and the stamp of a dial,
+# each pinned on a word its earlier body does not have. Appended at the end only.
+#
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
 # regprocedure cast" means in the notes above. No PII is queried or printed.
@@ -406,6 +410,12 @@ CHECKS=(
   "screening_v2.whatsapp_tap_offerable(uuid,timestamptz)|whatsapp_warm_hold"
   "screening_v2.whatsapp_tap_followups(timestamptz,integer)|whatsapp_tap_open"
   "screening_v2.whatsapp_chat_settle_tap(uuid,timestamptz,text,text,text,timestamptz)|whatsapp_tap_open"
+  "screening_v2.whatsapp_ask_reply(uuid,text,timestamptz)|whatsapp_own_round"
+  "screening_v2.phone_outbound_cycles(uuid)|converted_inbound_only"
+  "screening_v2.whatsapp_queue_reply(uuid,text,timestamptz,uuid)|whatsapp_reply_tells"
+  "screening_v2.phone_whatsapp_gate(uuid,text,timestamptz)|whatsapp_ask_reply"
+  "screening_v2.whatsapp_tap_press(uuid,timestamptz)|whatsapp_day_left"
+  "screening_v2.stamp_phone_attempt_dial(uuid,uuid,uuid,timestamptz)|whatsapp_own_round"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then
