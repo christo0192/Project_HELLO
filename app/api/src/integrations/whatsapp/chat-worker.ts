@@ -659,11 +659,14 @@ function turnTime(item: ClaimedChat, history: readonly ChatMessage[], now: strin
   const answer = callTimeAnswer(item.chat, found, now);
   if (answer === null) return null;
   // D3-6: a time inside a sentence never brings a call forward to before the day they asked us to wait for ("7 instead?"
-  // has the day of our question by now)
+  // has the day of our question by now). Earlier on that same day only when it is a clear wish, or when the wait is ours
+  // (two hours with our list, the time of our question)
   if (!found.direct && typeof item.not_before === 'string') {
     const w = answer.when;
     const first = w?.k === 'at' ? w.slot : w?.k === 'win' ? w.hold ?? w.from : w?.hold ?? null;
-    if (first !== null && first < item.not_before) {
+    const last = [...item.chat].reverse().find((m) => m.from !== 'candidate' && m.code !== undefined && m.code !== null && m.code !== 'chat')?.code ?? '';
+    const sameDay = first?.slice(0, 8) === item.not_before.slice(0, 8) && (found.sure || /^bk(?!opth)/.test(last));
+    if (first !== null && first < item.not_before && !sameDay) {
       const list = callTimeAnswer(item.chat, { ...found, when: null }, now);
       return list === null ? null : { ...list, direct: false, back: true };
     }

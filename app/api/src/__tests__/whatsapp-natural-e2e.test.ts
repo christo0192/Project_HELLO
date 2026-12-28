@@ -987,6 +987,47 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(one[0]).toMatch(/^It is an office role in Pune\. Shall I call you on \w{3} \d+ \w{3} at 5(?::00)? PM\?/);
     });
 
+    it('"don\'t call me for the next three days": no STOP question, and no call before the third day; a STOP without an end stays one', async () => {
+      await times(true);
+      for (const t of ["please don't call me for the next three days", 'agle 2-3 din call mat karna', 'not free for the next 3 days']) {
+        const p = await person('warm');
+        await say(p, t);
+        const out = (await send()).join();
+        expect(out, t).not.toMatch(/stop/i);
+        expect(out, t).toMatch(/^Okay, not before 9(?::00|:15)? AM on /);
+        expect(await state(p), t).toMatchObject({ booked: null, calls: 0 });
+        for (const d of [0, 1, 2]) for (const h of ['16:00', '20:00']) expect(await due(p, ist(d, h)), `${t} d${d} ${h}`).toBe(false);
+        expect(await due(p, ist(3, '09:15')), t).toBe(true);
+      }
+      const q = await person('warm');
+      await say(q, "don't call me again");
+      expect((await send()).join()).toMatch(/You won't get any more c/);
+      expect(await state(q)).toMatchObject({ closed: true, dialable: false });
+      const r = await person('warm');
+      await say(r, "don't call me for this job");
+      expect((await send()).join()).toMatch(/stop all calls/);
+    });
+
+    it('"sorry 11 nahi hoga, 1 baje kar do" after the question for 11: one o\'clock of that day, and never 11 again', async () => {
+      await times(true);
+      const own = [{ answer: { action: 'reply', reply: 'Thanks for telling me.', topic: '' } }];
+      const p = await person('warm');
+      await say(p, 'kal 11 baje');
+      expect((await send()).join()).toMatch(/at 11(?::00)? AM\?/);
+      min(1); await say(p, 'sorry 11 nahi hoga, 1 baje kar do'); await chat(own);
+      expect((await send()).join()).toMatch(/at 1(?::00)? PM\?/);
+      min(1); await say(p, 'yes'); await send();
+      expect((await state(p)).booked).toMatch(/13:00$/);
+
+      const q = await person('warm');
+      await say(q, 'kal 11 baje'); await send();
+      min(1); await say(q, '11 nahi hoga'); await chat(own);
+      const out = (await send()).join();
+      expect(out).toMatch(/See times/);
+      expect(out).not.toMatch(/11(?::00)? AM\?/);
+      expect(await state(q)).toMatchObject({ booked: null, calls: 0 });
+    });
+
     it('D3-6: after "tomorrow after 6", a time inside a sentence opens nothing earlier; a message that is only a time still does', async () => {
       await times(true);
       const own = [{ answer: { action: 'reply', reply: 'Thanks for telling me.', topic: '' } }];
