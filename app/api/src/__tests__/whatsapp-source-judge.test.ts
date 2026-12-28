@@ -2,14 +2,15 @@
  * M067, ruling S39: the second look at a page by the chat model. The model is scripted here; what it may do to a
  * section is the database's (whatsapp_sources_assert.sql, S39_*).
  */
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { DeepseekError, type DeepseekOptions } from '../lib/deepseek.js';
 import {
-  createSourceJudge, readJudgements, SOURCE_JUDGE_CODES, SOURCE_JUDGE_LANES, SOURCE_JUDGE_MAX_CHARS, SOURCE_JUDGE_MAX_SECTIONS, SOURCE_JUDGE_PROMPT,
-  type JudgedText,
+  createSourceJudge, readJudgements, SOURCE_JUDGE_CODES, SOURCE_JUDGE_LANES, SOURCE_JUDGE_MAX_CHARS, SOURCE_JUDGE_MARK, SOURCE_JUDGE_MAX_SECTIONS, SOURCE_JUDGE_PROMPT,
+  SOURCE_JUDGE_VERSION, type JudgedText,
 } from '../integrations/whatsapp/source-judge.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -49,9 +50,16 @@ describe('S39: a good answer', () => {
     expect(SOURCE_JUDGE_PROMPT).toMatch(/json/);
     for (const code of SOURCE_JUDGE_CODES) expect(SOURCE_JUDGE_PROMPT).toContain(`- ${code}: `);
   });
-  it('S39: the database knows the same codes', () => {
-    const sql = readFileSync(path.join(HERE, '../../../supabase/migrations/0259_whatsapp_sources.sql'), 'utf8');
-    expect(sql).toContain(`array[${SOURCE_JUDGE_CODES.map((c) => `'${c}'`).join(', ')}]`);
+  it('S39, S67: the database knows the same codes, and the mark of the question of today', () => {
+    const sql = readFileSync(path.join(HERE, '../../../supabase/migrations/0264_whatsapp_source_judge_2.sql'), 'utf8');
+    expect(sql).toContain(`array[${[...SOURCE_JUDGE_CODES, SOURCE_JUDGE_MARK].map((c) => `'${c}'`).join(', ')}]`);
+  });
+  it('S66: the question is the measured one, word for word (another wording needs another measurement)', () => {
+    expect(SOURCE_JUDGE_VERSION).toBe('wa-source-judge-2');
+    expect(createHash('sha256').update(SOURCE_JUDGE_PROMPT, 'utf8').digest('hex')).toBe('8db5db0e8a1fe9ac177482101bbb62200b2216128d7a7cfbbc5998d8b4935056');
+  });
+  it('S67: a model cannot give the mark itself: that section is not judged', () => {
+    expect(readJudgements(JSON.stringify({ texts: [{ id: 1, codes: [SOURCE_JUDGE_MARK] }, { id: 2, codes: ['contact'] }] }), 2)).toEqual([null, ['contact']]);
   });
 });
 

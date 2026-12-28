@@ -488,13 +488,14 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // reads (whatsapp-sources-migration.test.ts); then 0260 (M066, a natural
     // WhatsApp chat) six: the inbound record and the booking gate it re-declares, the
     // open question, both chat claims and the settle (whatsapp-natural-migration.test.ts); then
-    // 0261 (M066, everyday times) sixteen (whatsapp-natural-times-migration.test.ts), and
-    // nothing else follows. 0265 and 0266 (a caller's own time) have one line
-    // each among those of 0257
-    // (m065-own-time.test.ts).
+    // 0261 (M066, everyday times) sixteen (whatsapp-natural-times-migration.test.ts); then
+    // 0264 (Sources check 2) four: the lock of a judged section, the test of its mark, and the
+    // answer to an older time button with the function that works it out
+    // (whatsapp-source-judge-2-migration.test.ts), and nothing else follows. 0265 and 0266 (a
+    // caller's own time) have one line each among those of 0257 (m065-own-time.test.ts).
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 2 + 6 + 6 + 16);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 2 + 6 + 6 + 16 + 4);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -673,6 +674,10 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'whatsapp_natural_ack_code',
       'whatsapp_book_ask',
       'phone_whatsapp_gate',
+      'whatsapp_source_judge_lock',
+      'whatsapp_source_judge_now',
+      'whatsapp_lifted_no_code',
+      'whatsapp_book_answer',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

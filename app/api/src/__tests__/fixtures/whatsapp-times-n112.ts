@@ -41,6 +41,30 @@ export const N128_LENGTH_AFTER: readonly Row[] = [
   ['after 3:30 baje', 'after d0 15:30'], ['between 3:00 hrs and 4:00 hrs', 'win d0 15:00-16:00'],
 ];
 
+/** N131: the same words typed at 10:00: the clock time is the later of the two meanings, so that is the one. */
+export const N131_LATER_OF_TWO: readonly Row[] = [
+  ['after 3:00 hrs', 'after d0 15:00'], ['call me after 3:00 hours', 'after d0 15:00'], ['after 1:30 hours', 'after d0 13:30'], ['after 01:30 hrs', 'after d0 13:30'],
+  ['3:00 hrs ke baad', 'after d0 15:00'], ['after 3:30 hours today', 'after d0 15:30'], ['after 3:59 hrs', 'after d0 16:00'],
+  // no clock time, or plainly a length of time: as before
+  ['after 0:30 hours', 'after d0 10:30'], ['call me 1:30 hrs later', 'after d0 11:30'], ['call me in 1:30 hours', 'after d0 11:30'], ['after 3 hours', 'after d0 13:00'],
+  ['after 1.30 hours', 'after d0 11:30'], ['after 3:00 hrs tomorrow', 'after d1 15:00'], ['after 4:00 hours', 'after d0 16:00'],
+];
+/** ... and at 15:30 that clock time is over: the length of time is the later one. */
+export const N131_CLOCK_IS_OVER: readonly Row[] = [
+  ['after 3:00 hrs', 'after d0 18:30'], ['after 1:30 hours', 'after d0 17:00'], ['3:00 hrs ke baad', 'after d0 18:30'],
+];
+/** ... and in the evening three hours end after the calling hours: 3 PM of the next day is the later one. */
+export const N131_EVENING: readonly (readonly [at: string, text: string, want: string])[] = [
+  ['19:00', 'after 3:00 hrs', 'after d1 15:00'], ['22:00', 'after 3:00 hrs', 'after d1 15:00'], ['23:45', 'after 3:00 hrs', 'after d1 15:00'],
+  ['19:00', 'call me after 3:30 hours', 'after d1 15:30'], ['22:00', '3:00 hrs ke baad', 'after d1 15:00'], ['20:00', 'after 1:30 hours', 'after d1 13:30'],
+  ['18:00', 'after 3:00 hrs', 'after d1 15:00'],
+  // the next day belongs to the time, not to what stands before it: "not now" still holds
+  ['18:30', 'Not now, after 3:00 hrs', 'after d1 15:00'], ['18:30', 'abhi nahi, 3:00 hrs ke baad', 'after d1 15:00'],
+  // still inside the calling hours, or plainly a length of time: as before
+  ['17:30', 'after 3:00 hrs', 'after d0 20:30'], ['17:45', 'after 3:00 hrs', 'after d0 20:45'], ['19:00', 'after 1:30 hours', 'after d0 20:30'],
+  ['22:00', 'after 3:00 hrs tomorrow', 'after d1 15:00'], ['00:30', 'after 3:00 hrs', 'after d0 15:00'], ['19:00', 'call me 1:30 hrs later', 'after d0 20:30'],
+];
+
 /** The approved second sentences of "I don't have that detail here." and "That one I don't know either." (T14, T15). */
 export const N112_NO_DETAIL_OFFERS: readonly string[] = [
   'I can tell you more about the role.',
