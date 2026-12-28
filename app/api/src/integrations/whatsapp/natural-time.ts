@@ -21,6 +21,7 @@
  * Every clock time fits only one half of the day, because calls start from 09:00 to 20:45. It is asked back in full.
  * Pure: the caller's clock only, no I/O, never throws, never logs.
  */
+import { daysOff } from './natural-days.js';
 import { BOOK_DAYS_AHEAD, BOOK_LEAD_MINUTES, BOOK_SLOT_MINUTES, slotOf, type BookRefusal } from './book-time.js';
 
 export type TimeWish =
@@ -54,7 +55,7 @@ export const HINDI: Readonly<Record<string, string>> = Object.freeze({
   'दस': 'das', 'ग्यारह': 'gyarah', 'बारह': 'barah', 'साढे': 'saadhe', 'हूँगा': 'hounga', 'हूंगा': 'hounga', 'हूँगी': 'hounga', 'हूंगी': 'hounga', 'लंच': 'lunch',
   'होगा': 'hoga', 'पाएगा': 'payega', 'पायेगा': 'payega', 'वीकेंड': 'weekend', 'सकता': 'sakta', 'सकती': 'sakti', 'बात': 'baat',
   'सोमवार': 'somwar', 'मंगलवार': 'mangalwar', 'बुधवार': 'budhwar', 'गुरुवार': 'guruwar', 'गुरूवार': 'guruwar', 'शुक्रवार': 'shukrawar', 'शनिवार': 'shaniwar', 'रविवार': 'itwar',
-  'मैं': 'main', 'हूँ': 'hoon', 'हूं': 'hoon', 'फ्री': 'free', 'या': 'ya', 'और': 'aur', 'ही': 'hi', 'अभी': 'abhi', 'दिन': 'din', 'कभी': 'kabhi', 'भी': 'bhi',
+  'मैं': 'main', 'हूँ': 'hoon', 'हूं': 'hoon', 'फ्री': 'free', 'या': 'ya', 'और': 'aur', 'ही': 'hi', 'अभी': 'abhi', 'दिन': 'din', 'कभी': 'kabhi', 'भी': 'bhi', 'अगले': 'agle', 'लिए': 'liye',
 });
 
 export const SPELLING: Readonly<Record<string, string>> = Object.freeze({
@@ -651,6 +652,9 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
     if (words.some((x) => x === 'stop' || x === 'never' || x === 'unsubscribe' || x === 'goodmorning')) return NONE;
     if (notAboutACall(words.join(' '), text)) return NONE;
     const question = /[?？]/.test(text);
+    // "dont call me for the next 3 days", "not free for 2-3 days": the same as "after 3 days"
+    const off = question ? null : daysOff(words);
+    if (off !== null) return readTimeWish(`after ${off} days`, nowIso);
     const out = question ? null : ruledOutFirst(words, text, now, nowIso);
     if (out !== null) return out;
     if (question && !ASKS_FOR_CALL.test(words.join(' '))) return NONE;
@@ -740,4 +744,12 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
   } catch {
     return NONE;
   }
+}
+
+/** A refusal of calls that ends: "don't call me for the next 3 days". Null: none, or more days ahead than a call can be offered. */
+export function noCallUntil(text: string, nowIso: string): Extract<TimeWish, { k: 'win' }> | null {
+  const words = /[?？]/.test(text) ? null : wordsOf(text);
+  if (words === null || words.some((x) => x === 'stop' || x === 'never') || daysOff(words) === null) return null;
+  const wish = readTimeWish(text, nowIso);
+  return wish.k === 'win' ? wish : null;
 }

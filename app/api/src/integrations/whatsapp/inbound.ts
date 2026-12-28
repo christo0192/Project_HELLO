@@ -23,7 +23,7 @@
 import { readCallTime } from './book-time.js';
 import { asksForCall, asksForCallNow, classifyInbound } from './classify.js';
 import { asksForCallShort, isSoftNo, isThumbsUp, readNatural } from './natural-read.js';
-import { readTimeWish } from './natural-time.js';
+import { noCallUntil, readTimeWish } from './natural-time.js';
 import { parseButtonPayload, parseRolePayload } from './render.js';
 import { sha256Hex } from './sender.js';
 import type { InboundItem, InboundNatural, StatusItem } from './store.js';
@@ -126,7 +126,11 @@ function withNatural(item: InboundItem, m: Record<string, unknown>, nowIso: stri
     // Release B: only what no other reader took. The database ignores both while everyday times are off.
     if (nat.ans === undefined && item.tap !== true && item.book === undefined) {
       if (nowIso !== null && (item.class === 'other' || item.class === 'stop_maybe')) {
-        const when = readTimeWish(item.text ?? '', nowIso);
+        let when = readTimeWish(item.text ?? '', nowIso);
+        // "Don't call me for the next 3 days" has a STOP phrase in it. The database takes a time beside one only as "not
+        // before <time>", and there a day's start (09:00) is not one: so from a quarter past nine
+        const until = item.class === 'stop_maybe' ? noCallUntil(item.text ?? '', nowIso) : null;
+        if (until !== null) when = { ...until, from: until.from.replace(/0900$/, '0915') };
         if (when.k !== 'none') nat.when = when;
       }
       if (nat.when === undefined && item.class === 'other' && isSoftNo(item.text ?? '')) nat.soft = true;

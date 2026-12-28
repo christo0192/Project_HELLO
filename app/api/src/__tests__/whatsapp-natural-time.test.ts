@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { readCallTime, slotInstant } from '../integrations/whatsapp/book-time.js';
 import { classifyInbound } from '../integrations/whatsapp/classify.js';
 import { readTimeWish } from '../integrations/whatsapp/natural-time.js';
+import { DAYS_OFF, NOT_DAYS_OFF } from './fixtures/whatsapp-days-off.js';
 import { NEW_FORTY } from './fixtures/whatsapp-times-new40.js';
 import * as n90 from './fixtures/whatsapp-times-n90.js';
 import * as n103 from './fixtures/whatsapp-times-n103.js';
@@ -93,6 +94,16 @@ describe('N16: a day they rule out waits too', () => {
     ['not a today problem', 'none'],
     ['nothing before monday was told to me', 'none'],
   ])('%s: %s', (text, want) => expect(meaning(text, sat)).toBe(want));
+});
+
+describe('no call for the next N days', () => {
+  const mon = '2026-12-28T06:30:00.000Z'; // Mon 28 Dec, 12:00 IST
+  it.each(DAYS_OFF.map(([t, n]) => [t, n] as const))('%s: after %i days', (text, n) => {
+    const same = readTimeWish(`after ${n} days`, mon);
+    expect(same.k).toBe(n <= 3 ? 'win' : 'refused');
+    expect(readTimeWish(text, mon)).toEqual(same);
+  });
+  it.each(NOT_DAYS_OFF.map((t) => [t]))('not that: %s', (text) => expect(readTimeWish(text, mon)).toEqual({ k: 'none' }));
 });
 
 describe('N90: read too', () => {
