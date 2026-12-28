@@ -1634,6 +1634,18 @@ class TestTheFollowUpWrittenWhileTheJudgeReads(StructuredSim):
             self.assertEqual((len(said), paths), (1, ["fallback"]))
             self.assertNotIn(said[0], (PREPARED_QUESTION, SECOND_QUESTION))
 
+    async def test_a_second_call_cancelled_by_the_exit_is_only_a_failed_one(self) -> None:
+        async for race in self.each():
+            race.second.cancel()
+            self.assertEqual(await self.after(race), ([], []))
+            race.draft.set_result(prepared_reply())
+            self.assertEqual(await self.after(race), ([PREPARED_QUESTION], ["prepared"]))
+        async for race in self.each():
+            race.draft.set_result(prepared_reply(1))
+            race.second.cancel()
+            said, paths = await self.after(race)
+            self.assertEqual((len(said), paths), (1, ["fallback"]))
+
     async def test_the_second_call_keeps_its_own_full_limit(self) -> None:
         race = await self.race("SDK")
         race.draft.set_result(prepared_reply(1))

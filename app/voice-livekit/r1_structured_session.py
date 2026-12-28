@@ -401,16 +401,21 @@ class R1StructuredInterview(HeldAnswers, CandidateLeft, _base.R1Interview):
         second.add_done_callback(_read_result)
         try:
             await asyncio.wait({draft.task, second}, return_when=asyncio.FIRST_COMPLETED)
-            if draft.task.done():
+            refused = draft.task.done()
+            if refused:
                 spoken = self._st_draft_question(move, draft)
-                return (spoken, "prepared", True) if spoken else self._st_second_words(move, await second)
-            got = ("", "fallback", False) if second.exception() else self._st_second_words(move, second.result())
-            if not got[0]:
+                if spoken:
+                    return spoken, "prepared", True
+                await asyncio.wait({second})
+            cancelled = second.cancelled()  # by the exit: only a call that failed
+            failed = cancelled or second.exception() is not None
+            got = ("", "fallback", False) if failed else self._st_second_words(move, second.result())
+            if not got[0] and not refused:
                 await asyncio.wait({draft.task}, timeout=PREPARED_GRACE_SECONDS)
                 spoken = self._st_draft_question(move, draft) if draft.task.done() else ""
                 if spoken:
                     return spoken, "prepared", True
-            if second.exception():
+            if failed and not cancelled:
                 second.result()
             return got
         finally:
