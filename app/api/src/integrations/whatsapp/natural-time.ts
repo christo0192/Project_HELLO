@@ -756,7 +756,8 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
 
 /** A refusal of calls that ends: "don't call me for the next 3 days". Null: none, or more days ahead than a call can be offered. */
 export function noCallUntil(text: string, nowIso: string): Extract<TimeWish, { k: 'win' }> | null {
-  const words = /[?？]/.test(text) ? null : wordsOf(text);
+  const ms = Date.parse(nowIso);
+  const words = !Number.isFinite(ms) || /[?？]/.test(text) ? null : wordsOf(text, nowOf(ms).min);
   if (words === null || words.some((x) => x === 'stop' || x === 'never') || daysOff(words) === null) return null;
   const wish = readTimeWish(text, nowIso);
   return wish.k === 'win' ? wish : null;
