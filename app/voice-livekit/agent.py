@@ -3273,14 +3273,27 @@ PHONE_EARLY_ANSWER_DEFER_SEC = 0.25
 #: Past it the turn is pinned to the question owed after that exchange, so a
 #: slow API costs at most this much, never the stale question.
 PHONE_SPLIT_COMMIT_WAIT_SEC = 0.5
-#: A turn that answered AND asked something: the lead of its one reply.
-PHONE_ANSWER_THEIR_QUESTION_LEAD = (
-    "The candidate's turn also carried a question for you. "
+#: How she answers a question of theirs; one text, so that the two leads below
+#: cannot drift apart.
+_PHONE_ANSWER_LIMITS = (
     "FIRST answer it briefly and honestly from verified "
     "context — never invent specifics and never make promises "
     "or commitments (for compensation, acknowledge their "
     "expectation neutrally; the hiring team owns budgets and "
-    "bands). Then, in the same reply: "
+    "bands). "
+)
+#: A turn that answered AND asked something: the lead of its one reply.
+PHONE_ANSWER_THEIR_QUESTION_LEAD = (
+    "The candidate's turn also carried a question for you. "
+    + _PHONE_ANSWER_LIMITS + "Then, in the same reply: "
+)
+#: M061: the turn reader found no question. It can miss one, and the model that
+#: words the reply reads the same turn: this is what it does if it sees one.
+PHONE_ANSWER_IF_ASKED_LEAD = (
+    "If the candidate's last words also ask you something, or wonder about something "
+    "that only your side can tell them: "
+    + _PHONE_ANSWER_LIMITS
+    + "If they do not, say nothing about this. Then, in the same reply: "
 )
 
 #: Cap on the carried partial Q&A question (characters) and on the authored
@@ -9204,7 +9217,8 @@ async def _run_native_phone_screening(
     #: The words of the exchange that is open now (a turn cut in two is read whole).
     reader_turn: dict[str, Any] = {"exchange": None, "key": None, "text": "", "ctx": None, "lined": False}
     #: What the reading made of the turn in the hook (None: today's rules).
-    reader_now: dict[str, Any] = {"act": None, "key": None, "in_hold": False}
+    #: ``net``: no question was found in this turn (see `_reader_net`).
+    reader_now: dict[str, Any] = {"act": None, "key": None, "in_hold": False, "net": False}
     #: key -> words the reader accepted while their row is not filed yet: part
     #: of the answer (the open part was asked), or an answer read too late.
     #: ``sure``: the next reply settles the question whatever it is; part of an
@@ -9308,6 +9322,16 @@ async def _run_native_phone_screening(
         if control is not None:
             authorize_generated_reply(question.spoken_text, control_text=control)
         add_turn_instruction(turn_ctx, instruction)
+
+    def _reader_saw_no_question(reading: Any) -> bool:
+        return isinstance(reading, phone_turn_reader.TurnReading) \
+            and reading.asks == phone_turn_reader.ASKS_NO and not reading.more
+
+    def _reader_net(instruction: str) -> str:
+        """The net under a question the reading missed: her reply answers it
+        first IF the model that words the reply sees one. It counts as nothing:
+        no question of theirs, no hold, no question ticked off."""
+        return PHONE_ANSWER_IF_ASKED_LEAD + instruction if reader_now["net"] else instruction
 
     def _reader_ask_whole(question: Any) -> str:
         return phone_question_instructions(
@@ -9513,7 +9537,10 @@ async def _run_native_phone_screening(
         if target is None and owed_now is not None and getattr(owed_before, "key", None) != owed_now.key:
             # The row before was filed meanwhile and took this question along.
             turn_reader_window.note("moved_while_reading")
-            _reader_reply(turn_ctx, owed_now, words, _reader_ask_whole(owed_now))
+            reader_now["net"] = _reader_saw_no_question(reading)
+            asks = isinstance(reading, phone_turn_reader.TurnReading) and reading.asks == phone_turn_reader.ASKS_QUESTION
+            _reader_reply(turn_ctx, owed_now, words, _reader_net(
+                (PHONE_ANSWER_THEIR_QUESTION_LEAD if asks else "") + _reader_ask_whole(owed_now)))
             return "handled", words, reading
         read = isinstance(reading, phone_turn_reader.TurnReading)
         act = phone_turn_reader.turn_action(reading) if read else None
@@ -9541,6 +9568,8 @@ async def _run_native_phone_screening(
             _interrupt_stale_reply()
             _uncount_continuation_fragment()
         if not read:
+            # A late reading brings their question back by itself.
+            reader_now["net"] = reading.reason != "late"
             return _reader_unread_turn(
                 turn_ctx, question, words, route_now, reading.reason,
                 delivered=delivered, interrupted=interrupted, overlapped=overlapped, last=last,
@@ -9609,10 +9638,11 @@ async def _run_native_phone_screening(
                 reader_said[owed["next"]] = (ctx.assistant, words)
             if not owed["asks"] and not _reader_take_reask(question):
                 return "give_up", words, reading
-            _reader_reply(turn_ctx, question, words, (
-                PHONE_ANSWER_THEIR_QUESTION_LEAD if owed["asks"] else "") + (
-                _reader_ask_whole(question) if held is None
-                else phone_doubt_ask.PARTLY_INSTRUCTION + question.spoken_text))
+            back = _reader_ask_whole(question) if held is None \
+                else phone_doubt_ask.PARTLY_INSTRUCTION + question.spoken_text
+            reader_now["net"] = held is None and _reader_saw_no_question(reading)
+            _reader_reply(turn_ctx, question, words, PHONE_ANSWER_THEIR_QUESTION_LEAD + back if owed["asks"]
+                          else _reader_net(back))
             turn_reader_window.note("late_back_to_question")
             return "handled", words, reading
         if held is not None and act == phone_turn_reader.REPEAT and not control:
@@ -13621,7 +13651,7 @@ async def _run_native_phone_screening(
                 text += _phone_followup_rider(
                     phone_warm_facts.phone_warm_turn_style_rider(phone.PHONE_TURN_STYLE_RIDER),
                 )
-            add_turn_instruction(turn_ctx, text)
+            add_turn_instruction(turn_ctx, _reader_net(text))
 
     def _model_followup_line_ready(speech: Any) -> None:
         """M036 S13 (model), M2: the model's follow-up passed its checks. A
@@ -15508,7 +15538,8 @@ async def _run_native_phone_screening(
         native_turn_seq[0] += 1
         if turn_reader_window is not None:  # M061 (PHONE_TURN_READER)
             turn_reader_window.turn_committed()
-            reader_now.update(act=None, key=None, in_hold=False)
+            reader_now.update(act=None, key=None, in_hold=False, net=False)
+            setattr(agent, "_m061_turn_asks", False)
         reader_act: str | None = None  # what the reading makes of this turn (None: today's rules)
         reader_reading: Any = None
         if casual_ledger is not None:  # M036 S25: the no-banter reading of every final
@@ -16108,7 +16139,11 @@ async def _run_native_phone_screening(
                     return
                 qna_hold_question = reader_act == "question"
                 if reader_act is not None:
-                    reader_now.update(act=reader_act, key=question.key)
+                    reader_now.update(
+                        act=reader_act, key=question.key,
+                        net=reader_now["net"] or _reader_saw_no_question(reader_reading))
+                    setattr(agent, "_m061_turn_asks", bool(
+                        reader_reading is not None and reader_reading.asks == phone_turn_reader.ASKS_QUESTION))
                     if reader_act == phone_turn_reader.REPEAT:
                         route = "role_clarification"
                     elif reader_act != phone_turn_reader.NOTHING or route not in ("connectivity_check", "hesitation"):
@@ -18498,7 +18533,7 @@ async def _run_native_phone_screening(
                         # offered), then the casual message.
                         _casual_question_back(turn_ctx, question=question, instruction=reask_instruction)
                     else:
-                        add_turn_instruction(turn_ctx, reask_instruction)
+                        add_turn_instruction(turn_ctx, _reader_net(reask_instruction))
                     _log.info(
                         "unknown_event", error_type="phone_answer_gate",
                         error_category="nonanswer_reask",
@@ -19244,9 +19279,16 @@ async def _run_native_phone_screening(
                 )
             ):
                 turn_instruction = PHONE_ANSWER_THEIR_QUESTION_LEAD + turn_instruction
+            reader_net = bool(
+                reader_now["net"] and judge_instruction is None and not reader_hold_next
+                and next_question is not None and not turn_dims.get("directed_question")
+                and not turn_instruction.startswith(phone.PHONE_CONFLICT_DROP_ADVANCE_PREFIX)
+            )
+            if reader_net:
+                turn_instruction = _reader_net(turn_instruction)
             preloaded_matches = (
                 phone.phone_objective_preemptive_enabled()
-                and judge_instruction is None and not reader_hold_next
+                and judge_instruction is None and not reader_hold_next and not reader_net
                 and not (early_answers is not None and early_rider)
                 # A mixed-intent turn always injects: the preloaded objective
                 # context carries no answer-their-question directive. R1: the

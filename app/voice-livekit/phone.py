@@ -21414,6 +21414,9 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             # M061: the HOLD reply repair armed by the coordinator for THIS
             # turn's reply ({"line": check or invitation, "fixed": bool}); None = inert.
             self._m061_hold_reply: dict[str, Any] | None = None
+            # M061 (PHONE_TURN_READER): the model read a question in the turn
+            # this reply answers, whatever its words look like.
+            self._m061_turn_asks = False
 
         def arm_m036_fixed_reply(self, text: Any) -> None:
             """M036 S15: the next reply of this turn is ``text``, verbatim.
@@ -21655,6 +21658,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
                         or (model_followup and self._generation_phase == "screening")
                     )
                     and not self._generation_allow_closing
+                    and not self._m061_turn_asks
                     and phone_warm_facts.phone_warm_ack_guard_applies(
                         self._generation_candidate_text,
                     )

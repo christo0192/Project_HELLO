@@ -28,7 +28,7 @@ import phone_turn_reader as reader
 READER_ON = {**ON, "PHONE_TURN_READER": "on", "PHONE_MISSED_ANSWER_REPAIR": "on",
              "PHONE_DOUBT_PART_ASK": "on", "PHONE_AUTO_QUESTION_PARTS": "on"}
 READER_ON_PLAIN = {**ON, "PHONE_TURN_READER": "on"}
-FIRST_ANSWER = "FIRST answer it"
+FIRST_ANSWER = replay.agent_mod.PHONE_ANSWER_THEIR_QUESTION_LEAD
 INVITATION = hold.INVITATION_LINE
 
 

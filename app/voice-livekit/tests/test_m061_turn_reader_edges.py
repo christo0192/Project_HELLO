@@ -9,8 +9,9 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from tests import test_m061_owner_call_replay as replay
 from tests import test_m061_turn_reader_calls as calls
@@ -182,6 +183,141 @@ class TestTwoQuestionsInOneAnswer(_Edge):
         self.assert_once(out)
         given = set(out["keys"]) | set(out["rows"]["q1"]["covered_question_keys"])
         self.assertEqual(given, {"q1", "q2", "q3"})
+
+
+class TestTheNetUnderAMissedQuestion(_Edge):
+    """The reading found no question, but it can miss one. The model that words
+    her reply reads the turn too: it is told what to do IF something was asked.
+    That changes what she says and nothing else."""
+
+    MISSED = "the salary there comes on the first or at the end of the month"
+
+    def assert_net(self, out, index, there=True):
+        text = self.reply(out, index)
+        self.assertEqual(text.count(AGENT.PHONE_ANSWER_IF_ASKED_LEAD), int(there), self.explain(out, index))
+
+    def test_when_she_asks_again(self):
+        out = self.run_call((T(self.MISSED), FULL1, FULL2, FULL3))
+        self.assert_net(out, 0)
+        self.assert_owed(out, 0, "q1")
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
+
+    def test_when_she_goes_on_after_an_answer(self):
+        out = self.run_call((full(A1 + " " + self.MISSED), FULL2, FULL3))
+        self.assert_net(out, 0)
+        self.assertIn(Q2, self.reply(out, 0))
+        self.assert_net(out, 2, False)  # the plan is done: she asks for their questions herself
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
+
+    def test_a_question_that_was_read_has_the_plain_order(self):
+        for said in (ask(self.MISSED), full(A1 + " " + self.MISSED, asks="question")):
+            out = self.run_call((said, HANG_UP))
+            self.assert_net(out, 0, False)
+        self.assertIn(AGENT.PHONE_ANSWER_THEIR_QUESTION_LEAD, self.reply(out, 0))
+
+    def test_an_ask_that_has_the_condition_does_not_get_it_twice(self):
+        for said in (T("Freshdesk only", "partly"), T("no idea", "unable")):
+            with self.subTest(said.text):
+                out = self.run_call((said, FULL1, FULL2, FULL3))
+                self.assert_net(out, 0, False)
+                self.assertIn("If they asked you something, answer it first", self.reply(out, 0))
+
+    def test_it_counts_as_nothing(self):
+        # Two missed ones and one that was read: the first question of theirs, no hold.
+        out = self.run_call((T(self.MISSED), T("the leaves part also"), ask("the shift"), FULL1, FULL2, FULL3))
+        self.assertNotRegex(self.reply(out, 2), HOLD_CHECK)
+        self.assert_question_answered(out, 2, "q1")
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
+
+    def test_not_in_the_lines_of_a_hold(self):
+        out = self.run_call(HOLD + (T("hmm"), GO, FULL1, FULL2, FULL3))
+        for index in range(1, 4):
+            self.assert_net(out, index, False)
+
+    def test_a_late_reading_brings_their_question_back_itself(self):
+        out = self.run_call((ask("uh the area of the office", delay=2.0), T(A2, later=("q2",)), FULL1, FULL3))
+        self.assert_net(out, 0, False)  # else she would answer it twice
+
+    def test_the_reader_is_down(self):
+        self.DOWN = True
+        out = self.run_call((T(A1), T(A1), T(A2)))
+        for index in range(3):  # once: the short ask has the condition itself
+            text = self.reply(out, index)
+            self.assertEqual(text.count(AGENT.PHONE_ANSWER_IF_ASKED_LEAD)
+                             + text.count("If they asked you something, answer it first"), 1, self.explain(out, index))
+
+    def test_the_limits_are_those_of_a_question_that_was_read(self):
+        # Today's line, letter by letter, and the same limits in both.
+        self.assertEqual(AGENT.PHONE_ANSWER_THEIR_QUESTION_LEAD, (
+            "The candidate's turn also carried a question for you. FIRST answer it briefly and honestly from "
+            "verified context \u2014 never invent specifics and never make promises or commitments (for "
+            "compensation, acknowledge their expectation neutrally; the hiring team owns budgets and bands). "
+            "Then, in the same reply: "))
+        limits = AGENT.PHONE_ANSWER_THEIR_QUESTION_LEAD.split("for you. ")[1].split("Then, in")[0]
+        self.assertIn(limits, AGENT.PHONE_ANSWER_IF_ASKED_LEAD)
+
+
+class TestTheNetInAFollowUp(_Edge):
+    """The one ask for a missing part that the model words itself (S13)."""
+
+    PROFILE = {**READER_ON, "PHONE_GENERAL_FOLLOWUPS": "on"}
+
+    def test_the_missing_part(self):
+        plan = (("q1", "In your previous roles, how did your actual results compare to the targets you were "
+                       "expected to reach?"), ("q2", Q2), ("q3", Q3))
+        with patch.object(replay, "PLAN", tuple((key, text, False) for key, text in plan)), \
+                patch.object(self, "QUESTIONS", plan):
+            out = self.run_call((T("My target was 10 admissions per month.", "partly"), HANG_UP))
+        self.assertIn(AGENT.PHONE_ANSWER_IF_ASKED_LEAD + "The candidate has answered part of", self.reply(out, 0),
+                      self.explain(out, 0))
+
+
+class TestHerAnswerIsSpoken(unittest.IsolatedAsyncioTestCase):
+    """The check of an acknowledgement (S09) stands aside when they asked
+    something. It looks for question words; the reading finds the others."""
+
+    REPLY = "The salary is credited on the last day of each month. Now, " + Q2
+
+    async def _spoken(self, asked):
+        class Base:
+            def __init__(self, instructions=""):
+                self.instructions = instructions
+
+            async def llm_node(self, chat_ctx, tools, model_settings):
+                async def chunks():
+                    for start in range(0, len(TestHerAnswerIsSpoken.REPLY), 4):
+                        yield TestHerAnswerIsSpoken.REPLY[start:start + 4]
+                return chunks()
+
+        env = {"PHONE_M036_BUNDLE": "on", "PHONE_WARM_FACTUAL_REPLIES": "on"}
+        with patch.dict("os.environ", env), \
+                patch.object(phone, "phone_generative_objective_guard_enabled", return_value=False):
+            agent = phone.phone_agent_class(Base)(
+                "instructions", client=MagicMock(), attempt_id="a", say=MagicMock(),
+                native_turns=True, turn_mode=phone.PHONE_TURN_MODE_TOOLLESS)
+            agent.authorize_screening()
+            agent._turn_policy = "substantive"
+            agent.authorize_generation(Q2, phase="screening")
+            agent._generation_candidate_text = A1 + " " + TestTheNetUnderAMissedQuestion.MISSED
+            agent._m061_turn_asks = asked
+            settings = types.SimpleNamespace(tool_choice="auto")
+            return "".join([c async for c in agent.llm_node(None, [], settings) if isinstance(c, str)])
+
+    async def test_when_the_reading_found_a_question(self):
+        self.assertEqual(await self._spoken(True), self.REPLY)
+        self.assertNotIn("credited", await self._spoken(False))  # today's check of an acknowledgement
+
+
+class TestTheReadingTellsTheCheck(_Edge):
+    def test_for_one_turn_only(self):
+        seen = []
+
+        def look(_hooks, agent):
+            seen.append(agent._m061_turn_asks)
+
+        out = self.run_call((full(A1, asks="question"), full(A2, before=look), full(A3, before=look)))
+        self.assertEqual(seen, [True, False])
+        self.assertEqual(out["outcomes"], THREE)
 
 
 class TestThePathsThatGoFirst(_Edge):
