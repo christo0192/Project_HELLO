@@ -142,8 +142,41 @@ YES = (
     "\u0925\u094b\u0921\u093c\u093e \u092c\u093e\u0926 \u092e\u0947\u0902\u0964",
 )
 
+#: "Not then, but now", with and without a pause: the order of the words decides.
+NOW_NOT_THEN = (
+    "Kal nahi abhi karte hain.", "Baad mein nahi abhi karo.", "Kal busy hoon abhi karo.", "Shaam ko nahi abhi.", "Now not later.",
+    "Right now not tomorrow.", "Tomorrow I can't now is fine.", "Kal nahi, abhi karte hain.", "Not tomorrow now.", "Not later now.",
+    "No not tomorrow right now is good.", "Tomorrow is not possible now is okay.", "Later I will be busy so now.", "Kal nahi aaj karte hain.",
+    "Kal nahi abhi karo.", "Nahi abhi karo.", "Nahi abhi kar lete hain.", "Baad mein time nahi milega abhi karo.", "Abhi karo kal nahi.",
+    "Abhi hi karte hain baad mein nahi.", "Now only, not later.", "Let's do it now, tomorrow I'm busy.", "Now is better than tomorrow.",
+    "Tomorrow no, now yes.", "After six I'm busy do it now.", "कल नहीं अभी करते हैं", "बाद में नहीं अभी करो", "अभी करो कल नहीं",
+    "I can talk now not later.", "Not in the evening now is fine.", "Now itself.", "Abhi theek hai.", "Kal kaam hai abhi karo.",
+    "Tomorrow I have work now okay.", "Instead of tomorrow now.", "Kal busy hoon abhi.", "Tomorrow I can't now.", "Kal nahi abhi.",
+    "Later I can't now please.", "Shaam ko busy rahunga abhi theek hai.", "Kal nahi abhi theek hai.", "Tomorrow not possible now possible.",
+    "I'm not free tomorrow now is good.", "I am free now not tomorrow.", "Evening not okay now okay.",
+)
+
+#: "Not now, but then": the call back.
+THEN_NOT_NOW = (
+    "Abhi nahi kal karte hain.", "Abhi nahi, kal.", "Abhi nahi shaam ko.", "Not now tomorrow at eleven.", "Not now, tomorrow.", "No not now later.",
+    "Tomorrow not now.", "Tomorrow, not now.", "Kal abhi nahi.", "I'm busy right now tomorrow at ten.", "I'm busy now call me later.",
+    "Abhi busy hoon kal call karo.", "Abhi main busy hoon shaam ko call kijiye.", "Right now I'm driving after seven please.",
+    "I can't talk now tomorrow at eleven.", "Not today tomorrow.", "Aaj nahi kal.", "Now is not good, tomorrow.", "Now I'm busy tomorrow evening.",
+    "Nahi abhi busy hoon kal karo.", "अभी नहीं कल", "अभी नहीं कल सुबह", "अभी बिजी हूँ शाम को कॉल करो", "Later not now.", "After six not now.",
+    "At the moment I'm busy, tomorrow at five.", "In the evening, I'm busy now.", "Tomorrow but not now.", "Tomorrow not today.", "Kal aaj nahi.",
+    "Sorry not now, maybe tomorrow evening.", "I can't right now but tomorrow is fine.",
+)
+
 
 class TheReply(unittest.TestCase):
+    def test_not_then_but_now_is_no_call_back(self) -> None:
+        for text in NOW_NOT_THEN:
+            with self.subTest(text=text):
+                self.assertEqual(phone.classify_revocation_busy_confirm_reply(text), phone.REVOCATION_CONFIRM_CONTINUE)
+        for text in THEN_NOT_NOW:
+            with self.subTest(text=text):
+                self.assertEqual(phone.classify_revocation_busy_confirm_reply(text), phone.REVOCATION_CONFIRM_CALLBACK)
+
     def test_a_time_is_the_call_back(self):
         for text in A_TIME:
             with self.subTest(text):

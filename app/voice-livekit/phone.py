@@ -13228,10 +13228,13 @@ _RV_CANNOT = (
     r"(?:(?:a (?:bit|little)|quite|very|really|little) )?(?:busy|occupied|driving|outside|bahar|travell?ing|impossible|difficult|mushkil|(?:in|at)(?: a| an| the| my| another)? (?:meeting|office|work|class|college)|(?:meeting|office|class|college) (?:mein|me))(?: kar rah[ai])?)")
 _RV_CANNOT_RE = re.compile(r"(?<![\w'])" + _RV_CANNOT + r"(?![\w'])|^\W*na (?=@|aaj|abhi)", re.IGNORECASE)
 #: Only this moment: "not now", "I'm busy right now", "abhi nahi". A time beside
-#: it stands, unless it is one more of the same ("busy today and tomorrow").
+#: it stands, unless it is one more of the same ("busy today and tomorrow"). The
+#: order counts: "abhi nahi kal" is not now, "kal nahi abhi" is now.
 _RV_NOT_NOW_RE = re.compile(
-    r"(?<![\w'])(?:" + _RV_CANNOT + r"(?: (?:hoon|hu))? " + _RV_NOW + r"(?! (?:and|or|nor|aur|ya|also|as well|bhi)\b)|"
-    + _RV_NOW + r"(?: (?:i'm|i am|i|main|mai|baat|call|phone|is|it's|to|toh))* " + _RV_CANNOT + r"(?: (?:hoon|hu|hai))?)(?![\w'])|\bgood @|\bi have to go(?: now)?\b", re.IGNORECASE)
+    r"(?<![\w'])(?:(?!nahin?\b|nhi\b|mat\b)" + _RV_CANNOT + r"(?: (?:hoon|hu))? " + _RV_NOW + r"(?! (?:and|or|nor|aur|ya|also|as well|bhi)\b)|"
+    + _RV_NOW + r"(?! not @)(?: (?:i'm|i am|i|main|mai|baat|call|phone|is|it's|to|toh))* " + _RV_CANNOT + r"(?: (?:hoon|hu|hai))?)(?![\w'])|\bgood @|\bi have to go(?: now)?\b", re.IGNORECASE)
+_RV_ENDS_NOT_NOW_RE = re.compile(r"(?<=@ )(?:(?:but|and) )?(?:not (?:right |just )?now|not today|(?:abhi|aaj) nahin?)(?: (?:please|sir|madam|thanks|thank you))*\W*$", re.IGNORECASE)
+_RV_THIS_MOMENT_RE = re.compile(r"\b(?:now|at the moment|at this (?:moment|time)|currently|abhi)\b", re.IGNORECASE)
 _RV_CLAUSE_RE = re.compile(r",|\b(?:but|lekin|magar|because|kyunki)\b", re.IGNORECASE)
 #: "Can you do it in five minutes?", "within ten minutes": hurry up, now.
 _RV_HURRY_RE = re.compile(
@@ -13269,6 +13272,17 @@ def _rv_hurries(words: str) -> bool:
     return _RV_HURRY_RE.search(words) is not None and _RV_RING_RE.search(words) is None
 
 
+def _rv_without_not_now(clause: str) -> str:
+    """The clause without the "not now" that opens it, or closes it word for
+    word. Anywhere else it may belong to the time before it, and stays."""
+    closed = _RV_ENDS_NOT_NOW_RE.sub(" ", clause)
+    for found in _RV_NOT_NOW_RE.finditer(closed):
+        if not _RV_POLITE_RE.sub(" ", closed[:found.start()]).strip():
+            return closed[found.end():]
+        break
+    return closed
+
+
 def _rv_names_a_time(value: str) -> bool:
     """Is the whole reply a time for the call back?"""
     if len(value) > 200 or re.fullmatch(r"[\d\s.,]*", value):
@@ -13281,7 +13295,9 @@ def _rv_names_a_time(value: str) -> bool:
     marked = re.sub(r"\bwhy not\b", " ", " ".join(_RV_WHEN_RE.sub(" @ ", words).split()), flags=re.IGNORECASE)
     clauses = []
     for clause in _RV_CLAUSE_RE.split(marked):
-        clause = _RV_NOT_NOW_RE.sub(" ", re.sub(r"^\W*nahin? (?=@)", "", clause))
+        clause = _rv_without_not_now(re.sub(r"^\W*nahin? (?=@)", "", clause))
+        if _RV_THIS_MOMENT_RE.search(clause):
+            return False  # "kal nahi abhi karte hain": now, and no call back
         if _RV_CANNOT_RE.search(clause):
             clause = _RV_CANNOT_RE.sub(" ", clause).replace("@", " ")
         clauses.append(clause)
