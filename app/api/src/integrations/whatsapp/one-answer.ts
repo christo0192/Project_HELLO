@@ -92,10 +92,12 @@ const DONE = String.raw`(?:noted|saved|stored|updated|logged|withdrawn|withdrew|
 const DO = String.raw`(?:note|record|save|store|update|log|withdraw|cancel|remove|delete|forward|pass|inform|notify|flag|mark|register|submit|reschedule)`;
 const THEIR = String.raw`(?:requests?|applications?|withdrawal|interest|preferences?|choice|messages?|feedback|concerns?|points?|details|availability|name|this|that|it|which|everything)`;
 const KIYA = String.raw`(?:(?:bhi |hi )?(?:kar (?:li|liya|liye|di|diya|diye|rahi|deti|dungi|doongi|lungi|leti|chuki)|karungi|karti hoon|ho (?:gay[aie]|chuk[aei])|di|diya)\b)`;
+/** D3-3: "I can update that only through the team", "I can pass on nothing": a refusal. */
+const REFUSAL = String.raw`(?: (?:on|down))?(?: (?:it|that|this))? (?:nothing|no|only (?:through|by|via|with|if|when|after|from))\b`;
 /** H7: she says that something is noted, stored, cancelled or passed on. Only code does that, and code says so in its own texts. */
 const CLAIMS_DONE = new RegExp([
   String.raw`\b(?:i|we) (?:have |am )?(?:(?:now|just|already|also|duly) )*(?:${DONE}|recorded|marked|informed|notified|registered|submitted)\b`,
-  String.raw`\b(?:i|we) (?:will|shall|am going to|can) (?:(?:now|just|also|certainly|definitely) )*${DO}\b(?! you\b)|\blet me (?:just )?${DO}\b(?! you\b)|\bi (?:have )?(?:made|taken|took) (?:a )?note\b|\b(?:i will|i have|let me) (?:let|told|tell) (?:the |our )?(?:hiring )?(?:team|hr|recruiters?)\b`,
+  String.raw`\b(?:i|we) (?:will|shall|am going to|can) (?:(?:now|just|also|certainly|definitely) )*${DO}\b(?! you\b|${REFUSAL})|\blet me (?:just )?${DO}\b(?! you\b)|\bi (?:have )?(?:made|taken|took) (?:a )?note\b|\b(?:i will|i have|let me) (?:let|told|tell) (?:the |our )?(?:hiring )?(?:team|hr|recruiters?)\b`,
   String.raw`\b${THEIR}\b[^.?!।]{0,40}?\b(?:is|are|has been|have been|was|were|stands|will be) (?:(?:now|already|all|duly|also|successfully) )*(?:${DONE}|taken (?:off|out|down))\b`,
   String.raw`\b(?:requests?|withdrawal|interest|preferences?|choice|feedback|concerns?)\b[^.?!।]{0,40}?\b(?:is|are|has been|have been) (?:(?:now|already) )*recorded\b`,
   String.raw`\b(?:call|interview|booking|slot)\b[^.?!।]{0,30}?\b(?:is|has been|was) (?:(?:now|already) )*(?:cancell?ed|rescheduled|removed)\b`,
@@ -122,19 +124,35 @@ export function takesBack(unanswered: readonly string[]): boolean {
     .map((c) => `${c.trim().split(/\s+/).map((w) => (Object.hasOwn(DEVA_BACK, w) ? DEVA_BACK[w]! : w)).join(' ')} `).filter((c) => c.trim() !== '');
   return all.some((c) => TAKES_BACK.test(c)) && all.every((c) => TAKES_BACK.test(c) || BECAUSE.test(c) || onlyThanks(c) || /^(?:sorry|please|hi|hello) $/.test(c));
 }
+/** A no of any kind: "I am out", "no longer looking". Then no call is promised beside "I noted it". */
+const SAYS_NO = /\b(?:not|no(?! (?:problems?|issues?|worries|doubts?)\b)|nahi|out|quit|leave|leaving|stop|mat)\b/u;
 const WANTS_IT_DONE = /\b(?:withdraw\w*|cancel\w*|remove|delete|update|change|note|tell|inform|forward|hata\w*|nikaal\w*)\b/u;
+const HAS_VERB = /\b(?:is|are|am|has|have|will|can|does|do|hai|hain|hota|hoti)\b|है|हैं/iu;
+/** A part that hangs on the one before it, or tells what was or will be done: it never stands alone. */
+const HANGS = /^(?:which|who|whose|that|so that|as|because|since|jo|jis\w*|kyunki|taaki|to)\b|\b(?:be|been|being|wants?)\b/iu;
+/** D3-3: "I noted your office is in Hyderabad, and this role is in Pune.": the parts of a sentence, only when each of them can stand alone. */
+function partsOf(sentence: string, claims: (x: string) => boolean): string[] {
+  const cut = sentence.split(/,\s+(?:(?:and|but|so|aur|lekin|par|और|लेकिन)\s+)?(?=\S)/iu);
+  const first = cut.findIndex(claims);
+  // behind "I have cancelled it", what it means for them ("you have no more calls") is as untrue as the claim
+  const stands = (c: string, i: number): boolean => HAS_VERB.test(c) && !HANGS.test(c) && (i < first || /\?\s*$/.test(c) || !/\b(?:you|your|yours|aap\w*)\b|आप/iu.test(c));
+  if (cut.length < 2 || first < 0 || !cut.every((c, i) => claims(c) || stands(c, i))) return [sentence];
+  return cut.map((c, i) => (i < cut.length - 1 ? `${c}.` : c));
+}
 /** The answer without such sentences (`text`, maybe `''`) and what went; null when she claims nothing. "I noted it; I don't know the next step." keeps its second half. */
 export function withoutDoneClaims(text: string, unanswered: readonly string[]): { text: string; gone: string } | null {
-  const parts = text.split(/(?<=[.!?।;])\s+/).filter((x) => x.trim() !== '');
+  const whole = text.split(/(?<=[.!?।;])\s+/).filter((x) => x.trim() !== '');
   const wants = takesBack(unanswered) || unanswered.some((t) => WANTS_IT_DONE.test(plainOf(t)));
   const claims = (x: string): boolean => {
     const p = plainOf(x);
     const m = CLAIMS_DONE.exec(p);
     return (m !== null && !CONDITION.test(p.slice(0, m.index + m[0].length))) || (wants && /^(?:ok ,? ?)?noted\b/.test(p));
   };
-  if (!parts.some(claims)) return null;
+  if (!whole.some(claims)) return null;
+  const parts = whole.flatMap((x) => (claims(x) ? partsOf(x, claims) : [x]));
   // N147: beside "I noted it" to somebody who withdraws, "I'll call you later" goes as well
-  const goes = (x: string): boolean => claims(x) || (wants && PROMISES_CALL.test(plainOf(x)));
+  const no = wants || unanswered.some((t) => SAYS_NO.test(plainOf(t)));
+  const goes = (x: string): boolean => claims(x) || (no && PROMISES_CALL.test(plainOf(x)));
   const kept = parts.filter((x) => !goes(x));
   const join = (xs: string[]): string => xs.map((x) => x.trim().replace(/^\p{Ll}/u, (c) => c.toUpperCase())).join(' ').replace(/;$/, '.').trim();
   return { text: join(kept), gone: join(parts.filter(goes)) };
@@ -156,6 +174,18 @@ const OFFERS = /\b(?:i can (?:still )?(?:tell|explain|share|help|set|send)|what 
 const SMALL = new Set(['about', 'there', 'their', 'would', 'could', 'should', 'which', 'where', 'please', 'thanks', 'really', 'these', 'those', 'being', 'christy', 'interview', 'kickstart', 'aapko', 'aapke', 'aapka', 'mujhe', 'nahi', 'have', 'that', 'this', 'with', 'what', 'when', 'your', 'from', 'will', 'mein', 'hain', 'kya', 'role', 'call', 'then', 'just', 'them', 'they']);
 const stems = (t: string): Set<string> => new Set(plainOf(t).split(/[^\p{L}\p{M}\p{N}]+/u).filter((w) => [...w].length >= 4 && !SMALL.has(w)).map((w) => [...w].slice(0, 5).join('')));
 
+const PLACE_ASK = /^(?:(?:where|kahan|is|are|the|this|that|your|our|my|aapka|aapki|aapke|mera|meri|office|offices|job|role|location|place|will|do|i|to|have|come|sit|based|located|hai|hain|hoga|hogi|aana|exactly|please|current|in|and|aur|you|me|mujhe) )+$/u;
+const HOURS_ASK = /^(?:(?:what|when|kya|kab|kitne|baje|is|are|the|this|your|aapka|aapki|shift|shifts|timing|timings|time|working|work|office|duty|hours|hour|hai|hain|hoga|hogi|start|end|does|do|se|tak|please|of|for|role|job) )+$/u;
+const HERS_PLACE = /\b(?:office|role|job|based|located)\b/u;
+const TWO_TIMES = /\b(?:shift|timings?|hours|duty)\b.*\b\d{1,2}\b.*\b\d{1,2}\b/u;
+/** D3-3: "Where is the office?" is answered by the city of the office, "what are the timings?" by the two hours of the shift, whatever words they share. */
+function placeOrHours(ask: string, words: string): boolean {
+  const q = `${plainOf(withoutCities(ask)).replace(/[.,;:!?।]+/gu, ' ').replace(/\s+/g, ' ').trim()} `;
+  const w = plainOf(words);
+  return (/\b(?:where|kahan|location)\b/u.test(q) && PLACE_ASK.test(q) && HERS_PLACE.test(w) && withoutCities(words) !== words)
+    || (/\b(?:shift|shifts|timing|timings|working|duty|office)\b/u.test(q) && HOURS_ASK.test(q) && !/\bwhere\b/u.test(q) && TWO_TIMES.test(w));
+}
+
 /**
  * N115, N129 (D-11): do her words need a fixed ending? Not when she says that she does not know, or offers something. Else they must
  * speak of more than half of what each question names; the words of the job title and its city say nothing.
@@ -165,7 +195,13 @@ export function needsEnding(words: string, unanswered: readonly string[], asks: 
   if (saysNoDetail(words) || SAYS_NOT.test(s) || OFFERS.test(s)) return false;
   const hers = stems(words);
   const known = stems(title);
-  return unanswered.filter((t) => asks(t)).some((t) => {
+  // the sentences that ask; "I work in Hyderabad now." before them is no question
+  const questions = unanswered.filter((t) => asks(t)).flatMap((t) => {
+    const some = t.split(/(?<=[.?!।])\s+/).filter((x) => asks(x));
+    return some.length === 0 ? [t] : some;
+  });
+  return questions.some((t) => {
+    if (placeOrHours(t, words)) return false;
     const theirs = [...stems(withoutCities(t))].filter((w) => !known.has(w));
     return theirs.filter((w) => hers.has(w)).length * 2 <= theirs.length;
   });

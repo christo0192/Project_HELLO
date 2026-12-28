@@ -541,6 +541,8 @@ export function withAiAnswer<R extends { kind: string; text?: string | null }>(r
   if (result.kind === 'fallback' && more) return { ...turn.noDetail, text: turn.line } as unknown as R;
   if (result.kind === 'fallback' || (!more && result.kind !== 'send_link')) {
     const text = answered(result.kind === 'fallback' ? null : words, turn, false);
+    // Handed to staff by the model, with "I'm an AI assistant and a real human being" (N124): the line goes, and staff still see it.
+    if (result.kind === String(turn.noDetail.kind) && turn.sentencesOf(words!).some((s) => claimsAi(s) && deniesAi(s))) return { ...result, text };
     // N136: the line took the place of an answer ("is my manager a human?"): the same words go, and staff see the question.
     // Not when a small question stands beside it ("tell me please"): the worker would put the no-detail line behind it.
     return (result.kind === 'reply' && text === turn.line && losesAnswer(words!, turn) && !asksBesides(turn.unanswered, turn.asks, turn.sentencesOf) ? { ...turn.noDetail, text } : { kind: 'reply', text }) as unknown as R;

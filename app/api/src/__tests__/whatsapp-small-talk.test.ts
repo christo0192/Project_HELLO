@@ -501,3 +501,87 @@ describe('N147: silence after "Calling you now" only for the call itself, and a 
     for (const bot of BOTS) expect(await say(bot, 'I withdraw', 'I noted it.', { natural: false })).toEqual({ kind: 'reply', text: 'I noted it.' });
   });
 });
+
+describe('Third review (D3): whole good answers stay, no promise of a call slips through', () => {
+  const HALVES: readonly (readonly [string, string])[] = [
+    ['I noted your current office is in Hyderabad, and this role is in our Pune office.', 'This role is in our Pune office.'],
+    ['Noted that you stay in Delhi, the shift is 1 PM to 10 PM.', 'The shift is 1 PM to 10 PM.'],
+    ['Office Pune mein hai, aur aapki current office Hyderabad mein hai, yeh maine note kar liya.', 'Office Pune mein hai. Aapki current office Hyderabad mein hai.'],
+    ['You will call leads, and their interest is recorded in our system by you.', 'You will call leads.'],
+    ['The shift is 12 PM to 9 PM, and I have noted your question.', 'The shift is 12 PM to 9 PM.'],
+    ['I have updated your details, but the role has two rounds.', 'The role has two rounds.'],
+    ['Maine note kar liya hai, aur shift 12 se 9 hai.', 'Shift 12 se 9 hai.'],
+  ];
+  it.each(HALVES)('D3-3: "%s" keeps its good half', (a, good) => expect(withoutDoneClaims(a, ['ok'])?.text).toBe(good));
+  it.each([
+    'I noted your request, which is with the team now.', 'Your request is noted, it will be looked at today.', 'I have noted that, so that the team can see it.', 'I noted your name, city, and notice period.',
+    'Aapki request note kar li hai, jo team ke paas hai.', 'I have cancelled it, as you wished.', 'I will pass this on, and your profile has been moved.',
+    "I've cancelled your interview, you have no more calls.", 'I have withdrawn your application, you will not hear from us.', 'Your request is noted, HR will contact you.', 'Your name is removed, and your data is deleted.',
+  ])('D3-3: "%s" has no half that stands alone: all of it goes', (a) => expect(withoutDoneClaims(a, ['ok'])?.text).toBe(''));
+  it.each([
+    'I can update that only through the team, so please tell them on the call.', 'I can pass on nothing from this chat, but the team sees your application.', 'I can cancel nothing here.', 'We can change that only through the team, but I can delete no data here.',
+    "If you are not there on time, the interview is cancelled, and you can book again.", 'I can note nothing down here, sorry.', 'When the team is done, your data is deleted.',
+  ])('D3-3: "%s" claims nothing', (a) => expect(withoutDoneClaims(a, ['please update it'])).toBeNull());
+  it.each(['I can update your name.', 'I will update it only for you.', 'I can pass this on to the team.', 'I will note that down.'])('D3-3: "%s" is still a claim', (a) => expect(withoutDoneClaims(a, ['please update it'])?.text).toBe(''));
+  it.each(['Where is the office?', 'I work in Hyderabad now. Where is this role?', 'my current office is in Hyderabad, office kahan hai aapka?', 'where is the job location'])(
+    'D3-3: "%s": the good half goes alone, with no "I don\'t have that detail" behind it, and staff see it', async (q) => {
+      for (const bot of BOTS) {
+        const job = 'Inside sales in our Pune office. Shift 12 PM to 9 PM.';
+        expect((await say(bot, q, HALVES[0]![0], { job })).text).toBe('This role is in our Pune office.');
+        const s = JSON.stringify(await tick(bot, null, [q], HALVES[0]![0], { job_description: job }));
+        expect(s).toContain('"This role is in our Pune office."');
+        expect(s).toMatch(/handoff|unknown/);
+      }
+    });
+  it.each([
+    ['The office is in Pune.', 'Where is the training?'], ['The office is in Pune.', 'where will the interview be, and what is the salary?'], ['You can come to us.', 'where is the office?'], ['The shift is 1 PM to 10 PM.', 'what is the salary'],
+    ['You start at 1 PM.', 'what are the shift timings?'], ['The shift is 1 PM to 10 PM.', 'what time is my interview?'],
+  ])('N115: "%s" to "%s" still gets the fixed ending', (a, q) => expect(needsEnding(a, [q], candidateAsked, 'Sales Associate')).toBe(true));
+  it.each([
+    ['The shift is 1 PM to 10 PM.', 'what are the timings?'], ['The shift is 1 PM to 10 PM.', 'What are the working hours?'], ['Shift 12 se 9 hai, yaani 12 PM se 9 PM.', 'shift timing kya hai'], ['Office Pune mein hai.', 'kahan aana hoga?'],
+  ])('N115: "%s" answers "%s"', (a, q) => expect(needsEnding(a, [q], candidateAsked, 'Sales Associate')).toBe(false));
+
+  const COLD = { lane: 'cold', state: 'asked', allowed: ['yes', 'no', 'stop'] };
+  it.each([
+    'Main aapse turant baat karungi.', 'Hum aapse jald hi baat karenge.', 'Main aapse raat ko baat karungi.', 'Main aapse Monday ko baat karungi.', 'Main aapse agle hafte baat karungi.', 'Main aapse phir baat karungi.', 'Main aapse line par baat karungi.',
+    'Main aapse kal baat karungi.', 'Main aapse thodi der mein baat karungi.', 'Main weekend par aapse baat karungi.', 'Lunch ke baad main aapse baat karungi.', 'Somvaar ko, main aapse baat karungi.', 'Main aapse mobile par baat karungi.', 'Role ke baare mein main aapse baat karungi.', 'Main aapse Diwali ke baad baat karungi.',
+  ])('D3-4: "%s" on a cold question is a promise of a call', async (a) => {
+    expect(await say('christy', 'theek hai', a, { more: COLD })).toEqual({ kind: 'confirm', action: 'yes' });
+    expect(await say('christy', 'theek hai', `${NEXT_ANSWER} ${a}`, { more: COLD })).toEqual({ kind: 'reply', text: NEXT_ANSWER });
+  });
+  it.each([
+    'Main aapse seedhi baat karungi.', 'Bilkul, main aapse normal tareeke se baat karungi.', 'Main ek AI assistant hoon, par baat insaan jaisi hi karungi.', 'Haan ji, main aapse yahin chat par baat karungi.', 'Main aapse Hindi mein baat karungi.', 'Theek hai, main simple Hinglish mein baat karungi.',
+    'Main aapse aaram se baat karungi.', 'Hum yahan WhatsApp par baat karenge.', 'Main dost ki tarah baat karungi.', 'Main aapse achhe se baat karungi.',
+  ])('D3-4: "%s" is this chat', async (a) => {
+    expect((await say('christy', 'insaan ki tarah baat karo na', a, { more: COLD })).text).toBe(a);
+  });
+
+  it.each(['is the call free?', 'Is the call free for me?', 'call free hai kya', 'will you call for free?', 'Are you free to talk?', 'free call hai?'])('H5: "%s" gets its answer', async (q) => {
+    expect(answeredByCall({ code: 'tap_calling', state: 'notice_sent', unanswered: [q] })).toBe(false);
+    expect((await tick('christy', 'tap_calling', [q], 'The call is free for you.'))[0]![0]).toBe('chat');
+  });
+  it.each(['I am free, call me', 'main free hoon, call karo', "I'm free now. please call"])('H5: "%s" is the ask itself', (q) => {
+    expect(answeredByCall({ code: 'tap_calling', state: 'notice_sent', unanswered: [q] })).toBe(true);
+  });
+
+  it.each(['please delete my data', 'I am out, thanks', "I'm out", 'remove my number', 'I am no longer available for this role', 'I quit', 'not looking for a job anymore'])('D3-2: "%s" and "I noted it": never a promise of a call', async (q) => {
+    for (const noted of ['I noted it.', "I've noted that. I'll call you later today.", 'I have noted this, and I will call you soon.']) for (const more of [{}, { state: 'deferred' }, { lane: 'cold', state: 'yes' }]) {
+      const s = JSON.stringify(await tick('christy', null, [q], noted, more));
+      expect(s).not.toMatch(/call you/i);
+      expect(s).toMatch(/handoff|"confirm"/);
+    }
+    expect(JSON.stringify(await tick('lexy', null, [q], 'I noted it.'))).not.toMatch(/call you/i);
+  });
+  it('D3-2: "I noted it" beside a plain yes keeps the call', async () => {
+    expect((await say('christy', 'no problem', 'Noted, thank you.')).text).toBe('Noted, thank you.');
+    for (const q of ['ok sure', 'no problem', 'I live in Nagpur']) expect((await say('christy', q, "I've noted your interest. I'll call you within calling hours.")).text).toBe("I'll call you within calling hours.");
+  });
+
+  it.each(WAYS)('%s, natural %s: handed to staff by the model, with an AI and a person in one sentence: the line goes, and staff still see it', async (bot, natural) => {
+    const action = bot === 'christy' ? 'handoff' : 'unknown';
+    for (const a of ["I'm an AI assistant and a real human being.", "I'm an AI assistant, a real person."]) {
+      expect(await say(bot, 'are you a bot?', { action, reply: a }, { natural })).toMatchObject({ kind: action, text: LINE[bot] });
+      expect(await say(bot, 'are you a bot?', a, { natural })).toEqual({ kind: 'reply', text: LINE[bot] });
+    }
+  });
+});

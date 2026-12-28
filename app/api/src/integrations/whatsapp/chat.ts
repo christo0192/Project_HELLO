@@ -55,7 +55,7 @@ import {
   type ChatLanguage,
 } from './texts.js';
 import { isQuarterSlot } from './book-time.js';
-import { isAiQuestion, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
+import { isAiQuestion, plainOf, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
 import { aiMention, answersNothing, stillAsking, withoutLife } from './small-talk.js';
 import { saysNoExactTime, takesBack, withoutDoneClaims, withoutNoExactTime } from './one-answer.js';
 import { officeWithoutSource } from './office-place.js';
@@ -1105,8 +1105,12 @@ function sentencesOf(text: string): string[] {
   return text.split(/(?<=[.!?\u0964])\s+/);
 }
 
-/** H3: with one of these, "baat karungi" is about the call. */
-const CALL_OR_TIME = /\b(?:call\w*|phone|fone|ring|kal|parso|abhi|aaj|jaldi|der|baad|baje|soon|shortly|today|tomorrow|later|time|shaam|subah|am|pm)\b|\d|\u0915\u0949\u0932|\u092b\u093c?\u094b\u0928/i;
+/**
+ * H3, D3-4: "main aapse seedhi baat karungi" is this chat only when every word of the sentence says how she talks here (a closed
+ * list). Any other word ("turant", "Monday ko", "line par"), and it is a promise of a call, as without natural chat.
+ */
+const TALKS_HERE = /^(?:(?:main|hum|aapse|tumse|aap|ke|saath|baat|karungi|karenge|karunga|bilkul|haan|ji|ok|okay|sure|theek|thik|hai|seedhi|seedhe|seedha|insaan|dost|jaisi|jaise|ki|tarah|hi|bhi|to|yahan|yahin|is|isi|chat|whatsapp|par|pe|mein|aaram|pyaar|achhe|acche|ache|achchhe|se|simple|normal|natural|friendly|hindi|english|hinglish|tareeke|ek|ai|assistant|christy|hoon|interview|kickstart|lekin|aur) )+$/u;
+const talksHere = (sentence: string): boolean => TALKS_HERE.test(`${plainOf(sentence).replace(/[.,;:!?।]+/gu, ' ').replace(/\s+/g, ' ').trim()} `);
 
 /** The candidate is the one who calls (the job), and Christy is not (no first person). */
 const CANDIDATE_IS_CALLER = /\byou(?:'d|'ll| will| would)?\s+(?:also\s+|mostly\s+|be\s+)?(?:call|calling|phone)\b|\baap(?:ko)?\b[^.?!\n]{0,60}\b(?:call|phone)\s+(?:karenge|karoge|karna|karni|karte|kar\s*sakte)\b/i;
@@ -1368,7 +1372,7 @@ export function filterReply(
     if (call.lane === 'cold' && call.state === 'asked' && CALL_ANOTHER_DAY.test(t)) return 'filter_call_promise';
     for (const sentence of sentencesOf(t)) {
       if (!PROMISE_TO_CALL.some((re) => re.test(sentence))) continue;
-      if (call.natural === true && /\bbaat\s+(?:karungi|karenge|karunga)\b/i.test(sentence) && !CALL_OR_TIME.test(sentence)) continue;
+      if (call.natural === true && talksHere(sentence)) continue;
       if (YES_WORD.test(sentence) && CONDITION_WORD.test(sentence)) continue;
       // Simulation round S11: the candidate's future work ("aap professionals ko call karenge") is not her promise.
       if (CANDIDATE_IS_CALLER.test(sentence) && !SHE_IS_CALLER.test(sentence)) continue;
