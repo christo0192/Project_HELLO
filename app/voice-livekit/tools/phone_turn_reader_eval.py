@@ -277,7 +277,7 @@ def main(argv=None) -> int:
         p = argparse.ArgumentParser(prog="score")
         p.add_argument("rows")
         p.add_argument("answers")
-        p.add_argument("--part", choices=("a", "b", "c"))
+        p.add_argument("--part", choices=("a", "b", "c", "d"))
         args = p.parse_args(argv[1:])
         text = Path(args.answers).read_text(encoding="utf-8")
         lines = json.loads(text) if text.startswith("[") else [json.loads(x) for x in text.splitlines() if x.strip()]
