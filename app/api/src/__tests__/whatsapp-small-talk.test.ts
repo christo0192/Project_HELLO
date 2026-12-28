@@ -39,7 +39,7 @@ async function say(bot: Bot, ask: string | string[], answer: string | { action: 
 }
 
 /** One turn through the worker. `code`: the bot's newest fixed message. Returns what was settled. */
-async function tick(bot: Bot, code: string | null, theirs: string[], answer: string | { action: string; reply: string }, more: Record<string, unknown> = {}, also: string[] = []) {
+async function tick(bot: Bot, code: string | null, theirs: string[], answer: string | { action: string; reply: string }, more: Record<string, unknown> = {}, also: string[] = [], on: { store?: object; tapEnabled?: boolean } = {}) {
   const settled: unknown[][] = [];
   const put = (name: string) => async (...a: unknown[]) => { settled.push([name, ...a.slice(2).filter((x) => x !== NOW)]); return { status: 'ok', sent: name }; };
   const deps = {
@@ -50,8 +50,9 @@ async function tick(bot: Bot, code: string | null, theirs: string[], answer: str
         natural: true, mid_sha: null, time_open: false, ...more,
       }] }),
       chatSettle: put('chat'), chatSettleBook: put('book'), chatFinish: put('finish'), bookStatus: async () => ({ offerable: true, booked: false }),
-      ...Object.fromEntries(also.map((name) => [name, put(name)])),
+      ...Object.fromEntries(also.map((name) => [name, put(name)])), ...on.store,
     },
+    ...(on.tapEnabled === true ? { tapEnabled: true } : {}),
     bookEnabled: true, dailyTurns: 100, clock: () => new Date(NOW), log: () => undefined,
     chatDeps: { runner: { runDeepseek: async () => JSON.stringify(typeof answer === 'string' ? { action: 'reply', reply: answer } : answer) } },
   };
@@ -472,6 +473,35 @@ describe('N147: silence after "Calling you now" only for the call itself, and a 
   });
   it.each(['Call me now', 'ok', 'thanks', 'ok thank you'])('N27: "%s" stays silent after all four', async (q) => {
     for (const code of RINGING) expect([code, await tick('christy', code, [q], "I'll call you soon.")]).toEqual([code, [['finish']]]);
+  });
+  it('0267: calls held: "can you call me?" after "I can\'t call you this minute" gets the line again, never silence; not held: as before', async () => {
+    const asks = async (code: string, held: boolean | null, also: string[] = ['chatSettleAgain']) => {
+      const more = { tapEnabled: true, store: { tapOfferable: async () => false, ...(held === null ? {} : { callsHeld: async () => held }) } };
+      return (await tick('christy', code, ['can you call me now please'], "I'll call you soon.", {}, also, more)).map((s) => s[0]);
+    };
+    expect(await asks('tap_soon', true)).toEqual(['chatSettleAgain']);
+    for (const held of [false, null]) expect(await asks('tap_soon', held)).toEqual(['finish']);
+    for (const code of ['yes_soon', 'yes_in_hours']) expect([code, await asks(code, true)]).toEqual([code, ['finish']]);
+    expect(await asks('tap_soon', true, [])).toEqual(['finish']);
+  });
+  it.each([
+    "I can't call you right now, but I'll call you within calling hours.", 'I cannot say exactly when I will call you.', "I can't say exactly when, but I'll call you within calling hours.",
+    "I won't be able to call you right now, but I'll call you within calling hours.", "I can't call you this minute, but I'll call you as soon as I can.", "I'm not able to call you at the moment. The shift is 12 PM to 9 PM.",
+    'Main abhi call nahi kar sakti, lekin calling hours mein call karungi.', 'मैं अभी कॉल नहीं कर सकती, लेकिन 9 AM से 9 PM के बीच कॉल करूंगी।',
+  ])('0267: after "I can\'t call you this minute" her true sentence stands: %s', async (a) => {
+    expect((await tick('christy', 'tap_soon', ['why not now?'], a))[0]).toEqual(expect.arrayContaining(['chat', a]));
+  });
+  it('0267: the same sentence goes after "Calling you now", and a second promise goes after both', async () => {
+    const no = "I can't call you right now, but I'll call you within calling hours.";
+    for (const [code, a] of [
+      ['tap_calling', no], ['tap_soon', "I'll call you soon."], ['tap_soon', "Sorry, I wasn't able to call you earlier, I'm calling you shortly."],
+      ['tap_soon', "I can't share the pay and I'll call you soon."], ['tap_soon', 'Abhi call nahi ho payi, abhi call karti hoon.'],
+    ] as const) {
+      expect(JSON.stringify(await tick('christy', code, ['why not now?'], a)), a).not.toContain(a);
+    }
+    // thanks after the line: not the same once more
+    expect(await tick('christy', 'tap_soon', ['thanks'], no)).toEqual([['finish']]);
+    expect(JSON.stringify(await tick('christy', 'tap_soon', ['thanks'], `You're welcome! ${no}`))).not.toContain('within calling hours');
   });
   it.each(SOMETHING_ELSE)('H5: "%s": her answer goes', async (q) => {
     for (const code of RINGING) expect([code, answeredByCall({ code, state: 'notice_sent', unanswered: [q] })]).toEqual([code, false]);

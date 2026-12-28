@@ -27,6 +27,16 @@ export function lastBotCode(chat: unknown): string | null {
 
 /** A call she promises, with or without a time: "I'll call you shortly", "main aapko call karungi". */
 const PROMISES_CALL = /\b(?:i will|i am|let me|main|i shall)\b[^.?!।]{0,40}\b(?:call|calling|ring|phone)\b|\bcall (?:kar(?:ungi|ti|ne|oongi)|aa(?:yegi|egi))\b|\b(?:talk|speak) (?:to you )?(?:soon|shortly)\b|\bat the time you (?:chose|picked)\b/u;
+/** "I can't call you", "I can't say when": one half of a sentence (0267). */
+const CAN_NOT_CALL = /\b(?:can not|not (?:be )?able to|unable to)\b(?! wait\b).*\b(?:call|calling|ring|phone|when)\b|\b(?:call|कॉल|phone) nahi (?:kar|ho|laga)\b|\bkab\b.*\bnahi (?:bata|keh|kah)|\bnahi (?:bata|keh|kah).*\bkab\b/u;
+/** Words of a call that comes now or shortly. "Calling hours" and "as soon as I can" are not. */
+const CALL_AT_ONCE = /\b(?:calling|ringing|now|soon|shortly|minutes?|moment|today|abhi|jaldi|turant)\b|अभी|जल्द|तुरंत/u;
+/** While no call can go out: "I can't call you right now, but I'll call you within calling hours." is true. Its other halves promise no call at once. */
+export function saysCanNotCall(sentence: string): boolean {
+  const halves = plainOf(sentence).replace(/\bcalling hours?\b/g, 'hours').replace(/\bas soon as (?:i can|possible)\b|\bjaldi se jaldi\b|जल्द से जल्द/gu, ' ')
+    .split(/ , | : | ; |\b(?:but|and|so|because|lekin|magar|aur|isliye)\b|लेकिन|मगर|और|इसलिए/u);
+  return halves.some((h) => CAN_NOT_CALL.test(h)) && halves.every((h) => CAN_NOT_CALL.test(h) || !CALL_AT_ONCE.test(h));
+}
 /** "The shift is 1 PM to 10 PM, and I'll call you at the time you chose.": the first half is an answer. */
 const PROMISE_TAIL = /\s*,?\s+(?:and|so|aur)\s+(?:i'll|i will|i am|i'm|main)\b[^.?!।]*(?=[.?!।]*\s*$)/iu;
 
@@ -40,7 +50,9 @@ export function afterAction(o: {
   // after the call itself, "thanks for the call" starts a new turn
   const buttons = o.code !== null && ASKED_BUTTONS.test(o.code);
   if (o.code === null || !(buttons || ACTED.test(o.code)) || /^call_(?:done|ended)$/.test(o.state)) return null;
-  const said = (s: string): boolean => (buttons ? NAMES_BUTTON : PROMISES_CALL).test(plainOf(s));
+  // after "I can't call you this minute" her own true sentence of the same kind is an answer, not a second promise (0267)
+  const thanked = o.unanswered.every((t) => onlyThanks(t));
+  const said = (s: string): boolean => (buttons ? NAMES_BUTTON : PROMISES_CALL).test(plainOf(s)) && !(o.code === 'tap_soon' && !thanked && saysCanNotCall(s));
   const all = o.sentencesOf(o.words.trim());
   const rest = all.map((s) => (said(s) ? s.replace(PROMISE_TAIL, '') : s)).filter((s) => !said(s));
   const same = rest.length === all.length && rest.every((s, i) => s === all[i]);
@@ -48,7 +60,7 @@ export function afterAction(o: {
   const asked = o.unanswered.some((t) => o.asks(t));
   // "Sorry about that. I'll call you again." to "no call came": her kind word goes, and staff see it.
   if (kept !== '' && !answersNothing(kept, o.sentencesOf)) return same ? null : { text: kept, listed: !asked };
-  if (o.unanswered.every((t) => onlyThanks(t))) return buttons && same ? null : 'quiet';
+  if (thanked) return buttons && same ? null : 'quiet';
   if (same && (buttons || kept !== '')) return null;
   return { text: kept === '' || asked ? null : kept, listed: true };
 }
