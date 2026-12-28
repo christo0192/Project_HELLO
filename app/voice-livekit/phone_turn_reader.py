@@ -15,9 +15,11 @@ The prompt explains meaning; it is no phrase list, and its few examples are
 invented. It is separate from the gate judge's prompts, whose exact bytes are
 pinned by the recorded bank.
 
-This file holds the request, the prompt, the strict parser and one call. It
-decides nothing about the conversation. It never raises: every failure is a
-``TurnReadingUnavailable``, and "unavailable" is never "answered".
+This file holds the switch, the request, the prompt, the strict parser, one
+call, the per-call window that starts it early (`TurnReaderWindow`) and the
+readings already made (`ReadingBook`). It decides nothing about the
+conversation. It never raises: every failure is a ``TurnReadingUnavailable``,
+and "unavailable" is never "answered".
 
 Privacy: the prompt carries the pending question, the assistant's last line,
 the last exchanges and the turn. No name, no role data, no résumé. Nothing
@@ -29,9 +31,31 @@ import asyncio
 from dataclasses import dataclass
 import hashlib
 import json
-from typing import Any, Optional
+import os
+import time
+from typing import Any, Callable, Optional
 
 import gate_judge
+import phone_candidate_qna_hold
+import phone_m036_bundle
+
+LOG_TYPE = "phone_turn_reader"
+MODE_OFF, MODE_SHADOW, MODE_ON = "off", "shadow", "on"
+MODES = (MODE_OFF, MODE_SHADOW, MODE_ON)
+
+
+def mode() -> str:
+    """``PHONE_TURN_READER``, read once per call. Anything but the literal
+    ``shadow`` or ``on`` is off, and so is a call without the M036 master.
+    ``on`` acts through the hold (`phone_candidate_qna_hold`), so without that
+    switch it is off too, never half on."""
+    value = (os.getenv("PHONE_TURN_READER") or "").strip().lower()
+    if value not in (MODE_SHADOW, MODE_ON) or not phone_m036_bundle.master_on():
+        return MODE_OFF
+    if value == MODE_ON and not phone_candidate_qna_hold.enabled():
+        return MODE_OFF
+    return value
+
 
 ASKS_NO, ASKS_QUESTION, ASKS_REPEAT = "no", "question", "repeat"
 ASKS = (ASKS_NO, ASKS_QUESTION, ASKS_REPEAT)
@@ -214,3 +238,322 @@ async def read_turn(
         raise
     except Exception:  # noqa: BLE001 - the reader never raises into a call.
         return TurnReadingUnavailable("internal_error")
+
+
+# ── one call's readings ──────────────────────────────────────────────────
+
+#: One request. Longer than the turn waits for it: a reading that comes too
+#: late for this reply still settles the state before the next one.
+REQUEST_TIMEOUT_SEC = 3.0
+#: What the reply may wait for the reading, counted from the end of the turn.
+#: Measured at the pace of a call: 95 % of the readings take 1.0 s, and most of
+#: that has passed when the end of the turn is known.
+WAIT_SEC = 1.2
+#: A failed request is tried once more when this much of the wait is left.
+_RETRY_MIN_LEFT_SEC = 0.5
+_KEEPALIVE_SEC = 120.0
+_MAX_READINGS = 12
+
+_TRANSPORT: Any = None
+_BREAKER: Any = None
+
+
+def _own_transport() -> Any:
+    """The reader's own small pool. Turns are often more than the default 5 s
+    apart, so its connections stay open longer. No other caller uses it."""
+    global _TRANSPORT
+    if _TRANSPORT is None:
+        from provider_resilience import HttpxTransport  # noqa: PLC0415
+
+        _TRANSPORT = HttpxTransport(
+            connect_timeout=REQUEST_TIMEOUT_SEC, read_timeout=REQUEST_TIMEOUT_SEC,
+            write_timeout=REQUEST_TIMEOUT_SEC, pool_timeout=REQUEST_TIMEOUT_SEC,
+            pool_connections=4, pool_maxsize=2, keepalive_expiry=_KEEPALIVE_SEC,
+        )
+    return _TRANSPORT
+
+
+def _own_breaker() -> Any:
+    """The reader's own breaker: its failures never switch off the judge that
+    carries the protective verdicts, nor the other way round."""
+    global _BREAKER
+    if _BREAKER is None:
+        from provider_resilience import CircuitBreaker, CircuitBreakerConfig, RealClock  # noqa: PLC0415
+        import phone  # noqa: PLC0415
+
+        _BREAKER = CircuitBreaker(CircuitBreakerConfig(
+            failure_threshold=int(phone.phone_judge_breaker_threshold()),
+            cooldown_sec=float(phone.phone_judge_breaker_cooldown_sec()),
+            timeout_sec=0, clock=RealClock(),
+        ))
+    return _BREAKER
+
+
+def same_words(text: Any) -> str:
+    """The text without case, punctuation and spacing: what two transcripts of
+    the same speech are compared by."""
+    return gate_judge.normalize_gate_text(text)
+
+
+@dataclass(frozen=True)
+class TurnContext:
+    """What a turn is read against, as the call stands now."""
+
+    key: str
+    pending: str
+    assistant: str
+    before: tuple[tuple[str, str], ...] = ()
+    asked_pending: bool = True
+    #: Words of the same spoken turn that the call has already taken.
+    prefix: str = ""
+
+
+class _Slot:
+    __slots__ = ("identity", "context", "text", "task", "started")
+
+    def __init__(self, identity: tuple, context: TurnContext, text: str, started: float) -> None:
+        self.identity, self.context, self.text, self.started = identity, context, text, started
+        self.task: Any = None
+
+
+class TurnReaderWindow:
+    """One call's readings. Never raises.
+
+    The session feeds it every final transcript (``on_final``) and the
+    screening asks for the reading of the committed turn (``verdict``). The
+    reading starts on the final, so most of it runs while the end of the turn
+    is still being waited for. A reading belongs to one question and to exactly
+    the words it read: when the candidate goes on, the longer turn is read
+    anew and the older reading is dropped.
+    """
+
+    def __init__(
+        self, *, mode: Optional[str] = None, config: Any = None, transport: Any = None,
+        breaker: Any = None, log: Optional[Callable[..., None]] = None,
+        clock: Optional[Callable[[], float]] = None, wait_sec: float = WAIT_SEC,
+        timeout_sec: float = REQUEST_TIMEOUT_SEC,
+    ) -> None:
+        self.mode = mode if mode in MODES else globals()["mode"]()
+        self.config, self.transport, self.breaker = config, transport, breaker
+        self.wait_sec, self.timeout_sec = wait_sec, timeout_sec
+        self._log = log
+        self._clock = clock if clock is not None else time.monotonic
+        self._context: Optional[Callable[[], Optional[TurnContext]]] = None
+        self._late: Optional[Callable[[TurnContext, str, "TurnReading"], None]] = None
+        self._finals: list[str] = []
+        self._slots: list[_Slot] = []
+        self._awaited: set[tuple] = set()
+        self.closed = False
+        #: For the report: requests sent, readings started before the turn was
+        #: committed and used, turns that waited in vain.
+        self.sent = self.reused = self.missed = 0
+
+    @property
+    def on(self) -> bool:
+        return self.mode == MODE_ON and not self.closed
+
+    @property
+    def running(self) -> bool:
+        return self.mode != MODE_OFF and not self.closed
+
+    def bind(
+        self, context: Callable[[], Optional[TurnContext]],
+        late: Optional[Callable[[TurnContext, str, "TurnReading"], None]] = None,
+    ) -> None:
+        """The screening is on: ``context()`` says what a turn would be read
+        against now (None = no question is pending). ``late(ctx, text,
+        reading)`` gets a reading that came after its turn stopped waiting."""
+        self._context, self._late = context, late
+
+    def close(self) -> None:
+        self.closed = True
+        for slot in self._slots:
+            if slot.task is not None and not slot.task.done():
+                slot.task.cancel()
+        self._slots.clear()
+
+    def note(self, category: str, **fields: Any) -> None:
+        """Categories, counts and durations only."""
+        if self._log is None:
+            return
+        try:
+            self._log(category, **fields)
+        except Exception:  # noqa: BLE001
+            pass
+
+    # ── reading ──────────────────────────────────────────────────────────
+    def on_final(self, text: Any) -> None:
+        """One final transcript of the turn that is still being spoken."""
+        clean = _clean(text)
+        if not self.running or self._context is None or not clean:
+            return
+        self._finals.append(clean)
+        try:
+            context = self._context()
+        except Exception:  # noqa: BLE001
+            return
+        if context is None:
+            return
+        spoken = _clean(" ".join([context.prefix, *self._finals]))
+        identity = self._identity(context, spoken)
+        # The candidate has gone on: what was read of the shorter turn is void.
+        for slot in list(self._slots):
+            if slot.identity != identity and slot.identity not in self._awaited \
+                    and not slot.task.done():
+                slot.task.cancel()
+                self._slots.remove(slot)
+        self._start(context, spoken)
+
+    def turn_committed(self) -> None:
+        """The words so far belong to a committed turn; the next final starts
+        a new one."""
+        self._finals.clear()
+
+    @staticmethod
+    def _identity(context: TurnContext, text: str) -> tuple:
+        return (context.key, bool(context.asked_pending), same_words(text))
+
+    def _start(self, context: TurnContext, text: str) -> Optional[_Slot]:
+        identity = self._identity(context, text)
+        for slot in self._slots:
+            if slot.identity == identity and not (
+                slot.task.done() and (slot.task.cancelled() or not isinstance(slot.task.result(), TurnReading))
+            ):
+                return slot
+        slot = _Slot(identity, context, text, self._clock())
+        try:
+            slot.task = asyncio.get_running_loop().create_task(self._read(context, text))
+        except RuntimeError:
+            return None
+        self._slots.append(slot)
+        while len(self._slots) > _MAX_READINGS:
+            old = self._slots.pop(0)
+            if not old.task.done() and old.identity not in self._awaited:
+                old.task.cancel()
+        return slot
+
+    async def _read(self, context: TurnContext, text: str) -> "TurnReading | TurnReadingUnavailable":
+        request = TurnReadRequest(
+            pending=context.pending, assistant=context.assistant, turn=text,
+            before=context.before, asked_pending=context.asked_pending,
+        )
+        self.sent += 1
+        return await read_turn(
+            request, timeout_sec=self.timeout_sec, config=self.config,
+            transport=self.transport if self.transport is not None else _own_transport(),
+            breaker=self.breaker if self.breaker is not None else _own_breaker(),
+        )
+
+    async def verdict(
+        self, context: TurnContext, text: Any, *, wait_sec: Optional[float] = None,
+    ) -> "TurnReading | TurnReadingUnavailable":
+        """The reading of exactly these words against this question, waiting at
+        most ``wait_sec``. Unavailable is an answer too: the caller then ticks
+        nothing off."""
+        started = self._clock()
+        bound = self.wait_sec if wait_sec is None else max(0.0, wait_sec)
+        try:
+            words = _clean(text)
+            if not self.running:
+                return TurnReadingUnavailable("disabled")
+            if not words:
+                return TurnReadingUnavailable("empty_turn")
+            identity = self._identity(context, words)
+            early = any(s.identity == identity for s in self._slots)
+            tries = 0
+            while True:
+                slot = self._start(context, words)
+                if slot is None:
+                    return TurnReadingUnavailable("no_loop")
+                tries += 1
+                left = bound - (self._clock() - started)
+                self._awaited.add(identity)
+                try:
+                    done, _ = await asyncio.wait({slot.task}, timeout=max(0.0, left))
+                finally:
+                    self._awaited.discard(identity)
+                if not done:
+                    self.missed += 1
+                    slot.task.add_done_callback(lambda _t, s=slot: self._came_late(s))
+                    outcome: Any = TurnReadingUnavailable("late")
+                    break
+                outcome = TurnReadingUnavailable("cancelled") if slot.task.cancelled() else slot.task.result()
+                left = bound - (self._clock() - started)
+                if isinstance(outcome, TurnReading) or tries > 1 or left < _RETRY_MIN_LEFT_SEC \
+                        or outcome.reason in ("breaker_open", "disabled", "empty_turn"):
+                    break
+            if isinstance(outcome, TurnReading) and early and tries == 1:
+                self.reused += 1
+            self.note(
+                _category(outcome), rejection_reason=getattr(outcome, "reason", None),
+                duration_ms=int(round((self._clock() - started) * 1000)),
+                phase="early" if early and tries == 1 else "fresh", option_count=tries,
+            )
+            return outcome
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the reader never raises into a call.
+            return TurnReadingUnavailable("internal_error")
+
+    def _came_late(self, slot: _Slot) -> None:
+        if self.closed or slot.task.cancelled() or slot.task.exception() is not None:
+            return
+        reading = slot.task.result()
+        self.note("late_" + _category(reading), rejection_reason=getattr(reading, "reason", None),
+                  duration_ms=int(round((self._clock() - slot.started) * 1000)))
+        if isinstance(reading, TurnReading) and self._late is not None:
+            try:
+                self._late(slot.context, slot.text, reading)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _category(outcome: Any) -> str:
+    """``read_<asks>_<answers>`` with ``_more`` / ``_go_on``: labels, no text."""
+    if not isinstance(outcome, TurnReading):
+        return "unavailable"
+    return "read_%s_%s%s%s" % (
+        outcome.asks, outcome.answers, "_more" if outcome.more else "", "_go_on" if outcome.go_on else "",
+    )
+
+
+#: The readings that tick a question off.
+CREDITED = frozenset({ANSWERS_FULL, ANSWERS_PARTLY})
+
+
+class ReadingBook:
+    """The readings of this call, by question and words.
+
+    The places that commit an answer see its words again later, sometimes with
+    more words of the same answer joined to them. So a credited reading also
+    holds for a longer text that contains the words it read (more words never
+    take an answer away), and nothing else is ever taken for granted: words
+    nobody read are "unknown", and unknown is never "answered"."""
+
+    def __init__(self) -> None:
+        self._rows: list[tuple[str, str, TurnReading]] = []
+
+    def record(self, key: Any, text: Any, reading: Any) -> None:
+        words = same_words(text)
+        if isinstance(reading, TurnReading) and words and isinstance(key, str):
+            self._rows = [r for r in self._rows if r[:2] != (key, words)]
+            self._rows.append((key, words, reading))
+            del self._rows[:-60]
+
+    def find(self, key: Any, text: Any) -> Optional[TurnReading]:
+        words = same_words(text)
+        if not words:
+            return None
+        inside = None
+        for row_key, row_words, reading in reversed(self._rows):
+            if row_key != key:
+                continue
+            if row_words == words:
+                return reading
+            if inside is None and reading.answers in CREDITED and f" {row_words} " in f" {words} ":
+                inside = reading
+        return inside
+
+    def credited(self, key: Any, text: Any) -> bool:
+        reading = self.find(key, text)
+        return reading is not None and reading.answers in CREDITED

@@ -1,0 +1,197 @@
+"""One call's readings: the switch, the window that starts a reading on the final transcript, and the book."""
+import asyncio
+import json
+import os
+import unittest
+from unittest import mock
+
+os.environ.setdefault("SARVAM_API_KEY", "test-key")
+os.environ.setdefault("GEMINI_API_KEY", "test-key")
+
+import phone_turn_reader as reader
+from tests.test_phone_turn_reader import CONFIG, Fake, breaker
+
+NO = {"asks": "no", "answers": "no", "more": False, "go_on": False}
+FULL = {**NO, "answers": "full"}
+QUESTION = {**NO, "asks": "question"}
+CTX = reader.TurnContext(key="notice", pending="What is your notice period?", assistant="What is your notice period?")
+
+
+class Scripted(Fake):
+    """Answers by what the turn contains; ``delay`` may be a function of it."""
+
+    def __init__(self, answer, delay=0.0):
+        super().__init__()
+        self.answer, self.wait = answer, delay
+
+    async def request(self, **kw):
+        turn = json.loads(kw["json"]["messages"][1]["content"][len("DATA "):])["turn"]
+        self.delay = self.wait(turn) if callable(self.wait) else self.wait
+        self.content = json.dumps(self.answer(turn))
+        return await super().request(**kw)
+
+
+def window(fake, context=lambda: CTX, late=None, **kw):
+    kw.setdefault("mode", "on")
+    made = reader.TurnReaderWindow(config=CONFIG, transport=fake, breaker=breaker(), **kw)
+    made.bind(context, late)
+    return made
+
+
+class TestSwitch(unittest.TestCase):
+    def read(self, **env):
+        with mock.patch.dict(os.environ, env, clear=False):
+            for name in ("PHONE_TURN_READER", "PHONE_M036_BUNDLE", "PHONE_CANDIDATE_QNA_HOLD"):
+                if name not in env:
+                    os.environ.pop(name, None)
+            return reader.mode()
+
+    def test_off_unless_it_is_asked_for_by_name(self):
+        ready = {"PHONE_M036_BUNDLE": "on", "PHONE_CANDIDATE_QNA_HOLD": "on"}
+        self.assertEqual(self.read(**ready), "off")
+        for value, wanted in (("on", "on"), (" ON ", "on"), ("shadow", "shadow"), ("off", "off"), ("true", "off"), ("", "off")):
+            self.assertEqual(self.read(**ready, PHONE_TURN_READER=value), wanted, value)
+
+    def test_it_needs_the_master_and_acting_needs_the_hold(self):
+        self.assertEqual(self.read(PHONE_TURN_READER="on", PHONE_CANDIDATE_QNA_HOLD="on"), "off")
+        self.assertEqual(self.read(PHONE_TURN_READER="on", PHONE_M036_BUNDLE="on"), "off")
+        self.assertEqual(self.read(PHONE_TURN_READER="shadow", PHONE_M036_BUNDLE="on"), "shadow")
+
+
+class TestWindow(unittest.IsolatedAsyncioTestCase):
+    async def test_the_reading_started_on_the_final_is_the_one_used(self):
+        fake = Scripted(lambda t: FULL)
+        w = window(fake)
+        w.on_final("Thirty days.")
+        await asyncio.sleep(0.01)
+        got = await w.verdict(CTX, "thirty days")  # the committed text differs in case and points only
+        self.assertEqual((got.answers, len(fake.bodies), w.reused), ("full", 1, 1))
+
+    async def test_an_older_verdict_never_reads_the_longer_turn(self):
+        fake = Scripted(lambda t: FULL if t.endswith("days") else QUESTION, delay=lambda t: 0.0 if t.endswith("days") else 0.05)
+        w = window(fake)
+        w.on_final("thirty days")
+        await asyncio.sleep(0.02)  # the first reading is there
+        w.on_final("but is it from home")
+        got = await w.verdict(CTX, "thirty days but is it from home")
+        self.assertEqual((got.asks, got.answers), ("question", "no"))
+        self.assertEqual(len(fake.bodies), 2)
+
+    async def test_a_reading_in_flight_is_dropped_when_the_candidate_goes_on(self):
+        seen = []
+        fake = Scripted(lambda t: FULL, delay=0.05)
+        w = window(fake, late=lambda *a: seen.append(a))
+        w.on_final("thirty days")
+        await asyncio.sleep(0.01)
+        w.on_final("or so")
+        got = await w.verdict(CTX, "thirty days or so")
+        await asyncio.sleep(0.08)
+        self.assertEqual((got.answers, seen, len(w._slots)), ("full", [], 1))
+
+    async def test_another_question_never_gets_this_one_s_reading(self):
+        fake = Scripted(lambda t: FULL)
+        w = window(fake)
+        w.on_final("thirty days")
+        await asyncio.sleep(0.01)
+        other = reader.TurnContext(key="pay", pending="What is your pay?", assistant="What is your pay?")
+        await w.verdict(other, "thirty days")
+        await w.verdict(reader.TurnContext(**{**CTX.__dict__, "asked_pending": False}), "thirty days")
+        self.assertEqual(len(fake.bodies), 3)
+
+    async def test_the_wait_is_bounded_and_the_late_reading_is_handed_over(self):
+        late, notes = [], []
+        fake = Scripted(lambda t: FULL, delay=0.12)
+        w = window(fake, late=lambda c, t, r: late.append((c.key, t, r.answers)), wait_sec=0.05,
+                   log=lambda category, **f: notes.append((category, f)))
+        started = asyncio.get_running_loop().time()
+        got = await w.verdict(CTX, "thirty days")
+        self.assertLess(asyncio.get_running_loop().time() - started, 0.1)
+        self.assertEqual((got, w.missed), (reader.TurnReadingUnavailable("late"), 1))
+        await asyncio.sleep(0.15)
+        self.assertEqual(late, [("notice", "thirty days", "full")])
+        self.assertEqual([c for c, _ in notes], ["unavailable", "late_read_no_full"])
+        self.assertNotIn("thirty", json.dumps(notes))
+
+    async def test_a_quick_failure_is_tried_once_more_a_second_one_is_not(self):
+        class Flaky(Fake):
+            async def request(self, **kw):
+                self.content = "nonsense" if len(self.bodies) < self.bad else json.dumps(FULL)
+                return await super().request(**kw)
+
+        for bad, wanted in ((1, reader.TurnReading("no", "full", False, False)), (9, reader.TurnReadingUnavailable("malformed_json"))):
+            fake = Flaky()
+            fake.bad = bad
+            self.assertEqual(await window(fake).verdict(CTX, "thirty days"), wanted)
+            self.assertEqual(len(fake.bodies), 2)
+
+    async def test_an_open_breaker_answers_at_once(self):
+        fake = Fake(error=RuntimeError("down"))
+        w = window(fake)
+        for n in range(6):
+            await w.verdict(CTX, "words %d" % n)
+        sent = len(fake.bodies)
+        got = await w.verdict(CTX, "thirty days")
+        self.assertIsInstance(got, reader.TurnReadingUnavailable)
+        self.assertLessEqual(len(fake.bodies), sent + 2)
+
+    async def test_nothing_runs_when_off_closed_or_without_a_pending_question(self):
+        fake = Scripted(lambda t: FULL)
+        for w in (window(fake, mode="off"), window(fake, context=lambda: None)):
+            w.on_final("thirty days")
+        w = window(fake)
+        w.close()
+        w.on_final("thirty days")
+        self.assertIsInstance(await w.verdict(CTX, "thirty days"), reader.TurnReadingUnavailable)
+        self.assertEqual(fake.bodies, [])
+
+    async def test_a_committed_turn_starts_a_new_one_and_a_split_turn_keeps_its_first_words(self):
+        turns = []
+        fake = Scripted(lambda t: turns.append(t) or FULL)
+        prefix = {"value": ""}
+        w = window(fake, context=lambda: reader.TurnContext(**{**CTX.__dict__, "prefix": prefix["value"]}))
+        w.on_final("thirty days")
+        w.turn_committed()
+        prefix["value"] = "thirty days"
+        w.on_final("is it from home")
+        await asyncio.sleep(0.01)
+        w.turn_committed()
+        prefix["value"] = ""
+        w.on_final("six lakhs")
+        await asyncio.sleep(0.01)
+        self.assertEqual(turns[-2:], ["thirty days is it from home", "six lakhs"])
+
+    async def test_the_reader_has_its_own_breaker_and_its_own_connections(self):
+        import gate_judge
+
+        self.assertIsNot(reader._own_breaker(), gate_judge._gate_breaker())
+        self.assertIsNot(reader._own_transport(), gate_judge._default_transport())
+        await reader._own_transport().close()
+        reader._TRANSPORT = None
+
+
+class TestBook(unittest.TestCase):
+    def test_words_nobody_read_are_unknown_and_more_words_never_take_an_answer_away(self):
+        book = reader.ReadingBook()
+        self.assertIsNone(book.find("notice", "thirty days"))
+        book.record("notice", "Thirty days.", reader.TurnReading("no", "full", False, False))
+        self.assertTrue(book.credited("notice", "thirty days"))
+        self.assertTrue(book.credited("notice", "yes thirty days, sir"))
+        self.assertFalse(book.credited("notice", "days"))
+        self.assertFalse(book.credited("notice", "thirty dayshift"))
+        self.assertFalse(book.credited("pay", "thirty days"))
+
+    def test_only_a_credited_reading_reaches_a_longer_text(self):
+        book = reader.ReadingBook()
+        book.record("notice", "is it from home", reader.TurnReading("question", "no", False, False))
+        self.assertIsNone(book.find("notice", "is it from home thirty days"))
+        book.record("notice", "is it from home thirty days", reader.TurnReading("question", "full", False, False))
+        self.assertFalse(book.credited("notice", "is it from home"))
+
+    def test_an_unavailable_reading_is_never_written_down(self):
+        book = reader.ReadingBook()
+        book.record("notice", "thirty days", reader.TurnReadingUnavailable("late"))
+        self.assertIsNone(book.find("notice", "thirty days"))
+
+
+if __name__ == "__main__":
+    unittest.main()
