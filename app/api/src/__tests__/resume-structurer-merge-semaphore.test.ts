@@ -168,7 +168,7 @@ describe('structureResumeWithModel — concurrency semaphore', () => {
       expect(first).not.toBeNull();
       // If release did not restore the slot, this second acquire would time out
       // and return null; it must succeed.
-      const second = await structureResumeWithModel('b', async () => ({ phone: '90000 00000', skills: [] }));
+      const second = await structureResumeWithModel('b 90000 00000', async () => ({ phone: '90000 00000', skills: [] }));
       expect(second).not.toBeNull();
       expect(second!.phone).toBe('90000 00000');
     } finally {
@@ -184,7 +184,7 @@ describe('structureResumeWithModel — concurrency semaphore', () => {
         structureResumeWithModel('x', async () => { throw new Error('provider down'); }),
       ).resolves.toBeNull();
       // A subsequent call still gets the freed slot and succeeds.
-      const out = await structureResumeWithModel('y', async () => ({ phone: '98765 43210', skills: [] }));
+      const out = await structureResumeWithModel('y 98765 43210', async () => ({ phone: '98765 43210', skills: [] }));
       expect(out).not.toBeNull();
       expect(out!.phone).toBe('98765 43210');
     } finally {

@@ -75,7 +75,7 @@ describe('durable throttle identifiers', () => {
       expect(r1MeetThrottleDigest(bucket, 'x'.repeat(129), source)).toBeNull();
       expect(r1MeetThrottleDigest(bucket, '', source)).toBeNull();
     }
-    for (const [bucket, value] of [['email', 'x'.repeat(2048)], ['phone', '9'.repeat(100)], ['global', 'other'], ['manage', 'x'.repeat(64)], ['ip', 'x'.repeat(129)], ['ip', 'two ips']] as const) {
+    for (const [bucket, value] of [['email', 'x'.repeat(2048)], ['phone', '9'.repeat(100)], ['global', 'other'], ['global', 'lookup_far'], ['manage', 'x'.repeat(64)], ['ip', 'x'.repeat(129)], ['ip', 'two ips']] as const) {
       expect(r1MeetThrottleDigest(bucket, value, source)).toBeNull();
     }
   });

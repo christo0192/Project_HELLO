@@ -221,8 +221,8 @@ vi.mock('../lib/claude.js', () => ({
 
 vi.mock('../lib/resume-parser.js', () => ({
   parseResume: vi.fn().mockResolvedValue({
-    text: 'Alice Example — Senior Software Engineer with 8 years of TypeScript and Go experience.',
-    totalLength: 88,
+    text: 'Alice Example, +91 98765 43210 — Senior Software Engineer with 8 years of TypeScript and Go experience.',
+    totalLength: 103,
     truncated: false,
   }),
   ParserError: class ParserError extends Error {},

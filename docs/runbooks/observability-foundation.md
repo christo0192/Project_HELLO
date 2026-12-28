@@ -47,8 +47,8 @@ characters.
 |-----------------------|-----------|------------------|------------------------------------|
 | `shape`               | `string`  | csp              | `"legacy"` or `"reporting-api"`    |
 | `document_origin`     | `string`  | csp              | URL origin only, no path/query     |
-| `violated_directive`  | `string`  | csp              | Sanitised, max 512 chars           |
-| `effective_directive` | `string`  | csp              | Sanitised, max 512 chars           |
+| `violated_directive`  | `string`  | csp              | A CSP level 3 directive or `other` |
+| `effective_directive` | `string`  | csp              | A CSP level 3 directive or `other` |
 | `blocked_origin`      | `string`  | csp              | URL origin only                    |
 | `error_category`      | `string`  | validation       | Error class name, never message    |
 | `error_type`          | `string`  | validation       | Reserved                           |
@@ -73,7 +73,7 @@ characters.
 | Event name         | Component(s)       | Level  | Description                              |
 |--------------------|--------------------|--------|------------------------------------------|
 | `startup_listen`   | `startup`          | `info` | API server started; logs port/model/schema |
-| `csp_violation`    | `csp`              | `warn` | CSP report received; origin-only fields  |
+| `csp_violation`    | `csp`              | `warn` | CSP report received; origin-only fields; the same finding at most once a minute |
 | `error_unhandled`  | `validation`       | `error`| Unhandled Express error; category only   |
 | `scoring_trigger`  | `persistence`      | `info` | Scoring API call succeeded               |
 | `scoring_failed`   | `persistence`      | `warn` | Scoring API call failed; category only   |
@@ -88,6 +88,11 @@ level `warn`, component `metrics`: `error_category` is
 `<runtime>_scheduler_tick_error` and `error_type` is the loop's name. It repeats
 while the loop goes on failing, at most once in 5 minutes per loop. A tick that
 went well writes nothing.
+
+**CSP reports.** At most 30 findings a minute are written per server. How many more
+came is an `unknown_event` line at level `warn`, component `csp`: `error_category`
+is `csp_reports_not_logged`, `error_type` is `count_<n>`. How to read the
+findings: `docs/csp-lifecycle.md`.
 
 > **Extending the catalogue:** add a row here and add the event name to `EventName`
 > in `app/api/src/lib/logger.ts` (TypeScript) and `_ALLOWED_EVENTS` in
