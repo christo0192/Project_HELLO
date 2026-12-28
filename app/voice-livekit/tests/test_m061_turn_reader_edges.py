@@ -312,6 +312,87 @@ class TestTwoQuestionsInOneAnswer(_Edge):
         self.assertEqual(given, {"q1", "q2", "q3"})
 
 
+class TestNoQuestionWithoutALimit(_Edge):
+    """However a caller goes on, a planned question they have answered in part,
+    or that nobody can read in time, is not asked for ever."""
+
+    PARTS = ("mostly with Freshdesk", "forty tickets in a day", "chat and mail both", "less on the weekend",
+             "two queues of them", "the refunds were mine", "a macro for the rest", "nights were quiet",
+             "my lead took the big ones", "one report each week")
+    WANTS = ("the leaves part", "the salary day also", "the laptop thing", "the bond as well", "the cab at night",
+             "the probation part", "the insurance also", "the lunch there", "the team I would be in", "the notice there")
+
+    def part_and_question(self, i):
+        return T(self.PARTS[i] + ", and " + self.WANTS[i], "partly", "question")
+
+    def go(self, i):
+        return T("okay go ahead " + str(i), go_on=True)
+
+    def test_part_of_an_answer_and_a_question_every_time(self):
+        # She holds when they ask twice in a row, and goes back to her question
+        # when they say so. Then the same again.
+        script, i = [], 0
+        while i < 10:
+            script += [self.part_and_question(i), self.part_and_question(i + 1), self.go(i)]
+            i += 2
+        out = self.run_call(tuple(script[:14]))
+        self.assertEqual(self.asked(out, "q1"), 2, self.explain(out))
+        self.assertEqual((out["keys"][0], out["outcomes"][0]), ("q1", "asked_answered"))
+        for words in self.PARTS[:3]:
+            self.assertIn(words, self.said(out, "q1"))
+        filed = next(i for i, step in enumerate(out["trace"]) if step["keys"])
+        self.assertEqual(filed, 3)
+        self.assert_question_answered(out, filed, "q2")
+        for key in ("q2", "q3"):
+            self.assertLessEqual(self.asked(out, key), 4, self.explain(out))
+
+    def test_one_unsure_part_does_not_settle_it(self):
+        # A question about the same subject is easily taken for part of the answer.
+        script = [self.part_and_question(0)]
+        for i in range(1, 9, 2):
+            script += [ask(self.WANTS[i]), self.go(i), ask(self.WANTS[i + 1])]
+        out = self.run_call(tuple(script))
+        self.assertEqual(out["keys"], [])
+        out = self.run_call(tuple(script[:3]) + (self.part_and_question(5), ask(self.WANTS[6]), self.go(6)))
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1"], ["asked_answered"]))
+
+    def test_part_of_an_answer_and_a_question_and_then_nothing(self):
+        script = []
+        for i in range(6):
+            script += [self.part_and_question(i), T("it was raining " + str(i))]
+        out = self.run_call(tuple(script))
+        self.assertLessEqual(self.asked(out, "q1"), 4, self.explain(out))
+        self.assertEqual((out["keys"][0], out["outcomes"][0]), ("q1", "asked_answered"))
+
+    def test_every_reading_comes_too_late_and_none_is_an_answer(self):
+        for name, turn in (("a question", lambda i: ask(self.WANTS[i], delay=2.0)),
+                           ("nothing", lambda i: T("it was raining " + str(i), delay=2.0)),
+                           ("both", lambda i: T(self.PARTS[i] + ", and " + self.WANTS[i], "partly", "question", delay=2.0))):
+            with self.subTest(name):
+                out = self.run_call(tuple(turn(i) for i in range(10)))
+                for key in ("q1", "q2", "q3"):  # once too early, then as often as any other question
+                    self.assertLessEqual(self.asked(out, key), 4, self.explain(out))
+                self.assertIn("q1", out["keys"])
+                self.assertNotIn("asked_answered", out["outcomes"])  # nobody could read an answer
+
+    def test_every_other_reading_comes_too_late(self):
+        for name, first in (("a question", lambda i: ask(self.WANTS[i])), ("both", self.part_and_question)):
+            with self.subTest(name):
+                script = []
+                for i in range(5):
+                    script += [first(i), T("it was raining " + str(i), delay=2.0)]
+                out = self.run_call(tuple(script))
+                for key in ("q1", "q2", "q3"):  # an ask after a question of theirs does not count
+                    self.assertLessEqual(self.asked(out, key), 5, self.explain(out))
+                self.assertIn("q1", out["keys"])
+
+    def test_their_late_question_is_answered_with_the_shorter_ask(self):
+        out = self.run_call((ask(self.WANTS[0], delay=2.0), ask(self.WANTS[1], delay=2.0), HANG_UP))
+        self.assertIn(Q2, self.reply(out, 0))
+        self.assert_question_answered(out, 1, "q1")
+        self.assertIn(phone_doubt_ask.NOT_ANSWERED_INSTRUCTION, self.reply(out, 1))
+
+
 class TestTheNetUnderAMissedQuestion(_Edge):
     """The reading found no question, but it can miss one. The model that words
     her reply reads the turn too: it is told what to do IF something was asked.

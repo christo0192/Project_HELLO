@@ -9225,6 +9225,8 @@ async def _run_native_phone_screening(
     reader_held: dict[str, dict[str, Any]] = {}
     #: key -> a reading that came after the reply had moved on and found no answer.
     reader_owed: dict[str, dict[str, Any]] = {}
+    #: She went on while these were read, and they came back: not a second time.
+    reader_came_back: set[str] = set()
     #: key -> (line, words): what was said to a question asked too early.
     reader_said: dict[str, tuple[str, str]] = {}
     #: key -> words nobody could read while their question is still open.
@@ -9328,8 +9330,9 @@ async def _run_native_phone_screening(
                 "exchange": exchange_state["id"],
             }
             return
-        held.update(words=words if held["exchange"] == exchange_state["id"] else _reader_join(held["words"], words),
-                    sure=held["sure"] or sure, exchange=exchange_state["id"])
+        again = held["exchange"] == exchange_state["id"]
+        held.update(words=words if again else _reader_join(held["words"], words), sure=held["sure"] or sure,
+                    parts=held.get("parts", 1) + (not again), exchange=exchange_state["id"])
 
     def _reader_reply(turn_ctx: Any, question: Any, text: Any, instruction: str, *, control: str | None = None) -> None:
         """The pending question stays pending: today's snapshot, this instruction."""
@@ -9434,6 +9437,8 @@ async def _run_native_phone_screening(
         _qna_hold_log("exit_go_ahead", key)
         held_line = qna_hold_prompt.pop(key, "")
         qna_hold.exit()
+        if reader_held.get(key, {}).get("parts", 0) > 1:
+            _reader_part_ask_left(key)  # one of the asks for the missing part
         _qna_hold_resume(turn_ctx, question, held_line, part=(
             key in general_followup_snapshot or not reader_held.get(key, {}).get("late", True)
         ))
@@ -9481,15 +9486,17 @@ async def _run_native_phone_screening(
             return phone_turn_reader.ANSWERED
         if _reader_control_words(text, question, route_now):
             return phone_turn_reader.NOTHING
-        owed = reader_owed.get(question.key, {})
-        if reason != "breaker_open" and not last and not owed.get("unread"):
+        if reason != "breaker_open" and not last and question.key not in reader_came_back:
             return "waiting"  # the reading is on its way: the commit waits for it
-        # The reader is down: the question is asked once more, shorter; after
+        # She went on once while this question was read, and it came back; or
+        # the reader is down. The question is asked once more, shorter; after
         # that the plan goes on and the row says "not measured".
-        if owed.get("unread") and owed.get("next"):
+        owed = reader_owed.pop(question.key, None) or {}
+        if owed.get("next"):
             reader_said[owed["next"]] = (reader_turn["ctx"].assistant, text)
-        reader_owed.pop(question.key, None)
-        if _reader_short_ask(turn_ctx, question, text, phone_doubt_ask.NOT_ANSWERED_INSTRUCTION):
+        if _reader_short_ask(turn_ctx, question, text, (
+            PHONE_ANSWER_THEIR_QUESTION_LEAD if owed.get("asks") else ""
+        ) + phone_doubt_ask.NOT_ANSWERED_INSTRUCTION):
             turn_reader_window.note("down_short_ask")
             return "handled"
         return "unread"
@@ -9633,10 +9640,11 @@ async def _run_native_phone_screening(
                 owed = None
         held = reader_held.get(key)
         if (
-            held is not None and held["late"] and qna_hold.holding(key)
+            held is not None and (held["late"] or _reader_parts_over(key)) and qna_hold.holding(key)
             and phone_turn_reader.hold_action(reading) == phone_turn_reader.GO_ON
         ):
-            # Answered before the hold; it was only read too late.
+            # Answered before the hold; it was only read too late. Or in parts,
+            # and the missing part was asked for often enough.
             _qna_hold_log("exit_go_ahead", key)
             qna_hold.exit()
             return held["act"], held["words"], reading
@@ -9681,8 +9689,15 @@ async def _run_native_phone_screening(
                 _qna_hold_enter(key)  # R2: the 2nd question in a row
                 _qna_hold_reply(turn_ctx, qh.HOLD_ANSWER_INSTRUCTION, qh.CHECK_LINE, "enter", key)
                 return "handled", words, reading
+            if _reader_parts_over(key):
+                # They answer in parts and ask each time: what they gave is
+                # filed, their question answered, and the plan goes on.
+                turn_reader_window.note("part_asks_spent")
+                return phone_turn_reader.ANSWERED, held["words"], reading
             if held is not None and delivered and not interrupted:
                 # Part of the answer is here: their question, then only the rest.
+                if reading.answers == phone_turn_reader.ANSWERS_PARTLY:
+                    _reader_part_ask_left(key)
                 _reader_reply(turn_ctx, question, words, PHONE_ANSWER_THEIR_QUESTION_LEAD
                               + phone_doubt_ask.PARTLY_INSTRUCTION + question.spoken_text)
                 return "handled", words, reading
@@ -9820,6 +9835,7 @@ async def _run_native_phone_screening(
         boundary["turn_reading"] = phone_turn_reader.STAMP_OPEN
         follows = state.question_at(int(boundary.get("expected_index") or 0) + 1)
         reader_owed[boundary["question"].key] = {**owed, "next": getattr(follows, "key", None)}
+        reader_came_back.add(boundary["question"].key)
         if active_exchange is boundary:
             active_exchange = None
             advance_reply.update(seq=None, exchange=None)
@@ -10019,6 +10035,14 @@ async def _run_native_phone_screening(
             return False
         reader_part_asks[key] = reader_part_asks.get(key, 0) + 1
         return True
+
+    def _reader_parts_over(key: str) -> bool:
+        """The missing part was asked for twice, and more than one turn gave a
+        part of the answer: what is there is filed. One part beside a question
+        of theirs is not enough (`_reader_keep`)."""
+        held = reader_held.get(key)
+        return held is not None and reader_part_asks.get(key, 0) >= _READER_PART_ASKS \
+            and (held["sure"] or held.get("parts", 1) > 1)
 
     async def _reader_terminal_flush() -> None:
         """The call ends while accepted words wait for the next reply (the
