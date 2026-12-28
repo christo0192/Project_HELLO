@@ -85,8 +85,11 @@ import {
 } from './knowledge.js';
 import { PAGES_VERSION_SUFFIX, pageShiftText, pagesForPrompt, pagesUsed, saysShiftHours, withoutPageRefs, type SourcePage } from './source-pages.js';
 import { pageReplyCheck } from './source-reply-check.js';
-import { isAiQuestion, withAiAnswer } from './ai-answer.js';
-import { CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, mayAskWhoSheIs, unansweredOf, withoutAiLine } from './natural-manners.js';
+import { isAiQuestion, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
+import { takesBack, withoutDoneClaims } from './one-answer.js';
+import { aiMention, stillAsking, withoutLife } from './small-talk.js';
+import { officeWithoutSource } from './office-place.js';
+import { buttonsDo, CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
 
 // ---------------------------------------------------------------------------------------------
 // Interface (C:/tmp/m051-whatsapp-both/if-words.md)
@@ -180,8 +183,8 @@ export interface LexyChatDeps {
 export const LEXY_PROMPT_VERSION = 'wa-lexy-8';
 
 /**
- * M057: `wa-lexy-8`, or `wa-lexy-8-k1` when knowledge was sent; M067: then `-s1` when page sections were sent; M066:
- * then `-n1` on a turn of natural chat (the system prompt never changes).
+ * M057: `wa-lexy-8`, or `wa-lexy-8-k1` when knowledge was sent; M067: then `-s2` when page sections were sent; M066:
+ * then `-n2` on a turn of natural chat (the system prompt never changes).
  */
 export function lexyPromptVersionFor(knowledge = false, pages = false, manners = false): string {
   return `${knowledge === true ? `${LEXY_PROMPT_VERSION}-k1` : LEXY_PROMPT_VERSION}${pages === true ? PAGES_VERSION_SUFFIX : ''}${manners === true ? MANNERS_VERSION_SUFFIX : ''}`;
@@ -395,7 +398,7 @@ function userPrompt(p: Prepared): string {
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
     // M066 release C (N48): only on a turn of natural chat; without one the message is byte for byte as before.
-    ...(p.natural ? { chat_rule: CHAT_RULE, can_do: lexyCanDo({ role: p.description !== '' || items.length > 0 || p.answers.length > 0 || p.pages !== undefined, status: p.status, noLink: p.noLink }) } : {}),
+    ...(p.natural ? { chat_rule: CHAT_RULE, can_do: lexyCanDo({ role: p.description !== '' || items.length > 0 || p.answers.length > 0 || p.pages !== undefined, status: p.status, noLink: p.noLink }), ...buttonsDo(p.status === 'not_booked' ? [BUTTON_PICK_A_TIME, BUTTON_NOT_INTERESTED] : []) } : {}),
     // M067: only with live page sections (S4), next to the chat; without one the message is byte for byte as before.
     ...pagesForPrompt(p.pages, 'lexy'),
     chat: p.chat,
@@ -787,7 +790,13 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     if ('code' in p) return { kind: 'fallback', code: p.code };
     turn.p = p;
     // N70: as Christy's, with Lexy's own approved line.
-    honest = (result, act) => withAiAnswer(result, { unanswered: p.unanswered, line: LEXY_REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'unknown', topic: 'other', code: 'ai_denial' } }, act);
+    // N129: who is on the call (N119) and no human life (N107), on a turn of natural chat only.
+    const told = p.natural && p.chat.some((m) => m.from === 'lexy' && sentencesOf(m.text).some((x) => saysAiPlainly(x)));
+    const base = { line: LEXY_REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'unknown', topic: 'other', code: 'ai_denial' } };
+    honest = (result, act) => {
+      const said: AiTurn = { ...base, unanswered: told ? stillAsking(p.unanswered, sentencesOf, 'text' in result ? result.text : null) : p.unanswered };
+      return p.natural ? withoutLife(withCallAnswer(result, said) ?? withAiAnswer(result, said, act), said) : withAiAnswer(result, said, act);
+    };
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;
@@ -818,11 +827,19 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     // M067 (S2): which pages the answer came from, and no page id in the words themselves.
     turn.from = pagesUsed(raw, p.pages);
     let text = withoutPageRefs(answer.reply, p.pages).replace(/\s+/g, ' ').trim();
-    // M066 release C (N48): not asked, she does not say she is an AI. Nothing else left: the no-detail line.
-    if (p.natural && text !== '' && !mayAskWhoSheIs(p.unanswered) && !p.unanswered.some(isAiQuestion)) {
-      const words = withoutAiLine(text, sentencesOf);
+    // M066 (N48, N106, N108): not asked, and nobody means her: she does not say she is an AI. No answer left: the no-detail line.
+    if (p.natural && text !== '') {
+      const words = aiMention(text, { unanswered: p.unanswered, asks: candidateAsked, sentencesOf });
       if (words === null && action === 'reply') return { kind: 'unknown', topic: topicOf(readTopic(raw)), code: 'ai_line_only' };
       text = words ?? '';
+      // H7: only code notes, stores, cancels or passes on. The sentence goes, and staff see the turn.
+      const rest = withoutDoneClaims(text, p.unanswered);
+      if (rest !== null) {
+        turn.dropped.push({ text: rest.gone, code: 'filter_done_claim' });
+        text = rest.text;
+        // N147: they clearly take their application back: as if she had chosen "no", with the question for it
+        if (action === 'reply' || action === 'unknown') action = takesBack(p.unanswered) ? 'no' : 'unknown';
+      }
     }
     const items = lexyItemsOf(p);
     const filterCtx: LexyFilterContext = {
@@ -841,9 +858,12 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
       // M067 (S5, S6, S7): with pages, the same filter and then the stricter checks, on every word she writes.
       : (x: string, ctx: LexyFilterContext) => filterLexyReply(x, ctx)
         ?? (promisesLater(x, approvedText) ? 'filter_promise' : null) ?? pageCheck(x);
+    // N114, natural chat: a city as the place of the office needs a source.
+    const places = [p.title, p.description, items.map((i) => i.text).join('\n'), approvedText, ...(p.pages ?? []).map((x) => x.text), ...p.chat.filter((m) => m.from === 'team').map((m) => m.text)].join('\n');
+    const placeFilter = (x: string, ctx: LexyFilterContext) => baseFilter(x, ctx) ?? (p.natural && officeWithoutSource(x, places) ? 'filter_unapproved_fact' : null);
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
-    const filter = typeof deps.trace !== 'function' ? baseFilter : (x: string, ctx: LexyFilterContext) => {
-      const code = baseFilter(x, ctx);
+    const filter = typeof deps.trace !== 'function' ? placeFilter : (x: string, ctx: LexyFilterContext) => {
+      const code = placeFilter(x, ctx);
       // Quality round (minor 7): an empty "reply" is no dropped sentence.
       if (code !== null && code !== 'filter_empty' && x.trim() !== '' && sentencesOf(x.trim()).length === 1 && !turn.dropped.some((d) => d.text === x.trim() && d.code === code)) {
         turn.dropped.push({ text: x.trim(), code });

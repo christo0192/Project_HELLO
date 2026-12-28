@@ -29,7 +29,7 @@ import { withNaturalLexyTurns, withNaturalTurns } from '../integrations/whatsapp
 import { showTypingWith } from '../integrations/whatsapp/runtime.js';
 import { runSenderTick } from '../integrations/whatsapp/sender.js';
 import { createSupabaseLexyStore, createSupabaseWhatsappStore, type LexyStore, type WhatsappStore } from '../integrations/whatsapp/store.js';
-import { LEXY_REPLY_FALLBACK, REPLY_FALLBACK, REPLY_HANDOFF, REPLY_NO_DETAIL_V2, REPLY_YES_IN_HOURS } from '../integrations/whatsapp/texts.js';
+import { LEXY_REPLY_FALLBACK, REPLY_FALLBACK, REPLY_HANDOFF, REPLY_NO_DETAIL_V2, REPLY_TAP_LAPSED, REPLY_TAP_SOON, REPLY_YES_IN_HOURS } from '../integrations/whatsapp/texts.js';
 import {
   NATURAL_ACK, NATURAL_ASK_CALL, NATURAL_ASK_NOW, NATURAL_BYE, NATURAL_CALL_DONE, NATURAL_FALLBACK, NATURAL_NO_CALL, NATURAL_STILL, NATURAL_VOICE_NOTE, NATURAL_WHICH_ROLE,
 } from '../integrations/whatsapp/texts-natural.js';
@@ -510,7 +510,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       await natural(true);
       const marked = async (p: P) => (await one('select inbound_only and terminal_at is null as m from screening_v2.phone_engagements where id = $1', [p.eng])).m;
       const planned = async (p: P) => { const s = await state(p); return s.dialable === true || s.booked !== null; };
-      const seen: string[] = [];
+      const seen: string[] = []; const codes: string[] = [];
       for (const lane of ['warm', 'cold'] as const) {
         for (const words of ['yes', 'tomorrow 5 pm', 'call me now']) {
           const first = await person(lane);
@@ -525,7 +525,27 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
             expect(said, `${lane}: ${words}`).toEqual([NATURAL_NO_CALL]);
             expect(await state(p), `${lane}: ${words}`).toMatchObject({ booked: null, tapped: false, dialable: false, needs_team: true });
           }
+          const last = String((await one(`select m.reply_code as c from screening_v2.whatsapp_messages m join screening_v2.whatsapp_threads t on t.id = m.thread_id
+              join screening_v2.phone_engagements e on e.application_link_id = t.application_link_id where e.id = $1 and m.purpose = 'reply' order by m.created_at desc, m.id desc limit 1`, [p.eng])).c);
           const out = await talk(p, 'when will you call', { action: 'reply', reply: "I'll call you soon." });
+          codes.push(`${lane}, ${words}: ${last}`);
+          // "Calling you now." is the answer to "when", "I'll call you soon." is not
+          if (last === 'tap_calling') {
+            expect(out, `${lane}: ${words}`).toEqual([]);
+            expect(await planned(p), `${lane}: ${words}`).toBe(true);
+            // the call cannot go out just now: silence would be no answer, the database says what is true
+            await db.query("update screening_v2.phone_control set halted_at = $1, halt_reason = 'operator_pause', halt_actor_id = gen_random_uuid() where control_key = 'default'", [now.toISOString()]);
+            const halted = await talk(p, 'when will you call', { action: 'reply', reply: "I'll call you soon." });
+            await db.query("update screening_v2.phone_control set halted_at = null, halt_reason = null, halt_actor_id = null where control_key = 'default'");
+            expect(halted, `${lane}: ${words}, halted`).toEqual([REPLY_TAP_SOON]);
+            // the press runs out after ten minutes: she says so by herself, once, and the next question gets an answer
+            min(15);
+            const lapsed = await send();
+            expect(lapsed, `${lane}: ${words}, lapsed`).toHaveLength(1);
+            expect(lapsed[0], `${lane}: ${words}, lapsed`).toContain(REPLY_TAP_LAPSED);
+            expect(await talk(p, 'when will you call', { action: 'reply', reply: "I'll call you soon." }), `${lane}: ${words}, later`).toHaveLength(1);
+            continue;
+          }
           expect(out, `${lane}: ${words}`).toHaveLength(1);
           const told = JSON.stringify(given[given.length - 1]);
           if (await planned(p)) expect(told, `${lane}: ${words}`).not.toContain('No call is planned');
@@ -539,6 +559,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
           }
         }
       }
+      expect(codes).toEqual(['warm', 'cold'].flatMap((l) => [`${l}, yes: nat_none`, `${l}, tomorrow 5 pm: nat_none`, `${l}, call me now: tap_calling`]));
       // only a press ever takes the mark away
       expect(seen).toEqual(['warm', 'cold'].flatMap((l) => [`${l}, yes: no call`, `${l}, tomorrow 5 pm: no call`, `${l}, call me now: honoured`]));
     });
@@ -936,6 +957,106 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(out[0]).toMatch(/^Which time suits you\? Tap See times/);
       expect(await state(p)).toMatchObject({ booked: null, dialable: false, calls: 0 });
       for (const at of ['15:00', '15:30', '15:59']) expect(await due(p, ist(0, at))).toBe(false);
+      expect(await due(p, ist(0, '16:00'))).toBe(true);
+    });
+
+    it('T1, T2: a time asked for in a longer talk: the question or the list whatever the model writes, nothing booked from words', async () => {
+      const own = [{ answer: { action: 'reply', reply: 'Thanks for letting me know. I call between 9 AM and 9 PM.', topic: '' } }];
+      const p = await person('warm');
+      const T1 = "Hi Christy, thanks! Now isn't a good time for me. Can we do tomorrow at 5 in the evening?";
+      // off: her own words, as before
+      await say(p, T1); await chat(own);
+      expect((await send()).join()).toContain('Thanks for letting me know');
+
+      await times(true);
+      const q = await person('warm');
+      await say(q, T1); await chat(own);
+      const out = await send();
+      expect(out).toHaveLength(1);
+      expect(out[0]).toMatch(/^Shall I call you on \w{3} \d+ \w{3} at 5(?::00)? PM\?/);
+      expect(await state(q)).toMatchObject({ booked: null, calls: 0 });
+      expect(await due(q, ist(1, '16:59'))).toBe(false);
+      min(1); await say(q, 'Sorry, dentist around then. Can we do 7 instead?'); await chat(own);
+      expect((await send()).join()).toMatch(/^Shall I call you on \w{3} \d+ \w{3} at 7(?::00)? PM\?/);
+      expect(await state(q)).toMatchObject({ booked: null, calls: 0 });
+      min(1); await say(q, 'yes'); await send();
+      expect((await state(q)).booked).toMatch(/19:00$/);
+
+      const r = await person('warm');
+      await say(r, 'Ok thik hai. Toh call kab kar sakte ho?'); await chat([{ answer: { action: 'handoff', reply: 'Mere paas abhi yeh detail nahi hai.', topic: '' } }]);
+      const list = await send();
+      expect(list).toHaveLength(1);
+      expect(list[0]).toMatch(/^Which time suits you\? Tap See times/);
+      // no loop: the same list is not sent twice
+      min(1); await say(r, 'when can you call?'); await chat(own);
+      expect((await send()).join()).toContain('I call between 9 AM and 9 PM');
+
+      const both = await person('warm');
+      await say(both, 'What is the location? And can we do tomorrow at 5?'); await chat([{ answer: { action: 'reply', reply: 'It is an office role in Pune. Tap *Call me tomorrow* and I will call you.', topic: '' } }]);
+      const one = await send();
+      expect(one).toHaveLength(1);
+      expect(one[0]).toMatch(/^It is an office role in Pune\. Shall I call you on \w{3} \d+ \w{3} at 5(?::00)? PM\?/);
+    });
+
+    it('"don\'t call me for the next three days": no STOP question, and no call before the third day; a STOP without an end stays one', async () => {
+      await times(true);
+      for (const t of ["please don't call me for the next three days", 'agle 2-3 din call mat karna', 'not free for the next 3 days']) {
+        const p = await person('warm');
+        await say(p, t);
+        const out = (await send()).join();
+        expect(out, t).not.toMatch(/stop/i);
+        expect(out, t).toMatch(/^Okay, not before 9(?::00|:15)? AM on /);
+        expect(await state(p), t).toMatchObject({ booked: null, calls: 0 });
+        for (const d of [0, 1, 2]) for (const h of ['16:00', '20:00']) expect(await due(p, ist(d, h)), `${t} d${d} ${h}`).toBe(false);
+        expect(await due(p, ist(3, '09:15')), t).toBe(true);
+      }
+      const q = await person('warm');
+      await say(q, "don't call me again");
+      expect((await send()).join()).toMatch(/You won't get any more c/);
+      expect(await state(q)).toMatchObject({ closed: true, dialable: false });
+      const r = await person('warm');
+      await say(r, "don't call me for this job");
+      expect((await send()).join()).toMatch(/stop all calls/);
+    });
+
+    it('"sorry 11 nahi hoga, 1 baje kar do" after the question for 11: one o\'clock of that day, and never 11 again', async () => {
+      await times(true);
+      const own = [{ answer: { action: 'reply', reply: 'Thanks for telling me.', topic: '' } }];
+      const p = await person('warm');
+      await say(p, 'kal 11 baje');
+      expect((await send()).join()).toMatch(/at 11(?::00)? AM\?/);
+      min(1); await say(p, 'sorry 11 nahi hoga, 1 baje kar do'); await chat(own);
+      expect((await send()).join()).toMatch(/at 1(?::00)? PM\?/);
+      min(1); await say(p, 'yes'); await send();
+      expect((await state(p)).booked).toMatch(/13:00$/);
+
+      const q = await person('warm');
+      await say(q, 'kal 11 baje'); await send();
+      min(1); await say(q, '11 nahi hoga'); await chat(own);
+      const out = (await send()).join();
+      expect(out).toMatch(/See times/);
+      expect(out).not.toMatch(/11(?::00)? AM\?/);
+      expect(await state(q)).toMatchObject({ booked: null, calls: 0 });
+    });
+
+    it('D3-6: after "tomorrow after 6", a time inside a sentence opens nothing earlier; a message that is only a time still does', async () => {
+      await times(true);
+      const own = [{ answer: { action: 'reply', reply: 'Thanks for telling me.', topic: '' } }];
+      const p = await person('warm');
+      await say(p, 'tomorrow after 6'); await send();
+      const held = async (t: string) => {
+        for (const at of [ist(0, '16:01'), ist(0, '19:01'), ist(1, '17:59')]) expect(await due(p, at), t).toBe(false);
+        expect(await due(p, ist(1, '18:00')), t).toBe(true);
+      };
+      await held('');
+      for (const t of ['I got a call at 4 pm', 'I will talk to my family tonight', 'Can we do 4 pm today?', 'My uncle is here, can you call me tonight?']) {
+        min(1); await say(p, t); await chat(own);
+        expect((await send()).join(), t).not.toMatch(/Shall I call you/);
+        await held(t);
+      }
+      expect(await state(p)).toMatchObject({ booked: null, calls: 0 });
+      min(1); await say(p, 'today at 4 pm');
+      expect((await send()).join()).toMatch(/^Shall I call you on \w{3} \d+ \w{3} at 4(?::00)? PM\?/);
       expect(await due(p, ist(0, '16:00'))).toBe(true);
     });
 

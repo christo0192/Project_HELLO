@@ -61,7 +61,7 @@ begin
   dial := case when c like 'dial%' then r.a else r.b end;
   other := case when c like 'dial%' then r.b else r.a end;
   select count(*) into calls from screening_v2.phone_call_attempts a where a.engagement_id = r.eng;
-  t := _wn.thread(r.eng); said := _wn.last_reply(r.eng);
+  t := _wn.thread(r.eng); said := coalesce(_wn.last_reply(r.eng), '');   -- none while their phone rings
   if c like 'dial%' then
     perform _wn.ok(s, p_k || '/the_call_started', dial ->> 'status' = 'ok' and calls = 1, dial::text);
     perform _wn.ok(s, p_k || '/nothing_kept_that_is_untrue', t.deferred_until is null and _wn.appts(r.eng) = 0

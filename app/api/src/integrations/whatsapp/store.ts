@@ -446,6 +446,8 @@ export interface ClaimedLexyChat {
 }
 
 export interface LexyStore {
+  /** N117: end a turn without a message (set by natural-turns.ts only). */
+  chatFinish?(threadId: string, claimedAt: string, now: string): Promise<Json>;
   /** Lexy first messages of today's IST day in live statuses; null when it cannot be read. */
   firstToday(now: string): Promise<number | null>;
   plan(now: string, totalCap: number, christyReserve: number, lexyCap: number, limit: number, publicBookingOn: boolean, remindersOn: boolean): Promise<Json>;

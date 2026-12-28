@@ -21,6 +21,7 @@
  * Every clock time fits only one half of the day, because calls start from 09:00 to 20:45. It is asked back in full.
  * Pure: the caller's clock only, no I/O, never throws, never logs.
  */
+import { daysOff } from './natural-days.js';
 import { BOOK_DAYS_AHEAD, BOOK_LEAD_MINUTES, BOOK_SLOT_MINUTES, slotOf, type BookRefusal } from './book-time.js';
 
 export type TimeWish =
@@ -44,7 +45,7 @@ const MAX_WAIT_MINUTES = 48 * 60;
 const HOLD_DAYS = 7;
 
 /** Hindi words in Devanagari, as the Latin words read below. */
-const HINDI: Readonly<Record<string, string>> = Object.freeze({
+export const HINDI: Readonly<Record<string, string>> = Object.freeze({
   'शाम': 'shaam', 'सुबह': 'subah', 'दोपहर': 'dopahar', 'रात': 'raat', 'आज': 'aaj', 'कल': 'kal', 'परसों': 'parso', 'बजे': 'baje',
   'के': 'ke', 'को': 'ko', 'से': 'se', 'बाद': 'baad', 'पहले': 'pehle', 'बीच': 'beech', 'तक': 'tak', 'नहीं': 'nahi', 'मत': 'mat',
   'कॉल': 'call', 'फोन': 'phone', 'करो': 'karo', 'करना': 'karna', 'कर': 'kar', 'दो': 'do', 'लो': 'lo', 'दीजिए': 'dijiye', 'कीजिए': 'kijiye',
@@ -54,10 +55,10 @@ const HINDI: Readonly<Record<string, string>> = Object.freeze({
   'दस': 'das', 'ग्यारह': 'gyarah', 'बारह': 'barah', 'साढे': 'saadhe', 'हूँगा': 'hounga', 'हूंगा': 'hounga', 'हूँगी': 'hounga', 'हूंगी': 'hounga', 'लंच': 'lunch',
   'होगा': 'hoga', 'पाएगा': 'payega', 'पायेगा': 'payega', 'वीकेंड': 'weekend', 'सकता': 'sakta', 'सकती': 'sakti', 'बात': 'baat',
   'सोमवार': 'somwar', 'मंगलवार': 'mangalwar', 'बुधवार': 'budhwar', 'गुरुवार': 'guruwar', 'गुरूवार': 'guruwar', 'शुक्रवार': 'shukrawar', 'शनिवार': 'shaniwar', 'रविवार': 'itwar',
-  'मैं': 'main', 'हूँ': 'hoon', 'हूं': 'hoon', 'फ्री': 'free', 'या': 'ya', 'और': 'aur', 'ही': 'hi', 'अभी': 'abhi', 'दिन': 'din', 'कभी': 'kabhi', 'भी': 'bhi',
+  'मैं': 'main', 'हूँ': 'hoon', 'हूं': 'hoon', 'फ्री': 'free', 'या': 'ya', 'और': 'aur', 'ही': 'hi', 'अभी': 'abhi', 'दिन': 'din', 'कभी': 'kabhi', 'भी': 'bhi', 'अगले': 'agle', 'लिए': 'liye',
 });
 
-const SPELLING: Readonly<Record<string, string>> = Object.freeze({
+export const SPELLING: Readonly<Record<string, string>> = Object.freeze({
   tmrw: 'tomorrow', tmr: 'tomorrow', tmw: 'tomorrow', tomorow: 'tomorrow', tommorow: 'tomorrow', tommorrow: 'tomorrow', tomorrw: 'tomorrow',
   aftr: 'after', aftre: 'after', aft: 'after', post: 'after', bfr: 'before', befor: 'before', b4: 'before',
   evng: 'evening', eve: 'evening', evenin: 'evening', evening: 'evening', mrng: 'morning', mrning: 'morning', mornin: 'morning', aftrnoon: 'afternoon',
@@ -118,7 +119,7 @@ function namesOtherDay(s: string): boolean {
 }
 
 /** Small words and signs only; null when the message has a sign that may change its meaning. */
-function wordsOf(text: string): string[] | null {
+function wordsOf(text: string, nowMin: number): string[] | null {
   if (text.trim() === '' || text.length > MAX_INPUT) return null;
   let s = text.normalize('NFKC').toLowerCase()
     .replace(/[\u{1F64F}\u{1F44D}\u{1F642}\u{1F60A}\u{1F600}\u{1F604}][\u{1F3FB}-\u{1F3FF}]?\uFE0F?/gu, ' ')
@@ -130,7 +131,15 @@ function wordsOf(text: string): string[] | null {
   // "17:00 hours", "5:30 hrs": with a colon it is a time of day (N112); "in 1:30 hours" is still a length of time,
   // and so is "after 1:30 hours", "1:30 hours ke baad" up to 3:59 when no other day is named (N128): the later meaning
   const length = namesOtherDay(s) ? /(?!)/ : /\bafter 0?[0-3]:\d{2}\s*(?:hours?|hrs?)\b|(?<![\d:.])0?[0-3]:\d{2}\s*(?:hours?|hrs?) (?:ke |k )?(?:baad|bad|later)\b/;
-  if (!length.test(s)) s = s.replace(/(?<!\b(?:in|within) )(?<![\d:.])(\d{1,2}:\d{2})\s*(?:hours?|hrs?)(?![a-z])/g, '$1');
+  // N131: "after 3:00 hrs" is 3 PM or in three hours, always the later of the two: 3 PM when they write before noon
+  // ("0:30 hours" and "1:30 hrs later" are only a length)
+  const span = length.exec(s)?.[0];
+  // in the evening three hours end after the calling hours: 3 PM of the next day is the later one
+  const [, h, m] = /([1-3]):(\d{2})/.exec(span ?? '') ?? [];
+  const evening = h !== undefined && !span!.endsWith('later') && nowMin >= 12 * 60 && nowMin + Number(h) * 60 + Number(m) > LAST
+    && !/\b(?:today|tonight|aaj)\b|आज/.test(s);
+  if (evening) s = s.replace(span!, `tomorrow ${span!}`);
+  if (span === undefined || evening || (nowMin < 12 * 60 && /[1-3]:/.test(span) && !span.endsWith('later'))) s = s.replace(/(?<!\b(?:in|within) )(?<![\d:.])(\d{1,2}:\d{2})\s*(?:hours?|hrs?)(?![a-z])/g, '$1');
   // "1.5 hours", "1.30 ghante"
   s = s.replace(/(?<![\d:.])(\d{1,2})[.:](\d{1,2})\s*(?:hours?|hrs?|ghant[aeo]|घंटा|घंटे)(?![a-zऀ-ॿ])/g, (_m, h: string, f: string) => {
     const part = f.length === 2 && !/^(?:25|50|75)$/.test(f) ? Number(f) : Math.round(Number(`0.${f}`) * 60);
@@ -640,7 +649,7 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
     const ms = Date.parse(nowIso);
     if (!Number.isFinite(ms)) return NONE;
     const now = nowOf(ms);
-    let words = wordsOf(text);
+    let words = wordsOf(text, now.min);
     if (words === null) return NONE;
     // "Not now, after 6", "abhi nahi, shaam ko": the first half only says why
     const later = /^(?:(?:sorry|sir|mam|maam) )*(?:not (?:right )?now|abhi nahi|cant (?:talk |speak |call )?(?:right )?now|cannot (?:talk |speak )?(?:right )?now) (?=\S)/.exec(words.join(' '));
@@ -651,6 +660,9 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
     if (words.some((x) => x === 'stop' || x === 'never' || x === 'unsubscribe' || x === 'goodmorning')) return NONE;
     if (notAboutACall(words.join(' '), text)) return NONE;
     const question = /[?？]/.test(text);
+    // "dont call me for the next 3 days", "not free for 2-3 days": the same as "after 3 days"
+    const off = question ? null : daysOff(words);
+    if (off !== null) return readTimeWish(`after ${off} days`, nowIso);
     const out = question ? null : ruledOutFirst(words, text, now, nowIso);
     if (out !== null) return out;
     if (question && !ASKS_FOR_CALL.test(words.join(' '))) return NONE;
@@ -740,4 +752,13 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
   } catch {
     return NONE;
   }
+}
+
+/** A refusal of calls that ends: "don't call me for the next 3 days". Null: none, or more days ahead than a call can be offered. */
+export function noCallUntil(text: string, nowIso: string): Extract<TimeWish, { k: 'win' }> | null {
+  const ms = Date.parse(nowIso);
+  const words = !Number.isFinite(ms) || /[?？]/.test(text) ? null : wordsOf(text, nowOf(ms).min);
+  if (words === null || words.some((x) => x === 'stop' || x === 'never') || daysOff(words) === null) return null;
+  const wish = readTimeWish(text, nowIso);
+  return wish.k === 'win' ? wish : null;
 }
