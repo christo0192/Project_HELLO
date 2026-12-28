@@ -5,9 +5,10 @@
 -- Now, with the switch on:
 --   * dropped before half way: no call the same day. The next one is an ordinary call on the next day;
 --   * dropped at half way or later: one quick call, once per cycle. Not answered or dropped again: as above;
---   * nothing left to ask: no call, the interview is scored.
+--   * nothing left to ask, also when the last answer is written after the hang-up: no call, the interview is scored.
 -- Our own calls count in the three of phone_max_dials_per_cycle(), the quick one too. After the third the answers are
--- scored as a partial interview. Calls the person places, books or asks for neither count nor wait.
+-- scored as a partial interview; until then the wait stands 30 days ahead, so a late scorer never causes a fourth
+-- call. Calls the person places, books or asks for neither count nor wait.
 --
 -- The answers are kept: while the last call of a session is marked `quick` or `next_day` and we can still call, the
 -- sweep leaves the session open (at most five days after the call, longer only for a booked slot), and the next call goes
@@ -174,6 +175,52 @@ as $$
      where a.session_id = p_session_id
      order by a.admitted_at desc, a.attempt_seq desc
      limit 1), false);
+$$;
+
+-- The last answer was written after the hang-up: nothing is left to ask, so the call it earned is not placed and the
+-- interview is scored. Called where the answer is written, with the session locked; a screening that is busy at that
+-- moment is passed by, and the hang-up being handled there waits for this answer (apply_phone_event).
+create or replace function screening_v2.phone_drop_nothing_left(p_session_id uuid, p_now timestamptz)
+returns void
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_eng uuid;
+begin
+  if not exists (select 1 from screening_v2.call_sessions s
+                   join screening_v2.phone_session_plans p on p.session_id = s.id
+                  where s.id = p_session_id and s.status = 'in_progress' and s.current_question_index >= p.question_count) then
+    return;
+  end if;
+  select e.id into v_eng
+    from screening_v2.phone_engagements e
+   where e.session_id = p_session_id and e.terminal_at is null and e.state in ('eligible', 'scheduled', 'reconnecting')
+   order by e.id
+   limit 1
+     for update skip locked;
+  if not found then
+    return;
+  end if;
+  update screening_v2.phone_call_attempts
+     set drop_rule = 'done'
+   where id = (select a.id from screening_v2.phone_call_attempts a
+                where a.session_id = p_session_id
+                order by a.admitted_at desc, a.attempt_seq desc
+                limit 1)
+     and state = 'ended' and drop_rule in ('quick', 'next_day');
+  if not found then
+    return;
+  end if;
+  update screening_v2.phone_engagements
+     set state            = 'eligible',
+         next_eligible_at = screening_v2.phone_next_window_open(
+                              (screening_v2.phone_ist_date(p_now) + 1)::timestamp at time zone 'Asia/Kolkata') + interval '30 days',
+         version          = version + 1,
+         updated_at       = p_now
+   where id = v_eng;
+end;
 $$;
 
 -- They wait only because the last call broke off: a call they ask for goes out now, a time they name is taken. Never
@@ -635,6 +682,20 @@ begin
      for update of s skip locked
   loop
     v_examined := v_examined + 1;
+    -- ▼ 0269 drop rule
+    -- An interview kept for another call: that call may be going out at this moment. The screening is taken first, so
+    -- nothing is admitted to it while the interview is closed; busy or on a call, it is left for the next pass.
+    if exists (select 1 from screening_v2.phone_call_attempts a
+                 join screening_v2.phone_engagements e on e.id = a.engagement_id and e.session_id = v_row.session_id
+                where a.id = v_row.attempt_id and a.drop_rule is not null) then
+      perform 1 from screening_v2.phone_engagements e where e.id = v_row.engagement_id for update skip locked;
+      if not found or exists (select 1 from screening_v2.phone_engagements e
+                               where e.id = v_row.engagement_id and e.state in ('dialing', 'in_call')) then
+        v_skipped := v_skipped + 1;
+        continue;
+      end if;
+    end if;
+    -- ▲ 0269 drop rule
     -- ▼ 0114 C7 withdrawn
     -- CHECKED FIRST (R9). A candidate who withdrew mid-call (or whose line
     -- was a wrong number) must never be completed and scored: the session
@@ -1538,7 +1599,7 @@ begin
            and screening_v2.phone_cycle_auto_dials(v_att.engagement_id) >= screening_v2.phone_max_dials_per_cycle()
            and not screening_v2.phone_engagement_callback_owed(v_att.engagement_id) then
           v_att.prior_engagement_state := 'eligible';
-          v_redial_at := v_drop_next;
+          v_redial_at := v_drop_next + interval '30 days';
           update screening_v2.phone_call_attempts set drop_rule = 'done'
            where id = case when v_att.session_id = v_drop_last.session_id then v_att.id else v_drop_last.id end;
         else
@@ -2387,8 +2448,10 @@ begin
                          and ap.source <> 'system_deferral'))) then
         v_new_state := 'opted_out'; v_reason := 'candidate_opt_out';
       -- ▼ 0269 drop rule
-      -- The same lost race when the drop left the person waiting for a later call.
-      when p_event_type = 'candidate.opt_out'
+      -- The same lost race when the drop left the person waiting for a later call; and "wrong person" said on a call of
+      -- ours, which nobody may call again either.
+      when (p_event_type = 'candidate.opt_out'
+            or (p_event_type = 'candidate.wrong_number' and v_att.kind <> 'inbound'))
            and p_source = 'internal'
            and v_att.id is not null
            and v_att.engagement_id = v_eng.id
@@ -2396,12 +2459,13 @@ begin
            and v_att.outcome_class = 'disconnected'
            and v_att.drop_rule is not null
            and (p_epoch is null or p_epoch = v_eng.epoch)
-           and v_eng.state in ('eligible', 'scheduled')
+           and v_eng.state in ('eligible', 'scheduled', 'reconnecting')
            and v_att.id = (select a.id from screening_v2.phone_call_attempts a
                             where a.engagement_id = v_eng.id
                             order by a.admitted_at desc, a.attempt_seq desc
                             limit 1) then
-        v_new_state := 'opted_out'; v_reason := 'candidate_opt_out';
+        v_new_state := case when p_event_type = 'candidate.opt_out' then 'opted_out' else 'wrong_number' end;
+        v_reason := case when p_event_type = 'candidate.opt_out' then 'candidate_opt_out' else 'wrong_number' end;
         v_optout_pre_consent := true;   -- every booked slot goes with it
       -- ▲ 0269 drop rule
       -- ▲ 0114 C7-a
@@ -2846,6 +2910,8 @@ begin
        and (p_event_type = 'sip.participant_left'
             -- a break on the line's side is taken up again as before, but never by a fourth call
             or (p_event_type = 'sip.connection_aborted' and v_drop_used)) then
+      -- An answer that is being written at this moment counts: wait for it.
+      perform 1 from screening_v2.call_sessions s where s.id = v_eng.session_id for share;
       v_drop_pos := screening_v2.phone_drop_position(v_eng.session_id, v_drop_percent);
       if v_drop_pos = 'quick'
          and v_new_state = 'reconnecting'            -- inside calling hours
@@ -2875,7 +2941,7 @@ begin
          or (v_new_state in ('awaiting_retry', 'eligible') and v_drop_used and v_drop_slot is null) then
         -- No further call, and there are answers: they are scored, as after any partial interview.
         v_drop_close := true;
-        v_new_state := 'eligible'; v_reason := null; v_defer_at := v_drop_next;
+        v_new_state := 'eligible'; v_reason := null; v_defer_at := v_drop_next + interval '30 days';
       elsif v_new_state = 'awaiting_retry' and v_att.kind = 'reconnect' and v_drop_last.drop_rule = 'quick' then
         -- The quick call was not answered: no second one today.
         if v_drop_slot is not null then
@@ -2893,6 +2959,10 @@ begin
         v_defer_at  := least(v_drop_next, v_drop_slot);
       elsif v_drop_used and v_eng.session_id is not null then
         v_drop_rule := 'done';
+      end if;
+      -- No call of ours any more, also when the scoring is late: it ends the screening long before this day.
+      if v_drop_rule = 'done' then
+        v_defer_at := v_drop_next + interval '30 days';
       end if;
     end if;
   end if;
@@ -2953,8 +3023,10 @@ begin
   if v_drop_close then
     update screening_v2.phone_call_attempts set drop_rule = 'done' where id = v_drop_last.id;
   end if;
-  -- `eligible` has no step to opted_out: it goes through dialing, inside this transaction, as 0199 does.
-  if v_new_state = 'opted_out' and v_eng.state = 'eligible' then
+  -- A waiting person has no step to opted_out (from `eligible`) or wrong_number: it goes through dialing, inside this
+  -- transaction, as 0199 does.
+  if (v_new_state = 'opted_out' and v_eng.state = 'eligible')
+     or (v_new_state = 'wrong_number' and v_eng.state in ('eligible', 'scheduled', 'reconnecting')) then
     update screening_v2.phone_engagements set state = 'dialing', updated_at = p_now where id = v_eng.id;
   end if;
   -- ▲ 0269 drop rule
@@ -4593,6 +4665,13 @@ begin
   if screening_v2.phone_drop_wait(v_eng.id, p_now) then
     v_eng.next_eligible_at := null;
   end if;
+  -- The interview is over and waits only for its score: no call can be promised.
+  if (select a.drop_rule from screening_v2.phone_call_attempts a
+       where a.engagement_id = v_eng.id and a.session_id = v_eng.session_id
+       order by a.admitted_at desc, a.attempt_seq desc
+       limit 1) = 'done' then
+    return 'closed';
+  end if;
   -- ▲ 0269 drop rule
   -- 14. not_yet
   if v_eng.next_eligible_at is not null and p_slot < v_eng.next_eligible_at then
@@ -4710,6 +4789,303 @@ begin
 end;
 $$;
 
+-- commit_phone_question_boundary: 0086, line 109.
+create or replace function screening_v2.commit_phone_question_boundary(
+  p_session_id      uuid,
+  p_question_key    text,
+  p_expected_index  integer,
+  p_source_event_id text,
+  p_turns           jsonb,
+  p_disposition     text default null,
+  p_now             timestamptz default now()
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_sess       screening_v2.call_sessions%rowtype;
+  v_plan       screening_v2.phone_session_plans%rowtype;
+  v_prog       screening_v2.phone_session_progress%rowtype;
+  v_item       jsonb;
+  v_speaker    text;
+  v_text       text;
+  v_count      integer;
+  v_cursor     integer;
+  v_expected   text;
+  v_base       integer;
+  v_updated    integer;
+  v_per_item   boolean;
+begin
+  if p_session_id is null then
+    return jsonb_build_object('status', 'unknown_session');
+  end if;
+
+  select * into v_sess from screening_v2.call_sessions
+   where id = p_session_id for update;
+  if not found then
+    return jsonb_build_object('status', 'unknown_session');
+  end if;
+
+  select * into v_plan from screening_v2.phone_session_plans
+   where session_id = p_session_id;
+  if not found then
+    return jsonb_build_object('status', 'plan_missing');
+  end if;
+
+  if p_source_event_id is null
+     or p_source_event_id !~ '^[A-Za-z0-9_.:-]{1,200}$'
+     or p_question_key is null
+     or p_turns is null
+     or jsonb_typeof(p_turns) <> 'array' then
+    return jsonb_build_object('status', 'invalid_turns');
+  end if;
+  -- 0086: a non-null disposition must be a member of the closed
+  -- vocabulary. Refused BEFORE any write — the API schema gates the same
+  -- enum a round-trip earlier, but the database is the boundary of
+  -- record and defends its own column.
+  if p_disposition is not null and p_disposition not in (
+       'asked_answered', 'volunteered_with_evidence', 'asked_declined',
+       'asked_unanswered', 'not_delivered', 'skipped_bounded') then
+    return jsonb_build_object('status', 'invalid_disposition');
+  end if;
+  v_count := jsonb_array_length(p_turns);
+  if v_count < 2 or v_count > 12 then
+    return jsonb_build_object('status', 'invalid_turns');
+  end if;
+
+  for v_item in select value from jsonb_array_elements(p_turns) loop
+    if jsonb_typeof(v_item) <> 'object' then
+      return jsonb_build_object('status', 'invalid_turns');
+    end if;
+    v_speaker := v_item ->> 'speaker';
+    v_text    := btrim(coalesce(v_item ->> 'text', ''));
+    if v_speaker is null
+       or v_speaker not in ('bot','candidate')
+       or v_text = ''
+       or length(v_text) > 8000 then
+      return jsonb_build_object('status', 'invalid_turns');
+    end if;
+    if v_item ? 'turn_started_at_ms'
+       and v_item ->> 'turn_started_at_ms' is not null
+       and (jsonb_typeof(v_item -> 'turn_started_at_ms') <> 'number'
+            or v_item ->> 'turn_started_at_ms' !~ '^[1-9][0-9]{0,15}$'
+            or (v_item ->> 'turn_started_at_ms')::numeric >= 4102444800000) then
+      return jsonb_build_object('status', 'invalid_turns');
+    end if;
+  end loop;
+
+  if (p_turns -> 0 ->> 'speaker') <> 'bot'
+     or (p_turns -> (v_count - 1) ->> 'speaker') <> 'candidate' then
+    return jsonb_build_object('status', 'invalid_turns');
+  end if;
+
+  select * into v_prog from screening_v2.phone_session_progress
+   where session_id = p_session_id and source_event_id = p_source_event_id;
+  if found then
+    return jsonb_build_object(
+      'status', 'applied',
+      'applied', true,
+      'duplicate', true,
+      'question_key', v_prog.question_key,
+      'question_index', v_prog.question_index,
+      'first_turn_index', v_prog.first_turn_index,
+      'last_turn_index', v_prog.last_turn_index,
+      'cursor', greatest(coalesce(v_sess.current_question_index, 0), 0),
+      'question_count', v_plan.question_count,
+      'plan_complete',
+        greatest(coalesce(v_sess.current_question_index, 0), 0) >= v_plan.question_count);
+  end if;
+
+  if v_sess.status <> 'in_progress' then
+    return jsonb_build_object('status', 'session_not_active',
+                              'session_status', v_sess.status);
+  end if;
+
+  v_cursor := greatest(coalesce(v_sess.current_question_index, 0), 0);
+  if p_expected_index is null or p_expected_index <> v_cursor then
+    return jsonb_build_object('status', 'stale_cursor',
+                              'cursor', v_cursor,
+                              'question_count', v_plan.question_count);
+  end if;
+  if v_cursor >= v_plan.question_count then
+    return jsonb_build_object('status', 'plan_complete',
+                              'cursor', v_cursor,
+                              'question_count', v_plan.question_count);
+  end if;
+  v_expected := v_plan.questions -> v_cursor ->> 'key';
+  if p_question_key <> v_expected then
+    return jsonb_build_object('status', 'key_not_current',
+                              'cursor', v_cursor,
+                              'expected_key', v_expected,
+                              'question_count', v_plan.question_count);
+  end if;
+
+  select coalesce(max(turn_index), -1) + 1 into v_base
+    from screening_v2.transcript_turns where session_id = p_session_id;
+
+  -- ── THE AUTHORSHIP GUARD (0071 / X4b, unchanged) ───────────────────
+  select exists (
+    select 1 from screening_v2.transcript_turns
+     where session_id = p_session_id
+       and source_item_id is not null
+       and coalesce(is_gate, false) = false
+  ) into v_per_item;
+
+  if not v_per_item then
+    insert into screening_v2.transcript_turns
+      (session_id, turn_index, speaker, text, created_at, turn_started_at_ms)
+    select p_session_id,
+           v_base + (t.ord - 1)::integer,
+           t.value ->> 'speaker',
+           btrim(t.value ->> 'text'),
+           p_now,
+           case when t.value ->> 'turn_started_at_ms' is null then null
+                else (t.value ->> 'turn_started_at_ms')::bigint end
+      from jsonb_array_elements(p_turns) with ordinality as t(value, ord);
+  end if;
+
+  -- Progress and cursor advance ALWAYS run — they are the boundary's real
+  -- job. 0086: the row now carries the worker-computed disposition (NULL
+  -- from a caller that measures none).
+  insert into screening_v2.phone_session_progress
+    (session_id, question_key, question_index, source_event_id,
+     first_turn_index, last_turn_index, turn_count, committed_at, disposition)
+  values
+    (p_session_id, p_question_key, v_cursor, p_source_event_id,
+     v_base, v_base + v_count - 1, v_count, p_now, p_disposition);
+
+  update screening_v2.call_sessions
+     set current_question_index = v_cursor + 1
+   where id = p_session_id
+     and coalesce(current_question_index, 0) = v_cursor;
+  get diagnostics v_updated = row_count;
+  if v_updated <> 1 then
+    raise exception 'phone question cursor CAS lost under row lock'
+      using errcode = 'P0001';
+  end if;
+  -- ▼ 0269 drop rule
+  -- The last answer may be written after the hang-up.
+  perform screening_v2.phone_drop_nothing_left(p_session_id, p_now);
+  -- ▲ 0269 drop rule
+
+  return jsonb_build_object(
+    'status', 'applied',
+    'applied', true,
+    'duplicate', false,
+    'question_key', p_question_key,
+    'question_index', v_cursor,
+    'first_turn_index', v_base,
+    'last_turn_index', v_base + v_count - 1,
+    'cursor', v_cursor + 1,
+    'question_count', v_plan.question_count,
+    'plan_complete', (v_cursor + 1) >= v_plan.question_count);
+end;
+$$;
+
+-- commit_phone_question_boundary_with_coverage: 0086, line 325.
+create or replace function screening_v2.commit_phone_question_boundary_with_coverage(
+  p_session_id             uuid,
+  p_question_key           text,
+  p_expected_index         integer,
+  p_source_event_id        text,
+  p_turns                  jsonb,
+  p_covered_question_keys  text[] default '{}'::text[],
+  p_disposition            text default null,
+  p_now                    timestamptz default now()
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_sess screening_v2.call_sessions%rowtype;
+  v_plan screening_v2.phone_session_plans%rowtype;
+  v_key text;
+  v_idx integer;
+  v_cursor integer;
+  v_first integer;
+  v_last integer;
+  v_count integer;
+  v_result jsonb;
+  v_source text;
+begin
+  select * into v_sess from screening_v2.call_sessions
+   where id = p_session_id for update;
+  if not found then return jsonb_build_object('status', 'unknown_session'); end if;
+  select * into v_plan from screening_v2.phone_session_plans
+   where session_id = p_session_id;
+  if not found then return jsonb_build_object('status', 'plan_missing'); end if;
+
+  v_cursor := greatest(coalesce(v_sess.current_question_index, 0), 0);
+  if p_expected_index is null or p_expected_index <> v_cursor then
+    return jsonb_build_object('status', 'stale_cursor', 'cursor', v_cursor,
+      'question_count', v_plan.question_count);
+  end if;
+  if p_covered_question_keys is null or cardinality(p_covered_question_keys) > 3 then
+    return jsonb_build_object('status', 'invalid_coverage');
+  end if;
+
+  -- Validate that every volunteered key is the next contiguous plan key. This
+  -- happens before the base commit so the operation cannot partially apply.
+  if cardinality(p_covered_question_keys) > 0 then
+    for v_idx in 1..cardinality(p_covered_question_keys) loop
+      v_key := p_covered_question_keys[v_idx];
+      if v_key is null or v_key !~ '^[A-Za-z0-9_.:-]{1,100}$' then
+        return jsonb_build_object('status', 'invalid_coverage');
+      end if;
+      if v_key <> ((v_plan.questions -> (v_cursor + v_idx)) ->> 'key') then
+        return jsonb_build_object('status', 'invalid_coverage', 'cursor', v_cursor);
+      end if;
+    end loop;
+  end if;
+
+  v_result := screening_v2.commit_phone_question_boundary(
+    p_session_id, p_question_key, p_expected_index, p_source_event_id,
+    p_turns, p_disposition, p_now
+  );
+  if coalesce(v_result ->> 'status', 'unknown_session') <> 'applied'
+     or coalesce((v_result ->> 'duplicate')::boolean, false) then
+    return v_result;
+  end if;
+
+  v_first := coalesce((v_result ->> 'first_turn_index')::integer, 0);
+  v_last := coalesce((v_result ->> 'last_turn_index')::integer, v_first);
+  v_count := v_last - v_first + 1;
+  for v_idx in 1..coalesce(cardinality(p_covered_question_keys), 0) loop
+    v_key := p_covered_question_keys[v_idx];
+    v_source := left(p_source_event_id || ':coverage:' || md5(v_key), 200);
+    insert into screening_v2.phone_session_progress
+      (session_id, question_key, question_index, source_event_id,
+       first_turn_index, last_turn_index, turn_count, committed_at, disposition)
+    values
+      (p_session_id, v_key, v_cursor + v_idx, v_source,
+       v_first, v_last, v_count, p_now, 'volunteered_with_evidence');
+  end loop;
+
+  if cardinality(p_covered_question_keys) > 0 then
+    -- The base RPC already advanced to v_cursor + 1. Persist the same cursor
+    -- returned to the worker, including the current objective and all coverage.
+    update screening_v2.call_sessions
+       set current_question_index = v_cursor + 1 + cardinality(p_covered_question_keys)
+     where id = p_session_id;
+  end if;
+  -- ▼ 0269 drop rule
+  -- The last answer may be written after the hang-up.
+  perform screening_v2.phone_drop_nothing_left(p_session_id, p_now);
+  -- ▲ 0269 drop rule
+  return jsonb_set(
+    jsonb_set(v_result, '{cursor}', to_jsonb(v_cursor + 1 + coalesce(cardinality(p_covered_question_keys), 0))),
+    '{plan_complete}', to_jsonb(v_cursor + 1 + coalesce(cardinality(p_covered_question_keys), 0) >= v_plan.question_count)
+  );
+exception when unique_violation then
+  return jsonb_build_object('status', 'duplicate', 'duplicate', true,
+    'applied', true, 'cursor', greatest(coalesce(v_sess.current_question_index, 0), 0));
+end;
+$$;
+
 revoke all on function screening_v2.phone_drop_quick_percent() from public, anon, authenticated;
 grant execute on function screening_v2.phone_drop_quick_percent() to service_role;
 revoke all on function screening_v2.phone_drop_position(uuid, integer) from public, anon, authenticated;
@@ -4722,6 +5098,8 @@ revoke all on function screening_v2.phone_drop_session_held(uuid, uuid, timestam
 grant execute on function screening_v2.phone_drop_session_held(uuid, uuid, timestamptz) to service_role;
 revoke all on function screening_v2.phone_session_gate_stale(uuid, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.phone_session_gate_stale(uuid, timestamptz) to service_role;
+revoke all on function screening_v2.phone_drop_nothing_left(uuid, timestamptz) from public, anon, authenticated;
+grant execute on function screening_v2.phone_drop_nothing_left(uuid, timestamptz) to service_role;
 revoke all on function screening_v2.phone_drop_wait(uuid, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.phone_drop_wait(uuid, timestamptz) to service_role;
 revoke all on function screening_v2.phone_attempt_score_suppression(uuid) from public, anon, authenticated;
@@ -4749,5 +5127,9 @@ revoke all on function screening_v2.whatsapp_book_check(uuid, timestamptz, boole
 grant execute on function screening_v2.whatsapp_book_check(uuid, timestamptz, boolean, timestamptz) to service_role;
 revoke all on function screening_v2.whatsapp_natural_ack_code(uuid, boolean, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.whatsapp_natural_ack_code(uuid, boolean, timestamptz) to service_role;
+revoke all on function screening_v2.commit_phone_question_boundary(uuid, text, integer, text, jsonb, text, timestamptz) from public, anon, authenticated;
+grant execute on function screening_v2.commit_phone_question_boundary(uuid, text, integer, text, jsonb, text, timestamptz) to service_role;
+revoke all on function screening_v2.commit_phone_question_boundary_with_coverage(uuid, text, integer, text, jsonb, text[], text, timestamptz) from public, anon, authenticated;
+grant execute on function screening_v2.commit_phone_question_boundary_with_coverage(uuid, text, integer, text, jsonb, text[], text, timestamptz) to service_role;
 
 notify pgrst, 'reload schema';

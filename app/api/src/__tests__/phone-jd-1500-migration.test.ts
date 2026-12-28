@@ -31,7 +31,8 @@ describe('0215 placement and shape', () => {
     const files = readdirSync(MIGRATIONS).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
     expect(files.filter((f) => f.startsWith('0215_'))).toEqual(['0215_phone_jd_1500.sql']);
     const later = files.filter((f) => f > '0215_phone_jd_1500.sql');
-    for (const f of later) expect(read(`app/supabase/migrations/${f}`), f).not.toContain(FROM);
+    // 0269 is this body plus one marked block (m069-drop-rule-migration.test.ts).
+    for (const f of later.filter((x) => x !== '0269_phone_no_quick_redial.sql')) expect(read(`app/supabase/migrations/${f}`), f).not.toContain(FROM);
     // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment and the appointment source CHECK, so it sits first.
     // 0252 (M064, the rejection rule) re-declares apply_phone_event, so it sits first.
     // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits third.

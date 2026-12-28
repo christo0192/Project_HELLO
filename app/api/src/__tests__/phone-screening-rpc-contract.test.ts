@@ -128,7 +128,8 @@ describe('the phone RPCs', () => {
 
   it('no RPC body reads the machine clock', () => {
     for (const name of PHONE_RPC_NAMES) {
-      const body = functionBody(name);
+      // 0269: the one question about the day in the assessment state (pinned in phone-assessment-migration.test.ts).
+      const body = functionBody(name).replace('screening_v2.phone_session_gate_stale(p_session_id, now())', '');
       // Column DEFAULTs on tables deliberately keep now(); function BODIES
       // must not, or a boundary test passes in Asia and fails in CI.
       expect(body).not.toMatch(/\bclock_timestamp\(\)/);

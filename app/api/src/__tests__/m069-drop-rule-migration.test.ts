@@ -20,11 +20,14 @@ const HELPERS = [
   'phone_drop_quick_percent', 'phone_drop_position', 'phone_cycle_auto_dials', 'phone_drop_earlier',
   'phone_drop_session_held', 'phone_session_gate_stale', 'phone_drop_wait',
 ];
+/** Called where an answer is written: with the last one, no call follows any more. */
+const WRITER = 'phone_drop_nothing_left';
 const REDECLARED = [
   'phone_attempt_score_suppression', 'phone_session_callback_leg', 'get_phone_assessment_state',
   'finalize_phone_partial_sessions', 'work_probe_phone', 'reclaim_phone_attempt_leases', 'apply_phone_event',
   'confirm_candidate_voice_callback', 'schedule_phone_appointment', 'phone_callback_press', 'whatsapp_tap_press',
-  'whatsapp_book_check', 'whatsapp_natural_ack_code',
+  'whatsapp_book_check', 'whatsapp_natural_ack_code', 'commit_phone_question_boundary',
+  'commit_phone_question_boundary_with_coverage',
 ];
 /** Declared by the migration of the chat's "call me", which may land before or after this one. */
 const OPTIONAL = ['whatsapp_now_fits'].filter((fn) => FILES.slice(0, AT).some((f) => declarations(f.sql, fn).length > 0));
@@ -32,8 +35,8 @@ const ALL = [...REDECLARED, ...OPTIONAL];
 const declared = [...SQL.matchAll(/^create or replace function screening_v2\.(\w+)\(/gm)].map((m) => m[1]!);
 
 describe('0269: no call straight back', () => {
-  it('declares its seven helpers and re-declares these functions, each once', () => {
-    expect([...declared].sort()).toEqual([...HELPERS, ...ALL].sort());
+  it('declares its eight helpers and re-declares these functions, each once', () => {
+    expect([...declared].sort()).toEqual([...HELPERS, WRITER, ...ALL].sort());
   });
 
   it.each(ALL)('%s is the body before it plus marked blocks', (fn) => {
@@ -63,6 +66,11 @@ describe('0269: no call straight back', () => {
       expect(body, fn).toMatch(/language sql\nstable\nsecurity definer\nset search_path = pg_catalog, screening_v2\nas/);
       expect(code(body), fn).not.toMatch(/\b(insert|update|delete)\b|\bfor (no key )?(update|share)\b/i);
     }
+    // The one that writes is called with the session locked, and every other path takes the engagement first: it may not wait.
+    const writer = code(declarations(SQL, WRITER)[0]!);
+    expect(writer).toMatch(/security definer\nset search_path = pg_catalog, screening_v2\nas/);
+    expect(writer.match(/\bfor update\b/g)).toHaveLength(1);
+    expect(writer).toMatch(/from screening_v2\.phone_engagements e\b[^;]*for update skip locked;/);
     for (const fn of declared) {
       expect(SQL, fn).toMatch(new RegExp(`revoke all on function screening_v2\\.${fn}\\([^)]*\\)\\s+from public, anon, authenticated`));
       const granted = new RegExp(`grant execute on function screening_v2\\.${fn}\\([^)]*\\)\\s+to service_role;`).test(SQL);
@@ -80,8 +88,8 @@ describe('0269: no call straight back', () => {
 
   it('is checked on production, and its assertions and races run in CI', () => {
     const tokens = driftTokens();
-    for (const fn of ALL) expect(tokens(fn), fn).toContain('0269 drop rule');
-    for (const fn of HELPERS) expect(tokens(fn).some((token) => declarations(SQL, fn)[0]!.includes(token)), fn).toBe(true);
+    for (const fn of ALL) expect(tokens(fn), fn).toContain('0269 drop');
+    for (const fn of [...HELPERS, WRITER]) expect(tokens(fn).some((token) => declarations(SQL, fn)[0]!.includes(token)), fn).toBe(true);
     const suite = read(path.resolve(supabaseDir, '../../scripts/supabase-test.sh'));
     expect(suite).toMatch(/bash scripts\/test-m069-drop-rule\.sh 2>&1/);
     expect(suite).toMatch(/bash scripts\/test-m069-drop-rule\.sh race 2>&1/);

@@ -32,6 +32,7 @@ import {
   MIGRATION_0254,
   MIGRATION_0256,
   functionBody,
+  withoutDropRule,
   withoutInboundBlocks,
   functionParameters,
 } from './support/phone-migration.js';
@@ -150,7 +151,8 @@ describe('0113 E4 — every lifted body is its source plus additions only', () =
       const newest = declares(M0256) ? M0256 : declares(M0254) ? M0254 : declares(M0252) ? M0252 : declares(M0195) ? M0195 : declares(M0168) ? M0168 : declares(M0125) ? M0125 : declares(M0114) ? M0114 : M0113;
       // 0257 (requests on an inbound screening) re-declares confirm_candidate_voice_callback from
       // 0113 plus marked blocks: without them it is still that body.
-      const live = lf(functionBody(lift.name));
+      // 0269 (no call straight back) re-declares both plus marked blocks: without them likewise.
+      const live = withoutDropRule(lf(functionBody(lift.name)));
       const got = lift.name === 'confirm_candidate_voice_callback' ? withoutInboundBlocks(live) : live;
       expect(got).toBe(bodyIn(newest, lift.name).slice(0, -'\n$$;'.length));
     });

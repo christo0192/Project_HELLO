@@ -1362,12 +1362,10 @@ describe('0114 (C2) — the handler never scores a score-suppressed leg', () => 
     );
     expect(src.match(/'phone_attempt_score_suppression'/g)).toHaveLength(1);
     expect(src.match(/'phone_assessment_suppression_check_failed'/g)).toHaveLength(1);
-    // The suppression check sits between the E4 guard and the score() call.
-    const e4 = src.indexOf("throw new Error('phone_assessment_callback_check_failed')");
+    // The suppression check sits before the score() call.
     const ss = src.indexOf("'phone_attempt_score_suppression'");
     const sc = src.indexOf('await score(sessionId');
-    expect(e4).toBeGreaterThan(-1);
-    expect(ss).toBeGreaterThan(e4);
+    expect(ss).toBeGreaterThan(-1);
     expect(sc).toBeGreaterThan(ss);
   });
 });

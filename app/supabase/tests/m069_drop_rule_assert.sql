@@ -49,6 +49,19 @@ begin
   return s;
 end;
 $$;
+-- The worker writes the answer to question p_i (counted from 0), with p_more later ones answered along with it.
+create function _m069.answers(p_s uuid, p_i integer, p_more integer, p_t timestamptz) returns jsonb language sql as $$
+  select case when p_more is null
+    then screening_v2.commit_phone_question_boundary(p_s, 'k' || p_i + 1, p_i, 'm069-' || p_i, x.t, 'asked_answered', p_t)
+    else screening_v2.commit_phone_question_boundary_with_coverage(p_s, 'k' || p_i + 1, p_i, 'm069-' || p_i, x.t,
+           array(select 'k' || p_i + 1 + g from generate_series(1, p_more) g), 'asked_answered', p_t) end
+    from (select '[{"speaker":"bot","text":"Question?"},{"speaker":"candidate","text":"fixture"}]'::jsonb t) x; $$;
+-- A thread of theirs in the chat.
+create function _m069.chat(p_e uuid) returns uuid language sql as $$
+  insert into screening_v2.whatsapp_threads (application_link_id, candidate_id, lane, recipient_sha256,
+                                             last_outbound_at, last_activity_at, created_at, updated_at)
+  select g.application_link_id, g.candidate_id, 'warm', screening_v2.sha256_hex(c.phone_e164), _m069.at(-1), _m069.at(-1), _m069.at(-1), _m069.at(-1)
+    from screening_v2.phone_engagements g join screening_v2.candidates c on c.id = g.candidate_id where g.id = p_e returning id; $$;
 -- A whole call: out at p_t, agreed after 30 s, p_pos questions behind them, hung up after five minutes.
 create function _m069.talk(p_e uuid, p_kind text, p_t timestamptz, p_pos integer, p_q integer default 9,
                            p_event text default 'sip.participant_left') returns uuid language plpgsql as $$
@@ -80,7 +93,8 @@ $$;
 create function _m069.now_at(p_e uuid) returns text language sql stable as $$
   select e.state || ' ' || coalesce((select a.drop_rule from screening_v2.phone_call_attempts a
                                       where a.engagement_id = e.id order by a.attempt_seq desc limit 1), '-')
-         || case when e.next_eligible_at = _m069.tomorrow(e.updated_at) then ' tomorrow' else '' end
+         || case e.next_eligible_at when _m069.tomorrow(e.updated_at) then ' tomorrow'
+                                    when _m069.tomorrow(e.updated_at) + interval '30 days' then ' closed' else '' end
     from screening_v2.phone_engagements e where e.id = p_e; $$;
 create function _m069.marks(p_e uuid) returns text language sql stable as $$
   select string_agg(coalesce(a.drop_rule, '-'), ' ' order by a.attempt_seq)
@@ -130,7 +144,7 @@ begin
     n := n + 1; e := _m069.fx('b' || n, 'eligible', n);
     a := _m069.talk(e, 'initial', _m069.at(0), x.pos, x.q);
     perform _m069.is('B ' || x.pos || '/' || x.q, _m069.now_at(e),
-      case x.want when 'quick' then 'reconnecting quick' else 'eligible ' || x.want || ' tomorrow' end);
+      case x.want when 'quick' then 'reconnecting quick' when 'done' then 'eligible done closed' else 'eligible ' || x.want || ' tomorrow' end);
     perform _m069.chk('B charge ' || x.pos || '/' || x.q, (_m069.eng(e)).reconnects_used = (x.want = 'quick')::integer
       and (_m069.att(a)).outcome_class = 'disconnected' and (_m069.eng(e)).session_id is not null, _m069.st(e));
     for i in 6..36 loop    -- the rest of the day, every 20 minutes
@@ -214,7 +228,13 @@ begin
   perform _m069.must('C second hang-up', _m069.post(b, 'sip.participant_left', _m069.at(1, 300), null, 'reconciliation'));
   perform _m069.is('C second day', _m069.now_at(e), 'eligible next_day tomorrow');
   a := _m069.talk(e, 'initial', _m069.at(2), 5);
-  perform _m069.is('C third call', _m069.marks(e) || ' / ' || _m069.now_at(e), 'next_day next_day done / eligible done tomorrow');
+  perform _m069.is('C third call', _m069.marks(e) || ' / ' || _m069.now_at(e), 'next_day next_day done / eligible done closed');
+  -- nobody has scored it yet: no fourth call, on whatever day the sweep comes, and the chat promises none
+  t := _m069.chat(e);
+  perform _m069.chk('C no fourth call before the score', not _m069.due(e, _m069.at(3)) and not _m069.due(e, _m069.at(9)), _m069.st(e));
+  perform _m069.is('C the chat then', screening_v2.whatsapp_book_check(t, _m069.at(3, 7200), false, _m069.at(3)) || ' '
+    || screening_v2.whatsapp_natural_ack_code(t, false, _m069.at(3)) || ' ' || screening_v2.whatsapp_tap_press(t, _m069.at(3)), 'closed nat_none soon');
+  perform _m069.chk('C nor does a tap bring one', not _m069.due(e, _m069.at(3, 60)));
   r := _m069.sweep(e, _m069.at(2, 600));
   perform _m069.chk('C scored', r->>'covered' = '5' and r->>'total' = '9' and r->>'score_suppressed' = 'false'
     and r->>'callback_booked' = 'false' and r->>'transitioned' = 'true' and r->>'never_started' = 'false', r::text);
@@ -243,6 +263,82 @@ begin
   n := n + 1; e := _m069.fx('c' || n, 'eligible', n); a := _m069.talk(e, 'initial', _m069.at(0), 0, 1);
   perform _m069.pos((_m069.eng(e)).session_id, 1);
   perform _m069.chk('C late last answer', (_m069.att(a)).drop_rule = 'next_day' and _m069.sweep(e, _m069.at(0, 600)) is not null);
+
+  -- written by the worker: the quick or the next call is not placed any more, and the interview is scored
+  for x in select * from (values (8, 9, 0, 'quick'), (6, 9, 2, 'quick'), (0, 1, 0, 'next_day')) c(pos, q, more, had) loop
+    n := n + 1; e := _m069.fx('c' || n, 'eligible', n); a := _m069.talk(e, 'initial', _m069.at(0), x.pos, x.q); s := (_m069.eng(e)).session_id;
+    if x.q > 1 then
+      begin
+        r := _m069.answers(s, x.pos, case when x.more = 0 then null else x.more - 1 end, _m069.at(0, 302));
+        perform _m069.is('C one still open', case when x.more = 0 then 'quick' else (_m069.att(a)).drop_rule end, 'quick');
+        perform _m069.undo();
+      exception when sqlstate 'M0690' then null; end;
+    end if;
+    perform _m069.is('C marked', (_m069.att(a)).drop_rule, x.had);
+    r := _m069.answers(s, x.pos, case when x.more = 0 then null else x.more end, _m069.at(0, 302));
+    perform _m069.chk('C written', r->>'status' = 'applied' and r->>'plan_complete' = 'true', r::text);
+    perform _m069.is('C nothing left to ask', _m069.now_at(e), 'eligible done closed');
+    perform _m069.chk('C no call any more', not _m069.due(e, _m069.at(0, 400)) and not _m069.due(e, _m069.at(1)), _m069.st(e));
+    r := _m069.sweep(e, _m069.at(0, 600));
+    perform _m069.chk('C all answers scored', r->>'covered' = r->>'total' and r->>'score_suppressed' = 'false', r::text);
+    perform _m069.scored(e, _m069.at(0, 700));
+    perform _m069.is('C completed', (_m069.eng(e)).state, 'completed');
+  end loop;
+  -- while the call is still up nothing is decided, and without a mark the hang-up is the old one
+  n := n + 1; e := _m069.fx('c' || n, 'eligible', n); b := _m069.call(e, 'initial', _m069.at(0)); s := _m069.agree(b, _m069.at(0, 30), 1);
+  perform _m069.pct(null);
+  r := _m069.answers(s, 0, null, _m069.at(0, 60));
+  perform _m069.chk('C on the call', (_m069.eng(e)).state = 'in_call' and (_m069.att(b)).drop_rule is null, _m069.st(e));
+  n := n + 1; e := _m069.fx('c' || n, 'eligible', n); a := _m069.talk(e, 'initial', _m069.at(0), 8);
+  r := _m069.answers((_m069.eng(e)).session_id, 8, null, _m069.at(0, 302));
+  perform _m069.is('C unmarked', _m069.now_at(e), 'reconnecting -');
+  perform _m069.pct(50);
+
+  -- agrees to the notice and hangs up before the first answer, on three days: three calls, then the end a screening
+  -- without an answer has today (v = that end, with the switch off)
+  v := null;
+  for i in 0..1 loop
+    n := n + 1; e := _m069.fx('c' || n, 'eligible', n);
+    if i = 0 then
+      perform _m069.pct(null);
+      a := _m069.talk(e, 'initial', _m069.at(0), 0); w := _m069.at(0, 7200);
+    else
+      perform _m069.pct(50);
+      for q in 0..2 loop
+        perform _m069.chk('C the call of day ' || q, q = 0 or _m069.due(e, _m069.at(q)), _m069.st(e));
+        a := _m069.talk(e, 'initial', _m069.at(q), 0);
+        perform _m069.chk('C none the same day', not _m069.due(e, _m069.at(q, 20000)));
+      end loop;
+      perform _m069.is('C three days', _m069.marks(e), 'next_day next_day done');
+      perform _m069.chk('C no fourth', not _m069.due(e, _m069.at(3)) and not _m069.due(e, _m069.at(8)));
+      w := _m069.at(2, 7200);
+    end if;
+    r := _m069.sweep(e, w); s := (_m069.eng(e)).session_id;
+    insert into screening_v2.assessments (session_id, candidate_id, overall_score, recommendation, summary, raw, provenance, source,
+                                          evidence_grade, evidence_reason, evidence_answered, evidence_planned)
+    select s, z.candidate_id, null, 'hold', 'fixture', '{}'::jsonb,
+           '{"schema_version":1,"provider":"anthropic","requestedModel":"claude-sonnet-4-20250514","workload":"scoring","prompt_template_version":"2026-07-28.1","timestamp":"2026-07-28T12:00:00Z"}'::jsonb,
+           'phone', 'insufficient', 'no_candidate_speech', 0, 9
+      from screening_v2.call_sessions z where z.id = s;
+    perform _m069.must('C no answers', screening_v2.apply_phone_event('internal', 'assessment.completed', null, e, 'm069:' || s::text, null, null, w));
+    r := (r - 'session_id' - 'attempt_id' - 'engagement_id') || (screening_v2.relabel_zero_answer_phone_engagement(e, md5('m069:owner')::uuid, w) - 'engagement_id' - 'session_id');
+    r := r || (select jsonb_build_object('state', g.state, 'reason', g.state_reason, 'over', g.terminal_at is not null, 'session', z.status || '/' || z.terminal_reason, 'candidate', c.status)
+            from screening_v2.phone_engagements g join screening_v2.call_sessions z on z.id = g.session_id join screening_v2.candidates c on c.id = g.candidate_id where g.id = e);
+    perform _m069.is('C ends as without an answer today', r::text, coalesce(v, r::text)); v := r::text;
+  end loop;
+  perform _m069.chk('C that end', r @> '{"never_started": true, "state": "failed", "reason": "screening_abandoned", "over": true}', r::text);
+  perform _m069.chk('C nothing stays open', not exists (select 1 from screening_v2.call_sessions z where z.candidate_id = (_m069.eng(e)).candidate_id
+    and z.status in ('created', 'waiting', 'in_progress')) and (select count(*) from screening_v2.phone_call_attempts z where z.engagement_id = e) = 3);
+  -- the same when no interview was ever opened: the dial limit ends it, without a fourth call
+  n := n + 1; e := _m069.fx('c' || n, 'eligible', n);
+  for q in 0..2 loop
+    b := _m069.call(e, 'initial', _m069.at(q)); perform _m069.must('C notice', _m069.post(b, 'disclosure.delivered', _m069.at(q, 20)));
+    perform _m069.must('C gone', _m069.post(b, 'sip.participant_left', _m069.at(q, 40), null, 'reconciliation'));
+    perform _m069.is('C no interview', _m069.now_at(e) || ' ' || coalesce((_m069.eng(e)).session_id::text, 'none'), 'eligible next_day tomorrow none');
+  end loop;
+  r := screening_v2.admit_phone_attempt(e, 'initial', 'm069-out', 180, _m069.at(3));
+  perform _m069.chk('C closed instead of a fourth call', r->>'reason' = 'dial_limit_reached' and (_m069.eng(e)).state = 'abandoned_no_answer'
+    and (select count(*) from screening_v2.phone_call_attempts z where z.engagement_id = e) = 3, r::text);
 
   -- five days, longer for a booked slot
   n := n + 1; e := _m069.fx('c' || n, 'eligible', n); a := _m069.talk(e, 'initial', _m069.at(0), 3);
@@ -392,6 +488,7 @@ begin
     perform _m069.chk('E over after ' || v, (_m069.eng(e)).state = 'eligible' and (_m069.eng(e)).terminal_at is null
       and (_m069.eng(e)).next_eligible_at >= _m069.tomorrow(_m069.at(2)) and _m069.marks(e) like '%done%' and _m069.marks(e) not like '%done%done%',
       _m069.st(e) || ' ' || _m069.marks(e));
+    perform _m069.chk('E no fourth before the sweep', not _m069.due(e, _m069.at(3)) and not _m069.due(e, _m069.at(9)), _m069.st(e));
     perform _m069.chk('E nothing is said about a wait', not screening_v2.phone_drop_wait(e, _m069.at(2, 1300)));
     r := _m069.sweep(e, _m069.at(2, 1500));
     perform _m069.chk('E scored after ' || v, r->>'score_suppressed' = 'false' and r->>'transitioned' = 'true', coalesce(r::text, 'left alone'));
@@ -403,6 +500,19 @@ begin
   update screening_v2.phone_engagements set no_answer_limit = 1 where id = e;
   b := _m069.missed(e, 'initial', _m069.at(1));
   perform _m069.chk('E budget', (_m069.eng(e)).state = 'eligible' and _m069.marks(e) = 'done -' and _m069.sweep(e, _m069.at(1, 600)) is not null, _m069.st(e));
+  -- three calls they asked for and did not answer: they are charged as today, and the answers are scored
+  n := n + 1; e := _m069.fx('e' || n, 'eligible', n); a := _m069.talk(e, 'initial', _m069.at(0), 4); t := _m069.chat(e);
+  for i in 0..2 loop
+    w := _m069.at(i, 7200);
+    perform _m069.is('E asked', screening_v2.whatsapp_tap_press(t, w), 'stamped');
+    b := _m069.missed(e, 'initial', w + interval '1 second');
+    perform _m069.chk('E asked, not ours', (_m069.att(b)).requested_by is not null and screening_v2.phone_cycle_auto_dials(e) = 1, to_jsonb(_m069.att(b))::text);
+  end loop;
+  perform _m069.chk('E asked three times', (_m069.eng(e)).terminal_at is null and _m069.marks(e) = 'done - - -' and not _m069.due(e, _m069.at(3)), _m069.st(e) || _m069.marks(e));
+  r := _m069.sweep(e, _m069.at(2, 7900));
+  perform _m069.chk('E asked: scored', r->>'covered' = '4' and r->>'score_suppressed' = 'false', coalesce(r::text, 'left alone'));
+  perform _m069.scored(e, _m069.at(2, 8000));
+  perform _m069.is('E asked: ends as a partial', (_m069.eng(e)).state, 'completed');
   -- with nothing kept, the end is the old one
   n := n + 1; e := _m069.fx('e' || n, 'eligible', n); update screening_v2.phone_engagements set no_answer_limit = 1 where id = e;
   b := _m069.missed(e, 'initial', _m069.at(0));
@@ -468,7 +578,7 @@ begin
   perform _m069.is('E line broke', _m069.now_at(e), 'reconnecting -');
   a := _m069.talk(e, 'reconnect', _m069.at(0, 600), 2, 9, 'sip.connection_aborted');
   a := _m069.talk(e, 'reconnect', _m069.at(0, 1200), 2, 9, 'sip.connection_aborted');
-  perform _m069.is('E line broke three times', _m069.now_at(e), 'eligible done tomorrow');
+  perform _m069.is('E line broke three times', _m069.now_at(e), 'eligible done closed');
 
   -- switched off with somebody waiting: kept, called, and ended as before
   n := n + 1; e := _m069.fx('e' || n, 'eligible', n); a := _m069.talk(e, 'initial', _m069.at(0), 4); s := (_m069.eng(e)).session_id;
@@ -489,6 +599,25 @@ begin
       and (select status || '/' || terminal_reason from screening_v2.call_sessions where id = s) = 'cancelled/candidate_opt_out'
       and exists (select 1 from screening_v2.phone_suppressions p where p.candidate_id = (_m069.eng(e)).candidate_id), _m069.st(e));
   end loop;
+  -- "wrong person" as late: waiting, with a slot, before the quick call. Not called again and nothing scored
+  foreach v in array array['wait', 'slot', 'quick'] loop
+    n := n + 1; e := _m069.fx('f' || n, 'eligible', n); b := _m069.call(e, 'initial', _m069.at(0)); s := _m069.agree(b, _m069.at(0, 30), 9);
+    perform _m069.said(s, false); perform _m069.pos(s, case when v = 'quick' then 6 else 2 end);
+    if v = 'slot' then perform _m069.slot(e, _m069.at(1)); end if;
+    perform _m069.must('F drop', _m069.post(b, 'sip.participant_left', _m069.at(0, 300), null, 'reconciliation'));
+    perform _m069.is('F drop', (_m069.eng(e)).state, case v when 'wait' then 'eligible' when 'slot' then 'scheduled' else 'reconnecting' end);
+    perform _m069.must('F late wrong person', _m069.post(b, 'candidate.wrong_number', _m069.at(0, 302)));
+    perform _m069.chk('F late wrong person', (_m069.eng(e)).state = 'wrong_number' and (_m069.eng(e)).terminal_at is not null and _m069.live_slots(e) = 0
+      and (select status || '/' || terminal_reason from screening_v2.call_sessions where id = s) = 'cancelled/wrong_number'
+      and exists (select 1 from screening_v2.phone_suppressions p where p.candidate_id = (_m069.eng(e)).candidate_id and p.reason = 'wrong_number')
+      and _m069.sweep(e, _m069.at(0, 600)) is null and not _m069.due(e, _m069.at(1)), _m069.st(e));
+  end loop;
+  -- on a call they placed it means only that somebody else rang: as before
+  n := n + 1; e := _m069.fx('E' || n, 'eligible', n); b := _m069.ring('E', n, true); perform _m069.agree(b, _m069.at(0, 30), 9);
+  perform _m069.must('F drop', _m069.post(b, 'sip.participant_left', _m069.at(0, 300), null, 'reconciliation'));
+  r := _m069.post(b, 'candidate.wrong_number', _m069.at(0, 302));
+  perform _m069.chk('F wrong person on their call', r->>'status' = 'ignored' and (_m069.eng(e)).terminal_at is null
+    and not exists (select 1 from screening_v2.phone_suppressions p where p.candidate_id = (_m069.eng(e)).candidate_id), r::text || _m069.st(e));
   -- on the second day: refused the notice, "not interested", "do not call", wrong number. Nothing is scored
   foreach v in array array['disclosure.refused', 'candidate.not_interested', 'candidate.opt_out', 'candidate.wrong_number'] loop
     n := n + 1; e := _m069.fx('f' || n, 'eligible', n); a := _m069.talk(e, 'initial', _m069.at(0), 4); s := (_m069.eng(e)).session_id;
@@ -527,6 +656,9 @@ begin
       and (select prosecdef and provolatile = 's' and proconfig = '{"search_path=pg_catalog, screening_v2"}' from pg_proc where oid = x.oid));
   end loop;
   perform _m069.chk('G seven helpers', q = 7, q::text);
+  perform _m069.chk('G the writer', (select prosecdef and has_function_privilege('service_role', p.oid, 'execute')
+      and not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute')
+      from pg_proc p where p.oid = 'screening_v2.phone_drop_nothing_left(uuid, timestamptz)'::regprocedure));
   foreach i in array array[0, 102, -1] loop
     begin
       perform _m069.pct(i); raise exception 'm069: G % was taken', i;
@@ -584,6 +716,9 @@ begin
   else o := o || (_m069.post(a, case when p_what like '%broke%' then 'sip.connection_aborted' else 'sip.participant_left' end, _m069.at(0, i), null,
                              case when p_what like '%broke%' then 'livekit_webhook' else 'reconciliation' end) - 'event_id')::text; end if;
   o := o || _m069.image(e);
+  if p_what like '%answer%' then
+    o := o || _m069.answers(s, 6, null, _m069.at(0, i + 1))::text || _m069.answers(s, 7, 1, _m069.at(0, i + 2))::text || _m069.image(e);
+  end if;
   if p_what like '%no%' then o := o || (_m069.post(a, 'candidate.opt_out', _m069.at(0, i + 2)) - 'event_id')::text || _m069.image(e); end if;
   if p_what like '%again%' then
     for i in 1..3 loop
@@ -624,7 +759,7 @@ do $$
 declare w text; v_live text; v_old text; v_on text; n integer := 1900; k integer := 0; d integer := 0; i integer;
 begin
   foreach w in array array['drop', 'drop half', 'drop all', 'drop late', 'drop broke', 'drop again', 'drop half miss', 'drop half lost', 'drop no',
-                           'drop late no', 'slot drop', 'slot drop half', 'slot drop no', 'crash', 'confirm', 'defer', 'abort', 'drop miss'] loop
+                           'drop late no', 'slot drop', 'slot drop half', 'slot drop no', 'crash', 'confirm', 'defer', 'abort', 'drop miss', 'drop half answer', 'slot drop half answer'] loop
     n := n + 1;
     begin v_live := _m069.story(w, n); raise exception using errcode = 'M0690'; exception when sqlstate 'M0690' then null; end;
     begin
@@ -645,7 +780,7 @@ begin
       if v_on <> v_live then d := d + 1; end if;
     end if;
   end loop;
-  perform _m069.chk('A bodies compared', k in (13, 14), k::text);
+  perform _m069.chk('A bodies compared', k in (15, 16), k::text);
   perform _m069.chk('A the comparison can fail', d = 1, d::text);
   raise notice 'M069 PASS: % functions, % stories with the switch off', k, n - 1900;
 end;

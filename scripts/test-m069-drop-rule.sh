@@ -108,8 +108,9 @@ begin
   if p_pair = 'drop,drop' then
     perform _m069.chk(p_pair || ' decided once', a.drop_rule = 'quick' and e.state = 'reconnecting' and e.reconnects_used = 1, _m069.st(e.id));
   elsif p_pair = 'drop,answer' then
+    -- Whichever comes first, both know of each other: the quick call is not placed.
     perform _m069.chk(p_pair || ' the answer is in', (select current_question_index from screening_v2.call_sessions where id = e.session_id) = 9);
-    perform _m069.chk(p_pair || ' decided once', a.drop_rule in ('quick', 'done'), to_jsonb(a)::text);
+    perform _m069.chk(p_pair || ' no call any more', a.drop_rule = 'done' and e.state = 'eligible' and e.next_eligible_at > _m069.at(9), _m069.st(e.id));
     r := _m069.sweep(e.id, _m069.at(0, 7200));
     perform _m069.chk(p_pair || ' scored', r->>'covered' = '9' and r->>'score_suppressed' = 'false', r::text);
   elsif p_pair = 'drop,tap' then
@@ -169,6 +170,8 @@ open_first() {
   wait "$holder" || fail "$first (open) then $second: $(cat "$WORK/first")"
   wait "$waiter" || fail "$first (open) then $second: $(cat "$WORK/second")"
   held "$pair"
+  # The call is admitted first: the interview must not be closed under it.
+  case "$pair $first $result" in 'finish,admit admit in_progress/1 '*) ;; 'finish,admit admit '*) fail "admit (open) then finish: $result" ;; esac
   log "ok: $first still open, $second arrives: $(head -1 "$WORK/first") / $(cat "$WORK/second") -> $result"
 }
 together() {
