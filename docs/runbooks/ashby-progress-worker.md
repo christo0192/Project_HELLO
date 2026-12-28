@@ -24,8 +24,8 @@ Each pass:
    that runs records the passes skipped before it (`scanner_paused`, see section 5).
 2. **Claims** up to `ASHBY_PROGRESS_BATCH_SIZE` (10) due rows through `claim_ashby_progress_due`:
    it first seeds a progress row for every link that has none, then takes due rows
-   `FOR UPDATE SKIP LOCKED` in `next_check_at` order and moves them to the end of a lease longer
-   than the pass. Two machines never read the same application at once.
+   `FOR UPDATE SKIP LOCKED` in `next_check_at` order and holds them (`leased_until`, 0263) for a
+   lease longer than the pass. A held row still counts as due in the overview. Two machines never read the same application at once.
 3. **Reads**, at most about 2 Ashby calls a second (`ASHBY_PROGRESS_MIN_CALL_INTERVAL_MS`, 500).
    Each call has its own budget, retries and any `Retry-After` wait included: 20 s
    (`CALL_BUDGET_MS`), or half the pass deadline if that is less, and never past the pass deadline.
@@ -93,8 +93,8 @@ the signal worker (`processAshbySignal`), through `nudge_ashby_application_progr
   application HIKU never imported, about 9 ms for one it did.
 - **What it writes.** `ashby_application_progress` only. A missing row is created due now, as the
   claim seeds one (`created`); a row due later is moved to now (`marked`); a row already due is left
-  alone (`already_due`). `next_check_at` only ever moves earlier, and nothing else on the row
-  changes (not the stored state, the attempts, the error code or `updated_at`). A link the coverage
+  alone (`already_due`). `next_check_at` only ever moves earlier, a lease on the row ends (answered
+  as `marked`), and nothing else on the row changes (not the stored state, the attempts, the error code or `updated_at`). A link the coverage
   rule leaves out (erasure, an ended link with no candidate, a restriction) is never nudged
   (`not_covered`). An application Ashby no longer had (`application_not_found`, never due) is due
   once more: the webhook is proof it exists.
@@ -104,8 +104,8 @@ the signal worker (`processAshbySignal`), through `nudge_ashby_application_progr
   `refused` (a code only, never an id) and skips nudges on that machine for 30 s
   (`PROGRESS_NUDGE_FAILURE_BACKOFF_MS`), so a webhook storm cannot pile onto a sick database. A
   skipped nudge costs freshness only: the cadence still reads the application.
-- **A row being read.** A nudge that lands while a pass is reading that application moves the row to
-  now: the read in flight may predate the move, so it is refused (`lease_lost` on the run) and the
+- **A row being read.** A nudge that lands while a pass is reading that application ends its lease:
+  the read in flight may predate the move, so it is refused (`lease_lost` on the run) and the
   next pass reads the application again.
 
 ## 2. Switch and tunables
