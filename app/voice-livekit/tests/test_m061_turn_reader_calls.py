@@ -567,5 +567,31 @@ class TestNoInAHold(_YesNoCall):
 WIND_DOWN = "Do you have any questions about the role, team, company, or process?"
 
 
+class TestTheLastQuestion(_ReaderCall):
+    """No goodbye and no "any questions?" while a reading is open."""
+
+    def test_a_question_instead_of_the_last_answer(self):
+        for delay in (0.05, 2.0):
+            with self.subTest(delay=delay):
+                out = self.run_call((FULL1, FULL2, ask("and the shift part", delay=delay), FULL3))
+                self.assertNotIn(WIND_DOWN, self.reply(out, 2))
+                self.assert_question_answered(out, 2, "q3")
+                self.assert_filed(out, 2, "q1", "q2")
+                self.assertIn(WIND_DOWN, self.reply(out, 3))
+                self.assertEqual(out["outcomes"], ["asked_answered"] * 3)
+
+    def test_the_last_answer_read_late(self):
+        out = self.run_call((FULL1, FULL2, full(A3, delay=2.0)))
+        self.assertIn(WIND_DOWN, self.reply(out, 2))
+        self.assertEqual(out["outcomes"], ["asked_answered"] * 3)
+
+    def test_the_last_answer_never_read(self):
+        out = self.run_call((FULL1, FULL2, full(A3, delay=9.0), full(A3 + " daily", delay=9.0)))
+        self.assert_owed(out, 2, "q3")
+        self.assertNotIn(WIND_DOWN, self.reply(out, 2))
+        self.assertIn(WIND_DOWN, self.reply(out, 3))
+        self.assertEqual(out["outcomes"], ["asked_answered", "asked_answered", None])
+
+
 if __name__ == "__main__":
     unittest.main()

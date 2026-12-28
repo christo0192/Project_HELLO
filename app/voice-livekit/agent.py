@@ -9387,7 +9387,7 @@ async def _run_native_phone_screening(
 
     def _reader_unread_turn(
         turn_ctx: Any, question: Any, text: Any, route_now: str | None, reason: str, *,
-        delivered: bool, interrupted: bool, overlapped: bool,
+        delivered: bool, interrupted: bool, overlapped: bool, last: bool,
     ) -> str:
         """Nobody could read the turn in time. The word rules may still send it
         to a question or a hold; they tick nothing off."""
@@ -9413,7 +9413,7 @@ async def _run_native_phone_screening(
             return phone_turn_reader.ANSWERED
         if _reader_control_words(text, question, route_now):
             return phone_turn_reader.NOTHING
-        if reason != "breaker_open":
+        if reason != "breaker_open" and not last:
             return "waiting"  # the reading is on its way: the commit waits for it
         # The reader is down: the question is asked once more, shorter; after
         # that the plan goes on and the row says "not measured".
@@ -9461,9 +9461,14 @@ async def _run_native_phone_screening(
         if again and reader_turn["lined"] and reader_lines:
             reader_lines.pop()
         reader_turn.update(exchange=exchange_state["id"], key=key, text=words, ctx=ctx, lined=False)
+        # After the last question there is no later turn that could put a late
+        # reading right, so she waits for it as long as the request may take.
+        last = next((i for i, q in enumerate(state.questions) if q.key == key), -1) == len(state.questions) - 1
         stood = (exchange_state["id"], exchange_state["revision"])
         owed_before = _reader_owed_now()
-        reading = _reader_careful(await turn_reader_window.verdict(ctx, words), words, route_now)
+        reading = _reader_careful(await turn_reader_window.verdict(
+            ctx, words, wait_sec=phone_turn_reader.REQUEST_TIMEOUT_SEC if last else None,
+        ), words, route_now)
         if finished.is_set():
             _stop_turn("call_finished")
         if (exchange_state["id"], exchange_state["revision"]) != stood:
@@ -9508,7 +9513,7 @@ async def _run_native_phone_screening(
         if not read:
             return _reader_unread_turn(
                 turn_ctx, question, words, route_now, reading.reason,
-                delivered=delivered, interrupted=interrupted, overlapped=overlapped,
+                delivered=delivered, interrupted=interrupted, overlapped=overlapped, last=last,
             ), words, None
         owed = reader_owed.pop(key, None)
         held = reader_held.get(key)
