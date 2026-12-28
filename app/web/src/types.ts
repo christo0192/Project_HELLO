@@ -1347,6 +1347,11 @@ export interface MeResponse {
    * before: no Christy/Lexy control, no `/roles/lexy` route, no interview column.
    */
   lexy_bots?: boolean;
+  /**
+   * True only while the server runs R1 interviews: the sidebar shows the item without asking. Absent (R1 off,
+   * or an older API) means the sidebar asks the R1 list, because rounds may exist from before.
+   */
+  r1?: boolean;
 }
 
 // ── Phase 9: candidate pre-join consent (invite-opaque) ─────────────

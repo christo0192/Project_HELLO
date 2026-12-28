@@ -518,6 +518,14 @@ describe('the R1 interviews item', () => {
     ]);
   });
 
+  it('is there at once and asks nothing when the sign-in answer says the server runs R1', async () => {
+    setAuth({ me: { userId: 'u1', email: null, role: 'admin', active: true, r1: true } });
+    renderLayout();
+    expect(screen.getByRole('link', { name: 'R1 interviews' })).toHaveAttribute('href', '/interviews');
+    await act(async () => { await Promise.resolve(); });
+    expect(mockListR1Queue).not.toHaveBeenCalled();
+  });
+
   it('stays for rounds that already exist, on a server that no longer runs R1', async () => {
     answered(false, 3);
     renderLayout();

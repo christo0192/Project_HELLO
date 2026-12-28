@@ -836,6 +836,8 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['GET', '/api/admin/livekit-usage', () => ok(LIVEKIT_USAGE)],
 
   // ── Ashby Mission Control ──────────────────────────────────────────
+  // The one question of the "Ashby import is delayed" line on the Dashboard and Candidates pages.
+  ['GET', `${ASHBY}/intake`, () => ok({ ok: true, delayed: false })],
   // M045 S1w: the health Mission Control's Ashby sync line reads. The fixture's sync is OK and
   // last succeeded four minutes before the frozen clock (the fields of an API with M045 S1).
   ['GET', `${ASHBY}/health`, () => ok({

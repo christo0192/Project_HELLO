@@ -407,14 +407,19 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
       });
     const cdp = await page.context().newCDPSession(page);
     const throttle = (rate: number) => cdp.send('Emulation.setCPUThrottlingRate', { rate });
-    /** Throttled hard enough that a full-quality frame is well over the 25 ms budget on any box. */
-    const STARVED = 6;
+    /**
+     * The slowdown under which a full-quality frame is well over the 25 ms budget. Sixfold is enough on
+     * most machines (42 to 47 ms a frame) but not on a fast one (22.6 ms, main's run 52034258926), so it
+     * is raised below from the frame cost the tile itself reports, never lowered.
+     */
+    let starvedRate = 6;
+    const STARVED_FRAME_MS = 40;
 
     await openBridge(r1);
     // The engine is ready (it loads unthrottled: the 12 s load timeout is the fallback's business),
     // then the start is starved: joining, her first audio and the first ~15 s of the interview.
     await expect(tile(page)).toHaveAttribute('data-quality', '0', { timeout: 15_000 });
-    await throttle(STARVED);
+    await throttle(starvedRate);
     await expect(tile(page)).toHaveAttribute('data-state', 'live', { timeout: 15_000 });
     const liveAt = Date.now();
     // Her voice (real audio) and her first words; nothing slow from the test while throttled.
@@ -422,6 +427,13 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     await page.evaluate(() => window.__r1Mock!.subscribeAgentAudio(window.__glow!.makeVoice()));
     await setVoice(page, true);
     await r1.mock.caption('SG_gov', "Hi, I'm Lexy, an AI interviewer.", false);
+    await page.waitForTimeout(Math.max(0, 4_000 - (Date.now() - liveAt)));
+    const early = await num('data-frame-ms');
+    if (early !== null && early > 0 && early < STARVED_FRAME_MS) {
+      starvedRate = Math.min(20, Math.ceil((starvedRate * STARVED_FRAME_MS) / early));
+      await throttle(starvedRate);
+    }
+    console.log(`[glow] governor: slowdown ${starvedRate} (a frame took ${early} ms at the start)`);
     await page.waitForTimeout(Math.max(0, 12_000 - (Date.now() - liveAt)));
     // One read of the tile (a throttled page answers slowly: read everything at once).
     const starved = await tile(page).evaluate((el: HTMLElement) => ({
@@ -454,7 +466,7 @@ test.describe('the Meet glow tile in a real browser (no GPU, 1280x720)', () => {
     const healthyL0 = await num('data-frame-ms');
 
     // Starved after settling: one step down within a few seconds; the throttle comes off at once.
-    await throttle(STARVED);
+    await throttle(starvedRate);
     const throttledAt = Date.now();
     await page.waitForFunction(
       () => document.querySelector('section[data-tile="glow"]')?.getAttribute('data-quality') !== '0',
