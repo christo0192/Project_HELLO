@@ -535,6 +535,7 @@ declare
          -- ▲ M065 inbound cold question
 `,
   ],
+  // The own time blocks are 0266's.
   confirm_candidate_voice_callback: [
     `  -- ▼ M065 inbound booking hold
   -- On a call the person placed: no slot for somebody who asked not to be called, whichever screening is
@@ -553,6 +554,14 @@ declare
   end if;
   -- ▲ M065 inbound booking hold
 `,
+    `  -- ▼ M065 inbound own time
+  -- The person rang us and names a time on this call: our own wait between two calls does not refuse it. The
+  -- variable only; the row is written below, once the slot is.
+  if v_attempt.kind = 'inbound' and v_attempt.inbound_note is distinct from 'wrong_person' then
+    v_eng.next_eligible_at := null;
+  end if;
+  -- ▲ M065 inbound own time
+`,
     `  -- ▼ M065 inbound booking clear
   -- Every refusal is behind us: the booking is honoured, so an inbound-only cycle becomes a normal one.
   if v_eng.inbound_only
@@ -560,6 +569,15 @@ declare
     return jsonb_build_object('status', 'engagement_terminal', 'state', v_eng.state);
   end if;
   -- ▲ M065 inbound booking clear
+`,
+    `  -- ▼ M065 inbound own time wait
+  -- Booked: admission refuses a dial while the wait stands, so it ends when the slot starts. Never made longer.
+  if v_attempt.kind = 'inbound' then
+    update screening_v2.phone_engagements
+       set next_eligible_at = p_starts_at
+     where id = v_eng.id and next_eligible_at > p_starts_at;
+  end if;
+  -- ▲ M065 inbound own time wait
 `,
   ],
 };

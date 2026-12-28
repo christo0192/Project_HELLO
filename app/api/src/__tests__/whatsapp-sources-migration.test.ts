@@ -111,7 +111,8 @@ describe('S27: the wiring', () => {
   });
   it('every pinned drift token is in the function it names', () => {
     const pins = [...repoFile('scripts/verify-prod-function-drift.sh')
-      .matchAll(/"screening_v2\.(whatsapp_source_\w+)\([^)]*\)\|([^"]+)"/g)];
+      .matchAll(/"screening_v2\.(whatsapp_source_\w+)\([^)]*\)\|([^"]+)"/g)]
+      .filter((m) => !/^whatsapp_source_judge_/.test(m[1]!)); // those are 0264's: whatsapp-source-judge-2-migration.test.ts
     expect(pins).toHaveLength(6);
     for (const [, fn, token] of pins) expect(bodyOf(fn!), fn).toContain(token!);
   });

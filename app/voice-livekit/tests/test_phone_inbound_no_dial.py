@@ -88,11 +88,13 @@ class StopDuringTheScreening(ic._Interest):
     """"Quit calling me" after consent ends on the do-not-call list too."""
 
     STOPS = ("Quit calling me.", "Please don't call me.", "No more calls please.", "Lose my number.",
-             "Stop calling me.", "Stop calling.", "Yes but please don't call me again.")
+             "Stop calling me.", "Yes but please don't call me again.")
 
     def test_the_reading(self):
         for text in self.STOPS:
             self.assertEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT, text)
+        # As good an answer to "what do you do when a customer says no?": asked.
+        self.assertEqual(phone.classify_inbound_midcall_withdrawal("Stop calling."), phone.MIDCALL_UNSURE)
         for text in ("The customer said, lose my number.", "They told me quit calling us"):
             self.assertNotEqual(phone.classify_inbound_midcall_withdrawal(text), phone.MIDCALL_OPT_OUT, text)
         for text in ("Don't call me today.",

@@ -57,7 +57,7 @@ describe('S39: every reading is judged before it is saved', () => {
     const j = judging();
     await j.staff();
     expect(j.asked).toEqual([['Desk', 'Books']]);
-    expect(j.saved).toEqual([[null, ['place'], ['place']]]);
+    expect(j.saved).toEqual([[null, ['place', 'judge_2'], ['place', 'judge_2']]]);
   });
   it('S61: the judge is told whether the source is for all jobs', async () => {
     for (const allJobs of [true, false]) {
@@ -70,19 +70,33 @@ describe('S39: every reading is judged before it is saved', () => {
     const j = judging({ known: [{ known: false, judged: null }, { known: true, judged: null }, { known: false, judged: null }] });
     await j.night();
     expect(j.asked).toEqual([['Books']]);
-    expect(j.saved).toEqual([[null, null, ['place']]]);
+    expect(j.saved).toEqual([[null, null, ['place', 'judge_2']]]);
   });
   it('S39: an unchanged page at night asks nothing', async () => {
-    const j = judging({ known: [{ known: true, judged: null }, { known: true, judged: ['hours'] }, { known: true, judged: [] }] });
+    const j = judging({ known: [{ known: true, judged: null }, { known: true, judged: ['hours', 'judge_2'] }, { known: true, judged: ['judge_2'] }] });
     await j.night();
     expect(j.asked).toEqual([]);
-    expect(j.saved).toEqual([[null, ['hours'], []]]);
+    expect(j.saved).toEqual([[null, ['hours', 'judge_2'], ['judge_2']]]);
+  });
+  it('S67: an answer to the question of before is asked again, by staff and at night, and replaced', async () => {
+    for (const how of ['staff', 'night'] as const) {
+      const j = judging({ known: [{ known: true, judged: null }, { known: true, judged: ['hours'] }, { known: true, judged: [] }] });
+      await j[how]();
+      expect(j.asked, how).toEqual([['Desk', 'Books']]);
+      expect(j.saved, how).toEqual([[null, ['place', 'judge_2'], ['place', 'judge_2']]]);
+    }
+  });
+  it('S67: while the judge has no new answer the old one stays as it is (the database keeps it locked)', async () => {
+    const j = judging({ known: [{ known: true, judged: null }, { known: true, judged: ['hours'] }, { known: true, judged: ['judge_2'] }], judge: async () => [null] });
+    await j.night();
+    expect(j.asked).toEqual([['Desk']]);
+    expect(j.saved).toEqual([[null, ['hours'], ['judge_2']]]);
   });
   it('S39: staff who read the page again get another try for what was not judged, and keep the rest', async () => {
-    const j = judging({ known: [{ known: true, judged: null }, { known: true, judged: null }, { known: true, judged: [] }] });
+    const j = judging({ known: [{ known: true, judged: null }, { known: true, judged: null }, { known: true, judged: ['judge_2'] }] });
     await j.staff();
     expect(j.asked).toEqual([['Desk']]);
-    expect(j.saved).toEqual([[null, ['place'], []]]);
+    expect(j.saved).toEqual([[null, ['place', 'judge_2'], ['judge_2']]]);
   });
   it('S39: a judge that fails, answers too little or cannot be reached: saved as not judged, the reading itself is good', async () => {
     for (const judge of [async () => { throw new Error('https://careers.example'); }, async () => [], async () => [null, null]] as Array<SourceJudge['judge']>) {

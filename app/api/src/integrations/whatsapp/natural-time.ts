@@ -118,7 +118,7 @@ function namesOtherDay(s: string): boolean {
 }
 
 /** Small words and signs only; null when the message has a sign that may change its meaning. */
-function wordsOf(text: string): string[] | null {
+function wordsOf(text: string, nowMin: number): string[] | null {
   if (text.trim() === '' || text.length > MAX_INPUT) return null;
   let s = text.normalize('NFKC').toLowerCase()
     .replace(/[\u{1F64F}\u{1F44D}\u{1F642}\u{1F60A}\u{1F600}\u{1F604}][\u{1F3FB}-\u{1F3FF}]?\uFE0F?/gu, ' ')
@@ -130,7 +130,15 @@ function wordsOf(text: string): string[] | null {
   // "17:00 hours", "5:30 hrs": with a colon it is a time of day (N112); "in 1:30 hours" is still a length of time,
   // and so is "after 1:30 hours", "1:30 hours ke baad" up to 3:59 when no other day is named (N128): the later meaning
   const length = namesOtherDay(s) ? /(?!)/ : /\bafter 0?[0-3]:\d{2}\s*(?:hours?|hrs?)\b|(?<![\d:.])0?[0-3]:\d{2}\s*(?:hours?|hrs?) (?:ke |k )?(?:baad|bad|later)\b/;
-  if (!length.test(s)) s = s.replace(/(?<!\b(?:in|within) )(?<![\d:.])(\d{1,2}:\d{2})\s*(?:hours?|hrs?)(?![a-z])/g, '$1');
+  // N131: "after 3:00 hrs" is 3 PM or in three hours, always the later of the two: 3 PM when they write before noon
+  // ("0:30 hours" and "1:30 hrs later" are only a length)
+  const span = length.exec(s)?.[0];
+  // in the evening three hours end after the calling hours: 3 PM of the next day is the later one
+  const [, h, m] = /([1-3]):(\d{2})/.exec(span ?? '') ?? [];
+  const evening = h !== undefined && !span!.endsWith('later') && nowMin >= 12 * 60 && nowMin + Number(h) * 60 + Number(m) > LAST
+    && !/\b(?:today|tonight|aaj)\b|आज/.test(s);
+  if (evening) s = s.replace(span!, `tomorrow ${span!}`);
+  if (span === undefined || evening || (nowMin < 12 * 60 && /[1-3]:/.test(span) && !span.endsWith('later'))) s = s.replace(/(?<!\b(?:in|within) )(?<![\d:.])(\d{1,2}:\d{2})\s*(?:hours?|hrs?)(?![a-z])/g, '$1');
   // "1.5 hours", "1.30 ghante"
   s = s.replace(/(?<![\d:.])(\d{1,2})[.:](\d{1,2})\s*(?:hours?|hrs?|ghant[aeo]|घंटा|घंटे)(?![a-zऀ-ॿ])/g, (_m, h: string, f: string) => {
     const part = f.length === 2 && !/^(?:25|50|75)$/.test(f) ? Number(f) : Math.round(Number(`0.${f}`) * 60);
@@ -640,7 +648,7 @@ export function readTimeWish(text: unknown, nowIso: string): TimeWish {
     const ms = Date.parse(nowIso);
     if (!Number.isFinite(ms)) return NONE;
     const now = nowOf(ms);
-    let words = wordsOf(text);
+    let words = wordsOf(text, now.min);
     if (words === null) return NONE;
     // "Not now, after 6", "abhi nahi, shaam ko": the first half only says why
     const later = /^(?:(?:sorry|sir|mam|maam) )*(?:not (?:right )?now|abhi nahi|cant (?:talk |speak |call )?(?:right )?now|cannot (?:talk |speak )?(?:right )?now) (?=\S)/.exec(words.join(' '));
