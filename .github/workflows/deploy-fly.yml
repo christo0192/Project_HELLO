@@ -1,9 +1,13 @@
 name: Deploy (Fly)
+# The commit in the title is how later runs know what this one deployed: scripts/deploy-scope.mjs reads it.
+run-name: Deploy (Fly) ${{ github.event.workflow_run.head_sha || github.sha }}
 
 # Deploys the changed Fly service(s) after the required "Quality" checks pass on
 # main. This closes the deployment-skew gap that let a merged fix (PR #48) sit
 # undeployed on the voice worker while the API advanced — a merge to main now
-# deploys exactly the service(s) whose sources changed.
+# deploys exactly the service(s) whose sources changed since THAT service was last
+# deployed successfully. A change whose own Quality run failed, or whose deploy
+# failed or was cancelled, is therefore picked up by the next merge that passes.
 #
 # Four deploy targets, four separate Fly apps, four separate deploy tokens:
 #   api          → project-hello-api           (FLY_API_TOKEN_API)
@@ -21,12 +25,20 @@ name: Deploy (Fly)
 # and deploys on the same change.
 #
 # Security properties (this file is production security code):
-#  - Least privilege: only `contents: read`. No write scopes.
+#  - Least privilege: only `contents: read`, and for `detect` also `actions: read`, to
+#    look up which commit each service was last deployed from. No write scopes.
 #  - Runs ONLY after the Quality workflow concludes success on a push to main
 #    (never on PRs, never on a failed/cancelled Quality run).
 #  - Per-service concurrency groups serialize deploys and never cancel an
 #    in-flight release (cancel-in-progress: false).
-#  - Deploys only the service(s) with changed sources (path diff of the merge).
+#  - Deploys only the service(s) with changed sources (scripts/deploy-scope.mjs: path
+#    diff since the service's last successful deploy; tests and .md files that reach no
+#    image do not count). Whatever cannot be read or is not known is deployed.
+#  - The repository variable DEPLOY_HOLD holds apps back: the names of the apps (api,
+#    browser-voice, phone-voice, phone-inbound) with spaces between them. An automatic run
+#    skips the deploy job of a held app, and the first merge after the hold catches up. A
+#    manual run ignores it, migrations are never held, and an unknown name stops the run.
+#    Not set means no hold. docs/runbooks/phase6-testing-ci.md §7b has the commands.
 #  - Third-party and first-party actions are pinned to immutable full commit
 #    SHAs (no floating tags, no @master), consistent with repo hardening policy.
 #  - Database migrations are applied before ANY application deploy. A failed or
@@ -66,8 +78,9 @@ name: Deploy (Fly)
 #    is live, by the same hand-over of a count. It goes after the API, because
 #    its worker asks the API for permission to sleep: it runs when deploy-api
 #    succeeded or had nothing to do, and not when deploy-api failed. A refused or
-#    failed run leaves the previous inbound image in place; nothing retries it.
-#    Re-run it with service=phone-inbound.
+#    failed run leaves the previous inbound image in place. The next merge that
+#    passes Quality tries it again, whatever that merge changes; to have it
+#    sooner, run it by hand with service=phone-inbound.
 #
 # Prerequisite (one-time, owner action — NOT stored in VCS; no secret values):
 #   App-scoped repository secrets must exist, each a `fly tokens create deploy
@@ -108,6 +121,9 @@ jobs:
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       api: ${{ steps.decide.outputs.api }}
       voice: ${{ steps.decide.outputs.voice }}
@@ -133,12 +149,25 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.x
         with:
           ref: ${{ steps.sha.outputs.sha }}
-          fetch-depth: 2
+          # The whole history: the commit a service was last deployed from can be far back, or on main after this one.
+          fetch-depth: 0
+      # The commit to deploy may be older than the script, so it comes from the commit of the workflow file.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.x
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .deploy-tools
+          sparse-checkout: scripts/deploy-scope.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Decide which services changed
         id: decide
         env:
           SVC: ${{ github.event.inputs.service }}
           EVENT: ${{ github.event_name }}
+          TARGET_SHA: ${{ steps.sha.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+          # Only checked and named in the summary here. The deploy jobs test the variable themselves.
+          DEPLOY_HOLD: ${{ vars.DEPLOY_HOLD }}
         run: |
           set -euo pipefail
           sha='${{ steps.sha.outputs.sha }}'
@@ -170,29 +199,15 @@ jobs:
               echo "phone_orchestration=worker" >> "$GITHUB_OUTPUT"; else echo "phone_orchestration=off" >> "$GITHUB_OUTPUT"; fi
             exit 0
           fi
-          # Path diff of the merge commit (fallback to single-commit file list).
-          changed="$(git diff --name-only "${sha}^" "${sha}" 2>/dev/null || git show --name-only --format= "${sha}")"
-          echo "$changed" | grep -qE '^app/api/'          && echo "api=true"   >> "$GITHUB_OUTPUT" || echo "api=false"   >> "$GITHUB_OUTPUT"
-          # The two voice apps share app/voice-livekit sources: a change there
-          # deploys BOTH (browser and phone), each on its own app-scoped token.
-          if echo "$changed" | grep -qE '^app/voice-livekit/'; then
-            echo "voice=true" >> "$GITHUB_OUTPUT"
-            echo "phone=true" >> "$GITHUB_OUTPUT"
-            echo "phone_inbound=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "voice=false" >> "$GITHUB_OUTPUT"
-            echo "phone=false" >> "$GITHUB_OUTPUT"
-            echo "phone_inbound=false" >> "$GITHUB_OUTPUT"
-          fi
-          echo "$changed" | grep -qE '^app/supabase/migrations/' && echo "database=true" >> "$GITHUB_OUTPUT" || {
-            # Any application release first converges pending migrations. This
-            # also recovers safely if an earlier migration job was interrupted.
-            if echo "$changed" | grep -qE '^app/(api|voice-livekit)/'; then
-              echo "database=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "database=false" >> "$GITHUB_OUTPUT"
-            fi
-          }
+          # Writes api, voice, phone, phone_inbound and database. The voice apps share app/voice-livekit sources:
+          # a change there deploys ALL THREE (browser, phone and inbound phone), each on its own app-scoped token.
+          # A migration that was added since the last successful migration job, or any application release, sets
+          # database=true, so pending migrations always converge first.
+          node .deploy-tools/scripts/deploy-scope.mjs
+          # A missing answer would skip its job, and the run would still be green.
+          for name in api voice phone phone_inbound database; do
+            grep -qE "^${name}=(true|false)$" "$GITHUB_OUTPUT" || { echo "::error::the decision gave no answer for ${name}"; exit 1; }
+          done
           # On-demand orchestration signal per voice app, read from the checked-out
           # Fly config's [env]. ON iff `WORKER_ORCHESTRATION = "worker"` (the exact
           # string the worker runtime gates on). Absent/"off"/other ⇒ OFF, and the
@@ -309,7 +324,7 @@ jobs:
 
   deploy-api:
     needs: [detect, migrate-production]
-    if: needs.detect.outputs.api == 'true'
+    if: needs.detect.outputs.api == 'true' && (github.event_name == 'workflow_dispatch' || !contains(format(' {0} ', vars.DEPLOY_HOLD), ' api '))
     runs-on: ubuntu-latest
     concurrency:
       group: fly-deploy-api
@@ -336,7 +351,7 @@ jobs:
 
   deploy-browser-voice:
     needs: [detect, migrate-production]
-    if: needs.detect.outputs.voice == 'true'
+    if: needs.detect.outputs.voice == 'true' && (github.event_name == 'workflow_dispatch' || !contains(format(' {0} ', vars.DEPLOY_HOLD), ' browser-voice '))
     runs-on: ubuntu-latest
     concurrency:
       group: fly-deploy-browser-voice
@@ -453,7 +468,7 @@ jobs:
 
   deploy-phone-voice:
     needs: [detect, migrate-production]
-    if: needs.detect.outputs.phone == 'true'
+    if: needs.detect.outputs.phone == 'true' && (github.event_name == 'workflow_dispatch' || !contains(format(' {0} ', vars.DEPLOY_HOLD), ' phone-voice '))
     runs-on: ubuntu-latest
     concurrency:
       group: fly-deploy-phone-voice
@@ -553,6 +568,7 @@ jobs:
     if: >-
       !cancelled() &&
       needs.detect.outputs.phone_inbound == 'true' &&
+      (github.event_name == 'workflow_dispatch' || !contains(format(' {0} ', vars.DEPLOY_HOLD), ' phone-inbound ')) &&
       needs.migrate-production.result == 'success' &&
       (needs.deploy-api.result == 'success' || needs.deploy-api.result == 'skipped')
     runs-on: ubuntu-latest
