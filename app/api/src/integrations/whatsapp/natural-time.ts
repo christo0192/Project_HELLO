@@ -137,7 +137,7 @@ function wordsOf(text: string, nowMin: number): string[] | null {
   const [, h, m] = /([1-3]):(\d{2})/.exec(span ?? '') ?? [];
   const evening = h !== undefined && !span!.endsWith('later') && nowMin >= 12 * 60 && nowMin + Number(h) * 60 + Number(m) > LAST
     && !/\b(?:today|tonight|aaj)\b|आज/.test(s);
-  if (evening) s = `tomorrow ${s}`;
+  if (evening) s = s.replace(span!, `tomorrow ${span!}`);
   if (span === undefined || evening || (nowMin < 12 * 60 && /[1-3]:/.test(span) && !span.endsWith('later'))) s = s.replace(/(?<!\b(?:in|within) )(?<![\d:.])(\d{1,2}:\d{2})\s*(?:hours?|hrs?)(?![a-z])/g, '$1');
   // "1.5 hours", "1.30 ghante"
   s = s.replace(/(?<![\d:.])(\d{1,2})[.:](\d{1,2})\s*(?:hours?|hrs?|ghant[aeo]|घंटा|घंटे)(?![a-zऀ-ॿ])/g, (_m, h: string, f: string) => {
