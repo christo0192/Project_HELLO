@@ -179,6 +179,8 @@ export interface WhatsappStore {
   chatSettleTap?(threadId: string, claimedAt: string, kind: string, text: string | null, action: string | null, now: string): Promise<Json>;
   /** `whatsapp_tap_offerable`: a call can be offered on this thread now. False on any error. */
   tapOfferable?(threadId: string, now: string): Promise<boolean>;
+  /** `whatsapp_warm_hold`: no call of ours can go out now (hours closed, halted, a one-person test, the day's dials used). */
+  callsHeld?(now: string): Promise<boolean>;
   /** `whatsapp_tap_overview`: `{ tap_on, tap_wait_minutes, version, today: {...} }` (staff, next PR). */
   tapOverview?(now: string): Promise<Json>;
   /** `set_whatsapp_tap_switch` (staff, next PR). `waitMinutes` null keeps the stored wait. */
@@ -366,6 +368,9 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
       }),
     async tapOfferable(threadId, now) {
       return (await scalar('whatsapp_tap_offerable', { p_thread_id: threadId, p_now: now })) === true;
+    },
+    async callsHeld(now) {
+      return (await scalar('whatsapp_warm_hold', { p_now: now })) === true;
     },
     tapOverview: (now) => call('whatsapp_tap_overview', { p_now: now }),
     setTapSwitch: (on, waitMinutes, expectedVersion, actorId, now) =>

@@ -195,6 +195,9 @@
 # an answer to the question of today, both pinned on the mark `judge_2`; no earlier body contains it. And N132: the
 # answer to an older time button (0246 + marked blocks) with the new function it asks. Appended at the end only.
 #
+# 0267 (M066, "Call me now" only while a call can go out). The read behind the offer, the follow-ups after a tap and the
+# offer itself (0230 + a changed line each), each pinned on a word its earlier body does not have. Appended at the end only.
+#
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
 # regprocedure cast" means in the notes above. No PII is queried or printed.
@@ -400,6 +403,9 @@ CHECKS=(
   "screening_v2.whatsapp_source_judge_now(text[])|judge_2"
   "screening_v2.whatsapp_lifted_no_code(uuid,boolean,timestamptz)|tap_soon"
   "screening_v2.whatsapp_book_answer(uuid,text,timestamptz,text,boolean,timestamptz)|whatsapp_lifted_no_code"
+  "screening_v2.whatsapp_tap_offerable(uuid,timestamptz)|whatsapp_warm_hold"
+  "screening_v2.whatsapp_tap_followups(timestamptz,integer)|whatsapp_tap_open"
+  "screening_v2.whatsapp_chat_settle_tap(uuid,timestamptz,text,text,text,timestamptz)|whatsapp_tap_open"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then
