@@ -1542,6 +1542,19 @@ fi
 log '0256, 0257, 0265 and 0266: PASS — the inbound screening assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0269: no call straight back after a hang-up in the interview - what follows on it, that no answer is lost, the
+# calls they place, book or ask for, the end after three calls, do-not-call; and with the switch off the same
+# answers and rows as without the new lines. On the fixtures of 0257, one rolled-back transaction.
+# =====================================================================
+log '0269: no call straight back, assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m069-drop-rule.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0269 no call straight back assertions FAILED.'
+  exit 1
+fi
+log '0269: PASS — the assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0256 (M065), independent assertions, written from the promise and not from the migration: scripted outbound
 # calls compared line by line with a recording from 0254, do-not-call, the state table, who is screened, races
 # and defaults. Self-contained, one rolled-back transaction.
@@ -1595,6 +1608,17 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0257: PASS — the races on an inbound call ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0269: two things that reach one interview at the same moment, with two real sessions. Its rows are committed too.
+# =====================================================================
+log '0269: races on a hang-up...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m069-drop-rule.sh race 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0269 races on a hang-up FAILED.'
+  exit 1
+fi
+log '0269: PASS — the races ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,
