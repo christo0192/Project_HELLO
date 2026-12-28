@@ -549,6 +549,33 @@ class TurnReaderWindow:
                 pass
 
 
+def switch_state() -> tuple[str, Optional[str]]:
+    """The mode a call gets now and, when ``PHONE_TURN_READER`` asks for
+    something else, why it does not get it: a value we do not know, the M036
+    master or the hold is off, or the reader has no endpoint (without one every
+    question would be asked again, so the switch stays off)."""
+    asked = (os.getenv("PHONE_TURN_READER") or "").strip().lower()
+    if asked in ("", MODE_OFF):
+        return MODE_OFF, None
+    if asked not in MODES:
+        return MODE_OFF, "unknown_value"
+    if mode() != asked:
+        return MODE_OFF, "needs_bundle_and_hold"
+    config = gate_judge.resolve_judge_config()
+    if not config.enabled:
+        return MODE_OFF, config.reason or "no_endpoint"
+    return asked, None
+
+
+def window_for_call(log: Callable[..., None]) -> TurnReaderWindow:
+    """The window of one phone call; the switch is read here, once."""
+    effective, inert = switch_state()
+    window = TurnReaderWindow(mode=effective, log=log)
+    if inert is not None:
+        window.note("switch_inert", rejection_reason=inert)
+    return window
+
+
 def _category(outcome: Any) -> str:
     """``read_<asks>_<answers>`` with ``_more`` / ``_go_on``: labels, no text."""
     if not isinstance(outcome, TurnReading):

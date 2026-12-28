@@ -107,6 +107,10 @@ kill_timeout = 300
   PHONE_AUTO_QUESTION_PARTS = "off"
   # S28 candidate Q&A hold; requires only the master (rollback: "off").
   PHONE_CANDIDATE_QNA_HOLD = "off"
+  # M061 turn reader (off | shadow | on): the model reads what each candidate
+  # turn means, and only its reading ticks a question off. Acts through S28.
+  #   fly secrets set PHONE_TURN_READER=off -a project-hello-phone-voice  # rollback
+  PHONE_TURN_READER = "off"
   # S23 early-answer mapping (rollback: "off").
   PHONE_EARLY_ANSWER_MAPPING = "off"
   # S25 casual acknowledgements; requires S09 (rollback: "off").

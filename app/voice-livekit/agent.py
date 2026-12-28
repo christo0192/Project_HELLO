@@ -4651,6 +4651,33 @@ def _log_m036_bundle_profile() -> "phone_m036_bundle.StartupReport | None":
     return report
 
 
+def _turn_reader_note(category: str, *, duration_ms: int | None = None, **fields: Any) -> None:
+    """M061: one line of the turn reader (labels, counts and times, no words).
+    The logger keeps a time only as ``duration_sec``."""
+    _log.info(
+        "unknown_event", error_type=phone_turn_reader.LOG_TYPE, error_category=category,
+        duration_sec=None if duration_ms is None else round(duration_ms / 1000, 3), **fields,
+    )
+
+
+def _log_turn_reader_switch() -> None:
+    """M061: one start-up line for ``PHONE_TURN_READER`` beside the bundle's
+    (it is not a bundle child, so the bundle's fingerprint does not carry it):
+    ``mode_off`` / ``mode_shadow`` / ``mode_on`` and the prompt's version. An
+    error line when the value asked for is not the one a call would get. Never
+    fatal."""
+    try:
+        effective, inert = phone_turn_reader.switch_state()
+        version = phone_turn_reader.PROMPT_VERSION
+        (_log.info if inert is None else _log.error)(
+            "unknown_event", error_type="phone_turn_reader_switch", error_category="mode_" + effective,
+            schema="-".join(version[index:index + 4] for index in range(0, len(version), 4)),
+            rejection_reason=inert,
+        )
+    except Exception:  # noqa: BLE001 - a diagnostic never stops the worker
+        _log.error("unknown_event", error_type="phone_turn_reader_switch", error_category="check_failed")
+
+
 def build_worker_options() -> WorkerOptions:
     """Construct WorkerOptions, naming the worker ONLY when configured.
 
@@ -4760,6 +4787,7 @@ def build_worker_options() -> WorkerOptions:
     if agent_name:
         # M036 S11: the phone bundle profile, checked once at worker start.
         _log_m036_bundle_profile()
+        _log_turn_reader_switch()
         if phone.phone_coverage_judge_enabled():
             judge_config = phone.phone_judge_runtime_config()
             log_method = _log.info if judge_config.ok else _log.error
@@ -23242,6 +23270,12 @@ async def _run_phone_session(
                     qna_close_window.on_final(str(getattr(event, "transcript", "") or ""))
                 except Exception:  # noqa: BLE001 — never breaks the transcript hook
                     pass
+                # M061 (PHONE_TURN_READER): and the turn reader, so that most of
+                # its reading runs while the end of the turn is waited for.
+                try:
+                    turn_reader_window.on_final(str(getattr(event, "transcript", "") or ""))
+                except Exception:  # noqa: BLE001 — never breaks the transcript hook
+                    pass
                 caller_words.on_final(getattr(event, "transcript", None))
 
     @session.on("agent_state_changed")
@@ -23942,6 +23976,9 @@ async def _run_phone_session(
     qna_close_window = _QnaCloseWindow(
         first_name=getattr(instruction_state, "candidate_name", None),
     )
+    # M061 (PHONE_TURN_READER = off | shadow | on): what each candidate turn
+    # means, read by the model. Inert until the screening binds it.
+    turn_reader_window = phone_turn_reader.window_for_call(_turn_reader_note)
 
     async def classify() -> str:
         if classifier is not None:
@@ -26159,6 +26196,7 @@ async def _run_phone_session(
                 coverage_judge_enabled=coverage_judge_enabled,
                 revocation_window=revocation_window,
                 qna_close_window=qna_close_window,
+                turn_reader_window=turn_reader_window,
                 inbound_opening=inbound_opening,
                 candidate_speaking=candidate_speaking,
                 candidate_speech_ended=candidate_speech_ended,

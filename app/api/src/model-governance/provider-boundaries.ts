@@ -551,6 +551,7 @@ export const PROVIDER_BOUNDARIES: readonly ProviderBoundaryEntry[] = [
     envVars: [
       'PHONE_GATE_JUDGE',
       'PHONE_GATE_JUDGE_MODEL',
+      'PHONE_TURN_READER',
       'PHONE_JUDGE_SDK',
       'PHONE_JUDGE_URL',
       'PHONE_JUDGE_API_KEY',
@@ -563,7 +564,10 @@ export const PROVIDER_BOUNDARIES: readonly ProviderBoundaryEntry[] = [
       "timeout and its own breaker. PHONE_GATE_JUDGE=llm (as shipped) or shadow sends the candidate's " +
       'identity, consent, callback-time, post-consent (until Q1 is answered) and Q&A replies verbatim, the ' +
       "bot's own line and the candidate's first name only; legacy sends nothing. A non-DeepSeek model id " +
-      'disables it. Env names only; no values recorded here.',
+      'disables it. PHONE_TURN_READER=on or shadow (phone_turn_reader.py, the same call, endpoint and key) also ' +
+      'sends every screening and interest-check reply verbatim, with the pending question, the bot line before it ' +
+      'and up to three earlier exchanges (a name only where it was said); off sends nothing. Env names only; no values ' +
+      'recorded here.',
   },
   {
     id: 'api-whatsapp-chat-deepseek',
