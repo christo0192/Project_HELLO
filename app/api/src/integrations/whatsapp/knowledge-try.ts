@@ -154,6 +154,7 @@ export const DROPPED_REASON_MESSAGES: Readonly<Record<string, string>> = Object.
   filter_gender: "Assumes the candidate's gender",
   filter_booking_claim: 'Claims a booking it cannot see',
   filter_long: 'Too long',
+  filter_done_claim: 'Says something was noted, changed or passed on',
 });
 
 export function droppedReasonMessage(code: string): string {

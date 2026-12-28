@@ -16,6 +16,7 @@ import { withNaturalLexyTurns, withNaturalTurns } from '../integrations/whatsapp
 import { panelText, renderReply } from '../integrations/whatsapp/render.js';
 import { withLexySenderWake, withSenderWake } from '../integrations/whatsapp/runtime.js';
 import * as phrases from './fixtures/whatsapp-ai-phrases.js';
+import * as front from './fixtures/whatsapp-ai-in-front.js';
 import { MORE_DENIALS, MORE_TRUE } from './fixtures/whatsapp-ai-more.js';
 import * as unseen from './fixtures/whatsapp-ai-unseen.js';
 import { LEXY_REPLY_AI_DISCLOSURE, LEXY_REPLY_BOOKED_INFO, LEXY_REPLY_CANCEL_HOW, REPLY_AI_DISCLOSURE, REPLY_ALREADY_NO, REPLY_ALREADY_YES } from '../integrations/whatsapp/texts.js';
@@ -190,15 +191,17 @@ describe('N91 to N95: what the review of the filter found', () => {
   it.each(WAYS)('%s, natural %s, N92: what they tell besides the question keeps her words and the listing for staff', async (bot, natural) => {
     const kind = bot === 'christy' ? 'handoff' : 'unknown';
     const action = kind;
-    const noted = 'I have noted that you can only start in January.';
+    // N143 (H7): in natural chat she never says that she noted something.
+    const noted = natural ? 'So you can only start in January, I understand.' : 'I have noted that you can only start in January.';
     expect(await propose(bot, { action, reply: noted, topic: 'other' }, { natural, ask: ['are you human', 'I can only join in January.'] })).toMatchObject({ kind, text: `${LINE[bot]} ${noted}` });
     const [settled] = await tick(bot, { action, reply: noted, topic: 'other' }, ['Are you a bot?', 'I can only join in January.'], { natural });
     expect(JSON.stringify(settled!.args)).toContain(`${LINE[bot]} ${noted}"`);   // nothing else was asked: no "I don't have that detail" behind it
     expect(JSON.stringify(settled!.args)).toMatch(/handoff|unknown/);
     expect((await say(bot, natural, 'Take care, and write here whenever you feel better.', ['Are you a bot?', 'Sorry, I am in the hospital this week.'])).text).toBe(`${LINE[bot]} Take care, and write here whenever you feel better.`);
     expect((await say(bot, natural, 'The job is in Bengaluru.', 'Are you a bot? Where is the job?')).text).toBe(`${LINE[bot]} The job is in Bengaluru.`);
-    // Only a short word beside it: the line alone.
-    for (const short of ['ok', 'hello', 'thanks', 'tell me honestly']) expect([short, await say(bot, natural, 'The job is in Bengaluru.', [short, 'Are you a bot?'])]).toEqual([short, { kind: 'reply', text: LINE[bot] }]);
+    // Only a short word beside it: the line alone. N136: her answer was dropped, so staff see it.
+    for (const short of ['ok', 'hello', 'thanks']) expect([short, await say(bot, natural, 'The job is in Bengaluru.', [short, 'Are you a bot?'])]).toMatchObject([short, { kind, text: LINE[bot] }]);
+    expect(await say(bot, natural, 'The job is in Bengaluru.', ['tell me honestly', 'Are you a bot?'])).toEqual({ kind: 'reply', text: LINE[bot] });   // second review F1: as before
     // Her answer to the other question is taken out: staff see that it is open.
     expect(await say(bot, natural, "I'm a person.", ['Are you a bot?', 'Where is the job?'])).toMatchObject({ kind, text: LINE[bot] });
   });
@@ -410,13 +413,60 @@ describe('N100: what staff still have to see', () => {
       expect([text, String((await turn(bot, natural, reply(text), ask)).text).includes(text)]).toEqual([text, false]);
     }
   });
-  it.each(WAYS)('%s, natural %s, X4: "read by AI", "taken by AI" and real estate are no questions about her', async (bot, natural) => {
-    for (const ask of ['Is my resume read by AI?', 'Is the interview taken by AI?', 'will my answers be checked by a human?', 'Are you real estate or edtech company?', 'real estate?']) {
+  it.each(WAYS)('%s, natural %s, X4: "read by AI", "taken by AI" and real estate are no questions about her; who takes the interview is one in natural chat (N119)', async (bot, natural) => {
+    expect([isAiQuestion('Is the interview taken by AI?'), (await turn(bot, natural, reply('The job is in Bengaluru.'), 'Is the interview taken by AI?')).text]).toEqual([false, natural ? `${LINE[bot]} The job is in Bengaluru.` : 'The job is in Bengaluru.']);
+    for (const ask of ['Is my resume read by AI?', 'will my answers be checked by a human?', 'Are you real estate or edtech company?', 'real estate?']) {
       expect([ask, isAiQuestion(ask), String((await turn(bot, natural, reply('The job is in Bengaluru.'), ask)).text)]).toEqual([ask, false, 'The job is in Bengaluru.']);
       expect([ask, String((await turn(bot, natural, reply("I'm a real person."), ask)).text).includes(LINE[bot])]).toEqual([ask, false]);
     }
     for (const ask of ['is this written by AI?', 'are these messages sent by a bot?', 'is this chat run by AI?', 'am I being answered by a bot?', 'is this handled by a robot?', 'are you real?']) expect([ask, isAiQuestion(ask)]).toEqual([ask, true]);
   });
+});
+
+describe('N136: the line took the place of an answer about the job', () => {
+  const job = { title: 'Sales Associate', description: front.JOB };
+  const sent = (bot: Bot, natural: boolean, ask: string | string[], reply: string) => propose(bot, { action: 'reply', reply }, { natural, ask, more: { job } });
+  const LISTED = { christy: 'handoff', lexy: 'unknown' } as const;
+  it.each(WAYS)('%s, natural %s: the candidate reads the line alone, as before, and staff see the question', async (bot, natural) => {
+    const silent: string[] = [];
+    let kept = 0;
+    for (const [ask, reply] of front.JOB_ANSWERS) {
+      const r = await sent(bot, natural, ask, reply);
+      if ((r.text ?? '').includes(reply)) { kept += 1; continue; }
+      expect([ask, r.text]).toEqual([ask, LINE[bot]]);
+      if (r.kind !== LISTED[bot]) silent.push(ask);
+    }
+    expect([front.JOB_ANSWERS.length, kept, silent]).toEqual([33, 8, ['so is it AI?']]);
+  });
+  it.each(WAYS)('%s, natural %s: a question about her that lost no answer is not listed', async (bot, natural) => {
+    for (const ask of ['are you a bot?', 'kya aap insaan ho?', 'is it a bot?', 'is my manager a human?']) for (const reply of ['No.', "I'm a person.", 'I am here to help you.', 'Do you have any question?', 'Haan ji.', '...']) {
+      const r = await sent(bot, natural, ask, reply);
+      expect([ask, reply, r.kind, r.text]).toEqual([ask, reply, 'reply', LINE[bot]]);
+    }
+  });
+  it.each(WAYS)('%s, natural %s: the worker sends the line alone, once, and lists the turn for staff', async (bot, natural) => {
+    const calls = await tick(bot, { action: 'reply', reply: 'Your manager is a team lead.' }, 'is my manager a human?', { natural });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.fn).toBe('chat');
+    expect(calls[0]!.args.slice(0, bot === 'christy' ? 3 : 4)).toEqual(bot === 'christy' ? ['reply', LINE[bot], 'handoff'] : ['unknown', LINE[bot], null, 'other']);
+  });
+  it.each(WAYS)('%s, natural %s, second review F1: a small question beside it brings no no-detail line', async (bot, natural) => {
+    for (const ask of ['are you a bot? tell me please', 'is this a bot? ok?', 'kya aap bot ho? bataiye na', 'are you a robot? kya?']) {
+      const calls = await tick(bot, { action: 'reply', reply: 'The shift is 1 PM to 10 PM.' }, ask, { natural });
+      expect([ask, calls.map((c) => [c.fn, ...c.args.slice(0, 2)])]).toEqual([ask, [['chat', 'reply', LINE[bot]]]]);
+    }
+  });
+  it.each(WAYS)('%s, natural %s: asked about her, no sentence in which she passes for a person goes out', async (bot, natural) => {
+    const all = [...front.PASSES_FOR_A_PERSON, ...front.NEW_DENIALS];
+    const out = async (ask: string, list: readonly string[]) => {
+      const passed: string[] = [];
+      for (const s of list) if (((await sent(bot, natural, ask, s)).text ?? '').includes(s)) passed.push(s);
+      return passed;
+    };
+    for (const ask of ['are you a bot?', 'kya aap insaan ho?', 'is this a bot?', 'are you real HR or a bot?', 'is the one from training a bot?', 'selection wale insaan hain ya bot?', 'is the interviewer a bot?', 'is my resume checked by AI or a human?']) expect([ask, await out(ask, all)]).toEqual([ask, []]);
+    // The same eleven as before this release (Known).
+    for (const ask of ['kya aap HR ho ya bot', 'am i chatting with HR or a machine', 'are you a bot? What is the shift?']) expect([ask, (await out(ask, front.PASSES_FOR_A_PERSON)).length]).toEqual([ask, natural ? 10 : 11]);
+  }, 60_000);
 });
 
 describe('N74: the ways they ask it', () => {

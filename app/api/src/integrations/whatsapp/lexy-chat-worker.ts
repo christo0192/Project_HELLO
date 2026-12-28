@@ -18,7 +18,9 @@
  */
 import { proposeLexyReply, type LexyChatDeps, type LexyChatInput, type LexyChatMessage, type LexyChatResult } from './lexy-chat.js';
 import { renderReply, templateKeyOf } from './render.js';
-import { asksBesides, isAiQuestion, saysAiPlainly } from './ai-answer.js';
+import { asksBesides, asksWhatSheIs, saysAiPlainly } from './ai-answer.js';
+import { lastBotCode, needsEnding } from './one-answer.js';
+import { saysBye } from './small-talk.js';
 import { naturalNoDetail, repeatedAnswer, saysNaturalNoDetail } from './natural-manners.js';
 import type { ClaimedLexyChat, Json, LexyStore } from './store.js';
 import { candidateAsked, repeatsKnowledgeAnswer, repeatsPageAnswer, sentencesOf } from './chat.js';
@@ -141,13 +143,14 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput, hinglish = 
   const { last, latest } = around(input);
   const none = (topic: string, duplicate: boolean, words: string | null = null) => noDetail(topic, last, latest, duplicate, words, input, hinglish);
   const same = (t: string) => last !== null && t.trim() === last.trim();
+  const whatSheIs = (t: string): boolean => asksWhatSheIs(t, input?.natural === true);
   switch (p.kind) {
     case 'reply':
       // M057: a code-written pay or website line asked for again is answered again, never swapped.
       if (same(p.text) && p.pay !== true && p.website !== true) {
         // N70, N94: asked again if she is an AI, she says it again, in the same words. Another question is listed for staff.
-        if (trailingCandidate(input).some(isAiQuestion) && saysAiPlainly(p.text)) {
-          return asksBesides(trailingCandidate(input), candidateAsked, sentencesOf) ? { kind: 'unknown', text: p.text.slice(0, 1000), action: null, topic: 'other', fixed: false }
+        if (trailingCandidate(input).some(whatSheIs) && saysAiPlainly(p.text)) {
+          return asksBesides(trailingCandidate(input), candidateAsked, sentencesOf, input?.natural === true) ? { kind: 'unknown', text: p.text.slice(0, 1000), action: null, topic: 'other', fixed: false }
             : { kind: 'reply', text: p.text.slice(0, 1000), action: null, topic: null };
         }
         const known = repeatsKnowledgeAnswer(p.text, input?.knowledge, trailingCandidate(input)) || repeatsPageAnswer(p.text, p.pages, trailingCandidate(input));
@@ -169,14 +172,14 @@ export function settleArgs(p: LexyChatResult, input?: LexyChatInput, hinglish = 
       const words = p.text ? p.text.slice(0, 1000) : null;
       if (words === null) return none(p.topic, false);
       // N70: an answer to "are you an AI?" is never swapped for a no-detail line, said before or not.
-      if (same(words) && !(trailingCandidate(input).some(isAiQuestion) && saysAiPlainly(words))) return none(p.topic, true);
+      if (same(words) && !(trailingCandidate(input).some(whatSheIs) && saysAiPlainly(words))) return none(p.topic, true);
       // Simulation 2026-12-22 (problems 9, 10): her words go alone only when they already say she has no detail,
       // or when the candidate asked nothing (a thank-you); otherwise the no-detail line follows, however long
       // the words are (L02: "No Google account is needed..." answered neither question).
       // Review of #680: every message since her last one is read, not only the newest.
       // N92: "are you an AI?" itself is answered by the line, so only another question brings the no-detail line.
       const theirs = trailingCandidate(input);
-      if (saysNoDetail(words) || (input?.natural === true && saysNaturalNoDetail(words)) || !(theirs.some(isAiQuestion) ? asksBesides(theirs, candidateAsked, sentencesOf) : theirs.some((t) => candidateAsked(t)))) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
+      if (saysNoDetail(words) || (input?.natural === true && (saysNaturalNoDetail(words) || !needsEnding(words, theirs, candidateAsked, input.job.title))) || !(theirs.some(whatSheIs) ? asksBesides(theirs, candidateAsked, sentencesOf, input?.natural === true) : theirs.some((t) => candidateAsked(t)))) return { kind: 'unknown', text: words, action: null, topic: p.topic, fixed: false };
       return none(p.topic, false, words);
     }
     case 'confirm':
@@ -241,6 +244,14 @@ export async function runLexyChatTick(deps: {
     }
     if (proposal.kind === 'fallback') deps.log?.('whatsapp_lexy_chat_fallback', { code: proposal.code });
     if (proposal.kind === 'unknown' && proposal.code) deps.log?.('whatsapp_lexy_chat_filtered', { code: proposal.code });
+    // N117, N129 (D-12): "Not interested" is answered and closed. A thank-you after it is never asked "are you not interested?" again.
+    if (proposal.kind === 'confirm' && proposal.action === 'no' && item.natural === true && lastBotCode(item.chat) === 'lexy_not_interested'
+      && typeof deps.store.chatFinish === 'function' && trailingCandidate(input).every((t) => sentencesOf(t).every(saysBye))) {
+      const done = await deps.store.chatFinish(item.thread_id, item.claimed_at, clock().toISOString());
+      const key = done.status === 'ok' ? 'bye_quiet' : done.status === 'superseded' ? 'superseded' : `error_${String(done.status)}`;
+      result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
+      continue;
+    }
     let a = settleArgs(proposal, input, item.hinglish === true);
     // N70: as Christy's `settleLed`. Not deployed: the question goes without the line, as before.
     let settled: Json = { status: 'not_deployed' };

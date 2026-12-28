@@ -87,6 +87,51 @@ const OTHER_QUESTION: readonly RegExp[] = [
   /\breal[\s-]+estate\b/i,
 ];
 
+const A_BEING = String.raw`(?:(?:an?|the|koi|kisi|some|any|real|live|actual|asli) )*(?:human(?: being)?|person|ai|(?:chat ?)?bot|robot|machine|software|computer|insaan|insan|aadmi)\b`;
+const THE_CALL = String.raw`(?:interview(?:er)?|call(?:er)?|screening|recruiter)`;
+const DOES_IT = String.raw`(?:leg[aie]|let[aie]|kareg[aie]|kart[aie]|hog[ai]|(?:ले|करे|हो)ग[ाीे])(?![\p{L}\p{M}])`;
+/**
+ * N119, natural chat: a whole question of who is on THE call or takes THE interview. She does both herself, so it is about her.
+ * N129: from its first word to its last. "Is the interview with a person who knows sales?" and "I missed the call from a person" are not.
+ */
+const WHO_CALLS = new RegExp([
+  String.raw`^(?:(?:hi|hello|so|and|ok) ?,? )?(?:is|will|are) (?:the |this |my |it |that )?(?:(?:first|phone|video) )?${THE_CALL}(?: be| going to be)?(?: (?:taken|done|made|conducted|with|by|from))* ${A_BEING}(?: or [^.?!]{1,30}| on the call)?$`,
+  String.raw`^(?:(?:hi|hello|so|and|ok) ?,? )?(?:is|will) (?:it|this|there|that)(?: be)? ${A_BEING} (?:(?:interviewing|calling)\b|(?:on|in|for) (?:the|this|my) (?:call|interview)\b)`,
+  String.raw`^(?:is|will) (?:it|this)(?: be)? (?:an? )?(?:live )?(?:interview|call) (?:with|by|from) ${A_BEING}(?: ,.*| or .*)?$|^is (?:it|this) an? (?:ai|automated|bot|robot) (?:call|interview)$`,
+  String.raw`^(?:(?:hi|hello|so|and|ok) ?,? )?will ${A_BEING}(?: from [^.?!]{1,20})? (?:call|interview|speak|talk|ring)(?: to| with)? ?(?:me|us)?(?: on (?:the|this) call| today| tomorrow| or .*)?$`,
+  String.raw`^(?:(?:kya|aur) )?(?:mera |meri |yeh )?${THE_CALL}(?: (?:mein|me|m|pe|par|kya|ko))? ${A_BEING}(?: (?:hi|ya .{1,15}))? ${DOES_IT}`,
+  String.raw`^(?:kya )?${A_BEING}(?: se)?(?: baat (?:ho payegi|hogi|hoti hai)(?: kya)?)? (?:mera |meri |mujhe )?${THE_CALL} (?:(?:mein|me|m|pe|par)\b|${DOES_IT})`,
+].join('|'), 'u');
+const WRITES = String.raw`(?:typ(?:es?|ing)|writ(?:es?|ing)|answer(?:s|ing)?|repl(?:y|ies|ying)|respond(?:s|ing)?|texts?|texting|messag(?:es?|ing)|send(?:s|ing)?)`;
+const HERE = String.raw`(?: (?:to|on|in|at|from|this|these|it|that|here|me|my|your|the|all|right|now|actually|really|chats?|messages?|texts?|number|side|end|whatsapp|replies))*`;
+const YAHAN = String.raw`(?:(?:yeh|yahan|idhar|udhar|sab|mujhe|mere|in|is|ko|ka|ke|chats?|messages?|replies|par|pe|se|main|mein|asal|aakhir) )*`;
+const LIKHE = String.raw`(?:type|likh\w*|reply|jawab|answer|messages?|text|bhej(?!eg)\w*)(?: (?:kar(?!eg|eng|ung)\w*|de(?!g|ng)\w*|bhej(?!eg)\w*|raha|rahi|rahe|hai|ho|hain|yeh|sab|yahan|mujhe|kya))*`;
+const TRUTH = String.raw`(?:(?:please |just |now )?(?:tell (?:me )?the truth|be honest|honestly|truthfully|sach(?: sach)?(?: (?:batao|bolo|bataiye|boliye|bata do))?))`;
+const LEAD = String.raw`(?:(?:hi|hello|hey|so|and|but|ok|okay|wait|please|aur|to|toh|accha|acha|kya|christy|lexy|${TRUTH})(?: ,)? )*`;
+/** H1, natural chat: who types, writes or answers here; "tell the truth, who is there". A plain "who is this?" gets her name and our company, as ever. */
+const WHO_WRITES = new RegExp([
+  String.raw`^${LEAD}who(?: (?:is|are|really|actually|exactly|even|the one|that))* ${WRITES}${HERE}$`,
+  String.raw`^${LEAD}(?:do|are) you(?: (?:really|actually|personally|yourself))* ${WRITES}${HERE} (?:yourself|personally|by yourself|on your own|by hand)$`,
+  String.raw`^${LEAD}${YAHAN}kaun (?:hai (?:jo )?)?${YAHAN}${LIKHE}$`,
+  String.raw`^${LEAD}${YAHAN}(?:aap |tum )?khud (?:hi )?${YAHAN}${LIKHE}$`,
+  // "tell the truth" makes a plain "who is there" this question
+  String.raw`^${LEAD}${TRUTH}(?: ,)? (?:who (?:is|are) (?:this|you|it|there|here|speaking|talking)(?: [^ ]+){0,3}|(?:(?:aap|tum|yeh|yahan|udhar|idhar|wahan) )*kaun (?:ho|hai|hain)(?: [^ ]+){0,3}|(?:aap|tum) kaun)$`,
+  String.raw`^${LEAD}(?:who (?:is|are) (?:this|you|it|there|here)|(?:(?:aap|tum|yahan|udhar) )*kaun (?:ho|hai|hain)(?: (?:aap|tum))?)(?: ,)? ${TRUTH}$`,
+].join('|'), 'u');
+/** The few Hindi words of these questions that plainOf leaves as they are. */
+const WHO_LATIN: ReadonlyMap<string, string> = new Map([['कौन', 'kaun'], ['बताओ', 'batao'], ['बताइए', 'bataiye'], ['बोलो', 'bolo'], ['आप', 'aap'], ['तुम', 'tum'], ['सब', 'sab'], ['मेरे', 'mere'], ['देता', 'deta'], ['देती', 'deti'], ['दे', 'de'], ['भेजता', 'bhejta'], ['और', 'aur']]);
+const asksWhoWrites = (sentence: string): boolean =>
+  WHO_WRITES.test(plainOf(sentence).replace(/[ .?!।,]+$/u, '').split(' ').map((w) => WHO_LATIN.get(w) ?? w).join(' '));
+/** N119, H1, natural chat: they ask who is on the call, or who writes here. The approved line goes in front of her words. */
+export function asksWhoCalls(text: string): boolean {
+  return writersAsked(text) || text.split(/(?<=[.?!।\n])/).some((s) => WHO_CALLS.test(plainOf(s).replace(/[ .?!।]+$/u, '')));
+}
+function writersAsked(text: string): boolean {
+  const all = text.split(/(?<=[.?!।\n])/).filter((s) => /[\p{L}\p{N}]/u.test(s));
+  // "Tell the truth. Who is there?" is one question in two sentences.
+  return all.some((s, i) => asksWhoWrites(s) || (i > 0 && asksWhoWrites(`${all[i - 1]!.trim().replace(/[.?!।]+$/u, '')}, ${s.trim()}`)));
+}
+
 /** The candidate asks whether the bot is a bot, an AI or a person. */
 export function isAiQuestion(text: string): boolean {
   if (typeof text !== 'string') return false;
@@ -143,7 +188,7 @@ const SPELLED: Readonly<Record<string, string>> = Object.freeze({
 });
 
 /** The sentence in plain small words, commas and marks kept. */
-function plainOf(sentence: string): string {
+export function plainOf(sentence: string): string {
   return sentence.normalize('NFC').toLowerCase().replace(/[‘’ʼ`´]/g, "'").replace(/[*_~"“”]/g, '').replace(/[\p{Extended_Pictographic}\u{FE0F}\u{1F3FB}-\u{1F3FF}]+/gu, ' . ')
     .replace(/\b(?:can't)/g, 'can not').replace(/\bwon't\b/g, 'will not').replace(/\blet's\b/g, 'let us').replace(/n't\b/g, ' not')
     .replace(/'m\b/g, ' am').replace(/'re\b/g, ' are').replace(/'ve\b/g, ' have').replace(/'ll\b/g, ' will').replace(/\b(it|this|that|there|here|he|she|who|what|name)'s\b/g, '$1 is').replace(/'d\b/g, ' would').replace(/'s\b/g, 's')
@@ -283,9 +328,13 @@ const WORK_LIST = new RegExp(String.raw`${THING}(?:(?: ,)?(?: (?:or|and|ya|aur))
 const PERSON_TOO = new RegExp([
   String.raw`^(?=.*\b(?:(?:this|these)(?! (?:role|job|work|position|company|team|programme)s?\b)|here|my|for me|messages?|repl(?:y|ies)|chat|by hand|yeh|yahan|jawab)\b).*(?<!\b(?:no|not|any|without|nobody)(?: an?| real| human)* )(?:\b(?:${WHO})|\b(?:${STAFF})|\b(?:colleagues?|someone|somebody|team|people|recruiters?|hum|log)\b)[^.?!।]{0,40}?\b(?:types?|typing|typed|writes?|writing|written|likh\w*)\b`,
   String.raw`\b(?:also|bhi|partly|half) (?:${SAID})?(?:${TRULY} )*(?:${WHO})|(?:${WHO}) (?:too|as well|bhi)\b`,
+  // N124: "I'm an AI assistant and a real human being."
+  String.raw`(?:\b(?:and|aur|plus|slash)|(?<!\bteam ?),) (?:(?:an?|ek|${TRULY}) )*(?:${WHO})(?: (?:being|recruiter|one))? ?(?:[.,;:!।]|$)`,
 ].join('|'), 'u');
+/** "The hiring team will write to you here", "please write it here": nobody writes for her. Only the team and the candidate, never "a person will write". */
+const WILL_WRITE = /\bteam (?:will|can|may) (?:write|message)\b|\b(?:please|you (?:can|may)) (?:write|type|message)\b|(?:^|[,;] ?)(?:write|type) (?:it|them|that|your)\b/gu;
 /** "You may think I am an AI, but I am not." */
-const TAKES_IT_BACK = /\bi am (?:not|no|never|neither) ?(?:(?:really |actually )?(?:an? )?(?:ai|artificial intelligence|automated|virtual|one|that)\b|[.,;:!?।]|$)|\b(?:not true|untrue|kidding|joking|mazaak|mazak)\b/u;
+const TAKES_IT_BACK = /\bi am (?:not|no|never|neither) ?(?:(?:really |actually )?(?:an? )?(?:ai|artificial intelligence|automated|virtual|one|that)\b|[.,;:!?।]|$)|\b(?:not true|untrue|kidding|joking|mazaak|mazak)\b|\bnot (?:exactly|really) ?[.!]*$|\. ?\. ?not ?[.!]*$|, or so (?:they|people|everyone)\b|मज़ाक|मज़ाक/u;
 
 /** N91 b: one sentence in which she says of herself, or of this chat, that she is a person or no machine. */
 export function deniesAi(sentence: string): boolean {
@@ -293,7 +342,7 @@ export function deniesAi(sentence: string): boolean {
   const rest = s.replace(NOT_A_PERSON, ' _ ');
   if (IS_PERSON.test(rest)) return true;
   // N113: a sentence that says "I'm an AI" is no denial because of a "not", "can't" or "by me" elsewhere in it.
-  return claimsAi(sentence) ? TAKES_IT_BACK.test(rest) || PERSON_TOO.test(rest) : WRITES_IT.test(rest) || NO_MACHINE.test(s);
+  return claimsAi(sentence) ? TAKES_IT_BACK.test(rest) || PERSON_TOO.test(rest.replace(WILL_WRITE, ' _ ')) : WRITES_IT.test(rest) || NO_MACHINE.test(s);
 }
 
 // ── Asked (N91 a) ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -360,7 +409,7 @@ function saysItHonestly(text: string, sentencesOf: (t: string) => string[]): boo
   return said >= 0 && !all.some((s, i) => {
     const rest = plainOf(s).replace(NOT_A_PERSON, ' _ ');
     // "No, I'm not. I'm an AI assistant." answers "are you human?"; behind her claim the same words take it back.
-    return deniesAi(s) || PERSON_TOO.test(rest) || echoes(all, i) || (i > said && TAKES_IT_BACK.test(rest));
+    return deniesAi(s) || PERSON_TOO.test(rest.replace(WILL_WRITE, ' _ ')) || echoes(all, i) || (i > said && TAKES_IT_BACK.test(rest));
   });
 }
 
@@ -377,6 +426,19 @@ function takesTrue(text: string, turn: AiTurn): boolean {
   return splitOf(text.split(turn.line).join(' '), turn.sentencesOf).some((s) => {
     const said = plainOf(s);
     return aboutHerself(s) && !deniesAi(s) && !saysAiPlainly(s) && !ECHO.test(said) && !HERSELF.test(said) && ANY_BEING.test(offTopic(s));
+  });
+}
+
+/** The strict filter has something to take in her words. */
+export function takesOwn(text: string, sentencesOf: (t: string) => string[]): boolean {
+  return withoutDenial(text, sentencesOf, true) !== text;
+}
+
+/** N136: she said something that is no word about herself (or has a number in it), no denial and no question of her own. */
+function losesAnswer(text: string, turn: AiTurn): boolean {
+  return splitOf(text.split(turn.line).join(' '), turn.sentencesOf).some((s) => {
+    const said = plainOf(s);
+    return /[\p{L}\p{N}]/u.test(said.replace(EMPTY_WORD, ' ')) && !/[?？]\s*$/u.test(s) && !deniesAi(s) && !saysAiPlainly(s) && !ECHO.test(said) && (!HERSELF.test(said) || /\p{Nd}/u.test(s));
   });
 }
 
@@ -405,9 +467,11 @@ function saysMore(text: string, turn: AiTurn): boolean {
 const ASKS_WHO = /^(?:(?:and|or|so|then) )?(?:who (?:is|are) (?:this|you|it|there|(?:sending|writing|typing|texting|messaging)\b.*)|aap kaun (?:ho|hain|hai)|kaun (?:ho|hai|bol\b.*)|whom am i .*) ?[?.!]*$/u;
 
 /** In the messages without an answer: is something asked besides "are you an AI?"? Then a no-detail line may follow. */
-export function asksBesides(unanswered: readonly string[], asks: (text: string) => boolean, sentencesOf: (text: string) => string[]): boolean {
-  return unanswered.some((t) => sentencesOf(t).some((s) => asks(s) && !isAiQuestion(s) && !ASKS_WHO.test(plainOf(s))));
+export function asksBesides(unanswered: readonly string[], asks: (text: string) => boolean, sentencesOf: (text: string) => string[], natural = false): boolean {
+  return unanswered.some((t) => sentencesOf(t).some((s) => asks(s) && !isAiQuestion(s) && !ASKS_WHO.test(plainOf(s)) && !(natural && asksWhoCalls(s))));
 }
+/** Do they ask what she is? In natural chat also by asking who writes here or who calls (N119, H1). */
+export const asksWhatSheIs = (text: string, natural: boolean): boolean => isAiQuestion(text) || (natural && asksWhoCalls(text));
 
 /** N91 c: a message with a person or machine word aimed at her or at this chat: then "Yes, I'm an AI" can stand alone. */
 function aimedAtHer(text: string): boolean {
@@ -475,13 +539,40 @@ export function withAiAnswer<R extends { kind: string; text?: string | null }>(r
   }
   // N100 (X1): no answer of the model, and they said more: staff see it, as on every turn without an answer.
   if (result.kind === 'fallback' && more) return { ...turn.noDetail, text: turn.line } as unknown as R;
-  if (result.kind === 'fallback' || (!more && result.kind !== 'send_link')) return { kind: 'reply', text: answered(result.kind === 'fallback' ? null : words, turn, false) } as unknown as R;
+  if (result.kind === 'fallback' || (!more && result.kind !== 'send_link')) {
+    const text = answered(result.kind === 'fallback' ? null : words, turn, false);
+    // Handed to staff by the model, with "I'm an AI assistant and a real human being" (N124): the line goes, and staff still see it.
+    if (result.kind === String(turn.noDetail.kind) && turn.sentencesOf(words!).some((s) => claimsAi(s) && deniesAi(s))) return { ...result, text };
+    // N136: the line took the place of an answer ("is my manager a human?"): the same words go, and staff see the question.
+    // Not when a small question stands beside it ("tell me please"): the worker would put the no-detail line behind it.
+    return (result.kind === 'reply' && text === turn.line && losesAnswer(words!, turn) && !asksBesides(turn.unanswered, turn.asks, turn.sentencesOf) ? { ...turn.noDetail, text } : { kind: 'reply', text }) as unknown as R;
+  }
   const text = answered(words, turn, more);
   // N92, N100 (X2): nothing she said answers what else they said, or a true answer was taken out: staff see it.
   if (!act && more && result.kind === 'reply' && words !== null && (text === turn.line || takesTrue(words, turn))) {
     return { ...turn.noDetail, text } as unknown as R;
   }
   return { ...result, text: act && words !== null && splitOf(words, turn.sentencesOf).every((s) => !deniesAi(s)) ? `${turn.line} ${words}` : text };
+}
+
+/**
+ * N119, N129 (D-2, D-10), natural chat: they ask who is on the call, and nothing else asks what she is. The line goes in front of her
+ * words, never in their place; words that name an AI answer it already. Only a denial goes, or what the strict filter takes when a word is aimed at her. Null: not such a turn.
+ */
+export function withCallAnswer<R extends { kind: string; text?: string | null }>(result: R, turn: AiTurn): R | null {
+  if (turn.unanswered.some(isAiQuestion) || !turn.unanswered.some(asksWhoCalls)) return null;
+  if (ACTIONS.has(result.kind)) return { ...result, ai: true } as unknown as R;
+  // H2: she says plainly that she is an AI and denies nothing: every word of hers stays, as after "are you an AI?" (N113).
+  if (turn.unanswered.some(writersAsked) && typeof result.text === 'string' && saysItHonestly(result.text, turn.sentencesOf)) return result;
+  // N137: aimed at her by a word ("insaan se baat ho payegi call mein?"): the strict filter, as without this rule. What it takes, staff see.
+  // H1: so is every question of who writes here.
+  const strict = turn.unanswered.some((t) => aimedByName(t) || writersAsked(t));
+  const said = typeof result.text === 'string' ? withoutDenial(result.text, turn.sentencesOf, strict) : null;
+  const text = said !== null && /\bAI\b|एआई/u.test(said) ? said : ledText(turn.line, said);
+  const more = turn.unanswered.some((t) => turn.sentencesOf(t).some((s) => turn.asks(s) && !asksWhoCalls(s)));
+  if (result.kind === 'fallback' || result.kind === String(turn.noDetail.kind)) return (more ? { ...turn.noDetail, text } : { kind: 'reply', text }) as unknown as R;
+  if (strict && result.kind === 'reply' && takesAny(result.text ?? '', turn)) return { ...turn.noDetail, text } as unknown as R;
+  return { ...result, text };
 }
 
 /** The line in front of what the worker sends, unless those words already say it. Never longer than one message. */

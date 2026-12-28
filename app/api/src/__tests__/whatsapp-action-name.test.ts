@@ -35,7 +35,7 @@ const MORE: ReadonlyArray<[string, string]> = [
   ['Yeh unknown hai.', ''],
 ];
 const STAYS = [
-  'The start date is unknown.', 'The start date is unknown, I can check with the team.', 'That is unknown to me.', 'Unknown numbers may call you, please pick up.',
+  'The start date is unknown.', 'The start date is unknown, I can check with the team.', 'Unknown numbers may call you, please pick up.',
   'Start date unknown hai.', 'Calls unknown number se aate hain.', 'Kya yeh unknown hai?', 'Office Bengaluru mein hai.',
 ];
 

@@ -45,6 +45,20 @@ describe('N16, N17: what an inbound message carries', () => {
     expect(say("don't call me").nat?.when).toBeUndefined();
   });
 
+  it('"do not call me for the next 3 days" ends: a time beside the STOP phrase, as the database takes it', () => {
+    for (const t of ["please don't call me for the next three days", 'dont call for 3 days', 'agle 2-3 din call mat karna']) {
+      const m = say(t);
+      expect(m.class, t).toBe('stop_maybe');
+      expect(m.nat?.when, t).toEqual({ k: 'win', from: '202612290915', to: '202612292100' });
+    }
+    expect(say('not free for the next 3 days').nat?.when).toEqual({ k: 'win', from: '202612290900', to: '202612292100' });
+    for (const t of ["don't call me for this job", 'stop calling me for 3 days', "don't call me, not interested, for 3 days"]) {
+      expect(say(t).class, t).toBe('stop_maybe');
+      expect(say(t).nat?.when, t).toBeUndefined();
+    }
+    for (const t of ['stop', "don't call me again", "don't call me"]) expect([say(t).class, say(t).nat?.when], t).toEqual(['stop', undefined]);
+  });
+
   it('T5: only a whole message that puts the decision off is soft', () => {
     for (const t of ['dekhte hain', 'Will let you know.', 'let me think', 'baad me bata dungi', 'I will try',
       // N90
