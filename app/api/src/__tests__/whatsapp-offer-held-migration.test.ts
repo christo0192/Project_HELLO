@@ -72,7 +72,7 @@ describe('migration 0267: the offer and the hold on dialling', () => {
       + '    -- 0267: that answer stands right above, less than a minute old: not the same line twice\n'
       + '    if exists (select 1 from screening_v2.whatsapp_messages m\n'
       + "                where m.thread_id = p_thread_id and m.reply_code = 'tap_soon' and m.status not in ('failed', 'skipped')\n"
-      + "                  and m.created_at > p_now - interval '1 minute') then\n      return 'nat_said';\n    end if;\n"
+      + "                  and m.created_at > p_now - interval '1 minute') then\n      return 'none';\n    end if;\n"
       + "    return screening_v2.whatsapp_natural_say(p_thread_id, 'tap_soon', p_now);\n"));
     expect(bodyIn(SQL, 'whatsapp_yes_reply_code')).toBe(swap(bodyIn(read('0216_whatsapp.sql'), 'whatsapp_yes_reply_code'),
       'whatsapp_row_ready(p_engagement_id, p_now, false)\n',

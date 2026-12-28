@@ -3342,7 +3342,7 @@ begin
       m := _wn.all_replies(e);
       if k <> 'night' then
         q := to_jsonb(screening_v2.whatsapp_natural_again(t, null, false, h + interval '90 seconds'));
-        perform _wn.ok(s, f || '/not_twice', q = '"nat_said"' and _wn.all_replies(e) = m, q::text);
+        perform _wn.ok(s, f || '/not_twice', q = '"none"' and _wn.all_replies(e) = m, q::text);
         q := to_jsonb(screening_v2.whatsapp_natural_again(t, null, false, h + interval '150 seconds')); perform _wn.send_all(h + interval '150 seconds');
         perform _wn.ok(s, f || '/again_later', q = '"nat_tap"' and _wn.all_replies(e) = m + 1 and _wn.last_reply(e) = w,
                        q::text || coalesce(_wn.last_reply(e), '-'));

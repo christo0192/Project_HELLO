@@ -12,9 +12,9 @@ import { proposeLexyReply } from '../integrations/whatsapp/lexy-chat.js';
 import { runLexyChatTick } from '../integrations/whatsapp/lexy-chat-worker.js';
 import { buttonsDo, CHAT_RULE, withoutAiLine } from '../integrations/whatsapp/natural-manners.js';
 import { officeWithoutSource } from '../integrations/whatsapp/office-place.js';
-import { answeredByCall, asksSameTime, needsEnding, saysNoExactTime, withoutDoneClaims } from '../integrations/whatsapp/one-answer.js';
+import { answeredByCall, asksSameTime, needsEnding, saysCanNotCall, saysNoExactTime, withoutDoneClaims } from '../integrations/whatsapp/one-answer.js';
 import { aiMention, claimsLife, onlyHerLife, withoutLife } from '../integrations/whatsapp/small-talk.js';
-import { BUTTON_NOT_INTERESTED, BUTTON_PICK_A_TIME, LEXY_REPLY_AI_DISCLOSURE, LEXY_REPLY_CANCEL_HOW, REPLY_AI_DISCLOSURE, REPLY_ALREADY_NO } from '../integrations/whatsapp/texts.js';
+import { BUTTON_NOT_INTERESTED, BUTTON_PICK_A_TIME, LEXY_REPLY_AI_DISCLOSURE, LEXY_REPLY_CANCEL_HOW, REPLY_AI_DISCLOSURE, REPLY_ALREADY_NO, REPLY_CALL_SOON_HINDI, REPLY_CALL_SOON_HINGLISH, REPLY_TAP_SOON } from '../integrations/whatsapp/texts.js';
 import { HER_QUESTIONS, LIFE_CLAIMS, NOT_SURELY_HER, ORDINARY_TURNS, RECORDED_CLAIMS, SHORT_CLAIMS, TRUE_LINES } from './fixtures/whatsapp-small-talk.js';
 
 type Bot = 'christy' | 'lexy';
@@ -490,6 +490,29 @@ describe('N147: silence after "Calling you now" only for the call itself, and a 
     'Main abhi call nahi kar sakti, lekin calling hours mein call karungi.', 'मैं अभी कॉल नहीं कर सकती, लेकिन 9 AM से 9 PM के बीच कॉल करूंगी।',
   ])('0267: after "I can\'t call you this minute" her true sentence stands: %s', async (a) => {
     expect((await tick('christy', 'tap_soon', ['why not now?'], a))[0]).toEqual(expect.arrayContaining(['chat', a]));
+  });
+  it('0267: beside "I can\'t call you" stand only "within calling hours" and "as soon as I can"', () => {
+    for (const s of [
+      "I can't call you right now, but I'll call you within calling hours.", "I can't call you now, but I'll call you within calling hours.", "Right now, I can't call you, but I'll call you within calling hours.",
+      "You're right, it is calling time now, I just can't call you this minute, but I'll call you as soon as I can.", "I won't be able to call you right now, but I'll call you as soon as possible.",
+      "I can't say exactly when, but I'll call you within calling hours.", 'I cannot say exactly when I will call you.', "I'm not able to call you at the moment.",
+      "Thank you. I can't call you this minute, but I'll call you as soon as I can, between 9 AM and 9 PM.",
+      'Main abhi call nahi kar sakti, lekin calling hours mein call karungi.', 'Main isi minute call nahi kar sakti, lekin 9 AM se 9 PM ke beech jaldi se jaldi call karungi.',
+      'मैं अभी कॉल नहीं कर सकती, लेकिन 9 AM से 9 PM के बीच कॉल करूंगी।',
+      REPLY_CALL_SOON_HINDI.replace(/^[^।]+। /u, ''), REPLY_CALL_SOON_HINGLISH.replace('Shukriya. ', ''), REPLY_TAP_SOON.replace('Thank you. ', ''),
+    ]) expect.soft([s, saysCanNotCall(s)]).toEqual([s, true]);
+    for (const s of [
+      "I'll call you soon.", "I'll call you within calling hours.", "I can't wait to call you.", "I can't wait, I am calling you now.", 'You can call me.',
+      "Sorry, I wasn't able to call you earlier, I'm calling you shortly.", "Sorry, I wasn't able to call you earlier, I'll call you straight away.", "Since I wasn't able to call you earlier I'll call you shortly.",
+      'I was not able to call you earlier, calling now.', "I can't call you this second, but I'll call you in a little while.", "I can't call you right now, but I'll call you later tonight.",
+      "I can't call you this minute, but I'll call you in five minutes.", "I can't call you now, but I'll call you at 6 PM.", "I can't share the pay and I'll call you soon.", "I can't say when, but it will ring soon.",
+      "I can't call you right now, but I'll call you in a couple of hours.", "I can't call you right now, but I'll call you in three hours.", "I can't say exactly when, but it will be in a couple of hours.",
+      "I can't call you right now, but I'll call you tomorrow within calling hours.", "I can't call you right now, but I'll call you tomorrow between 9 AM and 9 PM.", "I can't call you right now, but I'll try again tomorrow.",
+      "I can't call you this minute but it is coming very soon.", 'Main abhi call nahi kar sakti, lekin aaj calling hours mein call karungi.', 'Main abhi call nahi kar sakti, kal 9 AM se 9 PM ke beech call karungi.',
+      'Main abhi call nahi kar sakti par thodi der mein karungi.', 'Main abhi call nahi kar sakti par abhi call karungi.', "I can't call you, I will call you now.",
+      'Main abhi call nahi kar sakti, thodi der mein call karungi.', 'Abhi call nahi kar sakti par jaldi call karungi.', 'Abhi call nahi ho payi to turant call karti hoon.', 'Abhi call nahi ho payi, abhi karti hoon.',
+      'अभी कॉल नहीं कर सकती, लेकिन थोड़ी देर में कॉल करूंगी।',
+    ]) expect.soft([s, saysCanNotCall(s)]).toEqual([s, false]);
   });
   it('0267: the same sentence goes after "Calling you now", and a second promise goes after both', async () => {
     const no = "I can't call you right now, but I'll call you within calling hours.";

@@ -27,15 +27,31 @@ export function lastBotCode(chat: unknown): string | null {
 
 /** A call she promises, with or without a time: "I'll call you shortly", "main aapko call karungi". */
 const PROMISES_CALL = /\b(?:i will|i am|let me|main|i shall)\b[^.?!।]{0,40}\b(?:call|calling|ring|phone)\b|\bcall (?:kar(?:ungi|ti|ne|oongi)|aa(?:yegi|egi))\b|\b(?:talk|speak) (?:to you )?(?:soon|shortly)\b|\bat the time you (?:chose|picked)\b/u;
-/** "I can't call you", "I can't say when": one half of a sentence (0267). */
-const CAN_NOT_CALL = /\b(?:can not|not (?:be )?able to|unable to)\b(?! wait\b).*\b(?:call|calling|ring|phone|when)\b|\b(?:call|कॉल|phone) nahi (?:kar|ho|laga)\b|\bkab\b.*\bnahi (?:bata|keh|kah)|\bnahi (?:bata|keh|kah).*\bkab\b/u;
-/** Words of a call that comes now or shortly. "Calling hours" and "as soon as I can" are not. */
-const CALL_AT_ONCE = /\b(?:calling|ringing|now|soon|shortly|minutes?|moment|today|abhi|jaldi|turant)\b|अभी|जल्द|तुरंत/u;
-/** While no call can go out: "I can't call you right now, but I'll call you within calling hours." is true. Its other halves promise no call at once. */
+/** The only times she may name while no call can go out (0267): within calling hours, or as soon as she can. */
+const TRUE_WHEN = /\b(?:within|during|in|between)? ?(?:our |my |the )?calling hours?\b(?: ke beech| (?:mein|main|me)\b)?|\bas soon as (?:i can|possible)\b|\bjaldi se jaldi\b|जल्द se जल्द|\bbetween 9 ?am (?:and|to) 9 ?pm\b|\b9 ?am se 9 ?pm(?: ke (?:beech|बीच))?|सुबह 9 se रात 9 बजे ke बीच/gu;
+const CAN_NOT_CALL = /\b(?:can not|not (?:be )?able to|unable to) (?:\w+ ){0,2}?(?:call|ring|phone)\b|(?:\bcall|कॉल) nahi (?:kar|ho|laga)\b/u;
+const CAN_NOT_SAY_WHEN = /\b(?:can not|not able to|unable to) (?:say|tell|promise)\b.*\b(?:when|time)\b|\bkab\b.*\bnahi (?:bata|keh)\b/u;
+const words = (list: string): ReadonlySet<string> => new Set(list.split(' '));
+/** Closed lists, as for H5: a sentence stands only when it is built of nothing else. No word is ever ruled out by name. */
+const HELD_WORDS = words('truewhen i am we are will shall be you your me the a it that is so sorry just still but and because unfortunately then to of thank thanks yes ok okay can not able unable call ring phone say tell promise exactly exact when what time main hum aap aapko ko ki kab nahi kar karungi karoongi करूंगी करूँगी कॉल लेकिन और आपको sakti सकती paungi hoon yeh bata keh lekin magar aur ho');
+const NOW_WORDS = words('right now at this moment minute second abhi अभी isi इसी मिनट');
+/** "You're right, it is calling time now". */
+const ABOUT_NOW = /^(?:(?:yes|sorry|ok|okay|right|right now|at the moment|abhi|(?:you are|that is) right|i (?:know|understand|see)) ?)*(?:it is (?:still )?(?:truewhen|calling time)(?: right)?(?: now)?)?$/u;
+const PROMISE_WORD = /\b(?:call|calling|ring|phone|will|shall|karungi|karoongi)\b|कॉल|करूंगी|करूँगी/u;
+/** While no call can go out: "I can't call you right now, but I'll call you within calling hours." is true. */
 export function saysCanNotCall(sentence: string): boolean {
-  const halves = plainOf(sentence).replace(/\bcalling hours?\b/g, 'hours').replace(/\bas soon as (?:i can|possible)\b|\bjaldi se jaldi\b|जल्द से जल्द/gu, ' ')
-    .split(/ , | : | ; |\b(?:but|and|so|because|lekin|magar|aur|isliye)\b|लेकिन|मगर|और|इसलिए/u);
-  return halves.some((h) => CAN_NOT_CALL.test(h)) && halves.every((h) => CAN_NOT_CALL.test(h) || !CALL_AT_ONCE.test(h));
+  let found = false;
+  for (const half of plainOf(sentence).replace(/[.?!।]/gu, ' ').replace(/\s+/g, ' ').replace(TRUE_WHEN, ' truewhen ').split(/ [,:;] | (?:but|and|so|because|lekin|magar|aur|par|phir) |लेकिन|मगर|और/u)) {
+    const h = half.replace(/\s+/g, ' ').trim();
+    if (ABOUT_NOW.test(h)) continue;
+    const no = CAN_NOT_CALL.exec(h);
+    const promise = no === null ? h : h.slice(no.index + no[0].length);
+    if (no !== null || CAN_NOT_SAY_WHEN.test(h)) found = true;
+    const says = PROMISE_WORD.test(promise) && !(no === null && CAN_NOT_SAY_WHEN.test(h));
+    if (says && !/\btruewhen\b/.test(promise)) return false;
+    if (!h.split(' ').every((w) => HELD_WORDS.has(w) || (no !== null && !says && NOW_WORDS.has(w)))) return false;
+  }
+  return found;
 }
 /** "The shift is 1 PM to 10 PM, and I'll call you at the time you chose.": the first half is an answer. */
 const PROMISE_TAIL = /\s*,?\s+(?:and|so|aur)\s+(?:i'll|i will|i am|i'm|main)\b[^.?!।]*(?=[.?!।]*\s*$)/iu;

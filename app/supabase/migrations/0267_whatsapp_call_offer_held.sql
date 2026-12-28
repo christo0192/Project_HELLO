@@ -266,7 +266,7 @@ begin
     if exists (select 1 from screening_v2.whatsapp_messages m
                 where m.thread_id = p_thread_id and m.reply_code = 'tap_soon' and m.status not in ('failed', 'skipped')
                   and m.created_at > p_now - interval '1 minute') then
-      return 'nat_said';
+      return 'none';
     end if;
     return screening_v2.whatsapp_natural_say(p_thread_id, 'tap_soon', p_now);
   end if;
