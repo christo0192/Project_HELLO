@@ -534,5 +534,38 @@ class TestAnswersInAHold(_ReaderCall):
 SATURDAY = "Are you okay with working on Saturdays?"
 
 
+class _YesNoCall(_ReaderCall):
+    """The first question can be answered by the same words as the check line."""
+
+    def setUp(self):
+        super().setUp()
+        plan = (("q1", SATURDAY, True),) + tuple(replay.PLAN[1:])
+        for change in (patch.object(replay, "PLAN", plan), patch.dict(replay.TEXT, {"q1": SATURDAY}),
+                       patch.object(type(self), "QUESTIONS", tuple((k, t) for k, t, _ in plan))):
+            change.start()
+            self.addCleanup(change.stop)
+
+
+class TestNoInAHold(_YesNoCall):
+    HOLD = (ask("the leaves part"), ask("the salary day also"))
+
+    def test_no_after_the_check_line_is_no_answer_to_a_yes_no_question(self):
+        for words in ("no", "no no", "nothing else", "nope, that's all", "yes", "all good", "okay sure", "no no no"):
+            for answers in ("full", "declined"):
+                with self.subTest(words=words, answers=answers):
+                    out = self.run_call(self.HOLD + (T(words, answers), full("Saturdays are fine for me"), FULL2, FULL3))
+                    self.assert_filed(out, 2)
+                    self.assert_owed(out, 2, "q1")
+                    self.assertEqual(self.said(out, "q1"), "Saturdays are fine for me")
+                    self.assertEqual(out["outcomes"], ["asked_answered"] * 3)
+
+    def test_an_answer_that_names_the_thing_counts(self):
+        out = self.run_call(self.HOLD + (full("no Saturdays are not possible for me"), FULL2, FULL3))
+        self.assert_filed(out, 2, "q1")
+
+
+WIND_DOWN = "Do you have any questions about the role, team, company, or process?"
+
+
 if __name__ == "__main__":
     unittest.main()

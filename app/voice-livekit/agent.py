@@ -9320,6 +9320,12 @@ async def _run_native_phone_screening(
         the turn settles the pending question, so the hold is over."""
         qh, key = phone_candidate_qna_hold, question.key
         act = phone_turn_reader.hold_action(reading)
+        if act in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED) and reading.asks == \
+                phone_turn_reader.ASKS_NO and (qh.go_ahead(text) or qh.affirmation_only(text)):
+            # "No", "nothing else", "all good": the reply to the check line. It
+            # never answers a question that takes a yes or a no.
+            turn_reader_window.note("check_reply_kept_open")
+            act = phone_turn_reader.GO_ON
         presence = route_now == "connectivity_check" or phone.phone_repeat_presence_kind(text) is not None
         if act in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED):
             _qna_hold_log("exit_other", key)
