@@ -35,6 +35,7 @@
 import { randomUUID } from 'node:crypto';
 import { Router, Request, Response, NextFunction } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { DbCallError, logDbError, mustRead } from '../lib/db-checked.js';
 import { hasFullAccess } from '../lib/rbac.js';
 import {
   generateInviteToken as mintInviteToken,
@@ -276,14 +277,15 @@ async function checkExchangeConsentGate(invite: {
   }
 
   // Latest record regardless of status — a later declined/withdrawn/expired
-  // record overrides an older grant.
-  const { data: latest } = await supabase
+  // record overrides an older grant. A failed read is an error to retry, never
+  // "you did not agree": the join is refused either way and the invite kept.
+  const latest = await mustRead('join_consent_read_failed', supabase
     .from('consent_records')
     .select('status, consents, expires_at')
     .eq('candidate_id', invite.candidate_id)
     .order('created_at', { ascending: false })
     .limit(1)
-    .maybeSingle();
+    .maybeSingle());
 
   const hasValidGrant =
     latest &&
@@ -291,13 +293,13 @@ async function checkExchangeConsentGate(invite: {
     (!latest.expires_at || new Date(latest.expires_at) > new Date());
 
   // Active Legal-approved template is required — absence fails closed.
-  const { data: template } = await supabase
+  const template = await mustRead('join_consent_template_read_failed', supabase
     .from('consent_templates')
     .select('required_consents')
     .eq('is_active', true)
     .order('version', { ascending: false })
     .limit(1)
-    .maybeSingle();
+    .maybeSingle());
 
   if (!hasValidGrant || !template) {
     return { ok: false, code: 'consent_required' };
@@ -336,20 +338,20 @@ invitesRouter.post(
         return res.status(503).json(maintenanceBlockedBody());
       }
 
-      const { data: latest } = await supabase
+      const latest = await mustRead('preflight_consent_read_failed', supabase
         .from('consent_records')
         .select('status, consents, expires_at')
         .eq('candidate_id', result.invite.candidate_id)
         .order('created_at', { ascending: false })
         .limit(1)
-        .maybeSingle();
-      const { data: template } = await supabase
+        .maybeSingle());
+      const template = await mustRead('preflight_consent_template_read_failed', supabase
         .from('consent_templates')
         .select('required_consents')
         .eq('is_active', true)
         .order('version', { ascending: false })
         .limit(1)
-        .maybeSingle();
+        .maybeSingle());
       const granted = latest?.status === 'granted' &&
         (!latest.expires_at || new Date(latest.expires_at) > new Date());
       const required = Array.isArray(template?.required_consents)
@@ -493,11 +495,12 @@ invitesRouter.post(
       // Step 2: Look up session for room name BEFORE consuming the one-time
       // invite. If the session is no longer joinable, the candidate may retry
       // after ops/admin fixes session state without the token being burned.
-      const { data: session } = await supabase
+      // A failed read is not a dead link: "expired" would make the candidate stop trying.
+      const session = await mustRead('join_session_read_failed', supabase
         .from('call_sessions')
         .select('id, external_call_id, status, interview_round_id')
         .eq('id', invite.session_id)
-        .single();
+        .single());
 
       if (!session) {
         return res.status(404).json({ error: STABLE_EXPIRY_MSG });
@@ -639,17 +642,22 @@ invitesRouter.post(
           // bearer: fall through to re-issue (grace semantics) instead of
           // burning the interview with a 404, but ONLY when the consume is
           // fresh — re-read and bound by the same window.
-          const { data: fresh } = await supabase
+          const fresh = await mustRead('invite_state_read_failed', supabase
             .from('candidate_invites')
             .select('consumed_at, revoked_at')
             .eq('id', invite.id)
-            .single();
+            .single());
           const freshConsumedMs = fresh?.consumed_at
             ? new Date(fresh.consumed_at as string).getTime() : null;
           const raceGrace = !!fresh && fresh.revoked_at === null
             && freshConsumedMs !== null
             && Date.now() - freshConsumedMs <= CONSUMED_REEXCHANGE_WINDOW_MS;
           if (!raceGrace) {
+            // The write itself failed and the invite is still unused: the same link works on the next try.
+            if (consumeErr) {
+              logDbError('error', 'invite_consume_failed', consumeErr);
+              throw new DbCallError('invite_consume_failed', consumeErr);
+            }
             return res.status(404).json({ error: STABLE_EXPIRY_MSG });
           }
         }
@@ -714,11 +722,11 @@ export async function handleRecordingGrant(
   await validateRecordingGrant(grantToken, sessionId);
 
   // Look up recording object key from session
-  const { data: session } = await supabase
+  const session = await mustRead('grant_recording_read_failed', supabase
     .from('call_sessions')
     .select('recording_object_key')
     .eq('id', sessionId)
-    .single();
+    .single());
 
   if (!session || !session.recording_object_key) {
     throw Object.assign(new Error('recording_not_found'), { statusCode: 404 });

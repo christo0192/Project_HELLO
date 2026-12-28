@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { logDbError, tryWrite } from '../lib/db-checked.js';
 import { loadWhatsappConfig } from '../integrations/whatsapp/config.js';
 import { lexyBookingState } from '../integrations/whatsapp/lexy-sender.js';
 import { messageIdsOf, whatsappPanelLexy, whatsappPanelThreads } from '../integrations/whatsapp/render.js';
@@ -1229,13 +1230,14 @@ candidatesRouter.patch(
           // create that schedule_phone_appointment necessarily performed when
           // it found no live row, then report the lost update.
           if (typeof row.appointment_id === 'string' && typeof row.version === 'number') {
-            await supabase.rpc('cancel_phone_appointment', {
+            // Not undone means a call stays booked that nobody asked for: the answer is the same, the log says so.
+            await tryWrite('phone_appointment_undo_failed', supabase.rpc('cancel_phone_appointment', {
               p_appointment_id: row.appointment_id,
               p_reason: 'hr_cancelled',
               p_actor_id: req.authUser?.id ?? null,
               p_expected_version: row.version,
               p_now: new Date().toISOString(),
-            });
+            }));
           }
           res.status(409).json({ ok: false, error: 'version_conflict' });
           return;
@@ -1897,7 +1899,7 @@ candidatesRouter.post(
 
 // Candidate detail incl. latest assessment + session list — viewer and above.
 // Which candidates a caller may open is lib/candidate-scope.ts's rule, which the business-impact list follows too (D-M031-5).
-candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdParamSchema), async (req, res) => {
+candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdParamSchema), async (req, res, next) => {
   let q = supabase
     .from('candidates')
     .select('*')
@@ -1953,11 +1955,16 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
     ? readSessionWordCounts(authorizedId)
     : Promise.resolve(null);
 
-  const { data: sessions } = await supabase
+  const { data: sessions, error: sessionsError } = await supabase
     .from('call_sessions')
     .select('*')
     .eq('candidate_id', req.params.id)
     .order('started_at', { ascending: false });
+  // The page must never say "no calls yet" or "no scorecard" because a read failed (the assessments below too).
+  if (sessionsError) {
+    logDbError('error', 'candidate_sessions_read_failed', sessionsError);
+    return next(new Error('candidate_sessions_read_failed'));
+  }
 
   /**
    * How many words the CANDIDATE said, per session.
@@ -2106,7 +2113,11 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
     readPhoneMarks(supabase, sessionIds),
   ]);
   if (sessionMarks === null) logReviewMarksUnavailable('candidate_detail');
-  const { data: assessments } = await assessmentsPromise;
+  const { data: assessments, error: assessmentsError } = await assessmentsPromise;
+  if (assessmentsError) {
+    logDbError('error', 'candidate_assessments_read_failed', assessmentsError);
+    return next(new Error('candidate_assessments_read_failed'));
+  }
   const viewerRole = req.authUser?.appRole;
   const viewerId = req.authUser?.id;
 

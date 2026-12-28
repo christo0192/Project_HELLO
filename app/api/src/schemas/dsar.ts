@@ -13,6 +13,12 @@ export const dsarIdParamSchema = z
   })
   .strict();
 
+export const holdIdParamSchema = z
+  .object({
+    holdId: zod3Uuid('holdId must be a valid UUID'),
+  })
+  .strict();
+
 export const candidateIdParamSchema = z
   .object({
     candidateId: zod3Uuid('candidateId must be a valid UUID'),

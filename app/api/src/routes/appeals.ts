@@ -23,6 +23,7 @@
 import { Router } from 'express';
 import { createHash } from 'node:crypto';
 import { supabase } from '../lib/supabase.js';
+import { mustRead } from '../lib/db-checked.js';
 import { isOwnerLimited, requireRole, requireInterviewer } from '../lib/rbac.js';
 import { validateBody, validateQuery, validateParams } from '../lib/validation.js';
 import {
@@ -104,21 +105,21 @@ appealsRouter.post(
       const { candidate_id, session_id, expires_in_hours } = req.body;
       const user = req.authUser!;
 
-      const { data: candidate } = await supabase
+      const candidate = await mustRead('appeal_candidate_read_failed', supabase
         .from('candidates')
         .select('owner_id')
         .eq('id', candidate_id)
-        .maybeSingle();
+        .maybeSingle());
       if (!candidate) return res.status(404).json({ error: 'candidate_not_found' });
       if (isOwnerLimited(user.appRole) && candidate.owner_id !== user.id) {
         return res.status(403).json(forbiddenBody());
       }
 
-      const { data: session } = await supabase
+      const session = await mustRead('appeal_session_read_failed', supabase
         .from('call_sessions')
         .select('candidate_id')
         .eq('id', session_id)
-        .maybeSingle();
+        .maybeSingle());
       if (!session) return res.status(404).json({ error: 'session_not_found' });
       if (session.candidate_id !== candidate_id) {
         return res.status(400).json({ error: 'candidate_session_mismatch' });
@@ -152,11 +153,11 @@ appealsRouter.get(
       const candidateId = req.query.candidate_id as string;
       const user = req.authUser!;
       if (isOwnerLimited(user.appRole)) {
-        const { data: candidate } = await supabase
+        const candidate = await mustRead('appeal_candidate_read_failed', supabase
           .from('candidates')
           .select('owner_id')
           .eq('id', candidateId)
-          .maybeSingle();
+          .maybeSingle());
         if (!candidate) return res.status(404).json({ error: 'candidate_not_found' });
         if (candidate.owner_id !== user.id) return res.status(403).json(forbiddenBody());
       }
@@ -192,13 +193,14 @@ appealsRouter.post('/', validateBody(appealCreateSchema), async (req, res, next)
     }
     const { candidate_id, session_id } = validation.grant;
 
-    const { data: assessment } = await supabase
+    // Asked by a candidate: a failed read must not tell them there is nothing to appeal.
+    const assessment = await mustRead('appeal_assessment_read_failed', supabase
       .from('assessments')
       .select('id, english, tone, communication, motivation, role_fit, overall_score, recommendation')
       .eq('session_id', session_id)
       .order('created_at', { ascending: false })
       .limit(1)
-      .maybeSingle();
+      .maybeSingle());
     if (!assessment) return res.status(409).json({ error: 'no_assessment_for_appeal' });
 
     // Server-built minimized snapshot — the client never supplies it.
@@ -259,18 +261,18 @@ appealsRouter.post(
       const appealId = req.params.appealId as string;
       const user = req.authUser!;
 
-      const { data: appeal } = await supabase
+      const appeal = await mustRead('appeal_read_failed', supabase
         .from('appeal_requests')
         .select('candidate_id')
         .eq('id', appealId)
-        .maybeSingle();
+        .maybeSingle());
       if (!appeal) return res.status(404).json({ error: 'appeal_not_found' });
       if (user.appRole === 'interviewer') {
-        const { data: candidate } = await supabase
+        const candidate = await mustRead('appeal_candidate_read_failed', supabase
           .from('candidates')
           .select('owner_id')
           .eq('id', appeal.candidate_id)
-          .maybeSingle();
+          .maybeSingle());
         if (!candidate || candidate.owner_id !== user.id) {
           return res.status(403).json(forbiddenBody());
         }

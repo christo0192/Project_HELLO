@@ -255,9 +255,8 @@ describe('TST-03 stitched integration flow', () => {
 
     session = db.findOne('call_sessions', (r) => r.id === sessionId)!;
     expect(session.status).toBe('completed');
-    // VOI-08: after scoring, terminal_reason transitions to assessment_done
-    // as a non-concurrent repeat guard (Phase 8 audit fix).
-    expect(session.terminal_reason).toBe('assessment_done');
+    // The session keeps the reason it ended with (the table takes one once).
+    expect(session.terminal_reason).toBe('conversation_complete');
 
     const assessments = db.rows('assessments').filter((a) => a.session_id === sessionId);
     expect(assessments).toHaveLength(1);
