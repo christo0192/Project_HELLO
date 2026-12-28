@@ -356,3 +356,29 @@ export const LATER_NOT_ASKED: readonly Asked[] = [
   ['please do not phone me before 11', '-'], ['I cannot take a call at 6', '-'], ['5 baje nahi ho payega', '-'], ['Mummy se 6 baje puchungi', '-'], ['Can my friend come with me at 10?', '-', 'job'],
   ['Is there a cab for the 7 am shift?', '-', 'job'], ['I have 3 years and 6 months experience', '-', 'job'], ['Do we eat lunch at 1?', '-', 'job'], ['No need of the call tomorrow', '-'], ['How many calls by 6 pm?', '-', 'job'],
 ];
+
+/** Behind "Shall I call you on Tue 29 Dec at 11 AM?": the time they rule out goes, the other one counts, on the same day. */
+export const RULED_OUT: readonly Asked[] = [
+  ['sorry 11 nahi hoga, 1 baje kar do', 'at d1 13:00'], ["11 won't work, make it 1", 'at d1 13:00'], ['not 5, 6 please', 'at d1 18:00'], ['5 nahi 6 baje', 'at d1 18:00'], ['11 ke jagah 1 baje', 'at d1 13:00'], ['6 nahi, 5 baje', 'at d1 17:00'],
+  ['1 baje karo, 11 nahi', 'at d1 13:00'], ['11 baje nahi ho payega 4 baje karo', 'at d1 16:00'], ['11 is not possible, 3 pm please', 'at d1 15:00'], ["I can't at 11. 2 pm is ok", 'at d1 14:00'], ['11 बजे नहीं हो पाएगा, 1 बजे कर दो', 'at d1 13:00'], ['11 AM not possible for me, 12:30 instead', 'at d1 12:30'],
+  ['11 nahi, parso 1 baje', 'at d2 13:00'],
+  ['11 nahi hoga', 'list'], ["11 won't work", 'list'], ['sorry not possible at 11', 'list'], ['not 11', 'list'], ["I can't at 11", 'list'], ['11 baje nahi ho payega', 'list'], ['11 बजे नहीं हो पाएगा', 'list'],
+  // not a time they rule out, or the call itself taken back
+  ['The call at 11 is not needed', '-'], ['11 baje wala call nahi chahiye', '-'], ['11 not required, thanks', '-'], ['11 not interested', '-'],
+  ['salary 5 nahi 6 lakh chahiye', '-'], ['My shift is not 9 to 6', '-'], ['I have 5 not 6 years', '-'], ['5 din nahi 6 din kaam hai', '-'],
+];
+
+/** Lost by a repair and back (review of 28 December): the call to themselves, whoever makes it. */
+export const TO_THEM: readonly Asked[] = [
+  ['mere ko 5 baje call karo', 'at d0 17:00'], ['Mere se 5 baje baat karo', 'at d0 17:00'], ['evening ko 6 baje call karo', 'at d0 18:00'], ['kal morning ko 10 baje call karna', 'at d1 10:00'], ['Someone call me at 5 please', 'at d0 17:00'],
+  ['Can someone call me at 5?', 'at d0 17:00'], ['Can anyone ring me tomorrow at 11?', 'at d1 11:00'], ['Please ask someone to call me at 6 pm', 'at d0 18:00'], ['ring my cell at 5', 'at d0 17:00'], ['call my whatsapp number at 5 pm', 'at d0 17:00'],
+  ['is number ko 5 baje call karo', 'at d0 17:00'], ['mere dusre number ko 5 baje call karo', 'at d0 17:00'],
+  // still somebody else, or a complaint
+  ['mere bhai ko 5 baje call karo', '-'], ['Someone called me at 5', '-'], ['call my cousin at 5', '-'], ['You keep calling me at 7, very annoying', '-'], ['Who is calling me at 9 pm?', '-'], ['Why are you calling me at 7?', '-'],
+];
+/** Right behind "I'll call you soon.": only a clear wish for another time holds that call. */
+export const HER_CALL_COMES: readonly Asked[] = [
+  ['7 pm would be better', 'at d0 19:00'], ['Sorry, 7 pm is better', 'at d0 19:00'], ['actually evening is better', 'times'], ['After 6 is better for me', 'after 18:00'], ['Oh, I am driving. 4 pm?', 'at d0 16:00'], ['I prefer 6 pm', 'at d0 18:00'], ['only after 6 please', 'after 18:00'],
+  ['make it 7', 'at d0 19:00'], ['Can I have it at 6?', 'at d0 18:00'], ['Not now, 6 pm is fine', 'at d0 18:00'], ['I am in a meeting, 4 pm is ok', 'at d0 16:00'], ['Can we reschedule?', 'list'], ['Different time please', 'list'], ['Sorry, can we change the time?', 'list'],
+  ['tomorrow?', '-'], ['kab call karoge?', '-'], ['when will you call', '-'], ['what time will you call?', '-'], ['great. I talk to my family tonight', '-'], ['Okay, I am in a meeting now', '-'],
+];

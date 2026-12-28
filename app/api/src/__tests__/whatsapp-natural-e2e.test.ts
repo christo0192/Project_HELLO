@@ -998,6 +998,26 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect((await send()).join()).toMatch(/stop all calls/);
     });
 
+    it('"sorry 11 nahi hoga, 1 baje kar do" after the question for 11: one o\'clock of that day, and never 11 again', async () => {
+      await times(true);
+      const own = [{ answer: { action: 'reply', reply: 'Thanks for telling me.', topic: '' } }];
+      const p = await person('warm');
+      await say(p, 'kal 11 baje');
+      expect((await send()).join()).toMatch(/at 11(?::00)? AM\?/);
+      min(1); await say(p, 'sorry 11 nahi hoga, 1 baje kar do'); await chat(own);
+      expect((await send()).join()).toMatch(/at 1(?::00)? PM\?/);
+      min(1); await say(p, 'yes'); await send();
+      expect((await state(p)).booked).toMatch(/13:00$/);
+
+      const q = await person('warm');
+      await say(q, 'kal 11 baje'); await send();
+      min(1); await say(q, '11 nahi hoga'); await chat(own);
+      const out = (await send()).join();
+      expect(out).toMatch(/See times/);
+      expect(out).not.toMatch(/11(?::00)? AM\?/);
+      expect(await state(q)).toMatchObject({ booked: null, calls: 0 });
+    });
+
     it('D3-6: after "tomorrow after 6", a time inside a sentence opens nothing earlier; a message that is only a time still does', async () => {
       await times(true);
       const own = [{ answer: { action: 'reply', reply: 'Thanks for telling me.', topic: '' } }];
