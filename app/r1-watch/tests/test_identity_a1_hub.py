@@ -899,3 +899,138 @@ def test_rollback_during_collecting_hands_over_the_candidates_windows_only() -> 
 def test_rollback_of_a_hub_that_is_not_live_does_nothing() -> None:
     h = plain_hub()
     assert h.stop_live(T0) == [] and h.live is False
+
+
+# ── the clear limit and the in-between (owner call 2026-12-28) ───────────────────────────────────
+#
+# The candidate moved away from the light their gallery was made in: 30 s medians 0.63-0.83, then
+# 0.28-0.34 to the end of the call. One limit (0.30) opened and closed the episode over and over, and
+# she thanked them for "sorting" it each time. The swap of 18 December had an episode median of 0.21
+# and a return at 0.707.
+
+DIM_CALL = [0.32, 0.30, 0.28, 0.29, 0.27, 0.326, 0.325, 0.28, 0.29, 0.28, 0.341, 0.321, 0.30, 0.32, 0.27, 0.29, 0.28, 0.32, 0.30, 0.32]
+SWAP_CALL = [0.71, 0.68, 0.24, 0.19, 0.22, 0.21, 0.31, 0.17, 0.21, 0.26, 0.20, 0.707, 0.69]
+LIKE = 100  # ``who`` 100 + n: a face that scores n / 100 against the candidate's gallery
+
+
+class KnownFaces(FakeFaceEmbedder):
+    def embed(self, aligned: np.ndarray) -> np.ndarray:
+        who = int(aligned[0, 0, 0])
+        if who <= LIKE:
+            return super().embed(aligned)
+        own = super().embed(np.full_like(aligned, 1))
+        other = super().embed(np.full_like(aligned, 2))
+        other = other - float(np.dot(other, own)) * own
+        share = (who - LIKE) / 100
+        return (share * own + math.sqrt(1 - share * share) * other / np.linalg.norm(other)).astype(np.float32)
+
+
+def face_series(h: ct.IdentityHub, sims: list[float], t: int = T0, step_ms: int = 3000) -> tuple[list[str], list[Any]]:
+    """Checks with these scores through the hub's face rule: (the words, the events)."""
+    own, other = np.eye(512, dtype=np.float32)[:2]
+    if h.face_status != "done":
+        h.face_status, h._gallery = "done", [own]
+    words, events = [], []
+    for i, sim in enumerate(sims):
+        events += h._face_embedding(PID, t + i * step_ms, sim * own + math.sqrt(1 - sim * sim) * other, 200.0)
+        words.append(h.face_word())
+    return words, events
+
+
+def test_the_dim_call_is_one_episode_that_goes_quiet_and_is_never_sorted() -> None:
+    h = live_hub()
+    words, events = face_series(h, DIM_CALL)
+    assert [e.kind for e in events] == ["start"]
+    # bad from the third check under 0.30, unknown from two in a row at 0.30 or more, never bad again
+    assert words[4] == "mismatch" and words[5] == "mismatch" and set(words[6:]) == {"unknown"}
+    assert h.face_eps == 1
+    got = ends(h.finish(T0 + 60_000), "face_mismatch")
+    assert len(got) == 1 and got[0].episode.measured["ended_by"] == "call_end"  # the flag stays to the end
+
+
+def test_the_real_swap_is_bad_until_the_candidate_is_really_back() -> None:
+    words, events = face_series(live_hub(), SWAP_CALL)
+    assert [e.kind for e in events] == ["start", "end"]
+    assert set(words[4:12]) == {"mismatch"} and words[12] != "mismatch"
+    assert events[1].episode.measured["ended_by"] == "face_matches"
+
+
+def test_from_the_in_between_only_three_clearly_bad_checks_in_a_row_are_bad_again() -> None:
+    h = live_hub()
+    words, _ = face_series(h, [0.1, 0.1, 0.1, 0.32, 0.32, 0.26, 0.27, 0.26, 0.28, 0.1, 0.1, 0.26, 0.1, 0.1, 0.1, 0.1])
+    assert words[2:5] == ["mismatch", "mismatch", "unknown"]
+    assert set(words[5:14]) == {"unknown"}
+    assert words[14:] == ["mismatch", "mismatch"]
+    assert h.face_eps == 1  # the same episode
+
+
+def test_the_end_needs_two_clear_checks_in_a_row() -> None:
+    h = live_hub()
+    words, events = face_series(h, [0.1, 0.1, 0.1, 0.46, 0.44, 0.46, 0.46])
+    assert [(e.kind) for e in events] == ["start", "end"]
+    assert words[5] == "unknown" and events[1].episode.ended_ms == T0 + 6 * 3000
+
+
+def test_a_higher_face_limit_of_the_bind_is_never_undercut() -> None:
+    _, events = face_series(live_hub(face_sim=0.6), [0.1, 0.1, 0.1, 0.5, 0.5, 0.5, 0.6, 0.6])
+    assert [e.kind for e in events] == ["start", "end"]
+    assert events[1].episode.measured["match_sim"] == pytest.approx(0.6, abs=0.001)
+
+
+def test_the_rebuilt_and_the_after_call_rules_keep_the_one_limit() -> None:
+    for stop in (None, "stop_live", "force_today"):
+        h = live_hub() if stop else plain_hub()
+        if stop:
+            getattr(h, stop)(T0)
+        _, events = face_series(h, [0.1, 0.1, 0.1, 0.1, 0.32, 0.1])
+        assert [e.kind for e in events] == ["start", "end"], stop  # one check at the limit ends it
+
+
+def dim_locked_call(**hub_kw: Any) -> Call:
+    """A locked call whose face then scores 0.1 (bad) and settles at 0.35: in between."""
+    call = Call(live_hub(**hub_kw))
+    call.h._face = KnownFaces()
+    call.run(50, hz=A_HZ)
+    call.run(15, who=LIKE + 10)
+    assert call.h.face_word() == "mismatch"
+    call.run(12, who=LIKE + 35)
+    assert call.h.face_word() == "unknown" and call.h.face_rule is not None and call.h.face_rule.open is not None
+    return call
+
+
+def test_a_headset_change_in_between_is_drift_and_adapts_not_an_accusation() -> None:
+    call = dim_locked_call()
+    out = call.run(32, hz=D1_HZ, who=LIKE + 35)
+    assert not starts(out, "voice_mismatch")
+    assert call.h.voice_adapted == 1
+
+
+def test_a_second_voice_with_a_really_bad_face_is_still_the_fast_path() -> None:
+    call = dim_locked_call()
+    call.run(15, who=LIKE + 10)
+    assert call.h.face_word() == "mismatch"
+    out = call.run(12, hz=B_HZ, who=LIKE + 10)
+    got = starts(out, "voice_mismatch")
+    assert len(got) == 1 and got[0].episode.measured["corr"] == "face_mismatch"
+    assert got[0].episode.measured["other_modality"] == "differs"
+
+
+def test_the_voice_template_still_enrols_in_between() -> None:
+    call = Call(live_hub())
+    call.h._face = KnownFaces()
+    call.run(45)  # the gallery only: nobody has spoken yet
+    call.run(15, who=LIKE + 10)
+    call.run(12, who=LIKE + 35)
+    before = call.h.enrol_rejected["episode"]
+    call.run(26, hz=A_HZ, who=LIKE + 35)
+    assert call.h.enrol_rejected["episode"] == before
+    assert call.h.voice_status == "done"
+
+
+def test_the_voice_template_never_enrols_while_the_face_is_really_bad() -> None:
+    call = Call(live_hub())
+    call.h._face = KnownFaces()
+    call.run(45)
+    call.run(15, who=LIKE + 10)
+    call.run(26, hz=A_HZ, who=LIKE + 10)
+    assert call.h.voice_status == "collecting" and not call.h._admitted

@@ -34,9 +34,10 @@ export const SUITES = Object.freeze({
   r1_watch: {
     folder: 'app/r1-watch',
     elsewhere: [...ELSEWHERE, /^app\/(hiku-brain|accent-scorer)\//],
-    // Its tests compare its own rules and wire format with the API's. They also read
-    // config/environment.schema.json and two workflow files, which are on no list and so run it anyway.
-    reads: [/^app\/api\/src\/lib\/r1\/meet\/integrity\//],
+    // Its tests compare its own rules and wire format with the API's, and play its face states into the
+    // voice worker's own rule (test_owner_call_face.py). They also read config/environment.schema.json and
+    // two workflow files, which are on no list and so run it anyway.
+    reads: [/^app\/api\/src\/lib\/r1\/meet\/integrity\//, /^app\/voice-livekit\/r1_identity_presence\.py$/],
   },
   hiku_brain: {
     folder: 'app/hiku-brain',

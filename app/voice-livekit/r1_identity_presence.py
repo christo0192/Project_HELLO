@@ -26,7 +26,8 @@ THE RULES:
   the episode without a word (``unknown``).  The same watcher episode (kind, epoch, number)
   reporting bad again continues it: the first line is never said twice, the repeats keep their
   schedule (the unknown time paused it) and the 60 s hold budget is the watcher episode's, spent
-  once.  A new number or a new epoch is a fresh episode.
+  once.  A face episode that was over for a repeat gap or longer is told again ``FIRST_DELAY_S`` after it
+  is bad again, and held from that line.  A new number or a new epoch is a fresh episode.
 * The watcher stops asserting (all three ``unknown`` with ``tmpl`` ``off``: its rollback object)
   or a new watcher epoch: every open episode ends at once, without a word (``rollback``, ``epoch``).
 * The wrong-face hold lasts at most ``FACE_HOLD_CAP_S`` of hold time after her first line: the
@@ -96,6 +97,9 @@ class IdentityEpisode:
     suspended_at_first: float = 0.0
     #: it ended while her line about it was still playing (that line's end still counts)
     ended_speaking: bool = False
+    #: it went on after a long unclear stretch, then: held again only from her next line about it
+    hold_waits_since: float | None = None
+    suspended_at_wait: float = 0.0
     ended_at: float | None = None
     ended_by: str | None = None
     lines: Counter = field(default_factory=Counter)
@@ -333,7 +337,8 @@ class IdentityEpisodes:
     def _continue(self, ep: IdentityEpisode, now: float, mode: str, evidence: int) -> None:
         """The same watcher episode reports bad again after an ``unknown`` end: the episode goes
         on.  The time it was over counts as suspended (no hold time, the repeat timer paused); a
-        first line not yet said is due ``FIRST_DELAY_S`` from now."""
+        first line not yet said is due ``FIRST_DELAY_S`` from now.  FACE: so is her next line when
+        it was over for a repeat gap or more, and the hold starts with that line, not before."""
         assert ep.ended_at is not None
         start = ep.ended_at
         # An open media pause is shifted by ``media_resume`` from its own start: not twice.
@@ -346,6 +351,10 @@ class IdentityEpisodes:
             ep.last_end = stop
         if not ep.first_said:
             ep.due_at = now + FIRST_DELAY_S
+        elif ep.kind == FACE and stop - start >= ep.repeat_gap - 1e-9:
+            ep.last_end = stop + FIRST_DELAY_S - ep.repeat_gap
+            if ep.hold_waits_since is None:
+                ep.hold_waits_since, ep.suspended_at_wait = stop, ep.suspended
         ep.ended_at = ep.ended_by = None
         ep.ok_since = ep.unknown_since = None
         ep.speaking = False
@@ -466,7 +475,7 @@ class IdentityEpisodes:
         ep = self.open_episode(FACE)
         if ep is None or ep.mode != "say" or not ep.first_said or ep.first_line_at is None:
             return False
-        if self.media_since is not None:
+        if self.media_since is not None or ep.hold_waits_since is not None:
             return False
         if self.effective(FACE, now) != "bad":
             return False
@@ -491,6 +500,7 @@ class IdentityEpisodes:
             if ep is None:
                 continue
             ep.speaking = True
+            self._hold_from(ep, now)
             ep.lines[line.line] += 1
             ep.evidence_at_line = ep.evidence
             if line.line == LINE_FIRST and not ep.first_said:
@@ -526,6 +536,7 @@ class IdentityEpisodes:
                         kept.repeat_gap = self._gap()
                 continue
             ep.speaking = False
+            self._hold_from(ep, now)
             ep.last_end = now
             ep.repeat_gap = self._gap()
             if line.line == LINE_ACK:
@@ -539,6 +550,14 @@ class IdentityEpisodes:
                 self._end(ep, now, ended_by)
 
     # ------------------------------------------------------------------------------ helpers
+
+    def _hold_from(self, ep: IdentityEpisode, now: float) -> None:
+        """The hold that waited for her line starts: the wait is not charged to its 60 s (what was
+        suspended during the wait is counted already)."""
+        if ep.hold_waits_since is not None:
+            counted = ep.suspended + self._open_span(ep, now) - ep.suspended_at_wait
+            ep.suspended += max(0.0, now - ep.hold_waits_since - counted)
+            ep.hold_waits_since = None
 
     def _end(self, ep: IdentityEpisode, now: float, ended_by: str, *, settled: bool = True) -> None:
         """End ``ep``.  ``settled``: that watcher episode never opens again (thanks, fixed, mode

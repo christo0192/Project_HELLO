@@ -79,6 +79,7 @@
 import { createR1MeetMediaPorts } from './media-ports.js';
 import { createR1IntegrityStore } from './integrity/store.js';
 import type { R1IntegrityMeetDeps } from './integrity/participant.js';
+import type { R1MeetCandidatePresenceDeps } from './candidate-presence.js';
 import type { R1MeetMediaDeps } from './media.js';
 import { isAshbyWebhookActive, loadAshbyConfig, loadAshbyRuntimeConfig } from '../../../integrations/ashby/config.js';
 import { createAshbyClient } from '../../../integrations/ashby/client.js';
@@ -179,6 +180,8 @@ export interface R1MeetLaneDeps {
   readonly ashbyTag?: R1MeetAshbyTagDeps;
   /** Test seam for the media ports (media-ports.ts); production passes nothing. */
   readonly media?: R1MeetMediaDeps;
+  /** Test seam for the candidate-left push (candidate-presence.ts); production passes nothing. */
+  readonly candidatePresence?: R1MeetCandidatePresenceDeps;
   /** Test seam for the integrity ports (integrity/participant.ts); production passes nothing. */
   readonly integrity?: R1IntegrityMeetDeps;
 }
@@ -385,6 +388,8 @@ export function createR1MeetLane(deps: R1MeetLaneDeps): R1MeetLane | null {
       ashbyTag: deps.ashbyTag ?? createR1MeetAshbyTagPorts(deps.client, log),
       // Microphone and camera required (media.ts): read and used only while R1_MEET_MEDIA_REQUIRED is on.
       media: deps.media ?? createR1MeetMediaPorts(deps.client),
+      // The candidate left the call or is back (candidate-presence.ts): always on, for every booking.
+      candidatePresence: deps.candidatePresence ?? { push: (deps.media ?? createR1MeetMediaPorts(deps.client)).push },
       // M044 S02 (dark): the integrity watcher's participant_joined; used only while R1_MEET_INTEGRITY
       // makes a booking's mode other than off. Building the ports performs no I/O.
       integrity: deps.integrity ?? {

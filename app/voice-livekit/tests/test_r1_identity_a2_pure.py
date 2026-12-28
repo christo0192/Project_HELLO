@@ -715,6 +715,56 @@ class TestHoldCapIsHoldTime(unittest.TestCase):
                 self.assertLessEqual(max(run.per_episode.values()), self.CAP + 0.15, schedule)
 
 
+class TestTheFaceIsBadAgainAfterAnUnclearStretch(unittest.TestCase):
+    """The same watcher episode reports bad again (the watcher's in-between scores, 2026-12-28)."""
+
+    def again(self, unclear: float) -> tuple[Stepper, float]:
+        run = Stepper()
+        run.run(12, {0.0: ["mismatch"]})  # her line, and 8 s of the next gap
+        run.run(12 + unclear, {12.0: ["unknown"]})
+        self.assertFalse(run.engine.face_hold_active(run.now))
+        run.send(Ident(face="mismatch", fe=1))
+        back, said = run.now, run.engine.said["repeat"]
+        while run.engine.said["repeat"] == said:
+            self.assertLess(run.now, back + 30)
+            run.run(run.now + run.STEP, {})
+            if run.engine.said["repeat"] == said and unclear >= 40:
+                self.assertFalse(run.engine.face_hold_active(run.now), "held without a word")
+        self.assertTrue(run.engine.face_hold_active(run.now))
+        return run, run.now - back
+
+    def test_a_long_one_brings_the_line_after_a_second_and_the_hold_with_it(self) -> None:
+        for unclear in (40, 300):
+            with self.subTest(unclear=unclear):
+                run, wait = self.again(unclear)
+                self.assertAlmostEqual(wait, ip.FIRST_DELAY_S, delta=0.15)
+                run.run(run.now + 200, {})
+                self.assertLessEqual(max(run.per_episode.values()), ip.FACE_HOLD_CAP_S + 0.15)
+
+    def test_no_sequence_with_long_stretches_holds_longer_than_the_cap(self) -> None:
+        for seed in range(60):
+            with self.subTest(seed=seed):
+                rng, at = random.Random(seed), 3.0
+                schedule: dict[float, list[str]] = {0.0: ["mismatch"]}
+                for _ in range(rng.randint(3, 9)):
+                    action = rng.choice(["unknown", "absent", "silence", "media_off"])
+                    span = rng.choice([rng.uniform(0.2, 12), rng.uniform(30, 60)])
+                    schedule.setdefault(round(at, 2), []).append(action)
+                    back = ["media_on", "mismatch"] if action == "media_off" else ["mismatch"]
+                    schedule.setdefault(round(at + span, 2), []).extend(back)
+                    at += span + rng.choice([rng.uniform(0.1, 1.5), rng.uniform(2, 25)])
+                run = Stepper(seed)
+                run.run(at + 120, schedule)
+                self.assertLessEqual(max(run.per_episode.values()), ip.FACE_HOLD_CAP_S + 0.3, schedule)
+                self.assertGreaterEqual(max(run.per_episode.values()), ip.FACE_HOLD_CAP_S - 0.3, schedule)
+
+    def test_a_short_one_only_pauses_the_gap(self) -> None:
+        for unclear in (3, 10, 20):
+            with self.subTest(unclear=unclear):
+                _run, wait = self.again(unclear)
+                self.assertGreater(wait, 5)
+
+
 class TestEpisodeEndsWithoutThanks(unittest.TestCase):
     """D: an episode the watcher stops asserting ends at once, without a word, and releases the hold."""
 
@@ -976,6 +1026,40 @@ class TestUnsettledEndsAskAgainButNeverLoop(unittest.TestCase):
                 schedule = self.irregular(seed, 600.0)
                 said, starts, run = self._flicker(schedule, 600.0, seed)
                 self._check(said, starts, run, schedule)
+
+
+class TestAFaceThatIsNoLongerBadButNeverClear(unittest.TestCase):
+    """Owner call 2026-12-28: the watcher now sends ``unknown`` for a face that stopped being a mismatch
+    without being a clear match (``FaceMismatchRule`` in app/r1-watch).  One word per 3 s check, as its
+    tests ``test_the_dim_call_...`` and ``test_the_real_swap_...`` pin them for the two real series."""
+
+    def play(self, words: list[str]) -> tuple[Run, list[bool]]:
+        run = Run()
+        run.packet(Ident(face="ok"))
+        holds: list[bool] = []
+        for word in words:
+            run.packet(Ident(face=word, fe=1 if word != "ok" else 0))
+            run.run(3.0)
+            holds.append(run.engine.face_hold_active(run.now))
+        return run, holds
+
+    def test_the_dim_call_gets_one_line_no_thanks_and_the_hold_ends_by_itself(self) -> None:
+        run, holds = self.play(["ok"] * 4 + ["mismatch"] * 2 + ["unknown"] * 14)
+        self.assertEqual([line.line for _t, line in run.lines], ["first"])
+        self.assertTrue(holds[4])
+        self.assertFalse(any(holds[7:]))
+        self.assertEqual(run.engine.ended["unknown"], 1)
+
+    def test_bad_again_goes_on_as_the_same_episode(self) -> None:
+        run, _ = self.play(["ok"] * 4 + ["mismatch"] * 2 + ["unknown"] * 8 + ["mismatch"] * 8)
+        said = [line.line for _t, line in run.lines]
+        self.assertEqual(said[0], "first")
+        self.assertEqual(set(said[1:]), {"repeat"})
+
+    def test_the_real_swap_is_told_and_thanked_when_they_are_back(self) -> None:
+        run, _ = self.play(["ok"] * 4 + ["mismatch"] * 8 + ["ok"] * 3)
+        said = [line.line for _t, line in run.lines]
+        self.assertEqual((said[0], said[-1], said.count("first"), said.count("ack")), ("first", "ack", 1, 1))
 
 
 class TestContinuationDuringAMediaPause(unittest.TestCase):

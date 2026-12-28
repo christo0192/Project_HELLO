@@ -52,6 +52,7 @@ from r1_stages import LEGACY_TIMING
 from r1_structured_conductor import (
     ACK_AFTER_SECONDS,
     JUDGE_STARTS_PER_ROW,
+    PREPARED_MAX_TOKENS,
     WORDING_FIRST_TOKEN_SECONDS,
     WORDING_MAX_TOKENS,
     CallRequest,
@@ -64,6 +65,7 @@ from r1_structured_conductor import (
     SayText,
     TurnReaders,
     WordMove,
+    accept_prepared,
     adds_no_content_word,
     agenda_minutes,
     clarification_refusal,
@@ -76,11 +78,14 @@ from r1_structured_conductor import (
     is_strict_yes,
     judge_key,
     old_api_ledger,
+    parse_judge,
 )
 from r1_structured_estimate import estimate_structured
 from r1_structured_guard import speakable_remainder, speech_guard, speech_word_count
+from r1_structured_held import TOPIC_PHASES, HeldAnswers
+from r1_structured_left import CandidateLeft
 from r1_structured_lines import LINES, UNINTERRUPTIBLE, placeholders, render
-from r1_structured_prompts import meaning_messages, reask_messages, wording_messages
+from r1_structured_prompts import meaning_messages, reask_messages, requirement_points, wording_messages
 from r1_structured_script import StructuredScript, parse_structured_context
 from r1_tts import INTERVIEWER
 
@@ -98,8 +103,6 @@ STRUCTURED_TIMING = dataclasses.replace(
     residency_sec=int(STRUCTURED_RESIDENCY_SECONDS),
 )
 
-# The phases a structured topic is asked in: committed turns there go to the driver.
-TOPIC_PHASES = frozenset({R1Phase.INTRO, R1Phase.QUALIFY, R1Phase.CORE, R1Phase.WRAPUP})
 _PHASES = {"intro": R1Phase.INTRO, "qualify": R1Phase.QUALIFY, "core": R1Phase.CORE, "wrapup": R1Phase.WRAPUP}
 # The role-play script lines a structured interview may speak (design 5.6); the line cache warms
 # only these and the structured lines.
@@ -111,6 +114,11 @@ REUSED_SCRIPT_LINES = frozenset(
 )
 # The whole wording call (non-streamed: the guard needs the whole question first).
 WORDING_TOTAL_SECONDS = WORDING_FIRST_TOKEN_SECONDS + 1.0
+# Owner call 2026-12-28: write the follow-up while the judge reads the answer and speak it when the
+# reading agrees; False: every follow-up is worded after the reading, as before.
+PREPARED_FOLLOW_UPS = True
+# How long a draft still being written may save a reply whose own wording failed or was refused.
+PREPARED_GRACE_SECONDS = 0.6
 # Polish P3: a model-worded follow-up, rewording or clarification of more than this many words (the
 # speech guard's count) is refused to the fixed line; the prompts still ask for at most 25.
 WORDED_MAX_WORDS = 30
@@ -121,6 +129,7 @@ _CLIENTS = {
     "judge": (0.0, 160),
     "select": (0.0, 60),
     "wording": (0.3, WORDING_MAX_TOKENS),
+    "prepared": (0.3, PREPARED_MAX_TOKENS),
     "reask": (0.3, WORDING_MAX_TOKENS),
     "meaning": (0.0, 300),  # round 9: the MEANING check (JSON), on the same path as REASK (G3: 300)
     "react": (0.3, 40),
@@ -145,11 +154,34 @@ class _Spec:
     task: asyncio.Future[Any]
 
 
-class R1StructuredInterview(_base.R1Interview):
+def _read_result(done: asyncio.Future[Any]) -> None:
+    """A call nobody may read any more: its error is not reported as an unread one."""
+    if not done.cancelled():
+        done.exception()
+
+
+@dataclass
+class _Prepared:
+    """A follow-up written while the judge reads the open row's text."""
+
+    row: int | None
+    key: str
+    at: tuple[Any, ...]  # the conductor's position and the follow-ups already asked
+    task: asyncio.Future[Any]
+    # Set once the reading decided on a follow-up: that move, the points missing, the answers so far.
+    move: WordMove | None = None
+    missing: tuple[int, ...] = ()
+    answers: tuple[str, ...] = ()
+
+
+class R1StructuredInterview(HeldAnswers, CandidateLeft, _base.R1Interview):
     """A structured interview on the role-play's session machinery (design 5.1, 5.2)."""
 
     def __init__(self, ctx: Any, context: dict[str, Any], session: Any, writer: Any, **kwargs: Any) -> None:
         runner: Runner | None = kwargs.pop("structured_runner", None)
+        self._conductor: Conductor | None = None
+        self._held_init()
+        self._left_init()
         super().__init__(ctx, context, session, writer, **kwargs)
         # Design 5.2 row 1 (m17): a structured interview is never staged, whatever the staged
         # role-play flag says.  R1.10: its own profile (the legacy one with the structured residency
@@ -159,9 +191,9 @@ class R1StructuredInterview(_base.R1Interview):
         self.machine = R1PhaseMachine(self._clock, timing_profile=STRUCTURED_TIMING)
         self._st_runner = runner
         self._st_clients: dict[str, Any] = {}
+        self._st_prepared: _Prepared | None = None
         self._st_error: str | None = None
         self._script: StructuredScript | None = None
-        self._conductor: Conductor | None = None
         try:
             self._script = parse_structured_context(context)
         except R1ContextError as exc:
@@ -276,6 +308,7 @@ class R1StructuredInterview(_base.R1Interview):
     def _begin_exit(self, outcome: str) -> None:
         if self._st_outcome is None:
             self._st_outcome = outcome
+        self._held_flush(closing=True)
         super()._begin_exit(outcome)
 
     def _queue_fidelity(self) -> None:
@@ -321,22 +354,25 @@ class R1StructuredInterview(_base.R1Interview):
         """X1: the move is still owed AND it is the one the session handed to the SDK (the
         driver's give-up and a late SDK reply can never both speak it)."""
         conductor = self._conductor
-        return conductor is not None and self._st_sdk is move and conductor.is_current(move)
+        return conductor is not None and self._st_sdk is move and conductor.is_current(move) \
+            and not self._left_out()
 
     async def _st_worded_stream(self, move: WordMove, provider: Any, reply_key: int = 0) -> Any:
         messages = self._st_wording_messages(move)
-        raw = ""
+        spoken, path = "", "fallback"
+        replied = False
         if messages is not None:
             try:
-                raw = await asyncio.wait_for(self._st_collect(provider, messages), WORDING_TOTAL_SECONDS)
+                spoken, path, replied = await asyncio.wait_for(
+                    self._st_words(move, lambda: self._st_collect(provider, messages)), WORDING_TOTAL_SECONDS)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - late or failed: the fixed line
                 _log.warn("unknown_event", error_type="r1_structured_wording_failed",
                           error_category=_base._error_type_of(exc), schema=move.move)
-                raw = ""
-        spoken = self._st_checked_words(move, raw)
-        if raw:
+        if not replied:
+            spoken = self._st_checked_words(move, "")  # logs a clarification that got no words
+        else:
             self._failures = 0  # review M3: a model reply came back
         model = bool(spoken)
         if model:
@@ -346,7 +382,49 @@ class R1StructuredInterview(_base.R1Interview):
             self._st_fallback_replies.add(reply_key)  # fixed words: not a model turn for the audit
         self._st_reply_spoken[reply_key] = (spoken, model)
         if spoken and self._st_sdk_owns(move):  # never a stale follow-up (a deadline, a new decision)
+            self._st_log_path(move, path)
             yield spoken
+
+    async def _st_words(self, move: WordMove, second_call: Callable[[], Awaitable[Any]]) -> tuple[str, str, bool]:
+        """``(checked question, path, whether the model replied)``.  A draft that is ready is used at
+        once.  One still being written races the second call, which starts now and is never held up:
+        the first usable question wins and the other call is cancelled.  Raises what the second call
+        raised when neither gave one."""
+        draft = self._st_take_draft(move)
+        if draft is not None and draft.task.done():
+            spoken, draft = self._st_draft_question(move, draft), None
+            if spoken:
+                return spoken, "prepared", True
+        if draft is None:
+            return self._st_second_words(move, await second_call())
+        second = self._spawn(second_call())
+        second.add_done_callback(_read_result)
+        try:
+            await asyncio.wait({draft.task, second}, return_when=asyncio.FIRST_COMPLETED)
+            refused = draft.task.done()
+            if refused:
+                spoken = self._st_draft_question(move, draft)
+                if spoken:
+                    return spoken, "prepared", True
+                await asyncio.wait({second})
+            cancelled = second.cancelled()  # by the exit: only a call that failed
+            failed = cancelled or second.exception() is not None
+            got = ("", "fallback", False) if failed else self._st_second_words(move, second.result())
+            if not got[0] and not refused:
+                await asyncio.wait({draft.task}, timeout=PREPARED_GRACE_SECONDS)
+                spoken = self._st_draft_question(move, draft) if draft.task.done() else ""
+                if spoken:
+                    return spoken, "prepared", True
+            if failed and not cancelled:
+                second.result()
+            return got
+        finally:
+            for task in (second, draft.task):
+                task.cancel()
+
+    def _st_second_words(self, move: WordMove, raw: Any) -> tuple[str, str, bool]:
+        spoken = self._st_checked_words(move, raw)
+        return spoken, "second_call" if spoken else "fallback", bool(raw)
 
     @staticmethod
     async def _st_collect(provider: Any, messages: list[dict[str, str]]) -> str:
@@ -357,6 +435,11 @@ class R1StructuredInterview(_base.R1Interview):
         async for chunk in stream:
             parts.append(_base.delta_text(chunk))
         return "".join(parts)
+
+    @staticmethod
+    def _st_log_path(move: WordMove, path: str) -> None:
+        """One event per worded reply: where its words came from (never the words)."""
+        _log.info("unknown_event", error_type="r1_structured_words", error_category=path, schema=move.move)
 
     def _st_guarded(self, raw: Any, move: str) -> str:
         """R3-B, then the guard: a leading acknowledgement ("Got it.", "Okay,") is stripped; a second
@@ -572,11 +655,14 @@ class R1StructuredInterview(_base.R1Interview):
         conductor drops what was queued; after the hold exactly one question is asked, the current
         one: a prompt never heard is said as it is, a heard and unanswered one once more (not while
         a turn is being decided: its decision says what comes next).  The driver says it as soon as
-        the hold's own lines are over (no dead air, N3)."""
+        the hold's own lines are over (no dead air, N3).  Words the hold kept are read first
+        (``r1_structured_held``): the question waits for that reading."""
         resumed = super()._media_leave_pause()
         conductor = self._conductor
         if conductor is not None:
-            conductor.hold_ended(restate=not self._st_deciding and resumed in TOPIC_PHASES)
+            restate = not self._st_deciding and resumed in TOPIC_PHASES
+            self._held_restate_owed = restate and bool(self._held_words)
+            conductor.hold_ended(restate=restate and not self._held_restate_owed)
             self._st_sdk_since = asyncio.get_running_loop().time()
             self._st_cut_version = None
         return resumed
@@ -589,6 +675,11 @@ class R1StructuredInterview(_base.R1Interview):
         conductor = self._conductor
         runtime = self._face if rt is None else rt
         if conductor is not None and runtime is not None and resume_phase in TOPIC_PHASES:
+            if getattr(runtime, "requeued", 0):
+                self._held_question_replayed()
+            elif await self._held_finish():
+                self._face_drop_replay(runtime)  # they answered: the cut line or reply is not said again
+                return
             if getattr(runtime, "cut_candidate", False) and getattr(runtime, "cut_reply", None) is None \
                     and not getattr(runtime, "requeued", 0):
                 conductor.drop_hold_restate()
@@ -660,6 +751,7 @@ class R1StructuredInterview(_base.R1Interview):
         """The base pause, rejoin and ``L-REJOIN`` (its role-play branches are inert: no engine,
         never ROLEPLAY), then the conductor says what is owed: the pending confirmation (same words)
         or the open question once more, or a prompt never heard (design 5.2, M17, round 3)."""
+        self._held_flush()
         stop = await super()._handle_disconnect()
         conductor = self._conductor
         if stop is not None or conductor is None or self.machine.phase not in TOPIC_PHASES:
@@ -675,8 +767,7 @@ class R1StructuredInterview(_base.R1Interview):
         decided here (no model call can run in a synchronous hook)."""
         del message_id
         turn = self._open_turn(text)
-        self._st_take_mark()
-        if self._st_held(turn):
+        if self._st_held(turn, self._st_take_mark()):
             raise _base.StopResponse()
         self._st_record(turn)
         raise _base.StopResponse()
@@ -691,25 +782,29 @@ class R1StructuredInterview(_base.R1Interview):
         no role-play plan."""
         turn = self._open_turn(text)
         mark = self._st_take_mark()
-        if self._st_held(turn):
+        if self._st_held(turn, mark):
             raise _base.StopResponse()
         if self._scene is not None and await self._scene_turn_wait(turn):  # SCENE hook: look now
             if self._scene_turn_held(turn):
-                self._st_note_held(turn)
+                self._held_note_turn(turn, mark)
                 raise _base.StopResponse()
         conductor = self._conductor
         decided = False
         self._st_deciding = True
         try:
-            if await self._st_yes_goes_on(turn):
-                # "Yes ... but I finish in May": the yes waits for the rest (review M4).
-                self._st_record(turn)
-                raise _base.StopResponse()
-            decided = await self._st_decide(turn, mark)
+            async with self._held_lock:  # words a hold kept are read first: they came before this turn
+                if turn.row is None and turn.index in self._held_answered:
+                    raise _base.StopResponse()  # the commit of a row that was read already
+                if await self._st_yes_goes_on(turn):
+                    # "Yes ... but I finish in May": the yes waits for the rest (review M4).
+                    self._st_record(turn)
+                    raise _base.StopResponse()
+                decided = await self._st_decide(turn, mark)
         finally:
             self._st_deciding = False
             self._st_wake()
-        if decided and conductor is not None and not self._exiting and self._stop_outcome() is None:
+        if decided and conductor is not None and not self._exiting and self._stop_outcome() is None \
+                and not self._left_out():
             owed = conductor.current_prompt()
             if len(owed) == 1 and isinstance(owed[0], WordMove) and conductor.is_current(owed[0]):
                 move = owed[0]
@@ -735,7 +830,7 @@ class R1StructuredInterview(_base.R1Interview):
         mark, self._st_heard_mark = self._st_heard_mark, None
         return mark
 
-    def _st_held(self, turn: Any) -> bool:
+    def _st_held(self, turn: Any, mark: int | None) -> bool:
         held = (
             self._media_turn_held(turn)
             or (self._face is not None and self._face_turn_held(turn))
@@ -743,12 +838,8 @@ class R1StructuredInterview(_base.R1Interview):
             or (self._integrity is not None and self._integrity_turn_held(turn))
         )
         if held:
-            self._st_note_held(turn)
+            self._held_note_turn(turn, mark)
         return bool(held)
-
-    def _st_note_held(self, turn: Any) -> None:
-        if self._conductor is not None and self.machine.phase in TOPIC_PHASES:
-            self._conductor.on_held_turn(turn.index)
 
     async def _st_yes_goes_on(self, turn: Any) -> bool:
         """A strict yes to the must-have read-back confirms only after about 1.5 s of quiet; True
@@ -820,8 +911,10 @@ class R1StructuredInterview(_base.R1Interview):
             else:
                 conductor.on_rejoined()
             return False
-        before = conductor.position()
+        before, at = conductor.position(), self._st_follow_up_at()
         request = conductor.call_for(text)
+        if request is not None and request.kind == "judge":
+            self._st_prepare(text, turn.index)
         model = await self._st_call(request, turn.index) if request is not None else None
         if conductor.finished or conductor.position() != before:
             # The conductor moved on during the model call (a deadline): the turn joins the topic it
@@ -829,6 +922,7 @@ class R1StructuredInterview(_base.R1Interview):
             conductor.late_turn(text, turn.index, before[0])
             return False
         conductor.turn(text, turn.index, model)
+        self._st_prepared_for_move(text, turn.index, at, model)
         return True
 
     def _on_user_state_changed(self, event: Any) -> None:
@@ -843,6 +937,11 @@ class R1StructuredInterview(_base.R1Interview):
             self._st_last_voice = asyncio.get_running_loop().time()
             self._st_speculate()
 
+    def _on_user_input_transcribed(self, event: Any) -> None:
+        super()._on_user_input_transcribed(event)
+        if getattr(event, "is_final", False) and self._user_state != "speaking":
+            self._st_speculate()  # the words came after the end of the speech: do not wait for the commit
+
     def _st_speculate(self) -> None:
         """Design 5.5.2: start the judge when the candidate stops speaking, keyed by the row's text
         so far, at most ``JUDGE_STARTS_PER_ROW`` times per answer row (plus once at the commit)."""
@@ -850,7 +949,7 @@ class R1StructuredInterview(_base.R1Interview):
             conductor = self._conductor
             row = self._open_row
             if (
-                conductor is None or row is None or not row.parts or self._exiting
+                conductor is None or row is None or not row.parts or self._exiting or self._held_holding()
                 or self.machine.phase not in TOPIC_PHASES or self._stop_outcome() is not None
             ):
                 return
@@ -872,6 +971,7 @@ class R1StructuredInterview(_base.R1Interview):
             self._st_spec = _Spec(row.index, key, request.kind, self._spawn(self._st_model(request.kind, request.messages)))
             _log.info("unknown_event", error_type="r1_structured_judge", error_category="speculative",
                       option_count=starts + 1)
+            self._st_prepare(text, row.index)
         except Exception as exc:  # noqa: BLE001 - speculation must never break a turn
             _log.warn("unknown_event", error_type="r1_structured_judge_failed",
                       error_category=_base._error_type_of(exc))
@@ -880,6 +980,83 @@ class R1StructuredInterview(_base.R1Interview):
         spec, self._st_spec = self._st_spec, None
         if spec is not None and not spec.task.done():
             spec.task.cancel()
+        self._st_drop_prepared()
+
+    def _st_drop_prepared(self) -> None:
+        prepared, self._st_prepared = self._st_prepared, None
+        if prepared is not None and not prepared.task.done():
+            prepared.task.cancel()
+
+    def _st_follow_up_at(self) -> tuple[Any, ...]:
+        conductor = self._conductor
+        state = None if conductor is None else conductor.current_topic
+        return () if state is None else (*conductor.position(), state.follow_ups)
+
+    def _st_prepare(self, text: str, index: int | None) -> None:
+        """Write the follow-up to ``text`` while the judge reads it; one written for other words, or
+        for another place in the interview, is dropped."""
+        conductor = self._conductor
+        if not PREPARED_FOLLOW_UPS or conductor is None:
+            return
+        request, draft, at = conductor.prepare_call(text), self._st_prepared, self._st_follow_up_at()
+        if request is not None and draft is not None and (draft.row, draft.key, draft.at) == (index, request.key, at):
+            return
+        self._st_drop_prepared()
+        if request is not None:
+            task = self._spawn(self._st_model(request.kind, request.messages))
+            task.add_done_callback(_read_result)
+            self._st_prepared = _Prepared(index, request.key, at, task)
+
+    def _st_prepared_for_move(self, text: str, index: int | None, at: tuple[Any, ...], raw: Any) -> None:
+        """The turn is decided: keep the draft only for a follow-up to exactly these words, with a
+        judge that read an answer in them."""
+        conductor, draft = self._conductor, self._st_prepared
+        if draft is None or conductor is None:
+            return
+        state = conductor.current_topic
+        move = next((owed for owed in conductor.current_prompt() if isinstance(owed, WordMove)), None)
+        if state is not None and move is not None and move.move == "follow_up" and not move.clarify \
+                and (draft.row, draft.key, draft.at) == (index, judge_key(text), at) and move.topic_id == at[0]:
+            reading = parse_judge(raw, text, points=len(requirement_points(state.topic.requirements)))
+            missing = tuple(reading["missing"])
+            if not reading["judge_fallback"] and reading["kind"] == "answer" and missing[:1] == move.focus:
+                draft.move, draft.missing, draft.answers = move, missing, tuple(state.answers)
+                return
+        self._st_drop_prepared()
+
+    def _st_take_draft(self, move: WordMove) -> _Prepared | None:
+        """The draft written for ``move``, at most once; one for anything else is dropped."""
+        draft = self._st_prepared
+        if draft is None or draft.move is not move or not self._st_draft_fits(move, draft):
+            self._st_drop_prepared()
+            return None
+        self._st_prepared = None
+        return draft
+
+    def _st_draft_fits(self, move: WordMove, draft: _Prepared) -> bool:
+        """The move is still owed, nothing holds the interview and no answer came since."""
+        conductor = self._conductor
+        state = None if conductor is None else conductor.current_topic
+        return state is not None and conductor.is_current(move) and not self._held_holding() \
+            and tuple(state.answers) == draft.answers
+
+    def _st_draft_question(self, move: WordMove, draft: _Prepared) -> str:
+        """A finished draft's question once every check passed ('' : it is not used)."""
+        conductor = self._conductor
+        state = None if conductor is None else conductor.current_topic
+        spoken = ""
+        if draft.task.cancelled() or draft.task.exception() is not None:
+            reason = "failed"
+        elif state is None or not self._st_draft_fits(move, draft):
+            reason = "stale"
+        else:
+            asked = [*state.questions, state.topic.question]
+            question, reason = accept_prepared(draft.task.result(), missing=draft.missing, asked=asked)
+            spoken = self._st_guarded(question, move.move) if question else ""
+            if question and (not spoken or judge_key(spoken) in {judge_key(q) for q in asked}):
+                spoken, reason = "", "refused"  # by the guard, or a question asked before behind an "Okay,"
+        _log.info("unknown_event", error_type="r1_structured_prepared", error_category=reason)
+        return spoken
 
     async def _st_call(self, request: CallRequest, index: int | None) -> Any:
         """The judge or selection for a committed turn: the speculative call when its key matches,
@@ -916,7 +1093,12 @@ class R1StructuredInterview(_base.R1Interview):
             from r1_llm import build_r1_llm
 
             temperature, max_tokens = _CLIENTS[kind]
-            client = self._st_clients[kind] = build_r1_llm(temperature=temperature, max_tokens=max_tokens)
+            # On the session LLM's own connections: the SDK words the follow-ups on it, and the judge
+            # that runs before each of them keeps them open (a first call on a new one is slower).
+            shared = getattr(getattr(self.session, "llm", None), "_client", None)
+            client = self._st_clients[kind] = build_r1_llm(
+                temperature=temperature, max_tokens=max_tokens, **({} if shared is None else {"client": shared})
+            )
         return client
 
     async def _st_attribute_last_words(self) -> None:
@@ -953,6 +1135,9 @@ class R1StructuredInterview(_base.R1Interview):
             current = conductor.current_topic
             if topic is not None and (current is None or current.id != topic or conductor.finished):
                 conductor.late_turn(" ".join(row.parts), row.index, topic)
+                super()._flush_candidate_row()
+                return
+        self._held_take_row()
         super()._flush_candidate_row()
 
     def _st_attribute_open_row(self) -> None:
@@ -1169,8 +1354,9 @@ class R1StructuredInterview(_base.R1Interview):
                 return outcome
             self._seed_candidate_from_room()
             if not await self._wait_for_candidate(_base.NO_SHOW_SECONDS):
-                outcome = self._stop_outcome() or "no_show"
+                outcome = self._stop_outcome() or ("candidate_left" if self._left_out() else "no_show")
                 return await self._finish(outcome)
+            self._candidate_departed = False  # they left and came back before she began: no rejoin
             if not await self._activate():
                 outcome = "configuration_failed"
                 return await self._finish(outcome)
@@ -1231,7 +1417,8 @@ class R1StructuredInterview(_base.R1Interview):
         credited to S as today.  The TA's introduction and the agenda follow in ``start``."""
         assert self._conductor is not None and self._script is not None
         self._conductor.mark_first_line()
-        await self.say("L-OPEN-HI")
+        if await self._left_opening_wait():
+            await self.say("L-OPEN-HI")
         stop = self._stop_outcome()
         if stop is not None:
             return stop
@@ -1285,6 +1472,9 @@ class R1StructuredInterview(_base.R1Interview):
                 # Z7 / F1: no more waiting: the owed closing lines in full, the goodbye, the exit.
                 return await self._st_close_now()
             self._st_flush_stale_row()
+            if self._held_ready():
+                await self._held_finish()  # a hold that ended early left them unread
+                continue
             if self._st_can_speak():
                 spins += 1
                 if spins > SPIN_LIMIT:
@@ -1296,7 +1486,8 @@ class R1StructuredInterview(_base.R1Interview):
                 continue
             spins = 0
             kind, value = await self._await_turn(
-                conductor.silence_wait(), hard=self._st_deadline_left, until=self._st_can_speak
+                conductor.silence_wait(), hard=self._st_deadline_left,
+                until=lambda: self._held_ready() or self._st_can_speak(),
             )
             if kind == _base.STOP:
                 return await self._st_stop(value)
@@ -1620,7 +1811,11 @@ class R1StructuredInterview(_base.R1Interview):
     async def _st_play(self, spoken: str, *, interruptible: bool, marker: str, model: bool = False) -> bool:
         """Speak one line and wait for its playout.  True when it was heard: played to its end, or
         cut by a face or identity hold that said it again itself.  A line cut by the candidate, or
-        by a hold that will not say it again, was not delivered (round 3 rule 2)."""
+        by a hold that will not say it again, was not delivered (round 3 rule 2).  Nothing is said
+        once the candidate has left the call (r1_structured_left): the line stays owed."""
+        self._st_last_cut_audio = False
+        if self._left_out() and not (self._conductor is not None and self._conductor.finished):
+            return False
         handle = self._start_text(spoken, interruptible=interruptible, marker=marker, voice=INTERVIEWER)
         handle_id = str(getattr(handle, "id", "") or "")
         if model and handle_id:
@@ -1725,9 +1920,10 @@ class R1StructuredInterview(_base.R1Interview):
         assert conductor is not None
         messages = self._st_wording_messages(move)
         spoken = ""
+        path = "fallback"
         model = False
         if messages is not None:
-            task = self._spawn(self._st_model("wording", messages))
+            task = self._spawn(self._st_words(move, lambda: self._st_model("wording", messages)))
             loop = asyncio.get_running_loop()
             started = loop.time()
             since_commit = started - self._st_commit_at if self._st_commit_at is not None else ACK_AFTER_SECONDS
@@ -1739,10 +1935,10 @@ class R1StructuredInterview(_base.R1Interview):
                     if not await self._st_play(ack, interruptible=True, marker="S-ACK"):
                         task.cancel()
                         return False  # the candidate is talking: the move stays owed
-            raw = None
+            replied = False
             try:
-                raw = await asyncio.wait_for(asyncio.shield(task),
-                                             max(0.0, WORDING_TOTAL_SECONDS - (loop.time() - started)))
+                spoken, path, replied = await asyncio.wait_for(
+                    asyncio.shield(task), max(0.0, WORDING_TOTAL_SECONDS - (loop.time() - started)))
             except asyncio.CancelledError:
                 task.cancel()
                 raise
@@ -1750,14 +1946,16 @@ class R1StructuredInterview(_base.R1Interview):
                 task.cancel()
                 _log.warn("unknown_event", error_type="r1_structured_wording_failed",
                           error_category=_base._error_type_of(exc), schema=move.move)
-            if raw:
+            if replied:
                 self._failures = 0  # review M3: a model reply arrived
-            spoken = self._st_checked_words(move, raw)
+            else:
+                spoken = self._st_checked_words(move, "")  # logs a clarification that got no words
             model = bool(spoken)
         if not conductor.is_current(move):
             return None
         if messages is None and move.clarify:
             self._st_log_clarify(move, "unavailable")  # only a clarification that is still spoken (review)
+        self._st_log_path(move, path)
         if not spoken:
             spoken = _fallback_text(move.fallback)
         heard = await self._st_play(spoken, interruptible=True,
