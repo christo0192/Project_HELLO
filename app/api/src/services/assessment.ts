@@ -7,6 +7,7 @@ import { buildAssessmentPrompt, formatResumeFacts, NO_RESUME_ON_FILE_FACTS } fro
 import { insertNotificationIntent } from '../lib/notification-intent.js';
 import type { Assessment, TranscriptTurn } from '../lib/types.js';
 import { scoringProvenance } from '../lib/model-provenance.js';
+import { scorerCandidateName } from '../lib/scorecards/candidate-name.js';
 import { loadActiveRoleScorecard } from '../lib/scorecards/store.js';
 import { scoreWithScorecard } from '../lib/scorecards/scorer.js';
 import { ScorecardValidationError } from '../lib/scorecards/domain.js';
@@ -316,13 +317,19 @@ async function runAssessmentImpl(
     .single();
 
   // Shared candidate context for whichever scoring path runs.
-  const candidateName = candidate?.name ?? null;
+  // The name stands outside the protected candidate block in the scoring prompts,
+  // so it is cleaned here, once, for all of them. The prompt templates stay as
+  // they are (pinned in r1-scorer-isolation.test.ts), and so does an ordinary name.
+  const candidateName = scorerCandidateName(candidate?.name);
   // M017: whether a resume is on file is decided by `resume_id`, never inferred
   // from the parse. A phone-parsing intake has no resume at all, and scoring it
   // against an all-"unknown" fact sheet would make every claim look unbacked.
   const resumeOnFile = candidate?.resume_id != null;
   const resumeFacts = resumeOnFile
-    ? formatResumeFacts((candidate?.parsed as any) ?? null)
+    ? formatResumeFacts({
+        ...((candidate?.parsed as any) ?? null),
+        name: scorerCandidateName((candidate?.parsed as any)?.name),
+      })
     : NO_RESUME_ON_FILE_FACTS;
   // Anchor for any relative callback phrase the candidate used. The phone
   // path always has a session start; the browser path never asks for a

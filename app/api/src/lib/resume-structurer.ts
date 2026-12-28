@@ -33,6 +33,7 @@
 
 import type { ParsedResume } from './types.js';
 import { buildExtractionPrompt } from './prompts.js';
+import { deriveCandidatePhone, MODEL_STRUCTURER_VERSION, phoneDigitsInText } from './candidate-phone.js';
 import { runClaudeJSON } from './claude.js';
 import { BusinessError, ProviderError } from './provider-resilience.js';
 import { deriveExperienceYearsFromRoles } from './resume-experience.js';
@@ -705,6 +706,11 @@ export interface ResumeModelOutcome {
   structured: ParsedResume | null;
   /** `null` on success; a stable {@link ResumeModelFailureCategory} otherwise. */
   failure: ResumeModelFailureCategory | null;
+  /**
+   * Present (and true) when the model named a callable number that is not in the
+   * resume, or stands there with another country's code, so `structured.phone` was set to null. For the caller's log line.
+   */
+  phoneNotInText?: true;
 }
 
 /**
@@ -914,9 +920,17 @@ export async function structureResumeWithModelDetailed(
       }
     }
     const structured = coerceStructuredResume(raw);
-    return structured !== null
-      ? { structured, failure: null }
-      : { structured: null, failure: 'shape_rejected' };
+    if (structured === null) return { structured: null, failure: 'shape_rejected' };
+    // A number that could be CALLED must be in the resume. A model can answer
+    // with one that is not, and it would pass every later check. Dropping it
+    // here, where the text and the answer meet, covers every caller: from here
+    // on this is a resume in which the model found no number. A number that can
+    // never be called (foreign, landline) is left for staff to read.
+    const { e164 } = deriveCandidatePhone(structured.phone, MODEL_STRUCTURER_VERSION);
+    if (e164 !== null && !phoneDigitsInText(e164, text)) {
+      return { structured: { ...structured, phone: null }, failure: null, phoneNotInText: true };
+    }
+    return { structured, failure: null };
   } catch (err) {
     // Anything unexpected (a throwing prompt builder, a hostile value). Still
     // "no model answer", never an ingestion failure.
