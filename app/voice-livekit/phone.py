@@ -2696,6 +2696,13 @@ def phone_sarvam_vad_options() -> dict[str, Any]:
             "negative_frames_window", os.getenv("PHONE_SARVAM_NEGATIVE_FRAMES_WINDOW"),
             1, 1000,
         ),
+        (
+            # Voiced frames of 32 ms in a row before the service accepts the FIRST
+            # turn; what comes before is lost. Its default of 8 drops a short "Hi,"
+            # or "Yes,". Never below 3: with 2 a cough came back as "Yes.".
+            "first_turn_min_speech_frames", os.getenv("PHONE_SARVAM_FIRST_TURN_MIN_SPEECH_FRAMES"),
+            3, 100,
+        ),
     )
     for option_name, raw, lower, upper in numeric:
         if raw in (None, ""):
