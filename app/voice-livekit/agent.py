@@ -10318,7 +10318,7 @@ async def _run_native_phone_screening(
             verdict = (
                 phone.classify_unsure_confirm_reply(
                     joined, read_withdrawal(joined), gate_reader, first=first_reply, reader=read_withdrawal) if unsure
-                else phone.classify_withdrawal_confirm_reply(joined, first=first_reply))
+                else phone.classify_withdrawal_confirm_reply(joined, first=first_reply, reader=read_withdrawal))
             withdrawal["last_verdict"] = verdict
             if verdict == phone.WITHDRAWAL_REPLY_STOP:
                 _end_midcall_opted_out(turn_ctx, "confirmed_stop")

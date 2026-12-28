@@ -13071,7 +13071,9 @@ def _wd_an_answer_with_a_stop_word(value: str) -> bool:
         if _WD_STOP_WIDE_RE.search(_WD_ENDS_AN_ANSWER_RE.sub(" ", clause)))
 
 
-def _wd_reply_to_the_question(text: Any, by_words: "Callable[[str], str]", first: bool) -> str:
+def _wd_reply_to_the_question(
+    text: Any, by_words: "Callable[[str], str]", first: bool, reader: "Callable[[Any], str | None] | None",
+) -> str:
     value = _wd_normalise(text)
     if _WD_CARRIES_ON_RE.fullmatch(value):
         return WITHDRAWAL_REPLY_CONTINUE
@@ -13079,10 +13081,11 @@ def _wd_reply_to_the_question(text: Any, by_words: "Callable[[str], str]", first
         return WITHDRAWAL_REPLY_STOP
     verdict = by_words(value)
     beside = [part.strip(" ,.!?;:") for part in _WD_DENIAL_RE.split(value)]
-    if len(beside) > 1 and any(
-            reader(_WD_JOINS_RE.sub("", part)) in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT)
-            for part in beside for reader in (classify_midcall_withdrawal, classify_inbound_midcall_withdrawal)):
-        return WITHDRAWAL_REPLY_STOP  # "I don't want to stop, just don't call me again"
+    if reader is not None and len(beside) > 1 and any(
+            reader(_WD_JOINS_RE.sub("", part)) in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) for part in beside):
+        # "I don't want to stop, just don't call me again". The leg's own reader:
+        # it knows that a limit ("... my office number") is only a question.
+        return WITHDRAWAL_REPLY_STOP
     if not first:
         return verdict
     # A "don't stop" with anything else beside it, or as a question ("can't you
@@ -13097,10 +13100,13 @@ def _wd_reply_to_the_question(text: Any, by_words: "Callable[[str], str]", first
     return verdict
 
 
-def classify_withdrawal_confirm_reply(text: Any, *, first: bool = False) -> str:
+def classify_withdrawal_confirm_reply(
+    text: Any, *, first: bool = False, reader: "Callable[[Any], str | None] | None" = None,
+) -> str:
     """The reply to the question after a decline. ``first``: to the first of the
-    two questions, where a doubtful reply may be asked about once more."""
-    return _wd_reply_to_the_question(text, _confirm_reply_by_words, first)
+    two questions, where a doubtful reply may be asked about once more.
+    ``reader``: the leg's own, for an order beside a "don't stop"."""
+    return _wd_reply_to_the_question(text, _confirm_reply_by_words, first, reader)
 
 
 def classify_unsure_confirm_reply(
@@ -13112,7 +13118,7 @@ def classify_unsure_confirm_reply(
     whole = _wd_normalise(text)
     return _wd_reply_to_the_question(
         text, lambda value: _unsure_reply_by_words(
-            value, heard if value == whole else (reader or classify_inbound_midcall_withdrawal)(value), shared), first)
+            value, heard if value == whole else (reader or classify_inbound_midcall_withdrawal)(value), shared), first, reader)
 
 
 # ── M013 S01 T07: the reply to PHONE_REVOCATION_BUSY_CONFIRM_TEXT ─────────

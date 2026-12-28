@@ -837,11 +837,29 @@ Band nahi karna hai kya?
 I'm not going to continue, call me tomorrow.
 """.strip().splitlines()
 
+#: A limit, never an order for no more calls, and orders; both beside a denial.
+LIMITS = (
+    "don't call my office number", "don't call me on my other number", "just take my name off the night shift list",
+    "take me off the other role", "don't call me after nine", "remove my old number only",
+    "don't send me messages on WhatsApp", "raat ko call mat karna", "मेरे ऑफिस नंबर पर कॉल मत करना")
+ORDERS = (
+    "I want you to stop calling me", "don't call me again", "please delete my number", "mujhe dobara call mat karna")
+DENIALS = ("Please don't stop", "I don't want to stop", "I never said stop", "Band nahi karna hai", "मुझे बंद नहीं करना है")
+
+
+def _beside_a_denial(parts):
+    for denial in DENIALS:
+        for part in parts:
+            yield from (f"{denial}, {join}{part}." for join in ("", "but ", "just "))
+            yield f"{part[0].upper()}{part[1:]}, {denial}."
+
 
 def _readers():
-    yield "decline", phone._confirm_reply_by_words, phone.classify_withdrawal_confirm_reply
     for inbound, shared in ((False, None), (True, agent_mod.classify_answer_text)):
         read = agent_mod._midcall_withdrawal_reader(inbound=inbound)
+        yield (
+            f"decline, inbound={inbound}", phone._confirm_reply_by_words,
+            lambda text, read=read, **kw: phone.classify_withdrawal_confirm_reply(text, reader=read, **kw))
         yield (
             f"inbound={inbound}",
             lambda text, read=read, shared=shared: phone._unsure_reply_by_words(text, read(text), shared),
@@ -865,6 +883,18 @@ class EveryReply(unittest.TestCase):
                     else:
                         self.assertNotEqual(first, STOP)
                         self.assertEqual(second, words)
+
+    def test_a_limit_beside_a_dont_stop_is_no_new_stop_and_an_order_is_one(self):
+        for leg, by_words, read in _readers():
+            for text in _beside_a_denial(LIMITS):
+                with self.subTest(text, leg=leg):
+                    self.assertEqual(read(text), by_words(text))
+                    self.assertNotEqual(read(text, first=True), GO_ON)
+                    if by_words(text) != STOP:
+                        self.assertEqual(read(text, first=True), ASKS)
+            for text in _beside_a_denial(ORDERS):
+                with self.subTest(text, leg=leg):
+                    self.assertEqual((read(text, first=True), read(text)), (STOP, STOP))
 
     def test_an_answer_about_their_work_is_asked_about_first(self):
         for leg, _by_words, read in _readers():
@@ -901,6 +931,16 @@ class Calls:
                     await self._deliver_and_finish(c)
                     self._assert_opted_out(c)
 
+    async def test_a_limit_said_to_both_questions_never_ends_the_call(self):
+        for turn in (self.STORY, "Don't call my office number.", "Take my name off the night shift list."):
+            for text in self.LIMITS:
+                with self.subTest(text, turn=turn):
+                    c = await self.ask(turn)
+                    await self.says(c, text, inbound_case.ASK_AGAIN)
+                    await self.says(c, text, "owed")
+                    await self._hang_up(c)
+                    self.assertNotIn("candidate.opt_out", c.client.event_types)
+
     async def test_the_closed_set(self):
         for turn in (self.STORY, "I'm not interested in this job."):
             for text in ("No, I don't want to stop.", "Band nahi karna hai.", "मुझे बंद नहीं करना है."):
@@ -909,7 +949,8 @@ class Calls:
                     await self.says(c, text, "owed")
                     await self._hang_up(c)
                     self.assertNotIn("candidate.opt_out", c.client.event_types)
-            for text in ("Mujhe continue nahi karna.", "Call kaat do.", "I don't want to stop, just don't call me again."):
+            for text in ("Mujhe continue nahi karna.", "Call kaat do.", "I don't want to stop, just don't call me again.",
+                         "I don't want to stop, I want you to stop calling me."):
                 with self.subTest(text, turn=turn):
                     c = await self.ask(turn)
                     await self.says(c, text, inbound_case.BYE)
@@ -918,11 +959,14 @@ class Calls:
 
 
 class OnACallWeMade(Calls, mid._OrchestratorCase):
+    LIMITS = ("Please don't stop, just don't call my office number.",
+              "Please don't stop, just take my name off the night shift list.")
     STORY = outbound_case.STORY
     says, call = outbound_case.TestUnsureOnACallWeMade.says, outbound_case.TestUnsureOnACallWeMade.call
 
 
 class OnACallToUs(Calls, mid._OrchestratorCase):
+    LIMITS = ("Please don't stop, just don't call my office number.",)
     STORY = inbound_case.STORY
     says, call = inbound_case.Unsure.says, inbound_case.Unsure.call
 
