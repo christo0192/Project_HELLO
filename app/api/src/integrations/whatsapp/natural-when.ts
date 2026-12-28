@@ -242,23 +242,36 @@ const NOT_IT = '(?:nahi|not|wont|cant|cannot|isnt|doesnt|na)';
 /** "11 nahi hoga", "11 is not possible", "not 5", "I can't at 11", "11 ke jagah": a time they do not want. Not "after 6 nahi", "9 to 6". */
 const OUT = new RegExp(`(?<!\\b(?:after|before|by|till|until|from|to|se|and|aur) )\\b${T} (?:(?:ko|pe|par|mein|is|will|would|to|toh|time) )*${NOT_IT}\\b(?: (?:hoga|hogi|ho|payega|paega|paayega|possible|work|working|be|kar|sakta|sakti|sakte|good|ok|okay|fine|suitable|for me|free|chalega|hai))*`
   + `|\\b(?:i |im |am |we )*${NOT_IT} (?:(?:possible|free|available|do|make|it|at|for|is) )*${T}(?! (?:to|se|baje|am|pm|days?|din)\\b)|\\b${T} k[eia] (?:jagah|badle|bajaye)`);
+/** "Call me at 5, not 6", "1 baje na ki 11": the first is the wish (but "5 nahi 6 baje" is six). */
+const FIRST_NOT_SECOND = new RegExp(`(?<=\\b${T}(?: please| and| but| only)*) (?:not|(?:na|nahi) ki) (?:at |the )?${T}(?! (?:to|se)\\b)`);
+/** What may stand beside the time they want instead: with any other word ("1 baje meeting hai", "6 baje ghar jaunga") it is no wish. */
+const BESIDE_WISH = /^(?:kar\w*|do|dijiye|dena|make|set|keep|rakh\w*|call|phone|talk|baat|can|could|you|we|u|lets|let|us|works?|fine|good|better|best|instead|suits?|chalega|theek|thik|sahi|only|bas|maybe|say|try|now|not|and|but|aur|lekin|in|on|after|before|around|about|ke|k|ki|ko|pe|par|baad|jagah|hounga|rahunga|sakt\w+|kya|so|want|i|the|day)$/;
+/** "5 not, 6 please", "5 not 6 baje": which of the two they want is not certain. */
+const UNSURE_NOT = /\bnot\s*[,;]|\d\s+not\s+\d+(?::\d{2})?\s*baje/i;
 const BESIDE_OUT = /^(?:sorry|sir|mam|maam|madam|ji|please|hi|hello|ok|okay|no|nahi|yes|haan|but|actually|i|im|am|me|main|mein|mera|mere|mujhe|for|at|the|time|baje|am|pm|possible|free|available|busy|hoon|hai|then|that|this|today|tomorrow|aaj|kal|to|toh|its|it|is|will|be|ho|hoga|payega|paega|se)$/;
 const NOT_BEHIND = /^(?:nahi|not|wont|cant|cannot|isnt|doesnt|na|ko|pe|mein|time|toh)$/;
 
 /** "Sorry 11 nahi hoga, 1 baje kar do": 1 PM; nothing but a time ruled out, behind a time question of ours: the list. */
-function ruledOut(words: readonly string[], about: boolean | null, open: boolean, now: string): Found | null {
+function ruledOut(text: string, words: readonly string[], about: boolean | null, open: boolean, now: string): Found | null {
   const line = words.join(' ');
-  const m = OUT.exec(line);
+  const first = FIRST_NOT_SECOND.exec(line);
+  const m = first ?? OUT.exec(line);
   const other = (t: string, i: number): boolean => {
     const next = words[i + 1];
     return /^\d{1,2}$/.test(t) && next !== undefined && !AFTER_NUMBER.test(next) && !NOT_BEHIND.test(next) && !NUMBER.test(next);
   };
-  if (m === null || doubted(line) || (about !== true && !open && !CALL.test(line)) || words.some(other) || /\b(?:days?|din)\b/.test(line)) return null;
+  if (m === null || doubted(line) || (about !== true && !CALL.test(line)) || words.some(other) || /\b(?:days?|din)\b/.test(line)) return null;
+  // "11 se pehle nahi, 1 baje karo", "9 to 11 not possible, 4 pm": the "not" belongs to the time in front of it
+  const hasNumber = (x: string): boolean => x.split(' ').some((t) => NUMBER.test(t));
+  if (first === null && !/^ ?\d/.test(m[0]) && hasNumber(line.slice(0, m.index))) return null;
+  // "5 not, 6 please", "5 not 6 or 7"
+  if (first !== null && (UNSURE_NOT.test(text) || hasNumber(line.slice(first.index + first[0].length)))) return null;
   const left = `${line.slice(0, m.index)} ${line.slice(m.index + m[0].length)}`.split(' ').filter((t) => t !== '');
   const kept = timeWords(left, false);
   if (kept.some((t) => NUMBER.test(t))) {
+    if (!left.every((t) => kept.includes(t) || (t !== 'busy' && BESIDE_OUT.test(t)) || BESIDE_WISH.test(t))) return open ? { when: null, day: false, sure: true } : null;
     const wish = NEGATIVE.test(left.join(' ').replace(/^(?:no|nahi) /, '')) ? null : readTimeWish(`call ${kept.join(' ')}`, now);
-    return wish !== null && (wish.k === 'at' || wish.k === 'win') ? { when: wish, day: kept.some((t) => DAY.test(t) || MONTH.test(t)), sure: true } : { when: null, day: false, sure: true };
+    return wish !== null && (wish.k === 'at' || wish.k === 'win') ? { when: wish, day: kept.some((t) => DAY.test(t) || MONTH.test(t)), sure: true } : open ? { when: null, day: false, sure: true } : null;
   }
   // only a time ruled out: nothing else may stand there ("the call at 5 is not needed" takes the call back)
   return open && kept.length === 0 && left.every((t) => BESIDE_OUT.test(t)) ? { when: null, day: false, sure: true, out: true } : null;
@@ -331,14 +344,14 @@ export function callTimeAsked(messages: readonly string[], before: string | null
             if (own.when !== null) break;
           }
         }
-        if (found === null || found.when === null) found = ruledOut(words, about, open, nowIso) ?? found;
+        if (found === null || found.when === null) found = ruledOut(s, words, about, open, nowIso) ?? found;
         job ||= doubt;
         if (found === null) rest.push(s);
         else if (found.when !== null) time = found;
         else list = found;
       }
     }
-    const got = time ?? list;
+    const got = time ?? (list?.out === true && messages.some((t) => /\bcancel/i.test(t)) ? null : list);
     return got === null ? null : { ...got, rest };
   } catch {
     return null;

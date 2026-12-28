@@ -382,3 +382,29 @@ export const HER_CALL_COMES: readonly Asked[] = [
   ['make it 7', 'at d0 19:00'], ['Can I have it at 6?', 'at d0 18:00'], ['Not now, 6 pm is fine', 'at d0 18:00'], ['I am in a meeting, 4 pm is ok', 'at d0 16:00'], ['Can we reschedule?', 'list'], ['Different time please', 'list'], ['Sorry, can we change the time?', 'list'],
   ['tomorrow?', '-'], ['kab call karoge?', '-'], ['when will you call', '-'], ['what time will you call?', '-'], ['great. I talk to my family tonight', '-'], ['Okay, I am in a meeting now', '-'],
 ];
+
+/** Two times or a "not" (second review of 28 December), behind "Shall I call you on Tue 29 Dec at 11 AM?". Where the wish is not certain, her words go. */
+export const TWO_TIMES: readonly Asked[] = [
+  ['call me at 5 not 6', 'at d1 17:00'], ['1 pm not 11', 'at d1 13:00'], ['make it 1 not 11', 'at d1 13:00'], ['at 1 pm, not 11', 'at d1 13:00'], ['I said 1 not 11', '-'], ['1 please not 11', 'at d1 13:00'],
+  ['call at 2 pm not at 11', 'at d1 14:00'], ['3 pm not 11 am', 'at d1 15:00'], ['1 baje, 11 nahi', 'at d1 13:00'], ['1 baje na ki 11', 'at d1 13:00'], ['12 pm works, not 11', 'at d1 12:00'], ['only 4 pm not 11 am please', 'at d1 16:00'],
+  ['4 pm and not 11', 'at d1 16:00'], ['call me at 4 pm, not 5 pm', 'at d1 16:00'], ['I want 5 pm not 6 pm', 'at d1 17:00'], ['before 11 is not possible, 1 pm please', '-'], ['after 6 is not possible, 4 pm is ok', 'at d1 16:00'], ['After 6 not possible, do 4 pm', '-'],
+  ['6 ke baad nahi, 4 baje karo', '-'], ['2 ke baad nahi, 1 baje karo', '-'], ['11 se pehle nahi, 1 baje karo', '-'], ['9 to 11 not possible, 4 pm please', '-'], ['9 se 11 nahi, 4 baje karo', '-'], ['11 tak nahi, 12 baje karo', '-'],
+  ['between 10 and 12 not possible, 3 pm ok', 'at d1 15:00'], ['till 2 not possible, call at 3', 'at d1 15:00'], ['not possible after 5, 4 pm please', '-'], ['not before 11, at 12', '-'], ['cannot talk after 5, call at 4', 'at d1 16:00'], ['tomorrow 11 not possible, 1 pm please', 'at d1 13:00'],
+  ['11 tomorrow not possible, today 4 pm', '-'], ['tomorrow not possible 11, day after at 11', '-'], ['kal 11 nahi, aaj 5 baje', 'list'], ['aaj 5 baje nahi, kal 5 baje', 'list'], ['not Tuesday 11, Wednesday 11', '-'], ['11 on Tuesday not possible, Wednesday 1 pm', '-'],
+  ['11 nahi hoga, 1 baje bhi nahi', 'list'], ['11 nahi 12 nahi', 'list'], ['11 not possible, 1 also not possible', '-'], ['neither 11 nor 1', '-'], ['11 not possible till Friday', '-'], ['11 nahi 1 baje meeting hai', 'list'],
+  ['11 not possible, exam at 1', '-'], ['11 nahi hoga, 1 baje free hounga', 'at d1 13:00'], ['11 nahi hoga, 1 baje lunch hai', '-'], ['11 nahi hoga kyunki 1 baje tak office hai', 'list'], ['cannot at 11, I reach home at 7', '-'], ['11 not possible, shift till 6', '-'],
+  ['11 nahi hoga, 6 baje ghar jaunga', 'list'], ['11 not ok, busy from 1 to 3', 'list'], ['11 not possible I am busy at 1 too', '-'], ['11 wont work, call me never', '-'], ['11 not possible. please cancel', '-'], ['11 nahi hoga, call mat karo', '-'],
+  ['11 nahi hoga, interest nahi', '-'], ['11 is a problem, 2 pm?', 'at d1 14:00'], ['11 nahi ho sakta, 2 baje?', 'at d1 14:00'], ['11 ko nahi, 12 ko', 'at d1 12:00'], ['not at 11 please, at 2', 'at d1 14:00'], ['cant do 11, do 2', '-'],
+  ['11 se 12 nahi, 2 se 3', '-'], ['11 am nahi 11 pm', 'list'], ['11 nahi hoga sir office hai, 6 ke baad', 'list'], ["sorry I can't at 11, evening", '-'], ['11 nahi, kal nahi, parso', '-'], ['tomorrow not possible, Wednesday', '-'],
+  ['11 nahi hoga toh 2 baje chalega?', 'at d1 14:00'], ['11 nahi, 2 ya 3 baje', 'list'], ['Not 11. 2.', 'list'], ['11 mat rakho 2 rakho', '-'], ['11 nahi hoga, busy hoon', 'list'], ['11 nahi 2', 'at d1 14:00'],
+  ['11 is not good, any time after 2', 'list'], ["I won't be free at 11, call at 3:30", 'at d1 15:30'], ['not before 11', '-'], ['11 tak nahi', '-'], ['5 not, 6 please', '-'], ['11 not, 1 pm please', '-'],
+  ['5 not 6 baje', '-'], ['call me at 5 not 6 or 7', '-'], ['5 not 6 is my shift end', '-'],
+];
+/** Behind her own answer about the shift, with a call booked: never a call time. */
+export const NOT_BEHIND_THE_JOB: readonly string[] = [
+  'I have 1 not 2 years of experience', 'Class 12 not 10', 'I passed in 11 not 12', 'I am in Pune not 5 km away', 'I have 2 not 3 offers', 'not 1 but 2 offers',
+  'I have not 11 but 12 marks', 'the shift 1 to 10 is not possible for me', '10 pm is not possible for me', 'Till 10 pm not possible', 'Leaving at 10 pm is not ok for me', '10 baje ghar jana possible nahi',
+  '1 pm is not good, 9 am is better', '9 not 1 is better for the shift', "I can't work at 11", 'I am not 18, 17', 'Number 9 not 8', 'is it not 5 days?',
+  'I did not get it at 11', 'not 1 rupee less than 5', '6 not enough, 8 lakh', "I can't at 1 pm to 10 pm", '1 pm start not possible, 9 am ok', 'Same time works for me',
+  'same time every day?', 'Can I work the same time on Saturday?', 'thursday same shift time?', 'My brother has an interview Thursday same time',
+];
