@@ -394,6 +394,8 @@ class HeldAnswers:
         if self._held_restate_owed:
             self._held_restate_owed = False
             self._held_ask_again()
+        if not self._held_waiting():
+            self._held_new_remarks()  # no reading comes that would end this hold's remark
 
     async def _held_finish(self) -> bool:
         """The reading at a hold's own ending, before it says anything.  True: say nothing more."""

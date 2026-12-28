@@ -816,6 +816,53 @@ class HeldAnswerAroundAnIdentityLine(HeldHelpers, StructuredSim, IdentCase):
         self.assertEqual([row["transcript_turn_index"] for row in self.held_rows(sim)], [self.index_of(ANSWER)])
 
 
+class HeldAnswerAfterAFaceHoldThatSaysACutLineAgain(HeldHelpers, StructuredSim, IdentCase):
+    async def test_the_answer_in_progress_when_the_next_remark_starts_counts(self) -> None:
+        """The remark of a hold that ended is over: the next remark decides for itself what was begun before it."""
+        self.quiet()
+        question = "Can you walk me through the last model you put into production?"
+        self.topics = [topic(question=question), topic(question="How did you decide what to monitor once it was live?")]
+        self.ctx_structured = structured_context(core=self.topics)
+        sim = await self.boot_ident("on", face="on", extra_env=QUIET_OPENING, session="queue")
+        self.send(sim, "present", episode="6-0")  # a line that starts before the first packet is never cut
+        sim.session.held.add(question)
+        await self.reach(sim, R1Phase.CORE)
+        for _ in range(40):
+            if sim.session.current_speech is not None and sim.session.current_speech.text == question:
+                break
+            await self.tick(sim, 1)
+        self.assertEqual(sim.session.current_speech.text, question)
+        self.send(sim, "absent", episode="6-1")  # the question is cut
+        await self.tick(sim, 3, step=0.25)
+        sim.session.held.clear()
+        mark = len(sim.transcript)
+        self.send(sim, "present", episode="6-1")  # and said again
+        await self.tick(sim, 14, step=0.25)
+        self.assertEqual(sim.interview._face.requeued, 1)
+        self.assertEqual(self.asked(sim, mark), [question])
+
+        self.speaking(sim)
+        await self.tick(sim, 3)
+        sim.session.manual = True
+        self.ipacket(sim, lips="still", le=1)
+        for _ in range(24):
+            await self.tick(sim, 0.25, step=0.25)
+            if self.ident_said(sim):
+                break
+        self.assertEqual(len(self.ident_said(sim)), 1)
+        self.final(sim, ANSWER)
+        sim.session.release()
+        await self.settle()
+        self.silent(sim)
+        await self.commit(sim, ANSWER)
+        for _ in range(14):
+            self.ipacket(sim, lips="still", le=1)
+            await self.tick(sim, 1, step=0.5)
+        self.assertEqual([r for r in self.rows(sim) if r.get("kind") == "candidate_held"], [])
+        self.assertEqual(self.row_of(sim)["first_turn"], self.index_of(ANSWER))
+        self.assertEqual(self.asked(sim, mark), [question, self.topics[1]["question"]])
+
+
 class HeldAnswerInAFaceHold(HeldHelpers, StructuredSim, FaceCase):
     async def test_an_answer_given_out_of_view_moves_the_interview_on(self) -> None:
         async def boot() -> SimpleNamespace:
