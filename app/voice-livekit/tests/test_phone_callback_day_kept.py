@@ -57,6 +57,9 @@ def talk(*replies, same_day=True, refusals=()):
 
 BOOKED = (
     # the day and the part of the day are kept
+    (("I can join on Friday, but not now. Call me on Wednesday.", SIX), "Wed 30 18:00"),
+    (("I'm having lunch, call me tomorrow.", SIX), "Tue 29 18:00"),
+    (("I'm in the metro, Thursday.", "At eleven in the morning."), "Thu 31 11:00"),
     (("Yes, tomorrow evening.", SIX), "Tue 29 18:00"),
     (("Wednesday.", "At six in the evening."), "Wed 30 18:00"),
     (("Can you call me tomorrow?", "At six in the evening."), "Tue 29 18:00"),
@@ -102,7 +105,7 @@ IN_DOUBT = (
     ("Friday onwards.", SIX), ("I'm busy tomorrow.", SIX), ("Kal ya Wednesday.", SIX), ("Tomorrow won't work.", SIX),
     # a wish in words the reader of times does not know: once more, no guess
     ("Can't you call tomorrow?", SIX), ("Give me a call on Friday.", SIX), ("Would tomorrow evening work?", SIX),
-    ("I can join on Friday, but not now. Call me on Wednesday.", SIX), ("On the 5th of January.", SIX),
+    ("On the 5th of January.", SIX),
     # the day of something else, joined to the first reply of the talk
     ("I can join on Friday, but not now. Yes.", SIX), ("I am available to join on Friday. Can you call me later? Yes.", SIX),
     ("I have another call on Friday. Yes.", SIX), ("I talk to customers on Friday. Yes.", SIX),
@@ -150,6 +153,34 @@ class TheDayIsKept(unittest.TestCase):
                     self.assertEqual((asked, decision.booked), (["Fri 01 17:00", "Fri 01 19:00"], True))
                 asked, _, _ = talk("Friday at five in the evening.", "Wednesday at six.", refusals=[status])
                 self.assertEqual(asked, ["Fri 01 17:00", "Wed 30 18:00"])
+
+    def test_the_words_before_the_question_only_add_a_clear_wish(self):
+        for before, replies, slot in (
+                ("I'm having lunch.", ("Tomorrow.", "Eleven in the morning."), "Tue 29 11:00"),
+                ("I'm in a bus", ("Yes, Wednesday.", SIX), "Wed 30 18:00"),
+                ("I have an interview tomorrow I can't talk now", ("Yes.", "Eleven in the morning."), "Tue 29 11:00"),
+                ("Call me tomorrow, I'm in a bus.", ("Yes.", SIX), "Tue 29 18:00"),
+                ("Call me tomorrow, I'm in a bus.", ("Wednesday.", SIX), "Wed 30 18:00"),
+                ("Can you call me tomorrow?", ("Yes, at six in the evening.",), "Tue 29 18:00"),
+                ("Can you call me at six in the evening?", ("Yes, tomorrow.",), "Tue 29 18:00"),
+                ("Call me tomorrow at five pm.", ("Friday at eleven in the morning.",), "Fri 01 11:00")):
+            with self.subTest(before=before, replies=replies):
+                async def run():
+                    flow, client = phone.CallbackFlowState(before=before), Client()
+                    for text in replies:
+                        await phone.run_callback_turn(flow, client, "a1", text, NOW)
+                    return client.asked
+                self.assertEqual(asyncio.run(run()), [slot])
+
+    def test_this_evening_is_today_after_another_day(self):
+        for reply, slot in (("This evening at six.", "Mon 28 18:00"), ("This afternoon at four.", "Mon 28 16:00"),
+                            ("Aaj shaam 6 pm.", "Mon 28 18:00")):
+            with self.subTest(reply):
+                self.assertEqual(talk("Tomorrow.", reply)[0], [slot])
+
+    def test_after_a_refused_evening_an_hour_may_stand_alone(self):
+        asked, decision, _ = talk("Tomorrow at six in the evening.", "At ten.", refusals=("slot_full",))
+        self.assertEqual((asked, decision.booked), (["Tue 29 18:00", "Tue 29 10:00"], True))
 
     def test_a_refused_day_is_not_carried_on(self):
         for status in ("daily_attempt_exists", "slot_not_yet_eligible"):
@@ -242,14 +273,21 @@ class OnACallWeMade(rt.OnACallWeMade):
         await self._deliver_and_finish(c)
 
     async def test_a_day_in_doubt_is_not_booked(self):
-        for before, first in ((rt.LATER, "Kal shaam ko."), ("I can join on Friday, but I have to go now. Can you call me later?", "Yes.")):
+        c = await self.the_offer()
+        await self._turn(c, "Kal shaam ko.")
+        injected, _ = await self._turn(c, SIX)
+        self.assertIn("What day and time works for you?", injected)
+        self.assertEqual(c.client.propose_calls, [])
+        await self._hang_up(c)
+
+    async def test_why_they_cannot_talk_does_not_cost_the_day(self):
+        for before, first, second, slot in (
+                ("I'm having lunch, I have to go now.", "Tomorrow.", "Eleven in the morning.", _slot(29, 11)),
+                ("I'm with my family at the hospital, I have to go now", "Yes, tomorrow evening.", SIX, _slot(29, 18)),
+                ("I have an interview tomorrow, I have to go now.", "Wednesday.", "At six in the evening.", _slot(30, 18)),
+                ("I can join on Friday, but I have to go now.", "Yes.", "Eleven in the morning.", _slot(29, 11))):
             with self.subTest(before):
-                c = await self.after(before)
-                await self._turn(c, first)
-                injected, _ = await self._turn(c, SIX)
-                self.assertIn("What day and time works for you?", injected)
-                self.assertEqual(c.client.propose_calls, [])
-                await self._hang_up(c)
+                await self.two_replies(await self.after(before), first, second, slot)
 
 
 class OnACallTheyMade(OnACallWeMade):

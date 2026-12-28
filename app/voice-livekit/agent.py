@@ -10843,12 +10843,11 @@ async def _run_native_phone_screening(
                     "unknown_event", error_type="phone_callback_heard",
                     error_category="revocation_window", schema="screening",
                 )
-                flow = phone.CallbackFlowState(inbound=inbound_opening)
+                flow = phone.CallbackFlowState(
+                    inbound=inbound_opening, before=str(revocation["busy_text"]))
                 callback_flow["state"] = flow
                 decision = await phone.run_callback_turn(
-                    flow, events, attempt_id,
-                    (str(revocation["busy_text"]) + " " + str(text or "")).strip(),
-                    datetime.now(timezone.utc),
+                    flow, events, attempt_id, text, datetime.now(timezone.utc),
                 )
                 _apply_callback_decision(turn_ctx, decision)
                 return "reply"

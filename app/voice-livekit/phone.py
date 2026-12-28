@@ -7041,12 +7041,13 @@ class CallbackFlowState:
     __slots__ = (
         "phase", "alternatives", "conversational", "max_clarifications",
         "clarifications", "max_offers", "offers", "day", "pending_slot", "heard",
-        "inbound", "part", "day_open",
+        "inbound", "part", "day_open", "before",
     )
 
     def __init__(
         self, *, conversational: bool = False,
         inbound: Optional["phone_inbound.InboundOpening"] = None,
+        before: str = "",
     ) -> None:
         #: M065: set on an inbound call only. Somebody who opted out never
         #: enters the conversation, and the plain ending is the inbound one.
@@ -7065,6 +7066,9 @@ class CallbackFlowState:
         #: named that nobody can be sure of (see `_callback_keep`).
         self.part: Optional[str] = None
         self.day_open = False
+        #: What they said before "Would you prefer I call you back at a better
+        #: time?"; the first turn is then the reply to that question.
+        self.before = before
 
 
 class CallbackDecision:
@@ -7696,32 +7700,56 @@ async def run_callback_turn(
 def _callback_keep(flow: CallbackFlowState, text: Any, now: datetime) -> None:
     """Keep the day and the part of the day this reply names for the next one.
 
-    "Tomorrow evening." -> "What day and time works for you?" -> "At six." It
-    counts only when all of the reply is a time for the call back, or books by
-    itself. Any other day ("I can join on Friday", "I'm busy tomorrow", "kal",
-    "after Friday") leaves the day open: then an hour alone is not enough.
-    Today is no day to keep.
+    "Tomorrow evening." -> "What day and time works for you?" -> "At six." Read
+    part by part: "I'm having lunch, call me tomorrow" names tomorrow. A part
+    counts only when all of it is a time for the call back. A day that stands
+    only in another part ("I can join on Friday", "I'm busy tomorrow"), or that
+    cannot be read ("kal", "after Friday"), leaves the day open: then an hour
+    alone is not enough. Today is no day to keep.
     """
-    value = _wd_normalise(text)
-    words, day_re = _rv_words(value), r"(?<![\w'])" + _RV_DAY + r"(?![\w'])"
-    # Without the clauses about when they can not.
-    wish = " , ".join(
-        clause for clause in _RV_CLAUSE_RE.split(words) if not _RV_CANNOT_RE.search(
-            _rv_without_not_now(" ".join(_RV_WHEN_RE.sub(" @ ", clause).split()))
-            if re.search(day_re, clause, re.IGNORECASE) else clause))
-    booked = parse_callback_time_ist(text, now) is not None
-    counts = bool(value) and _rv_names_a_time(value)
-    own = parse_callback_day_ist(text if booked else wish, now)
-    if own is not None or re.search(day_re, words, re.IGNORECASE):
-        sure = own is not None and (booked or (
-            counts and all(parse_callback_day_ist(day, now) for day in re.findall(day_re, wish, re.IGNORECASE))
-            and not re.search(
+    words = _rv_words(_wd_normalise(text))
+    today = _callback_now_ist(now).date()
+    day_re = r"(?<![\w'])" + _RV_DAY + r"(?![\w'])"
+
+    def named(part: Any) -> Any:
+        this = re.search(r"\b(?:this (?:morning|afternoon|evening|night)|aaj)\b", str(part), re.IGNORECASE)
+        return parse_callback_day_ist(part, now) or (today if this else None)
+
+    wishes = [part for part in _RV_CLAUSE_RE.split(words) if _rv_names_a_time(part)]
+    days: set[Any] = set()
+    for part in wishes:
+        each = {parse_callback_day_ist(day, now) for day in re.findall(day_re, part, re.IGNORECASE)}
+        if None in each or len(each) > 1 or re.search(
                 r"(?<!day )\b(?:after|before|by) " + _RV_DAY + "|" + _RV_DAY + r" (?:onwards|ke baad)\b",
-                wish, re.IGNORECASE)))
-        today = own == _callback_now_ist(now).date()
-        flow.day, flow.day_open = (own if sure and not today else None), not sure and not today
-    if counts:
-        flow.part = _utterance_daypart(wish) or flow.part
+                part, re.IGNORECASE):
+            days |= {None}
+        elif named(part) is not None:
+            days.add(named(part))
+    if parse_callback_time_ist(text, now) is not None and named(text) is not None:
+        days = {named(text)}  # it books by itself
+    if days or re.search(day_re, words, re.IGNORECASE):
+        day = days.pop() if len(days) == 1 else None
+        flow.day, flow.day_open = (day if day != today else None), day is None
+    flow.part = _utterance_daypart(" , ".join(wishes)) or flow.part
+
+
+def _callback_first_time(flow: CallbackFlowState, text: Any, now: datetime) -> str | None:
+    """The time the first turn names. With words before their question (see
+    `before`) the reply is read first, then both together as one turn."""
+    before, flow.before = flow.before, ""
+    if not before:
+        _callback_keep(flow, text, now)
+        return parse_callback_time_ist(text, now)
+    _callback_keep(flow, before, now)
+    flow.day_open = False  # "I have an interview tomorrow" is no wish, and no doubt
+    starts_at = parse_callback_time_ist(text, now) if parse_callback_day_ist(text, now) else None
+    if starts_at is None:
+        both = (before + " " + str(text or "")).strip()
+        starts_at = parse_callback_time_ist(both, now)
+        if starts_at is not None:
+            text = both
+    _callback_keep(flow, text, now)
+    return starts_at
 
 
 def _callback_time_kept(flow: CallbackFlowState, text: Any, now: datetime) -> str | None:
@@ -7729,7 +7757,10 @@ def _callback_time_kept(flow: CallbackFlowState, text: Any, now: datetime) -> st
     _callback_keep(flow, text, now)
     if flow.day_open:
         return None
-    return parse_callback_time_ist(text, now, default_day=flow.day, default_part=flow.part)
+    return parse_callback_time_ist(text, now, default_day=flow.day, default_part=flow.part) or (
+        # The last question: an hour the kept part does not fit stands alone.
+        parse_callback_time_ist(text, now, default_day=flow.day)
+        if flow.phase == CALLBACK_PHASE_AWAITING_RETIME else None)
 
 
 async def _run_callback_phase(
@@ -7751,8 +7782,7 @@ async def _run_callback_phase(
             flow, client, attempt_id, text, now, judged)
 
     if phase == CALLBACK_PHASE_AWAITING_TIME:
-        starts_at = parse_callback_time_ist(candidate_text, now)
-        _callback_keep(flow, candidate_text, now)
+        starts_at = _callback_first_time(flow, candidate_text, now)
         if starts_at is not None:
             return await _propose_and_confirm(client, attempt_id, starts_at, flow, now)
         # Unparseable: ask ONCE for a specific time.
