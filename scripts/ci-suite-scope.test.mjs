@@ -52,6 +52,7 @@ check('the watcher also runs for the API files and the settings list its tests r
     assert.deepEqual(onPr([`app/api/src/lib/r1/meet/integrity/${file}`]), { ...all('skip'), r1_watch: 'run' }, file);
   }
   assert.deepEqual(onPr(['config/environment.schema.json']), { ...all('skip'), r1_watch: 'run' });
+  assert.deepEqual(onPr(['app/voice-livekit/r1_identity_presence.py']), { ...all('skip'), r1_watch: 'run' });
 });
 
 check('a workflow, a script or a path nobody listed runs all three, and the reason names it', () => {
@@ -158,12 +159,14 @@ check('the reads outside each folder are the known ones', () => {
     'tests/test_identity_a1_contracts.py: schema = (REPO / "config" / "environment.schema.json").read_text(encoding="utf-8")',
     'tests/test_identity_a1_review.py: REPO = Path(__file__).resolve().parents[3]',
     'tests/test_identity_a1_review.py: src = (REPO / "app" / "r1-watch" / "r1_watch" / "app.py").read_text(encoding="utf-8")',
+    'tests/test_owner_call_face.py: PRESENCE = Path(__file__).resolve().parents[2] / "voice-livekit" / "r1_identity_presence.py"',
     'tests/test_presence_independent.py: API_WIRE = Path(__file__).resolve().parents[2] / "api" / "src" / "lib" / "r1" / "meet" / "integrity" / "wire.ts"',
     'tests/test_scene_notes_independent.py: API_SCENE_TS = ROOT.parent / "api" / "src" / "lib" / "r1" / "meet" / "integrity" / "scene.ts"',
     'tests/test_structure_tools.py: wf = (ROOT.parent.parent / ".github" / "workflows" / "deploy-r1-watch.yml").read_text(encoding="utf-8")',
     'tests/test_structure_tools.py: workflow = (ROOT.parent.parent / ".github" / "workflows" / "quality.yml").read_text(encoding="utf-8")',
   ], message);
   for (const file of ['wire.ts', 'rules.ts', 'scene.ts']) assert.ok(existsSync(path.join(ROOT, 'app/api/src/lib/r1/meet/integrity', file)), file);
+  assert.ok(existsSync(path.join(ROOT, 'app/voice-livekit/r1_identity_presence.py')));
 });
 
 // ── quality.yml: every step of the three jobs is guarded by its own answer, and no other step is ──
