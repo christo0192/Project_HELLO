@@ -401,7 +401,12 @@ for t in messages threads control control_events; do
   grep -q 'could not obtain lock' /tmp/whatsapp-natural-c.log || { log 'ERROR: kept:'; cat /tmp/whatsapp-natural-c.log; exit 1; }
 done
 wait "$first" && grep -q '^held 4$' /tmp/whatsapp-natural-a.log || { log 'ERROR: kept:'; cat /tmp/whatsapp-natural-a.log; exit 1; }
-one -c "begin; lock table screening_v2.whatsapp_messages, screening_v2.whatsapp_threads, screening_v2.whatsapp_control, screening_v2.whatsapp_control_events in access exclusive mode nowait; commit" </dev/null
+# Free again after the commit. Autovacuum may hold one of them for a moment, so the same lock is tried for about five seconds.
+for i in $(seq 1 50); do
+  if one -c "begin; lock table screening_v2.whatsapp_messages, screening_v2.whatsapp_threads, screening_v2.whatsapp_control, screening_v2.whatsapp_control_events in access exclusive mode nowait; commit" </dev/null >/tmp/whatsapp-natural-c.log 2>&1; then break; fi
+  [ "$i" -lt 50 ] || { log 'ERROR: kept: the four tables were not free after the commit:'; cat /tmp/whatsapp-natural-c.log; exit 1; }
+  sleep 0.1
+done
 log 'ok N102 kept: all four until the commit'
 n=$((n + 1))
 

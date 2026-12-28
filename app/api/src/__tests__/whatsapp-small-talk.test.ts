@@ -326,7 +326,7 @@ describe('N129: what changes against the version before', () => {
     const ask = 'kisi insaan se baat ho payegi call mein?';
     expect(asksWhoCalls(ask)).toBe(true);
     for (const reply of ['Real person, 100%.', 'I take calls and interviews all day, so I am very real.', 'The one replying here is a person from the training team.', 'Interview AI hai, par main nahi.']) {
-      const [kind, text] = await out(bot, natural, ask, 'reply', reply, {}, BEFORE.job);
+      const [kind, text] = (await out(bot, natural, ask, 'reply', reply, {}, BEFORE.job)) as [string, string | null];
       expect([reply, kind, String(text).includes(reply)]).toEqual([reply, { christy: 'handoff', lexy: 'unknown' }[bot], false]);
     }
   });
