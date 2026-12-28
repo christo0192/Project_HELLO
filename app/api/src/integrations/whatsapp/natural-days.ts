@@ -12,9 +12,11 @@ const N = `(\\d{1,2}|couple of|${Object.keys(COUNT).filter((k) => k !== 'couple 
 const SPAN = new RegExp(`(?:\\b(?:for|in|during|over) )?(?:\\b(?:the|these|this) )?(?:\\b(?:(?:next|coming|following|agle|agla|agley|aane wale) ))?\\b(?:${N} (?:(?:to|or|ya|se) )?)?${N} (?:more |aur )?(?:days?|din)\\b(?: (?:tak|ke liye|ke lie|k liye|time))?`);
 const LIMITED = /\b(?:for|next|coming|following|agle|agla|agley|aane wale|during|over)\b|\b(?:tak|ke liye|ke lie|k liye)$/;
 /** No call: "dont call", "no calls", "call mat karna", "not free", "cant talk", "free nahi hoon". */
-const NO_CALL = /\b(?:dont|not|no|cant|cannot|wont|unable to|not able to)(?: (?:be|able|to|please|a|any|the|take|attend|pick|up|get|receive|give|me|in|position|possible|for))* (?:calls?|ring|phone|talk|speak|free|available|possible|baat)\b|\b(?:calls?|phone|ring|baat|free|available|time|possible)(?: (?:me|mujhe|main|mein|mere|bhi|bilkul|ho|kar|karke|ka|ki|paas))* (?:mat|nahi|na|not)\b|\bmat (?:call|phone)\b/;
+const NO_CALL = /\b(?:dont|not|no|cant|cannot|wont|unable to|not able to)(?: (?:be|able|to|please|a|any|the|take|attend|pick|up|get|receive|give|me|in|position|possible|for))* (?:calls?|ring|phone|talk|speak|free|available|possible|baat)\b|\b(?:calls?|phone|ring|baat|free|available|time|possible)(?: (?:me|mujhe|main|mein|mere|bhi|bilkul|ho|kar|karke|ka|ki|paas))* (?:mat|nahi|na)\b|\bmat (?:call|phone)\b/;
 /** Why they cannot be called. */
 const AWAY = /(?<!\bno )\b(?:busy|unavailable|phone (?:will be |is )?off|no network|travelling|traveling|travel|leave|exams?|unwell|sick|bimar|bahar|hospital|vacation|holiday|out of (?:station|town|city|country)|(?:in|at) (?:hospital|village|gaon))\b/;
+/** Not away: "not busy", "I do not have a holiday", "busy nahi hoon". */
+const NOT_AWAY = /\b(?:not|no|dont|wont|never)(?: (?:be|am|on|in|at|have|a|any|going|to|for|out|of))* (?:busy|unavailable|travelling|traveling|travel|leave|exams?|unwell|sick|bimar|bahar|hospital|vacation|holiday|station|town|city|country|village|gaon)\b|\b(?:busy|bimar|bahar|travelling|leave|exams?|holiday)(?: (?:pe|par))? nahi\b/;
 const FREE = /\b(?:free|available)\b/;
 /** Every other word such a sentence may have: a word outside this list means it is about something else. */
 const PLAIN: ReadonlySet<string> = new Set(('a able am and any as at attend aur bahar baat be because bhai bhi bilkul bimar bro but call calling calls can cannot cant city coming country dear de dena dijiye do dont due exam exams family for free from get '
@@ -31,6 +33,11 @@ export function daysOff(words: readonly string[]): number | null {
   if (rest.split(' ').some((t) => !PLAIN.has(t))) return null;
   // "I am free for 3 days", "work from home for 3 days": no "not" beside it
   if (!NO_CALL.test(rest) && (FREE.test(rest) || /\b(?:call|ring)\b|\bphone\b(?! (?:will be |is )?off)/.test(rest))) return null;
+  // "I am not busy for the next 3 days", "I can travel for 2 days", "not possible for 6 days" (the work): they can be called
+  if (NOT_AWAY.test(rest) || (!NO_CALL.test(rest) && /\b(?:can|possible|want|sakt[aie]|chahiye)\b/.test(rest))) return null;
+  if (/\bpossible\b/.test(rest) && !/\b(?:calls?|phone|ring|talk|speak|baat|free|available)\b/.test(rest)) return null;
+  // "leave for 2 days", "exam for 3 days": theirs, or a question about the job
+  if (/^(?:leave|travel|exams?|holiday|vacation)$/.test(rest)) return null;
   if (/\bmessage\b/.test(rest)) return null;
   const v = (t: string | undefined): number => (t === undefined ? 0 : /^\d/.test(t) ? Number(t) : COUNT[t] ?? 0);
   const n = Math.max(v(m[1]), v(m[2]));

@@ -8,7 +8,7 @@ import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { callTimeAsked } from '../integrations/whatsapp/natural-when.js';
 import type { ClaimedChat, WhatsappStore } from '../integrations/whatsapp/store.js';
 import { REPLY_AI_DISCLOSURE } from '../integrations/whatsapp/texts.js';
-import { ASKED_60, CANCELS, FRESH_ASKED, FRESH_NOT_ASKED, HARDER, LATER_ASKED, LATER_NOT_ASKED, NOT_ASKED_40, NOT_THIS_CALL, HER_CALL_COMES, RULED_OUT, TO_THEM, THIRD_ASKED, THIRD_NOT_ASKED, TURNED, type Asked } from './fixtures/whatsapp-times-asked.js';
+import { ASKED_60, CANCELS, FRESH_ASKED, FRESH_NOT_ASKED, HARDER, LATER_ASKED, LATER_NOT_ASKED, NOT_ASKED_40, NOT_THIS_CALL, HER_CALL_COMES, NOT_BEHIND_THE_JOB, RULED_OUT, TO_THEM, TWO_TIMES, THIRD_ASKED, THIRD_NOT_ASKED, TURNED, type Asked } from './fixtures/whatsapp-times-asked.js';
 
 const NOW = '2026-12-28T06:30:00.000Z';
 const day = (ms: number): number => Math.floor((ms + 330 * 60_000) / 86_400_000);
@@ -204,6 +204,13 @@ describe('review of 28 December: clear wishes a repair had lost', () => {
     for (const c of ['yes_soon', 'yes_in_hours']) expect(went(await turn([row[0] as string], reply('Ok.'), { before: [her(c)] })), c).toBe(want);
     // a press of theirs comes first, as before
     expect(went(await turn([row[0] as string], reply('Ok.'), { before: [her('tap_soon')] }))).toBe('-');
+  });
+  it.each(TWO_TIMES.map(name))('two times or a "not", %s: %s', async (_t, want, row) => {
+    expect(went(await turn([row[0] as string], reply('Ok.'), { before: [her('bkask_202612291100')], item: { not_before: '202612291100' } }))).toBe(want);
+  });
+  it.each(NOT_BEHIND_THE_JOB.map((t) => [t]))('behind her answer about the shift: %s', async (t) => {
+    const before = [her('bkok_202612291100'), { from: 'candidate', kind: 'text', text: 'what is the shift?' } as Row, herWords('The shift is 1 PM to 10 PM. Is that ok for you?')];
+    expect(went(await turn([t], reply('Ok.'), { before, item: { not_before: '202612291100' } }))).toBe('-');
   });
   it('an earlier time on the day of the wait is taken after our own list or question, and with a clear wish; the day before never', async () => {
     const today = (h: string) => ({ item: { not_before: `20261228${h}` } });
