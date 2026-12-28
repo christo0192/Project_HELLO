@@ -10,6 +10,7 @@ with the switch on, only the reading may tick a question off.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import unittest
@@ -90,6 +91,23 @@ class _Model(Fake):
 class _ReaderCall(replay._ReplayCall):
     MODE = "on"
     PROFILE = READER_ON
+    #: How long the API takes to file one row.
+    COMMIT_SEC = 0.0
+    #: How long the line stays open after the last turn.
+    TAIL_SEC = 3.0
+
+    async def coordinator(self, **kwargs):
+        result = await super().coordinator(**kwargs)
+        client, commit = result[3], result[3].commit_boundary
+
+        @functools.wraps(commit)
+        async def slow(*args, **kw):
+            await asyncio.sleep(self.COMMIT_SEC)
+            return await commit(*args, **kw)
+
+        if self.COMMIT_SEC:
+            client.commit_boundary = slow
+        return result
 
     async def _one(self, hooks, client, agent, said, window):
         """One turn as the session delivers it: finals first, then the hook."""
@@ -138,6 +156,7 @@ class _ReaderCall(replay._ReplayCall):
                     "keys": list(client.committed_keys),
                     "outcomes": [row["disposition"] for row in client.boundaries],
                     "answer_reasks": dict(agent._answer_reask_counts),
+                    "asks_flag": agent._m061_turn_asks, "policy": agent._turn_policy,
                 })
                 if not context.items:
                     await asyncio.sleep(.8)
@@ -165,9 +184,9 @@ class _ReaderCall(replay._ReplayCall):
                     continue
                 await agent._on_reply_delivered(False, hooks["speech_sequence"][0])
                 await asyncio.sleep(said.step.get("bot", 1.5))
-            await asyncio.sleep(3.0)
+            await asyncio.sleep(self.TAIL_SEC)
             return {
-                "trace": trace, "keys": list(client.committed_keys), "notes": notes,
+                "trace": trace, "keys": list(client.committed_keys), "notes": notes, "spoken": list(session.spoken),
                 "outcomes": [row["disposition"] for row in client.boundaries],
                 "rows": {row["question_key"]: row for row in client.boundaries},
                 "answer_reasks": dict(agent._answer_reask_counts), "hold_logs": [],
@@ -196,8 +215,8 @@ class _ReaderCall(replay._ReplayCall):
         self.assertNotRegex(self.reply(out, index), HOLD_CHECK, self.explain(out, index))
 
 
-#: The product owner's call, paraphrased: six questions in a row, none of them
-#: an answer, only two with a form the word readers know.
+#: A caller who asks six questions in a row, none of them an answer, only two
+#: with a form the word readers know.
 SIX = (
     ask("uh, before that, uh, can can I know like what the company does"),
     ask("um, I also wanted to know like how many people are working there right now"),
@@ -407,14 +426,26 @@ class TestTheReadingBelongsToItsTurn(_ReaderCall):
         counts = {category: fields["option_count"] for category, fields in out["notes"] if category.startswith("summary_")}
         self.assertEqual(counts, {"summary_sent": 10, "summary_reused": 10, "summary_missed": 0})
 
-    def test_the_call_ends_while_the_turn_is_being_read(self):
-        async def closes(_case, hooks, agent):
-            await asyncio.sleep(0.4)
+    def test_the_closing_begins_while_the_turn_is_being_read(self):
+        """The turn goes the way it goes when it comes after that change, and
+        the way it goes today."""
+        def begins(_hooks, agent):
             agent._closing_state_machine.state = replay.agent_mod.ClosingState.CLOSING_PENDING
 
-        out = self.run_call((ask("the leaves part", delay=1.2, endpoint=0.1, meanwhile=closes),))
-        self.assertEqual(out["trace"][0]["instructions"], "")
-        self.assertEqual(out["keys"], [])
+        async def later(_case, hooks, agent):
+            await asyncio.sleep(0.4)
+            begins(hooks, agent)
+
+        replies = []
+        for mode, step in (("on", {"meanwhile": later}), ("on", {"before": begins}), ("off", {"before": begins})):
+            self.MODE = mode
+            out = self.run_call((ask("the leaves part", delay=1.0, endpoint=0.1, **step),),
+                                {**READER_ON, "PHONE_TURN_READER": mode})
+            self.assertEqual(out["keys"], [])
+            replies.append(out["trace"][0]["instructions"])
+        self.assertTrue(replies[0])
+        self.assertEqual(replies[0], replies[1])
+        self.assertEqual(replies[0], replies[2])
 
     #: Three finals of one answer; the last one makes it a question.
     PIECES = ("the tickets one", "I mean the tool", "or is it given by you")

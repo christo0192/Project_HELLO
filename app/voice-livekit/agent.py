@@ -3316,8 +3316,6 @@ PHONE_TURN_DROP_REASONS = frozenset({
     "predates_screening_start", "split_final_coalesced", "predates_question",
     # M036 S16 (PHONE_NATURAL_RECONNECT only): a bare rejoin acknowledgement.
     "reconnect_rejoin_ack",
-    # M061 (PHONE_TURN_READER only): the call moved on while the turn was read.
-    "turn_reader_stale",
 })
 
 PHONE_CONTINUATION_ASK_INSTRUCTION = (
@@ -9474,6 +9472,20 @@ async def _run_native_phone_screening(
             return "handled"
         return "unread"
 
+    async def _reader_joined_by_newer(words: Any, anchor_ms: int | None) -> None:
+        """A newer final has these words and answers for both: this turn ends
+        without a reply, and the fallback line stays armed (as in today's stop
+        for a split final), so she cannot stay silent."""
+        persist_candidate_text(words, anchor_ms)
+        try:
+            await on_reply_expected(rearm_only=True)
+        except Exception:  # noqa: BLE001
+            _log.warn(
+                "unknown_event", error_type="phone_speech_lifecycle",
+                error_category="coalesce_rearm_failed",
+            )
+        _stop_turn("split_final_coalesced")
+
     async def _reader_screening_turn(
         turn_ctx: Any, question: Any, text: str, route_now: str | None, *,
         delivered: bool, interrupted: bool, overlapped: bool, anchor_ms: int | None = None,
@@ -9483,7 +9495,8 @@ async def _run_native_phone_screening(
         returns. ``question``: today's question route, not counted. ``split``:
         the rest of an answer that still stands. ``nothing``: today's routes
         for a turn that gives nothing, which may not credit it. The others
-        (`_READER_COMMIT`) go on to the next question. None: not ours."""
+        (`_READER_COMMIT`) go on to the next question. None: not ours (or not
+        any more: the plan ended while the turn was read)."""
         key = question.key
         if qna_hold.in_hold and qna_hold.key != key:
             _qna_hold_drop("exit_moved")
@@ -9521,14 +9534,21 @@ async def _run_native_phone_screening(
         reading = _reader_careful(await turn_reader_window.verdict(
             ctx, words, wait_sec=phone_turn_reader.REQUEST_TIMEOUT_SEC if last else None,
         ), words, route_now)
+        setattr(agent, "_m061_turn_asks", bool(
+            isinstance(reading, phone_turn_reader.TurnReading)
+            and reading.asks == phone_turn_reader.ASKS_QUESTION))
         if finished.is_set():
+            if await _late_qna_question(turn_ctx, text):
+                return "handled", text, None
             _stop_turn("call_finished")
         if (exchange_state["id"], exchange_state["revision"]) != stood:
-            persist_candidate_text(text, anchor_ms)
-            _stop_turn("split_final_coalesced")  # a newer final has these words and answers for both
+            await _reader_joined_by_newer(text, anchor_ms)
         if closing.state is not ClosingState.SCREENING:
-            persist_candidate_text(text, anchor_ms)
-            _stop_turn("turn_reader_stale")
+            # The answer before these words was filed meanwhile and it was the
+            # last one. The hook goes on as if they had come after that.
+            turn_reader_window.note("plan_ended_while_reading")
+            reader_busy.pop(asyncio.current_task(), None)
+            return None, text, None
         filed = target is not None and target.get("turn_reader_filed")
         reader_lines.append((ctx.assistant, words))
         del reader_lines[:-3]
@@ -11450,8 +11470,8 @@ async def _run_native_phone_screening(
         if finished.is_set():
             _stop_turn("call_finished")
         if (exchange_state["id"], exchange_state["revision"]) != stood:
-            persist_candidate_text(words, None)
-            _stop_turn("split_final_coalesced")
+            set_reply_snapshot(_itexts().decision_fallback, phase="interest_check")
+            await _reader_joined_by_newer(words, None)
         if (
             not interest_state["open"] or candidate_end_requested.is_set() or withdrawal["pending"]
             or pending_terminal_reason.get("value") is not None
@@ -16142,14 +16162,26 @@ async def _run_native_phone_screening(
                     reader_now.update(
                         act=reader_act, key=question.key,
                         net=reader_now["net"] or _reader_saw_no_question(reader_reading))
-                    setattr(agent, "_m061_turn_asks", bool(
-                        reader_reading is not None and reader_reading.asks == phone_turn_reader.ASKS_QUESTION))
                     if reader_act == phone_turn_reader.REPEAT:
                         route = "role_clarification"
                     elif reader_act != phone_turn_reader.NOTHING or route not in ("connectivity_check", "hesitation"):
                         route = None
                     if reader_act != phone_turn_reader.NOTHING:
                         silence_prompted["value"] = False
+                elif closing.state is not ClosingState.SCREENING:
+                    # The plan ended during the reading: what depends on it is
+                    # read again, and today's routes below take the turn.
+                    _qna_hold_drop("exit_phase")
+                    if m036_pinned_origin is not None and not _m036_exchange_open(m036_pinned_origin):
+                        m036_pinned_origin = None
+                    question = (
+                        _owed_question_after(m036_pinned_origin) if m036_pinned_origin is not None
+                        else state.question_at(cursor)
+                    )
+                    if question is not None:
+                        set_question_reply_snapshot(question, text)
+                    else:
+                        set_reply_snapshot(phone.PHONE_ASSESSMENT_CLOSING_TEXT, phase="closing")
             else:
                 qna_hold_verdict = _qna_hold_screening_turn(
                     turn_ctx, question, text, route,

@@ -319,6 +319,15 @@ class TestTheReadingTellsTheCheck(_Edge):
         self.assertEqual(seen, [True, False])
         self.assertEqual(out["outcomes"], THREE)
 
+    def test_also_when_the_answer_before_it_is_being_filed(self):
+        self.COMMIT_SEC = 0.5
+        whole = full(A1 + " " + TestTheNetUnderAMissedQuestion.MISSED, asks="question")
+        out = self.run_call((full(A1, unheard=True, whole=(whole,)), ask(TestTheNetUnderAMissedQuestion.MISSED),
+                             FULL2, FULL3))
+        self.assert_question_answered(out, 1, "q2")
+        self.assertEqual((out["trace"][1]["policy"], out["trace"][1]["asks_flag"]), ("substantive", True))
+        self.assertEqual(out["outcomes"], THREE)
+
 
 class TestThePathsThatGoFirst(_Edge):
     """Whatever the model reads: these words never tick a question off and
@@ -379,27 +388,87 @@ class TestTheCallDrops(_Edge):
         out = self.run_call((full(A1, delay=1.9, bot=0.1), HANG_UP))
         self.assertEqual((out["keys"], out["outcomes"]), (["q1"], ["asked_answered"]))
 
-    def test_the_words_of_a_turn_the_closing_overtook_are_kept(self):
-        # The hook ends without a reply, so the SDK writes no item for them.
-        async def closes(_case, hooks, agent):
-            await asyncio.sleep(0.4)
-            agent._closing_state_machine.state = AGENT.ClosingState.CLOSING_PENDING
-
-        kept = []
-        real = self.coordinator
-
-        async def with_rows(**kwargs):
-            self.COORDINATOR_EXTRA["persist_candidate_text"] = lambda text, anchor: kept.append(text)
-            return await real(**kwargs)
-
-        self.coordinator = with_rows
-        out = self.run_call((ask("the leaves part", delay=1.0, endpoint=0.1, meanwhile=closes),))
-        self.assertEqual((out["trace"][0]["instructions"], out["keys"]), ("", []))
-        self.assertEqual(kept, ["the leaves part"])
-
     def test_after_an_answer_that_was_filed(self):
         out = self.run_call((FULL1, HANG_UP))
         self.assertEqual(out["keys"], ["q1"])
+
+
+class TestTheySpeakOnAfterTheLastAnswer(_Edge):
+    """The last answer is given, the candidate goes on before she is heard, and
+    while those words are read the answer is filed: the plan is over. She must
+    speak, as she does when the same words come a moment later."""
+
+    COMMIT_AND_READING = ((0.5, 0.6), (0.5, 1.0), (0.5, 1.9), (1.0, 1.0), (1.0, 1.9))
+    OPENER = None
+    MORE = "and a bit of Word also"
+
+    async def coordinator(self, **kwargs):
+        gate = functools.partial(phone.PhoneGateResult, opener_type=self.OPENER, interest_open=True)
+        with patch.object(phone, "PhoneGateResult", gate):
+            return await super().coordinator(**kwargs)
+
+    def ended(self, more, commit, **step):
+        self.COMMIT_SEC = commit
+        return self.run_call((T("Yes, I am interested.", "full", go_on=True), FULL1, FULL2,
+                              full(A3, unheard=True, **step), more))
+
+    def test_she_speaks(self):
+        for commit, reading in self.COMMIT_AND_READING:
+            with self.subTest(commit=commit, reading=reading):
+                whole = full(A3 + " " + self.MORE, delay=reading)
+                out = self.ended(full(self.MORE, delay=reading, whole=(whole,)), commit)
+                last = out["trace"][-1]
+                self.assertTrue(last["instructions"], self.explain(out, -1))
+                self.assertLess(last["took"], 4.0)
+                self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
+                for text in (Q1, Q2, Q3):
+                    self.assertNotIn(text, self.reply(out, -1))
+
+    def test_a_question_then_is_answered(self):
+        for commit, reading in self.COMMIT_AND_READING:
+            with self.subTest(commit=commit, reading=reading):
+                text = "What is the company headcount?"
+                whole = full(A3 + " " + text, asks="question", delay=reading)
+                out = self.ended(ask(text, delay=reading, whole=(whole,)), commit)
+                self.assertRegex(self.reply(out, -1), r"(?i)answer (?:it|the candidate's question)")
+                self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
+
+
+class TestNewerWordsAnswerForBoth(_Edge):
+    """If newer words ever came in during a reading, the turn before them ends
+    without a reply; the fallback line stays armed, so she cannot stay silent."""
+    TAIL_SEC = 6.0
+
+    async def newer(self, _hooks, agent):
+        await asyncio.sleep(0.4)
+        agent._exchange_state["revision"] += 1
+
+    def assert_she_speaks(self):
+        out = self.run_call((full(A1, delay=1.0, endpoint=0.1, meanwhile=type(self).newer),))
+        self.assertEqual((out["trace"][-1]["instructions"], out["keys"]), ("", []))
+        self.assertTrue(out["spoken"])
+
+    def test_in_the_screening(self):
+        self.assert_she_speaks()
+
+    def test_in_the_interest_check(self):
+        gate = functools.partial(phone.PhoneGateResult, interest_open=True)
+        with patch.object(phone, "PhoneGateResult", gate):
+            self.assert_she_speaks()
+
+
+class TestTheySpeakOnAfterTheLastAnswerWarm(TestTheySpeakOnAfterTheLastAnswer):
+    OPENER = phone_interest.WARM
+
+
+class TestTheySpeakOnAfterTheLastAnswerReactivation(TestTheySpeakOnAfterTheLastAnswer):
+    OPENER = phone_interest.REACTIVATION
+
+
+class TestTheySpeakOnAfterTheLastAnswerInbound(TestTheySpeakOnAfterTheLastAnswer):
+    async def coordinator(self, **kwargs):
+        self.COORDINATOR_EXTRA = {**self.COORDINATOR_EXTRA, "inbound_opening": phone_inbound.InboundOpening(role_title="Sales")}
+        return await super().coordinator(**kwargs)
 
 
 class _Interest(replay._InterestHold):
