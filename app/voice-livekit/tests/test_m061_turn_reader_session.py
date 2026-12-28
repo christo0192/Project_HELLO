@@ -10,7 +10,7 @@ import tomllib
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import phone_turn_reader as reader
 from tests import test_phone_gate as fixtures
@@ -116,7 +116,20 @@ class TestTheStartUpLine(unittest.TestCase):
 
 
 class TestTheSessionFeedsTheReader(hangup._GateCase):
-    """The real session, its real transcript handler."""
+    """The real session, its real transcript handler. Nothing goes to a network."""
+
+    def setUp(self):
+        super().setUp()
+        self.warm = AsyncMock()
+        phone = agent_mod.phone
+        for change in (
+            patch.object(reader.TurnReaderWindow, "warm", self.warm),
+            patch.object(phone, "phone_warm_judge_connection", AsyncMock()),
+            patch.object(phone, "phone_warm_prefix_cache", AsyncMock()),
+            patch.object(phone, "_default_phone_interviewer_text", AsyncMock(return_value=None)),
+        ):
+            change.start()
+            self.addCleanup(change.stop)
 
     def recorded(self, broken=False):
         heard = []
@@ -141,19 +154,34 @@ class TestTheSessionFeedsTheReader(hangup._GateCase):
         self.assertEqual(heard, [hangup._STOP])
         self.assertEqual(h.client.event_types, ["candidate.opt_out"])
 
+    async def test_its_connection_is_opened_during_the_ring_and_nothing_stays_open(self):
+        # The line drops in the opening: no screening ever closed the window.
+        for value, warmed in (("on", 1), ("shadow", 1), ("off", 0)):
+            with self.subTest(value=value):
+                windows, made = [], reader.window_for_call
+                self.warm.reset_mock()
+
+                def window_for_call(log):
+                    windows.append(made(log))
+                    return windows[-1]
+
+                with env(value), patch.object(reader, "window_for_call", window_for_call):
+                    await self._drop("Yes, this is me.")
+                self.assertEqual((self.warm.await_count, [w.closed for w in windows]), (warmed, [True]))
+
     async def test_the_screening_gets_the_window_of_this_call(self):
         for value, on in (("on", True), ("off", False)):
             with self.subTest(value=value):
                 seen = []
 
                 async def screening(*_args, **kwargs):
-                    seen.append(kwargs["turn_reader_window"])
+                    seen.append(kwargs["turn_reader_window"].on)
                     raise agent_mod.phone.PhoneParticipantGone("gone")
 
                 with env(value), patch.object(agent_mod, "_run_native_phone_screening", screening):
                     await hangup._owner_of("_run_session")()._run_session(
                         answers=("Yes, that's fine.",), client=fixtures.FakeEventClient())
-                self.assertEqual([window.on for window in seen], [on])
+                self.assertEqual(seen, [on])
 
 
 class TestWhereTheSwitchIsWrittenDown(unittest.TestCase):

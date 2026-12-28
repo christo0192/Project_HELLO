@@ -9216,7 +9216,8 @@ async def _run_native_phone_screening(
     reader_turn: dict[str, Any] = {"exchange": None, "key": None, "text": "", "ctx": None, "lined": False}
     #: What the reading made of the turn in the hook (None: today's rules).
     #: ``net``: no question was found in this turn (see `_reader_net`).
-    reader_now: dict[str, Any] = {"act": None, "key": None, "in_hold": False, "net": False}
+    #: ``until``: how long this turn may still wait for readings.
+    reader_now: dict[str, Any] = {"act": None, "key": None, "in_hold": False, "net": False, "until": 0.0}
     #: key -> words the reader accepted while their row is not filed yet: part
     #: of the answer (the open part was asked), or an answer read too late.
     #: ``sure``: the next reply settles the question whatever it is; part of an
@@ -9246,6 +9247,14 @@ async def _run_native_phone_screening(
     _READER_CLOSE_WAIT_SEC = 1.5
     _READER_LATER_WAIT_SEC = 0.8
     _READER_PART_ASKS = 2
+    #: One turn waits this long for readings in all (the turn before it, its
+    #: own, a later question); then it is a turn nobody could read in time.
+    _READER_TURN_SEC = 2.5
+    #: After the last question no later turn can put a late reading right.
+    _READER_LAST_WAIT_SEC = 2.0
+
+    def _reader_wait(limit: float) -> float:
+        return max(0.0, min(limit, reader_now["until"] - _monotonic()))
 
     def _reader_ctx(question: Any) -> "phone_turn_reader.TurnContext":
         return phone_turn_reader.TurnContext(
@@ -9536,16 +9545,18 @@ async def _run_native_phone_screening(
                 target["revision"] = int(target.get("revision") or 1) + 1
         else:
             _reader_later_prefetch(question, words)
+            asked = next((q for q in state.questions if q.key == reader_owed.get(key, {}).get("next")), None)
+            if asked is not None:  # she had gone on to that one: these words may be its answer
+                turn_reader_window.prefetch(phone_turn_reader.TurnContext(
+                    key=asked.key, pending=asked.spoken_text, assistant=ctx.assistant), words)
         if again and reader_turn["lined"] and reader_lines:
             reader_lines.pop()
         reader_turn.update(exchange=exchange_state["id"], key=key, text=words, ctx=ctx, lined=False)
-        # After the last question there is no later turn that could put a late
-        # reading right, so she waits for it as long as the request may take.
         last = next((i for i, q in enumerate(state.questions) if q.key == key), -1) == len(state.questions) - 1
         stood = (exchange_state["id"], exchange_state["revision"])
         owed_before = _reader_owed_now()
         reading = _reader_careful(await turn_reader_window.verdict(
-            ctx, words, wait_sec=phone_turn_reader.REQUEST_TIMEOUT_SEC if last else None,
+            ctx, words, wait_sec=_reader_wait(_READER_LAST_WAIT_SEC if last else turn_reader_window.wait_sec),
         ), words, route_now)
         setattr(agent, "_m061_turn_asks", bool(
             isinstance(reading, phone_turn_reader.TurnReading)
@@ -9907,7 +9918,7 @@ async def _run_native_phone_screening(
         A reading that is still not there is given up (`_reader_not_read`)."""
         if not isinstance(exchange, dict) or not _m036_exchange_open(exchange):
             return
-        deadline = _monotonic() + _READER_CLOSE_WAIT_SEC
+        deadline = _monotonic() + _reader_wait(_READER_CLOSE_WAIT_SEC)
         while exchange.get("turn_reading") == phone_turn_reader.STAMP_WAITING and _monotonic() < deadline:
             await asyncio.sleep(0.02)
         if exchange.get("turn_reading") == phone_turn_reader.STAMP_WAITING:
@@ -11555,7 +11566,8 @@ async def _run_native_phone_screening(
             return by_words()
         ctx = _reader_interest_ctx()
         stood = (exchange_state["id"], exchange_state["revision"])
-        reading = _reader_careful(await turn_reader_window.verdict(ctx, words), words, route_now)
+        reading = _reader_careful(await turn_reader_window.verdict(
+            ctx, words, wait_sec=_reader_wait(turn_reader_window.wait_sec)), words, route_now)
         if finished.is_set():
             _stop_turn("call_finished")
         if (exchange_state["id"], exchange_state["revision"]) != stood:
@@ -15647,7 +15659,7 @@ async def _run_native_phone_screening(
         native_turn_seq[0] += 1
         if turn_reader_window is not None:  # M061 (PHONE_TURN_READER)
             turn_reader_window.turn_committed()
-            reader_now.update(act=None, key=None, in_hold=False, net=False)
+            reader_now.update(act=None, key=None, in_hold=False, net=False, until=_monotonic() + _READER_TURN_SEC)
             setattr(agent, "_m061_turn_asks", False)
         reader_act: str | None = None  # what the reading makes of this turn (None: today's rules)
         reader_reading: Any = None
@@ -19033,7 +19045,7 @@ async def _run_native_phone_screening(
                 and s06_kind is None and not identity_response
                 and _repeat_presence_protected() is None
             )
-        reader_later_deadline = _monotonic() + _READER_LATER_WAIT_SEC
+        reader_later_deadline = _monotonic() + _reader_wait(_READER_LATER_WAIT_SEC)
         # A candidate may volunteer a later structured objective early. Skip
         # only contiguous, high-confidence matches; ambiguous objectives remain
         # owed. The same source exchange is committed for each key in order.
@@ -24014,6 +24026,9 @@ async def _run_phone_session(
             _gwarm.add_done_callback(_PHONE_WARMUP_TASKS.discard)
         except RuntimeError:
             pass
+    # M061 (PHONE_TURN_READER = off | shadow | on): what each candidate turn
+    # means, read by the model. Inert until the screening binds it.
+    turn_reader_window = phone_turn_reader.window_for_call(_turn_reader_note)
     # THE JUDGE, warmed on EVERY lane — unlike its siblings this is not gated on
     # which interviewer is configured, because the identity verdict runs on the
     # independently-configured judge endpoint regardless. It is the first judge
@@ -24026,6 +24041,10 @@ async def _run_phone_session(
             _jwarm = asyncio.create_task(phone.phone_warm_judge_connection())
             _PHONE_WARMUP_TASKS.add(_jwarm)
             _jwarm.add_done_callback(_PHONE_WARMUP_TASKS.discard)
+            if turn_reader_window.running:  # M061: its own connection, the same way
+                _rwarm = asyncio.create_task(turn_reader_window.warm())
+                _PHONE_WARMUP_TASKS.add(_rwarm)
+                _rwarm.add_done_callback(_PHONE_WARMUP_TASKS.discard)
         except RuntimeError:
             pass
     if (
@@ -24214,9 +24233,6 @@ async def _run_phone_session(
     qna_close_window = _QnaCloseWindow(
         first_name=getattr(instruction_state, "candidate_name", None),
     )
-    # M061 (PHONE_TURN_READER = off | shadow | on): what each candidate turn
-    # means, read by the model. Inert until the screening binds it.
-    turn_reader_window = phone_turn_reader.window_for_call(_turn_reader_note)
 
     async def classify() -> str:
         if classifier is not None:
@@ -26650,6 +26666,7 @@ async def _run_phone_session(
     finally:
         # T03 backstop: no exit may leave the call's lease heartbeat beating.
         _stop_gate_heartbeat()
+        turn_reader_window.close()  # M061: also a call that ended in the opening
         # One owner settles gate/post-gate evidence, then performs any requested
         # room delete. It also runs when the caller cancels this task.
         await _run_teardown(result, gate_error)

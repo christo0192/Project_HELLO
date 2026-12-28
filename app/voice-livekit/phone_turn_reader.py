@@ -387,6 +387,23 @@ class TurnReaderWindow:
         except Exception:  # noqa: BLE001
             pass
 
+    async def warm(self) -> None:
+        """During the ring: open the connection the first turn will use and let
+        the provider keep the prompt. No word of the call; never raises."""
+        if not self.running:
+            return
+        example = TurnReadRequest(pending="Which city do you live in?", assistant="Which city do you live in?", turn="yes")
+        try:
+            config = self.config if self.config is not None else gate_judge.resolve_judge_config()
+            await gate_judge._post_judge(  # noqa: SLF001
+                config=config, body={**build_body(example, config.model), "max_tokens": 1}, timeout_sec=self.timeout_sec,
+                transport=self.transport if self.transport is not None else _own_transport(),
+                breaker=self.breaker if self.breaker is not None else _own_breaker(),
+            )
+            self.note("warmed")
+        except Exception:  # noqa: BLE001 - a cold first reading is the only cost.
+            self.note("warm_up_failed")
+
     # ── reading ──────────────────────────────────────────────────────────
     def on_final(self, text: Any) -> None:
         """One final transcript of the turn that is still being spoken."""

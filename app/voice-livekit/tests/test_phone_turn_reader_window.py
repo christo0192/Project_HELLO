@@ -167,6 +167,19 @@ class TestWindow(unittest.TestCase):
         self.assertIsNone(w._start(CTX, "thirty days"))
 
     @on_virtual_time
+    async def test_the_warm_up_sends_one_request_without_a_word_of_the_call(self):
+        fake = Fake("{")
+        w = window(fake)
+        await w.warm()
+        (body,) = fake.bodies
+        self.assertEqual((body["max_tokens"], body["messages"][0]["content"]), (1, reader.SYSTEM_PROMPT))
+        self.assertEqual(len(w._slots), 0)
+        await window(Fake(error=RuntimeError("down"))).warm()  # never raises
+        off = Fake("{")
+        await window(off, mode="off").warm()
+        self.assertEqual(off.bodies, [])
+
+    @on_virtual_time
     async def test_an_open_breaker_answers_at_once(self):
         fake = Fake(error=RuntimeError("down"))
         w = window(fake)

@@ -99,6 +99,23 @@ class TestTheReadingComesLate(_Edge):
         self.assertLessEqual(out["trace"][0]["took"], reader.WAIT_SEC + 0.01)
 
 
+class TestHowLongSheWaits(_Edge):
+    """From the end of a turn to her reply, whatever the reader does."""
+
+    def test_the_turn_before_and_this_one(self):
+        for bot in (0.0, 1.0, 2.5):
+            with self.subTest(bot=bot):
+                out = self.run_call((T(A1, delay=30, bot=bot), T(A2, delay=30, bot=bot), T(A1, delay=30, bot=bot),
+                                     T(A2, delay=30, bot=bot), T(A3, delay=30, bot=bot), T(A3, delay=30)))
+                self.assertLessEqual(max(step["took"] for step in out["trace"]), 2.5 + 0.03)
+                self.assertTrue(all(step["instructions"] for step in out["trace"]))
+
+    def test_the_last_question(self):
+        out = self.run_call((FULL1, FULL2, T(A3, delay=30)))
+        self.assertLessEqual(out["trace"][2]["took"], 2.0 + 0.03)
+        self.assertIn(phone_doubt_ask.NOT_ANSWERED_INSTRUCTION, self.reply(out, 2))
+
+
 class TestTheReaderIsDown(_Edge):
     DOWN = True
 
