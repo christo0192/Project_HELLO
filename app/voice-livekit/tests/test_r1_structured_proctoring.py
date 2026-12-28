@@ -915,6 +915,29 @@ class HeldAnswerInACameraPause(HeldHelpers, StructuredSim):
         self.assertTrue(any(self.topics[1]["question"] in text for text in said), said)
         self.assertFalse(any(self.topics[0]["question"] in text for text in said), said)
 
+    async def test_a_commit_with_one_more_word_during_the_reading_is_read_too(self) -> None:
+        async def boot() -> SimpleNamespace:
+            return await self.boot("on", mic="on", cam="on", meet=True)
+        sim = await self.core(boot)
+        mark = len(sim.transcript)
+        self.media(sim, cam="off")
+        await self.tick(sim, 5)
+        self.speaking(sim)
+        await self.tick(sim, 4)
+        self.final(sim, ANSWER)
+        self.silent(sim)
+        self.model.judge_delay = 0.6
+        self.media(sim, cam="on")
+        for _ in range(60):
+            await self.tick(sim, 0.05, step=0.05)
+            if sim.interview._held_lock.locked():
+                break
+        self.assertTrue(sim.interview._held_lock.locked())
+        await self.commit(sim, ANSWER + " Yes.")
+        await self.tick(sim, 8, step=0.25)
+        self.assertEqual(self.asked(sim, mark)[:1], [self.topics[1]["question"]])
+        self.assertEqual(len(sim.interview._conductor._topics[0].answers), 1)
+
     async def test_a_reply_in_the_pause_gets_the_resume_line_and_the_question_as_today(self) -> None:
         said = await self.pause(REPLY)
         self.assertIn(RESUME_LINE, said)

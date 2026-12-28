@@ -344,8 +344,9 @@ class HeldAnswers:
             raw = await self._held_result(task)
             if self._held_stopped() or conductor.finished or conductor.position() != before:
                 return False
-            if len(self._held_words) == seen:
-                break
+            replaced = self._held_task is not None and self._held_task[1] is not task
+            if len(self._held_words) == seen and not replaced:
+                break  # else more words came: a new entry, or a commit that made one longer
         words = self._held_of_topic()
         for kept in self._held_words:
             if kept.before and kept.index is not None:
