@@ -593,5 +593,18 @@ class TestTheLastQuestion(_ReaderCall):
         self.assertEqual(out["outcomes"], ["asked_answered", "asked_answered", None])
 
 
+class TestShadow(_ReaderCall):
+    MODE = "shadow"
+    PROFILE = {**READER_ON, "PHONE_TURN_READER": "shadow"}
+
+    def test_every_turn_is_compared_also_those_the_words_took(self):
+        out = self.run_call((ask("What is the company headcount?"), ask("Is it work from home?"),
+                             ask("um, I also wanted to know like how many people are working there right now"), FULL2))
+        compared = [category for category, _ in out["notes"] if category.startswith("shadow_")]
+        self.assertEqual(len(compared), 4, out["notes"])
+        self.assertEqual(compared[:2], ["shadow_open_kept"] * 2)
+        self.assertNotIn("Exotel", json.dumps(out["notes"]))
+
+
 if __name__ == "__main__":
     unittest.main()

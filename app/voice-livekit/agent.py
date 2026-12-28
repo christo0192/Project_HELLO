@@ -16011,6 +16011,11 @@ async def _run_native_phone_screening(
         # once the route is known, and BEFORE every question-back counter, the
         # S24 / S26 readers, the answer gate and the interrupted-line guard
         # (a barge-in over a HOLD reply is read by the HOLD readers).
+        if (
+            turn_reader_window is not None and turn_reader_window.running and not reader_on
+            and question is not None and closing.state is ClosingState.SCREENING
+        ):
+            _reader_shadow_turn(question, text)  # reads beside today's rules, changes nothing
         qna_hold_question = False
         qna_hold_release = False
         if qna_hold_on:
@@ -16066,11 +16071,6 @@ async def _run_native_phone_screening(
                     # answer to the line that asked the question.
                     qna_hold_release = True
                     guard_cut_kind = None
-        if (
-            turn_reader_window is not None and turn_reader_window.running and not reader_on
-            and question is not None and closing.state is ClosingState.SCREENING
-        ):
-            _reader_shadow_turn(question, text)  # reads beside today's rules, changes nothing
         # M036 S24 (RC1b): an explicit deferral or an indirect question to the
         # interviewer with NO question mark ("I'll come to that, but first I
         # want to check whether you ...") is a question back: it takes the
