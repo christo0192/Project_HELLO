@@ -330,10 +330,11 @@ class TurnContext:
 
 
 class _Slot:
-    __slots__ = ("identity", "context", "text", "task", "started")
+    __slots__ = ("identity", "words", "context", "text", "task", "started")
 
     def __init__(self, identity: tuple, context: TurnContext, text: str, started: float) -> None:
         self.identity, self.context, self.text, self.started = identity, context, text, started
+        self.words = identity[-1]
         self.task: Any = None
 
 
@@ -387,6 +388,10 @@ class TurnReaderWindow:
         self._context, self._late = context, late
 
     def close(self) -> None:
+        if self.running:
+            self.note("summary_sent", option_count=self.sent)
+            self.note("summary_reused", option_count=self.reused)
+            self.note("summary_missed", option_count=self.missed)
         self.closed = True
         for slot in self._slots:
             if slot.task is not None and not slot.task.done():
@@ -421,8 +426,8 @@ class TurnReaderWindow:
         # that turn.)
         words = same_words(spoken)
         for slot in list(self._slots):
-            if slot.context.key == context.key and slot.identity[2] != words \
-                    and f" {words} ".startswith(f" {slot.identity[2]} ") \
+            if slot.context.key == context.key and slot.words != words \
+                    and f" {words} ".startswith(f" {slot.words} ") \
                     and slot.identity not in self._awaited and not slot.task.done():
                 slot.task.cancel()
                 self._slots.remove(slot)
@@ -435,7 +440,12 @@ class TurnReaderWindow:
 
     @staticmethod
     def _identity(context: TurnContext, text: str) -> tuple:
-        return (context.key, bool(context.asked_pending), same_words(text))
+        """Everything the model is shown. The same word means something else
+        after another line of hers ("yes"), so a reading is used again only
+        for the very same request."""
+        return (
+            context.key, bool(context.asked_pending), context.assistant, tuple(context.before), same_words(text),
+        )
 
     def _start(self, context: TurnContext, text: str) -> Optional[_Slot]:
         identity = self._identity(context, text)

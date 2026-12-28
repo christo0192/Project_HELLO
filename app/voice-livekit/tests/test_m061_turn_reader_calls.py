@@ -382,5 +382,22 @@ class TestTheCheckLine(_ReaderCall):
         self.assert_filed(out, 5, "q1")
 
 
+class TestTheReadingBelongsToItsTurn(_ReaderCall):
+    def test_the_same_word_said_to_another_line_is_read_again(self):
+        # "yes" to "anything else you'd like to ask?", then to "what would you like to know?".
+        out = self.run_call((ask("the leaves part"), ask("the salary day also"), T("yes", more=True),
+                             T("yes", go_on=True), FULL1, FULL2, FULL3))
+        self.assertIn(INVITATION, self.reply(out, 2))
+        self.assert_owed(out, 3, "q1")
+        self.assertNotIn(INVITATION, self.reply(out, 3))
+        self.assertEqual(out["outcomes"], ["asked_answered"] * 3)
+
+    def test_the_early_reading_is_used(self):
+        out = self.run_call(SIX + (GO, FULL1, FULL2, FULL3))
+        self.assertEqual((self.window.reused, self.window.sent), (10, 10))
+        counts = {category: fields["option_count"] for category, fields in out["notes"] if category.startswith("summary_")}
+        self.assertEqual(counts, {"summary_sent": 10, "summary_reused": 10, "summary_missed": 0})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9198,7 +9198,7 @@ async def _run_native_phone_screening(
     _READER_CLOSE_WAIT_SEC = 1.5
     _READER_LATER_WAIT_SEC = 0.8
 
-    def _reader_ctx(question: Any, prefix: str = "") -> "phone_turn_reader.TurnContext":
+    def _reader_ctx(question: Any) -> "phone_turn_reader.TurnContext":
         return phone_turn_reader.TurnContext(
             key=question.key, pending=question.spoken_text,
             assistant=(latest_assistant[0] or "").strip(), before=tuple(reader_lines[-3:]),
@@ -9206,7 +9206,6 @@ async def _run_native_phone_screening(
                 qna_hold.holding(question.key) or silence_prompted["value"]
                 or question.key in reader_owed
             ),
-            prefix=prefix,
         )
 
     def _reader_join(first: Any, more: Any) -> str:
@@ -9238,7 +9237,9 @@ async def _run_native_phone_screening(
             reply_started.is_set() and not speech_first_audio.is_set() and not prior_turn_interrupted["value"]
         )
         if unheard and _reader_same_turn(active_exchange):
-            return _reader_ctx(active_exchange["question"], str(active_exchange.get("candidate") or ""))
+            question = active_exchange["question"]
+            ctx = reader_turn["ctx"] if reader_turn["key"] == question.key else None
+            return replace(ctx or _reader_ctx(question), prefix=str(active_exchange.get("candidate") or ""))
         question = (
             _owed_question_after(active_exchange)
             if isinstance(active_exchange, dict) and _m036_exchange_open(active_exchange)
@@ -9246,8 +9247,9 @@ async def _run_native_phone_screening(
         )
         if question is None:
             return None
-        same = unheard and reader_turn["exchange"] == exchange_state["id"] and reader_turn["key"] == question.key
-        return _reader_ctx(question, reader_turn["text"] if same else "")
+        if unheard and reader_turn["exchange"] == exchange_state["id"] and reader_turn["key"] == question.key:
+            return replace(reader_turn["ctx"] or _reader_ctx(question), prefix=reader_turn["text"])
+        return _reader_ctx(question)
 
     def _reader_reply(turn_ctx: Any, question: Any, text: Any, instruction: str, *, control: str | None = None) -> None:
         """The pending question stays pending: today's snapshot, this instruction."""
