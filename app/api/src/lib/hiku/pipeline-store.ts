@@ -357,6 +357,8 @@ export function classifyInProcess(p: HikuPipelinePerson, job: { live: boolean; h
   else if (e.state === 'pending_prereqs' && e.reason === 'phone_invalid') reason = 'no_usable_number';
   else if (e.state === 'pending_prereqs' && e.reason === 'duplicate_application') reason = 'duplicate';
   else if (e.state === 'pending_prereqs') reason = 'other';
+  // They got in touch after their calls were over: nothing dials this round until they ask for a call.
+  else if (e.reason === 'inbound_waiting') reason = 'other';
   else if (p.callbackAt) {
     reason = 'callback_booked';
     nextCallAt = p.callbackAt;

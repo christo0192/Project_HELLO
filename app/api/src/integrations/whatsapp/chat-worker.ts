@@ -260,8 +260,8 @@ export async function runChatTick(deps: {
     // 0267: the reason is that no call can go out now (hours closed, calls halted). Never throws.
     let held = false;
     // N27: a natural turn on an application with no planned call offers neither a call nor a time, whatever the
-    // open cycle of somebody who rang in looks like to the two reads below.
-    const noCall = item.natural === true && item.call === 'ended';
+    // open cycle of somebody who rang in looks like to the two reads below. 0268: with `ask` they can have one.
+    const noCall = item.natural === true && item.call === 'ended' && item.ask !== true;
     if (deps.tapEnabled === true && typeof deps.store.tapOfferable === 'function') {
       try {
         tap = !noCall && (await deps.store.tapOfferable(item.thread_id, clock().toISOString())) === true;
