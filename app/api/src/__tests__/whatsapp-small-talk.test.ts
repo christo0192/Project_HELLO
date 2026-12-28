@@ -585,3 +585,44 @@ describe('Third review (D3): whole good answers stay, no promise of a call slips
     }
   });
 });
+
+describe('Third review, second reading: no untrue half, no right promise lost', () => {
+  it.each([
+    'I have rescheduled the call, it is at 5 PM now.', "I've updated the time, the call is at 5 PM.", 'I have cancelled your call, nobody will call.', 'I have cancelled the call, the phone is not going to ring.', "I've cancelled it, there is no call today.",
+    'I have deleted your data, nothing is left in our system.', 'I have informed the team, the manager is aware.', "I've passed it on, the manager knows and is fine with it, HR has confirmed.", 'I have updated the team, the offer is on its way.',
+    'Maine call cancel kar diya hai, ab koi call nahi hai.', 'I have updated your number, the old one is gone.', "I've rescheduled your interview, Monday is confirmed.", 'I have informed HR, they will call tomorrow.', 'I have updated the status, the candidate is selected.',
+    'Nobody will call, I have cancelled it.', 'I noted that, nobody will call.', 'I have withdrawn it, the role is closed now.', 'I have updated the team, the job is confirmed.', 'I have cancelled it, the office is told.', "I've rescheduled your interview, the office interview is at 5 PM.", 'I have updated it, the role is in Pune now.', 'I have updated the team, the salary is 6 LPA now.', 'I have cancelled it, the job call at 5 PM is off.', 'I have updated the team, we do have the job for this candidate.', 'I noted it, Monday is confirmed.',
+  ])('D3-3: "%s": all of it goes', (a) => expect(withoutDoneClaims(a, ['ok'])?.text).toBe(''));
+  it.each([
+    ['I have updated your details, and the shift is 1 PM to 10 PM.', 'The shift is 1 PM to 10 PM.'], ['I have cancelled that, but this role is in our Pune office.', 'This role is in our Pune office.'], ['I noted your question, and lunch at the office is free.', 'Lunch at the office is free.'],
+    ['The training is two weeks, and I have informed the team.', 'The training is two weeks.'], ['I have noted that, the role has two rounds.', 'The role has two rounds.'],
+  ])('D3-3: "%s" keeps what it says of the job', (a, good) => expect(withoutDoneClaims(a, ['ok'])?.text).toBe(good));
+
+  const LATER = "I've noted that. I'll call you later.";
+  it.each([
+    'I am not free now, call later', 'not now', 'abhi nahi', 'I have no questions', 'not a problem', 'I have no experience', 'there is no network here', 'I did not get any call', 'Do not worry, I am ready', 'I will leave office at 6', 'Stop by 5 pm works', 'I am out of office till 5',
+    'I am out, call me in the evening', "I'm out right now", "don't call now, I am in a meeting", 'do not call before 6', 'I am leaving now, call later', 'I quit my last job in May', 'abhi call mat karo, shaam ko karo', 'I am not available for a call now', 'not interested in night shift, day shift is ok', 'I am not looking at my phone now', 'I am no longer driving, call me', 'I am leaving the company in May', 'I will leave my job next month', 'I got out of the meeting, call me', 'please do not call today, call tomorrow',
+  ])('D3-2: "%s" is no goodbye: her promise stays', async (q) => expect((await say('christy', q, LATER)).text).toBe("I'll call you later."));
+  it.each([
+    'I am leaving this process', 'I am leaving the process now', 'I am out', "I'm out, thanks", 'ok I am out of this process', 'I quit', 'I quit this process', 'I am not interested', 'not interested in this role', 'I am no longer interested', 'I am no longer available for this role', 'not looking for a job anymore', 'I am no longer looking',
+    'I do not want this job', "I don't want to continue", 'I am not joining this company', 'please opt me out', "don't call me", 'please do not call me again', 'stop calling me', 'call mat karo', 'mujhe yeh job nahi chahiye', 'ab nahi karna', 'interest nahi hai', 'मुझे यह नौकरी नहीं चाहिए', 'please delete my data', 'cancel my call',
+  ])('D3-2: "%s" ends it: no call is promised', async (q) => {
+    const s = JSON.stringify(await tick('christy', null, [q], LATER));
+    expect(s).not.toMatch(/call you/i);
+    expect(s).toMatch(/handoff|"confirm"/);
+  });
+
+  it.each([
+    ['Is lunch free? Really?', 'Yes, lunch is free in the office cafeteria.'], ['Sir? Is lunch free?', 'Yes, lunch is free.'], ['Can freshers apply? Can you tell me?', 'Yes, freshers can apply.'], ['Can you help me? Is lunch free?', 'Yes, lunch is free in the office cafeteria.'], ['lunch free hai kya? batao na?', 'Haan, lunch office cafeteria mein free hai.'],
+    ['hello?? is lunch free', 'Yes, lunch is free.'], ['Where is the office? Is it in Pune?', 'The office is in Pune.'], ['is this role in Pune? right?', 'Yes, the role is in our Pune office.'], ['What is the shift? Please tell?', 'The shift is 1 PM to 10 PM.'], ['How long is the training? 2 weeks?', 'Yes, training is two weeks.'],
+    ['Do I work on Saturday? Is Saturday working?', 'Yes, Saturday is working, Monday to Saturday.'], ['Training kitne din ki hai? Do hafte?', 'Training do hafte ki hai.'], ['Can freshers apply? Am I eligible?', 'Yes, freshers can apply, so you are eligible.'], ['What is the shift? Is it a day shift?', 'The shift is 1 PM to 10 PM.'],
+  ])('N115: "%s" is answered by "%s"', (q, a) => expect(needsEnding(a, [q], candidateAsked, 'Sales Associate')).toBe(false));
+  it.each([
+    ['Is lunch free? What is the salary?', 'Yes, lunch is free.'], ['Where is the office? Is there a cab?', 'The office is in Pune.'], ['What is the shift? And CTC?', 'The shift is 1 PM to 10 PM.'], ['What are the timings? Is overtime paid?', 'The shift is 1 PM to 10 PM.'], ['office location and salary?', 'The office is in Pune.'],
+    ['What is the shift? Is it in Pune?', 'The shift is 1 PM to 10 PM.'], ['Really? Sir?', 'Yes, lunch is free.'], ['Where do I come for the interview?', 'The role is in Pune.'],
+  ])('N115: "%s" is only half answered by "%s"', (q, a) => expect(needsEnding(a, [q], candidateAsked, 'Sales Associate')).toBe(true));
+
+  it.each(['Main aapse interview mein baat karungi.', 'Main aapse interview ke saath baat karungi.', 'Main aapse Kickstart mein baat karungi.'])('D3-4: "%s" is not this chat', async (a) => {
+    expect(await say('christy', 'theek hai', a, { more: { lane: 'cold', state: 'asked', allowed: ['yes', 'no', 'stop'] } })).toEqual({ kind: 'confirm', action: 'yes' });
+  });
+});

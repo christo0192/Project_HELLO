@@ -1109,7 +1109,7 @@ function sentencesOf(text: string): string[] {
  * H3, D3-4: "main aapse seedhi baat karungi" is this chat only when every word of the sentence says how she talks here (a closed
  * list). Any other word ("turant", "Monday ko", "line par"), and it is a promise of a call, as without natural chat.
  */
-const TALKS_HERE = /^(?:(?:main|hum|aapse|tumse|aap|ke|saath|baat|karungi|karenge|karunga|bilkul|haan|ji|ok|okay|sure|theek|thik|hai|seedhi|seedhe|seedha|insaan|dost|jaisi|jaise|ki|tarah|hi|bhi|to|yahan|yahin|is|isi|chat|whatsapp|par|pe|mein|aaram|pyaar|achhe|acche|ache|achchhe|se|simple|normal|natural|friendly|hindi|english|hinglish|tareeke|ek|ai|assistant|christy|hoon|interview|kickstart|lekin|aur) )+$/u;
+const TALKS_HERE = /^(?:(?:main|hum|aapse|tumse|aap|ke|saath|baat|karungi|karenge|karunga|bilkul|haan|ji|ok|okay|sure|theek|thik|hai|seedhi|seedhe|seedha|insaan|dost|jaisi|jaise|ki|tarah|hi|bhi|to|yahan|yahin|is|isi|chat|whatsapp|par|pe|mein|aaram|pyaar|achhe|acche|ache|achchhe|se|simple|normal|natural|friendly|hindi|english|hinglish|tareeke|ek|ai|assistant|christy|hoon|interview kickstart|lekin|aur) )+$/u;
 const talksHere = (sentence: string): boolean => TALKS_HERE.test(`${plainOf(sentence).replace(/[.,;:!?।]+/gu, ' ').replace(/\s+/g, ' ').trim()} `);
 
 /** The candidate is the one who calls (the job), and Christy is not (no first person). */

@@ -124,18 +124,39 @@ export function takesBack(unanswered: readonly string[]): boolean {
     .map((c) => `${c.trim().split(/\s+/).map((w) => (Object.hasOwn(DEVA_BACK, w) ? DEVA_BACK[w]! : w)).join(' ')} `).filter((c) => c.trim() !== '');
   return all.some((c) => TAKES_BACK.test(c)) && all.every((c) => TAKES_BACK.test(c) || BECAUSE.test(c) || onlyThanks(c) || /^(?:sorry|please|hi|hello) $/.test(c));
 }
-/** A no of any kind: "I am out", "no longer looking". Then no call is promised beside "I noted it". */
-const SAYS_NO = /\b(?:not|no(?! (?:problems?|issues?|worries|doubts?)\b)|nahi|out|quit|leave|leaving|stop|mat)\b/u;
+const JOB_HERE = String.raw`(?:(?:the|this|that|your|a|any|yeh|is) )?(?:role|job|position|process|opening|company|offer|recruitment|naukri)s?\b`;
+const NOT_JUST_NOW = String.raw`(?! (?:right|just|now|today|tonight|at|before|after|between|until|till|for|in|on|while|when)\b)`;
+/** They plainly end it (a closed list): then no call is promised beside "I noted it". "Not now", "no questions", "I am out till 5" end nothing. */
+const ENDS_IT = new RegExp([
+  String.raw`\b(?:no longer|not) (?:interested|available|looking|applying|continuing|proceeding|joining)(?: (?:in|for|with|to))? ${JOB_HERE}|\bno longer (?:interested|available|looking|applying|want)\b(?! (?:in|for|at)\b)`,
+  String.raw`\bnot interested(?= *(?:$|[.,!?]|any ?more|now|thanks|thank|sorry|sir|maam))|\b(?:leaving|leave|quit|quitting) (?:the|this|your) (?:process|recruitment|role|position|interview process|hiring process)\b|\bopt(?:ing)?(?: me)? out\b`,
+  String.raw`\bnot want (?:to (?:continue|proceed|join|apply|do this)\b|${JOB_HERE}|(?:any |a |the |your )?(?:more )?calls?\b${NOT_JUST_NOW})`,
+  String.raw`\b(?:do not|never|stop) (?:call|calling|contact|contacting|phone|phoning|ring|message|messaging)(?: me)?(?: (?:again|any ?more|please))*${NOT_JUST_NOW}(?! [\p{L}\p{N}])`,
+  String.raw`${JOB_HERE} (?:mein )?(?:nahi (?:chahiye|karna|karni|chahta|chahti)|mein interest nahi)|\binterest(?:ed)? nahi\b|\bab nahi (?:karna|karni)\b|(?<!\babhi )\bcall mat (?:karo|karna|kijiye|kariye)\b(?! abhi)`,
+  // these only as the whole message: "I am out, call me in the evening", "I quit my last job"
+  String.raw`^(?:(?:ok|okay|sorry|hi|hello|please|so|then|no|now)[ ,.!]+)*(?:i am|count me) out(?: of (?:this|it|here|${JOB_HERE}))?(?:[ ,.!]+(?:thanks|thank you|sorry|sir|maam|bye))*[ .!]*$`,
+  String.raw`^(?:(?:ok|okay|sorry|so|then)[ ,.!]+)*i quit(?:[ ,.!]+(?:thanks|thank you|sorry|sir|maam|bye))*[ .!]*$`,
+].join('|'), 'u');
 const WANTS_IT_DONE = /\b(?:withdraw\w*|cancel\w*|remove|delete|update|change|note|tell|inform|forward|hata\w*|nikaal\w*)\b/u;
 const HAS_VERB = /\b(?:is|are|am|has|have|will|can|does|do|hai|hain|hota|hoti)\b|है|हैं/iu;
 /** A part that hangs on the one before it, or tells what was or will be done: it never stands alone. */
 const HANGS = /^(?:which|who|whose|that|so that|as|because|since|jo|jis\w*|kyunki|taaki|to)\b|\b(?:be|been|being|wants?)\b/iu;
+const NOTES = /\b(?:noted|note|recorded|record)\b|\u0928\u094b\u091f/u;
+const OF_THE_JOB = /\b(?:role|job|shift|office|training|salary|lunch|rounds?|freshers)\b|ऑफिस|शिफ्ट|नौकरी|जॉब/u;
+/** A fact about the job by its number or its city: "the role has two rounds", not "the role is closed now". */
+const COUNTED = /\d|\b(?:one|two|three|four|five|six|seven|teen|chaar|paanch)\b|\bdo (?:hafte|round|rounds|mahine|din)\b/u;
+/** Beside a deed these tell of the change itself: "the office interview is at 5 PM", "the role is in Pune now". */
+const OF_THE_DEED = /\b(?:calls?|interviews?|meeting|slot|now|new|today|tomorrow|tonight|from|ab|aaj|kal|naya|nayi|off|closed|cancelled|confirmed|changed|moved|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|कॉल|इंटरव्यू|अब|आज|कल/u;
 /** D3-3: "I noted your office is in Hyderabad, and this role is in Pune.": the parts of a sentence, only when each of them can stand alone. */
 function partsOf(sentence: string, claims: (x: string) => boolean): string[] {
   const cut = sentence.split(/,\s+(?:(?:and|but|so|aur|lekin|par|और|लेकिन)\s+)?(?=\S)/iu);
   const first = cut.findIndex(claims);
-  // behind "I have cancelled it", what it means for them ("you have no more calls") is as untrue as the claim
-  const stands = (c: string, i: number): boolean => HAS_VERB.test(c) && !HANGS.test(c) && (i < first || /\?\s*$/.test(c) || !/\b(?:you|your|yours|aap\w*)\b|आप/iu.test(c));
+  // Behind the claim only what names the job stays: "nobody will call", "Monday is confirmed" are as untrue as "I have cancelled it".
+  // Beside a deed ("cancelled", "updated"; not "noted") it must also be a fact by its number or city, before the claim and behind it.
+  const deed = cut.some((c) => claims(c) && !NOTES.test(plainOf(c)));
+  const ofJob = (c: string): boolean => OF_THE_JOB.test(plainOf(c)) && (!deed || (!OF_THE_DEED.test(plainOf(c)) && (COUNTED.test(plainOf(c)) || withoutCities(c) !== c)));
+  const stands = (c: string, i: number): boolean => HAS_VERB.test(c) && !HANGS.test(c)
+    && (i < first ? !deed || ofJob(c) : /\?\s*$/.test(c) || (ofJob(c) && !/\b(?:you|your|yours|aap\w*)\b|आप/iu.test(c)));
   if (cut.length < 2 || first < 0 || !cut.every((c, i) => claims(c) || stands(c, i))) return [sentence];
   return cut.map((c, i) => (i < cut.length - 1 ? `${c}.` : c));
 }
@@ -151,7 +172,7 @@ export function withoutDoneClaims(text: string, unanswered: readonly string[]): 
   if (!whole.some(claims)) return null;
   const parts = whole.flatMap((x) => (claims(x) ? partsOf(x, claims) : [x]));
   // N147: beside "I noted it" to somebody who withdraws, "I'll call you later" goes as well
-  const no = wants || unanswered.some((t) => SAYS_NO.test(plainOf(t)));
+  const no = wants || unanswered.some((t) => ENDS_IT.test(plainOf(t).replace(/चाहिए/gu, 'chahiye')));
   const goes = (x: string): boolean => claims(x) || (no && PROMISES_CALL.test(plainOf(x)));
   const kept = parts.filter((x) => !goes(x));
   const join = (xs: string[]): string => xs.map((x) => x.trim().replace(/^\p{Ll}/u, (c) => c.toUpperCase())).join(' ').replace(/;$/, '.').trim();
@@ -174,15 +195,17 @@ const OFFERS = /\b(?:i can (?:still )?(?:tell|explain|share|help|set|send)|what 
 const SMALL = new Set(['about', 'there', 'their', 'would', 'could', 'should', 'which', 'where', 'please', 'thanks', 'really', 'these', 'those', 'being', 'christy', 'interview', 'kickstart', 'aapko', 'aapke', 'aapka', 'mujhe', 'nahi', 'have', 'that', 'this', 'with', 'what', 'when', 'your', 'from', 'will', 'mein', 'hain', 'kya', 'role', 'call', 'then', 'just', 'them', 'they']);
 const stems = (t: string): Set<string> => new Set(plainOf(t).split(/[^\p{L}\p{M}\p{N}]+/u).filter((w) => [...w].length >= 4 && !SMALL.has(w)).map((w) => [...w].slice(0, 5).join('')));
 
-const PLACE_ASK = /^(?:(?:where|kahan|is|are|the|this|that|your|our|my|aapka|aapki|aapke|mera|meri|office|offices|job|role|location|place|will|do|i|to|have|come|sit|based|located|hai|hain|hoga|hogi|aana|exactly|please|current|in|and|aur|you|me|mujhe) )+$/u;
+const PLACE_ASK = /^(?:(?:where|kahan|is|it|for|are|the|this|that|your|our|my|aapka|aapki|aapke|mera|meri|office|offices|job|role|location|place|will|do|i|to|have|come|sit|based|located|hai|hain|hoga|hogi|aana|exactly|please|current|in|and|aur|you|me|mujhe) )+$/u;
 const HOURS_ASK = /^(?:(?:what|when|kya|kab|kitne|baje|is|are|the|this|your|aapka|aapki|shift|shifts|timing|timings|time|working|work|office|duty|hours|hour|hai|hain|hoga|hogi|start|end|does|do|se|tak|please|of|for|role|job) )+$/u;
 const HERS_PLACE = /\b(?:office|role|job|based|located)\b/u;
 const TWO_TIMES = /\b(?:shift|timings?|hours|duty)\b.*\b\d{1,2}\b.*\b\d{1,2}\b/u;
+/** "Really?", "Sir?", "Can you tell me?": every word is on this closed list, so beside another question it asks nothing of its own. */
+const NAMES_NOTHING = /^(?:(?:really|right|sure|ok|okay|correct|true|sir|maam|mam|madam|christy|lexy|hello|hi|hey|please|pls|plz|kindly|tell|help|say|me|us|can|could|you|will|would|i|is|it|this|that|so|and|or|also|batao|bataiye|bolo|boliye|na|kya|haan|ji|sach|theek|thik|hai|yaar|bro) )+$/u;
 /** D3-3: "Where is the office?" is answered by the city of the office, "what are the timings?" by the two hours of the shift, whatever words they share. */
 function placeOrHours(ask: string, words: string): boolean {
   const q = `${plainOf(withoutCities(ask)).replace(/[.,;:!?।]+/gu, ' ').replace(/\s+/g, ' ').trim()} `;
   const w = plainOf(words);
-  return (/\b(?:where|kahan|location)\b/u.test(q) && PLACE_ASK.test(q) && HERS_PLACE.test(w) && withoutCities(words) !== words)
+  return ((/\b(?:where|kahan|location)\b/u.test(q) || withoutCities(ask) !== ask) && PLACE_ASK.test(q) && HERS_PLACE.test(w) && withoutCities(words) !== words)
     || (/\b(?:shift|shifts|timing|timings|working|duty|office)\b/u.test(q) && HOURS_ASK.test(q) && !/\bwhere\b/u.test(q) && TWO_TIMES.test(w));
 }
 
@@ -195,15 +218,16 @@ export function needsEnding(words: string, unanswered: readonly string[], asks: 
   if (saysNoDetail(words) || SAYS_NOT.test(s) || OFFERS.test(s)) return false;
   const hers = stems(words);
   const known = stems(title);
-  // the sentences that ask; "I work in Hyderabad now." before them is no question
-  const questions = unanswered.filter((t) => asks(t)).flatMap((t) => {
+  return unanswered.filter((t) => asks(t)).some((t) => {
+    // the sentences that ask; "I work in Hyderabad now." before them is no question
     const some = t.split(/(?<=[.?!।])\s+/).filter((x) => asks(x));
-    return some.length === 0 ? [t] : some;
-  });
-  return questions.some((t) => {
-    if (placeOrHours(t, words)) return false;
-    const theirs = [...stems(withoutCities(t))].filter((w) => !known.has(w));
-    return theirs.filter((w) => hers.has(w)).length * 2 <= theirs.length;
+    const own = some.filter((x) => !NAMES_NOTHING.test(`${plainOf(x).replace(/[.,;:!?।]+/gu, ' ').replace(/\s+/g, ' ').trim()} `));
+    const left = (own.length > 0 ? own : [t]).filter((x) => !placeOrHours(x, words));
+    if (left.length === 0) return false;
+    const each = left.map((x) => [...stems(withoutCities(x))].filter((w) => !known.has(w)));
+    const theirs = [...new Set(each.flat())];
+    // more than half of all they name, and something of every single question
+    return theirs.filter((w) => hers.has(w)).length * 2 <= theirs.length || each.some((x) => !x.some((w) => hers.has(w)));
   });
 }
 
