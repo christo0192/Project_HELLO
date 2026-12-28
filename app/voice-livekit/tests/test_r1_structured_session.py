@@ -1489,6 +1489,12 @@ class TestTheFollowUpWrittenWhileTheJudgeReads(StructuredSim):
         await sim.session.agent.on_user_turn_completed(None, SimpleNamespace(text_content=whole, id="msg_more"))
         self.assertEqual((await self.sdk_reply(sim, "msg_more"))[0], SECOND_QUESTION)
 
+    async def words(self, sim: SimpleNamespace) -> tuple[str, str, bool]:
+        async def second_call() -> str:
+            return SECOND_QUESTION
+
+        return await sim.interview._st_words(sim.interview._st_sdk, second_call)
+
     async def test_a_hold_a_later_answer_or_a_new_position_drops_it(self) -> None:
         def hold(sim: SimpleNamespace) -> None:
             sim.interview._held_edge = True
@@ -1498,14 +1504,18 @@ class TestTheFollowUpWrittenWhileTheJudgeReads(StructuredSim):
             conductor.late_turn("And one more thing about that project.", 90, conductor.current_topic.id)
 
         for name, change in (("hold", hold), ("more words", more_words)):
-            with self.subTest(name):
-                sim = await self.asked()
-                await self.say_to_lexy(sim, ANSWER)
-                move = sim.interview._st_sdk
-                change(sim)
-                self.assertEqual(await sim.interview._st_prepared_words(move), "")
-                sim.interview._held_edge = False
-                await self.stop(sim)
+            for running in (False, True):
+                with self.subTest(name, running=running):
+                    sim = await self.asked()
+                    await self.say_to_lexy(sim, ANSWER)
+                    if running:
+                        draft = self.draft_running(sim)
+                    change(sim)
+                    if running:
+                        draft.set_result(prepared_reply())
+                    self.assertEqual(await self.words(sim), (SECOND_QUESTION, "second_call", True))
+                    sim.interview._held_edge = False
+                    await self.stop(sim)
         with self.subTest("position"):
             sim = await self.asked()
             self.candidate_said.append(ANSWER)
@@ -1519,16 +1529,133 @@ class TestTheFollowUpWrittenWhileTheJudgeReads(StructuredSim):
             await sim.session.agent.on_user_turn_completed(None, SimpleNamespace(text_content=ANSWER, id="msg_moved"))
             self.assertEqual((await self.sdk_reply(sim, "msg_moved"))[0], SECOND_QUESTION)
 
-    async def test_a_slow_draft_does_not_hold_up_the_second_call(self) -> None:
+    # -- the draft still runs when the reading has decided: today's second call races it --
+
+    def draft_running(self, sim: SimpleNamespace) -> asyncio.Future[Any]:
+        """The bound draft, not finished yet: the test finishes it."""
+        draft = asyncio.get_running_loop().create_future()
+        sim.interview._st_prepared.task = draft
+        return draft
+
+    async def race(self, by: str) -> SimpleNamespace:
+        """An answer whose draft is still running, spoken by the SDK's reply or by the driver; the
+        second call is running too, and the test finishes both."""
         sim = await self.asked()
+        second: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        started: list[str] = []
+        lines = self.enterContext(capture_structured_logs())
+        if by == "driver":
+            model = sim.interview._st_model
+
+            async def runner(kind: str, messages: Any) -> Any:
+                if kind != "wording":
+                    return await model(kind, messages)
+                started.append(kind)
+                return await second
+
+            sim.interview._st_model = runner
         _held, msg_id = await self.say_to_lexy(sim, ANSWER)
-        never = asyncio.get_running_loop().create_future()
-        sim.interview._st_prepared.task = never
-        with mock.patch.object(sys.modules["r1_structured_session"], "PREPARED_WAIT_SECONDS", 0.01):
-            reply = asyncio.ensure_future(self.sdk_reply(sim, msg_id))
-            await self.tick(sim, 1)
-            self.assertEqual((await reply)[0], SECOND_QUESTION)
-        self.assertTrue(never.cancelled())
+        draft = self.draft_running(sim)
+        out: list[str] = []
+        task = None
+        if by == "driver":
+            for _ in range(20):
+                if started:
+                    break
+                await self.tick(sim, 0.5)  # the SDK never replied: the driver words it
+        else:
+            async def second_call():
+                started.append("sdk")
+                yield await second
+
+            async def reply() -> None:
+                chat_ctx = SimpleNamespace(items=[SimpleNamespace(role="user", id=msg_id, content=[ANSWER])])
+                async for item in sim.interview.llm_node_stream(chat_ctx, lambda _messages: second_call()):
+                    out.append(item)
+
+            task = asyncio.ensure_future(reply())
+            await self.settle()
+        self.assertEqual(len(started), 1, "the second call waited for the draft")
+        questions = {PREPARED_QUESTION, SECOND_QUESTION} | sline("S-PROBE-MORE") | sline("S-PROBE-EXAMPLE")
+        said = lambda: out if by == "SDK" else [t for t in self.lexy(sim) if t in questions]  # noqa: E731
+        return SimpleNamespace(sim=sim, draft=draft, second=second, task=task, said=said, lines=lines)
+
+    async def after(self, race: SimpleNamespace) -> tuple[list[str], list[str]]:
+        """What was said and the logged paths, with no clock time added."""
+        await self.settle()
+        await self.settle()
+        return list(race.said()), word_paths(race.lines)
+
+    async def each(self) -> Any:
+        for by in ("SDK", "driver"):
+            with self.subTest(spoken_by=by):
+                race = await self.race(by)
+                yield race
+                for left in (race.draft, race.second):
+                    self.assertTrue(left.done(), "the loser still runs")
+                await self.stop(race.sim)
+
+    async def test_a_draft_that_comes_first_is_spoken_and_ends_the_second_call(self) -> None:
+        async for race in self.each():
+            race.draft.set_result(prepared_reply())
+            self.assertEqual(await self.after(race), ([PREPARED_QUESTION], ["prepared"]))
+            self.assertTrue(race.second.cancelled())
+
+    async def test_a_refused_draft_leaves_the_second_call_running(self) -> None:
+        async for race in self.each():
+            race.draft.set_result(prepared_reply(1))
+            self.assertEqual(await self.after(race), ([], []))
+            race.second.set_result(SECOND_QUESTION)  # as soon as its words are there, as without a draft
+            self.assertEqual(await self.after(race), ([SECOND_QUESTION], ["second_call"]))
+
+    async def test_a_draft_that_hangs_costs_nothing(self) -> None:
+        async for race in self.each():
+            race.second.set_result(SECOND_QUESTION)
+            self.assertEqual(await self.after(race), ([SECOND_QUESTION], ["second_call"]))
+            self.assertTrue(race.draft.cancelled())
+
+    async def test_a_draft_saves_the_reply_when_the_second_call_fails_or_is_refused(self) -> None:
+        for bad in (RuntimeError("no wording"), "We offer 15 lakh, would that work for you?"):
+            async for race in self.each():
+                if isinstance(bad, str):
+                    race.second.set_result(bad)
+                else:
+                    race.second.set_exception(bad)
+                self.assertEqual(await self.after(race), ([], []))
+                race.draft.set_result(prepared_reply())
+                self.assertEqual(await self.after(race), ([PREPARED_QUESTION], ["prepared"]))
+
+    async def test_without_either_the_fixed_line_follows_the_short_grace(self) -> None:
+        async for race in self.each():
+            race.second.set_exception(RuntimeError("no wording"))
+            await self.settle()
+            await self.tick(race.sim, 1)  # past PREPARED_GRACE_SECONDS
+            said, paths = await self.after(race)
+            self.assertEqual((len(said), paths), (1, ["fallback"]))
+            self.assertNotIn(said[0], (PREPARED_QUESTION, SECOND_QUESTION))
+
+    async def test_the_second_call_keeps_its_own_full_limit(self) -> None:
+        race = await self.race("SDK")
+        race.draft.set_result(prepared_reply(1))
+        limit = sys.modules["r1_structured_session"].WORDING_TOTAL_SECONDS
+        await self.tick(race.sim, limit - 0.5)
+        self.assertFalse(race.second.done())
+        race.second.set_result(SECOND_QUESTION)
+        self.assertEqual(await self.after(race), ([SECOND_QUESTION], ["second_call"]))
+
+    async def test_the_candidate_speaks_during_the_race(self) -> None:
+        async for race in self.each():
+            race.sim.session.emit("user_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))
+            if race.task is not None:
+                race.task.cancel()  # the SDK drops the reply it was generating
+                with contextlib.suppress(asyncio.CancelledError):
+                    await race.task
+                self.assertEqual(await self.after(race), ([], []))
+            else:
+                # The driver starts its line all the same, as today, and the SDK cuts it: still one.
+                race.draft.set_result(prepared_reply())
+                self.assertEqual(await self.after(race), ([PREPARED_QUESTION], ["prepared"]))
+            self.assertTrue(race.second.cancelled())
 
     async def test_switched_off_it_is_exactly_the_second_call(self) -> None:
         got = []
