@@ -715,6 +715,56 @@ class TestHoldCapIsHoldTime(unittest.TestCase):
                 self.assertLessEqual(max(run.per_episode.values()), self.CAP + 0.15, schedule)
 
 
+class TestTheFaceIsBadAgainAfterAnUnclearStretch(unittest.TestCase):
+    """The same watcher episode reports bad again (the watcher's in-between scores, 2026-12-28)."""
+
+    def again(self, unclear: float) -> tuple[Stepper, float]:
+        run = Stepper()
+        run.run(12, {0.0: ["mismatch"]})  # her line, and 8 s of the next gap
+        run.run(12 + unclear, {12.0: ["unknown"]})
+        self.assertFalse(run.engine.face_hold_active(run.now))
+        run.send(Ident(face="mismatch", fe=1))
+        back, said = run.now, run.engine.said["repeat"]
+        while run.engine.said["repeat"] == said:
+            self.assertLess(run.now, back + 30)
+            run.run(run.now + run.STEP, {})
+            if run.engine.said["repeat"] == said and unclear >= 40:
+                self.assertFalse(run.engine.face_hold_active(run.now), "held without a word")
+        self.assertTrue(run.engine.face_hold_active(run.now))
+        return run, run.now - back
+
+    def test_a_long_one_brings_the_line_after_a_second_and_the_hold_with_it(self) -> None:
+        for unclear in (40, 300):
+            with self.subTest(unclear=unclear):
+                run, wait = self.again(unclear)
+                self.assertAlmostEqual(wait, ip.FIRST_DELAY_S, delta=0.15)
+                run.run(run.now + 200, {})
+                self.assertLessEqual(max(run.per_episode.values()), ip.FACE_HOLD_CAP_S + 0.15)
+
+    def test_no_sequence_with_long_stretches_holds_longer_than_the_cap(self) -> None:
+        for seed in range(60):
+            with self.subTest(seed=seed):
+                rng, at = random.Random(seed), 3.0
+                schedule: dict[float, list[str]] = {0.0: ["mismatch"]}
+                for _ in range(rng.randint(3, 9)):
+                    action = rng.choice(["unknown", "absent", "silence", "media_off"])
+                    span = rng.choice([rng.uniform(0.2, 12), rng.uniform(30, 60)])
+                    schedule.setdefault(round(at, 2), []).append(action)
+                    back = ["media_on", "mismatch"] if action == "media_off" else ["mismatch"]
+                    schedule.setdefault(round(at + span, 2), []).extend(back)
+                    at += span + rng.choice([rng.uniform(0.1, 1.5), rng.uniform(2, 25)])
+                run = Stepper(seed)
+                run.run(at + 120, schedule)
+                self.assertLessEqual(max(run.per_episode.values()), ip.FACE_HOLD_CAP_S + 0.3, schedule)
+                self.assertGreaterEqual(max(run.per_episode.values()), ip.FACE_HOLD_CAP_S - 0.3, schedule)
+
+    def test_a_short_one_only_pauses_the_gap(self) -> None:
+        for unclear in (3, 10, 20):
+            with self.subTest(unclear=unclear):
+                _run, wait = self.again(unclear)
+                self.assertGreater(wait, 5)
+
+
 class TestEpisodeEndsWithoutThanks(unittest.TestCase):
     """D: an episode the watcher stops asserting ends at once, without a word, and releases the hold."""
 
