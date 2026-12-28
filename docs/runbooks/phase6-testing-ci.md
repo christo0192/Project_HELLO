@@ -130,6 +130,8 @@ Web (vitest/coverage-v8 **4.1.10**, clean runs 59.38/51.18/59.14/63.30) → comm
 
 `scripts/ci-voice-test-scope.mjs` makes the call and fails towards running. Its test scans the worker's Python for the plain ways of reading a path the skip lets through. It is a static scan, so a read built some other way would not show up in it.
 
+The jobs `r1-watch`, `hiku-brain` and `accent-scorer` skip their steps in the same way. `scripts/ci-suite-scope.mjs` decides for each of them, on a pull request into main only, from a list of paths that cannot reach that suite: the other apps and `docs/`. The watcher's tests also read `app/api/src/lib/r1/meet/integrity/` and `config/environment.schema.json`, so a change there runs them. A changed workflow or script, or a path that is on no list, runs all three, and so does every push to main and every manual run. Those three services are deployed by hand from main, and their workflows take main's green run as the proof that the suite passed.
+
 The `scope` job computes that decision once. Execution jobs then run in parallel:
 `node` (validators, API, web, audits, SAST, migration verifier and SBOMs),
 `voice-worker` (compile, DSP and phone SDK contracts), `voice-r1` (routing and
@@ -157,7 +159,7 @@ Vitest enforces the existing thresholds and produces the same text and
 `json-summary` reports using the unchanged configs. The named TST-01 steps read
 the resulting `coverage/coverage-summary.json`; they do not run the suites again.
 Node caches npm downloads by both lockfiles. The voice jobs cache only pip
-downloads, keyed by runner OS/architecture and requirements/lock/workflow files;
+downloads, keyed by runner OS/architecture and requirements/lock files;
 each still creates a fresh venv and runs every install and pin assertion. No
 venv, test result or coverage output is cached.
 
@@ -167,7 +169,45 @@ runners gives an estimated critical path of 12–17 minutes including scope,
 collection, union verification and the final verdict. File costs vary, and queueing
 and cold dependency downloads can exceed this estimate. Verify it on Actions.
 
-`web-e2e.yml` runs the desktop and mobile projects as parallel jobs. The `web-e2e` job reads both reports through the one zero-tolerance gate, so the check still means both projects passed.
+`web-e2e.yml` runs the suite in parts, each a job of its own: three for desktop, one for desktop's Meet glow tile alone on one worker, and two for mobile. `scripts/web-e2e-parts.mjs` deals the spec files by the times in `scripts/web-e2e-times.json`; a new file needs no entry there. To refresh the times, download the reports of a good run and call `node scripts/web-e2e-parts.mjs times <results.json> ... > scripts/web-e2e-times.json`. The `web-e2e` job reads every report through the one zero-tolerance gate. It also lists every test of the suite itself, and each listed test must have run in exactly one part, so the check still means that every test of both projects passed.
+
+---
+
+## 7b. What a merge deploys
+
+`deploy-fly.yml` starts after main's Quality run is green. `scripts/deploy-scope.mjs` compares the merge with the commit each app was last deployed from, and the migrations with the commit of the last successful migration job. A change whose own Quality run failed, or whose deploy failed or was cancelled, is picked up by the next merge that passes, whatever that merge changes. When the last deployed commit cannot be read or is not known, the app is deployed. A commit that is already part of what is live is not deployed again.
+
+Runs that are still going count too. If one of them may still put another version of an app live, the app is deployed again after it, so a revert that is merged while the bad commit is being deployed is not lost. An older commit is left to a newer run on main once that run has begun to decide.
+
+Tests and `.md` files that reach no image do not cause a deploy. `scripts/deploy-scope.test.mjs` compares that list with the build files. The run summary shows the former rule (the merge commit alone) next to the decision.
+
+What this means for the operator:
+
+- An app that refused to deploy because a call or an interview was live is tried again at every merge until it is deployed. The other apps are not deployed again for that.
+- **Any merge can restart the phone app**, not only one that changes the voice folder: a phone deploy that failed or was cancelled is tried again at the next merge, a merge during a voice deploy deploys the voice apps once more, and when GitHub does not answer everything is deployed. The phone app has no guard for a live call, and a call that is still on 90 seconds after the restart began is ended. So merge outside calling hours, or hold the phone app.
+- Cancelling an automatic deploy does not hold an app back for longer than the next merge. Use the hold below.
+- The same is true after a manual deploy of an older commit or from a branch: the next merge brings the app back to main. To go back for good, revert the change on main.
+- To deploy again, use the manual run of `Deploy (Fly)`. "Re-run all jobs" on a finished run deploys nothing, because its commit is already live. Do not press "Re-run failed jobs" on a run that is not the newest: it keeps its old decision and puts its old commit live.
+- A release made with `flyctl` alone leaves no trace in the workflow, so it is not seen.
+
+**Holding an app back.** The repository variable `DEPLOY_HOLD` holds the names of the apps, with spaces between them: `api`, `browser-voice`, `phone-voice`, `phone-inbound`. It is not set by default, and then nothing is held.
+
+```
+gh variable set DEPLOY_HOLD --body "phone-voice"
+gh variable set DEPLOY_HOLD --body "phone-voice phone-inbound"
+gh variable delete DEPLOY_HOLD
+```
+
+- An automatic run skips the deploy job of a held app, and its summary names the app. Set the variable before the merge: a job that has begun is not stopped, and it is not tested whether a run that is already going sees a new value.
+- Releasing the hold deploys nothing by itself. The first merge after it brings the app up to date, or a manual run does it at once.
+- A manual run ignores the hold.
+- Migrations are not held, so a held app must work with the newer database.
+- Inbound phone is also deployed when the API job was skipped. Hold both when the two belong together.
+- Any other word, or a comma, stops the automatic run with an error before it deploys anything. Correct the variable; the next merge catches up.
+
+## 7c. Could main have used the pull request's result?
+
+Main's Quality run often tests files that a pull request has already tested. `quality-reuse-report.yml` writes for each merge "could have been reused: yes/no" and why to its own run summary. Yes needs a pull request with exactly the same files, which contained main's previous commit, and whose newest Quality run passed; steps that it skipped are named. It is a report: nothing reads it, main still tests everything, and it never fails.
 
 ---
 
