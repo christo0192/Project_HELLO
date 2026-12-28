@@ -19015,7 +19015,6 @@ async def _run_native_phone_screening(
         # `coverage_hint` was computed once above (delivery gate hoist); the
         # boundary commits that same value.
         covered_following: list[str] = []
-        reader_rows: list[dict[str, Any]] = []
         # S01 (fix integration 2, F2): a pinned turn answers the question owed
         # after an exchange whose commit is still in flight; its boundary is
         # that question's own plan index, whenever that commit lands.
@@ -19069,13 +19068,6 @@ async def _run_native_phone_screening(
                     break
                 if known_status == phone_early_answers.FULL:
                     early_skipped.append((future, known))
-                if future.key in reader_said or reader_rows:
-                    # Its answer was a turn of its own: so is its row.
-                    said_to, said_words = _reader_later_words(future, text)
-                    reader_rows.append({
-                        "key": future.key, "prompt": said_to.assistant or future.spoken_text, "candidate": said_words,
-                        "disposition": "asked_answered" if said_to.asked_pending else "volunteered_with_evidence",
-                    })
                 covered_following.append(future.key)
                 probe_index += 1
                 continue
@@ -19248,12 +19240,10 @@ async def _run_native_phone_screening(
             pending["topic_relation"] = "related"
         for reader_field in (
             "turn_reading", "turn_reader_context", "turn_reader_wants", "turn_reader_instruction",
-            "turn_reader_filed", "turn_reader_rows",
+            "turn_reader_filed",
         ):
             pending.pop(reader_field, None)
         if reader_on:
-            if reader_rows:
-                pending["turn_reader_rows"] = reader_rows
             # M061: the reading rides the boundary; the commit files the row
             # by it and reads no words. Without one the commit waits for it.
             stamp = _READER_STAMPS.get(
@@ -19580,18 +19570,6 @@ async def _run_native_phone_screening(
             "before returning to this candidate-facing question: " + question.spoken_text + hint
         )
 
-    def _row_covers(boundary: dict[str, Any]) -> list[str]:
-        """The later questions this row's own words answered. Without M061's
-        separate rows: all of `covered_following_keys`."""
-        own = {row["key"] for row in boundary.get("turn_reader_rows") or ()}
-        return [key for key in boundary.get("covered_following_keys") or [] if key not in own]
-
-    def _commit_takes_disposition() -> bool:
-        try:
-            return "disposition" in inspect.signature(events.commit_boundary).parameters
-        except (TypeError, ValueError):  # pragma: no cover - exotic client
-            return False
-
     async def on_advance(exchange: dict[str, Any] | None = None) -> str:
         nonlocal cursor
         boundary = exchange if isinstance(exchange, dict) else pending
@@ -19649,8 +19627,15 @@ async def _run_native_phone_screening(
         # idiom `record_probe` uses).
         commit_kwargs: dict[str, Any] = {}
         boundary_disposition = _phone_boundary_disposition(boundary)
-        if boundary_disposition is not None and _commit_takes_disposition():
-            commit_kwargs["disposition"] = boundary_disposition
+        if boundary_disposition is not None:
+            try:
+                commit_params = inspect.signature(
+                    events.commit_boundary,
+                ).parameters
+            except (TypeError, ValueError):  # pragma: no cover - exotic client
+                commit_params = {}
+            if "disposition" in commit_params:
+                commit_kwargs["disposition"] = boundary_disposition
         if m036_assembly is not None:
             # M036 S22: the first read of this key's answer freezes the exact
             # payload; every later attempt in this leg sends those bytes under
@@ -19669,7 +19654,7 @@ async def _run_native_phone_screening(
                     source_event_id=phone_answer_assembly.provenance_source_event_id(
                         base_id, expected_index, owners or [],
                     ),
-                    turns=turns, covered=_row_covers(boundary),
+                    turns=turns, covered=list(boundary.get("covered_following_keys") or []),
                     disposition=commit_kwargs.get("disposition"),
                 )
                 if m036_seal.source_event_id != base_id:
@@ -19712,7 +19697,8 @@ async def _run_native_phone_screening(
             m036_covered = None
             outcome = await events.commit_boundary(
                 session_id, question.key, expected_index,
-                boundary["source_event_id"], turns, _row_covers(boundary),
+                boundary["source_event_id"], turns,
+                list(boundary.get("covered_following_keys") or []),
                 **commit_kwargs,
             )
         if outcome.ok and outcome.cursor == cursor and expected_index < cursor:
@@ -19726,7 +19712,7 @@ async def _run_native_phone_screening(
             # M036 S22: the keys the sealed request actually covered.
             boundary_covered = m036_covered
         else:
-            boundary_covered = _row_covers(boundary)
+            boundary_covered = list(boundary.get("covered_following_keys") or [])
         covered_count = len(boundary_covered)
         expected_cursor = expected_index + 1 + covered_count
         if (
@@ -19737,23 +19723,6 @@ async def _run_native_phone_screening(
             terminal_reason["reason"] = phone.HALT_PERSISTENCE
             finished.set()
             return "The screening cannot safely continue. Do not ask another question."
-        for row in boundary.get("turn_reader_rows") or ():
-            # M061: a later question she had asked too early and that was
-            # answered then: the next row, with that line and those words.
-            outcome = await events.commit_boundary(
-                session_id, row["key"], expected_cursor, phone.plan_source_event_id(row["key"]), [
-                    {"speaker": "bot", "text": row["prompt"], "turn_started_at_ms": None},
-                    {"speaker": "candidate", "text": row["candidate"], "turn_started_at_ms": None},
-                ], [], **({"disposition": row["disposition"]} if _commit_takes_disposition() else {}),
-            )
-            expected_cursor += 1
-            if not outcome.ok or outcome.cursor != expected_cursor or cursor != expected_index:
-                terminal_reason["reason"] = phone.HALT_PERSISTENCE
-                finished.set()
-                return "The screening cannot safely continue. Do not ask another question."
-            boundary_covered.append(row["key"])
-            if m036_assembly is not None:
-                m036_assembly.mark_committed(row["key"])
         if question.key not in completed:
             completed.append(question.key)
         for covered_key in boundary_covered:

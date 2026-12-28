@@ -45,13 +45,14 @@ class _Edge(calls._ReaderCall):
 
 class TestTheReadingComesLate(_Edge):
     def assert_both_filed(self, out):
-        """The answer to q2, given while q1 was open again, counts: q2 is not
-        asked again and has a row of its own, with her question and its words."""
-        self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
-        self.assertEqual(out["rows"]["q1"]["covered_question_keys"], [])
-        self.assertEqual((self.said(out, "q1"), self.said(out, "q2")), (A1, A2))
-        self.assertIn(Q2, out["rows"]["q2"]["turns"][0]["text"])
-        self.assertEqual([row["expected_index"] for row in out["rows"].values()], [0, 1, 2])
+        """The answer to q2, given while q1 was open again, counts: q2 is
+        covered by the row of q1, in ONE commit, and not asked again. Its words
+        stand in the transcript: that turn was a normal one with a reply."""
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q3"], THREE[:2]))
+        self.assertEqual(out["rows"]["q1"]["covered_question_keys"], ["q2"])
+        self.assertEqual((self.said(out, "q1"), [row["expected_index"] for row in out["rows"].values()]), (A1, [0, 2]))
+        self.assertEqual(out["trace"][1]["text"], A2)
+        self.assertTrue(out["trace"][1]["instructions"])
         self.assertIn(Q3, self.reply(out, 2))
         self.assertEqual((self.asked(out, "q1"), self.asked(out, "q2")), (1, 1))
 
@@ -73,6 +74,14 @@ class TestTheReadingComesLate(_Edge):
         self.COMMIT_SEC = 1.0
         out = self.run_call((ask("uh the area of the office", delay=2.0), T(A2, later=("q2",)), full(A1, bot=0.3), FULL3))
         self.assert_both_filed(out)
+
+    def test_the_api_takes_six_seconds(self):
+        # One row for the two answers: nothing that can fail in the middle.
+        self.COMMIT_SEC, self.TAIL_SEC = 6.0, 20.0
+        out = self.run_call((ask("uh the area of the office", delay=2.0), T(A2, later=("q2",)), full(A1, bot=0.3), FULL3))
+        self.assert_both_filed(out)
+        self.assertNotEqual((out["terminal"] or {}).get("reason"), phone.HALT_PERSISTENCE)
+        self.assertTrue(all(step["instructions"] for step in out["trace"]))  # no silent turn
 
     def test_then_it_was_the_answer(self):
         out = self.run_call((full(A1, delay=2.0), FULL2, FULL3))
@@ -190,8 +199,9 @@ class TestOneTurnNobodyCouldRead(_Edge):
         self.assertIn("unread_kept_open", [category for category, _ in out["notes"]])
         self.assertEqual((self.asked(out, "q1"), self.asked(out, "q2")), (0, 1), self.explain(out))
         self.assertIn(A1, self.said(out, "q1"))
-        self.assertEqual(self.said(out, "q2"), A2)
-        self.assertEqual(out["outcomes"], ["volunteered_with_evidence", "asked_answered", "asked_answered"])
+        self.assertEqual((out["keys"], out["rows"]["q1"]["covered_question_keys"]), (["q1", "q3"], ["q2"]))
+        self.assertEqual(out["outcomes"], ["volunteered_with_evidence", "asked_answered"])
+        self.assertTrue(out["trace"][1]["instructions"])  # q2's words: a normal turn, so in the transcript
 
     def test_the_line_drops_first(self):
         out = self.run_call((self.unread(delay=30, bot=0.1), HANG_UP))
