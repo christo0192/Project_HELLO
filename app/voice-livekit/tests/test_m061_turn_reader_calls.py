@@ -398,6 +398,66 @@ class TestTheReadingBelongsToItsTurn(_ReaderCall):
         counts = {category: fields["option_count"] for category, fields in out["notes"] if category.startswith("summary_")}
         self.assertEqual(counts, {"summary_sent": 10, "summary_reused": 10, "summary_missed": 0})
 
+    def test_the_call_ends_while_the_turn_is_being_read(self):
+        async def closes(_case, hooks, agent):
+            await asyncio.sleep(0.4)
+            agent._closing_state_machine.state = replay.agent_mod.ClosingState.CLOSING_PENDING
+
+        out = self.run_call((ask("the leaves part", delay=1.2, endpoint=0.1, meanwhile=closes),))
+        self.assertEqual(out["trace"][0]["instructions"], "")
+        self.assertEqual(out["keys"], [])
+
+    #: Three finals of one answer; the last one makes it a question.
+    PIECES = ("the tickets one", "I mean the tool", "or is it given by you")
+
+    def _in_three_pieces(self, changed=None):
+        """The second and the third final overlap: the hook of the second one
+        ends while the third one is still being read."""
+        texts = [" ".join(self.PIECES[:n]) for n in (1, 2, 3)]
+
+        def quick_commit(hooks, agent):
+            real = self.window.verdict
+
+            async def verdict(ctx, text, **kw):
+                if kw.get("settle"):  # the commit gets a reading as soon as it may ask for one
+                    return reader.TurnReading("no", "full", False, False)
+                return await real(ctx, text, **kw)
+            self.window.verdict = verdict
+
+        async def the_third(case, hooks, agent):
+            await asyncio.sleep(0.3)
+            hooks["reply_started"].set()
+            hooks["speech_first_audio"].clear()
+            if changed is not None:
+                changed()
+            return (await case.turn(hooks, self.PIECES[2])).items
+
+        late = full(texts[0], delay=2.0, endpoint=0.05, unheard=True)
+        late.whole = (full(texts[1], delay=0.6), ask(texts[2], delay=0.9))
+        second = T(self.PIECES[1], before=quick_commit, endpoint=0.0, meanwhile=the_third)
+        return self.run_call((late, second))
+
+    def test_the_end_of_one_hook_does_not_release_a_newer_one(self):
+        out = self._in_three_pieces()
+        self.assertEqual(out["keys"], [], out["notes"])
+        self.assertIn(Q1, self.reply(out, 1))
+        self.assertNotIn(Q2, self.reply(out, 1))
+
+    def test_a_newer_turn_takes_the_words_along(self):
+        async def goes_on(case, hooks, agent):
+            await asyncio.sleep(0.4)
+            hooks["reply_started"].set()
+            hooks["speech_first_audio"].clear()
+            hooks["assistant_delivery_complete"].clear()
+            return (await case.turn(hooks, "and Exotel for the calls")).items
+
+        whole = full("I have used Freshdesk and Exotel for the calls", delay=0.6)
+        out = self.run_call((T("I have used Freshdesk", "partly", delay=1.0, endpoint=0.1, whole=(whole,),
+                               meanwhile=goes_on), FULL2, FULL3))
+        self.assertEqual(out["outcomes"], ["asked_answered"] * 3)
+        self.assertEqual(self.said(out, "q1"), whole.text)
+        self.assertNotIn(phone_doubt_ask.PARTLY_INSTRUCTION, self.reply(out, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

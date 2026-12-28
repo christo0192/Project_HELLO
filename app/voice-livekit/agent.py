@@ -3303,6 +3303,8 @@ PHONE_TURN_DROP_REASONS = frozenset({
     "predates_screening_start", "split_final_coalesced", "predates_question",
     # M036 S16 (PHONE_NATURAL_RECONNECT only): a bare rejoin acknowledgement.
     "reconnect_rejoin_ack",
+    # M061 (PHONE_TURN_READER only): the call moved on while the turn was read.
+    "turn_reader_stale",
 })
 
 PHONE_CONTINUATION_ASK_INSTRUCTION = (
@@ -9172,7 +9174,7 @@ async def _run_native_phone_screening(
     #: The last exchanges the reader is shown: (what she said, what they said).
     reader_lines: list[tuple[str, str]] = []
     #: The words of the exchange that is open now (a turn cut in two is read whole).
-    reader_turn: dict[str, Any] = {"exchange": None, "key": None, "text": "", "ctx": None}
+    reader_turn: dict[str, Any] = {"exchange": None, "key": None, "text": "", "ctx": None, "lined": False}
     #: What the reading made of the turn in the hook (None: today's rules).
     reader_now: dict[str, Any] = {"act": None, "key": None}
     #: key -> words the reader accepted while their row is not filed yet: part
@@ -9182,8 +9184,8 @@ async def _run_native_phone_screening(
     reader_owed: dict[str, dict[str, Any]] = {}
     #: key -> (line, words): what was said to a question asked too early.
     reader_said: dict[str, tuple[str, str]] = {}
-    #: The exchange a hook is still working on (its commit waits for the hook).
-    reader_busy: dict[str, Any] = {"exchange": None}
+    #: hook task -> the exchange it is still working on (its commit waits).
+    reader_busy: dict[Any, dict[str, Any]] = {}
     reader_tasks: set[asyncio.Task] = set()
     #: The turn settles the pending question or the plan moves on after it.
     _READER_COMMIT = frozenset({
@@ -9250,6 +9252,12 @@ async def _run_native_phone_screening(
         if unheard and reader_turn["exchange"] == exchange_state["id"] and reader_turn["key"] == question.key:
             return replace(reader_turn["ctx"] or _reader_ctx(question), prefix=reader_turn["text"])
         return _reader_ctx(question)
+
+    def _reader_owed_now() -> Any:
+        """The question that is owed once everything in flight is filed."""
+        if isinstance(active_exchange, dict) and _m036_exchange_open(active_exchange):
+            return _owed_question_after(active_exchange)
+        return state.question_at(cursor)
 
     def _reader_reply(turn_ctx: Any, question: Any, text: Any, instruction: str, *, control: str | None = None) -> None:
         """The pending question stays pending: today's snapshot, this instruction."""
@@ -9420,24 +9428,37 @@ async def _run_native_phone_screening(
             _reader_join(reader_turn["text"], text) if again else text
         )
         ctx = reader_turn["ctx"] if again and reader_turn["key"] == key else _reader_ctx(question)
-        filed = target is not None and target.get("turn_reader_filed")
-        if target is not None and not filed:
+        if target is not None and not target.get("turn_reader_filed"):
             # The commit of the shorter turn waits: its reading is void.
-            reader_busy["exchange"] = target
+            reader_busy[asyncio.current_task()] = target
             target["turn_reading"] = phone_turn_reader.STAMP_WAITING
             if words != target.get("candidate"):
                 target["candidate"] = words
                 target["revision"] = int(target.get("revision") or 1) + 1
         else:
             _reader_later_prefetch(question, words)
+        if again and reader_turn["lined"] and reader_lines:
+            reader_lines.pop()
+        reader_turn.update(exchange=exchange_state["id"], key=key, text=words, ctx=ctx, lined=False)
+        stood = (exchange_state["id"], exchange_state["revision"])
+        owed_before = _reader_owed_now()
         reading = _reader_careful(await turn_reader_window.verdict(ctx, words), words, route_now)
         if finished.is_set():
             _stop_turn("call_finished")
-        if again and reader_lines:
-            reader_lines.pop()
+        if (exchange_state["id"], exchange_state["revision"]) != stood:
+            _stop_turn("split_final_coalesced")  # a newer final has these words and answers for both
+        if closing.state is not ClosingState.SCREENING:
+            _stop_turn("turn_reader_stale")
+        filed = target is not None and target.get("turn_reader_filed")
         reader_lines.append((ctx.assistant, words))
         del reader_lines[:-3]
-        reader_turn.update(exchange=exchange_state["id"], key=key, text=words, ctx=ctx)
+        reader_turn["lined"] = True
+        owed_now = _reader_owed_now()
+        if target is None and owed_now is not None and getattr(owed_before, "key", None) != owed_now.key:
+            # The row before was filed meanwhile and took this question along.
+            turn_reader_window.note("moved_while_reading")
+            _reader_reply(turn_ctx, owed_now, words, _reader_ask_whole(owed_now))
+            return "handled", words, reading
         read = isinstance(reading, phone_turn_reader.TurnReading)
         act = phone_turn_reader.turn_action(reading) if read else None
         wants = read and (reading.asks == phone_turn_reader.ASKS_QUESTION or reading.more)
@@ -9636,7 +9657,7 @@ async def _run_native_phone_screening(
             if left <= 0 or turn_reader_window.closed:
                 boundary["turn_reading"] = phone_turn_reader.STAMP_UNREAD
                 break
-            if reader_busy["exchange"] is boundary:
+            if any(held is boundary for held in reader_busy.values()):
                 await asyncio.sleep(0.02)
                 continue
             words = str(boundary.get("candidate") or "")
@@ -9645,7 +9666,8 @@ async def _run_native_phone_screening(
             )
             if (
                 boundary.get("turn_reading") != phone_turn_reader.STAMP_WAITING
-                or reader_busy["exchange"] is boundary or str(boundary.get("candidate") or "") != words
+                or any(held is boundary for held in reader_busy.values())
+                or str(boundary.get("candidate") or "") != words
             ):
                 continue
             if not isinstance(reading, phone_turn_reader.TurnReading):
@@ -9712,7 +9734,7 @@ async def _run_native_phone_screening(
             try:
                 await hook(*args, **kwargs)
             finally:
-                reader_busy["exchange"] = None
+                reader_busy.pop(asyncio.current_task(), None)
         return turn
 
     def _reader_careful(reading: Any, words: str, route_now: str | None) -> Any:
@@ -11291,9 +11313,17 @@ async def _run_native_phone_screening(
         ):
             return by_words()
         ctx = _reader_interest_ctx()
+        stood = (exchange_state["id"], exchange_state["revision"])
         reading = _reader_careful(await turn_reader_window.verdict(ctx, words), words, route_now)
         if finished.is_set():
             _stop_turn("call_finished")
+        if (exchange_state["id"], exchange_state["revision"]) != stood:
+            _stop_turn("split_final_coalesced")
+        if (
+            not interest_state["open"] or candidate_end_requested.is_set() or withdrawal["pending"]
+            or pending_terminal_reason.get("value") is not None
+        ):
+            return False  # another reader settled the call meanwhile: its path owns the turn
         reader_lines.append((ctx.assistant, words))
         del reader_lines[:-3]
         if not isinstance(reading, phone_turn_reader.TurnReading):
