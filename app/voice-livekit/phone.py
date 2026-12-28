@@ -6199,6 +6199,7 @@ def parse_callback_day_ist(text: Any, now: datetime) -> Any:
 
 def parse_callback_time_ist(
     text: Any, now: datetime, *, default_day: Any = None,
+    default_part: Optional[str] = None,
 ) -> str | None:
     """Resolve a candidate's spoken callback time to a UTC ISO-8601 instant.
 
@@ -6228,7 +6229,9 @@ def parse_callback_time_ist(
       resolves to its next occurrence (it used to be refused as unresolved);
     * ``default_day`` (an IST ``date``) is the day the conversation already
       settled ("call me back tomorrow?" -> "what time tomorrow?" -> "11 am"):
-      it is used only when THIS utterance names no day of its own.
+      it is used only when THIS utterance names no day of its own;
+    * ``default_part`` ("evening") likewise reads an hour that has no am/pm or
+      part of its own. It never makes a clock of a number that is none.
     """
     if not isinstance(text, str):
         return None
@@ -6292,9 +6295,14 @@ def parse_callback_time_ist(
         hour_text = m_time.group("hour")
         hour = int(hour_text)
         minute = int(m_time.group("minute") or 0)
+        part = m_time.group("part") or day_part
+        if part is None and default_part and hour <= 12 and not re.match(
+                "[ap]", m_time.group("ampm") or "", re.IGNORECASE):
+            if hour == 12 and default_part in ("evening", "night"):
+                continue  # noon is no evening
+            part = default_part
         resolved_hm = _resolve_ist_hour(
-            hour, minute, m_time.group("ampm"),
-            m_time.group("part") or day_part,
+            hour, minute, m_time.group("ampm"), part,
             zero_padded=len(hour_text) == 2 and hour_text.startswith("0"),
         )
         if resolved_hm is not None and not negated_days:
@@ -7033,7 +7041,7 @@ class CallbackFlowState:
     __slots__ = (
         "phase", "alternatives", "conversational", "max_clarifications",
         "clarifications", "max_offers", "offers", "day", "pending_slot", "heard",
-        "inbound",
+        "inbound", "part", "day_open",
     )
 
     def __init__(
@@ -7053,6 +7061,10 @@ class CallbackFlowState:
         self.day: Any = None
         self.pending_slot: Optional[str] = None
         self.heard: list[str] = []
+        #: In the call: the part of the day they named, and whether a day was
+        #: named that nobody can be sure of (see `_callback_keep`).
+        self.part: Optional[str] = None
+        self.day_open = False
 
 
 class CallbackDecision:
@@ -7182,6 +7194,12 @@ def _retry_refusal_text(status: str, flow: CallbackFlowState, now: Optional[date
     if flow.conversational and status == "slot_not_yet_eligible" and now is not None:
         flow.day = (_callback_now_ist(now) + timedelta(days=1)).date()
         return _CALLBACK_EARLIEST_TOMORROW_TEXT
+    if (not flow.conversational and now is not None
+            and status in ("slot_not_yet_eligible", "daily_attempt_exists")):
+        # The day itself is refused: it is not carried on. After "... from
+        # tomorrow onwards. What time would suit you then?" an hour is tomorrow.
+        flow.day_open = flow.day is not None or status == "daily_attempt_exists"
+        flow.day = None if flow.day_open else (_callback_now_ist(now) + timedelta(days=1)).date()
     return schedule_refusal_text(status)
 
 
@@ -7675,6 +7693,45 @@ async def run_callback_turn(
     return await _run_callback_phase(flow, client, attempt_id, candidate_text, now, None)
 
 
+def _callback_keep(flow: CallbackFlowState, text: Any, now: datetime) -> None:
+    """Keep the day and the part of the day this reply names for the next one.
+
+    "Tomorrow evening." -> "What day and time works for you?" -> "At six." It
+    counts only when all of the reply is a time for the call back, or books by
+    itself. Any other day ("I can join on Friday", "I'm busy tomorrow", "kal",
+    "after Friday") leaves the day open: then an hour alone is not enough.
+    Today is no day to keep.
+    """
+    value = _wd_normalise(text)
+    words, day_re = _rv_words(value), r"(?<![\w'])" + _RV_DAY + r"(?![\w'])"
+    # Without the clauses about when they can not.
+    wish = " , ".join(
+        clause for clause in _RV_CLAUSE_RE.split(words) if not _RV_CANNOT_RE.search(
+            _rv_without_not_now(" ".join(_RV_WHEN_RE.sub(" @ ", clause).split()))
+            if re.search(day_re, clause, re.IGNORECASE) else clause))
+    booked = parse_callback_time_ist(text, now) is not None
+    counts = bool(value) and _rv_names_a_time(value)
+    own = parse_callback_day_ist(text if booked else wish, now)
+    if own is not None or re.search(day_re, words, re.IGNORECASE):
+        sure = own is not None and (booked or (
+            counts and all(parse_callback_day_ist(day, now) for day in re.findall(day_re, wish, re.IGNORECASE))
+            and not re.search(
+                r"(?<!day )\b(?:after|before|by) " + _RV_DAY + "|" + _RV_DAY + r" (?:onwards|ke baad)\b",
+                wish, re.IGNORECASE)))
+        today = own == _callback_now_ist(now).date()
+        flow.day, flow.day_open = (own if sure and not today else None), not sure and not today
+    if counts:
+        flow.part = _utterance_daypart(wish) or flow.part
+
+
+def _callback_time_kept(flow: CallbackFlowState, text: Any, now: datetime) -> str | None:
+    """The time a later reply names; what it leaves out comes from the earlier."""
+    _callback_keep(flow, text, now)
+    if flow.day_open:
+        return None
+    return parse_callback_time_ist(text, now, default_day=flow.day, default_part=flow.part)
+
+
 async def _run_callback_phase(
     flow: CallbackFlowState,
     client: PhoneEventClient,
@@ -7695,6 +7752,7 @@ async def _run_callback_phase(
 
     if phase == CALLBACK_PHASE_AWAITING_TIME:
         starts_at = parse_callback_time_ist(candidate_text, now)
+        _callback_keep(flow, candidate_text, now)
         if starts_at is not None:
             return await _propose_and_confirm(client, attempt_id, starts_at, flow, now)
         # Unparseable: ask ONCE for a specific time.
@@ -7702,9 +7760,14 @@ async def _run_callback_phase(
         return CallbackDecision(_CALLBACK_ASK_TIME_TEXT, terminal=False)
 
     if phase == CALLBACK_PHASE_AWAITING_CLARIFY:
-        starts_at = parse_callback_time_ist(candidate_text, now)
+        starts_at = _callback_time_kept(flow, candidate_text, now)
         if starts_at is not None:
             return await _propose_and_confirm(client, attempt_id, starts_at, flow, now)
+        if parse_callback_time_ist(candidate_text, now) is not None:
+            # A clock whose day is in doubt: ask once more, never book a guess.
+            # `awaiting_retime` is entered at most once, so the bound holds.
+            flow.phase = CALLBACK_PHASE_AWAITING_RETIME
+            return CallbackDecision(_CALLBACK_ASK_TIME_TEXT, terminal=False)
         # Still unparseable after the one clarification: terminal deferral.
         flow.phase = CALLBACK_PHASE_DONE
         return _deferral_decision("unparseable")
@@ -7715,7 +7778,7 @@ async def _run_callback_phase(
         # `_propose_and_confirm`), so whatever happens here the flow ends:
         # a parsed time goes back to propose/confirm, where a second refusal
         # can no longer re-ask, and an unparseable answer defers immediately.
-        starts_at = parse_callback_time_ist(candidate_text, now)
+        starts_at = _callback_time_kept(flow, candidate_text, now)
         if starts_at is not None:
             return await _propose_and_confirm(client, attempt_id, starts_at, flow, now)
         flow.phase = CALLBACK_PHASE_DONE
