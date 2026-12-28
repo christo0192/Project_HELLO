@@ -310,6 +310,8 @@ class ScriptedModel:
         # ``meaning_delay`` seconds before the reply.
         self.meaning_for: Callable[[str | None], Any] = lambda _question: "same"
         self.meaning_delay = 0.0
+        # The follow-up written while the judge reads: the answer -> the raw reply (None: refuse).
+        self.prepared_for: Callable[[str], str | None] = lambda _answer: None
 
     @staticmethod
     def default_judge(answer: str) -> dict[str, Any]:
@@ -367,6 +369,10 @@ class ScriptedModel:
         answer = self._latest_said(blob)
         if '"same"' in blob and "coverage" not in blob:
             return self._meaning(texts, blob)
+        if '"point":' in texts[0]:
+            self.calls.append(("prepared", answer))
+            raw = self.prepared_for(answer or "")
+            return (raw, None) if raw is not None else (None, RuntimeError("no prepared follow-up"))
         if '"lines"' in blob:
             self.calls.append(("select", answer))
             reply = self.select_for(answer or "")
@@ -1347,6 +1353,197 @@ class TestTheModelStreamIsGuarded(StructuredSim):
         text = await self.stream(sim, msg_id, "We can offer you a good salary, does that work for you?")
         self.assertNotRegex(text.lower(), r"offer|salary")
 
+
+
+# =================================================================================================
+# 7b. The follow-up written while the judge reads (owner call 2026-12-28).
+# =================================================================================================
+PARTIAL = {"kind": "answer", "coverage": "partial", "missing": [2], "criteria": None, "gate": None,
+           "changed_answer": False, "heard": None, "thin": False}
+PREPARED_QUESTION = "Which trade-off cost you the most time?"
+SECOND_QUESTION = "What did you give up to get there?"
+
+
+def prepared_reply(point: Any = 2, question: str = PREPARED_QUESTION) -> str:
+    return json.dumps({"point": point, "question": question})
+
+
+class TestTheFollowUpWrittenWhileTheJudgeReads(StructuredSim):
+    async def asked(self) -> SimpleNamespace:
+        patcher = mock.patch.dict(os.environ, {"R1_LEXY_SMALL_TALK": "off", "R1_LEXY_READ_ALOUD": "off"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.candidate_said.clear()
+        self.model.calls.clear()
+        self.model.contexts.clear()
+        self.core = [topic("competency", "probing"), topic()]
+        self.ctx_structured = structured_context(core=self.core)
+        self.model.judge_for = lambda _answer: dict(PARTIAL)
+        self.model.prepared_for = lambda _answer: prepared_reply()
+        self.model.word_for = lambda _answer: SECOND_QUESTION
+        sim = await self.boot(meet=False)
+        await self.until_said(sim, lambda t: self.core[0]["question"] in t)
+        await self.tick(sim, 1)
+        return sim
+
+    async def sdk_reply(self, sim: SimpleNamespace, msg_id: str) -> tuple[str, list[Any], list[str]]:
+        """What the SDK's reply says, the messages its own model call got, and the logged path."""
+        asked_with: list[Any] = []
+
+        async def second_call():
+            yield SECOND_QUESTION
+
+        def provider(messages: Any) -> Any:
+            asked_with.append(messages)
+            return second_call()
+
+        chat_ctx = SimpleNamespace(items=[SimpleNamespace(role="user", id=msg_id, content=[ANSWER])])
+        with capture_structured_logs() as lines:
+            said = [item async for item in sim.interview.llm_node_stream(chat_ctx, provider)]
+        return "".join(said), asked_with, word_paths(lines)
+
+    def kinds(self) -> list[str]:
+        return [kind for kind, _answer in self.model.calls if kind in ("judge", "prepared", "word")]
+
+    async def test_the_prepared_question_is_spoken_without_a_second_call(self) -> None:
+        sim = await self.asked()
+        _held, msg_id = await self.say_to_lexy(sim, ANSWER)
+        self.assertEqual(sorted(self.kinds()), ["judge", "prepared"])
+        self.assertEqual(await self.sdk_reply(sim, msg_id), (PREPARED_QUESTION, [], ["prepared"]))
+
+    async def test_the_driver_speaks_it_too(self) -> None:
+        sim = await self.asked()
+        with capture_structured_logs() as lines:
+            await self.say_to_lexy(sim, ANSWER)
+            await self.tick(sim, 10)  # the SDK never replied
+        self.assertIn(PREPARED_QUESTION, self.lexy(sim))
+        self.assertEqual((word_paths(lines), self.kinds().count("word")), (["prepared"], 0))
+
+    async def test_one_level_deeper_when_nothing_is_missing(self) -> None:
+        sim = await self.asked()
+        self.model.judge_for = lambda _answer: {**PARTIAL, "coverage": "covered", "missing": []}
+        self.model.prepared_for = lambda _answer: prepared_reply(None)
+        _held, msg_id = await self.say_to_lexy(sim, ANSWER)
+        self.assertEqual((await self.sdk_reply(sim, msg_id))[0], PREPARED_QUESTION)
+
+    async def test_anything_else_is_todays_second_call(self) -> None:
+        covered = {**PARTIAL, "coverage": "covered", "missing": []}
+        cases = {
+            "a point that was answered": (PARTIAL, prepared_reply(1)),
+            "no point while one is missing": (PARTIAL, prepared_reply(None)),
+            "a point while nothing is missing": (covered, prepared_reply(1)),
+            "not JSON": (PARTIAL, PREPARED_QUESTION),
+            "cut off": (PARTIAL, prepared_reply()[:-3]),
+            "the model failed": (PARTIAL, None),
+            "the judge failed": (None, prepared_reply()),
+            "the judge read no answer": ({**PARTIAL, "kind": "instruction_to_lexy"}, prepared_reply()),
+            "the first question again": (PARTIAL, "ASKED"),
+            "the first question behind an acknowledgement": (PARTIAL, "ACK"),
+            "refused by the guard": (PARTIAL, prepared_reply(question="We offer 15 lakh, would that work for you?")),
+        }
+        for name, (reading, raw) in cases.items():
+            with self.subTest(name):
+                sim = await self.asked()
+                question = self.core[0]["question"]
+                raw = {"ASKED": prepared_reply(question=question),
+                       "ACK": prepared_reply(question="Okay, " + question)}.get(raw, raw)
+                self.model.judge_for = lambda _answer, reading=reading: reading and dict(reading)
+                self.model.prepared_for = lambda _answer, raw=raw: raw
+                held, msg_id = await self.say_to_lexy(sim, ANSWER)
+                self.assertFalse(held)
+                said, asked_with, path = await self.sdk_reply(sim, msg_id)
+                self.assertEqual((said, len(asked_with), path), (SECOND_QUESTION, 1, ["second_call"]))
+                await self.stop(sim)
+
+    async def test_a_draft_of_the_shorter_text_is_never_used(self) -> None:
+        """The candidate paused, then went on: the question comes from the whole committed answer."""
+        sim = await self.asked()
+        more = "Then I moved the whole team to the new store and we dropped the old one."
+        whole = f"{ANSWER} {more}"
+        self.model.prepared_for = lambda answer: prepared_reply(
+            question=PREPARED_QUESTION if answer == whole else "What did you do after the first part?")
+        state = lambda old, new: sim.session.emit(  # noqa: E731
+            "user_state_changed", SimpleNamespace(old_state=old, new_state=new))
+        for part, so_far in ((ANSWER, ANSWER), (more, whole)):
+            self.candidate_said.append(so_far)
+            state("listening", "speaking")
+            sim.session.emit("user_input_transcribed", final_event(part))
+            state("speaking", "listening")
+            await self.settle()
+        await sim.session.agent.on_user_turn_completed(None, SimpleNamespace(text_content=whole, id="msg_whole"))
+        await self.settle()
+        drafts = [answer for kind, answer in self.model.calls if kind == "prepared"]
+        self.assertEqual(drafts, [ANSWER, whole])
+        self.assertEqual((await self.sdk_reply(sim, "msg_whole"))[0], PREPARED_QUESTION)
+
+    async def test_a_draft_is_dropped_when_the_commit_brings_more_words(self) -> None:
+        sim = await self.asked()
+        whole = f"{ANSWER} And I did it alone."
+        self.model.prepared_for = lambda answer: prepared_reply() if answer == ANSWER else None
+        self.candidate_said.append(ANSWER)
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))
+        sim.session.emit("user_input_transcribed", final_event(ANSWER))
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state="speaking", new_state="listening"))
+        await self.settle()
+        self.candidate_said.append(whole)
+        await sim.session.agent.on_user_turn_completed(None, SimpleNamespace(text_content=whole, id="msg_more"))
+        self.assertEqual((await self.sdk_reply(sim, "msg_more"))[0], SECOND_QUESTION)
+
+    async def test_a_hold_a_later_answer_or_a_new_position_drops_it(self) -> None:
+        def hold(sim: SimpleNamespace) -> None:
+            sim.interview._held_edge = True
+
+        def more_words(sim: SimpleNamespace) -> None:
+            conductor = sim.interview._conductor
+            conductor.late_turn("And one more thing about that project.", 90, conductor.current_topic.id)
+
+        for name, change in (("hold", hold), ("more words", more_words)):
+            with self.subTest(name):
+                sim = await self.asked()
+                await self.say_to_lexy(sim, ANSWER)
+                move = sim.interview._st_sdk
+                change(sim)
+                self.assertEqual(await sim.interview._st_prepared_words(move), "")
+                sim.interview._held_edge = False
+                await self.stop(sim)
+        with self.subTest("position"):
+            sim = await self.asked()
+            self.candidate_said.append(ANSWER)
+            sim.session.emit("user_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))
+            sim.session.emit("user_input_transcribed", final_event(ANSWER))
+            sim.session.emit("user_state_changed", SimpleNamespace(old_state="speaking", new_state="listening"))
+            await self.settle()
+            draft = sim.interview._st_prepared
+            draft.at = ("another topic", *draft.at[1:])
+            self.model.prepared_for = lambda _answer: None
+            await sim.session.agent.on_user_turn_completed(None, SimpleNamespace(text_content=ANSWER, id="msg_moved"))
+            self.assertEqual((await self.sdk_reply(sim, "msg_moved"))[0], SECOND_QUESTION)
+
+    async def test_a_slow_draft_does_not_hold_up_the_second_call(self) -> None:
+        sim = await self.asked()
+        _held, msg_id = await self.say_to_lexy(sim, ANSWER)
+        never = asyncio.get_running_loop().create_future()
+        sim.interview._st_prepared.task = never
+        with mock.patch.object(sys.modules["r1_structured_session"], "PREPARED_WAIT_SECONDS", 0.01):
+            reply = asyncio.ensure_future(self.sdk_reply(sim, msg_id))
+            await self.tick(sim, 1)
+            self.assertEqual((await reply)[0], SECOND_QUESTION)
+        self.assertTrue(never.cancelled())
+
+    async def test_switched_off_it_is_exactly_the_second_call(self) -> None:
+        got = []
+        for on in (False, True):
+            with mock.patch.object(sys.modules["r1_structured_session"], "PREPARED_FOLLOW_UPS", on):
+                sim = await self.asked()
+                self.model.prepared_for = lambda _answer: None
+                _held, msg_id = await self.say_to_lexy(sim, ANSWER)
+                got.append((await self.sdk_reply(sim, msg_id), self.kinds()))
+                await self.stop(sim)
+        (off, off_kinds), (on_reply, _kinds) = got
+        self.assertEqual(off_kinds, ["judge"])
+        self.assertEqual((off[0], off[2]), (SECOND_QUESTION, ["second_call"]))
+        focus = [json.loads(reply[1][0][1]["content"])["focus_point"] for reply in (off, on_reply)]
+        self.assertEqual(focus, ["Names the trade-offs."] * 2)
 
 
 # =================================================================================================

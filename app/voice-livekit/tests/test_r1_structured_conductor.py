@@ -775,6 +775,64 @@ class TestHeldAndPaused(ConductorCase):
                          {**json.loads(normal.messages[1]["content"]), "interviewer_remark": "Is that still you?"})
         self.assertNotEqual(held.key, normal.key)
 
+    # -- the follow-up written while the judge reads (owner call 2026-12-28) --
+
+    def test_a_follow_up_is_prepared_only_where_one_can_follow_an_answer(self) -> None:
+        core = topic("competency", "minimal")
+        run = self.run_of(context(sections=[section(core, topic("criteria"))]))
+        request = run.c.prepare_call(LONG_ANSWER)
+        self.assertEqual((request.kind, request.key), ("prepared", run.c.call_for(LONG_ANSWER).key))
+        self.assertIsNone(run.c.prepare_call("Could you repeat the question?"))
+        run.c._awaiting = "offer_repeat"
+        self.assertIsNone(run.c.prepare_call(LONG_ANSWER))
+        run.c._awaiting = None
+        run.turn(LONG_ANSWER, PARTIAL)  # the one follow-up of this depth is spent
+        self.assertEqual(run.c.current_topic.id, core["id"])
+        self.assertIsNone(run.c.prepare_call(LONG_ANSWER))
+        run.turn(LONG_ANSWER, COVERED)
+        self.assertEqual(run.c.current_topic.topic.kind, "criteria")
+        self.assertIsNone(run.c.prepare_call(LONG_ANSWER))
+        for start in (context(checks=[topic("open_ended")], sections=[section(topic())]),
+                      context(warmups=[topic("open_ended")], sections=[section(topic())])):
+            self.assertIsNone(self.run_of(start).c.prepare_call(LONG_ANSWER))
+
+    def test_the_prepared_note_gets_the_whole_answer_and_every_point(self) -> None:
+        prompts = _import("r1_structured_prompts")
+        run = self.run_of(context(sections=[section(topic("competency", "deep_dive"), topic())]))
+        run.turn(LONG_ANSWER, PARTIAL)
+        given = json.loads(run.c.prepare_call("Then I wrote the plan.").messages[1]["content"])
+        judged = json.loads(run.c.call_for("Then I wrote the plan.").messages[1]["content"])
+        for name in ("requirement_points", "answers_so_far", "last_answer"):
+            self.assertEqual(given[name], judged[name])  # both read the same words
+        self.assertIn("Then I wrote the plan.", given["answers_so_far"])
+        rules = prompts.FOLLOW_UP.removesuffix("Return only the question text.")
+        self.assertTrue(prompts.PREPARED_FOLLOW_UP.startswith(rules))
+        self.assertNotEqual(rules, prompts.FOLLOW_UP)
+
+    def test_which_prepared_follow_ups_are_accepted(self) -> None:
+        accept = _import(CONDUCTOR_MODULE).accept_prepared
+        ask = "Which trade-off cost you the most?"
+        asked = ["Tell me about a project you led."]
+        reply = lambda point, question=ask: json.dumps({"point": point, "question": question})  # noqa: E731
+        for raw, missing, want in (
+            (reply(2), (2, 3), (ask, "accepted")),
+            (reply(3), (2, 3), (ask, "accepted")),
+            (reply(None), (), (ask, "accepted")),
+            (reply(1), (2, 3), ("", "point")),
+            (reply(None), (2, 3), ("", "point")),
+            (reply(1), (), ("", "point")),
+            (reply(True), (1,), ("", "point")),
+            (reply("2"), (2,), ("", "point")),
+            (json.dumps({"question": ask}), (), ("", "invalid")),
+            (reply(2, ""), (2,), ("", "invalid")),
+            (reply(2, 5), (2,), ("", "invalid")),
+            ("no JSON", (2,), ("", "invalid")),
+            (None, (2,), ("", "invalid")),
+            (reply(2, "tell me about a project you led"), (2,), ("", "asked_before")),
+        ):
+            with self.subTest(raw=raw, missing=missing):
+                self.assertEqual(accept(raw, missing=missing, asked=asked), want)
+
     def test_no_silence_line_during_a_hold(self) -> None:
         t = topic()
         run = self.run_of(context(sections=[section(t, topic())]))
@@ -2683,9 +2741,10 @@ class TestRound7Pins(unittest.TestCase):
     def test_pins_the_prompts_digest_matches_the_notes_in_use(self) -> None:
         prompts = _import("r1_structured_prompts")
         # Sim fixes S1: the CLARIFY note joins the pinned notes.
-        # Owner call 2026-12-28: so does HELD_JUDGE (words said around a proctoring remark).
-        names = ("JUDGE", "HELD_JUDGE", "ANSWER_SELECT", "FOLLOW_UP", "REWORD", "CLARIFY", "REASK", "REASK_STRICT",
-                 "MEANING")
+        # Owner call 2026-12-28: so do HELD_JUDGE (words said around a proctoring remark) and
+        # PREPARED_FOLLOW_UP (the follow-up written while the judge reads).
+        names = ("JUDGE", "HELD_JUDGE", "ANSWER_SELECT", "FOLLOW_UP", "PREPARED_FOLLOW_UP", "REWORD", "CLARIFY",
+                 "REASK", "REASK_STRICT", "MEANING")
         notes = {name: getattr(prompts, name) for name in names}
         self.assertEqual(self.digest(notes), prompts.STRUCTURED_PROMPTS_SHA256, "a prompt changed without its pin")
 

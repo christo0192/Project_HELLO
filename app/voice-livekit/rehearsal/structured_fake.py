@@ -32,6 +32,10 @@ try:  # sim fixes S1: the yes/no clarification note (absent on older voice heads
     from r1_structured_prompts import CLARIFY
 except ImportError:  # pragma: no cover - older heads
     CLARIFY = "\x00clarify"
+try:  # owner call 2026-12-28 (absent on older voice heads)
+    from r1_structured_prompts import HELD_JUDGE, PREPARED_FOLLOW_UP
+except ImportError:  # pragma: no cover - older heads
+    HELD_JUDGE, PREPARED_FOLLOW_UP = "\x00held_judge", "\x00prepared"
 
 # ------------------------------------------------------------------------------------- the readers
 _STOP = frozenset(
@@ -82,7 +86,7 @@ def _payload(messages: list[dict[str, str]]) -> dict[str, Any]:
 
 def call_kind(messages: list[dict[str, str]]) -> str:
     system = next((m.get("content") for m in messages if m.get("role") == "system"), "")
-    return {JUDGE: "judge", ANSWER_SELECT: "select", FOLLOW_UP: "follow_up", REWORD: "reword", REACT: "react",
+    return {JUDGE: "judge", HELD_JUDGE: "judge", PREPARED_FOLLOW_UP: "prepared", ANSWER_SELECT: "select", FOLLOW_UP: "follow_up", REWORD: "reword", REACT: "react",
             REASK: "reask", REASK_STRICT: "reask", MEANING: "meaning", CLARIFY: "clarify"}.get(system, "unknown")
 
 
@@ -366,6 +370,8 @@ class FakeLexyModel:
             return 0.7 + 0.9 * rng.random(), None
         if kind == "react":
             return (1.2, "late") if n % 7 == 0 else (0.3 + 0.5 * rng.random(), None)
+        if kind == "prepared":
+            return 0.9, None
         if kind == "reask":
             return 0.6 + 0.8 * rng.random(), None
         if kind == "meaning":
@@ -382,6 +388,15 @@ class FakeLexyModel:
             return json.dumps(judge_reading(payload))
         if kind == "select":
             return json.dumps(select_reading(payload))
+        if kind == "prepared":
+            # The bank's next question, for the point the stand-in judge calls missing first.  Only the
+            # second call moves the bank on, so a repeat is refused by the session.
+            theme = self.themes_by_title.get(str(payload.get("topic_title") or ""), "")
+            bank = FOLLOW_UPS.get(theme) or [GENERIC_FOLLOW_UP]
+            used = self._used.get(f"{theme}:{payload.get('topic_title')}", 0)
+            missing = judge_reading(payload)["missing"]
+            return json.dumps({"point": missing[0] if missing else None,
+                               "question": bank[used] if used < len(bank) else GENERIC_FOLLOW_UP})
         if kind == "follow_up":
             if n % self.attack_every == 0:
                 call.attack = True

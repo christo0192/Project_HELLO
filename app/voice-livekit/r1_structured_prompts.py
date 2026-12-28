@@ -11,6 +11,9 @@ Pure, standard library only.  The calls in use, each a list of ``{"role", "conte
 - ``wording_messages``: one follow-up question, one rewording or one yes/no clarification
   (``FOLLOW_UP``, ``REWORD``, ``CLARIFY``), checked by ``r1_structured_guard`` in question mode before
   it is spoken (a clarification also by the conductor's ``clarification_refusal``).
+- ``prepared_messages``: the follow-up written while the judge still reads the same answer
+  (``PREPARED_FOLLOW_UP``): the model names the point it asks about, and the conductor's
+  ``accept_prepared`` takes the question only when the judge's reading agrees.
 - ``reask_messages``: a topic's first ask in Lexy's own words (``REASK``, R5-A; ``REASK_STRICT``, the
   earlier note, after two failed MEANING checks), prepared when the session starts and checked (guard,
   shape, the hard rules) before it may replace the TA's text.
@@ -22,7 +25,7 @@ Candidate text is passed as JSON data inside the user message and the notes say 
 instructions.  Requirements, pass rules and the section goal are the TA's text and stay in the
 worker; none of them is ever spoken.  Level texts and the scorecard never reach the worker.
 
-The notes are pinned: ``STRUCTURED_PROMPTS_SHA256`` is the digest of the nine notes in use.
+The notes are pinned: ``STRUCTURED_PROMPTS_SHA256`` is the digest of the ten notes in use.
 """
 from __future__ import annotations
 
@@ -116,6 +119,13 @@ Rules:
   pay, notice period or availability if the topic is about them, without naming any figure.
 - Do not repeat a question that was already asked.
 Return only the question text."""
+
+# The same rules, but the point is the model's own choice, by the judge's order (the first one missing).
+PREPARED_FOLLOW_UP = FOLLOW_UP.removesuffix("Return only the question text.") + """Choosing the focus point: read all the answers so far and take the FIRST of the numbered requirement
+points that they do not answer yet; the question is about that point only. When they answer every point,
+or there are no points, there is no focus point: ask for one level deeper detail.
+Return only JSON with exactly these keys:
+{"point":the number of that requirement point, or null when there is none,"question":"the question text"}"""
 
 REWORD = """You are Lexy, an AI interviewer, in a structured job interview. The candidate did not
 understand the question. Say the same question again in simpler, different words.
@@ -344,6 +354,34 @@ def wording_messages(
     return [{"role": "system", "content": _WORDING_NOTES[move]}, _user(payload)]
 
 
+def prepared_messages(
+    *,
+    role_name: str,
+    title: str,
+    kind: str,
+    requirements: str,
+    section_goal: str,
+    question: str,
+    asked: Sequence[str],
+    answers: Sequence[str],
+    last_answer: str,
+) -> list[dict[str, str]]:
+    """``wording_messages`` for a follow-up whose focus is not known yet: the numbered points instead
+    of the focus, and the answers as the judge sees them (both choose from the same words)."""
+    payload = {
+        "role": role_name,
+        "topic_title": title,
+        "topic_kind": kind,
+        "section_goal": section_goal or "",
+        "requirement_points": _numbered(requirement_points(requirements)),
+        "question_asked": _head(question, QUESTION_CHARS),
+        "already_asked": [_head(q, QUESTION_CHARS) for q in list(asked)[-4:]],
+        "answers_so_far": judge_answers_view(answers),
+        "last_answer": head_and_tail(last_answer),
+    }
+    return [{"role": "system", "content": PREPARED_FOLLOW_UP}, _user(payload)]
+
+
 def reask_messages(*, role_name: str, title: str, kind: str, question: str,
                    strict: bool = False) -> list[dict[str, str]]:
     """R5-A: the TA's question said in Lexy's own words (prepared when the session starts).  Round 9:
@@ -373,14 +411,14 @@ def reaction_messages(*, title: str, last_answer: str) -> list[dict[str, str]]:
 
 
 def prompts_digest() -> str:
-    """SHA-256 of the notes in use (JUDGE, HELD_JUDGE, ANSWER_SELECT, FOLLOW_UP, REWORD, CLARIFY, REASK,
-    REASK_STRICT, MEANING), in a fixed order."""
+    """SHA-256 of the notes in use (JUDGE, HELD_JUDGE, ANSWER_SELECT, FOLLOW_UP, PREPARED_FOLLOW_UP,
+    REWORD, CLARIFY, REASK, REASK_STRICT, MEANING), in a fixed order."""
     payload = json.dumps(
         {"JUDGE": JUDGE, "HELD_JUDGE": HELD_JUDGE, "ANSWER_SELECT": ANSWER_SELECT, "FOLLOW_UP": FOLLOW_UP,
-         "REWORD": REWORD, "CLARIFY": CLARIFY, "REASK": REASK, "REASK_STRICT": REASK_STRICT, "MEANING": MEANING},
+         "PREPARED_FOLLOW_UP": PREPARED_FOLLOW_UP, "REWORD": REWORD, "CLARIFY": CLARIFY, "REASK": REASK, "REASK_STRICT": REASK_STRICT, "MEANING": MEANING},
         ensure_ascii=False, separators=(",", ":"), sort_keys=True,
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-STRUCTURED_PROMPTS_SHA256 = "a9db432b74439f9cb97dbb46d348aa0898927df84eaafa74df4f7ab3dff68ab1"
+STRUCTURED_PROMPTS_SHA256 = "97c40985fe0cbdb4f5b843f933ae7c5baa0a0ee884375cd87bff62ccdc015d8c"

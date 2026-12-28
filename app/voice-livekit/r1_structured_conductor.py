@@ -62,6 +62,7 @@ from r1_structured_prompts import (
     answer_select_messages,
     held_judge_messages,
     judge_messages,
+    prepared_messages,
     requirement_points,
 )
 from r1_structured_script import StructuredScript, StructuredTopic
@@ -115,6 +116,7 @@ SELECT_TIMEOUT_SECONDS = 1.2
 SELECT_MAX_TOKENS = 60
 WORDING_FIRST_TOKEN_SECONDS = 2.0
 WORDING_MAX_TOKENS = 90
+PREPARED_MAX_TOKENS = 140  # the same question inside a small JSON object
 REACTION_RACE_SECONDS = 0.9  # unused since R3-A (no model-worded reactions); kept for importers
 ACK_AFTER_SECONDS = 2.6  # no audio this long after the commit: a fixed S-ACK first
 JUDGE_STARTS_PER_ROW = 4  # speculative starts per answer row (plus one at the commit)
@@ -424,6 +426,27 @@ def parse_judge(raw: Any, answer: str = "", *, points: int = 0) -> dict[str, Any
         "thin": result.thin,
         "judge_fallback": result.fallback,
     }
+
+
+def accept_prepared(raw: Any, *, missing: Sequence[int], asked: Iterable[str]) -> tuple[str, str]:
+    """``(question, reason)``: a follow-up written while the judge read the same answer, or '' and why
+    not.  Its point must be one the judge calls missing; when nothing is missing it must have none
+    (one level deeper), so it never asks about a point already answered.  The caller has checked that
+    the judge read an answer, and runs its own checks on the words."""
+    data = _json_object(raw)
+    question = data.get("question") if data is not None else None
+    if data is None or "point" not in data or not isinstance(question, str) or not question.strip():
+        return "", "invalid"
+    point = data["point"]
+    if point is None:
+        agreed = not missing
+    else:
+        agreed = isinstance(point, int) and not isinstance(point, bool) and point in missing
+    if not agreed:
+        return "", "point"
+    if fold_reply(question) in {fold_reply(q) for q in asked}:
+        return "", "asked_before"
+    return question.strip(), "accepted"
 
 
 def parse_select(raw: Any, *, line_ids: Iterable[int]) -> SelectResult:
@@ -1345,6 +1368,35 @@ class Conductor:
             ),
             timeout=JUDGE_TIMEOUT_SECONDS,
             max_tokens=JUDGE_MAX_TOKENS,
+            key=judge_key(text),
+        )
+
+    def prepare_call(self, text: str) -> CallRequest | None:
+        """The follow-up to write while the judge reads ``text`` (None: no follow-up can come of it):
+        an answer on a main topic that may still get one, with nothing else awaited."""
+        state = self._current
+        if (
+            state is None or self._awaiting is not None or state.topic.block != "core"
+            or state.topic.kind not in ("competency", "open_ended")
+            or state.follow_ups >= self._follow_up_cap(state) or self._classify(text)[1] != "judge"
+        ):
+            return None
+        topic = state.topic
+        return CallRequest(
+            kind="prepared",
+            messages=prepared_messages(
+                role_name=self.script.role_name,
+                title=topic.title,
+                kind=topic.kind,
+                requirements=topic.requirements,
+                section_goal=topic.section_goal,
+                question=state.open_question,
+                asked=state.questions or [topic.question],
+                answers=[*state.answers, text],
+                last_answer=text,
+            ),
+            timeout=WORDING_FIRST_TOKEN_SECONDS,
+            max_tokens=PREPARED_MAX_TOKENS,
             key=judge_key(text),
         )
 
