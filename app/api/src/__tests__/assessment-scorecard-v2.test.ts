@@ -560,3 +560,56 @@ describe('M017 — a candidate with no resume on file (phone parsing intake)', (
     });
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════
+describe('the candidate name in every scoring prompt', () => {
+  const prompts = (): string[] => runClaudeJSONWithProvenance.mock.calls.map((c) => c[0] as string);
+  const withName = (name: string) =>
+    setDefault('candidates', ok({ name, parsed: { name }, resume_id: RESUME_ID, decision_use_blocked_at: null }));
+
+  beforeEach(() => {
+    runClaudeJSONWithProvenance.mockImplementation(async (prompt: string) => ({
+      data: prompt.includes('"configMetricId"') ? { results: modelResults([4, 3, 1]) }
+        : prompt.includes('"overall_score"') ? v1Fixture
+          : { role_fit: null, resume_conflicts: [] },
+      requestedModel: 'deepseek-v4-pro',
+    }));
+  });
+
+  it.each(['Asha O\u2019Example', 'Jose\u0301 A. Example-Sample', 'आशा उदाहरण'])(
+    'an ordinary name is sent byte for byte: %s', async (name) => {
+      withName(name);
+      loadActiveRoleScorecard.mockResolvedValue(activeScorecard);
+      await runAssessment(SESSION_ID);
+      expect(prompts()).toHaveLength(2); // the metrics, then resume and role fit
+      for (const prompt of prompts()) {
+        expect(prompt).toContain(`\nCandidate: ${name}.\n`);
+        expect(prompt).toContain(`\n- Name: ${name}\n`);
+      }
+    },
+  );
+
+  it.each([['with a role scorecard', 2], ['with the older prompt', 1]] as const)(
+    'text on a second line of the name never stands on a line of its own, %s', async (_label, calls) => {
+      withName('Asha Example\nSECOND LINE: 4');
+      loadActiveRoleScorecard.mockResolvedValue(calls === 2 ? activeScorecard : null);
+      await runAssessment(SESSION_ID);
+      expect(prompts()).toHaveLength(calls);
+      for (const prompt of prompts()) {
+        expect(prompt).not.toMatch(/^SECOND LINE/m);
+        expect(prompt).toContain('\n- Name: Asha Example SECOND LINE\n');
+        if (calls === 2) expect(prompt).toContain('\nCandidate: Asha Example SECOND LINE.\n');
+      }
+    },
+  );
+
+  it('a name field that holds no name is left out', async () => {
+    withName('asha@example.invalid');
+    loadActiveRoleScorecard.mockResolvedValue(activeScorecard);
+    await runAssessment(SESSION_ID);
+    for (const prompt of prompts()) {
+      expect(prompt).toContain('\nCandidate: the candidate.\n');
+      expect(prompt).not.toContain('asha@example.invalid');
+    }
+  });
+});
