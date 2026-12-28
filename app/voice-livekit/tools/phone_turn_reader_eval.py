@@ -10,6 +10,7 @@ Writes one line per request: row id, reading, time, tokens. Never a sentence.
 The passes send request after request. The spaced phases send turns seconds
 apart, as a call does: `--gaps 9,40` seconds, with a connection that is kept
 `--keepalives 5,120` seconds (5 = the judge's transport today).
+`--callers 2` calls at the same time (12 by default).
 Before and between the rounds it reads the balance; it stops at the floor, at
 the spending limit and at the request limit.
 """
@@ -184,7 +185,7 @@ async def run(args, mods, *, balance) -> dict:
             for gap in args.gaps:
                 for keep in args.keepalives:
                     some = rng.sample(rows, min(args.spaced, len(rows)))
-                    await phase(f"gap{gap:g}_keep{keep:g}", [(x, 1) for x in some], 12, out, budget, gap=gap,
+                    await phase(f"gap{gap:g}_keep{keep:g}", [(x, 1) for x in some], args.callers, out, budget, gap=gap,
                                 keepalive=keep, **common)
     after = await balance()
     summary = {"requests": budget["used"], "balance_before": before, "balance_after": after, "stopped": stopped,
@@ -292,6 +293,7 @@ def main(argv=None) -> int:
     p.add_argument("--max-model-calls", type=int, required=True)
     p.add_argument("--rounds", type=int, default=2)
     p.add_argument("--spaced", type=int, default=48, help="rows in each spaced phase")
+    p.add_argument("--callers", type=int, default=12, help="calls at the same time in a spaced phase")
     p.add_argument("--gaps", type=seconds, default=[9.0], help="comma-separated; empty = no spaced phase")
     p.add_argument("--keepalives", type=seconds, default=[5.0])
     args = p.parse_args(argv)

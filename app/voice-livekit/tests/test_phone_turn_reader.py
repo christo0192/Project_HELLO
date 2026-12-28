@@ -153,7 +153,7 @@ class TestMeasuringTool(unittest.TestCase):
             source = Path(folder) / "rows.json"
             source.write_text(json.dumps({"rows": rows, "prompts": prompts or {}}), encoding="utf-8")
             args = SimpleNamespace(turn_reader_eval=source, reader_prompts=None, out=Path(folder) / "out",
-                                   max_model_calls=limit, rounds=2, spaced=3, gaps=[0.01], keepalives=[5.0, 120.0])
+                                   max_model_calls=limit, rounds=2, spaced=3, callers=2, gaps=[0.01], keepalives=[5.0, 120.0])
             left = iter(balances)
             fake, kept = Fake(content), []
 
