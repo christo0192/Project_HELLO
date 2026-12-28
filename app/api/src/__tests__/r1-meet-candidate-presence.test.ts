@@ -71,6 +71,8 @@ describe('who is in the call, replayed in event-time order', () => {
     ['a repeated join, then one leave', [['join', 5, 10], ['join', 5, 12], ['leave', 5, 60]], left(60)],
     ['a leave whose join never came: not clear', [['leave', 5, 60]], null],
     ['a row with no id says nothing', [['join', 5, 10], ['leave', null, 60]], present(10)],
+    ['a second person without an id: their leave cannot be matched, so never "left"', [['join', 5, 10], ['join', null, 50], ['leave', 5, 60], ['leave', null, 70]], present(60, true)],
+    ['a person without an id joined, told late: it undoes the left', [['join', 5, 10], ['leave', 5, 60], ['join', null, 50]], present(60, true)],
     ['a leave with no time counts where it was delivered, but has no time to give', [['join', 5, 10], ['leave', 5, null]], null],
     ['a rejoin with no time takes the time of the row before it', [['join', 5, 10], ['leave', 5, 60], ['join', 6, null]], present(60, true)],
     ['no row has a time: nothing to give', [['join', 5, null]], null],
@@ -78,6 +80,13 @@ describe('who is in the call, replayed in event-time order', () => {
   ];
   it.each(table)('%s', (_label, events, expected) => {
     expect(state(events)).toEqual(expected);
+  });
+
+  it('a bot without an id (a notetaker) is nobody', () => {
+    const rows = ([['join', 5, false, 10], ['join', null, true, 50], ['leave', 5, false, 60]] as const).map(([type, id, isBot, second]) => ({
+      type, participantId: id, isBot, isHost: false, occurredAt: iso(T0 + second * SEC),
+    }));
+    expect(r1MeetCandidatePresence([...rows].reverse(), BOT)).toEqual(left(60));
   });
 
   it('the bot itself is never the candidate', () => {

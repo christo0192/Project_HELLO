@@ -45,7 +45,7 @@ export interface R1MeetCandidatePresenceDeps {
   push(sessionId: string, attributes: Readonly<Record<string, string>>): Promise<R1MeetMediaPushAnswer>;
 }
 
-type PresenceEvent = Pick<R1MeetParticipantEventRow, 'type' | 'participantId' | 'isHost' | 'occurredAt'>;
+type PresenceEvent = Pick<R1MeetParticipantEventRow, 'type' | 'participantId' | 'isBot' | 'isHost' | 'occurredAt'>;
 
 /** Oldest first by Recall's time; equal times in delivery order; a row with no time stays where it was delivered. */
 function inEventOrder(newestDeliveryFirst: readonly PresenceEvent[]): { event: PresenceEvent; atMs: number | null }[] {
@@ -70,7 +70,8 @@ function inEventOrder(newestDeliveryFirst: readonly PresenceEvent[]): { event: P
  *  - somebody who counts is there: in. Of several, any may be the candidate;
  *  - nobody, and one was there before: left, at the time of the leave that emptied the call.
  * An `in` carries the time of the newest row of anybody, so it is never older than a `left` that fewer
- * rows gave. A leave without any join is otherwise ignored: nothing says they are not back.
+ * rows gave. A leave without any join is otherwise ignored: nothing says they are not back. A join without
+ * an id (not a bot's) is somebody whose leave cannot be matched: never `left` after it.
  */
 export function r1MeetCandidatePresence(
   events: readonly PresenceEvent[],
@@ -78,13 +79,20 @@ export function r1MeetCandidatePresence(
 ): R1MeetCandidatePresence | null {
   const here = new Map<number, boolean>(); // participant id -> is the Meet host
   let guestSeen = false;
+  let unmatched = false;
   let someoneLeft = false;
   let newestMs: number | null = null;
   let emptiedMs: number | null = null;
   const counting = (): number => [...here.values()].filter((host) => !guestSeen || !host).length;
   for (const { event, atMs } of inEventOrder(events)) {
     const id = event.participantId;
-    if (id === null || id === botParticipantId) continue;
+    if (id === botParticipantId && id !== null) continue;
+    if (id === null) {
+      if (event.type === 'leave' || event.isBot === true) continue;
+      unmatched = true;
+      newestMs = atMs ?? newestMs;
+      continue;
+    }
     newestMs = atMs ?? newestMs;
     if (event.type === 'join') {
       if (here.has(id)) continue;
@@ -98,7 +106,7 @@ export function r1MeetCandidatePresence(
     someoneLeft ||= after < before;
     if (after === 0 && before > 0) emptiedMs = atMs;
   }
-  const state = counting() > 0 ? 'in' : 'left';
+  const state = unmatched || counting() > 0 ? 'in' : 'left';
   const at = state === 'in' ? newestMs : emptiedMs;
   if (at === null || (state === 'left' && !someoneLeft)) return null;
   return Object.freeze({ state, atMs: at, someoneLeft });
