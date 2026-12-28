@@ -192,6 +192,7 @@ import {
   queueR1MeetMediaSync,
   runR1MeetMediaEvent,
 } from './media.js';
+import { pushR1MeetCandidatePresence, r1MeetCandidatePresence } from './candidate-presence.js';
 import { R1_MEET_CONFLICT } from './schedule-handler.js';
 import { runR1IntegrityParticipantEvent } from './integrity/participant.js';
 import { queueR1IntegrityPrewakeIfOwed } from './integrity/prewake.js';
@@ -1027,6 +1028,26 @@ async function integrityParticipantEvent(
   });
 }
 
+/**
+ * Tell the session's room whether the candidate is still in the call (candidate-presence.ts), after the
+ * job's own step and without changing its result. Only for a call in progress. A Recall failure of the
+ * own-participant rule says nothing (not clear who is the bot); a failed push throws, so the job is
+ * retried and pushes the state the rows hold then.
+ */
+async function candidatePresenceEvent(
+  deps: R1MeetFlowDeps,
+  job: R1MeetRecallEventJob,
+  booking: R1MeetBooking,
+  meta: R1MeetJobMeta,
+): Promise<void> {
+  const ports = deps.candidatePresence;
+  if (ports === undefined || booking.status !== 'in_call' || booking.sessionId === null) return;
+  const own = await botParticipantOf(deps, job.recallBotId, await deps.store.participantEvents(job.recallBotId), meta);
+  if ('result' in own) return;
+  await pushR1MeetCandidatePresence(ports, booking.sessionId, async () =>
+    r1MeetCandidatePresence(await deps.store.participantEvents(job.recallBotId), own.id));
+}
+
 /** `recall_event` (S03): one bot status change or participant event (D-S06-22..25, 28). */
 export const r1MeetRecallEventDefinition: R1MeetJobDefinition<R1MeetRecallEventJob> = Object.freeze({
   kind: 'recall_event',
@@ -1047,6 +1068,7 @@ export const r1MeetRecallEventDefinition: R1MeetJobDefinition<R1MeetRecallEventJ
       // it never throws and never changes this job's step or result.
       if (job.participant !== null && (job.eventType === 'participant_events.join' || job.eventType === 'participant_events.leave')) {
         await integrityParticipantEvent(deps, job, match.booking);
+        await candidatePresenceEvent(deps, job, match.booking, meta);
       }
       // M044 S03 (dark): the booking's own bot is joining or recording, and no wake of the integrity
       // watcher is recorded for it: wake it now. Reads the switch first and returns at once, reading

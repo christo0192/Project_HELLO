@@ -46,6 +46,7 @@ import type { R1MeetCalendarDeps } from './calendar-sync.js';
 import type { R1MeetAshbyTagDeps } from './ashby-booked-tag.js';
 import type { R1MeetMultiHumanPolicy } from './config.js';
 import type { R1MeetFeedbackDeps } from './feedback.js';
+import type { R1MeetCandidatePresenceDeps } from './candidate-presence.js';
 import type { R1MeetMediaDeps } from './media.js';
 import type { R1IntegrityMeetDeps } from './integrity/participant.js';
 import {
@@ -147,6 +148,12 @@ export interface R1MeetFlowDeps {
    * absent, a media event or `media_sync` job with the switch on throws `r1_meet_media_unwired`.
    */
   readonly media?: R1MeetMediaDeps;
+  /**
+   * Tells the session's room that the candidate left the call or is back (candidate-presence.ts): the
+   * same LiveKit attribute push, whatever the switches say. Optional so the older flows and harnesses
+   * behave unchanged: absent = nothing is told.
+   */
+  readonly candidatePresence?: R1MeetCandidatePresenceDeps;
   /**
    * The integrity watcher's ports (M044 S02, `integrity/participant.ts`): the integrity store and the
    * same LiveKit attribute push. Optional so the older flows and harnesses compile unchanged; read
