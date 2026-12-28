@@ -82,8 +82,11 @@ def build_r1_llm(
     *,
     temperature: float = LEARNER_TEMPERATURE,
     max_tokens: int = DEFAULT_MAX_TOKENS,
+    client: Any = None,
 ) -> Any:
-    """Build the isolated OpenAI-compatible client with one retry below R1's wall clock."""
+    """Build the isolated OpenAI-compatible client with one retry below R1's wall clock.
+
+    ``client``: the connections of another client built here, borrowed (never closed by this one)."""
     config = r1_llm_config(environ, temperature=temperature, max_tokens=max_tokens)
     try:
         import httpx
@@ -94,6 +97,7 @@ def build_r1_llm(
         **config,
         timeout=httpx.Timeout(connect=5.0, read=10.0, write=5.0, pool=5.0),
         max_retries=1,
+        **({} if client is None else {"client": client}),
     )
 
 

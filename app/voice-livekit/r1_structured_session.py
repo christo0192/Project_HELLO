@@ -350,6 +350,7 @@ class R1StructuredInterview(HeldAnswers, CandidateLeft, _base.R1Interview):
             self._st_fallback_replies.add(reply_key)  # fixed words: not a model turn for the audit
         self._st_reply_spoken[reply_key] = (spoken, model)
         if spoken and self._st_sdk_owns(move):  # never a stale follow-up (a deadline, a new decision)
+            self._st_log_path(move, "second_call" if model else "fallback")
             yield spoken
 
     @staticmethod
@@ -361,6 +362,11 @@ class R1StructuredInterview(HeldAnswers, CandidateLeft, _base.R1Interview):
         async for chunk in stream:
             parts.append(_base.delta_text(chunk))
         return "".join(parts)
+
+    @staticmethod
+    def _st_log_path(move: WordMove, path: str) -> None:
+        """One event per worded reply: where its words came from (never the words)."""
+        _log.info("unknown_event", error_type="r1_structured_words", error_category=path, schema=move.move)
 
     def _st_guarded(self, raw: Any, move: str) -> str:
         """R3-B, then the guard: a leading acknowledgement ("Got it.", "Okay,") is stripped; a second
@@ -855,6 +861,11 @@ class R1StructuredInterview(HeldAnswers, CandidateLeft, _base.R1Interview):
             self._st_last_voice = asyncio.get_running_loop().time()
             self._st_speculate()
 
+    def _on_user_input_transcribed(self, event: Any) -> None:
+        super()._on_user_input_transcribed(event)
+        if getattr(event, "is_final", False) and self._user_state != "speaking":
+            self._st_speculate()  # the words came after the end of the speech: do not wait for the commit
+
     def _st_speculate(self) -> None:
         """Design 5.5.2: start the judge when the candidate stops speaking, keyed by the row's text
         so far, at most ``JUDGE_STARTS_PER_ROW`` times per answer row (plus once at the commit)."""
@@ -928,7 +939,12 @@ class R1StructuredInterview(HeldAnswers, CandidateLeft, _base.R1Interview):
             from r1_llm import build_r1_llm
 
             temperature, max_tokens = _CLIENTS[kind]
-            client = self._st_clients[kind] = build_r1_llm(temperature=temperature, max_tokens=max_tokens)
+            # On the session LLM's own connections: the SDK words the follow-ups on it, and the judge
+            # that runs before each of them keeps them open (a first call on a new one is slower).
+            shared = getattr(getattr(self.session, "llm", None), "_client", None)
+            client = self._st_clients[kind] = build_r1_llm(
+                temperature=temperature, max_tokens=max_tokens, **({} if shared is None else {"client": shared})
+            )
         return client
 
     async def _st_attribute_last_words(self) -> None:
@@ -1783,6 +1799,7 @@ class R1StructuredInterview(HeldAnswers, CandidateLeft, _base.R1Interview):
             return None
         if messages is None and move.clarify:
             self._st_log_clarify(move, "unavailable")  # only a clarification that is still spoken (review)
+        self._st_log_path(move, "second_call" if model else "fallback")
         if not spoken:
             spoken = _fallback_text(move.fallback)
         heard = await self._st_play(spoken, interruptible=True,

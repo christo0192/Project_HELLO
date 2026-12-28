@@ -487,6 +487,20 @@ class ForbiddenWatch:
         sys.setprofile(self._previous)
 
 
+@contextlib.contextmanager
+def capture_structured_logs():
+    """Every line the structured session logs, as parsed dicts."""
+    import r1_structured_session
+
+    lines: list[dict[str, Any]] = []
+    with mock.patch.object(r1_structured_session._log, "_writer", lambda raw: lines.append(json.loads(raw))):
+        yield lines
+
+
+def word_paths(lines: list[dict[str, Any]]) -> list[str]:
+    return [line["error_category"] for line in lines if line.get("error_type") == "r1_structured_words"]
+
+
 # =================================================================================================
 # A writer that also records the ledger post.
 # =================================================================================================
@@ -1048,10 +1062,10 @@ class TestOutcomes(StructuredSim):
 
 
 # =================================================================================================
-# 5. The judge starts at most twice per answer, plus once at the commit (M11).
+# 5. The judge starts at most four times per answer, plus once at the commit (M11; 2 until 2026-12-28).
 # =================================================================================================
 class TestTheJudgeCap(StructuredSim):
-    async def test_a_long_answer_with_ten_finals_starts_the_judge_at_most_three_times(self) -> None:
+    async def test_a_long_answer_with_ten_finals_starts_the_judge_at_most_five_times(self) -> None:
         patcher = mock.patch.dict(os.environ, {"R1_LEXY_SMALL_TALK": "off", "R1_LEXY_READ_ALOUD": "off"})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -1075,7 +1089,81 @@ class TestTheJudgeCap(StructuredSim):
         await self.settle()
         calls = len(self.model.judge_calls()) - before
         self.assertGreaterEqual(calls, 1, "the judge never ran")
-        self.assertLessEqual(calls, 3, f"the judge started {calls} times for one answer")
+        self.assertLessEqual(calls, 5, f"the judge started {calls} times for one answer")
+
+    async def asked(self) -> SimpleNamespace:
+        patcher = mock.patch.dict(os.environ, {"R1_LEXY_SMALL_TALK": "off", "R1_LEXY_READ_ALOUD": "off"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.core = [topic(), topic()]
+        self.ctx_structured = structured_context(core=self.core)
+        sim = await self.boot(meet=False)
+        await self.until_said(sim, lambda t: self.core[0]["question"] in t)
+        await self.tick(sim, 1)
+        return sim
+
+    async def test_words_that_arrive_after_they_stopped_start_the_judge_before_the_commit(self) -> None:
+        """Owner call 2026-12-28: the final often comes after the end of speech; the judge waited for
+        the commit."""
+        sim = await self.asked()
+        before = len(self.model.judge_calls())
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state="speaking", new_state="listening"))
+        self.candidate_said.append(ANSWER)
+        sim.session.emit("user_input_transcribed", final_event(ANSWER))
+        await self.settle()
+        self.assertEqual(len(self.model.judge_calls()) - before, 1)
+        with contextlib.suppress(r1_session.StopResponse):
+            await sim.session.agent.on_user_turn_completed(None, SimpleNamespace(text_content=ANSWER, id="msg_late"))
+        await self.settle()
+        self.assertEqual(len(self.model.judge_calls()) - before, 1)  # the commit used that reading
+
+    async def test_words_that_arrive_while_they_still_speak_do_not_start_it(self) -> None:
+        sim = await self.asked()
+        before = len(self.model.judge_calls())
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))
+        self.candidate_said.append(ANSWER)
+        sim.session.emit("user_input_transcribed", final_event(ANSWER))
+        await self.settle()
+        self.assertEqual(len(self.model.judge_calls()), before)
+
+
+class TestTheCallsShareOneConnection(StructuredSim):
+    """Owner call 2026-12-28: the first follow-up waited 1.5 s, the later ones 0.3 and 1.0 s: its client
+    had never been used.  The structured calls now go out on the session LLM's own connections, which
+    word the follow-ups, so the judge that runs before every follow-up keeps them warm."""
+
+    async def test_every_kind_is_built_on_the_session_llms_connections(self) -> None:
+        self.ctx_structured = structured_context()
+        sim = await self.boot(meet=False)
+        pool, built = object(), []
+
+        def build(*_a: Any, **kwargs: Any) -> Any:
+            built.append(kwargs)
+            return SimpleNamespace(aclose=lambda: None)
+
+        for llm, expected in ((SimpleNamespace(_client=pool), pool), (None, None)):
+            sim.interview._st_clients.clear()
+            built.clear()
+            sim.session.llm = llm
+            with mock.patch.object(r1_llm, "build_r1_llm", build):
+                for kind in ("judge", "wording"):
+                    sim.interview._st_client(kind)
+            self.assertEqual([kwargs.get("client") for kwargs in built], [expected, expected])
+            self.assertNotEqual(built[0]["temperature"], built[1]["temperature"])
+
+    async def test_a_borrowed_client_is_used_and_never_closed(self) -> None:
+        try:
+            import livekit.plugins.openai  # noqa: F401
+        except ImportError:
+            self.skipTest("the SDK plugin is not installed")
+        env = {"DEEPSEEK_API_KEY": "test"}
+        owner = r1_llm.build_r1_llm(env)
+        borrower = r1_llm.build_r1_llm(env, max_tokens=5, client=owner._client)
+        self.assertIs(borrower._client, owner._client)
+        await borrower.aclose()
+        self.assertFalse(owner._client.is_closed())
+        await owner.aclose()
 
 
 # =================================================================================================
@@ -1236,6 +1324,23 @@ class TestTheModelStreamIsGuarded(StructuredSim):
         source = (HERE / "r1_structured_prompts.py").read_text(encoding="utf-8").lower()
         self.assertRegex(source, r"(exactly|only) one question")
         self.assertRegex(source, r"no (opening )?acknowledg")
+
+    async def test_every_worded_reply_logs_once_where_its_words_came_from(self) -> None:
+        for raw, path in (("What did you build next?", "second_call"),
+                          ("We can offer you a good salary, does that work for you?", "fallback")):
+            with self.subTest(path=path, spoken_by="the SDK"):
+                sim, msg_id = await self.worded_turn()
+                with capture_structured_logs() as lines:
+                    await self.stream(sim, msg_id, raw)
+                self.assertEqual(word_paths(lines), [path])
+                await self.stop(sim)
+            with self.subTest(path=path, spoken_by="the driver"):
+                sim, _msg_id = await self.worded_turn()
+                self.model.word_for = lambda _answer, raw=raw: raw
+                with capture_structured_logs() as lines:
+                    await self.tick(sim, 10)  # the SDK never replied: the driver words it
+                self.assertEqual(word_paths(lines), [path])
+                await self.stop(sim)
 
     async def test_pay_proposals_never_reach_the_candidate(self) -> None:
         sim, msg_id = await self.worded_turn()

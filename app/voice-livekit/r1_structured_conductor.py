@@ -117,7 +117,7 @@ WORDING_FIRST_TOKEN_SECONDS = 2.0
 WORDING_MAX_TOKENS = 90
 REACTION_RACE_SECONDS = 0.9  # unused since R3-A (no model-worded reactions); kept for importers
 ACK_AFTER_SECONDS = 2.6  # no audio this long after the commit: a fixed S-ACK first
-JUDGE_STARTS_PER_ROW = 2  # speculative starts per answer row (plus one at the commit)
+JUDGE_STARTS_PER_ROW = 4  # speculative starts per answer row (plus one at the commit)
 # R3-C: a topic's own time budget, checked at a turn boundary (warm-ups and must-have checks too).
 TOPIC_BUDGET_FACTOR = 1.5
 TOPIC_BUDGET_MIN_SECONDS = 45.0
