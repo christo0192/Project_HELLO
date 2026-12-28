@@ -23,6 +23,7 @@ import contextlib
 import json
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -891,6 +892,324 @@ class HeldYesOnAMustHave(HeldHelpers, StructuredSim, IntegritySim):
         self.assertEqual(self.asked(sim, mark), [self.topics[0]["question"]])
         state = sim.interview._conductor.current_topic
         self.assertEqual((state.live_gate, state.answers), (None, []))
+
+
+# =================================================================================================
+# Part 5. The candidate leaves the Meet call; the bridge stays (owner call 2026-12-28, fault 3).
+# =================================================================================================
+class LeaveHelpers(HeldHelpers):
+    """The API's attribute on the bridge participant.  Recall's event times are wall-clock."""
+
+    def tell(self, sim: SimpleNamespace, state: str, ago: float = 0.0, emit: bool = True) -> None:
+        sim.told = max(getattr(sim, "told", 0) + 1, int((time.time() - ago) * 1000))
+        sim.bridge.attributes["r1_meet_candidate"] = f"{state}:{sim.told}"
+        if emit:
+            sim.ctx.room.emit("participant_attributes_changed", {}, sim.bridge)
+
+    async def boot_call(self) -> SimpleNamespace:
+        return await self.boot_face("on", session="queue")  # type: ignore[attr-defined]
+
+    def rejoins(self, sim: SimpleNamespace) -> int:
+        return self.said(sim).count(self.render(sim, "L-REJOIN"))  # type: ignore[attr-defined]
+
+
+class TheCandidateLeavesTheCall(LeaveHelpers, StructuredSim, FaceCase):
+    async def test_left_pauses_and_nothing_more_is_said_until_they_are_back(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left")
+        await self.tick(sim, 2)
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_DISCONNECTED)
+        before = len(sim.transcript)
+        await self.tick(sim, 60)
+        self.assertEqual(sim.transcript[before:], [])
+        self.tell(sim, "in")
+        await self.tick(sim, 4)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+        self.assertEqual(self.rejoins(sim), 1)
+        self.assertEqual(self.asked(sim, before), [self.topics[0]["question"]])
+
+    async def test_ninety_seconds_from_the_leave_end_the_interview_as_candidate_left(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left", ago=8)
+        await self.tick(sim, 80, step=10)
+        self.assertFalse(sim.early_ends)
+        await self.tick(sim, 3)
+        self.assertEqual(sim.early_ends[0][0], "candidate_left")
+
+    async def test_the_age_of_the_leave_is_at_most_ten_seconds(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left", ago=3600)
+        await self.tick(sim, 78, step=13)
+        self.assertFalse(sim.early_ends)
+        await self.tick(sim, 5)
+        self.assertEqual(sim.early_ends[0][0], "candidate_left")
+
+    async def test_a_return_just_before_the_ninety_seconds_goes_on(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left")
+        await self.tick(sim, 88, step=11)
+        self.tell(sim, "in")
+        await self.tick(sim, 5)
+        self.assertFalse(sim.early_ends)
+        self.assertEqual(self.rejoins(sim), 1)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+
+    async def test_the_line_she_is_saying_is_cut_and_said_again_after_the_return(self) -> None:
+        self.quiet()
+        first = topic(question="Can you walk me through the last model you put into production?")
+        self.topics = [first, topic()]
+        self.ctx_structured = structured_context(core=self.topics)
+        sim = await self.boot_call()
+        sim.session.held.add(first["question"])
+        await self.reach(sim, R1Phase.CORE)
+        for _ in range(40):
+            if sim.session.current_speech is not None and sim.session.current_speech.text == first["question"]:
+                break
+            await self.tick(sim, 1)
+        self.assertEqual(sim.session.current_speech.text, first["question"])
+        sim.session.held.clear()
+        cuts = sim.session.interrupts
+        self.tell(sim, "left")
+        await self.settle()
+        self.assertEqual(sim.session.interrupts, cuts + 1)
+        self.assertIsNone(sim.session.current_speech)
+        await self.tick(sim, 3)
+        mark = len(sim.transcript)
+        self.tell(sim, "in")
+        await self.tick(sim, 4)
+        self.assertEqual(self.asked(sim, mark), [first["question"]])
+
+    async def test_left_in_a_hold_ends_the_hold_and_the_wait_begins(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.send(sim, "absent", episode="8-1")
+        await self.tick(sim, 2, step=0.5)
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_MEDIA)
+        self.tell(sim, "left")
+        await self.tick(sim, 3)
+        before = len(sim.transcript)
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_DISCONNECTED)
+        for _ in range(8):
+            self.send(sim, "absent", episode="8-1")  # an empty chair is no news
+            await self.tick(sim, 4)
+        self.assertEqual(sim.transcript[before:], [])
+        self.send(sim, "present", episode="8-1")
+        self.tell(sim, "in")
+        await self.tick(sim, 5)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+        self.assertEqual(self.rejoins(sim), 1)
+
+    async def test_left_as_she_closes_is_ignored_and_the_goodbye_is_said_whole(self) -> None:
+        self.quiet()
+        self.topics = [topic()]
+        self.ctx_structured = structured_context(core=self.topics)
+        sim = await self.boot_call()
+        await self.reach(sim, R1Phase.CORE)
+        goodbye = self.render(sim, "L-CLOSE")
+        sim.session.held.add(goodbye)
+        for _ in range(12):
+            if sim.session.current_speech is not None and sim.session.current_speech.text == goodbye:
+                break
+            await self.says(sim, ANSWER if sim.interview.machine.phase is R1Phase.CORE else "No, that is all from me.")
+            await self.tick(sim, 6)
+        self.assertEqual(sim.session.current_speech.text, goodbye)
+        cuts = sim.session.interrupts
+        self.tell(sim, "left")
+        await self.settle()
+        self.assertEqual(sim.session.interrupts, cuts)
+        sim.session.release()
+        await self.tick(sim, 5)
+        self.assertEqual(sim.early_ends[0][0], "complete")
+
+    async def test_the_last_words_of_somebody_who_left_do_not_bring_them_back(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.speaking(sim)
+        await self.tick(sim, 3)
+        self.tell(sim, "left")
+        self.final(sim, SHORT)
+        self.silent(sim)
+        await self.commit(sim, SHORT)
+        mark = len(sim.transcript)
+        await self.tick(sim, 30)
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_DISCONNECTED)
+        self.assertEqual(sim.transcript[mark:], [])
+
+    async def test_new_speech_after_left_means_somebody_is_there(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left")
+        await self.tick(sim, 5)
+        self.speaking(sim)
+        await self.tick(sim, 1)
+        self.assertIs(sim.interview.machine.phase, R1Phase.PAUSED_DISCONNECTED)  # a noise is not enough
+        mark = len(sim.transcript)
+        self.final(sim, SHORT)
+        self.silent(sim)
+        await self.commit(sim, SHORT)
+        await self.tick(sim, 5)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+        self.assertEqual(self.rejoins(sim), 1)
+        self.assertEqual(len(self.asked(sim, mark)), 1)
+
+    async def test_a_bridge_that_reconnects_does_not_bring_the_candidate_back(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left")
+        await self.tick(sim, 10)
+        sim.ctx.room.emit("participant_disconnected", sim.bridge)
+        await self.tick(sim, 2)
+        sim.bridge.attributes = {}
+        sim.ctx.room.emit("participant_connected", sim.bridge)
+        before = len(sim.transcript)
+        await self.tick(sim, 60)
+        self.assertEqual(sim.transcript[before:], [])
+        await self.tick(sim, 20)
+        self.assertEqual(sim.early_ends[0][0], "candidate_left")  # one grace, not two
+
+    async def test_the_bridge_reconnects_and_then_they_are_back_once(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "left")
+        await self.tick(sim, 10)
+        sim.ctx.room.emit("participant_disconnected", sim.bridge)
+        sim.ctx.room.emit("participant_connected", sim.bridge)
+        await self.tick(sim, 5)
+        self.tell(sim, "in")
+        await self.tick(sim, 10)
+        self.assertEqual(self.rejoins(sim), 1)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+
+    async def test_an_older_left_never_overwrites_a_newer_in(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.tell(sim, "in")
+        mark = len(sim.transcript)
+        sim.bridge.attributes["r1_meet_candidate"] = f"left:{sim.told - 1}"
+        sim.ctx.room.emit("participant_attributes_changed", {}, sim.bridge)
+        for junk in ("left", "left:", "gone:99999999999999", f"left:{sim.told + 5}x", 7):
+            sim.bridge.attributes["r1_meet_candidate"] = junk
+            sim.ctx.room.emit("participant_attributes_changed", {}, sim.bridge)
+        await self.tick(sim, 2)
+        self.assertIs(sim.interview.machine.phase, R1Phase.CORE)
+        self.assertEqual(sim.transcript[mark:], [])
+
+    async def test_a_quick_leave_and_return_still_gets_the_welcome_and_the_question(self) -> None:
+        sim = await self.core(self.boot_call)
+        mark = len(sim.transcript)
+        self.tell(sim, "left")
+        self.tell(sim, "in")
+        await self.tick(sim, 5)
+        self.assertEqual(self.rejoins(sim), 1)
+        self.assertEqual(self.asked(sim, mark), [self.topics[0]["question"]])
+
+    async def test_no_model_reply_is_spoken_to_an_empty_room(self) -> None:
+        sim = await self.core(self.boot_call)
+        self.model.judge_for = lambda _a: {**self.model.default_judge(ANSWER), "missing": [1], "next": "follow_up"}
+        self.speaking(sim)
+        await self.tick(sim, 2)
+        self.final(sim, ANSWER)
+        self.silent(sim)
+        self.tell(sim, "left")
+        with self.assertRaises(r1_session.StopResponse):  # the SDK is given no reply to generate
+            await sim.session.agent.on_user_turn_completed(None, SimpleNamespace(text_content=ANSWER, id="msg_left"))
+        mark = len(sim.transcript)
+        await self.tick(sim, 20)
+        self.assertEqual(sim.transcript[mark:], [])
+
+
+class TheCandidateLeavesInTheOpening(LeaveHelpers, StructuredSim, FaceCase):
+    def opening(self, **switches: str) -> None:
+        patcher = mock.patch.dict(os.environ, {**QUIET_OPENING, **switches})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.topics = [topic(), topic()]
+        self.ctx_structured = structured_context(core=self.topics, small_talk=True)
+
+    async def test_left_before_the_worker_joined_waits_and_then_opens_normally(self) -> None:
+        self.opening()
+        seen: list[Any] = []
+        original = R1Interview._seed_candidate_from_room
+
+        def seed(interview: Any) -> None:
+            for bridge in interview.ctx.room.remote_participants.values():
+                bridge.attributes["r1_meet_candidate"] = f"left:{int(time.time() * 1000)}"
+            seen.append(interview)
+            original(interview)
+
+        with mock.patch.object(R1Interview, "_seed_candidate_from_room", seed):
+            sim_task = asyncio.ensure_future(self.boot_call())
+            for _ in range(50):
+                await asyncio.sleep(0.01)
+            self.assertFalse(sim_task.done(), "she started for an empty room")
+            interview = seen[0]
+            bridge = next(iter(interview.ctx.room.remote_participants.values()))
+            bridge.attributes["r1_meet_candidate"] = f"in:{int(time.time() * 1000) + 5000}"
+            interview.ctx.room.emit("participant_attributes_changed", {}, bridge)
+            sim = await sim_task
+        await self.reach(sim, R1Phase.CORE)
+        self.assertEqual(self.rejoins(sim), 0)
+        self.assertEqual(self.said(sim)[0], self.render(sim, "L-OPEN-HI"))
+
+    async def left_during(self, line_of: Any, **switches: str) -> None:
+        self.opening(**switches)
+        sim = await self.boot_call()
+        for _ in range(60):
+            if any(line_of(text) for text in self.said(sim)):
+                break
+            await self.tick(sim, 0.5, step=0.5)
+        else:
+            self.fail(f"never said: {self.said(sim)}")
+        self.tell(sim, "left")
+        await self.tick(sim, 3)
+        mark = len(sim.transcript)
+        await self.tick(sim, 50)
+        self.assertEqual(sim.transcript[mark:], [])
+        self.assertFalse(sim.early_ends)
+        self.tell(sim, "in")
+        await self.tick(sim, 3)
+        self.assertEqual(self.rejoins(sim), 1)
+        self.tell(sim, "left")
+        await self.tick(sim, 95)
+        self.assertEqual(sim.early_ends[0][0], "candidate_left")
+
+    async def test_left_in_the_small_talk(self) -> None:
+        await self.left_during(lambda text: text in r1_script.SMALL_TALK_QUESTIONS, R1_LEXY_SMALL_TALK="on")
+
+    async def test_left_in_the_read_aloud(self) -> None:
+        await self.left_during(lambda text: "read" in text.lower(), R1_LEXY_READ_ALOUD="on")
+
+    async def test_left_during_the_hello_says_no_other_line_until_they_are_back(self) -> None:
+        self.opening(R1_LEXY_SMALL_TALK="on")
+        original = R1Interview._start_text
+        told: list[bool] = []
+
+        def start(interview: Any, text: str, **kwargs: Any) -> Any:
+            handle = original(interview, text, **kwargs)
+            if kwargs.get("marker") == "L-OPEN-HI" and not told:
+                told.append(True)
+                bridge = next(iter(interview.ctx.room.remote_participants.values()))
+                bridge.attributes["r1_meet_candidate"] = f"left:{int(time.time() * 1000)}"
+                interview.ctx.room.emit("participant_attributes_changed", {}, bridge)
+            return handle
+
+        with mock.patch.object(R1Interview, "_start_text", start):
+            sim = await self.boot_call()
+            await self.tick(sim, 40)
+        self.assertEqual(self.said(sim), [self.render(sim, "L-OPEN-HI")])
+        self.tell(sim, "in")
+        await self.tick(sim, 3)
+        self.assertEqual(self.said(sim)[1], self.render(sim, "L-REJOIN"))
+        self.assertIn(self.said(sim)[2], r1_script.SMALL_TALK_QUESTIONS)
+
+
+class TheRolePlayIgnoresTheLeave(LeaveHelpers, FaceCase):
+    async def test_the_attribute_changes_nothing_in_a_role_play(self) -> None:
+        for media in ("off", "on"):
+            with self.subTest(media=media):
+                sim = await self.boot(media, mic="on", cam="on")
+                await self.in_icebreaker(sim)
+                cuts, before = sim.session.interrupts, list(sim.transcript)
+                self.tell(sim, "left")
+                await self.tick(sim, 2)
+                self.assertTrue(sim.interview._candidate_present)
+                self.assertFalse(sim.interview._candidate_departed)
+                self.assertIs(sim.interview.machine.phase, R1Phase.ICEBREAKER)
+                self.assertEqual((sim.session.interrupts, sim.transcript), (cuts, before))
 
 
 if __name__ == "__main__":

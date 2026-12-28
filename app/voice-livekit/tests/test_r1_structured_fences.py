@@ -28,9 +28,10 @@ import observability  # noqa: E402
 # Design 5.1, the module table.
 EXPECTED = {
     "r1_structured_script", "r1_structured_conductor", "r1_structured_estimate", "r1_structured_lines",
-    "r1_structured_prompts", "r1_structured_guard", "r1_structured_held", "r1_structured_session",
+    "r1_structured_prompts", "r1_structured_guard", "r1_structured_held", "r1_structured_left",
+    "r1_structured_session",
 }
-PURE = EXPECTED - {"r1_structured_held", "r1_structured_session"}
+PURE = EXPECTED - {"r1_structured_held", "r1_structured_left", "r1_structured_session"}
 LOG_METHODS = {"debug", "info", "warn", "warning", "error", "exception", "critical"}
 # Names that carry candidate speech, identity or a URL: never a log value (as in test_r1_fences).
 FORBIDDEN_VALUE_NAMES = {

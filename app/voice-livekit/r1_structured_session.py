@@ -80,6 +80,7 @@ from r1_structured_conductor import (
 from r1_structured_estimate import estimate_structured
 from r1_structured_guard import speakable_remainder, speech_guard, speech_word_count
 from r1_structured_held import TOPIC_PHASES, HeldAnswers
+from r1_structured_left import CandidateLeft
 from r1_structured_lines import LINES, UNINTERRUPTIBLE, placeholders, render
 from r1_structured_prompts import meaning_messages, reask_messages, wording_messages
 from r1_structured_script import StructuredScript, parse_structured_context
@@ -144,13 +145,14 @@ class _Spec:
     task: asyncio.Future[Any]
 
 
-class R1StructuredInterview(HeldAnswers, _base.R1Interview):
+class R1StructuredInterview(HeldAnswers, CandidateLeft, _base.R1Interview):
     """A structured interview on the role-play's session machinery (design 5.1, 5.2)."""
 
     def __init__(self, ctx: Any, context: dict[str, Any], session: Any, writer: Any, **kwargs: Any) -> None:
         runner: Runner | None = kwargs.pop("structured_runner", None)
         self._conductor: Conductor | None = None
         self._held_init()
+        self._left_init()
         super().__init__(ctx, context, session, writer, **kwargs)
         # Design 5.2 row 1 (m17): a structured interview is never staged, whatever the staged
         # role-play flag says.  R1.10: its own profile (the legacy one with the structured residency
@@ -322,7 +324,8 @@ class R1StructuredInterview(HeldAnswers, _base.R1Interview):
         """X1: the move is still owed AND it is the one the session handed to the SDK (the
         driver's give-up and a late SDK reply can never both speak it)."""
         conductor = self._conductor
-        return conductor is not None and self._st_sdk is move and conductor.is_current(move)
+        return conductor is not None and self._st_sdk is move and conductor.is_current(move) \
+            and not self._left_out()
 
     async def _st_worded_stream(self, move: WordMove, provider: Any, reply_key: int = 0) -> Any:
         messages = self._st_wording_messages(move)
@@ -721,7 +724,8 @@ class R1StructuredInterview(HeldAnswers, _base.R1Interview):
         finally:
             self._st_deciding = False
             self._st_wake()
-        if decided and conductor is not None and not self._exiting and self._stop_outcome() is None:
+        if decided and conductor is not None and not self._exiting and self._stop_outcome() is None \
+                and not self._left_out():
             owed = conductor.current_prompt()
             if len(owed) == 1 and isinstance(owed[0], WordMove) and conductor.is_current(owed[0]):
                 move = owed[0]
@@ -1180,8 +1184,9 @@ class R1StructuredInterview(HeldAnswers, _base.R1Interview):
                 return outcome
             self._seed_candidate_from_room()
             if not await self._wait_for_candidate(_base.NO_SHOW_SECONDS):
-                outcome = self._stop_outcome() or "no_show"
+                outcome = self._stop_outcome() or ("candidate_left" if self._left_out() else "no_show")
                 return await self._finish(outcome)
+            self._candidate_departed = False  # they left and came back before she began: no rejoin
             if not await self._activate():
                 outcome = "configuration_failed"
                 return await self._finish(outcome)
@@ -1242,7 +1247,8 @@ class R1StructuredInterview(HeldAnswers, _base.R1Interview):
         credited to S as today.  The TA's introduction and the agenda follow in ``start``."""
         assert self._conductor is not None and self._script is not None
         self._conductor.mark_first_line()
-        await self.say("L-OPEN-HI")
+        if await self._left_opening_wait():
+            await self.say("L-OPEN-HI")
         stop = self._stop_outcome()
         if stop is not None:
             return stop
@@ -1635,7 +1641,11 @@ class R1StructuredInterview(HeldAnswers, _base.R1Interview):
     async def _st_play(self, spoken: str, *, interruptible: bool, marker: str, model: bool = False) -> bool:
         """Speak one line and wait for its playout.  True when it was heard: played to its end, or
         cut by a face or identity hold that said it again itself.  A line cut by the candidate, or
-        by a hold that will not say it again, was not delivered (round 3 rule 2)."""
+        by a hold that will not say it again, was not delivered (round 3 rule 2).  Nothing is said
+        once the candidate has left the call (r1_structured_left): the line stays owed."""
+        self._st_last_cut_audio = False
+        if self._left_out() and not (self._conductor is not None and self._conductor.finished):
+            return False
         handle = self._start_text(spoken, interruptible=interruptible, marker=marker, voice=INTERVIEWER)
         handle_id = str(getattr(handle, "id", "") or "")
         if model and handle_id:
