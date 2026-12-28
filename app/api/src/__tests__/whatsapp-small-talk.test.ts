@@ -454,20 +454,21 @@ describe('N147: silence after "Calling you now" only for the call itself, and a 
   it.each(ONLY_THE_CALL)('H5: "%s": nothing more goes', async (q) => {
     // N27: "I'll call you soon" is no answer to "when?"
     const when = /when|what time|kab|कब/i.test(q);
-    for (const code of RINGING) expect([code, answeredByCall({ code, state: 'notice_sent', unanswered: [q] })]).toEqual([code, !(when && code.endsWith('_soon'))]);
+    for (const code of RINGING) expect([code, answeredByCall({ code, state: 'notice_sent', unanswered: [q] })]).toEqual([code, !(when && code !== 'tap_calling')]);
     expect(await tick('christy', 'tap_calling', [q], "I don't have that detail.")).toEqual([['finish']]);
   });
   it.each(['when will you call', 'kab call karoge', 'what time will you call', 'आप कब कॉल करेंगे?', 'ok, when will you call me?'])('N27: "%s" is silent only after "Calling you now", after "I\'ll call you soon" one answer goes', async (q) => {
-    for (const code of ['tap_calling', 'yes_in_hours']) expect(await tick('christy', code, [q], "I'll call you soon.")).toEqual([['finish']]);
-    for (const code of ['tap_soon', 'yes_soon']) for (const a of ["I'll call you soon.", 'You get the call within calling hours, 10 AM to 7 PM.']) {
+    expect(await tick('christy', 'tap_calling', [q], "I'll call you soon.")).toEqual([['finish']]);
+    for (const code of ['tap_soon', 'yes_soon', 'yes_in_hours']) for (const a of ["I'll call you soon.", 'You get the call within calling hours, 10 AM to 7 PM.']) {
       const sent = await tick('christy', code, [q], a);
       expect([code, a, sent.length, sent[0]![0]]).toEqual([code, a, 1, 'chat']);
     }
   });
   it.each(['when will you call', 'waiting for your call', 'kab call karoge'])('"%s" after "Calling you now": the database decides whether that call still comes', async (q) => {
     const said = async (code: string) => (await tick('christy', code, [q], "I don't have that detail.", {}, ['chatSettleAgain'])).map((s) => s[0]);
-    for (const code of ['tap_calling', 'yes_in_hours']) expect([code, await said(code)]).toEqual([code, ['chatSettleAgain']]);
-    expect(await said('tap_soon')).toEqual([/when|kab/.test(q) ? 'chat' : 'finish']);
+    expect(await said('tap_calling')).toEqual(['chatSettleAgain']);
+    // after a typed "yes" there is no press to look at: 'again' would ask "Shall I call you now?" beside the call that comes
+    for (const code of ['tap_soon', 'yes_soon', 'yes_in_hours']) expect([code, await said(code)]).toEqual([code, [/when|kab/.test(q) ? 'chat' : 'finish']]);
   });
   it.each(['Call me now', 'ok', 'thanks', 'ok thank you'])('N27: "%s" stays silent after all four', async (q) => {
     for (const code of RINGING) expect([code, await tick('christy', code, [q], "I'll call you soon.")]).toEqual([code, [['finish']]]);

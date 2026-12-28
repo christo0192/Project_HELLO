@@ -245,7 +245,7 @@ const OUT = new RegExp(`(?<!\\b(?:after|before|by|till|until|from|to|se|and|aur)
 /** "Call me at 5, not 6", "1 baje na ki 11": the first is the wish (but "5 nahi 6 baje" is six). */
 const FIRST_NOT_SECOND = new RegExp(`(?<=\\b${T}(?: please| and| but| only)*) (?:not|(?:na|nahi) ki) (?:at |the )?${T}(?! (?:to|se)\\b)`);
 /** What may stand beside the time they want instead: with any other word ("1 baje meeting hai", "6 baje ghar jaunga") it is no wish. */
-const BESIDE_WISH = /^(?:kar\w*|do|dijiye|dena|make|set|keep|rakh\w*|call|phone|talk|baat|can|could|you|we|u|lets|let|us|works?|fine|good|better|best|instead|suits?|chalega|theek|thik|sahi|only|bas|maybe|say|try|now|not|and|but|aur|lekin|in|on|after|before|around|about|ke|k|ki|ko|pe|par|baad|jagah|hounga|rahunga|sakt\w+|kya|so|want|i|the|day)$/;
+const BESIDE_WISH = /^(?:kar\w*|do|dijiye|dena|make|set|keep|rakh\w*|call|phone|talk|baat|can|could|you|we|u|lets|let|us|works?|fine|good|better|best|instead|suits?|chalega|theek|thik|sahi|only|bas|maybe|say|try|now|not|and|but|aur|lekin|in|on|after|before|around|about|ke|k|ki|ko|pe|par|baad|jagah|hounga|rahunga|sakt\w+|kya|so|want|i|the|day|kij\w*|lete|lenge|hain|thanks?|convenient|sharp|pakka|confirm\w*|change|book|from)$/;
 /** "5 not, 6 please", "5 not 6 baje": which of the two they want is not certain. */
 const UNSURE_NOT = /\bnot\s*[,;]|\d\s+not\s+\d+(?::\d{2})?\s*baje/i;
 const BESIDE_OUT = /^(?:sorry|sir|mam|maam|madam|ji|please|hi|hello|ok|okay|no|nahi|yes|haan|but|actually|i|im|am|me|main|mein|mera|mere|mujhe|for|at|the|time|baje|am|pm|possible|free|available|busy|hoon|hai|then|that|this|today|tomorrow|aaj|kal|to|toh|its|it|is|will|be|ho|hoga|payega|paega|se)$/;

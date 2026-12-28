@@ -530,7 +530,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
           const out = await talk(p, 'when will you call', { action: 'reply', reply: "I'll call you soon." });
           codes.push(`${lane}, ${words}: ${last}`);
           // "Calling you now." is the answer to "when", "I'll call you soon." is not
-          if (/^(?:tap_calling|yes_in_hours)$/.test(last)) {
+          if (last === 'tap_calling') {
             expect(out, `${lane}: ${words}`).toEqual([]);
             expect(await planned(p), `${lane}: ${words}`).toBe(true);
             // the call cannot go out just now: silence would be no answer, the database says what is true

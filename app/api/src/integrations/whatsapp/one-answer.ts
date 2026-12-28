@@ -78,7 +78,7 @@ const ONLY_CALL = new RegExp(`^(?:(?:${[...CALL_ASKS, ...CALL_NAMES, ...CALL_FIL
 const HAS_ASK = new RegExp(`(?:^| )(?:${CALL_ASKS.join('|')}) `, 'u');
 const HAS_CALL = new RegExp(`(?:^| )(?:${CALL_NAMES.join('|')}) `, 'u');
 const ASKS_WHEN = /\b(?:when|what time|kab)\b/u;
-/** H5: after "Calling you now", messages that only ask for that call: nothing more goes out. Any other word, and the turn goes its normal way. "I'll call you soon" is no answer to "when?" (N27). */
+/** H5: after "Calling you now", messages that only ask for that call: nothing more goes out. Any other word, and the turn goes its normal way. "I'll call you soon" and "shortly" are no answer to "when?" (N27, N158). */
 export function answeredByCall(o: { code: string | null; state: string; unanswered: readonly string[] }): boolean {
   if (o.code === null || !RINGS.test(o.code) || /^call_(?:done|ended)$/.test(o.state)) return false;
   // sentence by sentence, so that no phrase of the lists is read across a full stop
@@ -86,7 +86,7 @@ export function answeredByCall(o: { code: string | null; state: string; unanswer
     const w = plainOf(t).replace(/[.,;:!?।]+/gu, ' ').split(/\s+/).filter((x) => x !== '').map((x) => (Object.hasOwn(DEVA_CALL, x) ? DEVA_CALL[x]! : x));
     return w.length === 0 ? '' : `${w.join(' ')} `;
   }).filter((s) => s !== '');
-  if (/_soon$/.test(o.code) && all.some((s) => ASKS_WHEN.test(s))) return false;
+  if (o.code !== 'tap_calling' && all.some((s) => ASKS_WHEN.test(s))) return false;
   return all.every((s) => s.length <= 160 && ONLY_CALL.test(s)) && all.some((s) => HAS_CALL.test(s) && HAS_ASK.test(s));
 }
 

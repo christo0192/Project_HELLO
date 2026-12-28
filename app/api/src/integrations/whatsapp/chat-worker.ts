@@ -335,8 +335,8 @@ export async function runChatTick(deps: {
     if (!timeFirst && /^(?:reply|handoff|fallback|again)$/.test(proposal.kind) && lead === null && !theirs.some((t) => asksWhatSheIs(t, true))
       && answeredByCall({ code: acted, state: item.state, unanswered: theirs })) {
       // Asked again later, and no phone rang: only the database knows. It says nothing while a call is on its way, else
-      // where that call stands. "As soon as I can" says that already.
-      if (/^(?:tap_calling|yes_in_hours)$/.test(acted!) && typeof deps.store.chatSettleAgain === 'function') {
+      // where that call stands. Not after a typed "yes" (no press to look at): it would ask "Shall I call you now?" beside the call that comes.
+      if (acted === 'tap_calling' && typeof deps.store.chatSettleAgain === 'function') {
         const key = await settleAgain(deps, item, clock, false, null);
         result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
       } else await quiet();

@@ -8,6 +8,9 @@ export const DAYS_OFF: ReadonlyArray<[string, number]> = [
   ['Not available for 2 days', 2], ['main agle 4 din available nahi rahunga', 4], ['pls dont ring me for 2 days', 2], ['Hello mam, I will be busy for next 3 days', 3], ['I will not be free for two days', 2], ['next 3 days busy', 3], ['3 दिन तक कॉल मत करो', 3],
   ['Abhi 2 din tak baat nahi ho payegi', 2], ['My phone will be off for 2 days', 2], ['I am sick, please dont call me for 3 days', 3], ['Travelling for 1 day', 1], ['Unavailable for the next 2 days', 2], ['do din baat nahi kar sakta', 2], ["Can't talk for the next couple of days", 2],
   ["Don't call me for the next 3 days, I'm in hospital", 3], ['Mai 3 din busy hu, uske baad call karna', 3], ['Bhai 2 din call mat karo please', 2], ['do not call me for the next two days as I have exams', 2], ['Dont call me for 7 days', 7], ['not available for the next 4 days', 4],
+  // the last review of 28 December: "no" as their answer, "not possible" of somebody who is away
+  ['No, on leave for 2 days', 2], ['No, in hospital for 3 days', 3], ['not possible for the next 2 days, I am travelling', 2], ['Not possible for 3 days, I am in hospital', 3],
+  ['possible nahi hai, 3 din tak bahar hoon', 3], ['dont call for 3 days, I am not in station', 3], ['I am on leave for 2 days, we can talk after that', 2],
 ];
 /** Not that: the job, the past, a STOP without an end, somebody free. */
 export const NOT_DAYS_OFF: readonly string[] = [

@@ -399,6 +399,8 @@ export const TWO_TIMES: readonly Asked[] = [
   ['11 nahi hoga toh 2 baje chalega?', 'at d1 14:00'], ['11 nahi, 2 ya 3 baje', 'list'], ['Not 11. 2.', 'list'], ['11 mat rakho 2 rakho', '-'], ['11 nahi hoga, busy hoon', 'list'], ['11 nahi 2', 'at d1 14:00'],
   ['11 is not good, any time after 2', 'list'], ["I won't be free at 11, call at 3:30", 'at d1 15:30'], ['not before 11', '-'], ['11 tak nahi', '-'], ['5 not, 6 please', '-'], ['11 not, 1 pm please', '-'],
   ['5 not 6 baje', '-'], ['call me at 5 not 6 or 7', '-'], ['5 not 6 is my shift end', '-'],
+  ['11 nahi hoga mam 5 baje call kijiye', 'at d1 17:00'], ['11 not possible, 5 pm thanks', 'at d1 17:00'], ['11 not possible, 5 pm sharp', 'at d1 17:00'], ['11 nahi hoga, 5 baje pakka', 'at d1 17:00'],
+  ['11 not possible, 5 pm is convenient', 'at d1 17:00'], ['11 not possible, call me from 5 pm', 'at d1 17:00'],
 ];
 /** Behind her own answer about the shift, with a call booked: never a call time. */
 export const NOT_BEHIND_THE_JOB: readonly string[] = [

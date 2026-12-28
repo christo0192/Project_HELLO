@@ -17,6 +17,8 @@ const NO_CALL = /\b(?:dont|not|no|cant|cannot|wont|unable to|not able to)(?: (?:
 const AWAY = /(?<!\bno )\b(?:busy|unavailable|phone (?:will be |is )?off|no network|travelling|traveling|travel|leave|exams?|unwell|sick|bimar|bahar|hospital|vacation|holiday|out of (?:station|town|city|country)|(?:in|at) (?:hospital|village|gaon))\b/;
 /** Not away: "not busy", "I do not have a holiday", "busy nahi hoon". */
 const NOT_AWAY = /\b(?:not|no|dont|wont|never)(?: (?:be|am|on|in|at|have|a|any|going|to|for|out|of))* (?:busy|unavailable|travelling|traveling|travel|leave|exams?|unwell|sick|bimar|bahar|hospital|vacation|holiday|station|town|city|country|village|gaon)\b|\b(?:busy|bimar|bahar|travelling|leave|exams?|holiday)(?: (?:pe|par))? nahi\b/;
+/** Away themselves, not a word about the job ("leave is not possible for 3 days"). */
+const AWAY_SELF = /\b(?:busy|unavailable|travelling|traveling|unwell|sick|bimar|bahar|hospital|on (?:leave|vacation|holiday)|out of (?:station|town|city|country)|exams?|phone (?:will be |is )?off|no network)\b(?! (?:is |are )?not possible\b)/;
 const FREE = /\b(?:free|available)\b/;
 /** Every other word such a sentence may have: a word outside this list means it is about something else. */
 const PLAIN: ReadonlySet<string> = new Set(('a able am and any as at attend aur bahar baat be because bhai bhi bilkul bimar bro but call calling calls can cannot cant city coming country dear de dena dijiye do dont due exam exams family for free from get '
@@ -34,8 +36,11 @@ export function daysOff(words: readonly string[]): number | null {
   // "I am free for 3 days", "work from home for 3 days": no "not" beside it
   if (!NO_CALL.test(rest) && (FREE.test(rest) || /\b(?:call|ring)\b|\bphone\b(?! (?:will be |is )?off)/.test(rest))) return null;
   // "I am not busy for the next 3 days", "I can travel for 2 days", "not possible for 6 days" (the work): they can be called
-  if (NOT_AWAY.test(rest) || (!NO_CALL.test(rest) && /\b(?:can|possible|want|sakt[aie]|chahiye)\b/.test(rest))) return null;
-  if (/\bpossible\b/.test(rest) && !/\b(?:calls?|phone|ring|talk|speak|baat|free|available)\b/.test(rest)) return null;
+  // "No, on leave for 2 days" is their answer; "not in town, dont call" and "on leave, can talk after that" ask for no call
+  const own = rest.replace(/^no (?=(?:am|on|in|at) )/, '');
+  const later = AWAY_SELF.test(own) && /\b(?:talk|speak)\b.*\bafter\b|\bafter\b.*\b(?:talk|speak)\b/.test(own);
+  if (!NO_CALL.test(own) && (NOT_AWAY.test(own) || (!later && /\b(?:can|possible|want|sakt[aie]|chahiye)\b/.test(own)))) return null;
+  if (/\bpossible\b/.test(own) && !AWAY_SELF.test(own) && !/\b(?:calls?|phone|ring|talk|speak|baat|free|available)\b/.test(rest)) return null;
   // "leave for 2 days", "exam for 3 days": theirs, or a question about the job
   if (/^(?:leave|travel|exams?|holiday|vacation)$/.test(rest)) return null;
   if (/\bmessage\b/.test(rest)) return null;
