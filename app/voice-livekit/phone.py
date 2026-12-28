@@ -12920,7 +12920,7 @@ _WD_STOP_RE = re.compile(
 )
 
 
-def classify_withdrawal_confirm_reply(text: Any) -> str:
+def _confirm_reply_by_words(text: Any) -> str:
     """Classify the reply to PHONE_WITHDRAWAL_CONFIRM_TEXT (or its re-ask).
 
     ``stop`` — any withdrawal class, or a stop signal alone.
@@ -12968,7 +12968,7 @@ _WD_GO_ON_HINDI_RE = re.compile(
 _WD_WHY_STOP_RE = re.compile(r"\bwhy (?:would|should|will|do|are) (?:you|we|i) (?:want to )?(?:stop|stopping|end|ending)\b(?! (?:calling|the calls))", re.IGNORECASE)
 
 
-def classify_unsure_confirm_reply(
+def _unsure_reply_by_words(
     text: Any, heard: str | None, shared: "Callable[[Any], str | None] | None" = None,
 ) -> str:
     """The reply to the confirmation after a turn that was only `unsure`.
@@ -12988,7 +12988,7 @@ def classify_unsure_confirm_reply(
         # "Don't call me after nine", "take me off the other role": asked about
         # once, and never the stop itself. What else they said decides.
         rest = phone_inbound.without_what_we_ask_about(value).strip(" ,.!?;:")
-        return classify_unsure_confirm_reply(
+        return _unsure_reply_by_words(
             rest, classify_inbound_midcall_withdrawal(rest)) if rest else WITHDRAWAL_REPLY_AMBIGUOUS
     rest = phone_inbound.without_keep_requests(value)
     if rest != value and (_WD_DONT_STOP_RE.search(value) or _WD_NO_STOP_HINDI_RE.search(value)):
@@ -12998,7 +12998,7 @@ def classify_unsure_confirm_reply(
     value = _WD_WHY_STOP_RE.sub("don't stop", rest)
     if heard in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) or _WD_PLAIN_STOP_RE.search(value):
         return WITHDRAWAL_REPLY_STOP
-    verdict = classify_withdrawal_confirm_reply(value)
+    verdict = _confirm_reply_by_words(value)
     if verdict == WITHDRAWAL_REPLY_AMBIGUOUS and heard != MIDCALL_UNSURE:
         # The question is open, so a stop word in either language answers it.
         rest = _WD_DONT_STOP_RE.sub(" ", _WD_NO_STOP_HINDI_RE.sub(" ", value))
@@ -13013,6 +13013,112 @@ def classify_unsure_confirm_reply(
                 or not phone_inbound.tells_of_others(value))
         return WITHDRAWAL_REPLY_STOP if sure else WITHDRAWAL_REPLY_AMBIGUOUS
     return WITHDRAWAL_REPLY_AMBIGUOUS if phone_inbound.tells_of_others(value) else verdict
+
+
+# The layer above the two readers of the reply to "shall I stop, or carry on?".
+# Word lists never end, so the harm is limited by the build: only a closed set
+# of WHOLE replies carries on or stops against the readers, everything doubtful
+# is asked once more, and the reply to the second question is read by the
+# readers alone. Whoever says a stop twice is heard.
+_WD_SMALL = (
+    r"(?:no|nope|yes|yeah|okay|ok|please|arre|nahi|nahin|haan|ji|sir|ma'am|madam|just|{more}(?:the |this )?(?:call|screening|interview|questions?)|"
+    "\u0928\u0939\u0940\u0902|\u091c\u0940|\u0939\u093e\u0901|\u0939\u093e\u0902|\u0905\u0930\u0947|\u092a\u094d\u0932\u0940\u091c\u093c?|\u0938\u0930|\u0915\u0949\u0932|\u092b\u093c?\u094b\u0928|\u0907\u0902\u091f\u0930\u0935\u094d\u092f\u0942|\u0938\u094d\u0915\u094d\u0930\u0940\u0928\u093f\u0902\u0917)")
+_WD_STOPS = r"(?:stop|end|close|quit|cut|disconnect)"
+_WD_IT = r"(?: (?:it|this|(?:the |this )?(?:call|screening|interview|questions?)))?"
+#: They refuse or deny the STOPPING itself.
+_WD_DENIAL = (
+    rf"(?:(?:i|we) (?:do not|don't|dont) (?:want|wish)(?: you)? to {_WD_STOPS}{_WD_IT}|(?:do not|don't|dont|no need to) {_WD_STOPS}{_WD_IT}|not stop|"
+    rf"(?:i|we) (?:never|did not|didn't|didnt) (?:say|said|ask|asked|tell|told)(?: (?:you|to|for))* {_WD_STOPS}{_WD_IT}|who (?:said|told you)(?: to)? {_WD_STOPS}{_WD_IT}|"
+    r"(?:(?:mujhe|main|humein|ise|isko|yeh) )*(?:band|bandh|stop|khatam|cut) (?:mat|na) (?:karo|kijiye|kariye|karna|karein)|(?:(?:mujhe|humein|ise|isko|yeh) )*(?:band|bandh|stop|khatam|cut) (?:nahi|nahin|nai) (?:karna|karni)(?: hai)?|"
+    r"mat (?:kaato|kato|kaatiye|katiye|roko|rokiye|band karo)|(?:kaato|kato|kaatiye|roko|rokiye) mat|(?:maine|humne) (?:band|stop)(?: karne ko)? (?:nahi|nahin|nai) (?:bola|kaha)|kisne (?:bola|kaha) (?:stop|band)(?: karo)?|"
+    "(?:(?:\u092e\u0941\u091d\u0947|\u0939\u092e\u0947\u0902|\u0907\u0938\u0947|\u0907\u0938\u0915\u094b|\u092f\u0939) )*(?:\u092c\u0902\u0926|\u092c\u0928\u094d\u0926|\u0938\u094d\u091f\u0949\u092a|\u0916\u093c?\u0924\u094d\u092e) (?:\u092e\u0924 (?:\u0915\u0930\u094b|\u0915\u0940\u091c\u093f\u090f|\u0915\u0930\u093f\u090f|\u0915\u0930\u0928\u093e)|\u0928\u0939\u0940\u0902 (?:\u0915\u0930\u0928\u093e|\u0915\u0930\u0928\u0940)(?: \u0939\u0948)?)|\u092e\u0924 (?:\u0915\u093e\u091f\u094b|\u0915\u093e\u091f\u093f\u090f|\u0930\u094b\u0915\u094b|\u0930\u094b\u0915\u093f\u090f|\u092c\u0902\u0926 \u0915\u0930\u094b)|(?:\u0915\u093e\u091f\u094b|\u0915\u093e\u091f\u093f\u090f|\u0930\u094b\u0915\u094b|\u0930\u094b\u0915\u093f\u090f) \u092e\u0924|"
+    "\u092e\u0948\u0902\u0928\u0947 (?:\u092c\u0902\u0926|\u0938\u094d\u091f\u0949\u092a)(?: \u0915\u0930\u0928\u0947 \u0915\u094b)? \u0928\u0939\u0940\u0902 (?:\u092c\u094b\u0932\u093e|\u0915\u0939\u093e)|\u0915\u093f\u0938\u0928\u0947 (?:\u092c\u094b\u0932\u093e|\u0915\u0939\u093e) (?:\u092c\u0902\u0926|\u0938\u094d\u091f\u0949\u092a)(?: \u0915\u0930\u094b)?)")
+_WD_DENIAL_RE = re.compile(rf"(?<!why )(?<![\w'])(?<!\bif you )(?<!\byou ){_WD_DENIAL}(?![\w'])", re.IGNORECASE)
+_WD_LETS_FINISH = (
+    r"(?:(?:let's|lets|let us) (?:finish|complete) (?:(?:all|the|these|remaining) )*questions|(?:pehle )?(?:sawal|sawaal|questions) (?:poore|pure|complete) karte hain|"
+    "(?:\u092a\u0939\u0932\u0947 )?\u0938\u0935\u093e\u0932 \u092a\u0942\u0930\u0947 \u0915\u0930\u0924\u0947 \u0939\u0948\u0902)")
+_WD_GO_ON_SMALL = _WD_SMALL.replace("{more}", "now|here|go on|carry on|continue|ask|")
+_WD_CARRIES_ON_RE = re.compile(
+    rf"(?:\W*{_WD_GO_ON_SMALL}(?![\w']))*\W*(?:{_WD_DENIAL}|{_WD_LETS_FINISH})(?![\w'])(?:[,.! ]*(?:{_WD_GO_ON_SMALL}|{_WD_DENIAL}|{_WD_LETS_FINISH})(?![\w']))*[,.!\u0964 ]*", re.IGNORECASE)
+#: They refuse the CONTINUING, or say "cut the call", and nothing else.
+_WD_GOES_ON = r"(?:continue|go on|carry on|proceed)(?: with (?:it|this|you))?"
+_WD_WILL_NOT_RE = re.compile(
+    rf"(?:\W*{_WD_SMALL.replace('{more}', 'sorry|thank you|thanks|')}(?![\w']))*\W*(?:"
+    rf"(?:i am|i'm|we are|we're) (?:not (?:going|willing|ready|able)|unable) to {_WD_GOES_ON}|i (?:do not|don't|dont) think (?:that )?i (?:want to|can|will|should) {_WD_GOES_ON}|"
+    rf"i (?:would not|wouldn't) (?:like|want) to {_WD_GOES_ON}|i (?:would|'d) (?:rather not|prefer not to) {_WD_GOES_ON}|i'd (?:rather not|prefer not to) {_WD_GOES_ON}|"
+    r"(?:(?:mujhe|main|humein|hum) )?(?:continue|jaari) (?:nahi|nahin|nai) (?:karna|rakhna|kar)(?: (?:hai|chahta|chahti|chahte|sakta|sakti))?(?: (?:hoon|hai|hain))?|(?:continue|jaari) mat (?:karo|kijiye|kariye|rakhiye)|"
+    r"(?:(?:call|phone|fone|ise|isko|ab|bas) )*(?:kaat|kat) (?:do|de|dijiye|dijie|dein|den)|"
+    "(?:(?:\u092e\u0941\u091d\u0947|\u092e\u0948\u0902|\u0939\u092e\u0947\u0902|\u0939\u092e) )?(?:\u0915\u0902\u091f\u093f\u0928\u094d\u092f\u0942|\u0915\u0902\u091f\u0940\u0928\u094d\u092f\u0942|\u091c\u093e\u0930\u0940) \u0928\u0939\u0940\u0902 (?:\u0915\u0930\u0928\u093e|\u0930\u0916\u0928\u093e|\u0915\u0930)(?: (?:\u0939\u0948|\u091a\u093e\u0939\u0924\u093e|\u091a\u093e\u0939\u0924\u0940|\u091a\u093e\u0939\u0924\u0947|\u0938\u0915\u0924\u093e|\u0938\u0915\u0924\u0940))?(?: (?:\u0939\u0942\u0901|\u0939\u0942\u0902|\u0939\u0948|\u0939\u0948\u0902))?|(?:\u0915\u0902\u091f\u093f\u0928\u094d\u092f\u0942|\u0915\u0902\u091f\u0940\u0928\u094d\u092f\u0942|\u091c\u093e\u0930\u0940) \u092e\u0924 (?:\u0915\u0930\u094b|\u0915\u0940\u091c\u093f\u090f|\u0930\u0916\u093f\u090f)|"
+    rf"(?:(?:\u0915\u0949\u0932|\u092b\u093c?\u094b\u0928|\u0907\u0938\u0947|\u0907\u0938\u0915\u094b|\u0905\u092c|\u092c\u0938) )*\u0915\u093e\u091f (?:\u0926\u094b|\u0926\u0947|\u0926\u0940\u091c\u093f\u090f|\u0926\u0940\u091c\u093f\u092f\u0947|\u0926\u0947\u0902))(?:[,.! ]*{_WD_SMALL.replace('{more}', 'sorry|thank you|thanks|')}(?![\w']))*[,.!\u0964 ]*", re.IGNORECASE)
+#: A clear sign of their own work or studies, or of something past.
+_WD_OWN_WORK_SIGN_RE = re.compile(
+    r"\b(?:years?|months?|saal|sal|mahin\w*|lakhs?|crores?|percent|deals?|sales|college|school|degree|graduation|mba|studies|padhai|course|training|notice period|shift|project|branch|targets?|customers?|clients?|leads?|"
+    r"was|were|had|used to|did|didn't|closed|left|worked|completed|counted|tha|thi|hua|hui|kiya|kiye|gay[aie]|gayi thi)\b|\bat the end of\b|\b(?:last|previous|old|pichl[aei]|hamari|meri) (?:company|job)\b|"
+    "\u0938\u093e\u0932|\u092e\u0939\u0940\u0928|\u0932\u093e\u0916|\u0925\u093e|\u0925\u0940|\u0925\u0947|\u0939\u0941\u0906|\u0939\u0941\u0908|\u0915\u093f\u092f\u093e|\u092a\u093f\u091b\u0932|\u092a\u0922\u093c\u093e\u0908|\u0915\u0949\u0932\u0947\u091c|\u0936\u093f\u092b\u094d\u091f|\u0928\u094b\u091f\u093f\u0938|\u091f\u094d\u0930\u0947\u0928\u093f\u0902\u0917|\u0926\u0941\u0915\u093e\u0928|\u092c\u094d\u0930\u093e\u0902\u091a", re.IGNORECASE)
+_WD_REPLY_CLAUSE_RE = re.compile(r"[,.!?;:\u0964]+|\b(?:so|but|and|because|lekin|isliye|aur)\b|\u0932\u0947\u0915\u093f\u0928|\u0907\u0938\u0932\u093f\u090f|\u0914\u0930", re.IGNORECASE)
+#: "... but", "and just", around an order.
+_WD_JOINS_RE = re.compile(r"^(?:\W|\b(?:but|and|just|only|so|lekin|magar|par|aur|bas)\b|\u0932\u0947\u0915\u093f\u0928|\u092e\u0917\u0930|\u0914\u0930|\u092c\u0938)+|\W*\b(?:but|and|just|lekin|magar|par|aur)\W*$", re.IGNORECASE)
+_WD_ENDS_AN_ANSWER_RE = re.compile(r"\bbas\b|(?<!\bam )(?<!'m )\bdone\b|\u092c\u0938", re.IGNORECASE)
+
+
+def _wd_an_answer_with_a_stop_word(value: str) -> bool:
+    """"I have done field sales for two years": every clause with a stop word
+    tells of their own work. "I got a job last month, please end this" does not."""
+    if not _WD_STOP_WIDE_RE.search(value) or not _WD_OWN_WORK_SIGN_RE.search(value):
+        return False
+    return all(
+        _WD_OWN_WORK_SIGN_RE.search(clause) for clause in _WD_REPLY_CLAUSE_RE.split(value)
+        if _WD_STOP_WIDE_RE.search(_WD_ENDS_AN_ANSWER_RE.sub(" ", clause)))
+
+
+def _wd_reply_to_the_question(
+    text: Any, by_words: "Callable[[str], str]", first: bool, reader: "Callable[[Any], str | None] | None",
+) -> str:
+    value = _wd_normalise(text)
+    if _WD_CARRIES_ON_RE.fullmatch(value):
+        return WITHDRAWAL_REPLY_CONTINUE
+    if _WD_WILL_NOT_RE.fullmatch(value):
+        return WITHDRAWAL_REPLY_STOP
+    verdict = by_words(value)
+    beside = [part.strip(" ,.!?;:") for part in _WD_DENIAL_RE.split(value)]
+    if reader is not None and len(beside) > 1 and any(
+            reader(_WD_JOINS_RE.sub("", part)) in (MIDCALL_OPT_OUT, MIDCALL_WITHDRAW_EXPLICIT) for part in beside):
+        # "I don't want to stop, just don't call me again". The leg's own reader:
+        # it knows that a limit ("... my office number") is only a question.
+        return WITHDRAWAL_REPLY_STOP
+    if not first:
+        return verdict
+    # A "don't stop" with anything else beside it, or as a question ("can't you
+    # stop?"), never carries on: a stop in the rest counts, or she asks again.
+    if len(beside) > 1 and by_words(" ".join(beside).strip()) != WITHDRAWAL_REPLY_STOP:
+        return WITHDRAWAL_REPLY_AMBIGUOUS
+    if verdict == WITHDRAWAL_REPLY_CONTINUE and (
+            len(beside) > 1 or _WD_DONT_STOP_RE.search(value) or _WD_NO_STOP_HINDI_RE.search(value)):
+        return WITHDRAWAL_REPLY_AMBIGUOUS
+    if verdict == WITHDRAWAL_REPLY_STOP and _wd_an_answer_with_a_stop_word(value):
+        return WITHDRAWAL_REPLY_AMBIGUOUS
+    return verdict
+
+
+def classify_withdrawal_confirm_reply(
+    text: Any, *, first: bool = False, reader: "Callable[[Any], str | None] | None" = None,
+) -> str:
+    """The reply to the question after a decline. ``first``: to the first of the
+    two questions, where a doubtful reply may be asked about once more.
+    ``reader``: the leg's own, for an order beside a "don't stop"."""
+    return _wd_reply_to_the_question(text, _confirm_reply_by_words, first, reader)
+
+
+def classify_unsure_confirm_reply(
+    text: Any, heard: str | None, shared: "Callable[[Any], str | None] | None" = None, *,
+    first: bool = False, reader: "Callable[[Any], str | None] | None" = None,
+) -> str:
+    """The reply to the question after a turn that was only `unsure`, see
+    `_unsure_reply_by_words`. ``reader``: the leg's own, for a part of it."""
+    whole = _wd_normalise(text)
+    return _wd_reply_to_the_question(
+        text, lambda value: _unsure_reply_by_words(
+            value, heard if value == whole else (reader or classify_inbound_midcall_withdrawal)(value), shared), first, reader)
 
 
 # ── M013 S01 T07: the reply to PHONE_REVOCATION_BUSY_CONFIRM_TEXT ─────────
@@ -13042,12 +13148,179 @@ _RV_NO_RE = re.compile(
 )
 
 
+#: The reply that names WHEN instead of saying yes: "tomorrow at eleven", "after
+#: six", "kal subah gyarah baje". Read word by word: a time, and nothing beside it
+#: but polite words. "I work from nine to six" and "I'm free until three" have
+#: other words, and are none; nor is a lone number ("eleven") or "today is fine".
+_RV_DEVANAGARI = {
+    "\u0915\u0932": "kal", "\u092a\u0930\u0938\u094b\u0902": "parson", "\u0906\u091c": "aaj", "\u0905\u092d\u0940": "abhi", "\u0938\u0941\u092c\u0939": "subah", "\u0936\u093e\u092e": "shaam",
+    "\u0926\u094b\u092a\u0939\u0930": "dopahar", "\u0930\u093e\u0924": "raat", "\u092c\u091c\u0947": "baje", "\u092c\u093e\u0926": "baad", "\u0915\u0947": "ke", "\u0915\u094b": "ko",
+    "\u092e\u0947\u0902": "mein", "\u092a\u0930": "par", "\u0938\u0947": "se", "\u0924\u094b": "to", "\u0939\u0940": "hi", "\u0925\u094b\u0921\u0940": "thodi", "\u0925\u094b\u0921\u093e": "thodi",
+    "\u0915\u0941\u091b": "kuch", "\u0926\u0947\u0930": "der", "\u0918\u0902\u091f\u0947": "ghante", "\u0918\u0902\u091f\u093e": "ghanta", "\u0918\u0923\u094d\u091f\u0947": "ghante",
+    "\u092e\u093f\u0928\u091f": "minute", "\u0926\u093f\u0928": "din", "\u0939\u092b\u094d\u0924\u0947": "hafte", "\u0905\u0917\u0932\u0947": "agle", "\u0906\u0927\u0947": "aadhe",
+    "\u092b\u093f\u0930": "phir", "\u0915\u092d\u0940": "kabhi", "\u0915\u093f\u0938\u0940": "kisi", "\u0914\u0930": "aur", "\u0938\u092e\u092f": "samay", "\u091f\u093e\u0907\u092e": "time",
+    "\u0935\u0915\u094d\u0924": "waqt", "\u090f\u0915": "ek", "\u0926\u094b": "do", "\u0924\u0940\u0928": "teen", "\u091a\u093e\u0930": "chaar", "\u092a\u093e\u0902\u091a": "paanch",
+    "\u092a\u093e\u0901\u091a": "paanch", "\u091b\u0939": "chhah", "\u091b\u0903": "chhah", "\u091b\u0947": "chhah", "\u0938\u093e\u0924": "saat", "\u0906\u0920": "aath", "\u0928\u094c": "nau",
+    "\u0926\u0938": "das", "\u0917\u094d\u092f\u093e\u0930\u0939": "gyarah", "\u092c\u093e\u0930\u0939": "barah", "\u0938\u093e\u0922\u0947": "saadhe", "\u0938\u0935\u093e": "sava",
+    "\u092a\u094c\u0928\u0947": "paune", "\u0921\u0947\u0922": "dedh", "\u0922\u093e\u0908": "dhai", "\u092a\u0902\u0926\u094d\u0930\u0939": "pandrah", "\u092c\u0940\u0938": "bees",
+    "\u0924\u0940\u0938": "tees", "\u0938\u094b\u092e\u0935\u093e\u0930": "monday", "\u092e\u0902\u0917\u0932\u0935\u093e\u0930": "tuesday", "\u092c\u0941\u0927\u0935\u093e\u0930": "wednesday",
+    "\u0917\u0941\u0930\u0941\u0935\u093e\u0930": "thursday", "\u0936\u0941\u0915\u094d\u0930\u0935\u093e\u0930": "friday", "\u0936\u0928\u093f\u0935\u093e\u0930": "saturday",
+    "\u0930\u0935\u093f\u0935\u093e\u0930": "sunday", "\u092e\u0902\u0921\u0947": "monday", "\u091f\u094d\u092f\u0942\u0938\u0921\u0947": "tuesday",
+    "\u092b\u094d\u0930\u093e\u0907\u0921\u0947": "friday", "\u0938\u0902\u0921\u0947": "sunday", "\u0938\u0948\u091f\u0930\u0921\u0947": "saturday",
+    "\u091f\u0941\u092e\u093e\u0930\u094b": "tomorrow", "\u091f\u0941\u092e\u0949\u0930\u094b": "tomorrow", "\u092e\u0949\u0930\u094d\u0928\u093f\u0902\u0917": "morning",
+    "\u0907\u0935\u0928\u093f\u0902\u0917": "evening", "\u0908\u0935\u0928\u093f\u0902\u0917": "evening", "\u0906\u092b\u094d\u091f\u0930\u0928\u0942\u0928": "afternoon",
+    "\u0906\u092b\u094d\u091f\u0930": "after", "\u0932\u0947\u091f\u0930": "later", "\u0939\u093e\u0902": "haan", "\u0939\u093e\u0901": "haan", "\u091c\u0940": "ji",
+    "\u0928\u0939\u0940\u0902": "nahi", "\u0920\u0940\u0915": "theek", "\u0939\u0948": "hai", "\u092a\u094d\u0932\u0940\u091c": "please", "\u0915\u0943\u092a\u092f\u093e": "please",
+    "\u0915\u0949\u0932": "call", "\u092b\u094b\u0928": "phone", "\u0915\u0930\u094b": "karo", "\u0915\u0930\u0928\u093e": "karna", "\u0915\u0940\u091c\u093f\u090f": "kijiye",
+    "\u0915\u0940\u091c\u093f\u092f\u0947": "kijiye", "\u0915\u0940\u091c\u093f\u090f\u0917\u093e": "kijiyega", "\u0915\u0930\u093f\u090f": "kariye",
+    "\u0915\u0930\u093f\u090f\u0917\u093e": "kariyega", "\u0915\u0930": "kar", "\u0926\u0947\u0928\u093e": "dena", "\u0926\u0940\u091c\u093f\u090f": "dijiye",
+    "\u0926\u0940\u091c\u093f\u090f\u0917\u093e": "dijiyega", "\u0932\u0947\u0928\u093e": "lena", "\u0932\u0940\u091c\u093f\u090f": "lijiye", "\u0938\u0915\u0924\u0947": "sakte",
+    "\u0939\u0948\u0902": "hain", "\u0939\u094b": "ho", "\u092e\u0941\u091d\u0947": "mujhe", "\u092e\u0941\u091d\u0915\u094b": "mujhko", "\u092e\u0948\u0902": "main", "\u0906\u092a": "aap",
+    "\u092c\u093e\u0924": "baat", "\u0915\u0930\u0924\u0947": "karte", "\u0915\u0930\u0947\u0902\u0917\u0947": "karenge", "\u0905\u091a\u094d\u091b\u093e": "accha",
+    "\u0930\u0939\u0947\u0917\u093e": "rahega", "\u0938\u0939\u0940": "sahi", "\u092c\u093f\u091c\u0940": "busy", "\u0939\u0942\u0902": "hoon", "\u0939\u0942\u0901": "hoon",
+    "\u092b\u094d\u0930\u0940": "free", "\u0938\u0930": "sir", "\u092e\u0948\u0921\u092e": "madam", "\u0935\u093e\u092a\u0938": "wapas",
+    "\u092c\u093e\u0939\u0930": "bahar", "\u092e\u0940\u091f\u093f\u0902\u0917": "meeting", "\u0911\u092b\u093f\u0938": "office", "\u0921\u094d\u0930\u093e\u0907\u0935": "driving", "\u0921\u094d\u0930\u093e\u0907\u0935\u093f\u0902\u0917": "driving", "\u0930\u0939\u093e": "raha", "\u0930\u0939\u0940": "rahi", "\u0928\u093e": "na", "\u092f\u093e": "ya", "\u0936\u0941\u0915\u094d\u0930\u093f\u092f\u093e": "thanks", "\u0927\u0928\u094d\u092f\u0935\u093e\u0926": "thanks",
+    "\u092c\u094b\u0932\u093f\u090f": "boliye", "\u092c\u094b\u0932\u093f\u092f\u0947": "boliye", "\u092c\u094b\u0932\u093f\u090f\u0917\u093e": "boliye", "\u092c\u094b\u0932\u094b": "bolo",
+    "\u092c\u0924\u093e\u0907\u090f": "bataiye", "\u092c\u0924\u093e\u0907\u092f\u0947": "bataiye", "\u092c\u0924\u093e\u0913": "batao", "\u092a\u0942\u091b\u093f\u090f": "puchiye",
+    "\u092a\u0942\u091b\u093f\u092f\u0947": "puchiye", "\u092a\u0942\u091b\u094b": "pucho", "\u0915\u0939\u093f\u090f": "kahiye", "\u0915\u0939\u093f\u092f\u0947": "kahiye",
+    "\u0936\u0941\u0930\u0942": "shuru", "\u0938\u0915\u0924\u093e": "sakta", "\u0938\u0915\u0924\u0940": "sakti", "\u0932\u094b": "lo", "\u0932\u0902\u091a": "lunch",
+    "\u0916\u093e\u0928\u0947": "khane", "\u0932\u0947\u0915\u093f\u0928": "lekin", "\u092e\u0917\u0930": "magar", "\u092e\u0941\u0936\u094d\u0915\u093f\u0932": "mushkil",
+    "\u0935\u094d\u092f\u0938\u094d\u0924": "busy", "\u092e\u0924": "mat", "\u0939\u094b\u0917\u093e": "hoga", "\u0915\u093e\u092e": "kaam",
+}
+_RV_MONTH = r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
+_RV_DATE = r"\d{1,2}(?:st|nd|rd|th)"
+_RV_DAY = (
+    r"(?:day after tomorrow|tomorrow|tomorow|kal|parson?|(?:(?:next|this|coming|agle|is) )?"
+    r"(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day|som[vw]aa?r|mangal[vw]aa?r|budh[vw]aa?r|guru[vw]aa?r|shukra[vw]aa?r|shani[vw]aa?r|ra[vw]i[vw]aa?r|it[vw]aa?r|weekend)|"
+    r"(?:next|coming|agle) (?:week|month|hafte|mahine)|(?:the )?(?:" + _RV_DATE + r"|\d{1,2})(?: of)? " + _RV_MONTH
+    + r"|on the " + _RV_DATE + r"|" + _RV_MONTH + r" (?:the )?\d{1,2}(?:st|nd|rd|th)?)")
+_RV_PART = r"(?:(?:early|late) )?(?:morning|afternoon|evening|night|noon|midday|tonight|subah|subha|shaam|sham|dopahar|dopaher|raat)"
+_RV_HOUR = (
+    r"(?:[01]?\d|2[0-3]|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|"
+    r"ek|do|teen|tin|cha+r|pa+nch|chhah|chhe|che|chah|sa+t|a+th|nau|das|dus|gya+rah|ba+rah)")
+_RV_MINUTE = r"(?: (?:[0-5]\d|ten|fifteen|twenty|thirty|forty five|forty|fifty))"
+_RV_AMPM = r"(?: (?:am|pm|o'?clock|baje))"
+_RV_CLOCK = (
+    r"(?:(?:half|quarter) (?:past|to) " + _RV_HOUR + _RV_AMPM + r"?|(?:sa+dhe|sava|paune|dedh|dhai) (?:" + _RV_HOUR + r" )?baje|"
+    + _RV_HOUR + _RV_MINUTE + r"?" + _RV_AMPM + r"|" + _RV_HOUR + _RV_MINUTE + r"(?! \w*(?:lakh|percent|k)\b))")
+_RV_SOME = (
+    r"(?:one or two|two or three|one two|two three|ek do|do teen|half an|an?|one|two|three|four|five|six|ten|fifteen|twenty|thirty|forty five|(?:a )?couple of|a few|few|some|\d{1,2}|"
+    r"ek|do|teen|cha+r|pa+nch|das|dus|pandrah|bees|tees|aadhe|adhe|dedh|dhai|kuch)")
+_RV_UNIT = r"(?:minutes?|mins?|hours?|hrs?|days?|weeks?|ghante|ghanta|din|hafte)"
+_RV_WHEN_RE = re.compile(
+    r"\b(?:(?:in|after|within)(?: about| around| maybe)? " + _RV_SOME + r"(?: more)? " + _RV_UNIT + r"(?: time)?|"
+    + _RV_SOME + r" " + _RV_UNIT + r" (?:later|baad|ke baad|mein|me|from now)|"
+    r"(?:thodi|thode|kuch) (?:der|time|samay) (?:baad|ke baad|mein|me|se)|(?:thoda |thodi )?baad (?:mein|me)|(?:lunch|dinner|khane|khana|office|kaam|class|college|meeting|duty|shift) ke baad|phir kabhi|kisi aur (?:time|samay|waqt|din)|"
+    r"(?:in|after) (?:a while|a bit|some ?time|a little while)|(?:a bit |a little |much )?later(?: on)?(?: (?:today|tonight|in the day|this week))?|"
+    r"(?:some|any|an) ?other (?:time|day)|(?:a )?(?:different|better) (?:time|day)|"
+    r"after (?:lunch|dinner|breakfast|(?:my |the )?(?:office|work|shift|meeting|class|classes|college|duty)(?: hours?| time)?)|(?:when|once) i(?:'m| am| get| reach) (?:free|home|back)|"
+    r"(?:at |after |by |before |around |about |on |in the |in |this |during the )?(?:" + _RV_DAY + r"|" + _RV_PART + r"|" + _RV_CLOCK + r")"
+    r"(?: (?:ko|ke baad|ke aas ?paas|mein|me|onwards|time|itself|sharp|hi)(?!\w))*|"
+    r"between " + _RV_HOUR + r" (?:and|to) " + _RV_HOUR + r"|(?:at|after|by|post) (?:about |around )?" + _RV_HOUR + r"(?! and a half)|same time(?= tomorrow))(?![\w'])", re.IGNORECASE)
+#: An hour beside a day: "tomorrow around five", "eleven tomorrow".
+_RV_BARE_HOUR_RE = re.compile(
+    r"(?<=@ )(?:, )?(?:(?:around|about|say|and|or) )*" + _RV_HOUR + r"(?= |$)|(?<![^ ])" + _RV_HOUR + r"(?= (?:, )?@)", re.IGNORECASE)
+_RV_NOW = r"(?:right now|just now|now|at the moment|at this (?:moment|time)|currently|today|abhi|aaj)"
+#: When they cannot. It takes the times of its own clause away with it:
+#: "tomorrow I will be busy", "kal main baat nahi kar sakta", "na aaj, na kal".
+_RV_CANNOT = (
+    r"(?:(?:(?:not|never|no time|neither|nor|cannot|can't|cant|won't|wont|isn't|don't|dont|doesn't|wouldn't|unable|nahin?|nhi|mat)(?: (?:really|quite|be|able|to|work|suit|talk|speak|do|it|this|free|available|possible|kar|ho|sakt[aei]|paunga|paungi|payenge|hoga))*)|"
+    r"(?:(?:a (?:bit|little)|quite|very|really|little) )?(?:busy|occupied|driving|outside|bahar|travell?ing|impossible|difficult|mushkil|(?:in|at)(?: a| an| the| my| another)? (?:meeting|office|work|class|college)|(?:meeting|office|class|college) (?:mein|me))(?: kar rah[ai])?)")
+_RV_CANNOT_RE = re.compile(r"(?<![\w'])" + _RV_CANNOT + r"(?![\w'])|^\W*na (?=@|aaj|abhi)", re.IGNORECASE)
+#: Only this moment: "not now", "I'm busy right now", "abhi nahi". A time beside
+#: it stands, unless it is one more of the same ("busy today and tomorrow"). The
+#: order counts: "abhi nahi kal" is not now, "kal nahi abhi" is now.
+_RV_NOT_NOW_RE = re.compile(
+    r"(?<![\w'])(?:(?!nahin?\b|nhi\b|mat\b)" + _RV_CANNOT + r"(?: (?:hoon|hu))? " + _RV_NOW + r"(?! (?:and|or|nor|aur|ya|also|as well|bhi)\b)|"
+    + _RV_NOW + r"(?! not @)(?: (?:i'm|i am|i|main|mai|baat|call|phone|is|it's|to|toh))* " + _RV_CANNOT + r"(?: (?:hoon|hu|hai))?)(?![\w'])|\bgood @|\bi have to go(?: now)?\b", re.IGNORECASE)
+_RV_ENDS_NOT_NOW_RE = re.compile(r"(?<=@ )(?:(?:but|and) )?(?:not (?:right |just )?now|not today|(?:abhi|aaj) nahin?)(?: (?:please|sir|madam|thanks|thank you))*\W*$", re.IGNORECASE)
+_RV_THIS_MOMENT_RE = re.compile(r"\b(?:now|at the moment|at this (?:moment|time)|currently|abhi)\b", re.IGNORECASE)
+_RV_CLAUSE_RE = re.compile(r",|\b(?:but|lekin|magar|because|kyunki)\b", re.IGNORECASE)
+#: "Can you do it in five minutes?", "within ten minutes": hurry up, now.
+_RV_HURRY_RE = re.compile(
+    r"\bwithin (?:about )?" + _RV_SOME + r" (?:minutes?|mins?|hour)\b|"
+    r"\b(?:do|make|finish|complete|kar|karo|karna|kariye|kijiye|karein|khatam)\b.*\bin (?:about |around |just )?" + _RV_SOME + r" (?:minutes?|mins?|hour(?<=half an hour))\b|"
+    r"\bin (?:about |around |just )?" + _RV_SOME + r" (?:minutes?|mins?|hour(?<=half an hour))\b.*\b(?:do|make|finish|complete)\b|"
+    + _RV_SOME + r" (?:minutes?|mins?|ghante(?<=dhe ghante)) (?:mein|me|ke andar)\b.*\b(?:kar|karo|karna|kariye|kijiye|karein|khatam|do|finish|complete)\b", re.IGNORECASE)
+_RV_RING_RE = re.compile(r"\b(?:call|ring|phone|fone|talk|speak|connect|baat|back|later|after|baad)\b", re.IGNORECASE)
+#: "Haan boliye", "ji puchiye", "yes, start": go on.
+_RV_GO_ON_HINDI_RE = re.compile(
+    r"\b(?:bolo|boliye|boliyega|bol|bataiye|bataiyega|batao|batayiye|bata|pu+chh?iye|pu+chh?iyega|pu+chh?o|poochh?iye|poochh?o|pooch lijiye|suniye|suno|shoot|kahiye|kaho|shuru|start|begin|chaliye|sun raha|sun rahi|abhi (?:hi )?baat (?:kar (?:sakt[aei]|lo|lijiye)|karte|karo))\b", re.IGNORECASE)
+_RV_AROUND_RE = re.compile(r"\W*(?:(?:yes|no|um+|uh+|haan|ji|maybe|so|please|sir|madam)\W+)*(?:around|about|by) " + _RV_HOUR + r"(?:\W+(?:please|sir|madam|maybe|thanks|thank you))*\W*", re.IGNORECASE)
+_RV_POLITE_RE = re.compile(
+    r"\b(?:yes|yeah|yep|yup|ya|yah|haan|haa|han|ji|no|nope|nah|nahin?|um+|uh+|uhm+|h+m+|er+|ah+|oh|ok|okay|sure|please|sorry|actually|well|so|maybe|perhaps|probably|just|only|kindly|exactly|sir|madam|ma'am|"
+    r"thank you|thanks|bye|(?:india|indian standard) time|ist|of course|definitely|alright|right|like|and|or|but|then|that's|that|it's|it|is|(?:how|what)(?= @)|was thinking|if possible|if you can|possible|today|aaj|"
+    r"(?<!i )(?:will|would|should|might) work|works|suits|will|would|be|i'm|i am|(?:i'd|i'll|i)(?: (?:would|will|prefer|like|rather|want|think|be))*|(?<=@ )(?:at )?(?:the )?same time|prefer(?:ably)?|better|best|good|great|fine|nice|convenient|suitable|perfect|for me|with me|me|"
+    r"(?:continue|resume|carry on|discuss|ask)(?: (?:me|it|this|the call|the interview))?(?= @)|"
+    r"let's|let us|say|(?:make|keep|schedule) it|schedule|(?:can|may|could) i (?:talk|speak)|(?:can|could|shall|should) (?:we|you) (?:do|talk|speak|connect)(?: (?:it|this))?|why not|(?<!\bi )(?<!\bwe )(?<!\bi can )(?<!\bi will )(?<!\bi'll )(?<!\bi would )(?:do|call|talk|speak|connect|ring|phone|fone)|"
+    r"(?:call|ring|phone) me|we|you|can|could|shall|may|to|a|back|free|available|how about|what about|at|on|around|about|any ?time|some ?time|time|"
+    r"mujhe|mujhko|mere|liye|main|hum|aap|ap|theek|thik|hai|hain|ho|hoon|hu|karo|karna|kar|karein|karen|kijiye|kijiyega|kariye|kariyega|karenge|karte|dena|dijiye|dijiyega|lena|lo|lijiye|sakte|sakti|sakta|baat|"
+    r"rakho|rakhiye|rakhte|rakh|milte|na|accha|achha|acha|rahega|rahunga|rahungi|sahi|chalega|hoga|hi|toh|ko|ke|mein|par|pe|wapas|matlab)(?![\w'])", re.IGNORECASE)
+
+
+def _rv_words(value: str) -> str:
+    """The reply in one spelling: words, commas, "at 5 30 pm", Hindi in our letters."""
+    said = value.lower().translate({0x93c: None, 0x95b: 0x91c, 0x95c: 0x921, 0x95d: 0x922, 0x95e: 0x92b})
+    said = re.sub(r"\b([ap])\.? ?m\b\.?", r"\1m", said)
+    said = re.sub(r"(\d)[:.](\d\d)(?!\d)", r"\1 \2", said)
+    said = re.sub(r"(\d)(am|pm)\b", r"\1 \2", said)
+    said = re.sub(r"[.,!?;:\u0964]+", " , ", said.replace("-", " "))
+    return " ".join(_RV_DEVANAGARI.get(word, word) for word in said.split())
+
+
+def _rv_hurries(words: str) -> bool:
+    return _RV_HURRY_RE.search(words) is not None and _RV_RING_RE.search(words) is None
+
+
+def _rv_without_not_now(clause: str) -> str:
+    """The clause without the "not now" that opens it, or closes it word for
+    word. Anywhere else it may belong to the time before it, and stays."""
+    closed = _RV_ENDS_NOT_NOW_RE.sub(" ", clause)
+    for found in _RV_NOT_NOW_RE.finditer(closed):
+        if not _RV_POLITE_RE.sub(" ", closed[:found.start()]).strip():
+            return closed[found.end():]
+        break
+    return closed
+
+
+def _rv_names_a_time(value: str) -> bool:
+    """Is the whole reply a time for the call back?"""
+    if len(value) > 200 or re.fullmatch(r"[\d\s.,]*", value):
+        return False
+    words = _rv_words(value)
+    if _RV_AROUND_RE.fullmatch(words):
+        return True
+    if _rv_hurries(words):
+        return False
+    marked = re.sub(r"\bwhy not\b", " ", " ".join(_RV_WHEN_RE.sub(" @ ", words).split()), flags=re.IGNORECASE)
+    clauses = []
+    for clause in _RV_CLAUSE_RE.split(marked):
+        clause = _rv_without_not_now(re.sub(r"^\W*nahin? (?=@)", "", clause))
+        if _RV_THIS_MOMENT_RE.search(clause):
+            return False  # "kal nahi abhi karte hain": now, and no call back
+        if _RV_CANNOT_RE.search(clause):
+            clause = _RV_CANNOT_RE.sub(" ", clause).replace("@", " ")
+        clauses.append(clause)
+    marked = " ".join(" , ".join(clauses).split())
+    if "@" not in marked:
+        return False
+    marked = _RV_POLITE_RE.sub(" ", _RV_BARE_HOUR_RE.sub(" ", marked))
+    return not marked.replace("@", " ").replace(",", " ").strip()
+
+
+def _rv_says_go_on(value: str) -> bool:
+    """"Haan boliye", "please make it in five minutes": now, and no call back."""
+    words = _rv_words(value[:200])
+    return _rv_hurries(words) or (_RV_GO_ON_HINDI_RE.search(words) is not None and _RV_WHEN_RE.search(words) is None)
+
+
 def classify_revocation_busy_confirm_reply(text: Any) -> str:
     """Classify the reply to PHONE_REVOCATION_BUSY_CONFIRM_TEXT (M013 T07).
 
-    ``callback`` only on a clear yes or a callback request ("yes", "please",
-    "call me later"); everything else (a no, "carry on", an answer to the
-    question, silence-shaped noise) is ``continue``. Wrongly carrying on is
+    ``callback`` only on a clear yes, a callback request ("yes", "please",
+    "call me later") or a time for it ("tomorrow at eleven", not one at which
+    they can not); everything else (a no, "carry on", "haan boliye", an answer
+    to the question, silence-shaped noise) is ``continue``. Wrongly carrying on is
     recoverable (the candidate can still ask for a callback, which the
     ordinary in-call path books); wrongly ending the screening is not, so an
     unclear reply carries on. A withdrawal-shaped reply is the caller's to
@@ -13056,13 +13329,15 @@ def classify_revocation_busy_confirm_reply(text: Any) -> str:
     value = _wd_normalise(text)
     if not value:
         return REVOCATION_CONFIRM_CONTINUE
-    if classify_withdrawal_confirm_reply(value) == WITHDRAWAL_REPLY_CONTINUE:
+    if _rv_names_a_time(value):
+        return REVOCATION_CONFIRM_CALLBACK
+    if _confirm_reply_by_words(value) == WITHDRAWAL_REPLY_CONTINUE:
         return REVOCATION_CONFIRM_CONTINUE
     if candidate_turn_route(value) == "callback_deferral":
         return REVOCATION_CONFIRM_CALLBACK
     if _RV_NO_RE.search(value):
         return REVOCATION_CONFIRM_CONTINUE
-    if _RV_CONTINUE_RE.search(value):
+    if _RV_CONTINUE_RE.search(value) or _rv_says_go_on(value):
         return REVOCATION_CONFIRM_CONTINUE
     if _RV_YES_RE.match(value):
         return REVOCATION_CONFIRM_CALLBACK
