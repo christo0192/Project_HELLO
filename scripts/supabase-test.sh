@@ -1370,6 +1370,18 @@ fi
 log '0245: PASS - candidate accent scores assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0262: nobody but the server executes a function of screening_v2 (four row-rule helpers excepted), a new
+# function starts closed, and the three functions that empty a table run over the login of the API.
+# =====================================================================
+log '0262: closed rights and bounded deletes assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-closed-rights.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0262 closed rights and bounded deletes assertions FAILED.'
+  exit 1
+fi
+log '0262: PASS - closed rights and bounded deletes assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0232: LiveKit Cloud usage meter - the SIP and WebRTC sums, the start-up seconds, the selfhost exclusion,
 # live and abandoned attempts, the UTC month edge, the settings and livekit_target CHECKs, the posture and a
 # re-apply, in one rolled-back transaction.
@@ -1518,15 +1530,16 @@ log '0255: PASS — the put-back assertions ran against the complete migration c
 # 0256 (M065): a candidate calls in - with inbound off every outbound event gives the same answer and the same
 # rows as without the new lines; who is calling, the decision, the admission, every way an inbound call can end,
 # the counters and the sweeps. 0257: every request on such a screening, and a lost bot. Each with its rollback file.
+# 0265, 0266: a time the caller asks for before the consent line, while our own wait still runs.
 # Self-contained, one rolled-back transaction each.
 # =====================================================================
-log '0256 and 0257: inbound screening assertions...'
+log '0256, 0257, 0265 and 0266: inbound screening assertions...'
 env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m065-inbound.sh 2>&1 | tee -a "$RESULTS_FILE"
 if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-  log 'ERROR: 0256 / 0257 inbound screening assertions FAILED.'
+  log 'ERROR: 0256 / 0257 / 0265 / 0266 inbound screening assertions FAILED.'
   exit 1
 fi
-log '0256 and 0257: PASS — the inbound screening assertions ran against the complete migration chain in supabase-check.'
+log '0256, 0257, 0265 and 0266: PASS — the inbound screening assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # 0256 (M065), independent assertions, written from the promise and not from the migration: scripted outbound

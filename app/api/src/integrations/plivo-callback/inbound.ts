@@ -22,6 +22,11 @@
  * THIS request opened the attempt, no attempt is ended until the caller hangs up. The server is given back at
  * once, unless it was with this call already when the request came: this request cannot have woken it that fast.
  *
+ * ── RINGING FIRST (PHONE_INBOUND_EARLY_RING) ──────────────────────────
+ * Once the database has said "bot", the caller gets a ringing tone and Plivo then asks /inbound-go. The way to
+ * the bot, its deadline and what is put back are the same; only its answer is given there (`goOn`). It is kept
+ * until the call is over, so either request may come again. Everybody else is answered at once, as before.
+ *
  * Log lines are fixed codes and milliseconds. The number and its digest are only passed on.
  */
 import { createHash } from 'node:crypto';
@@ -41,7 +46,9 @@ export type InboundAnswer =
   | { readonly kind: 'greeting'; readonly greeting: CallbackGreeting }
   | { readonly kind: 'invalid' }
   | { readonly kind: 'unknown_clips' }
-  | { readonly kind: 'bridge'; readonly sessionId: string; readonly attemptId: string };
+  | { readonly kind: 'bridge'; readonly sessionId: string; readonly attemptId: string }
+  /** Only when it was asked for: the caller hears ringing, and `goOn` has the answer. */
+  | { readonly kind: 'ring' };
 
 export interface InboundAnswerInput {
   readonly callUuid: string;
@@ -56,10 +63,14 @@ export interface InboundAnswerInput {
   readonly clipsUsable: boolean;
   /** A retry of a call whose question was asked before: it gets that answer, however busy we are. */
   readonly askedBefore?: boolean;
+  /** A caller for the bot may be answered with ringing first. */
+  readonly ring?: boolean;
 }
 
 export interface InboundCalls {
   answer(i: InboundAnswerInput): Promise<InboundAnswer>;
+  /** After the ringing: the answer, by the deadline of the first request. A call not known here gets the message. */
+  goOn(callUuid: string): Promise<InboundAnswer>;
   /** The bridge is over. `fallback`: they never talked, so the recorded message follows. */
   dialResult(callUuid: string): Promise<'answered' | 'fallback' | 'goodbye'>;
   /** `saidToday`: this process answered the call with today's path, so there is nothing to put back. */
@@ -128,7 +139,7 @@ export async function withLimit<T>(work: () => Promise<T>, ms = TODAY_WAIT_MS): 
 interface Over { is: boolean; sent?: Promise<unknown>; room?: PreparedRoom }
 
 /** What a call is while this process answers it. `reply`: what the same request gets if it comes again. */
-interface Answering { left: boolean; stop?: () => void; counted?: boolean; reply?: Promise<InboundAnswer> }
+interface Answering { left: boolean; stop?: () => void; counted?: boolean; reply?: Promise<InboundAnswer>; ring?: () => void }
 
 /** Who is in the room is not known here: it goes only when it is empty. */
 const notKnown = (): MayHold => 'nobody';
@@ -143,6 +154,8 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
   const left = createRecent<true>(60_000);
   /** Calls this process sent into a room that held nobody but our bot. */
   const sentIn = createRecent<true>(3_600_000);
+  /** What follows the ringing, for the calls that hear it. */
+  const afterRing = createRecent<Promise<InboundAnswer>>(120_000);
   let workedOn = 0;
   /** Calls whose bot was lost after the hand-over: they hear the message, also after a first word. `keys` = and its keys count. */
   const lostBot = createRecent<'lost' | 'keys'>(3_600_000);
@@ -153,6 +166,8 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
 
   function over(callUuid: string): void {
     open.delete(callUuid);
+    // While the answer is still being made it stays: it will be the message.
+    if (!answering.has(callUuid)) afterRing.forget(callUuid);
     if (open.size > 0) return;
     clearInterval(looks);
     looks = undefined;
@@ -390,16 +405,19 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
       d.note('phone_inbound_unbridged_replay');
       return { kind: 'greeting', greeting: 'open' };
     }
+    state.ring?.();
     return bridge(i, route, taken, state);
   }
 
   return {
     async answer(i) {
+      const rung = afterRing.get(i.callUuid);
+      if (rung !== undefined) return i.ring === true ? { kind: 'ring' } : rung;
       const first = answering.get(i.callUuid)?.reply;
       if (first !== undefined) return first;
       const state: Answering = { left: false };
       answering.set(i.callUuid, state);
-      state.reply = (async () => {
+      const result = (async (): Promise<InboundAnswer> => {
         try {
           return await answer(i, state);
         } catch {
@@ -410,7 +428,26 @@ export function createInboundCalls(d: InboundCallsDeps): InboundCalls {
           answering.delete(i.callUuid);
         }
       })();
+      state.reply = i.ring !== true ? result : new Promise((resolve) => {
+        state.ring = () => {
+          afterRing.set(i.callUuid, result);
+          d.step('ring', Date.now() - i.startedAt);
+          resolve({ kind: 'ring' });
+        };
+        void result.then(resolve);
+      });
       return state.reply;
+    },
+
+    async goOn(callUuid) {
+      const known = afterRing.get(callUuid) ?? given(callUuid);
+      if (known !== null) return known;
+      // This process was started a moment ago, or another machine rang. The caller is not in a room yet, so
+      // whatever there is of the call can go.
+      d.note('phone_inbound_ring_unknown');
+      const nothing = Promise.resolve();
+      beside(() => putBack(callUuid, 'replay', nothing, nothing, (ended) => (ended === 'ended' ? 'bots' : 'nobody')));
+      return { kind: 'greeting', greeting: 'open' };
     },
 
     async dialResult(callUuid) {

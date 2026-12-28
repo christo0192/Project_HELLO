@@ -26,6 +26,7 @@
  */
 
 import { supabase } from './supabase.js';
+import { logDbError, mustRead } from './db-checked.js';
 import { createLogger } from './logger.js';
 import type { EventName } from './logger.js';
 
@@ -368,11 +369,15 @@ export async function executeRepair(
 
     case 'quarantine_session': {
       // Check if already quarantined (idempotent).
-      const { data: existing } = await supabase
+      const { data: existing, error: existingError } = await supabase
         .from('quarantined_sessions')
         .select('id')
         .eq('session_id', issue.sessionId)
         .maybeSingle();
+      if (existingError) {
+        logDbError('error', 'quarantine_read_failed', existingError);
+        return { ok: false, code: ERR_QUARANTINE_FAILED, issueId: issue.runId };
+      }
 
       if (existing) {
         await markIssueRepaired(issue, 'noop', 'Session already quarantined; no action needed.');
@@ -420,11 +425,12 @@ export async function getQuarantineStatus(
     return { quarantined: false };
   }
 
-  const { data } = await supabase
+  // A failed read must never answer "not quarantined".
+  const data = await mustRead('quarantine_read_failed', supabase
     .from('quarantined_sessions')
     .select('*')
     .eq('session_id', sessionId)
-    .maybeSingle();
+    .maybeSingle());
 
   if (!data) {
     return { quarantined: false };

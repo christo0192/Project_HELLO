@@ -22,7 +22,8 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabase as defaultSupabase } from './supabase.js';
-import { chunkIds } from './id-batches.js';
+import { mustRead, isNoRow, tryWrite } from './db-checked.js';
+import { chunkIds, readAllPages } from './id-batches.js';
 import { createLogger } from './logger.js';
 import type { EventName } from './logger.js';
 import {
@@ -203,43 +204,43 @@ export async function createDSAR(
 }
 
 /**
- * Get DSAR request by ID.
+ * Get DSAR request by ID. Null means there is no such request; a failed read throws `dsar_read_failed`.
  */
 export async function getDSAR(
   requestId: string,
   clientOverride?: SupabaseClient,
 ): Promise<DSARRequest | null> {
   const client = getClient(clientOverride);
-  const { data, error } = await client
+  const data = await mustRead('dsar_read_failed', client
     .from('data_subject_requests')
     .select('*')
     .eq('id', requestId)
-    .single();
+    .single());
 
-  if (error || !data) return null;
-  return mapRowToDSAR(data);
+  return data ? mapRowToDSAR(data) : null;
 }
 
 /**
- * List DSAR requests for a candidate.
+ * List DSAR requests for a candidate. A failed read throws: an unread list is not "no requests".
  */
 export async function listCandidateDSARs(
   candidateId: string,
   clientOverride?: SupabaseClient,
 ): Promise<DSARRequest[]> {
   const client = getClient(clientOverride);
-  const { data, error } = await client
+  const data = await mustRead('dsar_list_read_failed', client
     .from('data_subject_requests')
     .select('*')
     .eq('candidate_id', candidateId)
-    .order('requested_at', { ascending: false });
+    .order('requested_at', { ascending: false }));
 
-  if (error || !data) return [];
-  return data.map(mapRowToDSAR);
+  return (data ?? []).map(mapRowToDSAR);
 }
 
 /**
- * Update DSAR request status.
+ * Update DSAR request status. Null means the request does not carry the new status; a failure is logged here,
+ * because what the request asked for may already be done and must not be reported as undone. (After a deletion
+ * there is no request left to mark: it goes with the person. That is not a failure.)
  */
 export async function updateDSARStatus(
   requestId: string,
@@ -270,7 +271,10 @@ export async function updateDSARStatus(
     .select()
     .single();
 
-  if (error) return null;
+  if (error) {
+    if (!isNoRow(error)) dsarLogger.error('db_error', { error_category: 'dsar_status_update_failed' });
+    return null;
+  }
 
   // Map status to audit action
   const actionMap: Record<DSARStatus, string> = {
@@ -486,14 +490,42 @@ async function listCandidateAccentScores(candidateId: string, client: SupabaseCl
   return (data ?? []) as Record<string, unknown>[];
 }
 
+/** Far more turns than 100 calls can hold; past it the export fails instead of leaving some out. */
+const TRANSCRIPT_PAGES_PER_BATCH = 100;
+
+/**
+ * Every transcript turn of these sessions, oldest first. A turn hangs on its session, not on the candidate, and a
+ * person's turns can be more than PostgREST answers at once, so the read goes by session ids and by pages.
+ */
+async function listTranscriptTurns(sessionIds: string[], client: SupabaseClient): Promise<Record<string, any>[]> {
+  const turns: Record<string, any>[] = [];
+  for (const chunk of chunkIds(sessionIds)) {
+    const read = await readAllPages<Record<string, any>>((from, to) => client
+      .from('transcript_turns')
+      .select('*')
+      .in('session_id', chunk)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to), TRANSCRIPT_PAGES_PER_BATCH);
+    if (!read.ok) throw new Error('dsar_transcripts_read_failed');
+    turns.push(...read.rows);
+  }
+  return turns.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+}
+
 /**
  * Export all candidate data for DSAR.
  * Respects consent boundaries: recording/outbound data is only included
  * when explicit recording consent exists (not job_application alone).
+ *
+ * Complete or nothing: a part that cannot be read throws, so the person never gets a file with a part missing, and
+ * the request is not marked fulfilled. `exportedBy` is the person who runs it, for the record; without one the
+ * person who opened the request stands there.
  */
 export async function exportDSAR(
   dsarId: string,
   clientOverride?: SupabaseClient,
+  exportedBy?: string,
 ): Promise<DSARExportResult | null> {
   const client = getClient(clientOverride);
 
@@ -501,18 +533,20 @@ export async function exportDSAR(
   const dsar = await getDSAR(dsarId, client);
   if (!dsar) return null;
 
-  // Mark as in_progress
-  await client
+  // Mark as in_progress. Only an open request: a fulfilled one is exported again when somebody opens it, and
+  // stays fulfilled. The mark is for the reader of the list, so a failed one is only logged.
+  await tryWrite('dsar_in_progress_mark', client
     .from('data_subject_requests')
     .update({ request_status: 'in_progress' })
-    .eq('id', dsarId);
+    .eq('id', dsarId)
+    .eq('request_status', 'pending'));
 
   // Fetch candidate data
-  const { data: candidate } = await client
+  const candidate = await mustRead('dsar_candidate_read_failed', client
     .from('candidates')
     .select('*')
     .eq('id', dsar.candidateId)
-    .single();
+    .single());
 
   if (!candidate) return null;
 
@@ -521,40 +555,35 @@ export async function exportDSAR(
   const recordingDataIncluded = canAccessRecordingData(consentSource);
 
   // Fetch related data
-  const { data: sessions } = await client
+  const sessions = await mustRead('dsar_sessions_read_failed', client
     .from('call_sessions')
     .select('*')
     .eq('candidate_id', dsar.candidateId)
-    .order('started_at', { ascending: false });
+    .order('started_at', { ascending: false }));
 
-  const { data: assessments } = await client
+  const assessments = await mustRead('dsar_assessments_read_failed', client
     .from('assessments')
     .select('*')
     .eq('candidate_id', dsar.candidateId)
-    .order('created_at', { ascending: false });
+    .order('created_at', { ascending: false }));
 
-  const { data: transcripts } = await client
-    .from('transcript_turns')
-    .select('*')
-    .eq('candidate_id', dsar.candidateId)
-    .order('created_at', { ascending: true });
+  const transcripts = await listTranscriptTurns((sessions ?? []).map((s: any) => String(s.id)), client);
 
-  const { data: resumes } = await client
-    .from('resumes')
-    .select('*')
-    .eq('candidate_id', dsar.candidateId)
-    .order('created_at', { ascending: false });
+  // The resume hangs on candidates.resume_id only, as in the deletion below.
+  const resumes = candidate.resume_id
+    ? await mustRead('dsar_resume_read_failed', client.from('resumes').select('*').eq('id', candidate.resume_id))
+    : [];
 
   // Recordings — only included when consent permits
   let recordings: Record<string, unknown>[] = [];
   if (recordingDataIncluded && sessions) {
     const sessionIds = sessions.map((s: any) => s.id);
     if (sessionIds.length > 0) {
-      const { data: recData } = await client
+      const recData = await mustRead('dsar_recordings_read_failed', client
         .from('call_sessions')
         .select('id, recording_object_key, mode, started_at, ended_at, duration_sec')
         .in('id', sessionIds)
-        .not('recording_object_key', 'is', null);
+        .not('recording_object_key', 'is', null));
       recordings = (recData ?? []).map((r: any) => ({
         sessionId: r.id,
         mode: r.mode,
@@ -635,7 +664,8 @@ export async function exportDSAR(
       // Excluded: metric.instruction / metric.rubric / metric.weightBps (internal
       //           recruiter scoring config)
     })),
-    transcripts: (transcripts ?? []).map((t: any) => ({
+    transcripts: transcripts.map((t: any) => ({
+      session_id: t.session_id,
       speaker: t.speaker,
       text: t.text,
       turn_index: t.turn_index,
@@ -646,8 +676,8 @@ export async function exportDSAR(
       file_name: r.file_name,
       mime_type: r.mime_type,
       created_at: r.created_at,
-      // Excluded: file_path (internal), text_extracted (may contain PII);
-      // in practice, the full text IS the candidate's data so include it
+      // Excluded: file_path (internal). The full text IS the candidate's data, so it is included;
+      // the route hands it to admins only (redactDSARExport).
       text_extracted: r.text_extracted,
     })),
     recordings,
@@ -659,16 +689,18 @@ export async function exportDSAR(
     exportedAt: new Date().toISOString(),
   };
 
-  // Update DSAR as fulfilled
-  await updateDSARStatus(dsarId, 'fulfilled', 'system', undefined, client);
+  // Update DSAR as fulfilled. The reviewer is a person's id (the column takes nothing else), and a request that
+  // is already fulfilled keeps its date.
+  if (dsar.requestStatus !== 'fulfilled') await updateDSARStatus(dsarId, 'fulfilled', exportedBy ?? dsar.requestedBy, undefined, client);
 
   // Audit
   await recordGovernanceAudit({
     action: 'data_exported',
-    actorId: dsar.requestedBy,
+    actorId: exportedBy ?? dsar.requestedBy,
     entityType: 'candidate',
     entityId: dsar.candidateId,
-    details: { dsar_id: dsarId, recording_data_included: recordingDataIncluded },
+    // The words of the calls are in every export; the consent decides about the recording files only.
+    details: { dsar_id: dsarId, recording_data_included: recordingDataIncluded, call_words_included: true },
     outcome: 'success',
   }, clientOverride);
 
@@ -811,8 +843,8 @@ export async function deleteDSAR(
   }
 
   if (allHolds.length > 0) {
-    // Mark DSAR as blocked
-    await client
+    // Mark DSAR as blocked. The answer and the audit entry below say it too, so a failed mark is only logged.
+    await tryWrite('dsar_blocked_mark', client
       .from('data_subject_requests')
       .update({
         legal_hold_blocked: true,
@@ -820,7 +852,7 @@ export async function deleteDSAR(
         fulfilled_at: null,
         notes: `Deletion blocked by ${allHolds.length} active legal hold(s)`,
       })
-      .eq('id', dsarId);
+      .eq('id', dsarId));
 
     // Audit the block
     await recordGovernanceAudit({
@@ -891,7 +923,7 @@ export async function deleteDSAR(
   // request is NOT marked fulfilled (it stays in progress, with a failure audit, until a retry succeeds).
   const r1Erase = await eraseCandidateR1Recordings(candidateId, client, { actorId });
   if (!r1Erase.ok && r1Erase.kind === 'blocked') {
-    await client
+    await tryWrite('dsar_blocked_mark', client
       .from('data_subject_requests')
       .update({
         legal_hold_blocked: true,
@@ -899,7 +931,7 @@ export async function deleteDSAR(
         fulfilled_at: null,
         notes: `Deletion blocked by ${r1Erase.holds.length} active legal hold(s)`,
       })
-      .eq('id', dsarId);
+      .eq('id', dsarId));
     await recordGovernanceAudit({
       action: 'erasure_blocked_legal_hold',
       actorId,
@@ -1177,11 +1209,11 @@ export async function correctDSAR(
   const candidateId = dsar.candidateId;
 
   // Fetch current candidate data
-  const { data: candidate } = await client
+  const candidate = await mustRead('dsar_candidate_read_failed', client
     .from('candidates')
     .select('*')
     .eq('id', candidateId)
-    .single();
+    .single());
 
   if (!candidate) {
     return { success: false, corrections: [] };

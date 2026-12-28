@@ -159,10 +159,10 @@ $$;
 create function _so.status(p_id uuid, p_now timestamptz default _so.at(0)) returns text language sql set search_path = pg_catalog as $$
   select _so.show(p_id, p_now) ->> 'status';
 $$;
--- One section as the reader sends it.
+-- One section as the reader sends it, judged with the question of today (0264: 'judge_2').
 create function _so.sec(p_title text, p_body text, p_held text default null, p_hidden boolean default false,
                         p_lock text default null) returns jsonb language sql immutable as $$
-  select jsonb_build_object('title', p_title, 'body', p_body, 'hidden', p_hidden, 'lock_reason', p_lock, 'judged', '[]'::jsonb,
+  select jsonb_build_object('title', p_title, 'body', p_body, 'hidden', p_hidden, 'lock_reason', p_lock, 'judged', '["judge_2"]'::jsonb,
            'held', case when p_held is null then '[]'::jsonb
                         else jsonb_build_array(jsonb_build_object('text', p_held, 'reason', 'money')) end);
 $$;
@@ -177,8 +177,16 @@ begin
   return (v -> 'source' ->> 'id')::uuid;
 end;
 $$;
+-- The same sections, every judgement in them with the mark of today's question.
+create function _so.today(p_sections jsonb) returns jsonb language sql immutable as $$
+  select case when jsonb_typeof(p_sections) is distinct from 'array' then p_sections else (
+    select coalesce(jsonb_agg(case when jsonb_typeof(e -> 'judged') = 'array' and not e -> 'judged' ? 'judge_2'
+                                   then jsonb_set(e, '{judged}', (e -> 'judged') || '["judge_2"]') else e end order by o), '[]'::jsonb)
+      from jsonb_array_elements(p_sections) with ordinality a(e, o)) end;
+$$;
 -- The queue reads the source: started and done with these sections. Asks for a new reading when none is due.
-create function _so.read(p_id uuid, p_sections jsonb, p_now timestamptz default _so.at(0), p_cut boolean default false)
+create function _so.read(p_id uuid, p_sections jsonb, p_now timestamptz default _so.at(0), p_cut boolean default false,
+                         p_today boolean default true)
 returns jsonb language plpgsql as $$
 declare s screening_v2.whatsapp_sources; v jsonb;
 begin
@@ -190,7 +198,8 @@ begin
   end if;
   v := screening_v2.whatsapp_source_read_start(p_id, s.read_attempt, p_now);
   if _so.st(v) <> 'ok' then raise exception 'so FAIL fixture/read_start: %', v; end if;
-  return screening_v2.whatsapp_source_read_done(p_id, s.read_attempt, s.kind, s.file_label, p_sections, p_cut, p_now);
+  return screening_v2.whatsapp_source_read_done(p_id, s.read_attempt, s.kind, s.file_label,
+    case when p_today then _so.today(p_sections) else p_sections end, p_cut, p_now);
 end;
 $$;
 create function _so.live(p_id uuid, p_now timestamptz default _so.at(0), p_who integer default 1) returns jsonb language sql as $$
@@ -233,13 +242,14 @@ create function _so.wipe() returns void language sql as $$
   delete from screening_v2.whatsapp_source_events;
 $$;
 -- The daily check claims this one link and answers with these sections.
-create function _so.check(p_id uuid, p_day integer, p_sections jsonb) returns jsonb language plpgsql as $$
+create function _so.check(p_id uuid, p_day integer, p_sections jsonb, p_today boolean default true) returns jsonb language plpgsql as $$
 declare v jsonb; i jsonb;
 begin
   v := screening_v2.whatsapp_source_check_claim(_so.ist(p_day, 1, 30), 2);
   select e into i from jsonb_array_elements(v -> 'items') e where e ->> 'id' = p_id::text;
   if i is null then raise exception 'so FAIL fixture/check: not claimed on day %: %', p_day, v; end if;
-  return screening_v2.whatsapp_source_read_done(p_id, (i ->> 'attempt')::integer, 'link', null, p_sections, false,
+  return screening_v2.whatsapp_source_read_done(p_id, (i ->> 'attempt')::integer, 'link', null,
+    case when p_today then _so.today(p_sections) else p_sections end, false,
                                                 _so.ist(p_day, 1, 31));
 end;
 $$;
@@ -280,7 +290,7 @@ begin
                    and not exists (select 1 from pg_proc p, aclexplode(p.proacl) a where p.oid = r.oid and a.grantee = 0), r.f);
     perform _so.ok(s, 'definer_search_path', r.prosecdef and r.proconfig = array['search_path=pg_catalog, screening_v2'], r.f);
   end loop;
-  perform _so.ok(s, 'functions_counted', n = 50, n::text);
+  perform _so.ok(s, 'functions_counted', n = 51, n::text);
   -- The privacy guard of whatsapp_assert.sql, on these tables.
   perform _so.ok(s, 'column_names', not exists (
     select 1 from information_schema.columns where table_schema = 'screening_v2' and table_name ~ '^whatsapp_source(s|_)'
@@ -1083,8 +1093,8 @@ begin
   v := screening_v2.whatsapp_source_judged(i, jsonb_build_array(_so.sec('Desk', 'About Desk.'), _so.sec('Desk', 'Another text.'),
          _so.sec('Unknown', ' About Unknown. '), _so.sec('Books', 'About Books.'), _so.sec('Nothing', null, 'Pay')));
   perform _so.ok(s, 'by_title_and_text', v = jsonb_build_object('status', 'ok', 'sections', jsonb_build_array(
-         '{"known": true, "judged": ["place"]}'::jsonb, '{"known": false, "judged": null}'::jsonb, '{"known": true, "judged": null}'::jsonb,
-         '{"known": true, "judged": []}'::jsonb, '{"known": false, "judged": null}'::jsonb)), v::text);
+         '{"known": true, "judged": ["place", "judge_2"]}'::jsonb, '{"known": false, "judged": null}'::jsonb, '{"known": true, "judged": null}'::jsonb,
+         '{"known": true, "judged": ["judge_2"]}'::jsonb, '{"known": false, "judged": null}'::jsonb)), v::text);
   perform _so.ok(s, 'of_this_source_only', screening_v2.whatsapp_source_judged(_so.uid(1, 1), jsonb_build_array(_so.sec('Books', 'About Books.')))
                  = '{"status": "ok", "sections": [{"known": false, "judged": null}]}'::jsonb);
   perform _so.ok(s, 'junk', _so.st(screening_v2.whatsapp_source_judged(i, '{}'::jsonb)) = 'invalid_request' and _so.st(screening_v2.whatsapp_source_judged(null, '[]'::jsonb)) = 'invalid_request');
@@ -1237,6 +1247,118 @@ begin
     perform _so.read(i, jsonb_build_array(_so.sec('Life here', t) || jsonb_build_object('judged', q), _so.sec('Life here two', t) || '{"judged": null}'::jsonb));
     perform _so.ok(s, 'off', _so.on(i) = '' and _so.part(i, 'Life here') ->> 'lock_reason' = 'jobs_differ' and _so.part(i, 'Life here two') ->> 'lock_reason' = 'not_judged'
                    and _so.st(_so.use(i, 'Life here', true)) = 'locked' and _so.st(_so.use(i, 'Life here two', true)) = 'locked' and _so.st(_so.live(i)) = 'nothing_on', t);
+    perform _so.wipe();
+  end loop;
+end;
+$$;
+
+-- ═════════════════════════════════════════════════════════════════════
+-- S66 and S67: the subject 'contact', and a judgement made with the older question (0264).
+-- ═════════════════════════════════════════════════════════════════════
+do $$
+declare s text := 'S66_contact'; i uuid; j uuid; v jsonb; r jsonb; n integer; w uuid; k uuid;
+        p constant jsonb := jsonb_build_array(_so.jsec('Books', '{}'), _so.jsec('Call us', '{contact}'), _so.jsec('Rounds', '{interview}'));
+        old constant jsonb := jsonb_build_array(_so.jsec('Books', '{}'), _so.jsec('Desk', '{hours}'), _so.jsec('Trips', null));
+begin
+  foreach k in array array[null, _so.k('A')] loop
+    i := _so.add('S66' || coalesce(k::text, 'all'), 'both', k); perform _so.read(i, p);
+    perform _so.ok(s, 'locked_in_every_source', _so.on(i) = 'Books' and _so.part(i, 'Call us') ->> 'lock_reason' = 'contact'
+                   and _so.use(i, 'Call us', true) = '{"status": "locked", "lock_reason": "contact"}'::jsonb, _so.on(i));
+    perform _so.ok(s, 'staff_see_the_subject_and_no_mark', _so.part(i, 'Call us') -> 'judged' = '["contact"]'::jsonb and _so.part(i, 'Books') -> 'judged' = '[]'::jsonb
+                   and _so.show(i)::text not like '%judge\_2%');
+    update screening_v2.whatsapp_source_sections set use = true where version_id = _so.vid(i, 'waiting') and title = 'Call us';
+    perform _so.ok(s, 'the_last_door', _so.live(i) = '{"status": "locked", "lock_reason": "contact"}'::jsonb and _so.vid(i, 'live') is null);
+    perform _so.wipe();
+  end loop;
+
+  s := 'S67_waiting';
+  foreach k in array array[null, _so.k('A')] loop
+    i := _so.add('S67' || coalesce(k::text, 'all'), 'both', k); perform _so.read(i, old, p_today => false);
+    perform _so.ok(s, 'an_old_judgement_is_none', _so.part(i, 'Books') ->> 'lock_reason' = 'not_judged' and _so.part(i, 'Books') -> 'judged' = 'null'::jsonb and _so.on(i) = ''
+                   and _so.use(i, 'Books', true) = '{"status": "locked", "lock_reason": "not_judged"}'::jsonb, _so.on(i));
+    perform _so.ok(s, 'the_queue_learns_it_is_old', screening_v2.whatsapp_source_judged(i, old) #> '{sections,0}' = '{"known": true, "judged": []}'::jsonb);
+    -- The judge could not be reached: the old answer comes back and stays what it is.
+    perform _so.read(i, old, p_today => false);
+    perform _so.ok(s, 'still_locked', _so.part(i, 'Books') ->> 'lock_reason' = 'not_judged' and _so.on(i) = '');
+    n := _so.ver(i);
+    v := _so.read(i, jsonb_set(old, '{1,judged}', '["contact"]'));
+    perform _so.ok(s, 'judged_again', v ->> 'outcome' = 'same' and not (_so.part(i, 'Books') ->> 'locked')::boolean and _so.part(i, 'Desk') ->> 'lock_reason' = 'contact'
+                   and _so.st(_so.use(i, 'Books', true)) = 'ok' and _so.ver(i) > n, v::text);
+    -- An API of before writes nothing over it.
+    n := _so.ver(i); perform _so.read(i, jsonb_set(old, '{0,judged}', '["money"]'), p_today => false);
+    perform _so.ok(s, 'never_back', not (_so.part(i, 'Books') ->> 'locked')::boolean and _so.on(i) like 'Books%' and _so.ver(i) = n, _so.on(i));
+    perform _so.wipe();
+  end loop;
+
+  -- Live since before 0264: nobody reads it, nothing is made of it, and one good reading brings it back.
+  s := 'S67_live';
+  foreach k in array array[null, _so.k('A')] loop
+    i := _so.add('S67L' || coalesce(k::text, 'all'), 'both', k); perform _so.read(i, p); perform _so.live(i);
+    perform _so.ok(s, 'fixture', _so.christy_reads(_so.k('T')) = 'Books' and _so.lexy_reads(_so.k('I')) = 'Books');
+    update screening_v2.whatsapp_source_sections set judged = array_remove(judged, 'judge_2') where version_id = _so.vid(i, 'live') and judged is not null;
+    perform _so.ok(s, 'no_bot_reads_it', _so.christy_reads(_so.k('T')) = '' and _so.lexy_reads(_so.k('I')) = ''
+                   and _so.titles(screening_v2.whatsapp_source_try('christy', k, false, 'admin')) = '');
+    w := _so.vid(i, 'live');
+    v := _so.check(i, 1, p, p_today => false);
+    perform _so.ok(s, 'no_new_answer_decides_nothing', v ->> 'outcome' = 'same' and _so.vid(i, 'waiting') is null and _so.vid(i, 'live') = w and _so.christy_reads(_so.k('T')) = '', v::text);
+    v := _so.check(i, 2, p);
+    perform _so.ok(s, 'the_night_judges_it_again', v ->> 'outcome' = 'same' and _so.vid(i, 'waiting') is null and _so.christy_reads(_so.k('T')) = 'Books' and _so.lexy_reads(_so.k('I')) = 'Books', v::text);
+    -- The new question forbids what the old one let pass: S62, the page counts as changed, and still no bot reads it.
+    update screening_v2.whatsapp_source_sections set judged = array_remove(judged, 'judge_2') where version_id = _so.vid(i, 'live') and judged is not null;
+    v := _so.check(i, 3, jsonb_set(p, '{0,judged}', '["contact"]'));
+    perform _so.ok(s, 'forbidden_now', v ->> 'outcome' = 'changed' and _so.on(i) = '' and _so.part(i, 'Books') ->> 'lock_reason' = 'contact'
+                   and _so.christy_reads(_so.k('T')) = '' and _so.lexy_reads(_so.k('I')) = '', v::text);
+    perform _so.wipe();
+  end loop;
+
+  -- Another section of the page changed while the judge was away: the carried choice does not free the old one.
+  s := 'S67_carried';
+  i := _so.add('S67C', 'both', _so.k('A')); perform _so.read(i, p); perform _so.live(i);
+  update screening_v2.whatsapp_source_sections set judged = array_remove(judged, 'judge_2') where version_id = _so.vid(i, 'live') and judged is not null;
+  v := _so.read(i, jsonb_set(jsonb_set(p, '{2,body}', '"new words"'), '{2,judged}', '["judge_2"]'), p_today => false);
+  perform _so.ok(s, 'still_locked', v ->> 'outcome' = 'changed' and _so.part(i, 'Books') ->> 'lock_reason' = 'not_judged' and _so.on(i) in ('Books', 'Books,Rounds')
+                 and not (_so.part(i, 'Rounds') ->> 'locked')::boolean
+                 and _so.st(_so.use(i, 'Books', true)) = 'locked', concat_ws(' ', v, _so.on(i), _so.part(i, 'Books'), _so.part(i, 'Rounds')));
+  perform _so.wipe();
+
+  -- S74 (C2-1): the page changed in a night without the judge. What staff had on stays their choice, locked: Make live
+  -- answers so and no bot reads it. When the judge is back it is on, and nothing is lost without a word.
+  s := 'S74_choice_kept';
+  foreach k in array array[null, _so.k('A')] loop
+    i := _so.add('S74A' || coalesce(k::text, 'all'), 'both', k);
+    r := jsonb_build_array(_so.jsec('Books', '{}'), _so.jsec('Leave', '{}'), _so.jsec('Trips', '{}'), _so.jsec('Visits', '{}'));
+    perform _so.read(i, r); perform _so.use(i, 'Trips', false); perform _so.live(i);
+    update screening_v2.whatsapp_source_sections set judged = array_remove(judged, 'judge_2') where version_id = _so.vid(i, 'live') and judged is not null;
+    v := _so.check(i, 1, jsonb_set(jsonb_set(r, '{3,body}', '"Other words."'), '{3,judged}', 'null'), p_today => false);
+    perform _so.ok(s, 'on_and_locked', v ->> 'outcome' = 'changed' and _so.on(i) = 'Books,Leave' and _so.part(i, 'Books') ->> 'lock_reason' = 'not_judged'
+                   and _so.live(i) = '{"status": "locked", "lock_reason": "not_judged"}'::jsonb
+                   and _so.christy_reads(_so.k('T')) = '' and _so.lexy_reads(_so.k('I')) = '', concat_ws(' ', v, _so.on(i), _so.live(i)));
+    v := _so.check(i, 2, jsonb_set(r, '{3,body}', '"Other words."'));
+    perform _so.ok(s, 'judge_back', _so.on(i) = 'Books,Leave' and not (_so.part(i, 'Books') ->> 'locked')::boolean and _so.st(_so.live(i)) = 'ok'
+                   and _so.christy_reads(_so.k('T')) = 'Books,Leave', concat_ws(' ', v, _so.on(i), _so.christy_reads(_so.k('T'))));
+    perform _so.wipe();
+    -- the new question forbids one of them: that one goes off
+    i := _so.add('S74B' || coalesce(k::text, 'all'), 'both', k); perform _so.read(i, r); perform _so.live(i);
+    update screening_v2.whatsapp_source_sections set judged = array_remove(judged, 'judge_2') where version_id = _so.vid(i, 'live') and judged is not null;
+    perform _so.check(i, 1, jsonb_set(jsonb_set(r, '{3,body}', '"Other words."'), '{3,judged}', 'null'), p_today => false);
+    perform _so.check(i, 2, jsonb_set(jsonb_set(r, '{3,body}', '"Other words."'), '{0,judged}', '["contact"]'));
+    perform _so.ok(s, 'forbidden_goes_off', _so.on(i) not like '%Books%' and _so.on(i) like 'Leave%' and _so.part(i, 'Books') ->> 'lock_reason' = 'contact', _so.on(i));
+    perform _so.wipe();
+  end loop;
+
+  -- S74 (C2-2): one section of a live page changed. The other sections of the live text get today's answer in the same
+  -- night, so "Keep the old text" does not leave the bots silent. A forbidden one stays as it is: locked.
+  s := 'S74_live_judged';
+  foreach k in array array[null, _so.k('A')] loop
+    i := _so.add('S74C' || coalesce(k::text, 'all'), 'both', k); perform _so.read(i, r); perform _so.live(i); w := _so.vid(i, 'live');
+    update screening_v2.whatsapp_source_sections set judged = array_remove(judged, 'judge_2') where version_id = w and judged is not null;
+    v := _so.check(i, 1, jsonb_set(jsonb_set(r, '{3,body}', '"Other words."'), '{1,judged}', '["contact"]'));
+    perform _so.ok(s, 'only_what_is_the_same_and_allowed', v ->> 'outcome' = 'changed' and _so.vid(i, 'live') = w and _so.christy_reads(_so.k('T')) = 'Books,Trips'
+                   and _so.lexy_reads(_so.k('I')) = 'Books,Trips', concat_ws(' ', v, _so.christy_reads(_so.k('T'))));
+    perform _so.ok(s, 'the_live_text_is_the_same', (select count(*) = 4 and bool_and(use) from screening_v2.whatsapp_source_sections where version_id = w)
+                   and not exists (select 1 from screening_v2.whatsapp_source_sections where version_id = w and title in ('Leave', 'Visits') and 'judge_2' = any (judged)));
+    v := screening_v2.whatsapp_source_keep_old(i, _so.vid(i, 'waiting'), _so.ver(i), _so.ta(1), 'admin', _so.at(1));
+    perform _so.ok(s, 'keep_the_old_text', _so.st(v) = 'ok' and _so.christy_reads(_so.k('T')) = 'Books,Trips', v::text);
     perform _so.wipe();
   end loop;
 end;

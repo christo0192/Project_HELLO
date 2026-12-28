@@ -45,6 +45,7 @@ export const ERR_COMPLETE_FAILED = 'ERR_COMPLETE_FAILED';
 export const ERR_FAIL_FAILED = 'ERR_FAIL_FAILED';
 export const ERR_RECLAIM_FAILED = 'ERR_RECLAIM_FAILED';
 export const ERR_DEFER_FAILED = 'ERR_DEFER_FAILED';
+export const ERR_JOB_READ_FAILED = 'ERR_JOB_READ_FAILED';
 
 /** Minimum viable row shape from Supabase JSON responses. */
 interface JobRow {
@@ -408,21 +409,24 @@ export class PgAdapter implements ILeasedQueueAdapter {
   }
 
   async getById(jobId: string): Promise<QueueJob | null> {
-    // Check main queue first.
-    const { data } = await this.supabase
+    // Check main queue first. A failed read throws: null means "there is no such job", and a worker
+    // would drop its failure report on it.
+    const { data, error } = await this.supabase
       .from('job_queue')
       .select('*')
       .eq('id', jobId)
       .maybeSingle();
+    if (error) throw Object.assign(new Error(ERR_JOB_READ_FAILED), { cause: error });
 
     if (data) return rowToJob(data as unknown as JobRow);
 
     // Check DLQ.
-    const { data: dlqData } = await this.supabase
+    const { data: dlqData, error: dlqError } = await this.supabase
       .from('job_dlq')
       .select('*')
       .eq('id', jobId)
       .maybeSingle();
+    if (dlqError) throw Object.assign(new Error(ERR_JOB_READ_FAILED), { cause: dlqError });
 
     if (dlqData) return dlqRowToJob(dlqData as unknown as DlqRow);
 
@@ -440,13 +444,15 @@ export class PgAdapter implements ILeasedQueueAdapter {
   }
 
   private async getByDedupKey(queueName: string, dedupKey: string): Promise<QueueJob | null> {
-    const { data } = await this.supabase
+    const { data, error } = await this.supabase
       .from('job_queue')
       .select('*')
       .eq('name', queueName)
       .eq('dedup_key', dedupKey)
       .in('status', ['pending', 'active', 'delayed'])
       .maybeSingle();
+    // Its one caller is enqueue, which throws this same code when there is no such job.
+    if (error) throw Object.assign(new Error(ERR_ENQUEUE_FAILED), { cause: error });
 
     return data ? rowToJob(data as unknown as JobRow) : null;
   }

@@ -54,7 +54,15 @@ import {
   websiteLine,
   type ChatLanguage,
 } from './texts.js';
+import { isQuarterSlot } from './book-time.js';
+import { isAiQuestion, plainOf, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
+import { aiMention, answersNothing, stillAsking, withoutLife } from './small-talk.js';
+import { saysNoExactTime, takesBack, withoutDoneClaims, withoutNoExactTime } from './one-answer.js';
+import { officeWithoutSource } from './office-place.js';
+import { buttonsDo, CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
+import { hinglishTextOf } from './texts-natural-draft.js';
 import { NATURAL_CALL_DONE_STATUS, NATURAL_CALL_HELD_STATUS } from './texts-natural.js';
+import { timesHoldStatus } from './texts-times.js';
 import {
   KNOWLEDGE_PAY_NOTE,
   KNOWLEDGE_PAY_SENT_NOTE,
@@ -141,6 +149,11 @@ export interface ChatInput {
    */
   tapSwitch?: boolean;
   /**
+   * 0267: no call of ours can go out at this moment (hours closed, calls halted). Read only with `tapSwitch`. Absent or
+   * false: as before. True: the call status says so, never "shortly" or "soon".
+   */
+  held?: boolean;
+  /**
    * M063 "book a call time": true only while WHATSAPP_BOOK_ENABLED is on and `whatsapp_book_status`
    * answers `offerable`. Absent or false: prompt, actions, call status, buttons, filter and prompt version
    * are byte for byte as before. True: the user json gains `call_time` (BOOK_RULE) and the model may answer
@@ -153,8 +166,9 @@ export interface ChatInput {
   /**
    * M066 (N44), only on a turn of natural chat. `timeOpen`: "Shall I call you on <day> at <time>?" is still open.
    * The words of an action the model was not offered are then never sent alone (`again`). Absent: as before.
+   * `notBefore` (release B, N16): they asked not to be called before this IST slot, and no call goes out before it.
    */
-  natural?: { timeOpen: boolean };
+  natural?: { timeOpen: boolean; notBefore?: string; teamCall?: boolean };
 }
 
 export interface ApprovedAnswer {
@@ -169,12 +183,13 @@ export type ChatResult =
    * the answer comes from live page sections; asked again, the worker sends it again.
    */
   | { kind: 'reply'; text: string; pay?: true; website?: true; pages?: true }
-  | { kind: 'confirm'; action: ChatConfirmAction }
+  /** N70: `ai` when they asked if she is an AI: the approved line goes in front of the fixed text (also below). */
+  | { kind: 'confirm'; action: ChatConfirmAction; ai?: true }
   /**
    * M053 (rulings R-1): the model proposed `now` (tap on). The caller sends the fixed offer text in the
    * candidate's language with the single Call me now button; nothing changes state.
    */
-  | { kind: 'offer_now'; text?: string }
+  | { kind: 'offer_now'; text?: string; ai?: true }
   /**
    * `code` is set when the reply filter refused the model's words (`filter_*`). `text` (simulation round S1):
    * her checked words that are left once refused sentences are dropped; they go instead of the fixed line,
@@ -186,12 +201,12 @@ export type ChatResult =
    * M063: the model answered `schedule` (book on). Its words are dropped whole; the worker reads the time
    * from the candidate's own messages (book-time.ts) and settles through `whatsapp_chat_settle_book`.
    */
-  | { kind: 'book' }
+  | { kind: 'book'; ai?: true }
   /**
    * M066 (N44): the model answered with an action it was not offered. Its words ("Great.") could sound like an
    * agreement, so they are dropped: the open question goes again, or what is true about the call.
    */
-  | { kind: 'again' };
+  | { kind: 'again'; ai?: true };
 
 export interface ChatDeps {
   /** Defaults to this module's own runner and breaker. Tests pass a stub. */
@@ -358,10 +373,11 @@ export function teamLineForModel(text: string): string {
 /**
  * The prompt version recorded with a turn: `wa-chat-8`, `-tap3` when TAP_RULE was sent, `-bk1` when BOOK_RULE
  * or BOOKED_STATUS was sent (M063), `-k1` when knowledge was sent (M057: the `knowledge` key, the
- * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json), `-s1` when page sections were sent (M067).
+ * `website_rule` key or KNOWLEDGE_PAY_NOTE in the user json), `-s2` when page sections were sent (M067), `-n3` when CHAT_RULE was sent
+ * (M066, a turn of natural chat).
  */
-export function chatPromptVersionFor(tap: boolean, knowledge = false, book = false, pages = false): string {
-  return `${tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION}${book === true ? '-bk1' : ''}${knowledge === true ? '-k1' : ''}${pages === true ? PAGES_VERSION_SUFFIX : ''}`;
+export function chatPromptVersionFor(tap: boolean, knowledge = false, book = false, pages = false, manners = false): string {
+  return `${tap === true ? `${CHAT_PROMPT_VERSION}-tap3` : CHAT_PROMPT_VERSION}${book === true ? '-bk1' : ''}${knowledge === true ? '-k1' : ''}${pages === true ? PAGES_VERSION_SUFFIX : ''}${manners === true ? MANNERS_VERSION_SUFFIX : ''}`;
 }
 
 /** The system prompt for one chat: the base prompt, plus the approved-answers rule when answers are sent. */
@@ -372,9 +388,13 @@ export function chatSystemPromptFor(withAnswers: boolean): string {
 /**
  * What Christy may say about when she calls, from lane and state (design section 6 codes). With `tap`
  * (M053) the two states that can be offered a call now also say that Call me now exists; no number of
- * minutes or hours is ever given (a tap notice waits longer than "shortly").
+ * minutes or hours is ever given (a tap notice waits longer than "shortly"). With `held` (0267) the same two
+ * states say that no call can go out now.
  */
-export function callStatusFor(lane: 'warm' | 'cold', state: string, tap = false): string {
+export function callStatusFor(lane: 'warm' | 'cold', state: string, tap = false, held = false): string {
+  if (held === true && ((lane === 'warm' && state === 'notice_sent') || (lane === 'cold' && state === 'yes'))) {
+    return `${lane === 'cold' ? 'The candidate said yes. ' : ''}You will call within calling hours. You cannot call right now, and you cannot say exactly when.`;
+  }
   if (tap === true && lane === 'warm' && state === 'notice_sent') {
     return 'You will call within calling hours; you cannot say exactly when. The candidate can tap Call me now or type "call me now" to get your call now.';
   }
@@ -494,6 +514,8 @@ interface PreparedInput {
   pages: readonly SourcePage[] | undefined;
   /** Problem 6: Call me now is on but this thread is not offerable now. */
   tapSwitch: boolean;
+  /** 0267: no call can go out now (input.held === true). */
+  held: boolean;
   /** M057 quality round: the knowledge items that stay under "knowledge" (none: no key). */
   kItems: TurnKnowledge['items'];
   /** M057 quality round: the knowledge items about the call and after it, sent as approved answers. */
@@ -503,7 +525,9 @@ interface PreparedInput {
   /** M063: a WhatsApp-booked call is live (input.booked === true): BOOKED_STATUS. */
   booked: boolean;
   /** M066: input.natural; null = as before. */
-  natural: { timeOpen: boolean } | null;
+  natural: { timeOpen: boolean; notBefore?: string; teamCall: boolean } | null;
+  /** M066: every message she has not answered yet, newest first (read on a natural turn only). */
+  unanswered: string[];
 }
 
 /** At most 40 answers and 8,000 characters, each flattened and cut (the same limits as Lexy). */
@@ -567,11 +591,19 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
     pages: turnPagesOf(input.knowledge),
     ...turn,
     tapSwitch: input.tapSwitch === true && input.tap !== true,
+    held: input.held === true && input.tap !== true,
     kItems: split.items,
     kAnswers: split.answers,
     book: input.book === true,
     booked: input.booked === true,
-    natural: input.natural ? { timeOpen: input.natural.timeOpen === true } : null,
+    natural: input.natural
+      ? {
+          timeOpen: input.natural.timeOpen === true,
+          ...(isQuarterSlot(input.natural.notBefore) ? { notBefore: input.natural.notBefore } : {}),
+          teamCall: input.natural.teamCall === true,
+        }
+      : null,
+    unanswered: unansweredOf(recent),
   };
 }
 
@@ -754,6 +786,15 @@ function knowledgeSent(p: PreparedInput): boolean {
   return knowledgeItemsOf(p.knowledge).length > 0 || websiteOf(p.knowledge) !== null || p.payMode !== null;
 }
 
+/** M066: `can_do` for this turn; the second try for a question about the job offers nothing about the call. */
+function canDo(p: PreparedInput, withoutYes: boolean): string[] {
+  const role = p.description !== '' || p.kItems.length > 0 || p.kAnswers.length > 0 || (p.answers ?? []).length > 0 || p.pages !== undefined;
+  return christyCanDo({
+    role, state: p.state, booked: p.booked, book: p.book && !withoutYes, tap: p.tap && !withoutYes, askYes: canAskForYes(p) && !withoutYes,
+    teamCall: p.natural?.teamCall === true,
+  });
+}
+
 function userPrompt(p: PreparedInput, withoutYes = false): string {
   const notes = notesFor(p.latest, p.answers, p.payMode ?? false);
   const items = p.kItems;
@@ -769,7 +810,8 @@ function userPrompt(p: PreparedInput, withoutYes = false): string {
     ...(notes ? { notes } : {}),
     lane: p.lane,
     // M063 (M4): a WhatsApp-booked call is live: the model is told one is booked, never when.
-    call_status: p.booked ? BOOKED_STATUS : callStatusFor(p.lane, p.state, p.tap),
+    call_status: p.booked ? BOOKED_STATUS : p.natural?.notBefore !== undefined && !p.state.startsWith('call_')
+      ? timesHoldStatus(p.natural.notBefore, mayPromiseCall(p.lane, p.state)) : callStatusFor(p.lane, p.state, p.tap, p.held),
     buttons: buttonLabelsFor(p.lane, p.state, p.tap),
     // M053: `now` (and its rule) only with tap, and not in the re-ask that wants an answer to a question.
     // M063: `schedule` (and BOOK_RULE) the same way, only with book.
@@ -783,6 +825,8 @@ function userPrompt(p: PreparedInput, withoutYes = false): string {
     ...(answers.length > 0 ? { approved_answers: answers } : {}),
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
+    // M066 release C (N48): only on a turn of natural chat; without one the message is byte for byte as before.
+    ...(p.natural !== null ? { chat_rule: CHAT_RULE, can_do: canDo(p, withoutYes), ...buttonsDo(buttonLabelsFor(p.lane, p.state, p.tap)) } : {}),
     // M067: only with live page sections (S4), next to the chat; without one the message is byte for byte as before.
     ...pagesForPrompt(p.pages, 'christy'),
     chat: p.chat,
@@ -792,27 +836,6 @@ function userPrompt(p: PreparedInput, withoutYes = false): string {
 // ---------------------------------------------------------------------------------------------
 // Checks on the candidate's words and on the model's words
 // ---------------------------------------------------------------------------------------------
-
-const AI_QUESTION: readonly RegExp[] = [
-  /\b(are|r)\s+(you|u)\s+(a\s+|an\s+)?(real\s+|actual\s+)?(bot|chat ?bot|robot|ai|a\.i|human|person|machine|computer|automated|real|chatgpt|gpt)\b/i,
-  /\b(you|u)\s+(are|r)\s+(a\s+|an\s+)?(bot|chat ?bot|robot|ai|machine)\b/i,
-  /\b(is|was)\s+(this|it)\s+(a\s+|an\s+)?(bot|chat ?bot|robot|ai|automated|automatic|human|real person|chatgpt|recorded message)\b/i,
-  /\b(am i|i am|im)\s+(talking|chatting|speaking|texting)\s+(to|with)\s+(a\s+|an\s+)?(bot|chat ?bot|robot|ai|human|real person|machine|computer|person|real human)\b/i,
-  /\b(bot|robot|ai|human|real person)\s*\?/i,
-  /\b(aap|tum|ye|yeh|tu)\s+(ek\s+)?(bot|robot|ai|insaan|insan|machine|computer|asli)\b/i,
-  /\b(bot|robot|ai|insaan|insan)\s+(ho|hai|hain|hu)\b/i,
-  /(आप|तुम|ये|यह).{0,12}(रोबोट|बॉट|एआई|इंसान|मशीन|असली)/,
-  /(रोबोट|बॉट|एआई|इंसान|मशीन).{0,6}(हो|हैं|है)/,
-];
-
-/** The candidate asks whether Christy is a bot, an AI or a person. */
-export function isAiQuestion(text: string): boolean {
-  if (typeof text !== 'string') return false;
-  const t = text.slice(0, MAX_MESSAGE_CHARS);
-  return AI_QUESTION.some((re) => re.test(t));
-}
-
-const AI_ADMISSION = /\b(ai|a\.i\.?|artificial intelligence|ai assistant|virtual assistant|automated assistant)\b|एआई/i;
 
 function toMinutes(h: number, m: number, suffix: string | undefined): number | null {
   let hour = h;
@@ -895,7 +918,7 @@ const FILTERS: ReadonlyArray<readonly [string, RegExp]> = [
   ['filter_promise', /\u091a\u0941\u0928\s*\u0932\u093f(?:\u090f|\u092f\u0947)\s*\u0917\u090f|\u091a\u0941\u0928\u0947\s*\u0917\u090f|\u091a\u092f\u0928\s*\u0939\u094b\s*\u0917\u092f\u093e/],
   // First-person claims to be a person.
   ['filter_human', /\b(i('m| am))\s+(a\s+|an\s+)?(real\s+|actual\s+)?(human|person|human being|recruiter|hr person|hr executive)\b|\b(main|mai|me)\s+(ek\s+)?(asli\s+)?(insaan|insan|human)\b/i],
-  ['filter_human', /\b(i('m| am))\s+not\s+(a\s+|an\s+)?(bot|robot|ai|machine)\b|\bnot an? (bot|robot|ai)\b|मैं (एक )?(इंसान|असली)/i],
+  ['filter_human', /\b(i('m| am))\s+not\s+(a\s+|an\s+)?(bot|robot|ai|machine)\b|\bnot an? (bot|robot|ai)\b(?!\s+(?:\w+\s+)?(?:roles?|jobs?|positions?|courses?|company|team|projects?|products?)\b)|मैं (एक )?(इंसान|असली)/i],
   // Prompt leaks.
   // M052: where a number or profile came from is never said (TAs also source people on job sites).
   ['filter_source', /\byou\s+(?:have\s+|had\s+)?(?:shared|gave|given|provided|submitted|entered|registered|filled in|put)\b[^.?!\n]{0,50}\b(?:number|phone|mobile|details|profile|contact|cv|resume)\b/i],
@@ -1094,6 +1117,13 @@ function sentencesOf(text: string): string[] {
   return text.split(/(?<=[.!?\u0964])\s+/);
 }
 
+/**
+ * H3, D3-4: "main aapse seedhi baat karungi" is this chat only when every word of the sentence says how she talks here (a closed
+ * list). Any other word ("turant", "Monday ko", "line par"), and it is a promise of a call, as without natural chat.
+ */
+const TALKS_HERE = /^(?:(?:main|hum|aapse|tumse|aap|ke|saath|baat|karungi|karenge|karunga|bilkul|haan|ji|ok|okay|sure|theek|thik|hai|seedhi|seedhe|seedha|insaan|dost|jaisi|jaise|ki|tarah|hi|bhi|to|yahan|yahin|is|isi|chat|whatsapp|par|pe|mein|aaram|pyaar|achhe|acche|ache|achchhe|se|simple|normal|natural|friendly|hindi|english|hinglish|tareeke|ek|ai|assistant|christy|hoon|interview kickstart|lekin|aur) )+$/u;
+const talksHere = (sentence: string): boolean => TALKS_HERE.test(`${plainOf(sentence).replace(/[.,;:!?।]+/gu, ' ').replace(/\s+/g, ' ').trim()} `);
+
 /** The candidate is the one who calls (the job), and Christy is not (no first person). */
 const CANDIDATE_IS_CALLER = /\byou(?:'d|'ll| will| would)?\s+(?:also\s+|mostly\s+|be\s+)?(?:call|calling|phone)\b|\baap(?:ko)?\b[^.?!\n]{0,60}\b(?:call|phone)\s+(?:karenge|karoge|karna|karni|karte|kar\s*sakte)\b/i;
 const SHE_IS_CALLER = /\b(?:i|i'll|i'd|i'm|i will|we|we'll|main|mai|hum|karungi|karunga)\b|\u092e\u0948\u0902|\u0939\u092e/i;
@@ -1176,6 +1206,8 @@ export interface FilterCallContext {
    * not run, because TEAM_NOTE tells her to say the team will follow up about it.
    */
   team?: boolean;
+  /** H3: a turn of natural chat: "main aapse seedhi baat karungi" is this chat, no promise to call. */
+  natural?: true;
 }
 
 /** Curly single quotes, folded to ' before the patterns run. */
@@ -1352,6 +1384,7 @@ export function filterReply(
     if (call.lane === 'cold' && call.state === 'asked' && CALL_ANOTHER_DAY.test(t)) return 'filter_call_promise';
     for (const sentence of sentencesOf(t)) {
       if (!PROMISE_TO_CALL.some((re) => re.test(sentence))) continue;
+      if (call.natural === true && talksHere(sentence)) continue;
       if (YES_WORD.test(sentence) && CONDITION_WORD.test(sentence)) continue;
       // Simulation round S11: the candidate's future work ("aap professionals ko call karenge") is not her promise.
       if (CANDIDATE_IS_CALLER.test(sentence) && !SHE_IS_CALLER.test(sentence)) continue;
@@ -1440,8 +1473,42 @@ function parseModelAnswer(raw: string): { action: string; reply: string } | null
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const v = value as Record<string, unknown>;
   if (typeof v.action !== 'string') return null;
-  const reply = typeof v.reply === 'string' ? v.reply : '';
+  const reply = typeof v.reply === 'string' ? withoutActionName(v.reply) : '';
   return { action: v.action.trim().toLowerCase(), reply };
+}
+
+const UNKNOWN_IS = String.raw`["'*_]*unknown["'*_]*\s+(?:hai|है)(?![\p{L}\p{M}])`;
+const THIS_IS = String.raw`(?:(?:aur|kyunki|और|क्योंकि)\s+)?(?:(?:yeh|ye|yah|woh|wo|abhi|filhaal|bhi|यह|ये|वह|वो|अभी|फिलहाल|भी)\s+){1,3}`;
+/** "mere paas unknown hai", "मुझे अभी unknown है" */
+const I_HAVE_UNKNOWN = new RegExp(String.raw`(?<![\p{L}\p{M}])((?:mere\s+paas|hamare\s+paas|humare\s+paas|mujhe|मेरे\s+पास|हमारे\s+पास|मुझे)\s+(?:(?:abhi|bhi|filhaal|अभी|भी|फिलहाल)\s+)?)["'*_]*unknown["'*_]*\s+(hai|है)(?![\p{L}\p{M}])`, 'giu');
+/** "yeh detail unknown hai", "mere paas yeh detail unknown hai" */
+const DETAIL_UNKNOWN = new RegExp(String.raw`(?<![\p{L}\p{M}])((?:mere\s+paas|मेरे\s+पास)\s+(?:(?:abhi|अभी)\s+)?)?((?:(?:yeh|ye|yah|iska|iski|uska|koi|यह|ये|इसकी|इसका)\s+)?(?:details?|jaankari|डिटेल|जानकारी))\s+(?:(?:abhi|अभी)\s+)?["'*_]*unknown["'*_]*\s+(hai|है)(?![\p{L}\p{M}])`, 'giu');
+/** "... mere paas nahi hai, unknown." */
+const NO_DETAIL_UNKNOWN = /((?:nahi\s+hai|नहीं\s+है))\s*,\s*unknown(?=\s*(?:[.!।]|$))/giu;
+/** ", yeh unknown hai" behind other words */
+const UNKNOWN_TAIL = new RegExp(String.raw`\s*[,;–—]\s*(?:${THIS_IS})?${UNKNOWN_IS}(?=\s*(?:[.,;!।–—]|$))`, 'giu');
+/** "Yeh unknown hai." as a sentence, or in front of one */
+const UNKNOWN_HEAD = new RegExp(String.raw`(^|[.!?।]\s+|\n\s*)(?:${THIS_IS})?${UNKNOWN_IS}\s*(?:[.,;!।–—]+\s*|$)(\p{Ll})?`, 'giu');
+
+/** N111: the model writes the name of the action `unknown` into Hinglish and Hindi words. English "is unknown" is a sentence and stays. */
+export function withoutActionName(reply: string): string {
+  if (!/unknown/i.test(reply)) return reply;
+  const words = reply
+    .replace(DETAIL_UNKNOWN, (all, mine: string | undefined, what: string, is: string, at: number, whole: string) => {
+      // Only at the end of its sentence; before a comma only as a whole one. "Agar aapki koi detail unknown hai to ..." is about them.
+      const before = whole.slice(0, at).split(/[.!?।\n]/u).at(-1)!;
+      const after = whole.slice(at + all.length);
+      if (!/^\s*(?:[.!।\n]|\p{Extended_Pictographic}|$)/u.test(after) && !(before.trim() === '' && /^\s*[,;]/u.test(after))) return all;
+      const no = is.toLowerCase() === 'hai' ? 'nahi hai' : 'नहीं है';
+      if (mine === undefined && /(?<![\p{L}\p{M}])(?:mere\s+paas|मेरे\s+पास)(?![\p{L}\p{M}])/iu.test(before)) return `${what} ${no}`;
+      return mine !== undefined ? `${mine}${what} ${no}` : `${what} ${is.toLowerCase() === 'hai' ? 'mere paas' : 'मेरे पास'} ${no}`;
+    })
+    .replace(/\bunknown to me\b/gi, 'not known to me')
+    .replace(NO_DETAIL_UNKNOWN, '$1')
+    .replace(I_HAVE_UNKNOWN, (_m, who: string, is: string) => `${who}${is.toLowerCase() === 'hai' ? 'nahi hai' : 'नहीं है'}`)
+    .replace(UNKNOWN_TAIL, '')
+    .replace(UNKNOWN_HEAD, (_m, before: string, next?: string) => `${before}${next?.toUpperCase() ?? ''}`);
+  return words === reply ? reply : words.trim();
 }
 
 /** The model's `unknown` is the code's `handoff` (the no-detail answer); everything else as given. */
@@ -1462,13 +1529,6 @@ function clampTimeout(value: unknown): number {
 export function approvedTextOf(answers: readonly ApprovedAnswer[] | null | undefined): string | undefined {
   if (answers === null || answers === undefined) return undefined;
   return answers.map((a) => a.answer).join('\n');
-}
-
-/** Make sure a question about being a bot is answered honestly whatever else happened. */
-function honest(result: ChatResult, aiQuestion: boolean): ChatResult {
-  if (!aiQuestion || result.kind === 'confirm') return result;
-  if (result.kind === 'reply' && AI_ADMISSION.test(result.text)) return result;
-  return { kind: 'reply', text: REPLY_AI_DISCLOSURE };
 }
 
 /** Codes of a dropped sentence that was an answer she may not give (simulation 2026-12-22). */
@@ -1594,7 +1654,7 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
     try {
       const p = turn.p;
       deps.trace({
-        promptVersion: chatPromptVersionFor(p.tap, knowledgeSent(p), p.book || p.booked, p.pages !== undefined),
+        promptVersion: chatPromptVersionFor(p.tap, knowledgeSent(p), p.book || p.booked, p.pages !== undefined, p.natural !== null),
         itemIds: knowledgeItemsOf(p.knowledge).map((i) => i.id),
         payItemId: result.kind === 'reply' && result.pay === true ? (p.knowledge?.payItemId ?? null) : null,
         website: result.kind === 'reply' && result.website === true,
@@ -1767,11 +1827,20 @@ export function withPayPointer(words: string | null, language: ChatLanguage): st
 
 async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: ChatTurn): Promise<ChatResult> {
   let aiQuestion = false;
+  let honest: (result: ChatResult, act?: boolean) => ChatResult = (result) => result;
   try {
     const p = prepare(input);
     if ('code' in p) return { kind: 'fallback', code: p.code };
     turn.p = p;
     aiQuestion = isAiQuestion(p.latest);
+    // N70: asked in any message without an answer, in both chats; `act` when the words are what this turn does.
+    // N129: who is on the call (N119) and no human life (N107), on a turn of natural chat only.
+    const told = p.natural !== null && p.chat.some((m) => m.from === 'christy' && sentencesOf(m.text).some((x) => saysAiPlainly(x)));
+    const base = { line: REPLY_AI_DISCLOSURE, asks: candidateAsked, sentencesOf, noDetail: { kind: 'handoff', code: 'ai_denial' } };
+    honest = (result, act) => {
+      const said: AiTurn = { ...base, unanswered: told ? stillAsking(p.unanswered, sentencesOf, 'text' in result ? result.text : null) : p.unanswered };
+      return p.natural === null ? withAiAnswer(result, said, act) : withoutLife(withCallAnswer(result, said) ?? withAiAnswer(result, said, act), said);
+    };
 
     const runner = deps.runner ?? getWhatsappChatRunner();
     const model = typeof deps.model === 'string' && deps.model.trim() !== '' ? deps.model : env.deepseekModel;
@@ -1786,11 +1855,11 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
         maxTokens: WHATSAPP_CHAT_MAX_TOKENS,
       });
     } catch (err) {
-      return honest({ kind: 'fallback', code: errorCode(err) }, aiQuestion);
+      return honest({ kind: 'fallback', code: errorCode(err) });
     }
 
     let answer = typeof raw === 'string' ? noDetailAction(parseModelAnswer(raw)) : null;
-    if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' }, aiQuestion);
+    if (answer === null) return honest({ kind: 'fallback', code: 'model_bad_json' });
     let fromRaw = raw;
     // M057: `website` exists only with an official website; its words are a reply, code adds the line.
     const websiteOk = websiteOf(p.knowledge) !== null;
@@ -1801,7 +1870,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     // M053: `now` is an action only with tap; without it the set (and so the answer) is as before.
     // M063: `schedule` only with book; without it the set (and so the answer) is as before.
     const actions = p.book ? (p.tap ? TAP_BOOK_ACTIONS : BOOK_ACTIONS) : (p.tap ? TAP_ACTIONS : ACTIONS);
-    if (!actions.has(answer.action)) return honest({ kind: 'fallback', code: 'model_bad_action' }, aiQuestion);
+    if (!actions.has(answer.action)) return honest({ kind: 'fallback', code: 'model_bad_action' });
     // Final round (c): a question about the job is answered, not turned into a Yes. Ask once more with yes
     // (and, M053, now; M063, schedule) not among the actions; if that still gives no answer, the no-detail line goes.
     if (((answer.action === 'yes' && (p.allowed.includes('yes') || p.natural !== null)) || answer.action === 'now' || answer.action === 'schedule') && isQuestionNotCallAsk(p.latest)) {
@@ -1826,7 +1895,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
       }
       // Short round: still no answer (yes again, a bad answer, a failure): the no-detail line, never Yes buttons.
       if (again === null || !actions.has(again.action) || again.action === 'yes' || again.action === 'now' || again.action === 'schedule') {
-        return honest({ kind: 'handoff', code: 'question_not_answered' }, aiQuestion);
+        return honest({ kind: 'handoff', code: 'question_not_answered' });
       }
       answer = again;
     }
@@ -1834,11 +1903,37 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     // M063: the candidate wants to choose, change or cancel the call time. The model's words are dropped
     // whole (it never names a time); code reads the time from the candidate's own words and asks back.
     // Only reachable with book (`schedule` is not an action otherwise).
-    if (answer.action === 'schedule') return { kind: 'book' };
+    if (answer.action === 'schedule') return honest({ kind: 'book' });
+    // N118, natural chat: with booking on, "I can't fix an exact time" is not true. That thought goes; when no answer is left (N129),
+    // code reads the time, as for `schedule`.
+    if (p.natural !== null && p.book && sentencesOf(answer.reply).some(saysNoExactTime)) {
+      const rest = withoutNoExactTime(answer.reply, sentencesOf);
+      if (rest === '' || (p.unanswered.some((t) => candidateAsked(t)) && answersNothing(rest, sentencesOf))) return honest({ kind: 'book' });
+      answer = { ...answer, reply: rest };
+    }
     // M067 (S2): which pages the answer came from, and no page id in the words themselves.
     if (p.pages !== undefined) {
       turn.from = pagesUsed(fromRaw, p.pages);
       answer = { ...answer, reply: withoutPageRefs(answer.reply, p.pages) };
+    }
+    // M066 (N48, N106, N108): not asked, and nobody means her: she does not say she is an AI. No answer left: the no-detail line.
+    let claimed = false;
+    if (p.natural !== null && answer.reply.trim() !== '') {
+      const words = aiMention(answer.reply.replace(/\s+/g, ' '), { unanswered: p.unanswered, asks: candidateAsked, sentencesOf });
+      if (words === null && answer.action === 'reply') return { kind: 'handoff', code: 'ai_line_only' };
+      answer = { ...answer, reply: words ?? '' };
+      // H7: only code notes, stores, cancels or passes on. The sentence goes, and staff see the turn.
+      const rest = withoutDoneClaims(answer.reply, p.unanswered);
+      if (rest !== null) {
+        turn.dropped.push({ text: rest.gone, code: 'filter_done_claim' });
+        // N147: "I withdraw" and "I noted it": the question "are you not interested in this role?" goes, and it holds the call.
+        if ((answer.action === 'reply' || answer.action === 'handoff') && takesBack(p.unanswered)) {
+          if (p.allowed.includes('no')) return honest({ kind: 'confirm', action: 'no' });
+          if (p.state === 'no') return honest({ kind: 'reply', text: REPLY_ALREADY_NO }, true);
+        }
+        claimed = true;
+        answer = { ...answer, action: answer.action === 'reply' ? 'handoff' : answer.action, reply: rest.text };
+      }
     }
 
     // M053 (rulings R-1): the candidate wants the call now. On an open cold question the Yes buttons go
@@ -1848,7 +1943,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     // any number of minutes or hours.
     const tapNote = p.tap === true;
     const team = p.chat.some((m) => m.from === 'team');
-    const callCtx: FilterCallContext = { lane: p.lane, state: p.state, ...(tapNote ? { tap: true } : {}), ...(team ? { team: true } : {}) };
+    const callCtx: FilterCallContext = { lane: p.lane, state: p.state, ...(tapNote ? { tap: true } : {}), ...(team ? { team: true } : {}), ...(p.natural !== null ? { natural: true as const } : {}) };
     const kText = knowledgeTextOf(p.knowledge);
     const approvedText = approvedTextOf(p.answers);
     const pageCheck = p.pages === undefined ? null : pageReplyCheck({
@@ -1863,9 +1958,12 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
       // M067 (S5, S6, S7): with pages, the same filter and then the stricter checks, on every word she writes.
       : (t: string) => filterReply(t, p.hours, p.description, callCtx, approvedText, kText, pageShift)
         ?? (!team && promisesLater(t, approvedText ?? null) ? 'filter_promise' : null) ?? pageCheck(t);
+    // N114, natural chat: a city as the place of the office needs a source.
+    const places = [p.title, p.description, kText ?? '', approvedText ?? '', ...(p.pages ?? []).map((x) => x.text), ...p.chat.filter((m) => m.from === 'team').map((m) => m.text)].join('\n');
+    const placeCheck = (t: string) => baseCheck(t) ?? (p.natural !== null && officeWithoutSource(t, places) ? 'filter_unapproved_fact' : null);
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
-    const check = typeof deps.trace !== 'function' ? baseCheck : (t: string) => {
-      const code = baseCheck(t);
+    const check = typeof deps.trace !== 'function' ? placeCheck : (t: string) => {
+      const code = placeCheck(t);
       // Quality round (minor 7): an empty "reply" (as the pay note allows) is no dropped sentence.
       if (code !== null && code !== 'filter_empty' && t.trim() !== '' && sentencesOf(t.trim()).length === 1 && !turn.dropped.some((d) => d.text === t.trim() && d.code === code)) {
         turn.dropped.push({ text: t.trim(), code });
@@ -1873,49 +1971,50 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
       return code;
     };
     if (answer.action === 'now') {
-      if (canAskForYes(p)) return { kind: 'confirm', action: 'yes' };
+      if (canAskForYes(p)) return honest({ kind: 'confirm', action: 'yes' });
       // FX-2: her own checked words travel with the proposal; the worker sends them as plain chat when the
       // button cannot go (the 30-minute gap). Refused sentences (a call promise, minutes) are dropped.
       const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
-      return honest(words === null ? { kind: 'offer_now' } : { kind: 'offer_now', text: words }, aiQuestion);
+      return honest(words === null ? { kind: 'offer_now' } : { kind: 'offer_now', text: words });
     }
 
     if (answer.action === 'handoff') {
       // Simulation round S1: her checked words go instead of the fixed line; only refused sentences drop.
       const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
-      return honest(words === null ? { kind: 'handoff' } : { kind: 'handoff', text: boldButtons(words, buttonLabelsFor(p.lane, p.state, p.tap)) }, aiQuestion);
+      // N147: no word of hers left behind "I noted it": the no-detail line, never "I'll call you"
+      return honest(words === null ? { kind: 'handoff', ...(claimed ? { code: 'filter_done_claim' } : {}) } : { kind: 'handoff', text: boldButtons(words, buttonLabelsFor(p.lane, p.state, p.tap)) });
     }
     if ((PROPOSALS as readonly string[]).includes(answer.action)) {
       const action = answer.action as ChatConfirmAction;
       if (!p.allowed.includes(action)) {
         // "maybe tomorrow" on an open cold question: ask the question again, never act on it.
-        if (action === 'tomorrow' && canAskForYes(p)) return honest({ kind: 'confirm', action: 'yes' }, aiQuestion);
+        if (action === 'tomorrow' && canAskForYes(p)) return honest({ kind: 'confirm', action: 'yes' });
         // M066 (N44): never her words alone after an action she was not offered.
-        if (p.natural !== null && (action === 'yes' || p.natural.timeOpen || p.state === 'call_held')) return { kind: 'again' };
+        if (p.natural !== null && (action === 'yes' || p.natural.timeOpen || p.state === 'call_held')) return honest({ kind: 'again' });
         // A tap decided while the typed words waited (simulation C03, C06, B02). Her checked words go, or a
         // short closing line; never the "I can only read the buttons" line, which is not true here.
         const words = p.natural !== null ? null : keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
-        if (words !== null) return honest({ kind: 'reply', text: boldButtons(words, buttonLabelsFor(p.lane, p.state, p.tap)) }, aiQuestion);
-        if (action === 'yes' && p.state === 'yes' && !mentionsCallNow(p.latest)) return honest({ kind: 'reply', text: REPLY_ALREADY_YES }, aiQuestion);
-        if (action === 'no' && p.state === 'no') return honest({ kind: 'reply', text: REPLY_ALREADY_NO }, aiQuestion);
+        if (words !== null) return honest({ kind: 'reply', text: boldButtons(words, buttonLabelsFor(p.lane, p.state, p.tap)) }, true);
+        if (action === 'yes' && p.state === 'yes' && !mentionsCallNow(p.latest)) return honest({ kind: 'reply', text: REPLY_ALREADY_YES }, true);
+        if (action === 'no' && p.state === 'no') return honest({ kind: 'reply', text: REPLY_ALREADY_NO }, true);
         // Simulation 2026-12-22 (problem 6): "abhi call kar lo, main free hoon" where a call is planned. With
         // Call me now on, the offer with its button (as a `now` proposal); off, one true line in their
         // language ("I can't call you this minute, but I'll call you as soon as I can, between 9 AM and 9 PM"),
         // never the no-detail line. Review of #680 (rulings R-1, D2): only when the candidate's own message asks
         // for the call now; any other empty yes is as before.
         if (action === 'yes' && mayPromiseCall(p.lane, p.state) && p.state !== 'deferred' && mentionsCallNow(p.latest)) {
-          if (p.tap || p.tapSwitch) return honest({ kind: 'offer_now' }, aiQuestion);
-          return honest({ kind: 'reply', text: callSoonText(chatLanguageOf(p.latest)) }, aiQuestion);
+          if (p.tap || p.tapSwitch) return honest({ kind: 'offer_now' });
+          return honest({ kind: 'reply', text: callSoonText(chatLanguageOf(p.latest)) }, true);
         }
-        return honest({ kind: 'handoff', code: 'action_not_allowed' }, aiQuestion);
+        return honest({ kind: 'handoff', code: 'action_not_allowed' });
       }
       // Polish round P1: right after her tomorrow reply, "tomorrow" is not asked again: her checked words,
       // or one short line. A new wish later in the chat still gets the confirmation.
-      if (action === 'tomorrow' && (lastChristyText(p) === REPLY_TOMORROW || tappedTomorrow(p))) {
+      if (action === 'tomorrow' && (lastChristyText(p) === REPLY_TOMORROW || lastChristyText(p) === hinglishTextOf('tomorrow') || tappedTomorrow(p))) {
         const words = keepPassingSentences(answer.reply.replace(/\s+/g, ' ').trim(), check);
-        return honest({ kind: 'reply', text: words === null ? REPLY_ALREADY_TOMORROW : boldButtons(words, buttonLabelsFor(p.lane, p.state, p.tap)) }, aiQuestion);
+        return honest({ kind: 'reply', text: words === null ? REPLY_ALREADY_TOMORROW : boldButtons(words, buttonLabelsFor(p.lane, p.state, p.tap)) }, true);
       }
-      return { kind: 'confirm', action };
+      return honest({ kind: 'confirm', action });
     }
 
     const text = answer.reply.replace(/\s+/g, ' ').trim();
@@ -1923,21 +2022,24 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     if (refused !== null) {
       // She wanted to say she will call although nobody tapped Yes: send the Yes question instead. For a
       // question about the job (S11), drop only the promising sentence and keep the answer.
-      if (refused === 'filter_call_promise' && !aiQuestion && canAskForYes(p) && !isQuestionNotCallAsk(p.latest)) return { kind: 'confirm', action: 'yes' };
+      // H3, natural chat: an answer stays, and only the promise goes. The question goes when nothing else is left.
+      const good = p.natural === null || refused !== 'filter_call_promise' ? null : keepPassingSentences(text, check);
+      const stays = good !== null && !answersNothing(good, sentencesOf);
+      if (refused === 'filter_call_promise' && !stays && !aiQuestion && canAskForYes(p) && !isQuestionNotCallAsk(p.latest)) return honest({ kind: 'confirm', action: 'yes' });
       // Simulation round S1: drop only the refused sentences; the rest goes when it passes on its own.
       const { kept, dropped } = keepPassing(text, check);
       // Simulation 2026-12-22 (problems 2, 3): a dropped sentence that tried to answer what she cannot (pay, a
       // promise, a fact about the call, an offer to hand it on) makes this a no-detail answer: her kept words
       // go, and the worker adds the no-detail line when they do not already say so and the candidate asked.
       if (kept !== null && dropped.some((c) => CONTENT_CODES.has(c))) {
-        return honest({ kind: 'handoff', code: refused, text: boldButtons(kept, buttonLabelsFor(p.lane, p.state, p.tap)) }, aiQuestion);
+        return honest({ kind: 'handoff', code: refused, text: boldButtons(kept, buttonLabelsFor(p.lane, p.state, p.tap)) });
       }
-      if (kept !== null) return honest({ kind: 'reply', text: boldButtons(kept, buttonLabelsFor(p.lane, p.state, p.tap)) }, aiQuestion);
-      return honest({ kind: 'handoff', code: refused }, aiQuestion);
+      if (kept !== null) return honest({ kind: 'reply', text: boldButtons(kept, buttonLabelsFor(p.lane, p.state, p.tap)) });
+      return honest({ kind: 'handoff', code: refused });
     }
-    return honest({ kind: 'reply', text: boldButtons(text, buttonLabelsFor(p.lane, p.state, p.tap)) }, aiQuestion);
+    return honest({ kind: 'reply', text: boldButtons(text, buttonLabelsFor(p.lane, p.state, p.tap)) });
   } catch {
-    return honest({ kind: 'fallback', code: 'internal' }, aiQuestion);
+    return honest({ kind: 'fallback', code: 'internal' });
   }
 }
 
@@ -1946,7 +2048,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
 // ---------------------------------------------------------------------------------------------
 
 export {
-  AI_ADMISSION,
+  isAiQuestion,
   // M057: the save-time check of Bot knowledge refuses the same promises the reply filter does.
   CALLER_FILTERS,
   CONTACT_PROMISE_CHRISTY,

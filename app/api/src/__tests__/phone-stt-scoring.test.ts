@@ -392,12 +392,14 @@ describe('future-only production assessment wiring (mock IO)', () => {
     for (const snapshot of snapshots.slice(1)) expect(snapshot).toEqual(snapshots[0]);
   });
   it.each([
-    { path: 'v2', pin: 'a1b3125e4e918f7d555cd240f59be90f3e81a7281b95c90b8bc3111a5efe3637' },
-    { path: 'v1', pin: 'efa82e7973573478ceecc3fe5109300a677e46ba0fab9d8b6882ea412177b6c7' },
+    { path: 'v2', pin: 'e5729a4fd4579e4f5dfdbf79d39ca824e66152dd1dea1baa16388e65374509b7' },
+    { path: 'v1', pin: '5d5fdf855dd67d8bb6f28fe4ad8495a8160d59f9513ee9949b22130a4151dd9a' },
   ])('pins the normalized OFF IO trace for the $path path to the pre-S05 baseline', async ({ path, pin }) => {
     // Verified against cd876da7's assessment.ts, prompt.ts and integrity.ts:
     // a change to the OFF path, even one applied to every OFF variant alike,
     // changes this digest. Timestamps and the random sentinel are normalized.
+    // Taken again when the last step, the write of assessment_done, was removed: with
+    // that one write put back at the end, the digests of cd876da7 come out.
     if (path === 'v1') scorecard.mockResolvedValue(null);
     const digests = [];
     for (const [master, child] of [['off', 'off'], ['off', 'on'], ['on', 'off'], ['on', 'on']]) {

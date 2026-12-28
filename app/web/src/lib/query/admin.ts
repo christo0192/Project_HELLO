@@ -41,6 +41,8 @@ export const ADMIN_READS = {
   audit: 'audit',
   /** GET /api/integrations/ashby/mission-control/health (writes nothing). */
   ashbyHealth: 'ashby-health',
+  /** GET /api/integrations/ashby/mission-control/intake (writes nothing). */
+  ashbyIntake: 'ashby-intake',
   /** GET /api/admin/funnel/summary (no audit row; it may refresh the derived roll-up before it answers). */
   funnelSummary: 'funnel-summary',
   /** GET /api/admin/funnel/failures (writes nothing). */

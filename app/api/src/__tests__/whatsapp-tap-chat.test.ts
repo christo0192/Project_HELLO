@@ -33,6 +33,8 @@ import {
 import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import {
   BUTTON_CALL_ME_NOW,
+  REPLY_CALL_SOON_HINDI,
+  REPLY_CALL_SOON_HINGLISH,
   REPLY_TAP_OFFER,
   REPLY_TAP_OFFER_HINDI,
   REPLY_TAP_GAP,
@@ -41,6 +43,7 @@ import {
   REPLY_TAP_JUST_WORDS_HINDI,
   REPLY_TAP_JUST_WORDS_HINGLISH,
   REPLY_TAP_OFFER_HINGLISH,
+  REPLY_TAP_SOON,
   tapOfferText,
 } from '../integrations/whatsapp/texts.js';
 import type { ClaimedChat, Json, WhatsappStore } from '../integrations/whatsapp/store.js';
@@ -277,9 +280,9 @@ describe('tap on: the results', () => {
     });
     expect(result).toEqual({ kind: 'reply', text: "It's a short phone screening. Tap *Call me now* whenever you're free." });
   });
-  it('an AI question still gets the honest answer instead of the offer', async () => {
+  it('N70: an AI question gets the honest answer together with the offer', async () => {
     const result = await proposeChatReply(input('are you a bot? call me now'), { runner: runner({ action: 'now', reply: '' }) });
-    expect(result.kind).toBe('reply');
+    expect(result).toEqual({ kind: 'offer_now', ai: true });
   });
   it('the reply filter still refuses a number of minutes from the model', async () => {
     const result = await proposeChatReply(input('when?'), { runner: runner({ action: 'reply', reply: "I'll call you in 2 minutes." }) });
@@ -467,6 +470,71 @@ describe('tap on: the worker', () => {
     await runChatTick({ store: w, dailyTurns: 300, tapEnabled: true, clock: CLOCK,
       propose: vi.fn(async () => ({ kind: 'offer_now' as const, text: 'Sure, happy to help with that.' })) });
     expect(w.chatSettle).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', 'Sure, happy to help with that.', null, NOW_ISO);
+  });
+  it('0267: while no call can go out the model is told so; asked only when the thread is not offerable, and never fatal', async () => {
+    const seen = async (over: Partial<WhatsappStore>) => {
+      const s = store(over);
+      const propose = vi.fn(async () => ({ kind: 'reply' as const, text: 'Sure.' }));
+      await runChatTick({ store: s, dailyTurns: 300, propose, tapEnabled: true, clock: CLOCK });
+      return (propose.mock.calls[0] as unknown as [ChatInput])[0];
+    };
+    const callsHeld = vi.fn(async () => true);
+    expect((await seen({ tapOfferable: vi.fn(async () => false), callsHeld })).held).toBe(true);
+    expect(callsHeld).toHaveBeenCalledWith(NOW_ISO);
+    callsHeld.mockClear();
+    expect(await seen({ callsHeld })).not.toHaveProperty('held');
+    expect(callsHeld).not.toHaveBeenCalled();
+    for (const read of [vi.fn(async () => false), vi.fn(async () => { throw new Error('read failed'); }), undefined]) {
+      const input = await seen({ tapOfferable: vi.fn(async () => false), ...(read ? { callsHeld: read } : {}) });
+      expect(input).not.toHaveProperty('held');
+      expect(input.tapSwitch).toBe(true);
+    }
+    for (const [lane, state] of [['warm', 'notice_sent'], ['cold', 'yes']] as const) {
+      expect(callStatusFor(lane, state, false, true)).toMatch(/You cannot call right now/);
+      expect(callStatusFor(lane, state, false, true)).not.toMatch(/shortly|soon|tap/i);
+    }
+    for (const [lane, state] of [['warm', 'deferred'], ['cold', 'asked'], ['cold', 'no'], ['warm', 'call_done'], ['warm', 'none']] as const) {
+      expect(callStatusFor(lane, state, false, true)).toBe(callStatusFor(lane, state));
+    }
+  });
+  it('0267: only a hold on dialling in the way (reason held): what is true, never the offer, the gap line or a no-detail line', async () => {
+    for (const [said, words, line] of [
+      // asked for the call now: that is answered, whatever words of hers came with it
+      ['ok call me now, I am free', 'Sure, happy to help with that.', REPLY_TAP_SOON],
+      ['abhi free hoon, call kar lo na', undefined, REPLY_CALL_SOON_HINGLISH],
+      ['मैं अभी फ्री हूँ, कॉल कर दीजिए', undefined, REPLY_CALL_SOON_HINDI],
+      // the message of 2026-12-28 that got the offer under a halt
+      ["But it's your calling time now. 9 am to 9 pm", 'Tap Call me now and I will ring you.', REPLY_TAP_SOON],
+      // anything else: her checked words, and the true line when she has none that stand
+      ['is it possible a bit earlier?', 'I will call you within calling hours.', 'I will call you within calling hours.'],
+      ['is it possible a bit earlier?', "I can't call you right now, but I'll call you within calling hours.", "I can't call you right now, but I'll call you within calling hours."],
+      ['is it possible a bit earlier?', "I can't call you right now. Tap Call me now later.", REPLY_TAP_SOON],
+      ['is it possible a bit earlier?', 'Sure, I will call you right now.', REPLY_TAP_SOON],
+      ['is it possible a bit earlier?', "I can't wait, I am calling you now.", REPLY_TAP_SOON],
+      ['is it possible a bit earlier?', 'I was not able to call you earlier, calling now.', REPLY_TAP_SOON],
+      ['is it possible a bit earlier?', 'Abhi call nahi ho payi, abhi karti hoon.', REPLY_TAP_SOON],
+      ['is it possible a bit earlier?', "I can't call you now, but I'll call you within calling hours.", "I can't call you now, but I'll call you within calling hours."],
+      ['is it possible a bit earlier?', undefined, REPLY_TAP_SOON],
+    ] as const) {
+      const s = store({ chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'no_offer', reason: 'held', tap: false })) }, said);
+      await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK,
+        propose: vi.fn(async () => (words === undefined ? { kind: 'offer_now' as const } : { kind: 'offer_now' as const, text: words })) });
+      expect(s.chatSettle, said).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', line, null, NOW_ISO);
+    }
+    // said just before: her words go; without any, the line again to somebody who asks for the call again
+    const again = () => store({
+      chatClaim: vi.fn(async () => ({ status: 'ok', items: [{ ...ITEM, chat: [
+        { from: 'christy', kind: 'text', text: REPLY_TAP_SOON },
+        { from: 'candidate', kind: 'text', text: 'please call me now' },
+      ] }] })),
+      chatSettleTap: vi.fn(async (): Promise<Json> => ({ status: 'no_offer', reason: 'held', tap: false })),
+    });
+    for (const [words, line] of [['I will call you within calling hours.', 'I will call you within calling hours.'], [undefined, REPLY_TAP_SOON]] as const) {
+      const s = again();
+      await runChatTick({ store: s, dailyTurns: 300, tapEnabled: true, clock: CLOCK,
+        propose: vi.fn(async () => (words === undefined ? { kind: 'offer_now' as const } : { kind: 'offer_now' as const, text: words })) });
+      expect(s.chatSettle).toHaveBeenCalledWith(ITEM.thread_id, ITEM.claimed_at, 'reply', line, null, NOW_ISO);
+    }
   });
   it('FX-11: the call already on its way (calling): no second message, never the offer or the gap line', async () => {
     for (const words of [undefined, 'Tap Call me now and I will ring you.', 'Calling you now!', 'Shall I call you now?']) {

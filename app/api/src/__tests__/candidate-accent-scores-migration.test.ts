@@ -313,12 +313,24 @@ describe('0245 accent scores: the functions', () => {
       'phone_session_inbound_context', 'phone_inbound_orphan_read',
       'phone_callback_hangup', 'phone_callback_digits', 'phone_callback_report', 'phone_callback_press',
       'whatsapp_tap_press', 'partner_press_call_now', 'schedule_phone_appointment', 'request_phone_rescreen',
-      'whatsapp_plan', 'confirm_candidate_voice_callback', 'phone_inbound_mark_bridged', 'phone_inbound_bot_lost', 'phone_inbound_guard_hold',
+      'whatsapp_plan', 'confirm_candidate_voice_callback',
+      // 0265 and 0266 (M065, a caller's own time): their lines stand after the re-declared bodies of 0257 (m065-own-time.test.ts)
+      'schedule_phone_appointment', 'confirm_candidate_voice_callback',
+      'phone_inbound_mark_bridged', 'phone_inbound_bot_lost', 'phone_inbound_guard_hold',
       'whatsapp_source_read_done', 'whatsapp_source_make_live', 'whatsapp_source_check_claim',
       'whatsapp_source_pages', 'whatsapp_source_for_thread', 'whatsapp_source_for_invite',
       // 0260 (M066, a natural WhatsApp chat): whatsapp-natural-migration.test.ts
       'whatsapp_record_inbound', 'whatsapp_natural_open_ask', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim', 'whatsapp_natural_settle',
       'whatsapp_book_gate',
+      // 0261 (M066, everyday times): whatsapp-natural-times-migration.test.ts
+      'whatsapp_natural_pick', 'whatsapp_natural_route', 'whatsapp_natural_claim', 'whatsapp_natural_lexy_claim',
+      'whatsapp_natural_settle', 'whatsapp_natural_hold_until', 'set_whatsapp_natural_part', 'set_whatsapp_natural_hinglish_switch',
+      'whatsapp_natural_settle_led', 'whatsapp_chat_claim', 'whatsapp_lexy_chat_claim',
+      'whatsapp_said_no', 'whatsapp_book_gate', 'whatsapp_natural_ack_code', 'whatsapp_book_ask', 'phone_whatsapp_gate',
+      // 0264 (M067, Sources check 2): whatsapp-source-judge-2-migration.test.ts
+      'whatsapp_source_judge_lock', 'whatsapp_source_judge_now', 'whatsapp_lifted_no_code', 'whatsapp_book_answer',
+      // 0267 ("Call me now" only while a call can go out): whatsapp-offer-held-migration.test.ts
+      'whatsapp_tap_offerable', 'whatsapp_tap_followups', 'whatsapp_chat_settle_tap',
     ]);
     expect(ours).toEqual([
       '"screening_v2.candidate_accent_recordings(uuid)|recording_revoked_at"',

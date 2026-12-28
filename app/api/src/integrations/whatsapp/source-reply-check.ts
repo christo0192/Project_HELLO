@@ -7,7 +7,8 @@
  *  - S5: an amount without a currency sign, a pay word nothing but a page says, links' cousins (handles, other apps,
  *    short numbers) and promises that a job is certain;
  *  - S6: a page grounds nothing about the call or the interview;
- *  - S7: a page for ALL jobs never answers what differs from job to job (source-all-jobs-check.ts).
+ *  - S7: a page for ALL jobs never answers what differs from job to job (source-all-jobs-check.ts);
+ *  - S68: no bare number as an answer about pay (source-pay-numbers.ts).
  *
  * It may only stop what a live page can have caused (S40 to S43, S46 to S49): it is not a second guess at everything she says.
  *
@@ -19,6 +20,7 @@
 import type { SourcePage } from './source-pages.js';
 import { allJobsCheck } from './source-all-jobs-check.js';
 import { COUNT, NOTICE, SHIFT, TRAINING, WEEK_OFF } from './source-job-lines.js';
+import { payNumberCheck } from './source-pay-numbers.js';
 import { AMOUNT_WORD, COUNT_OF_PEOPLE, SOURCE_LINE_RULES, amountsInLine, readable } from './source-text-rules.js';
 
 export interface PageReplyContext {
@@ -41,7 +43,7 @@ const SENTENCE = /\n+|(?<=[.!?।])\s+/;
 const sentences = (text: string): string[] => text.split(SENTENCE).map((s) => s.trim()).filter((s) => s !== '');
 
 /** A clause that only says she does not know or cannot say it. Narrower than the bots' own test: "nahi hai" is not one. */
-const NO_DETAIL = /\b(?:don'?t|do not|doesn'?t|does not)\s+have\s+(?:\w+\s+){0,5}(?:details?|information|info|figures?|specifics?|idea|answer)\b|\b(?:no|any)\s+(?:\w+\s+){0,2}(?:details?|information|info)\b|\bnot\s+(?:sure|aware)\b|\b(?:can'?t|cannot|can not|not able to|unable to)\s+(?:share|say|tell|confirm|answer|discuss|comment|provide|give)\b|\b(?:details?|jaankari|jankari|information|info)\b[^,;.?!\n]{0,25}\bnah[iī]n?\b|\bnah[iī]n?\s+(?:pata|bata\s+sakt[ia])\b|जानकारी[^,;.?!।\n]{0,20}नह[ीि]ं?|नह[ीि]ं?\s+(?:पता|बता\s+सकत)|\b(?:don'?t|do not)\s+know\b|\b(?:doesn'?t|don'?t|does not|do not)\s+(?:mention|say|state|specify|list)\b|\b(?:isn'?t|aren'?t|is not|are not|not)\s+(?:mentioned|listed|given|specified|stated|written)\b|\b(?:isn'?t|is not|not)\s+something\s+i\s+(?:have|know)\b|\bi\s+(?:don'?t|do\s+not)\s+have\s+the\s+(?:[\w-]+\s+){1,4}|\b(?:can'?t|cannot|can not)\s+quote\b|\b(?:likh[aei]|mention(?:ed)?|diy[aei])\s+nah[iī]n?\b|\bnah[iī]n?\s+(?:likh[aei]|mention|di\s+hui|diya)\b|\bmere\s+paas\b[^,;.?!\n]{0,30}\bnah[iī]n?\b|मेरे\s+पास[^,;.?!।\n]{0,30}नह[ीि]ं?/iu;
+const NO_DETAIL = /\b(?:don'?t|do not|doesn'?t|does not)\s+have\s+(?:\w+\s+){0,5}(?:details?|information|info|figures?|specifics?|idea|answer)\b|\b(?:no|any)\s+(?:\w+\s+){0,2}(?:details?|information|info)\b|\bnot\s+(?:sure|aware)\b|\b(?:can'?t|cannot|can not|not able to|unable to)\s+(?:share|say|tell|confirm|answer|discuss|comment|provide|give)\b|\b(?:details?|jaankari|jankari|information|info)\b[^,;.?!\n]{0,25}\bnah[iī]n?\b|\bnah[iī]n?\s+(?:pata|bata\s+sakt[ia])\b|\bbata\s+nah[iī]n?\s+sakt[ia]\b|जानकारी[^,;.?!।\n]{0,20}नह[ीि]ं?|नह[ीि]ं?\s+(?:पता|बता\s+सकत)|बता\s+नह[ीि]ं?\s+सकत|\b(?:don'?t|do not)\s+know\b|\b(?:doesn'?t|don'?t|does not|do not)\s+(?:mention|say|state|specify|list)\b|\b(?:isn'?t|aren'?t|is not|are not|not)\s+(?:mentioned|listed|given|specified|stated|written)\b|\b(?:isn'?t|is not|not)\s+something\s+i\s+(?:have|know)\b|\bi\s+(?:don'?t|do\s+not)\s+have\s+the\s+(?:[\w-]+\s+){1,4}|\b(?:can'?t|cannot|can not)\s+quote\b|\b(?:likh[aei]|mention(?:ed)?|diy[aei])\s+nah[iī]n?\b|\bnah[iī]n?\s+(?:likh[aei]|mention|di\s+hui|diya)\b|\bmere\s+paas\b[^,;.?!\n]{0,30}\bnah[iī]n?\b|मेरे\s+पास[^,;.?!।\n]{0,30}नह[ीि]ं?/iu;
 /** "Pay is an important question": says nothing about the pay (the bots' pay note asks for it). */
 const FAIR_QUESTION = /\b(?:important|fair|valid|natural|reasonable|good|zaroori|zaruri|matters?)\b|ज़?रूरी|अहम/iu;
 const CLAUSE = /\s*[,;:]\s*|\s+(?:but|however|though|although|so|lekin|magar|par|isliye|लेकिन|मगर|पर|इसलिए)\s+/iu;
@@ -280,13 +282,17 @@ export function pageReplyCheck(ctx: PageReplyContext, aboutCode: 'filter_call_fa
     candidate: (ctx.candidate ?? []).map(readable),
     sentences, unknown: (clause) => NO_DETAIL.test(clause), askedAboutTalk: texts.askedAboutTalk, has,
   });
+  const payNumber = payNumberCheck({
+    lines: [texts.job, texts.notes].flatMap(sentences), approved: texts.approved, pages: ctx.pages.map(page),
+    candidate: (ctx.candidate ?? []).map(readable), sentences, asserted,
+  });
   return (text) => {
     if (typeof text !== 'string') return null;
     const t = readable(text);
     if (t === '') return null;
     if (PAGE_REF.test(t) || copiesPage(t, ctx.pages)) return 'filter_leak';
     if (contact(t, texts.trusted)) return 'filter_contact';
-    if (money(t, texts)) return 'filter_money';
+    if (money(t, texts) || payNumber(t)) return 'filter_money';
     if (promise(t, texts)) return 'filter_promise';
     const named = withoutOurName(t);
     if (aboutTheTalk(named, texts)) return aboutCode;
