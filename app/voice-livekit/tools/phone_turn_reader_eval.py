@@ -124,7 +124,8 @@ async def phase(name, jobs, workers, out, budget, *, variant, prompt, reader, ga
                         "ms": ms, "in": usage.get("prompt_tokens"), "cached": usage.get("prompt_cache_hit_tokens"),
                         "out": usage.get("completion_tokens")}
                 if isinstance(reading, reader.TurnReading):
-                    line.update(asks=reading.asks, answers=reading.answers, more=reading.more, go_on=reading.go_on)
+                    line.update(asks=reading.asks, answers=reading.answers, more=reading.more, go_on=reading.go_on,
+                                named=reading.named)
                 else:
                     line["error"] = reading.reason
                     late += 1
