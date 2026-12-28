@@ -307,14 +307,16 @@ export function pageTitleFor(pathname: string): string {
 }
 
 /**
- * Whether the sidebar offers R1 interviews. The queue's own read answers it, with the one row it needs
- * and the staff dry runs counted, because a viewer cannot read availability and a server that stopped
- * running R1 can still hold rounds. Nothing shows until the answer is in, so the item never flashes in
- * only to go. A failed read shows it: not knowing is no reason to take the way there away.
+ * Whether the sidebar offers R1 interviews. The sign-in answer says it when the server runs R1 (`known`),
+ * and nothing is asked. Otherwise the queue's own read answers it, with the one row it needs and the staff
+ * dry runs counted, because a viewer cannot read availability and a server that stopped running R1 can
+ * still hold rounds. Nothing shows until the answer is in, so the item never flashes in only to go. A
+ * failed read shows it: not knowing is no reason to take the way there away.
  */
-function useR1Item(): boolean {
+function useR1Item(known: boolean): boolean {
   const [shown, setShown] = useState(false);
   useEffect(() => {
+    if (known) return undefined;
     let live = true;
     // `Promise.resolve().then`: an API adapter without the call must not take the shell down with it.
     Promise.resolve()
@@ -328,8 +330,8 @@ function useR1Item(): boolean {
     return () => {
       live = false;
     };
-  }, []);
-  return shown;
+  }, [known]);
+  return known || shown;
 }
 
 export function Layout() {
@@ -350,7 +352,7 @@ export function Layout() {
   const [status, setStatus] = useState<Status>('checking');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const isDesktop = useIsDesktop();
-  const showR1 = useR1Item();
+  const showR1 = useR1Item(me?.r1 === true);
   // Candidate buckets: the bell, one read loop for the shell. Nothing is drawn on an API without it.
   const bell = useBucketNotifications(user?.id ?? null, isAuthenticated);
   const haltLine = useCallingHaltLine(role, location.pathname, cachePrefix);

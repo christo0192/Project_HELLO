@@ -1065,6 +1065,13 @@ describe('AuthProvider me (M045 S8)', () => {
     await waitFor(() => expect(screen.getByTestId('me')).toHaveTextContent('user-1:interviewer:interviewer'));
   });
 
+  it('takes the new answer when only the R1 switch changed', async () => {
+    await boot('user-1:admin:admin');
+    getMe.mockResolvedValue({ ...admin, r1: true });
+    await announce('SIGNED_IN');
+    await waitFor(() => expect(last()).toMatchObject({ r1: true }));
+  });
+
   it('keeps the answer across a transport failure on a quiet re-check', async () => {
     await boot('user-1:admin:admin');
     const before = last();
