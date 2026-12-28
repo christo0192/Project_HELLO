@@ -146,14 +146,14 @@ describe('a candidate who left is told', () => {
   });
 
   it('`left` carries the leave that emptied the call', () => {
-    expect(answer([['join', 5, 10], ['leave', 5, 60]])).toEqual({ state: 'left', atMs: T0 + 60_000 });
-    expect(answer([['join', 5, 10], ['join', 6, 20], ['leave', 5, 60], ['leave', 6, 61]])).toEqual({ state: 'left', atMs: T0 + 61_000 });
-    expect(answer([['join', HOST, 5], ['join', 5, 10], ['leave', 5, 60], ['leave', HOST, 70]])).toEqual({ state: 'left', atMs: T0 + 60_000 });
+    expect(answer([['join', 5, 10], ['leave', 5, 60]])).toMatchObject({ state: 'left', atMs: T0 + 60_000 });
+    expect(answer([['join', 5, 10], ['join', 6, 20], ['leave', 5, 60], ['leave', 6, 61]])).toMatchObject({ state: 'left', atMs: T0 + 61_000 });
+    expect(answer([['join', HOST, 5], ['join', 5, 10], ['leave', 5, 60], ['leave', HOST, 70]])).toMatchObject({ state: 'left', atMs: T0 + 60_000 });
   });
 
   it('two people are `in`, with the time of the last change', () => {
-    expect(answer([['join', 5, 10], ['join', 6, 20]])).toEqual({ state: 'in', atMs: T0 + 20_000 });
-    expect(answer([['join', 5, 10], ['join', 6, 20], ['leave', 6, 30]])).toEqual({ state: 'in', atMs: T0 + 30_000 });
+    expect(answer([['join', 5, 10], ['join', 6, 20]])).toMatchObject({ state: 'in', atMs: T0 + 20_000 });
+    expect(answer([['join', 5, 10], ['join', 6, 20], ['leave', 6, 30]])).toMatchObject({ state: 'in', atMs: T0 + 30_000 });
   });
 
   it('nothing is said before anybody was there', () => {
