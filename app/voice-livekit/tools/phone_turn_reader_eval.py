@@ -1,7 +1,7 @@
 """Measure the turn reader on single turns (no call, no session). PAID.
 
     simulator job:  --mode provider --turn-reader-eval <rows.json> --max-model-calls N [--rounds 2]
-    scoring here:   python tools/phone_turn_reader_eval.py score <rows.json> <answers.jsonl> [--part a|b|c]
+    scoring here:   python tools/phone_turn_reader_eval.py score <rows.json> <answers.jsonl> [--part a|b|c|d|e]
 
 Every row goes to the real `phone_turn_reader` request, transport and parser.
 The file is a list of rows, or {"rows": [...], "prompts": {name: {"system":
@@ -11,6 +11,7 @@ The passes send request after request. The spaced phases send turns seconds
 apart, as a call does: `--gaps 9,40` seconds, with a connection that is kept
 `--keepalives 5,120` seconds (5 = the judge's transport today).
 `--callers 2` calls at the same time (12 by default).
+`--replies`: not the reader but her reply (see phone_turn_reader_replies.py).
 Before and between the rounds it reads the balance; it stops at the floor, at
 the spending limit and at the request limit.
 """
@@ -32,6 +33,7 @@ FLOOR_USD = 1.5  # above the 1.00 USD that must stay
 MAX_SPEND_USD = 0.8
 SETTINGS = {"PHONE_JUDGE_SDK": "openai", "PHONE_JUDGE_URL": URL, "PHONE_GATE_JUDGE_MODEL": "deepseek-v4-flash"}
 SHIPPED = "shipped"
+PARTS = ("a", "b", "c", "d", "e")
 LETTERS = ({"Q": "question", "R": "repeat", "N": "no"}, {"F": "full", "P": "partly", "D": "declined", "U": "unable", "N": "no"},
            {"Y": True, "N": False}, {"Y": True, "N": False})
 
@@ -157,6 +159,7 @@ async def read_balance(key: str) -> float:
 async def run(args, mods, *, balance) -> dict:
     reader, gate_judge, config, make_transport, make_breaker = mods
     rows, prompts = load(args.turn_reader_eval)
+    rows = [r for r in rows if args.only_part in (None, r.get("part"))]
     names = args.reader_prompts.split(",") if args.reader_prompts else [SHIPPED, *prompts]
     if any(n != SHIPPED and n not in prompts for n in names):
         raise SystemExit("unknown prompt name")
@@ -278,7 +281,7 @@ def main(argv=None) -> int:
         p = argparse.ArgumentParser(prog="score")
         p.add_argument("rows")
         p.add_argument("answers")
-        p.add_argument("--part", choices=("a", "b", "c", "d"))
+        p.add_argument("--part", choices=PARTS)
         args = p.parse_args(argv[1:])
         text = Path(args.answers).read_text(encoding="utf-8")
         lines = json.loads(text) if text.startswith("[") else [json.loads(x) for x in text.splitlines() if x.strip()]
@@ -296,6 +299,11 @@ def main(argv=None) -> int:
     p.add_argument("--callers", type=int, default=12, help="calls at the same time in a spaced phase")
     p.add_argument("--gaps", type=seconds, default=[9.0], help="comma-separated; empty = no spaced phase")
     p.add_argument("--keepalives", type=seconds, default=[5.0])
+    p.add_argument("--only-part", choices=PARTS)
+    p.add_argument("--replies", action="store_true", help="measure her reply to turns whose question was not read")
+    p.add_argument("--as-if", type=int, default=40, help="--replies: rows with a question, read as if there were none")
+    p.add_argument("--plain", type=int, default=60, help="--replies: answers without a question")
+    p.add_argument("--processes", type=int, default=6, help="--replies: simulated calls at the same time")
     args = p.parse_args(argv)
     if not 1 <= args.max_model_calls <= 2500:
         raise SystemExit("at most 2500 requests")
@@ -308,6 +316,12 @@ def main(argv=None) -> int:
     import phone_turn_reader as reader
     from provider_resilience import CircuitBreaker, CircuitBreakerConfig, HttpxTransport, RealClock
 
+    if args.replies:
+        import phone_turn_reader_replies
+
+        del os.environ["DEEPSEEK_API_KEY"]  # the simulated calls hold no key
+        phone_turn_reader_replies.run(args, key=key, url=URL, balance=lambda: read_balance(key))
+        return 0
     config = gate_judge.resolve_judge_config()
     if not config.enabled:
         raise SystemExit(f"judge disabled: {config.reason}")

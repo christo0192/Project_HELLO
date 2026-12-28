@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -14,6 +15,7 @@ import gate_judge
 import phone_turn_reader as reader
 from tools import m036_phone_simulator as simulator
 from tools import phone_turn_reader_eval as measure
+from tools import phone_turn_reader_replies as replies
 
 GOOD = {"asks": "question", "answers": "no", "more": False, "go_on": False}
 CONFIG = gate_judge.JudgeConfig(enabled=True, url="https://api.deepseek.com/x", model="deepseek-v4-flash", api_key="k")
@@ -148,7 +150,7 @@ class TestMeasuringTool(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "rows.json"
             source.write_text(json.dumps({"rows": rows, "prompts": prompts or {}}), encoding="utf-8")
-            args = SimpleNamespace(turn_reader_eval=source, reader_prompts=None, out=Path(folder) / "out",
+            args = SimpleNamespace(only_part=None, turn_reader_eval=source, reader_prompts=None, out=Path(folder) / "out",
                                    max_model_calls=limit, rounds=2, spaced=3, callers=2, gaps=[0.01], keepalives=[5.0, 120.0])
             left = iter(balances)
             fake, kept = Fake(content), []
@@ -194,6 +196,41 @@ class TestMeasuringTool(unittest.TestCase):
             sys.modules["phone_turn_reader_eval"] = fake
             argv = ["--mode", "provider", "--turn-reader-eval", "x.json"]
             self.assertEqual(simulator.main(argv), ("handed over", argv))
+
+
+class TestTheRepliesTool(unittest.TestCase):
+    """`--replies`: her reply when the question in a turn was not read."""
+
+    ROWS = json.loads(Path(measure.__file__).with_name("phone_turn_reader_rows.json").read_text(encoding="utf-8"))
+
+    def test_the_rows_are_the_same_in_every_run(self):
+        jobs = replies.choose(self.ROWS, as_if=40, plain=60)
+        self.assertEqual(jobs, replies.choose(self.ROWS, as_if=40, plain=60))
+        self.assertEqual({name: sum(j["set"] == name for j in jobs) for name in ("missed", "as_if_missed", "plain")},
+                         {"missed": len(replies.MISSED), "as_if_missed": 40, "plain": 60})
+        self.assertEqual(len({j["row"]["id"] for j in jobs}), len(jobs))
+        for job in jobs:
+            self.assertEqual("question" in job["row"]["asks"], job["set"] != "plain")
+
+    def test_the_two_requests_differ_in_the_condition_only(self):
+        body = {"model": "m", "messages": [{"role": "system", "content": "LEAD in history"},
+                                           {"role": "system", "content": "LEAD Ask: q2"}]}
+        without, had = replies.split_net(body, "LEAD ")
+        self.assertTrue(had)
+        self.assertEqual([m["content"] for m in without["messages"]], ["LEAD in history", "Ask: q2"])
+        self.assertEqual(body["messages"][1]["content"], "LEAD Ask: q2")
+        self.assertFalse(replies.split_net(without, "LEAD ")[1])
+
+    def test_the_simulated_calls_hold_no_key(self):
+        seen = []
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ), \
+                mock.patch.dict(sys.modules, {"phone_turn_reader_replies": SimpleNamespace(
+                    run=lambda args, key, **_kw: seen.append((key, args.replies, "DEEPSEEK_API_KEY" in os.environ)))}):
+            env_file = Path(folder, "env")
+            env_file.write_text("DEEPSEEK_API_KEY=not-a-key\n", encoding="utf-8")
+            measure.main(["--mode", "provider", "--turn-reader-eval", "x.json", "--replies", "--out", folder,
+                          "--env-file", str(env_file), "--max-model-calls", "5"])
+        self.assertEqual(seen, [("not-a-key", True, False)])
 
 
 class TestShipping(unittest.TestCase):
