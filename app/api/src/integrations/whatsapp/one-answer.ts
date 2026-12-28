@@ -77,7 +77,8 @@ const CALL_FILLERS = [
 const ONLY_CALL = new RegExp(`^(?:(?:${[...CALL_ASKS, ...CALL_NAMES, ...CALL_FILLERS].join('|')}) )+$`, 'u');
 const HAS_ASK = new RegExp(`(?:^| )(?:${CALL_ASKS.join('|')}) `, 'u');
 const HAS_CALL = new RegExp(`(?:^| )(?:${CALL_NAMES.join('|')}) `, 'u');
-/** H5: after "Calling you now", messages that only ask for that call: nothing more goes out. Any other word, and the turn goes its normal way. */
+const ASKS_WHEN = /\b(?:when|what time|kab)\b/u;
+/** H5: after "Calling you now", messages that only ask for that call: nothing more goes out. Any other word, and the turn goes its normal way. "I'll call you soon" is no answer to "when?" (N27). */
 export function answeredByCall(o: { code: string | null; state: string; unanswered: readonly string[] }): boolean {
   if (o.code === null || !RINGS.test(o.code) || /^call_(?:done|ended)$/.test(o.state)) return false;
   // sentence by sentence, so that no phrase of the lists is read across a full stop
@@ -85,6 +86,7 @@ export function answeredByCall(o: { code: string | null; state: string; unanswer
     const w = plainOf(t).replace(/[.,;:!?।]+/gu, ' ').split(/\s+/).filter((x) => x !== '').map((x) => (Object.hasOwn(DEVA_CALL, x) ? DEVA_CALL[x]! : x));
     return w.length === 0 ? '' : `${w.join(' ')} `;
   }).filter((s) => s !== '');
+  if (/_soon$/.test(o.code) && all.some((s) => ASKS_WHEN.test(s))) return false;
   return all.every((s) => s.length <= 160 && ONLY_CALL.test(s)) && all.some((s) => HAS_CALL.test(s) && HAS_ASK.test(s));
 }
 
@@ -126,17 +128,25 @@ export function takesBack(unanswered: readonly string[]): boolean {
 }
 const JOB_HERE = String.raw`(?:(?:the|this|that|your|a|any|yeh|is) )?(?:role|job|position|process|opening|company|offer|recruitment|naukri)s?\b`;
 const NOT_JUST_NOW = String.raw`(?! (?:right|just|now|today|tonight|at|before|after|between|until|till|for|in|on|while|when)\b)`;
+const THEN = String.raw`\b(?:abhi|aaj|kal|pehle|baad|tak|baje|subah|dopahar|shaam|raat|din)\b`;
+const DEVA_NO: Readonly<Record<string, string>> = { 'करो': 'karo', 'करना': 'karna', 'करनी': 'karni', 'करें': 'karen', 'कीजिए': 'kijiye', 'करिए': 'kariye', 'फोन': 'phone', ['फ़ोन'.normalize('NFC')]: 'phone', 'अभी': 'abhi', 'आज': 'aaj', 'कल': 'kal', 'पहले': 'pehle', 'बाद': 'baad', 'तक': 'tak', 'बजे': 'baje', 'सुबह': 'subah', 'शाम': 'shaam', 'रात': 'raat', 'अब': 'ab' };
 /** They plainly end it (a closed list): then no call is promised beside "I noted it". "Not now", "no questions", "I am out till 5" end nothing. */
 const ENDS_IT = new RegExp([
   String.raw`\b(?:no longer|not) (?:interested|available|looking|applying|continuing|proceeding|joining)(?: (?:in|for|with|to))? ${JOB_HERE}|\bno longer (?:interested|available|looking|applying|want)\b(?! (?:in|for|at)\b)`,
   String.raw`\bnot interested(?= *(?:$|[.,!?]|any ?more|now|thanks|thank|sorry|sir|maam))|\b(?:leaving|leave|quit|quitting) (?:the|this|your) (?:process|recruitment|role|position|interview process|hiring process)\b|\bopt(?:ing)?(?: me)? out\b`,
   String.raw`\bnot want (?:to (?:continue|proceed|join|apply|do this)\b|${JOB_HERE}|(?:any |a |the |your )?(?:more )?calls?\b${NOT_JUST_NOW})`,
   String.raw`\b(?:do not|never|stop) (?:call|calling|contact|contacting|phone|phoning|ring|message|messaging)(?: me)?(?: (?:again|any ?more|please))*${NOT_JUST_NOW}(?! [\p{L}\p{N}])`,
-  String.raw`${JOB_HERE} (?:mein )?(?:nahi (?:chahiye|karna|karni|chahta|chahti)|mein interest nahi)|\binterest(?:ed)? nahi\b|\bab nahi (?:karna|karni)\b|(?<!\babhi )\bcall mat (?:karo|karna|kijiye|kariye)\b(?! abhi)`,
+  String.raw`${JOB_HERE} (?:mein )?(?:nahi (?:chahiye|karna|karni|chahta|chahti)|mein interest nahi)|\binterest(?:ed)? nahi\b|\bab nahi (?:karna|karni)\b`,
+  // no call at all, in other words ("abhi call mat karo", "6 baje se pehle call mat karna" are none); and "not this job"
+  String.raw`\bno need (?:to|for|of) (?:(?:a|any|the|your) )?(?:call|calling|phone)(?: me)?(?: (?:again|any ?more|please|sir|maam))*[ .!]*$|\b(?:do not|never|stop) (?:call|calling|phone|phoning) me (?:sir|maam|on this number|again and again)[ .!]*$`,
+  String.raw`(?<!${THEN}[^.?!।]*)\b(?:call|phone) (?:(?:mat|nahi) (?:karo|karna|karen|kijiye|kariye)|nahi chahiye)(?: (?:please|sir|maam|ji))*[ .!।]*$`,
+  String.raw`\bnot need ${JOB_HERE}|\b(?:will not|can not|not able to|do not want to) (?:join|continue|proceed)[ .!]*$|(?<!\b(?:not|never) (?:\S+ )?)\b(?:back|backing|drop|dropping) out[ .!]*$|\bno more interested\b(?! in\b)`,
+  String.raw`^(?:mujhe )?nahi chahiye[ .!।]*$|^(?:i do not want|not interested in) (?:this|it)[ .!]*$`,
   // these only as the whole message: "I am out, call me in the evening", "I quit my last job"
   String.raw`^(?:(?:ok|okay|sorry|hi|hello|please|so|then|no|now)[ ,.!]+)*(?:i am|count me) out(?: of (?:this|it|here|${JOB_HERE}))?(?:[ ,.!]+(?:thanks|thank you|sorry|sir|maam|bye))*[ .!]*$`,
   String.raw`^(?:(?:ok|okay|sorry|so|then)[ ,.!]+)*i quit(?:[ ,.!]+(?:thanks|thank you|sorry|sir|maam|bye))*[ .!]*$`,
 ].join('|'), 'u');
+const endsIt = (t: string): boolean => ENDS_IT.test(plainOf(t).split(' ').map((w) => (Object.hasOwn(DEVA_NO, w) ? DEVA_NO[w]! : w)).join(' '));
 const WANTS_IT_DONE = /\b(?:withdraw\w*|cancel\w*|remove|delete|update|change|note|tell|inform|forward|hata\w*|nikaal\w*)\b/u;
 const HAS_VERB = /\b(?:is|are|am|has|have|will|can|does|do|hai|hain|hota|hoti)\b|है|हैं/iu;
 /** A part that hangs on the one before it, or tells what was or will be done: it never stands alone. */
@@ -145,18 +155,21 @@ const NOTES = /\b(?:noted|note|recorded|record)\b|\u0928\u094b\u091f/u;
 const OF_THE_JOB = /\b(?:role|job|shift|office|training|salary|lunch|rounds?|freshers)\b|ऑफिस|शिफ्ट|नौकरी|जॉब/u;
 /** A fact about the job by its number or its city: "the role has two rounds", not "the role is closed now". */
 const COUNTED = /\d|\b(?:one|two|three|four|five|six|seven|teen|chaar|paanch)\b|\bdo (?:hafte|round|rounds|mahine|din)\b/u;
-/** Beside a deed these tell of the change itself: "the office interview is at 5 PM", "the role is in Pune now". */
-const OF_THE_DEED = /\b(?:calls?|interviews?|meeting|slot|now|new|today|tomorrow|tonight|from|ab|aaj|kal|naya|nayi|off|closed|cancelled|confirmed|changed|moved|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|कॉल|इंटरव्यू|अब|आज|कल/u;
+/** A call, an interview or a change of their case: "nobody will call", "the role is closed now". Never beside a false claim, noted or done. */
+const OF_THEIR_CASE = /\b(?:calls?|calling|ring|rings|interviews?|meeting|slot|now|new|today|tomorrow|tonight|from|ab|aaj|kal|naya|nayi|off|closed|cancelled|confirmed|changed|moved|rescheduled|scheduled|booked|selected|rejected|shortlisted|hired|cleared|passed|approved|accepted|offer|result|deleted|removed|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|कॉल|इंटरव्यू|अब|आज|कल/u;
+/** "You will call leads" is the job, no call to them. */
+const THEY_CALL = /\byou (?:will |would |have to |need to )?(?:call|make calls|take calls)\b(?! (?:me|us|back)\b)/gu;
 /** D3-3: "I noted your office is in Hyderabad, and this role is in Pune.": the parts of a sentence, only when each of them can stand alone. */
 function partsOf(sentence: string, claims: (x: string) => boolean): string[] {
   const cut = sentence.split(/,\s+(?:(?:and|but|so|aur|lekin|par|और|लेकिन)\s+)?(?=\S)/iu);
   const first = cut.findIndex(claims);
-  // Behind the claim only what names the job stays: "nobody will call", "Monday is confirmed" are as untrue as "I have cancelled it".
-  // Beside a deed ("cancelled", "updated"; not "noted") it must also be a fact by its number or city, before the claim and behind it.
+  // No half stays that speaks of their case: "nobody will call", "Monday is confirmed" are as untrue as "I have cancelled it" or "I noted it".
+  // It must name the job (behind the claim: and not "you"); beside a deed ("cancelled", "updated"; not "noted") be a fact by its number or city as well.
   const deed = cut.some((c) => claims(c) && !NOTES.test(plainOf(c)));
-  const ofJob = (c: string): boolean => OF_THE_JOB.test(plainOf(c)) && (!deed || (!OF_THE_DEED.test(plainOf(c)) && (COUNTED.test(plainOf(c)) || withoutCities(c) !== c)));
+  const ofCase = (c: string): boolean => OF_THEIR_CASE.test(plainOf(c).replace(THEY_CALL, ' '));
+  const ofJob = (c: string): boolean => OF_THE_JOB.test(plainOf(c)) && (!deed || COUNTED.test(plainOf(c)) || withoutCities(c) !== c);
   const stands = (c: string, i: number): boolean => HAS_VERB.test(c) && !HANGS.test(c)
-    && (i < first ? !deed || ofJob(c) : /\?\s*$/.test(c) || (ofJob(c) && !/\b(?:you|your|yours|aap\w*)\b|आप/iu.test(c)));
+    && ((i > first && /\?\s*$/.test(c)) || (!ofCase(c) && (i < first ? ofJob(c) || (!deed && plainOf(c).search(THEY_CALL) >= 0) : ofJob(c) && !/\b(?:you|your|yours|aap\w*)\b|आप/iu.test(c))));
   if (cut.length < 2 || first < 0 || !cut.every((c, i) => claims(c) || stands(c, i))) return [sentence];
   return cut.map((c, i) => (i < cut.length - 1 ? `${c}.` : c));
 }
@@ -172,7 +185,7 @@ export function withoutDoneClaims(text: string, unanswered: readonly string[]): 
   if (!whole.some(claims)) return null;
   const parts = whole.flatMap((x) => (claims(x) ? partsOf(x, claims) : [x]));
   // N147: beside "I noted it" to somebody who withdraws, "I'll call you later" goes as well
-  const no = wants || unanswered.some((t) => ENDS_IT.test(plainOf(t).replace(/चाहिए/gu, 'chahiye')));
+  const no = wants || unanswered.some((t) => endsIt(t));
   const goes = (x: string): boolean => claims(x) || (no && PROMISES_CALL.test(plainOf(x)));
   const kept = parts.filter((x) => !goes(x));
   const join = (xs: string[]): string => xs.map((x) => x.trim().replace(/^\p{Ll}/u, (c) => c.toUpperCase())).join(' ').replace(/;$/, '.').trim();
