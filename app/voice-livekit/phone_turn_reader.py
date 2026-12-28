@@ -465,6 +465,15 @@ class TurnReaderWindow:
         if self.running and _clean(text):
             self._start(context, _clean(text))
 
+    def arrived(self, context: TurnContext, text: Any) -> Optional["TurnReading"]:
+        """The reading of exactly these words, if it is there. Asks nobody."""
+        identity = self._identity(context, _clean(text))
+        for slot in self._slots:
+            if slot.identity == identity and slot.task.done() and not slot.task.cancelled() \
+                    and isinstance(slot.task.result(), TurnReading):
+                return slot.task.result()
+        return None
+
     async def verdict(
         self, context: TurnContext, text: Any, *, wait_sec: Optional[float] = None, settle: bool = False,
     ) -> "TurnReading | TurnReadingUnavailable":
@@ -507,6 +516,8 @@ class TurnReaderWindow:
                     break
             if isinstance(outcome, TurnReading) and early and tries == 1:
                 self.reused += 1
+            if settle and not isinstance(outcome, TurnReading):
+                return outcome  # the caller asks again, or says once what became of it
             self.note(
                 _category(outcome), rejection_reason=getattr(outcome, "reason", None),
                 duration_ms=int(round((self._clock() - started) * 1000)),

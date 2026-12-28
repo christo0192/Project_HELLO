@@ -9226,6 +9226,8 @@ async def _run_native_phone_screening(
     reader_owed: dict[str, dict[str, Any]] = {}
     #: key -> (line, words): what was said to a question asked too early.
     reader_said: dict[str, tuple[str, str]] = {}
+    #: key -> words nobody could read while their question is still open.
+    reader_unread: dict[str, str] = {}
     #: key -> how often she has asked for the missing part of that answer.
     reader_part_asks: dict[str, int] = {}
     #: hook task -> the exchange it is still working on (its commit waits).
@@ -9470,10 +9472,14 @@ async def _run_native_phone_screening(
             return phone_turn_reader.ANSWERED
         if _reader_control_words(text, question, route_now):
             return phone_turn_reader.NOTHING
-        if reason != "breaker_open" and not last:
+        owed = reader_owed.get(question.key, {})
+        if reason != "breaker_open" and not last and not owed.get("unread"):
             return "waiting"  # the reading is on its way: the commit waits for it
         # The reader is down: the question is asked once more, shorter; after
         # that the plan goes on and the row says "not measured".
+        if owed.get("unread") and owed.get("next"):
+            reader_said[owed["next"]] = (reader_turn["ctx"].assistant, text)
+        reader_owed.pop(question.key, None)
         if _reader_short_ask(turn_ctx, question, text, phone_doubt_ask.NOT_ANSWERED_INSTRUCTION):
             turn_reader_window.note("down_short_ask")
             return "handled"
@@ -9602,6 +9608,18 @@ async def _run_native_phone_screening(
                 delivered=delivered, interrupted=interrupted, overlapped=overlapped, last=last,
             ), words, None
         owed = reader_owed.pop(key, None)
+        if owed is not None and owed.get("unread"):
+            first = _reader_careful_late(
+                turn_reader_window.arrived(owed["ctx"], reader_unread.get(key)), reader_unread.get(key) or "")
+            if first is not None and phone_turn_reader.stamp_for(first) != phone_turn_reader.STAMP_OPEN:
+                # The words before these did settle it; that reading has come only now.
+                reader_held.setdefault(key, {
+                    "words": reader_unread[key], "late": True, "sure": True,
+                    "act": phone_turn_reader.turn_action(first), "exchange": None,
+                })
+                if owed.get("next"):
+                    reader_said[owed["next"]] = (ctx.assistant, words)
+                owed = None
         held = reader_held.get(key)
         if (
             held is not None and held["late"] and qna_hold.holding(key)
@@ -9663,7 +9681,13 @@ async def _run_native_phone_screening(
             # question, and first to what they had asked.
             if owed.get("next"):
                 reader_said[owed["next"]] = (ctx.assistant, words)
-            if held is not None and not _reader_part_ask_left(key):
+            if owed.get("unread"):
+                if _reader_short_ask(turn_ctx, question, words, phone_doubt_ask.NOT_ANSWERED_INSTRUCTION):
+                    turn_reader_window.note("down_short_ask")
+                    return "handled", words, reading
+                return "unread", words, reading
+            if held is not None and not owed["asks"] and not _reader_part_ask_left(key):
+                turn_reader_window.note("part_asks_spent")
                 return phone_turn_reader.ANSWERED, held["words"], reading
             if not owed["asks"] and not _reader_take_reask(question):
                 return "give_up", words, reading
@@ -9768,16 +9792,44 @@ async def _run_native_phone_screening(
         reading = await turn_reader_window.verdict(
             ctx, words, wait_sec=max(0.0, deadline - _monotonic()), settle=True,
         )
-        given = isinstance(reading, phone_turn_reader.TurnReading) and reading.answers == phone_turn_reader.ANSWERS_FULL
+        read = isinstance(reading, phone_turn_reader.TurnReading)
+        given = read and reading.answers == phone_turn_reader.ANSWERS_FULL
+        if not read and future.key in reader_said:
+            # Asked and replied to, and nobody could read the reply: asking it
+            # now is the one more ask it gets.
+            reader_unread[future.key] = words
+            s26_asked_keys.add(future.key)
         turn_reader_window.note("later_given" if given else "later_asked")
         return given
+
+    def _reader_open_again(boundary: dict[str, Any], **owed: Any) -> None:
+        """She has replied and the turn settled nothing: its row is not filed,
+        and the next turn brings the question back."""
+        nonlocal active_exchange
+        boundary["turn_reading"] = phone_turn_reader.STAMP_OPEN
+        follows = state.question_at(int(boundary.get("expected_index") or 0) + 1)
+        reader_owed[boundary["question"].key] = {**owed, "next": getattr(follows, "key", None)}
+        if active_exchange is boundary:
+            active_exchange = None
+            advance_reply.update(seq=None, exchange=None)
+
+    def _reader_not_read(boundary: dict[str, Any]) -> None:
+        """Nobody could read the turn. Its question gets one more ask, shorter;
+        only after that ask, or when the call is over, the row says so."""
+        key = boundary["question"].key
+        if finished.is_set() or turn_reader_window.closed or key in s26_asked_keys:
+            boundary["turn_reading"] = phone_turn_reader.STAMP_UNREAD
+            turn_reader_window.note("settled_unread")
+            return
+        reader_unread[key] = _reader_join(reader_unread.get(key), boundary.get("candidate"))
+        _reader_open_again(boundary, asks=False, unread=True, ctx=boundary["turn_reader_context"])
+        turn_reader_window.note("unread_kept_open")
 
     async def _reader_settle(boundary: dict[str, Any]) -> bool:
         """The commit of a turn whose reading was not there in time: it waits
         for it, off the reply path. True: file the row as the reading says
         (never read = "not measured"). False: it answered nothing, the
         question stays pending."""
-        nonlocal active_exchange
         started, tries, over = _monotonic(), 0, None
         while boundary.get("turn_reading") == phone_turn_reader.STAMP_WAITING:
             left = _READER_SETTLE_SEC - (_monotonic() - started)
@@ -9785,7 +9837,7 @@ async def _run_native_phone_screening(
                 over = over if over is not None else _monotonic()
                 left = min(left, _READER_CLOSE_WAIT_SEC - (_monotonic() - over))
             if left <= 0 or turn_reader_window.closed:
-                boundary["turn_reading"] = phone_turn_reader.STAMP_UNREAD
+                _reader_not_read(boundary)
                 break
             if any(held is boundary for held in reader_busy.values()):
                 await asyncio.sleep(0.02)
@@ -9806,6 +9858,8 @@ async def _run_native_phone_screening(
                 tries += 1
                 if tries < 3 and reading.reason != "breaker_open":
                     continue
+                _reader_not_read(boundary)
+                break
             reading = _reader_careful_late(reading, words)
             boundary["turn_reading"] = phone_turn_reader.stamp_for(reading)
             turn_reader_window.note(
@@ -9813,11 +9867,7 @@ async def _run_native_phone_screening(
             if boundary["turn_reading"] == phone_turn_reader.STAMP_OPEN:
                 key = boundary["question"].key
                 asks = reading.asks == phone_turn_reader.ASKS_QUESTION or reading.more
-                follows = state.question_at(int(boundary.get("expected_index") or 0) + 1)
-                reader_owed[key] = {"asks": asks, "next": getattr(follows, "key", None)}
-                if active_exchange is boundary:
-                    active_exchange = None
-                    advance_reply.update(seq=None, exchange=None)
+                _reader_open_again(boundary, asks=asks)
                 if asks:
                     qna_hold.note_question(key, boundary.get("exchange_id"))
                 if reading.answers == phone_turn_reader.ANSWERS_PARTLY:
@@ -9832,6 +9882,8 @@ async def _run_native_phone_screening(
         stamp = boundary.get("turn_reading")
         if stamp == phone_turn_reader.STAMP_UNREAD:
             boundary.pop("answer_disposition", None)  # NULL: "not measured"
+            boundary["candidate"] = _reader_join(
+                reader_unread.get(boundary["question"].key), boundary.get("candidate"))
             return
         boundary.update(
             answer_disposition=(
@@ -9852,15 +9904,14 @@ async def _run_native_phone_screening(
 
     async def _reader_before_turn(exchange: Any) -> None:
         """The candidate speaks again: the turn before must be settled first.
-        A reading that is still not there is given up (row "not measured")."""
+        A reading that is still not there is given up (`_reader_not_read`)."""
         if not isinstance(exchange, dict) or not _m036_exchange_open(exchange):
             return
         deadline = _monotonic() + _READER_CLOSE_WAIT_SEC
         while exchange.get("turn_reading") == phone_turn_reader.STAMP_WAITING and _monotonic() < deadline:
             await asyncio.sleep(0.02)
         if exchange.get("turn_reading") == phone_turn_reader.STAMP_WAITING:
-            exchange["turn_reading"] = phone_turn_reader.STAMP_UNREAD
-            turn_reader_window.note("settled_unread")
+            _reader_not_read(exchange)
         await _await_exchange_commit(exchange)
 
     def _reader_turn_done(hook: Any) -> Any:
@@ -18952,6 +19003,7 @@ async def _run_native_phone_screening(
         # `coverage_hint` was computed once above (delivery gate hoist); the
         # boundary commits that same value.
         covered_following: list[str] = []
+        reader_rows: list[dict[str, Any]] = []
         # S01 (fix integration 2, F2): a pinned turn answers the question owed
         # after an exchange whose commit is still in flight; its boundary is
         # that question's own plan index, whenever that commit lands.
@@ -18996,6 +19048,7 @@ async def _run_native_phone_screening(
                 known_status = known.status if known is not None and early_skip_ok else None
                 if (
                     reader_act not in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED)
+                    and not (reader_act in _READER_COMMIT and future.key in reader_said)
                     or not _reader_later_flagged(future, text)
                     or not await _reader_later_given(future, text, reader_later_deadline)
                 ):
@@ -19004,6 +19057,13 @@ async def _run_native_phone_screening(
                     break
                 if known_status == phone_early_answers.FULL:
                     early_skipped.append((future, known))
+                if future.key in reader_said or reader_rows:
+                    # Its answer was a turn of its own: so is its row.
+                    said_to, said_words = _reader_later_words(future, text)
+                    reader_rows.append({
+                        "key": future.key, "prompt": said_to.assistant or future.spoken_text, "candidate": said_words,
+                        "disposition": "asked_answered" if said_to.asked_pending else "volunteered_with_evidence",
+                    })
                 covered_following.append(future.key)
                 probe_index += 1
                 continue
@@ -19176,10 +19236,12 @@ async def _run_native_phone_screening(
             pending["topic_relation"] = "related"
         for reader_field in (
             "turn_reading", "turn_reader_context", "turn_reader_wants", "turn_reader_instruction",
-            "turn_reader_filed",
+            "turn_reader_filed", "turn_reader_rows",
         ):
             pending.pop(reader_field, None)
         if reader_on:
+            if reader_rows:
+                pending["turn_reader_rows"] = reader_rows
             # M061: the reading rides the boundary; the commit files the row
             # by it and reads no words. Without one the commit waits for it.
             stamp = _READER_STAMPS.get(
@@ -19188,6 +19250,8 @@ async def _run_native_phone_screening(
             same = reader_act is not None and question.key == reader_now["key"]
             if not same and stamp != phone_turn_reader.STAMP_UNANSWERED:
                 stamp = phone_turn_reader.STAMP_WAITING
+            if stamp == phone_turn_reader.STAMP_UNANSWERED and question.key in reader_unread:
+                stamp = phone_turn_reader.STAMP_UNREAD  # one of its turns may have been the answer
             pending.update(
                 turn_reading=stamp, turn_reader_context=(
                     reader_turn["ctx"] if same and reader_turn["ctx"] is not None else _reader_ctx(question)),
@@ -19504,6 +19568,18 @@ async def _run_native_phone_screening(
             "before returning to this candidate-facing question: " + question.spoken_text + hint
         )
 
+    def _row_covers(boundary: dict[str, Any]) -> list[str]:
+        """The later questions this row's own words answered. Without M061's
+        separate rows: all of `covered_following_keys`."""
+        own = {row["key"] for row in boundary.get("turn_reader_rows") or ()}
+        return [key for key in boundary.get("covered_following_keys") or [] if key not in own]
+
+    def _commit_takes_disposition() -> bool:
+        try:
+            return "disposition" in inspect.signature(events.commit_boundary).parameters
+        except (TypeError, ValueError):  # pragma: no cover - exotic client
+            return False
+
     async def on_advance(exchange: dict[str, Any] | None = None) -> str:
         nonlocal cursor
         boundary = exchange if isinstance(exchange, dict) else pending
@@ -19561,15 +19637,8 @@ async def _run_native_phone_screening(
         # idiom `record_probe` uses).
         commit_kwargs: dict[str, Any] = {}
         boundary_disposition = _phone_boundary_disposition(boundary)
-        if boundary_disposition is not None:
-            try:
-                commit_params = inspect.signature(
-                    events.commit_boundary,
-                ).parameters
-            except (TypeError, ValueError):  # pragma: no cover - exotic client
-                commit_params = {}
-            if "disposition" in commit_params:
-                commit_kwargs["disposition"] = boundary_disposition
+        if boundary_disposition is not None and _commit_takes_disposition():
+            commit_kwargs["disposition"] = boundary_disposition
         if m036_assembly is not None:
             # M036 S22: the first read of this key's answer freezes the exact
             # payload; every later attempt in this leg sends those bytes under
@@ -19588,7 +19657,7 @@ async def _run_native_phone_screening(
                     source_event_id=phone_answer_assembly.provenance_source_event_id(
                         base_id, expected_index, owners or [],
                     ),
-                    turns=turns, covered=list(boundary.get("covered_following_keys") or []),
+                    turns=turns, covered=_row_covers(boundary),
                     disposition=commit_kwargs.get("disposition"),
                 )
                 if m036_seal.source_event_id != base_id:
@@ -19631,8 +19700,7 @@ async def _run_native_phone_screening(
             m036_covered = None
             outcome = await events.commit_boundary(
                 session_id, question.key, expected_index,
-                boundary["source_event_id"], turns,
-                list(boundary.get("covered_following_keys") or []),
+                boundary["source_event_id"], turns, _row_covers(boundary),
                 **commit_kwargs,
             )
         if outcome.ok and outcome.cursor == cursor and expected_index < cursor:
@@ -19646,7 +19714,7 @@ async def _run_native_phone_screening(
             # M036 S22: the keys the sealed request actually covered.
             boundary_covered = m036_covered
         else:
-            boundary_covered = list(boundary.get("covered_following_keys") or [])
+            boundary_covered = _row_covers(boundary)
         covered_count = len(boundary_covered)
         expected_cursor = expected_index + 1 + covered_count
         if (
@@ -19657,6 +19725,23 @@ async def _run_native_phone_screening(
             terminal_reason["reason"] = phone.HALT_PERSISTENCE
             finished.set()
             return "The screening cannot safely continue. Do not ask another question."
+        for row in boundary.get("turn_reader_rows") or ():
+            # M061: a later question she had asked too early and that was
+            # answered then: the next row, with that line and those words.
+            outcome = await events.commit_boundary(
+                session_id, row["key"], expected_cursor, phone.plan_source_event_id(row["key"]), [
+                    {"speaker": "bot", "text": row["prompt"], "turn_started_at_ms": None},
+                    {"speaker": "candidate", "text": row["candidate"], "turn_started_at_ms": None},
+                ], [], **({"disposition": row["disposition"]} if _commit_takes_disposition() else {}),
+            )
+            expected_cursor += 1
+            if not outcome.ok or outcome.cursor != expected_cursor or cursor != expected_index:
+                terminal_reason["reason"] = phone.HALT_PERSISTENCE
+                finished.set()
+                return "The screening cannot safely continue. Do not ask another question."
+            boundary_covered.append(row["key"])
+            if m036_assembly is not None:
+                m036_assembly.mark_committed(row["key"])
         if question.key not in completed:
             completed.append(question.key)
         for covered_key in boundary_covered:

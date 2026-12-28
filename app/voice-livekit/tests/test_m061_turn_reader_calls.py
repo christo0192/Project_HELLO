@@ -80,6 +80,8 @@ class _Model(Fake):
         if self.now is not None and reader.same_words(self.now.text) == words:
             said = self.now  # the same words can mean something else later
         delay = said.delay if said is not None else 0.05
+        if isinstance(delay, list):  # one after the other: the first request, the second one ...
+            delay = delay.pop(0) if len(delay) > 1 else delay[0]
         reading = dict(said.reading) if said is not None else dict(NOTHING)
         key = next((k for text, k in self.keys.items() if data["pending"].startswith(text[:40])), None)
         if said is not None and said.later:

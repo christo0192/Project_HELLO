@@ -44,11 +44,13 @@ class _Edge(calls._ReaderCall):
 
 class TestTheReadingComesLate(_Edge):
     def assert_both_filed(self, out):
-        """The answer to q2, given while q1 was open again, counts: q2 is
-        filed as given earlier (like every early answer) and not asked again."""
-        self.assertEqual(out["keys"], ["q1", "q3"])
-        self.assertEqual(out["rows"]["q1"]["covered_question_keys"], ["q2"])
-        self.assertEqual(out["outcomes"], ["asked_answered"] * 2)
+        """The answer to q2, given while q1 was open again, counts: q2 is not
+        asked again and has a row of its own, with her question and its words."""
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
+        self.assertEqual(out["rows"]["q1"]["covered_question_keys"], [])
+        self.assertEqual((self.said(out, "q1"), self.said(out, "q2")), (A1, A2))
+        self.assertIn(Q2, out["rows"]["q2"]["turns"][0]["text"])
+        self.assertEqual([row["expected_index"] for row in out["rows"].values()], [0, 1, 2])
         self.assertIn(Q3, self.reply(out, 2))
         self.assertEqual((self.asked(out, "q1"), self.asked(out, "q2")), (1, 1))
 
@@ -64,6 +66,11 @@ class TestTheReadingComesLate(_Edge):
         out = self.run_call((T("it was raining that day", delay=2.0), T(A2, later=("q2",)), FULL1, FULL3))
         self.assert_filed(out, 1)
         self.assertIn(Q1, self.reply(out, 1))
+        self.assert_both_filed(out)
+
+    def test_the_api_is_slow_and_one_more_turn_comes(self):
+        self.COMMIT_SEC = 1.0
+        out = self.run_call((ask("uh the area of the office", delay=2.0), T(A2, later=("q2",)), full(A1, bot=0.3), FULL3))
         self.assert_both_filed(out)
 
     def test_then_it_was_the_answer(self):
@@ -96,18 +103,81 @@ class TestTheReaderIsDown(_Edge):
     DOWN = True
 
     def test_the_call_goes_on_and_nothing_counts_as_answered(self):
-        out = self.run_call(tuple(T(text) for text in (A1, A1, A2, A2, A3, A3)))
+        # The first failure is only seen after she went on to q2: q1 comes back.
+        out = self.run_call(tuple(T(text) for text in (A1, A2, A1, A2, A3, A3)))
         self.assertEqual(out["keys"], ["q1", "q2", "q3"], self.explain(out))
         self.assertEqual(out["outcomes"], [None] * 3)
         for key in ("q1", "q2", "q3"):
             self.assertLessEqual(self.asked(out, key), 2, self.explain(out))
-        self.assertIn("Freshdesk", self.said(out, "q1"))
+        for key, words in (("q1", "Freshdesk"), ("q2", "charged twice"), ("q3", "every day")):
+            self.assertIn(words, self.said(out, key))
 
     def test_their_plain_questions_still_open_the_hold(self):
         out = self.run_call((T("What is the company headcount?"), T("Is it work from home?"), T(GO_AHEAD), T(A1), T(A1)))
         self.assert_filed(out, 2)
         self.assertRegex(self.reply(out, 1), HOLD_CHECK)
         self.assert_owed(out, 2, "q1")
+
+
+class TestOneTurnNobodyCouldRead(_Edge):
+    """Its question is asked once more, shorter, before the plan goes on
+    without it; the row says "not measured" only after that ask."""
+
+    UNREAD = "the leaves part is not clear for me"
+    WAYS = (dict(delay=30), dict(fails=True))  # no answer at all / an error every time
+
+    def unread(self, text=UNREAD, **way):
+        return T(text, **way)
+
+    def assert_short_ask(self, out, index, key="q1"):
+        self.assertIn(phone_doubt_ask.NOT_ANSWERED_INSTRUCTION + dict(self.QUESTIONS)[key], self.reply(out, index),
+                      self.explain(out, index))
+
+    def test_the_shorter_ask_comes_first(self):
+        for way in self.WAYS:
+            with self.subTest(**way):
+                out = self.run_call((self.unread(**way), T(A2, later=("q2",)), FULL1, FULL3))
+                self.assertIn(Q2, self.reply(out, 0))  # nobody waits for it
+                self.assert_filed(out, 1)
+                self.assert_short_ask(out, 1)
+                self.assertIn(Q3, self.reply(out, 2))
+                self.assertEqual(set(out["outcomes"]), {"asked_answered"})
+                self.assertEqual((self.asked(out, "q1"), self.asked(out, "q2")), (1, 1))
+                self.assertEqual(self.said(out, "q1"), A1)
+
+    def test_not_measured_after_that_ask(self):
+        for last, again in ((dict(delay=30), 0), (dict(answers="unable"), 0), (dict(answers="no"), 2)):
+            with self.subTest(**last):
+                out = self.run_call((self.unread(delay=30), T(A2, later=("q2",)), T("that I have told you", **last))
+                                    + tuple(T("told you that %d" % n) for n in range(again)) + (FULL2, FULL3, FULL3))
+                self.assert_short_ask(out, 1)
+                self.assertEqual((out["keys"][0], out["outcomes"][0]), ("q1", None))
+                self.assertIn(self.UNREAD, self.said(out, "q1"))  # nothing they said is lost
+                self.assertIn("that I have told you", self.said(out, "q1"))
+                self.assertLessEqual(self.asked(out, "q1"), 1 + again)
+
+    def test_two_turns_in_a_row(self):
+        out = self.run_call((self.unread(delay=30), T(A2, delay=30), FULL1, FULL2, FULL3))
+        self.assert_short_ask(out, 1)
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
+
+    def test_they_ask_something_next(self):
+        out = self.run_call((self.unread(delay=30), ask("and the salary day"), FULL1, FULL2, FULL3))
+        self.assert_question_answered(out, 1, "q1")
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
+
+    def test_the_reading_comes_while_the_next_turn_is_read(self):
+        # Given up a moment too early: it was the answer, so nothing is asked again.
+        out = self.run_call((full(A1, delay=[30, 2.4], bot=1.75), T(A2, later=("q2",), delay=0.6), FULL3))
+        self.assertIn("unread_kept_open", [category for category, _ in out["notes"]])
+        self.assertEqual((self.asked(out, "q1"), self.asked(out, "q2")), (0, 1), self.explain(out))
+        self.assertIn(A1, self.said(out, "q1"))
+        self.assertEqual(self.said(out, "q2"), A2)
+        self.assertEqual(out["outcomes"], ["volunteered_with_evidence", "asked_answered", "asked_answered"])
+
+    def test_the_line_drops_first(self):
+        out = self.run_call((self.unread(delay=30, bot=0.1), HANG_UP))
+        self.assertEqual((out["keys"], out["outcomes"]), (["q1"], [None]))
 
 
 class TestTheySpeakOn(_Edge):
