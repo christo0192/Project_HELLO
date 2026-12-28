@@ -16,7 +16,8 @@
  * its attribute is never part of the media push. A failed push throws a closed code, so the queue retries
  * the job (its own step is safe to run again). A room or bridge that is not there is nothing to tell (every
  * interview starts so), except an `in` after somebody left: the worker may still hold a `left`, so that
- * job fails too and tells it when the bridge is back.
+ * job fails too and tells it when the bridge is back. The last attempt only logs: a job that fails for good
+ * is deleted, and its join or leave row with it (event-handler.ts).
  */
 import { R1MeetJobError } from './jobs.js';
 import type { R1MeetMediaPushAnswer } from './media.js';
@@ -28,6 +29,8 @@ export const R1_MEET_CANDIDATE_ATTRIBUTE = 'r1_meet_candidate';
 export const R1_MEET_CANDIDATE_PUSH_PASSES = 3;
 /** The closed code of an `in` that could not be told and may have to undo a `left`. */
 export const R1_MEET_CANDIDATE_NO_BRIDGE = 'r1_meet_candidate_no_bridge';
+/** The log category of a state that could not be told on the job's last attempt. */
+export const R1_MEET_CANDIDATE_NOT_TOLD = 'r1_meet_candidate_not_told';
 
 export interface R1MeetCandidatePresence {
   readonly state: 'in' | 'left';

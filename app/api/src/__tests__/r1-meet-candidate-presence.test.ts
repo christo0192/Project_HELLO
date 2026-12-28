@@ -174,8 +174,8 @@ function row(w: World, type: 'join' | 'leave', participantId: number, at: number
   w.h.db.enqueue({ payload, dedupKey: `r1-meet:receipt:${receiptId}`, maxAttempts: 5 });
   return payload;
 }
-const run = (w: World, payload: Record<string, unknown>) =>
-  r1MeetRecallEventDefinition.run(w.h.deps, r1MeetRecallEventDefinition.parse(payload)!, w.h.meta());
+const run = (w: World, payload: Record<string, unknown>, meta: Parameters<R1MeetHarness['meta']>[0] = {}) =>
+  r1MeetRecallEventDefinition.run(w.h.deps, r1MeetRecallEventDefinition.parse(payload)!, w.h.meta(meta));
 const values = (w: World) => w.pushes.map((push) => push.attributes);
 
 describe('a join or a leave of a call in progress', () => {
@@ -259,6 +259,22 @@ describe('a join or a leave of a call in progress', () => {
     w.answer = 'ok';
     expect(await run(w, back)).toMatchObject({ outcome: 'done' });
     expect(values(w)).toEqual([{ [R1_MEET_CANDIDATE_ATTRIBUTE]: `in:${w.h.now()}` }]);
+  });
+
+  it('the last attempt gives up with a log line: a dead job would take its join row out of every later replay', async () => {
+    const last = { attempts: 5, maxAttempts: 5, isRerun: true, finalAttempt: true };
+    const w = await world({});
+    await run(w, row(w, 'join', 101));
+    w.h.advance(30 * SEC);
+    await run(w, row(w, 'leave', 101));
+    w.h.advance(20 * SEC);
+    const back = row(w, 'join', 102);
+    for (const [answer, code] of [['no_bridge', R1_MEET_CANDIDATE_NO_BRIDGE], ['fail', 'r1_meet_unexpected_error']] as const) {
+      w.answer = answer;
+      w.h.logs.length = 0;
+      expect(await run(w, back, last)).toMatchObject({ outcome: 'done' });
+      expect(JSON.stringify(w.h.logs)).toContain(code);
+    }
   });
 
   it('a failed push fails the job, and its retry writes the same state', async () => {
