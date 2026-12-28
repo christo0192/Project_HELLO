@@ -124,6 +124,8 @@ Return only the question text."""
 PREPARED_FOLLOW_UP = FOLLOW_UP.removesuffix("Return only the question text.") + """Choosing the focus point: read all the answers so far and take the FIRST of the numbered requirement
 points that they do not answer yet; the question is about that point only. When they answer every point,
 or there are no points, there is no focus point: ask for one level deeper detail.
+Always write the question in English, also when the candidate's answers are partly or fully in another
+language; you may quote a term of theirs.
 Return only JSON with exactly these keys:
 {"point":the number of that requirement point, or null when there is none,"question":"the question text"}"""
 
@@ -421,4 +423,4 @@ def prompts_digest() -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-STRUCTURED_PROMPTS_SHA256 = "97c40985fe0cbdb4f5b843f933ae7c5baa0a0ee884375cd87bff62ccdc015d8c"
+STRUCTURED_PROMPTS_SHA256 = "d0223970740c7ff95a23e66c513d6a111702a7baa259c85fbb35128af1ab4329"

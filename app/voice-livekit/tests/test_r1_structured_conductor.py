@@ -808,6 +808,8 @@ class TestHeldAndPaused(ConductorCase):
         rules = prompts.FOLLOW_UP.removesuffix("Return only the question text.")
         self.assertTrue(prompts.PREPARED_FOLLOW_UP.startswith(rules))
         self.assertNotEqual(rules, prompts.FOLLOW_UP)
+        # Its answers can be partly in another language; the question never is (real-model comparison).
+        self.assertIn("Always write the question in English", " ".join(prompts.PREPARED_FOLLOW_UP.split()))
 
     def test_which_prepared_follow_ups_are_accepted(self) -> None:
         accept = _import(CONDUCTOR_MODULE).accept_prepared
