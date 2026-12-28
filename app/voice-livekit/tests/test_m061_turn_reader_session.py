@@ -93,12 +93,14 @@ class TestTheStartUpLine(unittest.TestCase):
     def test_the_phone_worker_writes_it_at_its_start(self):
         with patch.dict(os.environ, {"PHONE_AGENT_NAME": "test-phone-agent"}), \
                 patch.object(agent_mod.phone, "phone_coverage_judge_enabled", return_value=False), \
+                patch.object(agent_mod, "WorkerOptions"), \
                 patch.object(agent_mod, "_log_turn_reader_switch") as line:
             agent_mod.build_worker_options()
         line.assert_called_once_with()
 
     def test_the_browser_worker_does_not(self):
         with patch.dict(os.environ, {"PHONE_AGENT_NAME": ""}), \
+                patch.object(agent_mod, "WorkerOptions"), \
                 patch.object(agent_mod, "_log_turn_reader_switch") as line:
             agent_mod.build_worker_options()
         line.assert_not_called()

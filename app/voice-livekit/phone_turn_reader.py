@@ -471,11 +471,13 @@ class TurnReaderWindow:
             before=context.before, asked_pending=context.asked_pending,
         )
         self.sent += 1
+        try:
+            transport = self.transport if self.transport is not None else _own_transport()
+            breaker = self.breaker if self.breaker is not None else _own_breaker()
+        except Exception:  # noqa: BLE001 - the reader never raises into a call.
+            return TurnReadingUnavailable("internal_error")
         return await read_turn(
-            request, timeout_sec=self.timeout_sec, config=self.config,
-            transport=self.transport if self.transport is not None else _own_transport(),
-            breaker=self.breaker if self.breaker is not None else _own_breaker(),
-        )
+            request, timeout_sec=self.timeout_sec, config=self.config, transport=transport, breaker=breaker)
 
     def prefetch(self, context: TurnContext, text: Any) -> None:
         """Start a reading the call may need a moment later."""

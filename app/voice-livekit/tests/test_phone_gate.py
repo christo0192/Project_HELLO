@@ -8121,7 +8121,8 @@ class TestPerTurnInstructionsWithoutResume(unittest.TestCase):
                     break
             calls.append(src[start + len(opener):end])
             start = src.find(opener, end)
-        self.assertEqual(len(calls), 7)
+        # M061: the eighth is the turn reader's own ask of a question that is still open.
+        self.assertEqual(len(calls), 8)
         for args in calls:
             with self.subTest(args=" ".join(args.split())):
                 self.assertIn(

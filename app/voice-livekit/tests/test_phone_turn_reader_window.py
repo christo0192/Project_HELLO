@@ -4,6 +4,7 @@ import functools
 import json
 import os
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import phone_turn_reader as reader
@@ -221,11 +222,30 @@ class TestWindow(unittest.TestCase):
     @on_virtual_time
     async def test_the_reader_has_its_own_breaker_and_its_own_connections(self):
         import gate_judge
+        import phone
+        import provider_resilience
 
         self.assertIsNot(reader._own_breaker(), gate_judge._gate_breaker())
-        self.assertIsNot(reader._own_transport(), gate_judge._default_transport())
-        await reader._own_transport().close()
-        reader._TRANSPORT = None
+        made = SimpleNamespace  # no httpx: other test modules leave a stub of it behind
+        with mock.patch.object(provider_resilience, "HttpxTransport", made), \
+                mock.patch.object(phone, "HttpxTransport", made), mock.patch.object(reader, "_TRANSPORT", None), \
+                mock.patch.object(phone, "_PHONE_COVERAGE_TRANSPORT", None):
+            own = reader._own_transport()
+            self.assertIs(reader._own_transport(), own)
+            self.assertIsNot(own, gate_judge._default_transport())
+            self.assertEqual(own.keepalive_expiry, 120.0)
+
+    @on_virtual_time
+    async def test_connections_that_cannot_be_made_never_raise_into_the_call(self):
+        w = window(None)
+        with mock.patch.object(reader, "_own_transport", side_effect=AttributeError("synthetic")):
+            for _ in range(2):  # the second time the failed reading is already there
+                w.on_final("thirty days")
+                w.prefetch(CTX, "thirty days")
+                await asyncio.sleep(0.01)
+                self.assertEqual(await w.verdict(CTX, "thirty days"), reader.TurnReadingUnavailable("internal_error"))
+                self.assertIsNone(w.arrived(CTX, "thirty days"))
+            await w.warm()
 
 
 class TestMeaning(unittest.TestCase):

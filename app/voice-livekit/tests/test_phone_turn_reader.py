@@ -118,12 +118,18 @@ class TestReadTurn(unittest.TestCase):
 
 class TestTransport(unittest.TestCase):
     def test_only_an_asked_for_keepalive_changes_the_client(self):
-        from provider_resilience import HttpxTransport
+        import provider_resilience
 
-        for asked, kept in ((None, 5.0), (120.0, 120.0)):
-            transport = HttpxTransport(pool_connections=2, pool_maxsize=2, keepalive_expiry=asked)
-            self.assertEqual(transport._client._transport._pool._keepalive_expiry, kept)
-            asyncio.run(transport.close())
+        for asked in (None, 120.0):
+            httpx = mock.MagicMock()  # other test modules leave a stub of it behind
+            with self.subTest(asked=asked), mock.patch.object(provider_resilience, "_get_httpx", return_value=httpx):
+                provider_resilience.HttpxTransport(
+                    pool_connections=2, pool_maxsize=3,
+                    **({} if asked is None else {"keepalive_expiry": asked}))
+            # Nobody asked: not one word more than before for the other callers.
+            self.assertEqual(httpx.Limits.call_args.kwargs, {
+                "max_connections": 2, "max_keepalive_connections": 3,
+                **({} if asked is None else {"keepalive_expiry": asked})})
 
 
 class TestMeasuringTool(unittest.TestCase):

@@ -807,6 +807,10 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
             and len(node.body) == 1 and isinstance(node.body[0], ast.Return)
             and isinstance(node.body[0].value, ast.Constant) and node.body[0].value.value is None
         )
+        # M061: the turn reader asks for the missing part of an answer only when
+        # that question was heard in full. When it was not, today's route below
+        # speaks: a delivery proof, never a suppression. Known by its operand.
+        reader_part_proofs = 0
         gated, ungated, probe_proofs = 0, 0, 0
         for node in ast.walk(tree):
             if not isinstance(node, ast.BoolOp) or not isinstance(node.op, ast.And):
@@ -821,6 +825,10 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
                 continue
             if id(node) in probe_delivery:
                 probe_proofs += reads
+            elif {"reader_partly", "prior_delivery_complete"} <= {
+                operand.id for operand in node.values if isinstance(operand, ast.Name)
+            }:
+                reader_part_proofs += reads
             elif any(isinstance(operand, ast.Name) and operand.id == "interrupted_credit_guard"
                      for operand in node.values):
                 gated += reads
@@ -831,10 +839,11 @@ class TestPatienceGateDoesNotSWALLOW_an_interrupted_turn(unittest.TestCase):
             f"a patience suppression still swallows an interrupted turn:\n{code}",
         )
         self.assertEqual(
-            code.count("not prior_interrupted"), ungated + gated + probe_proofs + s06_late_proofs,
+            code.count("not prior_interrupted"), ungated + gated + probe_proofs + s06_late_proofs + reader_part_proofs,
             f"a latch read sits outside a recognised condition:\n{code}",
         )
         self.assertEqual(s06_late_proofs, 1, "M036 S06's late-repeat claim reads the latch once")
+        self.assertEqual(reader_part_proofs, 1, "M061's ask for the missing part reads the latch once")
         self.assertEqual(
             probe_proofs, 5,
             "M036 S07's, S13's, S24's and S26's delivery proofs and S07's thinking-hold record "
