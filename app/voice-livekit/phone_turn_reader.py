@@ -16,10 +16,11 @@ invented. It is separate from the gate judge's prompts, whose exact bytes are
 pinned by the recorded bank.
 
 This file holds the switch, the request, the prompt, the strict parser, one
-call, the per-call window that starts it early (`TurnReaderWindow`) and the
-readings already made (`ReadingBook`). It decides nothing about the
-conversation. It never raises: every failure is a ``TurnReadingUnavailable``,
-and "unavailable" is never "answered".
+call, the per-call window that starts it early (`TurnReaderWindow`) and what a
+reading means for the pending question (`turn_action`, `hold_action`,
+`stamp_for`). The conversation itself is the coordinator's. Nothing here
+raises: every failure is a ``TurnReadingUnavailable``, and "unavailable" is
+never "answered".
 
 Privacy: the prompt carries the pending question, the assistant's last line,
 the last exchanges and the turn. No name, no role data, no résumé. Nothing
@@ -395,11 +396,14 @@ class TurnReaderWindow:
         if context is None:
             return
         spoken = _clean(" ".join([context.prefix, *self._finals]))
-        identity = self._identity(context, spoken)
         # The candidate has gone on: what was read of the shorter turn is void.
+        # (A reading of an EARLIER turn that came late is not: it still settles
+        # that turn.)
+        words = same_words(spoken)
         for slot in list(self._slots):
-            if slot.identity != identity and slot.identity not in self._awaited \
-                    and not slot.task.done():
+            if slot.context.key == context.key and slot.identity[2] != words \
+                    and f" {words} ".startswith(f" {slot.identity[2]} ") \
+                    and slot.identity not in self._awaited and not slot.task.done():
                 slot.task.cancel()
                 self._slots.remove(slot)
         self._start(context, spoken)
@@ -444,12 +448,18 @@ class TurnReaderWindow:
             breaker=self.breaker if self.breaker is not None else _own_breaker(),
         )
 
+    def prefetch(self, context: TurnContext, text: Any) -> None:
+        """Start a reading the call may need a moment later."""
+        if self.running and _clean(text):
+            self._start(context, _clean(text))
+
     async def verdict(
-        self, context: TurnContext, text: Any, *, wait_sec: Optional[float] = None,
+        self, context: TurnContext, text: Any, *, wait_sec: Optional[float] = None, settle: bool = False,
     ) -> "TurnReading | TurnReadingUnavailable":
         """The reading of exactly these words against this question, waiting at
         most ``wait_sec``. Unavailable is an answer too: the caller then ticks
-        nothing off."""
+        nothing off. ``settle``: the caller takes a late reading itself, so it
+        is not handed to ``late``."""
         started = self._clock()
         bound = self.wait_sec if wait_sec is None else max(0.0, wait_sec)
         try:
@@ -473,8 +483,9 @@ class TurnReaderWindow:
                 finally:
                     self._awaited.discard(identity)
                 if not done:
-                    self.missed += 1
-                    slot.task.add_done_callback(lambda _t, s=slot: self._came_late(s))
+                    if not settle:
+                        self.missed += 1
+                        slot.task.add_done_callback(lambda _t, s=slot: self._came_late(s))
                     outcome: Any = TurnReadingUnavailable("late")
                     break
                 outcome = TurnReadingUnavailable("cancelled") if slot.task.cancelled() else slot.task.result()
@@ -520,40 +531,61 @@ def _category(outcome: Any) -> str:
 #: The readings that tick a question off.
 CREDITED = frozenset({ANSWERS_FULL, ANSWERS_PARTLY})
 
+# ── what a reading means for the conversation ────────────────────────────
+#: Outside a hold (``turn_action``). ANSWERED and DECLINED settle the pending
+#: question; with every other action it stays open.
+ANSWERED, DECLINED, ASKED, MORE, REPEAT, UNABLE, NOTHING = (
+    "answered", "declined", "asked", "more", "repeat", "unable", "nothing",
+)
+#: In a hold (``hold_action``) also:
+GO_ON = "go_on"
 
-class ReadingBook:
-    """The readings of this call, by question and words.
 
-    The places that commit an answer see its words again later, sometimes with
-    more words of the same answer joined to them. So a credited reading also
-    holds for a longer text that contains the words it read (more words never
-    take an answer away), and nothing else is ever taken for granted: words
-    nobody read are "unknown", and unknown is never "answered"."""
+def turn_action(reading: TurnReading) -> str:
+    """What one turn does to the pending question. An answer counts whatever
+    else the turn carries; "there is more I want to ask" has the weight of a
+    question."""
+    if reading.answers in CREDITED:
+        return ANSWERED
+    if reading.answers == ANSWERS_DECLINED:
+        return DECLINED
+    if reading.asks == ASKS_QUESTION:
+        return ASKED
+    if reading.more:
+        return MORE
+    if reading.asks == ASKS_REPEAT:
+        return REPEAT
+    return UNABLE if reading.answers == ANSWERS_UNABLE else NOTHING
 
-    def __init__(self) -> None:
-        self._rows: list[tuple[str, str, TurnReading]] = []
 
-    def record(self, key: Any, text: Any, reading: Any) -> None:
-        words = same_words(text)
-        if isinstance(reading, TurnReading) and words and isinstance(key, str):
-            self._rows = [r for r in self._rows if r[:2] != (key, words)]
-            self._rows.append((key, words, reading))
-            del self._rows[:-60]
+def hold_action(reading: TurnReading) -> str:
+    """The same while the screening is held. The last line was the check
+    ("anything else, or shall I carry on?"), so "yes" belongs to that line: a
+    turn read as an answer AND as "go on" goes on, and the question that was
+    pending is asked again. The state decides here, not the words."""
+    if reading.answers in CREDITED | {ANSWERS_DECLINED} and not reading.go_on:
+        return turn_action(reading)
+    if reading.asks == ASKS_QUESTION:
+        return ASKED
+    if reading.more:
+        return MORE
+    if reading.go_on:
+        return GO_ON
+    return REPEAT if reading.asks == ASKS_REPEAT else NOTHING
 
-    def find(self, key: Any, text: Any) -> Optional[TurnReading]:
-        words = same_words(text)
-        if not words:
-            return None
-        inside = None
-        for row_key, row_words, reading in reversed(self._rows):
-            if row_key != key:
-                continue
-            if row_words == words:
-                return reading
-            if inside is None and reading.answers in CREDITED and f" {row_words} " in f" {words} ":
-                inside = reading
-        return inside
 
-    def credited(self, key: Any, text: Any) -> bool:
-        reading = self.find(key, text)
-        return reading is not None and reading.answers in CREDITED
+#: What a boundary carries to its commit (``boundary["turn_reading"]``). The
+#: commit trusts this and reads no words again. ``unanswered``: the plan moves
+#: on after the last ask, and the row says so.
+STAMP_ANSWERED, STAMP_DECLINED, STAMP_UNANSWERED = "answered", "declined", "unanswered"
+#: Not read yet: the commit waits for the reading. / Never read: the plan goes
+#: on, and the row says "not measured". / Read, and it answered nothing: the
+#: commit is skipped and the question stays pending.
+STAMP_WAITING, STAMP_UNREAD, STAMP_OPEN = "waiting", "unread", "open"
+
+
+def stamp_for(reading: Any) -> str:
+    if not isinstance(reading, TurnReading):
+        return STAMP_UNREAD
+    action = turn_action(reading)
+    return action if action in (STAMP_ANSWERED, STAMP_DECLINED) else STAMP_OPEN

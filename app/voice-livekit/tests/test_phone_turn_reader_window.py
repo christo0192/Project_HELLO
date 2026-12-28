@@ -1,4 +1,4 @@
-"""One call's readings: the switch, the window that starts a reading on the final transcript, and the book."""
+"""One call's readings: the switch, the window that starts a reading on the final transcript, and what a reading means."""
 import asyncio
 import json
 import os
@@ -124,6 +124,18 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await window(fake).verdict(CTX, "thirty days"), wanted)
             self.assertEqual(len(fake.bodies), 2)
 
+    async def test_a_late_reading_survives_the_next_turn_and_settle_hands_nothing_over(self):
+        late = []
+        fake = Scripted(lambda t: FULL, delay=lambda t: 0.1 if t.endswith("days") else 0.0)
+        w = window(fake, late=lambda c, t, r: late.append(t), wait_sec=0.02)
+        await w.verdict(CTX, "thirty days")
+        w.turn_committed()
+        w.on_final("okay go ahead")
+        await asyncio.sleep(0.12)
+        self.assertEqual(late, ["thirty days"])
+        got = await w.verdict(CTX, "sixty days", wait_sec=0.0, settle=True)
+        self.assertEqual((got.reason, len(late), w.missed), ("late", 1, 1))
+
     async def test_an_open_breaker_answers_at_once(self):
         fake = Fake(error=RuntimeError("down"))
         w = window(fake)
@@ -169,28 +181,32 @@ class TestWindow(unittest.IsolatedAsyncioTestCase):
         reader._TRANSPORT = None
 
 
-class TestBook(unittest.TestCase):
-    def test_words_nobody_read_are_unknown_and_more_words_never_take_an_answer_away(self):
-        book = reader.ReadingBook()
-        self.assertIsNone(book.find("notice", "thirty days"))
-        book.record("notice", "Thirty days.", reader.TurnReading("no", "full", False, False))
-        self.assertTrue(book.credited("notice", "thirty days"))
-        self.assertTrue(book.credited("notice", "yes thirty days, sir"))
-        self.assertFalse(book.credited("notice", "days"))
-        self.assertFalse(book.credited("notice", "thirty dayshift"))
-        self.assertFalse(book.credited("pay", "thirty days"))
+class TestMeaning(unittest.TestCase):
+    """What a reading does to the pending question: the same in every phase of the call."""
 
-    def test_only_a_credited_reading_reaches_a_longer_text(self):
-        book = reader.ReadingBook()
-        book.record("notice", "is it from home", reader.TurnReading("question", "no", False, False))
-        self.assertIsNone(book.find("notice", "is it from home thirty days"))
-        book.record("notice", "is it from home thirty days", reader.TurnReading("question", "full", False, False))
-        self.assertFalse(book.credited("notice", "is it from home"))
+    def test_only_an_answer_or_a_refusal_settles_the_question(self):
+        for answers in reader.ANSWERS:
+            for asks in reader.ASKS:
+                for more in (False, True):
+                    for go_on in (False, True):
+                        r = reader.TurnReading(asks, answers, more, go_on)
+                        settled = answers in ("full", "partly", "declined")
+                        self.assertEqual(reader.turn_action(r) in ("answered", "declined"), settled, r)
+                        self.assertEqual(reader.hold_action(r) in ("answered", "declined"), settled and not go_on, r)
+                        self.assertEqual(reader.stamp_for(r) == "open", not settled, r)
+                        if not settled and (asks == "question" or more):
+                            # "there is more I want to ask" weighs as much as a question
+                            self.assertIn(reader.turn_action(r), ("asked", "more"))
+                            self.assertIn(reader.hold_action(r), ("asked", "more"))
 
-    def test_an_unavailable_reading_is_never_written_down(self):
-        book = reader.ReadingBook()
-        book.record("notice", "thirty days", reader.TurnReadingUnavailable("late"))
-        self.assertIsNone(book.find("notice", "thirty days"))
+    def test_in_a_hold_yes_belongs_to_the_check_line(self):
+        self.assertEqual(reader.hold_action(reader.TurnReading("no", "full", False, True)), "go_on")
+        self.assertEqual(reader.hold_action(reader.TurnReading("question", "no", False, True)), "asked")
+        self.assertEqual(reader.hold_action(reader.TurnReading("no", "no", False, False)), "nothing")
+
+    def test_nobody_read_it_is_never_an_answer(self):
+        self.assertEqual(reader.stamp_for(reader.TurnReadingUnavailable("late")), "unread")
+        self.assertEqual(reader.stamp_for(None), "unread")
 
 
 if __name__ == "__main__":
