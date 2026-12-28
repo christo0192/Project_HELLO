@@ -35,8 +35,11 @@ import gate_judge
 
 ASKS_NO, ASKS_QUESTION, ASKS_REPEAT = "no", "question", "repeat"
 ASKS = (ASKS_NO, ASKS_QUESTION, ASKS_REPEAT)
-ANSWERS_FULL, ANSWERS_PARTLY, ANSWERS_DECLINED, ANSWERS_NO = "full", "partly", "declined", "no"
-ANSWERS = (ANSWERS_FULL, ANSWERS_PARTLY, ANSWERS_DECLINED, ANSWERS_NO)
+ANSWERS_FULL, ANSWERS_PARTLY, ANSWERS_DECLINED = "full", "partly", "declined"
+#: "I don't know": nothing to write down, but not evasion either, so nobody is
+#: pressed: one shorter ask, then the plan moves on.
+ANSWERS_UNABLE, ANSWERS_NO = "unable", "no"
+ANSWERS = (ANSWERS_FULL, ANSWERS_PARTLY, ANSWERS_DECLINED, ANSWERS_UNABLE, ANSWERS_NO)
 
 #: The answer is about 25 tokens; the rest is room for a fence.
 MAX_TOKENS = 80
@@ -93,14 +96,15 @@ Decide four things, each on its own. One turn can do several of them at once. So
 - "full": a recruiter could write down the answer and move on. Short, clumsy, roundabout and negative answers ("none", "never did that", "no, not for me") are answers too. When the answer to one part settles the other part as well, or leaves nothing to say about it, nothing is missing.
 - "partly": the pending question asks for two or more separate things, and one of them is there while another is not there at all. How good, how detailed or how convincing an answer is does not matter to you: a thin, vague or general answer to the whole question is "full".
 - "declined": they say that they do not want to give it.
-- "no": nothing in the turn answers the pending question. This is so when they only ask something, talk about something else, make a sound, agree or say yes or okay to show that they are listening, start and break off, want something else first, or say that they do not know or cannot tell: then the recruiter has nothing to write down. Asking about a subject is not answering a question about it.
+- "unable": they say that they do not know it or cannot tell, and that is all they give, so the recruiter has nothing to write down. An unsure or rough answer is still an answer, and so is "I have never done that".
+- "no": nothing in the turn answers the pending question. This is so when they only ask something, talk about something else, make a sound, agree or say yes or okay to show that they are listening, start and break off, or want something else first. Asking about a subject is not answering a question about it.
 
 "more": true when they say that there is something they want to ask or are not finished asking, and give no hint yet of what it is about. Otherwise false.
 
 "go_on": true when they let the assistant go on with its own questions, or say that they have nothing more to ask. A short yes, okay or no takes its meaning from the assistant's last line: after an offer to carry on, "yes" or "okay" means go on, and after "anything else you would like to ask", "no" means go on. Otherwise false.
 
 OUTPUT: exactly one JSON object and nothing else, no markdown, no prose:
-{"asks":"question|repeat|no","answers":"full|partly|declined|no","more":true|false,"go_on":true|false}
+{"asks":"question|repeat|no","answers":"full|partly|declined|unable|no","more":true|false,"go_on":true|false}
 
 EXAMPLES (invented):
 DATA {"pending":"Which languages do you speak?","before":[],"assistant":"Which languages do you speak?","assistant_asked_pending":true,"turn":"see before all that the bus stop near your place is close by or what"}

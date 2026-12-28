@@ -31,7 +31,7 @@ FLOOR_USD = 1.5  # above the 1.00 USD that must stay
 MAX_SPEND_USD = 0.8
 SETTINGS = {"PHONE_JUDGE_SDK": "openai", "PHONE_JUDGE_URL": URL, "PHONE_GATE_JUDGE_MODEL": "deepseek-v4-flash"}
 SHIPPED = "shipped"
-LETTERS = ({"Q": "question", "R": "repeat", "N": "no"}, {"F": "full", "P": "partly", "D": "declined", "N": "no"},
+LETTERS = ({"Q": "question", "R": "repeat", "N": "no"}, {"F": "full", "P": "partly", "D": "declined", "U": "unable", "N": "no"},
            {"Y": True, "N": False}, {"Y": True, "N": False})
 
 
@@ -207,7 +207,7 @@ def verdict(row: dict, line: dict) -> list[str]:
         given, wanted = line["answers"], row["answers"]
         if given in ("full", "partly") and not {"full", "partly"} & set(wanted):
             wrong.append("LOST_QUESTION" if given == "full" else "lost_question_partly")
-        elif given in ("no", "declined") and {"full", "partly"} & set(wanted):
+        elif given in ("no", "declined", "unable") and {"full", "partly"} & set(wanted):
             wrong.append("NEEDLESS_REASK")
         else:
             wrong.append("answers_degree")
