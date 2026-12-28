@@ -459,5 +459,80 @@ class TestTheReadingBelongsToItsTurn(_ReaderCall):
         self.assertNotIn(phone_doubt_ask.PARTLY_INSTRUCTION, self.reply(out, 0))
 
 
+class TestPartOfTheAnswerWithAQuestion(_ReaderCall):
+    """"partly" and a question in one turn never ticks the question off."""
+    PURE = "one thing that I would want to understand is which tickets these are"
+
+    def test_their_question_is_answered_and_only_the_rest_is_asked(self):
+        out = self.run_call((ask("Freshdesk for tickets, and phones are given by you", answers="partly"),
+                             T("Exotel", "partly"), FULL2, FULL3))
+        self.assert_filed(out, 0)
+        self.assertRegex(self.reply(out, 0), r"asked you something, answer it first")
+        self.assertIn(phone_doubt_ask.PARTLY_INSTRUCTION, self.reply(out, 0))
+        self.assert_filed(out, 1, "q1")
+        self.assertIn("Freshdesk", self.said(out, "q1"))
+        self.assertEqual(out["outcomes"], ["asked_answered"] * 3)
+
+    def test_when_her_line_was_cut(self):
+        out = self.run_call((full(A1, cut=True), ask(self.PURE, answers="partly"), FULL2, FULL3))
+        self.assert_filed(out, 1, "q1")
+        self.assert_owed(out, 1, "q2")
+        self.assertEqual(out["outcomes"], ["asked_answered"] * 3)
+        self.assertIn("charged twice", self.said(out, "q2"))
+
+    def test_when_the_short_ask_is_spent(self):
+        out = self.run_call((T("could not tell you", "unable"), ask(self.PURE, answers="partly"),
+                             ask(self.PURE + " really", answers="partly"), GO, FULL1, FULL2, FULL3))
+        for index in range(4):
+            self.assert_filed(out, index)
+        self.assert_owed(out, 1, "q1")
+        self.assert_hold(out, 2, "q1")
+        self.assert_owed(out, 3, "q1")
+        self.assertEqual(out["outcomes"], ["asked_answered"] * 3)
+
+    def test_after_the_open_part_was_asked(self):
+        out = self.run_call((T("for tickets it was Freshdesk", "partly"), ask(self.PURE, answers="partly"),
+                             T("Exotel", "partly"), FULL2, FULL3))
+        self.assert_filed(out, 1)
+        self.assert_owed(out, 1, "q1")
+        self.assert_filed(out, 2, "q1")
+
+    def test_part_of_the_answer_and_more_to_ask(self):
+        out = self.run_call((T("Freshdesk for tickets, a few doubts are there also", "partly", more=True),
+                             ask("the notice for leaves"), GO, T("Exotel for calls", "partly"), FULL2, FULL3))
+        self.assert_filed(out, 0)
+        self.assertIn(INVITATION, self.reply(out, 0))
+        self.assert_hold(out, 1, "q1")
+        self.assert_filed(out, 2)
+        self.assert_filed(out, 3, "q1")
+        self.assertIn("Freshdesk", self.said(out, "q1"))
+
+
+class TestAnswersInAHold(_ReaderCall):
+    """She asks her own questions again only after they said go on."""
+    HOLD = (ask("the leaves part"), ask("the salary day also"))
+
+    def test_part_of_the_answer_with_a_question_stays_in_the_hold(self):
+        out = self.run_call(self.HOLD + (ask("Freshdesk only, but the pay part", answers="partly"), GO,
+                                         T("Exotel for calls", "partly"), FULL2, FULL3))
+        self.assert_hold(out, 2, "q1")
+        self.assert_owed(out, 3, "q1")
+        self.assert_filed(out, 4, "q1")
+        self.assertIn("Freshdesk", self.said(out, "q1"))
+
+    def test_the_whole_answer_with_a_question_settles_it_and_holds_the_next_one(self):
+        out = self.run_call(self.HOLD + (full(A1 + " but the pay part", asks="question"), ask("saturdays"), GO,
+                                         FULL2, FULL3))
+        self.assert_filed(out, 2, "q1")
+        self.assert_hold(out, 2, "q2")
+        self.assert_hold(out, 3, "q2")
+        self.assert_filed(out, 4, "q1")
+        self.assert_owed(out, 4, "q2")
+        self.assertEqual(out["outcomes"], ["asked_answered"] * 3)
+
+
+SATURDAY = "Are you okay with working on Saturdays?"
+
+
 if __name__ == "__main__":
     unittest.main()

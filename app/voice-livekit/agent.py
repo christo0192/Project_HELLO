@@ -9176,9 +9176,11 @@ async def _run_native_phone_screening(
     #: The words of the exchange that is open now (a turn cut in two is read whole).
     reader_turn: dict[str, Any] = {"exchange": None, "key": None, "text": "", "ctx": None, "lined": False}
     #: What the reading made of the turn in the hook (None: today's rules).
-    reader_now: dict[str, Any] = {"act": None, "key": None}
+    reader_now: dict[str, Any] = {"act": None, "key": None, "in_hold": False}
     #: key -> words the reader accepted while their row is not filed yet: part
     #: of the answer (the open part was asked), or an answer read too late.
+    #: ``sure``: the next reply settles the question whatever it is; part of an
+    #: answer that came together with a question of theirs is only kept.
     reader_held: dict[str, dict[str, Any]] = {}
     #: key -> a reading that came after the reply had moved on and found no answer.
     reader_owed: dict[str, dict[str, Any]] = {}
@@ -9258,6 +9260,18 @@ async def _run_native_phone_screening(
         if isinstance(active_exchange, dict) and _m036_exchange_open(active_exchange):
             return _owed_question_after(active_exchange)
         return state.question_at(cursor)
+
+    def _reader_keep(key: str, words: str, *, sure: bool) -> None:
+        """Part of the answer: the words stay until the question is settled."""
+        held = reader_held.get(key)
+        if held is None:
+            reader_held[key] = {
+                "words": words, "late": False, "sure": sure, "act": phone_turn_reader.ANSWERED,
+                "exchange": exchange_state["id"],
+            }
+            return
+        held.update(words=words if held["exchange"] == exchange_state["id"] else _reader_join(held["words"], words),
+                    sure=held["sure"] or sure, exchange=exchange_state["id"])
 
     def _reader_reply(turn_ctx: Any, question: Any, text: Any, instruction: str, *, control: str | None = None) -> None:
         """The pending question stays pending: today's snapshot, this instruction."""
@@ -9389,7 +9403,7 @@ async def _run_native_phone_screening(
                 qna_hold.exit()
                 _qna_hold_resume(turn_ctx, question, qna_hold_prompt.pop(question.key, ""))
             return "handled"
-        if question.key in reader_held:
+        if reader_held.get(question.key, {}).get("sure"):
             return phone_turn_reader.ANSWERED
         if _reader_control_words(text, question, route_now):
             return phone_turn_reader.NOTHING
@@ -9418,6 +9432,7 @@ async def _run_native_phone_screening(
         if route_now == "callback_deferral":
             _qna_hold_drop("exit_callback")
             return None, text, None
+        reader_now["in_hold"] = qna_hold.holding(key)
         target = active_exchange if exchange_state["revision"] > 1 and _reader_same_turn(active_exchange) else None
         again = bool(
             target is not None
@@ -9499,12 +9514,18 @@ async def _run_native_phone_screening(
             _qna_hold_log("exit_go_ahead", key)
             qna_hold.exit()
             return held["act"], held["words"], reading
+        again_held = held is not None and held["exchange"] == exchange_state["id"]
+        if reading.answers == phone_turn_reader.ANSWERS_PARTLY and act in (
+            phone_turn_reader.ASKED, phone_turn_reader.MORE,
+        ) and not (held is not None and held["late"]):
+            _reader_keep(key, words, sure=False)
+            held = reader_held[key]
         if qna_hold.holding(key) and _reader_hold_turn(
             turn_ctx, question, words, route_now, reading, interrupted=interrupted, overlapped=overlapped,
         ):
             return "handled", words, reading
         control = _reader_control_words(words, question, route_now)
-        if held is not None and held["exchange"] == exchange_state["id"]:
+        if again_held:
             # Still the turn whose open part was about to be asked.
             if act == phone_turn_reader.ANSWERED and not wants \
                     and reading.answers == phone_turn_reader.ANSWERS_PARTLY:
@@ -9513,7 +9534,8 @@ async def _run_native_phone_screening(
                               control=phone_doubt_ask.DOUBT_CONTROL)
                 return "handled", words, reading
         if act in (phone_turn_reader.ANSWERED, phone_turn_reader.DECLINED) or (held is not None and (
-            held["late"] or act not in (phone_turn_reader.ASKED, phone_turn_reader.MORE, phone_turn_reader.REPEAT)
+            held["late"] or held["sure"]
+            and act not in (phone_turn_reader.ASKED, phone_turn_reader.MORE, phone_turn_reader.REPEAT)
             and not (control and act == phone_turn_reader.NOTHING)
         )):
             qna_hold.note_other(key)
@@ -9533,7 +9555,7 @@ async def _run_native_phone_screening(
                 _qna_hold_enter(key)  # R2: the 2nd question in a row
                 _qna_hold_reply(turn_ctx, qh.HOLD_ANSWER_INSTRUCTION, qh.CHECK_LINE, "enter", key)
                 return "handled", words, reading
-            if held is not None:
+            if held is not None and delivered and not interrupted:
                 # Part of the answer is here: their question, then only the rest.
                 _reader_reply(turn_ctx, question, words, PHONE_ANSWER_THEIR_QUESTION_LEAD
                               + phone_doubt_ask.PARTLY_INSTRUCTION + question.spoken_text)
@@ -9547,7 +9569,9 @@ async def _run_native_phone_screening(
             if not owed["asks"] and not _reader_take_reask(question):
                 return "give_up", words, reading
             _reader_reply(turn_ctx, question, words, (
-                PHONE_ANSWER_THEIR_QUESTION_LEAD if owed["asks"] else "") + _reader_ask_whole(question))
+                PHONE_ANSWER_THEIR_QUESTION_LEAD if owed["asks"] else "") + (
+                _reader_ask_whole(question) if held is None
+                else phone_doubt_ask.PARTLY_INSTRUCTION + question.spoken_text))
             turn_reader_window.note("late_back_to_question")
             return "handled", words, reading
         if held is not None and act == phone_turn_reader.REPEAT and not control:
@@ -9563,12 +9587,15 @@ async def _run_native_phone_screening(
         return (phone_turn_reader.REPEAT if act == phone_turn_reader.REPEAT and not control
                 else phone_turn_reader.NOTHING), words, reading
 
-    def _reader_answer_and_go_on(turn_ctx: Any, next_question: Any, reading: Any, instruction: str) -> None:
+    def _reader_answer_and_go_on(
+        turn_ctx: Any, next_question: Any, reading: Any, instruction: str, *, hold: bool = False,
+    ) -> None:
         """The turn settled its question and wants something too: their question
         is answered in the same reply, or, when it is still to come, they are
-        invited to ask it before the next question."""
+        invited to ask it before the next question. ``hold``: they were still
+        asking, so the next question waits for their "go on" too."""
         qh = phone_candidate_qna_hold
-        if next_question is not None and reading.more:
+        if next_question is not None and (reading.more or hold):
             authorize_generated_reply(None)
             _qna_hold_enter(next_question.key)
             qna_hold_prompt[next_question.key] = ""  # not asked yet
@@ -9689,6 +9716,11 @@ async def _run_native_phone_screening(
                     advance_reply.update(seq=None, exchange=None)
                 if asks:
                     qna_hold.note_question(key, boundary.get("exchange_id"))
+                if reading.answers == phone_turn_reader.ANSWERS_PARTLY:
+                    reader_held.setdefault(key, {
+                        "words": words, "late": False, "sure": False, "act": phone_turn_reader.ANSWERED,
+                        "exchange": None,
+                    })
         return boundary.get("turn_reading") != phone_turn_reader.STAMP_OPEN
 
     def _reader_file(boundary: dict[str, Any]) -> None:
@@ -9739,12 +9771,13 @@ async def _run_native_phone_screening(
 
     def _reader_careful(reading: Any, words: str, route_now: str | None) -> Any:
         """The word readers may only make her MORE careful: when they see a
-        question where the model saw neither one nor a full answer, the turn
-        counts as a question. They never tick a question off."""
+        question where the model saw neither one nor a reply of its own kind (an
+        answer, a refusal, "I could not tell you"), the turn counts as a
+        question. They never tick a question off."""
         if (
             not isinstance(reading, phone_turn_reader.TurnReading)
             or reading.asks != phone_turn_reader.ASKS_NO or reading.more or reading.go_on
-            or reading.answers == phone_turn_reader.ANSWERS_FULL
+            or reading.answers not in (phone_turn_reader.ANSWERS_NO, phone_turn_reader.ANSWERS_PARTLY)
             or phone.phone_repeat_presence_kind(words) is not None
             or not phone_candidate_qna_hold.candidate_question(words, route_now)
         ):
@@ -9764,7 +9797,7 @@ async def _run_native_phone_screening(
             or (isinstance(active_exchange, dict) and _m036_exchange_open(active_exchange))
         ):
             return
-        reader_held[question.key] = {"words": text, "late": True, "act": act, "exchange": None}
+        reader_held[question.key] = {"words": text, "late": True, "sure": True, "act": act, "exchange": None}
 
     def _reader_take_reask(question: Any) -> bool:
         """One more ask of the same question after a turn that gave nothing:
@@ -9786,9 +9819,7 @@ async def _run_native_phone_screening(
         the reply to that ask settles the question."""
         if getattr(reading, "asks", None) == phone_turn_reader.ASKS_QUESTION:
             qna_hold.note_question(question.key, exchange_state["id"])  # answered in the same reply
-        reader_held[question.key] = {
-            "words": text, "late": False, "act": phone_turn_reader.ANSWERED, "exchange": exchange_state["id"],
-        }
+        _reader_keep(question.key, text, sure=True)
 
     def _reader_shadow_turn(question: Any, text: str) -> None:
         """Shadow: read the turn beside today's word rules and log both sides."""
@@ -15404,7 +15435,7 @@ async def _run_native_phone_screening(
         native_turn_seq[0] += 1
         if turn_reader_window is not None:  # M061 (PHONE_TURN_READER)
             turn_reader_window.turn_committed()
-            reader_now.update(act=None, key=None)
+            reader_now.update(act=None, key=None, in_hold=False)
         reader_act: str | None = None  # what the reading makes of this turn (None: today's rules)
         reader_reading: Any = None
         if casual_ledger is not None:  # M036 S25: the no-banter reading of every final
@@ -17237,7 +17268,7 @@ async def _run_native_phone_screening(
                     if reader_act is not None:
                         # M061: read as the answer; the reply to the check-back settles it.
                         reader_held[question.key] = {
-                            "words": text.strip(), "late": True, "act": reader_act, "exchange": None,
+                            "words": text.strip(), "late": True, "sure": True, "act": reader_act, "exchange": None,
                         }
                     authorize_generated_reply(
                         question.spoken_text, control_text=PHONE_UNSETTLED_ANSWER_CHECK_CONTROL,
@@ -19119,11 +19150,13 @@ async def _run_native_phone_screening(
                 and reader_reading is not None and judge_instruction is None and next_question is not None
                 and not turn_instruction.startswith(phone.PHONE_CONFLICT_DROP_ADVANCE_PREFIX)
             ):
-                if reader_reading.more:
+                still_asking = reader_now["in_hold"] and reader_reading.asks == phone_turn_reader.ASKS_QUESTION
+                if reader_reading.more or still_asking:
                     # M061: settled, and they have more to ask: that comes first.
                     reader_hold_next = True
                     objective_text = None
-                    _reader_answer_and_go_on(turn_ctx, next_question, reader_reading, turn_instruction)
+                    _reader_answer_and_go_on(
+                        turn_ctx, next_question, reader_reading, turn_instruction, hold=still_asking)
                 elif reader_reading.asks == phone_turn_reader.ASKS_QUESTION:
                     qna_hold.note_question(next_question.key, exchange_state["id"])
             if (

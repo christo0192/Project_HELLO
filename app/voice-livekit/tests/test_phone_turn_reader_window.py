@@ -188,12 +188,15 @@ class TestMeaning(unittest.TestCase):
     """What a reading does to the pending question: the same in every phase of the call."""
 
     def test_only_an_answer_or_a_refusal_settles_the_question(self):
+        # Part of an answer next to a question of theirs, or to "I have more to
+        # ask", does not: a question about the same subject is easily taken for part of it.
         for answers in reader.ANSWERS:
             for asks in reader.ASKS:
                 for more in (False, True):
                     for go_on in (False, True):
                         r = reader.TurnReading(asks, answers, more, go_on)
-                        settled = answers in ("full", "partly", "declined")
+                        settled = answers in ("full", "declined") or (
+                            answers == "partly" and asks != "question" and not more)
                         self.assertEqual(reader.turn_action(r) in ("answered", "declined"), settled, r)
                         self.assertEqual(reader.hold_action(r) in ("answered", "declined"), settled and not go_on, r)
                         self.assertEqual(reader.stamp_for(r) == "open", not settled, r)

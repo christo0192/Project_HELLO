@@ -558,9 +558,6 @@ def _category(outcome: Any) -> str:
     )
 
 
-#: The readings that tick a question off.
-CREDITED = frozenset({ANSWERS_FULL, ANSWERS_PARTLY})
-
 # ── what a reading means for the conversation ────────────────────────────
 #: Outside a hold (``turn_action``). ANSWERED and DECLINED settle the pending
 #: question; with every other action it stays open.
@@ -571,11 +568,20 @@ ANSWERED, DECLINED, ASKED, MORE, REPEAT, UNABLE, NOTHING = (
 GO_ON = "go_on"
 
 
+def _settles(reading: TurnReading) -> bool:
+    """A whole answer counts whatever else the turn carries. Part of one next
+    to a question of theirs does not: a question about the same subject is
+    easily taken for part of its answer, so the question stays open and only
+    the rest is asked."""
+    if reading.answers == ANSWERS_PARTLY:
+        return reading.asks != ASKS_QUESTION and not reading.more
+    return reading.answers == ANSWERS_FULL
+
+
 def turn_action(reading: TurnReading) -> str:
-    """What one turn does to the pending question. An answer counts whatever
-    else the turn carries; "there is more I want to ask" has the weight of a
-    question."""
-    if reading.answers in CREDITED:
+    """What one turn does to the pending question. "There is more I want to
+    ask" has the weight of a question."""
+    if _settles(reading):
         return ANSWERED
     if reading.answers == ANSWERS_DECLINED:
         return DECLINED
@@ -593,7 +599,7 @@ def hold_action(reading: TurnReading) -> str:
     ("anything else, or shall I carry on?"), so "yes" belongs to that line: a
     turn read as an answer AND as "go on" goes on, and the question that was
     pending is asked again. The state decides here, not the words."""
-    if reading.answers in CREDITED | {ANSWERS_DECLINED} and not reading.go_on:
+    if (_settles(reading) or reading.answers == ANSWERS_DECLINED) and not reading.go_on:
         return turn_action(reading)
     if reading.asks == ASKS_QUESTION:
         return ASKED
