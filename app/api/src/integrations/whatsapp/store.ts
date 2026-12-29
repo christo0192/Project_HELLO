@@ -10,6 +10,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { TimeWish } from './natural-time.js';
+import type { Undo } from './natural-undo.js';
 import { naturalVoiceOf, type NaturalVoice } from './texts-natural.js';
 
 export type Json = Record<string, unknown>;
@@ -127,6 +128,8 @@ export interface InboundNatural {
   when?: Exclude<TimeWish, { k: 'none' }>;
   /** Release B: the whole message only puts the decision off ("will let you know"). */
   soft?: true;
+  /** 0271 (natural-undo.ts): the call or the application they take back; the database decides what that changes. */
+  undo?: Undo;
 }
 
 /** M063 `whatsapp_book_status`: booking can be offered on this thread; a WhatsApp booking is live (and its slot). */

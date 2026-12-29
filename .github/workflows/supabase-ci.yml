@@ -599,7 +599,8 @@ jobs:
             src/__tests__/whatsapp-indep-edges.test.ts \
             src/__tests__/whatsapp-indep-flip.test.ts \
             src/__tests__/whatsapp-indep-off.test.ts \
-            src/__tests__/whatsapp-indep-words.test.ts
+            src/__tests__/whatsapp-indep-words.test.ts \
+            src/__tests__/whatsapp-indep-undo.test.ts
           cat > "$RUNNER_TEMP/whatsapp-natural-e2e-check.mjs" <<'JS'
           import { readFileSync } from 'node:fs';
           const [report, ...files] = process.argv.slice(2);
@@ -622,7 +623,8 @@ jobs:
             src/__tests__/whatsapp-indep-edges.test.ts \
             src/__tests__/whatsapp-indep-flip.test.ts \
             src/__tests__/whatsapp-indep-off.test.ts \
-            src/__tests__/whatsapp-indep-words.test.ts
+            src/__tests__/whatsapp-indep-words.test.ts \
+            src/__tests__/whatsapp-indep-undo.test.ts
 
   phone-hangup-cap-test:
     runs-on: ubuntu-latest

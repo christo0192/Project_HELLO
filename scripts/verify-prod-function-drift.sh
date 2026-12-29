@@ -207,6 +207,9 @@
 # on the number in its marks; no earlier body contains it. Its helpers are new, pinned on a word of their own body.
 # Appended at the end only.
 #
+# 0271 (two applications, withdrawals, "cancel the call"). Three new functions, pinned on a word of their own body, and four
+# declared again (the newest body + marked blocks), each pinned on its mark. Appended at the end only.
+#
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
 # regprocedure cast" means in the notes above. No PII is queried or printed.
@@ -452,6 +455,13 @@ CHECKS=(
   "screening_v2.commit_phone_question_boundary(uuid,text,integer,text,jsonb,text,timestamptz)|0269 drop"
   "screening_v2.commit_phone_question_boundary_with_coverage(uuid,text,integer,text,jsonb,text[],text,timestamptz)|0269 drop"
   "screening_v2.whatsapp_now_fits(uuid,timestamptz)|0269 drop"
+  "screening_v2.whatsapp_natural_named(text,text,timestamptz)|starts_with"
+  "screening_v2.whatsapp_natural_undo(uuid,jsonb,timestamptz,boolean,timestamptz)|book_unbook"
+  "screening_v2.whatsapp_natural_undo_pick(text,uuid,jsonb,timestamptz)|v_booked"
+  "screening_v2.whatsapp_natural_pick(text,uuid,text,jsonb,text,timestamptz,boolean,boolean,timestamptz)|0271 jobs"
+  "screening_v2.whatsapp_natural_when_time(uuid,jsonb,boolean,timestamptz)|0271 jobs"
+  "screening_v2.whatsapp_natural_wish(uuid,jsonb,timestamptz,boolean,boolean,boolean,timestamptz)|0271 jobs"
+  "screening_v2.whatsapp_natural_route(uuid,jsonb,text,text,text,timestamptz,boolean,boolean,timestamptz)|0271 jobs"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then
