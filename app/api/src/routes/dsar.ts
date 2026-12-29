@@ -142,15 +142,16 @@ function conflictBody(message: string): Record<string, unknown> {
 }
 
 /** Why a deletion was refused, by failure code (409). Every other failure answers 500 and can be run again. */
+const NO_MORE_CALLS = 'HIKU starts no more phone calls to this person.';
 const DELETE_REFUSALS: Record<string, string | undefined> = {
   undeletable_records_present:
     'Deletion is not possible yet: this person has records that HIKU cannot delete, such as phone screening records. '
-    + 'Nothing was deleted in this run and the request stays in progress.',
+    + `Nothing was deleted in this run and the request stays in progress. ${NO_MORE_CALLS}`,
   stored_files_present:
     'Deletion is not possible yet: this person has a stored file (an uploaded resume or a call recording) that must be removed first. '
-    + 'Nothing was deleted in this run and the request stays in progress.',
+    + `Nothing was deleted in this run and the request stays in progress. ${NO_MORE_CALLS}`,
   erasure_exception_active:
-    'An active erasure exception protects this data. Nothing was deleted in this run and the request stays in progress.',
+    `An active erasure exception protects this data. Nothing was deleted in this run and the request stays in progress. ${NO_MORE_CALLS}`,
   request_closed: 'This request was rejected or cancelled. Nothing was deleted in this run.',
 };
 
@@ -516,7 +517,7 @@ dsarRouter.post(
         res.status(409).json({
           error: {
             type: 'conflict',
-            message: 'Deletion blocked by active legal hold(s)',
+            message: `Deletion blocked by active legal hold(s). ${NO_MORE_CALLS}`,
             holds: result.blockedByLegalHolds.map(h => ({
               id: h.id,
               hold_reason: h.holdReason,

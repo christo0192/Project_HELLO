@@ -765,6 +765,9 @@ export async function deleteDSAR(
   /** True once the hold check has run and found nothing: an older "blocked by a hold" mark is then out of date. */
   let noHolds = false;
 
+  /** What the do-not-call list said for this person; null until it was asked. Never the number. */
+  let doNotCall: 'added' | 'already_listed' | 'no_number' | null = null;
+
   /** The one way to stop: the request stays in progress, the failure is audited, nothing after it runs. */
   const stopErasure = async (
     stage: string,
@@ -790,12 +793,28 @@ export async function deleteDSAR(
       actorId,
       entityType: 'candidate',
       entityId: candidateId,
-      details: { dsar_id: dsarId, stage, code, ...extra },
+      details: { dsar_id: dsarId, stage, code, ...(doNotCall ? { do_not_call: doNotCall } : {}), ...extra },
       outcome: 'failure',
       correlationId: corrId,
     }, clientOverride);
     return { success: false, deletedEntities, blockedByLegalHolds: [], auditEntryId: null, failure: { stage, code } };
   };
+
+  // Step 0: No more phone calls (owner decision, 29 December 2026: every deleted person goes on the do-not-call
+  // list). Before everything else, so it also holds when a legal hold or a record HIKU cannot delete yet stops the
+  // rest: somebody asked for this person to be forgotten. The function (0094) also stops dials that are waiting. Its
+  // entry is the hash of the number and nothing else once the candidate row is gone, so the same line stays blocked
+  // when the person comes back from Ashby or applies again, until an admin lifts the entry there.
+  const { data: blocked, error: blockErr } = await client.rpc('suppress_candidate_phone', {
+    p_candidate_id: candidateId, p_reason: 'operator', p_source: 'operator', p_actor_id: actorId,
+  });
+  const block = blocked as { status?: unknown; already_suppressed?: unknown } | null;
+  if (blockErr) return stopErasure('do_not_call', 'do_not_call_write_error', 'Deletion not started');
+  // `phone_absent`: there is no number that could be called.
+  if (block?.status !== 'ok' && block?.status !== 'phone_absent') {
+    return stopErasure('do_not_call', 'do_not_call_refused', 'Deletion not started');
+  }
+  doNotCall = block.status === 'phone_absent' ? 'no_number' : block.already_suppressed === true ? 'already_listed' : 'added';
 
   // Step 1: Read what the holds below can name, and the resume (it hangs on candidates.resume_id only).
   const { data: sessions, error: sessionListErr } = await client
@@ -866,6 +885,7 @@ export async function deleteDSAR(
         hold_count: allHolds.length,
         hold_ids: allHolds.slice(0, 40).map(h => h.id),
         session_blocks: [...new Set(allHolds.filter(h => h.entityType === 'session').map(h => h.entityId))].slice(0, 40),
+        do_not_call: doNotCall,
       },
       outcome: 'blocked',
       correlationId: corrId,
@@ -937,7 +957,7 @@ export async function deleteDSAR(
       actorId,
       entityType: 'candidate',
       entityId: candidateId,
-      details: { dsar_id: dsarId, stage: 'r1_recordings', hold_ids: r1Erase.holds.map(h => h.id) },
+      details: { dsar_id: dsarId, stage: 'r1_recordings', hold_ids: r1Erase.holds.map(h => h.id), do_not_call: doNotCall },
       outcome: 'blocked',
       correlationId: corrId,
     }, clientOverride);
@@ -1091,6 +1111,7 @@ export async function deleteDSAR(
       dsar_id: dsarId,
       deleted_entities: deletedEntities,
       cascade_count: deletedEntities.length,
+      do_not_call: doNotCall,
     },
     outcome: 'success',
     correlationId: corrId,
