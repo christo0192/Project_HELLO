@@ -18,6 +18,8 @@ const fake = vi.hoisted(() => ({
   mostAtOnce: 0,
   /** true: every run waits for finish(). */
   hold: false,
+  /** true: removing the scanner's folder is reported as failed. */
+  failRemoval: false,
 }));
 
 vi.mock('node:child_process', async (original) => ({
@@ -41,6 +43,14 @@ vi.mock('node:child_process', async (original) => ({
     if (!fake.hold) setImmediate(finish);
   },
 }));
+
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>();
+  return { ...real, rm: async (...args: Parameters<typeof real.rm>) => {
+    await real.rm(...args);
+    if (fake.failRemoval) throw new Error('EBUSY');
+  } };
+});
 
 const { ClamAvScanner, ClamScanGate, MAX_FILES_PER_SCAN, sharedClamScanGate } = await import('../lib/malware-scanner.js');
 const { parseInScannersPlace } = await import('../lib/resume-parser-pool.js');
@@ -178,6 +188,22 @@ describe('files that wait for the scanner', () => {
     place!();
     expect((await Promise.all(both)).every((r) => r.safe)).toBe(true);
     expect(fake.runs.map((r) => [r.args[0], r.contents])).toEqual([['--database=/db', ['a']], ['--database=/other', ['b']]]);
+  });
+
+  it('a folder that cannot be removed: the shared answer is not given, the place is, and the log says so', async () => {
+    const gate = new ClamScanGate(3);
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let log = '';
+    fake.failRemoval = true;
+    try {
+      expect(await scannerOn(gate).scan(file('one'))).toMatchObject({ safe: false, status: 'scanner_error' });
+    } finally {
+      fake.failRemoval = false;
+      log = JSON.stringify(warned.mock.calls);
+      warned.mockRestore();
+    }
+    expect(log).toContain('scan_scratch_folder');
+    expect((await scannerOn(gate).scan(file('two'))).status).toBe('clean');
   });
 
   it('nothing of the files stays on the disk', async () => {

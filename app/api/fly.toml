@@ -166,8 +166,9 @@ primary_region = "sin"
   # Several resumes at a time. Each scan loads the signatures for 7 to 12 s, and
   # files that wait are scanned together, so 467 resumes (28 December: 200 min
   # one by one) need about half the time. One of the four slots stays free for
-  # signals and new candidates. During an import only one clamscan or parser child
-  # runs at a time. Read only while QUEUE_DRAIN_MODE=on (a Fly secret).
+  # signals and new candidates. The parser of these imports takes turns with the
+  # scanner (uploads by staff, Ask Hiku and WhatsApp parse beside it, as before).
+  # Read only while QUEUE_DRAIN_MODE=on (a Fly secret).
   # Back to one by one without a release:
   #   fly secrets set ASHBY_QUEUE_CONCURRENCY_INGESTION=1 -a project-hello-api
   ASHBY_RUNNER_CONCURRENCY = "4"
