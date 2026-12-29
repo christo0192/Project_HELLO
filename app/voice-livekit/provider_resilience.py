@@ -284,8 +284,12 @@ class HttpxTransport(AsyncTransport):
         pool_timeout: float = 10.0,
         pool_connections: int = 10,
         pool_maxsize: int = 10,
+        keepalive_expiry: Optional[float] = None,
     ) -> None:
         httpx = _get_httpx()
+        # None: httpx's own 5 s, as before. Requests further apart than that
+        # each pay for a new connection.
+        keep = {} if keepalive_expiry is None else {"keepalive_expiry": keepalive_expiry}
         self._client = httpx.AsyncClient(
             timeout=httpx.Timeout(
                 connect=connect_timeout,
@@ -296,6 +300,7 @@ class HttpxTransport(AsyncTransport):
             limits=httpx.Limits(
                 max_connections=pool_connections,
                 max_keepalive_connections=pool_maxsize,
+                **keep,
             ),
         )
 

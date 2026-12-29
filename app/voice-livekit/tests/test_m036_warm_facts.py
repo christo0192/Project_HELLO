@@ -495,6 +495,57 @@ class TestPromptSnapshots(unittest.TestCase):
                     self.assertIn(phone.PHONE_CALLBACK_POLICY_TEXT, text)
                     self.assertIn(phone.PHONE_ROLE_GROUNDING_TEXT, text)
 
+    #: What a bot with no recruiter guidance has instead of the sentence from before.
+    ROUNDS_ALLOWED = (
+        "- Never promise or describe what happens next: no timelines, no offers, and no promise that someone will "
+        "call, message or follow up. The interview rounds only as the role focus lists them: no dates, no promise "
+        "about results. If it lists none, or they ask for more, say honestly that you don't have those details on "
+        "this call.\n")
+    ROUNDS_FORBIDDEN = (
+        "- Never promise or describe what happens next: no interview rounds or how many there are, no timelines, no "
+        "offers, and no promise that someone will call, message or follow up. If they ask, say honestly that you "
+        "don't have those details on this call.\n")
+
+    def test_without_guidance_the_rounds_of_the_job_details_may_be_told(self):
+        """Owner, 2026-12-29. There is no private note she could mix them up
+        with; that one sentence is the only difference to the prompt before."""
+        before = {True: "f25a59362cf627ad81ef04b9166260da65165c7709a10875de63ab2a89c3b3bf",
+                  False: "e008c36d0661d76f0509dd65721c7b35095ada108703712ad1f05e0a0ac51cb4"}
+        with _env(ON):
+            for guidance in (None, "", "   ", " \n\t\u00a0 ", " " * 2000 + "cut off before it reaches the prompt"):
+                for resume, digest in before.items():
+                    state = _state(resume)
+                    state.interviewer_instructions = guidance
+                    text = agent_mod._phone_instructions_text(state)
+                    with self.subTest(guidance=guidance, resume=resume):
+                        self.assertIn("(none provided)", text)
+                        self.assertEqual((text.count(self.ROUNDS_ALLOWED), text.count(self.ROUNDS_FORBIDDEN)), (1, 0))
+                        self.assertEqual(_h(text.replace(self.ROUNDS_ALLOWED, self.ROUNDS_FORBIDDEN)), digest)
+        self.assertLess(len(self.ROUNDS_ALLOWED) - len(self.ROUNDS_FORBIDDEN), 80)
+
+    def test_any_guidance_keeps_the_sentence_from_before(self):
+        with _env(ON):
+            for guidance in ("x", "\n .", "Two rounds after this call."):
+                state = _state(True)
+                state.interviewer_instructions = guidance
+                text = agent_mod._phone_instructions_text(state)
+                with self.subTest(guidance=guidance):
+                    self.assertEqual((text.count(self.ROUNDS_ALLOWED), text.count(self.ROUNDS_FORBIDDEN)), (0, 1))
+        with _env(OFF):  # the whole block belongs to its switch
+            state.interviewer_instructions = None
+            text = agent_mod._phone_instructions_text(state)
+            self.assertEqual((text.count(self.ROUNDS_ALLOWED), text.count(self.ROUNDS_FORBIDDEN)), (0, 0))
+
+    def test_the_prompt_is_the_one_from_before_the_turn_reader(self):
+        """M061: with recruiter guidance, whatever the reader may say more (the
+        interview rounds of the job details) stands beside its replies, never in
+        the prompt of every call."""
+        with _env(ON):
+            for resume, digest in {
+                    True: "805ac840ea3267395fed2c91482a82c5e852ea23d3de6c5c0bb527a78898d518",
+                    False: "c2e779d693f94cdd0d0f3fb275755740101cfdfc96d15b603531cffc2c320f69"}.items():
+                self.assertEqual(_h(agent_mod._phone_instructions_text(_state(resume))), digest)
+
     def test_on_per_turn_instruction_and_rider(self):
         with _env(ON):
             q = _question()
@@ -741,6 +792,42 @@ class TestClaimAudit(unittest.TestCase):
         self.assertEqual(wf.phone_reply_claim_category(line, None), "date_promise")
         self.assertEqual(wf.phone_reply_claim_category("You can start by 10 November.", facts),
                          "date_promise")
+
+    def test_rounds_of_the_role_text_are_not_invented(self):
+        role = "Manual testing. After this call there is one technical round online and a talk with the manager."
+        for line, text, category in (
+            ("After this there is one technical round online.", role, None),
+            ("The next round is online.", role, None),
+            ("There are three rounds after this one.", role, "invented_rounds"),
+            ("There are three rounds after this one.", "Two shifts, 3 rounds after this call.", None),
+            ("The next round is online.", "Two shifts, six days a week.", "invented_rounds"),
+            ("The next round is online.", None, "invented_rounds"),
+            ("The next round is a talk with the branch head.", "Hiring process: typing test, branch head, HR", None),
+            ("There are four rounds.", "Hiring process: typing test, branch head, HR", "invented_rounds"),
+            ("The next round is online.", "We process orders and returns.", "invented_rounds"),
+            ("One technical round, and you'll move to the next round for sure.", role, "guaranteed_follow_up"),
+        ):
+            with self.subTest(line=line, text=text):
+                self.assertEqual(wf.phone_reply_claim_category(line, None, text), category)
+
+    def test_the_audit_reads_the_role_text_of_the_call(self):
+        cls = phone.phone_agent_class(type("Base", (), {"__init__": lambda self, *a, **k: None}))
+        for text, expected in (("Two rounds after this call.", []), ("Two shifts.", ["invented_rounds"])):
+            log = MagicMock()
+            with self.subTest(text=text), _env(ON), patch.object(phone, "_log", log):
+                cls._m036_audit_reply_claims(types.SimpleNamespace(_m036_role_text=text), "There are two rounds.")
+                self.assertEqual([c.kwargs["error_category"] for c in log.info.call_args_list], expected)
+
+    def test_no_check_cuts_a_written_round_out_of_her_reply(self):
+        line = "After this there is one technical round online and a talk with the manager. "
+        question = "Which tools have you used?"
+        for followup in (False, True):
+            guard = wf.PhoneWarmAckGuard(
+                wf.phone_warm_ack_support("With the steps and a screenshot."), objective=question,
+                candidate_texts=["With the steps and a screenshot."], followup=followup)
+            with self.subTest(followup=followup):
+                self.assertEqual(guard.feed(line + question) + guard.flush(), line + question)
+        self.assertIsNone(phone._GENERATED_CLOSING_RE.search(line))
 
     def test_audit_is_log_only_fixed_category_and_dark_when_off(self):
         cls = phone.phone_agent_class(type("Base", (), {"__init__": lambda self, *a, **k: None}))

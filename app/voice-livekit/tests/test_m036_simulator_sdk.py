@@ -204,7 +204,8 @@ class TestFullConversation(_Base):
             return " | ".join(m["content"] for body in result["prompt_snapshots"]
                               for m in body["messages"] if m["role"] in {"system", "developer"}
                               and isinstance(m.get("content"), str))
-        warm_block = warm.PHONE_WARM_FACTUAL_TEXT.strip()
+        # This call has no recruiter guidance, so the interview rounds may be told.
+        warm_block = warm.PHONE_WARM_FACTUAL_TEXT.replace(*warm._ROUNDS_SENTENCE).strip()
         facts_head = "Role facts for this call (mandatory"
         self.assertIn(warm_block, system_text(full_on))
         self.assertIn(facts_head, system_text(full_on))

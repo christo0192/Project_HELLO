@@ -218,6 +218,45 @@ never dropped and asked as new.
 `PHONE_M036_SIMULATION` is a test-only switch of the S12 simulator; it is
 never part of a target profile (the tool refuses it).
 
+### `PHONE_TURN_READER` (M061), beside the bundle
+
+Not a bundle child: it has three values and its own start-up line, and the
+bundle fingerprint does not carry it. Set it on BOTH phone workers
+(`project-hello-phone-voice` and the inbound one).
+
+- `PHONE_TURN_READER=off` (default): the word rules read every turn, as before.
+- `PHONE_TURN_READER=shadow`: the model reads every screening turn beside the
+  word rules and logs labels only; the rules decide.
+- `PHONE_TURN_READER=on`: the model's reading decides what a turn means. Only
+  an answer it read ticks a question off; the candidate's questions, "I have
+  more to ask" and "go on" drive S28's hold. Words may only make the bot more
+  careful. Stop orders, wrong person, call-back, leaving and silence go first,
+  as before.
+
+With `on`, a reply to a question of theirs has the role text (the agent's job
+description, at most 1,500 characters) right beside it, so what stands there is
+what she tells candidates. Private notes belong in the recruiter guidance,
+which is never repeated there; pay and joining dates come from the role facts.
+Interview rounds a candidate may hear about belong in the job description too:
+she tells them from there. For an agent that has recruiter guidance this needs
+`on` and a question the reader found, because with guidance in the same prompt
+she told rounds that stood only there; otherwise she says she does not have them.
+
+It needs `PHONE_M036_BUNDLE=on`, S28 (for `on`) and the gate judge's DeepSeek
+endpoint and key; otherwise it stays off. A reading may take 1.2 s of the
+reply's time (3 s on the last question). A later one settles the question
+before the next turn. With no reading at all (the provider is down) a question
+is asked once more, shorter, then the plan goes on and the row has no
+disposition ("not measured"), never "answered".
+
+Start-up line: `error_type=phone_turn_reader_switch`, `error_category`
+`mode_off` / `mode_shadow` / `mode_on`, `schema` = the prompt version; an error
+line with a `rejection_reason` when the value asked for does not act. In a
+call: `error_type=phone_turn_reader` with `read_<asks>_<answers>`,
+`unavailable` and its reason, `late_...`, `settled_...`, and at the end
+`summary_sent` / `summary_reused` / `summary_missed` (`option_count`); times
+are in `duration_sec`. Never the candidate's words.
+
 ### Supported surgical-OFF states
 
 Per-child OFF is incident containment, never a staged rollout. Only these
