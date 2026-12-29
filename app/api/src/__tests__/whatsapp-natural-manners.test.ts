@@ -9,7 +9,7 @@ import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { knowledgeWithPagesReader } from '../integrations/whatsapp/knowledge.js';
 import { proposeLexyReply, type LexyChatInput } from '../integrations/whatsapp/lexy-chat.js';
 import { runLexyChatTick } from '../integrations/whatsapp/lexy-chat-worker.js';
-import { CHAT_RULE, chatVoiceOf, christyCanDo, lexyCanDo, mayAskWhoSheIs, naturalNoDetail, repeatedAnswer, saysSheIsAi, STAFF_FACTS_RULE, unansweredOf, withoutAiLine, type NoDetailTurn } from '../integrations/whatsapp/natural-manners.js';
+import { CHAT_RULE, chatVoiceOf, christyCanDo, lexyCanDo, LEXY_NOTES_FIRST, mayAskWhoSheIs, naturalNoDetail, repeatedAnswer, saysSheIsAi, STAFF_FACTS_RULE, unansweredOf, withoutAiLine, type NoDetailTurn } from '../integrations/whatsapp/natural-manners.js';
 import { BOOK_LIST_BODIES, panelText, renderReply } from '../integrations/whatsapp/render.js';
 import { NATURAL_DRAFT_TEXTS, HINGLISH_TEXT_CODES, NATURAL_WHICH_ROLE_HI } from '../integrations/whatsapp/texts-natural-draft.js';
 import { NATURAL_TEXT_CODES } from '../integrations/whatsapp/texts-natural.js';
@@ -40,11 +40,11 @@ async function propose(bot: Bot, answer: unknown, t: T = {}) {
 }
 
 describe('N48: chat_rule and can_do', () => {
-  it.each(BOTS)('%s: four keys of the user message (N143, H6: what each button does) and the suffix -n4; the system prompt is the same', async (bot) => {
+  it.each(BOTS)('%s: four keys of the user message (N143, H6: what each button does) and the suffix -n5; the system prompt is the same', async (bot) => {
     const off = await propose(bot, 'We teach.', { natural: false });
     const on = await propose(bot, 'We teach.');
     expect(on.json).toMatchObject({ chat_rule: CHAT_RULE, staff_facts: STAFF_FACTS_RULE });
-    expect(on.version).toBe(`${off.version}-n4`);
+    expect(on.version).toBe(`${off.version}-n5`);
     expect(on.prompts[0]!.system).toBe(off.prompts[0]!.system);
     const { chat_rule: _r, staff_facts: _f, can_do, buttons_do, ...rest } = on.json;
     expect(Object.keys(buttons_do as object)).toEqual(on.json.buttons);
@@ -52,7 +52,15 @@ describe('N48: chat_rule and can_do', () => {
     // Everything else is what it was, in the same order.
     expect(JSON.stringify(rest)).toBe(off.prompts[0]!.prompt);
     expect(off.prompts[0]!.prompt).not.toMatch(/staff_facts|chat_rule|can_do|buttons_do/);
-    expect(off.version).not.toContain('-n4');
+    expect(off.version).not.toContain('-n5');
+  });
+  it('lexy, like Christy: a note of the team wins over a page, said on natural turns with notes only', async () => {
+    const knowledge = { items: [{ id: '00000000-0000-4000-8000-000000000101', heading: 'other', question: null, text: 'The first training lasts 4 weeks.' }], answers: [], payText: null, website: null };
+    const on = await propose('lexy', 'We teach.', { lexy: { knowledge } } as never);
+    expect(on.json.staff_facts).toBe(STAFF_FACTS_RULE + LEXY_NOTES_FIRST);
+    expect(LEXY_NOTES_FIRST).toMatch(/wins over rule 3, over "job" and over "pages", but not over "facts"/);
+    const off = await propose('lexy', 'We teach.', { natural: false, lexy: { knowledge } } as never);
+    expect(off.prompts[0]!.prompt).not.toContain('wins over rule 3');
   });
   it('can_do names only what is possible at this moment', () => {
     const all = { role: true, state: 'notice_sent', book: true, booked: false, tap: true, askYes: false };

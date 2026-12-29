@@ -316,3 +316,25 @@ it('needsEnding: a yes or a no with its fact is an answer to one yes-or-no quest
   expect(needsEnding('Yes, the desk is yours all day.', ['how big is the gym?'], asks, 'x')).toBe(true);
   expect(needsEnding('Yes, the desk is yours all day.', ['is there a gym and a pool?'], asks, 'x')).toBe(true);
 });
+
+describe('her own "I don\'t have ..." stays', () => {
+  const PROCESS = 'The hiring process has a phone screening, a writing task round and a case discussion.';
+  const SHIFT = 'The shift timing is 10 AM to 7 PM.';
+  const END = "I don't have any other details.";
+  it.each([
+    [['Shift timing, notice period?'], SHIFT], [['Shift timing & notice period?'], SHIFT], [['Shift timing / notice period?'], SHIFT], [['Shift timing plus notice period?'], SHIFT], [['Shift timing, also notice period?'], SHIFT],
+    [['Shift timing along with notice period?'], SHIFT], [['Shift timing? notice period bhi batao'], SHIFT], [['Shift timing ke saath mein notice period?'], SHIFT], [['शिफ्ट टाइमिंग तथा नोटिस पीरियड?'], SHIFT],
+    [['What is the shift timing?', 'notice period'], SHIFT], [['Shift mein kitna paisa milta hai?'], SHIFT], [['Shift allowance kitna hai?'], SHIFT], [['shift ki tankhwah?'], SHIFT], [['shift earning?'], SHIFT], [['शिफ्ट में कितना पैसा?'], SHIFT],
+    [['How long does the hiring process take?'], PROCESS], [['हायरिंग प्रोसेस कितने दिन का है?'], PROCESS], [['How long is the case discussion?'], PROCESS], [['Who takes the writing task round?'], PROCESS],
+  ])('%s', async (q, words) => {
+    for (const bot of BOTS) expect([bot, await sent(bot, q, `${words} ${END}`)]).toEqual([bot, expect.stringContaining(END)]);
+  });
+  it('a yes with one of "any ... or ..." answers it: no fixed line after it', () => {
+    const asks = (t: string): boolean => /\?|^will|^is/.test(t);
+    expect(needsEnding('Yes, there is a phone screening, a writing task and a case discussion.', ['will there be any interview or writing task'], asks, 'x')).toBe(false);
+    expect(needsEnding('Yes, there is a cab for the last shift.', ['is there a cab or a canteen?'], asks, 'x')).toBe(true);
+    expect(needsEnding('Yes, there is a phone screening and a case discussion.', ['will there be any test or assignment'], asks, 'x')).toBe(true);
+    expect(needsEnding('No, there is no writing task at all.', ['will there be any test or assignment'], asks, 'x')).toBe(true);
+    expect(needsEnding('Yes, there is an assignment for everybody.', ['will there be any test and any assignment'], asks, 'x')).toBe(true);
+  });
+});

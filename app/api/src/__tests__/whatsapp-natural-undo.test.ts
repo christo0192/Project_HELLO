@@ -3,7 +3,8 @@
  * database's part (whatsapp-indep-undo.test.ts). Invented sentences.
  */
 import { describe, expect, it } from 'vitest';
-import { decidesTheirFit, namesJob, nothingAboutTimes, mayTakeBack, readUndo, refusedTimes, withdraws } from '../integrations/whatsapp/natural-undo.js';
+import { classifyInbound } from '../integrations/whatsapp/classify.js';
+import { decidesTheirFit, namesJob, nothingAboutTimes, mayTakeBack, readLeave, readUndo, refusedTimes, withdraws, wantsCall } from '../integrations/whatsapp/natural-undo.js';
 
 const NOW = '2026-11-03T09:30:00.000Z';   // Tuesday 3 PM in India
 const short = (t: string): string => {
@@ -158,6 +159,91 @@ describe('answer first', () => {
   });
   it.each(['sab cancel kar do', 'dono cancel kar do', 'drop both', 'I will drop all'])('the calls or the applications: asked: "%s"', (text) => {
     expect(readUndo(text, '2026-11-03T08:30:00Z')).toEqual({ k: 'maybe', all: true });
+  });
+  it.each(['got placed elsewhere, neither of your 2 roles for me now', 'मैं अब किसी भी नौकरी के लिए नहीं आ रहा, दोनों आवेदन बंद कर दीजिए', 'दोनों आवेदन बंद कर दीजिए',
+    'dono applications band kar do', 'sab applications hata do', 'dono jobs se mera naam nikal do', 'neither job works for me', 'please close both my applications',
+    "I don't want either job", 'I do not want any of these jobs', 'neither job is for me', 'neither of the roles suits me, sorry', 'main kisi bhi job ke liye nahi aa raha',
+    'mujhe koi bhi job nahi chahiye', 'kisi bhi naukri ke liye nahi aana'])('both, in other words: "%s"', (text) => {
+    expect(readUndo(text, '2026-11-03T08:30:00Z')).toEqual({ k: 'out', all: true });
+  });
+  it.each(['not interested in either role', "I don't want either job, do you have something in HR?", 'abhi kisi bhi job ke liye nahi aana', 'main kisi bhi job ke liye nahi aa sakta',
+    'dono se mera naam hata do', 'remove me from all', 'withdraw both, sales is fine', 'kisi bhi job ke liye nahi aana, sales chalega', 'withdraw both, I still want the sales role'])('perhaps both: asked: "%s"', (text) => {
+    expect(readUndo(text, '2026-11-03T08:30:00Z')).toEqual({ k: 'maybe', all: true });
+  });
+  it.each(['neither of the roles is clear to me, tell me more', 'neither job has a salary mentioned', 'mujhe kisi bhi job ke liye call nahi aa rahi', 'kisi bhi job ke liye call nahi aaya',
+    "I don't want any job change", 'sab band kar do', 'sab messages band karo', 'application band ho gaya kya', 'mujhe dono jobs chahiye', 'dono theek hai', 'neither of us can talk now',
+    'main kisi bhi job ke liye aa sakta hoon', 'admissions counsellor chalega', 'content wali job ka interview nahi hua'])('neither job is taken back: "%s"', (text) => {
+    expect(readUndo(text, '2026-11-03T08:30:00Z')).toBeNull();
+  });
+  it('one they do not want and the other one that is fine: the first is taken back', () => {
+    expect(readUndo('content operations wala mat rakho mera, admissions counsellor chalega', null)).toEqual({ k: 'out', of: 'content operations', stop: true });
+    expect(readUndo('मुझे कंटेंट वाली नौकरी नहीं करनी, काउंसलर वाली ठीक है', null)).toEqual({ k: 'out', of: 'content', stop: true });
+  });
+  it.each(['Only a human can interview me, not a program. pass', 'robot ko kya pata mera experience, rehne do', 'only a human can call me', "I don't want to talk to a program",
+    'insaan se hi interview dunga, robot se nahi'])('no program, only a person: asked: "%s"', (text) => {
+    expect(readUndo(text, '2026-11-03T08:30:00Z')).toEqual({ k: 'maybe' });
+  });
+  it.each(['robot ko kya pata mera experience', 'rehne do', 'Can only a human interview me?', 'I have built a program', 'I am not with the software company now', 'only 2 people interviewed me'])('no refusal of the machine: "%s"', (text) => {
+    expect(readUndo(text, '2026-11-03T08:30:00Z')).toBeNull();
+  });
+  it('taken off one job', () => {
+    for (const [t, of] of [['hi, pls remove me from admissions counsellor. the content operations one i still want', 'admissions counsellor'], ['please take me off the sales role', 'sales'],
+      ['remove me from the admissions counsellor job', 'admissions counsellor'], ['content operations se mera naam hata do', 'content operations'], ['mera naam hata do sales wali job se', 'sales']] as const) {
+      expect(readUndo(t, null), t).toEqual({ k: 'out', of });
+    }
+    expect(readUndo('remove me from both jobs', null)).toEqual({ k: 'out', all: true });
+    expect(readUndo('remove me from this job', null)).toEqual({ k: 'out', here: true });
+    expect(readUndo('remove me from the sales role?', null)).toMatchObject({ k: 'maybe', of: 'sales' });
+  });
+  it.each(['remove me from this list', 'remove me from the group', 'remove me from WhatsApp', 'take me off your calling list', 'remove me from your database', 'mera naam hata do', 'is list se mera naam hata do',
+    'group se mera naam hata do', 'take me off speaker', 'remove me from everything', 'remove me', 'do not remove me from the sales job', 'the sales one i still want'])('taken off no job: "%s"', (text) => {
+    expect(readUndo(text, null)).toBeNull();
+  });
+  it.each(['neither works for me', 'neither of the two works for me', 'neither one suits me', "I don't want either of them", "I don't want any of these",
+    'sales manager wali job nahi karni, sales advisor chalega', 'naukri se mera profile hata do', 'naukri.com se mera naam hata do',
+    'naukri ki profile delete kar do', 'naukri wali profile hata do', 'meri naukri wali profile band kar do', 'mujhe robot se nahi, insaan se baat karni hai'])('no withdrawal: "%s"', (text) => {
+    expect(readUndo(text, '2026-11-03T08:30:00Z')).toBeNull();
+  });
+  it.each(["I don't want any job, stop calling me", 'neither of your roles for me, never call me again', 'dono jobs hata do, never call me again', 'please remove me from this. do not contact me again',
+    'dono application band kar do, call mat karna', 'sales job wala mat rakho, stop calling me', 'dono jobs hata do, do not call me again for any job',
+    'mera application band karo, dobara call mat karna', 'mera application close kijiye, phone mat kijiye', 'meri profile band kijiye, call mat kijiye', 'application close karo, calls band karo',
+    'withdraw my application, never call me again', 'withdraw both, never call me again', 'Please withdraw my application and never call me again', 'I want to withdraw my application and please stop calling me',
+    'withdraw my application for the sales role. do not contact me', 'cancel the call, never call me again', 'cancel the call at 5 and stop calling me', 'withdraw my application, aaj ke baad call mat karna',
+    'main AI ko interview nahi dunga, never call me again', "I'd like to withdraw, stop messaging me"])('beside no calls at all it stays the question about all calls: "%s"', (text) => {
+    expect(readUndo(text, '2026-11-03T08:30:00Z')).toBeNull();
+  });
+  it('no calls at all, but no STOP phrase in the message: asked, so the calls wait', () => {
+    for (const t of ['remove me from all jobs. stop', 'neither role suits me, stop', 'mujhe koi job nahi chahiye, phone mat karna']) {
+      expect(classifyInbound(t), t).toBe('other');
+      expect(readUndo(t, null), t).toEqual({ k: 'maybe', all: true });
+    }
+  });
+  it('no calls for one job, for a while, or none needed is no refusal of all calls', () => {
+    expect(readUndo('withdraw my application, do not call me for this role', null)).toEqual({ k: 'out' });
+    expect(readUndo('withdraw my application, no need to call me', null)).toEqual({ k: 'out' });
+    expect(readUndo('withdraw my application, do not call me today', null)).toEqual({ k: 'maybe' });
+    expect(readUndo('sales job ke liye call mat karo', null)).toEqual({ k: 'out', of: 'sales', stop: true });
+    expect(readUndo('mera application band karo', null)).toEqual({ k: 'out' });
+  });
+  it.each([
+    ['withdraw my application, never call me again', { k: 'out' }], ['Please withdraw my application and never call me again', { k: 'out' }],
+    ['withdraw both, never call me again', { k: 'out', all: true }], ['withdraw my application for the sales role. do not contact me', { k: 'out', of: 'sales' }],
+    ['mera application band karo, dobara call mat karna', { k: 'out' }], ['meri application hata do aur dobara call mat karna', { k: 'out' }],
+    ['application close karo, calls band karo', { k: 'out' }], ['dono application band kar do, call mat karna', { k: 'out', all: true }],
+    ['मेरी एप्लीकेशन हटा दो, मुझे कभी कॉल मत करना', { k: 'out' }], ['दोनों एप्लीकेशन बंद कर दो, कॉल मत करना', { k: 'out', all: true }],
+    ['mujhe koi job nahi chahiye, phone mat karna', { k: 'out', all: true }], ['remove me from all jobs. stop', { k: 'out', all: true }],
+  ])('a withdrawal and no calls at all, "%s": both', (text, want) => { expect(readLeave(text)).toEqual(want); });
+  it.each(['withdraw my application', 'never call me again', 'withdraw my application, do not call me today', 'withdraw my application, no need to call me',
+    'withdraw my application, do not call me for this role', 'cancel the call, never call me again', 'naukri wali profile hata do, call mat karna',
+    "don't withdraw my application, but stop calling me", 'I did not withdraw my application, stop calling me'])('"%s" is not both', (text) => { expect(readLeave(text)).toBeNull(); });
+  it('from what, or which one: asked, never closed at once', () => {
+    for (const t of ['remove me from this', 'take my name off this', 'remove me from your company']) expect(readUndo(t, null), t).toEqual({ k: 'maybe', here: true });
+    for (const t of ['withdraw my application, admissions counsellor is fine', 'withdraw my application but I am still interested in the marketing role']) expect(readUndo(t, null), t).toEqual({ k: 'maybe' });
+    expect(readUndo('withdraw my application, keep the other one', null)).toEqual({ k: 'out' });
+  });
+  it('a call asked for, now or not', () => {
+    for (const t of ['mujhe call karo', 'I am free, call me', 'call me asap', 'call me today', 'मुझे कॉल करो', 'please call me now', 'why not, call me today']) expect(wantsCall(t), t).toBe(true);
+    for (const t of ['call me, not today', 'call karo lekin aaj nahi', 'call me next week, not today', 'call me except today', 'do not call me', 'why did you call me', 'mujhe call mat karo', 'that content thing is nothing for me']) expect(wantsCall(t), t).toBe(false);
   });
   it('after a dead model: only words that may take an application back', () => {
     for (const t of ['my call dropped, please call me again', 'How many leaves in this job?', 'is cab drop given for this position?']) expect(mayTakeBack(t), t).toBe(false);

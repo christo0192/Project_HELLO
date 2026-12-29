@@ -18,7 +18,7 @@ import type { NaturalVoice } from './texts-natural.js';
 import * as draft from './texts-natural-draft.js';
 
 /** The prompt version's last part when `chat_rule` was sent. */
-export const MANNERS_VERSION_SUFFIX = '-n4';
+export const MANNERS_VERSION_SUFFIX = '-n5';
 
 export const CHAT_RULE =
   'Answer every message since your last one in one short reply. A greeting or thanks gets a short friendly line and no '
@@ -40,6 +40,13 @@ export const STAFF_FACTS_RULE =
   + 'this candidate has reached or will reach, with no date and no promise that somebody contacts them. Pay, results and selection stay '
   + 'untold, even when they stand there. Say that you do not have a detail only when it is in none of them, only for that question, and '
   + 'never after you have answered it. Never guess: what is written neither there nor in the facts about the call or the interview, you do not know.';
+/**
+ * Lexy, with notes of the team: what KNOWLEDGE_RULE_CHRISTY says to Christy ("it wins over rules ...") stood nowhere for
+ * Lexy, so a page beside the chat could win over a note. Rule 7 on money stays as it is.
+ */
+export const LEXY_NOTES_FIRST =
+  ' For what "knowledge" says it wins over rule 3, over "job" and over "pages", but not over "facts": look there first. Where a page has another number or another '
+  + 'fact for the same thing, tell only what "knowledge" says, and do not mention the other.';
 
 /** Turn states in which no call can be offered or set (naturalChatState). */
 const NO_CALL_STATES: ReadonlySet<string> = new Set(['call_done', 'call_ended', 'call_held', 'no', 'late_yes', 'opted_out', 'closed']);
@@ -73,11 +80,11 @@ export function christyCanDo(o: { role: boolean; state: string; book: boolean; b
   ];
 }
 
-export function lexyCanDo(o: { role: boolean; status: 'not_booked' | 'booked' | 'interviewed'; noLink?: boolean }): string[] {
+export function lexyCanDo(o: { role: boolean; status: 'not_booked' | 'booked' | 'interviewed'; noLink?: boolean; missed?: boolean }): string[] {
   return [
     ...(o.role ? ['tell them more about the role'] : []),
     ...(o.status === 'interviewed' ? [] : ['explain how the interview works']),
-    ...(o.status === 'not_booked' ? (o.noLink === true ? [] : ['send the booking page link']) : o.status === 'booked' ? ['explain how to move or cancel the booking'] : []),
+    ...(o.status === 'not_booked' ? (o.noLink === true ? [] : ['send the booking page link']) : o.status === 'booked' && o.missed !== true ? ['explain how to move or cancel the booking'] : []),
   ];
 }
 

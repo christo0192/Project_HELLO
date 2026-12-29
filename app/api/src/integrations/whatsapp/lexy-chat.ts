@@ -89,9 +89,10 @@ import { pageReplyCheck } from './source-reply-check.js';
 import { isAiQuestion, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
 import { takesBack, withoutDoneClaims } from './one-answer.js';
 import { aiMention, stillAsking, withoutLife } from './small-talk.js';
+import { factsOnTheLink, missedInterview, falseAfterAMiss } from './missed-interview.js';
 import { officeWithoutSource } from './office-place.js';
 import { asSourcesSay, givesThingNobodyWrote, givesWhatNobodyWrote, ownTexts } from './own-words.js';
-import { buttonsDo, CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, STAFF_FACTS_RULE, unansweredOf } from './natural-manners.js';
+import { buttonsDo, CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, LEXY_NOTES_FIRST, STAFF_FACTS_RULE, unansweredOf } from './natural-manners.js';
 
 // ---------------------------------------------------------------------------------------------
 // Interface (C:/tmp/m051-whatsapp-both/if-words.md)
@@ -186,7 +187,7 @@ export const LEXY_PROMPT_VERSION = 'wa-lexy-8';
 
 /**
  * M057: `wa-lexy-8`, or `wa-lexy-8-k1` when knowledge was sent; M067: then `-s2` when page sections were sent; M066:
- * then `-n4` on a turn of natural chat (the system prompt never changes).
+ * then `-n5` on a turn of natural chat (the system prompt never changes).
  */
 export function lexyPromptVersionFor(knowledge = false, pages = false, manners = false): string {
   return `${knowledge === true ? `${LEXY_PROMPT_VERSION}-k1` : LEXY_PROMPT_VERSION}${pages === true ? PAGES_VERSION_SUFFIX : ''}${manners === true ? MANNERS_VERSION_SUFFIX : ''}`;
@@ -380,6 +381,14 @@ function withoutBelow(text: string | null, p: Prepared): string | null {
   return kept === '' ? null : kept;
 }
 
+/** Natural chat: they wrote that they missed the interview. */
+const missedIt = (p: Prepared): boolean => p.natural && p.status !== 'interviewed' && missedInterview(p.chat);
+/** The approved facts; where somebody has or had a booking, what the invite link can really do. */
+function lexyFactsOf(p: Prepared): readonly string[] {
+  const missed = missedIt(p);
+  return p.natural && (p.status === 'booked' || missed) ? factsOnTheLink(LEXY_FACTS, missed, p.status) : LEXY_FACTS;
+}
+
 function userPrompt(p: Prepared): string {
   const notes = lexyNotes(p);
   const items = lexyItemsOf(p);
@@ -392,7 +401,7 @@ function userPrompt(p: Prepared): string {
     ...(website !== null ? { website_rule: WEBSITE_RULE } : {}),
     ...(notes ? { notes } : {}),
     invite_status: p.status,
-    facts: website !== null ? [...LEXY_FACTS, LEXY_BOOKING_GENUINE_FACT] : LEXY_FACTS,
+    facts: website !== null ? [...lexyFactsOf(p), LEXY_BOOKING_GENUINE_FACT] : lexyFactsOf(p),
     approved_answers: p.answers,
     buttons: p.status === 'not_booked' ? [BUTTON_PICK_A_TIME, BUTTON_NOT_INTERESTED] : [],
     actions: website !== null ? [...actionsFor(p.status), 'website'] : actionsFor(p.status),
@@ -400,7 +409,7 @@ function userPrompt(p: Prepared): string {
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
     // M066 release C (N48): only on a turn of natural chat; without one the message is byte for byte as before.
-    ...(p.natural ? { staff_facts: STAFF_FACTS_RULE, chat_rule: CHAT_RULE, can_do: lexyCanDo({ role: p.description !== '' || items.length > 0 || p.answers.length > 0 || p.pages !== undefined, status: p.status, noLink: p.noLink }), ...buttonsDo(p.status === 'not_booked' ? [BUTTON_PICK_A_TIME, BUTTON_NOT_INTERESTED] : []) } : {}),
+    ...(p.natural ? { staff_facts: items.length > 0 ? STAFF_FACTS_RULE + LEXY_NOTES_FIRST : STAFF_FACTS_RULE, chat_rule: CHAT_RULE, can_do: lexyCanDo({ role: p.description !== '' || items.length > 0 || p.answers.length > 0 || p.pages !== undefined, status: p.status, noLink: p.noLink, missed: missedIt(p) }), ...buttonsDo(p.status === 'not_booked' ? [BUTTON_PICK_A_TIME, BUTTON_NOT_INTERESTED] : []) } : {}),
     // M067: only with live page sections (S4), next to the chat; without one the message is byte for byte as before.
     ...pagesForPrompt(p.pages, 'lexy'),
     chat: p.chat,
@@ -677,7 +686,7 @@ function readTopic(raw: string): unknown {
 
 /** The link is no use once booked: say where the booking lives instead. */
 function linkWhenBooked(p: Prepared): LexyChatResult {
-  return p.status === 'booked' ? { kind: 'reply', text: LEXY_REPLY_BOOKED_INFO } : { kind: 'unknown', topic: 'booking' };
+  return p.status === 'booked' && !missedIt(p) ? { kind: 'reply', text: LEXY_REPLY_BOOKED_INFO } : { kind: 'unknown', topic: 'booking' };
 }
 
 /** M057: what one proposal learned on the way, for the knowledge finish and Try it's trace. */
@@ -868,7 +877,8 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     // N114, natural chat: a city as the place of the office needs a source.
     const places = [p.title, p.description, items.map((i) => i.text).join('\n'), approvedText, ...(p.pages ?? []).map((x) => x.text), ...p.chat.filter((m) => m.from === 'team').map((m) => m.text)].join('\n');
     const made = (x: string) => (p.natural ? MADE_UP[givesWhatNobodyWrote(x, [...own.texts, ...LEXY_FACTS.map((text) => ({ text, ofJob: false }))]) ?? (givesThingNobodyWrote(x, own, LEXY_FACTS) ? 'length' : 'none')] : null);
-    const placeFilter = (x: string, ctx: LexyFilterContext) => baseFilter(x, ctx) ?? made(x) ?? (p.natural && officeWithoutSource(x, places) ? 'filter_unapproved_fact' : null);
+    const missed = missedIt(p);
+    const placeFilter = (x: string, ctx: LexyFilterContext) => baseFilter(x, ctx) ?? (missed && sentencesOf(x).some((s) => falseAfterAMiss(s, p.status === 'booked')) ? 'filter_unapproved_fact' : null) ?? made(x) ?? (p.natural && officeWithoutSource(x, places) ? 'filter_unapproved_fact' : null);
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
     const filter = typeof deps.trace !== 'function' ? placeFilter : (x: string, ctx: LexyFilterContext) => {
       const code = placeFilter(x, ctx);
@@ -883,6 +893,8 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
     if (action === 'stop') return honest({ kind: 'confirm', action: 'stop' });
     if (action === 'no') {
       // Booked: not interested means cancelling, which only the candidate can do, from the invite.
+      // After a missed interview that link cancels nothing any more.
+      if (missedIt(p) && p.status === 'booked') return honest({ kind: 'unknown', topic: 'booking' });
       if (p.status === 'booked') return honest({ kind: 'reply', text: LEXY_REPLY_CANCEL_HOW }, true);
       // Interviewed (F7): nothing to cancel and nothing is "booked": her own checked words, else the
       // approved no-detail line.

@@ -189,8 +189,8 @@ export class World {
     const db = await migratedDb();
     const meta = await startFakeMetaServer();
     const state = { model: { action: 'reply', reply: 'The role is based in the Pune office.' } as Model, turns: [] as ModelTurn[], fail: 0 };
-    // The second try of a call (same body, straight after a 500 or while the first is still thinking) is the same turn.
-    let failed: string | null = null;
+    // The second and third try of a call (same body, straight after a 500 or while the first is still thinking) are the same turn.
+    let failed: { body: string; tries: number } | null = null;
     let thinking: { body: string; answer: Promise<unknown> } | null = null;
     const llm = http.createServer((req, res) => {
       res.setHeader('connection', 'close'); // as the fake Meta server: no idle connection that dies while the database works
@@ -208,12 +208,12 @@ export class World {
           for (let i = chat.length - 1; i >= 0 && chat[i]!.from === 'candidate'; i -= 1) unanswered.unshift(chat[i]!.text);
           const turn: ModelTurn = { user, raw, bot: /\bLexy\b/.test(system) ? 'lexy' : 'christy', unanswered, state: String(user.call_status ?? user.invite_status ?? '') };
           const same = thinking?.body === sent ? thinking : null;
-          if (same === null && failed !== sent) state.turns.push(turn);
-          const secondOfFailed = failed === sent;
+          const tries = failed !== null && failed.body === sent && failed.tries < 3 ? failed.tries : 0;
+          if (same === null && tries === 0) state.turns.push(turn);
           failed = null;
           if (state.fail > 0) {
             state.fail -= 1;
-            if (!secondOfFailed) failed = sent;
+            failed = { body: sent, tries: tries + 1 };
             res.statusCode = 500;
             res.end('{}');
             return;
@@ -515,8 +515,8 @@ export class Scene {
   // ── The model ────────────────────────────────────────────────────────────────────────────────
 
   model(m: Model): void { this.w.model.model = m; }
-  /** The next n model calls fail; a call that gets a 500 asks once more, so two requests each. */
-  modelFails(n: number): void { this.w.model.fail = n * 2; }
+  /** The next n model calls fail; a call that gets a 500 is asked up to three times, so three requests each. */
+  modelFails(n: number): void { this.w.model.fail = n * 3; }
   get turns(): ModelTurn[] { return this.w.model.turns; }
 
   // ── The database ─────────────────────────────────────────────────────────────────────────────

@@ -132,6 +132,8 @@ export interface InboundNatural {
   soft?: true;
   /** 0271 (natural-undo.ts): the call or the application they take back; the database decides what that changes. */
   undo?: Undo;
+  /** 0272 (natural-undo.ts): a withdrawal beside "never call me again": what they withdraw. The database does both. */
+  leave?: Undo;
   /** 0271: the words with which a question names a job ("the sales role"); the database looks for its title. */
   about?: string;
 }
@@ -208,6 +210,8 @@ export interface WhatsappStore {
   naturalClaim?(now: string, limit: number, dailyTurns: number): Promise<{ status: string; items: ClaimedChat[] }>;
   /** `whatsapp_natural_settle`: one end of a turn; `args` are the inner settle's own arguments. */
   naturalSettle?(threadId: string, claimedAt: string, fn: NaturalSettleFn, args: Json, now: string): Promise<Json>;
+  /** `whatsapp_natural_role_hold` (0272): nobody understood what they said beside "which one is this about?": the calls wait. */
+  naturalRoleHold?(threadId: string, claimedAt: string, now: string): Promise<Json>;
   /** `whatsapp_natural_expire` (the reconcile tick): how many unanswered "not interested?" questions it settled; 0
    *  while the database switch is off. `not_deployed` before 0260 is applied. */
   naturalExpire?(now: string): Promise<{ status: string; settled: number }>;
@@ -410,6 +414,7 @@ export function createSupabaseWhatsappStore(client: SupabaseClient): WhatsappSto
     },
     naturalSettle: (threadId, claimedAt, fn, args, now) =>
       call('whatsapp_natural_settle', { p_thread_id: threadId, p_claimed_at: claimedAt, p_fn: fn, p_args: args, p_now: now }),
+    naturalRoleHold: (threadId, claimedAt, now) => call('whatsapp_natural_role_hold', { p_thread_id: threadId, p_claimed_at: claimedAt, p_now: now }),
     settleLed: (threadId, claimedAt, fn, args, lead, now) =>
       call('whatsapp_natural_settle_led', { p_thread_id: threadId, p_claimed_at: claimedAt, p_fn: fn, p_args: args, p_lead: lead, p_now: now }),
     async naturalExpire(now) {

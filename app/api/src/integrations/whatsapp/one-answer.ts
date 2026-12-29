@@ -259,8 +259,17 @@ const ASKS_WHAT = /\b(?:what|when|where|which|who|why|how|kab|kahan|kaun\w*|kais
 /** One question of the yes-or-no kind, and her words begin with yes or no and go on: it did not stay open. */
 function answersTheOne(words: string, asked: readonly string[]): boolean {
   const one = asked.length === 1 ? asked[0]!.trim() : null;
-  return one !== null && ASKS_YES_OR_NO.test(one) && !ASKS_WHAT.test(one) && !/(?:,|\s)(?:and|aur|or|और)\s/iu.test(one) && YES_OR_NO.test(words.trim()) && !ONLY_KIND.test(words);
+  if (one === null || !ASKS_YES_OR_NO.test(one) || ASKS_WHAT.test(one) || !YES_OR_NO.test(words.trim()) || ONLY_KIND.test(words)) return false;
+  // "Will there be any test or assignment?" - "Yes, ... an assignment ...": one of "any", by its name, answers it.
+  if (/(?:,|\s)(?:and|aur|और)\s/iu.test(one)) return false;
+  const sides = one.split(/\s(?:or|ya|या)\s/iu);
+  if (sides.length === 1) return true;
+  if (!/\b(?:any|koi)\b|कोई/iu.test(one)) return false;
+  const hers = stems(words);
+  const last = (t: string): string | undefined => [...stems(t)].pop();
+  return sides.length === 2 && SAYS_YES.test(words.trim()) && [last(sides[0]!), [...stems(sides[1]!)][0]].some((w) => w !== undefined && hers.has(w));
 }
+const SAYS_YES = /^(?:yes|haan|han|ji|हाँ|हां|जी)(?![\p{L}\p{M}])(?![\s,]+(?:nahi|nahin|नहीं)(?![\p{L}\p{M}]))/iu;
 
 /**
  * N115, N129 (D-11): do her words need a fixed ending? Not when she says that she does not know, or offers something. Else they must

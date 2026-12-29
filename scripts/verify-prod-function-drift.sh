@@ -474,6 +474,9 @@ CHECKS=(
   "screening_v2.whatsapp_natural_wish(uuid,jsonb,timestamptz,boolean,boolean,boolean,timestamptz)|0271 jobs"
   "screening_v2.whatsapp_natural_route(uuid,jsonb,text,text,text,timestamptz,boolean,boolean,timestamptz)|0271 jobs"
   "screening_v2.whatsapp_natural_claim(timestamptz,integer,integer)|0271 jobs"
+  "screening_v2.whatsapp_natural_role_hold(uuid,timestamptz,timestamptz)|nat_role"
+  "screening_v2.whatsapp_natural_leave(text,uuid,jsonb,text,timestamptz,boolean,boolean,timestamptz)|stop_maybe"
+  "screening_v2.whatsapp_natural_pick(text,uuid,text,jsonb,text,timestamptz,boolean,boolean,timestamptz)|0272 leave"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

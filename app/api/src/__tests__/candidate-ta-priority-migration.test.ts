@@ -276,7 +276,7 @@ describe('0244 TA priority: the table, the reads and the store', () => {
         // 0270 (a message after a missed booked call or a cut-off): whatsapp-call-followups-migration.test.ts
         'whatsapp_call_followups_on', 'whatsapp_call_followup_code', 'whatsapp_call_followups', 'whatsapp_tap_followups', 'whatsapp_natural_kind', 'whatsapp_natural_open_ask',
         'whatsapp_natural_named', 'whatsapp_natural_last_job', 'whatsapp_natural_undo', 'whatsapp_natural_undo_pick', 'whatsapp_natural_undo_ask', 'whatsapp_natural_undo_chat',
-        'whatsapp_natural_pick', 'whatsapp_natural_when_time', 'whatsapp_natural_wish', 'whatsapp_natural_route', 'whatsapp_natural_claim',
+        'whatsapp_natural_pick', 'whatsapp_natural_when_time', 'whatsapp_natural_wish', 'whatsapp_natural_route', 'whatsapp_natural_claim', 'whatsapp_natural_role_hold', 'whatsapp_natural_leave', 'whatsapp_natural_pick',
       ]);
   });
 
