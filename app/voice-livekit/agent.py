@@ -9412,7 +9412,9 @@ async def _run_native_phone_screening(
     def _reader_net(instruction: str) -> str:
         """The net under a question the reading missed: her reply answers it
         first IF the model that words the reply sees one. It counts as nothing:
-        no question of theirs, no hold, no question ticked off."""
+        no question of theirs, no hold, no question ticked off. Only where she
+        asks the same question again, or for its missing part: when she goes
+        on, it made her tell facts about the role nobody had asked for."""
         return PHONE_ANSWER_IF_ASKED_LEAD + instruction if reader_now["net"] else instruction
 
     def _reader_ask_whole(question: Any) -> str:
@@ -9653,10 +9655,9 @@ async def _run_native_phone_screening(
         if target is None and owed_now is not None and getattr(owed_before, "key", None) != owed_now.key:
             # The row before was filed meanwhile and took this question along.
             turn_reader_window.note("moved_while_reading")
-            reader_now["net"] = _reader_saw_no_question(reading)
             asks = isinstance(reading, phone_turn_reader.TurnReading) and reading.asks == phone_turn_reader.ASKS_QUESTION
-            _reader_reply(turn_ctx, owed_now, words, _reader_net(
-                (PHONE_READER_ANSWER_LEAD if asks else "") + _reader_ask_whole(owed_now)))
+            _reader_reply(turn_ctx, owed_now, words, (
+                PHONE_READER_ANSWER_LEAD if asks else "") + _reader_ask_whole(owed_now))
             return "handled", words, reading
         read = isinstance(reading, phone_turn_reader.TurnReading)
         act = phone_turn_reader.turn_action(reading) if read else None
@@ -19512,16 +19513,9 @@ async def _run_native_phone_screening(
                 turn_instruction = (
                     PHONE_ANSWER_THEIR_QUESTION_LEAD if reader_reading is None else PHONE_READER_ANSWER_LEAD
                 ) + turn_instruction
-            reader_net = bool(
-                reader_now["net"] and judge_instruction is None and not reader_hold_next
-                and next_question is not None and not turn_dims.get("directed_question")
-                and not turn_instruction.startswith(phone.PHONE_CONFLICT_DROP_ADVANCE_PREFIX)
-            )
-            if reader_net:
-                turn_instruction = _reader_net(turn_instruction)
             preloaded_matches = (
                 phone.phone_objective_preemptive_enabled()
-                and judge_instruction is None and not reader_hold_next and not reader_net
+                and judge_instruction is None and not reader_hold_next
                 and not (early_answers is not None and early_rider)
                 # A mixed-intent turn always injects: the preloaded objective
                 # context carries no answer-their-question directive. R1: the

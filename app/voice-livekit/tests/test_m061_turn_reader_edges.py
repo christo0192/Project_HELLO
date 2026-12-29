@@ -394,9 +394,10 @@ class TestNoQuestionWithoutALimit(_Edge):
 
 
 class TestTheNetUnderAMissedQuestion(_Edge):
-    """The reading found no question, but it can miss one. The model that words
-    her reply reads the turn too: it is told what to do IF something was asked.
-    That changes what she says and nothing else."""
+    """The reading found no question, but it can miss one. When she asks the same
+    question again, or for the missing part, the model that words her reply is
+    told what to do IF something was asked. When she goes on it is not: over 60
+    plain answers she then told 8 facts about the role nobody had asked for."""
 
     MISSED = "the salary there comes on the first or at the end of the month"
 
@@ -410,12 +411,17 @@ class TestTheNetUnderAMissedQuestion(_Edge):
         self.assert_owed(out, 0, "q1")
         self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
 
-    def test_when_she_goes_on_after_an_answer(self):
-        out = self.run_call((full(A1 + " " + self.MISSED), FULL2, FULL3))
-        self.assert_net(out, 0)
-        self.assertIn(Q2, self.reply(out, 0))
-        self.assert_net(out, 2, False)  # the plan is done: she asks for their questions herself
-        self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
+    def test_not_when_she_goes_on_after_an_answer(self):
+        """The instruction is that of the switch off, byte for byte."""
+        for script in ((full(A1 + " " + self.MISSED), FULL2, FULL3), (FULL1, FULL2, FULL3)):
+            runs = []
+            for self.MODE in ("on", "off"):
+                runs.append(self.run_call(script, {**READER_ON, "PHONE_TURN_READER": self.MODE}))
+            out, off = runs
+            for index, asked in enumerate((Q2, Q3, "any questions about the role")):
+                self.assertIn(asked, self.reply(out, index))
+                self.assertEqual(self.reply(out, index), self.reply(off, index), self.explain(out, index))
+            self.assertEqual((out["keys"], out["outcomes"]), (["q1", "q2", "q3"], THREE))
 
     def test_a_question_that_was_read_has_the_plain_order(self):
         for said in (ask(self.MISSED), full(A1 + " " + self.MISSED, asks="question")):
@@ -449,10 +455,11 @@ class TestTheNetUnderAMissedQuestion(_Edge):
     def test_the_reader_is_down(self):
         self.DOWN = True
         out = self.run_call((T(A1), T(A1), T(A2)))
-        for index in range(3):  # once: the short ask has the condition itself
+        for index in range(3):  # the short ask has the condition itself
             text = self.reply(out, index)
-            self.assertEqual(text.count(AGENT.PHONE_ANSWER_IF_ASKED_LEAD)
-                             + text.count("If they asked you something, answer it first"), 1, self.explain(out, index))
+            again = phone_doubt_ask.NOT_ANSWERED_INSTRUCTION in text
+            self.assertEqual(text.count(AGENT.PHONE_ANSWER_IF_ASKED_LEAD), 0, self.explain(out, index))
+            self.assertEqual(text.count("If they asked you something, answer it first"), int(again))
 
     def test_the_limits_are_those_of_a_question_that_was_read(self):
         # Today's line, letter by letter, and the same limits in both.
@@ -578,7 +585,9 @@ class TestTheRoleTextStandsNextToHerReply(_WithRoleText):
             self.assertIn("interview rounds that are named only there", lead)
 
     def test_the_rounds_are_not_told_under_a_missed_question(self):
-        found, missed = (self.reply(self.run_call((full(A1, asks=asks), FULL2, FULL3)), 0) for asks in ("question", "no"))
+        found, missed, plain = (self.reply(self.run_call((said, FULL1, FULL2, FULL3)), 0) for said in (
+            full(A1, asks="question"), T("it was raining"), full(A1)))
+        self.assertNotIn(self.ROLE, plain)
         self.assertIn(AGENT.PHONE_READER_ROUNDS, found)
         self.assertIn(AGENT.PHONE_ANSWER_IF_ASKED_LEAD, missed)
         self.assertIn(self.ROLE, missed)
