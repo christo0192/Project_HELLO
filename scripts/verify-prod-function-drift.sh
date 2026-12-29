@@ -207,6 +207,11 @@
 # on the number in its marks; no earlier body contains it. Its helpers are new, pinned on a word of their own body.
 # Appended at the end only.
 #
+# 0270 (a message after a missed booked call and after a call that got cut off). Three new functions, each pinned on a word of its
+# own body, and three declared again, pinned on the number in their marks. Appended at the end only.
+# 0271 (two applications, withdrawals, "cancel the call"). Six new functions, pinned on a word of their own body, and five
+# declared again (the newest body + marked blocks), each pinned on its mark. Appended at the end only.
+#
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
 # regprocedure cast" means in the notes above. No PII is queried or printed.
@@ -452,6 +457,23 @@ CHECKS=(
   "screening_v2.commit_phone_question_boundary(uuid,text,integer,text,jsonb,text,timestamptz)|0269 drop"
   "screening_v2.commit_phone_question_boundary_with_coverage(uuid,text,integer,text,jsonb,text[],text,timestamptz)|0269 drop"
   "screening_v2.whatsapp_now_fits(uuid,timestamptz)|0269 drop"
+  "screening_v2.whatsapp_call_followups_on()|call_followups_on"
+  "screening_v2.whatsapp_call_followup_code(uuid,timestamptz)|call_cut_off"
+  "screening_v2.whatsapp_call_followups(timestamptz,integer)|cut_off_engagement_id"
+  "screening_v2.whatsapp_tap_followups(timestamptz,integer)|0270 call"
+  "screening_v2.whatsapp_natural_kind(text,text,text,text,text)|0270 call"
+  "screening_v2.whatsapp_natural_open_ask(uuid,timestamptz,text,timestamptz)|0270 call"
+  "screening_v2.whatsapp_natural_named(text,text,timestamptz)|starts_with"
+  "screening_v2.whatsapp_natural_last_job(text,timestamptz)|7 days"
+  "screening_v2.whatsapp_natural_undo(uuid,jsonb,timestamptz,boolean,timestamptz)|book_unbook"
+  "screening_v2.whatsapp_natural_undo_pick(text,uuid,jsonb,text,timestamptz,timestamptz)|v_booked"
+  "screening_v2.whatsapp_natural_undo_ask(uuid,boolean,timestamptz,timestamptz)|whatsapp_natural_ask_no"
+  "screening_v2.whatsapp_natural_undo_chat(uuid,jsonb,boolean,timestamptz)|skip locked"
+  "screening_v2.whatsapp_natural_pick(text,uuid,text,jsonb,text,timestamptz,boolean,boolean,timestamptz)|0271 jobs"
+  "screening_v2.whatsapp_natural_when_time(uuid,jsonb,boolean,timestamptz)|0271 jobs"
+  "screening_v2.whatsapp_natural_wish(uuid,jsonb,timestamptz,boolean,boolean,boolean,timestamptz)|0271 jobs"
+  "screening_v2.whatsapp_natural_route(uuid,jsonb,text,text,text,timestamptz,boolean,boolean,timestamptz)|0271 jobs"
+  "screening_v2.whatsapp_natural_claim(timestamptz,integer,integer)|0271 jobs"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

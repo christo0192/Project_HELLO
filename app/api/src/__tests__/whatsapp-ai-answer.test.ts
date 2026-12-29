@@ -26,7 +26,8 @@ const BOTS: readonly Bot[] = ['christy', 'lexy'];
 const WAYS = BOTS.flatMap((bot) => [true, false].map((natural): [Bot, boolean] => [bot, natural]));
 const LINE = { christy: REPLY_AI_DISCLOSURE, lexy: LEXY_REPLY_AI_DISCLOSURE };
 const NOW = '2026-11-03T06:00:00.000Z';
-const JOB = 'Inside Sales Associate in our Bengaluru office.';
+// The job names the laptop and the bond: without a source, natural chat holds a "no laptop" back (own-words.ts).
+const JOB = 'Inside Sales Associate in our Bengaluru office. Each person brings a laptop. There is no bond.';
 const ASKS = ['Are you a bot?', 'are you human', 'kya aap robot ho?', 'Am I talking to an AI?', 'you are a bot right', 'क्या आप रोबोट हैं?'];
 
 interface T { natural: boolean; ask: string | string[]; more?: Record<string, unknown> }

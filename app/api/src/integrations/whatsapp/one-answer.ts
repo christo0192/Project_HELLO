@@ -250,6 +250,18 @@ function placeOrHours(ask: string, words: string): boolean {
     || (/\b(?:shift|shifts|timing|timings|working|duty|office)\b/u.test(q) && HOURS_ASK.test(q) && !/\bwhere\b/u.test(q) && TWO_TIMES.test(w));
 }
 
+/** "Yes, ...", "Nahi, ...": the answer to a yes-or-no question, whatever other words it uses. */
+const YES_OR_NO = /^(?:yes|no|nope|not really|haan|han|ji|nahi|nahin|हाँ|हां|जी|नहीं|नही)(?![\p{L}\p{M}])[\s,.:!-]*(?!(?:worries|worry|problem|issue)\b)(?:\S+\s+){2,}\S/iu;
+/** Kind words with no fact in them: the question is still open. */
+const ONLY_KIND = /\b(?:good|great|nice)\s+question\b|\b(?:happy|glad|here)\s+to\s+help\b|\bhelp\s+you\b|\bmadad\b|\btake\s+your\s+time\b|\bi\s+understand\b|मदद|सवाल/iu;
+const ASKS_YES_OR_NO = /^(?:(?:and|so|but|ok|hi|hello|also|aur|to|toh)[\s,]+)*(?:is|are|am|was|do|does|did|can|could|will|would|should|shall|has|have|may|must|if i|kya|क्या)(?![\p{L}\p{M}])|\b(?:kya|na|hai|hoga|hogi|milega|milegi|chalega)\s*\??$|(?:क्या|है|होगा|होगी|मिलेगा|मिलेगी)\s*[?।]?$/iu;
+const ASKS_WHAT = /\b(?:what|when|where|which|who|why|how|kab|kahan|kaun\w*|kaise|kyu\w*|kitn\w+)\b|कब|कहाँ|कहां|कौन|कैसे|क्यों|कितन/iu;
+/** One question of the yes-or-no kind, and her words begin with yes or no and go on: it did not stay open. */
+function answersTheOne(words: string, asked: readonly string[]): boolean {
+  const one = asked.length === 1 ? asked[0]!.trim() : null;
+  return one !== null && ASKS_YES_OR_NO.test(one) && !ASKS_WHAT.test(one) && !/(?:,|\s)(?:and|aur|or|और)\s/iu.test(one) && YES_OR_NO.test(words.trim()) && !ONLY_KIND.test(words);
+}
+
 /**
  * N115, N129 (D-11): do her words need a fixed ending? Not when she says that she does not know, or offers something. Else they must
  * speak of more than half of what each question names; the words of the job title and its city say nothing.
@@ -257,6 +269,7 @@ function placeOrHours(ask: string, words: string): boolean {
 export function needsEnding(words: string, unanswered: readonly string[], asks: (t: string) => boolean, title: string): boolean {
   const s = plainOf(words);
   if (saysNoDetail(words) || SAYS_NOT.test(s) || OFFERS.test(s)) return false;
+  if (answersTheOne(words, unanswered.filter((t) => asks(t)).flatMap((t) => t.split(/(?<=[.?!।])\s+/).filter((x) => asks(x))))) return false;
   const hers = stems(words);
   const known = stems(title);
   return unanswered.filter((t) => asks(t)).some((t) => {

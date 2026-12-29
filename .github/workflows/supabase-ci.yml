@@ -43,6 +43,8 @@ on:
       - 'app/supabase/tests/whatsapp_natural_race.sql'
       - 'app/supabase/tests/whatsapp_natural_times_assert.sql'
       - 'app/supabase/tests/whatsapp_natural_times_race.sql'
+      - 'scripts/test-whatsapp-call-followups.sh'
+      - 'app/supabase/tests/whatsapp_call_followups_assert.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/dsar-erasure-sql.test.ts'
@@ -146,6 +148,8 @@ on:
       - 'app/supabase/tests/whatsapp_natural_race.sql'
       - 'app/supabase/tests/whatsapp_natural_times_assert.sql'
       - 'app/supabase/tests/whatsapp_natural_times_race.sql'
+      - 'scripts/test-whatsapp-call-followups.sh'
+      - 'app/supabase/tests/whatsapp_call_followups_assert.sql'
       - 'app/api/src/__tests__/whatsapp-e2e.test.ts'
       - 'app/api/src/__tests__/whatsapp-lexy-e2e.test.ts'
       - 'app/api/src/__tests__/dsar-erasure-sql.test.ts'
@@ -599,7 +603,8 @@ jobs:
             src/__tests__/whatsapp-indep-edges.test.ts \
             src/__tests__/whatsapp-indep-flip.test.ts \
             src/__tests__/whatsapp-indep-off.test.ts \
-            src/__tests__/whatsapp-indep-words.test.ts
+            src/__tests__/whatsapp-indep-words.test.ts \
+            src/__tests__/whatsapp-indep-undo.test.ts
           cat > "$RUNNER_TEMP/whatsapp-natural-e2e-check.mjs" <<'JS'
           import { readFileSync } from 'node:fs';
           const [report, ...files] = process.argv.slice(2);
@@ -622,7 +627,8 @@ jobs:
             src/__tests__/whatsapp-indep-edges.test.ts \
             src/__tests__/whatsapp-indep-flip.test.ts \
             src/__tests__/whatsapp-indep-off.test.ts \
-            src/__tests__/whatsapp-indep-words.test.ts
+            src/__tests__/whatsapp-indep-words.test.ts \
+            src/__tests__/whatsapp-indep-undo.test.ts
 
   phone-hangup-cap-test:
     runs-on: ubuntu-latest

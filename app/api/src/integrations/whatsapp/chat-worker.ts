@@ -56,6 +56,7 @@ import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswe
 import { classifyInbound, mayAskForNoCalls, mentionsCallNow } from './classify.js';
 import { callCanBeOffered, naturalNoDetail, repeatedAnswer, saysNaturalNoDetail, unansweredOf } from './natural-manners.js';
 import { readTimeWish } from './natural-time.js';
+import { mayTakeBack, nothingAboutTimes, refusedTimes } from './natural-undo.js';
 import { asksOtherTime, callTimeAnswer, callTimeAsked, takenBack, wordsBeside, type CallTimeAsked } from './natural-when.js';
 import { modelTemplateText, renderReply } from './render.js';
 import {
@@ -295,6 +296,10 @@ export async function runChatTick(deps: {
         if (knowledgeUnreadLogDue('whatsapp_chat_knowledge_unread', code, clock().getTime())) deps.log?.('whatsapp_chat_knowledge_unread', { code });
       }
     }
+    // 0271: no time buttons after "not before this is clear", until they ask for a call or a time
+    const noTimes = item.natural === true && refusedTimes(history, clock().toISOString()) ? 'refused' as const
+      : item.natural === true && nothingAboutTimes(unansweredOf(history), lastOfHers(history)) ? 'other' as const : null;
+    if (noTimes === 'refused') book = false;
     if (item.natural === true) deps.showTyping?.(item.mid_sha ?? null);
     let proposal = await propose(
       {
@@ -317,6 +322,10 @@ export async function runChatTick(deps: {
             ...(typeof item.not_before === 'string' ? { notBefore: item.not_before } : {}),
             ...(item.team_call === true ? { teamCall: true } : {}),
           },
+          jobs: {
+            others: Array.isArray(item.other_jobs) ? item.other_jobs : [], noTimes: noTimes !== null,
+            cancel: item.times === true && deps.bookEnabled === true && callCanBeOffered(item.state) && typeof deps.store.chatSettleAgain === 'function',
+          },
         } : {}),
       },
       deps.chatDeps ?? {},
@@ -325,8 +334,25 @@ export async function runChatTick(deps: {
     const lead = 'ai' in proposal && proposal.ai === true ? REPLY_AI_DISCLOSURE : null;
     // T1, T2 before N116 and H5: a time they name now is new, whatever an action just above has answered. A question that only
     // asks when ("kab call karoge?") stays behind them: "I'll call you soon." stands right above it.
-    const timed = item.natural === true && item.times === true && book && item.team_call !== true ? turnTime(item, history, clock().toISOString()) : null;
+    const timed = item.natural === true && item.times === true && book && noTimes === null && item.team_call !== true ? turnTime(item, history, clock().toISOString()) : null;
     const timeFirst = timed !== null && timed.when !== null;
+    if (proposal.kind === 'book' && proposal.cancel === true) {
+      const key = await settleAgain(deps, item, clock, false, lead, { k: 'undo', undo: { k: 'call' } });
+      result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
+      continue;
+    }
+    // 0271: the model gave nothing for words that may take an application back: never "I didn't get that" beside a call that
+    // comes. The question goes, and the calls wait for its answer.
+    if (item.natural === true && proposal.kind === 'fallback' && item.state !== 'no' && unansweredOf(history).some(mayTakeBack)
+      && !unansweredOf(history).some((t) => mentionsCallNow(t))) {
+      deps.log?.('whatsapp_chat_fallback', { code: proposal.code });
+      if (item.times === true && deps.bookEnabled === true && typeof deps.store.chatSettleAgain === 'function') {
+        const key = await settleAgain(deps, item, clock, true, lead, { k: 'undo', undo: { k: 'maybe' } });
+        result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
+        continue;
+      }
+      if (allowedFor(item.lane, item.state, Number(item.deferrals_left) || 0).includes('no')) proposal = { kind: 'confirm', action: 'no' };
+    }
     // N116, natural chat: an action (a tap, a booking) has already answered this turn.
     const acted = item.natural === true && typeof deps.store.chatFinish === 'function' ? lastBotCode(item.chat) : null;
     const theirs = unansweredOf(history);
@@ -591,12 +617,15 @@ async function settleAgain(
   clock: () => Date,
   team: boolean,
   lead: string | null,
+  /** 0271: what the database does first; null there: the open question again, as without it. */
+  when?: Parameters<NonNullable<WhatsappStore['chatSettleAgain']>>[5],
 ): Promise<string> {
   const now = clock().toISOString();
   const askAgain = deps.store.chatSettleAgain;
   if (typeof askAgain === 'function') {
     const xpp = phoneParsingHeld(deps);
-    const settled = await settleLed(deps.store, item, 'again', team ? { xpp, team } : { xpp }, lead, now, () => askAgain(item.thread_id, item.claimed_at, xpp, now, team));
+    const settled = await settleLed(deps.store, item, 'again', { xpp, ...(team ? { team } : {}), ...(when === undefined ? {} : { when }) }, lead, now,
+      () => (when === undefined ? askAgain(item.thread_id, item.claimed_at, xpp, now, team) : askAgain(item.thread_id, item.claimed_at, xpp, now, team, when)));
     if (settled.status === 'ok') return `again_${typeof settled.sent === 'string' && /^[a-z0-9_]{1,40}$/.test(settled.sent) ? settled.sent : 'unknown'}`;
     if (settled.status === 'superseded') return 'superseded';
     deps.log?.('whatsapp_chat_again_unsettled', { code: typeof settled.status === 'string' ? settled.status : 'bad_answer' });

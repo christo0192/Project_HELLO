@@ -273,6 +273,10 @@ describe('0244 TA priority: the table, the reads and the store', () => {
         'work_probe_phone', 'reclaim_phone_attempt_leases', 'apply_phone_event', 'confirm_candidate_voice_callback', 'schedule_phone_appointment',
         'phone_callback_press', 'stamp_phone_attempt_dial', 'whatsapp_tap_press', 'whatsapp_tap_followups', 'whatsapp_book_check', 'whatsapp_natural_ack_code',
         'commit_phone_question_boundary', 'commit_phone_question_boundary_with_coverage', 'whatsapp_now_fits',
+        // 0270 (a message after a missed booked call or a cut-off): whatsapp-call-followups-migration.test.ts
+        'whatsapp_call_followups_on', 'whatsapp_call_followup_code', 'whatsapp_call_followups', 'whatsapp_tap_followups', 'whatsapp_natural_kind', 'whatsapp_natural_open_ask',
+        'whatsapp_natural_named', 'whatsapp_natural_last_job', 'whatsapp_natural_undo', 'whatsapp_natural_undo_pick', 'whatsapp_natural_undo_ask', 'whatsapp_natural_undo_chat',
+        'whatsapp_natural_pick', 'whatsapp_natural_when_time', 'whatsapp_natural_wish', 'whatsapp_natural_route', 'whatsapp_natural_claim',
       ]);
   });
 

@@ -10,6 +10,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { TimeWish } from './natural-time.js';
+import type { Undo } from './natural-undo.js';
 import { naturalVoiceOf, type NaturalVoice } from './texts-natural.js';
 
 export type Json = Record<string, unknown>;
@@ -73,6 +74,8 @@ export interface ClaimedChat {
   not_before?: string | null;
   /** N80 (0261): our team set the time of the live call, so it cannot be changed in the chat. */
   team_call?: boolean;
+  /** 0271: the titles of this person's other applications that are not closed. */
+  other_jobs?: string[] | null;
 }
 
 export interface InboundItem {
@@ -127,6 +130,10 @@ export interface InboundNatural {
   when?: Exclude<TimeWish, { k: 'none' }>;
   /** Release B: the whole message only puts the decision off ("will let you know"). */
   soft?: true;
+  /** 0271 (natural-undo.ts): the call or the application they take back; the database decides what that changes. */
+  undo?: Undo;
+  /** 0271: the words with which a question names a job ("the sales role"); the database looks for its title. */
+  about?: string;
 }
 
 /** M063 `whatsapp_book_status`: booking can be offered on this thread; a WhatsApp booking is live (and its slot). */
@@ -216,7 +223,7 @@ export interface WhatsappStore {
   /** N44: end a turn with the open question again, or what is true about the call (set by natural-turns.ts only). */
   /** `team` (N54): the turn asked for a person or could not be answered; the team sees it though the time goes again. */
   /** `when` (release B): what an everyday sentence about the time says; the database answers it with free times. */
-  chatSettleAgain?(threadId: string, claimedAt: string, xpp: boolean, now: string, team?: boolean, when?: InboundNatural['when']): Promise<Json>;
+  chatSettleAgain?(threadId: string, claimedAt: string, xpp: boolean, now: string, team?: boolean, when?: InboundNatural['when'] | { k: 'undo'; undo: Undo }): Promise<Json>;
 }
 
 export type NaturalSettleFn = 'chat' | 'tap' | 'book' | 'lexy' | 'again' | 'finish';
