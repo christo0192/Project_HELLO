@@ -15,7 +15,7 @@
  *      is refused. What this does NOT do: decode the pixels or prove the compressed data is a valid image (the model
  *      API does that), nor inspect the contents of the chunks it allows;
  *   3. sane pixel size, read from the image frame (never decoded here): at most 4096 on a side and 16 million pixels;
- *   4. the malware scanner (lib/malware-scanner.ts, production: clamscan through the process-wide gate of 2, the
+ *   4. the malware scanner (lib/malware-scanner.ts, production: clamscan through the process-wide gate, the
  *      same one the job-description upload and the résumé upload use); anything but `clean` is refused and nothing
  *      is stored.
  *

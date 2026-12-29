@@ -20,6 +20,8 @@ import {
 import { loadAshbyConfig, loadAshbyRuntimeConfig } from '../integrations/ashby/config.js';
 import { createMissionControlStore } from '../integrations/ashby/workflow-stores.js';
 import { createMappingResolver } from '../integrations/ashby/stores.js';
+import { sharedClamScanGate } from '../lib/malware-scanner.js';
+import { ParserOverloadError } from '../lib/resume-parser.js';
 
 const APIKEY = 'SENTINEL_APIKEY_aaaaaaaaaaaaaaaaaaaa';
 const SECRET = 'SENTINEL_SECRET_bbbbbbbbbbbbbbbbbbbb';
@@ -312,6 +314,26 @@ describe('buildIngestionPorts', () => {
     const built = await runtimeWith(client, { transport })
       .buildIngestionPorts({ applicationLinkId: 'link_1', onState: async () => {} });
     expect(built.status).toBe('url_unresolved');
+  });
+
+  it('parses in the scanner\'s place: no parser child runs beside a scan', async () => {
+    const { client } = fakeSupabase({
+      'ashby_application_links:select': { data: { external_resume_file_handle: 'handle_1' }, error: null },
+    });
+    const transport = vi.fn(async () => ({
+      status: 200, ok: true,
+      headers: { get: () => null },
+      text: async () => JSON.stringify({ success: true, results: { url: 'https://files.ashby.example/r.pdf' } }),
+    }));
+    const built = await runtimeWith(client, { transport }).buildIngestionPorts({ applicationLinkId: 'link_1', onState: async () => {} });
+    if (built.status !== 'ok') throw new Error(built.status);
+    const turn = vi.spyOn(sharedClamScanGate, 'acquire').mockResolvedValue(null);
+    try {
+      await expect(built.ports.parse(Buffer.from('%PDF-1.4'), 'application/pdf')).rejects.toBeInstanceOf(ParserOverloadError);
+      expect(turn).toHaveBeenCalledTimes(1);
+      // It waits longer than one shared run and the four scans after it can hold the place.
+      expect(turn.mock.calls[0]![0]).toBeGreaterThan(240_000);
+    } finally { turn.mockRestore(); }
   });
 
   it('builds ports carrying the configured SSRF policy and version tags', async () => {

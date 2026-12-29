@@ -45,7 +45,7 @@ import type { MappingResolver } from './signal-worker.js';
 import type { MaterializationStore, MaterializationMapping } from './materialize.js';
 import type { ReceiptStore, CheckpointStore, EnabledMappingLoader } from './ports.js';
 import type { Queue } from '../../lib/queue/index.js';
-import { classifyScanStatus, resolveScanner, resolveScannerTimeoutMs, sharedClamScanGate } from '../../lib/malware-scanner.js';
+import { classifyScanStatus, resolveScanner, sharedClamScanGate } from '../../lib/malware-scanner.js';
 import { guardUpload, UploadGuardError } from '../../lib/upload-guard.js';
 import { createResumeParserPool, parseInScannersPlace, type ResumeParserPool } from '../../lib/resume-parser-pool.js';
 import { fallbackParseResumeText } from '../../lib/resume-fallback.js';
@@ -237,6 +237,9 @@ export interface CreateAshbyRuntimeOptions {
    */
   modelRunner?: ResumeModelRunner;
 }
+
+/** Longer than the scanner can be held by one shared run and the scans after it (4 minutes). The lease is renewed meanwhile. */
+const PARSER_TURN_WAIT_MS = 300_000;
 
 /** Defensive extraction of a presigned URL from an opaque `file.info` payload. */
 export function extractFileUrl(results: unknown): string | null {
@@ -568,10 +571,10 @@ export function createAshbyRuntime(options: CreateAshbyRuntimeOptions): AshbyRun
   const routing = ashbyRoutingLanesEnabled(process.env)
     ? createAshbyRoutingPorts(supabase, { enabled: true, logger: createLogger('ashby-runtime') })
     : undefined;
-  // Several résumés are ingested at a time, but one child process at a time: a scan (of all that wait) or one parse.
+  // Several résumés are ingested at a time, but with one child process at a time: a scan (of all that wait) or a parse.
   const parserPool = options.parserPool ?? createResumeParserPool({
     maxConcurrency: 1,
-    parse: parseInScannersPlace(sharedClamScanGate, resolveScannerTimeoutMs(process.env.RESUME_SCANNER_TIMEOUT_MS)),
+    parse: parseInScannersPlace(sharedClamScanGate, PARSER_TURN_WAIT_MS),
   });
   const scanner = resolveScanner();
   const resumeTransport = options.resumeTransport ?? createPinnedHttpsTransport();

@@ -107,8 +107,8 @@ async function makeDbDir(opts: {
 
 /**
  * Write an executable stand-in for `clamscan`. The scanner invokes it as
- * `<bin> --database=… --no-summary --infected <file>`, so the script sees the
- * scratch file as `$4`. Using a real process (rather than a mocked `execFile`) keeps the
+ * `<bin> --database=… --no-summary --infected --disable-cache <file>`, so the script sees the
+ * scratch file as `$5`. Using a real process (rather than a mocked `execFile`) keeps the
  * exit-code mapping, the timeout and the temp-file lifecycle under test.
  */
 async function stubScanner(body: string): Promise<{ bin: string; cleanup: () => Promise<void> }> {
@@ -421,7 +421,7 @@ describe('ClamAvScanner signature gating', () => {
       // here. Without it, the zero below could be the zero of an empty
       // namespace rather than of a scan that refused to write.
       const marker = join(root, 'scratch-parent');
-      const { bin, cleanup } = await stubScanner(`dirname "$4" > "${marker}"\nexit 0`);
+      const { bin, cleanup } = await stubScanner(`dirname "$5" > "${marker}"\nexit 0`);
       try {
         const allowed = await new ClamAvScanner(bin, 30_000, fresh).scan(Buffer.from('an ordinary resume'));
         expect(allowed.status).toBe('clean');
@@ -523,7 +523,7 @@ describe('ClamAvScanner signature gating', () => {
       // anything if the scanner really scratches in THIS root. Without it the
       // test would stay green even if the scanner escaped the namespace.
       const marker = join(root, 'scratch-parent');
-      const { bin: recorder, cleanup } = await stubScanner(`dirname "$4" > "${marker}"\nexit 0`);
+      const { bin: recorder, cleanup } = await stubScanner(`dirname "$5" > "${marker}"\nexit 0`);
       try {
         await new ClamAvScanner(recorder, 30_000, fresh).scan(Buffer.from('bytes to scan'));
         expect(dirname(readFileSync(marker, 'utf8').trim())).toBe(root);
@@ -547,7 +547,7 @@ describe('ClamAvScanner signature gating', () => {
       const secret = 'SENSITIVE-RESUME-BYTES';
       const parent = join(spool, 'scratch-parent');
       const { bin, cleanup } = await stubScanner(
-        `cp "$4" "${join(spool, 'copy.bin')}"\nln "$4" "${link}"\ndirname "$4" > "${parent}"\nexit 0`,
+        `cp "$5" "${join(spool, 'copy.bin')}"\nln "$5" "${link}"\ndirname "$5" > "${parent}"\nexit 0`,
       );
       try {
         const result = await new ClamAvScanner(bin, 30_000, fresh).scan(Buffer.from(secret, 'utf-8'));

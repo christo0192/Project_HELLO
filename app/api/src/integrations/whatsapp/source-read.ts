@@ -6,9 +6,8 @@
  * allowed; no sign-in, no cookies, no script, and no link on the page is followed.
  *
  * Web page: only its text is kept, taken in the parser child, so it is not virus-scanned (S12).
- * PDF and Word: upload guard, then the virus scanner, then the parser child. The scan starts only while no other
- * scan runs, so a source never stands in front of a waiting résumé; a résumé that comes while a source is scanned
- * waits for that one scan (S38).
+ * PDF and Word: upload guard, then the virus scanner, then the parser child. The file waits its turn at the scanner
+ * and is scanned together with the résumés that wait too, so it adds next to nothing to their wait (S38).
  *
  * Nothing is stored and nothing is logged here. The answer carries a reason code, never the address or a text.
  */
