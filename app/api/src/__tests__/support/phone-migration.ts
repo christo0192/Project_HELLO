@@ -590,7 +590,7 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
-    // 0269 — no call straight back: eighteen bodies, each its newest one plus blocks marked `0269 drop rule`.
+    // 0269 — no call straight back: nineteen bodies, each its newest one plus blocks marked `0269 drop rule`.
     { name: '0269', sql: MIGRATION_0269 },
     // 0268 — a call the candidate asks for: admit, the due row, the inbound cycle and the re-screen (marked places).
     { name: '0268', sql: MIGRATION_0268 },

@@ -6,6 +6,7 @@
 -- p_now. at(0) is a Monday 11:00 IST, at(1) the next day at the same hour.
 --   B what follows on a hang-up   C the answers stay and are scored once   D calls they place, book or ask for
 --   E never a fourth call, never stuck   F do-not-call and the like   G rights and limits of the new parts
+--   H "Call me now" pressed before we know of the hang-up
 --   A switch off and no marks: the same steps on the bodies without our lines leave the same answers and rows
 -- =====================================================================
 
@@ -97,6 +98,30 @@ begin
   update screening_v2.whatsapp_messages set status = 'sent', sent_at = p_at, status_at = p_at where thread_id = p_t and status = 'queued'
     returning reply_code into c;
   return c;
+end;
+$$;
+-- What reaches us from their phone at p_t, through the function the webhook calls: our "Call me now" button, or words.
+create function _m069.hears(p_e uuid, p_what text, p_t timestamptz) returns jsonb language sql as $$
+  select screening_v2.whatsapp_record_inbound(jsonb_build_array(jsonb_build_object(
+      'mid_sha', screening_v2.sha256_hex('m069.in.' || gen_random_uuid()), 'from_sha', screening_v2.sha256_hex(c.phone_e164),
+      'kind', 'text', 'at', to_char(p_t at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')) || case p_what
+        when 'button'   then '{"kind":"button","choice":"yes","tap":true,"label":"Call me now","nat":{"v":1}}'
+        when 'typed'    then '{"text":"call me now","class":"yes","call_ask":true,"tap":true,"nat":{"v":1,"ans":"want"}}'
+        when 'not int'  then '{"text":"not interested","class":"no","nat":{"v":1,"ans":"not_int"}}'
+        when 'tomorrow' then '{"text":"tomorrow","class":"tomorrow","nat":{"v":1}}'
+        when 'at six'   then '{"text":"call me at 6 pm","class":"other","book":{"kind":"at","slot":"202612071800"},"nat":{"v":1}}'
+        when 'ok'       then '{"text":"ok","class":"yes","nat":{"v":1,"ans":"ok"}}'
+        when 'stop'     then '{"text":"stop","class":"stop","nat":{"v":1}}' end::jsonb), true, p_t) -> 'actions'
+    from screening_v2.phone_engagements g join screening_v2.candidates c on c.id = g.candidate_id where g.id = p_e; $$;
+-- The sender: the follow-ups, and with p_send what is queued goes out. Back come the codes of all our answers since p_from.
+create function _m069.tick(p_t uuid, p_now timestamptz, p_send boolean, p_from timestamptz) returns text language plpgsql as $$
+begin
+  perform _m069.chk('the follow-ups answer', screening_v2.whatsapp_tap_followups(p_now, 20) ->> 'status' = 'ok');
+  if p_send then
+    update screening_v2.whatsapp_messages set status = 'sent', sent_at = p_now, status_at = p_now where thread_id = p_t and status = 'queued';
+  end if;
+  return (select coalesce(string_agg(m.reply_code, ' ' order by m.created_at), '-') from screening_v2.whatsapp_messages m
+           where m.thread_id = p_t and m.purpose = 'reply' and m.created_at >= p_from);
 end;
 $$;
 -- A whole call: out at p_t, agreed after 30 s, p_pos questions behind them, hung up after five minutes.
@@ -981,6 +1006,138 @@ begin
 end;
 $$;
 
+-- ═══ H. "Call me now" before we know that they hung up ═══
+-- The hang-up is reported up to a minute late. A request of the last two minutes before the report is done then: our answer, then
+-- the call, and it is theirs. Times in seconds after 11:00: what they send, the report, what they send after it.
+do $$
+declare
+  e uuid; a uuid; b uuid; s uuid; t uuid; e2 uuid; t2 uuid; n integer := 2500; x record; w timestamptz; k timestamptz; v text; i integer;
+begin
+ begin
+  perform _m069.pct(50);
+  update screening_v2.whatsapp_control set ever_on_at = _m069.at(-30) where control_key = 'default';      -- first messages have gone out before
+  for x in select * from (values
+      -- story,               start, they send, at,        report, position, our answers,          a call now
+      ('button',                  0, 'button',   260,         300, 3, 'tap_calling',               true),
+      ('typed',                   0, 'typed',    260,         300, 3, 'tap_calling',               true),
+      ('typed, two minutes',      0, 'typed',    180,         300, 3, 'tap_calling',               true),
+      ('typed, over two minutes', 0, 'typed',    179,         300, 3, '-',                         false),
+      ('crossed the report',      0, 'button',   302,         300, 3, 'tap_calling',               true),
+      ('middle of the call',      0, 'button',   100,         700, 3, '-',                         false),
+      ('twice',                   0, 'button',   260,         300, 3, 'tap_calling',               true),
+      ('and again after it',      0, 'button',   260,         300, 3, 'tap_calling',               true),
+      ('then ok',                 0, 'button',   260,         300, 3, 'tap_calling',               true),
+      ('then tomorrow',           0, 'button',   260,         300, 3, 'fallback',                  false),
+      ('then at six',             0, 'button',   260,         300, 3, '-',                         false),
+      ('we said tomorrow',        0, 'button',   260,         300, 3, '-',                         false),
+      ('we asked them',           0, 'button',   260,         300, 3, '-',                         false),
+      ('then not interested',     0, 'button',   260,         300, 3, 'confirm_no',                false),
+      ('then stop',               0, 'button',   260,         300, 3, 'stop',                      false),
+      ('then a time',             0, 'button',   260,         300, 3, '-',                         false),
+      ('the team stops it',       0, 'button',   260,         300, 3, '-',                         false),
+      ('the sender was down',     0, 'button',   260,         300, 3, '-',                         false),
+      ('at night',            35700, 'button', 35970,       36030, 3, 'tap_out_of_hours',          false),
+      ('all calls halted',        0, 'button',   260,         300, 3, 'tap_soon',                  false),
+      ('halted, asked again',     0, 'button',   260,         300, 3, 'tap_soon',                  false),
+      ('second call of the day',  0, 'button',  3860,        3900, 4, 'tap_tomorrow',              false),
+      ('quick call on its way',   0, 'button',   260,         300, 6, '-',                         null),
+      ('everything answered',     0, 'button',   260,         300, 9, '-',                         false),
+      ('switch off',              0, 'button',   260,         300, 3, '-',                         null)
+    ) c(what, start, sends, at, report, pos, answers, calls) loop
+    n := n + 1; e := _m069.fx('h' || n, 'eligible', n); t := _m069.chat(e); w := _m069.at(0, x.start); k := _m069.at(0, x.report);
+    if x.what = 'switch off' then perform _m069.pct(null); end if;
+    if x.what = 'second call of the day' then
+      perform _m069.talk(e, 'initial', w, 3);
+      perform _m069.hears(e, 'button', _m069.at(0, 3590));
+      perform _m069.is('H two today: the first', _m069.tick(t, _m069.at(0, 3591), true, _m069.at(0, 3590)), 'tap_calling');
+      w := _m069.at(0, 3600);
+    end if;
+    a := _m069.call(e, 'initial', w); s := _m069.agree(a, w + interval '30 seconds', 9);
+    perform _m069.said(s, false); perform _m069.pos(s, x.pos);
+    update screening_v2.phone_call_attempts set lease_expires_at = k + interval '1 minute' where id = a;      -- the worker is on the line
+    v := _m069.hears(e, x.sends, _m069.at(0, x.at))::text;
+    perform _m069.chk('H ' || x.what || ': they are on the phone, nothing is said', v = '{"tap_in_call": 1}'
+      and _m069.tick(t, _m069.at(0, x.at) + interval '1 second', true, w) = '-', v);
+    perform _m069.is('H ' || x.what || ': kept', (select h.tap_in_call_at from screening_v2.whatsapp_threads h where h.id = t)::text,
+      case when x.what <> 'switch off' then _m069.at(0, x.at) end::text);
+    if x.what = 'twice' then perform _m069.hears(e, 'typed', k - interval '20 seconds'); end if;
+    if x.what in ('then ok', 'then tomorrow', 'then at six') then perform _m069.hears(e, substr(x.what, 6), k - interval '20 seconds'); end if;
+    -- the chat has just answered a message they sent before the press
+    if x.what = 'we said tomorrow' then
+      update screening_v2.whatsapp_threads set deferred_until = _m069.at(1), deferrals = 1, deferral_cycle = (_m069.eng(e)).cycle_number where id = t;
+    elsif x.what = 'we asked them' then
+      update screening_v2.whatsapp_threads set pending_confirm = 'no', pending_confirm_at = k where id = t;
+    end if;
+    if x.what = 'then not interested' then perform _m069.hears(e, 'not int', k - interval '20 seconds'); end if;
+    if x.what = 'middle of the call' then      -- the call goes on: the mark ends without the hang-up
+      perform _m069.tick(t, _m069.at(0, x.at + 121), true, w);
+      perform _m069.chk('H the mark ends while they talk', (select h.tap_in_call_at is null from screening_v2.whatsapp_threads h where h.id = t));
+    end if;
+    perform _m069.must('H the hang-up', _m069.post(a, 'sip.participant_left', k, null, 'reconciliation'));
+    if x.what = 'then stop' then perform _m069.hears(e, 'stop', k + interval '2 seconds'); end if;
+    if x.what = 'then a time' then perform _m069.slot(e, _m069.at(1, 7200)); end if;
+    if x.what = 'the team stops it' then
+      perform _m069.must('H stopped', screening_v2.apply_phone_event('internal', 'hr.cancelled', null, e, 'm069hstop:' || e::text, null, null, k + interval '2 seconds'));
+    end if;
+    if x.what like '%halted%' then
+      update screening_v2.phone_control set halted_at = k, halt_reason = 'operator_pause', halt_actor_id = '00000000-0000-0000-0000-000000000001' where control_key = 'default';
+    end if;
+    if x.what like '%again%' then perform _m069.hears(e, 'button', k + interval '2 seconds'); end if;
+    if x.what = 'the sender was down' then k := k + interval '601 seconds'; end if;
+
+    v := _m069.tick(t, k + interval '5 seconds', false, w);
+    if x.calls then
+      perform _m069.chk('H ' || x.what || ': no call before our answer is out', not _m069.due(e, k + interval '6 seconds'), _m069.st(e));
+    end if;
+    perform _m069.is('H ' || x.what || ': our answers', _m069.tick(t, k + interval '10 seconds', true, w), x.answers);
+    perform _m069.is('H ' || x.what || ': and once only', _m069.tick(t, k + interval '15 seconds', true, w), x.answers);
+    perform _m069.chk('H ' || x.what || ': the mark is gone', (select h.tap_in_call_at is null from screening_v2.whatsapp_threads h where h.id = t));
+    if x.what like '%halted%' then
+      update screening_v2.phone_control set halted_at = null, halt_reason = null, halt_actor_id = null where control_key = 'default';
+    end if;
+    if x.calls is not null then
+      for i in 1..3 loop
+        perform _m069.chk('H ' || x.what || ': a call now', x.calls = case when i = 3 then _m069.due(e, k + interval '60 seconds')
+          else screening_v2.phone_due_row_dialable(e, k + make_interval(secs => 20 * i)) end, _m069.st(e));
+      end loop;
+    else
+      perform _m069.is('H ' || x.what || ': as without it', (_m069.eng(e)).state, 'reconnecting');
+    end if;
+    if x.calls then
+      perform _m069.is('H ' || x.what || ': an ordinary press', (select h.tap_outcome || ' ' || (h.tap_engagement_id = e) from screening_v2.whatsapp_threads h where h.id = t), 'stamped true');
+      b := _m069.dial(e, 'initial', k + interval '61 seconds');
+      perform _m069.is('H ' || x.what || ': the call is theirs', (_m069.att(b)).requested_by || ' ' || screening_v2.phone_cycle_auto_dials(e), 'wa_tap 1');
+      perform _m069.must('H nobody answers', _m069.post(b, 'call.no_answer', k + interval '100 seconds'));
+      perform _m069.is('H ' || x.what || ': one call', _m069.tick(t, k + interval '110 seconds', true, w), x.answers || ' tap_missed');
+      perform _m069.chk('H ' || x.what || ': and no second', not _m069.due(e, k + interval '120 seconds'), _m069.st(e));
+    end if;
+    if x.what = 'switch off' then perform _m069.pct(50); end if;
+  end loop;
+
+  -- An error in it: the mark is gone, the team sees it, and somebody else still gets "Sorry I missed you" in the same run.
+  n := n + 1; e2 := _m069.fx('h' || n, 'eligible', n); t2 := _m069.chat(e2);
+  perform _m069.hears(e2, 'button', _m069.at(0, 100));
+  perform _m069.tick(t2, _m069.at(0, 101), true, _m069.at(0));
+  perform _m069.missed(e2, 'initial', _m069.at(0, 110));
+  n := n + 1; e := _m069.fx('h' || n, 'eligible', n); t := _m069.chat(e);
+  a := _m069.call(e, 'initial', _m069.at(0)); s := _m069.agree(a, _m069.at(0, 30), 9); perform _m069.pos(s, 3);
+  update screening_v2.phone_call_attempts set lease_expires_at = _m069.at(0, 360) where id = a;
+  perform _m069.hears(e, 'button', _m069.at(0, 260));
+  perform _m069.must('H the hang-up', _m069.post(a, 'sip.participant_left', _m069.at(0, 300), null, 'reconciliation'));
+  begin
+    execute $f$create or replace function screening_v2.whatsapp_tap_apply(p_thread_id uuid, p_action text, p_source text, p_at timestamptz,
+      p_paused boolean, p_chat_enabled boolean, p_now timestamptz) returns text language plpgsql as 'begin raise exception ''fixture''; end;'$f$;
+    perform _m069.is('H an error: the others go on', _m069.tick(t2, _m069.at(0, 305), true, _m069.at(0, 102)), 'tap_missed');
+    perform _m069.chk('H an error: seen, and not again', (select h.tap_in_call_at is null and h.needs_team from screening_v2.whatsapp_threads h where h.id = t)
+      and _m069.tick(t, _m069.at(0, 306), true, _m069.at(0)) = '-');
+    perform _m069.undo();
+  exception when sqlstate 'M0690' then null; end;
+  perform _m069.is('H without the error', _m069.tick(t, _m069.at(0, 305), true, _m069.at(0)), 'tap_calling');
+  perform _m069.undo();      -- interviews that wait would be in the way of the sweeps below
+ exception when sqlstate 'M0690' then null; end;
+end;
+$$;
+
 -- ═══ A. Switch off and no marks: nothing changes ═══
 -- The live bodies with our blocks cut out (and the replaced line put back), under their own names.
 create function _m069.without() returns integer language plpgsql as $$
@@ -1102,7 +1259,7 @@ begin
       if v_on <> v_live then d := d + 1; end if;
     end if;
   end loop;
-  perform _m069.chk('A bodies compared', k = 18, k::text);
+  perform _m069.chk('A bodies compared', k = 19, k::text);
   perform _m069.chk('A the comparison can fail', d = 1, d::text);
   raise notice 'M069 PASS: % functions, % stories with the switch off', k, n - 1900;
 end;

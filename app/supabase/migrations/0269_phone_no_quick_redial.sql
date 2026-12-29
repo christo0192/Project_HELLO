@@ -9,6 +9,8 @@
 -- Our own calls count in the three of phone_max_dials_per_cycle(), the quick one too. After the third the answers are
 -- scored as a partial interview; until then the wait stands 30 days ahead, so a late scorer never causes a fourth
 -- call. Calls the person places, books or asks for neither count nor wait.
+-- "Call me now" in the chat, pressed in the last two minutes before a hang-up is reported, is kept and done once it is:
+-- whatsapp_threads.tap_in_call_at. Any other such mark ends without a call.
 --
 -- The answers are kept: while the last call of a session is marked `quick` or `next_day` and we can still call, the
 -- sweep leaves the session open (at most five days after the call, longer only for a booked slot), and the next call goes
@@ -28,19 +30,19 @@
 
 set local lock_timeout = '10s';
 
--- Both tables at once or none, and no waiting while one is held: a live call locks them in its own order (0256).
+-- All three tables at once or none, and no waiting while one is held: a live call locks them in its own order (0256).
 do $$
 begin
   for i in 1..100 loop
     begin
-      lock table screening_v2.phone_call_attempts, screening_v2.phone_dial_rules in access exclusive mode nowait;
+      lock table screening_v2.phone_call_attempts, screening_v2.phone_dial_rules, screening_v2.whatsapp_threads in access exclusive mode nowait;
       return;
     exception when lock_not_available then
       null;
     end;
     perform pg_sleep(0.1);
   end loop;
-  raise exception '0269: the phone tables stayed busy for 10 seconds; nothing was changed, run it again';
+  raise exception '0269: the tables stayed busy for 10 seconds; nothing was changed, run it again';
 end;
 $$;
 
@@ -56,6 +58,13 @@ alter table screening_v2.phone_call_attempts add constraint chk_phone_attempts_d
   check (drop_rule is null or drop_rule in ('quick', 'next_day', 'done')) not valid;
 alter table screening_v2.phone_call_attempts validate constraint chk_phone_attempts_drop_rule;
 
+alter table screening_v2.whatsapp_threads add column if not exists tap_in_call_at timestamptz null;
+create index if not exists idx_whatsapp_threads_tap_in_call
+  on screening_v2.whatsapp_threads (tap_in_call_at) where tap_in_call_at is not null;
+
+comment on column screening_v2.whatsapp_threads.tap_in_call_at is
+  '0269: they asked for a call while we still took them to be in one. whatsapp_tap_followups does it if the hang-up is '
+  'reported within two minutes, and clears it in any case. Null = nothing kept.';
 comment on column screening_v2.phone_dial_rules.drop_quick_percent is
   '0269: a person who hangs up in the interview gets one quick call from this share of the questions on, and no quick '
   'call before it. 101 = never a quick call. Null = as before 0269.';
@@ -4479,6 +4488,12 @@ begin
   end if;
   if v_peek.id is not null and v_peek.terminal_at is null
      and v_peek.state in ('dialing', 'in_call', 'reconnecting') then
+    -- ▼ 0269 drop rule
+    -- A hang-up is reported up to a minute late: their request is kept, and whatsapp_tap_followups does it once we know.
+    if v_peek.state = 'in_call' and screening_v2.phone_drop_quick_percent() is not null then
+      update screening_v2.whatsapp_threads set tap_in_call_at = p_now where id = v_thr.id;
+    end if;
+    -- ▲ 0269 drop rule
     return 'in_call';
   end if;
 
@@ -4731,6 +4746,130 @@ begin
      where id = v_thr.id;
   end if;
   return v_out;
+end;
+$$;
+
+-- whatsapp_tap_followups: 0268, line 3075.
+create or replace function screening_v2.whatsapp_tap_followups(p_now timestamptz, p_limit integer)
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_lim     integer := greatest(1, least(coalesce(p_limit, 20), 50));
+  v_missed  integer := 0;
+  v_lapsed  integer := 0;
+  v_reached integer := 0;
+  v_code    text;
+  v_state   text;
+  r         screening_v2.whatsapp_threads%rowtype;
+begin
+  if p_now is null or not isfinite(p_now) then
+    return jsonb_build_object('status', 'invalid_request');
+  end if;
+  -- ▼ 0269 drop rule
+  -- "Call me now" while we still took them to be on the phone. If the hang-up is reported within two minutes, it is done now, as a
+  -- press that comes a moment later: our reply first, then the call. Before the loop, and one a run: only this thread is
+  -- held while the press waits for the round. A mark ends here whatever becomes of it, so it causes one call at most.
+  select t.* into r
+    from screening_v2.whatsapp_threads t
+    left join lateral (select e.state from screening_v2.phone_engagements e
+                        where e.application_link_id = t.application_link_id
+                        order by e.cycle_number desc, e.created_at desc, e.id desc
+                        limit 1) c on true
+   where t.tap_in_call_at is not null
+     and (c.state is distinct from 'in_call' or t.tap_in_call_at < p_now - interval '2 minutes')
+   order by t.tap_in_call_at, t.id
+   limit 1
+   for update of t skip locked;
+  if found then
+    update screening_v2.whatsapp_threads set tap_in_call_at = null where id = r.id;
+    -- What came since goes first: a question of ours that is open, a later press, tomorrow, or any message of theirs but a yes. During
+    -- a call "tomorrow" and a time are stored nowhere else, so the receipts are asked; the chat answers that message.
+    if screening_v2.whatsapp_tap_open(r.id, p_now)     -- the round goes on, no time is booked; a cold lead has said yes
+       and r.pending_confirm is null
+       and (r.tap_outcome_at is null or r.tap_outcome_at < r.tap_in_call_at)
+       and not exists (select 1 from screening_v2.whatsapp_inbound_receipts x
+                        where x.thread_id = r.id and x.received_at > r.tap_in_call_at
+                          and coalesce(x.class, '') not in ('yes', 'filler', 'met'))
+       and exists (
+             select 1 from screening_v2.phone_engagements e
+              cross join lateral (select a.drop_rule, a.ended_at from screening_v2.phone_call_attempts a
+                                   where a.engagement_id = e.id
+                                   order by a.admitted_at desc, a.attempt_seq desc
+                                   limit 1) a
+              where e.application_link_id = r.application_link_id and e.terminal_at is null
+                and not coalesce(r.deferral_cycle = e.cycle_number and r.deferred_until > p_now, false)
+                and a.drop_rule = 'next_day'
+                and a.ended_at <= r.tap_in_call_at + interval '2 minutes'
+                and a.ended_at > p_now - interval '10 minutes') then
+      begin
+        perform screening_v2.whatsapp_tap_apply(r.id, 'now', 'text', r.tap_in_call_at, false, true, p_now);
+      exception when others then
+        -- The other follow-ups go on; the team sees the request.
+        raise warning 'whatsapp_tap_followups: a kept "call me now" failed (%)', sqlstate;
+        update screening_v2.whatsapp_threads set needs_team = true, updated_at = p_now where id = r.id;
+      end;
+    end if;
+  end if;
+  -- ▲ 0269 drop rule
+  for r in
+    select t.* from screening_v2.whatsapp_threads t
+     where t.tap_at is not null
+       and t.tap_followup_at is null
+       and t.tap_outcome = 'stamped'
+       and t.tap_at > p_now - interval '6 hours'
+       and t.tap_at <= p_now
+     order by t.tap_at, t.id
+     limit v_lim
+     for update skip locked
+  loop
+    v_code := null;
+    continue when exists (select 1 from screening_v2.phone_call_attempts a
+                           where a.engagement_id = r.tap_engagement_id and a.created_at >= r.tap_at
+                             and a.state in ('admitted', 'ringing', 'answered_unclassified', 'human', 'machine'));
+    if exists (select 1 from screening_v2.phone_call_attempts a
+                where a.engagement_id = r.tap_engagement_id and a.created_at >= r.tap_at
+                  and a.answered_at is not null
+                  and a.outcome_class is distinct from 'voicemail'
+                  and a.outcome_class is distinct from 'no_answer'
+                  and a.outcome_class is distinct from 'busy'
+                  and a.outcome_class is distinct from 'declined') then
+      v_reached := v_reached + 1;
+    elsif exists (select 1 from screening_v2.phone_call_attempts a
+                   where a.engagement_id = r.tap_engagement_id and a.created_at >= r.tap_at
+                     and a.state in ('ended', 'abandoned')
+                     and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred')
+                     -- FX-4: "Sorry I missed you" only when the phone actually rang; an attempt that never
+                     -- rang (provider_error, window_closed, cancelled, infra) is treated like lapsed.
+                     and a.outcome_class in ('no_answer', 'busy', 'voicemail', 'declined')) then
+      v_missed := v_missed + 1;
+      v_code := 'tap_missed';
+    -- ▼ 0268 ask clock
+    elsif screening_v2.whatsapp_tap_clock(r.id, p_now) <= p_now - make_interval(mins => screening_v2.whatsapp_tap_ttl_minutes()) then
+    -- ▲ 0268 ask clock
+      v_lapsed := v_lapsed + 1;
+      -- FX-5: no "tap again" invitation while no call can be placed: calling hours closed -> the
+      -- out-of-hours text; dialling halted or held (test gate, fleet cap) -> the soon text.
+      v_code := case when not screening_v2.phone_ist_window_open(p_now) then 'tap_out_of_hours'
+                     when screening_v2.whatsapp_warm_hold(p_now) then 'tap_soon'
+                     else 'tap_lapsed' end;
+    else
+      continue;
+    end if;
+    select e.state into v_state from screening_v2.phone_engagements e where e.id = r.tap_engagement_id;
+    if v_code is not null and v_state is distinct from 'opted_out' and v_state is distinct from 'wrong_number'
+       -- ▼ 0268 ask missed
+       -- one missed call ends the round: they are told all the same, because a tap opens the next one
+       and (screening_v2.whatsapp_tap_open(r.id, p_now)
+            or (v_code = 'tap_missed' and screening_v2.whatsapp_ask_open(r.id, p_now))) then
+       -- ▲ 0268 ask missed
+      perform screening_v2.whatsapp_queue_reply(r.id, v_code, p_now);
+    end if;
+    update screening_v2.whatsapp_threads set tap_followup_at = p_now, updated_at = p_now where id = r.id;
+  end loop;
+  return jsonb_build_object('status', 'ok', 'missed', v_missed, 'lapsed', v_lapsed, 'reached', v_reached);
 end;
 $$;
 
@@ -5425,6 +5564,8 @@ revoke all on function screening_v2.stamp_phone_attempt_dial(uuid, uuid, uuid, t
 grant execute on function screening_v2.stamp_phone_attempt_dial(uuid, uuid, uuid, timestamptz) to service_role;
 revoke all on function screening_v2.whatsapp_tap_press(uuid, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.whatsapp_tap_press(uuid, timestamptz) to service_role;
+revoke all on function screening_v2.whatsapp_tap_followups(timestamptz, integer) from public, anon, authenticated;
+grant execute on function screening_v2.whatsapp_tap_followups(timestamptz, integer) to service_role;
 revoke all on function screening_v2.whatsapp_book_check(uuid, timestamptz, boolean, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.whatsapp_book_check(uuid, timestamptz, boolean, timestamptz) to service_role;
 revoke all on function screening_v2.whatsapp_natural_ack_code(uuid, boolean, timestamptz) from public, anon, authenticated;

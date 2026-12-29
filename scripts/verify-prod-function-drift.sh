@@ -446,6 +446,7 @@ CHECKS=(
   "screening_v2.phone_callback_press(uuid,timestamptz)|0269 drop"
   "screening_v2.stamp_phone_attempt_dial(uuid,uuid,uuid,timestamptz)|0269 drop"
   "screening_v2.whatsapp_tap_press(uuid,timestamptz)|0269 drop"
+  "screening_v2.whatsapp_tap_followups(timestamptz,integer)|0269 drop"
   "screening_v2.whatsapp_book_check(uuid,timestamptz,boolean,timestamptz)|0269 drop"
   "screening_v2.whatsapp_natural_ack_code(uuid,boolean,timestamptz)|0269 drop"
   "screening_v2.commit_phone_question_boundary(uuid,text,integer,text,jsonb,text,timestamptz)|0269 drop"

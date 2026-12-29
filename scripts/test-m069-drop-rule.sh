@@ -72,9 +72,9 @@ begin
   end if;
   a := _m069.call(e, 'initial', _m069.at(0)); s := _m069.agree(a, _m069.at(0, 30), 9);
   perform _m069.said(s, false); perform _m069.pos(s, p_pos);
-  insert into screening_v2.whatsapp_threads (application_link_id, candidate_id, lane, recipient_sha256,
+  insert into screening_v2.whatsapp_threads (application_link_id, candidate_id, lane, recipient_sha256, last_inbound_at,
                                              last_outbound_at, last_activity_at, created_at, updated_at)
-  select g.application_link_id, g.candidate_id, 'warm', screening_v2.sha256_hex(c.phone_e164), _m069.at(-1), _m069.at(-1), _m069.at(-1), _m069.at(-1)
+  select g.application_link_id, g.candidate_id, 'warm', screening_v2.sha256_hex(c.phone_e164), _m069.at(0, 302), _m069.at(-1), _m069.at(-1), _m069.at(-1), _m069.at(-1)
     from screening_v2.phone_engagements g join screening_v2.candidates c on c.id = g.candidate_id where g.id = e;
 end;
 $$;
@@ -118,6 +118,10 @@ begin
   elsif p_pair = 'drop,tap' then
     perform _m069.chk(p_pair || ' kept', s = 'in_progress' and a.drop_rule = 'next_day' and e.state = 'eligible'
       and e.next_eligible_at in (_m069.tomorrow(_m069.at(0)), _m069.at(0, 302)), _m069.st(e.id));
+    -- Whichever came first, the request is honoured: at once, or by the follow-ups of the next moment.
+    perform screening_v2.whatsapp_tap_followups(_m069.at(0, 303), 20);
+    perform _m069.chk(p_pair || ' they get their call', screening_v2.phone_due_row_dialable(e.id, _m069.at(0, 304))
+      and exists (select 1 from screening_v2.whatsapp_threads t where t.tap_engagement_id = e.id and t.tap_outcome = 'stamped' and t.tap_in_call_at is null), _m069.st(e.id));
   elsif p_pair = 'drop,ring' then
     perform _m069.chk(p_pair || ' kept', s = 'in_progress' and a.drop_rule = 'next_day' and e.terminal_at is null, _m069.st(e.id));
   elsif p_pair = 'drop,reclaim' then

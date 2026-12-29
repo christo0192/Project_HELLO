@@ -27,6 +27,7 @@ const REDECLARED = [
   'finalize_phone_partial_sessions', 'sweep_phone_stranded_recordings', 'work_probe_phone',
   'reclaim_phone_attempt_leases', 'apply_phone_event',
   'confirm_candidate_voice_callback', 'schedule_phone_appointment', 'phone_callback_press', 'stamp_phone_attempt_dial', 'whatsapp_tap_press',
+  'whatsapp_tap_followups',
   'whatsapp_book_check', 'whatsapp_natural_ack_code', 'commit_phone_question_boundary',
   'commit_phone_question_boundary_with_coverage',
 ];
