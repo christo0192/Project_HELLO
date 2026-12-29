@@ -18,7 +18,7 @@ the repository.
    `docker build -t hello-voice:local app/voice-livekit`.
 5. **Run with runtime env injection** (never committed values): prefer managed
    Infisical machine identity; otherwise a root-only EnvironmentFile.
-6. **Validate**: `id` is non-root; `python agent.py start` connects to the
+6. **Validate**: `id` is non-root; `python worker_main.py start` connects to the
    LiveKit project; sessions start/end; stop drains within the configured
    `LIVEKIT_WORKER_DRAIN_SEC`.
 7. **Budget**: billing alarms at the ceiling; record observed cost.

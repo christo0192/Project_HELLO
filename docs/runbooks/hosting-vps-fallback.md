@@ -49,7 +49,7 @@ credentials. All concrete values are PENDING owner selection.
 4. Place the container image (built from `app/voice-livekit`) on the host.
 5. Inject runtime environment from managed Infisical (machine identity) or a
    root-only EnvironmentFile — never in the repository or image.
-6. Validate: non-root identity, `python agent.py start` connects to the LiveKit
+6. Validate: non-root identity, `python worker_main.py start` connects to the LiveKit
    project, sessions begin/end, drain on stop is observed.
 7. Enforce the monthly ceiling with provider billing alarms; document observed
    cost.

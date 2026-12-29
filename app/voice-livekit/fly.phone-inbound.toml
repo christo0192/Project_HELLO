@@ -23,7 +23,7 @@ kill_timeout = 300
 [build]
   dockerfile = "Dockerfile"
 
-# The image's own command starts agent.py; this app starts the entry file that can sleep.
+# The image's own command starts worker_main.py; this app starts the entry file that can sleep.
 [experimental]
   entrypoint = ["python", "phone_inbound_worker.py", "start"]
 

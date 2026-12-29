@@ -20,7 +20,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -102,20 +102,25 @@ await checkAsync("Dockerfile contract", async () => {
   assert.match(dockerfile, /USER 1000:1000/);
   assert.match(dockerfile, /groupadd --gid 1000 agent/);
   assert.match(dockerfile, /useradd --uid 1000 --gid 1000/);
-  assert.match(dockerfile, /ENTRYPOINT \["python", "agent\.py", "start"\]/);
+  assert.match(dockerfile, /^ENTRYPOINT \["python", "worker_main\.py", "start"\]$/m);
   assert.doesNotMatch(dockerfile, /"dev"/);
   assert.doesNotMatch(dockerfile, /"console"/);
   assert.doesNotMatch(dockerfile, /^[ \t]*HEALTHCHECK/m);
   assert.doesNotMatch(dockerfile, /COPY \. \./);
   assert.doesNotMatch(dockerfile, /COPY .*\.env/);
   assert.match(dockerfile, /--no-cache-dir/);
-  assert.match(dockerfile, /PYTHONPYCACHEPREFIX/);
+  // The image ships compiled Python. PYTHONPYCACHEPREFIX also moves where Python
+  // READS compiled files from, so setting it makes every start compile again.
+  assert.doesNotMatch(dockerfile, /^(?!\s*#).*PYTHONPYCACHEPREFIX/m);
+  assert.match(dockerfile, /PYTHONDONTWRITEBYTECODE=1/);
+  assert.match(dockerfile, /^RUN python -m compileall -q -f --invalidation-mode unchecked-hash \/app$/m);
   // The worker sources must land in the interpreter's search path. A COPY to
   // any other destination ships every module and still dies at startup with
   // the PR102 `ModuleNotFoundError`, so the destination is pinned here as well
   // as being resolved by scripts/docker_import_closure.py.
   assert.match(dockerfile, /^WORKDIR \/app$/m);
   assert.match(dockerfile, /^COPY agent\.py .*\.\/$/m);
+  assert.match(dockerfile, /^COPY worker_main\.py \.\/$/m);
   // The EFFECTIVE final WORKDIR — a later `WORKDIR` in the runtime stage would
   // leave the modules in /app and start the interpreter elsewhere, which is
   // why "a WORKDIR /app line exists" is not the property worth asserting.
@@ -125,8 +130,8 @@ await checkAsync("Dockerfile contract", async () => {
 });
 check("Dockerfile production command is start (not dev)", async () => {
   const dockerfile = await read("app/voice-livekit/Dockerfile");
-  assert.match(dockerfile, /python", "agent\.py", "start"/);
-  assert.doesNotMatch(dockerfile, /python", "agent\.py", "dev"/);
+  assert.match(dockerfile, /python", "worker_main\.py", "start"/);
+  assert.doesNotMatch(dockerfile, /python", "worker_main\.py", "dev"/);
 });
 
 // ── .dockerignore ─────────────────────────────────────────────────────────
@@ -252,6 +257,109 @@ await checkAsync("validate-container rejects non-== pins", async () => {
   });
 });
 
+// ── validate-container --docker: does a job process start? ────────────────
+// No Docker here: a stand-in on PATH answers like a healthy image and shows
+// one log per started container, so only the script's own judgement is tested.
+const STAND_IN_DOCKER = `#!/usr/bin/env bash
+dir="$(dirname "$0")"
+echo "$*" >>"$dir/calls"
+case "$1 $* " in
+  "run "*" -d "*)
+    case "$*" in
+      *":/app/worker_main.py:ro"*) lane=control ;;
+      *" --entrypoint python "*" phone_inbound_worker.py start") lane=inbound ;;
+      *PHONE_AGENT_NAME*) lane=phone ;;
+      *) lane=browser ;;
+    esac
+    echo "$lane" >"$dir/running" ;;
+  "run "*" -u "*) echo 1000 ;;
+  "run "*PYTHONPYCACHEPREFIX*) exit 1 ;;
+  "inspect "*) echo "$(cat "$dir/$(cat "$dir/running").state" 2>/dev/null || echo running) (exit code 3)" ;;
+  "logs "*) cat "$dir/$(cat "$dir/running").log" ;;
+  "rm "*) rm -f "$dir/running" ;;
+esac
+`;
+const sdkLine = (message, extra = "") =>
+  `{"message": "${message}", "level": "INFO", "name": "livekit.agents", "pid": 41${extra}}\n`;
+const JOB_READY = sdkLine("process initialized", ', "elapsed_time": 0.6');
+const NOT_READY =
+  sdkLine("process initialized", ', "inference": true, "elapsed_time": 0.6') +
+  sdkLine("timed out waiting for idle processes to initialize") +
+  sdkLine("registered worker");
+const PARKED = JOB_READY + "phone_inbound inbound_loaded s=5.1\nphone_inbound inbound_parked sockets=0\n";
+const IMPORT_HALTED =
+  "ModuleNotFoundError: import of agent halted; None in sys.modules\n" + NOT_READY;
+
+async function checkStarts(files, fn) {
+  const healthy = { "browser.log": JOB_READY, "phone.log": JOB_READY, "inbound.log": PARKED, "control.log": IMPORT_HALTED };
+  await withFixture({ docker: STAND_IN_DOCKER, ...healthy, ...files }, async (fixture) => {
+    await chmod(path.join(fixture, "docker"), 0o755);
+    const result = spawnSync("bash", [CONTAINER_VALIDATOR, "--docker"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${fixture}${path.delimiter}${process.env.PATH}`,
+        VOICE_START_LIMIT_SEC: "2",
+      },
+    });
+    const calls = (await readFile(path.join(fixture, "calls"), "utf8")).trim().split("\n");
+    const starts = calls.filter((call) => call.startsWith("run -d "));
+    assert.equal(starts.length, 4, calls.join("\n"));
+    for (const start of starts) assert.match(start, / --network none /);
+    assert.match(calls.at(-1), /^rm -f /, "a started container must always be removed");
+    await assert.rejects(readFile(path.join(fixture, "running")), "no container may stay");
+    fn(result, result.stdout + result.stderr);
+  });
+}
+
+await checkAsync("validate-container --docker passes when every start command gets a job process ready", async () => {
+  await checkStarts({}, (result, output) => {
+    assert.equal(result.status, 0, output);
+    assert.match(output, /PASS {2}browser lane: the ENTRYPOINT gets a job process ready/);
+    assert.match(output, /PASS {2}phone lane: the ENTRYPOINT gets a job process ready/);
+    assert.match(output, /PASS {2}inbound server: its start command gets a job process ready and parks/);
+    assert.match(output, /PASS {2}control: the start check fails when agent cannot be imported/);
+  });
+});
+
+await checkAsync("validate-container --docker rejects a worker without a job process, whatever it registers", async () => {
+  await checkStarts({ "browser.log": NOT_READY, "phone.log": "still loading\n" }, (result, output) => {
+    assert.notEqual(result.status, 0, output);
+    assert.match(output, /FAIL {2}browser lane/);
+    assert.match(output, / {2}\| .*timed out waiting for idle processes/);
+    assert.match(output, /no job process was ready within 2 s/);
+    assert.match(output, / {2}\| still loading/);
+    assert.match(output, /FAIL {2}phone lane/);
+  });
+});
+
+await checkAsync("validate-container --docker rejects an inbound server that never parks or starts over", async () => {
+  await checkStarts({ "inbound.log": JOB_READY + "phone_inbound inbound_loaded s=5.1\n" }, (result, output) => {
+    assert.notEqual(result.status, 0, output);
+    assert.match(output, /no job process was ready within 2 s/);
+    assert.match(output, /FAIL {2}inbound server/);
+  });
+  const again = "phone_inbound inbound_reload n=1 code=1 faults=1\n";
+  await checkStarts({ "inbound.log": "ModuleNotFoundError: No module named 'phone'\n" + again }, (result, output) => {
+    assert.notEqual(result.status, 0, output);
+    assert.match(output, /the inbound server's worker ended before it was parked/);
+    assert.match(output, / {2}\| ModuleNotFoundError/);
+  });
+});
+
+await checkAsync("validate-container --docker reports a worker that ends, and a control that proves nothing", async () => {
+  await checkStarts({ "phone.log": "boom\n", "phone.state": "exited", "control.log": JOB_READY }, (result, output) => {
+    assert.notEqual(result.status, 0, output);
+    assert.match(output, /the worker ended by itself: exited \(exit code 3\)/);
+    assert.match(output, / {2}\| boom/);
+    assert.match(output, /FAIL {2}control: the start check passed although agent cannot be imported/);
+  });
+  await checkStarts({ "control.log": NOT_READY }, (result, output) => {
+    assert.notEqual(result.status, 0, output);
+    assert.match(output, /FAIL {2}control: the start check failed, but not because of the import/);
+  });
+});
+
 // ── import→COPY closure validator (the PR102 defect class) ────────────────
 // A valid multi-stage Dockerfile parameterized only by its worker-source COPY
 // line, so these fixtures isolate the closure rule from every other contract.
@@ -292,6 +400,21 @@ await checkAsync("validate-container passes when COPY covers the import closure 
     const result = spawnSync("bash", [CONTAINER_VALIDATOR, fixture], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr || result.stdout);
     assert.match(result.stdout, /import closure/);
+  });
+});
+
+await checkAsync("validate-container rejects PYTHONPYCACHEPREFIX (it hides the image's compiled files)", async () => {
+  await withFixture({
+    ...closureBaseFiles,
+    // The same green fixture as above, plus the one setting.
+    "Dockerfile": closureDockerfile("COPY agent.py helper.py ./")
+      .replace("WORKDIR /app\n", "ENV PYTHONPYCACHEPREFIX=/tmp/pycache\nWORKDIR /app\n"),
+    "agent.py": "import helper\n",
+    "helper.py": "X = 1\n",
+  }, async (fixture) => {
+    const result = spawnSync("bash", [CONTAINER_VALIDATOR, fixture], { encoding: "utf8" });
+    assert.notEqual(result.status, 0, "PYTHONPYCACHEPREFIX must be rejected");
+    assert.match(result.stderr, /must not set PYTHONPYCACHEPREFIX/);
   });
 });
 
