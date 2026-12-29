@@ -74,13 +74,15 @@ both "$(drop 0 livekit_webhook)" "$(answer9 1)" "R2 hang-up first"; echo "     t
 run 3,12,0; echo "     two days on: $(state)"
 say "R2 hang-up first: one score at the most" $(ask "select _m9.scores('$E') <= 1") "$(state)"
 [ $MODE = rule ] && say "R2 hang-up first: the late last answer leaves nothing to ask, so nobody rings" $(ask "select _m9.calls('$E') = '1/10:00'") "$(state)"
+# chat <story> <two applications?>: a story with the chat on; the line went at 10:01:42, we hear of it at 10:05.
+chat() { ask "insert into _m9.story (name, beh, wa, two) values ('$1', '{drop:2,drop:3,drop:3,drop:3}', true, $2)" >/dev/null; fresh "$1" "{}"; incall 2; }
 echo "== R3 the hang-up and a WhatsApp tap at the same moment"
-fresh R3a "{drop:2,drop:3,drop:3,drop:3}"; incall 2; ask "select _m9.thread('$E', _m9.d(1,9,0))" >/dev/null; T=$(ask "select id from screening_v2.whatsapp_threads w join _m9.fx f on f.link = w.application_link_id where f.eng = '$E'")
+chat R3a false; ask "select _m9.thread('$E', _m9.d(1,9,0))" >/dev/null; T=$(ask "select id from screening_v2.whatsapp_threads w join _m9.fx f on f.link = w.application_link_id where f.eng = '$E'")
 both "$(drop 0 livekit_webhook)" "screening_v2.whatsapp_tap_press('$T', _m9.d(1,10,5,2))" "R3 hang-up first"; echo "     then: $(state)"
 run 1,10,20; echo "     a quarter of an hour on: $(state)"
 [ $MODE = rule ] && { say "R3 hang-up first: the person who asked gets exactly one call now" $(ask "select count(*) = 1 from _m9.log where eng = '$E' and what = 'we called' and at > _m9.d(1,10,5) and req = 'wa_tap'") "$(state)"
   say "R3 hang-up first: and nothing besides it" $(ask "select count(*) = 1 from _m9.log where eng = '$E' and what = 'we called' and at > _m9.d(1,10,5)") "$(state)"; }
-fresh R3b "{drop:2,drop:3,drop:3,drop:3}"; incall 2; ask "select _m9.thread('$E', _m9.d(1,9,0))" >/dev/null; T=$(ask "select id from screening_v2.whatsapp_threads w join _m9.fx f on f.link = w.application_link_id where f.eng = '$E'")
+chat R3b false; ask "select _m9.thread('$E', _m9.d(1,9,0))" >/dev/null; T=$(ask "select id from screening_v2.whatsapp_threads w join _m9.fx f on f.link = w.application_link_id where f.eng = '$E'")
 both "screening_v2.whatsapp_tap_press('$T', _m9.d(1,10,5,0))" "$(drop 1 livekit_webhook)" "R3 tap first"; echo "     then: $(state)"
 run 1,21,0; echo "     evening: $(state)"
 [ $MODE = rule ] && say "R3 tap first: at the most one more call that day, and the person is not lost" $(ask "select (select count(*) from _m9.log where eng = '$E' and what = 'we called') <= 2 and (_m9.e('$E')).terminal_at is null") "$(state)"
@@ -133,8 +135,6 @@ if [ $MODE = rule ]; then
   done; done
 fi
 echo "== R5 to R8 (29 Dec): the hang-up we hear of late, against what they write on WhatsApp"
-# chat <story> <two applications?>: a story with the chat on; the line went at 10:01:42, we hear of it at 10:05.
-chat() { ask "insert into _m9.story (name, beh, wa, two) values ('$1', '{drop:2,drop:3,drop:3,drop:3}', true, $2)" >/dev/null; fresh "$1" x; incall 2; }
 wrote() { echo "_m9.say('$E', _m9.d(1,10,$1), '$2')"; }
 reads() { ask "select _m9.reads('$E')"; }
 one() { run 1,20,0; echo "     evening: $(state), read: $(reads)"

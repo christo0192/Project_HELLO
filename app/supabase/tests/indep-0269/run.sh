@@ -45,7 +45,7 @@ case $MODE in
     cat "$OUT/with.txt"
     lines=$(grep -c . "$OUT/with.txt"); stories=$(grep . "$OUT/with.txt" | cut -d' ' -f1 | sort -u | wc -l)
     differ=$(diff "$OUT/before.txt" "$OUT/with.txt" | grep -c '^[<>]'); broke=$(grep -c ERROR "$OUT/with.txt")
-    diff "$OUT/before.txt" "$OUT/with.txt" | cut -c1-900 | head -60
+    [ "$differ" = 0 ] || python3 differ.py "$OUT/before.txt" "$OUT/with.txt"
     log "TOTAL: $lines lines, $stories stories, $differ lines differ, $broke stories broke"
     [ "$lines" -gt 0 ] && [ "$differ" = 0 ] && [ "$broke" = 0 ] ;;
   races)

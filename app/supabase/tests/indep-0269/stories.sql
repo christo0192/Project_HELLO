@@ -392,8 +392,8 @@ begin
   select * into f from _m9.fx where eng = p_eng;
   select id into v from screening_v2.whatsapp_threads where application_link_id = f.link;
   if v is null then
-    insert into screening_v2.whatsapp_threads (application_link_id, candidate_id, lane, recipient_sha256, last_outbound_at, last_activity_at, created_at, updated_at)
-    values (f.link, f.cand, 'warm', _m9.dig(f.phone), t, t, t, t) returning id into v;
+    insert into screening_v2.whatsapp_threads (id, application_link_id, candidate_id, lane, recipient_sha256, last_outbound_at, last_activity_at, created_at, updated_at)
+    values (_m9.id('thread', f.tag), f.link, f.cand, 'warm', _m9.dig(f.phone), t, t, t, t) returning id into v;
   end if;
   return v;
 end;
@@ -919,26 +919,26 @@ begin
 end;
 $$;
 create function _m9.rows(p_eng uuid) returns text language sql volatile as $$
-  with f as (select * from _m9.fx where eng = p_eng), g as (select id from screening_v2.phone_engagements where application_link_id in (select link from f union all select _m9.id('link2', tag) from f)), x(o, l) as (
-    select 1, 'person ' || jsonb_strip_nulls(to_jsonb(e))::text from screening_v2.phone_engagements e where e.id in (select id from g)
-    union all select 2, 'call ' || a.attempt_seq || ' ' || jsonb_strip_nulls(to_jsonb(a) - 'drop_rule' - 'lease_token')::text from screening_v2.phone_call_attempts a where a.engagement_id in (select id from g)
-    union all select 3, 'interview ' || lpad((extract(epoch from s.started_at))::text, 20) || (to_jsonb(s))::text from screening_v2.call_sessions s where s.candidate_id = (select cand from f)
-    union all select 4, 'booking ' || lpad((extract(epoch from p.created_at))::text, 20) || (to_jsonb(p))::text from screening_v2.phone_appointments p where p.engagement_id in (select id from g)
-    union all select 5, 'score ' || lpad((extract(epoch from q.created_at))::text, 20) || (to_jsonb(q))::text from screening_v2.assessments q where q.candidate_id = (select cand from f)
-    union all select 6, 'thread ' || jsonb_strip_nulls(to_jsonb(w))::text from screening_v2.whatsapp_threads w where w.application_link_id in (select link from f union all select _m9.id('link2', tag) from f)
-    union all select 7, 'inbound ' || lpad((extract(epoch from i.created_at))::text, 20) || (to_jsonb(i))::text from screening_v2.phone_inbound_calls i where i.caller_sha256 = _m9.dig((select phone from f))
-    union all select 8, 'events ' || ev.event_type || ' applied=' || ev.applied || ' ' || coalesce(ev.ignored_reason, '-') || ' x' || count(*) from screening_v2.phone_call_events ev where ev.engagement_id in (select id from g) group by ev.event_type, ev.applied, ev.ignored_reason
-    union all select 9, 'audit ' || a.action || ' ' || a.result || ' ' || coalesce(a.metadata ->> 'reason', '-') || ' x' || count(*) from screening_v2.audit_events a
+  with f as (select * from _m9.fx where eng = p_eng), g as (select id from screening_v2.phone_engagements where application_link_id in (select link from f union all select _m9.id('link2', tag) from f)), x(o, k, l) as (
+    select 1, e.application_link_id::text || lpad(e.cycle_number::text, 4, '0'), 'person ' || jsonb_strip_nulls(to_jsonb(e))::text from screening_v2.phone_engagements e where e.id in (select id from g)
+    union all select 2, to_char(a.admitted_at at time zone 'UTC', 'YYYYMMDDHH24MISSUS') || lpad(a.attempt_seq::text, 4, '0'), 'call ' || a.attempt_seq || ' ' || jsonb_strip_nulls(to_jsonb(a) - 'drop_rule' - 'lease_token')::text from screening_v2.phone_call_attempts a where a.engagement_id in (select id from g)
+    union all select 3, '', 'interview ' || lpad((extract(epoch from s.started_at))::text, 20) || (to_jsonb(s))::text from screening_v2.call_sessions s where s.candidate_id = (select cand from f)
+    union all select 4, '', 'booking ' || lpad((extract(epoch from p.created_at))::text, 20) || (to_jsonb(p))::text from screening_v2.phone_appointments p where p.engagement_id in (select id from g)
+    union all select 5, '', 'score ' || lpad((extract(epoch from q.created_at))::text, 20) || (to_jsonb(q))::text from screening_v2.assessments q where q.candidate_id = (select cand from f)
+    union all select 6, w.application_link_id::text, 'thread ' || jsonb_strip_nulls(to_jsonb(w))::text from screening_v2.whatsapp_threads w where w.application_link_id in (select link from f union all select _m9.id('link2', tag) from f)
+    union all select 7, '', 'inbound ' || lpad((extract(epoch from i.created_at))::text, 20) || (to_jsonb(i))::text from screening_v2.phone_inbound_calls i where i.caller_sha256 = _m9.dig((select phone from f))
+    union all select 8, '', 'events ' || ev.event_type || ' applied=' || ev.applied || ' ' || coalesce(ev.ignored_reason, '-') || ' x' || count(*) from screening_v2.phone_call_events ev where ev.engagement_id in (select id from g) group by ev.event_type, ev.applied, ev.ignored_reason
+    union all select 9, '', 'audit ' || a.action || ' ' || a.result || ' ' || coalesce(a.metadata ->> 'reason', '-') || ' x' || count(*) from screening_v2.audit_events a
       where a.target_id in (select p_eng::text union all select x.id::text from screening_v2.phone_call_attempts x where x.engagement_id = p_eng
         union all select x.id::text from screening_v2.phone_appointments x where x.engagement_id = p_eng union all select x.id::text from screening_v2.call_sessions x where x.candidate_id = (select cand from f)
         union all select (select cand from f)::text) group by a.action, a.result, a.metadata ->> 'reason'
-    union all select 10, 'job ' || j.name || ' ' || j.status || ' x' || count(*) from screening_v2.job_queue j
+    union all select 10, '', 'job ' || j.name || ' ' || j.status || ' x' || count(*) from screening_v2.job_queue j
       where strpos(j.payload::text, p_eng::text) > 0 or exists (select 1 from screening_v2.phone_call_attempts x where x.engagement_id = p_eng and strpos(coalesce(j.dedup_key, '') || j.payload::text, x.id::text) > 0)
          or exists (select 1 from screening_v2.call_sessions x where x.candidate_id = (select cand from f) and strpos(coalesce(j.dedup_key, ''), x.id::text) > 0) group by j.name, j.status)
-  select string_agg(l, E'\n' order by o, l) from (select o, l from x
-    union all select 11, 'message ' || lpad((extract(epoch from m.created_at))::text, 20) || ' ' || m.purpose || ' ' || coalesce(m.reply_code, '-') || ' ' || m.status || ' sent ' || coalesce(m.sent_at::text, '-')
+  select string_agg(l, E'\n' order by o, k, l) from (select o, k, l from x
+    union all select 11, '', 'message ' || lpad((extract(epoch from m.created_at))::text, 20) || ' ' || m.purpose || ' ' || coalesce(m.reply_code, '-') || ' ' || m.status || ' sent ' || coalesce(m.sent_at::text, '-')
       from screening_v2.whatsapp_messages m where m.recipient_sha256 = _m9.dig((select phone from f))
-    union all select 12, 'round ' || q.request_id || ' ' || q.source || ' ' || coalesce(q.reason, '-') from screening_v2.phone_rescreen_requests q where q.new_engagement_id in (select id from g)) y;
+    union all select 12, (select lpad(n.cycle_number::text, 4, '0') from screening_v2.phone_engagements n where n.id = q.new_engagement_id), 'round ' || q.request_id || ' ' || q.source || ' ' || coalesce(q.reason, '-') from screening_v2.phone_rescreen_requests q where q.new_engagement_id in (select id from g)) y;
 $$;
 create function _m9.trace_story(p_name text) returns void language plpgsql as $$
 declare e uuid; v text := ''; m text; c text; dd integer; w text; now_ text; before text;
