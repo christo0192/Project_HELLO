@@ -291,12 +291,12 @@ class TestTheRepliesTool(unittest.TestCase):
         spec = json.loads(replies.REPLY_ROWS.read_text(encoding="utf-8"))
         jobs = {name: [j for j in replies.asked_jobs(spec) if j["set"] == name]
                 for name in ("rounds", "rounds_missed", "rounds_off")}
-        self.assertEqual({len(x) for x in jobs.values()}, {17})
+        self.assertEqual({len(x) for x in jobs.values()}, {25})
         self.assertEqual({name: {(j["reading"][0], j["reader"]) for j in x} for name, x in jobs.items()},
                          {"rounds": {("question", "on")}, "rounds_missed": {("no", "on")}, "rounds_off": {("no", "off")}})
         for job in jobs["rounds"]:
             row, role = job["row"], job["role"]
-            named = [bool(re.search(r"\bround|\bAfter this call\b", text)) for text in (role["text"], role.get("guidance", ""))]
+            named = [bool(re.search(r"\bround|\bAfter this call\b|\nHiring process: ", text)) for text in (role["text"], role.get("guidance", ""))]
             self.assertEqual(named, [row["where"] == "text", row["where"] == "notes"], row["id"])
         for where in ("text", "nowhere", "notes"):
             self.assertEqual({j["row"]["worded_as_question"] for j in jobs["rounds"] if j["row"]["where"] == where},
