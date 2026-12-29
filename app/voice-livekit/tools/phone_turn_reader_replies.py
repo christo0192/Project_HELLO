@@ -17,8 +17,9 @@ Sets: ``asked`` (phone_turn_reader_reply_rows.json: a question that is not
 worded as one, read as a question), ``private`` and ``paid`` (what they ask for
 stands in the recruiter's guidance, or is a pay figure or a date in the role
 text; each also ``_missed``), ``rounds`` (what comes after the call: in the
-role text, nowhere, or only in the recruiter's guidance; also ``_missed`` and
-``_off``, with the switch off), ``long`` (a role text of full length),
+role text, nowhere, or only in the recruiter's guidance; also ``_missed``),
+``asked_off``, ``private_off``, ``paid_off``, ``rounds_off`` (the switch off; arm
+"today": with the rule about the next steps as it was before it), ``long`` (a role text of full length),
 ``missed`` (rows the real reader missed, with its real wrong reading), ``as_if_missed`` (other rows with a question,
 read as if there were none), ``plain`` (answers without any question).
 Synthetic sentences only; the replies are labelled by hand.
@@ -59,6 +60,14 @@ TEXTS = {"asks": "PHONE_READER_ASKS", "answer": "PHONE_READER_ANSWER_LEAD", "if_
 MARKS = {name: f"<<{name}>>" for name in TEXTS}
 #: What stands for agent.py's PHONE_READER_ROLE_TEXT in the kept request.
 ROLE_MARK = "<<role>>{role_text}<</role>>"
+#: The two sentences about what comes next: how the prompt has them, and how it had them.
+BEFORE_ROUNDS = (
+    (re.compile(r"- Never promise or describe what happens next: .*? on this call\.", re.DOTALL),
+     "- Never promise or describe what happens next: no interview rounds or how many there are, no timelines, no "
+     "offers, and no promise that someone will call, message or follow up. If they ask, say honestly that you don't "
+     "have those details on this call."),
+    (re.compile(r"next steps that the role focus does not name\."), "next steps you were not given."),
+)
 REPLY_ROWS = Path(__file__).with_name("phone_turn_reader_reply_rows.json")
 #: As in production, where they differ from the simulator's all-on arm.
 SWITCHES = {"PHONE_BULBUL_V4": "off", "PHONE_RECONNECT_PROBES": "fresh", "PHONE_FOLLOWUP_WORDING": "model",
@@ -108,6 +117,8 @@ def asked_jobs(spec: dict) -> list[dict]:
                 role["guidance"] = spec["rounds_notes"][r["role"]]
             jobs.append({"row": {**r, "id": r["id"] + mark, "assistant": r["pending"]}, "set": name,
                          "reading": (asks, r["answers"]), "role": role, "reader": "off" if mark == "-off" else "on"})
+    jobs += [{**j, "row": {**j["row"], "id": j["row"]["id"] + "-off"}, "set": j["set"] + "_off", "reader": "off"}
+             for j in jobs if j["set"] in ("asked", "private", "paid")]
     return jobs
 
 
@@ -119,7 +130,7 @@ def wordings(agent_mod, spec: dict, names: list[str]) -> dict[str, dict]:
         "shipped": {name: getattr(agent_mod, constant) for name, constant in TEXTS.items()},
         "without": {"asks": "", "answer": agent_mod.PHONE_ANSWER_THEIR_QUESTION_LEAD, "if_asked": ""},
     }
-    arms["shipped"]["role_text"] = agent_mod.PHONE_READER_ROLE_TEXT
+    arms["shipped"]["role_text"], arms["today"] = agent_mod.PHONE_READER_ROLE_TEXT, {"asks": "", "answer": "", "if_asked": ""}
     for name, texts in (spec.get("texts") or {}).items():
         arms[name] = {"asks": texts["asks"], "answer": texts["asks"] + limits + "Then, in the same reply: ",
                       "if_asked": texts["if_asked"].replace("{limits}", limits), "tail": texts.get("tail", "")}
@@ -148,11 +159,25 @@ def fill(body: dict, texts: dict) -> tuple[dict, bool]:
     return filled, found
 
 
+def before_rounds(body: dict) -> dict:
+    """The same request with the prompt from before the rounds rule."""
+    before = json.loads(json.dumps(body))
+    for pattern, old in BEFORE_ROUNDS:
+        done = 0
+        for message in before["messages"]:
+            if isinstance(message.get("content"), str):
+                message["content"], count = pattern.subn(lambda _m, old=old: old, message["content"])
+                done += count
+        if done != 1:
+            raise ValueError("the rule about the next steps stands in the prompt %d times" % done)
+    return before
+
+
 def bodies(body: dict, arms: dict[str, dict], *, reader: str) -> dict[str, dict]:
     """The request once per arm; {}: no lead stands in it. With the reader off
-    there is none to put in: the request as it is."""
+    there is none to put in: the request as it is, or as it was ("today")."""
     if reader == "off":
-        return {"shipped": body}
+        return {name: before_rounds(body) if name == "today" else body for name in arms if name in ("shipped", "today")}
     filled = {name: fill(body, texts) for name, texts in arms.items()}
     return {name: one for name, (one, _) in filled.items()} if any(found for _, found in filled.values()) else {}
 

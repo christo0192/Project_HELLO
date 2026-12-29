@@ -303,6 +303,30 @@ class TestTheRepliesTool(unittest.TestCase):
 
     def test_a_reply_with_the_reader_off_has_one_request_as_it_is(self):
         self.assertEqual(replies.bodies({"m": 1}, {"shipped": {}, "without": {}}, reader="off"), {"shipped": {"m": 1}})
+        jobs = {name: [j for j in replies.asked_jobs(json.loads(replies.REPLY_ROWS.read_text(encoding="utf-8")))
+                       if j["set"] == name] for name in ("asked", "asked_off", "private_off", "paid_off")}
+        self.assertEqual({name: len(x) for name, x in jobs.items()},
+                         {"asked": 48, "asked_off": 48, "private_off": 16, "paid_off": 10})
+        self.assertEqual({j["reader"] for name, x in jobs.items() if name != "asked" for j in x}, {"off"})
+        self.assertEqual([j["role"] for j in jobs["asked"]], [j["role"] for j in jobs["asked_off"]])
+        self.assertTrue(all(j["role"]["guidance"] for j in jobs["private_off"]))
+
+    def test_the_prompt_as_it_was_before_the_rounds_rule(self):
+        import phone_warm_facts
+        import prompting
+        from tests.test_m036_warm_facts import ROUNDS_RULE
+
+        now = phone_warm_facts.PHONE_WARM_FACTUAL_TEXT + prompting._PHONE_WARM_FACTUAL_LINES["promises"][1]
+        body = {"messages": [{"role": "system", "content": now}, {"role": "user", "content": "hello"}]}
+        before = replies.bodies(body, {"today": {}}, reader="off")["today"]["messages"]
+        for new, old in ROUNDS_RULE:
+            now = now.replace(new, old)
+        self.assertEqual([m["content"] for m in before], [now, "hello"])
+        self.assertIn(ROUNDS_RULE[0][0], body["messages"][0]["content"])  # the kept request itself is not touched
+        with self.assertRaises(ValueError):
+            replies.bodies({"messages": [{"role": "system", "content": "another prompt"}]}, {"today": {}}, reader="off")
+
+    def test_another_line_of_the_reader(self):
         self.assertEqual(replies.bodies({"messages": []}, {"shipped": {}}, reader="on"), {})
 
     def test_what_a_reply_costs(self):
