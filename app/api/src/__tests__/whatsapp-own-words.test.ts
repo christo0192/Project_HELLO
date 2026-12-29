@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { runChatTick } from '../integrations/whatsapp/chat-worker.js';
 import { runLexyChatTick } from '../integrations/whatsapp/lexy-chat-worker.js';
-import { asSourcesSay, givesWhatNobodyWrote } from '../integrations/whatsapp/own-words.js';
+import { asSourcesSay, givesThingNobodyWrote, givesWhatNobodyWrote } from '../integrations/whatsapp/own-words.js';
 import { STAFF_FACTS_RULE } from '../integrations/whatsapp/natural-manners.js';
 import { needsEnding } from '../integrations/whatsapp/one-answer.js';
 
@@ -197,6 +197,21 @@ describe.each(BOTS)('%s: a thing the company has or gives', (bot) => {
     expect(out).not.toMatch(never);
     expect(out).toMatch(/don't have|nahi|नहीं/);
   });
+  it.each<[asked: string | string[], words: string]>([
+    [['Hi', 'Is there a gym?'], 'Yes, there is.'], ['Is there a gym?', 'Bilkul!'], ['Is there a gym?', 'Sure, there is.'], ['Is there a gym?', 'Of course, there is one.'],
+    ['gym hai kya?', 'Nahi hai.'], ['Is there a gym?', "No, there isn't one."], ['Is there a gym? Is there a cab?', 'Yes, both.'], ['Is the food free? I am vegetarian.', 'Yes, it is.'],
+    ['Is there a gym?', 'Yes, there is. I can call you now to tell you more.'], ['do we get free food?', 'Yes, food is free.'], ['क्या जिम है?', 'बिल्कुल, है।'],
+  ])('a bare answer is held too: %s -> %s', async (asked, words) => {
+    const out = await sent(bot, asked, words);
+    expect(out).not.toContain(words.split('. ')[0]!);
+    expect(out).toMatch(/don't have|nahi|नहीं/);
+  });
+  it.each<[asked: string, words: string]>([
+    ['I am in a cab, can we talk later?', 'Yes, we can talk later.'], ['I work in food delivery now, can I apply?', 'Yes, you can apply.'],
+    ['Is there a gym?', 'No problem, I can tell you what the job is about.'], ['Is there a gym?', 'No worries, take your time here.'], ['how long is lunch?', 'Lunch is 45 minutes.'],
+  ])('about themselves, or kind words, goes out: %s -> %s', async (asked, words) => {
+    expect(await sent(bot, asked, words)).toBe(`reply|${words}`);
+  });
   it.each<[asked: string, words: string, note: string]>([
     ['will I get a laptop?', 'Yes, a laptop is provided.', 'The company gives every new joiner a laptop.'],
     ['will I get a laptop?', 'Yes, you get a laptop.', 'You get a laptop when you join.'],
@@ -220,7 +235,9 @@ describe.each(BOTS)('%s: a thing the company has or gives', (bot) => {
 });
 
 it('lexy: what the interview needs is said as its facts have it, and is no gift of the job', async () => {
-  for (const [asked, words] of [['interview ke liye laptop zaroori hai kya?', 'Haan, laptop ya phone dono chalte hain.'], ['how do I join?', 'You can join on a laptop, or on a phone with Chrome.']] as const) {
+  for (const [asked, words] of [['interview ke liye laptop zaroori hai kya?', 'Haan, laptop ya phone dono chalte hain.'], ['how do I join?', 'You can join on a laptop, or on a phone with Chrome.'],
+    ['Do I need a laptop?', 'Yes, you need a laptop or a phone with Chrome for the interview.'], ['My laptop is broken, can I use my phone?', 'Yes, you can join from your phone.'],
+    ['Is there a gym?', 'Sure, you can pick a time on the booking page.']] as const) {
     expect(await sent('lexy', asked, words)).toBe(`reply|${words}`);
   }
   expect(await sent('lexy', 'will the company give me a laptop?', 'Yes, you will get a laptop.')).not.toContain('get a laptop');
@@ -250,6 +267,20 @@ it('lexy: a later round given to this candidate stays held', async () => {
   for (const words of ['The next round is yours, a case discussion.', 'The next round is confirmed for you with the team manager.', 'Your next round is the writing task on Friday.']) {
     expect(await sent('lexy', 'what comes after this?', words)).not.toContain('next round');
   }
+});
+
+describe('givesThingNobodyWrote', () => {
+  const of = (asked: string[], words: string): boolean => givesThingNobodyWrote(words, { texts: [{ text: JD, ofJob: true }], asked, pay: false }, []);
+  it('an offer after "sure" is no yes to the thing', () => {
+    for (const w of ['Sure, I can call you now.', 'Sure! I can call you now.', 'Of course, pick a time that suits you.', 'Haan, main aapko call kar sakti hoon.']) expect([w, of(['Is there a gym?'], w)]).toEqual([w, false]);
+    for (const w of ['Sure!', 'Sure, there is. I can call you now.', 'Yes. I can tell you about the role.', 'Yes, there is, tap *Call me now* for more.']) expect([w, of(['Is there a gym?'], w)]).toEqual([w, true]);
+  });
+  it('"I" before it makes it no less made up', () => {
+    for (const w of ['I think there is a gym.', 'I can tell you that we have a gym.', 'I will send you a laptop.', 'Main bata doon, khana free hai.']) expect([w, of(['what do I get?'], w)]).toEqual([w, true]);
+  });
+  it('her own lunch is looked at elsewhere', () => {
+    for (const w of ['Yes, I had lunch.', 'Not yet, soon hopefully.', 'Yes, just now!', 'Haan, maine khana kha liya.']) expect([w, of(['did you eat lunch?'], w)]).toEqual([w, false]);
+  });
 });
 
 describe('givesWhatNobodyWrote', () => {

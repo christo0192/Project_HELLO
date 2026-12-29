@@ -176,18 +176,30 @@ const THINGS: readonly RegExp[] = [
   /\bwi[\s-]?fi\b|वाई[\s-]?फ़?ाई/iu,
   /\b(?:bonus(?:es)?|incentives?)\b|बोनस|इ(?:ं|न्)सेंटिव/iu,
   /\b(?:bonds?(?!\s+with)|service\s+agreement)\b|बॉन्ड|बॉण्ड|बांड/iu,
-  /\b(?:accommodation|hostel|relocation)\b|हॉस्टल/iu,
+  /\b(?:accommodation|hostel)\b|हॉस्टल/iu,
   /\b(?:provident\s+fund|pf|gratuity)\b|पीएफ/iu,
   /\buniforms?\b|यूनिफ़?ॉर्म/iu,
 ];
 /** Something is said to be there, to be given, to be needed or not to be there. */
-const HAS_OR_GIVES = /\b(?:has|have|had|there(?:'s|\s+is|\s+are|\s+isn't|\s+aren't)|offer(?:s|ed)?|provid\w+|gives?|given|gets?|got|comes?\s+with|includ\w+|cover(?:s|ed)?|available|free|needs?|needed|required?|necessary|arrang\w+|supports?|no|yes|yeah|yep|is|are|hai|hain|mil(?:ta|ti|te|ega|egi|enge)|det[aie]|denge|degi|hot[aie]|hoga|hogi|chahiye|zaroorat|zarurat|haan|nahi|nahin)\b|है|हैं|मिल|देत[ाीे]|होत[ाीे]|होग|चाहिए|ज़?रूरत|हाँ|हां|जी|नहीं/iu;
+const HAS_OR_GIVES = /\b(?:has|have|had|there(?:'s|\s+is|\s+are|\s+isn't|\s+aren't)|offer(?:s|ed)?|provid\w+|gives?|given|gets?|got|comes?\s+with|includ\w+|cover(?:s|ed)?|available|free|needs?|needed|required?|necessary|arrang\w+|supports?|sends?|no|yes|yeah|yep|is|are|hai|hain|mil(?:ta|ti|te|ega|egi|enge)|det[aie]|denge|degi|hot[aie]|hoga|hogi|chahiye|zaroorat|zarurat|haan|nahi|nahin)\b|है|हैं|मिल|देत[ाीे]|होत[ाीे]|होग|चाहिए|ज़?रूरत|हाँ|हां|जी|नहीं/iu;
 /** She says that she does not know, or speaks of the question itself; or the word is a trade ("insurance sales"). */
 const NO_CLAIM = /\b(?:details?|information|info|unknown|not\s+(?:sure|mentioned|listed|given|stated)|(?:doesn't|does\s+not)\s+(?:say|mention|list)|(?:don't|do\s+not|can't|cannot)\s+(?:know|say|confirm|tell|see)|whether|question|sawa+l|jaa?nka+ri|pata\s+nahin?|nahin?\s+pata|experience|background|worked|sector|industry|sales|anubhav)\b|जानकारी|डिटेल|विवरण|पता\s+नहीं|नहीं\s+पता|सवाल|अनुभव/iu;
-const SAYS_YES = /^\s*(?:yes|yeah|yep|haan|han|ji|jee|हाँ|हां|जी)(?![\p{L}\p{M}])/iu;
+/** The start of an answer, a yes or a no: "Sure, there is.", "Nahi hai." */
+const SAYS_YES = /^\s*(?:yes|yeah|yep|sure|absolutely|definitely|certainly|of\s+course|bil?kul|haan|han|ji|jee|no(?!\s+(?:problem|worr\w+|issue))|nope|nahin?|हाँ|हां|जी|बिल्कुल|बिलकुल|नहीं)(?![\p{L}\p{M}])/iu;
+/** The candidate speaks of themselves: "I am in a cab, can we talk later?" asks for no cab. */
+const OF_THEIRS = /\b(?:i\s+(?:am|was|have|had|do\s+not|don't|work\w*)|i'(?:m|ve)|my|hoon|hun|hu|mera|meri|mere)\b|हूँ|हूं|मेर[ाीे]/iu;
+/** They ask what SHE did: her own life is looked at elsewhere (small-talk.ts), and "I had lunch" gives nobody food. */
+const OF_HERS = /\b(?:did|have)\s+(?:you|u)\b|\b(?:you|u)\s+(?:had|ate|eaten)\b|\bhad\s+(?:your\s+)?(?:lunch|dinner|breakfast|food)\b|\bkha\s+l[iy]\w*|\bho\s+gay[ai]\b|खा\s+लि|हो\s+गया/iu;
+const HER_LIFE = /^(?!.*\b(?:there|we|company|office|you|aap\w*)\b).*(?:\bi\s+(?:just\s+|also\s+|already\s+)?(?:had|ate|have\s+(?:had|eaten)|came|got|was|am|do\s+not|don't)\b|\bi'(?:m|ve)\b|\bmy\b|\bfor\s+me\b|\bmaine\b|\bmain\s+(?:abhi|bhi)\b|मैंने)/iu;
+/** "Sure, I can call you now.", "Of course, pick a time.": an offer, not a yes to the thing they asked about. */
+const AN_OFFER = /\b(?:call(?:ing)?\s+you|call\s+(?:me|kar)|pick|choose|tap|book|slots?|(?:a|the|another|your)\s+time|time\s+set|talk\s+(?:later|now|tomorrow))\b|कॉल\s+कर|समय\s+चुन/iu;
+const SAYS_IT_IS = /\b(?:there\s+(?:is|are|isn't|aren't)|we\s+(?:have|do|don't)|it\s+(?:is|does|has)|hai|hain|mil(?:ta|ti|te|ega|egi))\b|है|मिल/iu;
+const MEAL_BREAK = /\b(?:lunch|dinner|tea|meal|food|snacks?)[\s-]*(?:breaks?|time|hours?)\b|लंच\s*(?:ब्रेक|टाइम)/giu;
+const TRADE = /\bfood\s+delivery\b|\binsurance\s+(?:compan\w+|jobs?|roles?|work|agents?|(?:ki|ka|mein)\s+(?:jobs?|kaam|role))\b|\b(?:public|own|better|best)\s+transport\b|\bkha+na\s+kha\w*|खाना\s+खा[\p{L}\p{M}]*|\byou(?:'re|\s+are)\s+in\s+a\s+cab\b/giu;
+const GIVEN = /\b(?:free|provid\w*|gives?|given|offer\w*|mil(?:ta|ti|te|ega|egi))\b|मिल|मुफ़?्त|फ्री/iu;
 /** To take part in the talk: what the interview needs is a source for that, not for what the job gives. */
 const TO_TAKE_PART = /\b(?:interviews?|calls?|join\w*|chrome|camera|google|meet|microphone)\b|कॉल|इंटरव्यू|जॉइन|ज्वाइन|कैमरा/iu;
-const NEEDED = /\b(?:needs?|needed|required?|necessary|chahiye|zaroor[iat]+|zarurat|zaruri)\b|चाहिए|ज़?रूर[ती]/iu;
+const NEEDED = /\b(?:needs?|needed|required?|necessary|compulsory|mandatory|must|chahiye|zaroor[iat]+|zarurat|zaruri)\b|चाहिए|ज़?रूर[ती]/iu;
 const FOR_THE_TALK = /\b(?:interviews?|(?:the|phone|this|our)\s+call|chrome|google\s+meet|meet\s+link|camera|microphone)\b|इंटरव्यू|कैमरा/iu;
 /**
  * "Yes, we have a gym", "You don't need a headset": a thing that no source names is made up, with a yes as with a no.
@@ -197,22 +209,29 @@ export function givesThingNobodyWrote(text: string, src: OwnSources, facts: read
   if (typeof text !== 'string') return false;
   const lines = sourceLines([...src.texts, ...facts.map((f) => ({ text: f, ofJob: false }))]);
   const written = (thing: RegExp, talk: boolean): boolean => lines.some((l) => {
-    const at = thing.test(l.text) ? l.text : thing.test(l.before.split('\n')[0]!) ? l.before.split('\n')[0]! : null;
+    const [t0, h0] = [l.text, l.before.split('\n')[0]!].map((x) => x.replace(MEAL_BREAK, ' ').replace(TRADE, ' ')) as [string, string];
+    const at = thing.test(t0) ? t0 : thing.test(h0) ? h0 : null;
     return at !== null && (talk || !FOR_THE_TALK.test(`${l.before.split('\n')[0]}\n${l.text}`));
   });
   const all = linesOf(text);
   for (const s of all) {
     if (s.endsWith('?')) continue;
     const talk = [s, ...src.asked.map(plain)].some((x) => TO_TAKE_PART.test(x) || NEEDED.test(x));
-    for (const c of s.split(CLAUSE)) {
-      if (NO_CLAIM.test(c) || !(HAS_OR_GIVES.test(c) || SAYS_YES.test(s))) continue;
+    for (const c0 of s.split(CLAUSE)) {
+      const c = c0.replace(MEAL_BREAK, ' ').replace(TRADE, ' ');
+      if (/\blunch\b|लंच/iu.test(c) && c.search(LENGTH) >= 0 && !GIVEN.test(c)) continue;
+      if (NO_CLAIM.test(c) || HER_LIFE.test(c) || !(HAS_OR_GIVES.test(c) || SAYS_YES.test(s))) continue;
       if (THINGS.some((t) => t.test(c) && !written(t, talk))) return true;
     }
   }
   // "जी, this role is ..." to "is there a gym?": the yes is the answer, whatever follows it.
-  const asked = src.asked.map(plain).filter((a) => THINGS.some((t) => t.test(a)));
-  return asked.length === 1 && src.asked.length === 1 && SAYS_YES.test(plain(text)) && !NO_CLAIM.test(plain(text))
-    && THINGS.some((t) => t.test(asked[0]!) && !written(t, TO_TAKE_PART.test(asked[0]!)));
+  const parts = src.asked.flatMap(linesOf).map((a) => a.replace(MEAL_BREAK, ' ').replace(TRADE, ' '));
+  const asked = parts.filter((a) => THINGS.some((t) => t.test(a)) && !OF_THEIRS.test(a) && !OF_HERS.test(a));
+  const others = parts.filter((a) => !asked.includes(a) && /\?|\b(?:what|how|where|when|which|who|is|are|do|does|can|kya|kab|kahan|kitn\w+)\b|क्या|कब|कहा|कितन/iu.test(a));
+  const talk = [plain(text), ...asked].some((x) => TO_TAKE_PART.test(x) || NEEDED.test(x));
+  const lead = /^\S+(?:\s+course)?[.!।]$/iu.test(all[0] ?? '') ? all.slice(0, 2).join(' ') : all[0] ?? '';
+  return asked.length > 0 && others.length === 0 && SAYS_YES.test(lead) && !NO_CLAIM.test(plain(text)) && !(AN_OFFER.test(lead) && !SAYS_IT_IS.test(lead))
+    && asked.every((a) => THINGS.some((t) => t.test(a) && !written(t, talk)));
 }
 
 /** The reply as the filters should read it. Not a word of it is ever sent. */
