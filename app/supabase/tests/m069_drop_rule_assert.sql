@@ -443,6 +443,35 @@ begin
     and (select status from screening_v2.call_sessions where id = s) = 'completed'
     and exists (select 1 from screening_v2.job_queue q where q.name = 'recording.finalize' and q.payload->>'session_id' = s::text));
 
+  -- the five days are over and the recording was never reported as stored: whichever sweep comes first, one score with
+  -- the answers of both calls, no further call, and the screening is completed
+  foreach v in array array['recording first', 'closing first'] loop
+    n := n + 1; e := _m069.fx('c' || n, 'eligible', n); w := _m069.at(6, 400);
+    a := _m069.talk(e, 'initial', _m069.at(0), 3); s := (_m069.eng(e)).session_id;
+    b := _m069.talk(e, 'initial', _m069.at(1), 5);
+    perform _m069.unstored(e, _m069.at(1, 300));
+    if v = 'recording first' then
+      perform screening_v2.sweep_phone_stranded_recordings(200, null, w);
+      perform _m069.is('C ' || v, (select x2.status || ' ' || x2.terminal_reason from screening_v2.call_sessions x2 where x2.id = s), 'expired grace_timeout');
+      perform _m069.chk('C ' || v || ': no call in between', not _m069.due(e, w), _m069.st(e));
+    end if;
+    r := _m069.sweep(e, w + interval '1 minute');
+    perform _m069.chk('C ' || v || ': handed to the scorer', r->>'covered' = '5' and r->>'score_suppressed' = 'false' and r->>'callback_booked' = 'false'
+      and r->>'never_started' = 'false' and r->>'attempt_id' = b::text, coalesce(r::text, 'left alone'));
+    if v = 'closing first' then
+      perform _m069.is('C ' || v, _m069.forgotten(e, w + interval '3 hours'), 'completed conversation_complete');
+    end if;
+    perform _m069.chk('C ' || v || ': no call before the score', not _m069.due(e, w + interval '2 minutes'), _m069.st(e));
+    perform _m069.scored(e, w + interval '3 minutes');
+    perform screening_v2.sweep_phone_stranded_sessions(200, w + interval '1 hour');
+    perform _m069.chk('C ' || v || ': completed with one score', (_m069.eng(e)).state = 'completed'
+      and (select count(*) from screening_v2.assessments y where y.session_id = s) = 1
+      and _m069.sweep(e, w + interval '1 hour') is null and not _m069.due(e, w + interval '1 day')
+      and (select count(*) from screening_v2.phone_call_attempts z where z.engagement_id = e) = 2, _m069.st(e));
+    perform _m069.chk('C ' || v || ': its recording is asked for', (select count(*) from screening_v2.job_queue q2
+      where q2.name = 'recording.finalize' and q2.payload->>'session_id' = s::text) = 1);
+  end loop;
+
   -- a wedged reconnect leaves the sweep as it was
   n := n + 1; e := _m069.fx('c' || n, 'eligible', n); a := _m069.talk(e, 'initial', _m069.at(0), 6);
   perform _m069.chk('C waiting for the quick call', _m069.sweep(e, _m069.at(0, 1200)) is null);
