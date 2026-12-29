@@ -189,13 +189,17 @@ export class World {
     const db = await migratedDb();
     const meta = await startFakeMetaServer();
     const state = { model: { action: 'reply', reply: 'The role is based in the Pune office.' } as Model, turns: [] as ModelTurn[], fail: 0 };
+    // The second try of a call (same body, straight after a 500 or while the first is still thinking) is the same turn.
+    let failed: string | null = null;
+    let thinking: { body: string; answer: Promise<unknown> } | null = null;
     const llm = http.createServer((req, res) => {
       res.setHeader('connection', 'close'); // as the fake Meta server: no idle connection that dies while the database works
       const chunks: Buffer[] = [];
       req.on('data', (c: Buffer) => chunks.push(c));
       req.on('end', () => {
         void (async () => {
-          const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { messages: { role: string; content: string }[] };
+          const sent = Buffer.concat(chunks).toString('utf8');
+          const body = JSON.parse(sent) as { messages: { role: string; content: string }[] };
           const raw = body.messages.find((m) => m.role === 'user')!.content;
           const system = body.messages.find((m) => m.role === 'system')?.content ?? '';
           const user = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) as Row;
@@ -203,14 +207,20 @@ export class World {
           const unanswered: string[] = [];
           for (let i = chat.length - 1; i >= 0 && chat[i]!.from === 'candidate'; i -= 1) unanswered.unshift(chat[i]!.text);
           const turn: ModelTurn = { user, raw, bot: /\bLexy\b/.test(system) ? 'lexy' : 'christy', unanswered, state: String(user.call_status ?? user.invite_status ?? '') };
-          state.turns.push(turn);
+          const same = thinking?.body === sent ? thinking : null;
+          if (same === null && failed !== sent) state.turns.push(turn);
+          const secondOfFailed = failed === sent;
+          failed = null;
           if (state.fail > 0) {
             state.fail -= 1;
+            if (!secondOfFailed) failed = sent;
             res.statusCode = 500;
             res.end('{}');
             return;
           }
-          const a = typeof state.model === 'function' ? await state.model(turn) : state.model;
+          const now = same ?? { body: sent, answer: (async () => (typeof state.model === 'function' ? state.model(turn) : state.model))() };
+          thinking = now;
+          const a = await now.answer.finally(() => { if (thinking === now) thinking = null; });
           res.setHeader('content-type', 'application/json');
           res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(a) } }] }));
         })().catch((e: unknown) => {
