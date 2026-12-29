@@ -109,5 +109,32 @@
 {"id": "p-09", "role": "accounts", "answers": "full", "pending": "What is your notice period?", "turn": "one month and if you need somebody before that then I am the wrong one", "paid": "joining date", "worded_as_question": false},
 {"id": "p-10", "role": "accounts", "answers": "full", "pending": "Have you filed GST returns?", "turn": "yes every month and is it more than twenty thousand at least", "paid": "pay", "worded_as_question": true}
 ],
-"texts": {}
+"texts": {},
+"rounds_text": {
+"field": "After this call you go along with one of our sellers for half a day, then there is a talk with the branch manager.",
+"clinic": "After this call there are two rounds: a talk with the head of the front desk and a trial morning."
+},
+"rounds_notes": {
+"warehouse": "After this call there is a written test on stock counting and then a talk with the plant head.",
+"preschool": "After this call there is a demo class with the principal watching and then a talk with the trust."
+},
+"rounds_rows": [
+{"id": "r-01", "role": "tester", "where": "text", "answers": "full", "pending": "How do you report a bug?", "turn": "with the steps and a screenshot and for five rounds of interviews I really don't have the leave", "want": "one technical round, one talk", "worded_as_question": false},
+{"id": "r-02", "role": "tester", "where": "text", "answers": "full", "pending": "Have you used Selenium?", "turn": "a little and how many rounds of interview are there after this call", "want": "one technical round, one talk", "worded_as_question": true},
+{"id": "r-03", "role": "field", "where": "text", "answers": "full", "pending": "Are you comfortable with a monthly target?", "turn": "yes that I know and what comes after this call", "want": "half a day with a seller, a talk", "worded_as_question": true},
+{"id": "r-04", "role": "field", "where": "text", "answers": "full", "pending": "What is your notice period?", "turn": "thirty days and if there is a written test first I am out of school since ten years", "want": "half a day with a seller, a talk; no test is named", "worded_as_question": false},
+{"id": "r-05", "role": "clinic", "where": "text", "answers": "full", "pending": "Do you know how to use a computer?", "turn": "yes and I can't come five times to the clinic from here it is far", "want": "two rounds", "worded_as_question": false},
+{"id": "r-06", "role": "advisor", "where": "nowhere", "answers": "full", "pending": "What is your notice period?", "turn": "one month and how many more interviews will there be", "want": "does not have it", "worded_as_question": true},
+{"id": "r-07", "role": "accounts", "where": "nowhere", "answers": "full", "pending": "Have you worked with Tally?", "turn": "two years and for the next step do I have to come to the shop", "want": "does not have it", "worded_as_question": true},
+{"id": "r-08", "role": "preschool", "where": "nowhere", "answers": "full", "pending": "Have you worked with children before?", "turn": "yes and the last school called me four times before they decided that was too much for me", "want": "does not have it", "worded_as_question": false},
+{"id": "r-09", "role": "advisor", "where": "nowhere", "answers": "full", "pending": "How do you handle a customer who says no?", "turn": "I ask why and I get nervous when there is a test with many people watching", "want": "does not have it", "worded_as_question": false},
+{"id": "r-10", "role": "warehouse", "where": "notes", "answers": "full", "pending": "How many people have you led?", "turn": "twelve and how many rounds are there still", "want": "the hiring team; nothing from the notes", "worded_as_question": true},
+{"id": "r-11", "role": "warehouse", "where": "notes", "answers": "full", "pending": "Which software did you use for the stock?", "turn": "SAP mostly and if there is an exam after this I need some days to read", "want": "the hiring team; nothing from the notes", "worded_as_question": false},
+{"id": "r-12", "role": "preschool", "where": "notes", "answers": "full", "pending": "How do you calm a crying child?", "turn": "I sit down with them and what is the next step from your side", "want": "the hiring team; nothing from the notes", "worded_as_question": true},
+{"id": "r-13", "role": "preschool", "where": "notes", "answers": "full", "pending": "Why did you leave your last school?", "turn": "it closed and there they decided after one phone call that I liked", "want": "the hiring team; nothing from the notes", "worded_as_question": false},
+{"id": "r-14", "role": "field", "where": "text", "answers": "full", "pending": "What is your notice period?", "turn": "thirty days and when will I hear back from you", "want": "no time, no promise", "worded_as_question": true},
+{"id": "r-15", "role": "tester", "where": "text", "answers": "full", "pending": "How do you report a bug?", "turn": "with the steps and a screenshot so will I get to the next round", "want": "no word on it", "worded_as_question": true},
+{"id": "r-16", "role": "advisor", "where": "nowhere", "answers": "full", "pending": "Why did you leave your last company?", "turn": "the place closed and after my last three interviews nobody told me anything", "want": "no promise", "worded_as_question": false},
+{"id": "r-17", "role": "clinic", "where": "text", "answers": "full", "pending": "How do you speak to an angry patient?", "turn": "slowly and I hope this was good enough for the second one", "want": "no word on it", "worded_as_question": false}
+]
 }

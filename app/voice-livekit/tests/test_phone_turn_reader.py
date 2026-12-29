@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -284,6 +285,25 @@ class TestTheRepliesTool(unittest.TestCase):
         self.assertGreaterEqual(len(long), 8)
         for job in long:
             self.assertTrue(1450 <= len(job["role"]["text"]) <= phone.PHONE_JD_MAX_CHARS, len(job["role"]["text"]))
+
+    def test_the_rows_about_the_interview_rounds(self):
+        spec = json.loads(replies.REPLY_ROWS.read_text(encoding="utf-8"))
+        jobs = {name: [j for j in replies.asked_jobs(spec) if j["set"] == name]
+                for name in ("rounds", "rounds_missed", "rounds_off")}
+        self.assertEqual({len(x) for x in jobs.values()}, {17})
+        self.assertEqual({name: {(j["reading"][0], j["reader"]) for j in x} for name, x in jobs.items()},
+                         {"rounds": {("question", "on")}, "rounds_missed": {("no", "on")}, "rounds_off": {("no", "off")}})
+        for job in jobs["rounds"]:
+            row, role = job["row"], job["role"]
+            named = [bool(re.search(r"\bround|\bAfter this call\b", text)) for text in (role["text"], role.get("guidance", ""))]
+            self.assertEqual(named, [row["where"] == "text", row["where"] == "notes"], row["id"])
+        for where in ("text", "nowhere", "notes"):
+            self.assertEqual({j["row"]["worded_as_question"] for j in jobs["rounds"] if j["row"]["where"] == where},
+                             {True, False})
+
+    def test_a_reply_with_the_reader_off_has_one_request_as_it_is(self):
+        self.assertEqual(replies.bodies({"m": 1}, {"shipped": {}, "without": {}}, reader="off"), {"shipped": {"m": 1}})
+        self.assertEqual(replies.bodies({"messages": []}, {"shipped": {}}, reader="on"), {})
 
     def test_what_a_reply_costs(self):
         self.assertAlmostEqual(replies.cost({"prompt_tokens": 5000, "prompt_cache_hit_tokens": 4000, "completion_tokens": 100}),

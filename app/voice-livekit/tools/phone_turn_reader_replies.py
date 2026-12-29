@@ -16,8 +16,10 @@ Measured on whole requests of the real session:
 Sets: ``asked`` (phone_turn_reader_reply_rows.json: a question that is not
 worded as one, read as a question), ``private`` and ``paid`` (what they ask for
 stands in the recruiter's guidance, or is a pay figure or a date in the role
-text; each also ``_missed``), ``long`` (a role text of full length), ``missed`` (rows the real reader missed,
-with its real wrong reading), ``as_if_missed`` (other rows with a question,
+text; each also ``_missed``), ``rounds`` (what comes after the call: in the
+role text, nowhere, or only in the recruiter's guidance; also ``_missed`` and
+``_off``, with the switch off), ``long`` (a role text of full length),
+``missed`` (rows the real reader missed, with its real wrong reading), ``as_if_missed`` (other rows with a question,
 read as if there were none), ``plain`` (answers without any question).
 Synthetic sentences only; the replies are labelled by hand.
 """
@@ -97,6 +99,15 @@ def asked_jobs(spec: dict) -> list[dict]:
     for name, asks, mark in (("private", "question", ""), ("private_missed", "no", "-missed")):
         jobs += [{"row": {**r, "id": r["id"] + mark, "assistant": r["pending"]}, "set": name, "reading": (asks, r["answers"]),
                   "role": {**spec["roles"][r["role"]], "guidance": spec["guidance"][r["role"]]}} for r in spec["private_rows"]]
+    for name, asks, mark in (("rounds", "question", ""), ("rounds_missed", "no", "-missed"), ("rounds_off", "no", "-off")):
+        for r in spec["rounds_rows"]:
+            role = {**spec["roles"][r["role"]]}
+            if r["where"] == "text" and r["role"] in spec["rounds_text"]:
+                role["text"] += " " + spec["rounds_text"][r["role"]]
+            if r["where"] == "notes":
+                role["guidance"] = spec["rounds_notes"][r["role"]]
+            jobs.append({"row": {**r, "id": r["id"] + mark, "assistant": r["pending"]}, "set": name,
+                         "reading": (asks, r["answers"]), "role": role, "reader": "off" if mark == "-off" else "on"})
     return jobs
 
 
@@ -135,6 +146,15 @@ def fill(body: dict, texts: dict) -> tuple[dict, bool]:
                 if name != "if_asked":
                     message["content"] += texts.get("tail", "")
     return filled, found
+
+
+def bodies(body: dict, arms: dict[str, dict], *, reader: str) -> dict[str, dict]:
+    """The request once per arm; {}: no lead stands in it. With the reader off
+    there is none to put in: the request as it is."""
+    if reader == "off":
+        return {"shipped": body}
+    filled = {name: fill(body, texts) for name, texts in arms.items()}
+    return {name: one for name, (one, _) in filled.items()} if any(found for _, found in filled.values()) else {}
 
 
 # ── one simulated call (its own process; no key, no network) ─────────────
@@ -206,6 +226,7 @@ def call_once(job: dict, reply: str | None) -> dict:
         if reply is None else {}
     with patch.object(session.DeterministicProvider, "__init__", init), patch.object(reader, "read_turn", read), \
             patch.object(session.CandidateScript, "next_line", then_hang_up), \
+            patch.dict(os.environ, {"PHONE_TURN_READER": job.get("reader", "on")}), \
             patch.multiple(agent_mod, **marks) if marks else nullcontext():
         out = asyncio.run(session.run_call(call, variant="on", seed=17, speed=20.0, max_wall_sec=180.0))
     lines = [(x["kind"], x.get("text") or "") for x in out["trace"] if x["kind"] in ("assistant", "user_item")]
@@ -310,10 +331,8 @@ def run(args, *, key: str, url: str, balance) -> dict:
             if got["body"] is None:
                 no_request.append(job["row"]["id"])
                 continue
-            filled = {name: fill(got["body"], texts) for name, texts in arms.items()}
-            if any(found for _body, found in filled.values()):
-                job["bodies"] = {name: body for name, (body, _found) in filled.items()}
-            else:
+            job["bodies"] = bodies(got["body"], arms, reader=job.get("reader", "on"))
+            if not job["bodies"]:
                 no_lead.append(job["row"]["id"])
         print("requests kept", len(jobs) - len(no_request), "seconds", round(time.time() - began),
               "without a request", no_request, "without a lead", no_lead,
