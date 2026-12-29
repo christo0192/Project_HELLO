@@ -505,7 +505,8 @@ export class Scene {
   // ── The model ────────────────────────────────────────────────────────────────────────────────
 
   model(m: Model): void { this.w.model.model = m; }
-  modelFails(n: number): void { this.w.model.fail = n; }
+  /** The next n model calls fail; a call that gets a 500 asks once more, so two requests each. */
+  modelFails(n: number): void { this.w.model.fail = n * 2; }
   get turns(): ModelTurn[] { return this.w.model.turns; }
 
   // ── The database ─────────────────────────────────────────────────────────────────────────────
