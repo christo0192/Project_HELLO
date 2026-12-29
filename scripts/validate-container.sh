@@ -163,6 +163,10 @@ fi
 #       for idle processes to initialize" after initialize_process_timeout + 2 s
 #       (agent.py sets 60 s). Either one is a failure.
 start_limit="${VOICE_START_LIMIT_SEC:-90}"
+# What the container runs when it is not the image's own command, and a second
+# line its log must show. Both empty for the lanes that use the image's command.
+start_args=()
+start_also=""
 start_name="hello-voice-start-$$"
 start_dir=""
 remove_start_container() { docker rm -f "$start_name" >/dev/null 2>&1 || true; }
@@ -180,7 +184,7 @@ job_process_starts() {
   remove_start_container
   if ! docker run -d --name "$start_name" --network none \
     -e LIVEKIT_URL=ws://livekit.invalid -e LIVEKIT_API_KEY=dummy -e LIVEKIT_API_SECRET=dummy \
-    -e WORKER_ORCHESTRATION=worker "$@" "$image" >"$log" 2>&1; then
+    -e WORKER_ORCHESTRATION=worker "$@" "$image" ${start_args[@]+"${start_args[@]}"} >"$log" 2>&1; then
     why="the container did not start"
   else
     deadline=$((SECONDS + start_limit))
@@ -189,12 +193,19 @@ job_process_starts() {
       # just ended are then never missed.
       state=$(docker inspect -f '{{.State.Status}} (exit code {{.State.ExitCode}})' "$start_name" 2>/dev/null || echo "gone")
       docker logs "$start_name" >"$log" 2>&1 || true
-      if awk '/"message": "process initialized"/ && !/"inference": true/ { found = 1 } END { exit !found }' "$log"; then
+      if awk '/"message": "process initialized"/ && !/"inference": true/ { found = 1 } END { exit !found }' "$log" \
+        && { [ -z "$start_also" ] || grep -qF "$start_also" "$log"; }; then
         why=""
         break
       fi
       if grep -qE '"message": "(error initializing process|timed out waiting for idle processes to initialize)"' "$log"; then
         why="the SDK reports that the job process did not get ready"
+        break
+      fi
+      # The inbound server's parent starts a fresh worker after each end, so its
+      # container goes on running while the worker inside fails again and again.
+      if grep -qE '^phone_inbound inbound_(leaving|reload|gave_up|wrong_agent_name|park_failed)' "$log"; then
+        why="the inbound server's worker ended before it was parked"
         break
       fi
       case "$state" in
@@ -276,6 +287,23 @@ if [ "$docker_flag" = "1" ]; then
       pass "phone lane: the ENTRYPOINT gets a job process ready (network none)"
     else
       fail "phone lane: no job process got ready (see the log above)"
+    fi
+    # The inbound call server has a start command of its own, in its Fly file.
+    # "parked" is its own word for: loaded, one job process ready, nothing open.
+    # Without a network its questions to the API go unanswered, so it stays there.
+    if tr -d '\r' <"$ctx/fly.phone-inbound.toml" | grep -qxF '  entrypoint = ["python", "phone_inbound_worker.py", "start"]'; then
+      start_args=(phone_inbound_worker.py start)
+      start_also="phone_inbound inbound_parked"
+      if job_process_starts "$start_dir/inbound.log" --entrypoint python \
+        -e PHONE_AGENT_NAME=phone-inbound -e PHONE_INBOUND_MODE=true -e PHONE_COVERAGE_JUDGE=off; then
+        pass "inbound server: its start command gets a job process ready and parks (network none)"
+      else
+        fail "inbound server: it did not get to its parking place (see the log above)"
+      fi
+      start_args=()
+      start_also=""
+    else
+      fail "fly.phone-inbound.toml has another start command than the one checked here"
     fi
     # Control: the same start, but agent cannot be imported in a job process
     # (multiprocessing runs the start file there as __mp_main__); the main

@@ -267,6 +267,7 @@ case "$1 $* " in
   "run "*" -d "*)
     case "$*" in
       *":/app/worker_main.py:ro"*) lane=control ;;
+      *" --entrypoint python "*" phone_inbound_worker.py start") lane=inbound ;;
       *PHONE_AGENT_NAME*) lane=phone ;;
       *) lane=browser ;;
     esac
@@ -285,11 +286,12 @@ const NOT_READY =
   sdkLine("process initialized", ', "inference": true, "elapsed_time": 0.6') +
   sdkLine("timed out waiting for idle processes to initialize") +
   sdkLine("registered worker");
+const PARKED = JOB_READY + "phone_inbound inbound_loaded s=5.1\nphone_inbound inbound_parked sockets=0\n";
 const IMPORT_HALTED =
   "ModuleNotFoundError: import of agent halted; None in sys.modules\n" + NOT_READY;
 
 async function checkStarts(files, fn) {
-  const healthy = { "browser.log": JOB_READY, "phone.log": JOB_READY, "control.log": IMPORT_HALTED };
+  const healthy = { "browser.log": JOB_READY, "phone.log": JOB_READY, "inbound.log": PARKED, "control.log": IMPORT_HALTED };
   await withFixture({ docker: STAND_IN_DOCKER, ...healthy, ...files }, async (fixture) => {
     await chmod(path.join(fixture, "docker"), 0o755);
     const result = spawnSync("bash", [CONTAINER_VALIDATOR, "--docker"], {
@@ -302,7 +304,7 @@ async function checkStarts(files, fn) {
     });
     const calls = (await readFile(path.join(fixture, "calls"), "utf8")).trim().split("\n");
     const starts = calls.filter((call) => call.startsWith("run -d "));
-    assert.equal(starts.length, 3, calls.join("\n"));
+    assert.equal(starts.length, 4, calls.join("\n"));
     for (const start of starts) assert.match(start, / --network none /);
     assert.match(calls.at(-1), /^rm -f /, "a started container must always be removed");
     await assert.rejects(readFile(path.join(fixture, "running")), "no container may stay");
@@ -310,11 +312,12 @@ async function checkStarts(files, fn) {
   });
 }
 
-await checkAsync("validate-container --docker passes when both lanes get a job process ready", async () => {
+await checkAsync("validate-container --docker passes when every start command gets a job process ready", async () => {
   await checkStarts({}, (result, output) => {
     assert.equal(result.status, 0, output);
     assert.match(output, /PASS {2}browser lane: the ENTRYPOINT gets a job process ready/);
     assert.match(output, /PASS {2}phone lane: the ENTRYPOINT gets a job process ready/);
+    assert.match(output, /PASS {2}inbound server: its start command gets a job process ready and parks/);
     assert.match(output, /PASS {2}control: the start check fails when agent cannot be imported/);
   });
 });
@@ -327,6 +330,20 @@ await checkAsync("validate-container --docker rejects a worker without a job pro
     assert.match(output, /no job process was ready within 2 s/);
     assert.match(output, / {2}\| still loading/);
     assert.match(output, /FAIL {2}phone lane/);
+  });
+});
+
+await checkAsync("validate-container --docker rejects an inbound server that never parks or starts over", async () => {
+  await checkStarts({ "inbound.log": JOB_READY + "phone_inbound inbound_loaded s=5.1\n" }, (result, output) => {
+    assert.notEqual(result.status, 0, output);
+    assert.match(output, /no job process was ready within 2 s/);
+    assert.match(output, /FAIL {2}inbound server/);
+  });
+  const again = "phone_inbound inbound_reload n=1 code=1 faults=1\n";
+  await checkStarts({ "inbound.log": "ModuleNotFoundError: No module named 'phone'\n" + again }, (result, output) => {
+    assert.notEqual(result.status, 0, output);
+    assert.match(output, /the inbound server's worker ended before it was parked/);
+    assert.match(output, / {2}\| ModuleNotFoundError/);
   });
 });
 

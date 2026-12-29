@@ -54,7 +54,7 @@ def compiled_copy_problem(source: str) -> str | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--app-dir", default="/app")
-    parser.add_argument("--import", dest="modules", default="worker_main,agent,r1_session")
+    parser.add_argument("--import", dest="modules", default="worker_main,agent,r1_session,phone_inbound_worker")
     args = parser.parse_args(argv)
     app_dir = os.path.realpath(args.app_dir)
 
