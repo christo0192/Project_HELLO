@@ -18,7 +18,7 @@ import { lookup } from 'node:dns/promises';
 import { fetchEphemeralResume, type FetchReason, type ResumeTransport } from '../ashby/resume-fetch.js';
 import { createPinnedHttpsTransport, type HttpsRequestFn } from '../ashby/resume-transport.js';
 import { checkFetchUrl } from '../ashby/ssrf.js';
-import { ClamAvScanner, ClamScanGate, resolveScanner, sharedClamScanGate, type Scanner } from '../../lib/malware-scanner.js';
+import { resolveScanner, type Scanner } from '../../lib/malware-scanner.js';
 import { parseResume, ParserAssetMissingError, ParserTimeoutError } from '../../lib/resume-parser.js';
 import { guardUpload, UploadGuardError } from '../../lib/upload-guard.js';
 
@@ -35,9 +35,6 @@ const FILE_MIN_TEXT_CHARS = 20;
 /** 60 sections of 1,200 characters, twice: what is over the limit is cut later, by section. */
 const MAX_TEXT_CHARS = 150_000;
 const MAX_OUTPUT_BYTES = 2_000_000;
-/** How long a file waits for a running scan before the read answers `scan_busy` (it can be tried again). */
-export const SOURCE_SCAN_WAIT_MS = 120_000;
-const SCAN_POLL_MS = 2_000;
 
 export type SourceKind = 'html' | 'pdf' | 'word';
 
@@ -71,11 +68,8 @@ export interface SourceReadDeps {
   resolve?: (host: string) => Promise<string[]>;
   transport?: ResumeTransport;
   scanner?: Scanner;
-  /** Take the one scan place, or null while a scan runs. The scanner must not wait for the same place itself. */
-  tryAcquireScan?: () => (() => void) | null;
   parse?: (buffer: Buffer, type: string) => Promise<{ text: string; truncated: boolean }>;
   sleep?: (ms: number) => Promise<void>;
-  scanWaitMs?: number;
 }
 
 const TYPE: Readonly<Record<SourceKind, string>> = Object.freeze({
@@ -277,31 +271,15 @@ async function readFile(buffer: Buffer, kind: 'pdf' | 'word', deps: SourceReadDe
   return read.code === 'no_text' ? fail('no_text_pdf') : read;
 }
 
-/** Null when clean. */
+/** Null when clean. The file waits its turn at the scanner and is scanned together with the others that wait. */
 async function scan(buffer: Buffer, deps: SourceReadDeps): Promise<SourceReadCode | null> {
-  const tryAcquire = deps.tryAcquireScan ?? (() => sharedClamScanGate.tryAcquire());
-  const sleep = deps.sleep ?? wait;
-  let release = tryAcquire();
-  for (let waited = 0; release === null && waited < (deps.scanWaitMs ?? SOURCE_SCAN_WAIT_MS); waited += SCAN_POLL_MS) {
-    await sleep(SCAN_POLL_MS);
-    release = tryAcquire();
-  }
-  if (release === null) return 'scan_busy';
   try {
-    const result = await (deps.scanner ?? sourceScanner()).scan(buffer);
+    const result = await (deps.scanner ?? resolveScanner()).scan(buffer);
     if (result.safe && result.status === 'clean') return null;
     return result.status === 'infected' ? 'infected' : result.status === 'scanner_busy' ? 'scan_busy' : 'scan_unavailable';
   } catch {
     return 'scan_unavailable';
-  } finally {
-    release();
   }
-}
-
-/** The résumé scanner. The shared scan place is held by `scan` above, so it is given a free one of its own. */
-function sourceScanner(): Scanner {
-  const scanner = resolveScanner();
-  return scanner instanceof ClamAvScanner ? new ClamAvScanner(undefined, undefined, undefined, new ClamScanGate(0)) : scanner;
 }
 
 // ---------------------------------------------------------------------------------------------

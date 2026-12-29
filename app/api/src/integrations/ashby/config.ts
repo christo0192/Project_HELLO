@@ -769,7 +769,7 @@ export const ASHBY_DRAIN_BOUNDS = {
   totalConcurrency: { def: 2, min: 1, max: 6 },
   signal: { def: 2, min: 1, max: 6 },
   import: { def: 2, min: 1, max: 6 },
-  /** The scanner is process-serialised anyway: a second slot would only queue. */
+  /** Résumés that wait for the scanner are scanned together, so more slots do save time (fly.toml sets 3 of 4). */
   ingestion: { def: 1, min: 1, max: 6 },
   profile: { def: 1, min: 1, max: 6 },
   /**

@@ -41,7 +41,7 @@ import {
   readSignatureState,
   resolveMaxDbAgeHours,
 } from '../lib/clamav-signatures.js';
-import { ClamAvScanner, ClamScanGate, probeClamAvCapability } from '../lib/malware-scanner.js';
+import { ClamAvScanner, ClamScanGate, MAX_FILES_PER_SCAN, probeClamAvCapability } from '../lib/malware-scanner.js';
 import {
   AV_UPDATER_BOUNDS,
   loadAvUpdaterConfig,
@@ -477,13 +477,10 @@ describe('ClamAvScanner signature gating', () => {
     const gate = new ClamScanGate(2);
     try {
       const scanner = new ClamAvScanner(bin, 2_000, fresh, gate, '/tmp/db');
-      const results = await Promise.all([
-        scanner.scan(Buffer.from('one')),
-        scanner.scan(Buffer.from('two')),
-        scanner.scan(Buffer.from('three')),
-        scanner.scan(Buffer.from('four')),
-      ]);
-      expect(results.filter((r) => r.status === 'clean')).toHaveLength(3);
+      // Three runs fit (one works, two wait), and each takes this many files; one file is left over.
+      const room = 3 * MAX_FILES_PER_SCAN;
+      const results = await Promise.all(Array.from({ length: room + 1 }, (_, i) => scanner.scan(Buffer.from(`file ${i}`))));
+      expect(results.filter((r) => r.status === 'clean')).toHaveLength(room);
       expect(results.filter((r) => r.status === 'scanner_busy')).toHaveLength(1);
       const events = readFileSync(marker, 'utf8').trim().split(/\s+/);
       expect(events).toEqual(['start', 'end', 'start', 'end', 'start', 'end']);
