@@ -6199,6 +6199,7 @@ def parse_callback_day_ist(text: Any, now: datetime) -> Any:
 
 def parse_callback_time_ist(
     text: Any, now: datetime, *, default_day: Any = None,
+    default_part: Optional[str] = None,
 ) -> str | None:
     """Resolve a candidate's spoken callback time to a UTC ISO-8601 instant.
 
@@ -6228,7 +6229,9 @@ def parse_callback_time_ist(
       resolves to its next occurrence (it used to be refused as unresolved);
     * ``default_day`` (an IST ``date``) is the day the conversation already
       settled ("call me back tomorrow?" -> "what time tomorrow?" -> "11 am"):
-      it is used only when THIS utterance names no day of its own.
+      it is used only when THIS utterance names no day of its own;
+    * ``default_part`` ("evening") likewise reads an hour that has no am/pm or
+      part of its own. It never makes a clock of a number that is none.
     """
     if not isinstance(text, str):
         return None
@@ -6292,9 +6295,14 @@ def parse_callback_time_ist(
         hour_text = m_time.group("hour")
         hour = int(hour_text)
         minute = int(m_time.group("minute") or 0)
+        part = m_time.group("part") or day_part
+        if part is None and default_part and hour <= 12 and not re.match(
+                "[ap]", m_time.group("ampm") or "", re.IGNORECASE):
+            if hour == 12 and default_part in ("evening", "night"):
+                continue  # noon is no evening
+            part = default_part
         resolved_hm = _resolve_ist_hour(
-            hour, minute, m_time.group("ampm"),
-            m_time.group("part") or day_part,
+            hour, minute, m_time.group("ampm"), part,
             zero_padded=len(hour_text) == 2 and hour_text.startswith("0"),
         )
         if resolved_hm is not None and not negated_days:
@@ -7033,12 +7041,13 @@ class CallbackFlowState:
     __slots__ = (
         "phase", "alternatives", "conversational", "max_clarifications",
         "clarifications", "max_offers", "offers", "day", "pending_slot", "heard",
-        "inbound",
+        "inbound", "part", "doubt", "before",
     )
 
     def __init__(
         self, *, conversational: bool = False,
         inbound: Optional["phone_inbound.InboundOpening"] = None,
+        before: str = "",
     ) -> None:
         #: M065: set on an inbound call only. Somebody who opted out never
         #: enters the conversation, and the plain ending is the inbound one.
@@ -7053,6 +7062,13 @@ class CallbackFlowState:
         self.day: Any = None
         self.pending_slot: Optional[str] = None
         self.heard: list[str] = []
+        #: In the call: the part of the day they named, and whether an hour
+        #: alone is in doubt (`_CALLBACK_DOUBT_...`, see `_callback_keep`).
+        self.part: Optional[str] = None
+        self.doubt: Optional[str] = None
+        #: What they said before "Would you prefer I call you back at a better
+        #: time?"; the first turn is then the reply to that question.
+        self.before = before
 
 
 class CallbackDecision:
@@ -7182,6 +7198,15 @@ def _retry_refusal_text(status: str, flow: CallbackFlowState, now: Optional[date
     if flow.conversational and status == "slot_not_yet_eligible" and now is not None:
         flow.day = (_callback_now_ist(now) + timedelta(days=1)).date()
         return _CALLBACK_EARLIEST_TOMORROW_TEXT
+    if (not flow.conversational and now is not None
+            and status in ("slot_not_yet_eligible", "daily_attempt_exists")):
+        # The day itself is refused: it is not carried on. After "... from
+        # tomorrow onwards. What time would suit you then?" an hour is tomorrow,
+        # unless they spoke of a day before.
+        if flow.day is not None or status == "daily_attempt_exists":
+            flow.day, flow.doubt = None, _CALLBACK_DOUBT_WISH
+        elif flow.doubt is None:
+            flow.day = (_callback_now_ist(now) + timedelta(days=1)).date()
     return schedule_refusal_text(status)
 
 
@@ -7675,6 +7700,98 @@ async def run_callback_turn(
     return await _run_callback_phase(flow, client, attempt_id, candidate_text, now, None)
 
 
+#: They want a day that cannot be read ("next week", "after Friday"), or theirs
+#: was refused: an hour alone books nothing.
+_CALLBACK_DOUBT_WISH = "wish"
+#: Their reply speaks of a day that is no wish ("I can join on Friday"): asked
+#: about once more, then an hour alone is read as if they had not.
+_CALLBACK_DOUBT_BESIDE = "beside"
+#: The same in what they said before the question: read so at once.
+_CALLBACK_DOUBT_BEFORE = "before"
+
+
+def _callback_wishes(words: str) -> list[str]:
+    """The parts of a reply that are nothing but a time for the call back."""
+    found = []
+    for part in _CALLBACK_CLAUSE_RE.split(words):
+        for part in (part, *(part[link.end():] for link in _CALLBACK_WISH_RE.finditer(part))):
+            if _rv_names_a_time(part):
+                found.append(part)
+                break
+    return found
+
+
+def _callback_keep(flow: CallbackFlowState, text: Any, now: datetime) -> None:
+    """Keep the day and the part of the day this reply names for the next one.
+
+    "Tomorrow evening." -> "What day and time works for you?" -> "At six." Read
+    part by part: "I'm having lunch, call me tomorrow" names tomorrow. A part
+    counts only when all of it is a time for the call back. Any other day puts
+    an hour alone in doubt (`flow.doubt`). Today is no day to keep.
+    """
+    words = re.sub(r"\b(?:on|over|during|at) the (weekend)\b", r"on \1", _rv_words(_wd_normalise(text)), flags=re.IGNORECASE)
+    today = _callback_now_ist(now).date()
+    day_re = r"(?<![\w'])" + _RV_DAY + r"(?![\w'])"
+    off_re = r"(?<![\w'])" + _CALLBACK_DAYS_OFF + r"(?![\w'])"
+
+    def named(part: Any) -> Any:
+        this = re.search(r"\b(?:this (?:morning|afternoon|evening|night)|aaj)\b", str(part), re.IGNORECASE)
+        return parse_callback_day_ist(part, now) or (today if this else None)
+
+    wishes = _callback_wishes(words)
+    days: set[Any] = set()
+    for part in wishes:
+        each = {parse_callback_day_ist(day, now) for day in re.findall(day_re, part, re.IGNORECASE)}
+        if None in each or len(each) > 1 or re.search(
+                r"(?<!day )\b(?:after|before|by) " + _RV_DAY + "|" + _RV_DAY + r" (?:onwards|ke baad)\b",
+                part, re.IGNORECASE):
+            days |= {None}
+        elif named(part) is not None:
+            days.add(named(part))
+        elif re.search(off_re, part, re.IGNORECASE):
+            days |= {None}
+    if parse_callback_time_ist(text, now) is not None and named(text) is not None:
+        days = {named(text)}  # it books by itself
+    if days:
+        day = days.pop() if len(days) == 1 else None
+        flow.day = day if day != today else None
+        flow.doubt = _CALLBACK_DOUBT_WISH if day is None else None
+    elif re.search(day_re + "|" + off_re, words, re.IGNORECASE):
+        flow.day, flow.doubt = None, _CALLBACK_DOUBT_BESIDE
+    flow.part = _utterance_daypart(" , ".join(wishes)) or flow.part
+
+
+def _callback_first_time(flow: CallbackFlowState, text: Any, now: datetime) -> str | None:
+    """The time the first turn names. With words before their question (see
+    `before`) the reply is read first, then both together as one turn."""
+    before, flow.before = flow.before, ""
+    if not before:
+        _callback_keep(flow, text, now)
+        return parse_callback_time_ist(text, now)
+    _callback_keep(flow, before, now)
+    if flow.doubt == _CALLBACK_DOUBT_BESIDE:
+        flow.doubt = _CALLBACK_DOUBT_BEFORE  # "I have an interview tomorrow"
+    starts_at = parse_callback_time_ist(text, now) if parse_callback_day_ist(text, now) else None
+    if starts_at is None and flow.doubt != _CALLBACK_DOUBT_WISH:
+        both = (before + " " + str(text or "")).strip()
+        starts_at = parse_callback_time_ist(both, now)
+        if starts_at is not None:
+            text = both
+    _callback_keep(flow, text, now)
+    return starts_at
+
+
+def _callback_time_kept(flow: CallbackFlowState, text: Any, now: datetime) -> str | None:
+    """The time a later reply names; what it leaves out comes from the earlier."""
+    _callback_keep(flow, text, now)
+    last = flow.phase == CALLBACK_PHASE_AWAITING_RETIME
+    if flow.doubt == _CALLBACK_DOUBT_WISH or (flow.doubt == _CALLBACK_DOUBT_BESIDE and not last):
+        return None
+    return parse_callback_time_ist(text, now, default_day=flow.day, default_part=flow.part) or (
+        # The last question: an hour the kept part does not fit stands alone.
+        parse_callback_time_ist(text, now, default_day=flow.day) if last else None)
+
+
 async def _run_callback_phase(
     flow: CallbackFlowState,
     client: PhoneEventClient,
@@ -7694,7 +7811,7 @@ async def _run_callback_phase(
             flow, client, attempt_id, text, now, judged)
 
     if phase == CALLBACK_PHASE_AWAITING_TIME:
-        starts_at = parse_callback_time_ist(candidate_text, now)
+        starts_at = _callback_first_time(flow, candidate_text, now)
         if starts_at is not None:
             return await _propose_and_confirm(client, attempt_id, starts_at, flow, now)
         # Unparseable: ask ONCE for a specific time.
@@ -7702,9 +7819,14 @@ async def _run_callback_phase(
         return CallbackDecision(_CALLBACK_ASK_TIME_TEXT, terminal=False)
 
     if phase == CALLBACK_PHASE_AWAITING_CLARIFY:
-        starts_at = parse_callback_time_ist(candidate_text, now)
+        starts_at = _callback_time_kept(flow, candidate_text, now)
         if starts_at is not None:
             return await _propose_and_confirm(client, attempt_id, starts_at, flow, now)
+        if parse_callback_time_ist(candidate_text, now) is not None:
+            # A clock whose day is in doubt: ask once more, never book a guess.
+            # `awaiting_retime` is entered at most once, so the bound holds.
+            flow.phase = CALLBACK_PHASE_AWAITING_RETIME
+            return CallbackDecision(_CALLBACK_ASK_TIME_TEXT, terminal=False)
         # Still unparseable after the one clarification: terminal deferral.
         flow.phase = CALLBACK_PHASE_DONE
         return _deferral_decision("unparseable")
@@ -7715,7 +7837,7 @@ async def _run_callback_phase(
         # `_propose_and_confirm`), so whatever happens here the flow ends:
         # a parsed time goes back to propose/confirm, where a second refusal
         # can no longer re-ask, and an unparseable answer defers immediately.
-        starts_at = parse_callback_time_ist(candidate_text, now)
+        starts_at = _callback_time_kept(flow, candidate_text, now)
         if starts_at is not None:
             return await _propose_and_confirm(client, attempt_id, starts_at, flow, now)
         flow.phase = CALLBACK_PHASE_DONE
@@ -13236,6 +13358,17 @@ _RV_NOT_NOW_RE = re.compile(
 _RV_ENDS_NOT_NOW_RE = re.compile(r"(?<=@ )(?:(?:but|and) )?(?:not (?:right |just )?now|not today|(?:abhi|aaj) nahin?)(?: (?:please|sir|madam|thanks|thank you))*\W*$", re.IGNORECASE)
 _RV_THIS_MOMENT_RE = re.compile(r"\b(?:now|at the moment|at this (?:moment|time)|currently|abhi)\b", re.IGNORECASE)
 _RV_CLAUSE_RE = re.compile(r",|\b(?:but|lekin|magar|because|kyunki)\b", re.IGNORECASE)
+#: No day the parser knows, but not today either.
+_CALLBACK_DAYS_OFF = (
+    r"(?:(?:an?other|some other|any other|a different) day|" + _RV_SOME + r"(?: more)? (?:days|weeks?|din|hafte)|"
+    r"(?:the|on the) (?:twenty |thirty )?(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|"
+    r"twelfth|\w+teenth|twentieth|thirtieth)|" + _RV_DATE + r"|weekends?|weekdays?|next (?:week|month))")
+_CALLBACK_CLAUSE_RE = re.compile(_RV_CLAUSE_RE.pattern + r"|(?<!not )(?<!n't )\bso\b|\btoh\b", re.IGNORECASE)
+#: "I'm driving and please call me tomorrow": the wish behind the reason.
+_CALLBACK_WISH_RE = re.compile(
+    r"\b(?:and|then|please|kindly|just|maybe|actually|sir|madam|ma'am|possible|you can|you could|you may) "
+    r"(?=(?:(?:can|could|will|would) (?:you|we) |please |kindly |just |maybe |let's |we can )*(?:call|ring|phone|talk|speak|connect)\b)",
+    re.IGNORECASE)
 #: "Can you do it in five minutes?", "within ten minutes": hurry up, now.
 _RV_HURRY_RE = re.compile(
     r"\bwithin (?:about )?" + _RV_SOME + r" (?:minutes?|mins?|hour)\b|"
