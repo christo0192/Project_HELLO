@@ -1,0 +1,15 @@
+do $r$ declare x text; begin foreach x in array array['anon','authenticated','service_role','supabase_admin','authenticator'] loop if not exists (select 1 from pg_roles where rolname=x) then execute format('create role %I nologin',x); end if; end loop; alter role service_role bypassrls; end $r$;
+create schema extensions;
+create extension if not exists pgcrypto with schema extensions;
+create schema auth; create schema storage;
+alter database postgres set search_path = public, extensions;
+create table auth.users (id uuid primary key default gen_random_uuid(), email text, raw_user_meta_data jsonb default '{}', raw_app_meta_data jsonb default '{}', created_at timestamptz default now(), updated_at timestamptz default now(), last_sign_in_at timestamptz, email_confirmed_at timestamptz, deleted_at timestamptz, is_anonymous boolean default false, phone text, banned_until timestamptz, role text, aud text, instance_id uuid, encrypted_password text, confirmed_at timestamptz, is_sso_user boolean default false);
+create table auth.identities (id uuid primary key default gen_random_uuid(), user_id uuid references auth.users(id), provider text, provider_id text, identity_data jsonb, email text, created_at timestamptz default now(), updated_at timestamptz default now(), last_sign_in_at timestamptz);
+create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+create function auth.role() returns text language sql stable as $$ select nullif(current_setting('request.jwt.claim.role', true), '') $$;
+create function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
+create table storage.buckets (id text primary key, name text, public boolean, owner uuid, created_at timestamptz default now(), updated_at timestamptz default now(), file_size_limit bigint, allowed_mime_types text[]);
+create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text references storage.buckets(id), name text, owner uuid, metadata jsonb, created_at timestamptz default now(), updated_at timestamptz default now(), last_accessed_at timestamptz, path_tokens text[]);
+alter table storage.objects enable row level security;
+grant usage on schema auth, storage, extensions to anon, authenticated, service_role;
+create publication supabase_realtime;

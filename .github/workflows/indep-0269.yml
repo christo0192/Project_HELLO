@@ -1,0 +1,45 @@
+name: Independent stories for migration 0269
+
+on:
+  push:
+    branches: [test/0269-independent]
+
+permissions:
+  contents: read
+
+jobs:
+  stories:
+    name: ${{ matrix.group.mode }} ${{ matrix.group.only }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
+          - { mode: 'null', only: 'S0%' }
+          - { mode: 'null', only: 'S1%' }
+          - { mode: 'null', only: 'S2%' }
+          - { mode: 'null', only: 'X%,N%' }
+          - { mode: 'null', only: 'A%' }
+          - { mode: 'null', only: 'B0%' }
+          - { mode: 'null', only: 'B1%,B2%,B3%,B4%' }
+          - { mode: 'null', only: 'C%' }
+          - { mode: 'races', only: 'null' }
+          - { mode: 'races', only: 'rule' }
+          - { mode: 'rule', only: 'A%' }
+          - { mode: 'rule', only: 'B0%' }
+          - { mode: 'rule', only: 'B11,B20' }
+          - { mode: 'rule', only: 'B30,B40' }
+          - { mode: 'rule', only: 'B10' }
+          - { mode: 'rule', only: 'C%' }
+          - { mode: 'rule', only: 'S0%' }
+          - { mode: 'rule', only: 'S1%' }
+          - { mode: 'rule', only: 'S2%' }
+          - { mode: 'rule', only: 'X%' }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stories against a throwaway Postgres 17
+        env:
+          MODE: ${{ matrix.group.mode }}
+          ONLY: ${{ matrix.group.only }}
+        run: bash app/supabase/tests/indep-0269/run.sh "$MODE" "$ONLY"
