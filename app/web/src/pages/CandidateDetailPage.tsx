@@ -1184,9 +1184,13 @@ function PhoneCycleCard({
     setSlotDialogOpen(false);
     setSelectedSlot(null);
   }, [canSchedule]);
+  // They got in touch after their calls were over and asked for no call yet:
+  // nothing dials that round, so the team can still start one.
+  const waitingForCallRequest = current?.state === "eligible" && current.terminal_at === null
+    && current.state_reason === "inbound_waiting";
   const canRescreen = current != null
-    && current.terminal_at != null
-    && ["completed", "failed", "abandoned_no_answer", "cancelled", "wrong_number"].includes(current.state);
+    && (waitingForCallRequest || (current.terminal_at != null
+      && ["completed", "failed", "abandoned_no_answer", "cancelled", "wrong_number"].includes(current.state)));
   const requiresVerification = current?.state === "wrong_number";
   // M017: cancelled after a second identity mismatch on an Ashby number.
   // Re-screen stays available, with the verify box above it.

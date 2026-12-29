@@ -136,9 +136,22 @@ export const MIGRATION_0266_PATH = fileURLToPath(
 
 export const MIGRATION_0266 = readFileSync(MIGRATION_0266_PATH, 'utf8');
 
+// 0268 (a call the candidate asks for on WhatsApp) re-declares admit_phone_attempt, phone_due_row_dialable, open_phone_inbound_cycle
+// and phone_inbound_answer (0256) and request_phone_rescreen (0257) among others, each its newest body with only the places marked
+// `0268` changed (whatsapp-asked-call.test.ts), so it sits FIRST.
+export const MIGRATION_0268_PATH = fileURLToPath(
+  new URL('../../../../supabase/migrations/0268_whatsapp_ask_for_call.sql', import.meta.url),
+);
+
+export const MIGRATION_0268 = readFileSync(MIGRATION_0268_PATH, 'utf8');
+
 /** A body without the blocks 0256, 0257, 0265 and 0266 added: what the tests of the earlier migrations compare against. */
 export const withoutInboundBlocks = (body: string): string =>
   body.replace(/[ ]*-- ▼ M065 inbound [^\n]*\n[\s\S]*?-- ▲ M065 inbound [^\n]*\n/g, '');
+
+/** The admission body without the one condition 0268 put on guard B. */
+export const withoutAskedCall = (body: string): string =>
+  body.replace(/\n[ ]*-- ▼ 0268 ask guard B\n[\s\S]*?-- ▲ 0268 ask guard B\n[ ]*then\n/, ' then\n');
 
 // 0252 (M064, the rejection rule) re-declares apply_phone_event from 0195 BYTE
 // FOR BYTE plus three marked hunks (m064-rejections-migration.test.ts). It is
@@ -563,6 +576,8 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0268 — a call the candidate asks for: admit, the due row, the inbound cycle and the re-screen (marked places).
+    { name: '0268', sql: MIGRATION_0268 },
     // 0266 — a caller's own time, confirmed on the call: confirm_candidate_voice_callback (0257 + marked blocks).
     { name: '0266', sql: MIGRATION_0266 },
     // 0265 — a caller's own time: schedule_phone_appointment (0257 + marked blocks).

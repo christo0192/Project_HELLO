@@ -995,6 +995,24 @@ describe('CandidateDetailPage', () => {
       expect(screen.queryByText(/Call paused/)).toBeNull();
     });
 
+    it('offers a re-screen while a round waits for the candidate to ask for a call, and on no other open round', async () => {
+      const open = (state_reason: string | null) => {
+        const data = cycleIn('eligible', null);
+        return { ...data, cycles: data.cycles.map((cycle) => ({ ...cycle, state_reason })) };
+      };
+      mockApi.getCandidatePhoneScreenings.mockResolvedValue(open('inbound_waiting'));
+      const { unmount } = renderDetailPage('candidate-1', '?tab=overview');
+      expect(await screen.findByRole('button', { name: 'Request re-screen' })).toBeInTheDocument();
+      unmount();
+      for (const reason of [null, 'call_now', 'inbound_opted_out']) {
+        mockApi.getCandidatePhoneScreenings.mockResolvedValue(open(reason));
+        const page = renderDetailPage('candidate-1', '?tab=overview');
+        await screen.findByRole('list', { name: 'Phone screening cycle history' });
+        expect(screen.queryByRole('button', { name: 'Request re-screen' })).toBeNull();
+        page.unmount();
+      }
+    });
+
     it('keeps the line about an opted-out candidate in ink: it is a rule, not a state', async () => {
       mockApi.getCandidatePhoneScreenings.mockResolvedValue(cycleIn('opted_out', '2026-08-27T10:00:00Z'));
       renderDetailPage('candidate-1', '?tab=overview');

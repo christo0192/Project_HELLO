@@ -482,6 +482,9 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await state(p)).toMatchObject({ pending_confirm: 'no', dialable: false });
       min(15); expect(await send()).toEqual([]);
       await tap(p, 'Call me');
+      // the call waits for our answer to that tap (0268)
+      expect(await state(p)).toMatchObject({ answer: 'yes', pending_confirm: null, closed: false, dialable: false });
+      expect(await send()).toHaveLength(1);
       expect(await state(p)).toMatchObject({ answer: 'yes', pending_confirm: null, closed: false, dialable: true });
     });
 
@@ -506,7 +509,7 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await state(r)).toMatchObject({ needs_team: true, booked: null });
     });
 
-    it('N27: a closed-out person who rang in is promised a call only when one is planned', async () => {
+    it('N27 (0268): a closed-out person who rang in is offered a call, and promised one only when it is planned', async () => {
       await natural(true);
       const marked = async (p: P) => (await one('select inbound_only and terminal_at is null as m from screening_v2.phone_engagements where id = $1', [p.eng])).m;
       const planned = async (p: P) => { const s = await state(p); return s.dialable === true || s.booked !== null; };
@@ -519,16 +522,18 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
           const said = await talk(p, words);
           const honoured = !(await marked(p));
           seen.push(`${lane}, ${words}: ${honoured ? 'honoured' : 'no call'}`);
-          // honoured by the phone side (0257): a real call is planned. Otherwise: one true answer, nothing moved
+          // asked for: a real call is planned. Otherwise: one question of ours, nothing moved
           if (honoured) expect(await planned(p), `${lane}: ${words}`).toBe(true);
           else {
-            expect(said, `${lane}: ${words}`).toEqual([NATURAL_NO_CALL]);
-            expect(await state(p), `${lane}: ${words}`).toMatchObject({ booked: null, tapped: false, dialable: false, needs_team: true });
+            expect(said, `${lane}: ${words}`).toHaveLength(1);
+            if (words === 'yes') expect(said[0], lane).toBe(`${NATURAL_ASK_NOW} {Call me now}`);
+            else expect(said[0], lane).toMatch(/^Shall I call you on \w+ \d+ \w+ at 5 PM\?/);
+            expect(await state(p), `${lane}: ${words}`).toMatchObject({ booked: null, tapped: false, dialable: false });
           }
           const last = String((await one(`select m.reply_code as c from screening_v2.whatsapp_messages m join screening_v2.whatsapp_threads t on t.id = m.thread_id
               join screening_v2.phone_engagements e on e.application_link_id = t.application_link_id where e.id = $1 and m.purpose = 'reply' order by m.created_at desc, m.id desc limit 1`, [p.eng])).c);
           const out = await talk(p, 'when will you call', { action: 'reply', reply: "I'll call you soon." });
-          codes.push(`${lane}, ${words}: ${last}`);
+          codes.push(`${lane}, ${words}: ${last.replace(/_\d{12}$/, '')}`);
           // "Calling you now." is the answer to "when", "I'll call you soon." is not
           if (last === 'tap_calling') {
             expect(out, `${lane}: ${words}`).toEqual([]);
@@ -554,14 +559,15 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
             expect(out[0], `${lane}: ${words}`).not.toMatch(/\bI'?ll call|\bcalling you|\bI will call/i);
             min(2); await tap(p, 'Call me');
             const answer = await answerOf();
-            if (await marked(p)) expect(answer, lane).toEqual([NATURAL_NO_CALL]);
-            else expect(await planned(p), `${lane}: the button`).toBe(true);
+            expect(answer, `${lane}: the button`).toHaveLength(1);
+            expect([await marked(p), await planned(p)], `${lane}: the button`).toEqual([false, true]);
           }
         }
       }
-      expect(codes).toEqual(['warm', 'cold'].flatMap((l) => [`${l}, yes: nat_none`, `${l}, tomorrow 5 pm: nat_none`, `${l}, call me now: tap_calling`]));
-      // only a press ever takes the mark away
-      expect(seen).toEqual(['warm', 'cold'].flatMap((l) => [`${l}, yes: no call`, `${l}, tomorrow 5 pm: no call`, `${l}, call me now: honoured`]));
+      // warm: "yes" answers "Would a quick call now work for you?"; cold: our question of the first message is answered long since
+      expect(codes).toEqual(['warm', 'cold'].flatMap((l) => [`${l}, yes: ${l === 'warm' ? 'tap_calling' : 'nat_now'}`, `${l}, tomorrow 5 pm: bkask`, `${l}, call me now: tap_calling`]));
+      // only what they ask for takes the mark away, an offer never does
+      expect(seen).toEqual(['warm', 'cold'].flatMap((l) => [`${l}, yes: ${l === 'warm' ? 'honoured' : 'no call'}`, `${l}, tomorrow 5 pm: no call`, `${l}, call me now: honoured`]));
     });
 
     it('N26: an unsure stop on one application holds the calls of the other one until it is answered', async () => {
@@ -663,13 +669,12 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await state(p)).toMatchObject({ booked: null });
     });
 
-    it('walk 6: the warm tap notice: "yes" stamps the call, "ok" only asks', async () => {
-      const p = await person('warm');
-      expect(await talk(p, 'ok')).toEqual([`${NATURAL_ASK_NOW} {Call me now}`]);
-      expect(await state(p)).toMatchObject({ tapped: false });
-      const q = await person('warm');
-      expect(await talk(q, 'yes')).toHaveLength(1);
-      expect(await state(q)).toMatchObject({ tapped: true });
+    it('walk 6: the warm tap notice asks for a call now: "yes" and "ok" both stamp it (0268)', async () => {
+      for (const word of ['yes', 'ok']) {
+        const q = await person('warm');
+        expect(await talk(q, word), word).toHaveLength(1);
+        expect(await state(q), word).toMatchObject({ tapped: true });
+      }
     });
 
     it('walk 13: right after the first cold question a yes and a no act as today', async () => {
