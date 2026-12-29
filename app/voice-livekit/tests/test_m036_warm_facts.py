@@ -57,22 +57,6 @@ PARENT_HASHES = {
 }
 
 
-#: (now, before) of the two sentences about what comes next.
-ROUNDS_RULE = (
-    ("- Never promise or describe what happens next: no timelines, no offers, no word on whether they get to the "
-     "next round, and no promise that someone will call, message or follow up. One exception is the role focus: "
-     "The interview rounds and steps that are written there you may tell, as they stand there and without saying "
-     "when, if they ask or bring them up. Never add or guess a round, and never take one from the recruiter "
-     "guidance. When none are written there, and for everything else about what happens next, say honestly that "
-     "you don't have those details on this call.",
-     "- Never promise or describe what happens next: no interview rounds or how many there are, no timelines, no "
-     "offers, and no promise that someone will call, message or follow up. If they ask, say honestly that you "
-     "don't have those details on this call."),
-    ("never describe interview rounds or next steps that the role focus does not name.",
-     "never describe interview rounds or next steps you were not given."),
-)
-
-
 def _h(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -502,7 +486,7 @@ class TestPromptSnapshots(unittest.TestCase):
                         self.assertNotIn(gone, text)
                     for present in ("Warm and factual (mandatory)", "Role facts for this call",
                                     "Do not open replies with \"Noted\"",
-                                    "The interview rounds and steps that are written there"):
+                                    "no interview rounds or how many there are"):
                         self.assertIn(present, text)
                     # The facts block comes AFTER the historic recruiter text it overrides.
                     self.assertLess(text.index("Joining by November 10th."),
@@ -511,27 +495,14 @@ class TestPromptSnapshots(unittest.TestCase):
                     self.assertIn(phone.PHONE_CALLBACK_POLICY_TEXT, text)
                     self.assertIn(phone.PHONE_ROLE_GROUNDING_TEXT, text)
 
-    def test_the_rounds_rule_is_the_only_change_of_the_prompt(self):
-        """Owner, 2026-12-29: she may tell the interview rounds that are written
-        in the job details. With that rule taken back, the prompt is byte for
-        byte the one before it."""
-        before = {True: "805ac840ea3267395fed2c91482a82c5e852ea23d3de6c5c0bb527a78898d518",
-                  False: "c2e779d693f94cdd0d0f3fb275755740101cfdfc96d15b603531cffc2c320f69"}
+    def test_the_prompt_is_the_one_from_before_the_turn_reader(self):
+        """M061: whatever the reader may say more (the interview rounds of the job
+        details) stands beside its replies, never in the prompt of every call."""
         with _env(ON):
-            for resume, digest in before.items():
-                text = agent_mod._phone_instructions_text(_state(resume))
-                for new, old in ROUNDS_RULE:
-                    self.assertEqual((text.count(new), text.count(old)), (1, 0))
-                    text = text.replace(new, old)
-                self.assertEqual(_h(text), digest)
-
-    def test_what_stays_forbidden_about_the_next_steps(self):
-        rule = ROUNDS_RULE[0][0]
-        for kept in ("no timelines", "no offers", "whether they get to the next round",
-                     "no promise that someone will call, message or follow up", "without saying when",
-                     "never take one from the recruiter guidance", "Never add or guess a round",
-                     "say honestly that you don't have those details on this call"):
-            self.assertIn(kept, rule)
+            for resume, digest in {
+                    True: "805ac840ea3267395fed2c91482a82c5e852ea23d3de6c5c0bb527a78898d518",
+                    False: "c2e779d693f94cdd0d0f3fb275755740101cfdfc96d15b603531cffc2c320f69"}.items():
+                self.assertEqual(_h(agent_mod._phone_instructions_text(_state(resume))), digest)
 
     def test_on_per_turn_instruction_and_rider(self):
         with _env(ON):
@@ -801,8 +772,6 @@ class TestClaimAudit(unittest.TestCase):
             with self.subTest(text=text), _env(ON), patch.object(phone, "_log", log):
                 cls._m036_audit_reply_claims(types.SimpleNamespace(_m036_role_text=text), "There are two rounds.")
                 self.assertEqual([c.kwargs["error_category"] for c in log.info.call_args_list], expected)
-        source = (_WORKER / "agent.py").read_text(encoding="utf-8")
-        self.assertEqual(source.count('setattr(agent, "_m036_role_text", instruction_state.role_focus)'), 1)
 
     def test_no_check_cuts_a_written_round_out_of_her_reply(self):
         line = "After this there is one technical round online and a talk with the manager. "

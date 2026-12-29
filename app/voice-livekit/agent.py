@@ -3332,17 +3332,29 @@ PHONE_ANSWER_IF_ASKED_LEAD = (
 PHONE_READER_ROLE_TEXT = (
     "What you know about this role, the role text: {role_text}\n"
     "If it names a salary, a pay range, a budget or a joining date, never say it: for those only the role facts "
-    "count. The interview rounds it names you may tell, as they stand there and without saying when.\n\n"
+    "count.\n\n"
+)
+#: Owner, 2026-12-29: she may tell the interview rounds that the job details
+#: list. The prompt of every call forbids to describe any, and stays so: with
+#: the rule loosened there she told rounds that stood only in the recruiter's
+#: private notes. So it is allowed here only, next to the text that lists them.
+PHONE_READER_ROUNDS = (
+    "For this answer, this goes before the rule never to describe what happens next: if they ask about the "
+    "interview rounds or bring them up, tell the rounds only as the role text above lists them, with no dates and "
+    "no promise about the result. If that text lists none, say that you don't have that detail.\n\n"
 )
 
 
 def _phone_with_role_text(instruction: str, role_text: Any) -> str:
-    """The instruction of a reply that answers their question, or would answer
-    one the reader missed, behind the role text. Any other one as it is."""
-    leads = (PHONE_READER_ASKS, PHONE_READER_ANSWER_LEAD, PHONE_ANSWER_IF_ASKED_LEAD)
-    if not isinstance(role_text, str) or not role_text.strip() or not any(lead in instruction for lead in leads):
+    """The instruction of a reply that answers their question (then with the
+    interview rounds), or would answer one the reader missed, behind the role
+    text. Any other one as it is."""
+    found = PHONE_READER_ASKS in instruction or PHONE_READER_ANSWER_LEAD in instruction
+    if not isinstance(role_text, str) or not role_text.strip() or not (
+            found or PHONE_ANSWER_IF_ASKED_LEAD in instruction):
         return instruction
-    return PHONE_READER_ROLE_TEXT.replace("{role_text}", role_text.strip()) + instruction
+    return PHONE_READER_ROLE_TEXT.replace("{role_text}", role_text.strip()) + (
+        PHONE_READER_ROUNDS if found else "") + instruction
 
 
 #: Cap on the carried partial Q&A question (characters) and on the authored
@@ -21554,6 +21566,7 @@ async def _run_native_phone_screening(
     if reader_on:  # M061 (PHONE_TURN_READER)
         on_native_turn = _reader_turn_done(on_native_turn)
         setattr(agent, "_m061_reader_on", True)
+        setattr(agent, "_m036_role_text", getattr(state, "role_focus", None))  # the log-only claim audit
     setattr(agent, "_on_user_turn", m036_recovery.track_turn(  # M036 S02
         _s27_turn_with_hold_release if auto_question_parts else on_native_turn))
     if turn_reader_window is not None:  # M061 (PHONE_TURN_READER)
@@ -24018,7 +24031,6 @@ async def _run_phone_session(
     # attachments: a __slots__-ed Agent only loses the per-question minimum.
     try:  # M036 S09: the call's one resolution, for the log-only claim audit.
         setattr(agent, "_m036_role_facts", m036_role_facts)
-        setattr(agent, "_m036_role_text", instruction_state.role_focus)
         if phone_warm_facts.phone_warm_factual_replies_enabled():
             # M036 S09 (fix-C): the record first name the name cap polices.
             setattr(agent, "_m036_record_first_name",

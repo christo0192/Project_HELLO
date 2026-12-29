@@ -232,8 +232,9 @@ class TestTheRepliesTool(unittest.TestCase):
             self.assertEqual([m["content"] for m in filled["messages"]], ["history", getattr(agent_mod, constant) + "Ask: q2"])
         self.assertFalse(replies.fill(filled, arms["shipped"])[1])
         # The role text beside the lead belongs to the shipped arm only.
-        near = agent_mod.PHONE_READER_ROLE_TEXT.replace("{role_text}", "Two shifts.")
-        marked = replies.ROLE_MARK.replace("{role_text}", "Two shifts.") + replies.MARKS["answer"] + "Ask: q2"
+        near = agent_mod.PHONE_READER_ROLE_TEXT.replace("{role_text}", "Two shifts.") + agent_mod.PHONE_READER_ROUNDS
+        marked = replies.ROLE_MARK.replace("{role_text}", "Two shifts.") + replies.MARKS["rounds"] \
+            + replies.MARKS["answer"] + "Ask: q2"
         for name, start in (("shipped", near + agent_mod.PHONE_READER_ANSWER_LEAD),
                             ("without", agent_mod.PHONE_ANSWER_THEIR_QUESTION_LEAD)):
             filled, _ = replies.fill({"messages": [{"role": "system", "content": marked}]}, arms[name])
@@ -310,21 +311,6 @@ class TestTheRepliesTool(unittest.TestCase):
         self.assertEqual({j["reader"] for name, x in jobs.items() if name != "asked" for j in x}, {"off"})
         self.assertEqual([j["role"] for j in jobs["asked"]], [j["role"] for j in jobs["asked_off"]])
         self.assertTrue(all(j["role"]["guidance"] for j in jobs["private_off"]))
-
-    def test_the_prompt_as_it_was_before_the_rounds_rule(self):
-        import phone_warm_facts
-        import prompting
-        from tests.test_m036_warm_facts import ROUNDS_RULE
-
-        now = phone_warm_facts.PHONE_WARM_FACTUAL_TEXT + prompting._PHONE_WARM_FACTUAL_LINES["promises"][1]
-        body = {"messages": [{"role": "system", "content": now}, {"role": "user", "content": "hello"}]}
-        before = replies.bodies(body, {"today": {}}, reader="off")["today"]["messages"]
-        for new, old in ROUNDS_RULE:
-            now = now.replace(new, old)
-        self.assertEqual([m["content"] for m in before], [now, "hello"])
-        self.assertIn(ROUNDS_RULE[0][0], body["messages"][0]["content"])  # the kept request itself is not touched
-        with self.assertRaises(ValueError):
-            replies.bodies({"messages": [{"role": "system", "content": "another prompt"}]}, {"today": {}}, reader="off")
 
     def test_another_line_of_the_reader(self):
         self.assertEqual(replies.bodies({"messages": []}, {"shipped": {}}, reader="on"), {})

@@ -528,6 +528,10 @@ class _WithRoleText(_Edge):
         block = AGENT.PHONE_READER_ROLE_TEXT.format(role_text=self.ROLE) if told else ""
         self.assertEqual(text.count(self.ROLE), int(told), note)
         self.assertTrue(text.startswith(block), note)
+        # The interview rounds: only where the reader found a question.
+        self.assertEqual(text.count(AGENT.PHONE_READER_ROUNDS), int(told and AGENT.PHONE_READER_ASKS in text), note)
+        if AGENT.PHONE_READER_ROUNDS in text:
+            self.assertTrue(text.startswith(block + AGENT.PHONE_READER_ROUNDS), note)
         self.assertNotIn(self.PRIVATE, text, note)
 
 
@@ -564,10 +568,21 @@ class TestTheRoleTextStandsNextToHerReply(_WithRoleText):
             self.assertIn(word, rule)
 
     def test_the_rounds_it_names_may_be_told_and_those_of_the_notes_not(self):
-        rule = AGENT.PHONE_READER_ROLE_TEXT.split("{role_text}")[1]
-        self.assertIn("The interview rounds it names you may tell, as they stand there and without saying when", rule)
+        """Owner, 2026-12-29: the rounds that the job details list, without dates
+        or promises. The prompt forbids to describe any; here this goes first."""
+        for word in ("For this answer", "before the rule", "only as the role text above lists them", "no dates",
+                     "no promise about the result", "If that text lists none, say that you don't have that detail"):
+            self.assertIn(word, AGENT.PHONE_READER_ROUNDS)
+        self.assertNotIn("round", AGENT.PHONE_READER_ROLE_TEXT)
         for lead in (AGENT.PHONE_READER_ASKS, AGENT.PHONE_ANSWER_IF_ASKED_LEAD):
             self.assertIn("interview rounds that are named only there", lead)
+
+    def test_the_rounds_are_not_told_under_a_missed_question(self):
+        found, missed = (self.reply(self.run_call((full(A1, asks=asks), FULL2, FULL3)), 0) for asks in ("question", "no"))
+        self.assertIn(AGENT.PHONE_READER_ROUNDS, found)
+        self.assertIn(AGENT.PHONE_ANSWER_IF_ASKED_LEAD, missed)
+        self.assertIn(self.ROLE, missed)
+        self.assertNotIn(AGENT.PHONE_READER_ROUNDS, missed)
 
     def test_the_whole_text_of_a_long_one(self):
         self.ROLE = ("Every line of it counts. " * 60)[:phone.PHONE_JD_MAX_CHARS - 1] + "."
@@ -698,13 +713,13 @@ class TestPayInHerAnswerIsSpoken(_Edge):
         seen = []
 
         def look(_hooks, agent):
-            seen.append(agent._m061_reader_on)
+            seen.append((agent._m061_reader_on, hasattr(agent, "_m036_role_text")))  # the second: for a log only
 
         self.run_call((full(A1, before=look),))
         for mode in ("off", "shadow"):
             self.MODE = mode
             self.run_call((full(A1, before=look),), {**READER_ON, "PHONE_TURN_READER": mode})
-        self.assertEqual(seen, [True, False, False])
+        self.assertEqual(seen, [(True, True), (False, False), (False, False)])
 
 
 class TestTheReadingTellsTheCheck(_Edge):

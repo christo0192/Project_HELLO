@@ -38,10 +38,7 @@ deferral.
   - A "Warm and factual" block forbids verdicts on pay, notice, joining date,
     location and commute. It also forbids opening with "Noted", repeating
     uncertain numbers or names, invented rounds and timelines, and promised
-    follow-ups. Since 2026-12-29 (owner) she may tell the interview rounds that
-    are written in the job details, as they stand there and without a date.
-    Rounds that stand only in the recruiter guidance stay private, and with
-    none written she says she does not have that detail.
+    follow-ups.
   - The shared `system_prompt` takes the explicit `phone_policy="warm_factual"`
     argument. It picks its sentences before the prompt is assembled (no
     replacement over the finished prompt, so recruiter text is never
@@ -68,9 +65,9 @@ deferral.
   `availability_approval`. It holds no words and no values. Contractions
   ("we'll", "they'll", "the team'll") are matched. A date or "good fit"
   inside a QUESTION is an ask, not a claim. The fixed closing clause "the team
-  will be in touch about next steps" is approved copy and is not counted. A
-  round that the job details name is not `invented_rounds`; a number of rounds
-  that does not stand there is.
+  will be in touch about next steps" is approved copy and is not counted. With
+  `PHONE_TURN_READER=on` a round that the job details name is not
+  `invented_rounds`; a number of rounds that does not stand there is.
 - Fix-C, deterministic output guards on every generated post-consent reply
   (`PhoneScreeningAgent._m036_warm_output`, pure code in `phone_warm_facts.py`),
   applied to the text stream before any other phone guard reads it, so audio
