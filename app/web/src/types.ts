@@ -607,6 +607,8 @@ export interface Session {
    * an older API or when the marks could not be read: the page then shows no review control.
    */
   review_mark?: ReviewMark | null;
+  /** 0269: an open phone interview with nobody on the line; the next call goes on with it. Absent otherwise. */
+  between_calls?: boolean;
   mode?: string;                 // "browser" (web voice) | "live" (telephony) | "simulation"
   /** @deprecated MIG-03/04/05 — use getRecordingDownloadUrl() for on-demand signed URL. */
   recording_url?: string | null;
@@ -1715,6 +1717,8 @@ export interface AdminSessionRow {
   created_at: string;
   started_at: string | null;
   ended_at: string | null;
+  /** 0269: an open phone interview with nobody on the line. Absent otherwise. */
+  between_calls?: boolean;
 }
 
 export interface AdminSessionListResponse {

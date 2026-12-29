@@ -68,6 +68,7 @@ import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
 import { loadCandidateRoleTitle, readSessionWordCounts } from '../lib/candidate-detail-reads.js';
 import { candidateWordCountMode } from '../lib/read-paths-config.js';
 import { wake } from '../lib/wake-bus.js';
+import { sessionsBetweenCalls } from '../lib/phone-session-between-calls.js';
 import { readHikuConfig } from '../lib/hiku/config.js';
 import { createSupabaseReviewLoader } from '../lib/hiku/review/load.js';
 import { createSupabaseReviewDb } from '../lib/hiku/review/store.js';
@@ -2109,10 +2110,12 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
   // Reviewed / Not reviewed (0171): each session's mark, or null. A failed read leaves `review_mark` off
   // every session, so the page shows no review control rather than a wrong one.
   // The three need only the session ids, so they run together (M045 S13).
-  const [, recordedFacts, sessionMarks] = await Promise.all([
+  // 0269: with them, which open phone interviews wait for their next call (a read only when one is open).
+  const [, recordedFacts, sessionMarks, betweenCalls] = await Promise.all([
     countWords(),
     loadSessionRecordedFacts(sessionIds),
     readPhoneMarks(supabase, sessionIds),
+    sessionsBetweenCalls(supabase, sessions ?? []),
   ]);
   if (sessionMarks === null) logReviewMarksUnavailable('candidate_detail');
   const { data: assessments, error: assessmentsError } = await assessmentsPromise;
@@ -2163,6 +2166,7 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
         connected_detected_legs: sessionFacts.connected_detected_legs,
         connected_open_legs: sessionFacts.connected_open_legs,
         ...(sessionMarks ? { review_mark: sessionMarks.get(id) ?? null } : {}),
+        ...(betweenCalls.has(id) ? { between_calls: true } : {}),
       };
     }),
     assessments: assessments ?? [],

@@ -1645,6 +1645,8 @@ begin
     v_want := v_before->v_name->>'src';
     if v_name = any (v_names) then
       perform _m065.chk('B had blocks ' || v_name, v_want like '%M065 inbound%');
+      -- Nor of 0269 (no call straight back after a hang-up), which adds marked blocks to two of them.
+      v_want := regexp_replace(v_want, '^[ ]*-- ▼ 0269 drop rule\n(?:(?!▲)[\s\S])*?-- ▲ 0269 drop rule\n', '', 'gn');
       v_want := regexp_replace(v_want, '[ ]*?-- ▼ M065 inbound.*?-- ▲ M065 inbound[^\n]*\n', '', 'g');
       -- The older bodies know nothing of 0268 either (its places in two of them; see the head of the rollback file).
       v_want := regexp_replace(v_want, '\n[ ]*?-- ▼ 0268 [^\n]*?\n.*?-- ▲ 0268 [^\n]*?\n[ ]*?(?=[^ ])', ' ', 'g');

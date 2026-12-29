@@ -424,6 +424,13 @@ describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => 
       // 0268 (a call the candidate asks for on WhatsApp): whatsapp-asked-call.test.ts
       'whatsapp_ask_reply', 'phone_outbound_cycles', 'whatsapp_queue_reply', 'phone_whatsapp_gate', 'whatsapp_tap_press',
       'stamp_phone_attempt_dial', 'partner_press_call_now', 'request_phone_rescreen',
+      // 0269 (no call straight back after a hang-up): m069-drop-rule-migration.test.ts
+      'phone_drop_quick_percent', 'phone_drop_position', 'phone_cycle_auto_dials', 'phone_drop_earlier', 'phone_drop_session_held',
+      'phone_drop_recording_waits', 'phone_session_gate_stale', 'phone_drop_wait', 'phone_drop_nothing_left', 'phone_drop_over',
+      'phone_attempt_score_suppression', 'phone_session_callback_leg', 'get_phone_assessment_state', 'finalize_phone_partial_sessions', 'sweep_phone_stranded_recordings',
+      'work_probe_phone', 'reclaim_phone_attempt_leases', 'apply_phone_event', 'confirm_candidate_voice_callback', 'schedule_phone_appointment',
+      'phone_callback_press', 'stamp_phone_attempt_dial', 'whatsapp_tap_press', 'whatsapp_tap_followups', 'whatsapp_book_check', 'whatsapp_natural_ack_code',
+      'commit_phone_question_boundary', 'commit_phone_question_boundary_with_coverage', 'whatsapp_now_fits',
     ]);
     for (const c of ours) {
       const [, name, token] = /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c) ?? [];

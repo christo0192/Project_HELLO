@@ -145,9 +145,23 @@ export const MIGRATION_0268_PATH = fileURLToPath(
 
 export const MIGRATION_0268 = readFileSync(MIGRATION_0268_PATH, 'utf8');
 
-/** A body without the blocks 0256, 0257, 0265 and 0266 added: what the tests of the earlier migrations compare against. */
+// 0269 (no call straight back after a hang-up) re-declares apply_phone_event, the lease sweep, finalize, the assessment state,
+// schedule_phone_appointment and confirm_candidate_voice_callback among others, each its newest body BYTE FOR BYTE plus
+// blocks marked `0269 drop rule` (m069-drop-rule-migration.test.ts), so it sits FIRST.
+export const MIGRATION_0269_PATH = fileURLToPath(
+  new URL('../../../../supabase/migrations/0269_phone_no_quick_redial.sql', import.meta.url),
+);
+
+export const MIGRATION_0269 = readFileSync(MIGRATION_0269_PATH, 'utf8');
+
+/** A body without the blocks 0269 added; a line such a block replaced comes back from its `-- was:`. */
+export const withoutDropRule = (body: string): string =>
+  body.replace(/^[ ]*-- ▼ 0269 drop rule\n([\s\S]*?)^[ ]*-- ▲ 0269 drop rule\n/gm, (_all, block: string) =>
+    (block.match(/^[ ]*-- was: .*\n/gm) ?? []).map((line) => line.replace(/^[ ]*-- was: /, '')).join(''));
+
+/** A body without the blocks 0256, 0257, 0265, 0266 and 0269 added: what the tests of the earlier migrations compare against. */
 export const withoutInboundBlocks = (body: string): string =>
-  body.replace(/[ ]*-- ▼ M065 inbound [^\n]*\n[\s\S]*?-- ▲ M065 inbound [^\n]*\n/g, '');
+  withoutDropRule(body).replace(/[ ]*-- ▼ M065 inbound [^\n]*\n[\s\S]*?-- ▲ M065 inbound [^\n]*\n/g, '');
 
 /** The admission body without the one condition 0268 put on guard B. */
 export const withoutAskedCall = (body: string): string =>
@@ -576,6 +590,8 @@ export const MIGRATION_0092 = readFileSync(MIGRATION_0092_PATH, 'utf8');
  */
 export const PHONE_MIGRATIONS: readonly { readonly name: string; readonly sql: string }[] =
   Object.freeze([
+    // 0269 — no call straight back: nineteen bodies, each its newest one plus blocks marked `0269 drop rule`.
+    { name: '0269', sql: MIGRATION_0269 },
     // 0268 — a call the candidate asks for: admit, the due row, the inbound cycle and the re-screen (marked places).
     { name: '0268', sql: MIGRATION_0268 },
     // 0266 — a caller's own time, confirmed on the call: confirm_candidate_voice_callback (0257 + marked blocks).

@@ -792,6 +792,18 @@ describe('CandidateDetailPage', () => {
     expect(await screen.findByText('Live call')).toBeInTheDocument();
   });
 
+  it('an interview that waits for its next call (0269) is not live', async () => {
+    mockApi.getCandidate.mockResolvedValue({
+      ...mockCandidateDetail,
+      sessions: [{
+        ...mockCandidateDetail.sessions[0], id: 's-kept', status: 'in_progress', duration_sec: null, between_calls: true,
+      }],
+    });
+    renderDetailPage();
+    await screen.findByText('Jane Doe');
+    expect(screen.queryByText('Live call')).not.toBeInTheDocument();
+  });
+
   it('mounts the Live call panel when a NEW session is inserted while the page is open', async () => {
     // The panel's own "auto-activate on a new session" behaviour: an invite
     // created here, or the dialler placing the call, inserts a call session.

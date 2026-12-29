@@ -182,33 +182,23 @@ function makeDb(opts: { detachOnConfirm: boolean; reportCallbackBooked: boolean 
       return 'ok';
     },
 
-    /** A minimal Supabase client: the finalize RPC plus the appointment read. */
+    /** A minimal Supabase client: the finalize and the suppression RPC. */
     client(): SupabaseClient {
       const self = this;
       return {
-        rpc(name: string) {
+        rpc(name: string, args?: { p_attempt_id?: string }) {
           if (name === 'finalize_phone_partial_sessions') {
             return Promise.resolve({ data: self.finalizeWire(), error: null });
+          }
+          if (name === 'phone_attempt_score_suppression') {
+            // Its first answer: a callback confirmed on exactly this attempt.
+            const hit = appointments.some((a) => a.confirmedFromAttemptId === args?.p_attempt_id);
+            return Promise.resolve({ data: hit ? 'callback_booked' : null, error: null });
           }
           return Promise.resolve({ data: null, error: { message: `unexpected rpc ${name}` } });
         },
         from(table: string) {
-          let attemptFilter: unknown;
-          const builder = {
-            select() { return builder; },
-            eq(column: string, value: unknown) {
-              if (column === 'confirmed_from_attempt_id') attemptFilter = value;
-              return builder;
-            },
-            async maybeSingle() {
-              if (table !== 'phone_appointments') {
-                return { data: null, error: { message: `unexpected table ${table}` } };
-              }
-              const hit = appointments.find((a) => a.confirmedFromAttemptId === attemptFilter);
-              return { data: hit ? { id: hit.id } : null, error: null };
-            },
-          };
-          return builder;
+          throw new Error(`unexpected table ${table}`);
         },
       } as unknown as SupabaseClient;
     },

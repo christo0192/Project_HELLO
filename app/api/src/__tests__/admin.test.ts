@@ -421,6 +421,34 @@ describe('GET /api/admin/sessions (OPS-01)', () => {
     expect(body).not.toContain('boom');
   });
 
+  describe('an open phone interview between two calls (0269)', () => {
+    const E = (n: number) => `00000000-0000-4000-8000-0000000000e${n}`;
+    const session = (n: number, status = 'in_progress') => ({
+      id: `00000000-0000-4000-8000-0000000000d${n}`, candidate_id: UUID_1, role_id: null, status,
+      started_at: null, ended_at: null, phone_engagement_id: E(n),
+    });
+    const states = ['eligible', 'scheduled', 'awaiting_retry', 'dialing', 'in_call', 'reconnecting'];
+    const answer = (engagements: { data: unknown; error: unknown }) => mockFrom.mockImplementation((table: string) =>
+      chainable(table === 'phone_engagements' ? engagements
+        : { data: [...states.map((_, i) => session(i)), session(7, 'completed')], error: null }));
+    const flags = async () => {
+      const res = await request(makeApp(makeUser('admin'))).get('/api/admin/sessions').set(AUTH);
+      expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain('phone_engagement_id');
+      return (res.body.sessions as Array<{ between_calls?: boolean }>).map((s) => s.between_calls);
+    };
+
+    it('says so for one that waits, and not for one on the line or over', async () => {
+      answer({ data: [...states.map((state, i) => ({ id: E(i), state })), { id: E(7), state: 'completed' }], error: null });
+      expect(await flags()).toEqual([true, true, true, undefined, undefined, undefined, undefined]);
+    });
+
+    it('a failed read leaves every session as it was', async () => {
+      answer({ data: null, error: { message: 'boom' } });
+      expect(await flags()).toEqual(Array(7).fill(undefined));
+    });
+  });
+
   describe('a list longer than its page says so', () => {
     const rows = (count: number) => Array.from({ length: count }, (_, i) => ({
       id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,

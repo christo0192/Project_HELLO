@@ -61,4 +61,17 @@ describe('GET /api/candidates/:id: each session\'s mark', () => {
     expect(res.body.sessions).toHaveLength(2);
     for (const s of res.body.sessions as Row[]) expect(s).not.toHaveProperty('review_mark');
   });
+
+  it('says which open phone interview waits for its next call (0269), and reads nothing when none is open', async () => {
+    await get();
+    expect(tableDb.calls.some((c) => c.table === 'phone_engagements')).toBe(false);
+    const engagement = 'e0000000-0000-4000-8000-0000000000e1';
+    Object.assign(tableDb.tables.call_sessions![1]!, { status: 'in_progress', phone_engagement_id: engagement });
+    for (const [state, waits] of [['eligible', true], ['in_call', undefined]] as const) {
+      tableDb.tables.phone_engagements = [{ id: engagement, state }];
+      const byId = new Map(((await get()).body.sessions as Row[]).map((s) => [s.id, s]));
+      expect(byId.get(RESCREEN)!.between_calls).toBe(waits);
+      expect(byId.get(FIRST)).not.toHaveProperty('between_calls');
+    }
+  });
 });
