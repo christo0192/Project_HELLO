@@ -496,10 +496,11 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // for on WhatsApp) eight (whatsapp-asked-call.test.ts), and nothing else follows. 0265 and
     // 0266 (a caller's own time) have one line each among those of 0257 (m065-own-time.test.ts).
     // 0269 (no call straight back after a hang-up) appends 29: its helpers and the bodies
-    // it re-declares (m069-drop-rule-migration.test.ts).
+    // it re-declares (m069-drop-rule-migration.test.ts). 0270 (a message after a missed booked call
+    // or a cut-off) appends five (whatsapp-call-followups-migration.test.ts).
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 2 + 6 + 6 + 16 + 4 + 3 + 8 + 29);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 2 + 6 + 6 + 16 + 4 + 3 + 8 + 29 + 5);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -717,6 +718,12 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'commit_phone_question_boundary',
       'commit_phone_question_boundary_with_coverage',
       'whatsapp_now_fits',
+      // 0270 (a message after a missed booked call or a cut-off): whatsapp-call-followups-migration.test.ts
+      'whatsapp_call_followups_on',
+      'whatsapp_call_followup_code',
+      'whatsapp_call_followups',
+      'whatsapp_tap_followups',
+      'whatsapp_natural_kind',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

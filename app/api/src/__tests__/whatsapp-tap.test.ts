@@ -28,6 +28,7 @@ import {
   REPLY_TAP_CALLING,
   REPLY_TAP_CLOSED,
   REPLY_TAP_LAPSED,
+  REPLY_CALL_CUT_OFF,
   REPLY_TAP_MISSED,
   REPLY_TAP_OFFER,
   REPLY_TAP_OFFER_HINDI,
@@ -242,6 +243,15 @@ describe('render: tap reply codes (design 2.6)', () => {
     expect(renderReply('tap_lapsed', null)).toEqual({ kind: 'buttons', body: REPLY_TAP_LAPSED, buttons: one });
   });
 
+  it('0270: a call that got cut off: the owner\'s sentence with the same button, in English for a Hinglish chat too', () => {
+    const want = { kind: 'buttons', body: "Looks like our call got cut off. Tap Call me now when you're free and I'll call you back.", buttons: [{ label: BUTTON_CALL_ME_NOW, choice: 'now' }] };
+    expect(REPLY_CALL_CUT_OFF).toBe(want.body);
+    expect(TAP_CANDIDATE_TEXTS).toContain(REPLY_CALL_CUT_OFF);
+    expect(renderReply('call_cut_off', 'jobs@invented.example')).toEqual(want);
+    for (const voice of ['en', 'hi'] as const) expect(renderReply('call_cut_off', null, null, { voice })).toEqual(want);
+    expect(panelText('text', 'call_cut_off', null, null, null, null)).toBe(want.body);
+  });
+
   it('chat_tap: the stored words with the button; nothing when the words are empty', () => {
     expect(renderReply('chat_tap', null, REPLY_TAP_OFFER)).toEqual({ kind: 'buttons', body: REPLY_TAP_OFFER, buttons: [{ label: BUTTON_CALL_ME_NOW, choice: 'now' }] });
     expect(renderReply('chat_tap', null, '  ')).toBeNull();
@@ -251,7 +261,7 @@ describe('render: tap reply codes (design 2.6)', () => {
   });
 
   it('button titles fit 20 characters, bodies 1024; payloads say now', () => {
-    for (const code of ['tap_missed', 'tap_lapsed']) {
+    for (const code of ['tap_missed', 'tap_lapsed', 'call_cut_off']) {
       const r = renderReply(code, null)!;
       expect(r.kind).toBe('buttons');
       if (r.kind !== 'buttons') continue;

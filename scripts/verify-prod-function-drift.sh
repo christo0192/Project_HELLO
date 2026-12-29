@@ -207,6 +207,9 @@
 # on the number in its marks; no earlier body contains it. Its helpers are new, pinned on a word of their own body.
 # Appended at the end only.
 #
+# 0270 (a message after a missed booked call and after a call that got cut off). Three new functions, each pinned on a word of its
+# own body, and two declared again, pinned on the number in their marks. Appended at the end only.
+#
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
 # regprocedure cast" means in the notes above. No PII is queried or printed.
@@ -452,6 +455,11 @@ CHECKS=(
   "screening_v2.commit_phone_question_boundary(uuid,text,integer,text,jsonb,text,timestamptz)|0269 drop"
   "screening_v2.commit_phone_question_boundary_with_coverage(uuid,text,integer,text,jsonb,text[],text,timestamptz)|0269 drop"
   "screening_v2.whatsapp_now_fits(uuid,timestamptz)|0269 drop"
+  "screening_v2.whatsapp_call_followups_on()|call_followups_on"
+  "screening_v2.whatsapp_call_followup_code(uuid,timestamptz)|call_cut_off"
+  "screening_v2.whatsapp_call_followups(timestamptz,integer)|cut_off_engagement_id"
+  "screening_v2.whatsapp_tap_followups(timestamptz,integer)|0270 call"
+  "screening_v2.whatsapp_natural_kind(text,text,text,text,text)|0270 call"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then
