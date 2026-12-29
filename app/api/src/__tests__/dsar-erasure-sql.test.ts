@@ -272,7 +272,7 @@ describe.skipIf(!PGLITE_DIR)('candidate deletion on real SQL (PGlite, every migr
     expect((await rows(`select terminal_state from screening_v2.ashby_application_links where id = $1`, [link]))[0]).toEqual({ terminal_state: null });
     expect(await request(p)).toMatchObject({ request_status: 'in_progress', notes: expect.stringContaining('undeletable_records_present') });
     expect(await audits(p)).toEqual([expect.objectContaining({
-      action: 'data_deleted', outcome: 'failure', details: { dsar_id: p.dsar, stage: 'undeletable_records', code: 'undeletable_records_present', tables: ['phone_engagements'] },
+      action: 'data_deleted', outcome: 'failure', details: { dsar_id: p.dsar, stage: 'undeletable_records', code: 'undeletable_records_present', tables: ['phone_engagements'], do_not_call: 'no_number' },
     })]);
   });
 
@@ -304,6 +304,119 @@ describe.skipIf(!PGLITE_DIR)('candidate deletion on real SQL (PGlite, every migr
     expect(await run(p)).toMatchObject({ success: false, failure: { code: 'request_closed' } });
     expect(await left(p)).toEqual(ALL);
     expect(await request(p)).toMatchObject({ request_status: status });
+  });
+
+  describe('the do-not-call list', () => {
+    const NUMBER = '+919000000001';
+    const withNumber = async (number = NUMBER) => {
+      const p = await person();
+      await db.query(`update screening_v2.candidates set phone_e164 = $2, phone_valid = true where id = $1`, [p.candidate, number]);
+      return p;
+    };
+    const listed = (number = NUMBER) => rows(
+      `select candidate_id, reason, source, created_by from screening_v2.phone_suppressions where phone_sha256 = screening_v2.sha256_hex($1)`, [number]);
+    const said = async (p: Person) => ((await audits(p)).at(-1)!.details as Row).do_not_call;
+    beforeEach(async () => { await db.query(`delete from screening_v2.phone_suppressions`); });
+
+    it('a deleted person is on it, by the hash of the number alone, and also when somebody applies with that number again', async () => {
+      const p = await withNumber();
+      expect(await run(p)).toMatchObject({ success: true });
+      expect(await left(p)).toEqual(NONE);
+      expect(await said(p)).toBe('added');
+      expect(await listed()).toEqual([{ candidate_id: null, reason: 'operator', source: 'operator', created_by: STAFF }]);
+      const again = await withNumber();
+      // The question every dial asks (0208), and the way an admin lifts it for the new application (0094).
+      const blocked = async () => (await rows(
+        `select exists (select 1 from screening_v2.phone_suppressions s, screening_v2.candidates c where c.id = $1
+           and (s.phone_sha256 = screening_v2.sha256_hex(c.phone_e164) or s.candidate_id = c.id)) as b`, [again.candidate]))[0]!.b;
+      expect(await blocked()).toBe(true);
+      expect((await client.rpc('release_candidate_phone_suppression', { p_candidate_id: again.candidate, p_actor_id: STAFF })).data).toMatchObject({ status: 'ok', released: 1 });
+      expect(await blocked()).toBe(false);
+    });
+
+    it.each<[string, (p: Person) => Promise<unknown>]>([
+      ['phone records', (p) => phoneEngagement(p)],
+      ['a legal hold', (p) => hold('candidate', p.candidate)],
+      ['an uploaded resume', (p) => db.query(`update screening_v2.resumes set file_path = 'u/cv.pdf' where id = $1`, [p.resume])],
+    ])('%s: the deletion cannot go on, but the calls stop all the same', async (_name, place) => {
+      const p = await withNumber();
+      await place(p);
+      expect(await run(p)).toMatchObject({ success: false });
+      expect(await left(p)).toEqual(ALL);
+      expect(await listed()).toEqual([{ candidate_id: p.candidate, reason: 'operator', source: 'operator', created_by: STAFF }]);
+      expect(await said(p)).toBe('added');
+      // What the route's refusal text is made from.
+      expect(await run(p)).toMatchObject({ success: false, doNotCall: 'already_listed' });
+    });
+
+    it('an open phone interview with a dial in the queue: the queued job is closed, the interview stays whole', async () => {
+      const p = await withNumber();
+      await phoneEngagement(p);
+      const attempt = await id(
+        `insert into screening_v2.phone_call_attempts (engagement_id, attempt_seq, epoch, kind, ist_date, prior_engagement_state, session_id)
+         select id, 1, 1, 'reconnect', current_date, 'reconnecting', $2 from screening_v2.phone_engagements where candidate_id = $1 returning id`, [p.candidate, p.sessions[0]]);
+      await db.query(`update screening_v2.call_sessions set status = 'in_progress' where id = $1`, [p.sessions[0]]);
+      const dial = await id(`insert into screening_v2.job_queue (name, dedup_key) values ('phone.dial', 'phone.dial:' || $1) returning id`, [attempt]);
+      const other = await id(`insert into screening_v2.job_queue (name, dedup_key) values ('phone.dial', 'phone.dial:' || gen_random_uuid()) returning id`);
+      const interview = async () => rows(
+        `select s.status, a.state, e.state as engagement from screening_v2.phone_call_attempts a join screening_v2.call_sessions s on s.id = a.session_id
+           join screening_v2.phone_engagements e on e.id = a.engagement_id where a.id = $1`, [attempt]);
+      const before = await interview();
+      expect(await run(p)).toMatchObject({ success: false, failure: { code: 'undeletable_records_present' } });
+      expect(await rows(`select id, status, error_message from screening_v2.job_queue where id = any($1::uuid[]) order by status`, [`{${dial},${other}}`]))
+        .toEqual([{ id: dial, status: 'failed', error_message: 'phone_suppressed' }, { id: other, status: 'pending', error_message: null }]);
+      expect(await interview()).toEqual(before);
+      expect(await left(p)).toEqual(ALL);
+      expect(await listed()).toHaveLength(1);
+    });
+
+    it('an open interview without phone records is deleted like a finished one', async () => {
+      const p = await withNumber();
+      await db.query(`update screening_v2.call_sessions set status = 'in_progress' where id = $1`, [p.sessions[1]]);
+      expect(await run(p)).toMatchObject({ success: true });
+      expect(await left(p)).toEqual(NONE);
+      expect(await listed()).toHaveLength(1);
+    });
+
+    it('an entry the person made stays as it is, and a second run changes nothing', async () => {
+      const p = await withNumber();
+      await db.query(`insert into screening_v2.phone_suppressions (candidate_id, phone_sha256, reason, source) values ($1, screening_v2.sha256_hex($2), 'candidate_opt_out', 'candidate')`, [p.candidate, NUMBER]);
+      failOnce = { target: 'transcript_turns', op: 'delete' };
+      expect(await run(p)).toMatchObject({ success: false });
+      expect(await run(p)).toMatchObject({ success: true });
+      expect(await said(p)).toBe('already_listed');
+      expect(await listed()).toEqual([{ candidate_id: null, reason: 'candidate_opt_out', source: 'candidate', created_by: null }]);
+    });
+
+    it('the list cannot be written: nothing is deleted, and the request can be run again', async () => {
+      const p = await withNumber();
+      failOnce = { target: 'suppress_candidate_phone', op: 'rpc' };
+      expect(await run(p)).toMatchObject({ success: false, deletedEntities: [], failure: { stage: 'do_not_call', code: 'do_not_call_write_error' } });
+      expect(await left(p)).toEqual(ALL);
+      expect(await request(p)).toMatchObject({ request_status: 'in_progress' });
+      expect(await run(p)).toMatchObject({ success: true });
+      expect(await listed()).toHaveLength(1);
+    });
+
+    it.each([
+      ['a rejected request', `request_status = 'rejected', rejection_reason = 'r'`],
+      ['a cancelled request', `request_status = 'cancelled'`],
+      ['a request for a copy of the data', `request_type = 'export'`],
+      ['a request for a correction', `request_type = 'correct'`],
+    ])('%s puts nobody on it', async (_name, change) => {
+      const p = await withNumber();
+      await db.query(`update screening_v2.data_subject_requests set ${change} where id = $1`, [p.dsar]);
+      expect(await run(p)).toMatchObject({ success: false });
+      expect(await listed()).toEqual([]);
+    });
+
+    it('a person without a number is not on it, and the answer says so; the API may call the function', async () => {
+      const p = await person();
+      expect(await run(p)).toMatchObject({ success: true });
+      expect(await said(p)).toBe('no_number');
+      expect(await rows(`select count(*)::int as n from screening_v2.phone_suppressions`)).toEqual([{ n: 0 }]);
+      expect(await rows(`select has_function_privilege('service_role', 'screening_v2.suppress_candidate_phone(uuid, text, text, uuid, timestamptz)', 'execute') as ok`)).toEqual([{ ok: true }]);
+    });
   });
 
   it('a run that stops halfway has already closed the Ashby link, so nothing new can start for the person', async () => {

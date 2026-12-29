@@ -271,8 +271,14 @@ function makeFrom(tableName: string) {
  * `hiku_change_log_erase_candidate` (0203) blanks the person in the Ask Hiku change
  * log and answers how many rows. Every call is logged under the table name `rpc`.
  */
+const LISTED = { status: 'ok', already_suppressed: false, dials_stopped: 0 };
+let doNotCallAnswer: Record<string, unknown> = LISTED;
+const LISTED_NOTE = " This person's phone number is on the do-not-call list, so HIKU plans no more calls to it. A call that is being set up right now can still go out.";
+const NO_NUMBER_NOTE = ' HIKU has no phone number for this person, so nothing was added to the do-not-call list.';
 async function fakeRpc(fn: string, args: Record<string, unknown>): Promise<{ data: unknown; error: unknown }> {
   queryLog.push({ table: 'rpc', method: fn, args: [args] });
+  // 0094: the first step of every deletion.
+  if (fn === 'suppress_candidate_phone') return { data: doNotCallAnswer, error: null };
   if (fn === 'hiku_change_log_erase_candidate') return { data: 0, error: null };
   // 0220: the stored Ask Hiku sessions that name the person.
   if (fn === 'hiku_sessions_erase_all') return { data: sessionEraseFails ? null : 0, error: sessionEraseFails ? { message: 'down', code: sessionEraseFails } : null };
@@ -869,7 +875,7 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
       action: 'data_deleted',
       outcome: 'failure',
       entity_id: bob,
-      details: { dsar_id: dsarId, stage: 'ashby_links', code: 'ashby_link_terminate_error' },
+      details: { dsar_id: dsarId, stage: 'ashby_links', code: 'ashby_link_terminate_error', do_not_call: 'added' },
     }));
 
     failLinks = false;
@@ -923,8 +929,10 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
     // The already-terminal link keeps its own state: the list is the only write for it.
     expect(tables.ashbyApplicationLinks.find(l => l.id === 'link-withdrawn')).toMatchObject({ terminal_state: 'withdrawn', terminal_reason: 'terminal_cancel' });
 
-    // One call, scoped to the person, after the live links are terminated and before the candidate goes.
+    // Each called once, scoped to the person; the listing after the live links are terminated and before the candidate goes.
     expect(queryLog.filter(e => e.table === 'rpc')).toEqual([
+      // 0094: first of all, no more phone calls.
+      { table: 'rpc', method: 'suppress_candidate_phone', args: [{ p_candidate_id: bob, p_reason: 'operator', p_source: 'operator', p_actor_id: makeInterviewer().id }] },
       { table: 'rpc', method: 'mark_ashby_application_links_erased', args: [{ p_candidate_id: bob }] },
       // 0203: then the Ask Hiku change log loses the person, also before the candidate goes.
       { table: 'rpc', method: 'hiku_change_log_erase_candidate', args: [{ p_candidate_id: bob, p_ashby_candidate_id: null }] },
@@ -934,7 +942,7 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
       { table: 'rpc', method: 'hiku_pictures_erase_all', args: [undefined] },
     ]);
     const linkUpdate = queryLog.findIndex(e => e.table === 'ashby_application_links' && e.method === 'update');
-    const listed = queryLog.findIndex(e => e.table === 'rpc');
+    const listed = queryLog.findIndex(e => e.table === 'rpc' && e.method === 'mark_ashby_application_links_erased');
     const candidateDelete = queryLog.findIndex(e => e.table === 'candidates' && e.method === 'delete');
     expect(listed).toBeGreaterThan(linkUpdate);
     expect(candidateDelete).toBeGreaterThan(listed);
@@ -1020,7 +1028,7 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
       { data: null, error: null, code: 'ashby_erasure_list_refused' },
     ];
     for (const answer of answers) {
-      mockRpcImpl = async () => ({ data: answer.data, error: answer.error });
+      mockRpcImpl = async (fn, args) => (fn === 'suppress_candidate_phone' ? fakeRpc(fn, args) : { data: answer.data, error: answer.error });
       const failed = await request(app).post(`/api/dsar/${dsarId}/delete`).set('Authorization', VALID_TOKEN);
       expect(failed.status).toBe(500);
       expect(tables.candidates.map(c => c.id)).toContain(bob);
@@ -1031,7 +1039,7 @@ describe('GOV-05: DSAR Delete (Erasure)', () => {
         action: 'data_deleted',
         outcome: 'failure',
         entity_id: bob,
-        details: { dsar_id: dsarId, stage: 'ashby_erasure_list', code: answer.code },
+        details: { dsar_id: dsarId, stage: 'ashby_erasure_list', code: answer.code, do_not_call: 'added' },
       }));
     }
     expect(tables.ashbyErasedLinks).toEqual([]);
@@ -1115,7 +1123,7 @@ describe('GOV-05: DSAR Delete stops safely', () => {
     expect(res.body.error.code).toBe(code);
     expect(t.left()).toEqual(WHOLE);
     expect(t.dsar()).toMatchObject({ request_status: 'in_progress', notes: expect.stringContaining(code) });
-    expect(t.failures()).toEqual([expect.objectContaining({ entity_id: alice, details: { dsar_id: t.dsarId, stage, code } })]);
+    expect(t.failures()).toEqual([expect.objectContaining({ entity_id: alice, details: { dsar_id: t.dsarId, stage, code, do_not_call: 'added' } })]);
 
     expect((await t.run()).status).toBe(200);
     expect(t.left()).toEqual(GONE);
@@ -1162,11 +1170,12 @@ describe('GOV-05: DSAR Delete stops safely', () => {
       t.tables.other[table] = [{ id: nextId(), candidate_id: alice }];
       const res = await t.run();
       expect(res.status).toBe(409);
-      expect(res.body.error).toMatchObject({ code: 'undeletable_records_present', holds: [], message: expect.stringContaining('Nothing was deleted') });
+      expect(res.body.error).toMatchObject({ code: 'undeletable_records_present', holds: [], message: expect.stringMatching(/Nothing was deleted/) });
+      expect(res.body.error.message).toContain(LISTED_NOTE);
       expect(t.left()).toEqual(WHOLE);
       expect(t.dsar()).toMatchObject({ request_status: 'in_progress' });
       expect(t.failures()).toEqual([expect.objectContaining({
-        details: { dsar_id: t.dsarId, stage: 'undeletable_records', code: 'undeletable_records_present', tables: [table] },
+        details: { dsar_id: t.dsarId, stage: 'undeletable_records', code: 'undeletable_records_present', do_not_call: 'added', tables: [table] },
       })]);
     });
 
@@ -1179,7 +1188,8 @@ describe('GOV-05: DSAR Delete stops safely', () => {
     Object.assign(row, file);
     const res = await t.run();
     expect(res.status).toBe(409);
-    expect(res.body.error).toMatchObject({ code: 'stored_files_present', message: expect.stringContaining('must be removed first') });
+    expect(res.body.error).toMatchObject({ code: 'stored_files_present', message: expect.stringMatching(/must be removed first/) });
+    expect(res.body.error.message).toContain(LISTED_NOTE);
     expect(t.left()).toEqual(WHOLE);
     expect(row).toMatchObject(file);
     expect(t.dsar()).toMatchObject({ request_status: 'in_progress' });
@@ -1197,8 +1207,39 @@ describe('GOV-05: DSAR Delete stops safely', () => {
     const res = await t.run();
     expect(res.status).toBe(409);
     expect(res.body.error.holds).toHaveLength(holds.length);
+    expect(res.body.error.message).toBe(`Deletion blocked by active legal hold(s).${LISTED_NOTE}`);
     expect(t.left()).toEqual(WHOLE);
     expect(t.dsar()).toMatchObject({ request_status: 'pending', legal_hold_blocked: true });
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    ['already on it', { ...LISTED, already_suppressed: true }, LISTED_NOTE],
+    ['no number', { status: 'phone_absent' }, NO_NUMBER_NOTE],
+  ])('the do-not-call list, %s: every refusal says so, and never more than that', async (_name, answer, note) => {
+    doNotCallAnswer = answer;
+    try {
+      const refusals: Array<[(t: Awaited<ReturnType<typeof openRequest>>) => unknown, string]> = [
+        [t => { t.tables.other.phone_engagements = [{ id: nextId(), candidate_id: alice }]; }, 'stays in progress.'],
+        [t => { t.tables.resumes.find(r => r.id === resume)!.file_path = 'uploads/cv.pdf'; }, 'stays in progress.'],
+        [t => { t.tables.legalHolds.push(hold('candidate', alice)); }, 'active legal hold(s).'],
+      ];
+      for (const [arrange, before] of refusals) {
+        const t = await openRequest();
+        arrange(t);
+        const res = await t.run();
+        expect(res.status).toBe(409);
+        expect(res.body.error.message.endsWith(`${before}${note}`)).toBe(true);
+      }
+    } finally { doNotCallAnswer = LISTED; }
+  });
+
+  it.each(['rejected', 'cancelled'])('a %s request puts nobody on the do-not-call list and says nothing about calls', async (status) => {
+    const t = await openRequest();
+    Object.assign(t.dsar(), { request_status: status, rejection_reason: 'withdrawn' });
+    const res = await t.run();
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).not.toMatch(/call/i);
+    expect(t.queryLog.some(e => e.method === 'suppress_candidate_phone')).toBe(false);
   });
 
   it('a rejected request deletes nothing and stays rejected', async () => {

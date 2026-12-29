@@ -35,6 +35,7 @@ import {
   exportDSAR,
   deleteDSAR,
   correctDSAR,
+  type DoNotCall,
 } from '../lib/dsar.js';
 import {
   createLegalHold,
@@ -139,6 +140,14 @@ function conflictBody(message: string): Record<string, unknown> {
   return {
     error: { type: 'conflict', message },
   };
+}
+
+/** What a refused deletion says about phone calls. Only what is true: see step 0 of deleteDSAR. */
+function callsNote(doNotCall: DoNotCall | undefined): string {
+  if (!doNotCall) return '';
+  return doNotCall === 'no_number'
+    ? ' HIKU has no phone number for this person, so nothing was added to the do-not-call list.'
+    : " This person's phone number is on the do-not-call list, so HIKU plans no more calls to it. A call that is being set up right now can still go out.";
 }
 
 /** Why a deletion was refused, by failure code (409). Every other failure answers 500 and can be run again. */
@@ -516,7 +525,7 @@ dsarRouter.post(
         res.status(409).json({
           error: {
             type: 'conflict',
-            message: 'Deletion blocked by active legal hold(s)',
+            message: `Deletion blocked by active legal hold(s).${callsNote(result.doNotCall)}`,
             holds: result.blockedByLegalHolds.map(h => ({
               id: h.id,
               hold_reason: h.holdReason,
@@ -535,7 +544,7 @@ dsarRouter.post(
           metadata: { dsar_id: dsarId, candidate_id: dsar.candidateId, code: result.failure!.code },
         }).catch(() => {});
         res.status(409).json({
-          error: { type: 'conflict', message: refusal, code: result.failure!.code, holds: [] },
+          error: { type: 'conflict', message: refusal + callsNote(result.doNotCall), code: result.failure!.code, holds: [] },
         });
         return;
       }

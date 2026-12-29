@@ -289,7 +289,7 @@ export function createRecordingFakeDb(initial: Tables = {}, options: { now?: () 
       from: (table: string) => query(table),
       rpc: async (fn: string, args?: Record<string, unknown>) => {
         // The DSAR erasure's Ashby step (migration 0140): lists every link of the person while they
-        // have a deletion request, and refuses otherwise. Every other function answers nothing.
+        // have a deletion request, and refuses otherwise.
         if (fn === 'mark_ashby_application_links_erased') {
           const person = args?.p_candidate_id;
           const requested = (tables.data_subject_requests ?? []).some((r) => r.candidate_id === person
@@ -298,6 +298,12 @@ export function createRecordingFakeDb(initial: Tables = {}, options: { now?: () 
           const listed = (tables.ashby_application_links ?? []).filter((l) => l.candidate_id === person).length;
           return { data: { status: 'ok', listed, added: listed }, error: null };
         }
+        // The do-not-call list (0094): these people have no phone number unless a test gives them one.
+        if (fn === 'suppress_candidate_phone') {
+          const person = (tables.candidates ?? []).find((c) => c.id === args?.p_candidate_id);
+          return { data: person?.phone_e164 ? { status: 'ok', already_suppressed: false, dials_stopped: 0 } : { status: 'phone_absent' }, error: null };
+        }
+        // Every other function answers nothing.
         return { data: null, error: null };
       },
     },
