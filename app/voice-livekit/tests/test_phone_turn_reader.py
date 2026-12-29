@@ -177,19 +177,19 @@ class TestMeasuringTool(unittest.TestCase):
         return summary, [json.loads(x) for x in written.splitlines()], fake
 
     def test_it_counts_every_request_and_stops_at_the_limit(self):
-        summary, lines, fake = self.run_tool(limit=7, balances=[5, 5, 5, 5])
+        summary, lines, fake = self.run_tool(limit=7, balances=[25, 25, 25, 25])
         self.assertEqual((summary["requests"], len(fake.bodies), len(lines)), (7, 7, 7))
 
     def test_it_stops_when_too_much_was_spent(self):
-        summary, _, fake = self.run_tool(limit=99, balances=[5, 5, 4, 4])
-        self.assertEqual((len(fake.bodies), summary["stopped"]), (5, "balance 4"))
+        summary, _, fake = self.run_tool(limit=99, balances=[25, 25, 24, 24])
+        self.assertEqual((len(fake.bodies), summary["stopped"]), (5, "balance 24"))
 
     def test_a_low_balance_sends_nothing(self):
         with self.assertRaises(SystemExit):
-            self.run_tool(limit=99, balances=[1.2])
+            self.run_tool(limit=99, balances=[19.9])
 
     def test_another_prompt_with_letters_runs_beside_the_shipped_one(self):
-        _, lines, fake = self.run_tool(limit=99, balances=[5] * 6, content="QNNN",
+        _, lines, fake = self.run_tool(limit=99, balances=[25] * 6, content="QNNN",
                                        prompts={"short": {"system": "SHORT", "format": "letters"}})
         short = [x for x in lines if x["variant"] == "short"]
         self.assertTrue(short and all((x["asks"], x["answers"], x["go_on"]) == ("question", "no", False) for x in short))

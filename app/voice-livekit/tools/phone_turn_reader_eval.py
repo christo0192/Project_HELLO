@@ -29,7 +29,7 @@ import time
 
 URL = "https://api.deepseek.com/v1/chat/completions"
 BALANCE_URL = "https://api.deepseek.com/user/balance"
-FLOOR_USD = 1.5  # above the 1.00 USD that must stay
+FLOOR_USD = 20.0  # the balance that must stay
 MAX_SPEND_USD = 0.8
 SETTINGS = {"PHONE_JUDGE_SDK": "openai", "PHONE_JUDGE_URL": URL, "PHONE_GATE_JUDGE_MODEL": "deepseek-v4-flash"}
 SHIPPED = "shipped"
