@@ -102,9 +102,13 @@ function dayOf(words: string, nowIso: string): string | undefined {
   return d < 0 ? undefined : on((d - new Date(base).getUTCDay() + 7) % 7);
 }
 
-function readCancel(all: readonly string[], nowIso: string): Undo | null {
+/** With a question mark these ask what we did or will do: "my call is cancelled?", "will you cancel the call?". */
+const ASKS_IF_CANCELLED = /\bis cancelled\b|^(?:\S+ ){0,3}(?:will|would) (?:you|we|u) (?!please\b)/u;
+
+function readCancel(all: readonly string[], nowIso: string, question: boolean): Undo | null {
   let hit: Undo | null = null;
   for (const c of all) {
+    if (question && ASKS_IF_CANCELLED.test(c)) return null;
     const m = CANCEL_CALL.map((re) => re.exec(c)).find((x) => x !== null) ?? null;
     if (m !== null) {
       const at = clockOptions(c);
@@ -125,7 +129,7 @@ const ROLE_WORD = String.raw`(?:roles?|jobs?|positions?|posts?|openings?|profile
 const FOR_ROLE = String.raw`(?: (?:for|from|to|of|as|in|about|regarding) (?<of>(?:(?!because\b|since\b|as i\b|and\b|if\b|please\b)[^\s]+ ?){1,8}?))?`;
 const WITHDRAW = [
   new RegExp(String.raw`^${LEAD}(?:i (?:(?:am|would like to|want to|wish to|have to|need to|will|will have to|have decided to|have|must|am going to|would rather|decided to) )?(?:please |hereby |also )?)?(?:withdraw|withdrawing|withdrawn|pulling out|pull out|take back|taking back)(?: (?:me|myself|${APPLICATION}))?${FOR_ROLE}${TAIL}$`, 'u'),
-  new RegExp(String.raw`^${LEAD}(?:(?:i (?:want|would like|wish|need) to|(?:can|could|will|would) (?:you|u)) (?:please )?)?(?:cancel|remove|delete|withdraw|take back|close) ${APPLICATION}${FOR_ROLE}${TAIL}$`, 'u'),
+  new RegExp(String.raw`^${LEAD}(?:(?:i (?:want|would like|wish|need) to|(?:can|could) (?:you|u)|(?:will|would) (?:you|u)(?= please\b)) (?:please )?)?(?:cancel|remove|delete|withdraw|take back|close) ${APPLICATION}${FOR_ROLE}${TAIL}$`, 'u'),
   new RegExp(String.raw`^${LEAD}(?:(?<of>(?:[^\s]+ ){1,5}?)(?:role|job|position|post)?(?: wali| wala| ke liye| ki| ka| se)* )?${APPLICATION} (?:ko )?(?:(?:withdraw|cancel|remove|delete|wapas|hata) (?:${KAR}|le (?:lo|lijiye|raha hoon|rahi hoon|na hai)|lena (?:hai|chaht[aei] hoon)))${TAIL}$`, 'u'),
   new RegExp(String.raw`^${LEAD}(?<of>(?:[^\s]+ ){1,5}?)(?:role|job|position|post) (?:se |ke liye |wali |ko )*(?:withdraw|(?:apna|mera) naam (?:hata|wapas)) (?:${KAR}|le lo)${TAIL}$`, 'u'),
 ];
@@ -141,19 +145,20 @@ const NO_CALLS_FOR = [
   new RegExp(String.raw`^${LEAD}(?:for|about|regarding) (?<of>(?:[^\s]+ ){1,7}?)(?:role|job|position|post|opening|profile|application) ${NO_CALLS}${TAIL}$`, 'u'),
   new RegExp(String.raw`^${LEAD}(?<of>(?:[^\s]+ ){1,5}?)(?:role|job|position|post|wali|wala)(?: (?:job|role|wali|wala))*(?: (?:ke|ki|ka|ko))?(?: liye)? (?:mujhe )?(?:call|message|contact) (?:(?:mat|nahi|na) (?:karo|karna|karen|karein|kijiye|kariye|kare)|nahi chahiye|band (?:karo|kar do|kijiye))${TAIL}$`, 'u'),
 ];
+const NO_CALLS_ALONE = new RegExp(String.raw`^${LEAD}${NO_CALLS}${TAIL}$`, 'u');
 const ONLY_FOR = new RegExp(String.raw`^${LEAD}(?:it is |that is |i (?:meant|mean|said) |stop )?(?:(?:only|just|sirf|bas) (?:for |stop |the )*(?<of>(?:[^\s]+ ){1,5}?)(?:role|job|position|post|one|wali|wala)(?: (?:job|role|ke liye|ka|ki))*|(?:for )?(?:the )?(?<of2>(?:[^\s]+ ){1,5}?)(?:role|job|position|post|one) only)${TAIL}$`, 'u');
 const IS_DONE = new RegExp(String.raw`^${LEAD}(?:(?:is|has|have) (?:it|that|this|you|my (?:request|application|withdrawal))(?: (?:been|now|already))* (?:done|cancelled|withdrawn|removed|closed|confirmed|sorted|taken care of|withdraw|cancel)(?: (?:it|that|now|already|my application))*|(?:it is |that is )?(?:done|cancelled|withdrawn|confirmed)(?: now)?|(?:please )?confirm(?: (?:it|that|this|please|once))*|(?:did|have) you (?:withdraw|withdrawn|cancel|cancelled|remove|removed|close|closed)(?: (?:it|that|my application))?|ho gaya(?: kya)?|kya ho gaya|(?:cancel|withdraw) ho (?:gaya|gayi)(?: kya)?)${TAIL}$`, 'u');
 
-const BECAUSE = /^(?:(?:because|as|since|and|kyunki|but) )?(?:i (?:have |am |just |already |do |did |can |would |will )*(?:not )?(?:got|found|joined|joining|accepted|took|taken|moving|relocating|prefer|staying|decided|need)\b|mujhe (?:dusri |doosri |ek )?(?:job|naukri) mil |the (?:pay|salary|location|shift|timing)|(?:personal|family|health) (?:reasons?|issues?)|due to )/u;
+const BECAUSE = /^(?:(?:because|as|since|and|kyunki|but) )?(?:i (?:have |am |just |already |do |did |can |would |will )*(?:not )?(?:got|found|joined|joining|accepted|took|taken|moving|relocating|staying)\b|mujhe (?:dusri |doosri |ek )?(?:job|naukri) mil |the (?:pay|salary|location|shift|timing)|(?:personal|family|health) (?:reasons?|issues?)|due to )/u;
 const POLITE = /^(?:(?:thanks?|thank you|sorry|please|hi|hello|hey|ok|okay|christy|sir|maam|madam|ji|regards|so much|a lot|for (?:the|your) (?:time|opportunity|call|understanding)|for understanding|dhanyavaad|shukriya|very|much|dear|team|good (?:morning|afternoon|evening)|bye) ?)+$/u;
-/** The other application stays: "but I'm still interested in the marketing role", "keep the other one". */
-const KEEPS_OTHER = /^(?:(?:but|and|please|also|lekin|magar) )*(?:keep|i (?:am|will be) (?:still )?(?:interested|open|ok|fine|keen)|i (?:still )?want|only|you can (?:still )?call|(?:the )?other (?:one|role|job))\b(?!.*\bnot\b)/u;
-/** Beside a withdrawal these words leave it open: a question, a condition, a doubt. */
-const DOUBTS = /\b(?:if|unless|maybe|perhaps|might|may|should|whether|thinking|think|consider\w*|how|what|when|why|until|agar|shayad|kaise|kya|or)\b/u;
-const NOT_WITHDRAW = /\b(?:not|never|nahi|mat|without|before|if|how|what happens|unless|should|may|might|can i|could i|do i|kaise|agar)\b/u;
+/** The other application stays: "but I'm still interested in the marketing role", "keep the other one". Not "I am still interested". */
+const KEEPS_OTHER = /^(?:(?:but|and|please|also|lekin|magar) )*(?:keep|i (?:am|will be) (?:still )?(?:interested|open|ok|fine|keen)|i (?:still )?want|only|you can (?:still )?call|(?:the )?other (?:one|role|job))\b(?=.*\b(?:other|role|job|position|one)\b)(?!.*\b(?:not|this|it|same)\b)/u;
+/** Not our application: the job they have now, somebody else's, a question they take back. */
+const NOT_OURS = /\b(?:current|present|previous|existing|last|old) (?:role|job|position|company|employer|organi[sz]ation|office)\b|\b(?:friend|brother|sister|colleague|cousin|wife|husband|his|her|their|he|she|they)\b|\bwithdraw(?:ing|n)? (?:my |the |that |this )?(?:question|complaint|statement|comment|request|resignation|message|offer)\b/u;
+const NOT_WITHDRAW = /\b(?:not|never|nahi|mat|without|before|if|how|what happens|unless|should|may|might|can i|could i|do i|(?:will|would) (?:you|u|they|it)|kaise|agar|kya|doge|denge|karoge|karenge)\b/u;
 const SPEAKS_OF_IT = new RegExp(String.raw`\bwithdraw(?:ing|n|al)?\b.*\b(?:role|job|application|candidature|candidacy|process|position|name|profile|myself|me)\b|\b(?:role|job|application|candidature|process|position|name|profile)\b.*\bwithdraw(?:ing|n|al)?\b|\b(?:cancel|remove|delete|take back|wapas|hata) (?:my |mera |meri |apna |apni )?(?:application|candidature|candidacy)\b|\b(?:application|candidature) (?:ko )?(?:cancel|remove|delete|wapas|hata|withdraw)\b|^${LEAD}i (?:am |will |want to |would like to |have to )?(?:withdraw|withdrawing)\b(?! (?:money|cash|pf|from (?:my )?(?:bank|account|college|school)))`, 'u');
 
-const SMALL_WORDS = /^(?:the|a|an|my|your|this|that|these|those|is|yeh|wo|us|it|for|from|of|in|to|as|with|role|roles|job|jobs|position|positions|post|opening|openings|profile|vacancy|opportunity|process|application|applications|interview|one|current|same|other|both|all|company|at|kickstart|please|now|wali|wala|ke|ki|ka|ko|se|liye|any|more|anymore|meri|mera|you|yours|here|only|first|second|tell|me|about|what|which|how|where|when|who|regarding|details|more|does|do|are|i|know|candidature|candidacy|withdraw|withdrawing|dusri|dusra|doosri|doosra|main|mein|and)$/u;
+const SMALL_WORDS = /^(?:the|a|an|my|your|this|that|these|those|is|yeh|wo|us|it|for|from|of|in|to|as|with|role|roles|job|jobs|position|positions|post|opening|openings|profile|vacancy|opportunity|process|application|applications|interview|one|current|same|both|all|company|at|kickstart|please|now|wali|wala|ke|ki|ka|ko|se|liye|any|more|anymore|meri|mera|you|yours|here|only|first|second|tell|me|about|what|which|how|where|when|who|regarding|details|more|does|do|are|i|know|candidature|candidacy|withdraw|withdrawing|main|mein|and)$/u;
 /** The words that can name a job; `here`: "this role". */
 function jobWords(raw: string | undefined): { of?: string; here?: true; all?: true } {
   if (raw === undefined) return {};
@@ -172,8 +177,13 @@ const groupOf = (c: string, shapes: readonly RegExp[]): { of: string | undefined
 
 function readOut(all: readonly string[], question: boolean): Undo | null {
   let hit: Undo | null = null;
-  let plain = true;
+  // closed at once only when the whole message is the withdrawal, with a politeness, a reason or "keep the other one"
+  let plain = !question;
   for (const c of all) {
+    if (NOT_OURS.test(c) && !BECAUSE.test(c)) {
+      plain = false;
+      continue;
+    }
     const back = groupOf(c, WITHDRAW);
     const named = back ?? groupOf(c, NO_CALLS_FOR) ?? groupOf(c, NOT_THIS_JOB);
     if (named !== null) {
@@ -185,10 +195,10 @@ function readOut(all: readonly string[], question: boolean): Undo | null {
       const next: Undo = { k: 'out', ...job, ...(stop ? { stop: true as const } : {}), ...(every ? { all: true as const } : {}) };
       if (hit !== null && JSON.stringify(hit) !== JSON.stringify(next)) plain = false;
       hit ??= next;
-    } else if (!(BECAUSE.test(c) || POLITE.test(c) || KEEPS_OTHER.test(c)) && (DOUBTS.test(c) || /\bnot (?:sure|withdraw|cancel)\b/.test(c))) plain = false;
+    } else if (!(BECAUSE.test(c) || POLITE.test(c) || KEEPS_OTHER.test(c) || IS_DONE.test(c) || NO_CALLS_ALONE.test(c))) plain = false;
   }
   if (hit !== null) return plain ? hit : hit.k === 'out' && hit.stop === true ? null : { ...hit, k: 'maybe' } as Undo;
-  const loose = question ? undefined : all.find((c) => SPEAKS_OF_IT.test(c) && !NOT_WITHDRAW.test(c));
+  const loose = question ? undefined : all.find((c) => SPEAKS_OF_IT.test(c) && !NOT_WITHDRAW.test(c) && !NOT_OURS.test(c));
   if (loose === undefined) return null;
   return { k: 'maybe', ...jobWords(nameNear(loose)) };
 }
@@ -209,7 +219,7 @@ export function readUndo(text: string, nowIso: string | null): Undo | null {
     const out = readOut(all, /[?？]/.test(text));
     if (out !== null) return out;
     if (all.length <= 6 && nowIso !== null) {
-      const cancel = readCancel(all, nowIso);
+      const cancel = readCancel(all, nowIso, /[?？]/.test(text));
       if (cancel !== null) return cancel;
     }
     if (all.length <= 2) {
@@ -224,10 +234,10 @@ export function readUndo(text: string, nowIso: string | null): Undo | null {
   }
 }
 
-/** They withdraw, surely or perhaps; "don't call me for the sales job" is not said so (the database looks at that one). */
+/** They withdraw, surely or perhaps, and name no job: a named one is the database's to find, it may not be the job of this chat. */
 export function withdraws(text: string): boolean {
   const u = readUndo(text, null);
-  return u !== null && (u.k === 'out' || u.k === 'maybe') && u.stop !== true;
+  return u !== null && (u.k === 'out' || u.k === 'maybe') && u.stop !== true && u.of === undefined;
 }
 
 const ASKING = /[?？]|\b(?:what|which|how|where|when|who|why|tell|about|regarding|know|details?|kya|kaise|kitn[aie]|kahan|kab|batao|bataiye|bata)\b/iu;
@@ -248,11 +258,13 @@ export function namesJob(text: string): string | undefined {
 // ── answer first ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** A call or a time for it is spoken of. Wide on purpose: then the times may go, as before. */
-const CALL_OR_TIME = /(?<![\p{L}\p{N}])(?:call|ring|talk|speak|baat|slot|slots|schedule|reschedule|book|booking|appointment|time|timing|when|kab|later|baad|busy|free|available|morning|afternoon|evening|night|tonight|today|tomorrow|subah|shaam|dopahar|raat|aaj|kal|parso|baje|\d (?:am|pm)|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|cancel|instead)\b/u;
+const CALL_OR_TIME = /(?<![\p{L}\p{N}])(?:call|ring|talk|speak|baat|slot|slots|schedule|reschedule|book|booking|appointment|time|timing|when|kab|later|baad|busy|free|available|morning|afternoon|evening|night|tonight|today|tomorrow|subah|shaam|dopahar|raat|aaj|kal|parso|baje|connect|noon|lunch|dinner|hours?|minutes?|mins?|min|ghant[ae]|anytime|any time|ready|week|soon|\d (?:am|pm)|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|cancel|instead)\b/u;
+/** A number that is no clock time: "9 years experience", "60 days notice", "6 lpa". */
+const AMOUNT = /\b\d+(?:h\d+)? ?(?:\+ ?)?(?:years?|yrs?|yr|saal|months?|mahine|days?|din|lpa|lakhs?|lacs?|k|percent|%)(?![\p{L}])/gu;
 const NOT_THE_CALL = /\b(?:notice|shift|working|office|work|job|training|joining|join|full|part) (?:period|time|timings?|hours?)\b|\b(?:timings?|hours) (?:of|for) (?:the |this )?(?:job|role|shift|work|office)\b|\b(?:shift|office|job|work) (?:ka |ki |ke )?(?:time|timing|timings)\b|\b(?:full|part) time\b|\bcall (?:cent(?:er|re)|leads|customers)\b/gu;
 /** "I don't want to book before this is clear", "no time for now", "pehle yeh batao". */
 const REFUSES_TIMES = /\b(?:do not|not|will not|can not) (?:want to |wish to |going to |like to )?(?:book|pick|choose|fix|schedule|select|give|set)\b(?! (?:me )?(?:up )?(?:at|on) \d)|\bbefore (?:i|we) (?:book|pick|choose|schedule|fix|decide|talk)\b|\b(?:not|no (?:call|time|slot|booking)) (?:\w+ )?(?:before|until|till|unless)\b|\bfirst (?:tell|answer|clear|clarify|let me know|i (?:want|need) to know)\b|\bpehle (?:yeh |ye |mujhe )?(?:bata|clear|jawab)\w*|\bnot looking for (?:a |any |the )?(?:job|change|role|new)\b/u;
-const ASKS_CALL = /\b(?:call|ring) (?:me|kar\w*|now)\b|\b(?:can|could|shall|will|let us|when) (?:you |we |i )?(?:please )?(?:call|talk|speak|book|schedule)\b|\b(?:book|schedule|fix|set|pick|choose) (?:a |the |my |me )?(?:call|time|slot)\b|\bcall (?:kab|karo|kijiye)\b/u;
+const ASKS_CALL = /\b(?:call|ring) (?:me|kar\w*|now)\b|\b(?:can|could|shall|will|let us|when) (?:you |we |i )?(?:please )?(?:call|talk|speak|connect|book|schedule)\b|\b(?:book|schedule|fix|set|pick|choose) (?:a |the |my |me )?(?:call|time|slot)\b|\bcall (?:kab|karo|kijiye)\b/u;
 
 /** They do not want a time now, and have not asked for a call or a time since: no time buttons. */
 export function refusedTimes(chat: readonly { from: string; text: string }[], nowIso: string): boolean {
@@ -272,11 +284,13 @@ export function refusedTimes(chat: readonly { from: string; text: string }[], no
   }
 }
 
-/** None of the messages speaks of the call or of a time, and she did not just ask for one: the times would answer nothing. */
+/** They ask something, and nothing they wrote speaks of the call or of a time, nor did she just ask for one: no times for that. */
 export function nothingAboutTimes(unanswered: readonly string[], hers: string | null): boolean {
-  const about = (t: string): boolean => CALL_OR_TIME.test(wordsOf(t).replace(NOT_THE_CALL, ' ')) || /^\W*\d{1,2}\W*$/.test(t)
-    || /\d[:.h]\d{2}\b|\b(?:after|before|by|around|between|till|until|at) \d/i.test(t);
-  return unanswered.length > 0 && !unanswered.some(about) && !(hers !== null && /\?|see times/i.test(hers) && about(hers));
+  const about = (t: string): boolean => {
+    const w = wordsOf(t).replace(NOT_THE_CALL, ' ').replace(AMOUNT, ' ');
+    return CALL_OR_TIME.test(w) || /\b\d{1,2}(?:h\d{2})?\b/.test(w);   // "make it 7"
+  };
+  return unanswered.some((t) => ASKING.test(t) || FIT_ASK.test(wordsOf(t))) && !unanswered.some(about) && !(hers !== null && /\?|see times/i.test(hers) && about(hers));
 }
 
 const FIT_ASK = /\b(?:experience|exp|notice|years?|yrs?|saal|gap|age|degree|graduat\w*|qualif\w*|fresher|background|eligible|percentage|marks|backlogs?|problem|issue|dikkat|fit|chalega)\b/u;

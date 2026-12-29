@@ -206,12 +206,13 @@ describe.skipIf(!PGLITE_DIR)('corners, natural chat on', () => {
       expect(words(await say(s, a, 'sales advisor'))).toEqual(['It is a full-time role.']);
       expect(s.turns.at(-1)!.raw).toContain('Sales Advisor');
     }));
-    it('"please stop calling me about the sales advisor role": the STOP question, not a choice of role (N28)', scene(TUE, async (s) => {
+    // 0271: they limit it to one job themselves, so that one closes; with no other open application it stays the STOP question
+    it('"please stop calling me about the sales advisor role": that one closes, the other one stays', scene(TUE, async (s) => {
       const { a, b } = await open(s);
       const out = await say(s, a, 'please stop calling me about the sales advisor role');
-      expect(last(out).text).toMatch(CONFIRM_STOP);
-      await never(s, a, '2026-11-04 21:00');
-      await never(s, b, '2026-11-04 21:00');
+      expect(last(out).text).not.toMatch(CONFIRM_STOP);
+      const titles = await Promise.all([a, b].map((p) => s.w.db.query<{ closed_reason: string | null; opted_out_at: string | null }>('select closed_reason, opted_out_at from screening_v2.whatsapp_threads where application_link_id = $1', [p.link])));
+      expect(titles.flatMap((r) => r.rows).map((r) => [r.closed_reason !== null, r.opted_out_at]).sort()).toEqual([[false, null], [true, null]]);
     }));
     it('"what is the salary for the sales advisor role": the words are not lost (N28)', scene(TUE, async (s) => {
       const { a } = await open(s);

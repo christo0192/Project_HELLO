@@ -3,7 +3,7 @@
  * database's part (whatsapp-indep-undo.test.ts). Invented sentences.
  */
 import { describe, expect, it } from 'vitest';
-import { decidesTheirFit, namesJob, nothingAboutTimes, readUndo, refusedTimes } from '../integrations/whatsapp/natural-undo.js';
+import { decidesTheirFit, namesJob, nothingAboutTimes, readUndo, refusedTimes, withdraws } from '../integrations/whatsapp/natural-undo.js';
 
 const NOW = '2026-11-03T09:30:00.000Z';   // Tuesday 3 PM in India
 const short = (t: string): string => {
@@ -37,6 +37,7 @@ describe('cancel the call', () => {
   it.each([
     "don't cancel the call", 'do not cancel', 'cancel and call me at 6', 'cancel the call and call me at 6 instead', 'Cancel 5, make it 6',
     'can I cancel the call later?', 'how do I cancel the call?', 'what happens if I cancel the call?', 'call cancel mat karo', 'was the call cancelled by you?',
+    'my call is cancelled?', 'So the call is cancelled?', 'the call at 5 is cancelled?', 'Will you cancel the call?', 'would you cancel the call at 5?', 'kya call cancel ho gayi?',
     'My last company cancelled the offer', 'cancel the call, can we do tomorrow at 11?', 'will you cancel the call if I am late?', 'I had to cancel my dentist appointment to be here',
   ])('nothing: %s', (t) => expect(short(t)).toMatch(/^-$|^done$/));
 });
@@ -65,17 +66,36 @@ describe('an application taken back', () => {
   it.each([
     ['After talking to my family I have decided on withdrawing my candidature for the sales role', 'maybe of=sales'],
     ['I withdraw my application, unless the salary is better', 'maybe'],
+    ['Withdraw my application? No, I am still interested', 'maybe'],
+    ['Please cancel my application. No wait, keep it', 'maybe'],
+    ['I want to withdraw my application. No, sorry, ignore that', 'maybe'],
+    ['Withdraw? no no, please call me', 'maybe'],
+    ['I want to withdraw my application. I am still interested', 'maybe'],
+    ['withdraw my application, I need to know the salary first', 'maybe'],
+    ['can you withdraw my application?', 'maybe'],
+    ['meri application cancel kar do. nahi ruko, rehne do', 'maybe'],
     ['Hello, due to the location I must take a step back and withdraw my application here', 'maybe'],
   ])('asked once more: %s', (t, want) => expect(short(t)).toBe(want));
   it.each([
     'how do I withdraw my application?', "I don't want to withdraw my application", 'can I withdraw later if I change my mind?', 'stop', "don't call me", "don't call me again",
     "don't call me today", "don't call me before 6", "don't call me for the next 3 days", 'I want to withdraw money', 'no calls please', 'not interested', "I'm not interested in this role",
+    'I missed the call. Will you cancel my application?', 'Will you close my application?', 'Would you delete my profile?', 'kya aap meri application cancel kar doge?', 'call miss ho gaya, application cancel karoge kya',
+    'I am withdrawing from my current role, notice is 30 days', 'I am withdrawing from my current job. My notice is 30 days', 'I have to pull out of my current company', 'main apni current job se withdraw kar raha hoon',
+    'I withdraw my question', 'my friend wants to withdraw his application',
     'what happens if I withdraw my application?', 'should I withdraw my application?', 'I have not withdrawn my application', "don't call me for this job",
   ])('nothing: %s', (t) => expect(short(t)).toBe('-'));
   it.each([
     ['only for the sales job, please confirm', 'only of=sales'], ['just the sales role', 'only of=sales'], ['sirf sales wali job ke liye', 'only of=sales'], ['sales job only', 'only of=sales'],
     ['is that done now?', 'done'], ['Is it cancelled?', 'done'], ['please confirm', 'done'], ['ho gaya?', 'done'],
   ])('%s', (t, want) => expect(short(t)).toBe(want));
+});
+
+it('a job named in the withdrawal is not taken for the job of the chat', () => {
+  for (const t of ['withdraw my application for the other role', 'the other role please withdraw', 'Inside Sales wala application withdraw kar dijiye']) {
+    expect(withdraws(t), t).toBe(false);
+    expect(short(t), t).toMatch(/^(?:out|maybe) of=/);
+  }
+  expect(withdraws('I withdraw')).toBe(true);
 });
 
 describe('which job they name', () => {
@@ -89,7 +109,8 @@ describe('answer first', () => {
   const them = (text: string) => ({ from: 'candidate', text });
   const her = (text: string) => ({ from: 'christy', text });
   it.each([
-    [['I have 9 years experience and 60 days notice, is that a problem?'], true], [["I'm not looking for a job right now"], true], [['what is the shift timing?'], true],
+    [['I have 9 years experience and 60 days notice, is that a problem?'], true], [["I'm not looking for a job right now"], false], [['make it 7'], false], [['can we connect?'], false], [['noon is fine'], false], [['10 min mein karo'], false],
+    [['after lunch works, what is the pay?'], false], [['is anytime fine?'], false], [['60 days notice, will that be ok?'], true], [['what is the shift timing?'], true],
     [['can we talk at 6?'], false], [['tomorrow'], false], [['when will you call?'], false], [['kal baat karte hain'], false], [['6'], false],
   ] as [string[], boolean][])('%j says nothing about a time for the call: %s', (t, want) => expect(nothingAboutTimes(t, 'The role is in Pune.')).toBe(want));
   it('her own question for a time makes any answer one', () => expect(nothingAboutTimes(['anything is okay'], 'Which time suits you? Tap See times to pick one.')).toBe(false));

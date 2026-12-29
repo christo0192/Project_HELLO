@@ -12,7 +12,7 @@ const FILE = '0271_whatsapp_jobs_cancel.sql';
 const read = (f: string): string => readFileSync(path.join(DIR, f), 'utf8').replace(/\r\n/g, '\n');
 const SQL = read(FILE);
 const AGAIN = ['pick', 'when_time', 'wish', 'route', 'claim'].map((n) => `whatsapp_natural_${n}`);
-const NEW = ['named', 'last_job', 'undo', 'undo_pick'].map((n) => `whatsapp_natural_${n}`);
+const NEW = ['named', 'last_job', 'undo', 'undo_pick', 'undo_ask', 'undo_chat'].map((n) => `whatsapp_natural_${n}`);
 
 function bodyIn(sql: string, name: string): string | null {
   const at = sql.lastIndexOf(`create or replace function screening_v2.${name}(`);

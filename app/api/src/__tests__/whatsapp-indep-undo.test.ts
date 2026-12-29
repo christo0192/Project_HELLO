@@ -190,12 +190,156 @@ describe.skipIf(!PGLITE_DIR)('what a candidate takes back, natural chat on', () 
       const out = await say(s, a, 'what are the hours?');
       expect(out).toHaveLength(1);
       expect((s.turns.at(-1)!.user.job as { title: string }).title).toBe('Sales Advisor');
+      expect(JSON.stringify(s.turns.at(-1)!.user)).toContain('Account Manager');
       s.advance(120);
       await say(s, a, 'and what about the account manager role?');
       expect((s.turns.at(-1)!.user.job as { title: string }).title).toBe('Account Manager');
       s.advance(120);
       await say(s, a, 'is it in the office?');
       expect((s.turns.at(-1)!.user.job as { title: string }).title).toBe('Account Manager');
+    }));
+  });
+
+  describe('in doubt: one question more, and no call that rings', () => {
+    it('a question about it, their present job, a friend: nothing closes', scene(TUE, async (s) => {
+      const p = await s.asked({});
+      s.model({ action: 'reply', reply: 'I will call you later today.' });
+      for (const t of ['I missed the call. Will you cancel my application?', 'I am withdrawing from my current role, notice is 30 days', 'my friend wants to withdraw his application']) {
+        await say(s, p, t);
+        expect((await s.thread(p)).closed_reason, t).toBeNull();
+        s.advance(30);
+      }
+    }));
+    it('taken back in the same message: the question, the call waits, nothing is closed', scene(TUE, async (s) => {
+      const p = await s.asked({});
+      const out = await say(s, p, 'Please cancel my application. No wait, keep it');
+      expect(last(out).text).toMatch(CONFIRM_NO);
+      expect((await s.thread(p)).closed_reason).toBeNull();
+      expect((await s.call(p)).rings).toBe(false);
+    }));
+    it('put off twice before, then booked: "cancel the call" holds it, and never "Your call is booked"', scene(TUE, async (s) => {
+      const p = await s.asked({});
+      await book(s, p, 'today 5 pm');
+      await s.w.db.query(`update screening_v2.whatsapp_threads t set deferrals = 2, deferral_cycle = e.cycle_number
+        from screening_v2.phone_engagements e where e.id = $1 and t.application_link_id = e.application_link_id`, [p.eng]);
+      const out = await say(s, p, 'cancel the call');
+      expect(out.some((o) => /your call is booked/i.test(o.text))).toBe(false);
+      expect(last(out).text).toMatch(CONFIRM_NO);
+      expect((await s.thread(p)).needs_team).toBe(true);
+      expect(await s.ringsBefore(p, DAY_END)).toBeNull();
+    }));
+    it('"Call me now" pressed and nobody dials yet: "cancel the call" stops it', scene(TUE, async (s) => {
+      const p = await s.asked({});
+      await s.w.db.query(`update screening_v2.whatsapp_threads set tap_outcome = 'stamped', tap_at = $2, tap_outcome_at = $2, tap_engagement_id = $1
+        where application_link_id = $3`, [p.eng, s.now.toISOString(), p.link]);
+      s.advance(1);
+      const out = await say(s, p, 'cancel the call');
+      expect(last(out).text).toBe(T.TOMORROW);
+      expect(await s.ringsBefore(p, DAY_END)).toBeNull();
+    }));
+    it('two jobs, the chat is about one, the booking is for the other, only the model understands the cancel: the booking goes', scene(TUE, async (s) => {
+      await s.w.db.query(`update screening_v2.whatsapp_control set natural_times_on = true where control_key = 'default'`);
+      const { a, b } = await two(s);
+      const theirs = async () => ((await s.booking(a)) !== null ? a : (await s.booking(b)) !== null ? b : null);
+      await say(s, a, 'what is the pay for the sales advisor role?');
+      const ask = await say(s, a, 'call me at 5 pm');
+      s.advance(5);
+      await s.taps(a, last(ask), 'Yes, call then');
+      await s.wait();
+      const booked = await theirs();
+      expect(booked).not.toBeNull();
+      const other = booked === a ? b : a;
+      await s.w.db.query('update screening_v2.whatsapp_threads set role_until = null where application_link_id = $1', [booked!.link]);
+      await s.w.db.query(`update screening_v2.whatsapp_threads set role_until = $2::timestamptz + interval '24 hours' where application_link_id = $1`, [other.link, s.now.toISOString()]);
+      s.model({ action: 'cancel_call', reply: '' });
+      await say(s, other, 'I cannot be there for it any more, leave it please');
+      expect(await s.booking(booked!)).toBeNull();
+    }));
+    it('"withdraw my application" goes to the job our newest question is about, not to the one they asked about before', scene(TUE, async (s) => {
+      const { a, b } = await two(s);
+      await s.w.db.query(`update screening_v2.whatsapp_threads set role_until = $2::timestamptz + interval '20 hours' where application_link_id = $1`, [a.link, s.now.toISOString()]);
+      const q = await say(s, b, `I am thinking about it and may withdraw my application for the ${b.title} role`);
+      expect(last(q).text).toMatch(CONFIRM_NO);
+      s.advance(5);
+      await say(s, b, 'I want to withdraw my application');
+      expect((await s.thread(b)).closed_reason).not.toBeNull();
+      expect((await s.thread(a)).closed_reason).toBeNull();
+    }));
+    it('a colleague holds the chat: no question of ours, no call today, the team sees it', scene(TUE, async (s) => {
+      const p = await s.asked({});
+      await s.w.db.query(`update screening_v2.whatsapp_threads set staff_quiet_until = $2::timestamptz + interval '1 hour', needs_team = false where application_link_id = $1`, [p.link, s.now.toISOString()]);
+      const out = await say(s, p, 'I withdraw my application, unless the salary is better');
+      expect(out).toHaveLength(0);
+      expect((await s.thread(p)).needs_team).toBe(true);
+      expect(await s.ringsBefore(p, DAY_END)).toBeNull();
+    }));
+    it.each([['no thanks', true], ['no', true], ['not now', false], ['later', false], ['busy now', false]] as const)('"%s" to "our call got cut off": are you not interested, asked: %s', (text, asks) => scene(TUE, async (s) => {
+      const p = await s.asked({});
+      // the kind of that message comes with 0270; here as it will be
+      await s.w.db.query(`do $do$ declare d text; begin
+        select pg_get_functiondef(f.oid) into d from pg_proc f join pg_namespace n on n.oid = f.pronamespace where n.nspname = 'screening_v2' and f.proname = 'whatsapp_natural_kind';
+        if position('call_cut_off' in d) = 0 then
+          execute regexp_replace(d, 'case\s+when', E'case when p_code = \'call_cut_off\' then \'call\' when');
+        end if; end $do$`);
+      await s.w.db.query(`update screening_v2.whatsapp_messages set reply_code = 'call_cut_off', purpose = 'reply', variant = null where id = (
+        select m.id from screening_v2.whatsapp_messages m where m.engagement_id = $1 order by m.created_at desc, m.id desc limit 1)`, [p.eng]);
+      const out = await say(s, p, text);
+      expect(out.some((o) => CONFIRM_NO.test(o.text))).toBe(asks);
+      if (asks) expect((await s.call(p)).rings).toBe(false);
+    })());
+  });
+
+  describe('an answer first, the time buttons when they ask', () => {
+    const FIT = 'I have 9 years experience and 60 days notice, is that a problem?';
+    // everyday times on, as with real candidates
+    const times = async (s: Scene) => { await s.w.db.query(`update screening_v2.whatsapp_control set natural_times_on = true where control_key = 'default'`); };
+    const once = (first: { action: string; reply: string }, then: { action: string; reply: string }) => {
+      let n = 0;
+      return () => { n += 1; return n === 1 ? first : then; };
+    };
+    it('a question about their fit: answered, no list, also when the model reaches for the times', scene(TUE, async (s) => {
+      await times(s);
+      const p = await s.asked({});
+      s.model(once({ action: 'schedule', reply: '' }, { action: 'reply', reply: "That's no problem. The role asks for two to five years of experience." }));
+      const out = await say(s, p, FIT);
+      expect(out).toHaveLength(1);
+      expect(last(out).text).not.toBe(T.LIST);
+      expect(last(out).text).not.toMatch(/no problem/i);
+      expect(s.turns.at(-1)!.user.actions).not.toContain('schedule');
+    }));
+    it('"not before this is clear": no times until they ask for one', scene(TUE, async (s) => {
+      await times(s);
+      const p = await s.asked({});
+      s.model({ action: 'reply', reply: 'Which part shall I explain?' });
+      await say(s, p, "I don't want to book before this is clear");
+      expect(s.turns.at(-1)!.user.actions).not.toContain('schedule');
+      s.advance(60);
+      await say(s, p, 'is the office in Pune?');
+      expect(s.turns.at(-1)!.user.actions).not.toContain('schedule');
+      s.advance(60);
+      s.model({ action: 'schedule', reply: '' });
+      const out = await say(s, p, 'ok thanks, then let us schedule the call');
+      expect(last(out).text).toBe(T.LIST);
+    }));
+    it('a cancel in words only the model understands: cancelled all the same', scene(TUE, async (s) => {
+      await times(s);
+      const p = await s.asked({});
+      await book(s, p, 'today 5 pm');
+      s.model({ action: 'cancel_call', reply: '' });
+      const out = await say(s, p, 'something came up at home so that phone slot will not happen, scrap it');
+      expect(last(out).text).toMatch(CANCELLED);
+      expect(await s.booking(p)).toBeNull();
+      expect(await s.ringsBefore(p, DAY_END)).toBeNull();
+    }));
+    it('a withdrawal beside another waiting message is not lost, whatever the model says', scene(TUE, async (s) => {
+      const p = await s.asked({});
+      s.model({ action: 'reply', reply: 'Thanks for letting me know.' });
+      s.advance(20);
+      await s.says(p, 'Hello, one thing');
+      s.advance(1);
+      const out = [...await (async () => { await s.says(p, 'I must withdraw my application, unless the salary is better'); return s.wait(12); })()];
+      expect(out.some((o) => CONFIRM_NO.test(o.text))).toBe(true);
+      expect((await s.call(p)).rings).toBe(false);
     }));
   });
 });

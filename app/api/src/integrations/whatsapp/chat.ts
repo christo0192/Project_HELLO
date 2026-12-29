@@ -57,6 +57,7 @@ import {
 import { isQuarterSlot } from './book-time.js';
 import { isAiQuestion, plainOf, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn } from './ai-answer.js';
 import { aiMention, answersNothing, stillAsking, withoutLife } from './small-talk.js';
+import { decidesTheirFit, withdraws } from './natural-undo.js';
 import { saysNoExactTime, takesBack, withoutDoneClaims, withoutNoExactTime } from './one-answer.js';
 import { officeWithoutSource } from './office-place.js';
 import { buttonsDo, CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
@@ -170,7 +171,15 @@ export interface ChatInput {
    * `notBefore` (release B, N16): they asked not to be called before this IST slot, and no call goes out before it.
    */
   natural?: { timeOpen: boolean; notBefore?: string; teamCall?: boolean };
+  /** 0271, only with `natural`. */
+  jobs?: NaturalJobs;
 }
+
+/**
+ * 0271, a turn of natural chat from the worker. `others`: the titles of their other open applications. `cancel`: code can
+ * cancel a call (`cancel_call`). `noTimes`: nothing they wrote is about a call or a time, or they refused times: no list.
+ */
+export interface NaturalJobs { others: readonly string[]; cancel: boolean; noTimes: boolean }
 
 export interface ApprovedAnswer {
   question: string;
@@ -202,7 +211,8 @@ export type ChatResult =
    * M063: the model answered `schedule` (book on). Its words are dropped whole; the worker reads the time
    * from the candidate's own messages (book-time.ts) and settles through `whatsapp_chat_settle_book`.
    */
-  | { kind: 'book'; ai?: true }
+  /** `cancel` (0271): the call is cancelled, no time is asked. */
+  | { kind: 'book'; ai?: true; cancel?: true }
   /**
    * M066 (N44): the model answered with an action it was not offered. Its words ("Great.") could sound like an
    * agreement, so they are dropped: the open question goes again, or what is true about the call.
@@ -344,6 +354,21 @@ export const BOOK_RULE =
   + 'certain time or day, or want to choose, change or cancel the time of the call, action "schedule": code reads '
   + 'the time from their own words and asks them to confirm. This wins over rule 9 for choosing a time. Never write a '
   + 'time, a day or a date yourself, never repeat theirs, and never say that a call is booked, moved or cancelled.';
+
+/** 0271: BOOK_RULE where code cancels a call (`cancel_call`): "cancel" is no longer choosing a time. */
+const BOOK_RULE_CANCEL = BOOK_RULE.replace('choose, change or cancel the time', 'choose or change the time');
+export const CANCEL_RULE =
+  ' When they want a call cancelled and name no new time, action "cancel_call": code cancels it and tells them. Never say yourself that it is cancelled.';
+/** 0271: sent with every natural turn (`jobs_rule`). */
+export const JOBS_RULE =
+  'When they withdraw their application, do not want this job or are not looking for a job, action "no". First answer what they '
+  + 'ask about the job, the process or their fit; offer a time only when they ask for a call or a time. Whether their '
+  + 'experience, notice period or background fits is not for you to decide: never say it is fine or no problem; give what the '
+  + 'job text asks for, if it says so.';
+export const OTHER_JOBS_RULE =
+  ' They also applied for the jobs in other_jobs, so never say this is the only one. You have the details of this job only: '
+  + 'if they ask about another one, ask them to name that role in their next message.';
+export const JOBS_VERSION_SUFFIX = '-j1';
 
 /** M063 (challenge M4): `call_status` while a WhatsApp-booked call is live on the thread. */
 export const BOOKED_STATUS =
@@ -527,7 +552,7 @@ interface PreparedInput {
   /** M063: a WhatsApp-booked call is live (input.booked === true): BOOKED_STATUS. */
   booked: boolean;
   /** M066: input.natural; null = as before. */
-  natural: { timeOpen: boolean; notBefore?: string; teamCall: boolean } | null;
+  natural: { timeOpen: boolean; notBefore?: string; teamCall: boolean; jobs?: NaturalJobs } | null;
   /** M066: every message she has not answered yet, newest first (read on a natural turn only). */
   unanswered: string[];
 }
@@ -603,6 +628,7 @@ function prepare(input: ChatInput): PreparedInput | { code: string } {
           timeOpen: input.natural.timeOpen === true,
           ...(isQuarterSlot(input.natural.notBefore) ? { notBefore: input.natural.notBefore } : {}),
           teamCall: input.natural.teamCall === true,
+          ...(input.jobs ? { jobs: { ...input.jobs, others: input.jobs.others.map((t) => cut(flatten(t), MAX_TITLE_CHARS)).filter((t) => t !== '').slice(0, 5) } } : {}),
         }
       : null,
     unanswered: unansweredOf(recent),
@@ -819,16 +845,20 @@ function userPrompt(p: PreparedInput, withoutYes = false): string {
     // M063: `schedule` (and BOOK_RULE) the same way, only with book.
     actions: [
       'reply', 'unknown', ...p.allowed.filter((a) => !(withoutYes && a === 'yes')), ...(p.tap && !withoutYes ? ['now'] : []),
-      ...(p.book && !withoutYes ? ['schedule'] : []), ...(website !== null ? ['website'] : []),
+      ...(p.book && !withoutYes ? ['schedule'] : []), ...(p.natural?.jobs?.cancel === true ? ['cancel_call'] : []), ...(website !== null ? ['website'] : []),
     ],
     ...(p.tap && !withoutYes ? { call_now: p.state === CALL_ASK_STATE ? TAP_RULE_ASK : TAP_RULE } : {}),
-    ...(p.book && !withoutYes ? { call_time: BOOK_RULE } : {}),
+    ...(p.book && !withoutYes ? { call_time: p.natural?.jobs?.cancel === true ? BOOK_RULE_CANCEL : BOOK_RULE } : {}),
     ...(asksAboutTime(p.latest) ? { hours: `${formatHour(p.hours.open)} to ${formatHour(p.hours.close)} IST` } : {}),
     ...(answers.length > 0 ? { approved_answers: answers } : {}),
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
     // M066 release C (N48): only on a turn of natural chat; without one the message is byte for byte as before.
     ...(p.natural !== null ? { chat_rule: CHAT_RULE, can_do: canDo(p, withoutYes), ...buttonsDo(buttonLabelsFor(p.lane, p.state, p.tap)) } : {}),
+    ...(p.natural?.jobs !== undefined ? {
+      ...(p.natural.jobs.others.length > 0 ? { other_jobs: p.natural.jobs.others } : {}),
+      jobs_rule: `${JOBS_RULE}${p.natural.jobs.cancel ? CANCEL_RULE : ''}${p.natural.jobs.others.length > 0 ? OTHER_JOBS_RULE : ''}`,
+    } : {}),
     // M067: only with live page sections (S4), next to the chat; without one the message is byte for byte as before.
     ...pagesForPrompt(p.pages, 'christy'),
     chat: p.chat,
@@ -1656,7 +1686,7 @@ export async function proposeChatReply(input: ChatInput, deps: ChatDeps = {}): P
     try {
       const p = turn.p;
       deps.trace({
-        promptVersion: chatPromptVersionFor(p.tap, knowledgeSent(p), p.book || p.booked, p.pages !== undefined, p.natural !== null),
+        promptVersion: `${chatPromptVersionFor(p.tap, knowledgeSent(p), p.book || p.booked, p.pages !== undefined, p.natural !== null)}${p.natural?.jobs !== undefined ? JOBS_VERSION_SUFFIX : ''}`,
         itemIds: knowledgeItemsOf(p.knowledge).map((i) => i.id),
         payItemId: result.kind === 'reply' && result.pay === true ? (p.knowledge?.payItemId ?? null) : null,
         website: result.kind === 'reply' && result.website === true,
@@ -1872,10 +1902,18 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     // M053: `now` is an action only with tap; without it the set (and so the answer) is as before.
     // M063: `schedule` only with book; without it the set (and so the answer) is as before.
     const actions = p.book ? (p.tap ? TAP_BOOK_ACTIONS : BOOK_ACTIONS) : (p.tap ? TAP_ACTIONS : ACTIONS);
+    const jobs = p.natural?.jobs;
+    if (jobs?.cancel === true && answer.action === 'cancel_call') return honest({ kind: 'book', cancel: true });
     if (!actions.has(answer.action)) return honest({ kind: 'fallback', code: 'model_bad_action' });
+    // 0271: a withdrawal is never only talked about: the question goes, and it holds the call.
+    if (jobs !== undefined && answer.action !== 'no' && answer.action !== 'stop' && p.unanswered.some(withdraws)) {
+      if (p.allowed.includes('no')) return honest({ kind: 'confirm', action: 'no' });
+      if (p.state === 'no') return honest({ kind: 'reply', text: REPLY_ALREADY_NO }, true);
+    }
+    const noTimes = jobs?.noTimes === true;
     // Final round (c): a question about the job is answered, not turned into a Yes. Ask once more with yes
     // (and, M053, now; M063, schedule) not among the actions; if that still gives no answer, the no-detail line goes.
-    if (((answer.action === 'yes' && (p.allowed.includes('yes') || p.natural !== null)) || answer.action === 'now' || answer.action === 'schedule') && isQuestionNotCallAsk(p.latest)) {
+    if (((answer.action === 'yes' && (p.allowed.includes('yes') || p.natural !== null)) || answer.action === 'now' || answer.action === 'schedule') && (isQuestionNotCallAsk(p.latest) || (noTimes && answer.action === 'schedule'))) {
       let again: { action: string; reply: string } | null = null;
       try {
         const raw2 = await runner.runDeepseek(userPrompt(p, true), {
@@ -1910,7 +1948,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
     // code reads the time, as for `schedule`.
     if (p.natural !== null && p.book && sentencesOf(answer.reply).some(saysNoExactTime)) {
       const rest = withoutNoExactTime(answer.reply, sentencesOf);
-      if (rest === '' || (p.unanswered.some((t) => candidateAsked(t)) && answersNothing(rest, sentencesOf))) return honest({ kind: 'book' });
+      if (rest === '' || (p.unanswered.some((t) => candidateAsked(t)) && answersNothing(rest, sentencesOf))) return honest(noTimes ? { kind: 'handoff', code: 'question_not_answered' } : { kind: 'book' });
       answer = { ...answer, reply: rest };
     }
     // M067 (S2): which pages the answer came from, and no page id in the words themselves.
@@ -1962,7 +2000,8 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
         ?? (!team && promisesLater(t, approvedText ?? null) ? 'filter_promise' : null) ?? pageCheck(t);
     // N114, natural chat: a city as the place of the office needs a source.
     const places = [p.title, p.description, kText ?? '', approvedText ?? '', ...(p.pages ?? []).map((x) => x.text), ...p.chat.filter((m) => m.from === 'team').map((m) => m.text)].join('\n');
-    const placeCheck = (t: string) => baseCheck(t) ?? (p.natural !== null && officeWithoutSource(t, places) ? 'filter_unapproved_fact' : null);
+    const placeCheck = (t: string) => baseCheck(t) ?? (p.natural !== null && officeWithoutSource(t, places) ? 'filter_unapproved_fact' : null)
+      ?? (jobs !== undefined && decidesTheirFit(t, p.unanswered) ? 'filter_unapproved_fact' : null);
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
     const check = typeof deps.trace !== 'function' ? placeCheck : (t: string) => {
       const code = placeCheck(t);

@@ -702,12 +702,12 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
       expect(await state(q)).toMatchObject({ answer: null, closed: false });
     });
 
-    it('N28: after "which one?", a sentence that only names a role chooses nothing: a stop asks the stop question, anything else is answered', async () => {
+    it('N28: after "which one?", a sentence that names a role: a stop asks the stop question, "not interested" closes that one (0271), anything else is answered', async () => {
       const ROLE = 'Sales Advisor';
       const FIRST = 'where is the office?';
-      for (const [sentence, stops] of [
-        [`please stop calling me about ${ROLE}`, true], [`dont call me for ${ROLE}`, true],
-        [`I am not interested in the ${ROLE} role`, false], [`I applied for ${ROLE} and want to know the timings`, false],
+      for (const [sentence, stops, closes] of [
+        [`please stop calling me about ${ROLE}`, true, false], [`dont call me for ${ROLE}`, true, false],
+        [`I am not interested in the ${ROLE} role`, false, true], [`I applied for ${ROLE} and want to know the timings`, false, false],
       ] as const) {
         const p = await person('warm'); nextDay(); const q = await secondApplication(p, 'warm'); min(20); await send();
         expect((await talk(p, FIRST))[0]).toContain(NATURAL_WHICH_ROLE);
@@ -716,6 +716,10 @@ describe.skipIf(!PGLITE_DIR)('M066 natural chat, end to end', () => {
         if (stops) {
           expect(said[0], sentence).toContain('stop all calls and messages');
           for (const x of [p, q]) expect(await state(x), sentence).toMatchObject({ dialable: false, tapped: false });
+        } else if (closes) {
+          expect(said[0], sentence).toContain("We won't call you about this role");
+          expect((await Promise.all([p, q].map((x) => state(x)))).map((x) => x.closed).sort(), sentence).toEqual([false, true]);
+          continue;
         } else {
           expect(said, sentence).toEqual([HOURS.reply]);
           expect(JSON.stringify(given.at(-1)), sentence).toContain(sentence);

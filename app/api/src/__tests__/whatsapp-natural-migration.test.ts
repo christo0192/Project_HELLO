@@ -273,7 +273,7 @@ describe('the docker harness, its CI job, the assert files and the counts', () =
     const job = CI.slice(CI.indexOf('\n  whatsapp-natural-test:'));
     const step = job.slice(0, job.slice(4).search(/\n {2}[a-z][a-z0-9-]*:\n/) + 4);
     const suites = readdirSync(fileURLToPath(new URL('.', import.meta.url))).filter((f) => /^whatsapp-indep-.*\.test\.ts$/.test(f));
-    expect(suites).toHaveLength(6);
+    expect(suites).toHaveLength(7);
     for (const f of ['whatsapp-natural-e2e.test.ts', ...suites]) {
       // once for vitest, once for the check that it ran in full
       expect(step.split(`src/__tests__/${f}`).length - 1, f).toBe(2);

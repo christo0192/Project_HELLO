@@ -207,7 +207,7 @@
 # on the number in its marks; no earlier body contains it. Its helpers are new, pinned on a word of their own body.
 # Appended at the end only.
 #
-# 0271 (two applications, withdrawals, "cancel the call"). Four new functions, pinned on a word of their own body, and five
+# 0271 (two applications, withdrawals, "cancel the call"). Six new functions, pinned on a word of their own body, and five
 # declared again (the newest body + marked blocks), each pinned on its mark. Appended at the end only.
 #
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
@@ -458,7 +458,9 @@ CHECKS=(
   "screening_v2.whatsapp_natural_named(text,text,timestamptz)|starts_with"
   "screening_v2.whatsapp_natural_last_job(text,timestamptz)|7 days"
   "screening_v2.whatsapp_natural_undo(uuid,jsonb,timestamptz,boolean,timestamptz)|book_unbook"
-  "screening_v2.whatsapp_natural_undo_pick(text,uuid,jsonb,timestamptz)|v_booked"
+  "screening_v2.whatsapp_natural_undo_pick(text,uuid,jsonb,text,timestamptz,timestamptz)|v_booked"
+  "screening_v2.whatsapp_natural_undo_ask(uuid,boolean,timestamptz,timestamptz)|whatsapp_natural_ask_no"
+  "screening_v2.whatsapp_natural_undo_chat(uuid,jsonb,boolean,timestamptz)|skip locked"
   "screening_v2.whatsapp_natural_pick(text,uuid,text,jsonb,text,timestamptz,boolean,boolean,timestamptz)|0271 jobs"
   "screening_v2.whatsapp_natural_when_time(uuid,jsonb,boolean,timestamptz)|0271 jobs"
   "screening_v2.whatsapp_natural_wish(uuid,jsonb,timestamptz,boolean,boolean,boolean,timestamptz)|0271 jobs"

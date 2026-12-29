@@ -144,6 +144,7 @@ const LATER_NOT_REGISTERED: Record<string, string> = {
   '0261_whatsapp_natural_times.sql': 'lifts whatsapp_book_ask and phone_whatsapp_gate from 0246 and whatsapp_book_gate from 0260 plus marked hunks (whatsapp-natural-times-migration.test.ts); no extractor reads them',
   '0262_closed_rights_bounded_deletes.sql': REVIEWED['0262_closed_rights_bounded_deletes.sql'],
   '0264_whatsapp_source_judge_2.sql': 'lifts whatsapp_book_answer from 0246 plus marked hunks (whatsapp-source-judge-2-migration.test.ts); no body of the dialler changes',
+  '0271_whatsapp_jobs_cancel.sql': 'chat only: five bodies of natural chat plus marked blocks, and new helpers; it calls bodies of the phone lane and re-declares none (whatsapp-jobs-cancel-migration.test.ts)',
 };
 
 const NEW_AUDIT_ACTIONS = [
