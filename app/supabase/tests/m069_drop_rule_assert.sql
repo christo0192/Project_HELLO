@@ -142,15 +142,16 @@ create function _m069.is(p_check text, p_got text, p_want text) returns void lan
 create function _m069.due(p_e uuid, p_t timestamptz) returns boolean language sql as $$
   select screening_v2.phone_due_row_dialable(p_e, p_t)
      and exists (select 1 from screening_v2.list_phone_due(p_t, 200, 60, p_e, false) d where d.id = p_e); $$;
--- What the sweep does with the session of p_e at p_t: null = left alone. The probe that wakes it must agree.
-create function _m069.sweep(p_e uuid, p_t timestamptz) returns jsonb language plpgsql as $$
+-- What the sweep does with the session of p_e at p_t: null = left alone. The probe that wakes it must agree, except in a
+-- race: probe and sweep are two looks, and the other session may commit between them.
+create function _m069.sweep(p_e uuid, p_t timestamptz, p_race boolean default false) returns jsonb language plpgsql as $$
 declare s uuid := (_m069.eng(p_e)).session_id; r jsonb; p boolean;
 begin
   update screening_v2.call_sessions set status = 'completed', terminal_reason = 'conversation_complete', ended_at = p_t
    where id <> s and status = 'in_progress' and candidate_id in (select id from screening_v2.candidates where name like 'M069 %');
   p := (screening_v2.work_probe_phone(p_t) #>> '{sweeps,partialfin}')::boolean;
   r := screening_v2.finalize_phone_partial_sessions(50, 180, p_t);
-  perform _m069.chk('the probe agrees with the sweep', p = ((r->>'examined')::integer > 0), p || ' ' || r::text);
+  perform _m069.chk('the probe agrees with the sweep', p_race or p = ((r->>'examined')::integer > 0), p || ' ' || r::text);
   return (select x from jsonb_array_elements(r->'sessions') x where x->>'session_id' = s::text);
 end;
 $$;

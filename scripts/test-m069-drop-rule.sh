@@ -91,7 +91,7 @@ begin
       where t.candidate_id = (_m069.eng(e)).candidate_id), _m069.at(0, 302))
     when 'ring'    then _m069.ans('race' || p_n, _m069.phone(p_n), _m069.at(0, 302))->>'route'
     when 'reclaim' then (screening_v2.reclaim_phone_attempt_leases(50, _m069.at(0, 1200)) is not null)::text
-    when 'finish'  then coalesce((_m069.sweep(e, _m069.at(5, 400)))->>'transitioned', 'left')
+    when 'finish'  then coalesce((_m069.sweep(e, _m069.at(5, 400), true))->>'transitioned', 'left')
     when 'admit'   then screening_v2.admit_phone_attempt(e, 'initial', 'm069', 180, _m069.at(5, 400))->>'status'
   end;
 end;
