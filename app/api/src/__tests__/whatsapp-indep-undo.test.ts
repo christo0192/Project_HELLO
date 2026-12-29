@@ -181,4 +181,21 @@ describe.skipIf(!PGLITE_DIR)('what a candidate takes back, natural chat on', () 
       expect(await s.flagged(a) || await s.flagged(b)).toBe(true);
     }));
   });
+
+  describe('two applications: she stays with the job they talk about', () => {
+    it('after a call about one job a question is about that job; naming the other one moves to it', scene(TUE, async (s) => {
+      const { a } = await two(s);
+      await s.screened(a);
+      s.model({ action: 'reply', reply: 'It is a day shift.' });
+      const out = await say(s, a, 'what are the hours?');
+      expect(out).toHaveLength(1);
+      expect((s.turns.at(-1)!.user.job as { title: string }).title).toBe('Sales Advisor');
+      s.advance(120);
+      await say(s, a, 'and what about the account manager role?');
+      expect((s.turns.at(-1)!.user.job as { title: string }).title).toBe('Account Manager');
+      s.advance(120);
+      await say(s, a, 'is it in the office?');
+      expect((s.turns.at(-1)!.user.job as { title: string }).title).toBe('Account Manager');
+    }));
+  });
 });

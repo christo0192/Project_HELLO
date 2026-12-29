@@ -1,7 +1,8 @@
 -- 0271_whatsapp_jobs_cancel.sql: Christy with two applications of one number, withdrawals, and "cancel the call".
 --
 -- Seen with candidates: "Cancel the call at 5" was answered "Your call is booked for ..." and the call rang; a withdrawal of
--- one of two applications was thanked for and stored nowhere; "no calls for the sales job" became "stop everything?".
+-- one of two applications was thanked for and stored nowhere; "no calls for the sales job" became "stop everything?"; after a
+-- call about one job she went on about the other one.
 --
 -- The API reads the closed shapes of such words (`nat.undo`, natural-undo.ts) and names them; here is what is done:
 --   call        a booked call is cancelled as its button does (whatsapp_book_cancel). Another time named than the booked one:
@@ -11,14 +12,15 @@
 --   only        the answer to the STOP question that names one job: that one closes, the number is not stopped
 --   done        "is that done now?" right after it: the same text again, never a word about a call to come
 -- Which application: the one they name, else the one with the booking or the due call, else "which one is this about?".
+-- And whatsapp_natural_pick keeps a question with the job of their last call until they name the other one.
 --
 -- NO SWITCH OF ITS OWN: it acts on items that carry `nat`, which the API adds only while natural chat is on, and only while
 -- whatsapp_natural_on(). Off: every function does what it did.
 -- Calling hours, do not call, STOP, two calls a day, consent: untouched. Nothing here places a call or books one.
 --
--- NEW: whatsapp_natural_named, whatsapp_natural_undo, whatsapp_natural_undo_pick.
+-- NEW: whatsapp_natural_named, whatsapp_natural_undo, whatsapp_natural_undo_pick, whatsapp_natural_last_job.
 -- RE-DECLARED, each body as it was plus blocks marked 0271 that only add lines: whatsapp_natural_pick (0261),
--- whatsapp_natural_when_time (0261), whatsapp_natural_wish, whatsapp_natural_route (0268).
+-- whatsapp_natural_when_time (0261), whatsapp_natural_wish, whatsapp_natural_route, whatsapp_natural_claim (0268).
 
 -- Which application the words name: the title that shares the most words with them. Several titles as good as each other,
 -- or none: `ids` is empty. `full`: every word they used stands in that title ("sales" in Sales Advisor; not "data sales").
@@ -51,6 +53,28 @@ as $$
              (select jsonb_agg(t.id order by t.closed, t.last_outbound_at desc, t.id) from titled t join best b on b.title = t.title)
              else '[]'::jsonb end,
     'full', (select count(*) from best) = 1 and (select max(n) from best) = (select count(*) from said));
+$$;
+
+-- The application of their last screening call, while nothing newer was said to them about another one: ordinary words
+-- after a call are about that job.
+create or replace function screening_v2.whatsapp_natural_last_job(p_from text, p_now timestamptz)
+returns uuid
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select c.id from (
+    select t.id, t.closed_reason, e.terminal_at
+      from screening_v2.whatsapp_threads t
+      join screening_v2.phone_engagements e on e.application_link_id = t.application_link_id
+     where t.recipient_sha256 = p_from and t.lane in ('warm', 'cold') and t.opted_out_at is null
+       and e.state = 'completed' and e.terminal_at > p_now - interval '7 days'
+     order by e.terminal_at desc, t.id limit 1) c
+   where c.closed_reason is null
+     and not exists (select 1 from screening_v2.whatsapp_threads o join screening_v2.whatsapp_messages m on m.thread_id = o.id
+                      where o.recipient_sha256 = p_from and o.id <> c.id and m.created_at > c.terminal_at
+                        and m.status not in ('failed', 'skipped'));
 $$;
 
 -- What the words take back, done on one application. Null: nothing to do here, the message goes its usual way.
@@ -442,6 +466,42 @@ begin
   -- ▼ 0261 times pick acts
   v_acting := v_acting or v_when is not null;
   -- ▲ 0261 times pick acts
+  -- ▼ 0271 jobs pick
+  -- ordinary words: the job they name; else the one they chose or named last, also when its call is over; else the job of
+  -- their last call. Words that act go on below, as before.
+  if v_kind = 'text' and not v_acting and coalesce(p_action, '') <> 'stop' then
+    v_named := screening_v2.whatsapp_natural_named(p_from, v_nat ->> 'about', p_now);
+    v_to := (v_named -> 'ids' ->> 0)::uuid;
+    if v_to is null and v_text ~ '\?' then   -- "and Account Manager?": the whole title in a question
+      select (array_agg(t.id))[1] into v_to from screening_v2.whatsapp_threads t
+       where t.recipient_sha256 = p_from and t.lane in ('warm', 'cold') and t.closed_reason is null
+         and length(screening_v2.whatsapp_natural_title(t.id)) >= 4
+         and position(lower(screening_v2.whatsapp_natural_title(t.id)) in v_text) > 0
+      having count(*) = 1;
+    end if;
+    if v_to is null and not v_asked then
+      select t.id into v_to from screening_v2.whatsapp_threads t
+       where t.recipient_sha256 = p_from and t.role_until > p_now and t.lane in ('warm', 'cold') and t.closed_reason is null
+         -- one whose call is over, only until we write first about another one
+         and (t.id = any (v_open) or not exists (
+              select 1 from screening_v2.whatsapp_threads o join screening_v2.whatsapp_messages m on m.thread_id = o.id
+               where o.recipient_sha256 = p_from and o.id <> t.id and m.purpose <> 'reply'
+                 and m.created_at > t.role_until - interval '24 hours' and m.status not in ('failed', 'skipped')))
+       order by t.role_until desc limit 1;
+      if v_to is null then
+        v_to := screening_v2.whatsapp_natural_last_job(p_from, p_now);
+        if v_to is not null then
+          return jsonb_build_object('thread', v_to, 'action', null);
+        end if;
+      end if;
+    end if;
+    if v_to is not null then
+      update screening_v2.whatsapp_threads set role_until = case when id = v_to then p_now + interval '24 hours' end
+       where recipient_sha256 = p_from and (id = v_to or role_until is not null);
+      return jsonb_build_object('thread', v_to, 'action', null);
+    end if;
+  end if;
+  -- ▲ 0271 jobs pick
   -- right after the question: "1", or a text that is a title or a part of one. A longer sentence that names a role
   -- never chooses (N28)
   if v_asked and v_kind = 'text' and v_text <> '' then
@@ -1231,14 +1291,158 @@ begin
 end;
 $$;
 
+-- whatsapp_natural_claim: 0268's body
+create or replace function screening_v2.whatsapp_natural_claim(p_now timestamptz, p_limit integer, p_daily_turns integer)
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_res   jsonb;
+  v_items jsonb := '[]'::jsonb;
+  v_ids   uuid[];
+  v_item  jsonb;
+  v_id    uuid;
+  v_call  text;
+  v_q     jsonb;
+  -- ▼ 0268 ask claim declare
+  v_new   uuid;
+  v_ask   boolean;
+  v_first boolean;
+  -- ▲ 0268 ask claim declare
+begin
+  if p_now is null or not isfinite(p_now) or not screening_v2.whatsapp_natural_on() then
+    return screening_v2.whatsapp_chat_claim(p_now, p_limit, p_daily_turns);
+  end if;
+  -- the rows today's claim is about to take (same order, same limit), locked here first
+  select array_agg(x.id) into v_ids from (
+    select w.id from screening_v2.whatsapp_threads w
+     where w.chat_pending_at is not null and (w.chat_lease_until is null or w.chat_lease_until < p_now)
+     order by w.chat_pending_at, w.id
+     limit greatest(1, least(coalesce(p_limit, 5), 20))
+     for update skip locked) x;
+  -- they tapped Not interested while their message waited: no answer after it, the team sees it
+  update screening_v2.whatsapp_threads
+     set chat_pending_at = null, chat_lease_until = null, needs_team = true
+   where id = any (v_ids) and closed_reason = 'whatsapp_not_interested' and closed_at >= chat_pending_at;
+  -- N40: a queued message with no lease was not marked by us: marks still standing there were answered on another path
+  update screening_v2.whatsapp_chat_messages cm set awaiting = false
+    from screening_v2.whatsapp_threads t
+   where t.id = any (v_ids) and t.chat_lease_until is null and cm.thread_id = t.id and cm.awaiting and cm.wish is null;
+  v_res := screening_v2.whatsapp_chat_claim(p_now, p_limit, p_daily_turns);
+  for v_item in select * from jsonb_array_elements(coalesce(v_res -> 'items', '[]'::jsonb)) loop
+    v_id := (v_item ->> 'thread_id')::uuid;
+    update screening_v2.whatsapp_threads t
+       set chat_claimed_at = p_now,
+           chat_claim_seq = (select max(cm.seq) from screening_v2.whatsapp_chat_messages cm
+                              where cm.thread_id = t.id and cm.awaiting)
+     where t.id = v_id;
+    select screening_v2.whatsapp_natural_call_state(t.application_link_id) into v_call
+      from screening_v2.whatsapp_threads t where t.id = v_id;
+    -- while a question of ours holds the call, the model may not promise one (N25, N26)
+    if v_call = 'live' and (select screening_v2.whatsapp_natural_hold(e.id, p_now) from screening_v2.phone_engagements e
+                              join screening_v2.whatsapp_threads t on t.application_link_id = e.application_link_id
+                             where t.id = v_id
+                             and not screening_v2.whatsapp_round_hidden(e.id)
+                             order by e.cycle_number desc, e.created_at desc, e.id desc limit 1) is not null then
+      v_call := 'held';
+    end if;
+    -- N63: their "Call me now" still stands, so a call is planned, also on a cycle no notice was sent for (they rang in,
+    -- 0257): the model is told so, not "No call is planned"
+    if v_call = 'live' and v_item ->> 'state' not in ('notice_sent', 'deferred', 'yes')
+       and (select screening_v2.whatsapp_tap_honoured(t.tap_engagement_id, p_now) from screening_v2.whatsapp_threads t where t.id = v_id) then
+      v_item := v_item || jsonb_build_object('state', case when v_item ->> 'lane' = 'cold' then 'yes' else 'notice_sent' end);
+    end if;
+    -- ▼ 0261 times claim planned
+    -- N98: the ten minutes of the press are over, but the cycle it opened still has a call to come (a halt, a long queue,
+    -- the night): the model is told so
+    if v_call = 'live' and v_item ->> 'state' not in ('notice_sent', 'deferred', 'yes') and exists (
+         select 1 from screening_v2.whatsapp_threads t
+           join screening_v2.phone_engagements e on e.id = t.tap_engagement_id and e.application_link_id = t.application_link_id
+          where t.id = v_id and t.tap_outcome in ('stamped', 'soon', 'out_of_hours', 'tomorrow')
+            and t.closed_reason is null and t.answer is distinct from 'no'
+            and not e.inbound_only and e.terminal_at is null
+            and not exists (select 1 from screening_v2.phone_engagements n
+                             where n.application_link_id = e.application_link_id and n.cycle_number > e.cycle_number)) then
+      v_item := v_item || jsonb_build_object('state', case when v_item ->> 'lane' = 'cold' then 'yes' else 'notice_sent' end);
+    end if;
+    -- ▲ 0261 times claim planned
+    -- ▼ 0268 ask claim
+    -- a waiting round: no call is planned, but they can have one if they ask. Once they asked, it is planned
+    select e.id into v_new from screening_v2.phone_engagements e
+      join screening_v2.whatsapp_threads t on t.application_link_id = e.application_link_id
+     where t.id = v_id order by e.cycle_number desc, e.created_at desc, e.id desc limit 1;
+    -- (a cold application that never said Yes: its first question is still the one to answer, as on any open round)
+    v_first := exists (select 1 from screening_v2.whatsapp_threads t where t.id = v_id and t.lane = 'cold' and t.answer is null);
+    v_ask := v_call = 'live' and not v_first and screening_v2.whatsapp_round_waiting(v_new);
+    if v_call = 'live' and not v_ask and not v_first and v_item ->> 'state' not in ('notice_sent', 'deferred', 'yes')
+       and screening_v2.whatsapp_own_round(v_new) then
+      v_item := v_item || jsonb_build_object('state', case when v_item ->> 'lane' = 'cold' then 'yes' else 'notice_sent' end);
+    end if;
+    -- ▲ 0268 ask claim
+    -- "Shall I call you on <day> at <time>?" is still open: an answer that settles nothing asks it again (N44)
+    v_q := screening_v2.whatsapp_natural_open_ask(v_id, p_now, null, p_now);
+    -- ▼ 0261 times claim
+    -- the chat may read everyday times; and the one true line about the hold they asked for (N16)
+    if screening_v2.whatsapp_natural_times_on() then
+      v_item := v_item || jsonb_build_object('times', true, 'not_before', (
+        select to_char(t.deferred_until at time zone 'Asia/Kolkata', 'YYYYMMDDHH24MI')
+          from screening_v2.whatsapp_threads t
+         where t.id = v_id and v_call = 'live' and t.deferred_until > p_now and t.times_hold_until = t.deferred_until
+           and t.deferral_cycle = (select e.cycle_number from screening_v2.phone_engagements e
+                                    where e.application_link_id = t.application_link_id
+                                    and not screening_v2.whatsapp_round_hidden(e.id)
+                                    order by e.cycle_number desc, e.created_at desc, e.id desc limit 1)));
+    end if;
+    -- ▲ 0261 times claim
+    v_items := v_items || jsonb_build_array(v_item || jsonb_build_object(
+      'natural', true,
+      -- ▼ 0261 times hinglish claim
+      'hinglish', screening_v2.whatsapp_natural_hinglish_on(),
+      -- ▲ 0261 times hinglish claim
+      -- ▼ 0268 ask call
+      -- an API of before 0268 reads `ended` alone: she offers nothing, as then
+      'call', case when v_ask then 'ended' else v_call end, 'ask', v_ask,
+      -- ▲ 0268 ask call
+      -- ▼ 0261 times team call
+      -- N80: our team set the time of the live call: the chat cannot change it, so she does not offer to
+      'team_call', screening_v2.whatsapp_natural_team_call(v_id),
+      -- ▲ 0261 times team call
+      -- ▼ 0271 jobs claim
+      -- their other applications that are not closed, by title only: she never says there is just one
+      'other_jobs', (select coalesce(jsonb_agg(distinct x.title), '[]'::jsonb) from (
+        select screening_v2.whatsapp_natural_title(o.id) as title
+          from screening_v2.whatsapp_threads t join screening_v2.whatsapp_threads o on o.recipient_sha256 = t.recipient_sha256
+         where t.id = v_id and o.id <> t.id and o.closed_reason is null and o.opted_out_at is null
+           and o.last_outbound_at > p_now - interval '30 days') x
+        where x.title <> '' and lower(x.title) <> lower(screening_v2.whatsapp_natural_title(v_id))),
+      -- ▲ 0271 jobs claim
+      'time_open', v_call = 'live' and v_q ->> 'kind' = 'book' and not (v_q ->> 'old')::boolean and screening_v2.whatsapp_book_on(),
+      'chat', screening_v2.whatsapp_natural_history(v_id, p_now),
+      'mid_sha', (select r.provider_sha256 from screening_v2.whatsapp_inbound_receipts r
+                   where r.thread_id = v_id and r.kind <> 'reaction' order by r.received_at desc, r.provider_sha256 limit 1)));
+  end loop;
+  -- taken but not answered (staff quiet, opted out, over the limit): nothing waits any more
+  update screening_v2.whatsapp_threads
+     set chat_first_at = null, chat_claimed_at = null, chat_claim_seq = null, chat_discards = 0
+   where id = any (v_ids) and chat_pending_at is null;
+  update screening_v2.whatsapp_chat_messages cm set awaiting = false
+    from screening_v2.whatsapp_threads t
+   where t.id = any (v_ids) and t.chat_pending_at is null and cm.thread_id = t.id and cm.awaiting;
+  return v_res || jsonb_build_object('items', v_items);
+end;
+$$;
+
 do $$
 declare f regprocedure;
 begin
   for f in
     select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
      where n.nspname = 'screening_v2'
-       and p.proname in ('whatsapp_natural_named', 'whatsapp_natural_undo', 'whatsapp_natural_undo_pick',
-                         'whatsapp_natural_pick', 'whatsapp_natural_when_time', 'whatsapp_natural_wish', 'whatsapp_natural_route')
+       and p.proname in ('whatsapp_natural_named', 'whatsapp_natural_last_job', 'whatsapp_natural_undo', 'whatsapp_natural_undo_pick',
+                         'whatsapp_natural_pick', 'whatsapp_natural_when_time', 'whatsapp_natural_wish', 'whatsapp_natural_route',
+                         'whatsapp_natural_claim')
   loop
     execute format('revoke all on function %s from public, anon, authenticated', f);
     execute format('grant execute on function %s to service_role', f);
