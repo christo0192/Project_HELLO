@@ -18,13 +18,14 @@ const code = (sql: string): string => sql.replace(/--[^\n]*/g, '');
 
 const HELPERS = [
   'phone_drop_quick_percent', 'phone_drop_position', 'phone_cycle_auto_dials', 'phone_drop_earlier',
-  'phone_drop_session_held', 'phone_session_gate_stale', 'phone_drop_wait', 'phone_drop_over',
+  'phone_drop_session_held', 'phone_drop_recording_waits', 'phone_session_gate_stale', 'phone_drop_wait', 'phone_drop_over',
 ];
 /** Called where an answer is written: with the last one, no call follows any more. */
 const WRITER = 'phone_drop_nothing_left';
 const REDECLARED = [
   'phone_attempt_score_suppression', 'phone_session_callback_leg', 'get_phone_assessment_state',
-  'finalize_phone_partial_sessions', 'work_probe_phone', 'reclaim_phone_attempt_leases', 'apply_phone_event',
+  'finalize_phone_partial_sessions', 'sweep_phone_stranded_recordings', 'work_probe_phone',
+  'reclaim_phone_attempt_leases', 'apply_phone_event',
   'confirm_candidate_voice_callback', 'schedule_phone_appointment', 'phone_callback_press', 'whatsapp_tap_press',
   'whatsapp_book_check', 'whatsapp_natural_ack_code', 'commit_phone_question_boundary',
   'commit_phone_question_boundary_with_coverage',
@@ -35,7 +36,7 @@ const ALL = [...REDECLARED, ...OPTIONAL];
 const declared = [...SQL.matchAll(/^create or replace function screening_v2\.(\w+)\(/gm)].map((m) => m[1]!);
 
 describe('0269: no call straight back', () => {
-  it('declares its nine helpers and re-declares these functions, each once', () => {
+  it('declares its ten helpers and re-declares these functions, each once', () => {
     expect([...declared].sort()).toEqual([...HELPERS, WRITER, ...ALL].sort());
   });
 

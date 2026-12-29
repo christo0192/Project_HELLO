@@ -160,6 +160,26 @@ as $$
                         where ap.engagement_id = e.id and ap.status in ('scheduled', 'confirmed'))));
 $$;
 
+-- The recording of an interview that is kept for a later call, or whose later call is on or ended less than two hours
+-- ago. It looks forgotten (the session is quiet since the first call), but the closing sweep ends that interview.
+create or replace function screening_v2.phone_drop_recording_waits(p_session_id uuid, p_now timestamptz)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select coalesce((
+    select screening_v2.phone_drop_session_held(p_session_id, a.id, p_now)
+           or ((a.drop_rule is not null or screening_v2.phone_drop_earlier(p_session_id, a.id))
+               and coalesce(a.ended_at, case when a.state = 'abandoned' then coalesce(a.lease_expires_at, a.admitted_at) end, p_now)
+                   > p_now - interval '2 hours')
+      from screening_v2.phone_call_attempts a
+     where a.session_id = p_session_id
+     order by a.admitted_at desc, a.attempt_seq desc
+     limit 1), false);
+$$;
+
 -- The notice of an earlier day does not cover a call of today. False again once today's call is bound to the session.
 create or replace function screening_v2.phone_session_gate_stale(p_session_id uuid, p_now timestamptz)
 returns boolean
@@ -975,6 +995,88 @@ begin
 end;
 $$;
 
+-- sweep_phone_stranded_recordings: 0071, line 657.
+create or replace function screening_v2.sweep_phone_stranded_recordings(
+  p_limit         integer     default 25,
+  p_grace_seconds integer     default 7200,
+  p_now           timestamptz default now()
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+declare
+  v_limit    integer := greatest(1, least(coalesce(p_limit, 25), 200));
+  v_grace    integer := greatest(3600, least(coalesce(p_grace_seconds, 7200), 86400));
+  v_row      record;
+  v_updated  integer;
+  v_examined integer := 0;
+  v_finalized integer := 0;
+  v_skipped  integer := 0;
+begin
+  for v_row in
+    select s.id
+      from screening_v2.call_sessions s
+     where s.status = 'in_progress'
+       and s.recording_egress_id is not null
+       and s.recording_object_key is null
+       and s.recording_egress_status = 'active'
+       and s.recording_deleted_at is null
+       and s.recording_revoked_at is null
+       and coalesce(s.recording_quarantined, false) = false
+       -- ▼ 0269 drop rule
+       -- The interview goes on in a later call: the closing sweep ends it.
+       and not screening_v2.phone_drop_recording_waits(s.id, p_now)
+       -- ▲ 0269 drop rule
+       -- The staleness bound: the LATER of the session's clocks must be older
+       -- than the grace, so a session that a live leg touched a moment ago is
+       -- never terminalized under it.
+       and greatest(coalesce(s.updated_at, s.started_at), s.started_at)
+           <= p_now - (v_grace * interval '1 second')
+     order by s.updated_at asc nulls first
+     limit v_limit
+     for update skip locked
+  loop
+    v_examined := v_examined + 1;
+    -- RE-VERIFY under the lock: the unlocked-ish scan may have raced a live
+    -- completion. Only the exact stuck shape, still `in_progress`, is driven
+    -- terminal — the transition fires trg_enqueue_recording_finalize (0038).
+    update screening_v2.call_sessions s
+       set status          = 'expired',
+           terminal_reason = 'grace_timeout',
+           ended_at        = coalesce(s.ended_at, p_now),
+           updated_at      = p_now
+     where s.id = v_row.id
+       and s.status = 'in_progress'
+       and s.recording_egress_id is not null
+       and s.recording_object_key is null
+       and s.recording_egress_status = 'active'
+       and s.recording_deleted_at is null
+       and s.recording_revoked_at is null
+       -- ▼ 0269 drop rule
+       -- The interview goes on in a later call: the closing sweep ends it.
+       and not screening_v2.phone_drop_recording_waits(s.id, p_now)
+       -- ▲ 0269 drop rule
+       and coalesce(s.recording_quarantined, false) = false;
+    get diagnostics v_updated = row_count;
+    if v_updated = 1 then
+      v_finalized := v_finalized + 1;
+    else
+      v_skipped := v_skipped + 1;
+    end if;
+  end loop;
+
+  return jsonb_build_object(
+    'status',        'ok',
+    'examined',      v_examined,
+    'finalized',     v_finalized,
+    'skipped',       v_skipped,
+    'limit',         v_limit,
+    'grace_seconds', v_grace);
+end;
+$$;
+
 -- work_probe_phone: 0193, line 102.
 create or replace function screening_v2.work_probe_phone(
   p_now    timestamptz default now(),
@@ -1272,6 +1374,9 @@ begin
          and s.recording_deleted_at is null
          and s.recording_revoked_at is null
          and coalesce(s.recording_quarantined, false) = false
+         -- ▼ 0269 drop rule
+         and not screening_v2.phone_drop_recording_waits(s.id, v_now)
+         -- ▲ 0269 drop rule
          and greatest(coalesce(s.updated_at, s.started_at), s.started_at)
              <= v_now - (v_rec_grace * interval '1 second'));
   else
@@ -1677,6 +1782,10 @@ begin
          and s.recording_egress_status = 'active'
          and s.recording_deleted_at is null
          and s.recording_revoked_at is null
+         -- ▼ 0269 drop rule
+         -- Kept for the next day's call: the interview is not over.
+         and not screening_v2.phone_drop_session_held(s.id, v_att.id, p_now)
+         -- ▲ 0269 drop rule
          and coalesce(s.recording_quarantined, false) = false;
       get diagnostics v_finalized = row_count;
     end if;
@@ -5132,6 +5241,8 @@ revoke all on function screening_v2.phone_drop_earlier(uuid, uuid) from public, 
 grant execute on function screening_v2.phone_drop_earlier(uuid, uuid) to service_role;
 revoke all on function screening_v2.phone_drop_session_held(uuid, uuid, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.phone_drop_session_held(uuid, uuid, timestamptz) to service_role;
+revoke all on function screening_v2.phone_drop_recording_waits(uuid, timestamptz) from public, anon, authenticated;
+grant execute on function screening_v2.phone_drop_recording_waits(uuid, timestamptz) to service_role;
 revoke all on function screening_v2.phone_session_gate_stale(uuid, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.phone_session_gate_stale(uuid, timestamptz) to service_role;
 revoke all on function screening_v2.phone_drop_nothing_left(uuid, timestamptz) from public, anon, authenticated;
@@ -5148,6 +5259,8 @@ revoke all on function screening_v2.get_phone_assessment_state(uuid) from public
 grant execute on function screening_v2.get_phone_assessment_state(uuid) to service_role;
 revoke all on function screening_v2.finalize_phone_partial_sessions(integer, integer, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.finalize_phone_partial_sessions(integer, integer, timestamptz) to service_role;
+revoke all on function screening_v2.sweep_phone_stranded_recordings(integer, integer, timestamptz) from public, anon, authenticated;
+grant execute on function screening_v2.sweep_phone_stranded_recordings(integer, integer, timestamptz) to service_role;
 revoke all on function screening_v2.work_probe_phone(timestamptz, jsonb) from public, anon, authenticated;
 grant execute on function screening_v2.work_probe_phone(timestamptz, jsonb) to service_role;
 revoke all on function screening_v2.reclaim_phone_attempt_leases(integer, timestamptz) from public, anon, authenticated;

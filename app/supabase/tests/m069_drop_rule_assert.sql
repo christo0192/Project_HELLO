@@ -113,8 +113,31 @@ begin
    where id <> s and status = 'in_progress' and candidate_id in (select id from screening_v2.candidates where name like 'M069 %');
   p := (screening_v2.work_probe_phone(p_t) #>> '{sweeps,partialfin}')::boolean;
   r := screening_v2.finalize_phone_partial_sessions(50, 180, p_t);
-  perform _m069.chk('the probe agrees with the sweep', p = ((r->>'finalized')::integer > 0), p || ' ' || r::text);
+  perform _m069.chk('the probe agrees with the sweep', p = (jsonb_array_length(r->'sessions') > 0), p || ' ' || r::text);
   return (select x from jsonb_array_elements(r->'sessions') x where x->>'session_id' = s::text);
+end;
+$$;
+-- The recording of the session of p_e was begun and never reported as stored; the session is quiet since p_t.
+create function _m069.unstored(p_e uuid, p_t timestamptz) returns void language plpgsql as $$
+begin
+  alter table screening_v2.call_sessions disable trigger trg_v2_sessions_updated;
+  update screening_v2.call_sessions set recording_egress_id = coalesce(recording_egress_id, 'EG_m069fixture'), recording_egress_status = 'active',
+         updated_at = p_t where id = (_m069.eng(p_e)).session_id;
+  alter table screening_v2.call_sessions enable trigger trg_v2_sessions_updated;
+end;
+$$;
+-- What the sweep of forgotten recordings leaves of that session at p_t. The probe that wakes it must agree.
+create function _m069.forgotten(p_e uuid, p_t timestamptz) returns text language plpgsql as $$
+declare r jsonb; p boolean; v text;
+begin
+  p := (screening_v2.work_probe_phone(p_t, '{"full": true}') #>> '{sweeps,recstrand}')::boolean;
+  begin
+    r := screening_v2.sweep_phone_stranded_recordings(200, null, p_t);
+    v := (select s.status || coalesce(' ' || s.terminal_reason, '') from screening_v2.call_sessions s where s.id = (_m069.eng(p_e)).session_id);
+    perform _m069.undo();
+  exception when sqlstate 'M0690' then null; end;
+  perform _m069.chk('the probe agrees with the recording sweep', p = ((r->>'examined')::integer > 0), p || ' ' || r::text);
+  return v;
 end;
 $$;
 -- The scorer's row and its report, as the assessment handler leaves them.
@@ -383,6 +406,39 @@ begin
   exception when sqlstate 'M0690' then null; end;
   perform _m069.chk('C no longer', _m069.sweep(e, _m069.at(5, 301)) is not null);
 
+  -- the recording was never reported as stored: a kept interview is not given up for it, nor under the next day's call
+  n := n + 1; e := _m069.fx('c' || n, 'eligible', n); a := _m069.talk(e, 'initial', _m069.at(0), 3); s := (_m069.eng(e)).session_id;
+  perform _m069.unstored(e, _m069.at(0, 300));
+  foreach w in array array[_m069.at(0, 10800), _m069.at(1), _m069.at(3), _m069.at(5, 299)] loop
+    perform _m069.is('C recording, kept', _m069.forgotten(e, w), 'in_progress');
+  end loop;
+  begin
+    perform _m069.pct(null);
+    perform _m069.is('C recording, kept after switching off', _m069.forgotten(e, _m069.at(1)), 'in_progress');
+    update screening_v2.phone_call_attempts set drop_rule = null where id = a;
+    perform _m069.is('C recording, no mark', _m069.forgotten(e, _m069.at(1)), 'expired grace_timeout');
+    perform _m069.undo();
+  exception when sqlstate 'M0690' then null; end;
+  begin
+    b := _m069.call(e, 'initial', _m069.at(1));
+    perform _m069.is('C recording, on the line', _m069.forgotten(e, _m069.at(1, 25)), 'in_progress');
+    perform _m069.agree(b, _m069.at(1, 30), 9); perform _m069.unstored(e, _m069.at(0, 300));
+    perform _m069.is('C recording, on the next call', (_m069.eng(e)).state || ' ' || _m069.forgotten(e, _m069.at(1, 90)), 'in_call in_progress');
+    perform _m069.must('C hangs up', _m069.post(b, 'sip.participant_left', _m069.at(1, 100), null, 'reconciliation'));
+    perform _m069.unstored(e, _m069.at(0, 300));
+    perform _m069.is('C recording, kept again', _m069.marks(e) || ' ' || _m069.forgotten(e, _m069.at(1, 20000)), 'next_day next_day in_progress');
+    -- the third call: over, and left to the closing sweep; if that one cannot end it, two hours later this one does
+    b := _m069.talk(e, 'initial', _m069.at(2), 3); perform _m069.unstored(e, _m069.at(0, 300));
+    perform _m069.is('C recording, over', _m069.marks(e) || ' ' || _m069.forgotten(e, _m069.at(2, 3600)), 'next_day next_day done in_progress');
+    perform _m069.is('C recording, over for long', _m069.forgotten(e, _m069.at(2, 7600)), 'expired grace_timeout');
+    perform _m069.undo();
+  exception when sqlstate 'M0690' then null; end;
+  -- the closing sweep ends it, and its recording is asked for as after any other call
+  r := _m069.sweep(e, _m069.at(5, 301));
+  perform _m069.chk('C recording, closed', r is not null
+    and (select status from screening_v2.call_sessions where id = s) = 'completed'
+    and exists (select 1 from screening_v2.job_queue q where q.name = 'recording.finalize' and q.payload->>'session_id' = s::text));
+
   -- a wedged reconnect leaves the sweep as it was
   n := n + 1; e := _m069.fx('c' || n, 'eligible', n); a := _m069.talk(e, 'initial', _m069.at(0), 6);
   perform _m069.chk('C waiting for the quick call', _m069.sweep(e, _m069.at(0, 1200)) is null);
@@ -421,10 +477,13 @@ begin
   -- nothing left to ask, and an older "call now" on the row: nobody brings a next call forward with it
   foreach i in array array[9, 8] loop
     n := n + 1; e := _m069.fx('c' || n, 'eligible', n);
-    update screening_v2.phone_engagements set state_reason = 'call_now' where id = e;
-    a := _m069.talk(e, 'initial', _m069.at(0), i);
-    if i = 8 then
-      perform _m069.is('C the older "call now" stays for a call', (_m069.eng(e)).state_reason, 'call_now');
+    if i = 9 then       -- pressed while the call was on
+      a := _m069.call(e, 'initial', _m069.at(0)); s := _m069.agree(a, _m069.at(0, 30), 9); perform _m069.pos(s, 9);
+      update screening_v2.phone_engagements set state_reason = 'call_now' where id = e;
+      perform _m069.must('C hangs up', _m069.post(a, 'sip.participant_left', _m069.at(0, 300), null, 'reconciliation'));
+    else                -- pressed while the last answer was on its way
+      a := _m069.talk(e, 'initial', _m069.at(0), 8);
+      update screening_v2.phone_engagements set state_reason = 'call_now' where id = e;
       r := _m069.answers((_m069.eng(e)).session_id, 8, null, _m069.at(0, 301));
     end if;
     perform _m069.chk('C no "call now" left at ' || i, _m069.now_at(e) = 'eligible done closed' and (_m069.eng(e)).state_reason is null, _m069.st(e));
@@ -570,6 +629,23 @@ begin
     perform _m069.chk('E crash while ' || v, (_m069.eng(e)).state = 'eligible' and (_m069.eng(e)).next_eligible_at = _m069.tomorrow(_m069.at(0))
       and _m069.sweep(e, _m069.at(0, 7200)) is null and _m069.due(e, _m069.at(1)), _m069.st(e) || ' ' || _m069.marks(e));
   end loop;
+  -- the same while the recording was not stored yet: the lost call does not end a kept interview, the third one does
+  for q in 1..3 loop
+    n := n + 1; e := _m069.fx('e' || n, 'eligible', n);
+    if q = 1 then       -- no call before it: as today
+      b := _m069.call(e, 'initial', _m069.at(1)); perform _m069.agree(b, _m069.at(1, 30), 9);
+    else
+      for i in 2..q loop a := _m069.talk(e, 'initial', _m069.at(i - 2), 4); end loop;
+      b := _m069.call(e, 'initial', _m069.at(q - 1)); perform _m069.agree(b, _m069.at(q - 1, 30), 9);
+    end if;
+    w := _m069.at(greatest(1, q - 1));
+    perform _m069.unstored(e, w);
+    perform screening_v2.reclaim_phone_attempt_leases(50, w + interval '20 minutes');
+    v := (select s2.status || coalesce(' ' || s2.terminal_reason, '') from screening_v2.call_sessions s2 where s2.id = (_m069.eng(e)).session_id);
+    perform _m069.is('E lost with its recording, call ' || q, _m069.marks(e) || ' ' || v,
+      case q when 1 then '- expired grace_timeout' when 2 then 'next_day next_day in_progress' else 'next_day next_day done expired grace_timeout' end);
+    perform _m069.chk('E lost with its recording, scored ' || q, (_m069.sweep(e, w + interval '1 hour') is null) = (q = 2), _m069.st(e));
+  end loop;
   -- a call that was admitted and never went out is none
   n := n + 1; e := _m069.fx('e' || n, 'eligible', n); a := _m069.talk(e, 'initial', _m069.at(0), 4);
   r := screening_v2.admit_phone_attempt(e, 'initial', 'm069', 180, _m069.at(1));
@@ -689,13 +765,13 @@ begin
   -- ═══ G. Rights and limits ═══
   for x in select p.oid, p.proname from pg_proc p where p.pronamespace = 'screening_v2'::regnamespace
             and p.proname in ('phone_drop_quick_percent', 'phone_drop_position', 'phone_cycle_auto_dials', 'phone_drop_earlier',
-                              'phone_drop_session_held', 'phone_session_gate_stale', 'phone_drop_wait', 'phone_drop_over') loop
+                              'phone_drop_session_held', 'phone_drop_recording_waits', 'phone_session_gate_stale', 'phone_drop_wait', 'phone_drop_over') loop
     i := coalesce(q, 0) + 1; q := i;
     perform _m069.chk('G ' || x.proname, has_function_privilege('service_role', x.oid, 'execute') and not has_function_privilege('anon', x.oid, 'execute')
       and not has_function_privilege('authenticated', x.oid, 'execute')
       and (select prosecdef and provolatile = 's' and proconfig = '{"search_path=pg_catalog, screening_v2"}' from pg_proc where oid = x.oid));
   end loop;
-  perform _m069.chk('G eight helpers', q = 8, q::text);
+  perform _m069.chk('G nine helpers', q = 9, q::text);
   perform _m069.chk('G the writer', (select prosecdef and has_function_privilege('service_role', p.oid, 'execute')
       and not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute')
       from pg_proc p where p.oid = 'screening_v2.phone_drop_nothing_left(uuid, timestamptz)'::regprocedure));
@@ -749,6 +825,7 @@ begin
   perform _m069.pos(s, case when p_what like '%half%' then 6 when p_what like '%all%' then 9 else 3 end);
   if p_what like 'slot%' then perform _m069.slot(e, _m069.at(1)); end if;
   if p_what like '%late%' then i := 10 * 3600 + 60; else i := 300; end if;
+  if p_what like '%unstored%' then perform _m069.unstored(e, _m069.at(0, 60)); end if;
   if p_what like '%crash%' then o := o || screening_v2.reclaim_phone_attempt_leases(50, _m069.at(0, 1200))::text;
   elsif p_what like '%confirm%' then o := o || (screening_v2.confirm_candidate_voice_callback(a, _m069.at(1, 3600), _m069.at(0, 90)) - 'appointment_id')::text;
   elsif p_what like '%defer%' then o := o || (_m069.post(a, 'callback.deferred_in_call', _m069.at(0, 90)) - 'event_id')::text;
@@ -790,6 +867,11 @@ begin
       o := o || _m069.image(e); perform _m069.undo();
     exception when sqlstate 'M0690' then null; end;
   end loop;
+  if p_what like '%unstored%' then
+    perform _m069.unstored(e, _m069.at(0, 60));
+    o := o || (screening_v2.work_probe_phone(_m069.at(0, 80000), '{"full": true}') #>> '{sweeps,recstrand}')
+           || screening_v2.sweep_phone_stranded_recordings(50, null, _m069.at(0, 80000))::text || _m069.image(e);
+  end if;
   r := screening_v2.finalize_phone_partial_sessions(50, 180, _m069.at(0, 90000));
   return o || (r - 'sessions')::text || (select coalesce(jsonb_agg(x - 'session_id' - 'attempt_id' - 'engagement_id'), '[]')::text
     from jsonb_array_elements(r->'sessions') x where x->>'session_id' = s::text) || _m069.image(e);
@@ -799,7 +881,8 @@ do $$
 declare w text; v_live text; v_old text; v_on text; n integer := 1900; k integer := 0; d integer := 0; i integer;
 begin
   foreach w in array array['drop', 'drop half', 'drop all', 'drop late', 'drop broke', 'drop again', 'drop half miss', 'drop half lost', 'drop no',
-                           'drop late no', 'slot drop', 'slot drop half', 'slot drop no', 'crash', 'confirm', 'defer', 'abort', 'drop miss', 'drop half answer', 'slot drop half answer'] loop
+                           'drop late no', 'slot drop', 'slot drop half', 'slot drop no', 'crash', 'confirm', 'defer', 'abort', 'drop miss', 'drop half answer', 'slot drop half answer',
+                           'drop unstored', 'crash unstored'] loop
     n := n + 1;
     begin v_live := _m069.story(w, n); raise exception using errcode = 'M0690'; exception when sqlstate 'M0690' then null; end;
     begin
@@ -820,7 +903,7 @@ begin
       if v_on <> v_live then d := d + 1; end if;
     end if;
   end loop;
-  perform _m069.chk('A bodies compared', k in (15, 16), k::text);
+  perform _m069.chk('A bodies compared', k in (16, 17), k::text);
   perform _m069.chk('A the comparison can fail', d = 1, d::text);
   raise notice 'M069 PASS: % functions, % stories with the switch off', k, n - 1900;
 end;

@@ -191,7 +191,8 @@ const SOURCES: Array<{ fn: string; file: string; drives: string }> = [
   { fn: 'sweep_phone_orphan_sessions', file: '0096_phone_live_call_protection.sql', drives: 'sweeps.orphansess' },
   { fn: 'sweep_phone_stranded_sessions', file: '0125_phone_recording_integrity.sql', drives: 'sweeps.stranded' },
   { fn: 'relabel_zero_answer_phone_engagement', file: '0156_r1_own_status.sql', drives: 'sweeps.stranded (the heal)' },
-  { fn: 'sweep_phone_stranded_recordings', file: '0071_phone_persistence_finalization.sql', drives: 'sweeps.recstrand' },
+  // 0269 adds one line to the scan, and the same line to the probe.
+  { fn: 'sweep_phone_stranded_recordings', file: '0269_phone_no_quick_redial.sql', drives: 'sweeps.recstrand' },
   // 0269 adds one line to the scan, and the same line to the in_progress arm of the probe.
   { fn: 'finalize_phone_partial_sessions', file: '0269_phone_no_quick_redial.sql', drives: 'sweeps.partialfin' },
   // 0269 adds one arm; the probe calls the function, it holds no copy.
@@ -290,7 +291,7 @@ describe('0193: the copies', () => {
   });
 
   it('stranded recordings (grace 7200) and partial finalize (the API\'s grace), both arms', () => {
-    copy('recstrand', '0071_phone_persistence_finalization.sql', 'sweep_phone_stranded_recordings',
+    copy('recstrand', '0269_phone_no_quick_redial.sql', 'sweep_phone_stranded_recordings',
       'from screening_v2.call_sessions s where s.status', ' order by s.updated_at asc',
       'from screening_v2.call_sessions s where s.status', '); else',
       [['v_grace', 'v_rec_grace'], ['p_now', 'v_now']]);
