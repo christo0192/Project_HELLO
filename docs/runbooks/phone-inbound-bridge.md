@@ -82,6 +82,12 @@ waits and the fallback address of section 1 set, Plivo goes to the closing line 
 
 ## 4. Ringing at once (`PHONE_INBOUND_EARLY_RING`)
 
+**Use `answered`, not `on`.** With `on` the ringing comes before the call is picked up (`<PreAnswer>`). On 28 December
+2026 a real mobile heard nothing at all in such calls, also not after the pick-up, and its operator ended them with its
+own message after 28 s; calls between our own lines had all been fine. With `answered` the call is picked up first and
+the same clip is played inside, so it is billed from the first second (about 5 s more). The rest of this section
+holds for both, except that with `answered` the call is never in the state "ringing".
+
 Why: until our first XML the caller's network hears nothing from Plivo, and on some lines it gives the call up after
 about five seconds (Plivo: never answered, ended by "Caller", state DELAYED NEGOTIATION). Measured on 27 December 2026:
 a silent hold of 5.5 s lost the call, also without our API. With the setting on, a caller for the bot gets a ringing
@@ -97,7 +103,7 @@ ready before that (3.5 to 3.6 s); if it is not, `/inbound-go` waits for it.
   4 minutes: `curl -sI -m 2 <web host>/phone-callback/cb-inbound-ring-v1.wav` must say `200` **and** a `content-type`
   that starts with `audio/`. `200` with `text/html` means that the file is not there yet.
 - **On:** only when the clip is live (a clip that comes later is found within 4 minutes). Then set
-  `PHONE_INBOUND_EARLY_RING=on` (only `on` counts) and restart the API with no inbound call running. The health view
+  `PHONE_INBOUND_EARLY_RING=answered` (only `answered` and `on` count) and restart the API with no inbound call running. The health view
   shows `early_ring: true`. Call the line: `ring` is in the log, then `phone_inbound_bridged`.
 - **Off:** unset it (or `off`) and restart the API with no inbound call running. A call that rings during the restart
   hears the recorded message.

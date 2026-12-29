@@ -325,7 +325,7 @@ export function createPlivoCallbackRouter(deps?: PlivoCallbackRouterDeps): Route
       case 'greeting':
         return buildCallbackGreetingXml(answer.greeting, ctx);
       case 'ring':
-        return buildInboundRingXml(ctx);
+        return buildInboundRingXml(ctx, inbound.ringAnswered);
       case 'unknown_clips':
         return buildUnknownCallerXml(ctx.audioBaseUrl);
       case 'bridge': {

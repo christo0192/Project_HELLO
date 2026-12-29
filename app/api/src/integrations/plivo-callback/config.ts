@@ -145,7 +145,7 @@ export function describePlivoCallbackConfig(c: PlivoCallbackConfig): {
  * outbound dialler. Anything missing, unreadable or out of bounds means "inbound is off": the caller hears
  * today's recorded message, and `describePhoneInboundConfig` says why.
  *
- * Switches count as on only for exactly `on` or `true` (the early ringing only for `on`). The audience is the
+ * Switches count as on only for exactly `on` or `true` (the early ringing only for `answered` or `on`). The audience is the
  * pilot unless it is exactly `all`. The settings of the inbound server itself live in `livekit-phone-inbound/server`.
  */
 const _inboundEnvReads = [
@@ -182,6 +182,8 @@ export interface PhoneInboundConfig {
   readonly honourHalt: boolean;
   /** A caller for the bot hears ringing at once, and is sent on when the bot is there. */
   readonly earlyRing: boolean;
+  /** The ringing is played in a call that is already picked up, not before it is. */
+  readonly ringAnswered: boolean;
   /** The most time /answer may take. 0 when the timing settings are not usable. */
   readonly deadlineMs: number;
   /** The most time spent waiting for the bot in the room; the deadline still cuts it. */
@@ -251,7 +253,8 @@ export function loadPhoneInboundConfig(source: NodeJS.ProcessEnv = process.env):
     unknownClips: isOn(source.PHONE_INBOUND_UNKNOWN_CLIPS),
     infoCalls: isOn(source.PHONE_INBOUND_INFO_CALLS),
     honourHalt: isOn(source.PHONE_INBOUND_HONOUR_HALT),
-    earlyRing: source.PHONE_INBOUND_EARLY_RING === 'on',
+    earlyRing: source.PHONE_INBOUND_EARLY_RING === 'on' || source.PHONE_INBOUND_EARLY_RING === 'answered',
+    ringAnswered: source.PHONE_INBOUND_EARLY_RING === 'answered',
     deadlineMs: deadline ?? 0,
     barrierMs: barrier ?? 0,
     timingOk,

@@ -117,11 +117,14 @@ export function buildInboundBridgeXml(i: InboundBridgeXmlInput): string | null {
 }
 
 /**
- * Ringing at once, before the call is picked up: without a sign of life the caller's network gives the call up
- * after about five seconds. Then Plivo asks /inbound-go what comes next. Used only while the clip is usable.
+ * Ringing at once: without a sign of life the caller's network gives the call up after about five seconds.
+ * Then Plivo asks /inbound-go what comes next. Used only while the clip is usable.
+ * `answered`: the call is picked up first and rings inside. Otherwise it rings before it is picked up
+ * (PreAnswer); on 28 December 2026 a real mobile heard nothing at all in such calls, also after the pick-up.
  */
-export function buildInboundRingXml(ctx: CallbackXmlContext): string {
-  return `<Response><PreAnswer><Play>${xmlEscape(`${ctx.audioBaseUrl}/${RING_CLIP.file}`)}</Play></PreAnswer>`
+export function buildInboundRingXml(ctx: CallbackXmlContext, answered: boolean): string {
+  const clip = `<Play>${xmlEscape(`${ctx.audioBaseUrl}/${RING_CLIP.file}`)}</Play>`;
+  return `<Response>${answered ? clip : `<PreAnswer>${clip}</PreAnswer>`}`
     + `<Redirect method="POST">${xmlEscape(`${ctx.baseUrl}/${ctx.key}/inbound-go${PLIVO_WAITS['inbound-go']}`)}</Redirect></Response>`;
 }
 

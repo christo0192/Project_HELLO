@@ -102,6 +102,18 @@ describe('the way to the bot', () => {
     const quick = await go(late);
     expect([heard(quick), quick.afterMs <= 100]).toEqual(['bridge', true]);
   });
+  it('`answered`: the same clip and the same next question, but the call is picked up first; then the bridge', async () => {
+    await start({ PHONE_INBOUND_EARLY_RING: 'answered' });
+    const call = newId();
+    const first = await w.ask('answer', answerFields(call));
+    expect(first.body).toBe(RING.replace('<PreAnswer>', '').replace('</PreAnswer>', ''));
+    expect(first.body).not.toContain('PreAnswer');
+    expect(RING).toContain('<PreAnswer><Play>');
+    parseXml(first.body);
+    await w.run(GO_AFTER_MS);
+    expect(heard(await go(call))).toBe('bridge');
+    oneOfEach();
+  });
   it('is the same bridge as without ringing, letter by letter but for the ids', async () => {
     const plain = (body: string): string => body.replace(/[0-9a-f]{32}|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, 'id');
     await start();
