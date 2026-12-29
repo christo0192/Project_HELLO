@@ -291,7 +291,7 @@ describe('0193: the copies', () => {
   });
 
   it('stranded recordings (grace 7200) and partial finalize (the API\'s grace), both arms', () => {
-    copy('recstrand', '0269_phone_no_quick_redial.sql', 'sweep_phone_stranded_recordings',
+    copy('recstrand', '0071_phone_persistence_finalization.sql', 'sweep_phone_stranded_recordings',
       'from screening_v2.call_sessions s where s.status', ' order by s.updated_at asc',
       'from screening_v2.call_sessions s where s.status', '); else',
       [['v_grace', 'v_rec_grace'], ['p_now', 'v_now']]);
@@ -310,6 +310,15 @@ describe('0193: the copies', () => {
     expect(norm(arms)).toContain(inProgress);
     expect(norm(arms)).toContain(expired);
     expect(flat(read('0125_phone_recording_integrity.sql'))).toContain("v_reconnect_hold constant interval := interval '30 minutes';");
+  });
+
+  it('0269: the newest probe and the newest recording sweep still scan the same rows', () => {
+    const f = '0269_phone_no_quick_redial.sql';
+    const from = 'from screening_v2.call_sessions s where s.status';
+    const sweep = slice(bodyIn(f, 'sweep_phone_stranded_recordings'), from, ' order by s.updated_at asc', 'sweep')
+      .split('v_grace').join('v_rec_grace').split('p_now').join('v_now');
+    expect(sweep).toContain('and not screening_v2.phone_drop_recording_waits(s.id, v_now)');
+    expect(norm(slice(bodyIn(f, 'work_probe_phone'), from, '); else', 'probe'))).toBe(norm(sweep));
   });
 });
 
