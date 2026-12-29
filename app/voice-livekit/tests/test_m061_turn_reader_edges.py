@@ -548,6 +548,70 @@ class TestHerAnswerIsSpoken(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("credited", await self._spoken(False))  # today's check of an acknowledgement
 
 
+class TestPayInHerAnswerIsSpoken(_Edge):
+    """The guard against pay talk nobody asked for looks for the word in THEIR
+    turn. A question about it need not carry one ("which number do you people
+    have in mind"): her answer was dropped after its first words and a fixed
+    line was said."""
+
+    ASKED = "you people must have some number in mind already"
+
+    def spoken(self, reply, turn=None, env=None):
+        said = []
+
+        async def call():
+            class Base:
+                def __init__(self, instructions=""):
+                    self.instructions = instructions
+
+                async def llm_node(self, chat_ctx, tools, model_settings):
+                    async def chunks():
+                        for word in reply.split(" "):
+                            yield word + " "
+                    return chunks()
+
+            agent = phone.phone_agent_class(Base)(
+                "instructions", client=MagicMock(), attempt_id="a", say=MagicMock(),
+                native_turns=True, turn_mode=phone.PHONE_TURN_MODE_TOOLLESS)
+            agent.authorize_screening()
+            agent._m061_reader_on = env is None
+            for phase, policy in (("screening", "substantive"), ("wind_down", "clarification")):
+                agent._turn_policy = policy
+                agent.authorize_generation(Q2, phase=phase)
+                agent._generation_candidate_text = turn or self.ASKED
+                settings = types.SimpleNamespace(tool_choice="auto")
+                said.append("".join([c async for c in agent.llm_node(None, [], settings) if isinstance(c, str)]).strip())
+
+        with patch.dict("os.environ", {"PHONE_M036_BUNDLE": "on"}):
+            asyncio.run(call())
+        return said
+
+    def test_an_answer_that_names_pay(self):
+        for answer in ("I hear you, the salary is something the hiring team can tell you. ",
+                       "Fair point, I don't have how the package is split, but the hiring team can tell you. "):
+            with self.subTest(answer):
+                self.assertEqual(self.spoken(answer + Q2), [answer + Q2] * 2)
+                self.assertNotEqual(self.spoken(answer + Q2, env="off"), [answer + Q2] * 2)  # as today
+
+    def test_she_still_does_not_ask_for_theirs(self):
+        for asks in ("And what's your current salary?", "So, what's your current salary, roughly?",
+                     "Could you tell me your expected CTC?"):
+            for said in self.spoken("Good to know. " + asks):
+                self.assertNotRegex(said, "(?i)salary|ctc", asks)
+
+    def test_the_call_tells_the_agent(self):
+        seen = []
+
+        def look(_hooks, agent):
+            seen.append(agent._m061_reader_on)
+
+        self.run_call((full(A1, before=look),))
+        for mode in ("off", "shadow"):
+            self.MODE = mode
+            self.run_call((full(A1, before=look),), {**READER_ON, "PHONE_TURN_READER": mode})
+        self.assertEqual(seen, [True, False, False])
+
+
 class TestTheReadingTellsTheCheck(_Edge):
     def test_for_one_turn_only(self):
         seen = []

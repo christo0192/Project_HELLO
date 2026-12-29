@@ -288,6 +288,23 @@ def phone_casual_question_sentences(
     return " ".join(keep)
 
 
+def phone_asking_sentences(text: Any, count_question_acts: Callable[[str], int]) -> str:
+    """M061: only what she ASKS them. A statement may name pay: it is her answer.
+
+    Of an unfinished sentence (a stream still forming) only one that asks for
+    something of theirs ("what's your ..."); "I don't have how the salary is
+    split," is a statement."""
+    if not isinstance(text, str):
+        return ""
+    pieces, last_closed = _split_sentences(text)
+    return " ".join(
+        piece.strip() for index, piece in enumerate(pieces)
+        if "?" in piece or count_question_acts(piece) >= 1 or (
+            index == len(pieces) - 1 and not last_closed
+            and _FORMING_QUESTION_RE.search(piece) and re.search(r"\byour\b", piece, re.IGNORECASE))
+    )
+
+
 # ── Who gets the permission: the no-banter predicate and the ledger ─────────
 
 #: Upset or hurried words (sticky for the rest of the call). Broad on purpose:

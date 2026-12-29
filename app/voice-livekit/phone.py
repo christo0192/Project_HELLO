@@ -17402,7 +17402,11 @@ def phone_generated_objective_covered(speech: Any, objective_text: Any) -> bool:
     return any(anchor in question for anchor in matched)
 
 
-def _compensation_drift_text(compact: str, casual_remark: bool) -> str:
+#: M061 (PHONE_TURN_READER on): the pay-word veto reads only what she asks.
+PHONE_PAY_ASKED_ONLY = "asked_only"
+
+
+def _compensation_drift_text(compact: str, casual_remark: bool | str) -> str:
     """The text the ``compensation_drift`` veto reads.
 
     M036 S25: on a turn offered the casual permission (``casual_remark``) a
@@ -17410,6 +17414,10 @@ def _compensation_drift_text(compact: str, casual_remark: bool) -> str:
     read (``phone_casual_acks.phone_casual_question_sentences``): a subset of
     the words read today, so the veto can only fire less. Every other turn:
     the whole text, exactly as before."""
+    if casual_remark == PHONE_PAY_ASKED_ONLY:
+        # M061: a question about pay need not carry a pay word ("you people
+        # must have a number in mind"); her answer to it does.
+        return phone_casual_acks.phone_asking_sentences(compact, phone_generated_question_act_count)
     if casual_remark is not True:
         return compact
     return phone_casual_acks.phone_casual_question_sentences(
@@ -17419,7 +17427,7 @@ def _compensation_drift_text(compact: str, casual_remark: bool) -> str:
 
 def phone_generated_prefix_authorized(
     speech: Any, objective_text: Any, *, control_text: Any = None,
-    casual_remark: bool = False,
+    casual_remark: bool | str = False,
 ) -> bool:
     """Allow an early acknowledgement clause, never an action/question tail."""
     if not isinstance(speech, str) or not any(ch.isalpha() for ch in speech):
@@ -17474,7 +17482,7 @@ def phone_streamed_leading_segment_safe(
 
 def phone_streamed_tail_hard_veto(
     speech: Any, objective_text: Any, *, control_text: Any = None,
-    candidate_text: Any = None, casual_remark: bool = False,
+    candidate_text: Any = None, casual_remark: bool | str = False,
 ) -> str | None:
     """A0 (PR2b tail-veto): does the streamed-so-far text trip a HARD veto?
 
@@ -17602,7 +17610,7 @@ class PhoneStreamedTailGate:
     def __init__(self, released: Any, objective: Any, *, control_text: Any = None,
                  candidate_text: Any = None,
                  text_of: Callable[[Any], str] | None = None,
-                 generation: Any = None, casual_remark: bool = False) -> None:
+                 generation: Any = None, casual_remark: bool | str = False) -> None:
         self.released = released if isinstance(released, str) else ""
         #: The reply generation the node served when it STARTED (not when a
         #: truncation is reported): a mid-stream re-arm cannot relabel it.
@@ -17612,7 +17620,7 @@ class PhoneStreamedTailGate:
         self._candidate_text = candidate_text
         #: M036 S25: the turn was offered the casual permission (the pay-word
         #: veto then reads only the question sentences). False: as before.
-        self._casual_remark = casual_remark is True
+        self._casual_remark = casual_remark
         self._text_of = text_of or (lambda chunk: chunk if isinstance(chunk, str) else "")
         self._pending: list[Any] = []
         self._pending_texts: list[str] = []
@@ -17622,7 +17630,7 @@ class PhoneStreamedTailGate:
         if self._casual_remark:
             return phone_streamed_tail_hard_veto(
                 text, self._objective, control_text=self._control_text,
-                candidate_text=self._candidate_text, casual_remark=True,
+                candidate_text=self._candidate_text, casual_remark=self._casual_remark,
             )
         return phone_streamed_tail_hard_veto(
             text, self._objective, control_text=self._control_text,
@@ -17726,7 +17734,7 @@ def phone_generated_reply_rejection_reason(
     speech: Any, objective_text: Any, *, allow_closing: bool,
     control_text: Any = None, max_question_acts: int = 1,
     candidate_text: Any = None, enforce_objective: bool = False,
-    casual_remark: bool = False,
+    casual_remark: bool | str = False,
 ) -> str | None:
     """Return a sanitized reason for rejecting a generated phone reply.
 
@@ -21417,6 +21425,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             # M061 (PHONE_TURN_READER): the model read a question in the turn
             # this reply answers, whatever its words look like.
             self._m061_turn_asks = False
+            #: The reader decides what a turn is in this call (never off or shadow).
+            self._m061_reader_on = False
 
         def arm_m036_fixed_reply(self, text: Any) -> None:
             """M036 S15: the next reply of this turn is ``text``, verbatim.
@@ -21472,12 +21482,13 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             reply generation captured when the node started."""
             if consumed_all or not phone_streamed_tail_recovery_enabled():
                 return None
-            if self._m036_casual_remark_active():  # M036 S25
+            if self._m061_reader_on or self._m036_casual_remark_active():  # M061, M036 S25
                 return PhoneStreamedTailGate(
                     "".join(stream_parts), objective,
                     control_text=self._generation_control_text,
                     candidate_text=self._generation_candidate_text, text_of=text_of,
-                    generation=generation, casual_remark=True,
+                    generation=generation,
+                    casual_remark=PHONE_PAY_ASKED_ONLY if self._m061_reader_on else True,
                 )
             return PhoneStreamedTailGate(
                 "".join(stream_parts), objective,
@@ -22206,7 +22217,8 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             # M036 S25: a casual-permitted turn's pay-word veto reads only its
             # question sentences (empty when off: every call below as before).
             m036_casual: dict[str, Any] = (
-                {"casual_remark": True} if self._m036_casual_remark_active() else {}
+                {"casual_remark": PHONE_PAY_ASKED_ONLY} if self._m061_reader_on
+                else {"casual_remark": True} if self._m036_casual_remark_active() else {}
             )
             if (
                 not phone_generative_objective_guard_enabled()

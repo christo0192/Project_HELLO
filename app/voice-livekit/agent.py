@@ -21522,6 +21522,7 @@ async def _run_native_phone_screening(
     setattr(agent, "_on_turn_words", on_turn_words)
     if reader_on:  # M061 (PHONE_TURN_READER)
         on_native_turn = _reader_turn_done(on_native_turn)
+        setattr(agent, "_m061_reader_on", True)
     setattr(agent, "_on_user_turn", m036_recovery.track_turn(  # M036 S02
         _s27_turn_with_hold_release if auto_question_parts else on_native_turn))
     if turn_reader_window is not None:  # M061 (PHONE_TURN_READER)
