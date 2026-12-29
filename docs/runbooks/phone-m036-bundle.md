@@ -238,8 +238,9 @@ description, at most 1,500 characters) right beside it, so what stands there is
 what she tells candidates. Private notes belong in the recruiter guidance,
 which is never repeated there; pay and joining dates come from the role facts.
 Interview rounds a candidate may hear about belong in the job description too:
-with `on`, she tells them from there when the reader found a question. Under a
-missed question and with the switch off she says that she does not have them.
+she tells them from there. For an agent that has recruiter guidance this needs
+`on` and a question the reader found, because with guidance in the same prompt
+she told rounds that stood only there; otherwise she says she does not have them.
 
 It needs `PHONE_M036_BUNDLE=on`, S28 (for `on`) and the gate judge's DeepSeek
 endpoint and key; otherwise it stays off. A reading may take 1.2 s of the

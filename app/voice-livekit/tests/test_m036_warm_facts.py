@@ -495,9 +495,51 @@ class TestPromptSnapshots(unittest.TestCase):
                     self.assertIn(phone.PHONE_CALLBACK_POLICY_TEXT, text)
                     self.assertIn(phone.PHONE_ROLE_GROUNDING_TEXT, text)
 
+    #: What a bot with no recruiter guidance has instead of the sentence from before.
+    ROUNDS_ALLOWED = (
+        "- Never promise or describe what happens next: no timelines, no offers, and no promise that someone will "
+        "call, message or follow up. The interview rounds only as the role focus lists them: no dates, no promise "
+        "about results. If it lists none, or they ask for more, say honestly that you don't have those details on "
+        "this call.\n")
+    ROUNDS_FORBIDDEN = (
+        "- Never promise or describe what happens next: no interview rounds or how many there are, no timelines, no "
+        "offers, and no promise that someone will call, message or follow up. If they ask, say honestly that you "
+        "don't have those details on this call.\n")
+
+    def test_without_guidance_the_rounds_of_the_job_details_may_be_told(self):
+        """Owner, 2026-12-29. There is no private note she could mix them up
+        with; that one sentence is the only difference to the prompt before."""
+        before = {True: "f25a59362cf627ad81ef04b9166260da65165c7709a10875de63ab2a89c3b3bf",
+                  False: "e008c36d0661d76f0509dd65721c7b35095ada108703712ad1f05e0a0ac51cb4"}
+        with _env(ON):
+            for guidance in (None, "", "   ", " \n\t\u00a0 ", " " * 2000 + "cut off before it reaches the prompt"):
+                for resume, digest in before.items():
+                    state = _state(resume)
+                    state.interviewer_instructions = guidance
+                    text = agent_mod._phone_instructions_text(state)
+                    with self.subTest(guidance=guidance, resume=resume):
+                        self.assertIn("(none provided)", text)
+                        self.assertEqual((text.count(self.ROUNDS_ALLOWED), text.count(self.ROUNDS_FORBIDDEN)), (1, 0))
+                        self.assertEqual(_h(text.replace(self.ROUNDS_ALLOWED, self.ROUNDS_FORBIDDEN)), digest)
+        self.assertLess(len(self.ROUNDS_ALLOWED) - len(self.ROUNDS_FORBIDDEN), 80)
+
+    def test_any_guidance_keeps_the_sentence_from_before(self):
+        with _env(ON):
+            for guidance in ("x", "\n .", "Two rounds after this call."):
+                state = _state(True)
+                state.interviewer_instructions = guidance
+                text = agent_mod._phone_instructions_text(state)
+                with self.subTest(guidance=guidance):
+                    self.assertEqual((text.count(self.ROUNDS_ALLOWED), text.count(self.ROUNDS_FORBIDDEN)), (0, 1))
+        with _env(OFF):  # the whole block belongs to its switch
+            state.interviewer_instructions = None
+            text = agent_mod._phone_instructions_text(state)
+            self.assertEqual((text.count(self.ROUNDS_ALLOWED), text.count(self.ROUNDS_FORBIDDEN)), (0, 0))
+
     def test_the_prompt_is_the_one_from_before_the_turn_reader(self):
-        """M061: whatever the reader may say more (the interview rounds of the job
-        details) stands beside its replies, never in the prompt of every call."""
+        """M061: with recruiter guidance, whatever the reader may say more (the
+        interview rounds of the job details) stands beside its replies, never in
+        the prompt of every call."""
         with _env(ON):
             for resume, digest in {
                     True: "805ac840ea3267395fed2c91482a82c5e852ea23d3de6c5c0bb527a78898d518",
@@ -760,6 +802,9 @@ class TestClaimAudit(unittest.TestCase):
             ("There are three rounds after this one.", "Two shifts, 3 rounds after this call.", None),
             ("The next round is online.", "Two shifts, six days a week.", "invented_rounds"),
             ("The next round is online.", None, "invented_rounds"),
+            ("The next round is a talk with the branch head.", "Hiring process: typing test, branch head, HR", None),
+            ("There are four rounds.", "Hiring process: typing test, branch head, HR", "invented_rounds"),
+            ("The next round is online.", "We process orders and returns.", "invented_rounds"),
             ("One technical round, and you'll move to the next round for sure.", role, "guaranteed_follow_up"),
         ):
             with self.subTest(line=line, text=text):

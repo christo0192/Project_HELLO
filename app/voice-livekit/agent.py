@@ -7043,6 +7043,7 @@ def _phone_instructions_text(state: "phone.PhoneAssessmentState") -> str:
     # render with tone. Prepended (not merged into the sha-pinned `system_prompt`),
     # so the browser prompt surface is byte-identical.
     warm_factual = phone_warm_facts.phone_warm_factual_replies_enabled()  # M036 S09
+    recruiter_guidance = (state.interviewer_instructions or "")[:2000]
     text = phone.PHONE_PERSONA_TEXT + phone_warm_facts.phone_warm_emotion_text(
         phone.PHONE_TTS_EMOTION_TEXT,
     ) + system_prompt(
@@ -7058,7 +7059,7 @@ def _phone_instructions_text(state: "phone.PhoneAssessmentState") -> str:
             "The exact currently owed question is supplied separately for "
             "each response. Never select or advance a question yourself."
         ),
-        interviewer_instructions=(state.interviewer_instructions or "")[:2000],
+        interviewer_instructions=recruiter_guidance,
         # PHONE-ONLY: confirm-don't-assert the record name (identity fix). The
         # browser lane calls system_prompt() without this flag, so its sha-pinned
         # surface stays byte-identical.
@@ -7080,7 +7081,7 @@ def _phone_instructions_text(state: "phone.PhoneAssessmentState") -> str:
         + phone.PHONE_TURN_DISCIPLINE_TEXT
         + phone.PHONE_EXPRESSIVENESS_TEXT
         # M036 S09: "" when PHONE_WARM_FACTUAL_REPLIES is OFF (historical bytes).
-        + phone_warm_facts.phone_warm_factual_prefix_text()
+        + phone_warm_facts.phone_warm_factual_prefix_text(recruiter_guidance)
     )
     # Resume-conflict probing rides the compacted evidence: only offer the
     # directive when there is evidence to reconcile against. Omitting it when
@@ -21563,10 +21564,12 @@ async def _run_native_phone_screening(
         return acted
 
     setattr(agent, "_on_turn_words", on_turn_words)
+    if reader_on or phone_warm_facts.phone_rounds_may_be_told(getattr(state, "interviewer_instructions", None)):
+        # For the log-only claim audit: the rounds she may tell stand here.
+        setattr(agent, "_m036_role_text", getattr(state, "role_focus", None))
     if reader_on:  # M061 (PHONE_TURN_READER)
         on_native_turn = _reader_turn_done(on_native_turn)
         setattr(agent, "_m061_reader_on", True)
-        setattr(agent, "_m036_role_text", getattr(state, "role_focus", None))  # the log-only claim audit
     setattr(agent, "_on_user_turn", m036_recovery.track_turn(  # M036 S02
         _s27_turn_with_hold_release if auto_question_parts else on_native_turn))
     if turn_reader_window is not None:  # M061 (PHONE_TURN_READER)

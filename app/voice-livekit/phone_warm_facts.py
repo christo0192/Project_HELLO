@@ -588,9 +588,36 @@ def phone_warm_turn_style_rider(rider: Any) -> Any:
     return rider
 
 
-def phone_warm_factual_prefix_text() -> str:
-    """The cached-prefix warm-factual block, "" when OFF."""
-    return PHONE_WARM_FACTUAL_TEXT if phone_warm_factual_replies_enabled() else ""
+#: Owner, 2026-12-29: she may tell the interview rounds that the job details
+#: list. The sentence of ``PHONE_WARM_FACTUAL_TEXT``, and the one that allows it.
+_ROUNDS_SENTENCE = (
+    "- Never promise or describe what happens next: no interview rounds or how "
+    "many there are, no timelines, no offers, and no promise that someone will "
+    "call, message or follow up. If they ask, say honestly that you don't have "
+    "those details on this call.\n",
+    "- Never promise or describe what happens next: no timelines, no offers, and "
+    "no promise that someone will call, message or follow up. The interview "
+    "rounds only as the role focus lists them: no dates, no promise about "
+    "results. If it lists none, or they ask for more, say honestly that you "
+    "don't have those details on this call.\n",
+)
+
+
+def phone_rounds_may_be_told(recruiter_guidance: Any) -> bool:
+    """In every reply, and only for a bot without any recruiter guidance: with
+    some, she told rounds that stood only in those private notes. There the
+    turn reader's lead allows it, next to the role text (agent.py)."""
+    return not str(recruiter_guidance or "").strip()
+
+
+def phone_warm_factual_prefix_text(recruiter_guidance: Any) -> str:
+    """The cached-prefix warm-factual block, "" when OFF. ``recruiter_guidance``:
+    as it stands in this prompt."""
+    if not phone_warm_factual_replies_enabled():
+        return ""
+    if phone_rounds_may_be_told(recruiter_guidance):
+        return PHONE_WARM_FACTUAL_TEXT.replace(*_ROUNDS_SENTENCE)
+    return PHONE_WARM_FACTUAL_TEXT
 
 
 #: Non-evaluative deterministic fallback openers (ON). Same rotation contract
@@ -680,8 +707,9 @@ _CLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     )),
 )
 
-#: The rounds the role text names itself ("one technical round online").
-_ROUND_WORD_RE = re.compile(r"\b(?:rounds?|stages?)\b", re.IGNORECASE)
+#: The rounds the role text names itself ("one technical round online",
+#: "Hiring process: typing test, branch head").
+_ROUND_WORD_RE = re.compile(r"\b(?:rounds?|stages?|(?:hiring|interview|selection) process)\b", re.IGNORECASE)
 
 
 def _round_is_written(said: str, role_text: Any) -> bool:

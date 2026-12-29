@@ -584,6 +584,16 @@ class TestTheRoleTextStandsNextToHerReply(_WithRoleText):
         self.assertIn(self.ROLE, missed)
         self.assertNotIn(AGENT.PHONE_READER_ROUNDS, missed)
 
+    def test_the_claim_log_knows_the_rounds_wherever_she_may_tell_them(self):
+        """The log-only audit calls a round invented that no text names. With the
+        reader on, or without recruiter guidance, she may tell the written ones."""
+        for guidance, mode, known in (("A note.", "off", False), ("  ", "off", True), (None, "off", True),
+                                      ("A note.", "on", True)):
+            seen, self.PRIVATE, self.MODE = [], guidance, mode
+            self.run_call((full(A1, before=lambda _hooks, agent, seen=seen: seen.append(
+                getattr(agent, "_m036_role_text", None))),), {**READER_ON, "PHONE_TURN_READER": mode})
+            self.assertEqual(seen, [self.ROLE if known else None], (guidance, mode))
+
     def test_the_whole_text_of_a_long_one(self):
         self.ROLE = ("Every line of it counts. " * 60)[:phone.PHONE_JD_MAX_CHARS - 1] + "."
         self.assertEqual(len(self.ROLE), 1500)
@@ -713,13 +723,13 @@ class TestPayInHerAnswerIsSpoken(_Edge):
         seen = []
 
         def look(_hooks, agent):
-            seen.append((agent._m061_reader_on, hasattr(agent, "_m036_role_text")))  # the second: for a log only
+            seen.append(agent._m061_reader_on)
 
         self.run_call((full(A1, before=look),))
         for mode in ("off", "shadow"):
             self.MODE = mode
             self.run_call((full(A1, before=look),), {**READER_ON, "PHONE_TURN_READER": mode})
-        self.assertEqual(seen, [(True, True), (False, False), (False, False)])
+        self.assertEqual(seen, [True, False, False])
 
 
 class TestTheReadingTellsTheCheck(_Edge):
