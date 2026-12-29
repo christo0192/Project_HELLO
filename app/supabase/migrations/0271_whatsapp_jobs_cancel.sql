@@ -89,7 +89,21 @@ set search_path = pg_catalog, screening_v2
 as $$
 declare
   v_done text := 'kept';
+  v_own  record;
 begin
+  -- not settled yet: no due call of this person comes before the next calling day. The one we ask about waits for the answer.
+  if not p_quiet then
+    select t.deferred_until, t.times_hold_until, t.deferral_cycle, t.deferrals, t.tap_outcome into v_own
+      from screening_v2.whatsapp_threads t where t.id = p_thread_id;
+    if screening_v2.whatsapp_natural_hold_until(
+         p_thread_id, screening_v2.whatsapp_ist_at(p_now, 1, screening_v2.phone_ist_window_open_at())
+                      + make_interval(mins => screening_v2.whatsapp_wait_minutes()), true, p_now) then
+      update screening_v2.whatsapp_threads
+         set deferred_until = v_own.deferred_until, times_hold_until = v_own.times_hold_until,
+             deferral_cycle = v_own.deferral_cycle, deferrals = v_own.deferrals, tap_outcome = v_own.tap_outcome
+       where id = p_thread_id;
+    end if;
+  end if;
   if p_quiet then
     perform screening_v2.whatsapp_natural_hold_until(
       p_thread_id, screening_v2.whatsapp_ist_at(p_now, 1, screening_v2.phone_ist_window_open_at())
@@ -165,6 +179,15 @@ begin
   elsif v_k = 'out' and p_undo ->> 'stop' = 'true' and not (v_here and v_other) then
     return null;   -- "don't call me for ..." with no other application: the STOP question, as before
   end if;
+
+  -- this word is the newest: an older one that waited for "which one?" is over, and so is the wait of a booked call for it
+  update screening_v2.whatsapp_chat_messages cm set wish = null, awaiting = false
+    from screening_v2.whatsapp_threads t
+   where t.id = cm.thread_id and t.recipient_sha256 = v_thr.recipient_sha256 and cm.wish ->> 'kind' = 'undo';
+  update screening_v2.whatsapp_threads t set pending_confirm = null, pending_confirm_at = null
+   where t.recipient_sha256 = v_thr.recipient_sha256 and t.lane = 'warm' and t.pending_confirm = 'no'
+     and not exists (select 1 from screening_v2.whatsapp_messages m
+                      where m.thread_id = t.id and m.reply_code = 'confirm_no' and m.created_at >= t.pending_confirm_at);
 
   if v_k in ('out', 'maybe') then
     if v_thr.answer = 'no' and v_thr.closed_reason is not null then
@@ -284,9 +307,95 @@ declare
   v_to    uuid;
   v_new   record;
   v_ask   jsonb;
+  v_seen  jsonb;
+  v_done  text;
 begin
   if exists (select 1 from screening_v2.whatsapp_threads t where t.recipient_sha256 = p_from and t.opted_out_at is not null) then
     return null;
+  end if;
+  -- They chose an application after "which one?" (p_thread_id is the chosen one). A withdrawal or a cancel that led to that
+  -- question acts on it, whatever else waits or is being written; their other lines still get an answer from the chat.
+  if jsonb_typeof(v_undo) is distinct from 'object' then
+    if not exists (select 1 from screening_v2.whatsapp_threads t
+                    where t.id = p_thread_id and t.recipient_sha256 = p_from and t.lane in ('warm', 'cold')) then
+      return null;
+    end if;
+    select cm.id, cm.seq, cm.wish, cm.awaiting, (
+        select max(x.created_at) from screening_v2.whatsapp_threads t2 join screening_v2.whatsapp_messages x on x.thread_id = t2.id
+         where t2.recipient_sha256 = p_from and x.reply_code = 'nat_role' and x.status not in ('failed', 'skipped')
+       ) > (cm.wish ->> 'q')::timestamptz as later into v_new
+      from screening_v2.whatsapp_threads t join screening_v2.whatsapp_chat_messages cm on cm.thread_id = t.id
+     where t.recipient_sha256 = p_from and cm.direction = 'in' and cm.wish ->> 'kind' = 'undo' and cm.created_at > p_now - interval '7 days'
+     order by cm.seq desc nulls last limit 1;
+    if v_new.id is null then
+      return null;
+    end if;
+    v_undo := v_new.wish;
+    if v_new.later and v_undo ->> 'k' = 'call' then
+      update screening_v2.whatsapp_chat_messages set wish = null where id = v_new.id;   -- of an older question
+      return null;
+    end if;
+    -- the chat answered it, they wrote on, or the question went once more: not sure enough to close, so they are asked
+    if v_undo ->> 'k' <> 'call' and (not v_new.awaiting or v_new.later or exists (
+         select 1 from screening_v2.whatsapp_threads t join screening_v2.whatsapp_chat_messages cm on cm.thread_id = t.id
+          where t.recipient_sha256 = p_from and cm.direction = 'in' and cm.kind = 'text' and cm.seq > v_new.seq)) then
+      v_undo := v_undo || '{"k":"maybe"}'::jsonb;
+    end if;
+    v_seen := screening_v2.whatsapp_natural_seen(p_from, p_now);
+    update screening_v2.whatsapp_inbound_receipts set thread_id = p_thread_id where provider_sha256 = p_mid;
+    update screening_v2.whatsapp_threads set role_until = null
+     where recipient_sha256 = p_from and id <> p_thread_id and role_until is not null;
+    -- the wait for the choice is over for the chosen one, and for the others once the choice is carried out
+    update screening_v2.whatsapp_threads t
+       set role_until = p_now + interval '24 hours', last_inbound_at = greatest(coalesce(last_inbound_at, p_at), p_at),
+           last_activity_at = p_now, updated_at = p_now
+     where t.id = p_thread_id;
+    update screening_v2.whatsapp_threads t
+       set deferred_until = (h.v ->> 'd')::timestamptz, times_hold_until = (h.v ->> 't')::timestamptz
+      from jsonb_each(coalesce(v_undo -> 'held', '{}'::jsonb)) as h(k, v)
+     where t.id::text = h.k and t.id = p_thread_id and t.times_hold_until = (v_undo ->> 'until')::timestamptz
+       and t.deferred_until = t.times_hold_until;
+    v_done := screening_v2.whatsapp_natural_undo(
+      p_thread_id, v_undo - 'kind' - 'of' - 'all' - 'stop' - 'q' - 'held' - 'until', p_at,
+      coalesce(p_item ->> 'book_xpp', '') = 'true', p_now);
+    if v_done is null and v_undo ->> 'k' <> 'call' then
+      v_done := screening_v2.whatsapp_natural_undo_ask(p_thread_id, exists (
+        select 1 from screening_v2.whatsapp_threads t where t.recipient_sha256 = p_from and t.staff_quiet_until > p_now), p_at, p_now);
+    end if;
+    update screening_v2.whatsapp_chat_messages set wish = null, awaiting = false where id = v_new.id;
+    if v_done is null then
+      return null;
+    end if;
+    if not exists (select 1 from screening_v2.whatsapp_threads t where t.id = p_thread_id and t.pending_confirm = 'no') then
+      update screening_v2.whatsapp_threads t
+         set deferred_until = (h.v ->> 'd')::timestamptz, times_hold_until = (h.v ->> 't')::timestamptz
+        from jsonb_each(coalesce(v_undo -> 'held', '{}'::jsonb)) as h(k, v)
+       where t.id::text = h.k and t.id <> p_thread_id and t.times_hold_until = (v_undo ->> 'until')::timestamptz
+         and t.deferred_until = t.times_hold_until;
+    end if;
+    insert into screening_v2.whatsapp_chat_messages (thread_id, direction, kind, body, created_at, wish)
+    values (p_thread_id, 'in', case when p_item ->> 'kind' = 'button' then 'button' else 'text' end,
+            case when p_item ->> 'kind' = 'button' then left(p_item ->> 'label', 64) else left(p_item ->> 'text', 2000) end, p_at,
+            '{"kind": "role"}');
+    perform screening_v2.whatsapp_natural_tap(p_thread_id, v_seen, p_item, 'role', v_done, p_at, p_now);
+    -- what else they wrote goes to the chat of an application that is still open
+    select x.id into v_to from unnest(screening_v2.whatsapp_natural_open_threads(p_from, p_now)) with ordinality as x(id, n)
+      join screening_v2.whatsapp_threads t on t.id = x.id and t.lane in ('warm', 'cold')
+     order by (x.id = p_thread_id) desc, x.n limit 1;
+    v_to := coalesce(v_to, p_thread_id);
+    update screening_v2.whatsapp_threads t set chat_pending_at = null, chat_lease_until = null, chat_first_at = null
+     where t.recipient_sha256 = p_from and t.lane in ('warm', 'cold') and t.chat_pending_at is not null and t.chat_claimed_at is null
+       and t.id <> v_to;
+    update screening_v2.whatsapp_chat_messages cm set thread_id = v_to
+      from screening_v2.whatsapp_threads t
+     where t.id = cm.thread_id and t.recipient_sha256 = p_from and t.lane in ('warm', 'cold') and t.id <> v_to
+       and t.chat_pending_at is null and cm.awaiting and cm.created_at > p_now - interval '24 hours';
+    if exists (select 1 from screening_v2.whatsapp_chat_messages cm join screening_v2.whatsapp_threads t on t.id = cm.thread_id
+                where t.id = v_to and t.chat_pending_at is null and cm.awaiting and cm.created_at > p_now - interval '24 hours') then
+      perform screening_v2.whatsapp_natural_chat(v_to, p_at, exists (
+        select 1 from screening_v2.whatsapp_control c where c.control_key = 'default' and c.paused_at is not null), true, p_now);
+    end if;
+    return jsonb_build_object('done', v_done);
   end if;
   v_named := screening_v2.whatsapp_natural_named(p_from, v_undo ->> 'of', p_now);
   v_to := (v_named -> 'ids' ->> 0)::uuid;
@@ -346,7 +455,9 @@ begin
       v_open := v_booked;
     end if;
   end if;
-  if v_undo ->> 'all' = 'true' and cardinality(v_open) > 0 then
+  -- "both" beside three open ones does not say which two
+  if v_undo ->> 'all' = 'true' and cardinality(v_open) > 0
+     and not (cardinality(v_open) > 2 and lower(coalesce(p_item ->> 'text', '')) ~ '(^|[^a-z])(both|dono|donon)([^a-z]|$)') then
     return jsonb_build_object('thread', v_open[1], 'action', null);
   end if;
   if v_k = 'call' and cardinality(v_booked) = 0 then
@@ -425,7 +536,7 @@ begin
      where t.recipient_sha256 = v_from and t.lane in ('warm', 'cold') and t.opted_out_at is null and t.closed_reason is null) x
    where x.booked or x.due
    order by x.booked desc, (x.id = p_thread_id) desc, x.id limit 1;
-  if v_id is not null and v_id <> p_thread_id then
+  if v_id is not null and v_id <> p_thread_id and p_undo ->> 'k' = 'call' then
     select t.id into v_to from screening_v2.whatsapp_threads t where t.id = v_id for update skip locked;
   end if;
   if v_to is not null then
@@ -512,6 +623,12 @@ begin
                          where t2.recipient_sha256 = p_from and m2.reply_code = 'nat_role'
                            and m2.status not in ('failed', 'skipped')
                          order by m2.created_at desc, m2.id desc limit 1)) then
+      -- ▼ 0271 jobs pick tap
+      v_named := screening_v2.whatsapp_natural_undo_pick(p_from, v_to, p_item - 'nat', p_mid, p_at, p_now);
+      if v_named is not null then
+        return v_named;
+      end if;
+      -- ▲ 0271 jobs pick tap
       return screening_v2.whatsapp_natural_chosen(v_to, p_item, p_mid, p_at, v_xpp, p_paused, p_chat, p_now);
     end if;
     v_open := screening_v2.whatsapp_natural_open_threads(p_from, p_now);
@@ -622,6 +739,12 @@ begin
               or (length(v_text) >= 4 and position(v_text in lower(screening_v2.whatsapp_natural_title(t.id))) > 0));
     end if;
     if cardinality(v_hits) = 1 then
+      -- ▼ 0271 jobs pick typed
+      v_named := screening_v2.whatsapp_natural_undo_pick(p_from, v_hits[1], p_item - 'nat', p_mid, p_at, p_now);
+      if v_named is not null then
+        return v_named;
+      end if;
+      -- ▲ 0271 jobs pick typed
       return screening_v2.whatsapp_natural_chosen(v_hits[1], p_item, p_mid, p_at, v_xpp, p_paused, p_chat, p_now);
     end if;
   end if;
@@ -768,7 +891,7 @@ begin
   -- ▼ 0271 jobs wish
   -- they said which application the withdrawal or the cancel is about
   if v_kind = 'undo' then
-    return screening_v2.whatsapp_natural_undo(p_thread_id, p_wish - 'kind' - 'of', p_at, p_xpp, p_now);
+    return screening_v2.whatsapp_natural_undo(p_thread_id, p_wish - 'kind' - 'of' - 'all' - 'stop', p_at, p_xpp, p_now);
   end if;
   -- ▲ 0271 jobs wish
   -- ▼ 0268 ask round
@@ -860,14 +983,33 @@ begin
   -- ▼ 0271 jobs route
   if p_kind = 'text' and p_action is distinct from 'stop' and jsonb_typeof(v_nat -> 'undo') = 'object' then
     if p_action = 'nat_role' and v_nat -> 'undo' ->> 'k' in ('call', 'out', 'maybe') then
-      -- a call that is due waits two hours for the answer (a booked one keeps its time), and the team sees it
-      perform screening_v2.whatsapp_natural_hold_until(p_thread_id, p_now + interval '2 hours', true, p_now);
-      if coalesce(p_paused, false) or exists (
-           select 1 from screening_v2.whatsapp_threads o join screening_v2.whatsapp_threads t on t.recipient_sha256 = o.recipient_sha256
-            where t.id = p_thread_id and o.staff_quiet_until > p_now) then
-        return screening_v2.whatsapp_natural_undo_ask(p_thread_id, true, p_at, p_now);
-      end if;
-      return screening_v2.whatsapp_natural_ask_role(p_thread_id, true, '{"kind":"undo"}'::jsonb || (v_nat -> 'undo'), p_now);
+      -- no call of this person comes before the answer: a due one waits for the next calling day, a booked one for the
+      -- answer, and the team sees it. What was planned before is kept with the question.
+      declare
+        v_until timestamptz := screening_v2.whatsapp_ist_at(p_now, 1, screening_v2.phone_ist_window_open_at())
+                               + make_interval(mins => screening_v2.whatsapp_wait_minutes());
+        v_from  text := (select t.recipient_sha256 from screening_v2.whatsapp_threads t where t.id = p_thread_id);
+        v_held  jsonb;
+      begin
+        select cm.wish -> 'held' into v_held   -- asked before and not settled: what was planned then, not our own wait
+          from screening_v2.whatsapp_threads t join screening_v2.whatsapp_chat_messages cm on cm.thread_id = t.id
+         where t.recipient_sha256 = v_from and cm.wish ->> 'kind' = 'undo' and (cm.wish ->> 'until')::timestamptz = v_until
+         order by cm.seq desc nulls last limit 1;
+        v_held := coalesce(v_held, (select jsonb_object_agg(t.id, jsonb_build_object('d', t.deferred_until, 't', t.times_hold_until))
+                                      from screening_v2.whatsapp_threads t where t.recipient_sha256 = v_from));
+        perform screening_v2.whatsapp_natural_hold_until(p_thread_id, v_until, true, p_now);
+        update screening_v2.whatsapp_threads t set pending_confirm = 'no', pending_confirm_at = p_now
+         where t.recipient_sha256 = v_from and t.lane = 'warm' and t.pending_confirm is null and t.closed_reason is null and exists (
+             select 1 from screening_v2.phone_engagements e join screening_v2.phone_appointments ap on ap.engagement_id = e.id
+              where e.application_link_id = t.application_link_id and e.terminal_at is null and ap.status in ('scheduled', 'confirmed'));
+        if coalesce(p_paused, false) or exists (
+             select 1 from screening_v2.whatsapp_threads o where o.recipient_sha256 = v_from and o.staff_quiet_until > p_now) then
+          return screening_v2.whatsapp_natural_undo_ask(p_thread_id, true, p_at, p_now);
+        end if;
+        -- q: the wish belongs to this question and to no later one
+        return screening_v2.whatsapp_natural_ask_role(
+          p_thread_id, true, '{"kind":"undo"}'::jsonb || (v_nat -> 'undo') || jsonb_build_object('until', v_until, 'held', v_held, 'q', p_now), p_now);
+      end;
     end if;
     if p_action not in ('nat_role', 'nat_role_act', 'nat_chat', 'ambiguous') then
       v_done := screening_v2.whatsapp_natural_undo(

@@ -65,7 +65,7 @@ const CALL = String.raw`(?:(?:the|my|this|that|your|our|meri|mera|is|yeh|wo|a|sc
 const FOR_JOB = String.raw`(?: (?:for|about|of|regarding) (?:the |my )?(?<of>(?:(?!at\b|on\b|today\b|tomorrow\b|please\b|and\b)[^\s\d]+ ){1,5}?)(?:role|job|position|post|opening|application|interview))?`;
 const ASK = String.raw`(?:(?:can|could|will|would) (?:you|we|u) (?:please )?|(?:i (?:want|need|would like|wish|have) to|i will have to|i must|let us) (?:please )?|(?:do|please do) )?`;
 const CANCEL_CALL = [
-  new RegExp(String.raw`^${LEAD}${ASK}(?:cancel|drop|scrap|call off) ${WHEN}${CALL}${FOR_JOB}${WHEN_END}${TAIL}$`, 'u'),
+  new RegExp(String.raw`^${LEAD}${ASK}(?:cancel|scrap|call off) ${WHEN}${CALL}${FOR_JOB}${WHEN_END}${TAIL}$`, 'u'),
   new RegExp(String.raw`^${LEAD}${ASK}(?:cancel|call off) (?:the |my |that |this )?(?=\d|${DAY})(?:${WHEN}(?:one|time|slot)|${WHEN_WORD}${WHEN_END})${TAIL}$`, 'u'),
   new RegExp(String.raw`^${LEAD}${WHEN}${CALL} ${WHEN}(?:ko )?(?:cancel|drop) ${KAR}${TAIL}$`, 'u'),
   new RegExp(String.raw`^${LEAD}${CALL} ${WHEN}(?:is|to be|should be|needs to be|must be|has to be) cancelled${TAIL}$`, 'u'),
@@ -123,7 +123,7 @@ function readCancel(all: readonly string[], nowIso: string, question: boolean): 
 
 // ── withdraw ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const APPLICATION = String.raw`(?:(?:my|the|this|that|mera|meri|apna|apni|both|all|of|job) )*(?:applications?|candidature|candidacy|name|profile)`;
+const APPLICATION = String.raw`(?:(?:my|the|this|that|mera|meri|mere|apna|apni|both|all|dono|donon|sab|sabhi|saari|of|job) )*(?:applications?|candidature|candidacy|name|profile)`;
 const ROLE_WORD = String.raw`(?:roles?|jobs?|positions?|posts?|openings?|profile|vacancy|opportunity|process|application)`;
 /** "for the sales role", "from this process", "for sales advisor": the words of the job, without "the" and "role". */
 const FOR_ROLE = String.raw`(?: (?:for|from|to|of|as|in|about|regarding) (?<of>(?:(?!because\b|since\b|as i\b|and\b|if\b|please\b)[^\s]+ ?){1,8}?))?`;
@@ -132,6 +132,14 @@ const WITHDRAW = [
   new RegExp(String.raw`^${LEAD}(?:(?:i (?:want|would like|wish|need) to|(?:can|could) (?:you|u)|(?:will|would) (?:you|u)(?= please\b)) (?:please )?)?(?:cancel|remove|delete|withdraw|take back|close) ${APPLICATION}${FOR_ROLE}${TAIL}$`, 'u'),
   new RegExp(String.raw`^${LEAD}(?:(?<of>(?:[^\s]+ ){1,5}?)(?:(?:role|job|position|post|wali|wala|ke|liye|ki|ka|se) )*)?${APPLICATION} (?:ko )?(?:(?:withdraw|cancel|remove|delete|wapas|hata) (?:${KAR}|le (?:lo|lijiye|raha hoon|rahi hoon|na hai)|lena (?:hai|chaht[aei] hoon)))${TAIL}$`, 'u'),
   new RegExp(String.raw`^${LEAD}(?<of>(?:[^\s]+ ){1,5}?)(?:role|job|position|post) (?:se |ke liye |wali |ko )*(?:withdraw|(?:apna|mera) naam (?:hata|wapas)) (?:${KAR}|le lo)${TAIL}$`, 'u'),
+];
+/** "drop" is also "hand in": alone it is asked about, with "both" or "all" it is a withdrawal. */
+const EVERY = String.raw`(?:both|all|dono|donon|sab|sabhi|saari)`;
+const DROP = new RegExp(String.raw`^${LEAD}(?:(?:i (?:want|would like|wish|need|have) to|(?:can|could) (?:you|u)|(?:will|would) (?:you|u)(?= please\b)|i (?:am|will)) (?:please )?)?(?:drop|dropping) (?:(?:my|the|both|all|of|these|those) )*(?:applications?|candidature|candidacy)${FOR_ROLE}${TAIL}$`, 'u');
+/** The whole message, no job named: "withdraw everything", "drop both", "dono se withdraw kar do". */
+const WITHDRAW_ALL = [
+  new RegExp(String.raw`^${LEAD}(?:(?:i (?:want|would like|wish|need|have) to|(?:can|could) (?:you|u)) (?:please )?|i (?:am |will )?)?(?:(?:withdraw|withdrawing|pull out|pulling out|opt out|opting out)(?: me| myself)?(?: (?:of|from))?|drop|dropping) (?:everything|(?:my |the )?${EVERY}(?: (?:of )?(?:them|these|those|it))?|(?:from )?${EVERY} (?:of )?(?:the |my |these |those )?(?:roles|jobs|positions|openings|processes))${TAIL}$`, 'u'),
+  new RegExp(String.raw`^${LEAD}(?:main |mujhe )?${EVERY} (?:(?:roles?|jobs?|positions?|applications?) )?(?:se |ko )?(?:(?:withdraw|cancel) ${KAR}|(?:withdraw|cancel) karna (?:hai|chaht[aei] hoon)|wapas le (?:lo|lijiye|raha hoon|rahi hoon|na hai))${TAIL}$`, 'u'),
 ];
 /** Only with the job named, and the database asks for a second open application: else these words go their usual way (N28). */
 const NOT_THIS_JOB = [
@@ -158,14 +166,14 @@ const NOT_OURS = /\b(?:current|present|previous|existing|last|old) (?:role|job|p
 const NOT_WITHDRAW = /\b(?:not|never|nahi|mat|without|before|if|how|what happens|unless|should|can i|could i|do i|(?:will|would) (?:you|u|they|it)|kaise|agar|kya|doge|denge|karoge|karenge)\b/u;
 const SPEAKS_OF_IT = new RegExp(String.raw`\bwithdraw(?:ing|n|al)?\b.*\b(?:role|job|application|candidature|candidacy|process|position|name|profile|myself|me)\b|\b(?:role|job|application|candidature|process|position|name|profile)\b.*\bwithdraw(?:ing|n|al)?\b|\b(?:cancel|remove|delete|take back|wapas|hata) (?:my |mera |meri |apna |apni )?(?:application|candidature|candidacy)\b|\b(?:application|candidature) (?:ko )?(?:cancel|remove|delete|wapas|hata|withdraw)\b|^${LEAD}i (?:am |will |want to |would like to |have to )?(?:withdraw|withdrawing)\b(?! (?:money|cash|pf|from (?:my )?(?:bank|account|college|school)))`, 'u');
 
-const SMALL_WORDS = /^(?:the|a|an|my|your|this|that|these|those|is|yeh|wo|us|it|for|from|of|in|to|as|with|role|roles|job|jobs|position|positions|post|opening|openings|profile|vacancy|opportunity|process|application|applications|interview|one|current|same|both|all|company|at|kickstart|please|now|wali|wala|ke|ki|ka|ko|se|liye|any|more|anymore|meri|mera|apni|apna|mujhe|aap|aapki|you|yours|here|only|first|second|tell|me|about|what|which|how|where|when|who|regarding|details|more|does|do|are|i|know|candidature|candidacy|withdraw|withdrawing|main|mein|and)$/u;
+const SMALL_WORDS = /^(?:the|a|an|my|your|this|that|these|those|is|yeh|wo|us|it|for|from|of|in|to|as|with|role|roles|job|jobs|position|positions|post|opening|openings|profile|vacancy|opportunity|process|application|applications|interview|one|current|same|both|all|company|at|kickstart|please|now|wali|wala|ke|ki|ka|ko|se|liye|any|more|anymore|dono|donon|sab|sabhi|saari|everything|either|meri|mera|apni|apna|mujhe|aap|aapki|you|yours|here|only|first|second|tell|me|about|what|which|how|where|when|who|regarding|details|more|does|do|are|i|know|candidature|candidacy|withdraw|withdrawing|main|mein|and)$/u;
 /** The words that can name a job; `here`: "this role". */
 function jobWords(raw: string | undefined): { of?: string; here?: true; all?: true } {
   if (raw === undefined) return {};
   const w = raw.split(' ').filter((x) => x !== '');
   const own = w.filter((x) => !SMALL_WORDS.test(x));
   if (own.length > 0) return { of: own.join(' ').slice(0, 120) };
-  return { ...(w.some((x) => /^(?:this|is|yeh|that|the|your)$/.test(x)) ? { here: true as const } : {}), ...(w.some((x) => /^(?:both|all)$/.test(x)) ? { all: true as const } : {}) };
+  return { ...(w.some((x) => /^(?:this|is|yeh|that|the|your)$/.test(x)) ? { here: true as const } : {}), ...(w.some((x) => /^(?:both|all|dono|donon|sab|sabhi|saari|everything)$/.test(x)) ? { all: true as const } : {}) };
 }
 const groupOf = (c: string, shapes: readonly RegExp[]): { of: string | undefined } | null => {
   for (const re of shapes) {
@@ -174,6 +182,9 @@ const groupOf = (c: string, shapes: readonly RegExp[]): { of: string | undefined
   }
   return null;
 };
+
+const NOT_ANY = new RegExp(String.raw`^${LEAD}(?:i (?:am )?)?(?:no longer|not)(?: any ?more)? interested (?:in|for) (?:${EVERY}|any) (?:of )?(?:the |my |these |those |your )?(?:roles?|jobs?|positions?|openings?|applications?|them|these)(?: any ?more)?${TAIL}$`, 'u');
+const ALL_OF_THEM = /\b(?:both|all|dono|donon|sab|sabhi|saari|everything)\b/u;
 
 function readOut(all: readonly string[], question: boolean): Undo | null {
   let hit: Undo | null = null;
@@ -185,7 +196,15 @@ function readOut(all: readonly string[], question: boolean): Undo | null {
       plain = false;
       continue;
     }
-    const back = groupOf(c, WITHDRAW);
+    const dropped = DROP.exec(c);
+    const everything = WITHDRAW_ALL.some((re) => re.test(c)) || (dropped !== null && jobWords(dropped.groups?.of).of === undefined && ALL_OF_THEM.test(c));
+    const back = everything ? { of: undefined } : groupOf(c, WITHDRAW) ?? (dropped === null ? null : { of: dropped.groups?.of });
+    if (dropped !== null && !everything) plain = false;
+    if (NOT_ANY.test(c)) {
+      hit ??= { k: 'out', all: true };   // asked, never closed at once
+      plain = false;
+      continue;
+    }
     const named = back ?? groupOf(c, NO_CALLS_FOR) ?? groupOf(c, NOT_THIS_JOB);
     if (named !== null) {
       const job = jobWords(named.of);
@@ -195,7 +214,7 @@ function readOut(all: readonly string[], question: boolean): Undo | null {
         unnamed = true;
         continue;
       }
-      const every = /\b(?:both|all)\b[^.]*\bapplications?\b|\ball (?:my )?(?:roles|jobs)\b/.test(c);
+      const every = everything || (job.of === undefined && ALL_OF_THEM.test(c));
       const next: Undo = { k: 'out', ...job, ...(stop ? { stop: true as const } : {}), ...(every ? { all: true as const } : {}) };
       if (hit !== null && JSON.stringify(hit) !== JSON.stringify(next)) plain = false;
       hit ??= next;
@@ -243,6 +262,16 @@ export function readUndo(text: string, nowIso: string | null): Undo | null {
 export function withdraws(text: string): boolean {
   const u = readUndo(text, null);
   return u !== null && (u.k === 'out' || u.k === 'maybe') && u.stop !== true && u.of === undefined;
+}
+
+const TAKES_BACK = /\b(?:withdraw\w*|pull(?:ing)? out|back(?:ing)? out|opt(?:ing)? out|not (?:be )?interested|no longer interested|not looking)\b|\b(?:drop\w*|cancel\w*|remov\w*|delet\w*|clos\w*|leav\w*|stop\w*|wapas|hata\w*|do not want|not want|nahi (?:chahiye|karn\w*)|interest nahi)\b.*\b(?:applications?|candidature|candidacy|roles?|jobs?|positions?|process|calls?|interviews?|profile|both|dono|everything)\b|\b(?:applications?|candidature|candidacy|roles?|jobs?|positions?|process|calls?|interviews?|profile|both|dono|sab)\b.*\b(?:drop\w*|cancel\w*|remov\w*|delet\w*|wapas|hata\w*|do not want|nahi (?:chahiye|karn\w*)|interest nahi)\b/u;
+/** Wide on purpose: only for a turn the model gave nothing for. The question goes then, and nothing is closed. */
+export function mayTakeBack(text: string): boolean {
+  try {
+    return typeof text === 'string' && text.length <= 1_500 && TAKES_BACK.test(wordsOf(text));
+  } catch {
+    return false;
+  }
 }
 
 const ASKING = /[?？]|\b(?:what|which|how|where|when|who|why|tell|about|regarding|know|details?|kya|kaise|kitn[aie]|kahan|kab|batao|bataiye|bata)\b/iu;

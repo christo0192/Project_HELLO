@@ -137,6 +137,100 @@ describe.skipIf(!PGLITE_DIR)('what a candidate takes back, natural chat on', () 
       expect((await s.thread(b)).answer).toBe('no');
       expect((await s.thread(a)).answer ?? null).toBeNull();
     }));
+    const pick = (o: Shown, title: string): string => o.buttons.find((x) => x.includes(title))!;
+    it('F1: another line waits beside the withdrawal: the choice still closes that job, and the line gets its answer', scene(TUE, async (s) => {
+      const { a, b } = await two(s);
+      s.model({ action: 'reply', reply: 'It is a full-time role.' });
+      await s.says(a, 'Is it full time?');
+      s.advance(1);
+      const ask = (await say(s, a, 'I would like to withdraw my application')).filter((x) => ROLE.test(x.text)).pop()!;
+      expect((await s.call(a)).rings || (await s.call(b)).rings).toBe(false);
+      s.advance(3);
+      await s.taps(a, ask, pick(ask, 'Account'));
+      const out = words(await s.wait(30));
+      expect(out).toContain(T.NOT_INTERESTED);
+      expect(out.some((x) => /didn.t get that/i.test(x))).toBe(false);
+      expect(s.turns.some((t) => t.unanswered.includes('Is it full time?'))).toBe(true);
+      expect((await s.thread(b)).answer).toBe('no');
+      expect((await s.thread(a)).answer ?? null).toBeNull();
+      expect(await s.ringsBefore(b, '2026-11-06 21:00')).toBeNull();
+      expect(await s.ringsBefore(a, '2026-11-04 21:00')).not.toBeNull();
+    }));
+    it('F1: no answer to "which one?": neither job rings before the next calling day', scene(TUE, async (s) => {
+      const { a, b } = await two(s);
+      await say(s, a, 'I would like to withdraw my application');
+      expect(await s.ringsBefore(a, DAY_END)).toBeNull();
+      expect(await s.ringsBefore(b, DAY_END)).toBeNull();
+      expect(await s.flagged(a) || await s.flagged(b)).toBe(true);
+    }));
+    it('F1: a booked call waits too, and comes back when the other job was meant', scene(TUE, async (s) => {
+      const a = await s.asked({ title: 'Sales Advisor' });
+      await book(s, a, 'today 5 pm');
+      const b = await s.asked({ title: 'Account Manager', same: a });
+      s.advance(600);
+      const ask = last(await say(s, a, 'I would like to withdraw my application'));
+      expect(ask.text).toMatch(ROLE);
+      expect((await s.thread(a)).pending_confirm).toBe('no');
+      await s.taps(a, ask, pick(ask, 'Account'));
+      await s.wait();
+      expect((await s.thread(b)).answer).toBe('no');
+      expect((await s.thread(a)).pending_confirm ?? null).toBeNull();
+      expect(await s.booking(a)).toBe('2026-11-03 17:00');
+    }));
+    it('F1: an old withdrawal does not come back at a later choice', scene(TUE, async (s) => {
+      const { a, b } = await two(s);
+      const ask = last(await say(s, a, 'I would like to withdraw my application'));
+      await s.taps(a, ask, pick(ask, 'Account'));
+      await s.wait();
+      s.advance(300);
+      s.model({ action: 'reply', reply: 'The role is in Pune.' });
+      await s.taps(a, ask, pick(ask, 'Sales'));
+      await s.wait(30);
+      expect((await s.thread(a)).answer ?? null).toBeNull();
+      expect((await s.thread(b)).answer).toBe('no');
+    }));
+    it('F1: they wrote on before they chose: asked once more, nothing closed', scene(TUE, async (s) => {
+      const { a, b } = await two(s);
+      const ask = last(await say(s, a, 'I would like to withdraw my application'));
+      s.model({ action: 'reply', reply: 'The role is in Pune.' });
+      await say(s, a, 'hmm wait, let me think about my options here', 30);
+      await s.taps(a, ask, pick(ask, 'Account'));
+      const out = await s.wait(30);
+      expect(words(out).some((x) => CONFIRM_NO.test(x))).toBe(true);
+      expect((await s.thread(b)).closed_reason ?? null).toBeNull();
+      expect(await s.ringsBefore(a, DAY_END)).toBeNull();
+      expect(await s.ringsBefore(b, DAY_END)).toBeNull();
+    }));
+    it('F4: words we did not read, and the model gives nothing after the choice: the question, no call today', scene(TUE, async (s) => {
+      const { a, b } = await two(s);
+      s.modelFails(20);
+      const ask = (await say(s, a, 'Kindly take one of these jobs off, I do not want it', 30)).find((x) => ROLE.test(x.text));
+      expect(ask).toBeDefined();
+      await s.taps(a, ask!, pick(ask!, 'Account'));
+      const out = words(await s.wait(30));
+      s.modelFails(0);
+      expect(out.some((x) => CONFIRM_NO.test(x))).toBe(true);
+      expect(out.some((x) => /didn.t get that/i.test(x))).toBe(false);
+      expect((await s.thread(b)).closed_reason ?? null).toBeNull();
+      expect(await s.flagged(b)).toBe(true);
+      expect(await s.ringsBefore(b, DAY_END)).toBeNull();
+      expect(await s.ringsBefore(a, DAY_END)).toBeNull();
+    }));
+    it.each(['Drop both my applications, I took another job', 'dono applications cancel kar do', 'Please withdraw me from everything'])(
+      'F2: "%s": both close at once', (text) => scene(TUE, async (s) => {
+        const { a, b } = await two(s);
+        expect(words(await say(s, a, text)).every((x) => x === T.NOT_INTERESTED)).toBe(true);
+        expect([(await s.thread(a)).answer, (await s.thread(b)).answer]).toEqual(['no', 'no']);
+        expect(await s.ringsBefore(a, '2026-11-06 21:00')).toBeNull();
+        expect(await s.ringsBefore(b, '2026-11-06 21:00')).toBeNull();
+      })());
+    it('F2: both, but not surely: the question, and neither rings today', scene(TUE, async (s) => {
+      const { a, b } = await two(s);
+      const out = await say(s, a, 'I am not interested in both jobs');
+      expect(last(out).text).toMatch(CONFIRM_NO);
+      expect(await s.ringsBefore(a, DAY_END)).toBeNull();
+      expect(await s.ringsBefore(b, DAY_END)).toBeNull();
+    }));
     it('a job nobody of us has: the question, nothing closed', scene(TUE, async (s) => {
       const p = await s.asked({ title: 'Sales Advisor' });
       const out = await say(s, p, 'I want to withdraw my application for the data analyst role');

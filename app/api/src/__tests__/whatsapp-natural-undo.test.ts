@@ -135,4 +135,16 @@ describe('answer first', () => {
     for (const s of ['The role asks for 2 to 5 years of experience.', "I can't say if your notice period fits.", 'I do not have that detail here.']) expect(decidesTheirFit(s, ask), s).toBe(false);
     expect(decidesTheirFit("That's fine.", ['I will be late'])).toBe(false);
   });
+  it.each(['Drop both my applications, I took another job', 'Please withdraw both', 'withdraw everything', 'dono applications cancel kar do',
+    'Dono job se withdraw kar do, mujhe job mil gayi', 'sab applications wapas le lo', 'withdraw from both roles'])('both: "%s"', (text) => {
+    expect(readUndo(text, '2026-11-03T08:30:00Z')).toEqual({ k: 'out', all: true });
+  });
+  it.each(['drop me a message', 'drop the call', 'call dropped', 'dono jobs ke baare mein batao', 'I read everything', 'tell me everything',
+    'where do I drop my application', 'should I drop both my applications?', 'I like both jobs', 'can you drop both job descriptions here'])('nothing taken back: "%s"', (text) => {
+    expect(readUndo(text, '2026-11-03T08:30:00Z')).toBeNull();
+  });
+  it('"drop" alone can be "hand in", "not interested in both" is not a withdrawal: asked', () => {
+    expect(readUndo('I want to drop my application for the sales role', null)).toMatchObject({ k: 'maybe', of: 'sales' });
+    expect(readUndo('I am not interested in both jobs', null)).toEqual({ k: 'maybe', all: true });
+  });
 });

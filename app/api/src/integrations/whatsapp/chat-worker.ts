@@ -56,7 +56,7 @@ import { candidateAsked, mayPromiseCall, proposeChatReply, repeatsKnowledgeAnswe
 import { classifyInbound, mayAskForNoCalls, mentionsCallNow } from './classify.js';
 import { callCanBeOffered, naturalNoDetail, repeatedAnswer, saysNaturalNoDetail, unansweredOf } from './natural-manners.js';
 import { readTimeWish } from './natural-time.js';
-import { nothingAboutTimes, refusedTimes } from './natural-undo.js';
+import { mayTakeBack, nothingAboutTimes, refusedTimes } from './natural-undo.js';
 import { asksOtherTime, callTimeAnswer, callTimeAsked, takenBack, wordsBeside, type CallTimeAsked } from './natural-when.js';
 import { modelTemplateText, renderReply } from './render.js';
 import {
@@ -340,6 +340,17 @@ export async function runChatTick(deps: {
       const key = await settleAgain(deps, item, clock, false, lead, { k: 'undo', undo: { k: 'call' } });
       result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
       continue;
+    }
+    // 0271: the model gave nothing for words that may take an application back: never "I didn't get that" beside a call that
+    // comes. The question goes, and the calls wait for its answer.
+    if (item.natural === true && proposal.kind === 'fallback' && item.state !== 'no' && unansweredOf(history).some(mayTakeBack)) {
+      deps.log?.('whatsapp_chat_fallback', { code: proposal.code });
+      if (item.times === true && deps.bookEnabled === true && typeof deps.store.chatSettleAgain === 'function') {
+        const key = await settleAgain(deps, item, clock, true, lead, { k: 'undo', undo: { k: 'maybe' } });
+        result.outcomes[key] = (result.outcomes[key] ?? 0) + 1;
+        continue;
+      }
+      if (allowedFor(item.lane, item.state, Number(item.deferrals_left) || 0).includes('no')) proposal = { kind: 'confirm', action: 'no' };
     }
     // N116, natural chat: an action (a tap, a booking) has already answered this turn.
     const acted = item.natural === true && typeof deps.store.chatFinish === 'function' ? lastBotCode(item.chat) : null;
