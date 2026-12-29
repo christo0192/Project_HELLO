@@ -1,0 +1,69 @@
+name: WhatsApp fast check
+
+on:
+  push:
+    branches: ['test/wa-fast-*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wa-fast-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api:
+    name: api ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['types', '1/3', '2/3', '3/3']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/api/package-lock.json
+      - run: npm ci --prefix app/api --no-audit --no-fund
+      - name: Types and lint
+        if: matrix.part == 'types'
+        working-directory: app/api
+        run: npm run typecheck && npm run lint
+      - name: PGlite in a temporary folder
+        if: matrix.part != 'types'
+        run: |
+          mkdir -p "$RUNNER_TEMP/pglite" && cd "$RUNNER_TEMP/pglite"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund --save-exact @electric-sql/pglite@0.5.17
+      - name: Tests
+        if: matrix.part != 'types'
+        working-directory: app/api
+        env:
+          WHATSAPP_E2E_PGLITE: ${{ runner.temp }}/pglite
+          WHATSAPP_INDEP_CACHE: ${{ runner.temp }}/indep-cache
+        run: npx vitest run --maxWorkers=3 --testTimeout=120000 --shard=${{ matrix.part }}
+  sql:
+    name: sql ${{ matrix.set.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        set:
+          - { name: 'chat', scripts: 'natural book' }
+          - { name: 'rest', scripts: 'tap sources knowledge staff-reply sim-fixes lexy' }
+    steps:
+      - uses: actions/checkout@v4
+      - name: WhatsApp migrations on real Postgres
+        run: |
+          bad=0
+          for s in ${{ matrix.set.scripts }}; do
+            [ -f scripts/test-whatsapp-$s.sh ] || continue; echo "::group::$s"; bash scripts/test-whatsapp-$s.sh || { bad=1; echo "::error::test-whatsapp-$s.sh failed"; }
+            echo "::endgroup::"
+          done
+          exit $bad
