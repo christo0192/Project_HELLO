@@ -1166,13 +1166,29 @@ _MONEY_FIGURE_RE = re.compile(
     r"₹|\brs\b|\brupees?\b|\b(?:thousand|lakhs?|lacs?|crores?)\b|\d\s?(?:k|l)\b|\d{2},?\d{3}", re.IGNORECASE)
 
 
-def phone_states_pay(text: str, pay_word: re.Pattern[str]) -> bool:
-    """M061: she states pay (a pay word and a figure) or accepts it."""
-    return (
-        dict(_CLAIM_PATTERNS)["salary_acceptance"].search(text) is not None
-        or _MONEY_FIGURE_RE.search(text) is not None
-        or any(pay_word.search(piece) and _FIGURE_RE.search(piece)
-               for piece in re.split(r"(?<=[.!?…])\s+", text))
+#: She points to the hiring team, or she does not have it. Only this: a line
+#: that says anything else about pay is read whole, as today.
+_PAY_LEFT_RE = re.compile(
+    r"\b(?:teams?|recruiters?|hr)\b[^.?!]*\b(?:tell|share|explain|clarify|discuss|talk|walk|speak|answer|"
+    r"go\s+(?:over|through)|handles?|owns?|decides?)\b"
+    r"|\b(?:one|something|question|ask|speak\s+to|talk\s+to|check\s+with)\s+(?:for\s+)?the\s+(?:hiring\s+)?(?:team|recruiter)\b"
+    r"|\bi\s+(?:\w+\s+)?(?:do\s+not|don['’]?t|can\s*not|can['’]?t|couldn['’]?t)\s+(?:\w+\s+)?"
+    r"(?:have|know|say|share|tell|put|speak|comment)\b", re.IGNORECASE)
+#: ... and says yes to it all the same.
+_PAY_YES_RE = re.compile(
+    r"\b(?:okay|ok|fine|happy|good|comfortable|alright|works?)\s+(?:with|for)\b|\b(?:possible|doable|approved)\b"
+    r"|\b(?:no|not\s+an?|an?|any)\s+(?:problem|issue|objection)\b"
+    r"|\b(?:give|get|offer|pay)\s+you\b", re.IGNORECASE)
+
+
+def phone_pay_left_to_the_team(text: str, pay_word: re.Pattern[str]) -> bool:
+    """M061: every sentence of hers that names pay says who will tell it, or
+    that she does not have it, without a figure and without a yes."""
+    if _MONEY_FIGURE_RE.search(text) or dict(_CLAIM_PATTERNS)["salary_acceptance"].search(text):
+        return False
+    return all(
+        _PAY_LEFT_RE.search(piece) and not _FIGURE_RE.search(piece) and not _PAY_YES_RE.search(piece)
+        for piece in re.split(r"(?<=[.!?…])\s+", text) if pay_word.search(piece)
     )
 
 
