@@ -308,10 +308,16 @@ deferral counters at all: look at `queuePending` / `oldestPendingAgeSec` and at
   surfaces as a loud failure within 8 hours instead of an invisible queue.
 
 * **The scan gate is the machine's throughput ceiling.** One active scan plus
-  two waiters, shared with the recruiter upload and LiveKit upload paths.
-  Deferral makes `scanner_busy` *recoverable*; it does not make it *rarer*. The
-  correct response to volume is horizontal — more machines, each with its own
-  gate and database — not raising the worker concurrency.
+  three waiting turns, shared with the recruiter upload, LiveKit upload, Ask Hiku
+  and WhatsApp paths, and with the Ashby parser child. A turn takes up to four
+  files, so more ingestion slots do help, up to that number
+  (`ASHBY_QUEUE_CONCURRENCY_INGESTION`, 3 in production). A shared run has 60 s
+  and the scan of each of its files alone 45 s, so on a machine where every scan
+  is slower than that, files that share a run cannot pass: repeated
+  `scanner_timeout` during an import means setting it to 1, which gives each file
+  120 s again. Beyond that number of slots the correct
+  response to volume is horizontal: more machines, each with its own gate and
+  database.
 
 * **No persistent database directory.** Every machine start re-downloads
   ~113 MB. A Fly volume would convert the cold window from "every machine

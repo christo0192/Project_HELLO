@@ -94,7 +94,7 @@ Only the two availability codes defer. A deferral:
 - has the queue **refund** the job attempt the claim charged (a wait is not a
   failure);
 - is bounded by a **wall clock** derived from the job's own `createdAt`
-  (1 hour). Past it the outcome becomes a loud `failed_review` /
+  (8 hours, like the scanner's). Past it the outcome becomes a loud `failed_review` /
   `parse_defer_deadline`. Wall clock, not a defer counter — a counter that
   gates a control needs a reset lifecycle or it becomes a one-way latch.
 

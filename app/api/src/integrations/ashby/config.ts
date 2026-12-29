@@ -763,13 +763,19 @@ export function describeAshbyRuntime(
 // at once (owner: no change that raises database load above today's peak).
 // Raising it (bound 6; the design's cap is 4) is a later, measured step, with
 // the memory charts. Per-queue caps are always cut to the total.
+//
+// That step, 29 December: production sets 4, of which 3 for ingestion. Since
+// the rule was written the database has twice the memory, and in the hour of
+// the 467-resume import it worked 1.1 s a minute at 7 calls a second (it took
+// 19 a second on 18 December without strain). An ingestion job spends its time
+// at the scanner and the model, so more of them add few database calls at once.
 
 export const ASHBY_DRAIN_BOUNDS = {
   /** In-flight Ashby jobs across signal, import, ingestion and profile. */
   totalConcurrency: { def: 2, min: 1, max: 6 },
   signal: { def: 2, min: 1, max: 6 },
   import: { def: 2, min: 1, max: 6 },
-  /** The scanner is process-serialised anyway: a second slot would only queue. */
+  /** Résumés that wait for the scanner are scanned together, so more slots do save time (fly.toml sets 3 of 4). */
   ingestion: { def: 1, min: 1, max: 6 },
   profile: { def: 1, min: 1, max: 6 },
   /**
