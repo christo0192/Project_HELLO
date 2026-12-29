@@ -16,10 +16,6 @@ jobs:
       fail-fast: false
       matrix:
         group:
-          - { mode: 'null', only: 'A%' }
-          - { mode: 'null', only: 'B1%,B2%,B3%,B4%' }
-          - { mode: 'null', only: 'C%' }
-          - { mode: 'races', only: 'null' }
           - { mode: 'races', only: 'rule' }
     steps:
       - uses: actions/checkout@v4

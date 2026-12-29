@@ -78,14 +78,17 @@ say "R2 hang-up first: one score at the most" $(ask "select _m9.scores('$E') <= 
 chat() { ask "insert into _m9.story (name, beh, wa, two) values ('$1', '{drop:2,drop:3,drop:3,drop:3}', true, $2)" >/dev/null; fresh "$1" "{}"; incall 2; }
 echo "== R3 the hang-up and a WhatsApp tap at the same moment"
 chat R3a false; ask "select _m9.thread('$E', _m9.d(1,9,0))" >/dev/null; T=$(ask "select id from screening_v2.whatsapp_threads w join _m9.fx f on f.link = w.application_link_id where f.eng = '$E'")
+ask "update screening_v2.whatsapp_threads set last_inbound_at = _m9.d(1,10,5) where id = '$T'" >/dev/null   # a press is a message of theirs
 both "$(drop 0 livekit_webhook)" "screening_v2.whatsapp_tap_press('$T', _m9.d(1,10,5,2))" "R3 hang-up first"; echo "     then: $(state)"
 run 1,10,20; echo "     a quarter of an hour on: $(state)"
 [ $MODE = rule ] && { say "R3 hang-up first: the person who asked gets exactly one call now" $(ask "select count(*) = 1 from _m9.log where eng = '$E' and what = 'we called' and at > _m9.d(1,10,5) and req = 'wa_tap'") "$(state)"
   say "R3 hang-up first: and nothing besides it" $(ask "select count(*) = 1 from _m9.log where eng = '$E' and what = 'we called' and at > _m9.d(1,10,5)") "$(state)"; }
 chat R3b false; ask "select _m9.thread('$E', _m9.d(1,9,0))" >/dev/null; T=$(ask "select id from screening_v2.whatsapp_threads w join _m9.fx f on f.link = w.application_link_id where f.eng = '$E'")
+ask "update screening_v2.whatsapp_threads set last_inbound_at = _m9.d(1,10,5) where id = '$T'" >/dev/null   # a press is a message of theirs
 both "screening_v2.whatsapp_tap_press('$T', _m9.d(1,10,5,0))" "$(drop 1 livekit_webhook)" "R3 tap first"; echo "     then: $(state)"
 run 1,21,0; echo "     evening: $(state)"
 [ $MODE = rule ] && say "R3 tap first: at the most one more call that day, and the person is not lost" $(ask "select (select count(*) from _m9.log where eng = '$E' and what = 'we called') <= 2 and (_m9.e('$E')).terminal_at is null") "$(state)"
+[ $MODE = rule ] && say "R3 tap first: the press is not lost, one call on their account" $(ask "select _m9.calls('$E') ~ '^1/10:00, 1/10:[01][0-9] wa_tap$'") "$(state)"
 echo "== R4 the closing sweep and the next call at the same moment"
 if [ $MODE = rule ]; then PLAN="{drop:2,drop:3}"; AT="6,12,0"; K=initial; else PLAN="{drop:2,drop:3}"; AT="1,10,36"; K=reconnect; fi
 for o in sweep call; do
