@@ -607,6 +607,8 @@ export interface Session {
    * an older API or when the marks could not be read: the page then shows no review control.
    */
   review_mark?: ReviewMark | null;
+  /** 0269: an open phone interview with nobody on the line; the next call goes on with it. Absent otherwise. */
+  between_calls?: boolean;
   mode?: string;                 // "browser" (web voice) | "live" (telephony) | "simulation"
   /** @deprecated MIG-03/04/05 — use getRecordingDownloadUrl() for on-demand signed URL. */
   recording_url?: string | null;
@@ -1347,6 +1349,11 @@ export interface MeResponse {
    * before: no Christy/Lexy control, no `/roles/lexy` route, no interview column.
    */
   lexy_bots?: boolean;
+  /**
+   * True only while the server runs R1 interviews: the sidebar shows the item without asking. Absent (R1 off,
+   * or an older API) means the sidebar asks the R1 list, because rounds may exist from before.
+   */
+  r1?: boolean;
 }
 
 // ── Phase 9: candidate pre-join consent (invite-opaque) ─────────────
@@ -1710,6 +1717,8 @@ export interface AdminSessionRow {
   created_at: string;
   started_at: string | null;
   ended_at: string | null;
+  /** 0269: an open phone interview with nobody on the line. Absent otherwise. */
+  between_calls?: boolean;
 }
 
 export interface AdminSessionListResponse {
@@ -2602,6 +2611,10 @@ export interface PhoneScreeningCycle {
   updated_at: string | null;
   has_session: boolean;
   has_assessment: boolean;
+  /** They said on WhatsApp that they are not interested after this call was planned or booked: it does not go out. */
+  whatsapp_said_no?: true;
+  /** The WhatsApp question that holds this planned call; absent when nothing does. */
+  whatsapp_hold?: 'no' | 'stop';
   appointment: PhoneScreeningCycleAppointment | null;
 }
 

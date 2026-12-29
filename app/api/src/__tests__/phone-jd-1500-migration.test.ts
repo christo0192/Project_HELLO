@@ -31,19 +31,28 @@ describe('0215 placement and shape', () => {
     const files = readdirSync(MIGRATIONS).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
     expect(files.filter((f) => f.startsWith('0215_'))).toEqual(['0215_phone_jd_1500.sql']);
     const later = files.filter((f) => f > '0215_phone_jd_1500.sql');
-    for (const f of later) expect(read(`app/supabase/migrations/${f}`), f).not.toContain(FROM);
+    // 0269 is this body plus one marked block (m069-drop-rule-migration.test.ts).
+    for (const f of later.filter((x) => x !== '0269_phone_no_quick_redial.sql')) expect(read(`app/supabase/migrations/${f}`), f).not.toContain(FROM);
     // 0246 (WhatsApp call booking) re-declares schedule_phone_appointment and the appointment source CHECK, so it sits first.
     // 0252 (M064, the rejection rule) re-declares apply_phone_event, so it sits first.
     // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits third.
     // 0255 (the put-back of a booked call) re-declares abandon_phone_attempt_infra, so it sits second.
     // 0256 (a candidate calls in) re-declares eight phone bodies plus marked blocks, so it sits first.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0257');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0256');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0255');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0254');
-    expect(PHONE_MIGRATIONS[4].name).toBe('0252');
-    expect(PHONE_MIGRATIONS[5].name).toBe('0246');
-    expect(PHONE_MIGRATIONS[6].name).toBe('0215');
+    // 0265 and 0266 (a caller's own time) re-declare schedule_phone_appointment and confirm_candidate_voice_callback from
+    // 0257 plus marked blocks, so they sit first.
+    // 0268 (a call the candidate asks for on WhatsApp) re-declares admit, the due row and the re-screen with marked places, so it sits first.
+    // 0269 (no call straight back after a hang-up) re-declares several of these bodies plus marked blocks, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0269');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0268');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0266');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0265');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0257');
+    expect(PHONE_MIGRATIONS[5].name).toBe('0256');
+    expect(PHONE_MIGRATIONS[6].name).toBe('0255');
+    expect(PHONE_MIGRATIONS[7].name).toBe('0254');
+    expect(PHONE_MIGRATIONS[8].name).toBe('0252');
+    expect(PHONE_MIGRATIONS[9].name).toBe('0246');
+    expect(PHONE_MIGRATIONS[10].name).toBe('0215');
     expect(functionBody('get_phone_assessment_state')).toContain('left(v_role.jd, 1500)');
   });
 

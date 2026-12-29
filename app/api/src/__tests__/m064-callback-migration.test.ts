@@ -155,7 +155,11 @@ describe('phone_callback_press: 0230 whatsapp_tap_press with marked hunks', () =
       const relift = withoutBlocks('0257_phone_inbound_requests.sql', base, fn);
       expect(relift.stripped, fn).toBe(relift.source);
     }
-    const after = files().filter((f) => f > '0230_whatsapp_tap_to_call.sql' && f !== '0257_phone_inbound_requests.sql');
+    // 0268 (a call the candidate asks for) changes one marked place of it: the one automatic call a day.
+    const after = files().filter((f) => f > '0230_whatsapp_tap_to_call.sql' && f !== '0257_phone_inbound_requests.sql'
+      && f !== '0268_whatsapp_ask_for_call.sql'
+      // the 0257 body of the press and the 0268 body of the tap, plus marked blocks (m069-drop-rule-migration.test.ts)
+      && f !== '0269_phone_no_quick_redial.sql');
     for (const f of after) expect(read(f).includes('function screening_v2.whatsapp_tap_press('), f).toBe(false);
   });
 

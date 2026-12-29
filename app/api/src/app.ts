@@ -15,7 +15,7 @@ import { invitesRouter } from './routes/invites.js';
 import { recordingsRouter } from './routes/recordings.js';
 import { dsarRouter } from './routes/dsar.js';
 import { consentRouter } from './routes/consent.js';
-import { cspReportRouter } from './routes/csp.js';
+import { createCspReports, isCspReport } from './routes/csp.js';
 import { adminRouter } from './routes/admin.js';
 import { funnelRouter } from './routes/funnel.js';
 import { impactRouter } from './routes/impact.js';
@@ -105,6 +105,7 @@ import {
   serverTimingEnabled,
   serverTimingReenter,
 } from './lib/server-timing.js';
+import { readSlowRequestLogMs } from './lib/slow-log.js';
 import {
   createDefaultSharedAccessResolver,
   createSharedPrincipalCheck,
@@ -215,7 +216,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   // First, so it times the whole request. The headers go only on answers to requests the global
   // sign-in check let through (never public routes, auth refusals, webhooks or worker routes).
   // Numbers and a region code only (lib/server-timing.ts). Off unless SERVER_TIMING=on.
-  app.use(createServerTimingMiddleware({ enabled: serverTimingEnabled(), region: helloRegion() }));
+  // The same numbers make the one log line of a request slower than SLOW_REQUEST_LOG_MS (lib/slow-log.ts).
+  app.use(createServerTimingMiddleware({ enabled: serverTimingEnabled(), region: helloRegion(), slowRequestMs: readSlowRequestLogMs() }));
 
   // Trust forwarded client addresses only through an explicit allowlist.
   const trustedProxyRaw = process.env.TRUSTED_PROXY?.trim();
@@ -341,7 +343,8 @@ export function createApp(opts: CreateAppOptions = {}) {
   const callerLimit = (raw: string | undefined, fallback: number): RateLimitConfig => ({
     limit: boundedInt(raw, fallback, 1, 100_000), windowSec: rateWindowSec, maxKeys: 100_000,
   });
-  app.use(perCallerRateLimits()
+  const cspReports = createCspReports();
+  const requestLimit = perCallerRateLimits()
     ? createCallerRateLimit({
       address: globalIpLimit,
       user: callerLimit(process.env.RATE_LIMIT_USER, 600),
@@ -349,7 +352,9 @@ export function createApp(opts: CreateAppOptions = {}) {
       webhook: callerLimit(process.env.RATE_LIMIT_WEBHOOK, 3000),
       verify: opts.rateLimitVerify ?? createSupabaseJwtVerifier(env.supabaseUrl),
     })
-    : createRateLimitMiddleware({ config: globalIpLimit, prefix: 'global:ip:', useUserKey: false }));
+    : createRateLimitMiddleware({ config: globalIpLimit, prefix: 'global:ip:', useUserKey: false });
+  // Browsers send CSP reports by themselves: they have their own allowance, never the visitor's.
+  app.use((req, res, next) => (isCspReport(req) ? cspReports.limit : requestLimit)(req, res, next));
 
   // Internal scoring callback for the Fly voice worker. It is mounted before
   // recruiter auth because it uses a separate constant-time shared-secret
@@ -843,7 +848,7 @@ export function createApp(opts: CreateAppOptions = {}) {
       limit: '64kb',
       type: ['application/json', 'application/csp-report', 'application/reports+json'],
     }),
-    cspReportRouter,
+    cspReports.router,
   );
 
   // The public booking link's own 4 KB JSON parser (its seven operations only), ahead of the global

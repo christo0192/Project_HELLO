@@ -18,7 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 
-import { functionBody, functionStatuses, PHONE_MIGRATIONS, withoutInboundBlocks } from './support/phone-migration.js';
+import { functionBody, functionStatuses, PHONE_MIGRATIONS, withoutAskedCall, withoutInboundBlocks } from './support/phone-migration.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const MIGRATIONS = path.resolve(here, '../../../supabase/migrations');
@@ -228,7 +228,8 @@ describe('0208: admit_phone_attempt is the 0199 body plus two marked hunks', () 
 
   it('the support extractors read the 0208 admission body (0256 adds one marked block to it)', () => {
     const decl = bodyIn(ROUTING, 'admit_phone_attempt');
-    expect(withoutInboundBlocks(functionBody('admit_phone_attempt'))).toBe(decl.slice(0, decl.lastIndexOf('\n$$;\n')));
+    // 0268 (a call the candidate asks for) adds one marked condition to guard B.
+    expect(withoutInboundBlocks(withoutAskedCall(functionBody('admit_phone_attempt')))).toBe(decl.slice(0, decl.lastIndexOf('\n$$;\n')));
     // 0212 (one person on a new job) re-declares ensure only, so it sits first and 0208 stays the
     // newest admit body.
     // 0215 (the 1,500-character job description) re-declares get_phone_assessment_state, so it sits first.
@@ -237,15 +238,23 @@ describe('0208: admit_phone_attempt is the 0199 body plus two marked hunks', () 
     // 0254 (the opt-out said before consent) re-declares apply_phone_event, so it sits third.
     // 0255 (the put-back of a booked call) re-declares abandon_phone_attempt_infra, so it sits second.
     // 0256 (a candidate calls in) re-declares eight phone bodies plus marked blocks, so it sits first.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0257');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0256');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0255');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0254');
-    expect(PHONE_MIGRATIONS[4].name).toBe('0252');
-    expect(PHONE_MIGRATIONS[5].name).toBe('0246');
-    expect(PHONE_MIGRATIONS[6].name).toBe('0215');
-    expect(PHONE_MIGRATIONS[7].name).toBe('0212');
-    expect(PHONE_MIGRATIONS[8].name).toBe('0208');
+    // 0265 and 0266 (a caller's own time) re-declare schedule_phone_appointment and confirm_candidate_voice_callback from
+    // 0257 plus marked blocks, so they sit first.
+    // 0268 (a call the candidate asks for on WhatsApp) re-declares admit, the due row and the re-screen with marked places, so it sits first.
+    // 0269 (no call straight back after a hang-up) re-declares several of these bodies plus marked blocks, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0269');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0268');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0266');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0265');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0257');
+    expect(PHONE_MIGRATIONS[5].name).toBe('0256');
+    expect(PHONE_MIGRATIONS[6].name).toBe('0255');
+    expect(PHONE_MIGRATIONS[7].name).toBe('0254');
+    expect(PHONE_MIGRATIONS[8].name).toBe('0252');
+    expect(PHONE_MIGRATIONS[9].name).toBe('0246');
+    expect(PHONE_MIGRATIONS[10].name).toBe('0215');
+    expect(PHONE_MIGRATIONS[11].name).toBe('0212');
+    expect(PHONE_MIGRATIONS[12].name).toBe('0208');
   });
 
   it('re-issues the 0199 revoke and grant', () => {

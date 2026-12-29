@@ -487,11 +487,19 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // new functions: the reading result, Make live, the daily claim, the page read and the two bot
     // reads (whatsapp-sources-migration.test.ts); then 0260 (M066, a natural
     // WhatsApp chat) six: the inbound record and the booking gate it re-declares, the
-    // open question, both chat claims and the settle (whatsapp-natural-migration.test.ts), and
-    // nothing else follows.
+    // open question, both chat claims and the settle (whatsapp-natural-migration.test.ts); then
+    // 0261 (M066, everyday times) sixteen (whatsapp-natural-times-migration.test.ts); then
+    // 0264 (Sources check 2) four: the lock of a judged section, the test of its mark, and the
+    // answer to an older time button with the function that works it out
+    // (whatsapp-source-judge-2-migration.test.ts); then 0267 ("Call me now" only while a call can
+    // go out) three (whatsapp-offer-held-migration.test.ts); then 0268 (a call the candidate asks
+    // for on WhatsApp) eight (whatsapp-asked-call.test.ts), and nothing else follows. 0265 and
+    // 0266 (a caller's own time) have one line each among those of 0257 (m065-own-time.test.ts).
+    // 0269 (no call straight back after a hang-up) appends 29: its helpers and the bodies
+    // it re-declares (m069-drop-rule-migration.test.ts).
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5
-        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 6 + 6);
+        + 8 + 1 + 1 + 1 + 2 + 1 + 1 + 31 + 13 + 2 + 6 + 6 + 16 + 4 + 3 + 8 + 29);
     expect(checks.slice(0, 3).map((c) => c.trim())).toEqual([
       '"screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)' +
         '|ensure_ashby_phone_engagement"',
@@ -640,6 +648,9 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'request_phone_rescreen',
       'whatsapp_plan',
       'confirm_candidate_voice_callback',
+      // 0265 and 0266 (M065, a caller's own time), after the re-declared bodies of 0257
+      'schedule_phone_appointment',
+      'confirm_candidate_voice_callback',
       'phone_inbound_mark_bridged',
       'phone_inbound_bot_lost',
       'phone_inbound_guard_hold',
@@ -651,6 +662,61 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
       'whatsapp_natural_lexy_claim',
       'whatsapp_natural_settle',
       'whatsapp_book_gate',
+      'whatsapp_natural_pick',
+      'whatsapp_natural_route',
+      'whatsapp_natural_claim',
+      'whatsapp_natural_lexy_claim',
+      'whatsapp_natural_settle',
+      'whatsapp_natural_hold_until',
+      'set_whatsapp_natural_part',
+      'set_whatsapp_natural_hinglish_switch',
+      'whatsapp_natural_settle_led',
+      'whatsapp_chat_claim',
+      'whatsapp_lexy_chat_claim',
+      'whatsapp_said_no',
+      'whatsapp_book_gate',
+      'whatsapp_natural_ack_code',
+      'whatsapp_book_ask',
+      'phone_whatsapp_gate',
+      'whatsapp_source_judge_lock',
+      'whatsapp_source_judge_now',
+      'whatsapp_lifted_no_code',
+      'whatsapp_book_answer',
+      'whatsapp_tap_offerable', 'whatsapp_tap_followups', 'whatsapp_chat_settle_tap',
+      // 0268 (a call the candidate asks for on WhatsApp): whatsapp-asked-call.test.ts
+      'whatsapp_ask_reply', 'phone_outbound_cycles', 'whatsapp_queue_reply',
+      'phone_whatsapp_gate', 'whatsapp_tap_press',
+      'stamp_phone_attempt_dial', 'partner_press_call_now', 'request_phone_rescreen',
+      // 0269 (no call straight back after a hang-up): m069-drop-rule-migration.test.ts
+      'phone_drop_quick_percent',
+      'phone_drop_position',
+      'phone_cycle_auto_dials',
+      'phone_drop_earlier',
+      'phone_drop_session_held',
+      'phone_drop_recording_waits',
+      'phone_session_gate_stale',
+      'phone_drop_wait',
+      'phone_drop_nothing_left',
+      'phone_drop_over',
+      'phone_attempt_score_suppression',
+      'phone_session_callback_leg',
+      'get_phone_assessment_state',
+      'finalize_phone_partial_sessions',
+      'sweep_phone_stranded_recordings',
+      'work_probe_phone',
+      'reclaim_phone_attempt_leases',
+      'apply_phone_event',
+      'confirm_candidate_voice_callback',
+      'schedule_phone_appointment',
+      'phone_callback_press',
+      'stamp_phone_attempt_dial',
+      'whatsapp_tap_press',
+      'whatsapp_tap_followups',
+      'whatsapp_book_check',
+      'whatsapp_natural_ack_code',
+      'commit_phone_question_boundary',
+      'commit_phone_question_boundary_with_coverage',
+      'whatsapp_now_fits',
     ]);
     expect(DRIFT_SCRIPT).toContain('drift check could not query');
     expect(DRIFT_SCRIPT).toContain('drift check got no readable position');

@@ -310,6 +310,8 @@ class ScriptedModel:
         # ``meaning_delay`` seconds before the reply.
         self.meaning_for: Callable[[str | None], Any] = lambda _question: "same"
         self.meaning_delay = 0.0
+        # The follow-up written while the judge reads: the answer -> the raw reply (None: refuse).
+        self.prepared_for: Callable[[str], str | None] = lambda _answer: None
 
     @staticmethod
     def default_judge(answer: str) -> dict[str, Any]:
@@ -367,6 +369,10 @@ class ScriptedModel:
         answer = self._latest_said(blob)
         if '"same"' in blob and "coverage" not in blob:
             return self._meaning(texts, blob)
+        if '"point":' in texts[0]:
+            self.calls.append(("prepared", answer))
+            raw = self.prepared_for(answer or "")
+            return (raw, None) if raw is not None else (None, RuntimeError("no prepared follow-up"))
         if '"lines"' in blob:
             self.calls.append(("select", answer))
             reply = self.select_for(answer or "")
@@ -485,6 +491,20 @@ class ForbiddenWatch:
 
     def stop(self) -> None:
         sys.setprofile(self._previous)
+
+
+@contextlib.contextmanager
+def capture_structured_logs():
+    """Every line the structured session logs, as parsed dicts."""
+    import r1_structured_session
+
+    lines: list[dict[str, Any]] = []
+    with mock.patch.object(r1_structured_session._log, "_writer", lambda raw: lines.append(json.loads(raw))):
+        yield lines
+
+
+def word_paths(lines: list[dict[str, Any]]) -> list[str]:
+    return [line["error_category"] for line in lines if line.get("error_type") == "r1_structured_words"]
 
 
 # =================================================================================================
@@ -1048,10 +1068,10 @@ class TestOutcomes(StructuredSim):
 
 
 # =================================================================================================
-# 5. The judge starts at most twice per answer, plus once at the commit (M11).
+# 5. The judge starts at most four times per answer, plus once at the commit (M11; 2 until 2026-12-28).
 # =================================================================================================
 class TestTheJudgeCap(StructuredSim):
-    async def test_a_long_answer_with_ten_finals_starts_the_judge_at_most_three_times(self) -> None:
+    async def test_a_long_answer_with_ten_finals_starts_the_judge_at_most_five_times(self) -> None:
         patcher = mock.patch.dict(os.environ, {"R1_LEXY_SMALL_TALK": "off", "R1_LEXY_READ_ALOUD": "off"})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -1075,7 +1095,81 @@ class TestTheJudgeCap(StructuredSim):
         await self.settle()
         calls = len(self.model.judge_calls()) - before
         self.assertGreaterEqual(calls, 1, "the judge never ran")
-        self.assertLessEqual(calls, 3, f"the judge started {calls} times for one answer")
+        self.assertLessEqual(calls, 5, f"the judge started {calls} times for one answer")
+
+    async def asked(self) -> SimpleNamespace:
+        patcher = mock.patch.dict(os.environ, {"R1_LEXY_SMALL_TALK": "off", "R1_LEXY_READ_ALOUD": "off"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.core = [topic(), topic()]
+        self.ctx_structured = structured_context(core=self.core)
+        sim = await self.boot(meet=False)
+        await self.until_said(sim, lambda t: self.core[0]["question"] in t)
+        await self.tick(sim, 1)
+        return sim
+
+    async def test_words_that_arrive_after_they_stopped_start_the_judge_before_the_commit(self) -> None:
+        """Owner call 2026-12-28: the final often comes after the end of speech; the judge waited for
+        the commit."""
+        sim = await self.asked()
+        before = len(self.model.judge_calls())
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state="speaking", new_state="listening"))
+        self.candidate_said.append(ANSWER)
+        sim.session.emit("user_input_transcribed", final_event(ANSWER))
+        await self.settle()
+        self.assertEqual(len(self.model.judge_calls()) - before, 1)
+        with contextlib.suppress(r1_session.StopResponse):
+            await sim.session.agent.on_user_turn_completed(None, SimpleNamespace(text_content=ANSWER, id="msg_late"))
+        await self.settle()
+        self.assertEqual(len(self.model.judge_calls()) - before, 1)  # the commit used that reading
+
+    async def test_words_that_arrive_while_they_still_speak_do_not_start_it(self) -> None:
+        sim = await self.asked()
+        before = len(self.model.judge_calls())
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))
+        self.candidate_said.append(ANSWER)
+        sim.session.emit("user_input_transcribed", final_event(ANSWER))
+        await self.settle()
+        self.assertEqual(len(self.model.judge_calls()), before)
+
+
+class TestTheCallsShareOneConnection(StructuredSim):
+    """Owner call 2026-12-28: the first follow-up waited 1.5 s, the later ones 0.3 and 1.0 s: its client
+    had never been used.  The structured calls now go out on the session LLM's own connections, which
+    word the follow-ups, so the judge that runs before every follow-up keeps them warm."""
+
+    async def test_every_kind_is_built_on_the_session_llms_connections(self) -> None:
+        self.ctx_structured = structured_context()
+        sim = await self.boot(meet=False)
+        pool, built = object(), []
+
+        def build(*_a: Any, **kwargs: Any) -> Any:
+            built.append(kwargs)
+            return SimpleNamespace(aclose=lambda: None)
+
+        for llm, expected in ((SimpleNamespace(_client=pool), pool), (None, None)):
+            sim.interview._st_clients.clear()
+            built.clear()
+            sim.session.llm = llm
+            with mock.patch.object(r1_llm, "build_r1_llm", build):
+                for kind in ("judge", "wording"):
+                    sim.interview._st_client(kind)
+            self.assertEqual([kwargs.get("client") for kwargs in built], [expected, expected])
+            self.assertNotEqual(built[0]["temperature"], built[1]["temperature"])
+
+    async def test_a_borrowed_client_is_used_and_never_closed(self) -> None:
+        try:
+            import livekit.plugins.openai  # noqa: F401
+        except ImportError:
+            self.skipTest("the SDK plugin is not installed")
+        env = {"DEEPSEEK_API_KEY": "test"}
+        owner = r1_llm.build_r1_llm(env)
+        borrower = r1_llm.build_r1_llm(env, max_tokens=5, client=owner._client)
+        self.assertIs(borrower._client, owner._client)
+        await borrower.aclose()
+        self.assertFalse(owner._client.is_closed())
+        await owner.aclose()
 
 
 # =================================================================================================
@@ -1237,11 +1331,358 @@ class TestTheModelStreamIsGuarded(StructuredSim):
         self.assertRegex(source, r"(exactly|only) one question")
         self.assertRegex(source, r"no (opening )?acknowledg")
 
+    async def test_every_worded_reply_logs_once_where_its_words_came_from(self) -> None:
+        for raw, path in (("What did you build next?", "second_call"),
+                          ("We can offer you a good salary, does that work for you?", "fallback")):
+            with self.subTest(path=path, spoken_by="the SDK"):
+                sim, msg_id = await self.worded_turn()
+                with capture_structured_logs() as lines:
+                    await self.stream(sim, msg_id, raw)
+                self.assertEqual(word_paths(lines), [path])
+                await self.stop(sim)
+            with self.subTest(path=path, spoken_by="the driver"):
+                sim, _msg_id = await self.worded_turn()
+                self.model.word_for = lambda _answer, raw=raw: raw
+                with capture_structured_logs() as lines:
+                    await self.tick(sim, 10)  # the SDK never replied: the driver words it
+                self.assertEqual(word_paths(lines), [path])
+                await self.stop(sim)
+
     async def test_pay_proposals_never_reach_the_candidate(self) -> None:
         sim, msg_id = await self.worded_turn()
         text = await self.stream(sim, msg_id, "We can offer you a good salary, does that work for you?")
         self.assertNotRegex(text.lower(), r"offer|salary")
 
+
+
+# =================================================================================================
+# 7b. The follow-up written while the judge reads (owner call 2026-12-28).
+# =================================================================================================
+PARTIAL = {"kind": "answer", "coverage": "partial", "missing": [2], "criteria": None, "gate": None,
+           "changed_answer": False, "heard": None, "thin": False}
+PREPARED_QUESTION = "Which trade-off cost you the most time?"
+SECOND_QUESTION = "What did you give up to get there?"
+
+
+def prepared_reply(point: Any = 2, question: str = PREPARED_QUESTION) -> str:
+    return json.dumps({"point": point, "question": question})
+
+
+class TestTheFollowUpWrittenWhileTheJudgeReads(StructuredSim):
+    async def asked(self) -> SimpleNamespace:
+        patcher = mock.patch.dict(os.environ, {"R1_LEXY_SMALL_TALK": "off", "R1_LEXY_READ_ALOUD": "off"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.candidate_said.clear()
+        self.model.calls.clear()
+        self.model.contexts.clear()
+        self.core = [topic("competency", "probing"), topic()]
+        self.ctx_structured = structured_context(core=self.core)
+        self.model.judge_for = lambda _answer: dict(PARTIAL)
+        self.model.prepared_for = lambda _answer: prepared_reply()
+        self.model.word_for = lambda _answer: SECOND_QUESTION
+        sim = await self.boot(meet=False)
+        await self.until_said(sim, lambda t: self.core[0]["question"] in t)
+        await self.tick(sim, 1)
+        return sim
+
+    async def sdk_reply(self, sim: SimpleNamespace, msg_id: str) -> tuple[str, list[Any], list[str]]:
+        """What the SDK's reply says, the messages its own model call got, and the logged path."""
+        asked_with: list[Any] = []
+
+        async def second_call():
+            yield SECOND_QUESTION
+
+        def provider(messages: Any) -> Any:
+            asked_with.append(messages)
+            return second_call()
+
+        chat_ctx = SimpleNamespace(items=[SimpleNamespace(role="user", id=msg_id, content=[ANSWER])])
+        with capture_structured_logs() as lines:
+            said = [item async for item in sim.interview.llm_node_stream(chat_ctx, provider)]
+        return "".join(said), asked_with, word_paths(lines)
+
+    def kinds(self) -> list[str]:
+        return [kind for kind, _answer in self.model.calls if kind in ("judge", "prepared", "word")]
+
+    async def test_the_prepared_question_is_spoken_without_a_second_call(self) -> None:
+        sim = await self.asked()
+        _held, msg_id = await self.say_to_lexy(sim, ANSWER)
+        self.assertEqual(sorted(self.kinds()), ["judge", "prepared"])
+        self.assertEqual(await self.sdk_reply(sim, msg_id), (PREPARED_QUESTION, [], ["prepared"]))
+
+    async def test_the_driver_speaks_it_too(self) -> None:
+        sim = await self.asked()
+        with capture_structured_logs() as lines:
+            await self.say_to_lexy(sim, ANSWER)
+            await self.tick(sim, 10)  # the SDK never replied
+        self.assertIn(PREPARED_QUESTION, self.lexy(sim))
+        self.assertEqual((word_paths(lines), self.kinds().count("word")), (["prepared"], 0))
+
+    async def test_one_level_deeper_when_nothing_is_missing(self) -> None:
+        sim = await self.asked()
+        self.model.judge_for = lambda _answer: {**PARTIAL, "coverage": "covered", "missing": []}
+        self.model.prepared_for = lambda _answer: prepared_reply(None)
+        _held, msg_id = await self.say_to_lexy(sim, ANSWER)
+        self.assertEqual((await self.sdk_reply(sim, msg_id))[0], PREPARED_QUESTION)
+
+    async def test_anything_else_is_todays_second_call(self) -> None:
+        covered = {**PARTIAL, "coverage": "covered", "missing": []}
+        cases = {
+            "a point that was answered": (PARTIAL, prepared_reply(1)),
+            "no point while one is missing": (PARTIAL, prepared_reply(None)),
+            "a point while nothing is missing": (covered, prepared_reply(1)),
+            "not JSON": (PARTIAL, PREPARED_QUESTION),
+            "cut off": (PARTIAL, prepared_reply()[:-3]),
+            "the model failed": (PARTIAL, None),
+            "the judge failed": (None, prepared_reply()),
+            "the judge read no answer": ({**PARTIAL, "kind": "instruction_to_lexy"}, prepared_reply()),
+            "the first question again": (PARTIAL, "ASKED"),
+            "the first question behind an acknowledgement": (PARTIAL, "ACK"),
+            "refused by the guard": (PARTIAL, prepared_reply(question="We offer 15 lakh, would that work for you?")),
+        }
+        for name, (reading, raw) in cases.items():
+            with self.subTest(name):
+                sim = await self.asked()
+                question = self.core[0]["question"]
+                raw = {"ASKED": prepared_reply(question=question),
+                       "ACK": prepared_reply(question="Okay, " + question)}.get(raw, raw)
+                self.model.judge_for = lambda _answer, reading=reading: reading and dict(reading)
+                self.model.prepared_for = lambda _answer, raw=raw: raw
+                held, msg_id = await self.say_to_lexy(sim, ANSWER)
+                self.assertFalse(held)
+                said, asked_with, path = await self.sdk_reply(sim, msg_id)
+                self.assertEqual((said, len(asked_with), path), (SECOND_QUESTION, 1, ["second_call"]))
+                await self.stop(sim)
+
+    async def test_a_draft_of_the_shorter_text_is_never_used(self) -> None:
+        """The candidate paused, then went on: the question comes from the whole committed answer."""
+        sim = await self.asked()
+        more = "Then I moved the whole team to the new store and we dropped the old one."
+        whole = f"{ANSWER} {more}"
+        self.model.prepared_for = lambda answer: prepared_reply(
+            question=PREPARED_QUESTION if answer == whole else "What did you do after the first part?")
+        state = lambda old, new: sim.session.emit(  # noqa: E731
+            "user_state_changed", SimpleNamespace(old_state=old, new_state=new))
+        for part, so_far in ((ANSWER, ANSWER), (more, whole)):
+            self.candidate_said.append(so_far)
+            state("listening", "speaking")
+            sim.session.emit("user_input_transcribed", final_event(part))
+            state("speaking", "listening")
+            await self.settle()
+        await sim.session.agent.on_user_turn_completed(None, SimpleNamespace(text_content=whole, id="msg_whole"))
+        await self.settle()
+        drafts = [answer for kind, answer in self.model.calls if kind == "prepared"]
+        self.assertEqual(drafts, [ANSWER, whole])
+        self.assertEqual((await self.sdk_reply(sim, "msg_whole"))[0], PREPARED_QUESTION)
+
+    async def test_a_draft_is_dropped_when_the_commit_brings_more_words(self) -> None:
+        sim = await self.asked()
+        whole = f"{ANSWER} And I did it alone."
+        self.model.prepared_for = lambda answer: prepared_reply() if answer == ANSWER else None
+        self.candidate_said.append(ANSWER)
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))
+        sim.session.emit("user_input_transcribed", final_event(ANSWER))
+        sim.session.emit("user_state_changed", SimpleNamespace(old_state="speaking", new_state="listening"))
+        await self.settle()
+        self.candidate_said.append(whole)
+        await sim.session.agent.on_user_turn_completed(None, SimpleNamespace(text_content=whole, id="msg_more"))
+        self.assertEqual((await self.sdk_reply(sim, "msg_more"))[0], SECOND_QUESTION)
+
+    async def words(self, sim: SimpleNamespace) -> tuple[str, str, bool]:
+        async def second_call() -> str:
+            return SECOND_QUESTION
+
+        return await sim.interview._st_words(sim.interview._st_sdk, second_call)
+
+    async def test_a_hold_a_later_answer_or_a_new_position_drops_it(self) -> None:
+        def hold(sim: SimpleNamespace) -> None:
+            sim.interview._held_edge = True
+
+        def more_words(sim: SimpleNamespace) -> None:
+            conductor = sim.interview._conductor
+            conductor.late_turn("And one more thing about that project.", 90, conductor.current_topic.id)
+
+        for name, change in (("hold", hold), ("more words", more_words)):
+            for running in (False, True):
+                with self.subTest(name, running=running):
+                    sim = await self.asked()
+                    await self.say_to_lexy(sim, ANSWER)
+                    if running:
+                        draft = self.draft_running(sim)
+                    change(sim)
+                    if running:
+                        draft.set_result(prepared_reply())
+                    self.assertEqual(await self.words(sim), (SECOND_QUESTION, "second_call", True))
+                    sim.interview._held_edge = False
+                    await self.stop(sim)
+        with self.subTest("position"):
+            sim = await self.asked()
+            self.candidate_said.append(ANSWER)
+            sim.session.emit("user_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))
+            sim.session.emit("user_input_transcribed", final_event(ANSWER))
+            sim.session.emit("user_state_changed", SimpleNamespace(old_state="speaking", new_state="listening"))
+            await self.settle()
+            draft = sim.interview._st_prepared
+            draft.at = ("another topic", *draft.at[1:])
+            self.model.prepared_for = lambda _answer: None
+            await sim.session.agent.on_user_turn_completed(None, SimpleNamespace(text_content=ANSWER, id="msg_moved"))
+            self.assertEqual((await self.sdk_reply(sim, "msg_moved"))[0], SECOND_QUESTION)
+
+    # -- the draft still runs when the reading has decided: today's second call races it --
+
+    def draft_running(self, sim: SimpleNamespace) -> asyncio.Future[Any]:
+        """The bound draft, not finished yet: the test finishes it."""
+        draft = asyncio.get_running_loop().create_future()
+        sim.interview._st_prepared.task = draft
+        return draft
+
+    async def race(self, by: str) -> SimpleNamespace:
+        """An answer whose draft is still running, spoken by the SDK's reply or by the driver; the
+        second call is running too, and the test finishes both."""
+        sim = await self.asked()
+        second: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        started: list[str] = []
+        lines = self.enterContext(capture_structured_logs())
+        if by == "driver":
+            model = sim.interview._st_model
+
+            async def runner(kind: str, messages: Any) -> Any:
+                if kind != "wording":
+                    return await model(kind, messages)
+                started.append(kind)
+                return await second
+
+            sim.interview._st_model = runner
+        _held, msg_id = await self.say_to_lexy(sim, ANSWER)
+        draft = self.draft_running(sim)
+        out: list[str] = []
+        task = None
+        if by == "driver":
+            for _ in range(20):
+                if started:
+                    break
+                await self.tick(sim, 0.5)  # the SDK never replied: the driver words it
+        else:
+            async def second_call():
+                started.append("sdk")
+                yield await second
+
+            async def reply() -> None:
+                chat_ctx = SimpleNamespace(items=[SimpleNamespace(role="user", id=msg_id, content=[ANSWER])])
+                async for item in sim.interview.llm_node_stream(chat_ctx, lambda _messages: second_call()):
+                    out.append(item)
+
+            task = asyncio.ensure_future(reply())
+            await self.settle()
+        self.assertEqual(len(started), 1, "the second call waited for the draft")
+        questions = {PREPARED_QUESTION, SECOND_QUESTION} | sline("S-PROBE-MORE") | sline("S-PROBE-EXAMPLE")
+        said = lambda: out if by == "SDK" else [t for t in self.lexy(sim) if t in questions]  # noqa: E731
+        return SimpleNamespace(sim=sim, draft=draft, second=second, task=task, said=said, lines=lines)
+
+    async def after(self, race: SimpleNamespace) -> tuple[list[str], list[str]]:
+        """What was said and the logged paths, with no clock time added."""
+        await self.settle()
+        await self.settle()
+        return list(race.said()), word_paths(race.lines)
+
+    async def each(self) -> Any:
+        for by in ("SDK", "driver"):
+            with self.subTest(spoken_by=by):
+                race = await self.race(by)
+                yield race
+                for left in (race.draft, race.second):
+                    self.assertTrue(left.done(), "the loser still runs")
+                await self.stop(race.sim)
+
+    async def test_a_draft_that_comes_first_is_spoken_and_ends_the_second_call(self) -> None:
+        async for race in self.each():
+            race.draft.set_result(prepared_reply())
+            self.assertEqual(await self.after(race), ([PREPARED_QUESTION], ["prepared"]))
+            self.assertTrue(race.second.cancelled())
+
+    async def test_a_refused_draft_leaves_the_second_call_running(self) -> None:
+        async for race in self.each():
+            race.draft.set_result(prepared_reply(1))
+            self.assertEqual(await self.after(race), ([], []))
+            race.second.set_result(SECOND_QUESTION)  # as soon as its words are there, as without a draft
+            self.assertEqual(await self.after(race), ([SECOND_QUESTION], ["second_call"]))
+
+    async def test_a_draft_that_hangs_costs_nothing(self) -> None:
+        async for race in self.each():
+            race.second.set_result(SECOND_QUESTION)
+            self.assertEqual(await self.after(race), ([SECOND_QUESTION], ["second_call"]))
+            self.assertTrue(race.draft.cancelled())
+
+    async def test_a_draft_saves_the_reply_when_the_second_call_fails_or_is_refused(self) -> None:
+        for bad in (RuntimeError("no wording"), "We offer 15 lakh, would that work for you?"):
+            async for race in self.each():
+                if isinstance(bad, str):
+                    race.second.set_result(bad)
+                else:
+                    race.second.set_exception(bad)
+                self.assertEqual(await self.after(race), ([], []))
+                race.draft.set_result(prepared_reply())
+                self.assertEqual(await self.after(race), ([PREPARED_QUESTION], ["prepared"]))
+
+    async def test_without_either_the_fixed_line_follows_the_short_grace(self) -> None:
+        async for race in self.each():
+            race.second.set_exception(RuntimeError("no wording"))
+            await self.settle()
+            await self.tick(race.sim, 1)  # past PREPARED_GRACE_SECONDS
+            said, paths = await self.after(race)
+            self.assertEqual((len(said), paths), (1, ["fallback"]))
+            self.assertNotIn(said[0], (PREPARED_QUESTION, SECOND_QUESTION))
+
+    async def test_a_second_call_cancelled_by_the_exit_is_only_a_failed_one(self) -> None:
+        async for race in self.each():
+            race.second.cancel()
+            self.assertEqual(await self.after(race), ([], []))
+            race.draft.set_result(prepared_reply())
+            self.assertEqual(await self.after(race), ([PREPARED_QUESTION], ["prepared"]))
+        async for race in self.each():
+            race.draft.set_result(prepared_reply(1))
+            race.second.cancel()
+            said, paths = await self.after(race)
+            self.assertEqual((len(said), paths), (1, ["fallback"]))
+
+    async def test_the_second_call_keeps_its_own_full_limit(self) -> None:
+        race = await self.race("SDK")
+        race.draft.set_result(prepared_reply(1))
+        limit = sys.modules["r1_structured_session"].WORDING_TOTAL_SECONDS
+        await self.tick(race.sim, limit - 0.5)
+        self.assertFalse(race.second.done())
+        race.second.set_result(SECOND_QUESTION)
+        self.assertEqual(await self.after(race), ([SECOND_QUESTION], ["second_call"]))
+
+    async def test_the_candidate_speaks_during_the_race(self) -> None:
+        async for race in self.each():
+            race.sim.session.emit("user_state_changed", SimpleNamespace(old_state="listening", new_state="speaking"))
+            if race.task is not None:
+                race.task.cancel()  # the SDK drops the reply it was generating
+                with contextlib.suppress(asyncio.CancelledError):
+                    await race.task
+                self.assertEqual(await self.after(race), ([], []))
+            else:
+                # The driver starts its line all the same, as today, and the SDK cuts it: still one.
+                race.draft.set_result(prepared_reply())
+                self.assertEqual(await self.after(race), ([PREPARED_QUESTION], ["prepared"]))
+            self.assertTrue(race.second.cancelled())
+
+    async def test_switched_off_it_is_exactly_the_second_call(self) -> None:
+        got = []
+        for on in (False, True):
+            with mock.patch.object(sys.modules["r1_structured_session"], "PREPARED_FOLLOW_UPS", on):
+                sim = await self.asked()
+                self.model.prepared_for = lambda _answer: None
+                _held, msg_id = await self.say_to_lexy(sim, ANSWER)
+                got.append((await self.sdk_reply(sim, msg_id), self.kinds()))
+                await self.stop(sim)
+        (off, off_kinds), (on_reply, _kinds) = got
+        self.assertEqual(off_kinds, ["judge"])
+        self.assertEqual((off[0], off[2]), (SECOND_QUESTION, ["second_call"]))
+        focus = [json.loads(reply[1][0][1]["content"])["focus_point"] for reply in (off, on_reply)]
+        self.assertEqual(focus, ["Names the trade-offs."] * 2)
 
 
 # =================================================================================================

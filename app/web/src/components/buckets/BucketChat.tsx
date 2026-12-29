@@ -108,15 +108,24 @@ export function BucketChat({ bucketId, candidateId, candidateName, bucketName, o
     else drafts.set(key, next);
   }
 
+  // The last conversation the bell was told about.
+  const told = useRef('');
   const read = useCallback(async () => {
     try {
       const answer = await api.getBucketThread(bucketId, candidateId);
-      setMessages(Array.isArray(answer.messages) ? answer.messages : []);
+      const next = Array.isArray(answer.messages) ? answer.messages : [];
+      // The same conversation again keeps the held one, so nothing is redrawn.
+      setMessages((held) => (held !== null && JSON.stringify(held) === JSON.stringify(next) ? held : next));
       setCanPost(answer.can_post === true);
       setMatches(answer.matches !== false);
       setLoadError(null);
-      // Reading a thread marks its notifications seen on the server: the bell reads again.
-      nudgeBell();
+      // Reading a thread marks its notifications seen on the server: the bell reads again, unless this
+      // read brought nothing new and so had nothing to mark.
+      const words = JSON.stringify([bucketId, candidateId, answer]);
+      if (words !== told.current) {
+        told.current = words;
+        nudgeBell();
+      }
     } catch (error) {
       const status = (error as { status?: unknown } | null)?.status;
       if (status !== 404) {

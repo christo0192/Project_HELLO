@@ -29,6 +29,7 @@
  * Logs carry counts and codes only: never a number, a name, words or a Meta id.
  */
 import { createHash } from 'node:crypto';
+import { tellsOfACall } from './asked-call.js';
 import type { WhatsappClient } from './client.js';
 import type { WhatsappConfig } from './config.js';
 import { isLexyFirst, planLexy, sendLexyFirstMessage, type LexySenderDeps } from './lexy-sender.js';
@@ -61,6 +62,8 @@ export interface SenderDeps {
   log?: (event: string, fields: Record<string, string | number | boolean>) => void;
   /** M052: Lexy's planner, pre-flight and booking link. Absent: Christy only, as in M050. */
   lexy?: LexySenderDeps;
+  /** 0268: a reply that tells them of a call was sent: the call waited for it, so the dialler looks at once. Never throws. */
+  onCallTold?: () => void;
 }
 
 /** The first word of the stored name; empty becomes "there" in the template (W18). */
@@ -163,8 +166,10 @@ export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult>
   out.claimed = claim.items.length;
 
   // M066: which words each claimed reply was created with (0260 `voice`), one read per tick and only while armed.
-  // A failed read sends the words of the day. The `nat_*` codes need no read: they have one wording.
+  // A failed read sends the words of the day, but "are you not interested?" waits (N80): a "haan" closes the
+  // application only after the Hinglish question, so its words may not differ from the stored voice. The `nat_*` codes need no read: they have one wording.
   let voices: Record<string, NaturalVoice> = {};
+  let voicesUnread = false;
   if (config.naturalEnabled && deps.store.naturalVoices !== undefined) {
     const ids = claim.items.filter((m) => m.purpose === 'reply').map((m) => m.message_id);
     if (ids.length > 0) {
@@ -172,6 +177,8 @@ export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult>
         voices = await deps.store.naturalVoices(ids);
       } catch {
         voices = {};
+        voicesUnread = true;
+        log('whatsapp_voices_unread', { count: ids.length });
       }
     }
   }
@@ -180,6 +187,11 @@ export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult>
     const to = typeof m.phone_e164 === 'string' ? m.phone_e164 : '';
     let result;
     if (m.purpose === 'reply') {
+      if (voicesUnread && m.reply_code === 'confirm_no') {
+        await deps.store.settle(m.message_id, 'failed', null, 'voice_unread', 'transient', clock().toISOString());
+        out.failed += 1;
+        continue;
+      }
       const reply = renderReply(m.reply_code, config.handoffContact, m.text, { bookUrl: booking.bookUrl, voice: voices[m.message_id] ?? null });
       if (reply === null) {
         // The link message needs the open booking page; anything else unknown is never sent.
@@ -221,6 +233,7 @@ export async function runSenderTick(deps: SenderDeps): Promise<SenderTickResult>
     if (result.ok) {
       const settled = await deps.store.settle(m.message_id, 'sent', sha256Hex(result.messageId), null, null, now);
       if (settled.status !== 'ok') log('whatsapp_settle_error', { code: String(settled.status) });
+      else if (m.purpose === 'reply' && tellsOfACall(m.reply_code)) deps.onCallTold?.();
       out.sent += 1;
     } else if (result.kind === 'unknown') {
       // We cannot know whether Meta accepted it (F11): a first message is never sent again by itself;

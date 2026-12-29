@@ -46,6 +46,12 @@ kill_timeout = 300
   PHONE_INBOUND_TIME_GREETING = "off"
   # The caller is already on the line when the job starts.
   PHONE_PARTICIPANT_WAIT_SEC = "20"
+  # The answer to "Am I speaking to ...?": somebody who rang us was cut off after the 4 s of an
+  # outbound call, on a real test call. After the wait the question is asked once more.
+  PHONE_IDENTITY_ANSWER_TIMEOUT_SEC = "6"
+  # The first sentence of the caller answers "Hello? Who's this?". The speech service drops
+  # what comes before 8 voiced frames in a row (256 ms), so "Hi," was lost; 3 keeps it.
+  PHONE_SARVAM_FIRST_TURN_MIN_SPEECH_FRAMES = "3"
 
   # ── The same as fly.phone.toml ──
   PHONE_M036_BUNDLE = "off"

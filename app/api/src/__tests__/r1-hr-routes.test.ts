@@ -279,6 +279,13 @@ describe('GET /api/interview-rounds/availability', () => {
     expect(response.body).toEqual({ state: 'ready', hold_minutes: 65 });
   });
 
+  it('a role that cannot be read is an error, never "not configured"', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const response = await availability('interviewer', undefined, ['roles']);
+    expect(response.status).toBe(500);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
   it('reports not_deployed when the environment switch is off, reading no table', async () => {
     process.env.R1_ENABLED = 'false';
     const response = await availability('interviewer');

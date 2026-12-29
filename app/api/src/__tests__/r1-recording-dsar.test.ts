@@ -275,6 +275,21 @@ describe('deleteDSAR with R1 recordings', () => {
     expect(s.tables.candidates).toHaveLength(2);
   });
 
+  it.each([[null], [{ status: 'suppression_lost' }], [{ status: 'candidate_not_found' }]])('the do-not-call list answers %j: nothing is read, deleted or erased', async (answer) => {
+    const s = dsarFor([recordingRow(1)]);
+    s.store.putObject(keysOf(1).stream, mp4(100));
+    const rpc = vi.spyOn(s.db.client, 'rpc').mockResolvedValue({ data: answer, error: null });
+    const deletes: string[] = [];
+    s.db.hooks.beforeWrite = (table, op) => { if (op === 'delete') deletes.push(table); };
+    const from = vi.spyOn(s.db.client, 'from');
+    expect(await s.run()).toMatchObject({ success: false, deletedEntities: [], failure: { stage: 'do_not_call', code: 'do_not_call_refused' } });
+    expect(new Set(from.mock.calls.map(([table]) => table))).toEqual(new Set(['data_subject_requests', 'governance_audit']));
+    expect(rpc.mock.calls.map(([fn]) => fn)).toEqual(['suppress_candidate_phone']);
+    expect(deletes).toEqual([]);
+    expect(s.store.has(keysOf(1).stream)).toBe(true);
+    expect(dsarRow(s.tables)).toMatchObject({ request_status: 'in_progress' });
+  });
+
   it('a candidate with no R1 data deletes exactly as before and never touches the store', async () => {
     const s = dsarFor([]);
     const result = await s.run();

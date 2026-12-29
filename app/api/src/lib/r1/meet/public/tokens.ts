@@ -109,11 +109,21 @@ export function r1MeetThrottleDigest(bucket: R1MeetThrottleBucket, value: string
     case 'email': normalized = normalizePublicEmail(value); break;
     case 'phone': normalized = normalizePublicPhone(value); break;
     case 'ip': case 'manage_ip': case 'read_ip': normalized = value.length > 0 && value.length <= 128 && !/\s/.test(value) ? value : null; break;
-    case 'global': normalized = value === 'lookup' || value === 'book' ? value : null; break;
+    case 'global': normalized = ['lookup', 'book', 'lookup_near', 'book_near'].includes(value) ? value : null; break;
     case 'manage': normalized = /^[a-f0-9]{64}$/.test(value) ? value : null; break;
     default: return null;
   }
   return normalized === null ? null : createHmac('sha256', key).update(`${bucket}:${normalized}`).digest('hex');
+}
+
+/**
+ * A second count of the same requests as a shared (`global`) limit, over from 80 percent of it. The
+ * database answers only which counts are over, so this is how the API learns that a limit is nearly
+ * used up. It never refuses anybody.
+ */
+export function r1MeetNearLimitEntry(kind: 'lookup' | 'book', limit: number, source?: NodeJS.ProcessEnv): R1MeetThrottleEntry | null {
+  const key = r1MeetThrottleDigest('global', `${kind}_near`, source);
+  return key === null ? null : Object.freeze({ bucket: 'global', key, limit: Math.floor(limit * 0.8) - 1 });
 }
 
 /** Unique normalized buckets; invalid lexical email/phone simply have no identifier bucket. */

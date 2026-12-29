@@ -397,7 +397,7 @@ begin
       and not has_function_privilege('public', r.f, 'execute'));
     n := n + 1;
   end loop;
-  perform _wt.ok(s, 'functions_counted', n = 17, n::text);
+  perform _wt.ok(s, 'functions_counted', n = 19, n::text);   -- 0267: whatsapp_tap_open; 0268: whatsapp_tap_clock
 end;
 $$;
 

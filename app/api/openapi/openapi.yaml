@@ -6986,6 +6986,7 @@ paths:
                         updated_at: { type: string, nullable: true }
                         has_session: { type: boolean }
                         has_assessment: { type: boolean }
+                        whatsapp_said_no: { type: boolean, enum: [true], description: 'They said on WhatsApp that they are not interested, after this call was planned or booked; it does not go out. Left out otherwise.' }
                         appointment:
                           type: object
                           nullable: true
@@ -7542,6 +7543,7 @@ paths:
                       on: { type: boolean }
                       version: { type: integer }
                       armed: { type: boolean }
+                      times: { type: boolean, description: 'Its part "Everyday times" (0261), absent while the database does not have it; works only while on is true.' }
         '401':
           description: Missing or invalid token (the global auth middleware).
           content:
@@ -7582,7 +7584,7 @@ paths:
               additionalProperties: false
               required: [switch, on, expected_version]
               properties:
-                switch: { type: string, enum: [warm, cold, tests, pause, cold_rule, lexy_manual, lexy_auto, tap, book, natural], description: 'M063 book: Christy books a call time on WhatsApp; turning it on answers 409 refused not_armed while WHATSAPP_BOOK_ENABLED is off. M066 natural: natural chat for both bots; the same while WHATSAPP_NATURAL_ENABLED is off.' }
+                switch: { type: string, enum: [warm, cold, tests, pause, cold_rule, lexy_manual, lexy_auto, tap, book, natural, natural_times], description: 'M063 book: Christy books a call time on WhatsApp; turning it on answers 409 refused not_armed while WHATSAPP_BOOK_ENABLED is off. M066 natural: natural chat for both bots; the same while WHATSAPP_NATURAL_ENABLED is off. natural_times: its part "Everyday times", with the same expected_version and the same refusal.' }
                 on: { type: boolean }
                 wait_minutes: { type: integer, minimum: 10, maximum: 480, description: 'M053, only with switch tap: the no-tap wait; absent keeps the stored wait.' }
                 expected_version: { type: integer, minimum: 0 }
@@ -10883,6 +10885,40 @@ paths:
               schema:
                 $ref: '#/components/schemas/PhoneWorkerError'
 
+  /api/integrations/plivo-callback/{key}/inbound-go:
+    post:
+      tags: [phone]
+      operationId: receivePlivoCallbackInboundGo
+      summary: After the ringing, what the caller gets — return the next XML (M065)
+      description: The Redirect of the ringing XML that the answer callback gives while PHONE_INBOUND_EARLY_RING is on. Same gates as the answer callback (path key, then the V3 signature while a Plivo auth token is configured). While no token is configured nothing is asked and every request gets the recorded message. Uses CallUUID; waits for the answer that is already being made for this call, within the deadline of the answer callback, and gives the bridge to the voice bot or the recorded message. A call this process does not know gets the recorded message and its attempt is ended. Asked twice it gives the same answer. Never 500.
+      parameters:
+        - name: key
+          in: path
+          required: true
+          description: The call-back line's secret path key (PLIVO_CALLBACK_URL_KEY). Never logged or echoed.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              additionalProperties: true
+      responses:
+        '200':
+          description: Plivo XML — the bridge to the voice bot, the recorded message, or the closing line with Hangup.
+          content:
+            text/xml:
+              schema: { type: string }
+        '404':
+          description: Wrong key (or any other path or method under this prefix). Empty body.
+        '503':
+          description: The call-back line is disabled (PLIVO_CALLBACK_ENABLED off, or the key or base URL is not valid). Error code plivo_callback_disabled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PhoneWorkerError'
+
   /api/integrations/plivo-callback/{key}/inbound-dial-result:
     post:
       tags: [phone]
@@ -11617,6 +11653,29 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AshbyRuntimeHealthResponse'
+  /api/integrations/ashby/mission-control/intake:
+    get:
+      tags: [ashby]
+      operationId: getAshbyIntakeDelay
+      summary: Whether candidates added in Ashby are waiting to be imported
+      description: One yes or no for the line on the Dashboard and Candidates pages. `delayed` is true while the Ashby sync is blocked, halted, not advancing or stale (the reconcile reasons of the health answer, without reconciliation_window_large), and false while the Ashby runtime is off. Read from the sync's one checkpoint row; one answer is shared by all callers for 60 seconds and a failed read is never held. Interviewer role or above. No code, count, candidate or provider data.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Whether the import is delayed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyIntakeDelayResponse'
+        '403':
+          description: Insufficient role (interviewer required).
+        '500':
+          description: The sync's state could not be read.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AshbyMcError'
   /api/integrations/ashby/mission-control/jobs:
     get:
       tags: [ashby]
@@ -14016,7 +14075,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DSARExportEnvelope'
         '400':
-          description: Request validation failed or DSAR is not an export type.
+          description: Request validation failed, or the DSAR is not an export type, or it was rejected or cancelled.
           content:
             application/json:
               schema:
@@ -23959,7 +24018,7 @@ components:
                 type: array
                 nullable: true
                 description: 'Subjects the second check found (ruling S39); empty for none, null when the section was not checked or has no usable text.'
-                items: { type: string, enum: [place, hours, weekly_off, notice, training, interview, money, promise, to_the_bot] }
+                items: { type: string, enum: [place, hours, weekly_off, notice, training, interview, money, promise, contact, to_the_bot] }
               hidden: { type: boolean }
               mark: { type: string, enum: [same, new, changed] }
     WhatsappSource:
@@ -24467,6 +24526,16 @@ components:
           items:
             type: string
             enum: [scanner_updater_failing, scanner_signatures_aging, scanner_upstream_late, scanner_upstream_unverified]
+    AshbyIntakeDelayResponse:
+      type: object
+      required: [ok, delayed]
+      properties:
+        ok:
+          type: boolean
+          enum: [true]
+        delayed:
+          type: boolean
+      additionalProperties: false
     AshbyRuntimeHealthResponse:
       type: object
       required: [ok, integration, runtime, scanner, provider]
@@ -27459,6 +27528,9 @@ components:
       type: object
       required: [id, candidate_id, role_id, mode, provider, status, started_at]
       properties:
+        between_calls:
+          type: boolean
+          description: True for an open phone interview with nobody on the line, waiting for its next call. Absent otherwise.
         candidate_words:
           type: integer
           minimum: 0
@@ -29398,8 +29470,12 @@ components:
 
     DSARTranscriptItem:
       type: object
-      required: [speaker, text, turn_index, created_at]
+      required: [session_id, speaker, text, turn_index, created_at]
       properties:
+        session_id:
+          type: string
+          format: uuid
+          description: The call the turn belongs to.
         speaker:
           type: string
         text:
@@ -30228,6 +30304,10 @@ components:
           type: boolean
           enum: [true]
           description: "Structured Lexy bots (design v3 3.1 / 3.2): present (true) only while R1_STRUCTURED_BUILDER=on and the user is a staff interviewer or admin; the web then shows the Christy / Lexy control on the Agents page. Absent means no Lexy bots page."
+        r1:
+          type: boolean
+          enum: [true]
+          description: "Present (true) only while this server runs R1 interviews (R1_ENABLED=true) and the user is staff; the web then shows R1 interviews in the sidebar without asking the R1 list. Absent (also from an older API) means the web asks the list, because rounds may exist from before."
       additionalProperties: false
 
     R1BotError:
@@ -32104,6 +32184,9 @@ components:
           type: string
           format: date-time
           nullable: true
+        between_calls:
+          type: boolean
+          description: True for an open phone interview with nobody on the line, waiting for its next call. Absent otherwise.
       additionalProperties: false
 
     AdminSessionListResponse:

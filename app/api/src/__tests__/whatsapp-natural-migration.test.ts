@@ -15,10 +15,16 @@ import { describe, expect, it } from 'vitest';
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations/', import.meta.url));
 const FILE = '0260_whatsapp_natural_chat.sql';
 const N = FILE.slice(0, 4);
-const read = (f: string): string => readFileSync(path.join(MIGRATIONS, f), 'utf8').replace(/\r\n/g, '\n');
+const texts = new Map<string, string>();
+/** Each migration is read once: a slow disk must not time a single test out. */
+const read = (f: string): string => {
+  if (!texts.has(f)) texts.set(f, readFileSync(path.join(MIGRATIONS, f), 'utf8').replace(/\r\n/g, '\n'));
+  return texts.get(f)!;
+};
 const files = (): string[] => readdirSync(MIGRATIONS).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
 const repoFile = (rel: string): string =>
   readFileSync(fileURLToPath(new URL(`../../../../${rel}`, import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+files().forEach(read);
 const SQL = read(FILE);
 const code = (sql: string): string => sql.split('\n').filter((l) => !/^\s*--/.test(l)).join('\n');
 
@@ -222,8 +228,10 @@ describe('N14: posture', () => {
 describe('the prod drift checks (scripts/verify-prod-function-drift.sh)', () => {
   const list = /CHECKS=\(\n([\s\S]*?)\n\)/.exec(repoFile('scripts/verify-prod-function-drift.sh'))?.[1] ?? '';
   const checks = list.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('"'));
-  it('appends six checks at the end, each token in the new body and in no earlier body', () => {
-    const ours = checks.slice(-6).map((c) => /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c)!);
+  it('appends six checks, each token in the new body and in no earlier body', () => {
+    const start = checks.indexOf('"screening_v2.whatsapp_record_inbound(jsonb,boolean,timestamptz)|whatsapp_natural_route"');
+    expect(start).toBeGreaterThan(0);
+    const ours = checks.slice(start, start + 6).map((c) => /^"screening_v2\.([a-z0-9_]+)\([^)]*\)\|(.+)"$/.exec(c)!);
     expect(ours.map((m) => m[1])).toEqual(['whatsapp_record_inbound', 'whatsapp_natural_open_ask', 'whatsapp_natural_claim',
       'whatsapp_natural_lexy_claim', 'whatsapp_natural_settle', 'whatsapp_book_gate']);
     for (const m of ours) {
@@ -257,7 +265,7 @@ describe('the docker harness, its CI job, the assert files and the counts', () =
     expect(RACE).toContain('/really_at_the_same_time');
     expect(HARNESS).toContain('for bot in christy lexy; do');
     expect(HARNESS).toContain('[ "$n" -eq 24 ]');
-    expect(HARNESS).toContain("_wn.race_check('$k', true)");
+    expect(HARNESS).toContain("_wn.${pre}race_check('$k', true)");
   });
 
   it('N46: every end-to-end file of natural chat runs in that job, and one that skips itself fails it', () => {

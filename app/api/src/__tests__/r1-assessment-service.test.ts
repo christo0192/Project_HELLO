@@ -1360,7 +1360,7 @@ describe('integrity never blocks a verdict (Lexy vision design F, X2): bounded r
       reads += 1;
       if (reads > times) return from(name);
       const q: Record<string, unknown> = {};
-      for (const method of ['select', 'eq', 'limit']) q[method] = () => q;
+      for (const method of ['select', 'eq', 'limit', 'maybeSingle']) q[method] = () => q;
       q.then = (resolve: (v: unknown) => unknown) => Promise.resolve({ data: null, error: { message: 'down' } }).then(resolve);
       return q;
     };
@@ -1446,6 +1446,42 @@ describe('integrity never blocks a verdict (Lexy vision design F, X2): bounded r
     expect(result).toMatchObject({ recommendation: 'advance', decides: true });
     // No poll: a failed read has no rows to count.
     expect(db.tables.assessments![0]!.raw.r1.integrity_exclusion).toEqual({ complete: false, reasons: ['read_failed'] });
+  });
+
+  /** Only the read of the name or title fails: the scorecard of the role is read from the same table before it. */
+  function failNameRead(db: FakeDb, table: string): void {
+    const from = db.client.from;
+    const failing = { ...db.client };
+    failReads({ ...db, client: failing } as FakeDb, table);
+    db.client.from = (name: string) => {
+      if (name !== table) return from(name);
+      const query = from(name) as unknown as { select: (columns: string) => unknown };
+      const select = query.select.bind(query);
+      query.select = (columns: string) => (['name', 'title'].includes(columns) ? failing.from(name) : select(columns));
+      return query as never;
+    };
+  }
+
+  it.each([
+    ['candidates', 'r1_candidate_read_error', false], ['candidates', 'r1_candidate_read_error', true], ['roles', 'r1_role_read_error', false],
+  ])('a name that cannot be read (%s, %s, final attempt %s) is not "no name": nothing is sent to the scorer', async (table, code, finalAttempt) => {
+    const { db } = setup(tablesWithInterview());
+    failNameRead(db, table);
+    const infer = goodInfer();
+    await expect(runR1Assessment(SESSION_ID, { client: db.client, infer, now: () => NOW, finalAttempt })).rejects.toThrow(code);
+    expect(infer).not.toHaveBeenCalled();
+    // The last attempt leaves its own row that says the scoring failed; no attempt leaves a verdict.
+    const saved = db.tables.assessments ?? [];
+    expect(saved).toHaveLength(finalAttempt ? 1 : 0);
+    expect(saved.map((row) => row.recommendation ?? null)).toEqual(finalAttempt ? [null] : []);
+  });
+
+  it('on the final attempt a round is scored without the role title rather than left without a verdict', async () => {
+    const { db } = setup(tablesWithInterview());
+    failNameRead(db, 'roles');
+    const result = await runR1Assessment(SESSION_ID, { client: db.client, infer: goodInfer(), now: () => NOW, finalAttempt: true });
+    expect(result).toMatchObject({ recommendation: 'advance' });
+    expect(db.tables.assessments).toHaveLength(1);
   });
 
   it('review S1: a read still failing after the retries fails a NON-final attempt with main\'s code; nothing is scored or stored', async () => {
@@ -1637,7 +1673,7 @@ describe('integrity never blocks a verdict (Lexy vision design F, X2): bounded r
         reads += 1;
         if (reads === 2) {
           const q: Record<string, unknown> = {};
-          for (const method of ['select', 'eq', 'limit']) q[method] = () => q;
+          for (const method of ['select', 'eq', 'limit', 'maybeSingle']) q[method] = () => q;
           q.then = (resolve: (v: unknown) => unknown) => Promise.resolve({ data: null, error: { message: 'down' } }).then(resolve);
           return q;
         }
@@ -1661,7 +1697,7 @@ describe('integrity never blocks a verdict (Lexy vision design F, X2): bounded r
         reads += 1;
         if (reads > times) return from(name);
         const q: Record<string, unknown> = {};
-        for (const method of ['select', 'eq', 'limit']) q[method] = () => q;
+        for (const method of ['select', 'eq', 'limit', 'maybeSingle']) q[method] = () => q;
         q.then = () => new Promise(() => undefined);
         return q;
       };
@@ -1758,7 +1794,7 @@ describe('integrity never blocks a verdict (Lexy vision design F, X2): bounded r
         reads += 1;
         if (reads === 1) return from(name);
         const q: Record<string, unknown> = {};
-        for (const method of ['select', 'eq', 'limit']) q[method] = () => q;
+        for (const method of ['select', 'eq', 'limit', 'maybeSingle']) q[method] = () => q;
         q.then = () => new Promise(() => undefined);
         return q;
       };

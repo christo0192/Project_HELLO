@@ -40,6 +40,7 @@ function setup(over: {
   const give = async (v: unknown): Promise<never> => { if (v instanceof Error) throw v; return v as never; };
   const calls: InboundCalls = {
     answer: async (i) => { asked.push(['inbound.answer', i]); return give(over.answer ?? { kind: 'today' }); },
+    goOn: async (c) => { asked.push(['inbound.go', c]); return give(over.answer ?? { kind: 'greeting', greeting: 'open' }); },
     dialResult: async (c) => { asked.push(['inbound.result', c]); return give(over.result ?? 'answered'); },
     hungUp: (c, today) => { asked.push(['inbound.hangup', today === true ? 'said today' : c]); },
     idle: async () => {},
@@ -158,6 +159,19 @@ it('B14 the real parts take too long to load: today\'s path for a call, goodbye 
   expect((await post('answer')).text).toMatch(GREETING);
   expect((await post('inbound-dial-result')).text).toBe(GOODBYE);
   expect(Date.now() - start).toBeLessThan(4_500);
+});
+
+describe('/inbound-go: what a caller gets after the ringing', () => {
+  it('the bridge, letter by letter; or the message, also after a fault; whatever the switches say by now', async () => {
+    for (const inbound of [{}, { PHONE_INBOUND_BOT_ENABLED: 'off' }]) {
+      const t = setup({ answer: { kind: 'bridge', sessionId: SESSION, attemptId: ATTEMPT }, inbound });
+      expect((await t.post('inbound-go')).text).toBe(BRIDGE_XML);
+      expect(t.asked).toEqual([['inbound.go', CALL_UUID]]);
+      expect((await setup({ answer: new Error('x'), inbound }).post('inbound-go')).text).toMatch(GREETING);
+    }
+    expect((await setup({ answer: { kind: 'today_bounded' } }).post('inbound-go')).text).toMatch(GREETING);
+    expect((await setup({ answer: { kind: 'today_bounded' }, today: new Error('x') }).post('inbound-go')).text).toBe(GOODBYE);
+  });
 });
 
 describe('/inbound-dial-result', () => {

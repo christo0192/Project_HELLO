@@ -25,16 +25,25 @@
  * Skipped tests are allowed and reported: mobile-only states legitimately skip
  * on the desktop project.
  *
- * The projects run as parallel jobs, so the workflow hands this gate one report per
- * project and it reads them as one run. Every rule above then applies to the whole
- * run, and a report that is missing or malformed fails the gate.
+ * The suite runs in parts (web-e2e-parts.mjs), one job and one report each, and this gate
+ * reads all of them as one run. Every rule above then applies to the whole run, and a
+ * report that is missing or malformed fails the gate.
  *
- * Usage: node scripts/check-e2e-results.mjs <results.json> [<results.json> ...] [minTests]
+ *   - With parts, a test can also fall between two of them. `--inventory` takes Playwright's
+ *     own list of the whole suite, and every test on it must have run exactly once over all
+ *     the parts: a test that no part ran, that two parts ran, that is not on the list, or
+ *     that a part collected and never started fails the job.
+ *
+ * Usage:
+ *   node scripts/check-e2e-results.mjs --inventory <list.json> --parts <artifacts folder>
+ *   node scripts/check-e2e-results.mjs <results.json> [<results.json> ...] [minTests]
  */
 
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
+import { PARTS, partName } from './web-e2e-parts.mjs';
 
 /**
  * The specs the web-e2e job must actually run, and where. `minPassed` is a
@@ -130,34 +139,95 @@ export function evaluateE2eReport(report, { minTests = 1, requiredCoverage = [] 
   return { ok: errors.length === 0, errors, summary: { expected, unexpected, flaky, skipped } };
 }
 
+/** Every test of a report as `file > titles [project]`, with whether it ran. */
+export function listTests(report) {
+  const found = [];
+  const visit = (suites, titles) => {
+    for (const suite of Array.isArray(suites) ? suites : []) {
+      const titlePath = [...titles, suite.title];
+      for (const spec of Array.isArray(suite.specs) ? suite.specs : []) {
+        for (const test of Array.isArray(spec.tests) ? spec.tests : []) {
+          const results = Array.isArray(test.results) ? test.results : [];
+          // Playwright also says "skipped" of a test it never got to. One that skipped itself expected to be skipped.
+          const ran = results.length > 0 && (test.status !== 'skipped' || test.expectedStatus === 'skipped');
+          found.push({ name: `${[...titlePath, spec.title].join(' > ')} [${test.projectName}]`, ran });
+        }
+      }
+      visit(suite.suites, titlePath);
+    }
+  };
+  visit(report?.suites, []);
+  return found;
+}
+
+/** What is wrong between the list of the whole suite and the tests the parts ran. Empty when nothing is. */
+export function checkInventory(inventory, reports) {
+  if (Array.isArray(inventory?.errors) && inventory.errors.length > 0) {
+    return [`the list of the suite has ${inventory.errors.length} runner error(s)`];
+  }
+  const wanted = new Set(listTests(inventory).map(({ name }) => name));
+  if (wanted.size === 0) return ['the list of the suite is empty'];
+  const errors = [];
+  const say = (names, what) => {
+    if (names.length > 0) errors.push(`${names.length} test(s) ${what}: ${names.slice(0, 5).join('; ')}${names.length > 5 ? '; ...' : ''}`);
+  };
+  const seen = new Map();
+  const ran = reports.flatMap(listTests);
+  for (const { name } of ran) seen.set(name, (seen.get(name) ?? 0) + 1);
+  say([...wanted].filter((name) => !seen.has(name)), 'of the suite are in no part');
+  say([...seen].filter(([, times]) => times > 1).map(([name]) => name), 'are in more than one part');
+  say([...seen.keys()].filter((name) => !wanted.has(name)), 'are not on the list of the suite');
+  say(ran.filter((test) => !test.ran).map(({ name }) => name), 'were collected but never ran');
+  return errors;
+}
+
+const USAGE = `usage: check-e2e-results.mjs --inventory <list.json> --parts <artifacts folder>
+       check-e2e-results.mjs <results.json> [<results.json> ...] [minTests]`;
+
+/** The options, or null when they make no sense: the two that belong together are never read as one of them. */
+export function parseArguments(argv) {
+  if (!argv.some((arg) => arg.startsWith('-'))) {
+    const files = [...argv];
+    const min = /^\d+$/.test(files.at(-1) ?? '') ? Number(files.pop()) : 1;
+    return files.length > 0 ? { files, min, inventory: null } : null;
+  }
+  const [first, inventory, second, folder] = argv;
+  if (argv.length !== 4 || first !== '--inventory' || second !== '--parts' || !inventory || !folder) return null;
+  return { files: PARTS.map((entry) => path.join(folder, `web-e2e-artifacts-${partName(entry)}`, 'results.json')), min: 1, inventory };
+}
+
 async function main() {
-  const args = process.argv.slice(2);
-  const min = /^\d+$/.test(args.at(-1) ?? '') ? args.pop() : undefined;
-  if (args.length === 0) {
-    console.error('usage: check-e2e-results.mjs <results.json> [<results.json> ...] [minTests]');
+  const options = parseArguments(process.argv.slice(2));
+  if (!options) {
+    console.error(USAGE);
     process.exit(2);
   }
-  const reports = [];
-  for (const file of args) {
+  const { files, min, inventory } = options;
+  const read = async (file) => {
     try {
-      reports.push(JSON.parse(await readFile(file, 'utf8')));
+      return JSON.parse(await readFile(file, 'utf8'));
     } catch (error) {
       console.error(`cannot read the Playwright report ${file}: ${error.message}`);
       process.exit(1);
     }
-  }
+  };
+  const reports = [];
+  for (const file of files) reports.push(await read(file));
+  const inventoryErrors = inventory ? checkInventory(await read(inventory), reports) : [];
   const verdict = evaluateE2eReport(reports.length === 1 ? reports[0] : mergeE2eReports(reports), {
-    minTests: min ? Number(min) : 1,
+    minTests: min,
     requiredCoverage: REQUIRED_E2E_COVERAGE,
   });
   if (verdict.summary) {
     const { expected, unexpected, flaky, skipped } = verdict.summary;
     console.log(`e2e: ${expected} passed, ${unexpected} failed, ${flaky} flaky, ${skipped} skipped`);
   }
-  if (!verdict.ok) {
-    for (const error of verdict.errors) console.error(`e2e gate: ${error}`);
+  const errors = [...verdict.errors, ...inventoryErrors];
+  if (!verdict.ok || errors.length > 0) {
+    for (const error of errors) console.error(`e2e gate: ${error}`);
     process.exit(1);
   }
+  if (inventory) console.log(`e2e gate: every listed test is in exactly one of the ${files.length} parts, and ran`);
   console.log('e2e gate: zero failures');
 }
 

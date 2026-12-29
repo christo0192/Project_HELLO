@@ -10,6 +10,7 @@
  * was being written. It is never settled in another way (N4). `again` means a message is still waiting: the chat
  * loop is woken after the quiet wait.
  */
+import { CALL_ASK_STATE } from './asked-call.js';
 import type { ClaimedChat, ClaimedLexyChat, Json, LexyStore, WhatsappStore } from './store.js';
 
 /** A little over 0260's quiet wait of 4 seconds, so the lease has run out when the loop looks. */
@@ -34,12 +35,13 @@ const again = (r: Json, onAgain: () => void): Json => {
 
 /**
  * Christy's turn state after the screening call, or while an open question of ours holds the call (N25, N26): the
- * model never says she will call (design 2.3).
+ * model never says she will call (design 2.3). After calls that did not reach them she may offer one (0268).
  */
-export function naturalChatState(item: Pick<ClaimedChat, 'natural' | 'call' | 'state'>): string {
+export function naturalChatState(item: Pick<ClaimedChat, 'natural' | 'call' | 'state' | 'ask'>): string {
   if (item.natural !== true) return item.state;
   if (item.call === 'held') return 'call_held';
-  return item.call === 'done' ? 'call_done' : item.call === 'ended' ? 'call_ended' : item.state;
+  if (item.call === 'ended') return item.ask === true ? CALL_ASK_STATE : 'call_ended';
+  return item.call === 'done' ? 'call_done' : item.state;
 }
 
 export function withNaturalTurns(store: WhatsappStore, onAgain: () => void): WhatsappStore {
@@ -61,10 +63,12 @@ export function withNaturalTurns(store: WhatsappStore, onAgain: () => void): Wha
     chatSettle: (threadId, claimedAt, kind, text, action, now) =>
       settle('chat', threadId, claimedAt, { kind, text, action }, now, () => store.chatSettle(threadId, claimedAt, kind, text, action, now)),
     chatFinish: (threadId, claimedAt, now) => naturalSettle(threadId, claimedAt, 'finish', {}, now),
-    chatSettleAgain: async (threadId, claimedAt, xpp, now, team) =>
-      again(await naturalSettle(threadId, claimedAt, 'again', team === true ? { xpp, team } : { xpp }, now), onAgain),
+    chatSettleAgain: async (threadId, claimedAt, xpp, now, team, when) =>
+      again(await naturalSettle(threadId, claimedAt, 'again',
+        { xpp, ...(team === true ? { team } : {}), ...(when === undefined ? {} : { when }) }, now), onAgain),
   };
-  const { chatSettleTap, chatSettleBook } = store;
+  const { chatSettleTap, chatSettleBook, settleLed } = store;
+  if (typeof settleLed === 'function') out.settleLed = async (...a) => again(await settleLed(...a), onAgain);
   if (typeof chatSettleTap === 'function') {
     out.chatSettleTap = (threadId, claimedAt, kind, text, action, now) =>
       settle('tap', threadId, claimedAt, { kind, text, action }, now, () => chatSettleTap(threadId, claimedAt, kind, text, action, now));
@@ -77,7 +81,7 @@ export function withNaturalTurns(store: WhatsappStore, onAgain: () => void): Wha
 }
 
 export function withNaturalLexyTurns(store: LexyStore, onAgain: () => void): LexyStore {
-  const { naturalClaim, naturalSettle } = store;
+  const { naturalClaim, naturalSettle, settleLed } = store;
   if (typeof naturalClaim !== 'function' || typeof naturalSettle !== 'function') return store;
   return {
     ...store,
@@ -85,6 +89,7 @@ export function withNaturalLexyTurns(store: LexyStore, onAgain: () => void): Lex
       const c = await naturalClaim(now, limit, dailyTurns);
       return c.status === 'not_deployed' ? store.chatClaim(now, limit, dailyTurns) : c;
     },
+    chatFinish: (threadId, claimedAt, now) => naturalSettle(threadId, claimedAt, 'finish', {}, now),
     chatSettle: async (threadId, claimedAt, kind, text, action, topic, now, fixed, fixedCode, newLink) => {
       const args: Json = {
         kind, text, action, topic,
@@ -97,5 +102,6 @@ export function withNaturalLexyTurns(store: LexyStore, onAgain: () => void): Lex
         ? store.chatSettle(threadId, claimedAt, kind, text, action, topic, now, fixed, fixedCode, newLink)
         : again(r, onAgain);
     },
+    ...(typeof settleLed === 'function' ? { settleLed: async (...a: Parameters<typeof settleLed>) => again(await settleLed(...a), onAgain) } : {}),
   };
 }

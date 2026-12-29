@@ -5,8 +5,8 @@
  *   1. `guardUpload` (lib/upload-guard.ts): file name, extension and declared MIME agree, magic bytes
  *      of PDF / DOCX / UTF-8 text, DOCX structure, the 10 MiB cap;
  *   2. the resolved malware scanner (lib/malware-scanner.ts). In production that is clamscan through
- *      the process-wide gate of 2 (`sharedClamScanGate`), so a JD waits behind résumé scans and never
- *      adds a third concurrent scan; anything but `clean` is refused with the scanner's stable status
+ *      the process-wide gate (`sharedClamScanGate`), so a JD waits behind a running scan, is scanned with
+ *      the résumés that wait too, and never adds a second concurrent scan; anything but `clean` is refused with the scanner's stable status
  *      and nothing is stored;
  *   3. text extraction in the isolated parser child (lib/resume-parser.ts `parseResume`);
  *   4. NUL and lone surrogates cleaned (R35: Postgres would refuse them), 100,000 characters kept.

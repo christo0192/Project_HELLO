@@ -242,10 +242,10 @@ class InboundGate(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.h.spoken[-1], inbound.DEFERRAL_GOODBYE_TEXT)
 
     async def test_an_unread_answer_is_asked_once_then_ends_kindly(self):
-        for answer, repeat in (("Sorry?", [inbound.repeat_question_text("Priya")]), ("", [])):
+        for answer in ("Sorry?", ""):
             with self.subTest(answer=answer):
                 await self.gate(["Hello?", answer], verdicts=["unclear"])
-                self.assertEqual(self.h.spoken[1:], [CLOSED, *repeat, inbound.DEFERRAL_GOODBYE_TEXT])
+                self.assertEqual(self.h.spoken[1:], [CLOSED, inbound.repeat_question_text("Priya"), inbound.DEFERRAL_GOODBYE_TEXT])
                 self.assertEqual(self.client.kw(DEFER), [{"epoch": 1}])
 
     # ── another time ──

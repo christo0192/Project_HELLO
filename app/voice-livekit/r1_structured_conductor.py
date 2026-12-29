@@ -60,7 +60,9 @@ from r1_structured_estimate import (
 )
 from r1_structured_prompts import (
     answer_select_messages,
+    held_judge_messages,
     judge_messages,
+    prepared_messages,
     requirement_points,
 )
 from r1_structured_script import StructuredScript, StructuredTopic
@@ -114,9 +116,10 @@ SELECT_TIMEOUT_SECONDS = 1.2
 SELECT_MAX_TOKENS = 60
 WORDING_FIRST_TOKEN_SECONDS = 2.0
 WORDING_MAX_TOKENS = 90
+PREPARED_MAX_TOKENS = 140  # the same question inside a small JSON object
 REACTION_RACE_SECONDS = 0.9  # unused since R3-A (no model-worded reactions); kept for importers
 ACK_AFTER_SECONDS = 2.6  # no audio this long after the commit: a fixed S-ACK first
-JUDGE_STARTS_PER_ROW = 2  # speculative starts per answer row (plus one at the commit)
+JUDGE_STARTS_PER_ROW = 4  # speculative starts per answer row (plus one at the commit)
 # R3-C: a topic's own time budget, checked at a turn boundary (warm-ups and must-have checks too).
 TOPIC_BUDGET_FACTOR = 1.5
 TOPIC_BUDGET_MIN_SECONDS = 45.0
@@ -423,6 +426,27 @@ def parse_judge(raw: Any, answer: str = "", *, points: int = 0) -> dict[str, Any
         "thin": result.thin,
         "judge_fallback": result.fallback,
     }
+
+
+def accept_prepared(raw: Any, *, missing: Sequence[int], asked: Iterable[str]) -> tuple[str, str]:
+    """``(question, reason)``: a follow-up written while the judge read the same answer, or '' and why
+    not.  Its point must be one the judge calls missing; when nothing is missing it must have none
+    (one level deeper), so it never asks about a point already answered.  The caller has checked that
+    the judge read an answer, and runs its own checks on the words."""
+    data = _json_object(raw)
+    question = data.get("question") if data is not None else None
+    if data is None or "point" not in data or not isinstance(question, str) or not question.strip():
+        return "", "invalid"
+    point = data["point"]
+    if point is None:
+        agreed = not missing
+    else:
+        agreed = isinstance(point, int) and not isinstance(point, bool) and point in missing
+    if not agreed:
+        return "", "point"
+    if fold_reply(question) in {fold_reply(q) for q in asked}:
+        return "", "asked_before"
+    return question.strip(), "accepted"
 
 
 def parse_select(raw: Any, *, line_ids: Iterable[int]) -> SelectResult:
@@ -1314,27 +1338,7 @@ class Conductor:
         if call is None or state is None:
             return None
         if call == "judge":
-            topic = state.topic
-            return CallRequest(
-                kind="judge",
-                messages=judge_messages(
-                    kind=topic.kind,
-                    title=topic.title,
-                    requirements=topic.requirements,
-                    section_goal=topic.section_goal,
-                    pass_rule=topic.pass_rule,
-                    must_have=topic.block == "qualify",
-                    # Round 6 (Z3): the reading is anchored to the TA's question; the words Lexy
-                    # actually said (a rewording or a follow-up) are given apart, as asked.
-                    question=topic.question,
-                    asked=state.open_question,
-                    answers=[*state.answers, text],
-                    last_answer=text,
-                ),
-                timeout=JUDGE_TIMEOUT_SECONDS,
-                max_tokens=JUDGE_MAX_TOKENS,
-                key=judge_key(text),
-            )
+            return self._judge_request(state, text)
         lines = [(line.id, line.text) for line in self.script.answer_lines]
         return CallRequest(
             kind="select",
@@ -1343,6 +1347,130 @@ class Conductor:
             max_tokens=SELECT_MAX_TOKENS,
             key=judge_key(text),
         )
+
+    def _judge_request(self, state: TopicState, text: str) -> CallRequest:
+        topic = state.topic
+        return CallRequest(
+            kind="judge",
+            messages=judge_messages(
+                kind=topic.kind,
+                title=topic.title,
+                requirements=topic.requirements,
+                section_goal=topic.section_goal,
+                pass_rule=topic.pass_rule,
+                must_have=topic.block == "qualify",
+                # Round 6 (Z3): the reading is anchored to the TA's question; the words Lexy
+                # actually said (a rewording or a follow-up) are given apart, as asked.
+                question=topic.question,
+                asked=state.open_question,
+                answers=[*state.answers, text],
+                last_answer=text,
+            ),
+            timeout=JUDGE_TIMEOUT_SECONDS,
+            max_tokens=JUDGE_MAX_TOKENS,
+            key=judge_key(text),
+        )
+
+    def prepare_call(self, text: str) -> CallRequest | None:
+        """The follow-up to write while the judge reads ``text`` (None: no follow-up can come of it):
+        an answer on a main topic that may still get one, with nothing else awaited."""
+        state = self._current
+        if (
+            state is None or self._awaiting is not None or state.topic.block != "core"
+            or state.topic.kind not in ("competency", "open_ended")
+            or state.follow_ups >= self._follow_up_cap(state) or self._classify(text)[1] != "judge"
+        ):
+            return None
+        topic = state.topic
+        return CallRequest(
+            kind="prepared",
+            messages=prepared_messages(
+                role_name=self.script.role_name,
+                title=topic.title,
+                kind=topic.kind,
+                requirements=topic.requirements,
+                section_goal=topic.section_goal,
+                question=state.open_question,
+                asked=state.questions or [topic.question],
+                answers=[*state.answers, text],
+                last_answer=text,
+            ),
+            timeout=WORDING_FIRST_TOKEN_SECONDS,
+            max_tokens=PREPARED_MAX_TOKENS,
+            key=judge_key(text),
+        )
+
+    def held_call(self, text: str, remark: str = "") -> CallRequest | None:
+        """The reading of words a hold kept from an answer (None: nothing they could answer now).
+        ``remark`` is her line they were said around; its note says a reply to it is no answer.  No
+        word is read in code here: only the judge says whether they answer the open question."""
+        state = self._current
+        if (
+            self.finished or state is None or not str(text or "").strip() or self.open_question() is None
+            or self._awaiting not in (None, "offer_repeat")
+        ):
+            return None
+        request = self._judge_request(state, text)
+        if not remark:
+            return request
+        return replace(request, messages=held_judge_messages(remark, request.messages),
+                       key=judge_key(remark) + "|" + request.key)
+
+    def held_answer(self, parts: list[tuple[str, int | None, bool]], raw: Any) -> bool:
+        """Words said around a proctoring remark, once the hold is over: ``(text, transcript index,
+        began before the remark)`` in order, and the raw reading of ``held_call`` (None: late or failed).
+
+        True when the judge read an answer: the parts are the topic's answer and the normal move after
+        an answer is staged.  Otherwise the topic stays as it is (words begun before the remark still
+        join it when they may be an answer).  A pending confirmation is never settled here, and none of
+        the yes / no readings of a normal turn is used: "yes, it's me" must pass and end nothing.  Only a
+        bare yes, no or backchannel, all of it begun after the remark, is a reply to the remark: never
+        the answer to a must-have or a yes / no question, whatever was read."""
+        parts = [(str(text or "").strip(), index, before) for text, index, before in parts]
+        parts = [part for part in parts if part[0]]
+        state = self._current
+        if self.finished or state is None or not parts:
+            return False
+        if (state.topic.kind == "criteria" or state.last_prompt_yes_no) and all(
+            not before and (is_bare_yes_no(part) or is_backchannel(part)) for part, _index, before in parts
+        ):
+            return False
+        if self._awaiting == "gate_confirm":
+            for _text, index, before in parts:
+                if before:
+                    self._note_turn_index(state, index)
+            return False
+        if self._awaiting not in (None, "offer_repeat") or self.open_question() is None:
+            return False
+        text = " ".join(part[0] for part in parts)
+        points = len(requirement_points(state.topic.requirements))
+        judge = _parse_judge(raw, points=points, last_answer=text) if raw is not None else judge_fallback(points, text)
+        answered = judge.coverage != "none" or (state.topic.kind == "criteria" and judge.criteria in ("yes", "no"))
+        if judge.fallback or judge.kind != "answer" or not answered:
+            for part, index, before in parts:
+                if before and (judge.kind == "answer" or judge.fallback) and not self._is_control_text(part):
+                    self._add_answer(state, part, index)
+                    self._note_turn_index(state, index)
+            return False
+        self._unanswered_streak = 0
+        self._awaiting = None
+        self._silence_step = 0
+        self._lost_move = None
+        self._thinking_wait = False
+        self._hold_restate = []
+        if self._track and not self._prompt_delivered:
+            # Owed since before the hold and never heard: the answer replaces it.
+            self._supersede()
+            self._staged = [m for m in self._staged if not self._is_prompt(m)]
+            self._prompt = None
+        for part, index, _before in parts:
+            self._add_answer(state, part, index)
+            self._note_turn_index(state, index)
+        state.coverage = judge.coverage
+        state.missing = judge.missing
+        moves = self._gate_reading(state, text, judge) if state.topic.block == "qualify" else None
+        self._emit(moves if moves is not None else self._after_answer(state, text, judge))
+        return True
 
     def on_turn(self, text: str, index: int | None = None, model: Any = None) -> list[Action]:
         """One committed candidate turn (already through the session's hold hooks).
@@ -1689,14 +1817,26 @@ class Conductor:
             return []
         self.disturbed()
         self._hold_restate = []
-        if restate and self._landing_due():
+        return self.restate_after_hold() if restate else self.current_prompt()
+
+    def restate_after_hold(self) -> list[Action]:
+        """The one question after a hold: the current one, unless a prompt never heard is still owed.
+        Said on its own when the words the hold kept had to be read first."""
+        if not self._track or self.finished:
+            return []
+        if self._landing_due():
             # The hold ran across the landing: land once, now, instead of restating the question.
             return self.on_deadline(hard=False)
-        if restate and self._prompt_delivered and not self._staged:
+        if self._prompt_delivered and not self._staged:
             moves = self._emit(self._unrecorded_moves(self._restate_now()))
             self._hold_restate = list(self._staged)
             return moves
         return self.current_prompt()
+
+    @property
+    def prompt_heard(self) -> bool:
+        """The candidate has heard the current question and nothing else is owed."""
+        return self._prompt_delivered and not self._staged
 
     def drop_hold_restate(self) -> None:
         """The hold's own resume line ("carry on") is the one line after this hold: the restate

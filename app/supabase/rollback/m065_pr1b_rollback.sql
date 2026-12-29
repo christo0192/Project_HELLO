@@ -9,6 +9,11 @@
 -- its 0256 body, which reads the note of the last inbound call only; phone_inbound_clear_marker to its own, after which
 -- a reconnect waits for the time an earlier call left.
 --
+-- SINCE 0268: request_phone_rescreen, partner_press_call_now, whatsapp_tap_press and whatsapp_plan have marked 0268 places
+-- (a call the candidate asks for on WhatsApp). The bodies below do not have them: put them back in here first.
+-- SINCE 0269: phone_callback_press, whatsapp_tap_press, schedule_phone_appointment and confirm_candidate_voice_callback have marked
+-- 0269 blocks (no call straight back after a hang-up). The same holds for them.
+--
 -- BEFORE THE PULL REQUEST (the guard below fails the migration otherwise, and a failed migration blocks
 -- every deploy):
 --   1. update screening_v2.phone_dial_rules set inbound_bot_on = false, updated_at = now() where id;

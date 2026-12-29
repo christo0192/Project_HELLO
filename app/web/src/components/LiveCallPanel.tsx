@@ -74,6 +74,7 @@ export function LiveCallPanel({
   candidateId,
   candidateName,
   onSessionCompleted,
+  betweenCallsIds,
 }: {
   candidateId: string;
   candidateName?: string;
@@ -83,6 +84,8 @@ export function LiveCallPanel({
    * list (the Review tab reads it) without a page reload.
    */
   onSessionCompleted?: () => void;
+  /** Open phone interviews with nobody on the line (0269): shown as no call in progress. */
+  betweenCallsIds?: readonly string[];
 }) {
   const [session, setSession] = useState<CallSession | null>(null);
   const onCompletedRef = useRef(onSessionCompleted);
@@ -238,7 +241,8 @@ export function LiveCallPanel({
     if (el) el.scrollTop = el.scrollHeight;
   }, [turns, interim]);
 
-  const isLive = status === "in_progress";
+  const isBetweenCalls = status === "in_progress" && sid !== null && betweenCallsIds?.includes(sid) === true;
+  const isLive = status === "in_progress" && !isBetweenCalls;
   const isCompleted = status === "completed";
 
   // Notify the host once per transition: completion, then scoring.
@@ -274,7 +278,7 @@ export function LiveCallPanel({
           <span className="inline-flex items-center rounded-chip bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-600">
             Call ended
           </span>
-        ) : status ? (
+        ) : status && !isBetweenCalls ? (
           <span className="inline-flex items-center rounded-chip bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-600">
             {status}
           </span>
@@ -309,7 +313,7 @@ export function LiveCallPanel({
             </span>
           )}
         </div>
-      ) : !session ? (
+      ) : !session || isBetweenCalls ? (
         <div className="flex flex-col items-center justify-center gap-1 px-4 py-12 text-center">
           <p className="text-sm font-medium text-ink">No call in progress</p>
           {/* There is no "Start screening" button on this page; the panel

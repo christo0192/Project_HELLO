@@ -181,7 +181,8 @@ const SOURCES: Array<{ fn: string; file: string; drives: string }> = [
   { fn: 'phone_due_any', file: '0186_m045_phone_due_read.sql', drives: 'due_exists (dialable mode)' },
   { fn: 'list_phone_due', file: '0251_phone_retry_slot.sql', drives: 'due_exists (the legacy copy mirrors its due CTE, unchanged by 0251; dialable mode reaches 0251 through phone_due_any)' },
   // 0256 (a candidate calls in) re-declares it from 0112 plus two marked blocks in the loop; the scan copied here is unchanged.
-  { fn: 'reclaim_phone_attempt_leases', file: '0256_phone_inbound_screening.sql', drives: 'expired_attempt_leases' },
+  // 0269 adds blocks behind the scan; the scan copied here is unchanged.
+  { fn: 'reclaim_phone_attempt_leases', file: '0269_phone_no_quick_redial.sql', drives: 'expired_attempt_leases' },
   { fn: 'phone_answered_reclaim_grace', file: '0096_phone_live_call_protection.sql', drives: 'expired_attempt_leases (the grace)' },
   { fn: 'expire_phone_appointments', file: '0114_phone_outcome_integrity.sql', drives: 'appointments_overdue' },
   { fn: 'sweep_phone_day_rolled', file: '0045_phone_runtime_liveness.sql', drives: 'sweeps.dayroll' },
@@ -190,9 +191,12 @@ const SOURCES: Array<{ fn: string; file: string; drives: string }> = [
   { fn: 'sweep_phone_orphan_sessions', file: '0096_phone_live_call_protection.sql', drives: 'sweeps.orphansess' },
   { fn: 'sweep_phone_stranded_sessions', file: '0125_phone_recording_integrity.sql', drives: 'sweeps.stranded' },
   { fn: 'relabel_zero_answer_phone_engagement', file: '0156_r1_own_status.sql', drives: 'sweeps.stranded (the heal)' },
-  { fn: 'sweep_phone_stranded_recordings', file: '0071_phone_persistence_finalization.sql', drives: 'sweeps.recstrand' },
-  { fn: 'finalize_phone_partial_sessions', file: '0125_phone_recording_integrity.sql', drives: 'sweeps.partialfin' },
-  { fn: 'phone_attempt_score_suppression', file: '0114_phone_outcome_integrity.sql', drives: 'sweeps.partialfin (expired arm)' },
+  // 0269 adds one line to the scan, and the same line to the probe.
+  { fn: 'sweep_phone_stranded_recordings', file: '0269_phone_no_quick_redial.sql', drives: 'sweeps.recstrand' },
+  // 0269 adds one line to the scan, and the same line to the in_progress arm of the probe.
+  { fn: 'finalize_phone_partial_sessions', file: '0269_phone_no_quick_redial.sql', drives: 'sweeps.partialfin' },
+  // 0269 adds one arm; the probe calls the function, it holds no copy.
+  { fn: 'phone_attempt_score_suppression', file: '0269_phone_no_quick_redial.sql', drives: 'sweeps.partialfin (expired arm)' },
   { fn: 'claim_phone_sweep', file: '0045_phone_runtime_liveness.sql', drives: 'release_phone_sweep (the lease it hands back)' },
 ];
 
@@ -306,6 +310,15 @@ describe('0193: the copies', () => {
     expect(norm(arms)).toContain(inProgress);
     expect(norm(arms)).toContain(expired);
     expect(flat(read('0125_phone_recording_integrity.sql'))).toContain("v_reconnect_hold constant interval := interval '30 minutes';");
+  });
+
+  it('0269: the newest probe and the newest recording sweep still scan the same rows', () => {
+    const f = '0269_phone_no_quick_redial.sql';
+    const from = 'from screening_v2.call_sessions s where s.status';
+    const sweep = slice(bodyIn(f, 'sweep_phone_stranded_recordings'), from, ' order by s.updated_at asc', 'sweep')
+      .split('v_grace').join('v_rec_grace').split('p_now').join('v_now');
+    expect(sweep).toContain('and not screening_v2.phone_drop_recording_waits(s.id, v_now)');
+    expect(norm(slice(bodyIn(f, 'work_probe_phone'), from, '); else', 'probe'))).toBe(norm(sweep));
   });
 });
 

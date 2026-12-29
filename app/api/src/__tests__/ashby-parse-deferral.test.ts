@@ -181,6 +181,14 @@ describe('parse deferral — the happy wait', () => {
 });
 
 describe('parse deferral — the bound', () => {
+  it('a wait late in an import of several hours is still a wait', async () => {
+    const world = newWorld();
+    const r = await buildAshbyHandlers(runtimeFor(world, new ParserOverloadError()), { nowMs: () => NOW })
+      [ASHBY_INGESTION_QUEUE]!(job({ createdAt: new Date(NOW - 4 * 3_600_000).toISOString() }));
+    expect(r).toMatchObject({ outcome: 'defer', reasonCode: 'parse_overload' });
+    expect(world.transitions.some((t) => t.state === 'failed_review')).toBe(false);
+  });
+
   it('past the WALL-CLOCK deadline the wait becomes a loud, sanitized failure', async () => {
     const world = newWorld();
     const past = NOW - (DEFAULT_PARSE_DEFER_DEADLINE_MS + 60_000);

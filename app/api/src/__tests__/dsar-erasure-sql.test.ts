@@ -1,6 +1,6 @@
 /**
- * The candidate deletion (lib/dsar.ts) on real SQL: every migration applied to a real Postgres
- * (PGlite), and the real deleteDSAR through a small PostgREST-shaped client. The in-memory doubles
+ * The candidate deletion and the candidate export (lib/dsar.ts) on real SQL: every migration applied to a real Postgres
+ * (PGlite), and the real deleteDSAR and exportDSAR through a small PostgREST-shaped client. The in-memory doubles
  * accept any column name; here a column that does not exist, a foreign key and a trigger answer as in
  * production. No real service and no real person.
  *
@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { deleteDSAR, UNDELETABLE_TABLES } from '../lib/dsar.js';
+import { deleteDSAR, exportDSAR, UNDELETABLE_TABLES } from '../lib/dsar.js';
 import { getActiveLegalHolds, isErasureBlocked, isUnderLegalHold } from '../lib/retention.js';
 
 const PGLITE_DIR = process.env.WHATSAPP_E2E_PGLITE;
@@ -66,7 +66,7 @@ const takeFailure = (target: string, op: Op): boolean => {
   return true;
 };
 
-/** The part of the service-role client the deletion uses, over PGlite: one statement per call, as PostgREST does. */
+/** The part of the service-role client these two use, over PGlite: one statement per call, as PostgREST does. */
 function sqlClient(db: Db): SupabaseClient {
   const answer = (error: unknown) => ({ data: null, error: { code: (error as { code?: string }).code, message: (error as Error).message } });
   const from = (table: string) => {
@@ -104,7 +104,9 @@ function sqlClient(db: Db): SupabaseClient {
       eq: (c: string, v: unknown) => { where.push(`${c} = ${bind(v)}`); return q; },
       is: (c: string, v: null) => { where.push(`${c} is ${String(v)}`); return q; },
       in: (c: string, vs: unknown[]) => { where.push(vs.length > 0 ? `${c} in (${vs.map(bind).join(', ')})` : 'false'); return q; },
-      order: (c: string, o?: { ascending?: boolean }) => { order = ` order by ${c}${o?.ascending === false ? ' desc' : ''}`; return q; },
+      order: (c: string, o?: { ascending?: boolean }) => { order = `${order ? `${order},` : ' order by'} ${c}${o?.ascending === false ? ' desc' : ''}`; return q; },
+      not: (c: string, _is: string, v: null) => { where.push(`${c} is not ${String(v)}`); return q; },
+      range: (from: number, to: number) => { tail = ` limit ${to - from + 1} offset ${from}`; return q; },
       limit: (n: number) => { tail = ` limit ${n}`; return q; },
       single: () => { one = 'single'; return q; },
       maybeSingle: () => { one = 'maybeSingle'; return q; },
@@ -270,7 +272,7 @@ describe.skipIf(!PGLITE_DIR)('candidate deletion on real SQL (PGlite, every migr
     expect((await rows(`select terminal_state from screening_v2.ashby_application_links where id = $1`, [link]))[0]).toEqual({ terminal_state: null });
     expect(await request(p)).toMatchObject({ request_status: 'in_progress', notes: expect.stringContaining('undeletable_records_present') });
     expect(await audits(p)).toEqual([expect.objectContaining({
-      action: 'data_deleted', outcome: 'failure', details: { dsar_id: p.dsar, stage: 'undeletable_records', code: 'undeletable_records_present', tables: ['phone_engagements'] },
+      action: 'data_deleted', outcome: 'failure', details: { dsar_id: p.dsar, stage: 'undeletable_records', code: 'undeletable_records_present', tables: ['phone_engagements'], do_not_call: 'no_number' },
     })]);
   });
 
@@ -302,6 +304,119 @@ describe.skipIf(!PGLITE_DIR)('candidate deletion on real SQL (PGlite, every migr
     expect(await run(p)).toMatchObject({ success: false, failure: { code: 'request_closed' } });
     expect(await left(p)).toEqual(ALL);
     expect(await request(p)).toMatchObject({ request_status: status });
+  });
+
+  describe('the do-not-call list', () => {
+    const NUMBER = '+919000000001';
+    const withNumber = async (number = NUMBER) => {
+      const p = await person();
+      await db.query(`update screening_v2.candidates set phone_e164 = $2, phone_valid = true where id = $1`, [p.candidate, number]);
+      return p;
+    };
+    const listed = (number = NUMBER) => rows(
+      `select candidate_id, reason, source, created_by from screening_v2.phone_suppressions where phone_sha256 = screening_v2.sha256_hex($1)`, [number]);
+    const said = async (p: Person) => ((await audits(p)).at(-1)!.details as Row).do_not_call;
+    beforeEach(async () => { await db.query(`delete from screening_v2.phone_suppressions`); });
+
+    it('a deleted person is on it, by the hash of the number alone, and also when somebody applies with that number again', async () => {
+      const p = await withNumber();
+      expect(await run(p)).toMatchObject({ success: true });
+      expect(await left(p)).toEqual(NONE);
+      expect(await said(p)).toBe('added');
+      expect(await listed()).toEqual([{ candidate_id: null, reason: 'operator', source: 'operator', created_by: STAFF }]);
+      const again = await withNumber();
+      // The question every dial asks (0208), and the way an admin lifts it for the new application (0094).
+      const blocked = async () => (await rows(
+        `select exists (select 1 from screening_v2.phone_suppressions s, screening_v2.candidates c where c.id = $1
+           and (s.phone_sha256 = screening_v2.sha256_hex(c.phone_e164) or s.candidate_id = c.id)) as b`, [again.candidate]))[0]!.b;
+      expect(await blocked()).toBe(true);
+      expect((await client.rpc('release_candidate_phone_suppression', { p_candidate_id: again.candidate, p_actor_id: STAFF })).data).toMatchObject({ status: 'ok', released: 1 });
+      expect(await blocked()).toBe(false);
+    });
+
+    it.each<[string, (p: Person) => Promise<unknown>]>([
+      ['phone records', (p) => phoneEngagement(p)],
+      ['a legal hold', (p) => hold('candidate', p.candidate)],
+      ['an uploaded resume', (p) => db.query(`update screening_v2.resumes set file_path = 'u/cv.pdf' where id = $1`, [p.resume])],
+    ])('%s: the deletion cannot go on, but the calls stop all the same', async (_name, place) => {
+      const p = await withNumber();
+      await place(p);
+      expect(await run(p)).toMatchObject({ success: false });
+      expect(await left(p)).toEqual(ALL);
+      expect(await listed()).toEqual([{ candidate_id: p.candidate, reason: 'operator', source: 'operator', created_by: STAFF }]);
+      expect(await said(p)).toBe('added');
+      // What the route's refusal text is made from.
+      expect(await run(p)).toMatchObject({ success: false, doNotCall: 'already_listed' });
+    });
+
+    it('an open phone interview with a dial in the queue: the queued job is closed, the interview stays whole', async () => {
+      const p = await withNumber();
+      await phoneEngagement(p);
+      const attempt = await id(
+        `insert into screening_v2.phone_call_attempts (engagement_id, attempt_seq, epoch, kind, ist_date, prior_engagement_state, session_id)
+         select id, 1, 1, 'reconnect', current_date, 'reconnecting', $2 from screening_v2.phone_engagements where candidate_id = $1 returning id`, [p.candidate, p.sessions[0]]);
+      await db.query(`update screening_v2.call_sessions set status = 'in_progress' where id = $1`, [p.sessions[0]]);
+      const dial = await id(`insert into screening_v2.job_queue (name, dedup_key) values ('phone.dial', 'phone.dial:' || $1) returning id`, [attempt]);
+      const other = await id(`insert into screening_v2.job_queue (name, dedup_key) values ('phone.dial', 'phone.dial:' || gen_random_uuid()) returning id`);
+      const interview = async () => rows(
+        `select s.status, a.state, e.state as engagement from screening_v2.phone_call_attempts a join screening_v2.call_sessions s on s.id = a.session_id
+           join screening_v2.phone_engagements e on e.id = a.engagement_id where a.id = $1`, [attempt]);
+      const before = await interview();
+      expect(await run(p)).toMatchObject({ success: false, failure: { code: 'undeletable_records_present' } });
+      expect(await rows(`select id, status, error_message from screening_v2.job_queue where id = any($1::uuid[]) order by status`, [`{${dial},${other}}`]))
+        .toEqual([{ id: dial, status: 'failed', error_message: 'phone_suppressed' }, { id: other, status: 'pending', error_message: null }]);
+      expect(await interview()).toEqual(before);
+      expect(await left(p)).toEqual(ALL);
+      expect(await listed()).toHaveLength(1);
+    });
+
+    it('an open interview without phone records is deleted like a finished one', async () => {
+      const p = await withNumber();
+      await db.query(`update screening_v2.call_sessions set status = 'in_progress' where id = $1`, [p.sessions[1]]);
+      expect(await run(p)).toMatchObject({ success: true });
+      expect(await left(p)).toEqual(NONE);
+      expect(await listed()).toHaveLength(1);
+    });
+
+    it('an entry the person made stays as it is, and a second run changes nothing', async () => {
+      const p = await withNumber();
+      await db.query(`insert into screening_v2.phone_suppressions (candidate_id, phone_sha256, reason, source) values ($1, screening_v2.sha256_hex($2), 'candidate_opt_out', 'candidate')`, [p.candidate, NUMBER]);
+      failOnce = { target: 'transcript_turns', op: 'delete' };
+      expect(await run(p)).toMatchObject({ success: false });
+      expect(await run(p)).toMatchObject({ success: true });
+      expect(await said(p)).toBe('already_listed');
+      expect(await listed()).toEqual([{ candidate_id: null, reason: 'candidate_opt_out', source: 'candidate', created_by: null }]);
+    });
+
+    it('the list cannot be written: nothing is deleted, and the request can be run again', async () => {
+      const p = await withNumber();
+      failOnce = { target: 'suppress_candidate_phone', op: 'rpc' };
+      expect(await run(p)).toMatchObject({ success: false, deletedEntities: [], failure: { stage: 'do_not_call', code: 'do_not_call_write_error' } });
+      expect(await left(p)).toEqual(ALL);
+      expect(await request(p)).toMatchObject({ request_status: 'in_progress' });
+      expect(await run(p)).toMatchObject({ success: true });
+      expect(await listed()).toHaveLength(1);
+    });
+
+    it.each([
+      ['a rejected request', `request_status = 'rejected', rejection_reason = 'r'`],
+      ['a cancelled request', `request_status = 'cancelled'`],
+      ['a request for a copy of the data', `request_type = 'export'`],
+      ['a request for a correction', `request_type = 'correct'`],
+    ])('%s puts nobody on it', async (_name, change) => {
+      const p = await withNumber();
+      await db.query(`update screening_v2.data_subject_requests set ${change} where id = $1`, [p.dsar]);
+      expect(await run(p)).toMatchObject({ success: false });
+      expect(await listed()).toEqual([]);
+    });
+
+    it('a person without a number is not on it, and the answer says so; the API may call the function', async () => {
+      const p = await person();
+      expect(await run(p)).toMatchObject({ success: true });
+      expect(await said(p)).toBe('no_number');
+      expect(await rows(`select count(*)::int as n from screening_v2.phone_suppressions`)).toEqual([{ n: 0 }]);
+      expect(await rows(`select has_function_privilege('service_role', 'screening_v2.suppress_candidate_phone(uuid, text, text, uuid, timestamptz)', 'execute') as ok`)).toEqual([{ ok: true }]);
+    });
   });
 
   it('a run that stops halfway has already closed the Ashby link, so nothing new can start for the person', async () => {
@@ -362,5 +477,52 @@ describe.skipIf(!PGLITE_DIR)('candidate deletion on real SQL (PGlite, every migr
     expect(await audits(p)).toEqual([expect.objectContaining({ action: 'data_deleted', outcome: 'failure' })]);
     expect(await run(p)).toMatchObject({ success: true });
     expect(await left(p)).toEqual(NONE);
+  });
+
+  describe('the export', () => {
+    async function exportable() {
+      const p = await person();
+      const file = await id(`insert into screening_v2.data_subject_requests (candidate_id, request_type, requested_by) values ($1, 'export', $2) returning id`, [p.candidate, STAFF]);
+      await db.query(`update screening_v2.candidates set consent_source = 'recording_consent' where id = $1`, [p.candidate]);
+      return { ...p, file };
+    }
+    const state = async (dsar: string) => (await rows(`select request_status, reviewed_by, fulfilled_at from screening_v2.data_subject_requests where id = $1`, [dsar]))[0]!;
+
+    it('holds every part of the person, the words of every call and the resume included, and is then fulfilled', async () => {
+      const p = await exportable();
+      await person();
+      const result = await exportDSAR(p.file, client);
+      expect(result!.sessions).toHaveLength(2);
+      expect(result!.assessments).toHaveLength(2);
+      expect(result!.transcripts.map((t: Row) => t.text).sort()).toEqual(['a', 'a', 'q', 'q']);
+      expect(new Set(result!.transcripts.map((t: Row) => t.session_id))).toEqual(new Set(result!.sessions.map((s: Row) => s.id)));
+      expect(result!.resumes).toEqual([expect.objectContaining({ id: p.resume, file_name: 'cv.pdf', text_extracted: 'invented' })]);
+      expect(await state(p.file)).toMatchObject({ request_status: 'fulfilled', reviewed_by: STAFF });
+    });
+
+    it('holds the words of every call of a person with more calls than one read asks for', async () => {
+      const p = await exportable();
+      await db.query(`with more as (insert into screening_v2.call_sessions (candidate_id, status) select $1, 'created' from generate_series(1, 101) returning id)
+        insert into screening_v2.transcript_turns (session_id, turn_index, speaker, text) select id, 0, 'candidate', 'more' from more`, [p.candidate]);
+      const result = await exportDSAR(p.file, client);
+      expect(result!.sessions).toHaveLength(103);
+      expect(result!.transcripts.filter((t: Row) => t.text === 'more')).toHaveLength(101);
+      expect(result!.transcripts).toHaveLength(105);
+    });
+
+    it('opened again, it stays fulfilled with its first date', async () => {
+      const p = await exportable();
+      await exportDSAR(p.file, client);
+      const first = await state(p.file);
+      expect((await exportDSAR(p.file, client))!.transcripts).toHaveLength(4);
+      expect(await state(p.file)).toEqual(first);
+    });
+
+    it.each(['candidates', 'call_sessions', 'assessments', 'transcript_turns', 'resumes'])('%s cannot be read: no file, and the request stays in progress', async (table) => {
+      const p = await exportable();
+      failOnce = { target: table, op: 'select' };
+      await expect(exportDSAR(p.file, client)).rejects.toThrow(/^dsar_\w+_read_failed$/);
+      expect(await state(p.file)).toMatchObject({ request_status: 'in_progress', fulfilled_at: null });
+    });
   });
 });

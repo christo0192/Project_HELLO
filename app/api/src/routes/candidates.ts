@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { logDbError, tryWrite } from '../lib/db-checked.js';
 import { loadWhatsappConfig } from '../integrations/whatsapp/config.js';
 import { lexyBookingState } from '../integrations/whatsapp/lexy-sender.js';
 import { messageIdsOf, whatsappPanelLexy, whatsappPanelThreads } from '../integrations/whatsapp/render.js';
@@ -67,6 +68,7 @@ import { projectIntakeType } from '../integrations/ashby/candidate-workflow.js';
 import { loadCandidateRoleTitle, readSessionWordCounts } from '../lib/candidate-detail-reads.js';
 import { candidateWordCountMode } from '../lib/read-paths-config.js';
 import { wake } from '../lib/wake-bus.js';
+import { sessionsBetweenCalls } from '../lib/phone-session-between-calls.js';
 import { readHikuConfig } from '../lib/hiku/config.js';
 import { createSupabaseReviewLoader } from '../lib/hiku/review/load.js';
 import { createSupabaseReviewDb } from '../lib/hiku/review/store.js';
@@ -1229,13 +1231,14 @@ candidatesRouter.patch(
           // create that schedule_phone_appointment necessarily performed when
           // it found no live row, then report the lost update.
           if (typeof row.appointment_id === 'string' && typeof row.version === 'number') {
-            await supabase.rpc('cancel_phone_appointment', {
+            // Not undone means a call stays booked that nobody asked for: the answer is the same, the log says so.
+            await tryWrite('phone_appointment_undo_failed', supabase.rpc('cancel_phone_appointment', {
               p_appointment_id: row.appointment_id,
               p_reason: 'hr_cancelled',
               p_actor_id: req.authUser?.id ?? null,
               p_expected_version: row.version,
               p_now: new Date().toISOString(),
-            });
+            }));
           }
           res.status(409).json({ ok: false, error: 'version_conflict' });
           return;
@@ -1396,6 +1399,41 @@ candidatesRouter.get(
   },
 );
 
+/** The states in which a call is still to come. */
+const PLANNED_CALL_STATES = new Set(['pending_prereqs', 'eligible', 'scheduled', 'awaiting_retry']);
+
+/**
+ * N81: they tapped "Not interested" on WhatsApp after this call was planned or booked (0261 whatsapp_said_no, read
+ * only), so it does not go out, whoever booked it. One line on the page hangs on it: a failed read says nothing and
+ * never fails the card.
+ */
+async function whatsappSaidNo(engagementId: string): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.rpc('whatsapp_said_no', { p_engagement_id: engagementId });
+    return !error && data === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * N69: the open WhatsApp question that holds the planned call (0260 whatsapp_natural_hold, read only): 'no' for "Are
+ * you not interested in this role?", 'stop' for the STOP question, null for none. One line on the page hangs on it,
+ * so a failed read says nothing and never fails the card.
+ */
+async function whatsappHoldOf(engagementId: string): Promise<'no' | 'stop' | null> {
+  try {
+    const { data, error } = await supabase.rpc('whatsapp_natural_hold', {
+      p_engagement_id: engagementId,
+      p_now: new Date().toISOString(),
+    });
+    const ask = error || data === null || typeof data !== 'object' ? null : (data as { ask?: unknown }).ask;
+    return ask === 'no' || ask === 'stop' ? ask : null;
+  } catch {
+    return null;
+  }
+}
+
 candidatesRouter.get(
   '/:id/phone-cycles',
   requireRole('interviewer'),
@@ -1475,6 +1513,13 @@ candidatesRouter.get(
           .filter((id): id is string => id !== null),
       );
 
+      const planned = engagements.find((row) => typeof row.terminal_at !== 'string');
+      const plannedId = planned && typeof planned.id === 'string' && PLANNED_CALL_STATES.has(String(planned.state))
+        ? planned.id : null;
+      const [saidNo, hold] = plannedId === null
+        ? [false, null] as const
+        : await Promise.all([whatsappSaidNo(plannedId), whatsappHoldOf(plannedId)]);
+
       const cycles = engagements.map((row) => {
         const id = typeof row.id === 'string' ? row.id : '';
         const appointment = appointmentByEngagement.get(id);
@@ -1494,6 +1539,8 @@ candidatesRouter.get(
           updated_at: typeof row.updated_at === 'string' ? row.updated_at : null,
           has_session: typeof row.session_id === 'string',
           has_assessment: typeof row.session_id === 'string' && scoredSessions.has(row.session_id),
+          ...(saidNo && id === plannedId ? { whatsapp_said_no: true } : {}),
+          ...(hold !== null && id === plannedId ? { whatsapp_hold: hold } : {}),
           appointment: appointment ? {
             appointment_id: typeof appointment.id === 'string' ? appointment.id : null,
             starts_at: typeof appointment.starts_at === 'string' ? appointment.starts_at : null,
@@ -1670,21 +1717,23 @@ candidatesRouter.post(
       // application's engagement. We therefore fetch ALL non-terminal
       // engagements and FAIL CLOSED on ambiguity:
       //   * 0 non-terminal          -> fresh rescreen->arm path (below).
+      //   * a waiting one           -> not counted: a round the candidate opened by writing or ringing is dialled by
+      //                                nothing (`inbound_only`, 0256/0268); the rescreen below takes it over.
       //   * exactly 1, armable       -> arm THAT engagement in place.
       //   * exactly 1, non-armable   -> 409, never fall through to rescreen.
       //   * more than 1              -> 409, never guess which one.
       const { data: liveRows, error: existingError } = await supabase
         .from('phone_engagements')
-        .select('id,state,application_link_id,cycle_number')
+        .select('id,state,application_link_id,cycle_number,inbound_only')
         .eq('candidate_id', candidateId)
         .is('terminal_at', null);
       if (existingError) {
         res.status(503).json({ ok: false, error: 'phone_test_gate_unavailable' });
         return;
       }
-      const nonTerminal = (Array.isArray(liveRows) ? liveRows : []) as Array<{
-        id?: unknown; state?: unknown; application_link_id?: unknown; cycle_number?: unknown;
-      }>;
+      const nonTerminal = ((Array.isArray(liveRows) ? liveRows : []) as Array<{
+        id?: unknown; state?: unknown; application_link_id?: unknown; cycle_number?: unknown; inbound_only?: unknown;
+      }>).filter((row) => !(row.inbound_only === true && row.state === 'eligible'));
 
       if (nonTerminal.length > 1) {
         // Ambiguous: an owner test must never arm a pause-bypass on a guessed
@@ -1724,7 +1773,7 @@ candidatesRouter.post(
         return;
       }
 
-      // Zero non-terminal engagements: a genuinely fresh candidate. Keep the
+      // Zero non-terminal engagements (a waiting round aside): a genuinely fresh candidate. Keep the
       // original rescreen->arm path unchanged.
       const { data: rescreen, error: rescreenError } = await supabase.rpc('request_phone_rescreen', {
         p_candidate_id: candidateId,
@@ -1853,7 +1902,7 @@ candidatesRouter.post(
 
 // Candidate detail incl. latest assessment + session list — viewer and above.
 // Which candidates a caller may open is lib/candidate-scope.ts's rule, which the business-impact list follows too (D-M031-5).
-candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdParamSchema), async (req, res) => {
+candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdParamSchema), async (req, res, next) => {
   let q = supabase
     .from('candidates')
     .select('*')
@@ -1909,11 +1958,16 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
     ? readSessionWordCounts(authorizedId)
     : Promise.resolve(null);
 
-  const { data: sessions } = await supabase
+  const { data: sessions, error: sessionsError } = await supabase
     .from('call_sessions')
     .select('*')
     .eq('candidate_id', req.params.id)
     .order('started_at', { ascending: false });
+  // The page must never say "no calls yet" or "no scorecard" because a read failed (the assessments below too).
+  if (sessionsError) {
+    logDbError('error', 'candidate_sessions_read_failed', sessionsError);
+    return next(new Error('candidate_sessions_read_failed'));
+  }
 
   /**
    * How many words the CANDIDATE said, per session.
@@ -2056,13 +2110,19 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
   // Reviewed / Not reviewed (0171): each session's mark, or null. A failed read leaves `review_mark` off
   // every session, so the page shows no review control rather than a wrong one.
   // The three need only the session ids, so they run together (M045 S13).
-  const [, recordedFacts, sessionMarks] = await Promise.all([
+  // 0269: with them, which open phone interviews wait for their next call (a read only when one is open).
+  const [, recordedFacts, sessionMarks, betweenCalls] = await Promise.all([
     countWords(),
     loadSessionRecordedFacts(sessionIds),
     readPhoneMarks(supabase, sessionIds),
+    sessionsBetweenCalls(supabase, sessions ?? []),
   ]);
   if (sessionMarks === null) logReviewMarksUnavailable('candidate_detail');
-  const { data: assessments } = await assessmentsPromise;
+  const { data: assessments, error: assessmentsError } = await assessmentsPromise;
+  if (assessmentsError) {
+    logDbError('error', 'candidate_assessments_read_failed', assessmentsError);
+    return next(new Error('candidate_assessments_read_failed'));
+  }
   const viewerRole = req.authUser?.appRole;
   const viewerId = req.authUser?.id;
 
@@ -2106,6 +2166,7 @@ candidatesRouter.get('/:id', requireRole('viewer'), validateParams(candidateIdPa
         connected_detected_legs: sessionFacts.connected_detected_legs,
         connected_open_legs: sessionFacts.connected_open_legs,
         ...(sessionMarks ? { review_mark: sessionMarks.get(id) ?? null } : {}),
+        ...(betweenCalls.has(id) ? { between_calls: true } : {}),
       };
     }),
     assessments: assessments ?? [],

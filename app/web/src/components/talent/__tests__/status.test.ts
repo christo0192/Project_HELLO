@@ -281,7 +281,7 @@ describe('engagementReasonLabel', () => {
   });
 
   it('0256: names the four inbound-call reasons in the agreed wording', () => {
-    expect(engagementReasonLabel('inbound_waiting')).toBe('Called in after being closed; waiting for a call request');
+    expect(engagementReasonLabel('inbound_waiting')).toBe('Got in touch after being closed; waiting for a call request');
     expect(engagementReasonLabel('inbound_opted_out')).toBe('Opted out; called in; never dialled');
     expect(engagementReasonLabel('inbound_wrong_person')).toBe('Inbound caller said wrong person');
     expect(engagementReasonLabel('inbound_opt_out')).toBe('Opted out on an inbound call');

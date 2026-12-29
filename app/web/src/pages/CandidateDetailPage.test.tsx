@@ -792,6 +792,18 @@ describe('CandidateDetailPage', () => {
     expect(await screen.findByText('Live call')).toBeInTheDocument();
   });
 
+  it('an interview that waits for its next call (0269) is not live', async () => {
+    mockApi.getCandidate.mockResolvedValue({
+      ...mockCandidateDetail,
+      sessions: [{
+        ...mockCandidateDetail.sessions[0], id: 's-kept', status: 'in_progress', duration_sec: null, between_calls: true,
+      }],
+    });
+    renderDetailPage();
+    await screen.findByText('Jane Doe');
+    expect(screen.queryByText('Live call')).not.toBeInTheDocument();
+  });
+
   it('mounts the Live call panel when a NEW session is inserted while the page is open', async () => {
     // The panel's own "auto-activate on a new session" behaviour: an invite
     // created here, or the dialler placing the call, inserts a call session.
@@ -960,6 +972,57 @@ describe('CandidateDetailPage', () => {
       const card = await screen.findByRole('region', { name: 'Phone screening cycles' });
       const word = await within(card).findByTitle(state);
       expect(word.closest('[data-status-badge]')).toHaveAttribute('data-status-badge', tone);
+    });
+
+    it('N81: says that they are not interested on the call it stops, and nothing otherwise', async () => {
+      const line = 'They said on WhatsApp that they are not interested.';
+      const data = cycleIn('scheduled', null);
+      mockApi.getCandidatePhoneScreenings.mockResolvedValue({ ...data, cycles: data.cycles.map((cycle) => ({ ...cycle, whatsapp_said_no: true as const })) });
+      const { unmount } = renderDetailPage('candidate-1', '?tab=overview');
+      expect(await screen.findByText(line)).toBeInTheDocument();
+      unmount();
+      mockApi.getCandidatePhoneScreenings.mockResolvedValue(data);
+      renderDetailPage('candidate-1', '?tab=overview');
+      await screen.findByRole('list', { name: 'Phone screening cycle history' });
+      expect(screen.queryByText(line)).toBeNull();
+    });
+
+    it('N69: says why a planned call is paused, and nothing when none is', async () => {
+      const held = (whatsapp_hold?: 'no' | 'stop') => {
+        const data = cycleIn('eligible', null);
+        return { ...data, cycles: data.cycles.map((cycle) => ({ ...cycle, ...(whatsapp_hold ? { whatsapp_hold } : {}) })) };
+      };
+      for (const [hold, line] of [
+        ['no', 'Call paused: we asked them on WhatsApp if they are still interested.'],
+        ['stop', 'Call paused: we asked them on WhatsApp if we should stop all calls and messages.'],
+      ] as const) {
+        mockApi.getCandidatePhoneScreenings.mockResolvedValue(held(hold));
+        const { unmount } = renderDetailPage('candidate-1', '?tab=overview');
+        expect(await screen.findByText(line)).toBeInTheDocument();
+        unmount();
+      }
+      mockApi.getCandidatePhoneScreenings.mockResolvedValue(held());
+      renderDetailPage('candidate-1', '?tab=overview');
+      await screen.findByRole('list', { name: 'Phone screening cycle history' });
+      expect(screen.queryByText(/Call paused/)).toBeNull();
+    });
+
+    it('offers a re-screen while a round waits for the candidate to ask for a call, and on no other open round', async () => {
+      const open = (state_reason: string | null) => {
+        const data = cycleIn('eligible', null);
+        return { ...data, cycles: data.cycles.map((cycle) => ({ ...cycle, state_reason })) };
+      };
+      mockApi.getCandidatePhoneScreenings.mockResolvedValue(open('inbound_waiting'));
+      const { unmount } = renderDetailPage('candidate-1', '?tab=overview');
+      expect(await screen.findByRole('button', { name: 'Request re-screen' })).toBeInTheDocument();
+      unmount();
+      for (const reason of [null, 'call_now', 'inbound_opted_out']) {
+        mockApi.getCandidatePhoneScreenings.mockResolvedValue(open(reason));
+        const page = renderDetailPage('candidate-1', '?tab=overview');
+        await screen.findByRole('list', { name: 'Phone screening cycle history' });
+        expect(screen.queryByRole('button', { name: 'Request re-screen' })).toBeNull();
+        page.unmount();
+      }
     });
 
     it('keeps the line about an opted-out candidate in ink: it is a rule, not a state', async () => {

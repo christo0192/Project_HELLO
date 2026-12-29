@@ -397,10 +397,10 @@ describe('VOI-08 assessment eligibility preflight', () => {
   });
 
   // ══════════════════════════════════════════════════════════════════
-  //  7. assessment_done guard — post-scoring terminal_reason transition
+  //  7. A scored session keeps the reason it ended with
   // ══════════════════════════════════════════════════════════════════
 
-  it('transitions terminal_reason to assessment_done after a successful scoring', async () => {
+  it('writes nothing to the session after a successful scoring: the table takes an end reason once', async () => {
     configureTable('call_sessions', ok(sessionRow('completed', 'conversation_complete')));
     configureTable('transcript_turns', ok([]));
     configureTable('roles', ok({ title: 'FE', required_skills: [] }));
@@ -409,39 +409,7 @@ describe('VOI-08 assessment eligibility preflight', () => {
 
     await runAssessment(SESSION_ID);
 
-    // The call_sessions.update with terminal_reason='assessment_done' is
-    // conditioned on the current terminal_reason being 'conversation_complete'.
-    const updateCalls = callsFor('call_sessions', 'update');
-    expect(updateCalls).toHaveLength(1);
-    expect(updateCalls[0].args[0]).toMatchObject({ terminal_reason: 'assessment_done' });
-    // The eq filter confirms the conditional guard.
-    const eqCalls = callsFor('call_sessions', 'eq');
-    const eqArgs = eqCalls.map((c) => c.args);
-    expect(eqArgs).toEqual(
-      expect.arrayContaining([['id', SESSION_ID], ['terminal_reason', 'conversation_complete']]),
-    );
-  });
-
-  it('non-concurrent repeat call is blocked after assessment_done transition', async () => {
-    // First call: eligible (completed + conversation_complete), scores successfully.
-    configureTable('call_sessions', ok(sessionRow('completed', 'conversation_complete')));
-    configureTable('transcript_turns', ok([]));
-    configureTable('roles', ok({ title: 'FE', required_skills: [] }));
-    configureTable('candidates', ok({ name: 'A', parsed: null }));
-    configureTable('assessments', ok({ id: ASSESSMENT_ID }));
-
-    await runAssessment(SESSION_ID);
-    expect(runClaudeJSONWithProvenance).toHaveBeenCalledTimes(1);
-
-    // Second call: session now has terminal_reason='assessment_done'
-    // (simulated by reconfiguring the session row).
-    resetTracking();
-    runClaudeJSONWithProvenance.mockClear();
-    configureTable('call_sessions', ok(sessionRow('completed', 'assessment_done')));
-
-    await expect(runAssessment(SESSION_ID)).rejects.toThrow(ERR_SESSION_NOT_COMPLETED);
-    expect(runClaudeJSONWithProvenance).not.toHaveBeenCalled();
-    expect(fromCalls('assessments')).toBe(0);
+    expect(callsFor('call_sessions', 'update')).toEqual([]);
   });
 
   // ══════════════════════════════════════════════════════════════════
@@ -512,8 +480,7 @@ describe('VOI-08 assessment eligibility preflight', () => {
     // that the block is not set, which this row does not meet.
     expect(callsFor('candidates', 'update')).toHaveLength(1);
     expect(callsFor('candidates', 'is').map((c) => c.args)).toEqual([['decision_use_blocked_at', null]]);
-    // Existing assessment_done behavior preserved.
-    expect(callsFor('call_sessions', 'update')).toHaveLength(1);
+    expect(callsFor('call_sessions', 'update')).toEqual([]);
   });
 
   it('a failed notification-intent insert does not fabricate delivery nor fail scoring', async () => {

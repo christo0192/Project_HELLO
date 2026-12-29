@@ -19,7 +19,7 @@
  * XML is the response body ONLY: it is never logged.
  */
 
-import { CALLBACK_CLIPS, INBOUND_CLIPS, type CallbackAudio, type CallbackClipKey } from './audio.js';
+import { CALLBACK_CLIPS, INBOUND_CLIPS, RING_CLIP, type CallbackAudio, type CallbackClipKey } from './audio.js';
 import { PLIVO_WAITS } from './config.js';
 import type { CallbackGreeting, CallbackSay } from './stores.js';
 
@@ -114,6 +114,15 @@ export function buildInboundBridgeXml(i: InboundBridgeXmlInput): string | null {
     + `<User sipHeaders="HikuAttempt=${i.attemptId.replace(/-/g, '')}" sipAuthUsername="${xmlEscape(i.sipUser)}"`
     + ` sipAuthPassword="${xmlEscape(i.sipPassword)}">`
     + `sip:phone-${i.sessionId}@${xmlEscape(i.sipSubdomain)}.india.sip.livekit.cloud;transport=tcp</User></Dial></Response>`;
+}
+
+/**
+ * Ringing at once, before the call is picked up: without a sign of life the caller's network gives the call up
+ * after about five seconds. Then Plivo asks /inbound-go what comes next. Used only while the clip is usable.
+ */
+export function buildInboundRingXml(ctx: CallbackXmlContext): string {
+  return `<Response><PreAnswer><Play>${xmlEscape(`${ctx.audioBaseUrl}/${RING_CLIP.file}`)}</Play></PreAnswer>`
+    + `<Redirect method="POST">${xmlEscape(`${ctx.baseUrl}/${ctx.key}/inbound-go${PLIVO_WAITS['inbound-go']}`)}</Redirect></Response>`;
 }
 
 /** An unknown caller: the pick-up line, time to answer it, then the approved line. Used only while both clips are usable. */

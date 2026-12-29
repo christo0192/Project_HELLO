@@ -526,6 +526,8 @@ mine: 200, handler ran
   > enabled = true
   > ok = true
   audit resource.read 200 as interviewer
+  function whatsapp_natural_hold {"p_engagement_id":"<engagement:target>","p_now":"<time>"}
+  function whatsapp_said_no {"p_engagement_id":"<engagement:target>"}
   read assessments where session_id in ["<session:target>"] and source eq phone
   read candidates where id eq <candidate:target>
   read phone_appointments where engagement_id in ["<engagement:target>"] and status in ["confirmed","scheduled"]
@@ -964,6 +966,11 @@ own: 200, handler ran
   read job_queue where name in ["ashby.import","ashby.ingestion","ashby.profile","ashby.signal","candidate.questions"]
   read job_queue where name in ["ashby.import","ashby.ingestion","ashby.profile","ashby.signal","candidate.questions"] and status in ["active","delayed","pending"]
 
+## GET /api/integrations/ashby/mission-control/intake
+own: 200, handler ran
+  > delayed = false
+  > ok = true
+
 ## GET /api/integrations/ashby/mission-control/jobs
 own: 403, stopped before the handler
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
@@ -1322,6 +1329,7 @@ own: 200, handler ran
   > legacyBrowserScreeningEnabled = true
   > lexy_bots = true
   > principal = staff
+  > r1 = true
   > role = interviewer
   > serverCandidateList = true
   > userId = <user:interviewer>
@@ -1454,7 +1462,7 @@ own: 200, handler ran
   > enabled = true
   > engagements_by_state = {}
   > identity_holds = 0
-  > inbound = {"bridge":{"agent_name_ok":true,"audience":"pilot","bad_digests":0,"barrier_ms":3000,"deadline_ms":5500,"enabled":false,"honour_halt":false,"inbound_timing_bad":false,"info_calls":false,"livekit_ready":true,"on":false,"pilot_setting_count":0,"signature_ready":false,"sip_ready":false,"unknown_clips":false},"server":{"fly_auth_failing":false,"loop_running":false,"mode":"suspend","pilot_list_age_seconds":null,"settings":"off"}}
+  > inbound = {"bridge":{"agent_name_ok":true,"audience":"pilot","bad_digests":0,"barrier_ms":3000,"deadline_ms":5500,"early_ring":false,"enabled":false,"honour_halt":false,"inbound_timing_bad":false,"info_calls":false,"livekit_ready":true,"on":false,"pilot_setting_count":0,"signature_ready":false,"sip_ready":false,"unknown_clips":false},"server":{"fly_auth_failing":false,"loop_running":false,"mode":"suspend","pilot_list_age_seconds":null,"settings":"off"}}
   > ingress = {"ignored_last_24h":0,"stale_epoch_last_24h":0,"terminal_last_24h":0,"unexpected_event_last_24h":0,"unknown_attempt_last_24h":0}
   > ok = true
   > reasons = ["admission_halted"]
@@ -2394,7 +2402,8 @@ mine: 200, handler ran
   function hiku_pictures_erase_all {}
   function hiku_sessions_erase_all {}
   function mark_ashby_application_links_erased {"p_candidate_id":"<candidate:target>"}
-  insert governance_audit {"action":"data_deleted","actor_id":"<user:interviewer>","actor_type":"recruiter","correlation_id":"<id>","details":{"cascade_count":11,"deleted_entities":["ashby_link_terminated:1","transcript:<candidate:target>","assessment:<candidate:target>","invite:<candidate:target>","session:<candidate:target>","resume:<candidate:target>","ashby_link_erasure_listed:1","hiku_change_log_erased:0","hiku_sessions_erased:0","hiku_pictures_erased:0","candidate:<candidate:target>"],"dsar_id":"<dsar:target>"},"entity_id":"<candidate:target>","entity_type":"candidate","outcome":"success"}
+  function suppress_candidate_phone {"p_actor_id":"<user:interviewer>","p_candidate_id":"<candidate:target>","p_reason":"operator","p_source":"operator"}
+  insert governance_audit {"action":"data_deleted","actor_id":"<user:interviewer>","actor_type":"recruiter","correlation_id":"<id>","details":{"cascade_count":11,"deleted_entities":["ashby_link_terminated:1","transcript:<candidate:target>","assessment:<candidate:target>","invite:<candidate:target>","session:<candidate:target>","resume:<candidate:target>","ashby_link_erasure_listed:1","hiku_change_log_erased:0","hiku_sessions_erased:0","hiku_pictures_erased:0","candidate:<candidate:target>"],"do_not_call":"added","dsar_id":"<dsar:target>"},"entity_id":"<candidate:target>","entity_type":"candidate","outcome":"success"}
   insert governance_audit {"action":"dsar_fulfilled","actor_id":"<user:interviewer>","actor_type":"recruiter","correlation_id":null,"details":{"dsar_id":"<dsar:target>","rejection_reason":null,"status":"fulfilled"},"entity_id":"<candidate:target>","entity_type":"candidate","outcome":"success"}
   read ashby_application_links where candidate_id eq <candidate:target>
   read assessments where candidate_id eq <candidate:target>
@@ -2433,10 +2442,10 @@ nobody: same as other
 
 ## POST /api/dsar/:dsarId/export
 mine: 200, handler ran
-  > data = {"assessments":[{"created_at":"<time>","id":"<r1assessment:target>","metric_results":null,"overall_score":64,"recommendation":"hold","revision":1,"schema_version":1,"scoring_status":"complete","summary":"text","weighted_score_5":null},{"created_at":"<time>","id":"<assessment:target>","metric_results":null,"overall_score":72,"recommendation":"advance","revision":1,"schema_version":1,"scoring_status":"complete","summary":"text","weighted_score_5":null}],"candidate":{"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","email":"text","experience_years":3,"id":"<candidate:target>","name":"text","phone_e164":null,"role_id":"<role:target>","skills":["sales"],"status":"screened"},"exportedAt":"<time>","r1_recordings":[{"attempt_number":1,"bytes":1000,"delete_after":"<time>","duration_ms":1200000,"layout":"combined","recorded_at":"<time>","session_id":"<r1session:target>","status":"ready"}],"recordingDataIncluded":false,"recordings":[],"requestId":"<dsar:target>","resumes":[{"created_at":"<time>","file_name":"resume.pdf","id":"<resume:target>"}],"sessions":[{"duration_sec":1200,"ended_at":"<time>","id":"<r1session:target>","mode":"live","started_at":"<time>","status":"completed"},{"duration_sec":600,"ended_at":"<time>","id":"<session:target>","mode":"live","started_at":"<time>","status":"completed"}],"transcripts":[]}
+  > data = {"assessments":[{"created_at":"<time>","id":"<r1assessment:target>","metric_results":null,"overall_score":64,"recommendation":"hold","revision":1,"schema_version":1,"scoring_status":"complete","summary":"text","weighted_score_5":null},{"created_at":"<time>","id":"<assessment:target>","metric_results":null,"overall_score":72,"recommendation":"advance","revision":1,"schema_version":1,"scoring_status":"complete","summary":"text","weighted_score_5":null}],"candidate":{"consent_at":"<time>","consent_source":"job_application","created_at":"<time>","email":"text","experience_years":3,"id":"<candidate:target>","name":"text","phone_e164":null,"role_id":"<role:target>","skills":["sales"],"status":"screened"},"exportedAt":"<time>","r1_recordings":[{"attempt_number":1,"bytes":1000,"delete_after":"<time>","duration_ms":1200000,"layout":"combined","recorded_at":"<time>","session_id":"<r1session:target>","status":"ready"}],"recordingDataIncluded":false,"recordings":[],"requestId":"<dsar:target>","resumes":[{"created_at":"<time>","file_name":"resume.pdf","id":"<resume:target>","text_extracted":null}],"sessions":[{"duration_sec":1200,"ended_at":"<time>","id":"<r1session:target>","mode":"live","started_at":"<time>","status":"completed"},{"duration_sec":600,"ended_at":"<time>","id":"<session:target>","mode":"live","started_at":"<time>","status":"completed"}],"transcripts":[{"created_at":"<time>","session_id":"<r1session:target>","speaker":"agent","text":"text","turn_index":0},{"created_at":"<time>","session_id":"<r1session:target>","speaker":"candidate","text":"text","turn_index":1},{"created_at":"<time>","session_id":"<session:target>","speaker":"agent","text":"text","turn_index":0},{"created_at":"<time>","session_id":"<session:target>","speaker":"candidate","text":"text","turn_index":1}]}
   audit resource.read 200 as interviewer
-  insert governance_audit {"action":"data_exported","actor_id":"<user:interviewer>","actor_type":"recruiter","correlation_id":null,"details":{"dsar_id":"<dsar:target>","recording_data_included":false},"entity_id":"<candidate:target>","entity_type":"candidate","outcome":"success"}
-  insert governance_audit {"action":"dsar_fulfilled","actor_id":"system","actor_type":"recruiter","correlation_id":null,"details":{"dsar_id":"<dsar:target>","rejection_reason":null,"status":"fulfilled"},"entity_id":"<candidate:target>","entity_type":"candidate","outcome":"success"}
+  insert governance_audit {"action":"data_exported","actor_id":"<user:interviewer>","actor_type":"recruiter","correlation_id":null,"details":{"call_words_included":true,"dsar_id":"<dsar:target>","recording_data_included":false},"entity_id":"<candidate:target>","entity_type":"candidate","outcome":"success"}
+  insert governance_audit {"action":"dsar_fulfilled","actor_id":"<user:interviewer>","actor_type":"recruiter","correlation_id":null,"details":{"dsar_id":"<dsar:target>","rejection_reason":null,"status":"fulfilled"},"entity_id":"<candidate:target>","entity_type":"candidate","outcome":"success"}
   read assessments where candidate_id eq <candidate:target>
   read call_sessions where candidate_id eq <candidate:target>
   read candidate_accent_scores where candidate_id eq <candidate:target>
@@ -2447,10 +2456,10 @@ mine: 200, handler ran
   read interview_round_attempts where round_id in ["<round:target>"]
   read interview_round_recordings where round_id in ["<round:target>"]
   read interview_rounds where candidate_id eq <candidate:target>
-  read resumes where candidate_id eq <candidate:target>
-  read transcript_turns where candidate_id eq <candidate:target>
-  update data_subject_requests {"fulfilled_at":"<time>","request_status":"fulfilled","reviewed_at":"<time>","reviewed_by":"system"} where id eq <dsar:target>
-  update data_subject_requests {"request_status":"in_progress"} where id eq <dsar:target>
+  read resumes where id eq <resume:target>
+  read transcript_turns where session_id in ["<session:target>","<r1session:target>"]
+  update data_subject_requests {"fulfilled_at":"<time>","request_status":"fulfilled","reviewed_at":"<time>","reviewed_by":"<user:interviewer>"} where id eq <dsar:target>
+  update data_subject_requests {"request_status":"in_progress"} where id eq <dsar:target> and request_status eq pending
 other: 403, handler ran
   > error = {"message":"Insufficient permissions","type":"authorization_error"}
   audit rbac.ownership_denied 403 as interviewer

@@ -814,7 +814,8 @@ export function CandidateDetailPage() {
 /**
  * Session statuses that mean a call is set up or running: an invite waiting
  * for the candidate (`created`, `waiting`) or a conversation in progress.
- * `call_sessions.status` vocabulary: status.ts.
+ * `call_sessions.status` vocabulary: status.ts. An open phone interview that
+ * waits for its next call (`between_calls`, 0269) is not running.
  */
 const LIVE_SESSION_STATUSES: ReadonlySet<string> = new Set(["created", "waiting", "in_progress"]);
 
@@ -851,7 +852,9 @@ function useLiveCallRelevant(
   candidateId: string,
   sessions: CandidateDetail["sessions"],
 ): boolean {
-  const payloadLive = sessions.some((session) => LIVE_SESSION_STATUSES.has(session.status));
+  const payloadLive = sessions.some(
+    (session) => LIVE_SESSION_STATUSES.has(session.status) && session.between_calls !== true,
+  );
   const [latched, setLatched] = useState(false);
 
   useEffect(() => {
@@ -971,6 +974,7 @@ function ProfileTab({
                   candidateId={candidate.id}
                   candidateName={candidate.name || undefined}
                   onSessionCompleted={onSessionCompleted}
+                  betweenCallsIds={sessions.filter((s) => s.between_calls === true).map((s) => s.id)}
                 />
               </div>
             )}
@@ -1184,9 +1188,13 @@ function PhoneCycleCard({
     setSlotDialogOpen(false);
     setSelectedSlot(null);
   }, [canSchedule]);
+  // They got in touch after their calls were over and asked for no call yet:
+  // nothing dials that round, so the team can still start one.
+  const waitingForCallRequest = current?.state === "eligible" && current.terminal_at === null
+    && current.state_reason === "inbound_waiting";
   const canRescreen = current != null
-    && current.terminal_at != null
-    && ["completed", "failed", "abandoned_no_answer", "cancelled", "wrong_number"].includes(current.state);
+    && (waitingForCallRequest || (current.terminal_at != null
+      && ["completed", "failed", "abandoned_no_answer", "cancelled", "wrong_number"].includes(current.state)));
   const requiresVerification = current?.state === "wrong_number";
   // M017: cancelled after a second identity mismatch on an Ashby number.
   // Re-screen stays available, with the verify box above it.
@@ -1528,6 +1536,18 @@ function PhoneCycleCard({
                     </span>
                   )}
                 </p>
+                {cycle.whatsapp_said_no && (
+                  <p className="mt-1 text-sm text-ink-secondary">
+                    They said on WhatsApp that they are not interested.
+                  </p>
+                )}
+                {cycle.whatsapp_hold && (
+                  <p className="mt-1 text-sm text-ink-secondary">
+                    {cycle.whatsapp_hold === "stop"
+                      ? "Call paused: we asked them on WhatsApp if we should stop all calls and messages."
+                      : "Call paused: we asked them on WhatsApp if they are still interested."}
+                  </p>
+                )}
               </li>
             ))}
           </ul>

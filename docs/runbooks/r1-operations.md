@@ -197,10 +197,10 @@ Phone tests that stay green and unmodified: `test_phone_gate`,
 gains additive `livekit_host` cases only.
 ### PR-4a (#343) is also the production release of #334
 
-`Deploy (Fly)` decides what to deploy from the merge commit alone
-(`git diff <sha>^ <sha>`), and any change under `app/voice-livekit/` redeploys BOTH
-voice apps, browser and phone, from `main` HEAD, because they share that source
-(`scripts/deploy-fly-workflow.test.mjs` runs that decision against a real commit). The
+`Deploy (Fly)` compares the merge with the commit each app was last deployed from
+(`scripts/deploy-scope.mjs`), and any change under `app/voice-livekit/` that reaches the
+image redeploys BOTH voice apps, browser and phone, because they share that source
+(`scripts/deploy-fly-workflow.test.mjs` runs that decision against real commits). The
 newest commit on `main` that changed `app/voice-livekit/` before PR-4a is `fd40050c`
 (#334, "natural opening, pre-consent scheduling, and Q&A closing": 271 changed lines in
 `agent.py` and 213 in `phone.py`), and it has not been confirmed live. Merging PR-4a
@@ -7183,7 +7183,8 @@ No alert carries a typed value, an id, a URL, a token or a digest.
 | `r1_meet_public_match_limit` | `local_rows_limit`, `search_limit`, `search_unreadable`, `pool_limit`, `pool_applications_limit`, `malformed` | A person too large to decide safely (503, nothing booked): more than 100 local rows, more than 100 Ashby people on the email (`moreDataAvailable`), more than 100 pooled records or 200 applications (migration 0153). Look at the Ashby records of that email; the info line `r1_meet_public_pool` (`records_<n>_applications_<m>`) shows how large matched people are. |
 | `r1_meet_public_unmapped_job` | absent | The application's job has no enabled mapping. Map the job in Mission Control if it should take R1. |
 | `r1_meet_public_ashby_unavailable` | absent | Ashby could not be read and the form answered 503. Check the Ashby key and Ashby's status. |
-| `r1_meet_public_throttle_global` | `lookup` or `book` | The cap of 300 lookups or 40 bookings an hour was hit. Look for abuse before raising anything. |
+| `r1_meet_public_throttle_near` | `lookup` or `book` | A warning: 80 percent of a limit for everyone together is used this hour (240 lookups or 32 bookings). Nobody has been refused yet. At most one line an hour for each server and limit. |
+| `r1_meet_public_throttle_global` | `lookup` or `book` | The cap of 300 lookups or 40 bookings an hour was hit, and visitors are refused until the next full hour (UTC). Look for abuse before raising anything. One line an hour for each server and limit, not one for each refusal. |
 | `r1_meet_public_organizer_mismatch` | Google word | The event's organizer is not Lexy's configured email. Stop the link, then check `R1_MEET_GOOGLE_DEX_EMAIL` and the grant. |
 | `r1_meet_public_meet_not_open` | Google word | The Meet would not read back OPEN with entry point ALL, so the event was deleted. Check the Workspace Meet policy for Lexy's OU. |
 | `r1_meet_public_google_auth_failed` | Google code | Lexy's grant is revoked or refused. Renew it (S03 section). |

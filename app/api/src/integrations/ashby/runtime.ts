@@ -45,9 +45,9 @@ import type { MappingResolver } from './signal-worker.js';
 import type { MaterializationStore, MaterializationMapping } from './materialize.js';
 import type { ReceiptStore, CheckpointStore, EnabledMappingLoader } from './ports.js';
 import type { Queue } from '../../lib/queue/index.js';
-import { classifyScanStatus, resolveScanner } from '../../lib/malware-scanner.js';
+import { classifyScanStatus, resolveScanner, sharedClamScanGate } from '../../lib/malware-scanner.js';
 import { guardUpload, UploadGuardError } from '../../lib/upload-guard.js';
-import { createResumeParserPool, type ResumeParserPool } from '../../lib/resume-parser-pool.js';
+import { createResumeParserPool, parseInScannersPlace, type ResumeParserPool } from '../../lib/resume-parser-pool.js';
 import { fallbackParseResumeText } from '../../lib/resume-fallback.js';
 import { toCandidateColumns, MODEL_STRUCTURER_VERSION } from '../../lib/candidate-phone.js';
 import {
@@ -97,6 +97,23 @@ export function emitResumeModelFallback(
     log.warn('unknown_event', {
       error_category: 'resume_model_fallback',
       error_type: category,
+    });
+  } catch {
+    // Observability must never fail an ingestion.
+  }
+}
+
+/**
+ * Emit ONE line when the model named a callable number that is not in the
+ * resume, so the number was dropped. A fixed code only: never the number, the
+ * text or an id. It exists to be counted: more than a few in a hundred
+ * resumes means the comparison is refusing real numbers and should be looked at.
+ */
+export function emitResumePhoneNotInText(log: ResumeModelFallbackLog = resumeModelFallbackLogger): void {
+  try {
+    log.warn('unknown_event', {
+      error_category: 'resume_phone_not_in_text',
+      error_type: 'number_dropped',
     });
   } catch {
     // Observability must never fail an ingestion.
@@ -220,6 +237,9 @@ export interface CreateAshbyRuntimeOptions {
    */
   modelRunner?: ResumeModelRunner;
 }
+
+/** Longer than the scanner can be held by one shared run and the scans after it (4 minutes). The lease is renewed meanwhile. */
+const PARSER_TURN_WAIT_MS = 300_000;
 
 /** Defensive extraction of a presigned URL from an opaque `file.info` payload. */
 export function extractFileUrl(results: unknown): string | null {
@@ -551,7 +571,11 @@ export function createAshbyRuntime(options: CreateAshbyRuntimeOptions): AshbyRun
   const routing = ashbyRoutingLanesEnabled(process.env)
     ? createAshbyRoutingPorts(supabase, { enabled: true, logger: createLogger('ashby-runtime') })
     : undefined;
-  const parserPool = options.parserPool ?? createResumeParserPool();
+  // Several résumés are ingested at a time, but with one child process at a time: a scan (of all that wait) or a parse.
+  const parserPool = options.parserPool ?? createResumeParserPool({
+    maxConcurrency: 1,
+    parse: parseInScannersPlace(sharedClamScanGate, PARSER_TURN_WAIT_MS),
+  });
   const scanner = resolveScanner();
   const resumeTransport = options.resumeTransport ?? createPinnedHttpsTransport();
   const resolveHost = options.resolveHost ?? defaultResolveHost;
@@ -703,6 +727,7 @@ export function createAshbyRuntime(options: CreateAshbyRuntimeOptions): AshbyRun
         // still true.
         const modelOutcome = await structureResumeWithModelDetailed(parsed.text, modelRunner);
         const modelled = modelOutcome.structured;
+        if (modelOutcome.phoneNotInText) emitResumePhoneNotInText();
 
         // ── TIER 2: the deterministic extractor, run ALWAYS ────────────────
         // Not an else-branch. It is the floor: whatever the regex can find is

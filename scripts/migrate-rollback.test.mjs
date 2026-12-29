@@ -287,6 +287,8 @@ function r1MeetSourceIdsGuard(statements) {
  *   tables: Map<name, Set<columnName>>,
  *   constraints: Set<name>,
  *   indexes: Set<name>,
+ *   plainIndexShape: Map<index, 'table(columns)'>,   plain indexes on columns only
+ *   uniqueShape: Map<constraint, 'table(columns)'>,  named UNIQUE constraints
  *   triggers: Set<name>,
  *   policies: Set<`${table}:${name}`>,
  *   enums: Set<name>,
@@ -300,12 +302,19 @@ function analyzeMigrations(files) {
     constraints: new Set(),
     constraintTypes: new Map(),
     indexes: new Set(),
+    plainIndexShape: new Map(),
+    uniqueShape: new Map(),
     triggers: new Set(),
     policies: new Set(),
     enums: new Set(),
     functions: new Set(),
   };
   const findings = [];
+  /** 'table(a,b)' for a list of bare column names, else null: an expression, a direction or an operator class differs. */
+  const shapeOf = (table, list) => {
+    const columns = list.split(",").map((c) => c.trim().toLowerCase());
+    return table && columns.every((c) => /^[a-z_][a-z0-9_]*$/.test(c)) ? `${table}(${columns.join(",")})` : null;
+  };
 
   const red = (migration, stmt, rule, message) =>
     findings.push({ level: "RED", migration, stmt: stmt.slice(0, 160), rule, message });
@@ -471,6 +480,7 @@ function analyzeMigrations(files) {
         const dropConstraint = /^alter\s+table\b[\s\S]*\bdrop\s+constraint\s+(if\s+exists\s+)?("?[a-z0-9_.-]+"?)/i.exec(stmt);
         if (dropConstraint) {
           const cname = dropConstraint[2].replace(/^"|"$/g, "");
+          model.uniqueShape.delete(cname);
           const guarded = !!dropConstraint[1];
           const ctype = model.constraintTypes.get(cname);
           // 0057 intentionally replaces the historical one-engagement-per-
@@ -531,6 +541,8 @@ function analyzeMigrations(files) {
             const cname = nameMatch[1].replace(/^"|"$/g, "");
             model.constraints.add(cname);
             if (m) model.constraintTypes.set(cname, m[2].replace(/\s+/g, "_"));
+            const unique = /add\s+constraint\s+"?[a-z0-9_.-]+"?\s+unique\s*\(([^()]*)\)\s*;?\s*$/i.exec(stmt);
+            if (unique) model.uniqueShape.set(cname, shapeOf(tblName, unique[1]));
           }
           ok(migration, stmt, "ADD_CONSTRAINT", "additive constraint addition");
           continue;
@@ -567,6 +579,9 @@ function analyzeMigrations(files) {
           model.constraints.add(c[1]);
           model.constraintTypes.set(c[1], c[2].replace(/\s+/g, "_"));
         }
+        for (const c of stmt.matchAll(/\bconstraint\s+([a-z0-9_.]+)\s+unique\s*\(([^()]*)\)\s*(?=[,)])/gi)) {
+          model.uniqueShape.set(c[1], shapeOf(table.name, c[2]));
+        }
         ok(migration, stmt, "CREATE_TABLE", `CREATE TABLE '${table.name}' (additive)`);
         continue;
       }
@@ -585,6 +600,11 @@ function analyzeMigrations(files) {
           if (model.indexes.has(idxName) && !guarded) {
             red(migration, stmt, "DUPLICATE_CREATE_INDEX", `CREATE INDEX '${idxName}' duplicates an existing index without IF NOT EXISTS`);
             continue;
+          }
+          // IF NOT EXISTS keeps the first definition of a name.
+          if (!model.indexes.has(idxName)) {
+            const plain = /^create\s+index\s+(?:if\s+not\s+exists\s+)?"?[a-z0-9_.-]+"?\s+on\s+"?[a-z0-9_.]+"?\s*\(([^()]*)\)\s*;?\s*$/i.exec(stmt.trim());
+            model.plainIndexShape.set(idxName, plain && on ? shapeOf(on.name, plain[1]) : null);
           }
           model.indexes.add(idxName);
         }
@@ -711,7 +731,19 @@ function analyzeMigrations(files) {
               // leave the chain with NO index at all.
               return m !== null && dropPos >= 0 && m.index > dropPos;
             })());
-        if (sanctionedIndexNarrow) {
+        // 0263 drops five plain indexes that repeat the index of a UNIQUE constraint. The constraint is the
+        // proof and it must be in the chain: same table, same columns in the same order, and not dropped
+        // since. Nothing is lost then, neither a guarantee nor a way to look a row up. Exact and
+        // migration-local, like the others.
+        const shape = model.plainIndexShape.get(idxUnqualified) ?? null;
+        const sanctionedDoubleIndex =
+          migration.startsWith("0263_") && guarded &&
+          ["idx_v2_turns_session", "idx_v2_grants_digest", "idx_v2_invites_digest", "idx_v2_appeal_grants_digest", "idx_v2_retention_category"].includes(idxUnqualified) &&
+          /DOUBLE-INDEX SANCTION/.test(sql) &&
+          shape !== null && [...model.uniqueShape.values()].includes(shape);
+        if (sanctionedDoubleIndex) {
+          ok(migration, stmt, "REDUNDANT_DROP_INDEX", `0263 drops '${idxUnqualified}', a repeat of the index of a UNIQUE constraint on ${shape}`);
+        } else if (sanctionedIndexNarrow) {
           ok(migration, stmt, "REPLACEABLE_DROP_INDEX", "0083 sanctioned index-narrow: drop + re-create same name (CREATE follows DROP, carries narrowed predicate; coverage only shrinks)");
         } else if (idxUnqualified && model.indexes.has(idxUnqualified)) {
           red(migration, stmt, "DESTRUCTIVE_DROP_INDEX", `DROP INDEX '${idxName}' removes an index created by an earlier migration; no reverse SQL`);
@@ -1177,6 +1209,42 @@ function runSelfTests() {
     for (const [label, name, sql] of mutants) {
       check(`${label} → RED`, dropIsRed(scan(name, sql)), "expected DESTRUCTIVE_DROP_INDEX");
     }
+  }
+
+  // ── 0263 double indexes: only with the UNIQUE constraint on the same columns in the chain ──
+  {
+    const T = "create table screening_v2.transcript_turns (id uuid primary key, session_id uuid not null, turn_index integer not null, spoken_at timestamptz";
+    const base = ({ index = "create index if not exists idx_v2_turns_session on screening_v2.transcript_turns(session_id, turn_index);", unique = "session_id, turn_index", inline = false, more = "" } = {}) => [
+      { name: "0001_base.sql", sql: `${T}${inline ? `, constraint uq_turns unique (${unique})` : ""});\n${index}\ncreate index if not exists idx_v2_other on screening_v2.transcript_turns(session_id, turn_index);` },
+      { name: "0004_base.sql", sql: `${inline || !unique ? "" : `alter table screening_v2.transcript_turns\n  add constraint uq_turns unique (${unique});`}\n${more}` },
+    ];
+    const MARKER = "-- DOUBLE-INDEX SANCTION: prose only.\n";
+    const DROP = "drop index if exists screening_v2.idx_v2_turns_session;\n";
+    const scan = (chain, name = "0263_x.sql", sql = MARKER + DROP) => runScannerOn([...chain, { name, sql }]);
+    for (const [label, chain] of [["added by ALTER TABLE", base()], ["inside CREATE TABLE", base({ inline: true })]]) {
+      const res = scan(chain);
+      check(`P-0263 double index, constraint ${label} → OK`, res.reds.length === 0 && res.findings.some((f) => f.rule === "REDUNDANT_DROP_INDEX"), JSON.stringify(res.reds.map((r) => r.rule)));
+    }
+    const wrong = [
+      ["no UNIQUE constraint", base({ unique: "" })],
+      ["constraint on fewer columns", base({ unique: "session_id" })],
+      ["constraint on the columns in another order", base({ unique: "turn_index, session_id" })],
+      ["constraint on other columns inside CREATE TABLE", base({ inline: true, unique: "session_id, spoken_at" })],
+      ["the index has a WHERE", base({ index: "create index if not exists idx_v2_turns_session on screening_v2.transcript_turns(session_id, turn_index) where spoken_at is not null;" })],
+      ["the index has a direction", base({ index: "create index if not exists idx_v2_turns_session on screening_v2.transcript_turns(session_id, turn_index desc);" })],
+      ["the index includes a column", base({ index: "create index if not exists idx_v2_turns_session on screening_v2.transcript_turns(session_id, turn_index) include (spoken_at);" })],
+      ["the index is another kind", base({ index: "create index if not exists idx_v2_turns_session on screening_v2.transcript_turns using hash (session_id);", unique: "session_id" })],
+      ["the index is itself unique", base({ index: "create unique index if not exists idx_v2_turns_session on screening_v2.transcript_turns(session_id, turn_index);" })],
+      ["another migration number", base(), "0264_x.sql"],
+      ["another index", base(), "0263_x.sql", MARKER + "drop index if exists screening_v2.idx_v2_other;\n"],
+      ["no marker", base(), "0263_x.sql", DROP],
+      ["no IF EXISTS", base(), "0263_x.sql", MARKER + "drop index screening_v2.idx_v2_turns_session;\n"],
+    ];
+    for (const [label, ...args] of wrong) {
+      check(`N-0263 ${label} → RED`, scan(...args).reds.some((r) => r.rule === "DESTRUCTIVE_DROP_INDEX"), "expected DESTRUCTIVE_DROP_INDEX");
+    }
+    const dropped = scan(base({ more: "alter table screening_v2.transcript_turns drop constraint if exists uq_turns;" }));
+    check("N-0263 the constraint was dropped in between → RED", dropped.reds.some((r) => r.migration.startsWith("0263_") && r.rule === "DESTRUCTIVE_DROP_INDEX"), "expected DESTRUCTIVE_DROP_INDEX");
   }
 
   // ── 0143 (M035 S01) public-booking Ashby ids: exact, comment-proof, ordered ──

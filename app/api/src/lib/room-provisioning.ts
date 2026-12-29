@@ -67,6 +67,7 @@
  */
 
 import { supabase } from './supabase.js';
+import { isNoRow, logDbError } from './db-checked.js';
 import { getCorrelationId } from './correlation.js';
 import { startAuthoritativeRecording } from './recording-egress.js';
 import { transitionSession } from './session-lifecycle.js';
@@ -376,11 +377,23 @@ export async function provisionRoomForCreatedSession(
     // A concurrent exchange may have won the CAS with the SAME deterministic
     // room. Adopt it — never delete the winner's room, and let the invite CAS
     // downstream decide which request actually joins.
-    const { data: current } = await db
+    const { data: current, error: currentError } = await db
       .from('call_sessions')
       .select('status, external_call_id')
       .eq('id', sessionId)
       .single();
+    // Not known is not "moved on": the retryable answer, with the row and the invite left as they are.
+    if (currentError && !isNoRow(currentError)) {
+      logDbError('error', 'room_session_read_failed', currentError);
+      return {
+        ok: false,
+        code: 'provider_failed',
+        roomName,
+        error: new Error('room_session_read_failed'),
+        terminated: false,
+        terminateFailed: false,
+      };
+    }
     if (
       current
       && (current.status === 'waiting' || current.status === 'in_progress')

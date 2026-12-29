@@ -23,6 +23,7 @@
 
 import { Router } from 'express';
 import { supabase } from '../lib/supabase.js';
+import { mustRead } from '../lib/db-checked.js';
 import { validateBody, validateParams, validateQuery } from '../lib/validation.js';
 import { requireRole } from '../lib/rbac.js';
 import { recordAudit } from '../lib/audit.js';
@@ -34,6 +35,7 @@ import {
   exportDSAR,
   deleteDSAR,
   correctDSAR,
+  type DoNotCall,
 } from '../lib/dsar.js';
 import {
   createLegalHold,
@@ -45,6 +47,7 @@ import {
 } from '../lib/retention.js';
 import {
   dsarIdParamSchema,
+  holdIdParamSchema,
   candidateIdParamSchema,
   createDSARBodySchema,
   getDSARQuerySchema,
@@ -71,30 +74,18 @@ import type { Request, Response, NextFunction } from 'express';
 // from the export payload by `lib/dsar.ts`; the correction echo is where it
 // could still leak.
 //
-// ── ONE DELIBERATE EXCEPTION, NAMED RATHER THAN GLOSSED ────────────────────
-// `exportDSAR` also returns `resumes[].text_extracted` — the full extracted
-// resume text — which contains the number verbatim, and more besides. It is
-// NOT redacted here, and that is a decision, not an oversight:
-//
-//   - It is the data subject's own document, included on purpose
-//     (`lib/dsar.ts`: "the full text IS the candidate's data so include it").
-//     An export is a legal deliverable; blanking it to satisfy an internal
-//     projection rule would damage the right it exists to serve, and the
-//     operator running the export is the person who has to hand it over.
-//   - It is free text, not a dial target. Nothing reads it into
-//     `phone_e164`, and the approved-source rule is about what may become
-//     DIALABLE, which this can never be.
-//
-// So an interviewer running an export can still read the number in the
-// resume text. That residual is recorded in the PR handoff rather than
-// hidden behind a comment claiming full coverage. Narrowing it properly
-// means restricting the export endpoints to `admin`, which is an
-// access-control change beyond this PR's scope.
+// `resumes[].text_extracted` holds the whole resume, the number and the home
+// address included, and no other page gives that text to an interviewer. So it
+// is null below admin too. The complete file, the one to hand to the person,
+// is the one an admin runs.
 function redactDSARExport<T>(exportResult: T, role: string | null | undefined): T {
   if (role === 'admin' || exportResult == null) return exportResult;
-  const r = exportResult as unknown as { candidate?: Record<string, unknown> };
-  if (!r.candidate || typeof r.candidate !== 'object') return exportResult;
-  return { ...(r as object), candidate: { ...r.candidate, phone_e164: null } } as T;
+  const r = exportResult as unknown as { candidate?: Record<string, unknown>; resumes?: Record<string, unknown>[] };
+  return {
+    ...(r as object),
+    ...(r.candidate && typeof r.candidate === 'object' ? { candidate: { ...r.candidate, phone_e164: null } } : {}),
+    ...(Array.isArray(r.resumes) ? { resumes: r.resumes.map((one) => ({ ...one, text_extracted: null })) } : {}),
+  } as T;
 }
 
 const PHONE_CORRECTION_FIELDS = new Set(['phone_raw', 'phone_e164']);
@@ -151,6 +142,14 @@ function conflictBody(message: string): Record<string, unknown> {
   };
 }
 
+/** What a refused deletion says about phone calls. Only what is true: see step 0 of deleteDSAR. */
+function callsNote(doNotCall: DoNotCall | undefined): string {
+  if (!doNotCall) return '';
+  return doNotCall === 'no_number'
+    ? ' HIKU has no phone number for this person, so nothing was added to the do-not-call list.'
+    : " This person's phone number is on the do-not-call list, so HIKU plans no more calls to it. A call that is being set up right now can still go out.";
+}
+
 /** Why a deletion was refused, by failure code (409). Every other failure answers 500 and can be run again. */
 const DELETE_REFUSALS: Record<string, string | undefined> = {
   undeletable_records_present:
@@ -169,6 +168,7 @@ const DELETE_REFUSALS: Record<string, string | undefined> = {
 /**
  * Check that the requesting user (if interviewer) owns the given candidate.
  * Admins bypass this check. Returns true if authorized.
+ * A failed read throws (500): it says nothing about who owns the candidate, so it is not recorded as a refusal.
  */
 async function checkCandidateOwnership(
   candidateId: string,
@@ -186,11 +186,11 @@ async function checkCandidateOwnership(
 
   // Interviewer must own the candidate
   if (user.appRole === 'interviewer') {
-    const { data: candidate } = await supabase
+    const candidate = await mustRead('dsar_owner_read_failed', supabase
       .from('candidates')
       .select('owner_id')
       .eq('id', candidateId)
-      .single();
+      .single());
 
     if (!candidate || candidate.owner_id !== user.id) {
       await recordAudit(req, 'rbac.ownership_denied', 403, {
@@ -286,7 +286,7 @@ dsarRouter.get(
       // If include_export=true and status is fulfilled, include export data
       const includeExport = query.include_export === 'true';
       if (includeExport && dsar.requestStatus === 'fulfilled' && dsar.requestType === 'export') {
-        const exportData = await exportDSAR(dsarId);
+        const exportData = await exportDSAR(dsarId, undefined, req.authUser?.id);
         res.json({ data: dsar, export: redactDSARExport(exportData, req.authUser?.appRole) });
         return;
       }
@@ -425,12 +425,20 @@ dsarRouter.post(
       const authorized = await checkCandidateOwnership(dsar.candidateId, req, res);
       if (!authorized) return;
 
-      // Check consent boundary: job_application consent cannot unlock recording/outbound
-      const { data: candidate } = await supabase
+      // A closed request is not opened again by an export. A fulfilled one may be read again.
+      if (dsar.requestStatus === 'rejected' || dsar.requestStatus === 'cancelled') {
+        res.status(400).json({
+          error: { type: 'validation_error', message: 'DSAR request was rejected or cancelled' },
+        });
+        return;
+      }
+
+      // Check consent boundary: job_application consent cannot unlock the recording files
+      const candidate = await mustRead('dsar_consent_read_failed', supabase
         .from('candidates')
         .select('consent_source')
         .eq('id', dsar.candidateId)
-        .single();
+        .single());
 
       if (candidate) {
         const consentSource = candidate.consent_source as string | null;
@@ -440,14 +448,14 @@ dsarRouter.post(
           await recordAudit(req, 'resource.read', 200, {
             metadata: {
               dsar_id: dsarId,
-              note: 'Recording/outbound data excluded: insufficient consent',
+              note: 'Recording files excluded: insufficient consent',
               consent_source: consentSource ?? 'none',
             },
           }).catch(() => {});
         }
       }
 
-      const exportResult = await exportDSAR(dsarId);
+      const exportResult = await exportDSAR(dsarId, undefined, req.authUser?.id);
 
       if (!exportResult) {
         res.status(500).json({
@@ -461,6 +469,7 @@ dsarRouter.post(
           dsar_id: dsarId,
           candidate_id: dsar.candidateId,
           recording_data_included: exportResult.recordingDataIncluded,
+          call_words_included: true,
         },
       }).catch(() => {});
 
@@ -516,7 +525,7 @@ dsarRouter.post(
         res.status(409).json({
           error: {
             type: 'conflict',
-            message: 'Deletion blocked by active legal hold(s)',
+            message: `Deletion blocked by active legal hold(s).${callsNote(result.doNotCall)}`,
             holds: result.blockedByLegalHolds.map(h => ({
               id: h.id,
               hold_reason: h.holdReason,
@@ -535,7 +544,7 @@ dsarRouter.post(
           metadata: { dsar_id: dsarId, candidate_id: dsar.candidateId, code: result.failure!.code },
         }).catch(() => {});
         res.status(409).json({
-          error: { type: 'conflict', message: refusal, code: result.failure!.code, holds: [] },
+          error: { type: 'conflict', message: refusal + callsNote(result.doNotCall), code: result.failure!.code, holds: [] },
         });
         return;
       }
@@ -672,6 +681,7 @@ dsarRouter.post(
 dsarRouter.post(
   '/legal-holds/:holdId/release',
   requireRole('admin'),
+  validateParams(holdIdParamSchema),
   validateBody(releaseLegalHoldBodySchema),
   async (req: Request, res: Response, next: NextFunction) => {
     try {

@@ -84,41 +84,24 @@ export function createPhoneAssessmentHandler(
     // captured before the disconnect and never depends on the recording.
     const partial = payloadPartial(job.payload);
 
-    // 0113 (E4) — CALLBACK-LEG GUARD, before ANY score() call, for EVERY job.
-    // A leg whose attempt is the exact `confirmed_from_attempt_id` of a booked
-    // callback ended because the candidate CONFIRMED a callback: it is a
-    // deferral, not a screening. Scoring it published a provisional reject to
-    // Ashby (consuming the one-per-link scorecard) and the stranded completion
-    // below then terminated an engagement that had to stay `scheduled` for the
-    // slot. The partial-finalize tick already skips these; this is the belt —
-    // it also covers jobs queued before the deploy. It keys on attemptId for
-    // every job, not only `partial`, because payloadPartial reports a fully
-    // covered callback leg as partial=false.
-    //
-    // A read error THROWS (bounded queue retry) rather than scoring on: a
-    // scorecard published to Ashby cannot be retracted, so fail closed.
-    const callbackLeg = await options.client
-      .from('phone_appointments')
-      .select('id')
-      .eq('confirmed_from_attempt_id', attemptId)
-      .maybeSingle();
-    if (callbackLeg.error) throw new Error('phone_assessment_callback_check_failed');
-    if (callbackLeg.data != null) {
-      // Not scored, nothing posted. The session is already finalized (MP3 and
-      // transcript kept); the engagement stays with its callback.
-      return;
-    }
-
-    // 0114 (C2) — SCORE-SUPPRESSION GUARD, after the E4 guard and before ANY
-    // score() call. `phone_attempt_score_suppression` answers non-null for a
+    // 0113 (E4), 0114 (C2): SCORE-SUPPRESSION GUARD, before ANY score() call,
+    // for EVERY job. `phone_attempt_score_suppression` answers non-null for a
     // leg that ended WITHOUT a screening: a booked callback, an in-call
     // callback deferral, or an applied worker-declared `assessment.aborted`
     // carrying this attempt id. Scoring such a leg published a verdict on an
-    // interview that never finished (4352df89, ab6126e0). The stranded sweep's
-    // own abort carries NO attempt id, so a DLQ replay of a stranded session
-    // is not suppressed and still scores (PR-B E5).
+    // interview that never finished (4352df89, ab6126e0), which consumed the
+    // one-per-link Ashby scorecard and terminated an engagement that had to
+    // stay `scheduled` for its slot. The partial-finalize tick already skips
+    // these; this also covers jobs queued before a deploy. The stranded
+    // sweep's own abort carries NO attempt id, so a DLQ replay of a stranded
+    // session is not suppressed and still scores (PR-B E5).
     //
-    // Fail closed, like the guard above: an RPC error THROWS (bounded queue
+    // THE FUNCTION DECIDES ALONE. The handler used to look for the booked
+    // callback itself first; the function's own first answer is that fact.
+    // Since 0269 a time named on a LATER call of an interview does not take
+    // the answers of the earlier calls away, and only the function knows it.
+    //
+    // Fail closed: an RPC error THROWS (bounded queue
     // retry) because a scorecard published to Ashby cannot be retracted. Any
     // non-null answer returns without scoring and without posting; the reason
     // is not logged here (this file renders nothing by package invariant).
@@ -130,13 +113,13 @@ export function createPhoneAssessmentHandler(
       return;
     }
 
-    // 0125 (M013 S02, T06) — ZERO-ANSWER RETRY SAFETY, after both guards and
+    // 0125 (M013 S02, T06) — ZERO-ANSWER RETRY SAFETY, after the guard and
     // before ANY score() call. The relabel below runs AFTER the completion
     // post; if it failed (the job threw), the retry must not score again. So
     // when this session's latest phone assessment is already a measured
     // 0-answer row and the engagement is `completed` (or already relabelled),
     // the only work left is the idempotent relabel: call it and return.
-    // A read error THROWS (bounded queue retry), like the guards above.
+    // A read error THROWS (bounded queue retry), like the guard above.
     const prior = await latestPhoneEvidence(options.client, sessionId);
     if (isZeroAnswer(prior)) {
       const engagement = await engagementOfAttempt(options.client, attemptId);

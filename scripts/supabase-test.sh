@@ -28,6 +28,22 @@ log() { printf '[supabase-ci] %s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 supabase_cli() {
   npx --yes "supabase@${SUPABASE_CLI_VERSION}" --workdir app "$@"
 }
+# The local ports are in the range the system also uses for outgoing connections, so now and then one of them is
+# taken for a moment. Only that is tried again, twice, after a pause; any other failed start, such as a migration
+# that does not apply, fails at once.
+start_supabase() {
+  local attempt output
+  output="$(mktemp)"
+  for attempt in 1 2 3; do
+    if supabase_cli start 2>&1 | tee "$output"; then rm -f "$output"; return 0; fi
+    if [ "$attempt" -eq 3 ] || ! grep -q 'address already in use' "$output"; then break; fi
+    log "A local port was taken; start ${attempt} of 3 failed. Trying again..."
+    supabase_cli stop --no-backup >/dev/null 2>&1 || true
+    sleep "$((attempt * 15))"
+  done
+  rm -f "$output"
+  return 1
+}
 cleanup() {
   supabase_cli stop --no-backup >/dev/null 2>&1 || true
   rm -f "$RESULTS_FILE"
@@ -50,7 +66,7 @@ command -v curl >/dev/null || { log 'ERROR: curl is required.'; exit 1; }
 docker info >/dev/null 2>&1 || { log 'ERROR: Docker is not running.'; exit 1; }
 
 log "Starting local Supabase with CLI ${SUPABASE_CLI_VERSION}..."
-supabase_cli start
+start_supabase
 
 log 'Resetting the database — this also applies config.toml-enabled seed...'
 supabase_cli db reset
@@ -1354,6 +1370,18 @@ fi
 log '0245: PASS - candidate accent scores assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0262: nobody but the server executes a function of screening_v2 (four row-rule helpers excepted), a new
+# function starts closed, and the three functions that empty a table run over the login of the API.
+# =====================================================================
+log '0262: closed rights and bounded deletes assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-closed-rights.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0262 closed rights and bounded deletes assertions FAILED.'
+  exit 1
+fi
+log '0262: PASS - closed rights and bounded deletes assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0232: LiveKit Cloud usage meter - the SIP and WebRTC sums, the start-up seconds, the selfhost exclusion,
 # live and abandoned attempts, the UTC month edge, the settings and livekit_target CHECKs, the posture and a
 # re-apply, in one rolled-back transaction.
@@ -1502,15 +1530,29 @@ log '0255: PASS — the put-back assertions ran against the complete migration c
 # 0256 (M065): a candidate calls in - with inbound off every outbound event gives the same answer and the same
 # rows as without the new lines; who is calling, the decision, the admission, every way an inbound call can end,
 # the counters and the sweeps. 0257: every request on such a screening, and a lost bot. Each with its rollback file.
+# 0265, 0266: a time the caller asks for before the consent line, while our own wait still runs.
 # Self-contained, one rolled-back transaction each.
 # =====================================================================
-log '0256 and 0257: inbound screening assertions...'
+log '0256, 0257, 0265 and 0266: inbound screening assertions...'
 env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m065-inbound.sh 2>&1 | tee -a "$RESULTS_FILE"
 if [ "${PIPESTATUS[0]}" -ne 0 ]; then
-  log 'ERROR: 0256 / 0257 inbound screening assertions FAILED.'
+  log 'ERROR: 0256 / 0257 / 0265 / 0266 inbound screening assertions FAILED.'
   exit 1
 fi
-log '0256 and 0257: PASS — the inbound screening assertions ran against the complete migration chain in supabase-check.'
+log '0256, 0257, 0265 and 0266: PASS — the inbound screening assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0269: no call straight back after a hang-up in the interview - what follows on it, that no answer is lost, the
+# calls they place, book or ask for, the end after three calls, do-not-call; and with the switch off the same
+# answers and rows as without the new lines. On the fixtures of 0257, one rolled-back transaction.
+# =====================================================================
+log '0269: no call straight back, assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m069-drop-rule.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0269 no call straight back assertions FAILED.'
+  exit 1
+fi
+log '0269: PASS — the assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # 0256 (M065), independent assertions, written from the promise and not from the migration: scripted outbound
@@ -1566,6 +1608,17 @@ if [ "${PIPESTATUS[0]}" -ne 0 ]; then
   exit 1
 fi
 log '0257: PASS — the races on an inbound call ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
+# 0269: two things that reach one interview at the same moment, with two real sessions. Its rows are committed too.
+# =====================================================================
+log '0269: races on a hang-up...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-m069-drop-rule.sh race 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0269 races on a hang-up FAILED.'
+  exit 1
+fi
+log '0269: PASS — the races ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
 # M042 part A (0165): the Ashby partner API start function and tables,

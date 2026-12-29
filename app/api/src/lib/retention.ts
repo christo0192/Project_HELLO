@@ -18,6 +18,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { supabase as defaultSupabase } from './supabase.js';
+import { logDbError, mustRead } from './db-checked.js';
 import { env } from './env.js';
 import { egressObjectKey, egressManifestObjectKey } from './recording-egress.js';
 import { createLogger } from './logger.js';
@@ -282,11 +283,11 @@ export async function releaseLegalHold(
   const corrId = correlationId ?? governanceCorrelationId();
 
   // Check current state
-  const { data: existing } = await client
+  const existing = await mustRead('legal_hold_read_failed', client
     .from('legal_holds')
     .select('*')
     .eq('id', holdId)
-    .single();
+    .single());
 
   if (!existing) return null;
   if (existing.released_at) return mapRowToLegalHold(existing); // already released
@@ -914,7 +915,7 @@ export async function eraseRecording(
   if (session.recording_deleted_at) {
     const now = new Date();
     // Existing 'deleted' event? (unique partial index ⇒ at most one).
-    const { data: existingEvent } = await client
+    const { data: existingEvent, error: eventReadErr } = await client
       .from('recording_integrity_events')
       .select('id')
       .eq('session_id', sessionId)
@@ -922,7 +923,7 @@ export async function eraseRecording(
       .limit(1)
       .maybeSingle();
     // Existing success completion audit for this session?
-    const { data: existingAudit } = await client
+    const { data: existingAudit, error: auditReadErr } = await client
       .from('governance_audit')
       .select('id')
       .eq('action', 'erasure_completed')
@@ -930,6 +931,13 @@ export async function eraseRecording(
       .eq('entity_id', sessionId)
       .limit(1)
       .maybeSingle();
+
+    // Not read is not "missing": writing the evidence again on a guess would put a second completion in the
+    // append-only log. The same retryable answer as a failed evidence write.
+    if (eventReadErr || auditReadErr) {
+      logDbError('error', 'erasure_evidence_read_failed', eventReadErr ?? auditReadErr);
+      return { status: 'failed_integrity_event', failure: 'integrity_event_write', correlationId: corrId, objectKey: null };
+    }
 
     if (existingEvent && existingAudit) {
       // Fully converged: idempotent no-op (no duplicate evidence).

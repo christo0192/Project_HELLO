@@ -628,16 +628,18 @@ export const DEFAULT_PARSE_DEFER_SECONDS = 120;
  *
  * SHIPPED IN THE SAME CHANGE AS THE DEFERRAL, deliberately. A deferral is a
  * weakening of a terminal bound, and a weakening whose mitigation lands later
- * is a weakening that ships alone. One hour: a contended CPU or a saturated
- * pool that has not cleared in an hour is not busy, it is broken, and the
- * honest report of a broken parser is a loud failure a human can see.
+ * is a weakening that ships alone. Eight hours, the scanner's own bound: the
+ * parser waits its turn in the scanner's line, and the clock starts when the
+ * job is created, so with one hour a single unlucky wait late in an import of
+ * several hours failed a candidate for good. A parser that is broken is still
+ * reported much sooner, by the five attempts of `defer_ashby_ingestion_parse`.
  *
  * Wall clock rather than a defer counter, for the same reason the scanner's
  * bound is: a counter that gates a control needs a reset lifecycle or it
  * becomes a one-way latch. A deadline derived from the job's own creation
  * resets with every new enqueue and needs no lifecycle at all.
  */
-export const DEFAULT_PARSE_DEFER_DEADLINE_MS = 3_600_000;
+export const DEFAULT_PARSE_DEFER_DEADLINE_MS = 28_800_000;
 
 /** Sanitized reason recorded when a parse deferral outlives its deadline. */
 export const PARSE_DEFER_DEADLINE_REASON = 'parse_defer_deadline';
