@@ -34,6 +34,7 @@ import {
   bookText,
   BUTTON_NOT_INTERESTED,
   BUTTON_YES_CALL_ME,
+  REPLY_CALL_CUT_OFF,
   REPLY_FALLBACK,
   REPLY_HANDOFF,
   REPLY_LATE_YES,
@@ -368,6 +369,8 @@ function renderEnglish(
       return { kind: 'text', body: REPLY_TAP_CLOSED };
     case 'tap_missed':
       return { kind: 'buttons', body: REPLY_TAP_MISSED, buttons: TAP_BUTTONS };
+    case 'call_cut_off':
+      return { kind: 'buttons', body: REPLY_CALL_CUT_OFF, buttons: TAP_BUTTONS };
     case 'tap_lapsed':
       return { kind: 'buttons', body: REPLY_TAP_LAPSED, buttons: TAP_BUTTONS };
     case 'chat_tap':

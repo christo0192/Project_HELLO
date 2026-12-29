@@ -1555,6 +1555,19 @@ fi
 log '0269: PASS — the assertions ran against the complete migration chain in supabase-check.'
 
 # =====================================================================
+# 0270: "Sorry I missed you" after a missed booked call and "Looks like our call got cut off" after a hang-up in the
+# interview: who gets which, once, who gets nothing, and what a press on the button does. On the fixtures of 0269,
+# one rolled-back transaction.
+# =====================================================================
+log '0270: a message after a missed or cut-off call, assertions...'
+env SUPABASE_DB_CONTAINER="$SUPABASE_DB_CONTAINER" bash scripts/test-whatsapp-call-followups.sh 2>&1 | tee -a "$RESULTS_FILE"
+if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+  log 'ERROR: 0270 message after a missed or cut-off call assertions FAILED.'
+  exit 1
+fi
+log '0270: PASS — the assertions ran against the complete migration chain in supabase-check.'
+
+# =====================================================================
 # 0256 (M065), independent assertions, written from the promise and not from the migration: scripted outbound
 # calls compared line by line with a recording from 0254, do-not-call, the state table, who is screened, races
 # and defaults. Self-contained, one rolled-back transaction.

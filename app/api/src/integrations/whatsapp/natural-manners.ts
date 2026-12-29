@@ -3,7 +3,8 @@
  * N51; design 2.5, 2.8). Used only on a turn of natural chat; without one, nothing here runs and every prompt and reply
  * is byte for byte as before.
  *
- *   chat_rule, can_do   two keys of the USER json (the system prompts are full and unchanged)
+ *   staff_facts         what staff wrote wins over a rule that calls the topic unknown
+ *   chat_rule, can_do   keys of the USER json (the system prompts are full and unchanged)
  *   the AI line         a sentence in which she says she is an AI goes, unless a message she has not answered asks who
  *                       or what she is. Asked, she says so plainly: ai-answer.ts sees to that, in every chat
  *   repeats             the same answer again goes after "As I mentioned:", never swapped for "I don't know"; in
@@ -17,7 +18,7 @@ import type { NaturalVoice } from './texts-natural.js';
 import * as draft from './texts-natural-draft.js';
 
 /** The prompt version's last part when `chat_rule` was sent. */
-export const MANNERS_VERSION_SUFFIX = '-n3';
+export const MANNERS_VERSION_SUFFIX = '-n4';
 
 export const CHAT_RULE =
   'Answer every message since your last one in one short reply. A greeting or thanks gets a short friendly line and no '
@@ -27,6 +28,18 @@ export const CHAT_RULE =
   + 'wrote and turns to them, never to a life of yours; never use the same line twice in a chat. Never say that you noted, saved, '
   + 'changed, cancelled, withdrew or passed on anything: only code does that. If they ask for such '
   + 'a thing, use the action that fits; if none does, say that you cannot do it here.';
+
+/**
+ * What staff wrote wins over a general rule that calls a topic "unknown": the rounds of the hiring process stand in the
+ * job text, and rule 5 (Christy) and rule 6 (Lexy) made her say she has no detail. Pay, results and promises stay out.
+ */
+export const STAFF_FACTS_RULE =
+  'What our team wrote in "job", "knowledge", "approved_answers" and (only within "pages_rule") "pages" is yours to tell, also where one of your rules calls the topic "unknown": the '
+  + 'hiring process, how many rounds and which ones, what comes after this step. Look there for each question of theirs, also when it is '
+  + 'worded differently or only hinted at, and open with that fact. Tell the process as it is for everybody, never as something '
+  + 'this candidate has reached or will reach, with no date and no promise that somebody contacts them. Pay, results and selection stay '
+  + 'untold, even when they stand there. Say that you do not have a detail only when it is in none of them, only for that question, and '
+  + 'never after you have answered it. Never guess: what is written neither there nor in the facts about the call or the interview, you do not know.';
 
 /** Turn states in which no call can be offered or set (naturalChatState). */
 const NO_CALL_STATES: ReadonlySet<string> = new Set(['call_done', 'call_ended', 'call_held', 'no', 'late_yes', 'opted_out', 'closed']);
