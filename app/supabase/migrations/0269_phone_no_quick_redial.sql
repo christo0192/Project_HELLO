@@ -96,6 +96,7 @@ $$;
 
 -- Our own calls of one cycle that count in the three. Not: calls they placed, booked or asked for, a call that never got
 -- out (no dial, or the line refused it), and p_except.
+-- In a round the chat opened every call is stamped as asked for, also ours after a drop: there each one counts.
 create or replace function screening_v2.phone_cycle_auto_dials(p_engagement_id uuid, p_except uuid default null)
 returns integer
 language sql
@@ -108,7 +109,7 @@ as $$
    where a.engagement_id = p_engagement_id
      and a.id is distinct from p_except
      and a.kind in ('initial', 'no_answer_retry', 'reconnect')
-     and a.requested_by is null
+     and (a.requested_by is null or screening_v2.whatsapp_own_round(p_engagement_id))
      and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred')
      and not (a.state = 'abandoned' and a.dial_started_at is null and a.answered_at is null)
      and a.outcome_class is distinct from 'provider_error'
@@ -3029,7 +3030,7 @@ begin
     -- This call counts by the outcome it gets below; the row does not have it yet.
     v_drop_used := coalesce(screening_v2.phone_max_dials_per_cycle() > 0
       and screening_v2.phone_cycle_auto_dials(v_eng.id, v_att.id)
-          + case when v_att.kind in ('initial', 'no_answer_retry', 'reconnect') and v_att.requested_by is null
+          + case when v_att.kind in ('initial', 'no_answer_retry', 'reconnect') and (v_att.requested_by is null or screening_v2.whatsapp_own_round(v_eng.id))
                       and v_outcome is distinct from 'provider_error'
                       and not (coalesce(v_outcome in ('cancelled', 'window_closed'), false) and v_att.answered_at is null)
                  then 1 else 0 end >= screening_v2.phone_max_dials_per_cycle(), false)
@@ -4321,7 +4322,7 @@ begin
 end;
 $$;
 
--- whatsapp_tap_press: 0257, line 871.
+-- whatsapp_tap_press: 0268, line 2787.
 create or replace function screening_v2.whatsapp_tap_press(p_thread_id uuid, p_now timestamptz)
 returns text
 language plpgsql
@@ -4470,7 +4471,11 @@ begin
                 and a.kind = any (array['initial', 'no_answer_retry', 'scheduled'])
                 and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred')) >= 2 then
         v_out := 'tomorrow';
-      elsif exists (select 1 from screening_v2.phone_engagements e2
+      -- ▼ 0268 ask guard B
+      -- One automatic call a day, over all applications: not for a call they ask for, while the second one of the day is left.
+      elsif not (screening_v2.whatsapp_natural_on() and screening_v2.whatsapp_day_left(v_eng.id, p_now)) and (
+         exists (select 1 from screening_v2.phone_engagements e2
+      -- ▲ 0268 ask guard B
                       join screening_v2.phone_call_attempts a on a.engagement_id = e2.id
                      where e2.candidate_id = v_eng.candidate_id and e2.id <> v_eng.id
                        and a.ist_date = screening_v2.phone_ist_date(p_now)
@@ -4482,7 +4487,7 @@ begin
                      where c2.phone_e164 = v_cand.phone_e164 and e2.id <> v_eng.id
                        and a.ist_date = screening_v2.phone_ist_date(p_now)
                        and a.kind in ('initial', 'no_answer_retry', 'scheduled')
-                       and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred')) then
+                       and (a.state <> 'abandoned' or a.abandon_reason is distinct from 'infra_deferred'))) then   -- 0268: one more bracket
         v_out := 'tomorrow';
       elsif screening_v2.whatsapp_warm_hold(p_now) then
         v_out := 'soon';
@@ -4835,7 +4840,7 @@ begin
 end;
 $$;
 
--- whatsapp_natural_ack_code: 0261, line 2359.
+-- whatsapp_natural_ack_code: 0268, line 3952.
 create or replace function screening_v2.whatsapp_natural_ack_code(p_thread_id uuid, p_xpp boolean, p_now timestamptz)
 returns text
 language plpgsql
@@ -4856,7 +4861,7 @@ begin
   select * into v_thr from screening_v2.whatsapp_threads where id = p_thread_id;
   select e.* into v_eng from screening_v2.phone_engagements e
    where e.application_link_id = v_thr.application_link_id
-   and not (e.inbound_only and e.terminal_at is null)
+   and not screening_v2.whatsapp_round_hidden(e.id)
    order by e.cycle_number desc, e.created_at desc, e.id desc
    limit 1;
   if v_eng.id is null or v_eng.terminal_at is not null or v_thr.closed_reason is not null
@@ -4890,6 +4895,16 @@ begin
                      where l.id = v_thr.application_link_id and m.status = 'enabled') then
     return 'nat_none';
   end if;
+  -- ▼ 0268 ask ack
+  -- Their calls were over and they wrote: nothing is planned until they ask, so a call is offered, never announced.
+  if screening_v2.whatsapp_round_waiting(v_eng.id) then
+    return case when screening_v2.whatsapp_tap_open(p_thread_id, p_now) and screening_v2.phone_ist_window_open(p_now)
+                     and not screening_v2.whatsapp_warm_hold(p_now) and screening_v2.whatsapp_now_fits(v_eng.id, p_now)
+                     and not coalesce(v_thr.deferral_cycle = v_eng.cycle_number and v_thr.deferred_until > p_now, false)
+                then 'nat_now'
+                when screening_v2.whatsapp_book_on() then 'nat_when' else 'nat_none' end;
+  end if;
+  -- ▲ 0268 ask ack
   if (v_thr.deferral_cycle = v_eng.cycle_number and screening_v2.phone_ist_date(v_thr.deferred_until) > v_today)
      or coalesce(screening_v2.whatsapp_book_gate(
           v_eng.id, 'initial', greatest(p_now, screening_v2.whatsapp_ist_at(p_now, 0, time '20:59'))) = 'wa_deferred',
@@ -4923,7 +4938,8 @@ begin
   end if;
   -- ▲ 0269 drop rule
   if v_eng.state not in ('in_call', 'reconnecting')
-     and (v_n >= 2 or v_other >= 1 or (v_n >= 1 and screening_v2.phone_ist_date(v_eng.next_eligible_at) = v_today + 1)) then
+     -- 0268: a round the chat opened may use the second call of the day (whatsapp_asked_call)
+     and (v_n >= 2 or (v_other >= 1 and not screening_v2.whatsapp_own_round(v_eng.id)) or (v_n >= 1 and screening_v2.phone_ist_date(v_eng.next_eligible_at) = v_today + 1)) then
     return 'tap_tomorrow';
   end if;
   if not screening_v2.phone_ist_window_open(p_now) then
@@ -5231,6 +5247,24 @@ exception when unique_violation then
 end;
 $$;
 
+-- whatsapp_now_fits: 0268, line 186.
+create or replace function screening_v2.whatsapp_now_fits(p_engagement_id uuid, p_now timestamptz)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select screening_v2.whatsapp_day_left(p_engagement_id, p_now) and coalesce((
+    select not (e.state = 'eligible' and e.next_eligible_at > p_now
+                -- ▼ 0269 drop rule
+                -- the wait after a broken-off call ends when they ask
+                and not screening_v2.phone_drop_wait(e.id, p_now)
+                -- ▲ 0269 drop rule
+                and screening_v2.phone_ist_date(e.next_eligible_at) > screening_v2.phone_ist_date(p_now))
+      from screening_v2.phone_engagements e where e.id = p_engagement_id), true);
+$$;
+
 revoke all on function screening_v2.phone_drop_quick_percent() from public, anon, authenticated;
 grant execute on function screening_v2.phone_drop_quick_percent() to service_role;
 revoke all on function screening_v2.phone_drop_position(uuid, integer) from public, anon, authenticated;
@@ -5282,5 +5316,7 @@ revoke all on function screening_v2.commit_phone_question_boundary(uuid, text, i
 grant execute on function screening_v2.commit_phone_question_boundary(uuid, text, integer, text, jsonb, text, timestamptz) to service_role;
 revoke all on function screening_v2.commit_phone_question_boundary_with_coverage(uuid, text, integer, text, jsonb, text[], text, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.commit_phone_question_boundary_with_coverage(uuid, text, integer, text, jsonb, text[], text, timestamptz) to service_role;
+revoke all on function screening_v2.whatsapp_now_fits(uuid, timestamptz) from public, anon, authenticated;
+grant execute on function screening_v2.whatsapp_now_fits(uuid, timestamptz) to service_role;
 
 notify pgrst, 'reload schema';

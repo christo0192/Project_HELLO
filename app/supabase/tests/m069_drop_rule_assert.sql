@@ -582,6 +582,67 @@ begin
     perform _m069.is('D and is kept again', _m069.now_at(e), 'eligible next_day tomorrow');
   end loop;
 
+  -- "Call me now" is offered only while a press is honoured, and nobody is told of a call that does not come
+  for x in select * from (values
+      -- what happened,       offered, the chat's line, the press, a new round
+      ('one early',            true,  'nat_ack',      'stamped',  false),
+      ('one early, evening',   true,  'tap_out_of_hours', 'out_of_hours', false),
+      ('one half way',         true,  'tap_soon',     'in_call',  false),
+      ('two today',            false, 'tap_tomorrow', 'tomorrow', false),
+      ('no answers left',      true,  'nat_none',     'closed',   false),
+      ('line down just now',   false, 'tap_tomorrow', 'soon',     false),
+      ('all asked',            false, 'nat_none',     'closed',   false),
+      ('three calls',          false, 'nat_none',     'closed',   false)) c(what, fits, line, press, round) loop
+    n := n + 1; e := _m069.fx('d' || n, 'eligible', n);
+    w := case when x.what = 'three calls' then _m069.at(2, 7200) when x.what like '%evening' then _m069.at(0, 11.5 * 3600) else _m069.at(0, 7200) end;
+    if x.what = 'one half way' then a := _m069.talk(e, 'initial', w - interval '10 minutes', 6);
+    elsif x.what = 'all asked' then a := _m069.talk(e, 'initial', _m069.at(0), 9);
+    else a := _m069.talk(e, 'initial', _m069.at(0), 3); end if;
+    if x.what = 'three calls' then
+      a := _m069.talk(e, 'initial', _m069.at(1), 3); a := _m069.talk(e, 'initial', _m069.at(2), 3);
+    end if;
+    insert into screening_v2.whatsapp_threads (application_link_id, candidate_id, lane, recipient_sha256, last_inbound_at,
+                                               last_outbound_at, last_activity_at, created_at, updated_at)
+    select g.application_link_id, g.candidate_id, 'warm', screening_v2.sha256_hex(c.phone_e164), w, _m069.at(-1), _m069.at(-1), _m069.at(-1), _m069.at(-1)
+      from screening_v2.phone_engagements g join screening_v2.candidates c on c.id = g.candidate_id where g.id = e returning id into t;
+    if x.what = 'two today' then
+      perform _m069.is('D the second call of the day', screening_v2.whatsapp_tap_press(t, _m069.at(0, 3600)), 'stamped');
+      a := _m069.talk(e, 'initial', _m069.at(0, 3601), 4);
+      update screening_v2.whatsapp_threads set tap_at = null, tap_outcome = null, tap_engagement_id = null where id = t;
+    elsif x.what = 'no answers left' then
+      update screening_v2.phone_engagements set no_answer_attempts = no_answer_limit where id = e;
+    elsif x.what = 'line down just now' then
+      update screening_v2.phone_engagements set state = 'eligible', next_eligible_at = _m069.at(0, 3600) where id = e;
+      r := screening_v2.admit_phone_attempt(e, 'initial', 'm069', 180, _m069.at(0, 7000));
+      update screening_v2.phone_call_attempts set state = 'abandoned', abandon_reason = 'infra_deferred', ended_at = _m069.at(0, 7010),
+             lease_token = null, lease_owner = null where id = (r->>'attempt_id')::uuid;
+      update screening_v2.phone_engagements set state = 'eligible', next_eligible_at = _m069.tomorrow(_m069.at(0)) where id = e;
+    end if;
+    perform _m069.is('D ' || x.what || ': offered, said, pressed, a new round',
+      concat_ws(' ', screening_v2.whatsapp_now_fits(e, w), screening_v2.whatsapp_natural_ack_code(t, false, w), screening_v2.whatsapp_ask_open(t, w)),
+      concat_ws(' ', x.fits, x.line, x.round));
+    perform screening_v2.whatsapp_ask_spent(t, w);
+    perform _m069.chk('D ' || x.what || ': the interview stays open', (_m069.eng(e)).terminal_at is null, _m069.st(e));
+    perform _m069.is('D ' || x.what || ': pressed', screening_v2.whatsapp_tap_press(t, w), x.press);
+    perform _m069.chk('D ' || x.what || ': a call exactly when it was promised',
+      case when x.what = 'one half way' then true else _m069.due(e, w + interval '1 minute') = (x.press = 'stamped') end, _m069.st(e));
+  end loop;
+
+  -- a round the chat opened: every call of it is stamped as asked for, and still the third one is the last
+  n := n + 1; e := _m069.fx('d' || n, 'eligible', n); t := _m069.chat(e);
+  insert into screening_v2.phone_rescreen_requests (application_link_id, candidate_id, predecessor_engagement_id, new_engagement_id, source, reason, request_id)
+  select g.application_link_id, g.candidate_id, _m069.fx('d' || n || 'before', 'eligible', n + 5000), g.id, 'automation', 'candidate_requested', 'wa-ask:' || g.id || ':2'
+    from screening_v2.phone_engagements g where g.id = e;
+  insert into screening_v2.whatsapp_messages (thread_id, recipient_sha256, purpose, reply_code, status, ist_date, created_at, status_at)
+  select t, (select h.recipient_sha256 from screening_v2.whatsapp_threads h where h.id = t), 'reply', 'tap_calling', 'sent', screening_v2.phone_ist_date(_m069.at(0)), greatest(g.created_at, _m069.at(-1)), _m069.at(-1) from screening_v2.phone_engagements g where g.id = e;
+  for i in 0..2 loop
+    perform _m069.chk('D their round: call ' || i + 1 || ' goes out', _m069.due(e, _m069.at(i)), _m069.st(e));
+    a := _m069.talk(e, 'initial', _m069.at(i), 3);
+    perform _m069.is('D their round: stamped', (_m069.att(a)).requested_by, 'wa_tap');
+  end loop;
+  perform _m069.is('D their round ends at three', _m069.marks(e) || ' | ' || _m069.now_at(e), 'next_day next_day done | eligible done closed');
+  perform _m069.chk('D their round is scored', _m069.sweep(e, _m069.at(2, 900)) is not null, _m069.st(e));
+
   -- a promised slot is kept: the wait never reaches past it, no quick call shortly before it, no dial before it
   for x in select * from (values (4, 2, 86400 * 0 + 14400, 'scheduled'), (6, 2, 300 + 540, 'scheduled'), (6, 2, 300 + 660, 'reconnecting'), (4, 2, 86400 * 3, 'scheduled')) c(pos, q, secs, want) loop
     n := n + 1; e := _m069.fx('d' || n, 'eligible', n);
@@ -885,7 +946,8 @@ begin
   foreach i in array array[400, 700, 1900, 7200, 86400, 90000] loop
     o := o || ' ' || screening_v2.phone_due_row_dialable(e, _m069.at(0, i))
            || coalesce(screening_v2.whatsapp_book_check(t, _m069.at(0, i + 3600), false, _m069.at(0, i)), '-')
-           || coalesce(screening_v2.whatsapp_natural_ack_code(t, false, _m069.at(0, i)), '-');
+           || coalesce(screening_v2.whatsapp_natural_ack_code(t, false, _m069.at(0, i)), '-')
+           || screening_v2.whatsapp_now_fits(e, _m069.at(0, i));
   end loop;
   foreach i in array array[1, 2, 3, 4] loop
     begin
