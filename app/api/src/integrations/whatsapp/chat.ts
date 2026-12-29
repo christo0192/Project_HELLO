@@ -60,7 +60,7 @@ import { aiMention, answersNothing, stillAsking, withoutLife } from './small-tal
 import { decidesTheirFit, withdraws } from './natural-undo.js';
 import { saysNoExactTime, takesBack, withoutDoneClaims, withoutNoExactTime } from './one-answer.js';
 import { officeWithoutSource } from './office-place.js';
-import { asSourcesSay, givesWhatNobodyWrote, ownTexts } from './own-words.js';
+import { asSourcesSay, givesThingNobodyWrote, givesWhatNobodyWrote, ownTexts } from './own-words.js';
 import { buttonsDo, CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, STAFF_FACTS_RULE, unansweredOf } from './natural-manners.js';
 import { hinglishTextOf } from './texts-natural-draft.js';
 import { CALL_ASK_STATE, callAskStatus, TAP_RULE_ASK } from './asked-call.js';
@@ -2006,7 +2006,7 @@ async function proposeChatReplyCore(input: ChatInput, deps: ChatDeps, turn: Chat
         ?? (!team && promisesLater(t, approvedText ?? null) ? 'filter_promise' : null) ?? pageCheck(t);
     // N114, natural chat: a city as the place of the office needs a source.
     const places = [p.title, p.description, kText ?? '', approvedText ?? '', ...(p.pages ?? []).map((x) => x.text), ...p.chat.filter((m) => m.from === 'team').map((m) => m.text)].join('\n');
-    const made = (t: string) => (p.natural === null ? null : MADE_UP[givesWhatNobodyWrote(t, [...own.texts, ...CALL_FACTS.map((text) => ({ text, ofJob: false }))]) ?? 'none']);
+    const made = (t: string) => (p.natural === null ? null : MADE_UP[givesWhatNobodyWrote(t, [...own.texts, ...CALL_FACTS.map((text) => ({ text, ofJob: false }))]) ?? (givesThingNobodyWrote(t, own, CALL_FACTS) ? 'length' : 'none')]);
     const placeCheck = (t: string) => baseCheck(t) ?? made(t) ?? (p.natural !== null && officeWithoutSource(t, places) ? 'filter_unapproved_fact' : null)
       ?? (jobs !== undefined && decidesTheirFit(t, p.unanswered) ? 'filter_unapproved_fact' : null);
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).

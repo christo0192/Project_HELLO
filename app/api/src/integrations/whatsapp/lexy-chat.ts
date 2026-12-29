@@ -90,7 +90,7 @@ import { isAiQuestion, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn 
 import { takesBack, withoutDoneClaims } from './one-answer.js';
 import { aiMention, stillAsking, withoutLife } from './small-talk.js';
 import { officeWithoutSource } from './office-place.js';
-import { asSourcesSay, givesWhatNobodyWrote, ownTexts } from './own-words.js';
+import { asSourcesSay, givesThingNobodyWrote, givesWhatNobodyWrote, ownTexts } from './own-words.js';
 import { buttonsDo, CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, STAFF_FACTS_RULE, unansweredOf } from './natural-manners.js';
 
 // ---------------------------------------------------------------------------------------------
@@ -867,7 +867,7 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
         ?? (promisesLater(x, approvedText) ? 'filter_promise' : null) ?? pageCheck(x);
     // N114, natural chat: a city as the place of the office needs a source.
     const places = [p.title, p.description, items.map((i) => i.text).join('\n'), approvedText, ...(p.pages ?? []).map((x) => x.text), ...p.chat.filter((m) => m.from === 'team').map((m) => m.text)].join('\n');
-    const made = (x: string) => (p.natural ? MADE_UP[givesWhatNobodyWrote(x, [...own.texts, ...LEXY_FACTS.map((text) => ({ text, ofJob: false }))]) ?? 'none'] : null);
+    const made = (x: string) => (p.natural ? MADE_UP[givesWhatNobodyWrote(x, [...own.texts, ...LEXY_FACTS.map((text) => ({ text, ofJob: false }))]) ?? (givesThingNobodyWrote(x, own, LEXY_FACTS) ? 'length' : 'none')] : null);
     const placeFilter = (x: string, ctx: LexyFilterContext) => baseFilter(x, ctx) ?? made(x) ?? (p.natural && officeWithoutSource(x, places) ? 'filter_unapproved_fact' : null);
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
     const filter = typeof deps.trace !== 'function' ? placeFilter : (x: string, ctx: LexyFilterContext) => {

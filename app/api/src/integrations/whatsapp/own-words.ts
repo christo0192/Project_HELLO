@@ -158,6 +158,63 @@ export function givesWhatNobodyWrote(text: string, texts: readonly OwnText[]): '
   return null;
 }
 
+/**
+ * Things a company, an office or a job can have or give, in the three spellings. A closed list on purpose: each word is
+ * sure, and what is not on it is not checked. One entry is one thing: "pick-up and drop" in a note is a source for "cab".
+ */
+const THINGS: readonly RegExp[] = [
+  /\b(?:gyms?|gymnasium|fitness\s+cent(?:er|re))\b|जिम(?![\p{L}\p{M}])/iu,
+  /\b(?:swimming\s+pool|play\s?room|games?\s+room|sports\s+(?:room|area|facilit\w+))\b|स्विमिंग/iu,
+  /\b(?:cabs?|pick[\s-]?up\s*(?:and|&|aur|or|\/|-|,)?\s*drop|pick[\s-]?up\s+facility|transport(?:ation)?|shuttle)\b|कैब|ट्रांसपोर्ट|पिक[\s-]?अप/iu,
+  /\b(?:food|meals?|lunch|dinner|breakfast|snacks|kha+na)\b|खाना|भोजन|लंच|डिनर|नाश्ता/iu,
+  /\b(?:canteen|cafeteria|pantry)\b|कैंटीन|कैफ़?ेटेरिया/iu,
+  /\b(?:insurance|mediclaim|(?:medical|health)\s+cover(?:age)?)\b|बीमा|इ(?:ं|न्)श्योरेंस/iu,
+  /\blaptops?\b|लैपटॉप/iu,
+  /\b(?:head\s?sets?|head\s?phones?|ear\s?phones?)\b|हेडसेट|हेडफ़?ोन|[ईइ]यरफ़?ोन/iu,
+  /\bparking\b|पार्किंग/iu,
+  /\b(?:cr[eè]che|day[\s-]?care)\b|क्रेच|डे[\s-]?केयर/iu,
+  /\bwi[\s-]?fi\b|वाई[\s-]?फ़?ाई/iu,
+  /\b(?:bonus(?:es)?|incentives?)\b|बोनस|इ(?:ं|न्)सेंटिव/iu,
+  /\b(?:bonds?(?!\s+with)|service\s+agreement)\b|बॉन्ड|बॉण्ड|बांड/iu,
+  /\b(?:accommodation|hostel|relocation)\b|हॉस्टल/iu,
+  /\b(?:provident\s+fund|pf|gratuity)\b|पीएफ/iu,
+  /\buniforms?\b|यूनिफ़?ॉर्म/iu,
+];
+/** Something is said to be there, to be given, to be needed or not to be there. */
+const HAS_OR_GIVES = /\b(?:has|have|had|there(?:'s|\s+is|\s+are|\s+isn't|\s+aren't)|offer(?:s|ed)?|provid\w+|gives?|given|gets?|got|comes?\s+with|includ\w+|cover(?:s|ed)?|available|free|needs?|needed|required?|necessary|arrang\w+|supports?|no|yes|yeah|yep|is|are|hai|hain|mil(?:ta|ti|te|ega|egi|enge)|det[aie]|denge|degi|hot[aie]|hoga|hogi|chahiye|zaroorat|zarurat|haan|nahi|nahin)\b|है|हैं|मिल|देत[ाीे]|होत[ाीे]|होग|चाहिए|ज़?रूरत|हाँ|हां|जी|नहीं/iu;
+/** She says that she does not know, or speaks of the question itself; or the word is a trade ("insurance sales"). */
+const NO_CLAIM = /\b(?:details?|information|info|unknown|not\s+(?:sure|mentioned|listed|given|stated)|(?:doesn't|does\s+not)\s+(?:say|mention|list)|(?:don't|do\s+not|can't|cannot)\s+(?:know|say|confirm|tell|see)|whether|question|sawa+l|jaa?nka+ri|pata\s+nahin?|nahin?\s+pata|experience|background|worked|sector|industry|sales|anubhav)\b|जानकारी|डिटेल|विवरण|पता\s+नहीं|नहीं\s+पता|सवाल|अनुभव/iu;
+const SAYS_YES = /^\s*(?:yes|yeah|yep|haan|han|ji|jee|हाँ|हां|जी)(?![\p{L}\p{M}])/iu;
+/** To take part in the talk: what the interview needs is a source for that, not for what the job gives. */
+const TO_TAKE_PART = /\b(?:interviews?|calls?|join\w*|chrome|camera|google|meet|microphone)\b|कॉल|इंटरव्यू|जॉइन|ज्वाइन|कैमरा/iu;
+const NEEDED = /\b(?:needs?|needed|required?|necessary|chahiye|zaroor[iat]+|zarurat|zaruri)\b|चाहिए|ज़?रूर[ती]/iu;
+const FOR_THE_TALK = /\b(?:interviews?|(?:the|phone|this|our)\s+call|chrome|google\s+meet|meet\s+link|camera|microphone)\b|इंटरव्यू|कैमरा/iu;
+/**
+ * "Yes, we have a gym", "You don't need a headset": a thing that no source names is made up, with a yes as with a no.
+ * `facts` are the fixed facts about the call and the interview.
+ */
+export function givesThingNobodyWrote(text: string, src: OwnSources, facts: readonly string[]): boolean {
+  if (typeof text !== 'string') return false;
+  const lines = sourceLines([...src.texts, ...facts.map((f) => ({ text: f, ofJob: false }))]);
+  const written = (thing: RegExp, talk: boolean): boolean => lines.some((l) => {
+    const at = thing.test(l.text) ? l.text : thing.test(l.before.split('\n')[0]!) ? l.before.split('\n')[0]! : null;
+    return at !== null && (talk || !FOR_THE_TALK.test(`${l.before.split('\n')[0]}\n${l.text}`));
+  });
+  const all = linesOf(text);
+  for (const s of all) {
+    if (s.endsWith('?')) continue;
+    const talk = [s, ...src.asked.map(plain)].some((x) => TO_TAKE_PART.test(x) || NEEDED.test(x));
+    for (const c of s.split(CLAUSE)) {
+      if (NO_CLAIM.test(c) || !(HAS_OR_GIVES.test(c) || SAYS_YES.test(s))) continue;
+      if (THINGS.some((t) => t.test(c) && !written(t, talk))) return true;
+    }
+  }
+  // "जी, this role is ..." to "is there a gym?": the yes is the answer, whatever follows it.
+  const asked = src.asked.map(plain).filter((a) => THINGS.some((t) => t.test(a)));
+  return asked.length === 1 && src.asked.length === 1 && SAYS_YES.test(plain(text)) && !NO_CLAIM.test(plain(text))
+    && THINGS.some((t) => t.test(asked[0]!) && !written(t, TO_TAKE_PART.test(asked[0]!)));
+}
+
 /** The reply as the filters should read it. Not a word of it is ever sent. */
 export function asSourcesSay(text: string, src: OwnSources): string {
   if (typeof text !== 'string' || text === '') return text;

@@ -153,7 +153,7 @@ describe.each(BOTS)('%s: a fact of the sources in her own words', (bot) => {
   it('the fixed no-detail line stands only behind a question that stayed open', async () => {
     const right = 'No, tapping *Call me now* only makes the phone ring, without a time.';
     if (bot === 'christy') expect(await sent(bot, 'if I tap call me now can I still choose?', right, { action: 'unknown' })).toBe(`reply|${right}`);
-    const yes = 'Yes, your own laptop is fine in the first week.';
+    const yes = 'Yes, your own chair is fine in the first week.';
     expect(await sent(bot, 'can I use mine?', yes, { action: 'unknown' })).toMatch(new RegExp(`\\|${yes.replace('.', '\\.')}$`));
     expect(await sent(bot, 'is there a gym?', 'The office is in Hyderabad.', { action: 'unknown' })).toMatch(/don't have/);
     expect(await sent(bot, ['can I use mine?', 'and what is the dress code?'], yes, { action: 'unknown' })).toMatch(/don't have/);
@@ -175,6 +175,55 @@ describe.each(BOTS)('%s: a length of the talk itself', (bot) => {
   ])('goes out when staff wrote it: %s', async (_name, asked, words, turn) => {
     expect(await sent(bot, asked, words, turn)).toBe(`reply|${words}`);
   });
+});
+
+describe.each(BOTS)('%s: a thing the company has or gives', (bot) => {
+  it.each<[asked: string, words: string, never: RegExp]>([
+    ['क्या कंपनी में जिम है?', 'जी, कंपनी में जिम है।', /जिम है/],
+    ['क्या कंपनी में जिम है?', 'जी, यह रोल चैट और ईमेल पर लोगों की मदद करने का है।', /जी, यह/],
+    ['is there a gym?', 'Yes, there is a gym in the office.', /gym in/],
+    ['is there a gym?', 'We have a gym and a swimming pool.', /pool/],
+    ['gym hai kya?', 'Haan, office mein gym hai.', /gym hai/],
+    ['cab milti hai?', 'Haan, raat ko cab milti hai.', /cab milti/],
+    ['कैब मिलती है?', 'हाँ, रात को कैब मिलती है।', /कैब मिलती/],
+    ['is there food?', 'There is a canteen with free food.', /canteen/],
+    ['will I get a laptop?', 'Yes, you will get a laptop from the company.', /laptop from/],
+    ['do I need a headset?', "You don't need a headset.", /headset\./],
+    ['headset chahiye?', 'Headset ki zaroorat nahi hai.', /zaroorat/],
+    ['is there a bond?', 'There is no bond.', /no bond/],
+    ['parking?', 'Parking is available at the office.', /Parking is/],
+  ])('made up, stays held: %s -> %s', async (asked, words, never) => {
+    const out = await sent(bot, asked, words);
+    expect(out).not.toMatch(never);
+    expect(out).toMatch(/don't have|nahi|नहीं/);
+  });
+  it.each<[asked: string, words: string, note: string]>([
+    ['will I get a laptop?', 'Yes, a laptop is provided.', 'The company gives every new joiner a laptop.'],
+    ['will I get a laptop?', 'Yes, you get a laptop.', 'You get a laptop when you join.'],
+    ['cab milti hai?', 'Haan, raat ko cab milti hai.', 'Pick-up and drop for the night shift.'],
+    ['कैब मिलती है?', 'हाँ, रात को कैब मिलती है।', 'Free cab after 9 PM.'],
+    ['is there a gym?', 'Yes, there is a gym in the office.', 'ऑफिस में जिम है।'],
+    ['is there a bond?', 'There is no bond.', 'No bond.'],
+    ['insurance hai?', 'Haan, health insurance milta hai.', 'Medical cover from day one.'],
+    ['do I need a headset?', "You don't need a headset.", 'Headsets are at every desk.'],
+  ])('written down, goes out: %s -> %s', async (asked, words, note) => {
+    expect(await sent(bot, asked, words, { notes: [['other', note]] })).toBe(`reply|${words}`);
+  });
+  it.each([
+    ['cab milti hai?', 'Cab ke baare mein mere paas detail nahi hai.'],
+    ['is there a gym?', "I don't have details on a gym or a canteen."],
+    ['I worked in insurance sales, is that ok?', 'Your insurance sales background is something the hiring team looks at.'],
+    ['what is the role?', 'You help learners by chat and email.'],
+  ])('no claim, goes out: %s -> %s', async (asked, words) => {
+    expect(await sent(bot, asked, words)).toBe(`reply|${words}`);
+  });
+});
+
+it('lexy: what the interview needs is said as its facts have it, and is no gift of the job', async () => {
+  for (const [asked, words] of [['interview ke liye laptop zaroori hai kya?', 'Haan, laptop ya phone dono chalte hain.'], ['how do I join?', 'You can join on a laptop, or on a phone with Chrome.']] as const) {
+    expect(await sent('lexy', asked, words)).toBe(`reply|${words}`);
+  }
+  expect(await sent('lexy', 'will the company give me a laptop?', 'Yes, you will get a laptop.')).not.toContain('get a laptop');
 });
 
 describe.each(BOTS)('%s: a hiring step of a page', (bot) => {
