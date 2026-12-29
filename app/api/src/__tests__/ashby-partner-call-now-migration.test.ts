@@ -91,11 +91,13 @@ describe('0214 placement', () => {
     // 0257 (requests on an inbound screening) re-declares the press: exactly this body plus marked blocks.
     const relift = withoutBlocks('0257_phone_inbound_requests.sql', FILE, 'partner_press_call_now');
     expect(relift.stripped).toBe(relift.source);
+    // 0268 (a call asked for on WhatsApp) lifts that body again with two marked places (whatsapp-asked-call.test.ts).
+    const again = ['0257_phone_inbound_requests.sql', '0268_whatsapp_ask_for_call.sql'];
     const all = files();
     for (const later of all.slice(all.indexOf(FILE) + 1)) {
       const text = read(`${MIG_DIR}/${later}`);
       const names = Object.keys(ALL)
-        .filter((n) => !(later === '0257_phone_inbound_requests.sql' && n === 'partner_press_call_now'));
+        .filter((n) => !(again.includes(later) && n === 'partner_press_call_now'));
       for (const name of names) expect(text, `${later} ${name}`).not.toContain(`function screening_v2.${name}(`);
     }
   });

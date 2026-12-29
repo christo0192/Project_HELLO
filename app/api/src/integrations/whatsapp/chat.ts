@@ -61,6 +61,7 @@ import { saysNoExactTime, takesBack, withoutDoneClaims, withoutNoExactTime } fro
 import { officeWithoutSource } from './office-place.js';
 import { buttonsDo, CHAT_RULE, christyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
 import { hinglishTextOf } from './texts-natural-draft.js';
+import { CALL_ASK_STATE, callAskStatus, TAP_RULE_ASK } from './asked-call.js';
 import { NATURAL_CALL_DONE_STATUS, NATURAL_CALL_HELD_STATUS } from './texts-natural.js';
 import { timesHoldStatus } from './texts-times.js';
 import {
@@ -412,6 +413,7 @@ export function callStatusFor(lane: 'warm' | 'cold', state: string, tap = false,
   // M066: the claim says the screening call took place (natural-turns.ts); no other path sends this state.
   if (state === 'call_done') return NATURAL_CALL_DONE_STATUS;
   if (state === 'call_held') return NATURAL_CALL_HELD_STATUS;
+  if (state === CALL_ASK_STATE) return callAskStatus(tap);
   return 'No call is planned. Never say or hint that you will call.';
 }
 
@@ -819,7 +821,7 @@ function userPrompt(p: PreparedInput, withoutYes = false): string {
       'reply', 'unknown', ...p.allowed.filter((a) => !(withoutYes && a === 'yes')), ...(p.tap && !withoutYes ? ['now'] : []),
       ...(p.book && !withoutYes ? ['schedule'] : []), ...(website !== null ? ['website'] : []),
     ],
-    ...(p.tap && !withoutYes ? { call_now: TAP_RULE } : {}),
+    ...(p.tap && !withoutYes ? { call_now: p.state === CALL_ASK_STATE ? TAP_RULE_ASK : TAP_RULE } : {}),
     ...(p.book && !withoutYes ? { call_time: BOOK_RULE } : {}),
     ...(asksAboutTime(p.latest) ? { hours: `${formatHour(p.hours.open)} to ${formatHour(p.hours.close)} IST` } : {}),
     ...(answers.length > 0 ? { approved_answers: answers } : {}),

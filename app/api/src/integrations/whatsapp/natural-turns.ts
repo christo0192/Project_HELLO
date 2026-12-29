@@ -10,6 +10,7 @@
  * was being written. It is never settled in another way (N4). `again` means a message is still waiting: the chat
  * loop is woken after the quiet wait.
  */
+import { CALL_ASK_STATE } from './asked-call.js';
 import type { ClaimedChat, ClaimedLexyChat, Json, LexyStore, WhatsappStore } from './store.js';
 
 /** A little over 0260's quiet wait of 4 seconds, so the lease has run out when the loop looks. */
@@ -34,12 +35,13 @@ const again = (r: Json, onAgain: () => void): Json => {
 
 /**
  * Christy's turn state after the screening call, or while an open question of ours holds the call (N25, N26): the
- * model never says she will call (design 2.3).
+ * model never says she will call (design 2.3). After calls that did not reach them she may offer one (0268).
  */
-export function naturalChatState(item: Pick<ClaimedChat, 'natural' | 'call' | 'state'>): string {
+export function naturalChatState(item: Pick<ClaimedChat, 'natural' | 'call' | 'state' | 'ask'>): string {
   if (item.natural !== true) return item.state;
   if (item.call === 'held') return 'call_held';
-  return item.call === 'done' ? 'call_done' : item.call === 'ended' ? 'call_ended' : item.state;
+  if (item.call === 'ended') return item.ask === true ? CALL_ASK_STATE : 'call_ended';
+  return item.call === 'done' ? 'call_done' : item.state;
 }
 
 export function withNaturalTurns(store: WhatsappStore, onAgain: () => void): WhatsappStore {

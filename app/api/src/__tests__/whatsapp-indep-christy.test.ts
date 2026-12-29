@@ -132,7 +132,8 @@ describe.skipIf(!PGLITE_DIR)('Christy, natural chat on, as candidates type', () 
   });
 
   describe('warm, notice with Call me now', () => {
-    for (const t of ['yes', 'haan', 'call me now', 'yes please']) {
+    // "ok" and its like too: our last words were "Would a quick call now work for you?" (0268).
+    for (const t of ['yes', 'haan', 'call me now', 'yes please', 'ok', 'ji', 'theek hai', 'okay']) {
       it(`"${t}": as the button, the phone rings`, scene(TUE, async (s) => {
         const p = await s.asked();
         expect(words(await say(s, p, t))).toEqual([T.CALLING]);
@@ -141,22 +142,18 @@ describe.skipIf(!PGLITE_DIR)('Christy, natural chat on, as candidates type', () 
         expect(s.dialWakes).toBeGreaterThan(0);
       }));
     }
-    for (const t of ['ok', 'ji', 'theek hai', 'okay']) {
-      it(`"${t}": "Shall I call you now?" with the button, not dialled as a tap`, scene(TUE, async (s) => {
-        const p = await s.asked();
-        const out = await say(s, p, t);
-        expect(words(out)).toEqual([T.T19]);
-        expect(last(out).buttons).toEqual(['Call me now']);
-        expect((await s.call(p)).list).not.toBe('tap');
-        await s.taps(p, last(out), 'Call me now');
-        expect(words(await s.wait(5))).toEqual([T.CALLING]);
-        expect((await s.call(p)).list).toBe('tap');
-      }));
-    }
-    it('"ok", then "ok" again: the offer is one question, so the second ok is a yes', scene(TUE, async (s) => {
+    it('"ok", then "ok" again: the first one is the yes, the second needs no answer', scene(TUE, async (s) => {
       const p = await s.asked();
-      await say(s, p, 'ok');
       expect(words(await say(s, p, 'ok'))).toEqual([T.CALLING]);
+      expect(words(await say(s, p, 'ok'))).toEqual([]);
+      expect((await s.call(p)).rings).toBe(true);
+    }));
+    it('the phone rings only after our reply was sent (0268)', scene(TUE, async (s) => {
+      const p = await s.asked();
+      await s.says(p, 'ok');
+      const before = await s.call(p);
+      expect(before.rings).toBe(false);
+      expect(words(await s.wait())).toEqual([T.CALLING]);
       expect((await s.call(p)).rings).toBe(true);
     }));
     it('"no": the list of times, not closed; "no" to the list: T17 with the true end (N10)', scene(TUE, async (s) => {
@@ -769,11 +766,19 @@ describe.skipIf(!PGLITE_DIR)('Christy, natural chat on, as candidates type', () 
       s.advance(7200);
       expect(words(await say(s, p, 'yes'))).toEqual([T.T8]);
     }));
-    it('the calls ran out without an answer: "yes" on warm is T18, no promise', scene(TUE, async (s) => {
+    it('the calls ran out without an answer: "yes" on warm is offered a call, which alone rings nobody; "ok" to it does (0268)', scene(TUE, async (s) => {
       const p = await plain(s);
       await s.screened(p, 'abandoned_no_answer');
       s.advance(3600);
-      expect(words(await say(s, p, 'yes'))).toEqual([T.T18]);
+      const out = await say(s, p, 'yes');
+      expect(words(out)).toEqual([T.T19]);
+      expect(last(out).buttons).toEqual(['Call me now']);
+      const round = await s.newRound(p);
+      expect(round.eng).not.toBe(p.eng);
+      await neverRings(s, p);
+      await neverRings(s, round);
+      expect(words(await say(s, round, 'ok'))).toEqual([T.CALLING]);
+      expect(await s.call(round)).toEqual({ list: 'tap', gate: 'ok', admit: 'ok', rings: true });
       await neverRings(s, p);
     }));
     it('missed a call: "sorry i missed your call, call me again" gets an answer', scene(TUE, async (s) => {

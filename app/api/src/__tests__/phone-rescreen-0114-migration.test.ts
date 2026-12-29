@@ -120,7 +120,8 @@ describe('0114 §7 — ownership and lift source', () => {
     expect(relift.stripped).toBe(relift.source);
     const declaring = readdirSync(MIGRATIONS_DIR)
       .filter((f) => /^\d{4}_.*\.sql$/.test(f)
-        && f !== '0114_phone_outcome_integrity.sql' && f !== '0257_phone_inbound_requests.sql')
+        // 0268 (a call the candidate asks for): the 0257 body with the limit of three changed (whatsapp-asked-call.test.ts).
+        && f !== '0114_phone_outcome_integrity.sql' && f !== '0257_phone_inbound_requests.sql' && f !== '0268_whatsapp_ask_for_call.sql')
       .sort()
       .filter((f) =>
         /function screening_v2\.request_phone_rescreen\b/.test(readFileSync(MIGRATIONS_DIR + f, 'utf8')),

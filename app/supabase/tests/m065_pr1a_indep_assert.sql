@@ -2008,8 +2008,9 @@ begin
     e := _m5i.mk('g5d' || k, k);
     update screening_v2.phone_engagements set id = id where id = e;
     insert into screening_v2.phone_engagements (id, application_link_id, candidate_id, role_id, cycle_number, state, terminal_at, created_at, updated_at)
-    select _m5i.id('c3', k), application_link_id, candidate_id, role_id, 3, k, _m5i.ist(-2, 12, 0), _m5i.ist(-5, 9, 0), _m5i.ist(-2, 12, 0) from screening_v2.phone_engagements where id = e;
-    perform _m5i.heard(k || ' in the third cycle', 'g5e' || k, _m5i.phone('g5d' || k), t);
+    -- since 0268 the limit of three is for our own calls: whoever rings in is stopped by the technical end (50) only
+    select _m5i.id('c3', k), application_link_id, candidate_id, role_id, 50, k, _m5i.ist(-2, 12, 0), _m5i.ist(-5, 9, 0), _m5i.ist(-2, 12, 0) from screening_v2.phone_engagements where id = e;
+    perform _m5i.heard(k || ' in the last cycle', 'g5e' || k, _m5i.phone('g5d' || k), t);
   end loop;
 end $q$);
 

@@ -229,8 +229,14 @@ describe('0186: coupled to the admission function (0130)', () => {
     // phone-routing-migration.test.ts strips both back to 0199 / 0186 byte for byte.
     // 0256 (a candidate calls in) re-declares it as the 0208 body plus one marked block: a cycle opened by an
     // inbound call is refused, and phone_due_row_dialable leaves it out in its own marked block.
+    // 0268 (a call the candidate asks for) re-declares it as the 0256 body with one condition more on guard B: a call they
+    // asked for in the chat goes out while the second call of the day is left. phone_due_row_dialable has the same condition
+    // in the same file; whatsapp-asked-call.test.ts pins both.
     expect(redeclaring, 'admit_phone_attempt changed: re-derive list_phone_due')
-      .toEqual(['0199_phone_dial_limit.sql', '0208_phone_routing_lanes.sql', '0256_phone_inbound_screening.sql']);
+      .toEqual(['0199_phone_dial_limit.sql', '0208_phone_routing_lanes.sql', '0256_phone_inbound_screening.sql', '0268_whatsapp_ask_for_call.sql']);
+    const asked = 'screening_v2.whatsapp_asked_call(X, p_now) and screening_v2.whatsapp_day_left(X, p_now)';
+    expect(functionBody('admit_phone_attempt')).toContain(asked.replaceAll('X', 'p_engagement_id'));
+    expect(functionBody('phone_due_row_dialable')).toContain(asked.replaceAll('X', 'e.id'));
     const body = (sql: string): string => {
       const start = sql.indexOf('create or replace function screening_v2.admit_phone_attempt(');
       return sql.slice(start, sql.indexOf('\n$$;\n', start));
@@ -327,8 +333,10 @@ describe('0186: coupled to the admission function (0130)', () => {
   });
 
   it('Guard B (dialled today): line-scoped, only for initial and no_answer_retry (scheduled and reconnect exempt)', () => {
+    // 0268: a call they asked for in the chat passes while the second call of the day is left; everything else as before.
     expect(admit).toContain(
-      "if p_kind in ('initial','no_answer_retry') then select e.candidate_id into v_hit_candidate",
+      "if p_kind in ('initial','no_answer_retry') and not (screening_v2.whatsapp_asked_call(p_engagement_id, p_now)" +
+        ' and screening_v2.whatsapp_day_left(p_engagement_id, p_now)) then select e.candidate_id into v_hit_candidate',
     );
     expect(admit).toContain("and a.kind in ('initial','no_answer_retry','scheduled')");
     // An eligible engagement is exactly the initial / no_answer_retry kinds (dueAttemptKind).

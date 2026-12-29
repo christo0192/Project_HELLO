@@ -61,6 +61,8 @@ export interface ClaimedChat {
   hinglish?: boolean;
   /** M066: the application's newest screening call: live, done (it took place), ended (closed otherwise), none. */
   call?: string | null;
+  /** 0268: their calls are over (`call` is then 'ended'), and they can have one now or at a time they choose. */
+  ask?: boolean;
   /** M066: the hash of the candidate's newest message, for the ticks. */
   mid_sha?: string | null;
   /** M066 (N44): "Shall I call you on <day> at <time>?" is still open on this thread. */
