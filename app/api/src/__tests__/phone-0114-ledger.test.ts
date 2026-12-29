@@ -93,24 +93,26 @@ describe('0114 §2 — ownership and placement', () => {
     // 0265 and 0266 (a caller's own time) re-declare schedule_phone_appointment and confirm_candidate_voice_callback from
     // 0257 plus marked blocks, so they sit first.
     // 0268 (a call the candidate asks for on WhatsApp) re-declares admit, the due row and the re-screen with marked places, so it sits first.
-    expect(PHONE_MIGRATIONS[0].name).toBe('0268');
-    expect(PHONE_MIGRATIONS[1].name).toBe('0266');
-    expect(PHONE_MIGRATIONS[2].name).toBe('0265');
-    expect(PHONE_MIGRATIONS[3].name).toBe('0257');
-    expect(PHONE_MIGRATIONS[4].name).toBe('0256');
-    expect(PHONE_MIGRATIONS[5].name).toBe('0255');
-    expect(PHONE_MIGRATIONS[6].name).toBe('0254');
-    expect(PHONE_MIGRATIONS[7].name).toBe('0252');
-    expect(PHONE_MIGRATIONS[8].name).toBe('0246');
-    expect(PHONE_MIGRATIONS[9].name).toBe('0215');
-    expect(PHONE_MIGRATIONS[10].name).toBe('0212');
-    expect(PHONE_MIGRATIONS[11].name).toBe('0208');
-    expect(PHONE_MIGRATIONS[12].name).toBe('0199');
-    expect(PHONE_MIGRATIONS[13].name).toBe('0195');
-    expect(PHONE_MIGRATIONS[14].name).toBe('0168');
-    expect(PHONE_MIGRATIONS[15].name).toBe('0130');
-    expect(PHONE_MIGRATIONS[16].name).toBe('0125');
-    expect(PHONE_MIGRATIONS[17].name).toBe('0114');
+    // 0269 (no call straight back after a hang-up) re-declares several of these bodies plus marked blocks, so it sits first.
+    expect(PHONE_MIGRATIONS[0].name).toBe('0269');
+    expect(PHONE_MIGRATIONS[1].name).toBe('0268');
+    expect(PHONE_MIGRATIONS[2].name).toBe('0266');
+    expect(PHONE_MIGRATIONS[3].name).toBe('0265');
+    expect(PHONE_MIGRATIONS[4].name).toBe('0257');
+    expect(PHONE_MIGRATIONS[5].name).toBe('0256');
+    expect(PHONE_MIGRATIONS[6].name).toBe('0255');
+    expect(PHONE_MIGRATIONS[7].name).toBe('0254');
+    expect(PHONE_MIGRATIONS[8].name).toBe('0252');
+    expect(PHONE_MIGRATIONS[9].name).toBe('0246');
+    expect(PHONE_MIGRATIONS[10].name).toBe('0215');
+    expect(PHONE_MIGRATIONS[11].name).toBe('0212');
+    expect(PHONE_MIGRATIONS[12].name).toBe('0208');
+    expect(PHONE_MIGRATIONS[13].name).toBe('0199');
+    expect(PHONE_MIGRATIONS[14].name).toBe('0195');
+    expect(PHONE_MIGRATIONS[15].name).toBe('0168');
+    expect(PHONE_MIGRATIONS[16].name).toBe('0130');
+    expect(PHONE_MIGRATIONS[17].name).toBe('0125');
+    expect(PHONE_MIGRATIONS[18].name).toBe('0114');
     expect(functionBody('apply_phone_event')).toContain('-- ▼ 0114 C1-b');
     expect(functionBody('enforce_phone_engagement_transition')).toContain(
       '-- ▼ 0114 C2 late-score exception',

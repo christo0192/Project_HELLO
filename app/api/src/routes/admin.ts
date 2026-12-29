@@ -47,6 +47,7 @@ import {
   funnelSummaryQuerySchema,
 } from '../schemas/funnel.js';
 import { readLiveKitUsage } from '../lib/livekit-usage.js';
+import { sessionsBetweenCalls } from '../lib/phone-session-between-calls.js';
 
 export const adminRouter = Router();
 
@@ -106,7 +107,7 @@ adminRouter.get('/sessions', validateQuery(adminSessionListQuerySchema), async (
     const offset = req.query.offset as unknown as number;
     let q = supabase
       .from('call_sessions')
-      .select('id, candidate_id, role_id, status, updated_at, started_at, ended_at')
+      .select('id, candidate_id, role_id, status, updated_at, started_at, ended_at, phone_engagement_id')
       .order('updated_at', { ascending: false })
       .order('id', { ascending: true });
     if (req.query.status) {
@@ -116,6 +117,7 @@ adminRouter.get('/sessions', validateQuery(adminSessionListQuerySchema), async (
     if (error) return next(new Error('failed to list sessions'));
 
     const rows = data ?? [];
+    const betweenCalls = await sessionsBetweenCalls(supabase, rows.slice(0, limit));
     const sessions = rows.slice(0, limit).map((r) => {
       const row = r as typeof r & { created_at?: string | null };
       return {
@@ -126,6 +128,7 @@ adminRouter.get('/sessions', validateQuery(adminSessionListQuerySchema), async (
         created_at: row.updated_at ?? row.created_at,
         started_at: row.started_at,
         ended_at: row.ended_at,
+        ...(betweenCalls.has(row.id) ? { between_calls: true } : {}),
       };
     });
     res.json({ sessions, truncated: rows.length > limit });

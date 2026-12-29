@@ -5,6 +5,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { withoutDropRule } from './phone-migration.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const supabaseDir = path.resolve(here, '../../../../supabase');
@@ -58,7 +59,8 @@ export function withoutBlocks(file: string, base: string, fn: string): { strippe
 /** What is wrong with the newest declaration of `fn`, or null. */
 export function markerProblem(files: readonly SqlFile[], fn: string, hunks: Readonly<Record<string, readonly string[]>>): string | null {
   const { name, body } = newest(files, fn);
-  const have = blocksOf(body);
+  // One block of 0269 stands between two marks of 0265.
+  const have = blocksOf(withoutDropRule(body));
   const want = hunks[fn]!;
   if (have.length !== want.length || want.some((text, i) => text !== have[i])) {
     return `${fn} in ${name}: ${HOW_TO_FIX}`;

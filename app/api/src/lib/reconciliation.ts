@@ -489,6 +489,7 @@ export async function getReconciliationLog(
 /**
  * Detect sessions stuck in non-terminal states past configurable timeouts.
  * Uses the stuck_sessions() DB function.
+ * Nothing calls this today: before it is wired up, leave out the interviews that screening_v2.phone_drop_session_held (0269) keeps open for a later call.
  */
 async function detectStuckSessions(
   runId: string,

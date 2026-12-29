@@ -203,6 +203,10 @@
 # two ways the team starts a round,
 # each pinned on a word its earlier body does not have. Appended at the end only.
 #
+# 0269 (no call straight back after a hang-up). It re-declares functions of 0086 to 0268, each with marked blocks and pinned
+# on the number in its marks; no earlier body contains it. Its helpers are new, pinned on a word of their own body.
+# Appended at the end only.
+#
 # It issues ONE SELECT for the whole list (pg_get_functiondef of to_regprocedure), so a function the
 # database does not have is a row that says so and does not hide the others: that is what "fails the
 # regprocedure cast" means in the notes above. No PII is queried or printed.
@@ -419,6 +423,35 @@ CHECKS=(
   "screening_v2.stamp_phone_attempt_dial(uuid,uuid,uuid,timestamptz)|whatsapp_own_round"
   "screening_v2.partner_press_call_now(uuid,uuid,timestamptz)|converted_inbound_only"
   "screening_v2.request_phone_rescreen(uuid,text,text,text,uuid,timestamptz)|phone_outbound_cycles"
+  "screening_v2.phone_drop_quick_percent()|drop_quick_percent"
+  "screening_v2.phone_drop_position(uuid,integer)|question_count"
+  "screening_v2.phone_cycle_auto_dials(uuid,uuid,text)|requested_by"
+  "screening_v2.phone_drop_earlier(uuid,uuid)|drop_rule"
+  "screening_v2.phone_drop_session_held(uuid,uuid,timestamptz)|5 days"
+  "screening_v2.phone_drop_recording_waits(uuid,timestamptz)|2 hours"
+  "screening_v2.phone_session_gate_stale(uuid,timestamptz)|drop_rule"
+  "screening_v2.phone_drop_wait(uuid,timestamptz)|infra_deferred"
+  "screening_v2.phone_drop_nothing_left(uuid,timestamptz)|question_count"
+  "screening_v2.phone_drop_over(uuid)|drop_rule"
+  "screening_v2.phone_attempt_score_suppression(uuid)|0269 drop"
+  "screening_v2.phone_session_callback_leg(uuid)|0269 drop"
+  "screening_v2.get_phone_assessment_state(uuid)|0269 drop"
+  "screening_v2.finalize_phone_partial_sessions(integer,integer,timestamptz)|0269 drop"
+  "screening_v2.sweep_phone_stranded_recordings(integer,integer,timestamptz)|0269 drop"
+  "screening_v2.work_probe_phone(timestamptz,jsonb)|0269 drop"
+  "screening_v2.reclaim_phone_attempt_leases(integer,timestamptz)|0269 drop"
+  "screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)|0269 drop"
+  "screening_v2.confirm_candidate_voice_callback(uuid,timestamptz,timestamptz)|0269 drop"
+  "screening_v2.schedule_phone_appointment(uuid,timestamptz,timestamptz,text,uuid,integer,timestamptz)|0269 drop"
+  "screening_v2.phone_callback_press(uuid,timestamptz)|0269 drop"
+  "screening_v2.stamp_phone_attempt_dial(uuid,uuid,uuid,timestamptz)|0269 drop"
+  "screening_v2.whatsapp_tap_press(uuid,timestamptz)|0269 drop"
+  "screening_v2.whatsapp_tap_followups(timestamptz,integer)|0269 drop"
+  "screening_v2.whatsapp_book_check(uuid,timestamptz,boolean,timestamptz)|0269 drop"
+  "screening_v2.whatsapp_natural_ack_code(uuid,boolean,timestamptz)|0269 drop"
+  "screening_v2.commit_phone_question_boundary(uuid,text,integer,text,jsonb,text,timestamptz)|0269 drop"
+  "screening_v2.commit_phone_question_boundary_with_coverage(uuid,text,integer,text,jsonb,text[],text,timestamptz)|0269 drop"
+  "screening_v2.whatsapp_now_fits(uuid,timestamptz)|0269 drop"
 )
 
 if [ -n "${SUPABASE_DB_URL:-}" ]; then

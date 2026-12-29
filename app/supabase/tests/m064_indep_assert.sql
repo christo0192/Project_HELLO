@@ -2692,9 +2692,11 @@ declare
   -- 0254 re-declares apply_phone_event as the 0252 body plus four blocks marked `0254 opt-out` (the
   -- opt-out before consent, phone_optout_pre_consent_assert.sql); they are cut first, so the 0252
   -- hunk-strip below still compares the 0252 body with 0195.
-  -- The blocks 0256 (a candidate calls in) adds, marked `M065 inbound`, are cut before those.
+  -- The blocks 0256 (a candidate calls in) adds, marked `M065 inbound`, are cut before those, and before them the
+  -- blocks 0269 (no call straight back after a hang-up) adds, marked `0269 drop rule` (m069_drop_rule_assert.sql).
   v_live text := _mi.strip_hunks(
-                   (select regexp_replace(prosrc, '[ ]*?-- ▼ M065 inbound.*?-- ▲ M065 inbound[^\n]*\n', '', 'g')
+                   (select regexp_replace(regexp_replace(prosrc, '^[ ]*-- ▼ 0269 drop rule\n(?:(?!▲)[\s\S])*?-- ▲ 0269 drop rule\n', '', 'gn'),
+                                          '[ ]*?-- ▼ M065 inbound.*?-- ▲ M065 inbound[^\n]*\n', '', 'g')
                       from pg_proc where oid = 'screening_v2.apply_phone_event(text,text,uuid,uuid,text,integer,jsonb,timestamptz)'::regprocedure),
                    '-- ▼ 0254 opt-out', '-- ▲ 0254 opt-out');
   v_copy text := (select prosrc from pg_proc where oid = '_mi.apply_0195(text,text,uuid,uuid,text,integer,jsonb,timestamptz)'::regprocedure);

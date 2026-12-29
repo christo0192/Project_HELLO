@@ -27528,6 +27528,9 @@ components:
       type: object
       required: [id, candidate_id, role_id, mode, provider, status, started_at]
       properties:
+        between_calls:
+          type: boolean
+          description: True for an open phone interview with nobody on the line, waiting for its next call. Absent otherwise.
         candidate_words:
           type: integer
           minimum: 0
@@ -32181,6 +32184,9 @@ components:
           type: string
           format: date-time
           nullable: true
+        between_calls:
+          type: boolean
+          description: True for an open phone interview with nobody on the line, waiting for its next call. Absent otherwise.
       additionalProperties: false
 
     AdminSessionListResponse:
