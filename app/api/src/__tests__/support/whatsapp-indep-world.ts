@@ -575,6 +575,11 @@ export class Scene {
     if (state === 'abandoned_no_answer') await this.w.db.query(`update screening_v2.phone_engagements set state = 'dialing' where id = $1`, [p.eng]);
     await this.w.db.query(`update screening_v2.phone_engagements set state = $2, terminal_at = $3, updated_at = $3 where id = $1`, [p.eng, state, this.now.toISOString()]);
   }
+  /** The same person on the newest round of the application (a message after the calls are over opens one, 0268). */
+  async newRound(p: Person): Promise<Person> {
+    const r = await this.one('select id from screening_v2.phone_engagements where application_link_id = $1 order by cycle_number desc limit 1', [p.link]);
+    return { ...p, eng: String(r.id) };
+  }
   /** A call that nobody answered, `minutesAgo` ago. */
   async missedCall(p: Person, minutesAgo = 5): Promise<void> {
     const at = new Date(this.now.getTime() - minutesAgo * 60_000).toISOString();

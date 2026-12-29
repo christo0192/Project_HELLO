@@ -4008,6 +4008,13 @@ begin
     perform _wn.quiet();
   end loop;
 
+  -- a round of ours, "I'll call you" lost today: the dialler leaves it for today, the team's Call now does not wait
+  d := d + 4; e := _wn.a_warm('wn-s41x1', '41951', d); perform _wn.say(e, 'ok', _wn.at(d + 1, 10)); perform _wn.beat(_wn.at(d + 1, 10)); perform _wn.settle_as(e, 'failed', 'other', _wn.at(d + 1, 10));
+  r := _wn.now_is(e, _wn.at(d + 1, 20)); perform _wn.ok(s, 'call_now/lost_reply/left_today', r ->> 'rings' <> 'ok', r::text);
+  q := _wn.ta_calls(e, _wn.at(d + 1, 20)); r := _wn.now_is(e, _wn.at(d + 1, 20));
+  perform _wn.ok(s, 'call_now/lost_reply', q = 'stamped' and r ->> 'rings' = 'ok', q || r::text);
+  perform _wn.quiet();
+
   -- 3. "press 1" on our phone line: they were told on the phone, no message belongs to it
   foreach k in array array['waiting', 'ordinary_after_a_lost_reply'] loop
     d := d + 4; n := n + 1; f := 'press_1/' || k;
@@ -4039,6 +4046,15 @@ begin
     perform _wn.ok(s, f, case when k = 'nothing_agreed' then (r ->> 'marked')::boolean and r ->> 'rings' <> 'ok' else not (r ->> 'marked')::boolean and r ->> 'rings' = 'ok' end, r::text);
     perform _wn.quiet();
   end loop;
+
+  -- they press, ring us and hang up while our reply is still on its way: the phone waits for that reply
+  d := d + 4; e := _wn.wrote_hello('wn-s41x2', '41952', d, 1); perform _wn.press(e, _wn.at(d + 1, 20));
+  a := _wn.attempt((_wn.newest(e)).id, _wn.at(d + 1, 20) + interval '20 seconds', 'ended', 'disconnected', true);
+  update screening_v2.phone_call_attempts set kind = 'inbound' where id = a;
+  r := _wn.now_is(e, _wn.at(d + 1, 21)); perform _wn.ok(s, 'rang_after/reply_on_its_way', r ->> 'rings' <> 'ok', r::text);
+  perform _wn.send_all(_wn.at(d + 1, 21)); r := _wn.now_is(e, _wn.at(d + 1, 22));
+  perform _wn.ok(s, 'rang_after/reply_out', r ->> 'rings' = 'ok' and r ->> 'last' = 'tap_calling', r::text);
+  perform _wn.quiet();
 
   -- 5. a time cancelled while a call session is still bound: the round cannot wait, so it goes on tomorrow and says so
   d := d + 4; e := _wn.wrote_hello('wn-s41e', '41901', d, 1); perform _wn.press(e, _wn.at(d + 1, 20)); perform _wn.send_all(_wn.at(d + 1, 20));

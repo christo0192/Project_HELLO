@@ -30,7 +30,7 @@ as $$
   -- the number of the newest round, less the rounds they asked for
   select (coalesce(max(e.cycle_number), 0) - count(*) filter (where
             exists (select 1 from screening_v2.phone_rescreen_requests r
-                     where r.new_engagement_id = e.id and r.source = 'automation' and r.reason = 'candidate_requested')
+                     where r.new_engagement_id = e.id and r.source = 'automation' and (r.request_id like 'wa-ask:%' or r.request_id like 'inbound:%'))
             and not exists (select 1 from screening_v2.audit_events x
                              where x.action = 'phone_rescreen_requested' and x.target_type = 'phone_engagement'
                                and x.target_id = e.id::text and x.metadata -> 'converted_inbound_only' = 'true'::jsonb)))::integer
@@ -597,14 +597,15 @@ begin
     return case when v_sent is null and v_thr.tap_at >= p_now then null else 'lost' end;
   end if;
 
-  -- their newest call to us on a round the chat opened: what failed before it no longer counts
+  -- their newest call to us on a round the chat opened: what we said before it no longer counts, only what is still on its way
   if v_own then
     select max(a.created_at) into v_rang from screening_v2.phone_call_attempts a
      where a.engagement_id = v_eng.id and a.kind = 'inbound';
   end if;
   -- anything else we told them on this round: one of them delivered is enough. And any reply of ours on its way goes first,
   -- so the phone never rings between their message and our answer.
-  select bool_or(m.status in ('sent', 'delivered', 'read')) filter (where screening_v2.whatsapp_reply_tells(m.reply_code)),
+  select bool_or(m.status in ('sent', 'delivered', 'read'))
+           filter (where screening_v2.whatsapp_reply_tells(m.reply_code) and (v_rang is null or m.created_at >= v_rang)),
          bool_or(m.status in ('queued', 'sending')
                  -- a round that was coming anyway never waits for a sender that is down, nor longer than 15 minutes
                  and ((v_own and screening_v2.whatsapp_reply_tells(m.reply_code))
@@ -615,8 +616,7 @@ begin
     from screening_v2.whatsapp_messages m
    where m.thread_id = v_thr.id and m.purpose = 'reply' and m.created_at >= v_eng.created_at
      -- after they cancelled a time on a round the chat opened, only what we said since then counts
-     and (not v_own or v_thr.book_tap_at is null or m.created_at >= v_thr.book_tap_at)
-     and (v_rang is null or m.created_at >= v_rang);
+     and (not v_own or v_thr.book_tap_at is null or m.created_at >= v_thr.book_tap_at);
   if v_going then
     return 'wait';
   elsif v_sent then
@@ -627,9 +627,15 @@ begin
     return case when v_rang is not null and (v_sent is null or v_eng.state_reason = 'callback_deferred_in_call') then null
                 else 'lost' end;
   end if;
-  -- a round that was coming anyway waits that calling day only; one the team took over ("Re-screen") is their word
+  -- a round that was coming anyway waits that calling day only; one the team took over ("Re-screen") or wants called now
+  -- ("Call now", on the row before its stamp) is their word
   return case when v_today and not exists (select 1 from screening_v2.phone_rescreen_requests r
-                                            where r.new_engagement_id = v_eng.id and r.request_id like 'wa-ask:%') then 'lost' end;
+                                            where r.new_engagement_id = v_eng.id and r.request_id like 'wa-ask:%')
+                   and not exists (select 1 from screening_v2.ashby_application_links l
+                                     join screening_v2.partner_assessments a
+                                       on l.provider = 'ashby' and a.external_application_id = l.external_application_id
+                                    where l.id = v_eng.application_link_id and a.call_now and a.state in ('starting', 'active')
+                                      and a.call_now_requested_at > p_now - interval '30 minutes') then 'lost' end;
 end;
 $$;
 
@@ -1757,7 +1763,7 @@ begin
      -- nor when the team took over, with Call now, a round they opened by writing or ringing
      or (v_eng.call_now_at <= p_now and v_eng.call_now_at > p_now - interval '10 minutes' and exists (
            select 1 from screening_v2.phone_rescreen_requests r
-            where r.new_engagement_id = v_eng.id and r.source = 'automation' and r.reason = 'candidate_requested')) then
+            where r.new_engagement_id = v_eng.id and r.source = 'automation' and (r.request_id like 'wa-ask:%' or r.request_id like 'inbound:%'))) then
     return 'ok';
   end if;
   -- ▲ 0268 ask warm
