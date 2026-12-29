@@ -308,6 +308,7 @@ def main(argv=None) -> int:
     p.add_argument("--sets", type=names, default=["asked", "missed", "as_if_missed", "plain"], help="--replies: which rows")
     p.add_argument("--max-usd", type=float, default=0.1, help="--replies: what the tokens may cost")
     p.add_argument("--arms", type=names, default=["shipped"], help="--replies: shipped, without, and the names in the rows file")
+    p.add_argument("--ids", type=names, default=[], help="--replies: only these rows")
     p.add_argument("--as-if", type=int, default=40, help="--replies: rows with a question, read as if there were none")
     p.add_argument("--plain", type=int, default=60, help="--replies: answers without a question")
     p.add_argument("--processes", type=int, default=6, help="--replies: simulated calls at the same time")

@@ -359,8 +359,20 @@ class TestTheRepliesTool(unittest.TestCase):
         with mock.patch.object(replies, "stream", one), mock.patch.object(replies, "REPLY_SEC", 0.05), \
                 mock.patch.dict(sys.modules, {"httpx": SimpleNamespace(AsyncClient=lambda **_kw: nullcontext())}):
             lines = asyncio.run(replies.generate(jobs, url="u", key="k", limit=99, max_usd=1, callers=1))
-        self.assertEqual(sorted(x.get("error", "said") for x in lines), ["said", "said", "too_slow"])
+        self.assertEqual(sorted(x.get("error", "said") for x in lines), ["said", "said", "said", "too_slow"])
+        self.assertEqual(lines[-1]["id"], next(x["id"] for x in lines if "error" in x))  # asked again, at the end
         self.assertGreater(sum(x["usd"] for x in lines), 0)  # it is paid for all the same
+
+    def test_a_reply_that_failed_is_asked_for_once_more_only(self):
+        jobs = [{"row": {"id": "a"}, "set": "plain", "rounds": 1, "bodies": {"shipped": {}, "without": {}}}]
+
+        async def one(*_args):
+            return {"error": "empty"}
+
+        with mock.patch.object(replies, "stream", one), mock.patch.dict(sys.modules, {"httpx": SimpleNamespace(
+                AsyncClient=lambda **_kw: nullcontext())}):
+            lines = asyncio.run(replies.generate(jobs, url="u", key="k", limit=99, max_usd=1, callers=1))
+        self.assertEqual(sorted(x["arm"] for x in lines), ["shipped", "shipped", "without", "without"])
 
     def test_the_simulated_calls_hold_no_key(self):
         seen = []

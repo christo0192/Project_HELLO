@@ -297,7 +297,7 @@ async def generate(jobs: list[dict], *, url: str, key: str, limit: int, max_usd:
     import httpx
 
     rng = random.Random(65)
-    queue = [(job, rnd) for job in jobs for rnd in range(1, job["rounds"] + 1)]
+    queue = [(job, rnd, list(job["bodies"]), False) for job in jobs for rnd in range(1, job["rounds"] + 1)]
     rng.shuffle(queue)
     used, spent, lines = 0, 0.0, []
 
@@ -306,8 +306,7 @@ async def generate(jobs: list[dict], *, url: str, key: str, limit: int, max_usd:
         async with httpx.AsyncClient(timeout=30.0) as client:
             cold = True
             while queue:
-                job, rnd = queue.pop()
-                arms = list(job["bodies"])
+                job, rnd, arms, again = queue.pop()
                 rng.shuffle(arms)
                 for arm in arms:
                     if used >= limit or spent >= max_usd:
@@ -317,6 +316,8 @@ async def generate(jobs: list[dict], *, url: str, key: str, limit: int, max_usd:
                         got = await asyncio.wait_for(stream(client, url, key, job["bodies"][arm]), REPLY_SEC)
                     except TimeoutError:
                         got = {"error": "too_slow", "usd": TOO_SLOW_USD}
+                    if "error" in got and not again:  # once more, when everything else is done
+                        queue.insert(0, (job, rnd, [arm], True))
                     spent += got.get("usd", 0.0)
                     lines.append({"id": job["row"]["id"], "set": job["set"], "arm": arm, "round": rnd, "cold": cold, **got})
                     if len(lines) % 50 == 0:
@@ -332,7 +333,8 @@ def run(args, *, key: str, url: str, balance) -> dict:
     spec = json.loads(REPLY_ROWS.read_text(encoding="utf-8"))
     jobs = [{**job, "role": spec["roles"]["advisor"]} for job in choose(
         rows if isinstance(rows, list) else rows["rows"], as_if=args.as_if, plain=args.plain)]
-    jobs = [job for job in asked_jobs(spec) + jobs if job["set"] in args.sets]
+    jobs = [job for job in asked_jobs(spec) + jobs
+            if job["set"] in args.sets and (not args.ids or job["row"]["id"] in args.ids)]
     before = asyncio.run(balance())
     print("rows", len(jobs), "balance before", before, flush=True)
     from phone_turn_reader_eval import FLOOR_USD
