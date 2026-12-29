@@ -232,6 +232,8 @@ bundle fingerprint does not carry it. Set it on BOTH phone workers
   more to ask" and "go on" drive S28's hold. Words may only make the bot more
   careful. Stop orders, wrong person, call-back, leaving and silence go first,
   as before.
+- `on` needs `PHONE_STREAMED_TAIL_RECOVERY=on`: without it half a sentence about
+  pay can be spoken before the pay check cuts it.
 
 With `on`, a reply to a question of theirs has the role text (the agent's job
 description, at most 1,500 characters) right beside it, so what stands there is

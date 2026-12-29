@@ -17402,8 +17402,9 @@ def phone_generated_objective_covered(speech: Any, objective_text: Any) -> bool:
     return any(anchor in question for anchor in matched)
 
 
-#: M061 (PHONE_TURN_READER on): the pay-word veto reads only what she asks,
-#: and the whole reply when it states or accepts pay. Over a finished reply:
+#: M061 (PHONE_TURN_READER on): the pay-word veto lets a statement pass that
+#: only leaves pay to the hiring team; what she asks and every other line about
+#: pay it reads as before. Over a finished reply:
 #: ``phone_streamed_tail_hard_veto(reply, objective, candidate_text=their_turn,
 #: casual_remark=PHONE_PAY_ASKED_ONLY) == "compensation_drift"``.
 PHONE_PAY_ASKED_ONLY = "asked_only"
@@ -17419,9 +17420,9 @@ def _compensation_drift_text(compact: str, casual_remark: bool | str) -> str:
     the whole text, exactly as before."""
     if casual_remark == PHONE_PAY_ASKED_ONLY:
         # M061: a question about pay need not carry a pay word ("you people
-        # must have a number in mind"); her answer to it does. A figure or a
-        # "that is fine" is no such answer: then the whole text, as before.
-        if phone_warm_facts.phone_states_pay(compact, _COMPENSATION_OBJECTIVE_RE):
+        # must have a number in mind"); her answer to it does. It may say that
+        # she does not have it or who will tell it, nothing else.
+        if not phone_warm_facts.phone_pay_left_to_the_team(compact, _COMPENSATION_OBJECTIVE_RE):
             return compact
         return phone_casual_acks.phone_asking_sentences(compact, phone_generated_question_act_count)
     if casual_remark is not True:
@@ -17434,9 +17435,8 @@ def _compensation_drift_text(compact: str, casual_remark: bool | str) -> str:
 def _phone_pay_sentence_open(
     text: str, objective_text: Any, candidate_text: Any, casual_remark: bool | str,
 ) -> bool:
-    """M061: she named pay and the last sentence is still forming. Its end shows
-    whether she states a figure or asks for theirs: from there on whole
-    sentences only."""
+    """M061: she named pay and the last sentence is still forming. Only its end
+    shows what she says about it: from there on whole sentences only."""
     return (
         casual_remark == PHONE_PAY_ASKED_ONLY
         and _COMPENSATION_OBJECTIVE_RE.search(text) is not None
@@ -17678,6 +17678,10 @@ class PhoneStreamedTailGate:
         self._pending.append(chunk)
         self._pending_texts.append(self._text_of(chunk))
         held = "".join(self._pending_texts)
+        if _phone_pay_sentence_open(
+            self.released + held, self._objective, self._candidate_text, self._casual_remark,
+        ):
+            return []
         veto = self._veto(self.released + held)
         if veto is not None:
             # The held clause is dropped whole: never a half line, never the
@@ -17687,10 +17691,6 @@ class PhoneStreamedTailGate:
             self._pending_texts.clear()
             return []
         if not any(ch.isalpha() for ch in held):
-            return []
-        if _phone_pay_sentence_open(
-            self.released + held, self._objective, self._candidate_text, self._casual_remark,
-        ):
             return []
         if (
             self._at_boundary(held) or len(held) >= _TAIL_HOLD_MAX_CHARS
@@ -17715,6 +17715,13 @@ class PhoneStreamedTailGate:
         """End of a clean stream: the held remainder is the model's own end."""
         if self.reason is not None:
             return []
+        if self._casual_remark == PHONE_PAY_ASKED_ONLY and self._pending:
+            # M061: a line about pay that never closed was held unread.
+            self.reason = self._veto(self.released + "".join(self._pending_texts))
+            if self.reason is not None:
+                self._pending.clear()
+                self._pending_texts.clear()
+                return []
         return self._release(len(self._pending))
 
     def action(self) -> str:

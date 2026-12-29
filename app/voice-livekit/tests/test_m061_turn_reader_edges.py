@@ -730,16 +730,32 @@ class TestPayInHerAnswerIsSpoken(_Edge):
             for said in self.spoken("Good to know. " + asks):
                 self.assertNotRegex(said, "(?i)salary|ctc", asks)
 
-    #: Pay stated or accepted; the last ones name it in the sentence before.
+    #: Pay stated or accepted: some name it in the sentence before.
     STATED = (
         "The salary is six LPA.", "Fifty thousand works for us, that salary is fine.",
         "Your salary expectation fits our budget, so that is done.", "The package is 5.5 for this one.",
         "The CTC goes up to twenty-five.", "You asked about the salary. It's thirty thousand a month.",
-        "I hear you on the salary. It fits our budget.")
+        "I hear you on the salary. It fits our budget.", "That salary works for us.", "We can give you that salary.",
+        "We're okay with that salary.", "That CTC is not an issue.", "Your CTC is no problem.",
+        "The package you want is possible.", "Your salary is in our band.", "That salary should be possible.",
+        "The hiring team is okay with that salary.", "The hiring team can give you that salary.",
+        "I don't have a problem with that salary.", "We don't have that salary in the band.",
+        "The hiring team can tell you the salary, it is around six.")
     ASKED_FOR = (
         "What salary are you expecting, and which CRM tools have you used?",
         "How much salary do you want, roughly?", "And which package are you on today, if I may ask?",
-        "I'd like to know what CTC you expect, and which CRM you used?")
+        "I'd like to know what CTC you expect, and which CRM you used?", "I'd like to know the current CTC.",
+        "And your expected package.", "The hiring team can tell you the pay, but what is your current CTC?")
+    #: Only that the hiring team tells it, or that she does not have it.
+    LEFT = ("I don't have how the salary is split. ", "The hiring team can tell you about the salary. ",
+            "I don't have how the salary is split, but the hiring team can tell you. ",
+            "The hiring team can tell you about the pay, and about the salary. ",
+            "That's one for the hiring team, the salary. ",
+            "I don't have a salary figure for this role with me, so I can't put a number to you \u2014 the hiring team "
+            "can go through that with you. ",
+            "I honestly don't have the salary range for this role with me, so I can't put a figure out first. ",
+            "I don't have the salary range for this role with me, so the hiring team would be the right people to "
+            "tell you that. ")
     #: What was spoken before the pay word came is spoken, as on main.
     HALF = ("The salary, as far as I know, is six LPA.",
             "So the salary for this one, if I am not mistaken about it, is around six.")
@@ -751,10 +767,9 @@ class TestPayInHerAnswerIsSpoken(_Edge):
                 for size in (None, 1, 4, 7, 400):
                     with self.subTest(lead + reply, size=size):
                         said = self.spoken(lead + reply, turn="okay", size=size)
-                        self.assertNotRegex(" ".join(said), "(?i)what|how much|which|LPA|CTC|package|budget|fine|"
-                                                            "thirty|twenty|5.5|six")
-                        if "You asked" not in reply and "I hear you" not in reply:
-                            self.assertEqual(said, self.spoken(lead + reply, turn="okay", env="off", size=size))
+                        self.assertNotRegex(" ".join(said), "(?i)salary|LPA|CTC|package|budget|fine|thirty|twenty|"
+                                                            "5.5|six")
+                        self.assertEqual(said, self.spoken(lead + reply, turn="okay", env="off", size=size))
 
     def test_what_they_named_first_is_as_on_main(self):
         for reply in self.STATED:
@@ -762,11 +777,8 @@ class TestPayInHerAnswerIsSpoken(_Edge):
                 self.assertEqual(self.spoken(reply + " " + Q2, turn="my salary is six LPA", env=env),
                                  [reply + " " + Q2] * 2)
 
-    def test_a_statement_without_a_figure_is_spoken(self):
-        for reply in ("I don't have how the salary is split, but the hiring team can tell you. ",
-                      "The hiring team can tell you about the pay, and about the salary. ",
-                      "That's one for the hiring team, the salary. ",
-                      "When you speak to the hiring team, they can tell you the salary. "):
+    def test_what_she_leaves_to_the_hiring_team_is_spoken(self):
+        for reply in self.LEFT:
             for size in (None, 1, 4, 7, 400):
                 with self.subTest(reply, size=size):
                     self.assertEqual(self.spoken(reply + Q2, turn="okay", size=size), [reply + Q2] * 2)
@@ -781,8 +793,8 @@ class TestPayInHerAnswerIsSpoken(_Edge):
             self.assertEqual(cut(reply), "compensation_drift", reply)
             self.assertIsNone(cut(reply, "my salary is six LPA"), reply)
             self.assertIsNone(cut(reply, objective="What is your current CTC?"), reply)
-        self.assertIsNone(cut("I don't have how the salary is split."))
-        self.assertIsNone(cut("The hiring team can tell you about the salary."))
+        for reply in self.LEFT:
+            self.assertIsNone(cut(reply), reply)
         self.assertIsNone(cut("You need two years of experience."))  # no pay word: main lets it through
 
     def test_the_call_tells_the_agent(self):
