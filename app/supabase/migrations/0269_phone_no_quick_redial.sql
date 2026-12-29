@@ -182,7 +182,8 @@ as $$
 $$;
 
 -- The notice of an earlier day does not cover a call of today. False again once today's call is bound to the session.
-create or replace function screening_v2.phone_session_gate_stale(p_session_id uuid, p_now timestamptz)
+-- Without a time the day is that of the newest call: the bot reads this after its call was let in, and no clock is needed.
+create or replace function screening_v2.phone_session_gate_stale(p_session_id uuid, p_now timestamptz default null)
 returns boolean
 language sql
 stable
@@ -190,7 +191,9 @@ security definer
 set search_path = pg_catalog, screening_v2
 as $$
   select coalesce((
-    select a.drop_rule is not null and a.ist_date < screening_v2.phone_ist_date(p_now)
+    select a.drop_rule is not null and a.ist_date < screening_v2.phone_ist_date(coalesce(p_now, (
+             select max(c.admitted_at) from screening_v2.phone_engagements e
+               join screening_v2.phone_call_attempts c on c.engagement_id = e.id where e.session_id = p_session_id)))
            and (select s.status from screening_v2.call_sessions s where s.id = p_session_id) = 'in_progress'
       from screening_v2.phone_call_attempts a
      where a.session_id = p_session_id
@@ -376,7 +379,7 @@ as $$
   ), false)
   -- ▼ 0269 drop rule
   -- Before a call of a later day on the same interview is bound: they know us, and hear the opening again.
-  or screening_v2.phone_session_gate_stale(p_session_id, now())
+  or screening_v2.phone_session_gate_stale(p_session_id)
   -- ▲ 0269 drop rule
 $$;
 
@@ -463,7 +466,7 @@ begin
     into v_gate;
   -- ▼ 0269 drop rule
   -- Spoken again on a later day.
-  if v_gate and screening_v2.phone_session_gate_stale(p_session_id, now()) then
+  if v_gate and screening_v2.phone_session_gate_stale(p_session_id) then
     v_gate := false;
   end if;
   -- ▲ 0269 drop rule
@@ -4381,10 +4384,30 @@ begin
     -- a round the chat opened is dialled only when they asked for it: "yes", "tomorrow" or a time they chose
     -- ▼ 0269 drop rule
     -- was:     when screening_v2.whatsapp_own_round(v_eng_id) then 'wa_tap'
-    -- After a hang-up in the interview the calls that follow by themselves are ours, and count in our three.
+    -- After a hang-up in the interview the calls that follow by themselves are ours, and count in our three. Theirs is the one
+    -- they asked for since: "Call me now" (every press leaves its outcome and its time) or "tomorrow" (a deferral and our answer
+    -- to it), and only the next call after they asked. The words of our answers alone prove nothing: a plain "ok" gets them too.
     when screening_v2.whatsapp_own_round(v_eng_id)
-         and not exists (select 1 from screening_v2.phone_call_attempts x
-                          where x.engagement_id = v_eng_id and x.id <> p_attempt_id and x.drop_rule is not null) then 'wa_tap'
+         and (not exists (select 1 from screening_v2.phone_call_attempts x
+                           where x.engagement_id = v_eng_id and x.id <> p_attempt_id and x.drop_rule is not null)
+              or exists (
+                select 1
+                  from screening_v2.phone_engagements g
+                  join screening_v2.whatsapp_threads t on t.application_link_id = g.application_link_id and t.lane in ('warm', 'cold')
+                 cross join lateral (select max(x.ended_at) as at from screening_v2.phone_call_attempts x
+                                      where x.engagement_id = g.id and x.id <> p_attempt_id and x.drop_rule is not null) d
+                 cross join lateral (
+                       select t.tap_outcome_at as at where t.tap_outcome in ('stamped', 'soon', 'out_of_hours', 'tomorrow')
+                       union all
+                       select max(m.created_at) from screening_v2.whatsapp_messages m
+                        where m.thread_id = t.id and m.purpose = 'reply' and m.reply_code = 'tomorrow' and m.created_at <= v_created
+                          and t.deferral_cycle = g.cycle_number and t.deferrals >= 1 and t.deferred_until > d.at) r
+                 where g.id = v_eng_id and r.at > d.at and r.at <= v_created
+                   and not exists (select 1 from screening_v2.phone_call_attempts x
+                                    where x.engagement_id = v_eng_id
+                                      and x.id <> p_attempt_id
+                                      and x.created_at >= r.at
+                                      and (x.state <> 'abandoned' or x.abandon_reason is distinct from 'infra_deferred')))) then 'wa_tap'
     -- ▲ 0269 drop rule
     -- ▲ 0268 ask stamp own
   end;
