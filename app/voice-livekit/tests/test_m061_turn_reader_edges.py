@@ -467,6 +467,8 @@ class TestTheNetUnderAMissedQuestion(_Edge):
         for text in (AGENT.PHONE_ANSWER_IF_ASKED_LEAD, AGENT.PHONE_READER_ASKS):
             self.assertIn("pen your reply with the fact that settles it", text)
             self.assertIn("the hiring team can tell them", text)
+            self.assertIn("Say that you don't have a detail ONLY when it is not there", text)
+            self.assertIn("ever guess", text)
             self.assertIn("is for you alone", text)  # the recruiter's limits and notes
             self.assertIn("how people are judged", text)
             self.assertNotIn("in what you know about this role (role focus, recruiter guidance, role facts) and say what", text)
@@ -500,6 +502,87 @@ class TestEveryReplyToAQuestionSaysWhatAnAnswerIs(_Edge):
     def test_a_late_one(self):
         self.assert_told(self.run_call((ask("the leaves part", delay=2.0), T("hmm"), FULL1, FULL2, FULL3)), 1)
         self.assert_told(self.run_call((ask("the leaves part", delay=2.0), T("it was raining", delay=2.0), FULL1, FULL2)), 1)
+
+
+class _WithRoleText(_Edge):
+    """The role text of this call; the recruiter's guidance holds a private note."""
+    ROLE = "Night shift for the first three months. Safety shoes are provided. Pay is 3 to 4 lakhs a year."
+    PRIVATE = "Private: nobody with more than thirty days of notice."
+
+    def setUp(self):
+        super().setUp()
+        with_role = patch.object(replay, "_default_state", self.state(replay._default_state))
+        with_role.start()
+        self.addCleanup(with_role.stop)
+
+    def state(self, default):
+        def made(**kw):
+            state = default(**kw)
+            state.role_focus, state.interviewer_instructions = self.ROLE, self.PRIVATE
+            return state
+        return made
+
+    def assert_next_to(self, text, told, note):
+        """Directly before the reader's lead, once; nowhere else; never the guidance."""
+        block = AGENT.PHONE_READER_ROLE_TEXT.format(role_text=self.ROLE) if told else ""
+        self.assertEqual(text.count(self.ROLE), int(told), note)
+        self.assertTrue(text.startswith(block), note)
+        self.assertNotIn(self.PRIVATE, text, note)
+
+
+class TestTheRoleTextStandsNextToHerReply(_WithRoleText):
+    """It also stands in the long prompt, but there she passes over it and says
+    she does not have a detail that is in it."""
+    SCRIPTS = (
+        HOLD + (ask("the bond as well"), T("sorry?", asks="repeat"), GO, FULL1, FULL2),
+        (full(A1, asks="question"), FULL2, FULL3),
+        (T("Freshdesk", "partly", "question"), FULL1, FULL2, FULL3),
+        (T("no comment", "declined", "question"), FULL2, FULL3),
+        (FULL1, FULL2, full(A3, asks="question")),
+        HOLD + (full(A1, asks="question"), GO, FULL2, FULL3),
+        (ask("the leaves part", delay=2.0), T("hmm"), FULL1, FULL2, FULL3),
+        (ask("the leaves part", delay=2.0), T("it was raining", delay=2.0), FULL1, FULL2),
+        (T("it was raining"), T("more of it", more=True), GO, FULL1, FULL2, FULL3),
+    )
+
+    def test_before_every_lead_of_the_reader_and_nowhere_else(self):
+        seen = {True: 0, False: 0}
+        for number, script in enumerate(self.SCRIPTS):
+            out = self.run_call(script)
+            for index, _step in enumerate(out["trace"]):
+                text = self.reply(out, index)
+                told = AGENT.PHONE_READER_ASKS in text or AGENT.PHONE_ANSWER_IF_ASKED_LEAD in text
+                with self.subTest(script=number, turn=index):
+                    self.assert_next_to(text, told, self.explain(out, index))
+                seen[told] += 1
+        self.assertGreater(min(seen.values()), 5, seen)
+
+    def test_pay_and_joining_dates_stay_with_the_role_facts(self):
+        rule = AGENT.PHONE_READER_ROLE_TEXT.split("{role_text}")[1]
+        for word in ("salary", "pay range", "budget", "joining date", "never say it", "only the role facts count"):
+            self.assertIn(word, rule)
+
+    def test_the_whole_text_of_a_long_one(self):
+        self.ROLE = ("Every line of it counts. " * 60)[:phone.PHONE_JD_MAX_CHARS - 1] + "."
+        self.assertEqual(len(self.ROLE), 1500)
+        self.assert_next_to(self.reply(self.run_call((ask("the leaves part"), FULL1, FULL2, FULL3)), 0), True, "")
+
+    def test_braces_in_the_text_are_only_text(self):
+        self.ROLE = "Shifts {early} and {0}."
+        text = self.reply(self.run_call((ask("the leaves part"), FULL1, FULL2, FULL3)), 0)
+        self.assertEqual(text.count(self.ROLE), 1)
+
+    def test_without_a_role_text_nothing_is_added(self):
+        for nothing in (None, "", "  "):
+            self.ROLE = nothing
+            out = self.run_call((ask("the leaves part"), FULL1, FULL2, FULL3))
+            self.assertTrue(self.reply(out, 0).startswith(AGENT.PHONE_READER_ASKS), self.explain(out, 0))
+
+    def test_not_with_the_switch_off_or_in_shadow(self):
+        for mode in ("off", "shadow"):
+            self.MODE = mode
+            out = self.run_call(self.SCRIPTS[1], {**READER_ON, "PHONE_TURN_READER": mode})
+            self.assertFalse([i for i, _ in enumerate(out["trace"]) if self.ROLE in self.reply(out, i)], mode)
 
 
 class TestTheNetInAFollowUp(_Edge):
@@ -897,6 +980,19 @@ class TestInterestCheck(_Interest):
         self.assertTrue(replay._interest_put_again(replies[2]) or "considered for this role" in replies[2], replies[2])
         self.assertIn(q1, replies[3])
         self.assertNotIn("candidate.not_interested", c.client.event_types)
+
+    async def test_the_role_text_stands_next_to_her_answer(self):
+        role, parse = "Safety shoes are provided.", phone.PhoneAssessmentState.parse
+
+        def with_role(payload):
+            state = parse(payload)
+            state.role_focus = role
+            return state
+
+        with patch.object(phone.PhoneAssessmentState, "parse", with_role):
+            _c, replies = await self.call(ask("the leaves part", delay=0), ask("the salary day also", delay=0),
+                                          T(GO_AHEAD, go_on=True, delay=0), T("yes", "full", go_on=True, delay=0))
+        self.assertEqual([reply.count(role) for reply in replies], [1, 1, 0, 0])
 
     async def test_they_ask_to_end_the_call_while_the_words_before_are_read(self):
         # "yes" ... "end the call": the later words were heard during the reading.

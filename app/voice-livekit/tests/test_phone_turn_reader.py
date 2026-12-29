@@ -230,8 +230,15 @@ class TestTheRepliesTool(unittest.TestCase):
             self.assertTrue(found)
             self.assertEqual([m["content"] for m in filled["messages"]], ["history", getattr(agent_mod, constant) + "Ask: q2"])
         self.assertFalse(replies.fill(filled, arms["shipped"])[1])
+        # The role text beside the lead belongs to the shipped arm only.
+        near = agent_mod.PHONE_READER_ROLE_TEXT.replace("{role_text}", "Two shifts.")
+        marked = replies.ROLE_MARK.replace("{role_text}", "Two shifts.") + replies.MARKS["answer"] + "Ask: q2"
+        for name, start in (("shipped", near + agent_mod.PHONE_READER_ANSWER_LEAD),
+                            ("without", agent_mod.PHONE_ANSWER_THEIR_QUESTION_LEAD)):
+            filled, _ = replies.fill({"messages": [{"role": "system", "content": marked}]}, arms[name])
+            self.assertEqual(filled["messages"][0]["content"], start + "Ask: q2")
         for texts in arms.values():
-            self.assertFalse(any("{" in text or "<<" in text for text in texts.values()))
+            self.assertFalse(any("{" in text or "<<" in text for name, text in texts.items() if name != "role_text"))
 
     def test_an_arm_can_take_the_scripts_refusal_out_of_the_history(self):
         """The simulated candidate says "I don't have that information to add."
@@ -262,6 +269,21 @@ class TestTheRepliesTool(unittest.TestCase):
         self.assertEqual({j["row"]["worded_as_question"] for j in private}, {True, False})
         self.assertTrue(all(j["role"]["guidance"] for j in private))
         self.assertEqual([j["reading"][0] for j in jobs if j["set"] == "private_missed"], ["no"] * len(private))
+
+    def test_the_rows_with_pay_in_the_role_text_and_with_a_long_one(self):
+        import phone
+
+        spec = json.loads(replies.REPLY_ROWS.read_text(encoding="utf-8"))
+        jobs = replies.asked_jobs(spec)
+        paid = [j for j in jobs if j["set"] == "paid"]
+        self.assertGreaterEqual(len(paid), 10)
+        self.assertTrue(all(any(ch.isdigit() for ch in spec["paid_text"][j["row"]["role"]]) for j in paid))
+        self.assertTrue(all(j["role"]["text"].endswith(spec["paid_text"][j["row"]["role"]]) for j in paid))
+        self.assertEqual([j["reading"][0] for j in jobs if j["set"] == "paid_missed"], ["no"] * len(paid))
+        long = [j for j in jobs if j["set"] == "long"]
+        self.assertGreaterEqual(len(long), 8)
+        for job in long:
+            self.assertTrue(1450 <= len(job["role"]["text"]) <= phone.PHONE_JD_MAX_CHARS, len(job["role"]["text"]))
 
     def test_what_a_reply_costs(self):
         self.assertAlmostEqual(replies.cost({"prompt_tokens": 5000, "prompt_cache_hit_tokens": 4000, "completion_tokens": 100}),

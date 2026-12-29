@@ -3301,9 +3301,9 @@ PHONE_READER_ASKS = (
     "In what they said the candidate wants something from YOUR side: a fact about this job, a condition they need, "
     "a cost or a worry that your side decides, or for you to go first. It may not sound like a question, because "
     "speech to text drops question marks. Before you write anything, find that one thing and look it up in what "
-    "you know about this role: role focus, recruiter guidance, role facts. Open your reply with the fact that "
-    "settles it, said directly to them. If nothing there is about it, open with this instead: you don't have that "
-    "detail, and the hiring team can tell them. "
+    "you know about this role: the role text, the role facts, the recruiter guidance. Open your reply with the "
+    "fact that settles it, said directly to them. Say that you don't have a detail ONLY when it is not there; "
+    "then the hiring team can tell them. Never guess. "
     + _PHONE_READER_PRIVATE
     + "Do not open by reacting to what they said, by repeating it, by sympathising or with a joke, whatever the "
     "rules below say about opening. "
@@ -3316,14 +3316,34 @@ PHONE_ANSWER_IF_ASKED_LEAD = (
     "The candidate's last words may hold a question that does not look like one, because speech to text drops "
     "question marks. Check two things. Did they say something about the job, the pay, the place, the people, the "
     "product or the company YOU are calling for, which only your side can confirm? Did they name a condition, a "
-    "cost or a worry that your side decides? If so, look it up in what you know about this role (role focus, "
-    "recruiter guidance, role facts) and open your reply with the fact that settles it, whatever the rules below "
-    "say about opening. If nothing there is about it, open with this instead: you don't have that detail, and the "
-    "hiring team can tell them. "
+    "cost or a worry that your side decides? If so, look it up in what you know about this role (the role text, "
+    "the role facts, the recruiter guidance) and open your reply with the fact that settles it, whatever the rules "
+    "below say about opening. Say that you don't have a detail ONLY when it is not there; then the hiring team can "
+    "tell them. Never guess. "
     + _PHONE_READER_PRIVATE + _PHONE_ANSWER_LIMITS
     + "If they only answered you or spoke about themselves and the places they have worked at, say nothing about "
     "this and mention nothing you know about this role. Then, in the same reply: "
 )
+
+#: M061: the role text (``role_focus``) once more, directly before a reader's
+#: lead. It stands in the long prompt too, but from there she said "I don't have
+#: that detail" to 22 of 70 questions it answers. Never the recruiter's
+#: guidance: that holds notes the candidate must not hear.
+PHONE_READER_ROLE_TEXT = (
+    "What you know about this role, the role text: {role_text}\n"
+    "If it names a salary, a pay range, a budget or a joining date, never say it: for those only the role facts "
+    "count.\n\n"
+)
+
+
+def _phone_with_role_text(instruction: str, role_text: Any) -> str:
+    """The instruction of a reply that answers their question, or would answer
+    one the reader missed, behind the role text. Any other one as it is."""
+    leads = (PHONE_READER_ASKS, PHONE_READER_ANSWER_LEAD, PHONE_ANSWER_IF_ASKED_LEAD)
+    if not isinstance(role_text, str) or not role_text.strip() or not any(lead in instruction for lead in leads):
+        return instruction
+    return PHONE_READER_ROLE_TEXT.replace("{role_text}", role_text.strip()) + instruction
+
 
 #: Cap on the carried partial Q&A question (characters) and on the authored
 #: text the Q&A instruction quotes back to the model.
@@ -10628,6 +10648,8 @@ async def _run_native_phone_screening(
 
     def add_turn_instruction(turn_ctx: Any, text: str) -> None:
         """Add an instruction only to the SDK's temporary context for this reply."""
+        if reader_on:
+            text = _phone_with_role_text(text, getattr(state, "role_focus", None))
         add_message = getattr(turn_ctx, "add_message", None)
         if callable(add_message):
             add_message(role="developer", content=text)

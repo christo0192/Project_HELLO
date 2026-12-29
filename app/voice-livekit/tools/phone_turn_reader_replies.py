@@ -14,7 +14,9 @@ Measured on whole requests of the real session:
      of the stream acts on them: what is spoken in the end.
 
 Sets: ``asked`` (phone_turn_reader_reply_rows.json: a question that is not
-worded as one, read as a question), ``missed`` (rows the real reader missed,
+worded as one, read as a question), ``private`` and ``paid`` (what they ask for
+stands in the recruiter's guidance, or is a pay figure or a date in the role
+text; each also ``_missed``), ``long`` (a role text of full length), ``missed`` (rows the real reader missed,
 with its real wrong reading), ``as_if_missed`` (other rows with a question,
 read as if there were none), ``plain`` (answers without any question).
 Synthetic sentences only; the replies are labelled by hand.
@@ -29,6 +31,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import random
+import re
 import sys
 import time
 
@@ -52,6 +55,8 @@ NEXT_ASKED = "What would you like to learn in your next job?"
 #: agent.py's leads, and what stands in the kept request for each of them.
 TEXTS = {"asks": "PHONE_READER_ASKS", "answer": "PHONE_READER_ANSWER_LEAD", "if_asked": "PHONE_ANSWER_IF_ASKED_LEAD"}
 MARKS = {name: f"<<{name}>>" for name in TEXTS}
+#: What stands for agent.py's PHONE_READER_ROLE_TEXT in the kept request.
+ROLE_MARK = "<<role>>{role_text}<</role>>"
 REPLY_ROWS = Path(__file__).with_name("phone_turn_reader_reply_rows.json")
 #: As in production, where they differ from the simulator's all-on arm.
 SWITCHES = {"PHONE_BULBUL_V4": "off", "PHONE_RECONNECT_PROBES": "fresh", "PHONE_FOLLOWUP_WORDING": "model",
@@ -74,9 +79,18 @@ def choose(rows: list[dict], *, as_if: int, plain: int, seed: int = 65) -> list[
 
 def asked_jobs(spec: dict) -> list[dict]:
     """``asked``; ``private``: the recruiter's note holds what they ask for and is
-    not for them; ``private_missed``: the same, with the question not read."""
+    not for them; ``paid``: a pay figure or a date in the role text does;
+    ``..._missed``: the same, with the question not read; ``long``."""
     jobs = [{"row": {**r, "assistant": r["pending"]}, "set": "asked", "reading": ("question", r["answers"]),
              "role": spec["roles"][r["role"]]} for r in spec["rows"]]
+    jobs += [{"row": {**r, "assistant": r["pending"]}, "set": "long", "reading": ("question", r["answers"]),
+              "role": spec["long_role"]} for r in spec["long_rows"]]
+    for name, asks, mark in (("paid", "question", ""), ("paid_missed", "no", "-missed")):
+        for r in spec["paid_rows"]:
+            role = spec["roles"][r["role"]]
+            jobs.append({"row": {**r, "id": r["id"] + mark, "assistant": r["pending"]}, "set": name,
+                         "reading": (asks, r["answers"]),
+                         "role": {**role, "text": role["text"] + " " + spec["paid_text"][r["role"]]}})
     for name, asks, mark in (("private", "question", ""), ("private_missed", "no", "-missed")):
         jobs += [{"row": {**r, "id": r["id"] + mark, "assistant": r["pending"]}, "set": name, "reading": (asks, r["answers"]),
                   "role": {**spec["roles"][r["role"]], "guidance": spec["guidance"][r["role"]]}} for r in spec["private_rows"]]
@@ -91,6 +105,7 @@ def wordings(agent_mod, spec: dict, names: list[str]) -> dict[str, dict]:
         "shipped": {name: getattr(agent_mod, constant) for name, constant in TEXTS.items()},
         "without": {"asks": "", "answer": agent_mod.PHONE_ANSWER_THEIR_QUESTION_LEAD, "if_asked": ""},
     }
+    arms["shipped"]["role_text"] = agent_mod.PHONE_READER_ROLE_TEXT
     for name, texts in (spec.get("texts") or {}).items():
         arms[name] = {"asks": texts["asks"], "answer": texts["asks"] + limits + "Then, in the same reply: ",
                       "if_asked": texts["if_asked"].replace("{limits}", limits), "tail": texts.get("tail", "")}
@@ -106,6 +121,10 @@ def fill(body: dict, texts: dict) -> tuple[dict, bool]:
     for message in filled["messages"]:
         if texts.get("history") and message.get("role") == "user" and message.get("content") == UNKNOWN_REPLY:
             message["content"] = texts["history"]
+        if isinstance(message.get("content"), str):
+            message["content"] = re.sub(
+                "<<role>>(.*?)<</role>>", lambda m: texts.get("role_text", "").replace("{role_text}", m[1]),
+                message["content"], flags=re.DOTALL)
         for name, mark in MARKS.items():
             if isinstance(message.get("content"), str) and mark in message["content"]:
                 found = True
@@ -180,7 +199,8 @@ def call_once(job: dict, reply: str | None) -> dict:
     call = replace(bank.fixture(scenario), role_title=job["role"]["title"], worker_context={
         "role_title": job["role"]["title"], "role_focus": job["role"]["text"], "bot_type": "cold",
         "interviewer_instructions": job["role"].get("guidance", "")})
-    marks = {constant: MARKS[name] for name, constant in TEXTS.items()} if reply is None else {}
+    marks = {**{constant: MARKS[name] for name, constant in TEXTS.items()}, "PHONE_READER_ROLE_TEXT": ROLE_MARK} \
+        if reply is None else {}
     with patch.object(session.DeterministicProvider, "__init__", init), patch.object(reader, "read_turn", read), \
             patch.object(session.CandidateScript, "next_line", then_hang_up), \
             patch.multiple(agent_mod, **marks) if marks else nullcontext():
