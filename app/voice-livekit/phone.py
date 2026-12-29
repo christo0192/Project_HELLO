@@ -21576,6 +21576,7 @@ def phone_agent_class(agent_base: Any, *, stt_shadow: Any = None) -> Any:
             try:
                 category = phone_warm_facts.phone_audit_reply_claims(
                     speech, getattr(self, "_m036_role_facts", None),
+                    getattr(self, "_m036_role_text", None),
                 )
             except Exception:  # noqa: BLE001
                 return

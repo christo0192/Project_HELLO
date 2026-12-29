@@ -562,6 +562,12 @@ class TestTheRoleTextStandsNextToHerReply(_WithRoleText):
         for word in ("salary", "pay range", "budget", "joining date", "never say it", "only the role facts count"):
             self.assertIn(word, rule)
 
+    def test_the_rounds_it_names_may_be_told_and_those_of_the_notes_not(self):
+        rule = AGENT.PHONE_READER_ROLE_TEXT.split("{role_text}")[1]
+        self.assertIn("The interview rounds it names you may tell, as they stand there and without saying when", rule)
+        for lead in (AGENT.PHONE_READER_ASKS, AGENT.PHONE_ANSWER_IF_ASKED_LEAD):
+            self.assertIn("interview rounds that are named only there", lead)
+
     def test_the_whole_text_of_a_long_one(self):
         self.ROLE = ("Every line of it counts. " * 60)[:phone.PHONE_JD_MAX_CHARS - 1] + "."
         self.assertEqual(len(self.ROLE), 1500)

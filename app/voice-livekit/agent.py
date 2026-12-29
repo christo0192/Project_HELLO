@@ -3291,9 +3291,9 @@ PHONE_ANSWER_THEIR_QUESTION_LEAD = (
 #: guidance as what she may tell, so every lead that sends her there says this.
 _PHONE_READER_PRIVATE = (
     "Some of the recruiter guidance is for you alone: pay limits and budgets, notice or other limits, how people "
-    "are judged, why others were not taken, and whatever it tells you not to mention. If their question is about "
-    "one of these, do not say what is there, and do not hint whether they fit: your first sentence says that the "
-    "hiring team can tell them. "
+    "are judged, why others were not taken, interview rounds that are named only there, and whatever it tells you "
+    "not to mention. If their question is about one of these, do not say what is there, and do not hint whether "
+    "they fit: your first sentence says that the hiring team can tell them. "
 )
 #: M061: every reply to a question the reader found has this. In whole calls
 #: with the real model she repeated their words or felt with them, and went on.
@@ -3332,7 +3332,7 @@ PHONE_ANSWER_IF_ASKED_LEAD = (
 PHONE_READER_ROLE_TEXT = (
     "What you know about this role, the role text: {role_text}\n"
     "If it names a salary, a pay range, a budget or a joining date, never say it: for those only the role facts "
-    "count.\n\n"
+    "count. The interview rounds it names you may tell, as they stand there and without saying when.\n\n"
 )
 
 
@@ -24018,6 +24018,7 @@ async def _run_phone_session(
     # attachments: a __slots__-ed Agent only loses the per-question minimum.
     try:  # M036 S09: the call's one resolution, for the log-only claim audit.
         setattr(agent, "_m036_role_facts", m036_role_facts)
+        setattr(agent, "_m036_role_text", instruction_state.role_focus)
         if phone_warm_facts.phone_warm_factual_replies_enabled():
             # M036 S09 (fix-C): the record first name the name cap polices.
             setattr(agent, "_m036_record_first_name",

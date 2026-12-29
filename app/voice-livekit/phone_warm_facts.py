@@ -469,10 +469,14 @@ PHONE_WARM_FACTUAL_TEXT = (
     "turn after turn.\n"
     "- Do not repeat back a number, amount, date or name unless the candidate "
     "said it clearly; refer to it in general words instead.\n"
-    "- Never promise or describe what happens next: no interview rounds or how "
-    "many there are, no timelines, no offers, and no promise that someone will "
-    "call, message or follow up. If they ask, say honestly that you don't have "
-    "those details on this call.\n"
+    "- Never promise or describe what happens next: no timelines, no offers, no "
+    "word on whether they get to the next round, and no promise that someone will "
+    "call, message or follow up. One exception is the role focus: The interview "
+    "rounds and steps that are written there you may tell, as they stand there and "
+    "without saying when, if they ask or bring them up. Never add or guess a "
+    "round, and never take one from the recruiter guidance. When none are written "
+    "there, and for everything else about what happens next, say honestly that "
+    "you don't have those details on this call.\n"
     "- Joining dates and the pay budget are facts you have only if a Role facts "
     "block below gives them. Otherwise never offer one yourself or say a figure "
     "or date works; only a date that is part of the question you are told to "
@@ -680,6 +684,21 @@ _CLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     )),
 )
 
+#: The rounds the role text names itself ("one technical round online").
+_ROUND_WORD_RE = re.compile(r"\b(?:rounds?|stages?)\b", re.IGNORECASE)
+
+
+def _round_is_written(said: str, role_text: Any) -> bool:
+    """Owner, 2026-12-29: she may tell the interview rounds that are written in
+    the job details. False for a number of them that does not stand there."""
+    if not isinstance(role_text, str) or _ROUND_WORD_RE.search(role_text) is None:
+        return False
+    written = {_NUMBER_WORDS.get(word, word) for word in _number_tokens(role_text)}
+    number = _number_tokens(said)[0]
+    number = _NUMBER_WORDS.get(number, number)
+    return number in ("next", "final") or str(number) in {str(word) for word in written}
+
+
 #: Categories whose match inside a QUESTION is an ask, not a claim: "would
 #: you be able to start by November 10th?" (the plan's own objective when
 #: dated facts are OFF) and "what makes you a good fit for this role?".
@@ -712,14 +731,14 @@ def _in_question(text: str, end: int) -> bool:
 
 
 def phone_reply_claim_category(
-    speech: Any, facts: Optional[ResolvedPhoneRoleFacts] = None,
+    speech: Any, facts: Optional[ResolvedPhoneRoleFacts] = None, role_text: Any = None,
 ) -> Optional[str]:
     """First unsupported-claim category in a bot reply, or None. LOG-ONLY.
 
     Never gates speech (a streaming praise veto is explicitly out of scope).
     A date matching a KNOWN verified joining date is not a date promise; a
-    date or fit phrase inside a question is an ask; the fixed closing clause
-    is approved copy.
+    round that stands in ``role_text`` is not invented; a date or fit phrase
+    inside a question is an ask; the fixed closing clause is approved copy.
     """
     if not isinstance(speech, str) or not speech.strip():
         return None
@@ -730,6 +749,8 @@ def phone_reply_claim_category(
         for match in pattern.finditer(compact):
             if category == "date_promise" and _matches_known_joining(match.group(0), facts):
                 continue
+            if category == "invented_rounds" and _round_is_written(match.group(0), role_text):
+                continue
             if category in _QUESTION_EXEMPT and _in_question(compact, match.end()):
                 continue
             return category
@@ -737,12 +758,12 @@ def phone_reply_claim_category(
 
 
 def phone_audit_reply_claims(
-    speech: Any, facts: Optional[ResolvedPhoneRoleFacts] = None,
+    speech: Any, facts: Optional[ResolvedPhoneRoleFacts] = None, role_text: Any = None,
 ) -> Optional[str]:
     """The audit category when warm-factual is ON, else None (no work done)."""
     if not phone_warm_factual_replies_enabled():
         return None
-    return phone_reply_claim_category(speech, facts)
+    return phone_reply_claim_category(speech, facts, role_text)
 
 
 # ── Fix-C: deterministic output guards (name cap, unsupported acknowledgement)

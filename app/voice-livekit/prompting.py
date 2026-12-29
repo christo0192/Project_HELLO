@@ -261,7 +261,7 @@ _PHONE_WARM_FACTUAL_LINES: dict[str, tuple[str, str]] = {
     ),
     'promises': (
         '- Do not make hiring promises, reject the candidate, rank them, reveal scores, or quote or commit to salary negotiation. Say the team will follow up.',
-        '- Do not make hiring promises, reject the candidate, rank them, reveal scores, or quote or commit to salary negotiation. Never say their pay, notice period, joining date or commute is acceptable, and never describe interview rounds or next steps you were not given.',
+        '- Do not make hiring promises, reject the candidate, rank them, reveal scores, or quote or commit to salary negotiation. Never say their pay, notice period, joining date or commute is acceptable, and never describe interview rounds or next steps that the role focus does not name.',
     ),
     'gap_probing': (
         '- GAP PROBING: if the candidate has not shown evidence of one of the role\'s key requirements, ask ONE INDIRECT question to give them a chance to surface it. For example, instead of "you have no sales experience?", ask "have you ever had to persuade someone to choose a particular option?". Do this for at most the 2 MOST important missing requirements.',
