@@ -18,7 +18,7 @@ const code = (sql: string): string => sql.replace(/--[^\n]*/g, '');
 
 const HELPERS = [
   'phone_drop_quick_percent', 'phone_drop_position', 'phone_cycle_auto_dials', 'phone_drop_earlier',
-  'phone_drop_session_held', 'phone_session_gate_stale', 'phone_drop_wait',
+  'phone_drop_session_held', 'phone_session_gate_stale', 'phone_drop_wait', 'phone_drop_over',
 ];
 /** Called where an answer is written: with the last one, no call follows any more. */
 const WRITER = 'phone_drop_nothing_left';
@@ -35,7 +35,7 @@ const ALL = [...REDECLARED, ...OPTIONAL];
 const declared = [...SQL.matchAll(/^create or replace function screening_v2\.(\w+)\(/gm)].map((m) => m[1]!);
 
 describe('0269: no call straight back', () => {
-  it('declares its eight helpers and re-declares these functions, each once', () => {
+  it('declares its nine helpers and re-declares these functions, each once', () => {
     expect([...declared].sort()).toEqual([...HELPERS, WRITER, ...ALL].sort());
   });
 

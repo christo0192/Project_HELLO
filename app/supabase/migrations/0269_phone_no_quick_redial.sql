@@ -213,8 +213,12 @@ begin
   if not found then
     return;
   end if;
+  update screening_v2.phone_appointments
+     set status = 'cancelled', cancel_reason = 'engagement_cancelled', version = version + 1, updated_at = p_now
+   where engagement_id = v_eng and status in ('scheduled', 'confirmed');
   update screening_v2.phone_engagements
      set state            = 'eligible',
+         state_reason     = nullif(state_reason, 'call_now'),
          next_eligible_at = screening_v2.phone_next_window_open(
                               (screening_v2.phone_ist_date(p_now) + 1)::timestamp at time zone 'Asia/Kolkata') + interval '30 days',
          version          = version + 1,
@@ -245,6 +249,23 @@ as $$
                               and coalesce(i.ended_at, i.admitted_at) > p_now - interval '1 hour')
       from screening_v2.phone_engagements e
      where e.id = p_engagement_id), false);
+$$;
+
+-- Nothing left to ask, or the three calls are used: the interview waits only for its score, and no call follows.
+create or replace function screening_v2.phone_drop_over(p_engagement_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = pg_catalog, screening_v2
+as $$
+  select coalesce((
+    select a.drop_rule = 'done'
+      from screening_v2.phone_engagements e
+      join screening_v2.phone_call_attempts a on a.engagement_id = e.id and a.session_id = e.session_id
+     where e.id = p_engagement_id and e.terminal_at is null
+     order by a.admitted_at desc, a.attempt_seq desc
+     limit 1), false);
 $$;
 
 -- phone_attempt_score_suppression: 0114, line 1439.
@@ -3023,6 +3044,14 @@ begin
   if v_drop_close then
     update screening_v2.phone_call_attempts set drop_rule = 'done' where id = v_drop_last.id;
   end if;
+  -- No call any more: a booked time goes with it, as when an interview is completed in a call they placed.
+  if v_drop_close or v_drop_rule = 'done' then
+    update screening_v2.phone_appointments
+       set status = 'cancelled', cancel_reason = 'engagement_cancelled', version = version + 1, updated_at = p_now
+     where engagement_id = v_eng.id and status in ('scheduled', 'confirmed');
+    -- An older "call now" must not bring the next call forward (partner_press_call_now): there is none.
+    update screening_v2.phone_engagements set state_reason = null where id = v_eng.id and state_reason = 'call_now';
+  end if;
   -- A waiting person has no step to opted_out (from `eligible`) or wrong_number: it goes through dialing, inside this
   -- transaction, as 0199 does.
   if (v_new_state = 'opted_out' and v_eng.state = 'eligible')
@@ -3906,6 +3935,11 @@ begin
     elsif screening_v2.phone_inbound_marker_hold(v_eng.id, false) is not null then
       v_out := 'closed';
     -- ▲ M065 inbound press hold
+    -- ▼ 0269 drop rule
+    -- The interview is over and waits only for its score: no call can be promised.
+    elsif screening_v2.phone_drop_over(v_eng.id) then
+      v_out := 'closed';
+    -- ▲ 0269 drop rule
     elsif not coalesce(v_cand.phone_valid, false) or v_cand.phone_e164 is null
        or v_cand.phone_e164 !~ '^\+91[6-9][0-9]{9}$' then
       v_out := 'closed';
@@ -4259,6 +4293,11 @@ begin
     elsif screening_v2.phone_inbound_marker_hold(v_eng.id, false) is not null then
       v_out := 'closed';
     -- ▲ M065 inbound tap hold
+    -- ▼ 0269 drop rule
+    -- The interview is over and waits only for its score: no call can be promised.
+    elsif screening_v2.phone_drop_over(v_eng.id) then
+      v_out := 'closed';
+    -- ▲ 0269 drop rule
     elsif not coalesce(v_cand.phone_valid, false) or v_cand.phone_e164 is null
        or v_cand.phone_e164 !~ '^\+91[6-9][0-9]{9}$' then
       v_out := 'closed';
@@ -4666,10 +4705,7 @@ begin
     v_eng.next_eligible_at := null;
   end if;
   -- The interview is over and waits only for its score: no call can be promised.
-  if (select a.drop_rule from screening_v2.phone_call_attempts a
-       where a.engagement_id = v_eng.id and a.session_id = v_eng.session_id
-       order by a.admitted_at desc, a.attempt_seq desc
-       limit 1) = 'done' then
+  if screening_v2.phone_drop_over(v_eng.id) then
     return 'closed';
   end if;
   -- ▲ 0269 drop rule
@@ -5102,6 +5138,8 @@ revoke all on function screening_v2.phone_drop_nothing_left(uuid, timestamptz) f
 grant execute on function screening_v2.phone_drop_nothing_left(uuid, timestamptz) to service_role;
 revoke all on function screening_v2.phone_drop_wait(uuid, timestamptz) from public, anon, authenticated;
 grant execute on function screening_v2.phone_drop_wait(uuid, timestamptz) to service_role;
+revoke all on function screening_v2.phone_drop_over(uuid) from public, anon, authenticated;
+grant execute on function screening_v2.phone_drop_over(uuid) to service_role;
 revoke all on function screening_v2.phone_attempt_score_suppression(uuid) from public, anon, authenticated;
 grant execute on function screening_v2.phone_attempt_score_suppression(uuid) to service_role;
 revoke all on function screening_v2.phone_session_callback_leg(uuid) from public, anon, authenticated;

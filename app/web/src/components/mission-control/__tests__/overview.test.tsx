@@ -156,8 +156,8 @@ describe('OverviewSection', () => {
       ],
     });
     renderOverview();
-    await waitFor(() => expect(figureOf('Active sessions')).toHaveTextContent('1'));
-    expect(figureOf('Sessions')).toHaveTextContent('2');
+    await waitFor(() => expect(figureCell('Active sessions').querySelector('dd')).toHaveTextContent('1'));
+    expect(figureCell('Sessions').querySelector('dd')).toHaveTextContent('2');
   });
 
   it('derives every KPI from the returned data', async () => {

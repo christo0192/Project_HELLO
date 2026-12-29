@@ -495,7 +495,7 @@ describe('3. the merge gate for this PR is run by hand, and the record says so',
     // go out) three (whatsapp-offer-held-migration.test.ts); then 0268 (a call the candidate asks
     // for on WhatsApp) eight (whatsapp-asked-call.test.ts), and nothing else follows. 0265 and
     // 0266 (a caller's own time) have one line each among those of 0257 (m065-own-time.test.ts).
-    // 0269 (no call straight back after a hang-up) appends 23: its helpers and the bodies
+    // 0269 (no call straight back after a hang-up) appends 24: its helpers and the bodies
     // it re-declares (m069-drop-rule-migration.test.ts).
     expect(checks).toHaveLength(
       3 + 6 + 1 + 5 + 6 + 2 + 1 + 2 + 4 + 7 + 5 + 1 + 2 + 1 + 5 + 4 + 9 + 9 + 2 + 3 + 1 + 4 + 5

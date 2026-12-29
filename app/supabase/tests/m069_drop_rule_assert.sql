@@ -233,8 +233,12 @@ begin
   t := _m069.chat(e);
   perform _m069.chk('C no fourth call before the score', not _m069.due(e, _m069.at(3)) and not _m069.due(e, _m069.at(9)), _m069.st(e));
   perform _m069.is('C the chat then', screening_v2.whatsapp_book_check(t, _m069.at(3, 7200), false, _m069.at(3)) || ' '
-    || screening_v2.whatsapp_natural_ack_code(t, false, _m069.at(3)) || ' ' || screening_v2.whatsapp_tap_press(t, _m069.at(3)), 'closed nat_none soon');
+    || screening_v2.whatsapp_natural_ack_code(t, false, _m069.at(3)) || ' ' || screening_v2.whatsapp_tap_press(t, _m069.at(3)), 'closed nat_none closed');
   perform _m069.chk('C nor does a tap bring one', not _m069.due(e, _m069.at(3, 60)));
+  insert into screening_v2.phone_inbound_calls (plivo_call_uuid, caller_sha256, matched_candidate_id, matched_engagement_id, greeting, created_at, updated_at)
+  select _m069.cu('c' || n), screening_v2.sha256_hex(_m069.phone(n)), g.candidate_id, g.id, 'open', _m069.at(3), _m069.at(3) from screening_v2.phone_engagements g where g.id = e;
+  perform _m069.is('C the key press then', _m069.key('c' || n, '1', n, 3 * 86400 + 60)->>'outcome', 'closed');
+  perform _m069.chk('C nor does the key', not _m069.due(e, _m069.at(3, 120)));
   r := _m069.sweep(e, _m069.at(2, 600));
   perform _m069.chk('C scored', r->>'covered' = '5' and r->>'total' = '9' and r->>'score_suppressed' = 'false'
     and r->>'callback_booked' = 'false' and r->>'transitioned' = 'true' and r->>'never_started' = 'false', r::text);
@@ -284,6 +288,23 @@ begin
     perform _m069.scored(e, _m069.at(0, 700));
     perform _m069.is('C completed', (_m069.eng(e)).state, 'completed');
   end loop;
+  n := n + 1; e := _m069.fx('c' || n, 'eligible', n); b := _m069.call(e, 'initial', _m069.at(0)); s := _m069.agree(b, _m069.at(0, 30), 9);
+  perform _m069.said(s, false); perform _m069.pos(s, 9); perform _m069.slot(e, _m069.at(1));
+  perform _m069.must('C all asked, a slot', _m069.post(b, 'sip.participant_left', _m069.at(0, 300), null, 'reconciliation'));
+  perform _m069.chk('C all asked: the slot goes', _m069.now_at(e) = 'eligible done closed' and _m069.live_slots(e) = 0, _m069.st(e));
+  -- a booked time does not keep it open either, and the answer is not lost over it
+  n := n + 1; e := _m069.fx('c' || n, 'eligible', n); b := _m069.call(e, 'initial', _m069.at(0)); s := _m069.agree(b, _m069.at(0, 30), 9);
+  perform _m069.said(s, false); perform _m069.pos(s, 8); perform _m069.slot(e, _m069.at(1));
+  perform _m069.must('C drop with a slot', _m069.post(b, 'sip.participant_left', _m069.at(0, 300), null, 'reconciliation'));
+  v := _m069.st(e);
+  r := _m069.answers(s, 8, null, _m069.at(0, 302));
+  perform _m069.chk('C written with a slot', r->>'status' = 'applied' and (select current_question_index from screening_v2.call_sessions where id = s) = 9, r::text);
+  perform _m069.is('C a slot, nothing left', _m069.now_at(e), 'eligible done closed');
+  -- the slot goes with it: the chat names no booked time, and no promise counts as missed
+  t := _m069.chat(e);
+  perform _m069.chk('C the slot goes', _m069.live_slots(e) = 0 and screening_v2.whatsapp_book_status(t, _m069.at(0, 400))->>'booked' = 'false'
+    and screening_v2.whatsapp_natural_ack_code(t, false, _m069.at(0, 400)) = 'nat_none' and not screening_v2.phone_engagement_callback_owed(e), _m069.st(e));
+  perform _m069.chk('C no call at the slot', not _m069.due(e, _m069.at(1)) and not _m069.due(e, _m069.at(1, 120)), v || ' -> ' || _m069.st(e));
   -- while the call is still up nothing is decided, and without a mark the hang-up is the old one
   n := n + 1; e := _m069.fx('c' || n, 'eligible', n); b := _m069.call(e, 'initial', _m069.at(0)); s := _m069.agree(b, _m069.at(0, 30), 1);
   perform _m069.pct(null);
@@ -353,6 +374,13 @@ begin
     perform _m069.chk('C not while we are calling', _m069.sweep(e, _m069.at(5, 310)) is null);
     perform _m069.undo();
   exception when sqlstate 'M0690' then null; end;
+  begin      -- on the line before the opening is agreed to, while the five days run out
+    b := _m069.call(e, 'initial', _m069.at(5, 290));
+    perform _m069.is('C on the line', (_m069.eng(e)).state, 'dialing');
+    r := screening_v2.finalize_phone_partial_sessions(50, 180, _m069.at(5, 310));
+    perform _m069.chk('C not under a call that is on', (select status from screening_v2.call_sessions where id = (_m069.eng(e)).session_id) = 'in_progress', r::text);
+    perform _m069.undo();
+  exception when sqlstate 'M0690' then null; end;
   perform _m069.chk('C no longer', _m069.sweep(e, _m069.at(5, 301)) is not null);
 
   -- a wedged reconnect leaves the sweep as it was
@@ -389,6 +417,18 @@ begin
   b := _m069.call(e, 'initial', _m069.at(1)); perform _m069.agree(b, _m069.at(1, 30), 9);
   perform _m069.must('C abort', _m069.post(b, 'assessment.aborted', _m069.at(1, 90)));
   perform _m069.chk('C aborted', (_m069.eng(e)).state = 'failed' and (_m069.sweep(e, _m069.at(1, 600)))->>'score_suppressed' = 'false', _m069.st(e));
+
+  -- nothing left to ask, and an older "call now" on the row: nobody brings a next call forward with it
+  foreach i in array array[9, 8] loop
+    n := n + 1; e := _m069.fx('c' || n, 'eligible', n);
+    update screening_v2.phone_engagements set state_reason = 'call_now' where id = e;
+    a := _m069.talk(e, 'initial', _m069.at(0), i);
+    if i = 8 then
+      perform _m069.is('C the older "call now" stays for a call', (_m069.eng(e)).state_reason, 'call_now');
+      r := _m069.answers((_m069.eng(e)).session_id, 8, null, _m069.at(0, 301));
+    end if;
+    perform _m069.chk('C no "call now" left at ' || i, _m069.now_at(e) = 'eligible done closed' and (_m069.eng(e)).state_reason is null, _m069.st(e));
+  end loop;
 
   -- ═══ D. Calls they place, book or ask for ═══
   -- they ring us, on their own number: not one of the three, the same interview, and the wait is no obstacle
@@ -649,13 +689,13 @@ begin
   -- ═══ G. Rights and limits ═══
   for x in select p.oid, p.proname from pg_proc p where p.pronamespace = 'screening_v2'::regnamespace
             and p.proname in ('phone_drop_quick_percent', 'phone_drop_position', 'phone_cycle_auto_dials', 'phone_drop_earlier',
-                              'phone_drop_session_held', 'phone_session_gate_stale', 'phone_drop_wait') loop
+                              'phone_drop_session_held', 'phone_session_gate_stale', 'phone_drop_wait', 'phone_drop_over') loop
     i := coalesce(q, 0) + 1; q := i;
     perform _m069.chk('G ' || x.proname, has_function_privilege('service_role', x.oid, 'execute') and not has_function_privilege('anon', x.oid, 'execute')
       and not has_function_privilege('authenticated', x.oid, 'execute')
       and (select prosecdef and provolatile = 's' and proconfig = '{"search_path=pg_catalog, screening_v2"}' from pg_proc where oid = x.oid));
   end loop;
-  perform _m069.chk('G seven helpers', q = 7, q::text);
+  perform _m069.chk('G eight helpers', q = 8, q::text);
   perform _m069.chk('G the writer', (select prosecdef and has_function_privilege('service_role', p.oid, 'execute')
       and not has_function_privilege('anon', p.oid, 'execute') and not has_function_privilege('authenticated', p.oid, 'execute')
       from pg_proc p where p.oid = 'screening_v2.phone_drop_nothing_left(uuid, timestamptz)'::regprocedure));
