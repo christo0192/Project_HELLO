@@ -113,7 +113,7 @@ begin
    where id <> s and status = 'in_progress' and candidate_id in (select id from screening_v2.candidates where name like 'M069 %');
   p := (screening_v2.work_probe_phone(p_t) #>> '{sweeps,partialfin}')::boolean;
   r := screening_v2.finalize_phone_partial_sessions(50, 180, p_t);
-  perform _m069.chk('the probe agrees with the sweep', p = (jsonb_array_length(r->'sessions') > 0), p || ' ' || r::text);
+  perform _m069.chk('the probe agrees with the sweep', p = ((r->>'examined')::integer > 0), p || ' ' || r::text);
   return (select x from jsonb_array_elements(r->'sessions') x where x->>'session_id' = s::text);
 end;
 $$;
@@ -400,6 +400,8 @@ begin
   begin      -- on the line before the opening is agreed to, while the five days run out
     b := _m069.call(e, 'initial', _m069.at(5, 290));
     perform _m069.is('C on the line', (_m069.eng(e)).state, 'dialing');
+    perform _m069.unstored(e, _m069.at(0, 300));
+    perform _m069.is('C its recording neither', _m069.forgotten(e, _m069.at(5, 310)), 'in_progress');
     r := screening_v2.finalize_phone_partial_sessions(50, 180, _m069.at(5, 310));
     perform _m069.chk('C not under a call that is on', (select status from screening_v2.call_sessions where id = (_m069.eng(e)).session_id) = 'in_progress', r::text);
     perform _m069.undo();
@@ -417,6 +419,8 @@ begin
     perform _m069.is('C recording, kept after switching off', _m069.forgotten(e, _m069.at(1)), 'in_progress');
     update screening_v2.phone_call_attempts set drop_rule = null where id = a;
     perform _m069.is('C recording, no mark', _m069.forgotten(e, _m069.at(1)), 'expired grace_timeout');
+    perform _m069.unstored(e, _m069.at(0, 60));
+    perform _m069.is('C recording, no mark, by the session alone', _m069.forgotten(e, _m069.at(0, 7400)), 'expired grace_timeout');
     perform _m069.undo();
   exception when sqlstate 'M0690' then null; end;
   begin
@@ -890,9 +894,10 @@ begin
       v_old := _m069.story(w, n); raise exception using errcode = 'M0690';
     exception when sqlstate 'M0690' then null; end;
     if v_live is distinct from v_old then
-      n := length(v_live);
-      for i in 1..length(v_live) loop
-        if left(v_live, i) <> left(v_old, i) then n := i; exit; end if;
+      -- the first difference, by halves: the texts are long
+      n := 1; i := length(v_live);
+      while n < i loop
+        if left(v_live, (n + i) / 2) <> left(v_old, (n + i) / 2) then i := (n + i) / 2; else n := (n + i) / 2 + 1; end if;
       end loop;
       raise exception 'm069: A %: % <> %', w, substr(v_live, greatest(1, n - 150), 300), substr(v_old, greatest(1, n - 150), 300);
     end if;

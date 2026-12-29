@@ -29,6 +29,8 @@ log() { printf '[m069-drop-rule] %s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 fixtures() { sed -n '1,/^-- ═══ H\. /p' "$FIXTURES" | sed 's/m065/m069/g; s/M065/M069/g'; }
 
 if [ "${1:-}" != race ]; then
+  # The suites before this one leave the dead rows of their rolled-back transactions: with them the many steps take minutes.
+  "${PSQL[@]}" -X -q -c 'vacuum (analyze) screening_v2.call_sessions, screening_v2.phone_call_attempts, screening_v2.phone_engagements, screening_v2.phone_call_events, screening_v2.candidates, screening_v2.ashby_application_links, screening_v2.audit_events'
   { fixtures; cat "$ASSERTIONS"; } | "${PSQL[@]}" -X -q -v ON_ERROR_STOP=1
   log 'PASS: with the switch off nothing changes; with it on a hang-up waits, no answer is lost, nobody is called a fourth time'
   exit 0
