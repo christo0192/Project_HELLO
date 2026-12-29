@@ -29,7 +29,7 @@ import time
 
 URL = "https://api.deepseek.com/v1/chat/completions"
 BALANCE_URL = "https://api.deepseek.com/user/balance"
-FLOOR_USD = 20.0  # the balance that must stay
+FLOOR_USD = 14.0  # the balance that must stay
 MAX_SPEND_USD = 0.8
 SETTINGS = {"PHONE_JUDGE_SDK": "openai", "PHONE_JUDGE_URL": URL, "PHONE_GATE_JUDGE_MODEL": "deepseek-v4-flash"}
 SHIPPED = "shipped"
@@ -306,6 +306,7 @@ def main(argv=None) -> int:
     p.add_argument("--only-part", choices=PARTS)
     p.add_argument("--replies", action="store_true", help="measure her reply to a question, read or missed")
     p.add_argument("--sets", type=names, default=["asked", "missed", "as_if_missed", "plain"], help="--replies: which rows")
+    p.add_argument("--max-usd", type=float, default=0.1, help="--replies: what the tokens may cost")
     p.add_argument("--arms", type=names, default=["shipped"], help="--replies: shipped, without, and the names in the rows file")
     p.add_argument("--as-if", type=int, default=40, help="--replies: rows with a question, read as if there were none")
     p.add_argument("--plain", type=int, default=60, help="--replies: answers without a question")

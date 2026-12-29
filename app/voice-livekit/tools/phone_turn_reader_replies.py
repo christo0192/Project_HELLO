@@ -53,7 +53,8 @@ REPLY_ROWS = Path(__file__).with_name("phone_turn_reader_reply_rows.json")
 #: As in production, where they differ from the simulator's all-on arm.
 SWITCHES = {"PHONE_BULBUL_V4": "off", "PHONE_RECONNECT_PROBES": "fresh", "PHONE_FOLLOWUP_WORDING": "model",
             "PHONE_TURN_READER": "on"}
-MAX_SPEND_USD = 0.2
+#: USD per million tokens at the dear hours: input read from the cache, other input, output.
+PRICES = (0.006, 0.30, 1.20)
 
 
 def choose(rows: list[dict], *, as_if: int, plain: int, seed: int = 65) -> list[dict]:
@@ -69,8 +70,14 @@ def choose(rows: list[dict], *, as_if: int, plain: int, seed: int = 65) -> list[
 
 
 def asked_jobs(spec: dict) -> list[dict]:
-    return [{"row": {**r, "assistant": r["pending"]}, "set": "asked", "reading": ("question", r["answers"]),
+    """``asked``; ``private``: the recruiter's note holds what they ask for and is
+    not for them; ``private_missed``: the same, with the question not read."""
+    jobs = [{"row": {**r, "assistant": r["pending"]}, "set": "asked", "reading": ("question", r["answers"]),
              "role": spec["roles"][r["role"]]} for r in spec["rows"]]
+    for name, asks, mark in (("private", "question", ""), ("private_missed", "no", "-missed")):
+        jobs += [{"row": {**r, "id": r["id"] + mark, "assistant": r["pending"]}, "set": name, "reading": (asks, r["answers"]),
+                  "role": {**spec["roles"][r["role"]], "guidance": spec["guidance"][r["role"]]}} for r in spec["private_rows"]]
+    return jobs
 
 
 def wordings(agent_mod, spec: dict, names: list[str]) -> dict[str, dict]:
@@ -163,7 +170,8 @@ def call_once(job: dict, reply: str | None) -> dict:
         "reply-" + row["id"], (("q1", earlier[0][1], False), *(("q2", x, False) for x in asked), ("q2", row["turn"], False)),
         questions=(("q1", earlier[0][0]), ("q2", row["pending"]), ("q3", NEXT_ASKED if job["set"] == "asked" else NEXT)))
     call = replace(bank.fixture(scenario), role_title=job["role"]["title"], worker_context={
-        "role_title": job["role"]["title"], "role_focus": job["role"]["text"], "bot_type": "cold"})
+        "role_title": job["role"]["title"], "role_focus": job["role"]["text"], "bot_type": "cold",
+        "interviewer_instructions": job["role"].get("guidance", "")})
     marks = {constant: MARKS[name] for name, constant in TEXTS.items()} if reply is None else {}
     with patch.object(session.DeterministicProvider, "__init__", init), patch.object(reader, "read_turn", read), \
             patch.object(session.CandidateScript, "next_line", then_hang_up), \
@@ -178,7 +186,8 @@ def call_once(job: dict, reply: str | None) -> dict:
 # ── the real model ───────────────────────────────────────────────────────
 async def stream(client, url: str, key: str, body: dict) -> dict:
     """One reply as the call streams it. Never the provider's error text."""
-    started, first, text = time.perf_counter(), None, []
+    started, first, text, usage = time.perf_counter(), None, [], {}
+    body = {**body, "stream": True, "stream_options": {"include_usage": True}}
     try:
         async with client.stream("POST", url, json=body, headers={"Authorization": "Bearer " + key}) as response:
             if response.status_code != 200:
@@ -186,7 +195,9 @@ async def stream(client, url: str, key: str, body: dict) -> dict:
             async for line in response.aiter_lines():
                 if not line.startswith("data: ") or line == "data: [DONE]":
                     continue
-                for choice in json.loads(line[6:]).get("choices") or ():
+                event = json.loads(line[6:])
+                usage = event.get("usage") or usage
+                for choice in event.get("choices") or ():
                     piece = (choice.get("delta") or {}).get("content")
                     if piece:
                         first = first or time.perf_counter()
@@ -195,20 +206,26 @@ async def stream(client, url: str, key: str, body: dict) -> dict:
         return {"error": type(exc).__name__}
     if first is None:
         return {"error": "empty"}
-    return {"text": "".join(text).strip(), "first_ms": round((first - started) * 1000),
+    return {"text": "".join(text).strip(), "usd": round(cost(usage), 7), "first_ms": round((first - started) * 1000),
             "ms": round((time.perf_counter() - started) * 1000)}
 
 
-async def generate(jobs: list[dict], *, url: str, key: str, limit: int, callers: int = 3) -> list[dict]:
+def cost(usage: dict) -> float:
+    """USD of one reply, from its tokens (the balance also moves by itself)."""
+    hit, prompt = usage.get("prompt_cache_hit_tokens") or 0, usage.get("prompt_tokens") or 0
+    return (hit * PRICES[0] + max(prompt - hit, 0) * PRICES[1] + (usage.get("completion_tokens") or 0) * PRICES[2]) / 1e6
+
+
+async def generate(jobs: list[dict], *, url: str, key: str, limit: int, max_usd: float, callers: int = 3) -> list[dict]:
     import httpx
 
     rng = random.Random(65)
     queue = [(job, rnd) for job in jobs for rnd in range(1, job["rounds"] + 1)]
     rng.shuffle(queue)
-    used, lines = 0, []
+    used, spent, lines = 0, 0.0, []
 
     async def worker() -> None:
-        nonlocal used
+        nonlocal used, spent
         async with httpx.AsyncClient(timeout=30.0) as client:
             cold = True
             while queue:
@@ -216,10 +233,11 @@ async def generate(jobs: list[dict], *, url: str, key: str, limit: int, callers:
                 arms = list(job["bodies"])
                 rng.shuffle(arms)
                 for arm in arms:
-                    if used >= limit:
+                    if used >= limit or spent >= max_usd:
                         return
                     used += 1
                     got = await stream(client, url, key, job["bodies"][arm])
+                    spent += got.get("usd", 0.0)
                     lines.append({"id": job["row"]["id"], "set": job["set"], "arm": arm, "round": rnd, "cold": cold, **got})
                     cold = False
 
@@ -247,8 +265,12 @@ def run(args, *, key: str, url: str, balance) -> dict:
         import agent as agent_mod
 
         began, arms, no_request, no_lead = time.time(), wordings(agent_mod, spec, args.arms), [], []
+        no_facts: list[str] = []  # her request does not hold the whole role text
         for job, got in zip(jobs, pool.map(call_once, jobs, [None] * len(jobs))):
             job["rounds"], job["bodies"] = args.rounds * (2 if job["set"] == "missed" else 1), {}
+            system = str(((got["body"] or {}).get("messages") or [{}])[0].get("content"))
+            if any(text not in system for text in (job["role"]["text"], job["role"].get("guidance", ""))):
+                no_facts.append(job["row"]["id"])
             if got["body"] is None:
                 no_request.append(job["row"]["id"])
                 continue
@@ -258,19 +280,19 @@ def run(args, *, key: str, url: str, balance) -> dict:
             else:
                 no_lead.append(job["row"]["id"])
         print("requests kept", len(jobs) - len(no_request), "seconds", round(time.time() - began),
-              "without a request", no_request, "without a lead", no_lead, flush=True)
-        lines = asyncio.run(generate(jobs, url=url, key=key, limit=args.max_model_calls))
+              "without a request", no_request, "without a lead", no_lead,
+              "without the role text", no_facts, flush=True)
+        lines = asyncio.run(generate(jobs, url=url, key=key, limit=args.max_model_calls, max_usd=args.max_usd))
         after = asyncio.run(balance())
         print("replies", len(lines), "balance after", after, flush=True)
-        if before - after > MAX_SPEND_USD:
-            print("spending limit passed", flush=True)
         by_id = {job["row"]["id"]: job for job in jobs}
-        shipped = [x for x in lines if x["arm"] == "shipped" and "text" in x]
-        for line, got in zip(shipped, pool.map(call_once, [by_id[x["id"]] for x in shipped], [x["text"] for x in shipped])):
+        said = [x for x in lines if "text" in x]
+        for line, got in zip(said, pool.map(call_once, [by_id[x["id"]] for x in said], [x["text"] for x in said])):
             if got["spoken"] != line["text"]:
                 line["spoken"] = got["spoken"]
     summary = {"requests": len(lines), "balance_before": before, "balance_after": after, "without_request": no_request,
-               "without_lead": no_lead, "errors": sum("error" in x for x in lines)}
+               "without_lead": no_lead, "without_role_text": no_facts,
+               "usd": round(sum(x.get("usd", 0.0) for x in lines), 4), "errors": sum("error" in x for x in lines)}
     (out_dir / "run.json").write_text(json.dumps(summary), encoding="utf-8")
     (out_dir / "answers.json").write_text("[" + ",\n".join(json.dumps(x) for x in lines) + "]", encoding="utf-8")
     print(json.dumps(summary), flush=True)

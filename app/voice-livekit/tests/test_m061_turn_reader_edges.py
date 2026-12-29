@@ -466,6 +466,7 @@ class TestTheNetUnderAMissedQuestion(_Edge):
             self.assertIn(limits, text)
         for text in (AGENT.PHONE_ANSWER_IF_ASKED_LEAD, AGENT.PHONE_READER_ASKS):
             self.assertIn("is not an answer", text)  # repeating their words, sympathy, a joke
+            self.assertIn("is for you alone", text)  # the recruiter's limits and notes
         self.assertIn("say nothing about this", AGENT.PHONE_ANSWER_IF_ASKED_LEAD)
 
 

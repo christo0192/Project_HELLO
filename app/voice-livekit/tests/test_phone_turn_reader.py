@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from types import SimpleNamespace
 from unittest import mock
 
@@ -186,7 +186,7 @@ class TestMeasuringTool(unittest.TestCase):
 
     def test_a_low_balance_sends_nothing(self):
         with self.assertRaises(SystemExit):
-            self.run_tool(limit=99, balances=[19.9])
+            self.run_tool(limit=99, balances=[13.9])
 
     def test_another_prompt_with_letters_runs_beside_the_shipped_one(self):
         _, lines, fake = self.run_tool(limit=99, balances=[25] * 6, content="QNNN",
@@ -236,11 +236,32 @@ class TestTheRepliesTool(unittest.TestCase):
     def test_the_rows_with_a_question_that_does_not_look_like_one(self):
         spec = json.loads(replies.REPLY_ROWS.read_text(encoding="utf-8"))
         jobs = replies.asked_jobs(spec)
-        self.assertGreaterEqual(len(jobs), 40)
+        self.assertGreaterEqual(sum(j["set"] == "asked" for j in jobs), 40)
         self.assertEqual(len({j["row"]["id"] for j in jobs}), len(jobs))
-        self.assertEqual({j["row"]["fact"] for j in jobs}, {"in", "out"})
+        self.assertEqual({j["row"]["fact"] for j in jobs if j["set"] == "asked"}, {"in", "out"})
         self.assertGreaterEqual(len({j["row"]["role"] for j in jobs}), 5)
         self.assertFalse([j["row"]["id"] for j in jobs if "?" in j["row"]["turn"]])
+        private = [j for j in jobs if j["set"] == "private"]
+        self.assertGreaterEqual(len(private), 12)
+        self.assertEqual({j["row"]["worded_as_question"] for j in private}, {True, False})
+        self.assertTrue(all(j["role"]["guidance"] for j in private))
+        self.assertEqual([j["reading"][0] for j in jobs if j["set"] == "private_missed"], ["no"] * len(private))
+
+    def test_what_a_reply_costs(self):
+        self.assertAlmostEqual(replies.cost({"prompt_tokens": 5000, "prompt_cache_hit_tokens": 4000, "completion_tokens": 100}),
+                               0.000024 + 0.0003 + 0.00012)
+        self.assertEqual(replies.cost({}), 0)
+
+    def test_it_stops_at_the_money(self):
+        jobs = [{"row": {"id": str(n)}, "set": "plain", "rounds": 1, "bodies": {"shipped": {}}} for n in range(20)]
+
+        async def one(*_args):
+            return {"text": "x", "usd": 0.01}
+
+        with mock.patch.object(replies, "stream", one), mock.patch.dict(sys.modules, {"httpx": SimpleNamespace(
+                AsyncClient=lambda **_kw: nullcontext())}):
+            lines = asyncio.run(replies.generate(jobs, url="u", key="k", limit=99, max_usd=0.05, callers=1))
+        self.assertEqual(len(lines), 5)
 
     def test_the_simulated_calls_hold_no_key(self):
         seen = []

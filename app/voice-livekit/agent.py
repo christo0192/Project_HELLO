@@ -3295,6 +3295,10 @@ _PHONE_READER_ANSWER = (
     "Look for it in what you know about this role (role focus, recruiter guidance, role facts) and say what is "
     "there. Only if nothing is there about it, your first sentence says plainly that you don't have that detail "
     "and that the hiring team can tell them. Repeating their words, sympathy or a joke is not an answer. "
+    "Some of the recruiter guidance is for you alone: pay limits and budgets, notice or other limits, how people "
+    "are judged, why others were not taken, and whatever it tells you not to mention. If their question is about "
+    "one of these, do not say what is there, and do not hint whether they fit: your first sentence says that the "
+    "hiring team can tell them. "
 )
 PHONE_READER_ASKS = (
     "The candidate wants to know something from your side, even if it does not sound like a question: "
