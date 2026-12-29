@@ -502,6 +502,8 @@ export const REPLY_TAP_BOOKED = "You already have a call booked with me. I'll ca
 export const REPLY_TAP_CLOSED = "Sorry, I can't call you about this role now. Our hiring team will see your message.";
 /** not yet confirmed (M053): the call after a tap was not answered; sent with the Call me now button. */
 export const REPLY_TAP_MISSED = "Sorry I missed you. Tap Call me now when you're free and I'll call you again.";
+/** owner confirmed 2026-12-29 (0270): the call broke off while they were on the line; sent with the Call me now button. */
+export const REPLY_CALL_CUT_OFF = "Looks like our call got cut off. Tap Call me now when you're free and I'll call you back.";
 /** not yet confirmed (M053): no call could be placed within the tap's 10 minutes; sent with the button. */
 export const REPLY_TAP_LAPSED = "Sorry, I couldn't call you just now. Tap Call me now when you're free and I'll try again.";
 /** not yet confirmed (M053): the chat offer when the candidate wants the call now (English), with the button. */
@@ -539,6 +541,7 @@ export const TAP_CANDIDATE_TEXTS: readonly string[] = Object.freeze([
   REPLY_TAP_BOOKED,
   REPLY_TAP_CLOSED,
   REPLY_TAP_MISSED,
+  REPLY_CALL_CUT_OFF,
   REPLY_TAP_LAPSED,
   REPLY_TAP_OFFER,
   REPLY_TAP_OFFER_HINGLISH,

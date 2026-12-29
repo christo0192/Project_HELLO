@@ -35,6 +35,7 @@ import {
   SCREENING_QUESTION,
   WHATSAPP_CHAT_MAX_TOKENS,
   asciiDigits,
+  asksAboutPay,
   asksForPay,
   payOnlyTurn,
   websiteAgain,
@@ -89,7 +90,8 @@ import { isAiQuestion, saysAiPlainly, withAiAnswer, withCallAnswer, type AiTurn 
 import { takesBack, withoutDoneClaims } from './one-answer.js';
 import { aiMention, stillAsking, withoutLife } from './small-talk.js';
 import { officeWithoutSource } from './office-place.js';
-import { buttonsDo, CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, unansweredOf } from './natural-manners.js';
+import { asSourcesSay, givesWhatNobodyWrote, ownTexts } from './own-words.js';
+import { buttonsDo, CHAT_RULE, lexyCanDo, MANNERS_VERSION_SUFFIX, STAFF_FACTS_RULE, unansweredOf } from './natural-manners.js';
 
 // ---------------------------------------------------------------------------------------------
 // Interface (C:/tmp/m051-whatsapp-both/if-words.md)
@@ -184,7 +186,7 @@ export const LEXY_PROMPT_VERSION = 'wa-lexy-8';
 
 /**
  * M057: `wa-lexy-8`, or `wa-lexy-8-k1` when knowledge was sent; M067: then `-s2` when page sections were sent; M066:
- * then `-n2` on a turn of natural chat (the system prompt never changes).
+ * then `-n4` on a turn of natural chat (the system prompt never changes).
  */
 export function lexyPromptVersionFor(knowledge = false, pages = false, manners = false): string {
   return `${knowledge === true ? `${LEXY_PROMPT_VERSION}-k1` : LEXY_PROMPT_VERSION}${pages === true ? PAGES_VERSION_SUFFIX : ''}${manners === true ? MANNERS_VERSION_SUFFIX : ''}`;
@@ -398,7 +400,7 @@ function userPrompt(p: Prepared): string {
     // M054 (F7): only when a TA's line is in the chat; without one the message is byte for byte as before.
     ...(p.chat.some((m) => m.from === 'team') ? { team_note: TEAM_NOTE } : {}),
     // M066 release C (N48): only on a turn of natural chat; without one the message is byte for byte as before.
-    ...(p.natural ? { chat_rule: CHAT_RULE, can_do: lexyCanDo({ role: p.description !== '' || items.length > 0 || p.answers.length > 0 || p.pages !== undefined, status: p.status, noLink: p.noLink }), ...buttonsDo(p.status === 'not_booked' ? [BUTTON_PICK_A_TIME, BUTTON_NOT_INTERESTED] : []) } : {}),
+    ...(p.natural ? { staff_facts: STAFF_FACTS_RULE, chat_rule: CHAT_RULE, can_do: lexyCanDo({ role: p.description !== '' || items.length > 0 || p.answers.length > 0 || p.pages !== undefined, status: p.status, noLink: p.noLink }), ...buttonsDo(p.status === 'not_booked' ? [BUTTON_PICK_A_TIME, BUTTON_NOT_INTERESTED] : []) } : {}),
     // M067: only with live page sections (S4), next to the chat; without one the message is byte for byte as before.
     ...pagesForPrompt(p.pages, 'lexy'),
     chat: p.chat,
@@ -474,6 +476,8 @@ const NO_DETAIL_CLAUSE_BREAK = /\s*[,;]\s*|\s+(?:but|however|though|although|lek
 /** The interview's language in other Indian languages typed in Latin letters ("Interview-ai naan English-la dhaan"). */
 const INTERVIEW_LANGUAGE_INDIC = /\b(?:interview|call)\w*\b[^.?!\n]{0,40}\b(english|hindi)[\s-](?:la|lo|lone|le|il|ile|ey|e|te)\b/gi;
 
+/** The filter codes of givesWhatNobodyWrote (own-words.ts). */
+const MADE_UP = { length: 'filter_unapproved_fact', round: 'filter_promise', none: null } as const;
 /** Codes of a dropped sentence that was an answer she may not give (simulation 2026-12-22). */
 const LEXY_CONTENT_CODES: ReadonlySet<string> = new Set(['filter_unapproved_fact', 'filter_promise', 'filter_money', 'filter_leak', 'filter_all_jobs']);
 
@@ -853,14 +857,18 @@ async function proposeLexyReplyUnpolished(input: LexyChatInput, deps: LexyChatDe
       facts: LEXY_FACTS.join('\n'), allJobsBefore: allJobsTextOf(input.knowledge),
       team: p.chat.filter((m) => m.from === 'team').map((m) => m.text).join('\n'), candidate: p.chat.filter((m) => m.from === 'candidate').map((m) => m.text),
     }, 'filter_unapproved_fact');
+    // Natural chat: a length, a count or a step of the process that staff wrote down is no made-up fact in her own words.
+    const own = { texts: ownTexts(p.description, items, p.answers, p.pages ?? []), asked: p.unanswered, pay: p.unanswered.some((t) => asksForPay(t) || asksAboutPay(t)) };
+    const read = (x: string): string => (p.natural ? asSourcesSay(x, own) : x);
     const baseFilter = pageCheck === null
-      ? filterLexyReply
+      ? (x: string, ctx: LexyFilterContext) => filterLexyReply(read(x), ctx)
       // M067 (S5, S6, S7): with pages, the same filter and then the stricter checks, on every word she writes.
-      : (x: string, ctx: LexyFilterContext) => filterLexyReply(x, ctx)
+      : (x: string, ctx: LexyFilterContext) => filterLexyReply(read(x), ctx)
         ?? (promisesLater(x, approvedText) ? 'filter_promise' : null) ?? pageCheck(x);
     // N114, natural chat: a city as the place of the office needs a source.
     const places = [p.title, p.description, items.map((i) => i.text).join('\n'), approvedText, ...(p.pages ?? []).map((x) => x.text), ...p.chat.filter((m) => m.from === 'team').map((m) => m.text)].join('\n');
-    const placeFilter = (x: string, ctx: LexyFilterContext) => baseFilter(x, ctx) ?? (p.natural && officeWithoutSource(x, places) ? 'filter_unapproved_fact' : null);
+    const made = (x: string) => (p.natural ? MADE_UP[givesWhatNobodyWrote(x, [...own.texts, ...LEXY_FACTS.map((text) => ({ text, ofJob: false }))]) ?? 'none'] : null);
+    const placeFilter = (x: string, ctx: LexyFilterContext) => baseFilter(x, ctx) ?? made(x) ?? (p.natural && officeWithoutSource(x, places) ? 'filter_unapproved_fact' : null);
     // M057 Try it: with a trace, the one-sentence texts the filter refused are recorded (no change otherwise).
     const filter = typeof deps.trace !== 'function' ? placeFilter : (x: string, ctx: LexyFilterContext) => {
       const code = placeFilter(x, ctx);

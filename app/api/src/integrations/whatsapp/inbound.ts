@@ -24,6 +24,7 @@ import { readCallTime } from './book-time.js';
 import { asksForCall, asksForCallNow, classifyInbound } from './classify.js';
 import { asksForCallShort, isSoftNo, isThumbsUp, readNatural } from './natural-read.js';
 import { noCallUntil, readTimeWish } from './natural-time.js';
+import { namesJob, readUndo } from './natural-undo.js';
 import { parseButtonPayload, parseRolePayload } from './render.js';
 import { sha256Hex } from './sender.js';
 import type { InboundItem, InboundNatural, StatusItem } from './store.js';
@@ -123,6 +124,16 @@ function withNatural(item: InboundItem, m: Record<string, unknown>, nowIso: stri
   const type = str(m.type, 32);
   if (item.kind === 'text') {
     Object.assign(nat, readNatural(item.text ?? ''));
+    // A cancel, a withdrawal, the job they name (0271). "Cancel the call at 5" is no wish for five o'clock.
+    const undo = item.class === 'stop' ? null : readUndo(item.text ?? '', nowIso ?? item.at);
+    if (undo !== null) {
+      nat.undo = undo;
+      const taken: InboundItem = { ...item, nat };
+      delete taken.book;
+      return taken;
+    }
+    const about = namesJob(item.text ?? '');
+    if (about !== undefined) nat.about = about;
     // Release B: only what no other reader took. The database ignores both while everyday times are off.
     if (nat.ans === undefined && item.tap !== true && item.book === undefined) {
       if (nowIso !== null && (item.class === 'other' || item.class === 'stop_maybe')) {

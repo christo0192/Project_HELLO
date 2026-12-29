@@ -259,7 +259,8 @@ describe('WhatsApp texts: house rules for every candidate-facing text', () => {
       if (ownerConstants.has(name)) continue;
       const at = lines.findIndex((l) => l.startsWith(`export const ${name} =`) || l.startsWith(`export const ${name}:`));
       const before = lines.slice(Math.max(0, at - 4), at).join('\n');
-      expect(before, name).toContain(unconfirmed.has(name) ? 'not yet confirmed' : 'owner confirmed 2026-12-17');
+      const confirmed = name === 'REPLY_CALL_CUT_OFF' ? 'owner confirmed 2026-12-29 (0270)' : 'owner confirmed 2026-12-17';
+      expect(before, name).toContain(unconfirmed.has(name) ? 'not yet confirmed' : confirmed);
     }
   });
 

@@ -114,13 +114,13 @@ describe.skipIf(!PGLITE_DIR)('two roles, two bots and Lexy, natural chat on', ()
       expect((await s.call(b)).rings).toBe(false);
       expect([(await s.call(a)).gate, (await s.call(b)).gate]).not.toContain('ok');
     }));
-    it('one screened, one open: a question is about the open one, not asked which (walk 16)', scene(TUE, async (s) => {
+    it('one screened, one open: a question right after the call is about that job, not asked which (0271; was walk 16)', scene(TUE, async (s) => {
       const { a, b } = await two(s);
       await s.screened(a);
       const out = await say(s, a, 'what are the hours?');
       expect(out).toHaveLength(1);
       expect(last(out).text).not.toMatch(ROLE);
-      expect(s.turns.at(-1)!.raw).toContain('Account Manager');
+      expect((s.turns.at(-1)!.user.job as { title: string }).title).toBe('Sales Advisor');
       expect(b.eng).not.toBe(a.eng);
     }));
     it('both screened: "yes" is T8, no call', scene(TUE, async (s) => {
