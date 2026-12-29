@@ -111,6 +111,7 @@ create function _m069.hears(p_e uuid, p_what text, p_t timestamptz) returns json
         when 'tomorrow' then '{"text":"tomorrow","class":"tomorrow","nat":{"v":1}}'
         when 'at six'   then '{"text":"call me at 6 pm","class":"other","book":{"kind":"at","slot":"202612071800"},"nat":{"v":1}}'
         when 'ok'       then '{"text":"ok","class":"yes","nat":{"v":1,"ans":"ok"}}'
+        when 'stopish'  then '{"text":"please dont call me again","class":"stop_maybe","nat":{"v":1}}'
         when 'stop'     then '{"text":"stop","class":"stop","nat":{"v":1}}' end::jsonb), true, p_t) -> 'actions'
     from screening_v2.phone_engagements g join screening_v2.candidates c on c.id = g.candidate_id where g.id = p_e; $$;
 -- The sender: the follow-ups, and with p_send what is queued goes out. Back come the codes of all our answers since p_from.
@@ -1112,6 +1113,42 @@ begin
       perform _m069.chk('H ' || x.what || ': and no second', not _m069.due(e, k + interval '120 seconds'), _m069.st(e));
     end if;
     if x.what = 'switch off' then perform _m069.pct(50); end if;
+  end loop;
+
+  -- What they say after the press may be filed under another application of theirs, and the same words twice are kept as `met`.
+  foreach v in array array['a stop on another application', 'tomorrow, again'] loop
+    n := n + 1; e := _m069.fx('h' || n, 'eligible', n); t := _m069.chat(e);
+    if v like 'a stop%' then       -- a second application of the same person, the one we wrote about last
+      insert into screening_v2.ashby_application_links (id, external_application_id, external_job_id, external_stage_id, job_mapping_id, candidate_id,
+                                                        external_resume_file_handle, submitted_at)
+      select md5('m069:link:other')::uuid, 'm069-app-other', 'm069-job-2', 'm069-stage-ai-2', md5('m069:map:2')::uuid, g.candidate_id, repeat('h', 64), _m069.at(-30)
+        from screening_v2.phone_engagements g where g.id = e;
+      insert into screening_v2.phone_engagements (id, application_link_id, candidate_id, role_id, state, cycle_number, created_at, updated_at)
+      select md5('m069:eng:other')::uuid, md5('m069:link:other')::uuid, g.candidate_id, g.role_id, 'eligible', 1, _m069.at(-20), _m069.at(-20)
+        from screening_v2.phone_engagements g where g.id = e returning id into e2;
+      t2 := _m069.chat(e2);
+      update screening_v2.whatsapp_threads set last_outbound_at = _m069.at(0, -60), last_activity_at = _m069.at(0, -60) where id = t2;
+    end if;
+    a := _m069.call(e, 'initial', _m069.at(0)); s := _m069.agree(a, _m069.at(0, 30), 9); perform _m069.pos(s, 3);
+    update screening_v2.phone_call_attempts set lease_expires_at = _m069.at(0, 360) where id = a;
+    if v like 'tomorrow%' then perform _m069.hears(e, 'tomorrow', _m069.at(0, 255)); end if;
+    if v like 'a stop%' then      -- the button names its own application
+      perform screening_v2.whatsapp_apply_action(t, 'now', 'button', _m069.at(0, 260), false, true, _m069.at(0, 260));
+      update screening_v2.whatsapp_threads set last_inbound_at = _m069.at(0, 260) where id = t;
+    else perform _m069.hears(e, 'button', _m069.at(0, 260)); end if;
+    perform _m069.chk('H ' || v || ': kept', (select h.tap_in_call_at = _m069.at(0, 260) from screening_v2.whatsapp_threads h where h.id = t));
+    perform _m069.hears(e, case when v like 'a stop%' then 'stopish' else 'tomorrow' end, _m069.at(0, 270));
+    perform _m069.is('H ' || v || ': filed', (select y.class || case when y.thread_id = t then '' else ' elsewhere' end
+      from screening_v2.whatsapp_inbound_receipts y join screening_v2.whatsapp_threads h on h.id = y.thread_id
+     where h.recipient_sha256 = (select o.recipient_sha256 from screening_v2.whatsapp_threads o where o.id = t) and y.received_at = _m069.at(0, 270)),
+      case when v like 'a stop%' then 'stop_maybe elsewhere' else 'met' end);
+    perform _m069.must('H the hang-up', _m069.post(a, 'sip.participant_left', _m069.at(0, 300), null, 'reconciliation'));
+    perform _m069.is('H ' || v || ': our answers', _m069.tick(t, _m069.at(0, 305), true, _m069.at(0)), case when v like 'a stop%' then '-' else 'fallback' end);
+    perform _m069.chk('H ' || v || ': the mark is gone and nobody calls', (select h.tap_in_call_at is null and h.tap_at is null from screening_v2.whatsapp_threads h where h.id = t)
+      and not _m069.due(e, _m069.at(0, 330)), _m069.st(e));
+    if v like 'a stop%' then
+      perform _m069.is('H our question is still open', (select h.pending_confirm from screening_v2.whatsapp_threads h where h.id = t2), 'stop');
+    end if;
   end loop;
 
   -- An error in it: the mark is gone, the team sees it, and somebody else still gets "Sorry I missed you" in the same run.

@@ -4786,13 +4786,15 @@ begin
   if found then
     update screening_v2.whatsapp_threads set tap_in_call_at = null where id = r.id;
     -- What came since goes first: a question of ours that is open, a later press, tomorrow, or any message of theirs but a yes. During
-    -- a call "tomorrow" and a time are stored nowhere else, so the receipts are asked; the chat answers that message.
+    -- a call "tomorrow" and a time are stored nowhere else, so the receipts are asked, of the whole number: the message may be filed
+    -- under another application of theirs. `met` can stand for any words. The chat answers that message.
     if screening_v2.whatsapp_tap_open(r.id, p_now)     -- the round goes on, no time is booked; a cold lead has said yes
        and r.pending_confirm is null
        and (r.tap_outcome_at is null or r.tap_outcome_at < r.tap_in_call_at)
        and not exists (select 1 from screening_v2.whatsapp_inbound_receipts x
-                        where x.thread_id = r.id and x.received_at > r.tap_in_call_at
-                          and coalesce(x.class, '') not in ('yes', 'filler', 'met'))
+                        where x.thread_id in (select n.id from screening_v2.whatsapp_threads n where n.recipient_sha256 = r.recipient_sha256)
+                          and x.received_at > r.tap_in_call_at
+                          and coalesce(x.class, '') not in ('yes', 'filler'))
        and exists (
              select 1 from screening_v2.phone_engagements e
               cross join lateral (select a.drop_rule, a.ended_at from screening_v2.phone_call_attempts a
