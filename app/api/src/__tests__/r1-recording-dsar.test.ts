@@ -281,7 +281,9 @@ describe('deleteDSAR with R1 recordings', () => {
     const rpc = vi.spyOn(s.db.client, 'rpc').mockResolvedValue({ data: answer, error: null });
     const deletes: string[] = [];
     s.db.hooks.beforeWrite = (table, op) => { if (op === 'delete') deletes.push(table); };
+    const from = vi.spyOn(s.db.client, 'from');
     expect(await s.run()).toMatchObject({ success: false, deletedEntities: [], failure: { stage: 'do_not_call', code: 'do_not_call_refused' } });
+    expect(new Set(from.mock.calls.map(([table]) => table))).toEqual(new Set(['data_subject_requests', 'governance_audit']));
     expect(rpc.mock.calls.map(([fn]) => fn)).toEqual(['suppress_candidate_phone']);
     expect(deletes).toEqual([]);
     expect(s.store.has(keysOf(1).stream)).toBe(true);

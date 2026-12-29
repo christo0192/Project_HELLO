@@ -345,9 +345,11 @@ describe.skipIf(!PGLITE_DIR)('candidate deletion on real SQL (PGlite, every migr
       expect(await left(p)).toEqual(ALL);
       expect(await listed()).toEqual([{ candidate_id: p.candidate, reason: 'operator', source: 'operator', created_by: STAFF }]);
       expect(await said(p)).toBe('added');
+      // What the route's refusal text is made from.
+      expect(await run(p)).toMatchObject({ success: false, doNotCall: 'already_listed' });
     });
 
-    it('an open phone interview with a waiting dial: the dial is stopped, the interview stays whole', async () => {
+    it('an open phone interview with a dial in the queue: the queued job is closed, the interview stays whole', async () => {
       const p = await withNumber();
       await phoneEngagement(p);
       const attempt = await id(
@@ -396,11 +398,24 @@ describe.skipIf(!PGLITE_DIR)('candidate deletion on real SQL (PGlite, every migr
       expect(await listed()).toHaveLength(1);
     });
 
-    it('a rejected request puts nobody on it', async () => {
+    it.each([
+      ['a rejected request', `request_status = 'rejected', rejection_reason = 'r'`],
+      ['a cancelled request', `request_status = 'cancelled'`],
+      ['a request for a copy of the data', `request_type = 'export'`],
+      ['a request for a correction', `request_type = 'correct'`],
+    ])('%s puts nobody on it', async (_name, change) => {
       const p = await withNumber();
-      await db.query(`update screening_v2.data_subject_requests set request_status = 'rejected', rejection_reason = 'r' where id = $1`, [p.dsar]);
-      await run(p);
+      await db.query(`update screening_v2.data_subject_requests set ${change} where id = $1`, [p.dsar]);
+      expect(await run(p)).toMatchObject({ success: false });
       expect(await listed()).toEqual([]);
+    });
+
+    it('a person without a number is not on it, and the answer says so; the API may call the function', async () => {
+      const p = await person();
+      expect(await run(p)).toMatchObject({ success: true });
+      expect(await said(p)).toBe('no_number');
+      expect(await rows(`select count(*)::int as n from screening_v2.phone_suppressions`)).toEqual([{ n: 0 }]);
+      expect(await rows(`select has_function_privilege('service_role', 'screening_v2.suppress_candidate_phone(uuid, text, text, uuid, timestamptz)', 'execute') as ok`)).toEqual([{ ok: true }]);
     });
   });
 

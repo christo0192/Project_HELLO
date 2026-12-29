@@ -105,7 +105,12 @@ export interface DSARDeleteResult {
   auditEntryId: string | null;
   /** Set when the deletion stopped at a step: the same stable codes as the failure audit entry. */
   failure?: { stage: string; code: string };
+  /** What the do-not-call list said for this person. Absent: it was not asked, or it failed. */
+  doNotCall?: DoNotCall;
 }
+
+/** `no_number`: there was nothing to put on the list, and a number that is saved later is not on it either. */
+export type DoNotCall = 'added' | 'already_listed' | 'no_number';
 
 /** The request was rejected or cancelled: nothing may be deleted for it. */
 export const ERASURE_REQUEST_CLOSED = 'request_closed';
@@ -766,7 +771,7 @@ export async function deleteDSAR(
   let noHolds = false;
 
   /** What the do-not-call list said for this person; null until it was asked. Never the number. */
-  let doNotCall: 'added' | 'already_listed' | 'no_number' | null = null;
+  let doNotCall: DoNotCall | null = null;
 
   /** The one way to stop: the request stays in progress, the failure is audited, nothing after it runs. */
   const stopErasure = async (
@@ -797,14 +802,15 @@ export async function deleteDSAR(
       outcome: 'failure',
       correlationId: corrId,
     }, clientOverride);
-    return { success: false, deletedEntities, blockedByLegalHolds: [], auditEntryId: null, failure: { stage, code } };
+    return { success: false, deletedEntities, blockedByLegalHolds: [], auditEntryId: null, failure: { stage, code }, ...(doNotCall ? { doNotCall } : {}) };
   };
 
-  // Step 0: No more phone calls (owner decision, 29 December 2026: every deleted person goes on the do-not-call
+  // Step 0: No new phone calls (owner decision, 29 December 2026: every deleted person goes on the do-not-call
   // list). Before everything else, so it also holds when a legal hold or a record HIKU cannot delete yet stops the
-  // rest: somebody asked for this person to be forgotten. The function (0094) also stops dials that are waiting. Its
-  // entry is the hash of the number and nothing else once the candidate row is gone, so the same line stays blocked
-  // when the person comes back from Ashby or applies again, until an admin lifts the entry there.
+  // rest: somebody asked for this person to be forgotten. Every call is admitted against this list, by the hash of
+  // the number and by the candidate. A call that was admitted a moment ago can still go out: nothing checks again.
+  // Once the candidate row is gone the entry holds the hash and no person, so the same line stays blocked when the
+  // person comes back from Ashby or applies again, until an admin lifts it (DELETE /api/phone/suppressions/:id).
   const { data: blocked, error: blockErr } = await client.rpc('suppress_candidate_phone', {
     p_candidate_id: candidateId, p_reason: 'operator', p_source: 'operator', p_actor_id: actorId,
   });
@@ -896,6 +902,7 @@ export async function deleteDSAR(
       deletedEntities: [],
       blockedByLegalHolds: allHolds,
       auditEntryId: null,
+      doNotCall,
     };
   }
 
@@ -966,6 +973,7 @@ export async function deleteDSAR(
       deletedEntities: [],
       blockedByLegalHolds: r1Erase.holds,
       auditEntryId: null,
+      doNotCall,
     };
   }
   if (!r1Erase.ok) return stopErasure('r1_recordings', r1Erase.code, 'R1 recording erasure incomplete');
