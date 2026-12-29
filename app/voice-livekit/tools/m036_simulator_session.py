@@ -601,6 +601,7 @@ async def run_call(call: Any, *, variant: str, seed: int, upstream: Any = None, 
             candidate_name=None, room_name=ROOM_NAME, status="in_progress",
             role_title=call.worker_context.get("role_title") or getattr(call, "role_title", None),
             role_focus=call.worker_context.get("role_focus"),
+            interviewer_instructions=call.worker_context.get("interviewer_instructions") or "",
             interest_check=call.worker_context.get("interest_check") is True,
             interest_callback_leg=call.worker_context.get("interest_callback_leg") is True,
             # 0169: the agent's bot type, as production's worker context carries it.

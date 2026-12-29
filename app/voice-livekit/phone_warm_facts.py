@@ -588,9 +588,36 @@ def phone_warm_turn_style_rider(rider: Any) -> Any:
     return rider
 
 
-def phone_warm_factual_prefix_text() -> str:
-    """The cached-prefix warm-factual block, "" when OFF."""
-    return PHONE_WARM_FACTUAL_TEXT if phone_warm_factual_replies_enabled() else ""
+#: Owner, 2026-12-29: she may tell the interview rounds that the job details
+#: list. The sentence of ``PHONE_WARM_FACTUAL_TEXT``, and the one that allows it.
+_ROUNDS_SENTENCE = (
+    "- Never promise or describe what happens next: no interview rounds or how "
+    "many there are, no timelines, no offers, and no promise that someone will "
+    "call, message or follow up. If they ask, say honestly that you don't have "
+    "those details on this call.\n",
+    "- Never promise or describe what happens next: no timelines, no offers, and "
+    "no promise that someone will call, message or follow up. The interview "
+    "rounds only as the role focus lists them: no dates, no promise about "
+    "results. If it lists none, or they ask for more, say honestly that you "
+    "don't have those details on this call.\n",
+)
+
+
+def phone_rounds_may_be_told(recruiter_guidance: Any) -> bool:
+    """In every reply, and only for a bot without any recruiter guidance: with
+    some, she told rounds that stood only in those private notes. There the
+    turn reader's lead allows it, next to the role text (agent.py)."""
+    return not str(recruiter_guidance or "").strip()
+
+
+def phone_warm_factual_prefix_text(recruiter_guidance: Any) -> str:
+    """The cached-prefix warm-factual block, "" when OFF. ``recruiter_guidance``:
+    as it stands in this prompt."""
+    if not phone_warm_factual_replies_enabled():
+        return ""
+    if phone_rounds_may_be_told(recruiter_guidance):
+        return PHONE_WARM_FACTUAL_TEXT.replace(*_ROUNDS_SENTENCE)
+    return PHONE_WARM_FACTUAL_TEXT
 
 
 #: Non-evaluative deterministic fallback openers (ON). Same rotation contract
@@ -680,6 +707,22 @@ _CLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     )),
 )
 
+#: The rounds the role text names itself ("one technical round online",
+#: "Hiring process: typing test, branch head").
+_ROUND_WORD_RE = re.compile(r"\b(?:rounds?|stages?|(?:hiring|interview|selection) process)\b", re.IGNORECASE)
+
+
+def _round_is_written(said: str, role_text: Any) -> bool:
+    """Owner, 2026-12-29: she may tell the interview rounds that are written in
+    the job details. False for a number of them that does not stand there."""
+    if not isinstance(role_text, str) or _ROUND_WORD_RE.search(role_text) is None:
+        return False
+    written = {_NUMBER_WORDS.get(word, word) for word in _number_tokens(role_text)}
+    number = _number_tokens(said)[0]
+    number = _NUMBER_WORDS.get(number, number)
+    return number in ("next", "final") or str(number) in {str(word) for word in written}
+
+
 #: Categories whose match inside a QUESTION is an ask, not a claim: "would
 #: you be able to start by November 10th?" (the plan's own objective when
 #: dated facts are OFF) and "what makes you a good fit for this role?".
@@ -712,14 +755,14 @@ def _in_question(text: str, end: int) -> bool:
 
 
 def phone_reply_claim_category(
-    speech: Any, facts: Optional[ResolvedPhoneRoleFacts] = None,
+    speech: Any, facts: Optional[ResolvedPhoneRoleFacts] = None, role_text: Any = None,
 ) -> Optional[str]:
     """First unsupported-claim category in a bot reply, or None. LOG-ONLY.
 
     Never gates speech (a streaming praise veto is explicitly out of scope).
     A date matching a KNOWN verified joining date is not a date promise; a
-    date or fit phrase inside a question is an ask; the fixed closing clause
-    is approved copy.
+    round that stands in ``role_text`` is not invented; a date or fit phrase
+    inside a question is an ask; the fixed closing clause is approved copy.
     """
     if not isinstance(speech, str) or not speech.strip():
         return None
@@ -730,6 +773,8 @@ def phone_reply_claim_category(
         for match in pattern.finditer(compact):
             if category == "date_promise" and _matches_known_joining(match.group(0), facts):
                 continue
+            if category == "invented_rounds" and _round_is_written(match.group(0), role_text):
+                continue
             if category in _QUESTION_EXEMPT and _in_question(compact, match.end()):
                 continue
             return category
@@ -737,12 +782,12 @@ def phone_reply_claim_category(
 
 
 def phone_audit_reply_claims(
-    speech: Any, facts: Optional[ResolvedPhoneRoleFacts] = None,
+    speech: Any, facts: Optional[ResolvedPhoneRoleFacts] = None, role_text: Any = None,
 ) -> Optional[str]:
     """The audit category when warm-factual is ON, else None (no work done)."""
     if not phone_warm_factual_replies_enabled():
         return None
-    return phone_reply_claim_category(speech, facts)
+    return phone_reply_claim_category(speech, facts, role_text)
 
 
 # ── Fix-C: deterministic output guards (name cap, unsupported acknowledgement)
@@ -1111,6 +1156,40 @@ _NUMBER_UNITS = {
     "crore": ("money", 100.0), "crores": ("money", 100.0),
 }
 _NUMBER_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?|[a-z]+")
+
+#: A figure in what she says. Not "one": "that's one for the hiring team".
+_FIGURE_RE = re.compile(
+    r"\d|\b(?:" + "|".join([word for word in _NUMBER_WORDS if word != "one"] + list(_TENS_WORDS))
+    + r"|hundred|thousand|lakhs?|lacs?|crores?)\b", re.IGNORECASE)
+#: One that is money by itself, so the pay word may stand a sentence before.
+_MONEY_FIGURE_RE = re.compile(
+    r"₹|\brs\b|\brupees?\b|\b(?:thousand|lakhs?|lacs?|crores?)\b|\d\s?(?:k|l)\b|\d{2},?\d{3}", re.IGNORECASE)
+
+
+#: She points to the hiring team, or she does not have it. Only this: a line
+#: that says anything else about pay is read whole, as today.
+_PAY_LEFT_RE = re.compile(
+    r"\b(?:teams?|recruiters?|hr)\b[^.?!]*\b(?:tell|share|explain|clarify|discuss|talk|walk|speak|answer|"
+    r"go\s+(?:over|through)|handles?|owns?|decides?)\b"
+    r"|\b(?:one|something|question|ask|speak\s+to|talk\s+to|check\s+with)\s+(?:for\s+)?the\s+(?:hiring\s+)?(?:team|recruiter)\b"
+    r"|\bi\s+(?:\w+\s+)?(?:do\s+not|don['’]?t|can\s*not|can['’]?t|couldn['’]?t)\s+(?:\w+\s+)?"
+    r"(?:have|know|say|share|tell|put|speak|comment)\b", re.IGNORECASE)
+#: ... and says yes to it all the same.
+_PAY_YES_RE = re.compile(
+    r"\b(?:okay|ok|fine|happy|good|comfortable|alright|works?)\s+(?:with|for)\b|\b(?:possible|doable|approved)\b"
+    r"|\b(?:no|not\s+an?|an?|any)\s+(?:problem|issue|objection)\b"
+    r"|\b(?:give|get|offer|pay)\s+you\b", re.IGNORECASE)
+
+
+def phone_pay_left_to_the_team(text: str, pay_word: re.Pattern[str]) -> bool:
+    """M061: every sentence of hers that names pay says who will tell it, or
+    that she does not have it, without a figure and without a yes."""
+    if _MONEY_FIGURE_RE.search(text) or dict(_CLAIM_PATTERNS)["salary_acceptance"].search(text):
+        return False
+    return all(
+        _PAY_LEFT_RE.search(piece) and not _FIGURE_RE.search(piece) and not _PAY_YES_RE.search(piece)
+        for piece in re.split(r"(?<=[.!?…])\s+", text) if pay_word.search(piece)
+    )
 
 
 def _number_tokens(text: str) -> list[str]:
