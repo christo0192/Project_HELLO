@@ -233,6 +233,21 @@ function nameNear(c: string): string | undefined {
   return m?.[1];
 }
 
+const MACHINE = / (?:ai|bots?|robots?|machine|computer|एआई|एआइ|रोबोट|मशीन|बॉट|कंप्यूटर) /u;
+const TALK = '(?:interview|call|baat|इंटरव्यू|इंटरव्यु|कॉल|बात)';
+const NOT = '(?:nahi|nahin|nhi|नहीं|नही)';
+const WILL = '(?:dunga|dungi|doonga|doongi|karunga|karungi|karna|karni|deni|dena|दूँगा|दूंगा|दूँगी|दूंगी|करूँगा|करूंगा|करूँगी|करूंगी|करना|करनी|देना|देनी)';
+const NOT_BY_MACHINE = new RegExp(String.raw` ${TALK} (?:\S+ ){0,2}${NOT} ${WILL} | ${NOT} ${WILL} (?:\S+ ){0,3}${TALK} | (?:${NOT} (?:manzoor|manjoor|मंज़ूर|मंजूर)|(?:manzoor|manjoor|मंज़ूर|मंजूर) ${NOT}|rehne do|रहने दो|not with (?:an? |the )?(?:ai|bot|robot|machine|computer)|(?:do not|don t|dont) want to (?:talk|speak) (?:to|with) (?:an? |the )?(?:ai|bot|robot|machine|computer)) `.normalize('NFC'), 'u');
+const CALL_WANTED = / (?:call (?:me|karo|karen|karein|kijiye|kariye|kar do|kar lo)|कॉल (?:करो|करें|कीजिए|करिए|कर दो)) /u;
+/** They refuse to be interviewed by a machine: asked whether they are not interested. Never a question, nor beside "call me". */
+function refusesMachine(text: string): boolean {
+  if (/[?？]/.test(text)) return false;
+  const parts = text.normalize('NFC').toLowerCase().replace(/\ba\.\s?i\b\.?/g, 'ai').split(/[.,;:!।\n]+/u)
+    .map((c) => ` ${c.split(/[^\p{L}\p{M}\p{N}]+/u).filter((w) => w !== '').join(' ')} `);
+  const all = parts.join('');
+  return MACHINE.test(all) && !CALL_WANTED.test(all) && !/ (?:kya|क्या) /u.test(all) && parts.some((c) => NOT_BY_MACHINE.test(c));
+}
+
 /** What the message takes back; null: nothing, or not plainly enough to act on. */
 export function readUndo(text: string, nowIso: string | null): Undo | null {
   try {
@@ -242,6 +257,7 @@ export function readUndo(text: string, nowIso: string | null): Undo | null {
     if (all.length === 0) return null;
     const out = readOut(all, /[?？]/.test(text));
     if (out !== null) return out;
+    if (refusesMachine(text)) return { k: 'maybe' };
     if (all.length <= 6 && nowIso !== null) {
       const cancel = readCancel(all, nowIso, /[?？]/.test(text));
       if (cancel !== null) return cancel;

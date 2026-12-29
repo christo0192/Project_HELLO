@@ -147,4 +147,13 @@ describe('answer first', () => {
     expect(readUndo('I want to drop my application for the sales role', null)).toMatchObject({ k: 'maybe', of: 'sales' });
     expect(readUndo('I am not interested in both jobs', null)).toEqual({ k: 'maybe', all: true });
   });
+  it.each(['AI ko interview nahi dunga', 'main bot se baat nahi karungi', 'Mujhe AI interview nahi dena hai', 'A.I. se interview nhi dena', 'nahi karna mujhe AI wala interview',
+    'मैं एआई को इंटरव्यू नहीं दूंगा', 'मशीन से बात नहीं करनी', 'AI interview manzoor nahi', 'रोबोट से इंटरव्यू मंज़ूर नहीं', 'AI hai to rehne do', 'Not with a bot, sorry',
+    "I don't want to talk to a bot"])('no interview by a machine: asked: "%s"', (text) => {
+    expect(readUndo(text, '2026-11-03T08:30:00Z')).toEqual({ k: 'maybe' });
+  });
+  it.each(['kya AI interview lega?', 'kya AI interview lega', 'AI interview kaisa hota hai?', 'mujhe AI ka experience nahi hai', 'I have not given an AI interview before', 'AI se interview dena hai kya?',
+    'bot se baat nahi ho rahi, call karo', 'computer nahi hai mere paas', 'AI se baat nahi karni, aap call karo', "I don't want to talk to a bot, call me", 'interview nahi dena aaj', 'mujhe AI ka kaam nahi karna'])('no refusal of a machine: "%s"', (text) => {
+    expect(readUndo(text, '2026-11-03T08:30:00Z')).toBeNull();
+  });
 });

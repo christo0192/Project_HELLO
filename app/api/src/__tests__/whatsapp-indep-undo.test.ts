@@ -216,6 +216,12 @@ describe.skipIf(!PGLITE_DIR)('what a candidate takes back, natural chat on', () 
       expect(await s.ringsBefore(b, DAY_END)).toBeNull();
       expect(await s.ringsBefore(a, DAY_END)).toBeNull();
     }));
+    it('F5: no interview with a machine, in Hinglish: the question, no call', scene(TUE, async (s) => {
+      const p = await s.asked({});
+      expect(last(await say(s, p, 'main AI ko interview nahi dunga')).text).toMatch(CONFIRM_NO);
+      expect(await s.ringsBefore(p, DAY_END)).toBeNull();
+      expect(await s.flagged(p)).toBe(true);
+    }));
     it.each(['Drop both my applications, I took another job', 'dono applications cancel kar do', 'Please withdraw me from everything'])(
       'F2: "%s": both close at once', (text) => scene(TUE, async (s) => {
         const { a, b } = await two(s);
